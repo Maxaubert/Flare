@@ -44,9 +44,6 @@ pub const LOG_DIR: &str = r"C:\Users\You\AppData\Roaming\Flare\logs";
 /// The copyright line of the About card (a fixed text: the scene reads no licence file).
 pub const COPYRIGHT: &str = "Copyright 2026 The Flare authors.";
 
-/// The accent that makes the theme dirty for the switch question.
-pub const DIRTY_ACCENT: &str = "#e07a2f";
-
 /// A control row's right padding and a control's shape, in css px (Prism Terminal's classes).
 const ROW_PAD_RIGHT: f64 = 16.0;
 const SELECT_W: f64 = 168.0;
@@ -59,7 +56,6 @@ const SWATCH_H: f64 = 24.0;
 /// The fixed store: the values the Prism Terminal capture script sets, everything else default.
 pub fn prep(prefs: &PrefStore) {
     let look = LookStore::new(prefs.clone());
-    look.set_theme_id("pt-default");
     look.set_font_id("cascadia");
     look.set_font_pct(100);
     set_window_edges(prefs, WindowEdges::Hairline);
@@ -76,7 +72,6 @@ pub fn prep_dictation(prefs: &PrefStore) {
 /// The Settings controller's ports in the scene: fixed answers, no profile, no clipboard, no
 /// folder picker, no opened path. `post` is the scene's queue.
 pub fn deps(prefs: &PrefStore, post: Post, clock: Rc<dyn Fn() -> u64>) -> SettingsDeps {
-    let look = LookStore::new(prefs.clone());
     SettingsDeps {
         prefs: prefs.clone(),
         look: LookStore::new(prefs.clone()),
@@ -99,10 +94,6 @@ pub fn deps(prefs: &PrefStore, post: Post, clock: Rc<dyn Fn() -> u64>) -> Settin
                 .next()
                 .unwrap_or_default()
         }),
-        theme_colours: {
-            let prefs = prefs.clone();
-            Rc::new(move || flare_settings::page::appearance::theme_colours(&look, &prefs))
-        },
         agent_colours: {
             let prefs = prefs.clone();
             Rc::new(move || crate::settings_ctl::agent_colours_in_force(&prefs))
@@ -213,16 +204,6 @@ pub fn first_row_of(app: &AppWindow, kind: SetKind) -> Option<String> {
     None
 }
 
-/// The row `id` on the page now in the bridge.
-pub fn row_of(app: &AppWindow, id: &str) -> Option<crate::SetRow> {
-    let bridge = app.global::<SettingsBridge>();
-    bridge
-        .get_sections()
-        .iter()
-        .flat_map(|s| s.rows.iter().collect::<Vec<_>>())
-        .find(|r| r.id == id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,7 +279,8 @@ mod tests {
         let none = dir.path().join("none.png");
         run_scene(&scene_args(&[], &none)).unwrap();
         let base = decode(&none).2;
-        for open in ["picker", "editor", "ask", "help", "select", "colour-menu"] {
+        // Appearance has no plain select since its Theme menu went (rule 1807); the Terminal page's is shown below.
+        for open in ["picker", "help", "colour-menu"] {
             let png = dir.path().join(format!("{open}.png"));
             run_scene(&scene_args(&["--settings-open", open], &png))
                 .unwrap_or_else(|e| panic!("{open}: {e}"));
@@ -364,6 +346,6 @@ mod tests {
         // The fixed store is the scene's own: a run leaves the prepared values readable.
         let prefs = PrefStore::memory();
         prep(&prefs);
-        assert_eq!(LookStore::new(prefs).theme_id(), "pt-default");
+        assert_eq!(LookStore::new(prefs).font_id(), "cascadia");
     }
 }

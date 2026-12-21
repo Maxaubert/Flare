@@ -23,7 +23,6 @@ use flare_theme::marks::{Mode, ground_mode};
 use flare_theme::reports::{
     NUDGE_AFTER_MS, NUDGE_HOLD_MS, THEME_REPORTS_OFF, ThemeReports, nudge_widths, theme_push,
 };
-use flare_theme::retired::live_theme_id;
 
 use crate::AppWindow;
 use crate::chrome_apply::{apply_chrome, apply_to_host};
@@ -333,21 +332,18 @@ impl LookCtl {
     fn snapshot(&self) -> LookSnapshot {
         let mut s = self.store.input_snapshot();
         let o = &self.overrides;
-        if let Some(t) = &o.theme {
-            s.theme_id = live_theme_id(t).to_string();
-        }
-
+        // `--theme` is no longer worn (colours without themes, 2026-12-21).
         if let Some(c) = &o.accent {
-            s.accent = Some(c.clone());
+            s.overrides.accent = Some(c.clone());
         }
         if let Some(c) = &o.background {
-            s.background = Some(c.clone());
+            s.overrides.background = Some(c.clone());
         }
         if let Some(c) = &o.secondary {
-            s.secondary = Some(c.clone());
+            s.overrides.secondary = Some(c.clone());
         }
         if let Some(c) = &o.surface {
-            s.surface = Some(c.clone());
+            s.overrides.surface = Some(c.clone());
         }
         if let Some(e) = o.edges {
             s.edges = e;
@@ -580,15 +576,17 @@ mod tests {
 
     #[test]
     fn overrides_beat_the_store_and_write_nothing() {
-        let (mut c, _, store, _) = ctl_with(LookOverrides {
-            theme: Some("nord".into()),
+        use flare_settings::window_colours::ACCENT;
+        let (mut c, prefs, _, _) = ctl_with(LookOverrides {
+            accent: Some("#e07a2f".into()),
             ..LookOverrides::default()
         });
-        store.set_theme_id("dracula");
-        assert_eq!(c.current_look().theme_id, "nord");
+        ACCENT.set(&prefs, Some("#2050ff"));
+        let worn = |c: &LookCtl| c.current_look().chrome.vars["--p-accent-solid"].clone();
+        assert_eq!(worn(&c), "#e07a2f");
         c.apply_now();
-        assert_eq!(c.current_look().theme_id, "nord");
-        assert_eq!(store.theme_id(), "dracula");
+        assert_eq!(worn(&c), "#e07a2f");
+        assert_eq!(ACCENT.get(&prefs).as_deref(), Some("#2050ff"));
     }
 
     #[test]
@@ -616,7 +614,7 @@ mod tests {
 
     #[test]
     fn the_ui_then_the_frame_wear_the_solid_ground() {
-        let (mut c, _, store, log) = ctl_with(LookOverrides::default());
+        let (mut c, prefs, _, log) = ctl_with(LookOverrides::default());
         let grounds = Rc::new(RefCell::new(Vec::new()));
         // Before the window has a handle only the UI is told.
         c.apply_now();
@@ -628,7 +626,7 @@ mod tests {
             flat: Rc::new(Cell::new(false)),
         }));
         assert_eq!(*log.borrow(), vec!["ui", "frame"]);
-        store.set_theme_id("paper");
+        flare_settings::window_colours::BACKGROUND.set(&prefs, Some("#f6f4ee"));
         c.apply_now();
         let look = c.current_look();
         assert_eq!(grounds.borrow().last(), Some(&look.solid_ground));
@@ -982,13 +980,6 @@ mod tests {
         c.tick(t0 + Duration::from_millis(330));
         assert_eq!(tab.size(), (80, 24));
     }
-    fn with_custom(prefs: &PrefStore) {
-        prefs.set(
-            flare_settings::custom_theme::CUSTOM_KEY,
-            r##"{"bg":"#111111","fg":"#eeeeee","cursor":"#ffffff","ansi":{}}"##,
-        );
-    }
-
     #[derive(Default)]
     struct BlankSource {
         cols: usize,
@@ -1006,13 +997,14 @@ mod tests {
     }
 
     #[test]
-    fn the_first_frame_wears_the_saved_theme() {
+    fn the_first_frame_wears_the_saved_background() {
         for scale in [1.0_f32, 1.5, 2.25] {
             let h = Harness::new(scale, 1000, 640, || {
                 AppWindow::new().expect("the window builds")
             });
-            let store = LookStore::new(PrefStore::memory());
-            store.set_theme_id("paper");
+            let prefs = PrefStore::memory();
+            let store = LookStore::new(prefs.clone());
+            flare_settings::window_colours::BACKGROUND.set(&prefs, Some("#f6f4ee"));
             let host = Rc::new(RefCell::new(GridHost::new(
                 Box::new(FakeGlyphs::new(8, 16)),
                 GridPainter::Cpu,

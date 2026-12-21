@@ -295,7 +295,7 @@ fn the_key_rows_hold_for_the_next_key_while_settings_is_open() {
         f.still_open("the key rows");
     }
 }
-/// The look rows: panel edges, a window colour and a theme are worn by the window at once.
+/// The look rows: panel edges and the window colours are worn by the window at once.
 #[test]
 fn the_look_rows_change_the_window_while_settings_is_open() {
     for s in SCALES {
@@ -338,24 +338,65 @@ fn the_look_rows_change_the_window_while_settings_is_open() {
         assert!(now.red() > 200 && now.green() < 40, "scale {s}: red");
         f.still_open("the accent");
 
+        // A picked Background is worn at once (colours without themes, 2026-12-21: no theme to pick).
         let ground = f.theme().get_ground();
-        // The Theme menu's pick (rule 1751).
         f.b()
-            .invoke_select_open_request("term-theme".into(), 600.0, 200.0, 200.0, 32.0);
-        f.b().invoke_select_chosen("paper".into());
+            .invoke_colour_edited("window-background".into(), "#f6f4ee".into());
+        f.b().invoke_colour_committed("window-background".into());
         f.pump();
-        // A dirty theme asks first; Discard lands the pick.
-        if f.b().get_ask_open() {
-            f.b().invoke_ask_answered(1);
-            f.pump();
-        }
-        assert_eq!(LookStore::new(f.prefs.clone()).theme_id(), "paper");
         assert_ne!(
             f.theme().get_ground(),
             ground,
-            "scale {s}: the new theme's ground is worn at once"
+            "scale {s}: the picked ground is worn at once"
         );
-        f.still_open("the theme");
+        assert!(f.theme().get_light(), "scale {s}: and it is light");
+        f.still_open("the background");
+    }
+}
+
+/// Rule 1807: a colour menu is Flare's own menu and paints in the colours in force. With the light Paper Background
+/// picked from the Background menu, the open Accent menu's fill is the light look's menu fill, read in its pixels
+/// (never a white system menu, never the dark fill of Flare's own look).
+#[test]
+fn a_colour_menu_paints_in_the_colours_in_force() {
+    use flare_theme::named_colours::{ColourRow, named_colour};
+    for s in [1.0f32, 2.0] {
+        let f = Fx::new(s);
+        f.page("appearance");
+        let dark = f.theme().get_side_flat();
+        let paper = named_colour(ColourRow::Background, "paper").expect("Paper");
+        f.choose("window-background", "paper");
+        assert_eq!(
+            flare_settings::window_colours::BACKGROUND
+                .get(&f.prefs)
+                .as_deref(),
+            Some(paper.as_str())
+        );
+        assert!(f.theme().get_light(), "scale {s}: the light look is worn");
+        let fill = f.theme().get_side_flat();
+        assert_ne!(fill, dark, "scale {s}: the menu fill follows the look");
+        f.b()
+            .invoke_select_open_request("window-accent".into(), 300.0, 120.0, 200.0, 32.0);
+        f.pump();
+        assert!(f.b().get_select_open(), "scale {s}: the menu is open");
+        let (x, y, w, h) = (
+            f.b().get_select_x(),
+            f.b().get_select_y(),
+            f.b().get_select_w(),
+            f.b().get_select_h(),
+        );
+        assert!(w > 0.0 && h > 0.0, "scale {s}: the menu has a size");
+        let frame = f.h.render();
+        // Inside the menu, right of every name and clear of its border: the menu's own fill.
+        let px = frame.px(((x + w - 6.0) * s) as u32, ((y + h / 2.0) * s) as u32);
+        let want = [fill.red(), fill.green(), fill.blue(), 255];
+        assert!(
+            crate::ui_harness::Frame::near(px, want, 3),
+            "scale {s}: the menu paints the look's fill {want:?}, not {px:?}"
+        );
+        f.b().invoke_select_dismissed();
+        f.pump();
+        f.still_open("the colour menu");
     }
 }
 

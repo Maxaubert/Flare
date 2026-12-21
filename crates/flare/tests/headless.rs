@@ -426,16 +426,7 @@ fn count_colour(img: &Decoded, colour: [u8; 3]) -> usize {
 fn the_find_scene_shows_the_match_fill() {
     let (_dir, img) = scene_png("term-find", "1");
     // The fills come from the worn theme (review #52), held to the theme's foreground.
-    let look = flare_theme::look::apply_look(&flare_theme::look::LookInput {
-        theme_id: "pt-default",
-        custom: None,
-        draft: None,
-        background: None,
-        accent: None,
-        secondary: None,
-        surface: None,
-        edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
-    });
+    let look = flare_theme::look::apply_look(&flare_theme::look::LookInput::default());
     let rgb = |hex: &str| {
         let n = u32::from_str_radix(&hex[1..7], 16).expect("a hex colour");
         [(n >> 16) as u8, (n >> 8) as u8, n as u8]
@@ -771,8 +762,9 @@ fn scene_list_prints_every_scene_and_exits_0() {
     );
     let text = String::from_utf8_lossy(&out.stdout);
     let names: Vec<&str> = text.lines().collect();
-    // SCENES holds 60 names (37 non-update scenes, the 8 update scenes and the 15 dictation scenes); the list prints all of them.
-    assert_eq!(names.len(), 60, "listed: {names:?}");
+    // SCENES holds 59 names (36 non-update scenes, the 8 update scenes and the 15 dictation scenes; theme-sample went
+    // with the themes on 2026-12-21); the list prints all of them.
+    assert_eq!(names.len(), 59, "listed: {names:?}");
     for want in [
         "strip-3",
         "term-copied",

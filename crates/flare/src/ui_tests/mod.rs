@@ -53,7 +53,6 @@ mod settings_select;
 mod settings_slider;
 mod settings_tab;
 mod settings_view;
-mod settings_wall;
 mod sidebar;
 mod skeleton;
 mod staged_flows;

@@ -11,18 +11,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use flare_settings::custom_theme::{parse_custom, serialize_custom};
 use flare_settings::import::ldb;
 use flare_settings::import::run::{self, ATTEMPTS_KEY, DONE_KEY, ImportPaths, Origin, Status};
 use flare_settings::kv::{FileBackend, PrefStore};
 use flare_settings::look::LookStore;
-use flare_theme::preset::HOST_DEFAULT_THEME;
+use flare_theme::look::{LookInput, apply_look};
 use rusty_leveldb::compressor::SnappyCompressor;
 use rusty_leveldb::{CompressorId, DB, Options};
 
 const CEILING: Duration = Duration::from_secs(10);
 
-/// The Custom theme the owner's Stable profile holds (its shape, not its values, is the point).
+/// The Custom theme the owner's Stable profile holds (its shape, not its values, is the point). Flare has no themes
+/// (2026-12-21), so it is dropped.
 const CUSTOM_JSON: &str = r##"{"bg":"#1a1b26","fg":"#c0caf5","cursor":"#c0caf5","selection":"#33467c","ansi":{"black":"#15161e","red":"#f7768e","green":"#9ece6a"},"accent":"#7aa2f7","seeThrough":0}"##;
 
 /// Chromium's Local Storage key for one Prism Terminal setting: origin, NUL, a 1 (Latin-1), the name.
@@ -170,7 +170,6 @@ fn a_pt_stable_profile_becomes_a_flare_profile_before_the_first_paint() {
     // Read back from disk, as the next start would.
     let on_disk = saved(d.path());
     let expect = [
-        ("flare.term.theme", "custom"),
         ("flare.term.fontPct", "130"),
         ("flare.window.edges", "faint"),
         ("flare.window.tabLayout", "vertical"),
@@ -185,11 +184,14 @@ fn a_pt_stable_profile_becomes_a_flare_profile_before_the_first_paint() {
     for (key, value) in expect {
         assert_eq!(on_disk.get(key).map(String::as_str), Some(value), "{key}");
     }
-    let custom_text = on_disk.get("flare.term.custom").expect("custom saved");
-    assert_eq!(
-        custom_text,
-        &serialize_custom(&parse_custom(CUSTOM_JSON).unwrap())
-    );
+    // Colours without themes (2026-12-21): the theme and the Custom are dropped, never written.
+    for key in [
+        "flare.term.theme",
+        "flare.term.custom",
+        "flare.window.customColours",
+    ] {
+        assert!(!on_disk.contains_key(key), "{key} must not be imported");
+    }
     assert!(on_disk.contains_key("flare.recentRoots"));
 
     // None of the retired or dropped keys, under any name.
@@ -205,13 +207,6 @@ fn a_pt_stable_profile_becomes_a_flare_profile_before_the_first_paint() {
             assert!(!key.contains(retired), "{key} must not be imported");
         }
     }
-
-    let store = LookStore::new(open_store(d.path()));
-    assert_eq!(store.theme_id(), "custom");
-    assert_eq!(
-        store.custom().expect("the Custom theme").palette,
-        parse_custom(CUSTOM_JSON).unwrap().palette
-    );
 }
 
 #[test]
@@ -226,11 +221,6 @@ fn the_applied_look_equals_prism_terminals() {
 
     // The same values, set by hand as the owner's settings would hold them.
     let hand = PrefStore::memory();
-    hand.set("flare.term.theme", "custom");
-    hand.set(
-        "flare.term.custom",
-        &serialize_custom(&parse_custom(CUSTOM_JSON).unwrap()),
-    );
     hand.set("flare.term.fontPct", "130");
     hand.set("flare.window.edges", "faint");
 
@@ -249,7 +239,7 @@ fn tabs_are_never_imported() {
     let profile = write_profile(
         a.path(),
         "PrismTerminalStable",
-        &[("prism.term.theme", "dracula")],
+        &[("prism.term.fontPct", "130")],
     );
     fs::write(profile.join("tabs.json"), br#"[{"title":"x"}]"#).unwrap();
 
@@ -298,7 +288,6 @@ fn an_old_see_through_profile_imports_a_solid_window() {
         a.path(),
         "PrismTerminalStable",
         &[
-            ("prism.term.theme", "dracula"),
             ("prism.term.acrylic", "1"),
             ("prism.term.opacity", "60"),
             ("prism.term.seeThrough", "40"),
@@ -311,10 +300,6 @@ fn an_old_see_through_profile_imports_a_solid_window() {
     prefs.flush();
 
     let on_disk = saved(d.path());
-    assert_eq!(
-        on_disk.get("flare.term.theme").map(String::as_str),
-        Some("dracula")
-    );
     assert_eq!(
         on_disk.get("flare.window.background").map(String::as_str),
         Some("#282936"),
@@ -336,11 +321,7 @@ fn prism_terminals_folders_are_untouched() {
     let t = tempfile::tempdir().unwrap();
     let d = tempfile::tempdir().unwrap();
     write_profile(a.path(), "PrismTerminalStable", &stable_profile_entries());
-    write_profile(
-        a.path(),
-        "PrismTerminal",
-        &[("prism.term.theme", "pt-default")],
-    );
+    write_profile(a.path(), "PrismTerminal", &[("prism.term.fontPct", "110")]);
     let before = tree(a.path());
     let prefs = open_store(d.path());
     run::run_once(&prefs, &paths(a.path(), t.path()), CEILING);
@@ -353,19 +334,17 @@ fn main_is_used_when_there_is_no_stable_profile() {
     let a = tempfile::tempdir().unwrap();
     let t = tempfile::tempdir().unwrap();
     let d = tempfile::tempdir().unwrap();
-    write_profile(
-        a.path(),
-        "PrismTerminal",
-        &[("prism.term.theme", "dracula")],
-    );
+    write_profile(a.path(), "PrismTerminal", &[("prism.term.fontPct", "110")]);
     let prefs = open_store(d.path());
     let r = run::run_once(&prefs, &paths(a.path(), t.path()), CEILING);
     assert_eq!(r.status, Status::Imported);
     assert_eq!(r.origin, Some(Origin::Main));
     prefs.flush();
     assert_eq!(
-        saved(d.path()).get("flare.term.theme").map(String::as_str),
-        Some("dracula")
+        saved(d.path())
+            .get("flare.term.fontPct")
+            .map(String::as_str),
+        Some("110")
     );
 }
 
@@ -384,8 +363,7 @@ fn a_garbage_local_storage_is_skipped_not_fatal_and_flare_starts_with_defaults()
     assert_eq!(prefs.get(DONE_KEY), None);
     prefs.flush();
     let store = LookStore::new(open_store(d.path()));
-    assert_eq!(store.theme_id(), HOST_DEFAULT_THEME);
-    let _ = store.look();
+    assert_eq!(store.look(), apply_look(&LookInput::default()));
 
     // A value no encoding reads is skipped and reported; the rest of the profile still imports.
     let b = tempfile::tempdir().unwrap();
@@ -396,7 +374,7 @@ fn a_garbage_local_storage_is_skipped_not_fatal_and_flare_starts_with_defaults()
         "PrismTerminalStable",
         &[
             (entry_key("prism.window.edges"), b"\x09junk".to_vec()),
-            (entry_key("prism.term.theme"), latin1("dracula")),
+            (entry_key("prism.term.fontPct"), latin1("130")),
         ],
     );
     let prefs = open_store(e.path());
@@ -407,8 +385,8 @@ fn a_garbage_local_storage_is_skipped_not_fatal_and_flare_starts_with_defaults()
     let on_disk = saved(e.path());
     assert!(!on_disk.contains_key("flare.window.edges"));
     assert_eq!(
-        on_disk.get("flare.term.theme").map(String::as_str),
-        Some("dracula")
+        on_disk.get("flare.term.fontPct").map(String::as_str),
+        Some("130")
     );
 }
 
@@ -419,7 +397,7 @@ fn the_import_leaves_flares_own_existing_choices() {
     let d = tempfile::tempdir().unwrap();
     write_profile(a.path(), "PrismTerminalStable", &stable_profile_entries());
     let prefs = open_store(d.path());
-    prefs.set("flare.term.theme", "nord");
+    prefs.set("flare.window.tabLayout", "horizontal");
     prefs.set("flare.window.edges", "solid");
     prefs.flush();
 
@@ -428,14 +406,17 @@ fn the_import_leaves_flares_own_existing_choices() {
     prefs.flush();
     let on_disk = saved(d.path());
     assert_eq!(
-        on_disk.get("flare.term.theme").map(String::as_str),
-        Some("nord")
+        on_disk.get("flare.window.tabLayout").map(String::as_str),
+        Some("horizontal")
     );
     assert_eq!(
         on_disk.get("flare.window.edges").map(String::as_str),
         Some("solid")
     );
-    assert!(r.already_set.contains(&"flare.term.theme".to_string()));
+    assert!(
+        r.already_set
+            .contains(&"flare.window.tabLayout".to_string())
+    );
     assert!(r.already_set.contains(&"flare.window.edges".to_string()));
     // Keys Flare did not hold are still written.
     assert_eq!(

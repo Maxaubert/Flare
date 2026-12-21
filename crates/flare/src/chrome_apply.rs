@@ -154,6 +154,8 @@ pub fn apply_chrome(app: &AppWindow, look: &AppliedLook) {
     // The conversation panels' diff inks are the theme's terminal green and red (stage 6).
     let pal = palette_of(&look.term);
     let ink = |c: Rgba| Color::from_argb_u8(255, c.r, c.g, c.b);
+    // The terminal's ground: the page behind the grid and the resume skeleton wear it (a picked one shows no seam).
+    theme.set_term_ground(ink(pal.bg));
     let diff = ConvoInk::get(app);
     diff.set_added(ink(pal.ansi[2]));
     diff.set_removed(ink(pal.ansi[1]));
@@ -204,6 +206,24 @@ pub fn apply_to_host(host: &mut GridHost, look: &AppliedLook) {
     host.set_look(grid_palette(look));
 }
 
+/// A preset's window colours (its ground, text and accent) as picks over Flare's look, for the tests that wear a
+/// light or another dark look since themes went (2026-12-21). `pt-default` is Flare's own look with nothing picked.
+#[cfg(test)]
+pub(crate) fn look_named(id: &str) -> AppliedLook {
+    use flare_theme::look::{ColourOverrides, LookInput, apply_look};
+    let p = flare_theme::preset::find_preset(id).unwrap_or_else(|| panic!("no preset {id}"));
+    let mut i = LookInput::default();
+    if id != flare_theme::preset::HOST_DEFAULT_THEME {
+        i.overrides = ColourOverrides {
+            background: Some(p.bg.to_string()),
+            text: Some(p.fg.to_string()),
+            accent: p.accent.map(str::to_string),
+            ..ColourOverrides::default()
+        };
+    }
+    apply_look(&i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,7 +233,6 @@ mod tests {
     use flare_render::glyph::FakeGlyphs;
     use flare_render::grid::Grid;
     use flare_theme::chrome::CHROME_COLOUR_TOKENS;
-    use flare_theme::edges::DEFAULT_WINDOW_EDGES;
     use flare_theme::look::{LookInput, apply_look};
     use flare_theme::preset::find_preset;
     use flare_theme::resolve::resolve_preset;
@@ -236,16 +255,7 @@ mod tests {
     }
 
     fn look_of(id: &str) -> AppliedLook {
-        apply_look(&LookInput {
-            theme_id: id,
-            custom: None,
-            draft: None,
-            background: None,
-            accent: None,
-            secondary: None,
-            surface: None,
-            edges: DEFAULT_WINDOW_EDGES,
-        })
+        crate::chrome_apply::look_named(id)
     }
 
     fn argb(c: Color) -> (u8, u8, u8, u8) {
@@ -341,24 +351,9 @@ mod tests {
         let theme = palette_of(&look.term);
         assert_eq!((p.fg, p.bg, p.ansi), (theme.fg, theme.bg, theme.ansi));
 
-        let custom = flare_theme::resolve::CustomPalette {
-            bg: "#171717".into(),
-            fg: "#dedacf".into(),
-            cursor: "#ff00aa".into(),
-            selection: None,
-            ansi: Default::default(),
-            accent: Some("#fe8f34".into()),
-        };
-        let own = apply_look(&LookInput {
-            theme_id: "custom",
-            custom: Some(&custom),
-            draft: None,
-            background: None,
-            accent: None,
-            secondary: None,
-            surface: None,
-            edges: DEFAULT_WINDOW_EDGES,
-        });
+        let mut picked = LookInput::default();
+        picked.overrides.cursor = Some("#ff00aa".into());
+        let own = apply_look(&picked);
         assert_eq!(
             grid_palette(&own).cursor,
             Rgba::from_hex("#ff00aa").expect("hex")
@@ -374,6 +369,32 @@ mod tests {
         assert_eq!(p.ansi[2], Palette::pt_default().ansi[2]);
         assert_eq!(p.ansi[2], Rgba::rgb(0xb1, 0xe9, 0x69));
         assert_eq!(p.ansi[1], Rgba::rgb(0xff, 0x61, 0x5a));
+    }
+
+    /// A picked Terminal background unlike the window Background: the page behind the grid wears the terminal's
+    /// ground, so a strip the grid does not cover (a frozen width) shows no seam of the window's ground.
+    #[test]
+    fn the_page_behind_the_grid_wears_a_picked_terminal_ground() {
+        let mut i = LookInput::default();
+        i.overrides.term_bg = Some("#203040".into());
+        let look = apply_look(&i);
+        for scale in [1.0_f32, 2.0] {
+            let h = Harness::new(scale, 1000, 640, || {
+                AppWindow::new().expect("the window builds")
+            });
+            apply_chrome(&h.comp, &look);
+            let theme = Theme::get(&h.comp);
+            assert_eq!(argb(theme.get_term_ground()), (255, 0x20, 0x30, 0x40));
+            assert_ne!(argb(theme.get_ground()), argb(theme.get_term_ground()));
+            h.comp.set_front_kind(0);
+            h.comp.set_grid_frozen_width(200.0);
+            let frame = h.render();
+            let px = frame.px(frame.w - (40.0 * scale) as u32, frame.h / 2);
+            assert!(
+                Frame::near(px, [0x20, 0x30, 0x40, 255], 2),
+                "scale {scale}: beside the grid {px:?}"
+            );
+        }
     }
 
     #[test]

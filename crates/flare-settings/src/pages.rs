@@ -79,7 +79,6 @@ pub const DEFAULT_PAGE: &str = "appearance";
 pub fn page_of_section(section_id: &str) -> Option<&'static str> {
     match section_id {
         "shell" | "text" | "help" => Some("terminal"),
-        "theme" => Some("appearance"),
         "marks" | "claude" | "colours" => Some("agents"),
         "dictation" | "listening" | "while" | "models" | "gpu" | "anywhere" => Some("dictation"),
         "diagnostics" => Some("diagnostics"),
@@ -139,7 +138,7 @@ mod tests {
             );
         }
         assert_eq!(page_of_section("shell"), Some("terminal"));
-        assert_eq!(page_of_section("theme"), Some("appearance"));
+        assert_eq!(page_of_section("theme"), None);
         assert_eq!(page_of_section("colours"), Some("agents"));
         assert_eq!(page_of_section("gpu"), Some("dictation"));
         assert_eq!(page_of_section("diagnostics"), Some("diagnostics"));

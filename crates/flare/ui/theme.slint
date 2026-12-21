@@ -41,6 +41,9 @@ export global Theme {
 
     // Task 22: the rest of the 31 chrome tokens, settable from the theme (pt-default values).
     in property <color> ground-solid: #171717; // --p-bg-solid
+    // The terminal's own ground (opaque): the window Background unless a Terminal background is picked. The page behind
+    // the grid and the resume skeleton wear it, so a picked terminal ground shows no seam of the window's.
+    in property <color> term-ground: #171717;
     in property <color> side: #171717;         // --p-side
     in property <color> title: #171717;        // --p-title
     in property <color> line: #ffffff17;       // --p-line

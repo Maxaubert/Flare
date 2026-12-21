@@ -16,7 +16,7 @@ use flare_settings::layout::{
     rail_layout, rail_width,
 };
 use flare_settings::look::LookStore;
-use flare_settings::page::{DiagInfo, PageEnv, PageModel, ThemeColours, build_page};
+use flare_settings::page::{DiagInfo, PageEnv, PageModel, build_page};
 use flare_settings::pages::PAGES;
 use flare_settings::verb::VerbState;
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -73,12 +73,6 @@ pub(super) fn build(page: &str, prefs: &PrefStore, look: &LookStore) -> PageMode
         diag_marked: false,
         nvidia: false,
         dictation_wired: true,
-        theme_colours: ThemeColours {
-            accent: "#fe8f34".into(),
-            background: "#101010".into(),
-            secondary: "#181818".into(),
-            surface: "#181818".into(),
-        },
         agent_colours: ["#111111".into(), "#222222".into(), "#333333".into()],
         face_of: &face,
         mods: None,

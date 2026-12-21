@@ -45,8 +45,8 @@ pub struct PickerCtx<'a> {
     pub window: (f64, f64),
     /// The device scale, so the popover lands on the pixel grid.
     pub scale: f64,
-    /// `(row or well key, in the theme editor)` to what it holds now.
-    pub lookup: &'a dyn Fn(&str, bool) -> Option<RowColour>,
+    /// A colour row's id to what it holds now.
+    pub lookup: &'a dyn Fn(&str) -> Option<RowColour>,
     /// The value of `FLARE_E2E_PICK_COLOUR` (None unless the e2e flag is on).
     pub seam: Option<String>,
     pub post: &'a Post,
@@ -54,7 +54,6 @@ pub struct PickerCtx<'a> {
 
 pub struct PickerSession {
     row: String,
-    in_editor: bool,
     picker: Picker,
     /// The row's STORED state at the first opening (`None`: it followed the theme).
     before: Option<String>,
@@ -68,7 +67,6 @@ pub struct PickerSession {
 /// A picker left open by a tab switch.
 struct Kept {
     row: String,
-    in_editor: bool,
     before: Option<String>,
     anchor: Rect,
     opened: String,
@@ -159,11 +157,9 @@ impl PickerCtl {
         self.session.is_some()
     }
 
-    /// Whether the picker is open on this row or well.
-    pub fn is_open_for(&self, row: &str, in_editor: bool) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|s| s.row == row && s.in_editor == in_editor)
+    /// Whether the picker is open on this row.
+    pub fn is_open_for(&self, row: &str) -> bool {
+        self.session.as_ref().is_some_and(|s| s.row == row)
     }
 
     /// A write is queued: the 16 ms frame timer must run.
@@ -180,29 +176,21 @@ impl PickerCtl {
         let Some(s) = &self.session else {
             return;
         };
-        self.out.push(if s.in_editor {
-            Event::EditorSet {
-                key: s.row.clone(),
-                value: Some(stored),
-            }
-        } else {
-            Event::ColourCommit {
-                row: s.row.clone(),
-                stored,
-            }
+        self.out.push(Event::ColourCommit {
+            row: s.row.clone(),
+            stored,
         });
     }
 
     fn start(
         &mut self,
         row: &str,
-        in_editor: bool,
         anchor: Rect,
         ctx: &PickerCtx,
         before: Option<Option<String>>,
         opened: Option<&str>,
     ) {
-        let Some(info) = (ctx.lookup)(row, in_editor) else {
+        let Some(info) = (ctx.lookup)(row) else {
             return;
         };
         let (opened, now) = match opened {
@@ -219,7 +207,6 @@ impl PickerCtl {
         let pos = place_popover_at(anchor, (POPOVER_W, h), ctx.window, ctx.scale);
         self.session = Some(PickerSession {
             row: row.to_string(),
-            in_editor,
             picker,
             before: before.unwrap_or(info.stored),
             anchor,
@@ -232,19 +219,19 @@ impl PickerCtl {
 
     /// The swatch was pressed: toggles. A second press closes and forgets the kept picker; any
     /// other open picker closes first and keeps its colour.
-    pub fn open(&mut self, row: &str, in_editor: bool, anchor: Rect, ctx: &PickerCtx) {
-        if self.is_open_for(row, in_editor) {
+    pub fn open(&mut self, row: &str, anchor: Rect, ctx: &PickerCtx) {
+        if self.is_open_for(row) {
             self.close_keep();
             return;
         }
         self.close_keep();
-        self.start(row, in_editor, anchor, ctx, None, None);
+        self.start(row, anchor, ctx, None, None);
     }
 
     /// The open picker's swatch moved (the format toggle widens the code fields): the popover is
     /// placed again against the swatch's new box. Anything but the open picker's own swatch is ignored.
-    pub fn reanchor(&mut self, row: &str, in_editor: bool, anchor: Rect, ctx: &PickerCtx) {
-        if !self.is_open_for(row, in_editor) {
+    pub fn reanchor(&mut self, row: &str, anchor: Rect, ctx: &PickerCtx) {
+        if !self.is_open_for(row) {
             return;
         }
         if let Some(s) = self.session.as_mut() {
@@ -355,16 +342,9 @@ impl PickerCtl {
         self.kept.forget();
         self.kept_session = None;
         if let (Closed::Reverted, Some(_)) = s.picker.cancel() {
-            self.out.push(if s.in_editor {
-                Event::EditorSet {
-                    key: s.row.clone(),
-                    value: s.before.clone(),
-                }
-            } else {
-                Event::ColourRevert {
-                    row: s.row.clone(),
-                    to: s.before.clone(),
-                }
+            self.out.push(Event::ColourRevert {
+                row: s.row.clone(),
+                to: s.before.clone(),
             });
         }
         true
@@ -379,12 +359,11 @@ impl PickerCtl {
         let Some(s2) = self.session.take() else {
             return;
         };
-        let key = picker_key(s2.in_editor, &s2.label);
+        let key = picker_key(&s2.label);
         let opened = s2.picker.opened().to_string();
         self.kept.keep(&key, &opened);
         self.kept_session = Some(Kept {
             row: s2.row,
-            in_editor: s2.in_editor,
             before: s2.before,
             anchor: s2.anchor,
             opened,
@@ -397,17 +376,16 @@ impl PickerCtl {
         let Some(k) = self.kept_session.take() else {
             return;
         };
-        let Some(info) = (ctx.lookup)(&k.row, k.in_editor) else {
+        let Some(info) = (ctx.lookup)(&k.row) else {
             self.kept.forget();
             return;
         };
-        let key = picker_key(k.in_editor, &info.label);
+        let key = picker_key(&info.label);
         if self.kept.recall(&key).is_none() {
             return;
         }
         self.start(
             &k.row,
-            k.in_editor,
             k.anchor,
             ctx,
             Some(k.before.clone()),
@@ -465,7 +443,7 @@ impl PickerCtl {
         let Some(mut field) = draft else {
             return false;
         };
-        let Some(info) = (ctx.lookup)(row, false) else {
+        let Some(info) = (ctx.lookup)(row) else {
             return true;
         };
         if let Some(stored) = field.commit(&info.value, &info.range) {
@@ -622,7 +600,7 @@ mod tests {
     impl Fx {
         fn with<R>(&mut self, f: impl FnOnce(&mut PickerCtl, &PickerCtx) -> R) -> R {
             let world = Rc::clone(&self.world);
-            let lookup = move |id: &str, _ed: bool| -> Option<RowColour> {
+            let lookup = move |id: &str| -> Option<RowColour> {
                 let r = world.rows.borrow();
                 let (label, value, stored) = r.get(id)?.clone();
                 Some(RowColour {
@@ -648,7 +626,6 @@ mod tests {
             self.with(|c, ctx| {
                 c.open(
                     row,
-                    false,
                     Rect {
                         x: 300.0,
                         y: 100.0,
@@ -936,8 +913,8 @@ mod tests {
             matches!(ev.as_slice(), [Event::ColourCommit { row, .. }] if row == "window-secondary"),
             "the first keeps its colour: {ev:?}"
         );
-        assert!(f.ctl.is_open_for("window-accent", false));
-        assert!(!f.ctl.is_open_for("window-secondary", false));
+        assert!(f.ctl.is_open_for("window-accent"));
+        assert!(!f.ctl.is_open_for("window-secondary"));
     }
 
     #[test]
@@ -950,9 +927,9 @@ mod tests {
             w: 36.0,
             h: 24.0,
         };
-        f.with(|c, ctx| c.open("window-secondary", false, at(200.0), ctx));
+        f.with(|c, ctx| c.open("window-secondary", at(200.0), ctx));
         let first = f.ctl.position().unwrap();
-        f.with(|c, ctx| c.reanchor("window-secondary", false, at(296.0), ctx));
+        f.with(|c, ctx| c.reanchor("window-secondary", at(296.0), ctx));
         let moved = f.ctl.position().unwrap();
         assert!(f.ctl.is_open(), "moving the swatch keeps the picker open");
         assert!(
@@ -960,7 +937,7 @@ mod tests {
             "{first:?} to {moved:?}"
         );
         // Another row's swatch moving is not this picker's business.
-        f.with(|c, ctx| c.reanchor("window-accent", false, at(500.0), ctx));
+        f.with(|c, ctx| c.reanchor("window-accent", at(500.0), ctx));
         assert_eq!(f.ctl.position().unwrap(), moved);
     }
 
@@ -972,7 +949,6 @@ mod tests {
             f.with(|c, ctx| {
                 c.open(
                     "window-secondary",
-                    false,
                     Rect {
                         x,
                         y,

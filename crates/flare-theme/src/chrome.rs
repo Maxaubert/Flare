@@ -134,6 +134,27 @@ fn hold_surface(pick: &str, inks: &[&str], floor: f64, toward: &str, away: &str)
     c
 }
 
+/// The window colours a person picks over the base beside accent, secondary and surface (2026-12-21). Each `None`
+/// (or an empty string, or junk) derives the token as before, so with no pick every token is byte for byte the same.
+/// A pick is worn exactly as picked: it is never lifted for contrast (a person may pick text that does not read;
+/// Reset is the way back). An alpha on a pick is dropped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChromeOverrides<'a> {
+    /// The text: replaces the raw foreground, so every ink derived from it follows.
+    pub text: Option<&'a str>,
+    /// The dim text: replaces `--p-dim`; `--p-dim2`, `--p-side-dim` and (dark) `--p-icon` follow it.
+    pub dim: Option<&'a str>,
+    /// The lines: replaces the ink of `--p-line` and `--p-divider`; the Edges setting keeps their alpha.
+    pub line: Option<&'a str>,
+}
+
+/// A pick as an opaque `#rrggbb`, or None for no pick (unset, empty or junk).
+fn picked(c: Option<&str>) -> Option<String> {
+    let c = c.map(str::trim).filter(|c| !c.is_empty())?;
+    let n = normalize_color(c, "");
+    (!n.is_empty()).then_some(n)
+}
+
 /// A percentage of the mode's ink as the two hex digits of an alpha (PT `pctHex`).
 fn pct_hex(pct: f64) -> String {
     alpha_hex(clamp(pct, 0.0, 100.0) / 100.0)
@@ -160,6 +181,7 @@ pub fn chrome_tokens(
         chosen_accent,
         chosen_secondary,
         None,
+        &ChromeOverrides::default(),
     )
 }
 
@@ -168,7 +190,8 @@ pub fn chrome_tokens(
 /// and then every token is exactly [`chrome_tokens`]'s. A pick is opaque (its alpha is dropped) and is kept when the
 /// text, the soft and dim inks read on it at their floors, else it is only moved by lightness as far as those floors
 /// (the way a chosen accent is held). The settings control fill (`--p-control`) and, on a dark theme, the chosen
-/// segment (`--p-pressed`) follow it as the same steps off it that they take off the ground.
+/// segment (`--p-pressed`) follow it as the same steps off it that they take off the ground. `over` carries the
+/// Text, Dim text and Lines picks ([`ChromeOverrides`]); its default changes nothing.
 pub fn chrome_tokens_with_surface(
     theme: &TermTheme,
     wanted_accent: Option<&str>,
@@ -176,11 +199,17 @@ pub fn chrome_tokens_with_surface(
     chosen_accent: Option<&str>,
     chosen_secondary: Option<&str>,
     chosen_surface: Option<&str>,
+    over: &ChromeOverrides,
 ) -> ChromeTokens {
+    let text_pick = picked(over.text);
+    let dim_pick = picked(over.dim);
+    let line_pick = picked(over.line);
     // Flattened before any maths: a theme may publish rgba() or #rrggbbaa, which is fine to paint and
     // wrong to measure.
     let bg = normalize_color(&theme.background, FALLBACK_BG);
-    let raw_fg = normalize_color(&theme.foreground, FALLBACK_FG);
+    let raw_fg = text_pick
+        .clone()
+        .unwrap_or_else(|| normalize_color(&theme.foreground, FALLBACK_FG));
     // Measured, never read off a name.
     let mode = if luminance(&bg) > LIGHT_GROUND {
         Mode::Light
@@ -204,7 +233,12 @@ pub fn chrome_tokens_with_surface(
         let d = ensure_contrast(&b, if light { &control_fill } else { &bg }, floor);
         ensure_contrast(&d, &bg, floor)
     };
-    let fg = floor_on(&raw_fg, TEXT_FLOOR);
+    // A picked text is worn as picked; the theme's is held to the body floor.
+    let fg = if text_pick.is_some() {
+        raw_fg.clone()
+    } else {
+        floor_on(&raw_fg, TEXT_FLOOR)
+    };
     // The theme's own blue first, its cursor second, the indigo last; the first that is visible wins.
     let candidates: Vec<String> = [
         wanted_accent,
@@ -305,15 +339,19 @@ pub fn chrome_tokens_with_surface(
         ensure_contrast(&ensure_contrast(c, &side_solid, floor), &pill, floor)
     };
     let side_text = side_held(&fg, SIDE_TEXT_FLOOR);
-    let side_dim = side_held(
-        &mix_hex(&fg, &side_solid, if light { 0.42 } else { 0.55 }),
-        TEXT_FLOOR,
-    );
-    // On a light theme the quiet inks sit nearer the text.
-    let dim = if light {
-        floor_on(&mix_hex(&fg, &bg, 0.28), TEXT_FLOOR)
-    } else {
-        floor_on(&mix_hex(&fg, &bg, 0.38), QUIET_FLOOR)
+    // A picked dim is the sidebar's dim too, held to read there like the derived one.
+    let side_dim = match &dim_pick {
+        Some(d) => side_held(d, TEXT_FLOOR),
+        None => side_held(
+            &mix_hex(&fg, &side_solid, if light { 0.42 } else { 0.55 }),
+            TEXT_FLOOR,
+        ),
+    };
+    // On a light theme the quiet inks sit nearer the text. A picked dim is worn as picked.
+    let dim = match &dim_pick {
+        Some(d) => d.clone(),
+        None if light => floor_on(&mix_hex(&fg, &bg, 0.28), TEXT_FLOOR),
+        None => floor_on(&mix_hex(&fg, &bg, 0.38), QUIET_FLOOR),
     };
     let icon = if light {
         floor_on(&mix_hex(&fg, &bg, 0.18), TEXT_FLOOR)
@@ -324,6 +362,8 @@ pub fn chrome_tokens_with_surface(
     let stage = mix_hex(&bg, &fg, if light { 0.16 } else { 0.13 });
     // Hover, divider and line are the mode's ink at a low alpha.
     let ink = if light { "#000000" } else { "#ffffff" };
+    // The lines' ink: the picked Lines colour, else the mode's ink. Hover keeps the mode's ink.
+    let line_ink = line_pick.as_deref().unwrap_or(ink);
     let ea = edge_alpha(edges);
     let (divider_pct, line_pct) = if light {
         (ea.divider.light, ea.line.light)
@@ -332,10 +372,13 @@ pub fn chrome_tokens_with_surface(
     };
     // The window is ONE sheet: the title bar, the tab strip and the ground are the same colour.
     let sheet = bg.clone();
-    let dim2 = if light {
-        floor_on(&mix_hex(&fg, &bg, 0.42), TEXT_FLOOR)
-    } else {
-        floor_on(&mix_hex(&fg, &bg, 0.55), QUIET_FLOOR)
+    // The quieter dim: the same step further toward the ground, from the picked dim when there is one (the
+    // derived dims sit at 38 and 55 percent dark, 28 and 42 light, so the step from dim to dim2 is about 27 and 19).
+    let dim2 = match &dim_pick {
+        Some(d) if light => floor_on(&mix_hex(d, &bg, 0.19), TEXT_FLOOR),
+        Some(d) => floor_on(&mix_hex(d, &bg, 0.27), QUIET_FLOOR),
+        None if light => floor_on(&mix_hex(&fg, &bg, 0.42), TEXT_FLOOR),
+        None => floor_on(&mix_hex(&fg, &bg, 0.55), QUIET_FLOOR),
     };
     let text_soft = floor_on(&mix_hex(&fg, &bg, 0.14), TEXT_FLOOR);
     let knob = switch_knob(&composite(&sel_bg, &bg), !light).to_string();
@@ -387,19 +430,38 @@ pub fn chrome_tokens_with_surface(
             // Kept when every ink drawn on a card reads on it, else moved by lightness only as far as that.
             // Away from the text: darker on a dark theme, lighter on a light one.
             let away = if light { "#ffffff" } else { "#000000" };
-            let body = hold_surface(
-                pick,
-                &[&fg, &text_soft, &side_text, &side_dim, &accent_ink],
+            // A picked text or dim is worn as picked, so the surface is not held for it: it may never read, and the
+            // hold would then run the surface all the way to black or white.
+            let mut body_inks: Vec<&str> = vec![&text_soft, &side_text, &side_dim, &accent_ink];
+            if text_pick.is_none() {
+                body_inks.insert(0, &fg);
+            }
+            let body = hold_surface(pick, &body_inks, TEXT_FLOOR, &fg, away);
+            let quiet_floor = if light { TEXT_FLOOR } else { QUIET_FLOOR };
+            let quiet_inks: Vec<&str> = if dim_pick.is_none() {
+                vec![&dim, &dim2, &icon]
+            } else if light {
+                vec![&dim2, &icon]
+            } else {
+                vec![&dim2]
+            };
+            let s = hold_surface(&body, &quiet_inks, quiet_floor, &fg, away);
+            let s = hold_surface(&s, &[&accent_hi, &track_held], QUIET_FLOOR, &fg, away);
+            // The form control: the same step off the surface it takes off the ground, held for the text (a picked
+            // text is not held for).
+            let step = if light { 0.09 - 0.036 } else { 0.0 };
+            let control_inks: Vec<&str> = if text_pick.is_none() {
+                vec![&fg]
+            } else {
+                Vec::new()
+            };
+            control = hold_surface(
+                &mix_hex(&s, &fg, step),
+                &control_inks,
                 TEXT_FLOOR,
                 &fg,
                 away,
             );
-            let quiet_floor = if light { TEXT_FLOOR } else { QUIET_FLOOR };
-            let s = hold_surface(&body, &[&dim, &dim2, &icon], quiet_floor, &fg, away);
-            let s = hold_surface(&s, &[&accent_hi, &track_held], QUIET_FLOOR, &fg, away);
-            // The form control: the same step off the surface it takes off the ground, held for the text.
-            let step = if light { 0.09 - 0.036 } else { 0.0 };
-            control = hold_surface(&mix_hex(&s, &fg, step), &[&fg], TEXT_FLOOR, &fg, away);
             if !light {
                 pressed = mix_hex(&control, &fg, 0.16);
                 pressed_held = ensure_contrast(&pressed_ink, &pressed, TEXT_FLOOR);
@@ -457,8 +519,8 @@ pub fn chrome_tokens_with_surface(
         "--p-hover-hi",
         format!("{ink}{}", pct_hex(if light { 12.0 } else { 11.0 })),
     );
-    put("--p-divider", format!("{ink}{}", pct_hex(divider_pct)));
-    put("--p-line", format!("{ink}{}", pct_hex(line_pct)));
+    put("--p-divider", format!("{line_ink}{}", pct_hex(divider_pct)));
+    put("--p-line", format!("{line_ink}{}", pct_hex(line_pct)));
     put("--p-preview", stage.clone());
     put("--p-control", control);
     put(
@@ -1149,7 +1211,15 @@ mod tests {
     }
 
     fn surfaced(p: &Preset, surface: Option<&str>) -> ChromeTokens {
-        chrome_tokens_with_surface(&resolve_preset(p), p.accent, HAIR, None, None, surface)
+        chrome_tokens_with_surface(
+            &resolve_preset(p),
+            p.accent,
+            HAIR,
+            None,
+            None,
+            surface,
+            &ChromeOverrides::default(),
+        )
     }
 
     #[test]

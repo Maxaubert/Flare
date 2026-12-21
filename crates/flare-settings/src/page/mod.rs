@@ -70,10 +70,6 @@ pub enum Control {
         range: AlphaRange,
         alpha_disabled: bool,
     },
-    Save {
-        dirty: bool,
-        title: String,
-    },
     /// The dictation key: the binding's text, or the prompt while the key is being captured.
     Key {
         text: String,
@@ -176,6 +172,9 @@ pub enum BlockModel {
     /// The Accounts page's table (rules 1533 to 1541): its heading row and one account.
     AccountHead,
     Account(accounts::AccountRow),
+    /// The terminal preview under the Terminal colours card (rule 1808): its tabs and sample lines, drawn in the
+    /// terminal colours in force at one fixed height.
+    TermPreview,
 }
 
 /// One line of a tick list (rule 1532): a tick box and its words, and at the right a sample of what it shows. `off`
@@ -193,11 +192,12 @@ pub struct TickRow {
     pub head: String,
 }
 
-/// The Save changes action in a section heading (Mark colours).
+/// A labelled action at the right of a section heading: each Colours card's Reset all (rule 1807). `on` is false while
+/// it would change nothing (it is drawn faint and takes no press then).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeadingAction {
-    pub dirty: bool,
-    pub title: String,
+    pub label: String,
+    pub on: bool,
 }
 
 /// One section: heading, optional tag, optional heading action, its blocks.
@@ -225,16 +225,6 @@ pub struct DiagInfo {
     pub dir: String,
 }
 
-/// What the theme in force gives the window (the swatch while nothing is picked).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ThemeColours {
-    pub accent: String,
-    pub background: String,
-    pub secondary: String,
-    /// The theme's own raised surface, flat (`flare_theme::chrome::own_surface`).
-    pub surface: String,
-}
-
 /// Everything a page is built from. Pages read it and change nothing.
 pub struct PageEnv<'a> {
     pub prefs: &'a PrefStore,
@@ -249,7 +239,6 @@ pub struct PageEnv<'a> {
     pub diag_marked: bool,
     pub nvidia: bool,
     pub dictation_wired: bool,
-    pub theme_colours: ThemeColours,
     /// Working, finished and question: the agent colours in force.
     pub agent_colours: [String; 3],
     /// Font id to the first installed family of its stack.
@@ -454,12 +443,6 @@ pub(crate) mod test_env {
             diag_marked,
             nvidia: false,
             dictation_wired: false,
-            theme_colours: ThemeColours {
-                accent: String::new(),
-                background: String::new(),
-                secondary: String::new(),
-                surface: String::new(),
-            },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: None,
@@ -490,12 +473,6 @@ pub(crate) mod test_env {
             diag_marked: false,
             nvidia: false,
             dictation_wired: false,
-            theme_colours: ThemeColours {
-                accent: String::new(),
-                background: String::new(),
-                secondary: String::new(),
-                surface: String::new(),
-            },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: Some(&info),
@@ -529,12 +506,6 @@ pub(crate) mod test_env {
             diag_marked: false,
             nvidia: false,
             dictation_wired: false,
-            theme_colours: ThemeColours {
-                accent: String::new(),
-                background: String::new(),
-                secondary: String::new(),
-                surface: String::new(),
-            },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             temp_helper: None,
@@ -568,12 +539,6 @@ pub(crate) mod test_env {
             diag_marked: false,
             nvidia: false,
             dictation_wired: false,
-            theme_colours: ThemeColours {
-                accent: String::new(),
-                background: String::new(),
-                secondary: String::new(),
-                surface: String::new(),
-            },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: None,

@@ -423,18 +423,14 @@ mod tests {
         profile(
             a.path(),
             "PrismTerminalStable",
-            &[("prism.term.theme", "dracula")],
+            &[("prism.term.fontPct", "130")],
         );
-        profile(
-            a.path(),
-            "PrismTerminal",
-            &[("prism.term.theme", "pt-default")],
-        );
+        profile(a.path(), "PrismTerminal", &[("prism.term.fontPct", "110")]);
         let prefs = PrefStore::memory();
         let r = run_once(&prefs, &paths(a.path(), t.path()), CEILING);
         assert_eq!(r.status, Status::Imported);
         assert_eq!(r.origin, Some(Origin::Stable));
-        assert_eq!(prefs.get("flare.term.theme").as_deref(), Some("dracula"));
+        assert_eq!(prefs.get("flare.term.fontPct").as_deref(), Some("130"));
     }
 
     #[test]
@@ -442,16 +438,12 @@ mod tests {
         let a = tempfile::tempdir().unwrap();
         let t = tempfile::tempdir().unwrap();
         profile(a.path(), "PrismTerminalStable", &[("unrelated", "x")]);
-        profile(
-            a.path(),
-            "PrismTerminal",
-            &[("prism.term.theme", "dracula")],
-        );
+        profile(a.path(), "PrismTerminal", &[("prism.term.fontPct", "130")]);
         let prefs = PrefStore::memory();
         let r = run_once(&prefs, &paths(a.path(), t.path()), CEILING);
         assert_eq!(r.status, Status::Imported);
         assert_eq!(r.origin, Some(Origin::Main));
-        assert_eq!(prefs.get("flare.term.theme").as_deref(), Some("dracula"));
+        assert_eq!(prefs.get("flare.term.fontPct").as_deref(), Some("130"));
     }
 
     #[test]
@@ -459,16 +451,12 @@ mod tests {
         let a = tempfile::tempdir().unwrap();
         let t = tempfile::tempdir().unwrap();
         torn(a.path(), "PrismTerminalStable");
-        profile(
-            a.path(),
-            "PrismTerminal",
-            &[("prism.term.theme", "dracula")],
-        );
+        profile(a.path(), "PrismTerminal", &[("prism.term.fontPct", "130")]);
         let prefs = PrefStore::memory();
         let r = run_once(&prefs, &paths(a.path(), t.path()), CEILING);
         assert_eq!(r.status, Status::Retry);
         assert!(r.written.is_empty());
-        assert_eq!(prefs.get("flare.term.theme"), None);
+        assert_eq!(prefs.get("flare.term.fontPct"), None);
         assert_eq!(prefs.get(ATTEMPTS_KEY).as_deref(), Some("1"));
         assert_eq!(prefs.get(DONE_KEY), None);
     }
@@ -519,7 +507,7 @@ mod tests {
         profile(
             a.path(),
             "PrismTerminalStable",
-            &[("prism.term.theme", "dracula")],
+            &[("prism.term.fontPct", "130")],
         );
         let prefs = PrefStore::memory();
         assert!(should_run(&prefs));
@@ -528,11 +516,11 @@ mod tests {
             Status::Imported
         );
         assert!(!should_run(&prefs));
-        prefs.set("flare.term.theme", "nord");
+        prefs.set("flare.term.fontPct", "90");
         let again = run_once(&prefs, &paths(a.path(), t.path()), CEILING);
         assert_eq!(again.status, Status::AlreadyDone);
         assert!(again.written.is_empty());
-        assert_eq!(prefs.get("flare.term.theme").as_deref(), Some("nord"));
+        assert_eq!(prefs.get("flare.term.fontPct").as_deref(), Some("90"));
     }
 
     #[test]
@@ -552,13 +540,13 @@ mod tests {
         profile(
             a.path(),
             "PrismTerminalStable",
-            &[("prism.term.theme", "dracula")],
+            &[("prism.term.fontPct", "130")],
         );
         let prefs = PrefStore::memory();
-        prefs.set("flare.term.theme", "nord");
+        prefs.set("flare.term.fontPct", "90");
         let r = run_once(&prefs, &paths(a.path(), t.path()), CEILING);
-        assert_eq!(prefs.get("flare.term.theme").as_deref(), Some("nord"));
-        assert!(r.already_set.contains(&"flare.term.theme".to_string()));
+        assert_eq!(prefs.get("flare.term.fontPct").as_deref(), Some("90"));
+        assert!(r.already_set.contains(&"flare.term.fontPct".to_string()));
     }
 
     #[test]
@@ -570,7 +558,7 @@ mod tests {
             a.path(),
             "PrismTerminalStable",
             &[
-                ("prism.term.theme", "dracula"),
+                ("prism.term.fontPct", "130"),
                 ("prism.term.acrylic", "1"),
                 ("prism.term.opacity", "60"),
                 ("prism.term.seeThrough", "40"),
@@ -578,7 +566,7 @@ mod tests {
         );
         let prefs = PrefStore::memory();
         run_once(&prefs, &paths(a.path(), t.path()), CEILING);
-        assert_eq!(prefs.get("flare.term.theme").as_deref(), Some("dracula"));
+        assert_eq!(prefs.get("flare.term.fontPct").as_deref(), Some("130"));
         let dump = prefs.get(DONE_KEY).unwrap();
         assert!(!dump.contains("opacity") && !dump.contains("acrylic"));
         for key in [
@@ -660,13 +648,9 @@ mod tests {
         profile(
             a.path(),
             "PrismTerminalStable",
-            &[("prism.term.theme", "dracula")],
+            &[("prism.term.fontPct", "130")],
         );
-        profile(
-            a.path(),
-            "PrismTerminal",
-            &[("prism.term.theme", "pt-default")],
-        );
+        profile(a.path(), "PrismTerminal", &[("prism.term.fontPct", "110")]);
         let before = tree(a.path());
         let prefs = PrefStore::memory();
         run_once(&prefs, &paths(a.path(), t.path()), CEILING);
@@ -680,7 +664,7 @@ mod tests {
         profile(
             a.path(),
             "PrismTerminalStable",
-            &[("prism.term.theme", "dracula")],
+            &[("prism.term.fontPct", "130")],
         );
         let prefs = PrefStore::memory();
         run_once(&prefs, &paths(a.path(), t.path()), CEILING);
@@ -713,7 +697,7 @@ mod tests {
             a.path(),
             "PrismTerminalStable",
             &[
-                ("prism.term.theme", "dracula"),
+                ("prism.term.fontPct", "130"),
                 ("prism.window.edges", "SECRETdiagonal"),
             ],
         );
@@ -918,7 +902,7 @@ mod tests {
         profile(
             a.path(),
             "PrismTerminalStable",
-            &[("prism.term.theme", "dracula")],
+            &[("prism.term.fontPct", "130")],
         );
         let prefs = PrefStore::memory();
         // A roomy budget: on a loaded CI runner even a one-key profile once took over 1500 ms and came back

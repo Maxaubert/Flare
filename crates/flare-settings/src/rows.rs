@@ -54,7 +54,7 @@ pub struct RowDef {
 }
 
 /// The rows of the terminal list, in PT's order.
-pub const TERMINAL_OPTIONS: [RowDef; 10] = [
+pub const TERMINAL_OPTIONS: [RowDef; 9] = [
     RowDef {
         id: "term-shell",
         label: "Default shell",
@@ -134,23 +134,6 @@ pub const TERMINAL_OPTIONS: [RowDef; 10] = [
         only_nvidia: false,
     },
     RowDef {
-        id: "term-theme",
-        label: "Theme",
-        sub: "The base look of the window and terminal.",
-        section: "theme",
-        page: "appearance",
-        icon: "brush",
-        // The themes the menu leaves out are still found here (rule 1751), and the two renamed ones by their old names.
-        keywords: "terminal colors palette scheme dark light preset custom pt default catppuccin mocha \
-            indigo volt umber fawn rosewood blossom moss sage phosphor amber marine retro campbell ocean garnet plum \
-            lavender sky peach butter mint solarized dark gruvbox tokyo night catppuccin latte monokai kanagawa cobalt \
-            synthwave horizon nord dracula",
-        keys: &["flare.term.theme", "flare.term.custom"],
-        kind: RowKind::Theme,
-        source: Source::Terminal,
-        only_nvidia: false,
-    },
-    RowDef {
         id: "agent-color",
         label: "Agent working colour",
         sub: "Follows the accent.",
@@ -166,7 +149,7 @@ pub const TERMINAL_OPTIONS: [RowDef; 10] = [
     RowDef {
         id: "agent-done-color",
         label: "Agent finished colour",
-        sub: "Follows the theme green.",
+        sub: "Follows the terminal green.",
         section: "colours",
         page: "agents",
         icon: "done",
@@ -179,7 +162,7 @@ pub const TERMINAL_OPTIONS: [RowDef; 10] = [
     RowDef {
         id: "agent-question-color",
         label: "Agent question colour",
-        sub: "Follows the theme.",
+        sub: "Follows the terminal colours.",
         section: "colours",
         page: "agents",
         icon: "ask",
@@ -397,7 +380,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 34] = [
+pub const APP_OPTIONS: [RowDef; 46] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -475,14 +458,16 @@ pub const APP_OPTIONS: [RowDef; 34] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // The Colours section (2026-12-21: no themes): Window colours, then Terminal colours. Each row is a menu of Flare,
+    // named colours and Custom; a pick saves at once.
     RowDef {
         id: "window-background",
-        label: "Background colour",
-        sub: "Behind the text in the window and terminal.",
-        section: "theme",
+        label: "Background",
+        sub: "Behind everything.",
+        section: "window-colours",
         page: "appearance",
         icon: "viewer",
-        keywords: "ground backdrop color transparent alpha opacity neutral deeper lighter warm rose plum navy teal moss tint",
+        keywords: "ground backdrop color colour window charcoal graphite black ink slate navy ocean teal pine moss olive brown wine rose plum indigo paper light white theme scheme palette",
         keys: &["flare.window.background"],
         kind: RowKind::Colour,
         source: Source::App,
@@ -490,54 +475,209 @@ pub const APP_OPTIONS: [RowDef; 34] = [
     },
     RowDef {
         id: "window-secondary",
-        label: "Secondary colour",
-        sub: "The sidebar and title bar beside the terminal.",
-        section: "theme",
+        label: "Sidebar",
+        sub: "The left side and panels.",
+        section: "window-colours",
         page: "appearance",
         icon: "sidebar",
-        keywords: "sidebar title bar panel surface chrome secondary color vertical tabs deeper lighter accent tint",
+        keywords: "sidebar title bar panel panels secondary color colour vertical tabs deeper lighter tint theme scheme palette",
         keys: &["flare.window.secondary"],
         kind: RowKind::Colour,
         source: Source::App,
         only_nvidia: false,
     },
     RowDef {
+        id: "window-surface",
+        label: "Cards",
+        sub: "Cards and menus.",
+        section: "window-colours",
+        page: "appearance",
+        icon: "cards",
+        keywords: "surface card cards menu menus raised tab tabs quick view color colour deeper lighter tint theme scheme palette",
+        keys: &["flare.window.surface"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
         id: "window-accent",
-        label: "Accent colour",
-        sub: "Highlights the active tab and your selection.",
-        section: "theme",
+        label: "Accent",
+        sub: "Buttons and the selected tab.",
+        section: "window-colours",
         page: "appearance",
         icon: "accent",
-        keywords: "highlight color selection ember amber red rose plum indigo blue teal green grey gray",
+        keywords: "highlight color colour selection buttons marks amber gold lime green mint teal cyan sky blue indigo violet plum magenta pink rose red coral sand grey gray theme scheme palette",
         keys: &["flare.window.accent"],
         kind: RowKind::Colour,
         source: Source::App,
         only_nvidia: false,
     },
     RowDef {
-        id: "window-surface",
-        label: "Surface colour",
-        sub: "Paints tab cards and settings cards.",
-        section: "theme",
+        id: "window-text",
+        label: "Text",
+        sub: "Labels and titles.",
+        section: "window-colours",
         page: "appearance",
-        icon: "cards",
-        keywords: "surface card cards panel panels tab tabs quick view background raised color flat soft strong accent tint",
-        keys: &["flare.window.surface"],
+        icon: "font",
+        keywords: "text foreground ink labels titles color colour white grey black theme scheme palette",
+        keys: &["flare.window.text"],
         kind: RowKind::Colour,
         source: Source::App,
         only_nvidia: false,
     },
-    // The full editor behind the colour rows (theme menus, rule 1752): it opens on the theme in force.
     RowDef {
-        id: "theme-edit",
-        label: "Edit all colours",
-        sub: "Opens all 20 colours. Saves as Custom.",
-        section: "theme",
+        id: "window-dim",
+        label: "Dim text",
+        sub: "Descriptions under labels.",
+        section: "window-colours",
         page: "appearance",
-        icon: "pencil",
-        keywords: "editor palette ansi custom colors foreground cursor selection",
-        keys: &[],
-        kind: RowKind::Action,
+        icon: "size",
+        keywords: "dim faint muted secondary text descriptions subtext color colour theme scheme palette",
+        keys: &["flare.window.dim"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "window-line",
+        label: "Lines",
+        sub: "Borders and lines between rows.",
+        section: "window-colours",
+        page: "appearance",
+        icon: "edges",
+        keywords: "lines borders dividers edges outline color colour theme scheme palette",
+        keys: &["flare.window.line"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "term-bg",
+        label: "Terminal background",
+        sub: "Behind the text.",
+        section: "term-colours",
+        page: "appearance",
+        icon: "terminal",
+        keywords: "terminal ground background backdrop color colour same as background theme scheme palette",
+        keys: &["flare.term.colour.bg"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "term-fg",
+        label: "Terminal text",
+        sub: "Normal output.",
+        section: "term-colours",
+        page: "appearance",
+        icon: "prompt",
+        keywords: "terminal text foreground output ink color colour theme scheme palette",
+        keys: &["flare.term.colour.fg"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "term-cursor",
+        label: "Cursor",
+        sub: "The blinking block.",
+        section: "term-colours",
+        page: "appearance",
+        icon: "caret",
+        keywords: "cursor caret block terminal color colour theme scheme palette",
+        keys: &["flare.term.colour.cursor"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "term-red",
+        label: "Red",
+        sub: "Errors.",
+        section: "term-colours",
+        page: "appearance",
+        icon: "rainbow",
+        keywords: "red errors ansi palette terminal color colour theme scheme palette",
+        keys: &["flare.term.colour.red"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "term-green",
+        label: "Green",
+        sub: "Success and added lines.",
+        section: "term-colours",
+        page: "appearance",
+        icon: "rainbow",
+        keywords: "green success added ansi palette terminal color colour theme scheme palette",
+        keys: &["flare.term.colour.green"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "term-yellow",
+        label: "Yellow",
+        sub: "Warnings.",
+        section: "term-colours",
+        page: "appearance",
+        icon: "rainbow",
+        keywords: "yellow warnings ansi palette terminal color colour theme scheme palette",
+        keys: &["flare.term.colour.yellow"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "term-blue",
+        label: "Blue",
+        sub: "Paths and keywords.",
+        section: "term-colours",
+        page: "appearance",
+        icon: "rainbow",
+        keywords: "blue paths keywords ansi palette terminal color colour theme scheme palette",
+        keys: &["flare.term.colour.blue"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "term-magenta",
+        label: "Magenta",
+        sub: "Strings and branches.",
+        section: "term-colours",
+        page: "appearance",
+        icon: "rainbow",
+        keywords: "magenta purple strings branches ansi palette terminal color colour theme scheme palette",
+        keys: &["flare.term.colour.magenta"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "term-cyan",
+        label: "Cyan",
+        sub: "Types and links.",
+        section: "term-colours",
+        page: "appearance",
+        icon: "rainbow",
+        keywords: "cyan types links ansi palette terminal color colour theme scheme palette",
+        keys: &["flare.term.colour.cyan"],
+        kind: RowKind::Colour,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "term-grey",
+        label: "Grey",
+        sub: "Comments and faint text.",
+        section: "term-colours",
+        page: "appearance",
+        icon: "rainbow",
+        keywords: "grey gray comments faint bright black ansi palette terminal color colour theme scheme palette",
+        keys: &["flare.term.colour.grey"],
+        kind: RowKind::Colour,
         source: Source::App,
         only_nvidia: false,
     },
@@ -873,18 +1013,29 @@ pub const APP_OPTIONS: [RowDef; 34] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 59] = [
+pub const ROW_ORDER: [&str; 70] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
     "app-icon",
     "git-info",
-    "term-theme",
     "window-background",
     "window-secondary",
-    "window-accent",
     "window-surface",
-    "theme-edit",
+    "window-accent",
+    "window-text",
+    "window-dim",
+    "window-line",
+    "term-bg",
+    "term-fg",
+    "term-cursor",
+    "term-red",
+    "term-green",
+    "term-yellow",
+    "term-blue",
+    "term-magenta",
+    "term-cyan",
+    "term-grey",
     "term-shell",
     "newtab-mode",
     "recent-shown",
@@ -990,21 +1141,21 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 59);
+        assert_eq!(ids.len(), 70);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 59);
+        assert_eq!(distinct.len(), 70);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
 
     #[test]
     fn each_core_option_has_unique_keys_under_flare_term() {
-        assert_eq!(TERMINAL_OPTIONS.len(), 10);
+        assert_eq!(TERMINAL_OPTIONS.len(), 9);
         let mut keys: Vec<&str> = Vec::new();
         for r in TERMINAL_OPTIONS.iter() {
             for k in r.keys {
@@ -1077,7 +1228,6 @@ mod tests {
                 "term-caret=flare.term.caretShape",
                 "term-caret-blink=flare.term.caretBlink",
                 "agent-indicator=flare.term.agentIndicator",
-                "term-theme=flare.term.theme+flare.term.custom",
                 "agent-color=flare.term.agentColor",
                 "agent-done-color=flare.term.agentDoneColor",
                 "agent-question-color=flare.term.agentQuestionColor",
@@ -1098,7 +1248,7 @@ mod tests {
                 "diag-mark=",
             ]
         );
-        assert_eq!(core.len(), 25);
+        assert_eq!(core.len(), 24);
 
         let app: Vec<String> = APP_OPTIONS.iter().map(store_line).collect();
         assert_eq!(
@@ -1111,9 +1261,21 @@ mod tests {
                 "git-info=flare.sidebar.git+flare.sidebar.git.push+flare.sidebar.git.pull+flare.sidebar.git.pr+flare.sidebar.git.fail+flare.sidebar.git.merged",
                 "window-background=flare.window.background",
                 "window-secondary=flare.window.secondary",
-                "window-accent=flare.window.accent",
                 "window-surface=flare.window.surface",
-                "theme-edit=",
+                "window-accent=flare.window.accent",
+                "window-text=flare.window.text",
+                "window-dim=flare.window.dim",
+                "window-line=flare.window.line",
+                "term-bg=flare.term.colour.bg",
+                "term-fg=flare.term.colour.fg",
+                "term-cursor=flare.term.colour.cursor",
+                "term-red=flare.term.colour.red",
+                "term-green=flare.term.colour.green",
+                "term-yellow=flare.term.colour.yellow",
+                "term-blue=flare.term.colour.blue",
+                "term-magenta=flare.term.colour.magenta",
+                "term-cyan=flare.term.colour.cyan",
+                "term-grey=flare.term.colour.grey",
                 "newtab-mode=flare.newtab.mode+flare.newtab.folder",
                 "recent-shown=flare.newtab.recentShown",
                 "recent-hide-open=flare.newtab.hideOpen",
@@ -1140,7 +1302,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 34);
+        assert_eq!(app.len(), 46);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
@@ -1254,7 +1416,8 @@ mod tests {
                     "opening",
                     "keys",
                     "links",
-                    "theme",
+                    "window-colours",
+                    "term-colours",
                     "marks",
                     "notify",
                     "claude",
@@ -1287,7 +1450,6 @@ mod tests {
             include_str!("new_tab.rs"),
             include_str!("agent_prefs.rs"),
             include_str!("look.rs"),
-            include_str!("custom_theme.rs"),
             include_str!("window_colours.rs"),
             include_str!("machine_prefs.rs"),
             include_str!("quick_view.rs"),

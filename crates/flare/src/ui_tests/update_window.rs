@@ -540,8 +540,7 @@ fn every_entry_of_a_release_that_fits_is_drawn() {
 
 mod scales {
     use flare_theme::ansi::contrast_ratio;
-    use flare_theme::edges::DEFAULT_WINDOW_EDGES;
-    use flare_theme::look::{AppliedLook, LookInput, apply_look};
+    use flare_theme::look::AppliedLook;
     use flare_update::geom;
     use slint::ComponentHandle;
 
@@ -747,16 +746,7 @@ mod scales {
     }
 
     fn look(id: &str) -> AppliedLook {
-        apply_look(&LookInput {
-            theme_id: id,
-            custom: None,
-            draft: None,
-            background: None,
-            accent: None,
-            secondary: None,
-            surface: None,
-            edges: DEFAULT_WINDOW_EDGES,
-        })
+        crate::chrome_apply::look_named(id)
     }
 
     fn token(l: &AppliedLook, name: &str) -> String {

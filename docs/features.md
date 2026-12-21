@@ -175,6 +175,9 @@ are added as milestones land.
 
 ## Themes, fonts, material (M4), 2026-10-17
 
+*(Superseded on 2026-12-21 for the themes: Flare has no themes, see "Colours without themes" below. The fonts and
+sizes part still holds.)*
+
 - **Flare wears Prism Terminal's look.** All 39 themes with their exact values (generated from
   Prism Terminal's own code by `tools/oracle`, so no value is typed by hand; where a preset's ANSI colour did not read as its name, Flare's named-colour layer moves it, rule 1490), the Custom theme, and
   the 31 window chrome tokens derived from the terminal theme. Every ink is measured against the
@@ -185,7 +188,7 @@ are added as milestones land.
   order. Held by `the_wall_is_custom_then_the_default_then_the_rest` and `a_fresh_store_wears_pt_default_at_100_percent`.
 - **Unset means the theme's.** Background, Accent and Secondary are optional; unset follows the
   theme. A theme pick forgets all three, except that Custom restores what it kept. Each row shows the
-  theme's colour until a pick, then a plain Reset forgets it. Held by `unset_colours_follow_the_theme_exactly`,
+  theme's colour until a pick, then a plain Reset forgets it. Held by `unset_overrides_wear_flare_exactly`,
   `custom_keeps_no_window_colours_until_save_keeps_some` and `accent_forgets_when_handed_none_and_tells_the_painter_both_times`.
 - **See-through 0 to 70** (removed 2026-11-28, see "The see-through window removed" below).
 - **Edges: None, Faint, Hairline (default), Solid.** The window line and the one-pixel DWM border step
@@ -511,7 +514,7 @@ the icon. Every size is held to a layout test (`layout::rows_match_prism_termina
   and focuses its first control. Tests: `settings_find::typing_each_label_opens_its_page_flashes_and_focuses_its_first_control`,
   `find_state::*`.
 - **Neutral controls (rule 78).** Only Save changes and an ON switch wear the accent. The chosen rail page is a
-  grey fill. Rendered pixels prove it (`settings_ink::no_other_settings_file_uses_the_accent_except_the_wall_and_help_marks`).
+  grey fill. Rendered pixels prove it (`settings_ink::no_other_settings_file_uses_the_accent_except_the_help_marks`).
 - **Plain words (rule 79).** Every label is plain, every subtext is at most eight words and names no key. The
   See-through row kept Prism Terminal's nine-word subtext (decision D5, O8) until the row went on 2026-11-28;
   the Flare hotkeys row is the one named exception now
@@ -3427,7 +3430,7 @@ Mac comes later as its own feature; nothing here blocks it.
 
 - **Every window is solid, on Windows and macOS.** The window wears its theme ground; no surface lets the desktop
   through. The main window is never created transparent, there is no DWM backdrop (acrylic) call and no Mac
-  `NSVisualEffectView`. Held by `the_window_sheet_is_always_opaque`, `every_theme_wears_an_opaque_ground`,
+  `NSVisualEffectView`. Held by `the_window_sheet_is_always_opaque`, `the_look_wears_an_opaque_ground`,
   `the_window_ground_is_the_opaque_solid_ground` and `the_main_window_is_never_created_transparent`.
 - **Gone from Settings.** The See-through row (`term-acrylic`) is not drawn and Find does not offer it; Save as
   Custom saves the theme and agent colours ("Saves the theme and agent colours as Custom"). Held by
@@ -3436,7 +3439,8 @@ Mac comes later as its own feature; nothing here blocks it.
 - **Old settings load and are ignored.** A stored `flare.term.seeThrough` is read by nothing and never written
   again; a saved Custom's `seeThrough` field is read no more and dropped on the next save. Held by
   `an_old_see_through_level_is_ignored_and_the_window_stays_solid`, `nothing_writes_the_old_see_through_level`,
-  `older_keys_are_read_no_more` and `an_old_see_through_level_leaves_the_window_solid`.
+  `older_keys_are_read_no_more` (gone with the Custom theme on 2026-12-21) and
+  `an_old_see_through_level_leaves_the_window_solid`.
 - **Prism Terminal's transparency imports as nothing.** `prism.term.acrylic`, `prism.term.opacity` and
   `prism.term.seeThrough` write nothing; a Custom loses its `acrylic`, `opacity` and `seeThrough` fields; the
   grounds the glass touched (the Custom's own, the picked Background, the Background a Custom keeps) are written
@@ -3944,6 +3948,8 @@ compact that waits for the turn).
 
 ## Theme menus: named colours and a shorter theme list, 2026-12-18
 
+*(Superseded on 2026-12-21 by "Colours without themes" below.)*
+
 Rules 1750 to 1757. Max picked variant 9, "Named menus in the rows", of `docs/mockups/2026-12-18-theme-picker`: the
 39-card wall was too many themes, the 20-colour editor too much control, and three hex fields too little.
 
@@ -3977,6 +3983,8 @@ Rules 1750 to 1757. Max picked variant 9, "Named menus in the rows", of `docs/mo
   what the window wears.
 
 ## Theme switch keeps the colour picks, 2026-12-18
+
+*(Superseded on 2026-12-21 by "Colours without themes" below: there is no theme to switch.)*
 
 Rule 1775. Max, 2026-12-18: colour picks stay when the theme changes, as in variant 9 of the mockup. Before, a
 switch asked over unsaved picks and then cleared Background, Secondary, Accent and Surface.
@@ -4083,3 +4091,26 @@ switch asked over unsaved picks and then cleared Background, Secondary, Accent a
   print and the file system picker are kept and told, Control+P is
   refused, no new window opens, the agent's navigation to a sign-in is told, and the person signs in on Flare's dialog
   against a local 401 site). Regression rule 1781.
+
+## Colours without themes, 2026-12-21
+
+Rules 1806 to 1808 and 1810. Max, 2026-12-21: no themes, one Flare look, and every colour can be changed from there. Spec:
+`docs/superpowers/specs/2026-12-21-colours-without-themes-design.md`.
+
+- **One look.** Flare always starts from its own look (the `pt-default` preset). Nothing is a theme any more: the
+  Theme menu, Edit all colours (the 20-colour editor), the switch question, Save changes on Appearance and the Custom
+  theme are gone.
+- **Colours section.** Appearance has a Colours section with two cards. Window colours: Background, Sidebar, Cards,
+  Accent, Text, Dim text, Lines. Terminal colours: Terminal background, Terminal text, Cursor, Red, Green, Yellow,
+  Blue, Magenta, Cyan, Grey. Each row is a menu: Flare first, then fixed named colours, then Custom (the colour
+  picker). A pick is saved at once. Reset shows only on a changed row; each card has Reset all.
+- **Terminal preview.** Under the Terminal colours card, with the tabs Code, PowerShell, Git and Claude. It keeps one
+  height on every tab.
+- **Old settings.** The first start removes `flare.term.theme`, `flare.term.custom` and
+  `flare.window.customColours` once. A Prism settings import drops `prism.term.theme`, `prism.term.custom` and
+  `prism.window.customColours`.
+- **Developer flags.** `--theme` is refused. `--background`, `--accent`, `--secondary` and `--surface` still set a
+  colour for one run. `--settings-open` takes no `editor` or `ask`. The `theme-sample` scene and `tools/theme-matrix`
+  are gone; the mark-line pixel test runs on the `strip-3` scene (`tests/scene_pixels.rs`).
+- **E2E.** windowColoursSave, accentAsk, themeEditorLive, themeSwitch and themeCards are retired; the scenarios that
+  picked a theme pick a Background (see `docs/e2e.md`).

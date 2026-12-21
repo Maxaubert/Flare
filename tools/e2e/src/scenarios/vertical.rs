@@ -937,23 +937,23 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
             "and the sidebar a step darker than the terminal ({secondary:?} against {ground:?})"
         ),
     );
-    // Campbell is hidden from the Theme menu since rule 1751: Pitch is the listed black-on-black theme.
+    // PT reads Campbell; Flare has no themes (2026-12-21): the Black Background is the black-on-black pick.
     let mut campbell = false;
-    if super::driver::pick_theme(ctx, app, "pitch") {
-        ctx.until("Pitch's colours", 6_000, &mut || {
+    if super::driver::pick_background(ctx, app, "black") {
+        ctx.until("the Black Background", 6_000, &mut || {
             token(&side(app), "ground") != ground
         });
         back_to_first(ctx, app);
         hold(ctx, 300);
         let s3 = side(app);
-        if let Some(sn) = snap(ctx, app, "pitch") {
+        if let Some(sn) = snap(ctx, app, "black") {
             campbell = line_on(&sn, num(&s3["nav"]["w"]), token(&s3, "secondary"));
         }
     }
     // PT: run.mjs:2266
     ctx.ok(
         campbell,
-        "Pitch, black on black: the same line (PT reads Campbell, hidden since rule 1751)",
+        "Black, black on black: the same line (PT reads Campbell)",
     );
     // PT: run.mjs:2282. Panel edges: None hides the line, Solid makes it stronger.
     let alpha = |app: &mut App| -> u8 {
@@ -975,8 +975,7 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         none == 0 && hair > 0 && solid > hair,
         format!("the line follows Panel edges: None {none}, Thin {hair}, Solid {solid}"),
     );
-    if goto_row(ctx, app, "term-theme") {
-        super::driver::pick_theme(ctx, app, "pt-default");
+    if super::driver::pick_background(ctx, app, "flare") {
         hold(ctx, 300);
     }
     back_to_first(ctx, app);

@@ -21,7 +21,7 @@ fn focus_box(f: &Fx) -> Option<(f32, f32, f32, f32)> {
     Some((p.x, p.y, g.width(), g.height()))
 }
 
-/// One place the keys stopped: the row it is in ("save:<section>" for a heading's Save) and where it is drawn.
+/// One place the keys stopped: the row it is in ("action:<section>" for a heading's action, such as Reset all) and where it is drawn.
 #[derive(Clone, Debug, PartialEq)]
 struct Stop {
     row: String,
@@ -71,7 +71,7 @@ fn stop(f: &Fx, o: (f32, f32)) -> Option<Stop> {
     let mut row = format!("? at {cy}");
     for s in f.sections() {
         if cy >= s.title_y && cy < s.panel_y {
-            row = format!("save:{}", s.id);
+            row = format!("action:{}", s.id);
         }
         for r in s.rows.iter() {
             let top = s.panel_y + r.y;
@@ -96,7 +96,9 @@ fn stops_of(r: &SetRow) -> usize {
                 SetKind::Switch | SetKind::Select | SetKind::Slider => 1,
                 SetKind::Segmented | SetKind::Icons => r.options.row_count(),
                 // The code field and its swatch come before the menu while Custom is picked.
-                SetKind::ColourMenu => 1 + 2 * usize::from(r.value == "custom"),
+                SetKind::ColourMenu => {
+                    1 + 2 * usize::from(r.value == "custom") + usize::from(r.reset)
+                }
                 SetKind::Colour => 2 + usize::from(r.reset),
                 SetKind::Key => 1 + usize::from(r.reset && !r.capturing),
                 SetKind::Mic => 2,
@@ -110,6 +112,8 @@ fn stops_of(r: &SetRow) -> usize {
         }
         BlockKind::Tick => usize::from(!r.off),
         BlockKind::Slint | BlockKind::Machine => 1,
+        // The terminal preview's four tabs: Code, PowerShell, Git and Claude (rule 1808).
+        BlockKind::TermPreview => 4,
         // The avatar, the sign in button, the menu; "No account" has only its button. Asking, Cancel and Remove.
         BlockKind::Account if r.testing => 2,
         BlockKind::Account => 2 * usize::from(!r.off) + usize::from(!r.button_title.is_empty()),
@@ -117,12 +121,12 @@ fn stops_of(r: &SetRow) -> usize {
     }
 }
 
-/// The stops a page should give, in order: (row or "save:<section>", how many).
+/// The stops a page should give, in order: (row or "action:<section>", how many).
 fn expected(f: &Fx) -> Vec<(String, usize)> {
     let mut out = Vec::new();
     for s in f.sections() {
-        if s.action_save && s.action_dirty {
-            out.push((format!("save:{}", s.id), 1));
+        if !s.action_label.is_empty() && s.action_on {
+            out.push((format!("action:{}", s.id), 1));
         }
         for r in s.rows.iter() {
             let n = stops_of(&r);
@@ -218,7 +222,7 @@ fn check_page(f: &Fx, o: (f32, f32), p: &str) {
 }
 
 /// Rule 1805: every page, then the states that bring more controls: the Agents page's colour rows (the Bar indicator),
-/// and on Appearance the tick lines (Git info on) and a lit Save.
+/// and on Appearance the tick lines (Git info on) and a lit Reset all.
 fn tab_walks_every_page_in_row_order_at(f: &Fx) {
     let o = origin(f);
     let pages: Vec<String> = f.b().get_rail().iter().map(|r| r.id.to_string()).collect();
@@ -235,14 +239,16 @@ fn tab_walks_every_page_in_row_order_at(f: &Fx) {
     );
     f.b().invoke_row_switch("git-info".into(), true);
     f.pump();
-    f.look
-        .set_agent_colour(flare_settings::look::AgentColourState::Working, "#123456");
+    f.event(flare_settings::actions::Event::Choose {
+        row: "window-accent".into(),
+        option: "blue".into(),
+    });
     check_page(f, o, "appearance");
     let want = expected(f);
     assert!(
-        want.iter().any(|(r, _)| r.starts_with("save:"))
+        want.iter().any(|(r, _)| r.starts_with("action:"))
             && want.iter().any(|(r, _)| r == "git-push"),
-        "a lit Save and the tick lines were walked: {want:?}"
+        "a lit Reset all and the tick lines were walked: {want:?}"
     );
 }
 
@@ -423,7 +429,9 @@ fn every_stop_tab_reaches_draws_its_focus() {
     check_looks(&f, o, "agents");
     f.b().invoke_row_switch("git-info".into(), true);
     f.pump();
-    f.look
-        .set_agent_colour(flare_settings::look::AgentColourState::Working, "#123456");
+    f.event(flare_settings::actions::Event::Choose {
+        row: "window-accent".into(),
+        option: "blue".into(),
+    });
     check_looks(&f, o, "appearance");
 }

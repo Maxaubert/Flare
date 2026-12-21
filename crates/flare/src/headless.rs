@@ -25,7 +25,9 @@ use flare_term::fake::{FakeShells, FakeSpawner};
 use flare_term::handle::{StartOptions, TermHandle};
 use flare_term::pty::PortableSpawner;
 use flare_term::session::{RealShells, SessionManager, SessionOptions};
-use flare_theme::look::AppliedLook;
+use flare_theme::edges::DEFAULT_WINDOW_EDGES;
+use flare_theme::fonts::{base_font_px, font_families, font_id_or_default, font_pct_from};
+use flare_theme::look::{AppliedLook, ColourOverrides, LookInput, apply_look};
 use flare_win::taskbar::{badge_px, compose_disc, text_mask};
 use flare_win::window_state::WindowStateStore;
 use slint::platform::software_renderer::{
@@ -39,7 +41,7 @@ use slint::{
 
 use crate::appctl::{AppCtl, Deps, Post, TermPorts, UiMsg};
 use crate::chrome_apply::{apply_chrome, apply_to_host};
-use crate::config::{Args, RendererChoice, SettingsOpen};
+use crate::config::{Args, LookOverrides, RendererChoice, SettingsOpen};
 use crate::host::{GridHost, GridPainter, GridSource, SampleSource};
 use crate::live::{Live, LiveSource, shutdown};
 use crate::memory::process_memory;
@@ -47,7 +49,6 @@ use crate::settings_ctl::SettingsCtl;
 use crate::settings_scene;
 use crate::tab_host::TabHost;
 use crate::term_ui::{DecorInputs, PointerIn};
-use crate::theme_scene::{SAMPLE_STREAM, StreamSource, scene_font, scene_look};
 use crate::update_ctl::{PostEvents, UpdateCtl, UpdateDeps, UpdateMsg};
 use crate::{AppWindow, MarkMotion, SetKind, SettingsBridge};
 use flare_settings::pages::DEFAULT_PAGE;
@@ -288,7 +289,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 60] = [
+pub const SCENES: [&str; 59] = [
     "strip-3",
     "strip-hover",
     "strip-many",
@@ -301,7 +302,6 @@ pub const SCENES: [&str; 60] = [
     "menu-tab",
     "dialog-close",
     "tip",
-    "theme-sample",
     "term-selection",
     "term-selection-wide",
     "term-find",
@@ -503,8 +503,6 @@ pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
         "start" => (saved(&[], 0), start_places),
         "menu-places" => (saved(&three, 0), menu_places),
         "dialog-close" => (saved(&three, 0), horizontal),
-        // M3's strip-3 window with a single tab.
-        "theme-sample" => (saved(&[github("Flare")], 0), horizontal),
         // The Settings tab alone, as a fresh Prism Terminal profile shows it, in a fixed store
         // (M7, Task 51).
         "settings" => (saved(&[], 0), crate::settings_scene::prep),
@@ -907,31 +905,40 @@ impl Drop for Scene {
     }
 }
 
-impl Scene {
-    /// The window, the grid, the prefs and the saved tabs, restored before this returns.
-    #[cfg(test)]
-    pub(crate) fn build(
-        args: &Args,
-        saved: SavedTabs,
-        prep: fn(&PrefStore),
-        sample_stream: bool,
-    ) -> Result<Self, String> {
-        Self::build_with(args, saved, prep, sample_stream, false)
-    }
+/// What a scene wears: Flare's look with the one-run window colour overrides over it.
+pub fn scene_look(o: &LookOverrides) -> AppliedLook {
+    apply_look(&LookInput {
+        overrides: ColourOverrides {
+            background: o.background.clone(),
+            accent: o.accent.clone(),
+            secondary: o.secondary.clone(),
+            surface: o.surface.clone(),
+            ..ColourOverrides::default()
+        },
+        edges: o.edges.unwrap_or(DEFAULT_WINDOW_EDGES),
+    })
+}
 
-    /// `build`, and `term`: the grid shows the front shell (the terminal scenes) instead of the
-    /// sample grid.
+/// The face stack and base size a scene wears: the overrides over the defaults.
+fn scene_font(o: &LookOverrides) -> (Vec<String>, i32) {
+    let id = font_id_or_default(o.font.as_deref());
+    let pct = o.font_pct.unwrap_or_else(|| font_pct_from(None));
+    (font_families(id), base_font_px(pct))
+}
+
+impl Scene {
+    /// The window, the grid, the prefs and the saved tabs, restored before this returns. `term`: the grid shows the
+    /// front shell (the terminal scenes) instead of the sample grid.
     pub(crate) fn build_with(
         args: &Args,
         saved: SavedTabs,
         prep: fn(&PrefStore),
-        sample_stream: bool,
         term: bool,
     ) -> Result<Self, String> {
         let pre = Self::before_window(args, saved, prep)?;
         // The window is made in this small frame, with nothing big under it: see `window::run_window`.
         let app = AppWindow::new().map_err(|e| format!("cannot create the window: {e}"))?;
-        Self::around_window(pre, app, sample_stream, term)
+        Self::around_window(pre, app, term)
     }
 
     /// What a scene makes before its window: the software window offered to Slint, the grid host, the look, the
@@ -959,9 +966,8 @@ impl Scene {
                 host
             }
         };
-        // The look the scene wears: pt-default, or what the one-run overrides name. A bad theme
-        // id stops here, before anything is made.
-        let look = scene_look(&args.look)?;
+        // The look the scene wears: Flare's, with the one-run colour overrides over it.
+        let look = scene_look(&args.look);
         let (families, base_px) = scene_font(&args.look);
         let families: Vec<&str> = families.iter().map(String::as_str).collect();
         let mut host = host;
@@ -998,12 +1004,7 @@ impl Scene {
 
     /// The rest of the scene around its new window: shown at the scene's size, the controller made, the tabs restored.
     #[inline(never)]
-    fn around_window(
-        pre: Box<ScenePre>,
-        app: AppWindow,
-        sample_stream: bool,
-        term: bool,
-    ) -> Result<Self, String> {
+    fn around_window(pre: Box<ScenePre>, app: AppWindow, term: bool) -> Result<Self, String> {
         let ScenePre {
             win,
             host,
@@ -1072,7 +1073,6 @@ impl Scene {
                         Some(inputs) => Box::new(LiveSource::with_inputs(h, inputs)),
                         None => Box::new(LiveSource::new(h)),
                     },
-                    _ if sample_stream => Box::new(StreamSource::new(SAMPLE_STREAM)),
                     _ => Box::new(SampleSource::new()),
                 };
                 grid.borrow_mut().set_source(source);
@@ -1112,13 +1112,6 @@ impl Scene {
         AppCtl::start_restore(&scene.ctl);
         scene.wait_restore()?;
         Ok(scene)
-    }
-
-    /// Wears another look in place: the chrome and the grid, nothing else moves (the pixel tests).
-    #[cfg(test)]
-    pub(crate) fn wear(&self, look: &AppliedLook) {
-        apply_chrome(&self.app, look);
-        apply_to_host(&mut self.host.borrow_mut(), look);
     }
 
     /// Hands every posted message to the controller, in order.
@@ -1276,10 +1269,7 @@ impl Scene {
         if let Some(surface) = &args.look.surface {
             SURFACE.set(&self.prefs, Some(surface));
         }
-        // `--theme` and the other window colours too, so the Appearance page's menus show what the window wears.
-        if let Some(theme) = &args.look.theme {
-            self.prefs.set("flare.term.theme", theme);
-        }
+        // The other window colours too, so the Appearance page's menus show what the window wears.
         for (pref, value) in [
             (&BACKGROUND, &args.look.background),
             (&SECONDARY, &args.look.secondary),
@@ -1449,46 +1439,6 @@ impl Scene {
                 }
                 let a = at.map(|v| v as f32);
                 bridge.invoke_select_open_request(id.into(), a[0], a[1], a[2], a[3]);
-            }
-            // Edit all colours (rule 1752): the editor on the theme in force.
-            SettingsOpen::Editor => {
-                use flare_settings::page::appearance::{EDIT_BUTTON, EDIT_ROW};
-                if settings_scene::row_of(&self.app, EDIT_ROW).is_none() {
-                    return Err(format!("the {page} page has no Edit all colours"));
-                }
-                bridge.invoke_row_button(EDIT_ROW.into(), EDIT_BUTTON.into());
-            }
-            SettingsOpen::Ask => {
-                // The accent paints the question's Save as Custom; an unsaved mark colour is what asks, since a
-                // switch keeps the window colour picks (rule 1775).
-                ACCENT.set(&self.prefs, Some(settings_scene::DIRTY_ACCENT));
-                LookStore::new(self.prefs.clone()).set_agent_colour(
-                    flare_settings::look::AgentColourState::Working,
-                    settings_scene::DIRTY_ACCENT,
-                );
-                self.settle(4);
-                // Another theme from the Theme menu (rule 1751), as a pick there does.
-                let Some(row) = settings_scene::row_of(&self.app, "term-theme") else {
-                    return Err(format!("the {page} page has no Theme menu"));
-                };
-                let other = flare_theme::listed::LISTED_THEMES
-                    .iter()
-                    .find(|id| **id != row.value.as_str())
-                    .ok_or("no other theme to pick")?;
-                let a = settings_scene::control_anchor(
-                    &self.app,
-                    css,
-                    f64::from(self.scale),
-                    "term-theme",
-                    SetKind::Select,
-                )
-                .ok_or_else(|| "the settings view has not been laid out".to_string())?
-                .map(|v| v as f32);
-                bridge.invoke_select_open_request("term-theme".into(), a[0], a[1], a[2], a[3]);
-                bridge.invoke_select_chosen((*other).into());
-                if !bridge.get_ask_open() {
-                    return Err("the switch question did not open".to_string());
-                }
             }
             SettingsOpen::Help => self.term_key("F1", "F1", false),
         }
@@ -2020,10 +1970,10 @@ pub fn run_scene(args: &Args) -> Result<(), String> {
         return write_badge_sheet(path);
     }
     if crate::dictation_scenes::is_component_scene(name) {
-        // A widget scene with `--theme`: the inks the main window would hand over in that theme (N32).
-        let inks = if args.look.theme.is_some() && name.starts_with("dictation-widget-") {
+        // A widget scene with window colours given: the inks the main window would hand over in that look (N32).
+        let inks = if args.look.colours_given() && name.starts_with("dictation-widget-") {
             let (saved, prep) = setup("dictation-pill-listening");
-            let scene = Scene::build_with(args, saved, prep, false, false)?;
+            let scene = Scene::build_with(args, saved, prep, false)?;
             Some(crate::dictation_widget::inks_of(&scene.app))
         } else {
             None
@@ -2043,13 +1993,7 @@ pub fn run_scene(args: &Args) -> Result<(), String> {
     }
     let args = scene_args(name, args);
     let (saved, prep) = setup(name);
-    let scene = Scene::build_with(
-        &args,
-        saved,
-        prep,
-        name == "theme-sample",
-        is_term_scene(name),
-    )?;
+    let scene = Scene::build_with(&args, saved, prep, is_term_scene(name))?;
     if name == "settings" || is_dictation_page_scene(name) {
         scene.stage_settings(&args)?;
     } else {
@@ -2139,7 +2083,7 @@ mod tests {
         .collect();
         let args = parse_args(&argv, None).expect("the arguments parse");
         let (saved, prep) = setup(name);
-        let scene = Scene::build_with(&args, saved, prep, false, false).expect("the scene builds");
+        let scene = Scene::build_with(&args, saved, prep, false).expect("the scene builds");
         scene.stage(name).expect("the scene stages");
         let pixels = scene.render();
         (scene, pixels)
@@ -2193,7 +2137,7 @@ mod tests {
     /// second of frames asks for no redraw at all, so the live window would present nothing new.
     #[test]
     fn an_idle_window_asks_for_no_frame() {
-        for name in ["theme-sample", "sidebar-open"] {
+        for name in ["strip-3", "sidebar-open"] {
             let argv: Vec<String> = [
                 "--scene",
                 name,
@@ -2207,8 +2151,7 @@ mod tests {
             .collect();
             let args = parse_args(&argv, None).expect("the arguments parse");
             let (saved, prep) = setup(name);
-            let scene =
-                Scene::build_with(&args, saved, prep, false, false).expect("the scene builds");
+            let scene = Scene::build_with(&args, saved, prep, false).expect("the scene builds");
             scene.stage(name).expect("the scene stages");
             // Settle: whatever the restore started (a slide, a fade) has a second to end.
             for _ in 0..60 {
@@ -2470,7 +2413,7 @@ mod tests {
         .collect();
         let args = parse_args(&argv, None).expect("the arguments parse");
         let (saved, prep) = setup(name);
-        let scene = Scene::build_with(&args, saved, prep, false, true).expect("the scene builds");
+        let scene = Scene::build_with(&args, saved, prep, true).expect("the scene builds");
         scene.stage(name).expect("the scene stages");
         scene
     }
@@ -2511,7 +2454,7 @@ mod tests {
         .collect();
         let args = scene_args(name, &parse_args(&argv, None).expect("the arguments parse"));
         let (saved, prep) = setup(name);
-        let scene = Scene::build_with(&args, saved, prep, false, false).expect("the scene builds");
+        let scene = Scene::build_with(&args, saved, prep, false).expect("the scene builds");
         scene.stage(name).expect("the scene stages");
         let pixels = scene.render();
         (scene, pixels)

@@ -251,6 +251,30 @@ pub fn legible_palette(ansi: &PartialAnsi, bg: &str) -> PartialAnsi {
         .map(|e| e.map(|c| ensure_contrast(&plain(&c, "#888888"), &ground, ANSI_CONTRAST_FLOOR)))
 }
 
+/// How far a bright colour sits from its normal one toward white, in OKLab lightness.
+const BRIGHT_LIFT: f64 = 0.3;
+/// How much of its colourfulness a bright colour keeps (a lighter colour reads as the same hue with a little less).
+const BRIGHT_CHROMA: f64 = 0.9;
+
+/// The bright form of a normal ANSI colour (ANSI 9 to 14 from a picked 1 to 6, 2026-12-21): lighter in OKLab,
+/// the same hue, a little less colourful. Never darker than the colour it starts from. `#rrggbb` in, lower-case
+/// `#rrggbb` out; junk reads as a mid grey.
+pub fn bright_of(hex: &str) -> String {
+    use crate::oklab::{from_lab, ok_lightness, to_lab};
+    let c = normalize_color(hex, "#888888");
+    let [l, a, b] = to_lab(&c);
+    let lifted = from_lab([
+        l + (1.0 - l) * BRIGHT_LIFT,
+        a * BRIGHT_CHROMA,
+        b * BRIGHT_CHROMA,
+    ]);
+    if ok_lightness(&lifted) >= l {
+        lifted
+    } else {
+        c
+    }
+}
+
 /// `legible_palette` for a full sixteen.
 pub fn legible_ansi(ansi: &Ansi16, bg: &str) -> Ansi16 {
     let partial: PartialAnsi = ansi.clone().map(Some);
@@ -434,5 +458,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn bright_of_is_lighter_with_the_same_hue() {
+        use crate::oklab::{ok_lightness, to_lab};
+        for c in [
+            "#ff615a", "#b1e969", "#ebd99c", "#5da9f6", "#e86aff", "#82fff7", "#aa0000", "#00aa00",
+            "#0000ff", "#ffff00", "#202020",
+        ] {
+            let b = bright_of(c);
+            assert_eq!(b.len(), 7, "{c} -> {b}");
+            assert!(b.starts_with('#') && b == b.to_ascii_lowercase(), "{b}");
+            assert!(ok_lightness(&b) > ok_lightness(c), "{c} -> {b} is lighter");
+            let [_, a0, b0] = to_lab(c);
+            let [_, a1, b1] = to_lab(&b);
+            let hue = |a: f64, b: f64| b.atan2(a).to_degrees();
+            let turn = (hue(a1, b1) - hue(a0, b0) + 540.0) % 360.0 - 180.0;
+            assert!(turn.abs() < 12.0, "{c} -> {b} turned {turn} degrees");
+        }
+    }
+
+    #[test]
+    fn bright_of_white_stays_white_and_junk_is_grey_lifted() {
+        assert_eq!(bright_of("#ffffff"), "#ffffff");
+        assert_eq!(bright_of("#FF615A"), bright_of("#ff615a"));
+        assert_eq!(bright_of("nope"), bright_of("#888888"));
+        // An alpha is dropped first.
+        assert_eq!(bright_of("#ff615a80"), bright_of("#ff615a"));
     }
 }

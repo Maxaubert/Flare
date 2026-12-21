@@ -4,7 +4,8 @@
 // below its 1 hairline border, so the view adds `Px.hair()` the way the frame's Results list does.
 // For the non-row blocks: `about` reads `label` (name), `sub` (line one) and `note` (line two).
 import { Theme, Px, SettingsInk, SettingsShape, SettingsFixed, GitInk } from "../theme.slint";
-import { RailItem, SetHit, SetOption, SetRow, SetSection, SetKind, BlockKind, WallCard, EditorWell, RowLook, SheetTile, MachineAddLook, SharingAskLook, PairCodeLook, KeySheetRow } from "types.slint";
+import { RailItem, SetHit, SetOption, SetRow, SetSection, SetKind, BlockKind, RowLook, SheetTile, MachineAddLook, SharingAskLook, PairCodeLook, KeySheetRow, PreviewLine } from "types.slint";
+import { TermPreview } from "preview.slint";
 import { PluginLook } from "../plugin_look.slint";
 import { MenuRow } from "../types.slint";
 import { ContextMenu } from "../menus.slint";
@@ -12,11 +13,10 @@ import { PluginSheet } from "plugin_sheet.slint";
 import { HotkeySheet } from "hotkey_sheet.slint";
 import { SetFrame } from "frame.slint";
 import { SetRowFrame, SetBlockFrame, SetPanel, SetSectionHeading } from "row.slint";
-import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetTextField, SetStepper, SetTickLine } from "controls.slint";
+import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetHeadingLink, SetTextField, SetStepper, SetTickLine } from "controls.slint";
 import { SetSlider } from "slider.slint";
 import { SetSelect, SelectMenu } from "select.slint";
 import { ColourField, ColourPopover } from "colour.slint";
-import { ThemeEditor, AskThree } from "wall.slint";
 import { AboutCard, SlintBadge } from "about.slint";
 import { HelpPanel } from "help_panel.slint";
 import { DictKeyField, DictMicField, DictLimitedMark, DictModelRow, DictAsk } from "dictation.slint";
@@ -31,6 +31,12 @@ export global SettingsBridge {
     in-out property <[RailItem]> rail;
     in-out property <string> page-title;
     in-out property <[SetSection]> sections;
+    // The terminal preview (rule 1808): the tab shown (0 Code, 1 PowerShell, 2 Git, 3 Claude), its sample lines in the
+    // terminal colours in force, and the terminal's ground and text.
+    in-out property <int> preview-tab: 1;
+    in-out property <[PreviewLine]> preview-lines;
+    in-out property <color> preview-ground;
+    in-out property <color> preview-ink;
     // The slider that holds the keys. The page is rebuilt on every change, which makes new sliders,
     // so the new one with this id takes the keys back and Left and Right keep stepping.
     in-out property <string> slider-focus-id;
@@ -44,12 +50,6 @@ export global SettingsBridge {
     // Where the drawn stepper sits in the window (read by the tests that click it).
     in-out property <length> stepper-x;
     in-out property <length> stepper-y;
-    // The row whose button opened the theme editor (Edit all colours, rule 1763), and whether the keys are
-    // due back to it. Set when the editor closes and held for a moment (the page is rebuilt by the close,
-    // perhaps more than once), then dropped by the timer next to the editor, so a later rebuild never takes
-    // the keys.
-    in-out property <string> pencil-id;
-    in-out property <bool> pencil-pending;
     in-out property <length> content-h;
     in-out property <bool> narrow;
     in-out property <string> find-text;
@@ -109,10 +109,6 @@ export global SettingsBridge {
     in-out property <int> picker-sv-now;
     in-out property <int> picker-hue-now;
     in-out property <int> picker-alpha-now;
-    in-out property <bool> editor-open;
-    in-out property <[EditorWell]> editor-wells;
-    in-out property <WallCard> editor-preview;
-    in-out property <bool> ask-open;
     // The Dictation page (M8 Task 25): the microphone test's smoothed level (written without a rebuild), and the
     // one-line question before a model that does not support every language is downloaded.
     in-out property <float> dict-level;
@@ -163,7 +159,8 @@ export global SettingsBridge {
     callback row-button(string, string);
     // A text field's row and what is typed in it now (each keystroke).
     callback row-text(string, string);
-    callback row-reset(string);
+    // A row's Reset; the bool is a press by key, so the keys go to the row's control once the page is drawn again.
+    callback row-reset(string, bool);
     callback colour-edited(string, string);
     callback colour-committed(string);
     callback colour-escape(string);
@@ -181,6 +178,9 @@ export global SettingsBridge {
     callback row-menu-picked(int);
     callback row-menu-dismissed();
     callback save-clicked(string);
+    // A section heading's action (each Colours card's Reset all, rule 1807), by section id.
+    callback section-action(string, bool);
+    callback preview-tab-chosen(int);
     callback picker-sv(float, float, bool);
     callback picker-hue-moved(float, bool);
     callback picker-alpha-moved(float, bool);
@@ -190,12 +190,6 @@ export global SettingsBridge {
     callback picker-escape();
     callback picker-outside();
     callback picker-focus-left();
-    callback editor-well-edited(string, string);
-    callback editor-well-committed(string);
-    callback editor-well-swatch(string, length, length, length, length);
-    callback editor-save();
-    callback editor-cancel();
-    callback ask-answered(int);
     callback dict-ask-answered(int);
     callback notice-closed();
     callback sheet-close();
@@ -411,6 +405,13 @@ component RowControls inherits HorizontalLayout {
             open-request(x, y, w, h) => { SettingsBridge.select-open-request(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
         }
     }
+    // A changed colour menu's Reset (rule 1807): back to Flare's colour.
+    if root.data.kind == SetKind.colour-menu && root.data.reset: VerticalLayout {
+        alignment: center;
+        mrl := SetResetLink {
+            clicked => { SettingsBridge.row-reset(root.data.id, mrl.keyboard-focus); }
+        }
+    }
     // A window colour menu while Custom is picked (rule 1756): the code field and swatch before the menu, so a code can
     // still be typed and the swatch opens the picker.
     if root.data.kind == SetKind.colour-menu && root.data.value == "custom": VerticalLayout {
@@ -435,21 +436,25 @@ component RowControls inherits HorizontalLayout {
     if root.data.kind == SetKind.colour-menu: VerticalLayout {
         alignment: center;
         property <bool> want: root.wants;
+        // A Reset or Reset all pressed by key draws the page again, so this row can be made already wanting the keys.
+        // The select that a pick or a step left with the keys (rule 1804): a row drawn new takes them at once, and a
+        // kept row when the mark comes; the mark goes when the keys go anywhere else.
+        property <bool> keys: SettingsBridge.keys-row != "" && SettingsBridge.keys-row == root.data.id;
+        init => {
+            if self.want {
+                cm.focus-me();
+                SettingsBridge.focus-id = "";
+            } else if self.keys {
+                cm.focus-ring();
+            }
+        }
         changed want => {
             if self.want {
                 cm.focus-ring();
                 SettingsBridge.focus-id = "";
             }
         }
-        // The select that a pick or a step left with the keys (rule 1804): a rebuild draws a new row, and the new row
-        // takes them at once; the mark goes when the keys go anywhere else.
-        property <bool> keys: SettingsBridge.keys-row != "" && SettingsBridge.keys-row == root.data.id;
         changed keys => {
-            if self.keys {
-                cm.focus-ring();
-            }
-        }
-        init => {
             if self.keys {
                 cm.focus-ring();
             }
@@ -555,8 +560,8 @@ component RowControls inherits HorizontalLayout {
     }
     if root.data.kind == SetKind.colour && root.data.reset: VerticalLayout {
         alignment: center;
-        SetResetLink {
-            clicked => { SettingsBridge.row-reset(root.data.id); }
+        crl := SetResetLink {
+            clicked => { SettingsBridge.row-reset(root.data.id, crl.keyboard-focus); }
         }
     }
     if root.data.kind == SetKind.colour: VerticalLayout {
@@ -620,20 +625,7 @@ component RowControls inherits HorizontalLayout {
     }
     for b[bi] in root.data.buttons: VerticalLayout {
         alignment: center;
-        // The theme editor has closed and this row's button opened it (Edit all colours, rule 1763): the first button
-        // takes the keys back. The close rebuilds the page, which makes a new button, so this works from init too.
-        property <bool> take: bi == 0 && SettingsBridge.pencil-pending && SettingsBridge.pencil-id == root.data.id;
-        changed take => {
-            if self.take {
-                rb.focus-me();
-            }
-        }
-        init => {
-            if self.take {
-                rb.focus-me();
-            }
-        }
-        rb := SetRowButton {
+        SetRowButton {
             label: b.label;
             label-alt: b.label-alt;
             alt: b.alt;
@@ -724,14 +716,14 @@ export component SettingsView inherits Rectangle {
                 title: section.title;
                 tag: section.tag;
             }
-            // The heading lays its children out from the left, so the Save sits at the right edge here.
-            if section.action-save: SetSaveButton {
+            // The heading lays its children out from the left, so the action sits at the right edge here. Labelled, so
+            // it has no tooltip.
+            if section.action-label != "": hl := SetHeadingLink {
                 x: Px.snap(fr.content-x + fr.content-w - 2px - self.width);
                 y: Px.snap(section.title-y + (20px - self.height) / 2);
-                dirty: section.action-dirty;
-                title: section.action-title;
-                clicked => { SettingsBridge.save-clicked(section.id); }
-                tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
+                label: section.action-label;
+                on: section.action-on;
+                clicked => { SettingsBridge.section-action(section.id, hl.keyboard-focus); }
             }
             SetPanel {
                 x: fr.content-x;
@@ -817,6 +809,16 @@ export component SettingsView inherits Rectangle {
                         look(l) => { SettingsBridge.row-look(l); }
                     }
                     // A tick list's line (rule 1532): its press is the row's switch, as a switch row's is.
+                    // The terminal preview (rule 1808): its block is one fixed height, whatever tab it shows.
+                    if row.block == BlockKind.term-preview: TermPreview {
+                        width: parent.width;
+                        height: parent.height;
+                        tab: SettingsBridge.preview-tab;
+                        lines: SettingsBridge.preview-lines;
+                        ground: SettingsBridge.preview-ground;
+                        ink: SettingsBridge.preview-ink;
+                        tab-chosen(i) => { SettingsBridge.preview-tab-chosen(i); }
+                    }
                     if row.block == BlockKind.tick: SetTickLine {
                         width: parent.width;
                         height: parent.height;
@@ -925,25 +927,6 @@ export component SettingsPreview inherits Window {
     HelpPanel {
         width: parent.width;
         height: parent.height;
-    }
-    ThemeEditor {
-        width: parent.width;
-        height: parent.height;
-        open: SettingsBridge.editor-open;
-        wells: SettingsBridge.editor-wells;
-        preview: SettingsBridge.editor-preview;
-        well-edited(k, t) => { SettingsBridge.editor-well-edited(k, t); }
-        well-committed(k) => { SettingsBridge.editor-well-committed(k); }
-        well-swatch(k, x, y, w, h) => { SettingsBridge.editor-well-swatch(k, x, y, w, h); }
-        save => { SettingsBridge.editor-save(); }
-        cancel => { SettingsBridge.editor-cancel(); }
-        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
-    }
-    AskThree {
-        width: parent.width;
-        height: parent.height;
-        open: SettingsBridge.ask-open;
-        answered(n) => { SettingsBridge.ask-answered(n); }
     }
     PluginSheet {
         width: parent.width;

@@ -19,7 +19,6 @@ use flare_settings::find::{IndexEnv, settings_index};
 use flare_settings::help_prefs::help_enabled;
 use flare_settings::kv::PrefStore;
 use flare_settings::look::LookStore;
-use flare_settings::page::ThemeColours;
 use flare_settings::pages::PAGES;
 use flare_settings::rows::{ROW_ORDER, row};
 use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
@@ -80,12 +79,6 @@ fn fx() -> Fx {
         clipboard: Rc::new(|_: &str| {}),
         shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
         face_of: Rc::new(|_: &str| String::new()),
-        theme_colours: Rc::new(|| ThemeColours {
-            accent: "#fe8f34".into(),
-            background: "#101010".into(),
-            secondary: "#181818".into(),
-            surface: "#181818".into(),
-        }),
         agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
         post,
         version: "1.2.3".to_string(),
@@ -229,8 +222,8 @@ fn the_index_has_31_rows_on_this_pc() {
     let device = usize::from(flare_settings::page::agents::device_section_drawn());
     assert_eq!(
         n,
-        54 + device,
-        "the 44 rows of the other pages (the two recent folder rows of rule 1470, no Mark colours with Ring, Computer sharing, Add a machine, the app icon, Git info, the two caret rows, Surface, Edit all colours, Add account, Switch account at the limit, Usage in the sidebar and its three AIs among them; no account row, no tab mark switches and no Exact status row since 2026-12-04; no See-through row since 2026-11-28) and the 10 dictation rows (the look row since 2026-12-17)"
+        65 + device,
+        "the 55 rows of the other pages (the two recent folder rows of rule 1470, no Mark colours with Ring, Computer sharing, Add a machine, the app icon, Git info, the two caret rows, the 17 Colours rows of rule 1807 and no Theme menu or Edit all colours since 2026-12-21, Add account, Switch account at the limit, Usage in the sidebar and its three AIs among them; no account row, no tab mark switches and no Exact status row since 2026-12-04; no See-through row since 2026-11-28) and the 10 dictation rows (the look row since 2026-12-17)"
     );
     assert!(n >= 30, "PT's own gate says at least 30");
 }
@@ -638,7 +631,10 @@ fn the_mark_colours_show_and_are_found_only_with_bar_and_follow_the_switch_live(
         .find(|s| s.id == "colours")
         .expect("the section");
     assert_eq!(colours.title.as_str(), "Mark colours");
-    assert!(colours.action_save, "its heading has the Save action");
+    assert!(
+        colours.action_label.is_empty(),
+        "no Save changes: a pick saves at once (rule 1807)"
+    );
     assert!(f.row("agent-color").is_some());
     f.type_query("mark colours");
     assert!(

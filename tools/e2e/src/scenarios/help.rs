@@ -1628,15 +1628,15 @@ fn goto_page(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
     })
 }
 
-/// PT: run.mjs:5005-5030. A paper theme, and the panel over Settings, read in light.
+/// PT: run.mjs:5005-5030. A Paper Background, and the panel over Settings, read in light.
 fn light_theme_checks(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     let at_settings = open_settings(ctx, app) && goto_page(ctx, app, "appearance");
-    // Paper, through the Theme menu (rule 1751; a wall card before rule 1763). The menu sits at the page's
+    // Paper, through the Background menu (the Theme menu went with the themes, 2026-12-21). The menu sits at the page's
     // right, under where the panel just slid out (460 ms): the pick waits for the slide to end.
     for _ in 0..12 {
         ctx.settle(50);
     }
-    let picked = at_settings && super::driver::pick_theme(ctx, app, "paper");
+    let picked = at_settings && super::driver::pick_background(ctx, app, "paper");
     let light = picked
         && ctx.until("a light ground", 6_000, &mut || {
             probe(app, "window.ground", Value::Null)["light"] == json!(true)

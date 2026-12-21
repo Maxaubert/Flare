@@ -71,7 +71,6 @@ use flare_term::keys::{KeyEvent, KeyState, term_key_action_on};
 use flare_term::path_open::PathOpeners;
 use flare_theme::agent_colours::theme_agent_colours;
 use flare_theme::look::apply_look;
-use flare_theme::resolve::preset_accent;
 use flare_win::argv::{folders_from_argv, own_files};
 use flare_win::clipboard_port::ClipboardPort;
 use flare_win::dblclick::DoubleClick;
@@ -502,17 +501,11 @@ fn compute_marks(prefs: &PrefStore) -> UiMarks {
     let store = LookStore::new(prefs.clone());
     let snap = store.input_snapshot();
     let look = apply_look(&snap.as_input());
-    let accent = preset_accent(
-        &look.theme_id,
-        &look.theme_id,
-        snap.custom.as_ref(),
-        snap.draft.as_ref(),
-    );
     let themed = theme_agent_colours(
         &look.term,
-        accent.as_deref(),
-        snap.background.as_deref(),
-        snap.accent.as_deref(),
+        flare_theme::look::base_accent(),
+        snap.overrides.background.as_deref(),
+        snap.overrides.accent.as_deref(),
     );
     let rainbow = agent_rainbow(prefs);
     let text = look
@@ -11530,13 +11523,8 @@ two",
         f.say("C:\\a", OSC_WORKING);
         f.pump_until("working", |f| f.row(0).mark_state == 1);
         let before = f.row(0).mark_color;
-        let store = flare_settings::look::LookStore::new(f.prefs.clone());
-        let other = if store.theme_id() == "paper" {
-            "pt-default"
-        } else {
-            "paper"
-        };
-        store.set_theme_id(other);
+        // A picked accent is the working mark's colour, and the pick repaints at once.
+        flare_settings::window_colours::ACCENT.set(&f.prefs, Some("#2050ff"));
         f.pump_until("the new colour", |f| f.row(0).mark_color != before);
     }
 

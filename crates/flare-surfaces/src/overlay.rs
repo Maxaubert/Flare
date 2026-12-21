@@ -39,10 +39,6 @@ pub enum Overlay {
     SettingsSelect,
     /// A Settings row's action menu (Settings > Machines' ⋯ menu, rule 1281).
     SettingsRowMenu,
-    /// The theme editor.
-    ThemeEditor,
-    /// The three-way question of the theme switch.
-    SettingsAsk,
     /// The Dictation page's question.
     DictationAsk,
     /// The Machines page's Add a machine dialog (machine pairing PR 1).
@@ -79,7 +75,7 @@ pub enum Overlay {
 
 impl Overlay {
     /// All of them.
-    pub const ALL: [Overlay; 32] = [
+    pub const ALL: [Overlay; 30] = [
         Overlay::Menu,
         Overlay::Overflow,
         Overlay::PluginsDropdown,
@@ -94,8 +90,6 @@ impl Overlay {
         Overlay::Settings,
         Overlay::SettingsSelect,
         Overlay::SettingsRowMenu,
-        Overlay::ThemeEditor,
-        Overlay::SettingsAsk,
         Overlay::DictationAsk,
         Overlay::MachineAdd,
         Overlay::SharingAsk,

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use flare_e2e_proto::{PointerAction, Reply, Request};
 use serde_json::{json, Value};
 
-use super::driver::pick_theme;
+use super::driver::pick_background;
 use crate::ctx::{App, Ctx, Launch};
 use crate::until::{wait_on, SystemClock};
 use crate::world::{mute_psreadline_paste, prompt_timeout, rows_text, wait_for_prompt, Shell};
@@ -744,9 +744,9 @@ fn scrollbar_run(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         format!("on a dark theme it is lighter than the ground ({thumb:?})"),
     );
     // PT: run.mjs:1673-1680 picks the light theme (Fawn) on the Settings wall by pointer, comes
-    // back to the shell and measures again. Fawn is hidden from the Theme menu (rule 1751): Paper is
-    // the listed light theme, picked in that menu by pointer.
-    let picked = pick_theme(ctx, app, "paper");
+    // back to the shell and measures again. Flare has no themes (2026-12-21): the Paper Background is the
+    // light pick, made in the Background menu by pointer.
+    let picked = pick_background(ctx, app, "paper");
     let first = app
         .session
         .state()
