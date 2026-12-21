@@ -427,7 +427,20 @@ impl AppCtl {
         generation: u64,
     ) -> Result<Value, CtlError> {
         self.sweep_form_runs(None);
-        if let Err(e) = self.tab_send_checked(&plugin, &tab, generation) {
+        let working = self.hub.indicator().working_ids().contains(&tab);
+        let checked = self
+            .tab_send_checked(&plugin, &tab, generation)
+            .and_then(|()| {
+                if working && plugin_answer::could_be_a_key(&text) {
+                    return Err(refuse(
+                        code::BUSY,
+                        "the agent is working, and a message this short could answer a prompt that comes up: use words, \
+                         or send it when the agent waits",
+                    ));
+                }
+                Ok(())
+            });
+        if let Err(e) = checked {
             let r = Err(e);
             let _ = self.log_plugin_action(&plugin, &tab, "send", &text, &Value::Null, &r);
             return r;
@@ -466,7 +479,12 @@ impl AppCtl {
             log::warn!("a plugin's send could not schedule its Enter: {e}");
             return Ok(json!({"typed": true, "enter": false}));
         }
-        Ok(json!({"typed": true, "enter": true}))
+        let mut sent = json!({"typed": true, "enter": true});
+        if working {
+            // Claude reads it when it can, not at once.
+            sent["queued"] = json!(true);
+        }
+        Ok(sent)
     }
 
     /// The actions logs folder of this run, or None (no control channel, so no plugin can call).
@@ -714,7 +732,7 @@ impl AppCtl {
     fn tab_send_checked(&self, plugin: &str, tab: &str, generation: u64) -> Result<(), CtlError> {
         self.answer_scope(plugin, tab, generation)?;
         self.claude_here(tab)?;
-        self.claude_waits(tab)?;
+        self.claude_does_not_ask(tab)?;
         self.form_not_running(tab)?;
         self.flare_not_typing(tab)?;
         if self.claude_asks_on_screen(tab) {
@@ -727,7 +745,8 @@ impl AppCtl {
             .handle_of(tab)
             .ok_or_else(|| refuse(code::UNAVAILABLE, "that tab's shell is not running"))?;
         let rows = h.question_rows();
-        if looks_like_question(&rows) || prompt_text(&rows).as_deref() != Some("") {
+        let empty = prompt_text(&rows).is_some_and(|t| t.is_empty() || t == QUEUED_HINT);
+        if looks_like_question(&rows) || !empty {
             return Err(refuse(
                 code::BUSY,
                 "Claude's prompt box is not on screen and empty, so nothing was typed",
@@ -775,8 +794,9 @@ impl AppCtl {
         }
     }
 
-    /// `busy` unless the tab's agent neither works nor asks.
-    fn claude_waits(&self, tab: &str) -> Result<(), CtlError> {
+    /// `busy` when the tab's agent asks a question. One that works is fine: Claude queues what is sent meanwhile and reads
+    /// it when it can (rule 1802).
+    fn claude_does_not_ask(&self, tab: &str) -> Result<(), CtlError> {
         let ind = self.hub.indicator();
         if ind.question_ids().contains(tab) {
             return Err(refuse(
@@ -784,17 +804,11 @@ impl AppCtl {
                 "the tab asks a question: answer it with tabs.answer instead",
             ));
         }
-        if ind.working_ids().contains(tab) {
-            return Err(refuse(
-                code::BUSY,
-                "the agent is working: send when it waits for a message",
-            ));
-        }
         Ok(())
     }
 
     /// The Enter of a `tabs.send`, due now: pressed only when the tab and the plugin still pass, Claude still runs
-    /// there and neither works nor asks, and the prompt box holds `text`. Logged, pressed or not.
+    /// there and asks nothing, and the prompt box holds `text`. Logged, pressed or not.
     pub(super) fn plugin_send_enter(
         &mut self,
         plugin: &str,
@@ -804,7 +818,7 @@ impl AppCtl {
     ) {
         let pressed = self.answer_scope(plugin, tab, generation).is_ok()
             && self.claude_here(tab).is_ok()
-            && self.claude_waits(tab).is_ok()
+            && self.claude_does_not_ask(tab).is_ok()
             && self.form_not_running(tab).is_ok()
             && !self.claude_asks_on_screen(tab)
             && self.handle_of(tab).is_some_and(|h| {
@@ -893,6 +907,10 @@ impl AppCtl {
         })
     }
 }
+
+/// What Claude's empty prompt box shows while messages wait in its queue
+/// (`flare-term/tests/fixtures/claude_box`, `queued-placeholder`).
+const QUEUED_HINT: &str = "Press up to edit queued messages";
 
 /// The longest row of a prompt's `screen` in `tabs.list` (characters).
 const SCREEN_ROW_MAX: usize = 400;

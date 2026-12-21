@@ -8,6 +8,7 @@ use super::*;
 
 const ASK: &str = "\x1b]777;flare-agent;state=question\x07";
 const DONE: &str = "\x1b]777;flare-agent;state=done\x07";
+const WORKING: &str = "\x1b]777;flare-agent;state=working\x07";
 
 fn bare_plugin(root: &Path, id: &str, perms: &[&str]) {
     let text = format!(
@@ -297,6 +298,84 @@ fn an_answer_presses_only_the_plain_yes_of_the_prompt_that_was_listed() {
         .call(&agent_in(&a), Method::TabsAnswer, json!({}))
         .unwrap_err();
     assert_eq!(e.code, code::FORBIDDEN);
+}
+
+/// Rule 1802: a message to a Claude that works is typed and entered too (Claude queues it), also with the queue's hint in
+/// the box; a draft, or a question that came before the Enter, still stops it.
+#[test]
+fn a_message_to_a_working_claude_is_queued() {
+    let (f, a, _b) = two_tabs();
+    let slot = with_fake(&f);
+    let _w = world(&f, |r| {
+        bare_plugin(r, "bridge", &["input", "tabs", "sessions"])
+    });
+    f.ctl
+        .borrow_mut()
+        .set_plugin_helpers(f.dir.path().join("plugins-logs"), "p".into());
+    turn(&f, "bridge", true);
+    bg_up(&f, &slot, "bridge");
+    f.say("C:\\a", TITLE_IDLE);
+    f.pump_until("the agent", |f| f.agent_here(&a));
+    f.say("C:\\a", WORKING);
+    f.say("C:\\a", &paint(&prompt_box("")));
+    f.pump_until("working", |f| {
+        f.ctl.borrow().hub().indicator().working_ids().contains(&a)
+    });
+    let h = f.ctl.borrow().handle_of(&a).unwrap();
+    feed(&h, "\x1b[?2004h");
+    let send = |n: u64, text: &str| {
+        spaced_call(
+            &f,
+            &slot,
+            "bridge",
+            n,
+            "tabs.send",
+            json!({"tab": a, "text": text}),
+        )
+    };
+    let queued = json!({"typed": true, "enter": true, "queued": true});
+    for (n, shown, text) in [
+        (1, "", "Hi from outside"),
+        (2, "Press up to edit queued messages", "And one more"),
+    ] {
+        f.say("C:\\a", &paint(&prompt_box(shown)));
+        f.pump();
+        let v = send(n, text);
+        assert_eq!(v["result"], queued, "{v}");
+        f.say("C:\\a", &paint(&prompt_box(text)));
+        let end = format!("{text}\x1b[201~\r");
+        f.pump_until("the Enter", |f| {
+            written(f, "C:\\a").ends_with(end.as_bytes())
+        });
+    }
+    // What a prompt would take as a key is not typed while a prompt can come up.
+    f.say("C:\\a", &paint(&prompt_box("")));
+    f.pump();
+    let before = written(&f, "C:\\a");
+    for (n, key) in [(5, "1"), (6, " 2 "), (7, "y"), (8, "12"), (9, "?!")] {
+        assert_eq!(code_of_reply(&send(n, key)), "busy", "{key:?}");
+    }
+    assert_eq!(written(&f, "C:\\a"), before);
+    // A draft is never joined.
+    f.say("C:\\a", &paint(&prompt_box("half a thought")));
+    f.pump();
+    let before = written(&f, "C:\\a");
+    assert_eq!(code_of_reply(&send(3, "hello")), "busy");
+    assert_eq!(written(&f, "C:\\a"), before);
+    // The turn asks for permission before the Enter: it is not pressed.
+    f.say("C:\\a", &paint(&prompt_box("")));
+    f.pump();
+    let v = send(4, "Push it");
+    assert_eq!(v["result"], queued, "{v}");
+    report(&f, &a, json!({"kind": "permission", "tool": "Bash"}));
+    f.say("C:\\a", ASK);
+    f.say("C:\\a", &paint(&prompt("echo hi")));
+    f.pump_until("the skipped Enter logged", |f| {
+        refused_lines(f, "bridge")
+            .iter()
+            .any(|l| l["action"] == "send-enter")
+    });
+    assert!(written(&f, "C:\\a").ends_with(b"\x1b[201~"), "no Enter");
 }
 
 /// Rules 1448 and 1449: a message goes only into Claude's empty prompt box of a tab that waits, as one plain line, and
