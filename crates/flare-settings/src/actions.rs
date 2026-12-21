@@ -189,7 +189,7 @@ fn colour_menu_pick(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
             if let Some(v) = appearance::colour_row_def(row)
                 .and_then(|d| flare_theme::named_colours::named_colour(d.row, id))
             {
-                colour_write(ctx, row, Some(&v));
+                colour_store(ctx, row, Some(&v), true);
             }
         }
     }
@@ -256,6 +256,13 @@ fn button_pressed(ctx: &Ctx, row: &str, button: &str) -> Vec<Effect> {
 /// A colour row's write: `Some(colour)` stores it, `None` clears it (Reset, or a revert to nothing).
 /// Junk and a write that changes nothing are skipped, so nobody hears about them.
 fn colour_write(ctx: &Ctx, row: &str, stored: Option<&str>) {
+    colour_store(ctx, row, stored, false);
+}
+
+/// The write behind [`colour_write`]. `named` is a named colour picked from the menu: it is always stored, even when
+/// it equals what the row paints unpicked in the look in force (Lines Black over a picked Paper), since only the
+/// menu's first item clears (rule 1807).
+fn colour_store(ctx: &Ctx, row: &str, stored: Option<&str>, named: bool) {
     let wanted = stored.and_then(|s| canonical_stored(Some(s)));
     if stored.is_some() && wanted.is_none() {
         return;
@@ -268,7 +275,8 @@ fn colour_write(ctx: &Ctx, row: &str, stored: Option<&str>) {
         let wanted = wanted
             .map(|c| if opaque_only { opaque(&c, &c) } else { c })
             .filter(|c| {
-                d.row == flare_theme::named_colours::ColourRow::TermBg
+                named
+                    || d.row == flare_theme::named_colours::ColourRow::TermBg
                     || !crate::window_colours::same_colour(
                         c,
                         &appearance::unpicked_colour(d, ctx.prefs),
@@ -388,6 +396,25 @@ mod tests {
             r.choose(d.id, appearance::first_item(d).0);
             assert_eq!(d.pref.get(&r.prefs), None, "{} cleared", d.id);
         }
+    }
+
+    /// Rule 1807: a named pick is stored even when it equals what the row paints unpicked in the look in force.
+    /// Over a picked Paper the unpicked line ink is black, so Lines Black must still be stored, not dropped.
+    #[test]
+    fn a_named_pick_equal_to_the_unpicked_colour_is_still_stored() {
+        use crate::window_colours::LINE;
+        let r = Rig::new();
+        r.choose("window-background", "paper");
+        assert_eq!(BACKGROUND.get(&r.prefs).as_deref(), Some("#f6f4ee"));
+        let d = appearance::colour_row_def("window-line").expect("the Lines row");
+        assert!(crate::window_colours::same_colour(
+            "#000000",
+            &appearance::unpicked_colour(d, &r.prefs)
+        ));
+        r.choose("window-line", "black");
+        assert_eq!(LINE.get(&r.prefs).as_deref(), Some("#000000"));
+        r.choose("window-line", appearance::first_item(d).0);
+        assert_eq!(LINE.get(&r.prefs), None);
     }
 
     /// Rule 1807: Custom opens the full picker on that row and writes nothing; an unknown id writes nothing.
