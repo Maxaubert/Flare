@@ -9320,3 +9320,15 @@ prompt box included. Held by `a_plugin_never_types_beside_flares_own_command` (`
 `dictation_waits_for_a_typed_compact_and_for_a_panel_that_changed` (`remote_control_tests.rs`) and
 `a_remote_control_screen_is_up_whatever_its_rows_say` (`flare-agent`). Source: the review of the joined branch,
 2026-12-20.
+
+1804. **Up and Down on a closed settings dropdown step through its options.** Picking a theme meant a click into the
+menu for every theme. On a closed Settings dropdown (`SetSelect` with `steps`: the selects, the window colour menus and
+the microphone) Up and Down now choose the option before or after the pick and apply it at once, as a pick in the menu
+does; nothing happens past either end, and a window colour menu steps over Custom (it opens the full picker). Return,
+Space and Alt+Down open the menu. After a pick in the menu or a step, the dropdown keeps the keys with its focus ring:
+Rust sets `SettingsBridge.keys-row`, and the row a rebuild draws takes the focus at once (a theme change rebuilds the
+page more than once); the mark goes when the focus leaves the dropdown. Not while the pick opened the colour picker or a
+question. The Add a machine dialog's dropdown keeps Down to open. Held by
+`up_and_down_on_a_closed_select_step_through_its_options` and `a_step_skips_custom_and_stops_at_the_ends`
+(`settings_ctl.rs`), `a_stepping_trigger_steps_on_the_arrows_and_takes_the_keys_back` (`ui_tests/settings_select.rs`)
+and `down_walks_the_theme_menu_without_a_click` (`ui_tests/settings_flows.rs`). Source: Max, 2026-12-21 (issue #434).

@@ -441,3 +441,40 @@ fn the_trigger_word_is_semibold_and_the_menu_rows_regular() {
         );
     }
 }
+
+/// Rule 1804: with `steps` on, Up and Down on the closed trigger step (-1, 1) and show the ring; Alt+Down, Return and
+/// Space open; a menu that closes hands the keys back to the trigger, so the next Down steps again.
+#[test]
+fn a_stepping_trigger_steps_on_the_arrows_and_takes_the_keys_back() {
+    let h = three(1.0, "a");
+    h.comp.set_steps(true);
+    let steps = Rc::new(RefCell::new(Vec::<i32>::new()));
+    let s2 = steps.clone();
+    h.comp.on_stepped(move |d| s2.borrow_mut().push(d));
+    h.comp.invoke_focus_trigger();
+    h.advance(0);
+    key(&h, Key::DownArrow);
+    key(&h, Key::UpArrow);
+    assert_eq!(*steps.borrow(), vec![1, -1]);
+    assert!(!h.comp.get_open(), "a step does not open the menu");
+    assert!(h.comp.get_trigger_ring(), "a step shows the ring");
+    assert_eq!(h.comp.get_leaked(), 0, "the arrows stop at the trigger");
+    for k in [Key::Return, Key::Space] {
+        key(&h, k);
+        assert!(h.comp.get_open(), "{k:?} opens");
+        key(&h, Key::Escape);
+        assert!(!h.comp.get_open());
+    }
+    // a pick in the menu, then Down steps again from the trigger
+    key(&h, Key::Return);
+    key(&h, Key::DownArrow);
+    key(&h, Key::Return);
+    assert!(!h.comp.get_open());
+    h.advance(0);
+    key(&h, Key::DownArrow);
+    assert_eq!(
+        *steps.borrow(),
+        vec![1, -1, 1],
+        "the closed menu gave the keys back"
+    );
+}

@@ -63,6 +63,18 @@ export component SetSelect inherits Rectangle {
     in property <string> placeholder;
     // its absolute x, y, width, height
     callback open-request(length, length, length, length);
+    // Up and Down step to the option before or after (-1 or 1) on the closed trigger, and Alt+Down opens (rule 1804).
+    // Off, Down opens as before (the Add a machine dialog).
+    in property <bool> steps;
+    callback step(int);
+    // The keys left the trigger (only while `steps`).
+    callback left();
+    property <bool> focused: fs.has-focus;
+    changed focused => {
+        if !self.focused && root.steps {
+            root.left();
+        }
+    }
     out property <bool> keyboard-focus: fs.has-focus && root.by-key;
     property <bool> by-key;
 
@@ -83,6 +95,19 @@ export component SetSelect inherits Rectangle {
 
     public function focus-me() {
         fs.focus();
+    }
+
+    // The focus with its ring: the trigger a pick or a step rebuilt takes the keys back (rule 1804).
+    public function focus-ring() {
+        root.by-key = true;
+        fs.focus();
+    }
+
+    // A menu that closes hands the keys back to its trigger, so Up and Down go on from the pick.
+    changed open => {
+        if !root.open && root.steps {
+            fs.focus();
+        }
     }
 
     function ask() {
@@ -160,6 +185,11 @@ export component SetSelect inherits Rectangle {
         key-pressed(e) => {
             if root.disabled {
                 return reject;
+            }
+            if root.steps && (e.text == Key.UpArrow || e.text == Key.DownArrow) && !e.modifiers.alt {
+                root.by-key = true;
+                root.step(e.text == Key.UpArrow ? -1 : 1);
+                return accept;
             }
             if e.text == Key.Return || e.text == Key.Space || e.text == Key.DownArrow {
                 root.by-key = true;
@@ -416,7 +446,9 @@ export component SelectPreview inherits Window {
     in-out property <int> highlight <=> menu.highlight;
     out property <int> leaked;
 
+    in property <bool> steps;
     callback picked(string);
+    callback stepped(int);
     callback closed();
     callback opened();
     callback menu-key(string);
@@ -434,6 +466,7 @@ export component SelectPreview inherits Window {
     public function focus-trigger() {
         trig.focus-me();
     }
+    out property <bool> trigger-ring: trig.keyboard-focus;
 
     host := FocusScope {
         width: root.width;
@@ -452,6 +485,10 @@ export component SelectPreview inherits Window {
             disabled: root.disabled;
             open: root.open;
             label: "Select";
+            steps: root.steps;
+            step(d) => {
+                root.stepped(d);
+            }
             open-request(ax, ay, aw, ah) => {
                 root.open = true;
                 root.opened();

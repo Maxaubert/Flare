@@ -285,6 +285,23 @@ fn rgba_colour(c: &Rgba) -> slint::Color {
     slint::Color::from_argb_u8(b(c.a * 255.0), b(c.r), b(c.g), b(c.b))
 }
 
+/// The option `dir` (-1 or 1) from `value` in `opts` (rule 1804): `None` past either end or when `value` is not
+/// there. `skip_custom` steps over the Custom item of a window colour menu.
+fn step_option(
+    opts: &[flare_settings::page::Opt],
+    value: &str,
+    dir: i32,
+    skip_custom: bool,
+) -> Option<String> {
+    let usable: Vec<&flare_settings::page::Opt> = opts
+        .iter()
+        .filter(|o| !(skip_custom && o.id == "custom"))
+        .collect();
+    let at = usable.iter().position(|o| o.id == value)?;
+    let next = if dir < 0 { at.checked_sub(1)? } else { at + 1 };
+    usable.get(next).map(|o| o.id.clone())
+}
+
 fn options_of(opts: &[flare_settings::page::Opt]) -> ModelRc<SetOption> {
     ModelRc::new(VecModel::from(
         opts.iter()
@@ -1162,6 +1179,8 @@ impl SettingsCtl {
         on!(app, rc, on_select_chosen, |c, id: SharedString| c
             .select_chosen(&id));
         on!(app, rc, on_select_dismissed, |c| c.close_select());
+        on!(app, rc, on_select_step, |c, id: SharedString, d: i32| c
+            .select_step(&id, d));
         on!(
             app,
             rc,
@@ -3094,9 +3113,45 @@ impl SettingsCtl {
         }
         if !row.is_empty() {
             self.event(Event::Choose {
-                row,
+                row: row.clone(),
                 option: id.to_string(),
             });
+            self.keys_back_to(&row);
+        }
+    }
+
+    /// Up or Down (`dir` -1 or 1) on a closed select (rule 1804): the option before or after the pick is chosen,
+    /// as a pick in its menu would be. Nothing past either end, and a window colour menu steps over Custom (it opens
+    /// the full picker).
+    fn select_step(&mut self, row: &str, dir: i32) {
+        let Some(next) = self.built.as_ref().and_then(|built| {
+            let r = flare_settings::page::row_of(&built.model, row)?;
+            let (value, options, custom) = match &r.control {
+                Control::Select { value, options } | Control::Mic { value, options, .. } => {
+                    (value, options, false)
+                }
+                Control::ColourMenu { pick, options, .. } => (pick, options, true),
+                _ => return None,
+            };
+            step_option(options, value, dir, custom)
+        }) else {
+            return;
+        };
+        self.event(Event::Choose {
+            row: row.to_string(),
+            option: next,
+        });
+        self.keys_back_to(row);
+    }
+
+    /// The row a pick or a step rebuilt takes the keys back, so Up and Down go on from it (rule 1804). Not while
+    /// the pick opened something that has the keys itself: the colour picker or a question.
+    fn keys_back_to(&mut self, row: &str) {
+        if let Some(app) = self.weak.upgrade() {
+            let b = app.global::<SettingsBridge>();
+            if !b.get_picker_open() && !b.get_ask_open() {
+                b.set_keys_row(row.into());
+            }
         }
     }
 
@@ -4735,6 +4790,83 @@ mod tests {
         f.pump();
         assert_eq!(f.ctl.borrow().deps.look.theme_id(), "paper");
         assert_eq!(f.row("term-theme").expect("the theme row").value, "paper");
+    }
+
+    /// Rule 1804: Up and Down on the closed Theme menu step through the themes and stop at either end, and the row
+    /// the rebuild drew takes the keys back, after a step and after a pick in the menu.
+    #[test]
+    fn up_and_down_on_a_closed_select_step_through_its_options() {
+        let f = fx();
+        let theme = |f: &Fx| {
+            f.row("term-theme")
+                .expect("the theme row")
+                .value
+                .to_string()
+        };
+        let step = |f: &Fx, d: i32| {
+            f.b().set_keys_row("".into());
+            f.b().invoke_select_step("term-theme".into(), d);
+            if f.b().get_ask_open() {
+                f.b().invoke_ask_answered(1);
+            }
+            f.pump();
+        };
+        assert_eq!(theme(&f), "pt-default");
+        step(&f, -1);
+        assert_eq!(theme(&f), "pt-default", "nothing before the first");
+        step(&f, 1);
+        assert_eq!(theme(&f), "pitch");
+        assert_eq!(
+            f.ctl.borrow().deps.look.theme_id(),
+            "pitch",
+            "a step lands like a pick"
+        );
+        assert_eq!(
+            f.b().get_keys_row().as_str(),
+            "term-theme",
+            "the row takes the keys back"
+        );
+        step(&f, 1);
+        assert_eq!(theme(&f), "graphite");
+        step(&f, -1);
+        assert_eq!(theme(&f), "pitch");
+        for _ in 0..10 {
+            step(&f, 1);
+        }
+        assert_eq!(theme(&f), "mist", "nothing past the last");
+        f.b().set_keys_row("".into());
+        f.b()
+            .invoke_select_open_request("term-theme".into(), 600.0, 200.0, 200.0, 32.0);
+        f.b().invoke_select_chosen("paper".into());
+        if f.b().get_ask_open() {
+            f.b().invoke_ask_answered(1);
+        }
+        f.pump();
+        assert_eq!(theme(&f), "paper");
+        assert_eq!(
+            f.b().get_keys_row().as_str(),
+            "term-theme",
+            "a pick hands the keys back too"
+        );
+    }
+
+    #[test]
+    fn a_step_skips_custom_and_stops_at_the_ends() {
+        let o = |id: &str| flare_settings::page::Opt {
+            id: id.into(),
+            ..Default::default()
+        };
+        let opts = [o("a"), o("custom"), o("b")];
+        assert_eq!(step_option(&opts, "a", 1, true).as_deref(), Some("b"));
+        assert_eq!(step_option(&opts, "a", 1, false).as_deref(), Some("custom"));
+        assert_eq!(step_option(&opts, "a", -1, true), None);
+        assert_eq!(step_option(&opts, "b", 1, true), None);
+        assert_eq!(
+            step_option(&opts, "custom", 1, true),
+            None,
+            "Custom itself does not step"
+        );
+        assert_eq!(step_option(&opts, "gone", 1, false), None);
     }
 
     /// Rule 1754: a named colour picked in the menu is stored and painted: the row's dot is its colour.

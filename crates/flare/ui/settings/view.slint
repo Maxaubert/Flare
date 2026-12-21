@@ -172,6 +172,11 @@ export global SettingsBridge {
     callback select-chosen(string);
     callback select-dismissed();
     callback select-key(string);
+    // Up or Down (-1, 1) on a closed select: the option before or after is chosen (rule 1804).
+    callback select-step(string, int);
+    // The select row that keeps the keys across rebuilds (rule 1804): Rust sets it after a pick or a step, and the
+    // row drops it when the keys go anywhere else.
+    in-out property <string> keys-row;
     callback row-menu-request(string, length, length, length, length);
     callback row-menu-picked(int);
     callback row-menu-dismissed();
@@ -323,8 +328,21 @@ component RowControls inherits HorizontalLayout {
         property <bool> want: root.wants;
         changed want => {
             if self.want {
-                mf.focus-me();
+                mf.focus-ring();
                 SettingsBridge.focus-id = "";
+            }
+        }
+        // The select that a pick or a step left with the keys (rule 1804): a rebuild draws a new row, and the new row
+        // takes them at once; the mark goes when the keys go anywhere else.
+        property <bool> keys: SettingsBridge.keys-row != "" && SettingsBridge.keys-row == root.data.id;
+        changed keys => {
+            if self.keys {
+                mf.focus-ring();
+            }
+        }
+        init => {
+            if self.keys {
+                mf.focus-ring();
             }
         }
         mf := DictMicField {
@@ -337,6 +355,12 @@ component RowControls inherits HorizontalLayout {
             sub: root.data.sub;
             open: SettingsBridge.select-open && SettingsBridge.select-row == root.data.id;
             test-clicked => { SettingsBridge.row-button(root.data.id, "test"); }
+            step(d) => { SettingsBridge.select-step(root.data.id, d); }
+            left => {
+                if SettingsBridge.keys-row == root.data.id {
+                    SettingsBridge.keys-row = "";
+                }
+            }
             open-request(x, y, w, h) => { SettingsBridge.select-open-request(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
             tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
@@ -346,8 +370,21 @@ component RowControls inherits HorizontalLayout {
         property <bool> want: root.wants;
         changed want => {
             if self.want {
-                sel.focus-me();
+                sel.focus-ring();
                 SettingsBridge.focus-id = "";
+            }
+        }
+        // The select that a pick or a step left with the keys (rule 1804): a rebuild draws a new row, and the new row
+        // takes them at once; the mark goes when the keys go anywhere else.
+        property <bool> keys: SettingsBridge.keys-row != "" && SettingsBridge.keys-row == root.data.id;
+        changed keys => {
+            if self.keys {
+                sel.focus-ring();
+            }
+        }
+        init => {
+            if self.keys {
+                sel.focus-ring();
             }
         }
         sel := SetSelect {
@@ -360,6 +397,13 @@ component RowControls inherits HorizontalLayout {
             label: root.data.label;
             sub: root.data.sub;
             open: SettingsBridge.select-open && SettingsBridge.select-row == root.data.id;
+            steps: true;
+            step(d) => { SettingsBridge.select-step(root.data.id, d); }
+            left => {
+                if SettingsBridge.keys-row == root.data.id {
+                    SettingsBridge.keys-row = "";
+                }
+            }
             open-request(x, y, w, h) => { SettingsBridge.select-open-request(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
         }
     }
@@ -389,8 +433,21 @@ component RowControls inherits HorizontalLayout {
         property <bool> want: root.wants;
         changed want => {
             if self.want {
-                cm.focus-me();
+                cm.focus-ring();
                 SettingsBridge.focus-id = "";
+            }
+        }
+        // The select that a pick or a step left with the keys (rule 1804): a rebuild draws a new row, and the new row
+        // takes them at once; the mark goes when the keys go anywhere else.
+        property <bool> keys: SettingsBridge.keys-row != "" && SettingsBridge.keys-row == root.data.id;
+        changed keys => {
+            if self.keys {
+                cm.focus-ring();
+            }
+        }
+        init => {
+            if self.keys {
+                cm.focus-ring();
             }
         }
         property <bool> back: SettingsBridge.swatch-back == root.data.label;
@@ -409,6 +466,13 @@ component RowControls inherits HorizontalLayout {
             label: root.data.label;
             sub: root.data.sub;
             open: (SettingsBridge.select-open && SettingsBridge.select-row == root.data.id) || (SettingsBridge.picker-open && SettingsBridge.picker-label == root.data.label);
+            steps: true;
+            step(d) => { SettingsBridge.select-step(root.data.id, d); }
+            left => {
+                if SettingsBridge.keys-row == root.data.id {
+                    SettingsBridge.keys-row = "";
+                }
+            }
             open-request(x, y, w, h) => { SettingsBridge.select-open-request(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
         }
     }
