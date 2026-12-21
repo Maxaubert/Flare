@@ -328,8 +328,6 @@ fn a_rendered_appearance_page_paints_the_accent_only_in_save_and_on_switches() {
             id: "sec".into(),
             title: "Section".into(),
             tag: SharedString::new(),
-            action_save: false,
-            action_dirty: false,
             title_y: 20.0,
             panel_y: PANEL_Y,
             panel_h: 2.0 * ROW_H + 2.0,

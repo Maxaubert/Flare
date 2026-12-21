@@ -4,7 +4,8 @@
 // below its 1 hairline border, so the view adds `Px.hair()` the way the frame's Results list does.
 // For the non-row blocks: `about` reads `label` (name), `sub` (line one) and `note` (line two).
 import { Theme, Px, SettingsInk, SettingsShape, SettingsFixed, GitInk } from "../theme.slint";
-import { RailItem, SetHit, SetOption, SetRow, SetSection, SetKind, BlockKind, WallCard, EditorWell, RowLook, SheetTile, MachineAddLook, SharingAskLook, PairCodeLook, KeySheetRow } from "types.slint";
+import { RailItem, SetHit, SetOption, SetRow, SetSection, SetKind, BlockKind, WallCard, EditorWell, RowLook, SheetTile, MachineAddLook, SharingAskLook, PairCodeLook, KeySheetRow, PreviewLine } from "types.slint";
+import { TermPreview } from "preview.slint";
 import { PluginLook } from "../plugin_look.slint";
 import { MenuRow } from "../types.slint";
 import { ContextMenu } from "../menus.slint";
@@ -12,7 +13,7 @@ import { PluginSheet } from "plugin_sheet.slint";
 import { HotkeySheet } from "hotkey_sheet.slint";
 import { SetFrame } from "frame.slint";
 import { SetRowFrame, SetBlockFrame, SetPanel, SetSectionHeading } from "row.slint";
-import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetTextField, SetStepper, SetTickLine } from "controls.slint";
+import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetHeadingLink, SetTextField, SetStepper, SetTickLine } from "controls.slint";
 import { SetSlider } from "slider.slint";
 import { SetSelect, SelectMenu } from "select.slint";
 import { ColourField, ColourPopover } from "colour.slint";
@@ -31,6 +32,12 @@ export global SettingsBridge {
     in-out property <[RailItem]> rail;
     in-out property <string> page-title;
     in-out property <[SetSection]> sections;
+    // The terminal preview (rule 1808): the tab shown (0 Code, 1 PowerShell, 2 Git, 3 Claude), its sample lines in the
+    // terminal colours in force, and the terminal's ground and text.
+    in-out property <int> preview-tab: 1;
+    in-out property <[PreviewLine]> preview-lines;
+    in-out property <color> preview-ground;
+    in-out property <color> preview-ink;
     // The slider that holds the keys. The page is rebuilt on every change, which makes new sliders,
     // so the new one with this id takes the keys back and Left and Right keep stepping.
     in-out property <string> slider-focus-id;
@@ -176,6 +183,9 @@ export global SettingsBridge {
     callback row-menu-picked(int);
     callback row-menu-dismissed();
     callback save-clicked(string);
+    // A section heading's action (each Colours card's Reset all, rule 1807), by section id.
+    callback section-action(string);
+    callback preview-tab-chosen(int);
     callback picker-sv(float, float, bool);
     callback picker-hue-moved(float, bool);
     callback picker-alpha-moved(float, bool);
@@ -361,6 +371,13 @@ component RowControls inherits HorizontalLayout {
             sub: root.data.sub;
             open: SettingsBridge.select-open && SettingsBridge.select-row == root.data.id;
             open-request(x, y, w, h) => { SettingsBridge.select-open-request(root.data.id, Px.snap(x), Px.snap(y), Px.snap(x + w) - Px.snap(x), Px.snap(y + h) - Px.snap(y)); }
+        }
+    }
+    // A changed colour menu's Reset (rule 1807): back to Flare's colour.
+    if root.data.kind == SetKind.colour-menu && root.data.reset: VerticalLayout {
+        alignment: center;
+        SetResetLink {
+            clicked => { SettingsBridge.row-reset(root.data.id); }
         }
     }
     // A window colour menu while Custom is picked (rule 1756): the code field and swatch before the menu, so a code can
@@ -656,14 +673,14 @@ export component SettingsView inherits Rectangle {
                 title: section.title;
                 tag: section.tag;
             }
-            // The heading lays its children out from the left, so the Save sits at the right edge here.
-            if section.action-save: SetSaveButton {
+            // The heading lays its children out from the left, so the action sits at the right edge here. Labelled, so
+            // it has no tooltip.
+            if section.action-label != "": SetHeadingLink {
                 x: Px.snap(fr.content-x + fr.content-w - 2px - self.width);
                 y: Px.snap(section.title-y + (20px - self.height) / 2);
-                dirty: section.action-dirty;
-                title: section.action-title;
-                clicked => { SettingsBridge.save-clicked(section.id); }
-                tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
+                label: section.action-label;
+                on: section.action-on;
+                clicked => { SettingsBridge.section-action(section.id); }
             }
             SetPanel {
                 x: fr.content-x;
@@ -742,6 +759,16 @@ export component SettingsView inherits Rectangle {
                         look(l) => { SettingsBridge.row-look(l); }
                     }
                     // A tick list's line (rule 1532): its press is the row's switch, as a switch row's is.
+                    // The terminal preview (rule 1808): its block is one fixed height, whatever tab it shows.
+                    if row.block == BlockKind.term-preview: TermPreview {
+                        width: parent.width;
+                        height: parent.height;
+                        tab: SettingsBridge.preview-tab;
+                        lines: SettingsBridge.preview-lines;
+                        ground: SettingsBridge.preview-ground;
+                        ink: SettingsBridge.preview-ink;
+                        tab-chosen(i) => { SettingsBridge.preview-tab-chosen(i); }
+                    }
                     if row.block == BlockKind.tick: SetTickLine {
                         width: parent.width;
                         height: parent.height;

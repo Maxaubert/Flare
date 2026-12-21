@@ -1,291 +1,375 @@
-//! Named colour choices for the Appearance page's colour menus (theme menus, rule 1750).
-//! Source: the picked variant 9 of docs/mockups/2026-12-18-theme-picker (its `OPTS`, `bgOf` and `resolve`).
+//! The named colours of the Appearance page's colour menus (2026-12-21: no themes).
+//! Source: the approved mockup docs/mockups/2026-12-21-colours-builder/simple.html (its `W`, `T` and `shades`).
 //!
-//! Each window colour row offers a few named colours. A name is worked out against the theme in force, so a
-//! Background tint stays dark on a dark theme and light on a light one. The pick is stored as the colour it
-//! resolves to, so painting, Custom and Reset need nothing new.
+//! Every row of the Colours section is a menu: Flare (the row's own colour in Flare's look), then a FIXED list of
+//! named colours, then Custom. A name is never worked out from another pick, so no two names paint the same colour
+//! and a pick paints the same on any ground. Background and Accent have their own lists (about 20 colours each), Text
+//! and Lines have short lists of their own, and every other row offers 12 shades and tints of its Flare colour.
 
-use crate::ansi::{luminance, mix_hex};
-use crate::colour::{hsl_to_rgb, opaque, rgb_to_hsl, to_stored, Hsla, Rgba};
-use crate::ground::{DEFAULT_GROUND, LIGHT_GROUND};
+use std::sync::OnceLock;
 
-/// The window colour a named choice is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Slot {
+use crate::look::{apply_look, AppliedLook, LookInput};
+
+/// One row of the Colours section: the colour it changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ColourRow {
     Background,
     Secondary,
-    Accent,
     Surface,
+    Accent,
+    Text,
+    Dim,
+    Line,
+    TermBg,
+    TermFg,
+    Cursor,
+    Red,
+    Green,
+    Yellow,
+    Blue,
+    Magenta,
+    Cyan,
+    Grey,
 }
 
-/// One named choice: its stable id and the name the menu shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Named {
+/// Every row, in the page's order.
+pub const ALL_ROWS: [ColourRow; 17] = [
+    ColourRow::Background,
+    ColourRow::Secondary,
+    ColourRow::Surface,
+    ColourRow::Accent,
+    ColourRow::Text,
+    ColourRow::Dim,
+    ColourRow::Line,
+    ColourRow::TermBg,
+    ColourRow::TermFg,
+    ColourRow::Cursor,
+    ColourRow::Red,
+    ColourRow::Green,
+    ColourRow::Yellow,
+    ColourRow::Blue,
+    ColourRow::Magenta,
+    ColourRow::Cyan,
+    ColourRow::Grey,
+];
+
+/// One named colour of a menu: its stable id, the name the menu shows and the colour (`#rrggbb`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedColour {
     pub id: &'static str,
     pub name: &'static str,
+    pub hex: String,
 }
 
-const fn n(id: &'static str, name: &'static str) -> Named {
-    Named { id, name }
+/// The Background list (the mockup's, less Flare grey, which is the Flare item).
+const BACKGROUNDS: [(&str, &str, &str); 20] = [
+    ("charcoal", "Charcoal", "#1f1f1f"),
+    ("graphite", "Graphite", "#262626"),
+    ("smoke", "Smoke", "#2e2e2e"),
+    ("soft-black", "Soft black", "#0f0f0f"),
+    ("black", "Black", "#000000"),
+    ("ink", "Ink", "#14161b"),
+    ("slate", "Slate", "#1c2129"),
+    ("navy", "Navy", "#111827"),
+    ("ocean", "Ocean", "#0d2230"),
+    ("teal", "Teal", "#0f2224"),
+    ("pine", "Pine", "#0f1f18"),
+    ("moss", "Moss", "#151d15"),
+    ("olive", "Olive", "#1d1f12"),
+    ("brown", "Brown", "#221c17"),
+    ("wine", "Wine", "#2a1318"),
+    ("rose", "Rose", "#22171b"),
+    ("plum", "Plum", "#1e1626"),
+    ("indigo", "Indigo", "#17172a"),
+    ("paper", "Paper (light)", "#f6f4ee"),
+    ("white", "White", "#ffffff"),
+];
+
+/// The Accent list (the mockup's, less Flare orange, which is the Flare item).
+const ACCENTS: [(&str, &str, &str); 20] = [
+    ("tangerine", "Tangerine", "#ff7a1a"),
+    ("amber", "Amber", "#f0b03c"),
+    ("gold", "Gold", "#d8b44a"),
+    ("lime", "Lime", "#a8d14f"),
+    ("green", "Green", "#6fbf73"),
+    ("mint", "Mint", "#5fd3a6"),
+    ("teal", "Teal", "#3fb8c8"),
+    ("cyan", "Cyan", "#4fd0e6"),
+    ("sky", "Sky", "#6cb6ff"),
+    ("blue", "Blue", "#4a9ff5"),
+    ("indigo", "Indigo", "#7c7cf0"),
+    ("violet", "Violet", "#9b7cf0"),
+    ("plum", "Plum", "#b07ce0"),
+    ("magenta", "Magenta", "#d86cd8"),
+    ("pink", "Pink", "#ee7fb8"),
+    ("rose", "Rose", "#e4719a"),
+    ("red", "Red", "#e2475c"),
+    ("coral", "Coral", "#f07a5f"),
+    ("sand", "Sand", "#d3b58c"),
+    ("grey", "Grey", "#a0a0a0"),
+];
+
+/// The Text list (the mockup's, less Flare cream, which is the Flare item). Dark text is for a light Background.
+const TEXTS: [(&str, &str, &str); 12] = [
+    ("white", "White", "#ffffff"),
+    ("soft-white", "Soft white", "#ececec"),
+    ("light-grey", "Light grey", "#c8c8c8"),
+    ("warm-grey", "Warm grey", "#cfc8b8"),
+    ("cool-grey", "Cool grey", "#c5cbd6"),
+    ("sand", "Sand", "#e3d5b8"),
+    ("mint", "Mint", "#cfe8dc"),
+    ("ice", "Ice", "#d6e6f5"),
+    ("butter", "Butter", "#f2e8c8"),
+    ("blush", "Blush", "#f0d8de"),
+    ("black", "Black (for light)", "#1a1a1a"),
+    ("ink", "Ink (for light)", "#2a2620"),
+];
+
+/// The Lines list. A Lines pick is the ink of the lines; the Edges setting keeps their strength, so these are full
+/// colours, not shades of the faint line the window shows.
+const LINES: [(&str, &str, &str); 12] = [
+    ("grey", "Grey", "#9a9a9a"),
+    ("black", "Black", "#000000"),
+    ("orange", "Orange", "#fe8f34"),
+    ("amber", "Amber", "#f0b03c"),
+    ("green", "Green", "#6fbf73"),
+    ("teal", "Teal", "#3fb8c8"),
+    ("blue", "Blue", "#4a9ff5"),
+    ("indigo", "Indigo", "#7c7cf0"),
+    ("violet", "Violet", "#b07ce0"),
+    ("pink", "Pink", "#ee7fb8"),
+    ("red", "Red", "#e2475c"),
+    ("sand", "Sand", "#d3b58c"),
+];
+
+/// The shades of a row's Flare colour (the mockup's `shades`): darker toward black, lighter toward white.
+const SHADES: [(&str, &str, f64); 7] = [
+    ("deepest", "Deepest", -0.5),
+    ("deeper", "Deeper", -0.3),
+    ("deep", "Deep", -0.15),
+    ("light", "Light", 0.1),
+    ("lighter", "Lighter", 0.2),
+    ("lightest", "Lightest", 0.35),
+    ("pale", "Pale", 0.55),
+];
+
+/// The tints of a row's Flare colour (the mockup's `tint`): 18 percent of each tint colour mixed in.
+const TINTS: [(&str, &str, &str); 5] = [
+    ("warm-tint", "Warm tint", "#e8a060"),
+    ("cool-tint", "Cool tint", "#6090e0"),
+    ("green-tint", "Green tint", "#60c080"),
+    ("pink-tint", "Pink tint", "#e070a0"),
+    ("purple-tint", "Purple tint", "#a080e0"),
+];
+
+fn rgb(hex: &str) -> [u8; 3] {
+    let h = hex.trim_start_matches('#');
+    let part = |i: usize| u8::from_str_radix(h.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0);
+    [part(0), part(2), part(4)]
 }
 
-/// The accents: fixed colours, the same on every theme.
-const ACCENTS: [(Named, &str); 10] = [
-    (n("ember", "Ember"), "#fe8f34"),
-    (n("amber", "Amber"), "#f0b03c"),
-    (n("red", "Red"), "#e2475c"),
-    (n("rose", "Rose"), "#e4719a"),
-    (n("plum", "Plum"), "#b07ce0"),
-    (n("indigo", "Indigo"), "#7c7cf0"),
-    (n("blue", "Blue"), "#4a9ff5"),
-    (n("teal", "Teal"), "#3fb8c8"),
-    (n("green", "Green"), "#6fbf73"),
-    (n("grey", "Grey"), "#a0a0a0"),
-];
+fn hex_of(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
 
-/// The Background tints and their hues. A tint keeps the theme's lightness.
-const TINTS: [(Named, f64); 6] = [
-    (n("warm", "Warm"), 30.0),
-    (n("rose", "Rose"), 340.0),
-    (n("plum", "Plum"), 275.0),
-    (n("navy", "Navy"), 222.0),
-    (n("teal", "Teal"), 190.0),
-    (n("moss", "Moss"), 135.0),
-];
+fn shade(base: &str, f: f64) -> String {
+    let m = |c: u8| {
+        let c = f64::from(c);
+        let v = if f < 0.0 {
+            c * (1.0 + f)
+        } else {
+            c + (255.0 - c) * f
+        };
+        v.round().clamp(0.0, 255.0) as u8
+    };
+    let [r, g, b] = rgb(base);
+    hex_of([m(r), m(g), m(b)])
+}
 
-const BACKGROUNDS: [Named; 9] = [
-    n("neutral", "Neutral"),
-    n("deeper", "Deeper"),
-    n("lighter", "Lighter"),
-    TINTS[0].0,
-    TINTS[1].0,
-    TINTS[2].0,
-    TINTS[3].0,
-    TINTS[4].0,
-    TINTS[5].0,
-];
+fn tint(base: &str, with: &str) -> String {
+    let mx = |a: u8, c: u8| {
+        (f64::from(a) * 0.82 + f64::from(c) * 0.18)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    let [r, g, b] = rgb(base);
+    let [tr, tg, tb] = rgb(with);
+    hex_of([mx(r, tr), mx(g, tg), mx(b, tb)])
+}
 
-const SECONDARIES: [Named; 4] = [
-    n("same", "Same as background"),
-    n("deeper", "Deeper"),
-    n("lighter", "Lighter"),
-    n("accent-tint", "Accent tint"),
-];
+/// Flare's own look: what every row's Flare item paints.
+fn flare_look() -> &'static AppliedLook {
+    static LOOK: OnceLock<AppliedLook> = OnceLock::new();
+    LOOK.get_or_init(|| apply_look(&LookInput::default()))
+}
 
-const SURFACES: [Named; 5] = [
-    n("flat", "Flat"),
-    n("soft", "Soft"),
-    n("raised", "Raised"),
-    n("strong", "Strong"),
-    n("accent-tint", "Accent tint"),
-];
+/// The first seven characters of a colour (`#rrggbb`): a token's ink without its alpha.
+fn ink(c: &str) -> String {
+    c.chars().take(7).collect::<String>().to_ascii_lowercase()
+}
 
-static ACCENT_NAMES: [Named; 10] = {
-    let mut out = [n("", ""); 10];
-    let mut i = 0;
-    while i < ACCENTS.len() {
-        out[i] = ACCENTS[i].0;
-        i += 1;
+/// A row's colour in Flare's own look, `#rrggbb`: the Flare item's swatch, and what the row paints while nothing is
+/// picked. Terminal background is the window Background's (it follows it), Lines is the ink of the lines (the Edges
+/// setting gives it its strength), and Cursor is the caret as it paints (the accent).
+pub fn flare_colour(row: ColourRow) -> String {
+    use crate::ansi::idx;
+    let look = flare_look();
+    let var = |k: &str| ink(look.chrome.vars.get(k).map_or("", String::as_str));
+    let ansi = |i: usize| ink(look.term.ansi_at(i).unwrap_or(""));
+    match row {
+        ColourRow::Background => var("--p-bg-solid"),
+        ColourRow::Secondary => var("--p-secondary"),
+        ColourRow::Surface => ink(look
+            .chrome
+            .extra
+            .get("--f-surface")
+            .map_or("", String::as_str)),
+        ColourRow::Accent => var("--p-accent"),
+        ColourRow::Text => var("--p-text"),
+        ColourRow::Dim => var("--p-dim"),
+        ColourRow::Line => var("--p-line"),
+        ColourRow::TermBg => ink(&look.term.background),
+        ColourRow::TermFg => ink(&look.term.foreground),
+        ColourRow::Cursor => ink(&look.caret.fill),
+        ColourRow::Red => ansi(idx::RED),
+        ColourRow::Green => ansi(idx::GREEN),
+        ColourRow::Yellow => ansi(idx::YELLOW),
+        ColourRow::Blue => ansi(idx::BLUE),
+        ColourRow::Magenta => ansi(idx::MAGENTA),
+        ColourRow::Cyan => ansi(idx::CYAN),
+        ColourRow::Grey => ansi(idx::BRIGHT_BLACK),
+    }
+}
+
+fn fixed(list: &[(&'static str, &'static str, &'static str)]) -> Vec<NamedColour> {
+    list.iter()
+        .map(|(id, name, hex)| NamedColour {
+            id,
+            name,
+            hex: (*hex).to_string(),
+        })
+        .collect()
+}
+
+/// The shades and tints of `base`, less any that paint `base` itself or a colour already listed.
+fn shades_of(base: &str) -> Vec<NamedColour> {
+    let mut out: Vec<NamedColour> = Vec::new();
+    let all = SHADES
+        .iter()
+        .map(|(id, name, f)| (*id, *name, shade(base, *f)))
+        .chain(
+            TINTS
+                .iter()
+                .map(|(id, name, t)| (*id, *name, tint(base, t))),
+        );
+    for (id, name, hex) in all {
+        if hex != base && out.iter().all(|n| n.hex != hex) {
+            out.push(NamedColour { id, name, hex });
+        }
     }
     out
-};
-
-/// The named choices of a slot, in menu order. "Theme" and "Custom" are the menu's own, not listed here.
-pub fn choices(slot: Slot) -> &'static [Named] {
-    match slot {
-        Slot::Background => &BACKGROUNDS,
-        Slot::Secondary => &SECONDARIES,
-        Slot::Accent => &ACCENT_NAMES,
-        Slot::Surface => &SURFACES,
-    }
 }
 
-/// What a name is worked out against: the theme's own background, then the background, text and accent in force
-/// (a picked one, else the theme's). Any colour form parses; alpha is dropped.
-#[derive(Clone, Copy, Debug)]
-pub struct Ground<'a> {
-    pub theme_bg: &'a str,
-    pub bg: &'a str,
-    pub text: &'a str,
-    pub accent: &'a str,
-}
-
-/// A light ground, measured (rule 15).
-pub fn is_light(bg: &str) -> bool {
-    luminance(&opaque(bg, DEFAULT_GROUND)) > LIGHT_GROUND
-}
-
-fn hsl(h: f64, s: f64, l: f64) -> String {
-    to_stored(&Rgba {
-        a: 1.0,
-        ..hsl_to_rgb(&Hsla {
-            h,
-            s: s * 100.0,
-            l: l * 100.0,
-            a: 1.0,
-        })
-    })
-}
-
-fn lightness(c: &str) -> f64 {
-    let p = crate::colour::parse_colour(c).unwrap_or(Rgba {
-        r: 0.0,
-        g: 0.0,
-        b: 0.0,
-        a: 1.0,
-    });
-    rgb_to_hsl(&p).l / 100.0
-}
-
-fn background(id: &str, theme_bg: &str) -> Option<String> {
-    let light = is_light(theme_bg);
-    let l = lightness(theme_bg);
-    let out = match id {
-        "neutral" => hsl(0.0, 0.0, l),
-        "deeper" if light => mix_hex(theme_bg, "#ffffff", 0.6),
-        "deeper" => mix_hex(theme_bg, "#000000", 0.5),
-        "lighter" if light => mix_hex(theme_bg, "#000000", 0.05),
-        "lighter" => mix_hex(theme_bg, "#ffffff", 0.06),
-        _ => {
-            let (_, hue) = TINTS.iter().find(|(t, _)| t.id == id)?;
-            if light {
-                hsl(*hue, 0.42, l.min(0.93))
-            } else {
-                hsl(*hue, 0.24, l.max(0.085))
-            }
-        }
+/// The named colours of a row, in menu order. The Flare item and Custom are the menu's own, not listed here; no
+/// entry paints the row's Flare colour, and no two entries paint the same colour.
+pub fn named_list(row: ColourRow) -> Vec<NamedColour> {
+    let flare = flare_colour(row);
+    let list = match row {
+        ColourRow::Background => fixed(&BACKGROUNDS),
+        ColourRow::Accent => fixed(&ACCENTS),
+        ColourRow::Text => fixed(&TEXTS),
+        ColourRow::Line => fixed(&LINES),
+        // Terminal background's shades are of the window Background it follows.
+        ColourRow::TermBg => shades_of(&flare_colour(ColourRow::Background)),
+        _ => shades_of(&flare),
     };
-    Some(out)
+    list.into_iter().filter(|n| n.hex != flare).collect()
 }
 
-fn secondary(id: &str, bg: &str, text: &str, accent: &str) -> Option<String> {
-    let light = is_light(bg);
-    Some(match id {
-        "same" => bg.to_string(),
-        "deeper" if light => mix_hex(bg, "#000000", 0.08),
-        "deeper" => mix_hex(bg, "#000000", 0.45),
-        "lighter" => mix_hex(bg, text, 0.06),
-        "accent-tint" => mix_hex(bg, accent, 0.12),
-        _ => return None,
-    })
-}
-
-fn surface(id: &str, bg: &str, text: &str, accent: &str) -> Option<String> {
-    let toward = match id {
-        "flat" => 0.0,
-        "soft" => 0.06,
-        "raised" => 0.10,
-        "strong" => 0.15,
-        "accent-tint" => return Some(mix_hex(bg, accent, 0.16)),
-        _ => return None,
-    };
-    Some(mix_hex(bg, text, toward))
-}
-
-/// The colour a named choice paints on this ground, as `#rrggbb`; None for an id the slot does not offer.
-pub fn named_colour(slot: Slot, id: &str, g: &Ground) -> Option<String> {
-    let six = |c: &str| opaque(c, "#000000");
-    let (theme_bg, bg, text, accent) = (six(g.theme_bg), six(g.bg), six(g.text), six(g.accent));
-    match slot {
-        Slot::Accent => ACCENTS
-            .iter()
-            .find(|(a, _)| a.id == id)
-            .map(|(_, hex)| (*hex).to_string()),
-        Slot::Background => background(id, &theme_bg),
-        Slot::Secondary => secondary(id, &bg, &text, &accent),
-        Slot::Surface => surface(id, &bg, &text, &accent),
-    }
+/// The colour a named id of a row paints, or None for an id the row does not list.
+pub fn named_colour(row: ColourRow, id: &str) -> Option<String> {
+    named_list(row)
+        .into_iter()
+        .find(|n| n.id == id)
+        .map(|n| n.hex)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const FLARE: Ground = Ground {
-        theme_bg: "#171717",
-        bg: "#171717",
-        text: "#dedacf",
-        accent: "#fe8f34",
-    };
-    const PAPER: Ground = Ground {
-        theme_bg: "#f6f4ee",
-        bg: "#f6f4ee",
-        text: "#2a2620",
-        accent: "#3f8ccb",
-    };
+    use std::collections::BTreeSet;
 
     #[test]
-    fn every_choice_resolves_to_a_colour_on_dark_and_light() {
-        for slot in [
-            Slot::Background,
-            Slot::Secondary,
-            Slot::Accent,
-            Slot::Surface,
-        ] {
-            for c in choices(slot) {
-                for g in [&FLARE, &PAPER] {
-                    let v = named_colour(slot, c.id, g)
-                        .unwrap_or_else(|| panic!("{slot:?} {} resolves", c.id));
-                    assert_eq!(v.len(), 7, "{slot:?} {} is #rrggbb: {v}", c.id);
-                }
+    fn every_list_is_distinct_and_never_paints_the_flare_colour() {
+        for row in ALL_ROWS {
+            let list = named_list(row);
+            let flare = flare_colour(row);
+            let hexes: BTreeSet<&str> = list.iter().map(|n| n.hex.as_str()).collect();
+            assert_eq!(hexes.len(), list.len(), "{row:?} paints one colour twice");
+            let ids: BTreeSet<&str> = list.iter().map(|n| n.id).collect();
+            assert_eq!(ids.len(), list.len(), "{row:?} has an id twice");
+            let names: BTreeSet<&str> = list.iter().map(|n| n.name).collect();
+            assert_eq!(names.len(), list.len(), "{row:?} has a name twice");
+            assert!(
+                !hexes.contains(flare.as_str()),
+                "{row:?} lists its Flare colour"
+            );
+            assert!(!ids.contains("flare") && !ids.contains("custom") && !ids.contains("same"));
+            for n in &list {
+                assert!(
+                    n.hex.len() == 7 && n.hex.starts_with('#'),
+                    "{row:?} {n:?} is #rrggbb"
+                );
             }
-            assert!(named_colour(slot, "nope", &FLARE).is_none());
         }
     }
 
     #[test]
-    fn the_lists_are_the_mockups() {
-        let names = |s| choices(s).iter().map(|c| c.name).collect::<Vec<_>>();
-        assert_eq!(
-            names(Slot::Accent),
-            ["Ember", "Amber", "Red", "Rose", "Plum", "Indigo", "Blue", "Teal", "Green", "Grey"]
-        );
-        assert_eq!(
-            names(Slot::Background),
-            ["Neutral", "Deeper", "Lighter", "Warm", "Rose", "Plum", "Navy", "Teal", "Moss"]
-        );
-        assert_eq!(
-            names(Slot::Surface),
-            ["Flat", "Soft", "Raised", "Strong", "Accent tint"]
-        );
-        assert_eq!(
-            names(Slot::Secondary),
-            ["Same as background", "Deeper", "Lighter", "Accent tint"]
-        );
-    }
-
-    /// A tint follows the theme's lightness: dark on a dark theme, light on a light one.
-    #[test]
-    fn background_tints_follow_the_themes_lightness() {
-        for (n, _) in TINTS {
-            let dark = named_colour(Slot::Background, n.id, &FLARE).expect("a tint");
-            let light = named_colour(Slot::Background, n.id, &PAPER).expect("a tint");
-            assert!(!is_light(&dark), "{} on Flare stays dark: {dark}", n.id);
-            assert!(is_light(&light), "{} on Paper stays light: {light}", n.id);
+    fn background_and_accent_have_about_twenty_and_every_other_row_about_twelve() {
+        for row in ALL_ROWS {
+            let n = named_list(row).len();
+            match row {
+                ColourRow::Background | ColourRow::Accent => assert_eq!(n, 20, "{row:?}"),
+                _ => assert!((10..=12).contains(&n), "{row:?} lists {n}"),
+            }
         }
-        assert_eq!(
-            named_colour(Slot::Background, "neutral", &FLARE).as_deref(),
-            Some("#171717")
-        );
     }
 
     #[test]
-    fn surface_and_secondary_are_measured_on_the_ground_in_force() {
-        let picked = Ground {
-            bg: "#303030",
-            ..FLARE
-        };
+    fn the_flare_colours_are_flares_own_look() {
+        assert_eq!(flare_colour(ColourRow::Background), "#171717");
+        assert_eq!(flare_colour(ColourRow::Accent), "#fe8f34");
+        assert_eq!(flare_colour(ColourRow::Text), "#dedacf");
+        assert_eq!(flare_colour(ColourRow::Line), "#ffffff");
+        assert_eq!(flare_colour(ColourRow::TermBg), "#171717");
+        for row in ALL_ROWS {
+            let c = flare_colour(row);
+            assert!(c.len() == 7 && c.starts_with('#'), "{row:?}: {c}");
+        }
+    }
+
+    #[test]
+    fn a_name_paints_the_same_whatever_else_is_picked() {
+        // Fixed lists: nothing here reads a pick, so the same call twice is the same colour, and an id is found.
         assert_eq!(
-            named_colour(Slot::Surface, "flat", &picked).as_deref(),
-            Some("#303030")
+            named_colour(ColourRow::Background, "navy").as_deref(),
+            Some("#111827")
         );
         assert_eq!(
-            named_colour(Slot::Secondary, "same", &picked).as_deref(),
-            Some("#303030")
+            named_colour(ColourRow::Accent, "blue").as_deref(),
+            Some("#4a9ff5")
         );
-        assert_ne!(
-            named_colour(Slot::Surface, "raised", &picked),
-            named_colour(Slot::Surface, "raised", &FLARE)
+        assert_eq!(
+            named_colour(ColourRow::Red, "pale"),
+            named_colour(ColourRow::Red, "pale")
         );
+        assert_eq!(named_colour(ColourRow::Accent, "nope"), None);
+    }
+
+    #[test]
+    fn shades_run_dark_to_light_and_tints_mix_in_eighteen_percent() {
+        assert_eq!(shade("#808080", -0.5), "#404040");
+        assert_eq!(shade("#808080", 0.55), "#c6c6c6");
+        assert_eq!(tint("#000000", "#ffffff"), "#2e2e2e");
     }
 }

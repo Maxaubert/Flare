@@ -176,6 +176,9 @@ pub const MACHINE_ROW_H: f64 = 50.0;
 pub const MACHINE_REASON_H: f64 = 18.0;
 /// A tick list's line (rule 1532), and the small heading above its first line.
 pub const TICK_ROW_H: f64 = 34.0;
+/// The terminal preview's one height (rule 1808): its tabs and the longest sample (10 lines, room for 11), whatever tab is shown,
+/// so switching tabs never moves anything. `TermPreview` in `ui/settings/preview.slint` lays itself out in it.
+pub const TERM_PREVIEW_H: f64 = 280.0;
 pub const TICK_HEAD_H: f64 = 22.0;
 /// The Accounts page's table (rule 1533): the heading row, and an account's row (avatar 26, two lines of status).
 pub const ACCOUNT_HEAD_H: f64 = 34.0;
@@ -213,6 +216,8 @@ pub enum BlockKind {
     /// The Accounts page's table heading and an account (rule 1533).
     AccountHead,
     Account,
+    /// The terminal preview under the Terminal colours card (rule 1808).
+    TermPreview,
 }
 
 /// One block of a panel. `id` is the row id for a row and "" for the other kinds.
@@ -332,6 +337,7 @@ fn child_of(
             TICK_ROW_H + if t.head.is_empty() { 0.0 } else { TICK_HEAD_H },
         ),
         BlockModel::AccountHead => (BlockKind::AccountHead, "", ACCOUNT_HEAD_H),
+        BlockModel::TermPreview => (BlockKind::TermPreview, "", TERM_PREVIEW_H),
         BlockModel::Account(r) => (BlockKind::Account, "", account_row_h(r)),
         BlockModel::Machine(r) => (
             BlockKind::Machine,

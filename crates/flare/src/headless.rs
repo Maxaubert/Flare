@@ -1450,13 +1450,11 @@ impl Scene {
                 let a = at.map(|v| v as f32);
                 bridge.invoke_select_open_request(id.into(), a[0], a[1], a[2], a[3]);
             }
-            // Edit all colours (rule 1752): the editor on the theme in force.
+            // Edit all colours left the Appearance page with the themes (2026-12-21, rule 1807).
             SettingsOpen::Editor => {
-                use flare_settings::page::appearance::{EDIT_BUTTON, EDIT_ROW};
-                if settings_scene::row_of(&self.app, EDIT_ROW).is_none() {
-                    return Err(format!("the {page} page has no Edit all colours"));
-                }
-                bridge.invoke_row_button(EDIT_ROW.into(), EDIT_BUTTON.into());
+                return Err(format!(
+                    "the {page} page has no Edit all colours since the themes went"
+                ));
             }
             SettingsOpen::Ask => {
                 // The accent paints the question's Save as Custom; an unsaved mark colour is what asks, since a

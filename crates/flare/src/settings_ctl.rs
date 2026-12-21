@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use flare_settings::actions::{self, AskAnswer, Ctx, Effect, Event, SaveFrom};
+use flare_settings::actions::{self, AskAnswer, Ctx, Effect, Event};
 use flare_settings::app_icon::ShellRestart;
 use flare_settings::colour_format::{COLOUR_FORMAT_KEY, colour_format};
 use flare_settings::custom_theme::CUSTOM_KEY;
@@ -466,8 +466,8 @@ pub fn to_slint_row(r: &RowModel, y: f64, h: f64, ctx: &RowCtx<'_>) -> SetRow {
             };
             out.code = code.into();
             out.code_wide = ctx.format != ColourFormat::Hex;
-            // The menu's Theme item is the row's reset: no Reset link beside it.
-            out.reset = false;
+            // A changed row shows Reset beside its menu (rule 1807).
+            out.reset = r.reset;
         }
         Control::Colour { value, range, .. } => {
             out.colour = colour_of(value);
@@ -667,6 +667,9 @@ pub fn to_slint_section(s: &SectionModel, l: &SectionLayout, ctx: &RowCtx<'_>) -
                     block_row("account-head", SlintBlock::AccountHead, y, rl.h)
                 }
                 BlockModel::Account(a) => to_slint_account(a, y, rl.h),
+                BlockModel::TermPreview => {
+                    block_row("term-preview", SlintBlock::TermPreview, y, rl.h)
+                }
             };
             if section_flash > 0.0 {
                 row.flash = section_flash;
@@ -679,9 +682,8 @@ pub fn to_slint_section(s: &SectionModel, l: &SectionLayout, ctx: &RowCtx<'_>) -
         id: s.id.into(),
         title: s.title.as_str().into(),
         tag: s.tag.clone().unwrap_or_default().into(),
-        action_save: action.is_some(),
-        action_dirty: action.is_some_and(|a| a.dirty),
-        action_title: action.map(|a| a.title.clone()).unwrap_or_default().into(),
+        action_label: action.map(|a| a.label.clone()).unwrap_or_default().into(),
+        action_on: action.is_some_and(|a| a.on),
         title_y: l.title_y as f32,
         panel_y: l.panel_y as f32,
         panel_h: l.panel_h as f32,
@@ -1177,8 +1179,12 @@ impl SettingsCtl {
                 c.close_select();
             }
         });
-        on!(app, rc, on_save_clicked, |c, id: SharedString| c
-            .save_clicked(&id));
+        on!(app, rc, on_section_action, |c, id: SharedString| c.event(
+            Event::ResetAll {
+                card: id.to_string()
+            }
+        ));
+        on!(app, rc, on_preview_tab_chosen, |c, i: i32| c.preview_tab(i));
         on!(
             app,
             rc,
@@ -2117,6 +2123,7 @@ impl SettingsCtl {
             .map(|(s, l)| to_slint_section(s, l, &ctx))
             .collect();
         b.set_sections(ModelRc::new(VecModel::from(sections)));
+        self.push_preview(app);
 
         // The overlays.
         b.set_ask_open(self.ask_open);
@@ -2475,16 +2482,6 @@ impl SettingsCtl {
         {
             return;
         }
-        // Edit all colours opens the theme editor: the keys come back to this button when it closes (rule 1763).
-        use flare_settings::page::appearance::{EDIT_BUTTON, EDIT_ROW};
-        if row == EDIT_ROW
-            && button == EDIT_BUTTON
-            && let Some(app) = self.weak.upgrade()
-        {
-            let b = app.global::<SettingsBridge>();
-            b.set_pencil_id(row.into());
-            b.set_pencil_pending(false);
-        }
         if row == flare_settings::page::machines::ADD_ROW {
             self.machines_button(button);
             return;
@@ -2730,14 +2727,24 @@ impl SettingsCtl {
         true
     }
 
-    fn save_clicked(&mut self, id: &str) {
-        // The theme section's heading holds its Save changes since the theme row became a menu (rule 1751).
-        let from = if id == "term-theme" || id == "theme" {
-            SaveFrom::Theme
-        } else {
-            SaveFrom::MarkColours
+    /// A tab of the terminal preview (rule 1808): only the sample changes, never the preview's size.
+    fn preview_tab(&mut self, i: i32) {
+        let Some(app) = self.weak.upgrade() else {
+            return;
         };
-        self.event(Event::SaveChanges { from });
+        let tab = crate::term_preview::Tab::from_index(i);
+        app.global::<SettingsBridge>().set_preview_tab(tab.index());
+        self.push_preview(&app);
+    }
+
+    /// The terminal preview's sample in the terminal colours in force (rule 1808).
+    fn push_preview(&self, app: &AppWindow) {
+        let b = app.global::<SettingsBridge>();
+        let look = self.deps.look.look();
+        let tab = crate::term_preview::Tab::from_index(b.get_preview_tab());
+        b.set_preview_ground(colour_of(&look.term.background));
+        b.set_preview_ink(colour_of(&look.term.foreground));
+        b.set_preview_lines(crate::term_preview::lines_model(tab, &look));
     }
 
     /// The Dictation page's one-line question: 0 Cancel, 1 Download.
@@ -3860,37 +3867,6 @@ mod tests {
     }
 
     #[test]
-    fn a_theme_pick_while_dirty_opens_the_question_and_cancel_changes_nothing() {
-        let f = fx();
-        // An unsaved mark colour asks; a window colour pick alone would not (rule 1775).
-        ACCENT.set(&f.prefs, Some("#112233"));
-        f.look
-            .set_agent_colour(flare_settings::look::AgentColourState::Working, "#123456");
-        let before = f.look.theme_id();
-        let target = flare_theme::listed::LISTED_THEMES
-            .iter()
-            .map(|id| id.to_string())
-            .find(|id| *id != before)
-            .unwrap();
-        let pick = |id: &str| {
-            f.b()
-                .invoke_select_open_request("term-theme".into(), 600.0, 200.0, 200.0, 32.0);
-            f.b().invoke_select_chosen(id.into());
-        };
-        pick(&target);
-        assert!(f.b().get_ask_open(), "the question opens");
-        assert_eq!(f.look.theme_id(), before, "nothing changed yet");
-        f.b().invoke_ask_answered(0);
-        assert!(!f.b().get_ask_open());
-        assert_eq!(f.look.theme_id(), before, "Cancel changes nothing");
-        // Discard lands the pick, and the window colour pick stays.
-        pick(&target);
-        f.b().invoke_ask_answered(1);
-        assert_eq!(f.look.theme_id(), target);
-        assert_eq!(ACCENT.get(&f.prefs).as_deref(), Some("#112233"));
-    }
-
-    #[test]
     fn the_shell_section_appears_when_the_list_arrives() {
         let f = fx();
         f.page("terminal");
@@ -4195,7 +4171,7 @@ mod tests {
         let b = f.b();
         b.invoke_colour_swatch("window-accent".into(), 300.0, 100.0, 36.0, 24.0);
         assert!(b.get_picker_open());
-        assert_eq!(b.get_picker_label().as_str(), "Accent colour");
+        assert_eq!(b.get_picker_label().as_str(), "Accent");
         b.invoke_picker_hue_moved(0.7, false);
         f.ctl.borrow_mut().picker_do(|p, _| p.frame());
         assert!(ACCENT.get(&f.prefs).is_some(), "the drag was written");
@@ -4316,6 +4292,12 @@ mod tests {
                         f.b().invoke_row_reset(id.as_str().into());
                     }
                     SetKind::Save => f.b().invoke_save_clicked(id.as_str().into()),
+                    SetKind::ColourMenu => {
+                        for o in r.options.iter().filter(|o| o.id != "custom") {
+                            f.b().invoke_row_choose(id.as_str().into(), o.id.clone());
+                        }
+                        f.b().invoke_row_reset(id.as_str().into());
+                    }
                     _ => {}
                 }
                 for b in r.buttons.iter() {
@@ -4323,8 +4305,8 @@ mod tests {
                 }
             }
             for s in f.sections() {
-                if s.action_save {
-                    f.b().invoke_save_clicked(s.id.clone());
+                if !s.action_label.is_empty() {
+                    f.b().invoke_section_action(s.id.clone());
                 }
             }
         }
@@ -4690,59 +4672,25 @@ mod tests {
 
     // ---- the theme menus (rules 1750 to 1756) ------------------------------------------------------
 
-    /// Rule 1751: the Theme menu opens with the eight themes, each with its dot, Flare picked.
-    #[test]
-    fn the_theme_menu_opens_with_the_eight_themes() {
-        let f = fx();
-        let row = f.row("term-theme").expect("the theme row");
-        assert_eq!(row.kind, SetKind::Select);
-        assert_eq!(row.value, "pt-default");
-        f.b()
-            .invoke_select_open_request("term-theme".into(), 600.0, 200.0, 200.0, 32.0);
-        assert!(f.b().get_select_open());
-        let opts = f.b().get_select_options();
-        let names: Vec<String> = (0..opts.row_count())
-            .filter_map(|i| opts.row_data(i))
-            .map(|o| o.name.to_string())
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "Flare",
-                "Pitch",
-                "Graphite",
-                "Cinder",
-                "Tokyo Night",
-                "Catppuccin",
-                "Paper",
-                "Mist"
-            ]
-        );
-        assert!((0..opts.row_count()).all(|i| opts.row_data(i).is_some_and(|o| o.dot == 2)));
-        // A pick lands (over unsaved mark colours it would ask first, and Discard lands it).
-        f.b().invoke_select_chosen("paper".into());
-        assert!(!f.b().get_select_open());
-        if f.b().get_ask_open() {
-            f.b().invoke_ask_answered(1);
-        }
-        f.pump();
-        assert_eq!(f.ctl.borrow().deps.look.theme_id(), "paper");
-        assert_eq!(f.row("term-theme").expect("the theme row").value, "paper");
-    }
-
-    /// Rule 1754: a named colour picked in the menu is stored and painted: the row's dot is its colour.
+    /// Rule 1807: a named colour picked in the menu is stored at once and painted: the row's dot is its colour, and
+    /// Reset shows; Flare clears it again.
     #[test]
     fn a_named_colour_from_the_menu_is_stored_and_painted() {
         let f = fx();
         let row = f.row("window-accent").expect("the accent row");
         assert_eq!(row.kind, SetKind::ColourMenu);
-        assert_eq!(row.value, "theme");
+        assert_eq!(row.value, "flare");
+        assert!(!row.reset);
         f.b()
             .invoke_select_open_request("window-accent".into(), 600.0, 300.0, 200.0, 32.0);
         let opts = f.b().get_select_options();
-        assert_eq!(opts.row_count(), 12, "Theme, ten names and Custom");
+        assert_eq!(opts.row_count(), 22, "Flare, twenty names and Custom");
         assert_eq!(
-            opts.row_data(11).map(|o| o.dot),
+            opts.row_data(0).map(|o| o.name.to_string()).as_deref(),
+            Some("Flare")
+        );
+        assert_eq!(
+            opts.row_data(21).map(|o| o.dot),
             Some(3),
             "Custom's rainbow"
         );
@@ -4757,11 +4705,11 @@ mod tests {
         let row = f.row("window-accent").expect("the accent row");
         assert_eq!(row.value, "blue");
         assert_eq!(row.colour, colour_of("#4a9ff5"));
-        assert!(!row.reset, "the menu's Theme item is the reset");
-        // Theme clears it again.
+        assert!(row.reset, "a changed row shows Reset");
+        // Flare clears it again.
         f.b()
             .invoke_select_open_request("window-accent".into(), 600.0, 300.0, 200.0, 32.0);
-        f.b().invoke_select_chosen("theme".into());
+        f.b().invoke_select_chosen("flare".into());
         f.pump();
         assert_eq!(
             flare_settings::window_colours::ACCENT.get(&f.ctl.borrow().deps.prefs),
@@ -4769,7 +4717,7 @@ mod tests {
         );
         assert_eq!(
             f.row("window-accent").expect("the accent row").value,
-            "theme"
+            "flare"
         );
     }
 
@@ -4783,7 +4731,7 @@ mod tests {
         f.b().invoke_select_chosen("custom".into());
         assert!(!f.b().get_select_open());
         assert!(f.b().get_picker_open(), "the picker opened");
-        assert_eq!(f.b().get_picker_label(), "Surface colour");
+        assert_eq!(f.b().get_picker_label(), "Cards");
         f.tick(50);
         f.pump();
         assert!(f.b().get_picker_open(), "the picker stays open");

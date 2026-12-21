@@ -280,10 +280,11 @@ mod tests {
         })
         .len();
         // The device panel's row is drawn on macOS only.
-        // Rule 1470 added the two recent folder rows.
+        // Rule 1470 added the two recent folder rows. Rule 1807 (2026-12-21) put the 17 Colours rows where the Theme
+        // menu, four window colours and Edit all colours were.
         assert_eq!(
             n,
-            57 + usize::from(crate::page::agents::device_section_drawn())
+            68 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {
@@ -326,21 +327,6 @@ mod tests {
             .map(|e| e.id.as_str())
             .collect();
         assert!(both.contains(&"recent-shown") && both.contains(&"recent-hide-open"));
-    }
-
-    /// Rule 1753: every theme the Theme menu leaves out, and the two old names, still find the Theme row.
-    #[test]
-    fn every_dropped_theme_name_finds_the_theme_row() {
-        let index = index_all();
-        let names = page_names();
-        let dropped = flare_theme::listed::hidden_presets().map(|p| p.name);
-        for q in dropped.chain(["PT Default", "Catppuccin Mocha"]) {
-            let found = search_settings(&index, q, &names);
-            assert!(
-                found.iter().any(|e| e.id == "term-theme"),
-                "{q} finds the Theme row"
-            );
-        }
     }
 
     #[test]
@@ -559,8 +545,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("{id} not indexed"));
             format!("{}/{}", e.page, e.section)
         };
-        assert_eq!(at("term-theme"), "appearance/Theme");
-        assert_eq!(at("window-accent"), "appearance/Theme");
+        assert_eq!(at("window-accent"), "appearance/Window colours");
+        assert_eq!(at("term-red"), "appearance/Terminal colours");
         assert_eq!(at("term-shell"), "terminal/Shell");
         assert_eq!(at("taskbar-badge"), "agents/Tab marks");
         assert_eq!(at("dictation-enabled"), "dictation/");

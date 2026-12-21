@@ -4,15 +4,15 @@
 //! question and failed marks are always on, their switches removed 2026-12-04), Quick view (Usage
 //! in the sidebar, the CPU temperature helper and one switch per AI; Claude Code had only Exact
 //! status, always on since 2026-12-04, so it is no longer drawn), the mark colours
-//! (three colour rows under one Save changes heading action) and Notifications. The mark colours
+//! (three colour rows; a pick saves at once, rule 1807) and Notifications. The mark colours
 //! are drawn only while the indicator is Bar: the Ring marks are mono, in the tab name's ink, so
 //! the three colours change nothing on them (Max, 2026-11-11: "these should be hidden if you use
 //! the ring style"). The one Ring surface that still wears them is the dots on the +N button of an
 //! overflowing strip; a pick made under Bar stays in force there (regression rule 1140).
 
 use super::{
-    BlockModel, Button, Control, HeadingAction, PageEnv, PageModel, RowModel, SectionModel, opts,
-    plain_row, section, switch_row,
+    BlockModel, Button, Control, PageEnv, PageModel, RowModel, SectionModel, opts, plain_row,
+    section, switch_row,
 };
 use crate::agent_prefs::{device_shutdown_on_quit, notify_ask_on, taskbar_badge_on};
 use crate::look::{AgentColourState, AgentIndicator};
@@ -21,10 +21,6 @@ use crate::quick_view::{
 };
 use crate::rows::{RowDef, row};
 use flare_theme::colour_contrast::AlphaRange;
-
-/// The heading's Save words, as the Appearance page's Save (`saveSetupTitle` in PT).
-const SAVE_TITLE: &str = "Saves the theme and agent colours as Custom";
-const SAVE_CLEAN: &str = "Nothing to save yet";
 
 /// The subtext of each indicator choice (PT's `INDICATOR_SUB`, Ring and Bar).
 const RING_SUB: &str = "One small mark at the end of the tab.";
@@ -238,7 +234,6 @@ fn device_section(env: &PageEnv<'_>) -> SectionModel {
 }
 
 fn colours_section(env: &PageEnv<'_>) -> SectionModel {
-    let dirty = env.look.setup_state().dirty;
     let blocks = vec![
         BlockModel::Row(colour_row(env, "agent-color", AgentColourState::Working, 0)),
         BlockModel::Row(colour_row(
@@ -254,13 +249,8 @@ fn colours_section(env: &PageEnv<'_>) -> SectionModel {
             2,
         )),
     ];
-    SectionModel {
-        action: Some(HeadingAction {
-            dirty,
-            title: (if dirty { SAVE_TITLE } else { SAVE_CLEAN }).to_string(),
-        }),
-        ..section("colours", blocks)
-    }
+    // A pick saves at once (2026-12-21): there is no Save changes button and no Custom theme to save into.
+    section("colours", blocks)
 }
 
 /// One mark's colour: the colour in force, and Reset while one is picked. The colour follows
@@ -596,43 +586,34 @@ mod tests {
         );
     }
 
+    /// Rule 1807: the Mark colours have no Save changes; a pick is stored at once and a new store reads it back.
     #[test]
-    fn the_mark_colours_save_lights_with_the_setup_but_not_with_a_window_colour_alone() {
-        // One store under both, as the app has it: the window colour and the look share it.
+    fn the_mark_colours_have_no_save_and_a_pick_is_kept_at_once() {
         let prefs = PrefStore::memory();
         let look = bar_look(prefs.clone());
         with_env(&prefs, &look, ["", "", ""], |env| {
-            let action = section_of(&build(env), "colours")
-                .action
-                .clone()
-                .expect("the Mark colours heading has a Save");
-            assert!(!action.dirty);
-            assert_eq!(action.title, SAVE_CLEAN);
+            assert_eq!(section_of(&build(env), "colours").action, None);
         });
-
-        // A picked window Background is not a setup change: the heading stays clean.
-        prefs.set("flare.window.background", "#101010");
-        with_env(&prefs, &look, ["", "", ""], |env| {
-            let action = section_of(&build(env), "colours")
-                .action
-                .clone()
-                .expect("a heading action");
-            assert!(
-                !action.dirty,
-                "a window colour alone does not light this Save"
-            );
-        });
-
-        // A picked mark colour is a setup change: the heading lights.
-        look.set_agent_colour(AgentColourState::Working, "#22c55e");
-        with_env(&prefs, &look, ["", "", ""], |env| {
-            let action = section_of(&build(env), "colours")
-                .action
-                .clone()
-                .expect("a heading action");
-            assert!(action.dirty);
-            assert_eq!(action.title, SAVE_TITLE);
-        });
+        let diag = crate::verb::FakeDiag::new("C:/diag", false);
+        let pending = std::cell::RefCell::new(None);
+        let ctx = crate::actions::Ctx {
+            prefs: &prefs,
+            look: &look,
+            diag: &diag,
+            pending_pick: &pending,
+        };
+        crate::actions::apply(
+            &ctx,
+            crate::actions::Event::ColourCommit {
+                row: "agent-color".to_string(),
+                stored: "#22c55e".to_string(),
+            },
+        );
+        let again = LookStore::new(prefs.clone());
+        assert_eq!(
+            again.agent_colour_choice(AgentColourState::Working),
+            "#22c55e"
+        );
     }
 
     #[test]
@@ -739,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn bar_draws_the_mark_colours_with_their_save() {
+    fn bar_draws_the_mark_colours_with_no_save() {
         let prefs = PrefStore::memory();
         let look = bar_look(PrefStore::memory());
         with_env(&prefs, &look, ["", "", ""], |env| {
@@ -747,9 +728,7 @@ mod tests {
             let colours = section_of(&page, "colours");
             assert_eq!(colours.title, "Mark colours");
             assert_eq!(colours.blocks.len(), 3);
-            let action = colours.action.clone().expect("the heading has a Save");
-            assert!(!action.dirty);
-            assert_eq!(action.title, SAVE_CLEAN);
+            assert_eq!(colours.action, None, "no Save changes");
         });
     }
 

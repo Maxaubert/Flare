@@ -468,7 +468,7 @@ fn picker_save(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let b = ctx.app.global::<SettingsBridge>();
     let f = frame_of(ctx);
     for s in b.get_sections().iter() {
-        if !s.action_save {
+        if s.action_label.is_empty() {
             continue;
         }
         let panel = f.panel(s.panel_y as f64, s.panel_h as f64);
@@ -484,8 +484,8 @@ fn picker_save(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         };
         return Ok(json!({
             "section": s.id.to_string(),
-            "dirty": s.action_dirty,
-            "title": s.action_title.to_string(),
+            "dirty": s.action_on,
+            "title": s.action_label.to_string(),
             "point": point,
             "visible": in_pane(ctx, area),
         }));

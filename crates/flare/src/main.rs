@@ -122,6 +122,7 @@ mod tab_host;
 mod tabs_ui;
 mod temp_helper;
 mod term_menu;
+mod term_preview;
 mod term_ui;
 mod theme_scene;
 mod thumbs;

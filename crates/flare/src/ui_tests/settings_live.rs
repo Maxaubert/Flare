@@ -354,6 +354,52 @@ fn the_look_rows_change_the_window_while_settings_is_open() {
     }
 }
 
+/// Rule 1807: a colour menu is Flare's own menu and paints in the colours in force. With the light Paper Background
+/// picked from the Background menu, the open Accent menu's fill is the light look's menu fill, read in its pixels
+/// (never a white system menu, never the dark fill of Flare's own look).
+#[test]
+fn a_colour_menu_paints_in_the_colours_in_force() {
+    use flare_theme::named_colours::{ColourRow, named_colour};
+    for s in [1.0f32, 2.0] {
+        let f = Fx::new(s);
+        f.page("appearance");
+        let dark = f.theme().get_side_flat();
+        let paper = named_colour(ColourRow::Background, "paper").expect("Paper");
+        f.choose("window-background", "paper");
+        assert_eq!(
+            flare_settings::window_colours::BACKGROUND
+                .get(&f.prefs)
+                .as_deref(),
+            Some(paper.as_str())
+        );
+        assert!(f.theme().get_light(), "scale {s}: the light look is worn");
+        let fill = f.theme().get_side_flat();
+        assert_ne!(fill, dark, "scale {s}: the menu fill follows the look");
+        f.b()
+            .invoke_select_open_request("window-accent".into(), 300.0, 120.0, 200.0, 32.0);
+        f.pump();
+        assert!(f.b().get_select_open(), "scale {s}: the menu is open");
+        let (x, y, w, h) = (
+            f.b().get_select_x(),
+            f.b().get_select_y(),
+            f.b().get_select_w(),
+            f.b().get_select_h(),
+        );
+        assert!(w > 0.0 && h > 0.0, "scale {s}: the menu has a size");
+        let frame = f.h.render();
+        // Inside the menu, right of every name and clear of its border: the menu's own fill.
+        let px = frame.px(((x + w - 6.0) * s) as u32, ((y + h / 2.0) * s) as u32);
+        let want = [fill.red(), fill.green(), fill.blue(), 255];
+        assert!(
+            crate::ui_harness::Frame::near(px, want, 3),
+            "scale {s}: the menu paints the look's fill {want:?}, not {px:?}"
+        );
+        f.b().invoke_select_dismissed();
+        f.pump();
+        f.still_open("the colour menu");
+    }
+}
+
 /// The terminal font rows: the grid's cells change size at once.
 #[test]
 fn the_terminal_font_rows_reach_the_grid_while_settings_is_open() {

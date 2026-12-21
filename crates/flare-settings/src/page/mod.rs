@@ -176,6 +176,9 @@ pub enum BlockModel {
     /// The Accounts page's table (rules 1533 to 1541): its heading row and one account.
     AccountHead,
     Account(accounts::AccountRow),
+    /// The terminal preview under the Terminal colours card (rule 1808): its tabs and sample lines, drawn in the
+    /// terminal colours in force at one fixed height.
+    TermPreview,
 }
 
 /// One line of a tick list (rule 1532): a tick box and its words, and at the right a sample of what it shows. `off`
@@ -193,11 +196,12 @@ pub struct TickRow {
     pub head: String,
 }
 
-/// The Save changes action in a section heading (Mark colours).
+/// A labelled action at the right of a section heading: each Colours card's Reset all (rule 1807). `on` is false while
+/// it would change nothing (it is drawn faint and takes no press then).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeadingAction {
-    pub dirty: bool,
-    pub title: String,
+    pub label: String,
+    pub on: bool,
 }
 
 /// One section: heading, optional tag, optional heading action, its blocks.

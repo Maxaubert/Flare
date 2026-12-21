@@ -298,11 +298,21 @@ mod tests {
         let none = dir.path().join("none.png");
         run_scene(&scene_args(&[], &none)).unwrap();
         let base = decode(&none).2;
-        for open in ["picker", "editor", "ask", "help", "select", "colour-menu"] {
+        // Appearance has no plain select since its Theme menu went (rule 1807); the Terminal page's is shown below.
+        for open in ["picker", "help", "colour-menu"] {
             let png = dir.path().join(format!("{open}.png"));
             run_scene(&scene_args(&["--settings-open", open], &png))
                 .unwrap_or_else(|e| panic!("{open}: {e}"));
             assert_ne!(decode(&png).2, base, "{open} changed nothing");
+        }
+        // The theme editor and the switch question have no way in since the themes went (rule 1807): an error, never
+        // a silent plain page.
+        for open in ["editor", "ask"] {
+            let png = dir.path().join(format!("{open}.png"));
+            assert!(
+                run_scene(&scene_args(&["--settings-open", open], &png)).is_err(),
+                "{open}"
+            );
         }
         let select = dir.path().join("select.png");
         run_scene(&scene_args(

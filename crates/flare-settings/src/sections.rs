@@ -6,7 +6,6 @@
 pub const SECTIONS: &[(&str, &str)] = &[
     ("shell", "Shell"),
     ("text", "Text"),
-    ("theme", "Theme"),
     ("help", "Command help"),
     ("marks", "Tab marks"),
     ("claude", "Claude Code"),
@@ -25,6 +24,9 @@ pub const APP_SECTIONS: &[(&str, &str)] = &[
     ("window", "Window"),
     // Rule 1532: the Git info switch and its tick list, on the Appearance page under Window.
     ("sidebar", "Sidebar"),
+    // The Colours (2026-12-21: no themes): two cards on the Appearance page, under Sidebar.
+    ("window-colours", "Window colours"),
+    ("term-colours", "Terminal colours"),
     ("opening", "Opening terminals"),
     ("keys", "Keys"),
     ("links", "Links and previews"),
@@ -65,7 +67,6 @@ mod tests {
             &[
                 ("shell", "Shell"),
                 ("text", "Text"),
-                ("theme", "Theme"),
                 ("help", "Command help"),
                 ("marks", "Tab marks"),
                 ("claude", "Claude Code"),

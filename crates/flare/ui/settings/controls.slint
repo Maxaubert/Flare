@@ -859,6 +859,70 @@ export component SetResetLink inherits Rectangle {
     }
 }
 
+// A section heading's action (each Colours card's Reset all, rule 1807): dim words at the heading's right, the text
+// colour on hover or keyboard focus. Off, it is faint and takes no press. Labelled, so it has no tooltip.
+export component SetHeadingLink inherits Rectangle {
+    in property <string> label;
+    in property <bool> on: true;
+    out property <bool> keyboard-focus: fs.has-focus && root.by-key;
+    callback clicked();
+    property <bool> by-key;
+
+    public function focus-me() {
+        fs.focus();
+    }
+
+    width: t.preferred-width;
+    height: t.preferred-height;
+    opacity: root.on ? 1 : 0.5;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.on;
+    accessible-action-default => {
+        if root.on {
+            root.clicked();
+        }
+    }
+
+    t := Text {
+        text: root.label;
+        font-family: SettingsFixed.font-text;
+        font-size: 11.5px;
+        font-weight: 500;
+        color: root.on && (ta.has-hover || root.keyboard-focus) ? Theme.text : Theme.dim;
+    }
+
+    Rectangle {
+        y: root.height - Px.hair();
+        width: root.width;
+        height: Px.hair();
+        background: root.keyboard-focus ? Theme.accent-hi : transparent;
+    }
+
+    fs := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        enabled: root.on;
+        key-pressed(e) => {
+            if (e.text == Key.Space || e.text == Key.Return) && root.on {
+                root.by-key = true;
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: root.on;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 // The one-of-each preview the Rust tests drive. The out geometry is in logical px.
 export component ControlsPreview inherits Window {
     preferred-width: 480px;

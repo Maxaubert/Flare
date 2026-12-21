@@ -320,7 +320,7 @@ fn saves(ctx: &ProbeCtx, f: &Frame) -> Vec<Value> {
         // Save changes sits in the theme section's heading since the theme row became a menu (rule 1751): the
         // heading's button, right-aligned 2 px in, with a point 6 px inside its right edge: in the button's 12 px
         // padding, clear of the label's ink, so a pixel read there is the fill.
-        if s.action_save && s.rows.iter().any(|r| r.id == THEME_ROW) {
+        if !s.action_label.is_empty() && s.rows.iter().any(|r| r.id == THEME_ROW) {
             let y = f.top + f64::from(s.title_y) - f.scroll;
             let area = Rect {
                 x: panel.x,
@@ -331,8 +331,8 @@ fn saves(ctx: &ProbeCtx, f: &Frame) -> Vec<Value> {
             out.push(json!({
                 "section": s.id.to_string(),
                 "id": THEME_ROW,
-                "dirty": s.action_dirty,
-                "title": s.action_title.to_string(),
+                "dirty": s.action_on,
+                "title": s.action_label.to_string(),
                 "point": { "x": panel.right() - 2.0 - 6.0, "y": y + 10.0 },
                 "visible": f.in_pane(area),
             }));

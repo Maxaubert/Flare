@@ -10,7 +10,8 @@ use flare_theme::edges::{WindowEdges, valid_window_edges};
 
 use crate::kv::{PrefStore, Subscription};
 
-/// One window colour setting: one key, unset means the theme's own.
+/// One colour setting: one key, unset means Flare's own colour.
+#[derive(Debug)]
 pub struct ColourPref {
     pub key: &'static str,
 }
