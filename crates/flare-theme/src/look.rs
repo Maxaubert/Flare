@@ -515,12 +515,15 @@ mod tests {
         assert_eq!(a.solid_ground, unset.solid_ground);
     }
 
+    /// One colour field of the overrides.
+    type Field = fn(&mut ColourOverrides) -> &mut Option<String>;
+
     #[test]
     fn each_terminal_colour_changes_exactly_its_slots_as_picked() {
         let unset = apply_look(&input());
         // Dark on the dark ground on purpose: a pick is not lifted.
         let pick = "#1c1c1c";
-        let hues: [(usize, fn(&mut ColourOverrides) -> &mut Option<String>); 6] = [
+        let hues: [(usize, Field); 6] = [
             (idx::RED, |o| &mut o.red),
             (idx::GREEN, |o| &mut o.green),
             (idx::YELLOW, |o| &mut o.yellow),
