@@ -34,20 +34,20 @@ use crate::{AppWindow, SetRow, SetSection, SettingsBridge};
 type Queue = Arc<Mutex<VecDeque<UiMsg>>>;
 
 /// The window's Settings state for one test: the controller, its stores and the message queue.
-struct Fx {
-    h: Harness<AppWindow>,
-    ctl: Rc<RefCell<SettingsCtl>>,
-    prefs: PrefStore,
-    look: LookStore,
-    q: Queue,
+pub(super) struct Fx {
+    pub(super) h: Harness<AppWindow>,
+    pub(super) ctl: Rc<RefCell<SettingsCtl>>,
+    pub(super) prefs: PrefStore,
+    pub(super) look: LookStore,
+    pub(super) q: Queue,
 }
 
-fn fx_at(scale: f32) -> Fx {
+pub(super) fn fx_at(scale: f32) -> Fx {
     fx_sized(scale, 1000, 640)
 }
 
 /// The fixture in a window of `w` by `h` logical px.
-fn fx_sized(scale: f32, w: u32, h: u32) -> Fx {
+pub(super) fn fx_sized(scale: f32, w: u32, h: u32) -> Fx {
     let prefs = PrefStore::memory();
     let look = LookStore::new(prefs.clone());
     let q: Queue = Arc::default();
@@ -118,7 +118,7 @@ fn every_scale(body: fn(&Fx)) {
 }
 
 impl Fx {
-    fn b(&self) -> SettingsBridge<'_> {
+    pub(super) fn b(&self) -> SettingsBridge<'_> {
         self.h.comp.global::<SettingsBridge>()
     }
 
@@ -154,7 +154,7 @@ impl Fx {
         }
     }
     /// Pumps until nothing has been posted for 150 ms in a row (at most 10 s).
-    fn quiet(&self) {
+    pub(super) fn quiet(&self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut calm = 0;
         while calm < 15 && std::time::Instant::now() < deadline {
@@ -171,7 +171,7 @@ impl Fx {
     }
 
     /// Hands every queued message to the controller, as the window's pump does.
-    fn pump(&self) {
+    pub(super) fn pump(&self) {
         let msgs: Vec<UiMsg> = self
             .q
             .lock()
@@ -190,12 +190,12 @@ impl Fx {
         self.pump();
     }
 
-    fn page(&self, id: &str) {
+    pub(super) fn page(&self, id: &str) {
         self.b().invoke_page_chosen(id.into());
         self.pump();
     }
 
-    fn sections(&self) -> Vec<SetSection> {
+    pub(super) fn sections(&self) -> Vec<SetSection> {
         self.b().get_sections().iter().collect()
     }
 

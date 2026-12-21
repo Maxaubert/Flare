@@ -108,6 +108,7 @@ mod scrollbar;
 mod serve_remote;
 mod sessions;
 mod settings_ctl;
+mod settings_models;
 mod settings_scene;
 mod sharing;
 mod ship_ctl;

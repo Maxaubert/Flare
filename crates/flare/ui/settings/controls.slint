@@ -4,6 +4,7 @@
 import { Theme, Px, SettingsShape, SettingsFixed, SettingsInk, Motion } from "../theme.slint";
 import { SetOption } from "types.slint";
 import { TipKind } from "../tip.slint";
+import { SetReveal } from "reveal.slint";
 
 // PT Switch: h-[20px] w-[36px], a 16 px knob at 2 px, moving 16 px over 150 ms.
 export component SetSwitch inherits Rectangle {
@@ -55,6 +56,12 @@ export component SetSwitch inherits Rectangle {
     fs := FocusScope {
         width: parent.width;
         height: parent.height;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.by-key = true;
+            }
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
         key-pressed(e) => {
             if (e.text == Key.Space || e.text == Key.Return) && !root.disabled {
                 root.by-key = true;
@@ -185,6 +192,12 @@ export component SetTickLine inherits Rectangle {
             width: parent.width;
             height: parent.height;
             enabled: !root.off;
+            focus-gained(reason) => {
+                if reason == FocusReason.tab-navigation {
+                    root.by-key = true;
+                }
+                SetReveal.show(self.absolute-position.y, self.height);
+            }
             key-pressed(e) => {
                 if (e.text == Key.Space || e.text == Key.Return) && !root.off {
                     root.by-key = true;
@@ -241,6 +254,9 @@ export component SetSegmented inherits Rectangle {
         for o in root.options: seg := Rectangle {
             property <bool> chosen: o.id == root.value;
             property <bool> hot: ta.has-hover;
+            // A focus that came by Tab draws the focus edge round the segment (rule 1805); a press takes it off.
+            property <bool> by-key;
+            property <bool> keyboard-focus: fs.has-focus && seg.by-key;
             // Slint rounds a Text's preferred width UP to a whole css px, Chromium keeps it fractional,
             // so each segment (and the pill) came out about half a px wider than PT's, 3 px over four
             // labels (audit V13). The same label sixteen times over is rounded up the same way, and a
@@ -251,6 +267,8 @@ export component SetSegmented inherits Rectangle {
             max-height: 24px;
             border-radius: 12px;
             background: seg.chosen ? Theme.pressed : transparent;
+            border-width: seg.keyboard-focus ? Px.hair() : 0px;
+            border-color: SettingsInk.focus-edge;
             accessible-role: button;
             accessible-label: o.name;
             accessible-description: seg.chosen ? "pressed" : "";
@@ -280,8 +298,15 @@ export component SetSegmented inherits Rectangle {
             fs := FocusScope {
                 width: parent.width;
                 height: parent.height;
+                focus-gained(reason) => {
+                    if reason == FocusReason.tab-navigation {
+                        seg.by-key = true;
+                    }
+                    SetReveal.show(self.absolute-position.y, self.height);
+                }
                 key-pressed(e) => {
                     if e.text == Key.Space || e.text == Key.Return {
+                        seg.by-key = true;
                         root.chosen(o.id);
                         return accept;
                     }
@@ -292,6 +317,11 @@ export component SetSegmented inherits Rectangle {
             ta := TouchArea {
                 width: parent.width;
                 height: parent.height;
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down {
+                        seg.by-key = false;
+                    }
+                }
                 clicked => {
                     root.chosen(o.id);
                 }
@@ -305,15 +335,19 @@ export component SetSegmented inherits Rectangle {
 export component SetSaveButton inherits Rectangle {
     in property <bool> dirty;
     in property <string> title;
+    // A focus that came by Tab (rule 1805): the button wears the focus edge. Only a dirty Save is a Tab stop; the scope
+    // stays enabled, so a Save that goes clean under the keys still hears them leave.
+    out property <bool> keyboard-focus: fs.has-focus && root.by-key;
     callback clicked();
     callback tip(string, length, length, length, length, TipKind);
+    property <bool> by-key;
 
     width: lbl.preferred-width + 24px;
     height: lbl.preferred-height + 8px;
     border-radius: SettingsShape.radius-sm;
     background: root.dirty ? (ta.has-hover ? Theme.accent.brighter(0.1) : Theme.accent) : Theme.hover;
     border-width: Px.hair();
-    border-color: root.dirty ? transparent : Theme.line;
+    border-color: root.keyboard-focus ? SettingsInk.focus-edge : (root.dirty ? transparent : Theme.line);
     accessible-role: button;
     accessible-label: "Save changes";
     accessible-action-default => {
@@ -332,9 +366,35 @@ export component SetSaveButton inherits Rectangle {
         color: root.dirty ? Theme.on-accent : Theme.dim2;
     }
 
+    // The FocusScope comes first: a later sibling takes the pointer.
+    fs := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        focus-on-tab-navigation: root.dirty;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.by-key = true;
+            }
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
+        key-pressed(e) => {
+            if (e.text == Key.Space || e.text == Key.Return) && root.dirty {
+                root.by-key = true;
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
     ta := TouchArea {
         width: parent.width;
         height: parent.height;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.by-key = false;
+            }
+        }
         clicked => {
             if root.dirty {
                 root.clicked();
@@ -460,6 +520,12 @@ export component SetRowButton inherits Rectangle {
     fs := FocusScope {
         width: parent.width;
         height: parent.height;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.by-key = true;
+            }
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
         key-pressed(e) => {
             if (e.text == Key.Space || e.text == Key.Return) && !root.off {
                 root.by-key = true;
@@ -550,6 +616,11 @@ export component SetTextField inherits Rectangle {
         accessible-description: root.sub;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(); }
+        changed has-focus => {
+            if self.has-focus {
+                SetReveal.show(root.absolute-position.y, root.height);
+            }
+        }
     }
 }
 
@@ -613,6 +684,9 @@ component StepperButton inherits Rectangle {
     fs := FocusScope {
         width: parent.width;
         height: parent.height;
+        focus-gained => {
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
         key-pressed(e) => {
             if (e.text == Key.Space || e.text == Key.Return) && root.on {
                 root.clicked();
@@ -724,7 +798,8 @@ export component SetStepper inherits Rectangle {
     border-color: input.has-focus ? Theme.accent-hi : Theme.divider;
     background: Theme.control;
     opacity: root.off ? 0.5 : 1;
-    clip: true;
+    // No clip (rule 1805): Slint's Tab skips a part inside a clip that hides it, so a stepper below the fold could not
+    // be reached. The buttons round their own corners.
     accessible-role: groupbox;
     accessible-label: root.label;
     accessible-description: root.sub;
@@ -775,6 +850,9 @@ export component SetStepper inherits Rectangle {
         }
         changed has-focus => {
             root.focus-moved(2, self.has-focus);
+            if self.has-focus {
+                SetReveal.show(root.absolute-position.y, root.height);
+            }
             if !self.has-focus {
                 root.commit();
             }
@@ -840,6 +918,12 @@ export component SetResetLink inherits Rectangle {
     fs := FocusScope {
         width: parent.width;
         height: parent.height;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.by-key = true;
+            }
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
         key-pressed(e) => {
             if e.text == Key.Space || e.text == Key.Return {
                 root.by-key = true;

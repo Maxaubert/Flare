@@ -6,6 +6,7 @@
 import { Px, SettingsShape, SettingsInk, SettingsFixed, Theme } from "../theme.slint";
 import { Glyphs } from "../glyphs.slint";
 import { SetOption } from "types.slint";
+import { SetReveal } from "reveal.slint";
 
 // A system's logo before an option's name (machine pairing PR 3, the Add a machine dialog's nearby computers and, rule
 // 1278, its SSH hosts whose system was found): 12 px, the Apple logo for `mac`, the Windows logo for `pc`, Tux for
@@ -182,6 +183,12 @@ export component SetSelect inherits Rectangle {
     fs := FocusScope {
         width: parent.width;
         height: parent.height;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.by-key = true;
+            }
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
         key-pressed(e) => {
             if root.disabled {
                 return reject;

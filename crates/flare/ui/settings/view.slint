@@ -223,6 +223,8 @@ export global SettingsBridge {
 component RowControls inherits HorizontalLayout {
     in property <SetRow> data;
     out property <bool> wants: SettingsBridge.focus-id != "" && SettingsBridge.focus-id == root.data.id;
+    // The switch has a focus that came by Tab: the row draws the focus fill (the switch draws no ring, rule 1805).
+    out property <bool> key-on;
     spacing: 10px;
     alignment: end;
 
@@ -271,6 +273,8 @@ component RowControls inherits HorizontalLayout {
                 SettingsBridge.focus-id = "";
             }
         }
+        property <bool> kf: sw.keyboard-focus;
+        changed kf => { root.key-on = self.kf; }
         sw := SetSwitch {
             on: root.data.on;
             disabled: root.data.off;
@@ -745,6 +749,8 @@ export component SettingsView inherits Rectangle {
                         y: 0px;
                         height: row.kind == SetKind.icons ? 58px : parent.height;
                         first: i == 0;
+                        // The app icon row's frame is only its top 58 px, so it never rounds the panel's foot.
+                        last: i == section.rows.length - 1 && row.kind != SetKind.icons;
                         after-block: i > 0 && section.rows[i - 1].block != BlockKind.row;
                         icon: row.icon;
                         logo: row.logo;
@@ -755,6 +761,8 @@ export component SettingsView inherits Rectangle {
                         warn: row.warn;
                         off: row.off;
                         tap: row.tap;
+                        key-tap: row.tap && row.kind == SetKind.none && row.buttons.length == 0 && row.lead-buttons.length == 0;
+                        focus-fill: controls.key-on;
                         flash: row.flash;
                         tapped => {
                             if row.kind == SetKind.switch && !row.off {
@@ -768,7 +776,7 @@ export component SettingsView inherits Rectangle {
                             }
                         }
                         tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
-                        RowControls { data: row; }
+                        controls := RowControls { data: row; }
                     }
                     if row.block == BlockKind.row && row.kind == SetKind.icons: Rectangle {
                         x: 0px;
@@ -778,6 +786,8 @@ export component SettingsView inherits Rectangle {
                         Rectangle {
                             width: parent.width;
                             height: parent.height;
+                            border-bottom-left-radius: i == section.rows.length - 1 ? SettingsShape.panel-radius - Px.hair() : 0px;
+                            border-bottom-right-radius: i == section.rows.length - 1 ? SettingsShape.panel-radius - Px.hair() : 0px;
                             background: SettingsInk.flash;
                             opacity: row.flash;
                         }
@@ -800,6 +810,7 @@ export component SettingsView inherits Rectangle {
                         width: parent.width;
                         height: parent.height;
                         first: i == 0;
+                        last: i == section.rows.length - 1;
                         data: row;
                         pressed(b) => { SettingsBridge.row-button(row.id, b); }
                         tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }

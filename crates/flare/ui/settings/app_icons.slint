@@ -5,6 +5,7 @@
 import { Theme, Px, SettingsInk, Motion } from "../theme.slint";
 import { SetOption } from "types.slint";
 import { TipKind } from "../tip.slint";
+import { SetReveal } from "reveal.slint";
 
 export component AppIconTile inherits Rectangle {
     in property <SetOption> option;
@@ -54,10 +55,27 @@ export component AppIconTile inherits Rectangle {
         border-color: root.chosen ? Theme.accent-solid : SettingsInk.focus-edge;
         animate border-color { duration: Motion.d(120ms); }
     }
+    // The chosen tile reached by the keys keeps its accent ring and wears the focus edge 3 px outside it (rule 1805).
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        visible: root.chosen && root.key-focus;
+        border-radius: root.size * 0.28 + 3px;
+        border-width: Px.hair() * 2;
+        border-color: SettingsInk.focus-edge;
+    }
 
     fs := FocusScope {
         width: parent.width;
         height: parent.height;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.by-key = true;
+            }
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
         key-pressed(e) => {
             if e.text == Key.Space || e.text == Key.Return {
                 root.by-key = true;

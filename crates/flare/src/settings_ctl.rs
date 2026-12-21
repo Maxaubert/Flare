@@ -2068,7 +2068,7 @@ impl SettingsCtl {
                 y: (if p.end { end_y } else { rl.items[i].0 }) as f32,
             })
             .collect();
-        b.set_rail(ModelRc::new(VecModel::from(rail)));
+        crate::settings_models::put_rail(&b, rail);
         b.set_narrow(rl.narrow);
         b.set_page_title(page_label.into());
 
@@ -2135,7 +2135,7 @@ impl SettingsCtl {
             .zip(&built.layout.sections)
             .map(|(s, l)| to_slint_section(s, l, &ctx))
             .collect();
-        b.set_sections(ModelRc::new(VecModel::from(sections)));
+        crate::settings_models::put_sections(&b, sections);
 
         // The overlays.
         b.set_ask_open(self.ask_open);
