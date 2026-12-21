@@ -98,6 +98,10 @@ pub fn choose_option(ctx: &mut Ctx, app: &mut App, id: &str, option: &str) -> bo
     if !open {
         return false;
     }
+    // The menu opens scrolled to its pick, and the probe reads the unscrolled places: Home takes the list to its top.
+    ctx.settle(50);
+    let _ = app.session.key("Home");
+    ctx.settle(50);
     let options = menu_options(&select_menu(app));
     let Some(at) = options.iter().position(|o| o.id == option) else {
         // Not listed: the menu is closed again so the page is left as it was.
@@ -139,6 +143,20 @@ pub fn choose_option(ctx: &mut Ctx, app: &mut App, id: &str, option: &str) -> bo
     })
 }
 
+/// The tallest a Select menu gets (`MENU_MAX_H` in the app's `settings_ctl.rs`); a longer list scrolls inside it.
+const MENU_MAX_H: f64 = 352.0;
+
+/// How far to wheel the pane (`gy`, `gh`: its top and height) so the menu of a trigger with `n` options has room under
+/// it; None when it has, or when the trigger is as high as it may go. A step never takes the trigger past 48 px under
+/// the pane's top: out of the pane, the click on it would miss.
+fn menu_room_wheel(trigger: Rect4, n: usize, gy: f64, gh: f64) -> Option<f64> {
+    // 4 px under the trigger, 28 px an option and 8 px of padding up to the cap, 8 px from the edge.
+    let menu_h = (n as f64 * 28.0 + 8.0).min(MENU_MAX_H);
+    let foot = trigger.1 + trigger.3 + 4.0 + menu_h + 8.0;
+    let up = trigger.1 - (gy + 48.0);
+    (foot > gy + gh && up > 0.5).then(|| -up.min(160.0))
+}
+
 /// Wheels the pane so the whole menu of row `id` fits under its trigger, as a person scrolls a low row up
 /// before opening it: a menu with too little room below scrolls inside itself (`place_menu`), and an option
 /// it scrolls out of view cannot be clicked. Stops when the row nears the pane's top or the page ends.
@@ -156,9 +174,10 @@ fn make_menu_room(ctx: &mut Ctx, app: &mut App, id: &str) {
         ) else {
             return;
         };
-        // The menu's foot: 4 px under the trigger, 28 px an option and 4 px of padding, 8 px from the edge.
-        let foot = t.1 + t.3 + 4.0 + n as f64 * 28.0 + 4.0 + 8.0;
-        if foot <= gy + gh || t.1 < gy + 48.0 || (t.1 - last).abs() < 0.5 {
+        let Some(dy) = menu_room_wheel(t, n, gy, gh) else {
+            break;
+        };
+        if (t.1 - last).abs() < 0.5 {
             break;
         }
         last = t.1;
@@ -167,12 +186,20 @@ fn make_menu_room(ctx: &mut Ctx, app: &mut App, id: &str) {
             y: at.1,
             action: PointerAction::Wheel {
                 dx: 0.0,
-                dy: -160.0,
+                dy: dy as f32,
             },
         });
+        // The next step is measured from where this one ends, so the pane's glide is over first.
         for _ in 0..3 {
             ctx.settle(50);
         }
+        let mut prev = Value::Null;
+        wait_quiet(2_000, &mut || {
+            let now = row(app, id)["trigger"].clone();
+            let still = now == prev;
+            prev = now;
+            still
+        });
     }
     // The pane glides after the wheel: the trigger is clicked once it holds still.
     let mut prev = Value::Null;
@@ -405,6 +432,38 @@ pub fn nothing_sideways(app: &mut App) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rule 1811: a list longer than the menu's cap (22 colours) never wheels its trigger out of the pane.
+    #[test]
+    fn making_room_for_a_long_menu_keeps_the_trigger_in_the_pane() {
+        let gy = 36.0;
+        for gh in [604.0, 310.0] {
+            for start in [60.0, 300.0, gy + gh - 40.0, 900.0] {
+                let mut y = start;
+                let mut steps = 0;
+                while let Some(dy) = menu_room_wheel((700.0, y, 200.0, 32.0), 22, gy, gh) {
+                    assert!((-160.0..0.0).contains(&dy), "{dy}");
+                    y += dy;
+                    steps += 1;
+                    assert!(steps < 12, "pane {gh}, from {start}: it ends");
+                }
+                assert!(
+                    y >= (gy + 48.0).min(start) - 0.5,
+                    "pane {gh}, from {start}: the trigger ends at {y}"
+                );
+                if gh > 500.0 {
+                    let foot = y + 32.0 + 4.0 + MENU_MAX_H + 8.0;
+                    assert!(foot <= gy + gh, "from {start}: the capped menu fits");
+                }
+            }
+        }
+        // A short list low in the pane still gets its room, and one that fits moves nothing.
+        assert!(menu_room_wheel((0.0, 560.0, 200.0, 32.0), 3, gy, 604.0).is_some());
+        assert_eq!(
+            menu_room_wheel((0.0, 300.0, 200.0, 32.0), 3, gy, 604.0),
+            None
+        );
+    }
 
     #[test]
     fn the_menu_options_read_their_id_rect_and_flags() {

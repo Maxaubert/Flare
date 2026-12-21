@@ -591,11 +591,23 @@ mod tests {
             }
         }
 
-        fn stop(c: &Child) {
+        fn stop(c: &Child, host: &SocketHost) {
             let pid = libc::pid_t::try_from(c.0.id()).unwrap();
             // SAFETY: a signal to this test's own child.
             assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
-            std::thread::sleep(Duration::from_millis(200));
+            // A loaded runner may take a while to stop it: it is stopped once its CPU time holds still.
+            let cpu = || host.reading().map(|r| r.cpu);
+            let t = Instant::now();
+            let mut last = cpu();
+            loop {
+                std::thread::sleep(Duration::from_millis(200));
+                let now = cpu();
+                if now.is_some() && now == last {
+                    return;
+                }
+                assert!(t.elapsed() < Duration::from_secs(10), "the child stops");
+                last = now;
+            }
         }
 
         #[test]
@@ -624,7 +636,7 @@ mod tests {
             }
             assert_eq!(outage(&host, Duration::ZERO, &quick()), Outcome::Answered);
 
-            stop(&child);
+            stop(&child, &host);
             assert_eq!(host.reading().map(|r| r.pid), Some(child.0.id()));
             assert_eq!(outage(&host, Duration::ZERO, &quick()), Outcome::Resumed);
             assert_eq!(
@@ -634,7 +646,7 @@ mod tests {
             );
 
             // Stopped again, and its backlog filled until a connect is refused: there is no peer to ask.
-            stop(&child);
+            stop(&child, &host);
             let mut queued = Vec::new();
             while let Ok(s) = UnixStream::connect(&name) {
                 queued.push(s);

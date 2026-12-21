@@ -7450,6 +7450,21 @@ mod tests {
             self.ctl.borrow_mut().on_key(&ev)
         }
 
+        /// Waits until every tab's fake pty has all that was typed (rule 1811): the bytes go through a writer thread,
+        /// so `written()` right after a write may be behind.
+        fn drain_writes(&self) {
+            let mgr = self.ctl.borrow().deps.host.manager();
+            let ids = self.ids();
+            let t = Instant::now();
+            while ids.iter().any(|id| mgr.queued_bytes(id) > 0) {
+                assert!(
+                    t.elapsed() < Duration::from_secs(5),
+                    "a fake pty never took its bytes"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
         fn made_with(&self, cwd: &str) -> Vec<Arc<flare_term::fake::FakeState>> {
             self.sp
                 .made()

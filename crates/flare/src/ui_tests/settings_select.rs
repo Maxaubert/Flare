@@ -287,6 +287,34 @@ fn a_long_list_scrolls_inside_300() {
     assert!((h.comp.get_menu_h() - 88.0).abs() < 0.5);
 }
 
+/// Rule 1811: a long menu opens scrolled to its pick, so the first option is not where it stands unscrolled until Home
+/// takes the list back to its top. The e2e driver presses Home before it clicks by the unscrolled places.
+#[test]
+fn a_long_menu_opens_at_its_pick_and_home_brings_the_first_option_back() {
+    for s in SCALES {
+        let opts: Vec<SetOption> = (0..22)
+            .map(|i| opt(&format!("o{i}"), &format!("Option {i}"), ""))
+            .collect();
+        let h = make(s, opts, "o21");
+        let c = &h.comp;
+        let (x, y) = (c.get_menu_x() + 40.0, c.get_menu_y() + 2.0 + 14.0);
+        open(&h);
+        assert_eq!(c.get_highlight(), 21, "scale {s}");
+        h.click(x, y);
+        assert_ne!(
+            c.get_value().as_str(),
+            "o0",
+            "scale {s}: scrolled to the pick"
+        );
+        c.set_value("o21".into());
+        h.advance(0);
+        open(&h);
+        key(&h, Key::Home);
+        h.click(x, y);
+        assert_eq!(c.get_value().as_str(), "o0", "scale {s}");
+    }
+}
+
 #[test]
 fn the_menu_has_no_shadow_and_the_row_radius() {
     for s in [1.0f32, 2.0] {

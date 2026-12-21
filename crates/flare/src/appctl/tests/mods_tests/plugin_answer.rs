@@ -59,6 +59,7 @@ fn prompt_box(draft: &str) -> Vec<String> {
 }
 
 fn written(f: &Fx, cwd: &str) -> Vec<u8> {
+    f.drain_writes();
     f.made_with(cwd)[0].written()
 }
 

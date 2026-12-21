@@ -9471,3 +9471,15 @@ Held by `the_theme_flag_is_refused` (`tests/scene_pixels.rs`), `the_theme_and_th
 (`flare-settings` `look.rs`), `the_look_flags_parse` (`--theme nord` is an error) and
 `the_scene_flags_parse_and_a_bad_page_is_an_error` (`--settings-open editor` and `ask` are errors) in `config.rs`, and
 `the_overlays_in_app_slint_are_declared_in_layer_order` (`ui_tests/overlay_order.rs`). Source: Max, 2026-12-21.
+
+1811. **A test reads what was typed only once the writer thread has written it, and the e2e driver opens a menu as the app
+draws it.** `SessionManager::write` only queues the bytes, so the `written` helpers of the window controller's tests wait
+until `queued_bytes` is 0 for every tab (`Fx::drain_writes`), then read; they never poll until the text matches, as that
+would hide a key typed too much. The e2e driver counts a Select menu at most as tall as the app's cap (`MENU_MAX_H`, 352),
+never wheels its trigger out of the pane, and presses Home before it clicks an option by its unscrolled place, as a menu
+opens scrolled to its pick. A PowerShell run in `release_files.rs` is run again only when a signal ended it, never after
+an exit code (rule 120: a flaky check is a bug in the gate). Held by
+`queued_bytes_reach_zero_only_once_the_pty_has_them` (`flare-term` `session.rs`),
+`making_room_for_a_long_menu_keeps_the_trigger_in_the_pane` (`tools/e2e` `driver.rs`),
+`a_long_menu_opens_at_its_pick_and_home_brings_the_first_option_back` (`ui_tests/settings_select.rs`, every scale) and
+`only_a_run_a_signal_ended_is_run_again` (`tests/release_files.rs`). Source: CI runs of PRs #430 to #438, 2026-12-21.

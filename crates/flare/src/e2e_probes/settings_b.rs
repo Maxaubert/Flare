@@ -201,7 +201,8 @@ fn hex8(c: slint::Color) -> String {
 /// `settings.select`: the open Select menu (a select row's, or a colour menu's): whether it is open, its row, the
 /// pick, the highlight, its box and each option's id, name and rectangle in window css px. The menu is drawn at
 /// the bridge's `select-x/y/w/h` over the whole window; an option is 28 high from 2 px under its top. A menu taller
-/// than `select-h` scrolls: an option past the box says `visible: false` (the Theme and colour menus fit whole).
+/// than `select-h` scrolls (the Background and Accent menus do): the rectangles are the unscrolled ones, and an option
+/// past the box says `visible: false`. A menu opens scrolled to its pick, so press Home before a click on one.
 fn settings_select(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let b = ctx.app.global::<SettingsBridge>();
     let (x, y, w, h) = (
