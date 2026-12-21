@@ -295,7 +295,7 @@ fn the_key_rows_hold_for_the_next_key_while_settings_is_open() {
         f.still_open("the key rows");
     }
 }
-/// The look rows: panel edges, a window colour and a theme are worn by the window at once.
+/// The look rows: panel edges and the window colours are worn by the window at once.
 #[test]
 fn the_look_rows_change_the_window_while_settings_is_open() {
     for s in SCALES {
@@ -338,24 +338,19 @@ fn the_look_rows_change_the_window_while_settings_is_open() {
         assert!(now.red() > 200 && now.green() < 40, "scale {s}: red");
         f.still_open("the accent");
 
+        // A picked Background is worn at once (colours without themes, 2026-12-21: no theme to pick).
         let ground = f.theme().get_ground();
-        // The Theme menu's pick (rule 1751).
         f.b()
-            .invoke_select_open_request("term-theme".into(), 600.0, 200.0, 200.0, 32.0);
-        f.b().invoke_select_chosen("paper".into());
+            .invoke_colour_edited("window-background".into(), "#f6f4ee".into());
+        f.b().invoke_colour_committed("window-background".into());
         f.pump();
-        // A dirty theme asks first; Discard lands the pick.
-        if f.b().get_ask_open() {
-            f.b().invoke_ask_answered(1);
-            f.pump();
-        }
-        assert_eq!(LookStore::new(f.prefs.clone()).theme_id(), "paper");
         assert_ne!(
             f.theme().get_ground(),
             ground,
-            "scale {s}: the new theme's ground is worn at once"
+            "scale {s}: the picked ground is worn at once"
         );
-        f.still_open("the theme");
+        assert!(f.theme().get_light(), "scale {s}: and it is light");
+        f.still_open("the background");
     }
 }
 

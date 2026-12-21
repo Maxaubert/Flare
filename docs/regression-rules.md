@@ -9320,3 +9320,25 @@ prompt box included. Held by `a_plugin_never_types_beside_flares_own_command` (`
 `dictation_waits_for_a_typed_compact_and_for_a_panel_that_changed` (`remote_control_tests.rs`) and
 `a_remote_control_screen_is_up_whatever_its_rows_say` (`flare-agent`). Source: the review of the joined branch,
 2026-12-20.
+
+1806. **The look is Flare's with seventeen picks over it; a pick is worn exactly.** `apply_look` always starts from the
+`pt-default` preset; the stored theme, Custom and the editor's draft are not read. With nothing picked every chrome token
+and the terminal theme are byte for byte what Flare wore before. Window picks (`flare.window.{background,secondary,surface,
+accent,text,dim,line}`): Text replaces the raw foreground and is not lifted (what derives from it follows, at its own
+floors); Dim text sets `--p-dim` as picked, and `--p-dim2`, `--p-side-dim` and the dark `--p-icon` follow it; Lines sets the
+ink of `--p-line` and `--p-divider` and the Edges setting keeps their alpha (hover keeps the mode's ink). Accent keeps its
+lift. Terminal picks (`flare.term.colour.{bg,fg,cursor,red,green,yellow,blue,magenta,cyan,grey}`) are laid over the base
+after it is floored on its ground, so only unpicked slots move: the ground is the terminal pick, else the window
+Background, else Flare's; text, cursor, ANSI 1 to 6 and 8 are worn as picked; a picked 1 to 6 sets its bright (9 to 14)
+through `bright_of` (lighter in OKLab, same hue); 0, 7 and 15 and every unpicked bright stay Flare's. A picked Cursor is
+the caret's colour, else the accent is. A terminal pick never moves the chrome. Every key is in `LOOK_KEYS`, so a change
+repaints at once. The first `LookStore` over a store removes `flare.term.theme`, `flare.term.custom` and
+`flare.window.customColours` once and touches nothing when they are absent. Held by `unset_overrides_wear_flare_exactly`,
+`a_picked_text_is_worn_exactly_and_what_derives_from_it_follows`, `a_picked_dim_changes_exactly_the_dim_inks`,
+`a_picked_line_changes_exactly_the_lines_and_keeps_the_edges_strength`, `terminal_picks_never_move_the_chrome`,
+`each_terminal_colour_changes_exactly_its_slots_as_picked`,
+`the_terminal_ground_is_its_pick_else_the_window_background_else_flares`, `a_picked_cursor_wins_over_the_accent_exactly`
+(`flare-theme` `look.rs`), `bright_of_is_lighter_with_the_same_hue` (`ansi.rs`),
+`look_reads_everything_through_apply_look`, `on_look_change_hears_every_look_key_and_the_draft`,
+`the_first_look_store_removes_the_old_theme_prefs_once` and `a_store_without_old_theme_prefs_tells_no_listener`
+(`flare-settings` `look.rs`). Source: Max, 2026-12-21.

@@ -11523,13 +11523,8 @@ two",
         f.say("C:\\a", OSC_WORKING);
         f.pump_until("working", |f| f.row(0).mark_state == 1);
         let before = f.row(0).mark_color;
-        let store = flare_settings::look::LookStore::new(f.prefs.clone());
-        let other = if store.theme_id() == "paper" {
-            "pt-default"
-        } else {
-            "paper"
-        };
-        store.set_theme_id(other);
+        // A picked accent is the working mark's colour, and the pick repaints at once.
+        flare_settings::window_colours::ACCENT.set(&f.prefs, Some("#2050ff"));
         f.pump_until("the new colour", |f| f.row(0).mark_color != before);
     }
 

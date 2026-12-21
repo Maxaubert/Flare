@@ -55,69 +55,64 @@ fn sample_file() -> Vec<u8> {
 }
 
 #[test]
-fn an_unknown_scene_or_theme_is_an_error() {
+fn an_unknown_scene_is_an_error() {
     let dir = TempDir::new("unknown");
     let png = dir.0.join("shot.png");
     let png = png.to_str().expect("utf-8 path");
-
-    let out = run(&[
-        "--scene",
-        "theme-sample",
-        "--theme",
-        "nope",
-        "--renderer",
-        "software",
-        "--screenshot",
-        png,
-    ]);
-    assert_eq!(out.status.code(), Some(1), "an unknown theme exits 1");
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("nope"), "{err}");
-    for id in ["pt-default", "paper", "volt", "nord"] {
-        assert!(err.contains(id), "the error names the valid id {id}: {err}");
-    }
-    assert!(!Path::new(png).exists(), "no picture is written");
-
     let out = run(&["--scene", "no-such-scene", "--screenshot", png]);
     assert_eq!(out.status.code(), Some(1), "an unknown scene exits 1");
     assert!(String::from_utf8_lossy(&out.stderr).contains("theme-sample"));
+    assert!(!Path::new(png).exists(), "no picture is written");
 }
 
+/// The sample in Flare's look and on a picked light ground (colours without themes, 2026-12-21: `--theme` is
+/// no longer worn).
 #[test]
-fn the_theme_sample_scene_writes_a_picture_in_the_themes_colours() {
+fn the_theme_sample_scene_writes_a_picture_in_the_looks_colours() {
     let dir = TempDir::new("scene");
-    for (theme, red, ground) in [
-        ("pt-default", [0xff, 0x61, 0x5a], [0x17, 0x17, 0x17]),
-        ("paper", [0, 0, 0], [0xf6, 0xf4, 0xee]),
+    for (name, extra, red, ground) in [
+        ("flare", &[][..], [0xff, 0x61, 0x5a], [0x17, 0x17, 0x17]),
+        (
+            "light",
+            &["--background", "#f6f4ee"][..],
+            [0, 0, 0],
+            [0xf6, 0xf4, 0xee],
+        ),
+        (
+            "flare with --theme paper",
+            &["--theme", "paper"][..],
+            [0xff, 0x61, 0x5a],
+            [0x17, 0x17, 0x17],
+        ),
     ] {
-        let png = dir.0.join(format!("{theme}.png"));
-        let out = run(&[
+        let png = dir.0.join(format!("{}.png", name.replace(' ', "-")));
+        let mut argv = vec![
             "--scene",
             "theme-sample",
-            "--theme",
-            theme,
             "--renderer",
             "software",
             "--size",
             "1000x640",
             "--screenshot",
             png.to_str().expect("utf-8 path"),
-        ]);
+        ];
+        argv.extend_from_slice(extra);
+        let out = run(&argv);
         assert!(
             out.status.success(),
-            "{theme}: {}",
+            "{name}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let img = decode(&png);
         assert_eq!((img.0, img.1), (1000, 640));
         assert!(
             has_pixel(&img, ground),
-            "{theme}: the ground {ground:02x?} is drawn"
+            "{name}: the ground {ground:02x?} is drawn"
         );
         if red != [0, 0, 0] {
             assert!(
                 has_pixel(&img, red),
-                "{theme}: the red block {red:02x?} is drawn"
+                "{name}: the red block {red:02x?} is drawn"
             );
         }
     }
