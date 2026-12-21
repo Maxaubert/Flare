@@ -685,7 +685,8 @@ export component SettingsView inherits Rectangle {
                         y: 0px;
                         height: row.kind == SetKind.icons ? 58px : parent.height;
                         first: i == 0;
-                        last: i == section.rows.length - 1;
+                        // The app icon row's frame is only its top 58 px, so it never rounds the panel's foot.
+                        last: i == section.rows.length - 1 && row.kind != SetKind.icons;
                         after-block: i > 0 && section.rows[i - 1].block != BlockKind.row;
                         icon: row.icon;
                         logo: row.logo;

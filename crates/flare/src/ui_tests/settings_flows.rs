@@ -38,8 +38,8 @@ pub(super) struct Fx {
     pub(super) h: Harness<AppWindow>,
     pub(super) ctl: Rc<RefCell<SettingsCtl>>,
     pub(super) prefs: PrefStore,
-    look: LookStore,
-    q: Queue,
+    pub(super) look: LookStore,
+    pub(super) q: Queue,
 }
 
 pub(super) fn fx_at(scale: f32) -> Fx {

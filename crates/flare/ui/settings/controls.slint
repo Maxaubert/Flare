@@ -335,7 +335,8 @@ export component SetSegmented inherits Rectangle {
 export component SetSaveButton inherits Rectangle {
     in property <bool> dirty;
     in property <string> title;
-    // A focus that came by Tab (rule 1805): the button wears the focus edge. Only a dirty Save takes the keys.
+    // A focus that came by Tab (rule 1805): the button wears the focus edge. Only a dirty Save is a Tab stop; the scope
+    // stays enabled, so a Save that goes clean under the keys still hears them leave.
     out property <bool> keyboard-focus: fs.has-focus && root.by-key;
     callback clicked();
     callback tip(string, length, length, length, length, TipKind);
@@ -369,7 +370,7 @@ export component SetSaveButton inherits Rectangle {
     fs := FocusScope {
         width: parent.width;
         height: parent.height;
-        enabled: root.dirty;
+        focus-on-tab-navigation: root.dirty;
         focus-gained(reason) => {
             if reason == FocusReason.tab-navigation {
                 root.by-key = true;

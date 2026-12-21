@@ -113,8 +113,10 @@ export component SetRowFrame inherits Rectangle {
             : transparent;
     }
     // The FocusScope comes first: a later sibling takes the pointer.
+    // Always enabled, so a row that turns off under the keys still hears them leave; only a key-tap row is a Tab stop.
     tap-fs := FocusScope {
-        enabled: root.key-tap && !root.off;
+        focus-on-tab-navigation: root.key-tap && !root.off;
+        focus-on-click: false;
         focus-gained(reason) => {
             if reason == FocusReason.tab-navigation {
                 root.tap-by-key = true;

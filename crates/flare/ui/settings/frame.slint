@@ -402,8 +402,10 @@ export component SetFrame inherits Rectangle {
             stroke-line-cap: round;
             stroke-line-join: round;
         }
+        // Tab passes the scope by for the field itself, so the keys typed after it land in the field (rule 1805).
         field-scope := FocusScope {
             forward-focus: input;
+            focus-on-tab-navigation: false;
             capture-key-pressed(e) => {
                 if (e.text == Key.Escape) {
                     if (root.find-text != "") {

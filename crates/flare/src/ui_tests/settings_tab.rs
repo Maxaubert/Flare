@@ -110,6 +110,9 @@ fn stops_of(r: &SetRow) -> usize {
         }
         BlockKind::Tick => usize::from(!r.off),
         BlockKind::Slint | BlockKind::Machine => 1,
+        // The avatar, the sign in button, the menu; "No account" has only its button. Asking, Cancel and Remove.
+        BlockKind::Account if r.testing => 2,
+        BlockKind::Account => 2 * usize::from(!r.off) + usize::from(!r.button_title.is_empty()),
         _ => buttons,
     }
 }
@@ -171,57 +174,159 @@ fn walk_forward(f: &Fx, o: (f32, f32)) -> Vec<Stop> {
     panic!("Tab never left the pane: {stops:?}");
 }
 
-/// Rule 1805: on every page, Tab from the rail meets each control of each row once, in row order, every one in view,
+/// Walks one page both ways: Tab from the rail meets each control of each row once, in row order, every one in view,
 /// then leaves the pane; Shift+Tab from there meets the same stops backwards and leaves the pane for the rail.
+fn check_page(f: &Fx, o: (f32, f32), p: &str) {
+    f.page(p);
+    f.quiet();
+    let want = expected(f);
+    let stops = walk_forward(f, o);
+    assert_eq!(
+        runs(&stops),
+        want,
+        "{p}: the stops Tab met, row by row, against what the rows hold"
+    );
+    let Some(last) = stops.last().cloned() else {
+        return;
+    };
+    // The keys left the pane; Shift+Tab brings them back to the last stop, then walks the rest backwards.
+    let mut back = Vec::new();
+    for _ in 0..stops.len() {
+        tab(f, true);
+        back.push(
+            stop(f, o)
+                .unwrap_or_else(|| panic!("{p}: Shift+Tab left the pane early after {back:?}")),
+        );
+    }
+    assert_eq!(
+        back[0].row, last.row,
+        "{p}: Shift+Tab came back to the last stop"
+    );
+    back.reverse();
+    // Shift+Tab scrolls the pane the other way, so a stop is matched by its row and x.
+    let key = |s: &Stop| (s.row.clone(), s.x);
+    assert_eq!(
+        back.iter().map(key).collect::<Vec<_>>(),
+        stops.iter().map(key).collect::<Vec<_>>(),
+        "{p}: Shift+Tab met the stops in reverse"
+    );
+    tab(f, true);
+    assert!(
+        stop(f, o).is_none(),
+        "{p}: Shift+Tab from the first stop leaves the pane for the rail"
+    );
+}
+
+/// Rule 1805: every page, then the states that bring more controls: the Agents page's colour rows (the Bar indicator),
+/// and on Appearance the tick lines (Git info on) and a lit Save.
 fn tab_walks_every_page_in_row_order_at(f: &Fx) {
     let o = origin(f);
     let pages: Vec<String> = f.b().get_rail().iter().map(|r| r.id.to_string()).collect();
-    for p in pages {
-        f.page(&p);
-        f.quiet();
-        let want = expected(f);
-        let stops = walk_forward(f, o);
-        assert_eq!(
-            runs(&stops),
-            want,
-            "{p}: the stops Tab met, row by row, against what the rows hold"
-        );
-        let Some(last) = stops.last().cloned() else {
-            continue;
-        };
-        // The keys left the pane; Shift+Tab brings them back to the last stop, then walks the rest backwards.
-        let mut back = Vec::new();
-        for _ in 0..stops.len() {
-            tab(f, true);
-            back.push(
-                stop(f, o)
-                    .unwrap_or_else(|| panic!("{p}: Shift+Tab left the pane early after {back:?}")),
-            );
-        }
-        assert_eq!(
-            back[0].row, last.row,
-            "{p}: Shift+Tab came back to the last stop"
-        );
-        back.reverse();
-        // Shift+Tab scrolls the pane the other way, so a stop is matched by its row and x.
-        let key = |s: &Stop| (s.row.clone(), s.x);
-        assert_eq!(
-            back.iter().map(key).collect::<Vec<_>>(),
-            stops.iter().map(key).collect::<Vec<_>>(),
-            "{p}: Shift+Tab met the stops in reverse"
-        );
-        tab(f, true);
-        assert!(
-            stop(f, o).is_none(),
-            "{p}: Shift+Tab from the first stop leaves the pane for the rail"
-        );
+    for p in &pages {
+        check_page(f, o, p);
     }
+    f.b()
+        .invoke_row_choose("agent-indicator".into(), "minimal".into());
+    f.pump();
+    check_page(f, o, "agents");
+    assert!(
+        expected(f).iter().any(|(r, _)| r == "agent-color"),
+        "the colour rows were walked"
+    );
+    f.b().invoke_row_switch("git-info".into(), true);
+    f.pump();
+    f.look
+        .set_agent_colour(flare_settings::look::AgentColourState::Working, "#123456");
+    check_page(f, o, "appearance");
+    let want = expected(f);
+    assert!(
+        want.iter().any(|(r, _)| r.starts_with("save:"))
+            && want.iter().any(|(r, _)| r == "git-push"),
+        "a lit Save and the tick lines were walked: {want:?}"
+    );
 }
 
 #[test]
 fn tab_walks_every_page_in_row_order() {
     for s in [SCALES[0], SCALES[2], SCALES[5]] {
         tab_walks_every_page_in_row_order_at(&fx_at(s));
+    }
+}
+
+/// Rule 1805: a linked machine's menu button and an account's avatar, buttons and menu are Tab stops too, in row order.
+#[test]
+fn machine_and_account_rows_take_the_keys_in_row_order() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::{Arc, PoisonError};
+
+    let f = fx_at(1.0);
+    let post: crate::appctl::Post = {
+        let q = Arc::clone(&f.q);
+        Arc::new(move |m| {
+            q.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push_back(m);
+        })
+    };
+    let io = crate::machines_page::fake::FakeIo::default();
+    *io.list.lock().unwrap_or_else(PoisonError::into_inner) = vec![crate::machines::Machine {
+        id: "mac".into(),
+        name: "Mac Mini".into(),
+        ssh: "mini".into(),
+        flare: "flare".into(),
+        ..Default::default()
+    }];
+    f.ctl
+        .borrow_mut()
+        .set_machines(crate::machines_page::MachinesPage::new(
+            Arc::new(io),
+            post.clone(),
+        ));
+    let aio = Arc::new(crate::accounts::FakeIo::sample(std::path::PathBuf::from(
+        "prof",
+    )));
+    let hub = Rc::new(RefCell::new(crate::accounts_page::AccountsHub::new(
+        aio, post,
+    )));
+    f.ctl.borrow_mut().set_accounts(hub.clone());
+    hub.borrow().start();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    // The hub's answers come to the window as their own messages: they go to the hub, the rest to Settings.
+    while !hub.borrow().loaded() {
+        assert!(std::time::Instant::now() < end, "the accounts were read");
+        std::thread::sleep(std::time::Duration::from_millis(5)); // sync-ok: test code only
+        let msgs: Vec<crate::appctl::UiMsg> =
+            f.q.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .drain(..)
+                .collect();
+        for m in msgs {
+            match m {
+                crate::appctl::UiMsg::Accounts(m) => {
+                    hub.borrow_mut().on_msg(m);
+                }
+                crate::appctl::UiMsg::Settings(m) => f.ctl.borrow_mut().on_msg(m),
+                _ => {}
+            }
+        }
+    }
+    f.ctl.borrow_mut().accounts_changed();
+    let o = origin(&f);
+    for (p, block) in [
+        ("machines", BlockKind::Machine),
+        ("accounts", BlockKind::Account),
+    ] {
+        f.page(p);
+        f.quiet();
+        assert!(
+            f.sections()
+                .iter()
+                .any(|s| s.rows.iter().any(|r| r.block == block)),
+            "{p} shows a {block:?} row"
+        );
+        check_page(&f, o, p);
+        check_looks(&f, o, p);
     }
 }
 
@@ -272,39 +377,53 @@ fn the_keys_stay_put_through_the_rebuild_a_change_makes() {
     );
 }
 
-/// Rule 1805: every stop Tab reaches draws its focus look (a ring, an edge or the row's fill): the stop's box, with
+/// Every stop Tab reaches on the page draws its focus look (a ring, an edge or the row's fill): the stop's box, with
 /// 4 px round it, is drawn otherwise once the keys go to the Find field (which leaves the pane where it is).
+fn check_looks(f: &Fx, o: (f32, f32), p: &str) {
+    f.page(p);
+    f.quiet();
+    let n = walk_forward(f, o).len();
+    for k in 1..=n {
+        to_rail_end(f, o);
+        for _ in 0..k {
+            tab(f, false);
+        }
+        let at = stop(f, o).expect("a stop in the pane");
+        let (x, y, w, h) = focus_box(f).expect("a focus");
+        let on = f.h.render();
+        f.h.comp.invoke_settings_focus_find();
+        f.h.advance(0);
+        let off = f.h.render();
+        let (x0, y0) = ((x - 4.0).max(0.0) as u32, (y - 4.0).max(0.0) as u32);
+        let (x1, y1) = ((x + w + 4.0) as u32, (y + h + 4.0) as u32);
+        let mut changed = 0;
+        for yy in y0..y1.min(on.h) {
+            for xx in x0..x1.min(on.w) {
+                if on.px(xx, yy) != off.px(xx, yy) {
+                    changed += 1;
+                }
+            }
+        }
+        assert!(changed > 0, "{p}: stop {k} ({at:?}) draws no focus");
+    }
+}
+
+/// Rule 1805: every stop Tab reaches draws its focus, on every page and in the states with more controls.
 #[test]
 fn every_stop_tab_reaches_draws_its_focus() {
     let f = fx_at(1.0);
     let o = origin(&f);
     let pages: Vec<String> = f.b().get_rail().iter().map(|r| r.id.to_string()).collect();
-    for p in pages {
-        f.page(&p);
-        f.quiet();
-        let n = walk_forward(&f, o).len();
-        for k in 1..=n {
-            to_rail_end(&f, o);
-            for _ in 0..k {
-                tab(&f, false);
-            }
-            let at = stop(&f, o).expect("a stop in the pane");
-            let (x, y, w, h) = focus_box(&f).expect("a focus");
-            let on = f.h.render();
-            f.h.comp.invoke_settings_focus_find();
-            f.h.advance(0);
-            let off = f.h.render();
-            let (x0, y0) = ((x - 4.0).max(0.0) as u32, (y - 4.0).max(0.0) as u32);
-            let (x1, y1) = ((x + w + 4.0) as u32, (y + h + 4.0) as u32);
-            let mut changed = 0;
-            for yy in y0..y1.min(on.h) {
-                for xx in x0..x1.min(on.w) {
-                    if on.px(xx, yy) != off.px(xx, yy) {
-                        changed += 1;
-                    }
-                }
-            }
-            assert!(changed > 0, "{p}: stop {k} ({at:?}) draws no focus");
-        }
+    for p in &pages {
+        check_looks(&f, o, p);
     }
+    f.b()
+        .invoke_row_choose("agent-indicator".into(), "minimal".into());
+    f.pump();
+    check_looks(&f, o, "agents");
+    f.b().invoke_row_switch("git-info".into(), true);
+    f.pump();
+    f.look
+        .set_agent_colour(flare_settings::look::AgentColourState::Working, "#123456");
+    check_looks(&f, o, "appearance");
 }

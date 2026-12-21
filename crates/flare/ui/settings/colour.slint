@@ -147,10 +147,11 @@ export component ColourField inherits Rectangle {
         border-color: input.has-focus ? Theme.accent-hi : Theme.line;
         background: Theme.control;
 
-        // The scope sees a key the text input leaves alone (Escape).
+        // The scope sees a key the text input leaves alone (Escape). Tab passes it by for the field (rule 1805).
         FocusScope {
             width: parent.width;
             height: parent.height;
+            focus-on-tab-navigation: false;
             key-pressed(e) => {
                 if e.text == Key.Escape && root.draft {
                     root.draft = false;
