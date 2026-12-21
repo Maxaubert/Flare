@@ -381,6 +381,24 @@ mod tests {
         }
     }
 
+    /// Rule 1807: Flare has no themes, but people still look for one. "theme", "scheme" and "palette" lead to the
+    /// Colours rows on Appearance.
+    #[test]
+    fn find_theme_leads_to_the_colour_rows() {
+        let index = index_all();
+        let names = page_names();
+        for q in ["theme", "scheme", "palette"] {
+            let found = search_settings(&index, q, &names);
+            for id in ["window-background", "window-accent", "term-fg"] {
+                let hit = found
+                    .iter()
+                    .find(|e| e.id == id)
+                    .unwrap_or_else(|| panic!("{q} misses {id}"));
+                assert_eq!(hit.page, "appearance", "{q} {id}");
+            }
+        }
+    }
+
     /// Rule 1404: "Usage in the sidebar" is found by the words people use for it, under Claude Code on Agents.
     #[test]
     fn find_the_quick_view_switch() {

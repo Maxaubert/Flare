@@ -637,12 +637,12 @@ mod tests {
             (
                 "agent-done-color",
                 "Agent finished colour",
-                "Follows the theme green.",
+                "Follows the terminal green.",
             ),
             (
                 "agent-question-color",
                 "Agent question colour",
-                "Follows the theme.",
+                "Follows the terminal colours.",
             ),
         ];
         with_env(&prefs, &look, ["", "", ""], |env| {
