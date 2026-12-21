@@ -212,8 +212,14 @@ fn ink(c: &str) -> String {
 /// picked. Terminal background is the window Background's (it follows it), Lines is the ink of the lines (the Edges
 /// setting gives it its strength), and Cursor is the caret as it paints (the accent).
 pub fn flare_colour(row: ColourRow) -> String {
+    colour_in(row, flare_look())
+}
+
+/// A row's colour in a look, `#rrggbb`, read as `flare_colour` reads Flare's own look. With the row's own pick left
+/// out of the look, it is what the row paints while nothing is picked: Cursor follows a picked Accent, the
+/// Sidebar, Cards and texts follow a picked Background.
+pub fn colour_in(row: ColourRow, look: &AppliedLook) -> String {
     use crate::ansi::idx;
-    let look = flare_look();
     let var = |k: &str| ink(look.chrome.vars.get(k).map_or("", String::as_str));
     let ansi = |i: usize| ink(look.term.ansi_at(i).unwrap_or(""));
     match row {

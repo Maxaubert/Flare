@@ -3,7 +3,8 @@
 //! `docs/mockups/2026-12-21-colours-builder/simple.html` (the Window colours and Terminal colours cards).
 
 use flare_theme::colour_contrast::AlphaRange;
-use flare_theme::named_colours::{ColourRow, flare_colour, named_list};
+use flare_theme::look::{ColourOverrides, apply_look};
+use flare_theme::named_colours::{ColourRow, colour_in, flare_colour, named_list};
 
 use super::{BlockModel, Button, Control, Opt, PageEnv, PageModel, RowModel, ThemeColours};
 use crate::kv::PrefStore;
@@ -135,17 +136,35 @@ pub fn stored(d: &ColourRowDef, prefs: &PrefStore) -> Option<String> {
     d.pref.get(prefs).filter(|v| !v.is_empty())
 }
 
-/// What a row paints while nothing is picked: Flare's colour, and for the terminal's ground the window Background in
-/// force.
+/// What a row paints while nothing is picked, read from the look in force without the row's own pick: Flare's
+/// colour, or what the row follows (the terminal's ground the Background, the Cursor a picked Accent, the Sidebar,
+/// Cards and texts a picked Background). The Flare item's swatch.
 pub fn unpicked_colour(d: &ColourRowDef, prefs: &PrefStore) -> String {
-    if d.row == ColourRow::TermBg {
-        stored(
-            colour_row_def("window-background").expect("in the table"),
-            prefs,
-        )
-        .unwrap_or_else(|| flare_colour(ColourRow::Background))
-    } else {
-        flare_colour(d.row)
+    let mut snap = crate::look::snapshot_of(prefs);
+    *override_of(&mut snap.overrides, d.row) = None;
+    colour_in(d.row, &apply_look(&snap.as_input()))
+}
+
+/// A row's own field of the look's picks.
+fn override_of(o: &mut ColourOverrides, row: ColourRow) -> &mut Option<String> {
+    match row {
+        ColourRow::Background => &mut o.background,
+        ColourRow::Secondary => &mut o.secondary,
+        ColourRow::Surface => &mut o.surface,
+        ColourRow::Accent => &mut o.accent,
+        ColourRow::Text => &mut o.text,
+        ColourRow::Dim => &mut o.dim,
+        ColourRow::Line => &mut o.line,
+        ColourRow::TermBg => &mut o.term_bg,
+        ColourRow::TermFg => &mut o.term_fg,
+        ColourRow::Cursor => &mut o.cursor,
+        ColourRow::Red => &mut o.red,
+        ColourRow::Green => &mut o.green,
+        ColourRow::Yellow => &mut o.yellow,
+        ColourRow::Blue => &mut o.blue,
+        ColourRow::Magenta => &mut o.magenta,
+        ColourRow::Cyan => &mut o.cyan,
+        ColourRow::Grey => &mut o.grey,
     }
 }
 
@@ -862,6 +881,39 @@ mod tests {
         assert_eq!(value, navy.hex);
         assert_eq!(options[0].swatch, navy.hex);
         assert!(!row(&p, "term-bg").reset);
+    }
+
+    /// Rule 1807: an unpicked row shows what it paints, read from the look in force: with Blue picked for the Accent,
+    /// the Cursor's Flare item is the blue the caret wears; with Paper picked for the Background, every window row
+    /// shows the light look's colour, never Flare's dark one.
+    #[test]
+    fn an_unpicked_row_shows_the_colour_it_follows() {
+        let (prefs, look) = fresh();
+        let blue = named_list(ColourRow::Accent)
+            .into_iter()
+            .find(|n| n.id == "blue")
+            .expect("blue");
+        ACCENT.set(&prefs, Some(&blue.hex));
+        let p = page(&prefs, &look);
+        let (pick, value, options, _) = menu(&p, "term-cursor");
+        assert_eq!(pick, FLARE_ITEM);
+        let caret = look.look().caret.fill;
+        assert!(same_colour(&value, &caret), "{value} is the caret {caret}");
+        assert_eq!(options[0].swatch, value);
+        assert_ne!(value, flare_colour(ColourRow::Cursor));
+        ACCENT.set(&prefs, None);
+        let paper = named_list(ColourRow::Background)
+            .into_iter()
+            .find(|n| n.id == "paper")
+            .expect("paper");
+        BACKGROUND.set(&prefs, Some(&paper.hex));
+        let applied = look.look();
+        let p = page(&prefs, &look);
+        for d in card_rows(WINDOW_CARD).filter(|d| d.row != ColourRow::Background) {
+            let (_, value, options, _) = menu(&p, d.id);
+            assert_eq!(value, colour_in(d.row, &applied), "{}", d.id);
+            assert_eq!(options[0].swatch, value, "{}", d.id);
+        }
     }
 
     /// Rule 1807: each card's heading action is Reset all, on only while one of its own rows is picked.

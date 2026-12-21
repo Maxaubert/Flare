@@ -715,3 +715,49 @@ fn a_picked_terminal_red_repaints_the_preview() {
 fn the_preview_keeps_one_height_on_every_tab() {
     every_scale(the_preview_keeps_one_height_on_every_tab_at);
 }
+
+/// Rule 1808: the preview's tabs are buttons the keys reach. A press on Code shows Code; Tab then moves to
+/// PowerShell, and Enter shows it; Tab and Space show Git.
+fn the_preview_tabs_answer_enter_and_space_at(f: &Fx) {
+    f.page("appearance");
+    let (top, _) = f.show_preview();
+    let s = f.h.scale();
+    let frame = f.h.render();
+    // The shown tab (PowerShell) wears the accent border: its left edge, read along the tabs' middle line.
+    let accent = {
+        use slint::Global;
+        crate::Theme::get(&f.h.comp).get_accent()
+    };
+    let want = [accent.red(), accent.green(), accent.blue(), 255];
+    let row_y = top + 14.0 + 13.0;
+    let left = (0..frame.w)
+        .find(|&x| Frame::near(frame.px(x, (row_y * s).round() as u32), want, 8))
+        .expect("the shown tab's accent border") as f32
+        / s;
+    // Code sits just left of PowerShell.
+    f.h.click(left - 20.0, row_y);
+    f.pump();
+    f.h.advance(0);
+    assert_eq!(f.b().get_preview_tab(), 0, "a press on Code shows it");
+    let tab = char::from(slint::platform::Key::Tab).to_string();
+    let enter = char::from(slint::platform::Key::Return).to_string();
+    f.h.key_text(&tab);
+    f.h.key_text(&enter);
+    f.pump();
+    f.h.advance(0);
+    assert_eq!(
+        f.b().get_preview_tab(),
+        1,
+        "Tab then Enter shows PowerShell"
+    );
+    f.h.key_text(&tab);
+    f.h.key_text(" ");
+    f.pump();
+    f.h.advance(0);
+    assert_eq!(f.b().get_preview_tab(), 2, "Tab then Space shows Git");
+}
+
+#[test]
+fn the_preview_tabs_answer_enter_and_space() {
+    every_scale(the_preview_tabs_answer_enter_and_space_at);
+}

@@ -487,8 +487,21 @@ impl LookStore {
 
     /// Owned copies of everything `apply_look` reads: the seven window and ten terminal picks and the edges.
     pub fn input_snapshot(&self) -> LookSnapshot {
-        let w = read_window_colours(&self.store);
-        let t = read_term_colours(&self.store);
+        snapshot_of(&self.store)
+    }
+
+    /// What the window wears, from the settings in force.
+    pub fn look(&self) -> AppliedLook {
+        apply_look(&self.input_snapshot().as_input())
+    }
+}
+
+/// Owned copies of everything `apply_look` reads from a store, read only (no `LookStore` is made, so nothing is
+/// removed or told).
+pub fn snapshot_of(store: &PrefStore) -> LookSnapshot {
+    {
+        let w = read_window_colours(store);
+        let t = read_term_colours(store);
         LookSnapshot {
             overrides: ColourOverrides {
                 background: w.background,
@@ -509,13 +522,8 @@ impl LookStore {
                 cyan: t.cyan,
                 grey: t.grey,
             },
-            edges: window_edges(&self.store),
+            edges: window_edges(store),
         }
-    }
-
-    /// What the window wears, from the settings in force.
-    pub fn look(&self) -> AppliedLook {
-        apply_look(&self.input_snapshot().as_input())
     }
 }
 

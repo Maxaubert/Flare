@@ -345,8 +345,9 @@ fn colour_write(ctx: &Ctx, row: &str, stored: Option<&str>) {
         return;
     }
     if let Some(d) = appearance::colour_row_def(row) {
-        // Only the accent keeps an alpha; a pick equal to Flare's own colour is no pick (the terminal's ground
-        // follows the Background, so any colour picked for it is kept).
+        // Only the accent keeps an alpha; a pick equal to what the row paints unpicked is no pick (Flare's own
+        // colour, or what it follows: the Cursor follows a picked Accent). The terminal's ground follows the
+        // Background, so any colour picked for it is kept.
         let opaque_only = !appearance::colour_range(d.row).alpha;
         let wanted = wanted
             .map(|c| if opaque_only { opaque(&c, &c) } else { c })
@@ -354,7 +355,7 @@ fn colour_write(ctx: &Ctx, row: &str, stored: Option<&str>) {
                 d.row == flare_theme::named_colours::ColourRow::TermBg
                     || !crate::window_colours::same_colour(
                         c,
-                        &flare_theme::named_colours::flare_colour(d.row),
+                        &appearance::unpicked_colour(d, ctx.prefs),
                     )
             });
         if wanted == d.pref.get(ctx.prefs) {
@@ -600,6 +601,24 @@ mod tests {
             &flare_colour(flare_theme::named_colours::ColourRow::Background),
         );
         assert!(crate::window_colours::TERM_BG.get(&r.prefs).is_some());
+    }
+
+    /// Rule 1807: a pick is dropped only when it equals what the row paints unpicked. With an accent picked the
+    /// caret wears it, so Flare's own orange picked for the Cursor is a real pick and is kept; the accent's blue
+    /// picked for it is no pick.
+    #[test]
+    fn a_cursor_pick_of_flares_orange_is_kept_while_the_caret_follows_a_picked_accent() {
+        use flare_theme::named_colours::ColourRow;
+        let r = Rig::new();
+        r.commit("window-accent", "#4a9ff5");
+        let orange = flare_colour(ColourRow::Cursor);
+        r.commit("term-cursor", &orange);
+        assert_eq!(
+            crate::window_colours::TERM_CURSOR.get(&r.prefs).as_deref(),
+            Some(orange.as_str())
+        );
+        r.commit("term-cursor", "#4a9ff5");
+        assert_eq!(crate::window_colours::TERM_CURSOR.get(&r.prefs), None);
     }
 
     #[test]
