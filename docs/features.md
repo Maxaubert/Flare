@@ -175,6 +175,9 @@ are added as milestones land.
 
 ## Themes, fonts, material (M4), 2026-10-17
 
+*(Superseded on 2026-12-21 for the themes: Flare has no themes, see "Colours without themes" below. The fonts and
+sizes part still holds.)*
+
 - **Flare wears Prism Terminal's look.** All 39 themes with their exact values (generated from
   Prism Terminal's own code by `tools/oracle`, so no value is typed by hand; where a preset's ANSI colour did not read as its name, Flare's named-colour layer moves it, rule 1490), the Custom theme, and
   the 31 window chrome tokens derived from the terminal theme. Every ink is measured against the
@@ -3944,6 +3947,8 @@ compact that waits for the turn).
 
 ## Theme menus: named colours and a shorter theme list, 2026-12-18
 
+*(Superseded on 2026-12-21 by "Colours without themes" below.)*
+
 Rules 1750 to 1757. Max picked variant 9, "Named menus in the rows", of `docs/mockups/2026-12-18-theme-picker`: the
 39-card wall was too many themes, the 20-colour editor too much control, and three hex fields too little.
 
@@ -3977,6 +3982,8 @@ Rules 1750 to 1757. Max picked variant 9, "Named menus in the rows", of `docs/mo
   what the window wears.
 
 ## Theme switch keeps the colour picks, 2026-12-18
+
+*(Superseded on 2026-12-21 by "Colours without themes" below: there is no theme to switch.)*
 
 Rule 1775. Max, 2026-12-18: colour picks stay when the theme changes, as in variant 9 of the mockup. Before, a
 switch asked over unsaved picks and then cleared Background, Secondary, Accent and Surface.
@@ -4083,3 +4090,26 @@ switch asked over unsaved picks and then cleared Background, Secondary, Accent a
   print and the file system picker are kept and told, Control+P is
   refused, no new window opens, the agent's navigation to a sign-in is told, and the person signs in on Flare's dialog
   against a local 401 site). Regression rule 1781.
+
+## Colours without themes, 2026-12-21
+
+Rules 1806 to 1809. Max, 2026-12-21: no themes, one Flare look, and every colour can be changed from there. Spec:
+`docs/superpowers/specs/2026-12-21-colours-without-themes-design.md`.
+
+- **One look.** Flare always starts from its own look (the `pt-default` preset). Nothing is a theme any more: the
+  Theme menu, Edit all colours (the 20-colour editor), the switch question, Save changes on Appearance and the Custom
+  theme are gone.
+- **Colours section.** Appearance has a Colours section with two cards. Window colours: Background, Sidebar, Cards,
+  Accent, Text, Dim text, Lines. Terminal colours: Terminal background, Terminal text, Cursor, Red, Green, Yellow,
+  Blue, Magenta, Cyan, Grey. Each row is a menu: Flare first, then fixed named colours, then Custom (the colour
+  picker). A pick is saved at once. Reset shows only on a changed row; each card has Reset all.
+- **Terminal preview.** Under the Terminal colours card, with the tabs Code, PowerShell, Git and Claude. It keeps one
+  height on every tab.
+- **Old settings.** The first start removes `flare.term.theme`, `flare.term.custom` and
+  `flare.window.customColours` once. A Prism settings import drops `prism.term.theme`, `prism.term.custom` and
+  `prism.window.customColours`.
+- **Developer flags.** `--theme` is refused. `--background`, `--accent`, `--secondary` and `--surface` still set a
+  colour for one run. `--settings-open` takes no `editor` or `ask`. The `theme-sample` scene and `tools/theme-matrix`
+  are gone; the mark-line pixel test runs on the `strip-3` scene (`tests/scene_pixels.rs`).
+- **E2E.** windowColoursSave, accentAsk, themeEditorLive, themeSwitch and themeCards are retired; the scenarios that
+  picked a theme pick a Background (see `docs/e2e.md`).

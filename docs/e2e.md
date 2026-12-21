@@ -75,6 +75,14 @@ seconds. The exit code is 1 when any assertion failed.
 - **Stall report.** After each scenario the diagnostic log is read for UI stalls of 1000 ms or more. It is a
   report, not a gate (`the_stall_report_lists_only_ui_stalls_of_1000_ms_or_more`).
 
+## Themes retired (2026-12-21)
+
+Flare has no themes (regression rule 1809). The scenarios windowColoursSave, accentAsk, themeEditorLive, themeSwitch
+and themeCards are retired in the ledger (`tools/e2e/src/bin/ledger.rs`, `RETIRED`). The scenarios that picked a theme
+pick a Background now: `driver::pick_background` chooses `paper` (the light one), `navy`, `black` or `flare` in the
+Background menu, and a launch that wanted a light window passes `--background #f6f4ee` (`--theme` is refused). The
+`settings.theme` and `picker.editor` probes are gone; `settings.picker` reports the colour picker.
+
 ## Stand-ins
 
 Agents, Sonara and the flood sources are fakes that speak the real protocol: an `OSC 777;flare-agent` hook
@@ -217,13 +225,13 @@ release build went from about 9 minutes from scratch to about 5. Batch several f
 
 ### Which scenarios run on a Mac
 
-75 of the table's scenarios run on the macOS runner: spawn, hookSmoke, cwdLabel, indicator, attention, agentHooks,
+70 of the table's scenarios run on the macOS runner: spawn, hookSmoke, cwdLabel, indicator, attention, agentHooks,
 agentDiag, theme, newTabFolder, caretHold, mouseReport, clickCaret, selectionEdit, findKey, scrollbar, paste,
-tabDragFirst, tabWidth, tabLooks, tabSwitch, indicatorStyles, verticalTabs, windowColoursSave, tooltips, manyTabs,
-backgroundWork, agentKeys, cogToggle, accentAsk, titleBar, settingsPage, restore, handoff, quitManyShells, lastTab,
+tabDragFirst, tabWidth, tabLooks, tabSwitch, indicatorStyles, verticalTabs, tooltips, manyTabs,
+backgroundWork, agentKeys, cogToggle, titleBar, settingsPage, restore, handoff, quitManyShells, lastTab,
 powerlineGlyphs, markerLinks, linkPaintStall, termReplies, termClipboard, bell, hiddenResize, links, osc8Links,
-reviewKeys, dropAndMenu, helpPanel, options, diagLog, settingsLook, settingsSearch, settingsKeys, themeEditorLive,
-themeSwitch, reviewSettings, colourPicker, pickedGround, opacityAlpha, themeCards, edges, accent,
+reviewKeys, dropAndMenu, helpPanel, options, diagLog, settingsLook, settingsSearch, settingsKeys,
+reviewSettings, colourPicker, pickedGround, opacityAlpha, edges, accent,
 exitClosesTab, promptLayout, settingsLive, verticalStart, panelImage, panelSplitter, devicePanel, devicePanelAndroid, deviceAgent, mcpDevice, deviceAgentAndroid, mcpDeviceAndroid,
 ctlChannel,
 mcpRoundTrip, convoPanels, questionToast.
