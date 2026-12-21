@@ -229,16 +229,6 @@ pub struct DiagInfo {
     pub dir: String,
 }
 
-/// What the theme in force gives the window (the swatch while nothing is picked).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ThemeColours {
-    pub accent: String,
-    pub background: String,
-    pub secondary: String,
-    /// The theme's own raised surface, flat (`flare_theme::chrome::own_surface`).
-    pub surface: String,
-}
-
 /// Everything a page is built from. Pages read it and change nothing.
 pub struct PageEnv<'a> {
     pub prefs: &'a PrefStore,
@@ -253,7 +243,6 @@ pub struct PageEnv<'a> {
     pub diag_marked: bool,
     pub nvidia: bool,
     pub dictation_wired: bool,
-    pub theme_colours: ThemeColours,
     /// Working, finished and question: the agent colours in force.
     pub agent_colours: [String; 3],
     /// Font id to the first installed family of its stack.
@@ -458,12 +447,6 @@ pub(crate) mod test_env {
             diag_marked,
             nvidia: false,
             dictation_wired: false,
-            theme_colours: ThemeColours {
-                accent: String::new(),
-                background: String::new(),
-                secondary: String::new(),
-                surface: String::new(),
-            },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: None,
@@ -494,12 +477,6 @@ pub(crate) mod test_env {
             diag_marked: false,
             nvidia: false,
             dictation_wired: false,
-            theme_colours: ThemeColours {
-                accent: String::new(),
-                background: String::new(),
-                secondary: String::new(),
-                surface: String::new(),
-            },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: Some(&info),
@@ -533,12 +510,6 @@ pub(crate) mod test_env {
             diag_marked: false,
             nvidia: false,
             dictation_wired: false,
-            theme_colours: ThemeColours {
-                accent: String::new(),
-                background: String::new(),
-                secondary: String::new(),
-                surface: String::new(),
-            },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             temp_helper: None,
@@ -572,12 +543,6 @@ pub(crate) mod test_env {
             diag_marked: false,
             nvidia: false,
             dictation_wired: false,
-            theme_colours: ThemeColours {
-                accent: String::new(),
-                background: String::new(),
-                secondary: String::new(),
-                surface: String::new(),
-            },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: None,

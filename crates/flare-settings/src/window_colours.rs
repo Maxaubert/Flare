@@ -218,80 +218,8 @@ pub fn set_term_colours(s: &PrefStore, c: &TermColours) {
     TERM_GREY.set(s, c.grey.as_deref());
 }
 
-/// The key Custom keeps its window colours under.
-pub const CUSTOM_COLOURS_KEY: &str = "flare.window.customColours";
-
 /// The edges key.
 pub const EDGES_KEY: &str = "flare.window.edges";
-
-/// Whether a value is a six or eight digit hex with the `#`; returned lower-cased.
-fn valid_hex(v: &str) -> Option<String> {
-    let h = v.strip_prefix('#')?;
-    let ok = (h.len() == 6 || h.len() == 8) && h.bytes().all(|b| b.is_ascii_hexdigit());
-    ok.then(|| v.to_ascii_lowercase())
-}
-
-fn field(v: Option<&serde_json::Value>) -> Option<String> {
-    v.and_then(serde_json::Value::as_str).and_then(valid_hex)
-}
-
-/// Each field a valid hex (lower-cased), else None. A value that is not an object reads as none.
-pub fn valid_colours(v: &serde_json::Value) -> WindowColours {
-    WindowColours {
-        background: field(v.get("background")),
-        accent: field(v.get("accent")),
-        secondary: field(v.get("secondary")),
-        surface: field(v.get("surface")),
-        ..NO_COLOURS
-    }
-}
-
-/// What Custom keeps. Junk or a missing value reads as none.
-pub fn custom_window_colours(s: &PrefStore) -> WindowColours {
-    match s
-        .get(CUSTOM_COLOURS_KEY)
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-    {
-        Some(v) => valid_colours(&v),
-        None => NO_COLOURS,
-    }
-}
-
-/// Stores what Custom keeps, validated first; None removes it.
-pub fn set_custom_window_colours(s: &PrefStore, c: Option<&WindowColours>) {
-    match c {
-        Some(c) => {
-            let v = valid_colours(&serde_json::json!({
-                "background": c.background,
-                "accent": c.accent,
-                "secondary": c.secondary,
-                "surface": c.surface,
-            }));
-            let json = serde_json::json!({
-                "background": v.background,
-                "accent": v.accent,
-                "secondary": v.secondary,
-                "surface": v.surface,
-            });
-            s.set(CUSTOM_COLOURS_KEY, &json.to_string());
-        }
-        None => s.remove(CUSTOM_COLOURS_KEY),
-    }
-}
-
-/// Whether the picks in force differ from what the theme in front keeps, both validated first.
-pub fn colours_differ(now: &WindowColours, kept: &WindowColours) -> bool {
-    let norm = |c: &WindowColours| WindowColours {
-        background: c.background.as_deref().and_then(valid_hex),
-        accent: c.accent.as_deref().and_then(valid_hex),
-        secondary: c.secondary.as_deref().and_then(valid_hex),
-        surface: c.surface.as_deref().and_then(valid_hex),
-        text: c.text.as_deref().and_then(valid_hex),
-        dim: c.dim.as_deref().and_then(valid_hex),
-        line: c.line.as_deref().and_then(valid_hex),
-    };
-    norm(now) != norm(kept)
-}
 
 /// Whether two colours are the same colour: case, `#rgb` against `#rrggbb` and an `ff` alpha against none all
 /// compare equal. Anything that is not a colour equals nothing.
@@ -300,24 +228,6 @@ pub fn same_colour(a: &str, b: &str) -> bool {
     match (parse_colour(a), parse_colour(b)) {
         (Some(x), Some(y)) => to_stored(&x) == to_stored(&y),
         _ => false,
-    }
-}
-
-/// The picks with each one that equals the theme's own colour (`own`, field by field) read as no pick: such a
-/// pick paints what the theme paints, so it is not a change to show a Reset for or to save.
-pub fn without_theme_equal(c: &WindowColours, own: &WindowColours) -> WindowColours {
-    let keep = |pick: &Option<String>, theme: &Option<String>| match (pick, theme) {
-        (Some(p), Some(t)) if same_colour(p, t) => None,
-        _ => pick.clone(),
-    };
-    WindowColours {
-        background: keep(&c.background, &own.background),
-        accent: keep(&c.accent, &own.accent),
-        secondary: keep(&c.secondary, &own.secondary),
-        surface: keep(&c.surface, &own.surface),
-        text: keep(&c.text, &own.text),
-        dim: keep(&c.dim, &own.dim),
-        line: keep(&c.line, &own.line),
     }
 }
 
@@ -344,7 +254,6 @@ pub fn on_window_edges_change(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -552,67 +461,6 @@ mod tests {
         for p in TERM_PREFS {
             assert_eq!(s.get(p.key), None, "{}", p.key);
         }
-    }
-
-    #[test]
-    fn custom_keeps_no_window_colours_until_save_keeps_some() {
-        let s = PrefStore::memory();
-        assert_eq!(custom_window_colours(&s), NO_COLOURS);
-        let kept = WindowColours {
-            background: Some("#101010".into()),
-            accent: None,
-            secondary: Some("#2A2A2A".into()),
-            surface: None,
-            ..NO_COLOURS
-        };
-        set_custom_window_colours(&s, Some(&kept));
-        assert_eq!(
-            custom_window_colours(&s),
-            WindowColours {
-                background: Some("#101010".into()),
-                accent: None,
-                secondary: Some("#2a2a2a".into()),
-                surface: None,
-                ..NO_COLOURS
-            }
-        );
-        set_custom_window_colours(&s, None);
-        assert_eq!(custom_window_colours(&s), NO_COLOURS);
-        assert_eq!(s.get(CUSTOM_COLOURS_KEY), None);
-    }
-
-    #[test]
-    fn custom_window_colours_read_junk_as_none() {
-        let s = PrefStore::memory();
-        s.set(CUSTOM_COLOURS_KEY, "{nope");
-        assert_eq!(custom_window_colours(&s), NO_COLOURS);
-        let v = json!({"background": "red", "accent": 12, "secondary": "#abcdef"});
-        assert_eq!(
-            valid_colours(&v),
-            WindowColours {
-                background: None,
-                accent: None,
-                secondary: Some("#abcdef".into()),
-                surface: None,
-                ..NO_COLOURS
-            }
-        );
-        assert_eq!(valid_colours(&json!("not an object")), NO_COLOURS);
-    }
-
-    #[test]
-    fn a_pick_that_differs_from_what_is_kept_is_a_change_to_save() {
-        assert!(!colours_differ(&NO_COLOURS, &NO_COLOURS));
-        let accent_only = WindowColours {
-            accent: Some("#FF8800".into()),
-            ..NO_COLOURS
-        };
-        assert!(colours_differ(&accent_only, &NO_COLOURS));
-        let kept = WindowColours {
-            accent: Some("#ff8800".into()),
-            ..NO_COLOURS
-        };
-        assert!(!colours_differ(&accent_only, &kept));
     }
 
     #[test]

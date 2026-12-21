@@ -66,20 +66,11 @@ export struct SetSection {
 }
 export struct RailItem { id: string, label: string, icon: string, end: bool, chosen: bool, y: length }
 export struct SetHit { id: string, icon: string, label: string, sub: string, where: string, selected: bool, y: length }
-export struct WallCard {
-    id: string, name: string, on: bool, edit: bool, edit-name: string,
-    bg: color, fg: color, cursor: color, green: color, yellow: color, blue: color, cyan: color, red: color,
-    x: length, y: length,
-    // the laid-out width (whole device pixel edges); 0 draws the card's own 196
-    w: length,
-}
 export struct HelpRowData {
     key: string, name: string, command: string, header: string,
     keys: bool, danger: bool, active: bool, striped: bool, copied: bool, failed: bool,
 }
 export struct HelpChip { id: string, name: string, on: bool }
-// one colour well of the theme editor
-export struct EditorWell { key: string, label: string, text: string, colour: color, wide: bool, open: bool }
 
 // What one Dictation model row drew, for the e2e (and the row's own tests): its mark and name, and each of its
 // two buttons' rectangle (in the row) and look. Lengths are css px, relative to the row.

@@ -338,9 +338,9 @@ pub fn place_popover_at(
     (sn(left), sn(top))
 }
 
-/// The key of a picker kept open: the field's label, and whether it is in the theme editor.
-pub fn picker_key(in_editor: bool, label: &str) -> String {
-    format!("{}:{label}", if in_editor { "editor" } else { "page" })
+/// The key of a picker kept open: the field's label.
+pub fn picker_key(label: &str) -> String {
+    format!("page:{label}")
 }
 
 /// The picker left open comes back when Settings is shown again.
@@ -601,12 +601,11 @@ mod tests {
     #[test]
     fn the_kept_picker_comes_back_for_the_same_key_only() {
         let mut k = KeptPicker::default();
-        let key = picker_key(false, "Accent colour");
+        let key = picker_key("Accent colour");
         assert_eq!(key, "page:Accent colour");
-        assert_eq!(picker_key(true, "Accent colour"), "editor:Accent colour");
         k.keep(&key, "#101010");
         assert_eq!(k.recall(&key), Some("#101010"));
-        assert_eq!(k.recall("editor:Accent colour"), None);
+        assert_eq!(k.recall(&picker_key("Background")), None);
         k.forget();
         assert_eq!(k.recall(&key), None);
     }

@@ -19,7 +19,6 @@ use flare_settings::find::{IndexEnv, settings_index};
 use flare_settings::help_prefs::help_enabled;
 use flare_settings::kv::PrefStore;
 use flare_settings::look::LookStore;
-use flare_settings::page::ThemeColours;
 use flare_settings::pages::PAGES;
 use flare_settings::rows::{ROW_ORDER, row};
 use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
@@ -80,12 +79,6 @@ fn fx() -> Fx {
         clipboard: Rc::new(|_: &str| {}),
         shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
         face_of: Rc::new(|_: &str| String::new()),
-        theme_colours: Rc::new(|| ThemeColours {
-            accent: "#fe8f34".into(),
-            background: "#101010".into(),
-            secondary: "#181818".into(),
-            surface: "#181818".into(),
-        }),
         agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
         post,
         version: "1.2.3".to_string(),

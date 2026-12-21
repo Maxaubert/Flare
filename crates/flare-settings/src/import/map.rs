@@ -21,12 +21,10 @@ pub const MAIN_PROFILE_FOLDER: &str = "PrismTerminal";
 
 use flare_theme::colour::{ColourFormat, canonical_stored};
 use flare_theme::fonts::{font_id_or_default, font_pct_from};
-use flare_theme::retired::live_theme_id;
 use serde_json::Value;
 
 use crate::agent_prefs::{agent_guard, taskbar_badge_on};
 use crate::colour_format::colour_format;
-use crate::custom_theme::{parse_custom, serialize_custom};
 use crate::help_prefs::{clamp_help_width, help_enabled, help_shell, help_width};
 use crate::kv::PrefStore;
 use crate::look::{AgentColourState, AgentIndicator, LookStore};
@@ -36,10 +34,7 @@ use crate::sidebar::{SidebarMode, sidebar_width, valid_sidebar_mode, valid_sideb
 use crate::tab_layout::{TabLayout, tab_layout};
 use crate::tab_switch::{TabSwitch, tab_switch};
 use crate::term_prefs::{agent_keys, saved_shell_id};
-use crate::window_colours::{
-    ACCENT, BACKGROUND, CUSTOM_COLOURS_KEY, SECONDARY, WindowColours, custom_window_colours,
-    set_custom_window_colours, valid_colours, window_edges,
-};
+use crate::window_colours::{ACCENT, BACKGROUND, SECONDARY, window_edges};
 
 /// How a candidate value is checked before it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,12 +47,6 @@ pub enum Check {
     Colour,
     /// A colour written opaque (the window background: Flare's Background has no alpha).
     ColourOpt,
-    /// A theme id `[a-z0-9-]{1,64}`; a retired id is written as its replacement, `style` as `pt-default`.
-    ThemeId,
-    /// A saved Custom theme, re-serialised by the custom theme reader (drops retired fields).
-    CustomJson,
-    /// The window colours JSON, re-serialised by the window colours reader.
-    ColoursJson,
     /// A listed face id.
     FontId,
     /// A number from 50 to 200, written as the step the font reader gives.
@@ -103,16 +92,6 @@ pub struct Rule {
 
 /// Appendix D, in its order.
 pub const RULES: &[Rule] = &[
-    Rule {
-        from: "prism.term.theme",
-        to: "flare.term.theme",
-        check: Check::ThemeId,
-    },
-    Rule {
-        from: "prism.term.custom",
-        to: "flare.term.custom",
-        check: Check::CustomJson,
-    },
     Rule {
         from: "prism.term.font",
         to: "flare.term.font",
@@ -182,11 +161,6 @@ pub const RULES: &[Rule] = &[
         from: "prism.window.accent",
         to: "flare.window.accent",
         check: Check::Colour,
-    },
-    Rule {
-        from: "prism.window.customColours",
-        to: "flare.window.customColours",
-        check: Check::ColoursJson,
     },
     Rule {
         from: "prism.window.taskbarBadge",
@@ -304,7 +278,10 @@ pub const RETIRED_KEYS: [(&str, &str); 3] = [
 ];
 
 /// Keys dropped on purpose, with the reason.
-pub const DROPPED_KEYS: [(&str, &str); 7] = [
+pub const DROPPED_KEYS: [(&str, &str); 10] = [
+    ("prism.term.theme", NO_THEMES),
+    ("prism.term.custom", NO_THEMES),
+    ("prism.window.customColours", NO_THEMES),
     ("prism.dictation.mic", "device ids are Chromium's"),
     (
         "prism.term.seeThrough",
@@ -319,6 +296,10 @@ pub const DROPPED_KEYS: [(&str, &str); 7] = [
         "Flare's exact status from Claude Code is always on: its switch was removed (2026-12-04)",
     ),
 ];
+
+/// Why the theme, the Custom theme and the window colours it kept are not imported.
+const NO_THEMES: &str =
+    "Flare has no themes: one look and a pick per colour (colours without themes, 2026-12-21)";
 
 /// Why the four tab mark switches are not imported.
 const TAB_MARKS_ALWAYS_ON: &str =
@@ -376,31 +357,6 @@ fn candidate(check: &Check, raw: &str) -> Option<String> {
         Check::ColourOpt => {
             canonical_stored(Some(raw)).map(|c| if c.len() == 9 { c[..7].to_string() } else { c })
         }
-        Check::ThemeId => {
-            if raw == "style" {
-                Some("pt-default".to_string())
-            } else if plain(raw, 64, Charset::LowerDash) {
-                Some(live_theme_id(raw).to_string())
-            } else {
-                None
-            }
-        }
-        Check::CustomJson => {
-            let c = parse_custom(raw)?;
-            Some(serialize_custom(&c))
-        }
-        Check::ColoursJson => {
-            let v: Value = serde_json::from_str(raw).ok()?;
-            let c = valid_colours(&v);
-            if c.background.is_none()
-                && c.accent.is_none()
-                && c.secondary.is_none()
-                && c.surface.is_none()
-            {
-                return None;
-            }
-            colours_text(&c)
-        }
         Check::FontId => (font_id_or_default(Some(raw)) == raw).then(|| raw.to_string()),
         Check::FontPct => {
             let n = finite(raw)?;
@@ -441,9 +397,6 @@ fn candidate(check: &Check, raw: &str) -> Option<String> {
 fn accept(check: &Check, to: &str, raw: &str) -> Option<String> {
     let cand = candidate(check, raw)?;
     let store = PrefStore::memory();
-    // The look opens the store first: its one-time removal of the old theme prefs (2026-12-21) would
-    // otherwise remove the theme or Custom candidate before it is read back.
-    drop(LookStore::new(store.clone()));
     store.set(to, &cand);
     (read_back(to, &store)? == cand).then_some(cand)
 }
@@ -453,8 +406,6 @@ fn read_back(to: &str, s: &PrefStore) -> Option<String> {
     let look = || LookStore::new(s.clone());
     let on = |b: bool| Some(if b { "1" } else { "0" }.to_string());
     match to {
-        "flare.term.theme" => Some(look().theme_id()),
-        "flare.term.custom" => look().custom().map(|c| serialize_custom(&c)),
         "flare.term.font" => Some(look().font_id().to_string()),
         "flare.term.fontPct" => Some(look().font_pct().to_string()),
         "flare.term.agentIndicator" => Some(
@@ -498,7 +449,6 @@ fn read_back(to: &str, s: &PrefStore) -> Option<String> {
         "flare.window.background" => BACKGROUND.get(s),
         "flare.window.secondary" => SECONDARY.get(s),
         "flare.window.accent" => ACCENT.get(s),
-        "flare.window.customColours" => colours_text(&custom_window_colours(s)),
         "flare.window.taskbarBadge" => on(taskbar_badge_on(s)),
         "flare.window.agentGuard" => on(agent_guard(s)),
         "flare.window.agentKeys" => on(agent_keys(s)),
@@ -520,13 +470,6 @@ fn read_back(to: &str, s: &PrefStore) -> Option<String> {
         // The dictation keys are read by flare-dictation's prefs module: they read back as stored.
         _ => s.get(to),
     }
-}
-
-/// The window colours JSON the window colours reader writes for `c`, or None when it writes nothing.
-fn colours_text(c: &WindowColours) -> Option<String> {
-    let store = PrefStore::memory();
-    set_custom_window_colours(&store, Some(c));
-    store.get(CUSTOM_COLOURS_KEY)
 }
 
 /// A number, finite; the text is trimmed first, as the readers trim it.
@@ -602,9 +545,7 @@ mod tests {
     /// the see-through window on 2026-11-28, the four tab mark switches, dropped when the marks
     /// became always on on 2026-12-04, and `prism.term.agentHooks`, dropped when the exact status
     /// from Claude Code became always on the same day).
-    const APPENDIX_D: [&str; 37] = [
-        "prism.term.theme",
-        "prism.term.custom",
+    const APPENDIX_D: [&str; 34] = [
         "prism.term.font",
         "prism.term.fontPct",
         "prism.term.agentIndicator",
@@ -619,7 +560,6 @@ mod tests {
         "prism.window.background",
         "prism.window.secondary",
         "prism.window.accent",
-        "prism.window.customColours",
         "prism.window.taskbarBadge",
         "prism.window.agentGuard",
         "prism.window.agentKeys",
@@ -664,38 +604,25 @@ mod tests {
     #[test]
     fn the_rule_table_is_appendix_d() {
         let froms: Vec<&str> = RULES.iter().map(|r| r.from).collect();
-        assert_eq!(RULES.len(), 37);
+        assert_eq!(RULES.len(), 34);
         assert_eq!(froms, APPENDIX_D.to_vec());
     }
 
     #[test]
-    fn a_theme_pick_maps_and_a_retired_id_maps_to_its_replacement() {
-        assert_eq!(
-            written("prism.term.theme", "dracula").as_deref(),
-            Some("dracula")
-        );
-        assert_eq!(
-            written("prism.term.theme", "bright-lights").as_deref(),
-            Some("pitch")
-        );
-        assert_eq!(
-            written("prism.term.theme", "style").as_deref(),
-            Some("pt-default")
-        );
-        assert!(skipped("prism.term.theme", "Dracula!"));
-    }
-
-    #[test]
-    fn a_custom_theme_is_reserialised_through_the_modules_reader() {
-        let raw = r##"{"bg":"#121212","fg":"#dedacf","cursor":"#dedacf","acrylic":true,"opacity":0.9,"seeThrough":40,"font":"comic","fontPct":150}"##;
-        let value = written("prism.term.custom", raw).expect("a valid custom theme writes");
-        assert!(value.contains("#121212"));
-        assert!(!value.contains("acrylic"));
-        assert!(!value.contains("opacity"));
-        assert!(!value.contains("seeThrough"));
-        assert!(!value.contains("comic"));
-        assert!(!value.contains("fontPct"));
-        assert!(skipped("prism.term.custom", "{nope"));
+    fn the_theme_and_the_custom_theme_are_dropped() {
+        for (key, raw) in [
+            ("prism.term.theme", "dracula"),
+            (
+                "prism.term.custom",
+                r##"{"bg":"#121212","fg":"#dedacf","cursor":"#dedacf"}"##,
+            ),
+            (
+                "prism.window.customColours",
+                r##"{"background":"#171717"}"##,
+            ),
+        ] {
+            assert_eq!(map_one(key, raw), Mapped::Dropped(NO_THEMES), "{key}");
+        }
     }
 
     #[test]
@@ -768,22 +695,6 @@ mod tests {
             written("prism.window.secondary", "#22C55E80").as_deref(),
             Some("#22c55e80")
         );
-    }
-
-    #[test]
-    fn window_colours_json_keeps_valid_fields_only() {
-        let value = written(
-            "prism.window.customColours",
-            r##"{"background":"#171717","accent":null,"secondary":null}"##,
-        )
-        .expect("one valid field writes");
-        let back: Value = serde_json::from_str(&value).expect("json");
-        assert_eq!(back["background"], "#171717");
-        assert!(skipped(
-            "prism.window.customColours",
-            r#"{"background":"blue"}"#
-        ));
-        assert!(skipped("prism.window.customColours", "nope"));
     }
 
     #[test]

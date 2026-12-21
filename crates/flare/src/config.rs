@@ -16,7 +16,6 @@ pub enum RendererChoice {
 /// The developer look flags (decision D13): they beat the stored look for one run and write nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LookOverrides {
-    pub theme: Option<String>,
     pub font: Option<String>,
     pub font_pct: Option<u32>,
     pub accent: Option<String>,
@@ -26,6 +25,16 @@ pub struct LookOverrides {
     pub edges: Option<WindowEdges>,
 }
 
+impl LookOverrides {
+    /// Whether a window colour (Background, Sidebar, Cards or Accent) is given for this run.
+    pub fn colours_given(&self) -> bool {
+        self.background.is_some()
+            || self.accent.is_some()
+            || self.secondary.is_some()
+            || self.surface.is_some()
+    }
+}
+
 /// What `--settings-open` leaves open in the Settings scene (Task 51).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsOpen {
@@ -33,23 +42,13 @@ pub enum SettingsOpen {
     None,
     Select,
     Picker,
-    Editor,
-    Ask,
     Help,
-    /// The Accent colour menu open (theme menus, rule 1754): the Appearance page's named colours.
+    /// The Accent colour menu open (rule 1807): the Appearance page's named colours.
     ColourMenu,
 }
 
 /// The words `--settings-open` takes, in the order the matrix lists them.
-pub const SETTINGS_OPEN_WORDS: [&str; 7] = [
-    "none",
-    "select",
-    "picker",
-    "editor",
-    "ask",
-    "help",
-    "colour-menu",
-];
+pub const SETTINGS_OPEN_WORDS: [&str; 5] = ["none", "select", "picker", "help", "colour-menu"];
 
 impl SettingsOpen {
     pub fn from_word(w: &str) -> Option<SettingsOpen> {
@@ -57,8 +56,6 @@ impl SettingsOpen {
             "none" => SettingsOpen::None,
             "select" => SettingsOpen::Select,
             "picker" => SettingsOpen::Picker,
-            "editor" => SettingsOpen::Editor,
-            "ask" => SettingsOpen::Ask,
             "help" => SettingsOpen::Help,
             "colour-menu" => SettingsOpen::ColourMenu,
             _ => return None,
@@ -102,7 +99,7 @@ pub struct Args {
     pub settings_find: Option<String>,
     /// `--settings-open <word>`: the overlay the settings scene leaves open.
     pub settings_open: SettingsOpen,
-    /// `--theme`, `--font`, `--font-pct`, `--accent`, `--background`, `--secondary`, `--surface`, `--edges`.
+    /// `--font`, `--font-pct`, `--accent`, `--background`, `--secondary`, `--surface`, `--edges`.
     pub look: LookOverrides,
     /// `--serve-remote` (remote sessions PR 2): the host end of a remote link on this process's own stdio, run by ssh.
     /// Headless: no window, no single-instance lock (rule 283).
@@ -246,7 +243,6 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
                     )
                 })?;
             }
-            "--theme" => out.look.theme = Some(value(args, &mut i, flag)?.to_string()),
 
             "--font" => {
                 let id = value(args, &mut i, flag)?;
@@ -727,8 +723,6 @@ mod tests {
     fn the_look_flags_parse() {
         let args = parse_args(
             &a(&[
-                "--theme",
-                "nord",
                 "--font",
                 "hack",
                 "--font-pct",
@@ -750,7 +744,6 @@ mod tests {
         assert_eq!(
             args.look,
             LookOverrides {
-                theme: Some("nord".into()),
                 font: Some("hack".into()),
                 font_pct: Some(120),
                 accent: Some("#e07a2f".into()),
@@ -768,7 +761,8 @@ mod tests {
         assert!(parse_args(&a(&["--see-through", "40"]), None).is_err());
         assert!(parse_args(&a(&["--font-pct", "55"]), None).is_err());
         assert!(parse_args(&a(&["--edges", "dotted"]), None).is_err());
-        assert!(parse_args(&a(&["--theme"]), None).is_err());
+        // Colours without themes (2026-12-21): the theme flag is no flag any more.
+        assert!(parse_args(&a(&["--theme", "nord"]), None).is_err());
         assert!(parse_args(&a(&["--accent", "soup"]), None).is_err());
         assert!(parse_args(&a(&["--font", "comic"]), None).is_err());
     }
@@ -825,13 +819,16 @@ mod tests {
             "the error names the pages: {err}"
         );
         assert!(bad(&["--settings-open", "menu"]).is_err());
+        // The theme editor and the switch question left with the themes (2026-12-21).
+        assert!(bad(&["--settings-open", "editor"]).is_err());
+        assert!(bad(&["--settings-open", "ask"]).is_err());
         assert!(bad(&["--settings-page"]).is_err());
         assert!(bad(&["--settings-find"]).is_err());
         assert!(
             parse_args(&a(&["--settings-page", "about"]), None).is_err(),
             "the flags need the settings scene"
         );
-        assert!(parse_args(&a(&["--scene", "tip", "--settings-open", "ask"]), None).is_err());
+        assert!(parse_args(&a(&["--scene", "tip", "--settings-open", "help"]), None).is_err());
     }
 
     #[test]

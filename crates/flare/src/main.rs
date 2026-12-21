@@ -124,7 +124,6 @@ mod temp_helper;
 mod term_menu;
 mod term_preview;
 mod term_ui;
-mod theme_scene;
 mod thumbs;
 mod timer_registry;
 mod ui_clock;

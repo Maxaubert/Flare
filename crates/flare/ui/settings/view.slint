@@ -4,7 +4,7 @@
 // below its 1 hairline border, so the view adds `Px.hair()` the way the frame's Results list does.
 // For the non-row blocks: `about` reads `label` (name), `sub` (line one) and `note` (line two).
 import { Theme, Px, SettingsInk, SettingsShape, SettingsFixed, GitInk } from "../theme.slint";
-import { RailItem, SetHit, SetOption, SetRow, SetSection, SetKind, BlockKind, WallCard, EditorWell, RowLook, SheetTile, MachineAddLook, SharingAskLook, PairCodeLook, KeySheetRow, PreviewLine } from "types.slint";
+import { RailItem, SetHit, SetOption, SetRow, SetSection, SetKind, BlockKind, RowLook, SheetTile, MachineAddLook, SharingAskLook, PairCodeLook, KeySheetRow, PreviewLine } from "types.slint";
 import { TermPreview } from "preview.slint";
 import { PluginLook } from "../plugin_look.slint";
 import { MenuRow } from "../types.slint";
@@ -17,7 +17,6 @@ import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, Set
 import { SetSlider } from "slider.slint";
 import { SetSelect, SelectMenu } from "select.slint";
 import { ColourField, ColourPopover } from "colour.slint";
-import { ThemeEditor, AskThree } from "wall.slint";
 import { AboutCard, SlintBadge } from "about.slint";
 import { HelpPanel } from "help_panel.slint";
 import { DictKeyField, DictMicField, DictLimitedMark, DictModelRow, DictAsk } from "dictation.slint";
@@ -51,12 +50,6 @@ export global SettingsBridge {
     // Where the drawn stepper sits in the window (read by the tests that click it).
     in-out property <length> stepper-x;
     in-out property <length> stepper-y;
-    // The row whose button opened the theme editor (Edit all colours, rule 1763), and whether the keys are
-    // due back to it. Set when the editor closes and held for a moment (the page is rebuilt by the close,
-    // perhaps more than once), then dropped by the timer next to the editor, so a later rebuild never takes
-    // the keys.
-    in-out property <string> pencil-id;
-    in-out property <bool> pencil-pending;
     in-out property <length> content-h;
     in-out property <bool> narrow;
     in-out property <string> find-text;
@@ -116,10 +109,6 @@ export global SettingsBridge {
     in-out property <int> picker-sv-now;
     in-out property <int> picker-hue-now;
     in-out property <int> picker-alpha-now;
-    in-out property <bool> editor-open;
-    in-out property <[EditorWell]> editor-wells;
-    in-out property <WallCard> editor-preview;
-    in-out property <bool> ask-open;
     // The Dictation page (M8 Task 25): the microphone test's smoothed level (written without a rebuild), and the
     // one-line question before a model that does not support every language is downloaded.
     in-out property <float> dict-level;
@@ -195,12 +184,6 @@ export global SettingsBridge {
     callback picker-escape();
     callback picker-outside();
     callback picker-focus-left();
-    callback editor-well-edited(string, string);
-    callback editor-well-committed(string);
-    callback editor-well-swatch(string, length, length, length, length);
-    callback editor-save();
-    callback editor-cancel();
-    callback ask-answered(int);
     callback dict-ask-answered(int);
     callback notice-closed();
     callback sheet-close();
@@ -569,20 +552,7 @@ component RowControls inherits HorizontalLayout {
     }
     for b[bi] in root.data.buttons: VerticalLayout {
         alignment: center;
-        // The theme editor has closed and this row's button opened it (Edit all colours, rule 1763): the first button
-        // takes the keys back. The close rebuilds the page, which makes a new button, so this works from init too.
-        property <bool> take: bi == 0 && SettingsBridge.pencil-pending && SettingsBridge.pencil-id == root.data.id;
-        changed take => {
-            if self.take {
-                rb.focus-me();
-            }
-        }
-        init => {
-            if self.take {
-                rb.focus-me();
-            }
-        }
-        rb := SetRowButton {
+        SetRowButton {
             label: b.label;
             label-alt: b.label-alt;
             alt: b.alt;
@@ -877,25 +847,6 @@ export component SettingsPreview inherits Window {
     HelpPanel {
         width: parent.width;
         height: parent.height;
-    }
-    ThemeEditor {
-        width: parent.width;
-        height: parent.height;
-        open: SettingsBridge.editor-open;
-        wells: SettingsBridge.editor-wells;
-        preview: SettingsBridge.editor-preview;
-        well-edited(k, t) => { SettingsBridge.editor-well-edited(k, t); }
-        well-committed(k) => { SettingsBridge.editor-well-committed(k); }
-        well-swatch(k, x, y, w, h) => { SettingsBridge.editor-well-swatch(k, x, y, w, h); }
-        save => { SettingsBridge.editor-save(); }
-        cancel => { SettingsBridge.editor-cancel(); }
-        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
-    }
-    AskThree {
-        width: parent.width;
-        height: parent.height;
-        open: SettingsBridge.ask-open;
-        answered(n) => { SettingsBridge.ask-answered(n); }
     }
     PluginSheet {
         width: parent.width;

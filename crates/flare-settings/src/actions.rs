@@ -1,17 +1,15 @@
 //! Every Settings control event becomes store writes and effects (M7 Task 25).
 //! Source: PT `AppearancePage.tsx`, `TerminalPage.tsx`, `AgentsPage.tsx` (every `onChange`), the core
-//! sections, `ThemeWall.tsx` (`land`, `pick`, the switch question, the editor's save) and `useTermSetup`.
+//! sections. Every colour pick is stored at once (rule 1807): no theme, no Save changes, no switch question.
 //!
 //! One writer per key: every write goes through the setter of the module that owns the key. This file
 //! defines none.
 
 use std::path::PathBuf;
 
-use flare_theme::ansi::ANSI_KEYS;
-use flare_theme::colour::{canonical_stored, opaque, parse_colour, to_stored};
+use flare_theme::colour::{canonical_stored, opaque};
 
 use crate::agent_prefs;
-use crate::custom_theme::{palette_of, with_ground_alpha};
 use crate::help_prefs;
 use crate::kv::PrefStore;
 use crate::look::{AgentColourState, AgentIndicator, LookStore};
@@ -22,9 +20,7 @@ use crate::tab_layout;
 use crate::tab_switch;
 use crate::term_prefs;
 use crate::verb::DiagControlApi;
-use crate::window_colours::{
-    ColourPref, read_window_colours, set_custom_window_colours, set_window_edges_word,
-};
+use crate::window_colours::{ColourPref, set_window_edges_word};
 
 /// What the user did to a control.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,36 +57,11 @@ pub enum Event {
     ResetAll {
         card: String,
     },
-    WallPick {
-        id: String,
-    },
-    WallEdit {
-        id: String,
-    },
-    EditorSet {
-        key: String,
-        value: Option<String>,
-    },
-    EditorSave,
-    EditorCancel,
-    Ask {
-        answer: AskAnswer,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AskAnswer {
-    SaveAsCustom,
-    Discard,
-    Cancel,
 }
 
 /// What the host must do beyond the store writes.
 #[derive(Debug, PartialEq)]
 pub enum Effect {
-    AskThemeSwitch {
-        to: String,
-    },
     PickFolder,
     OpenDiagFolder,
     SetVerb(bool),
@@ -106,7 +77,6 @@ pub struct Ctx<'a> {
     pub prefs: &'a PrefStore,
     pub look: &'a LookStore,
     pub diag: &'a dyn DiagControlApi,
-    pub pending_pick: &'a std::cell::RefCell<Option<String>>,
 }
 
 /// The pref a Colours row writes (rule 1807), from the page's one table.
@@ -148,51 +118,6 @@ pub fn apply(ctx: &Ctx, ev: Event) -> Vec<Effect> {
         Event::ResetAll { card } => {
             for d in appearance::card_rows(&card) {
                 colour_write(ctx, d.id, None);
-            }
-            Vec::new()
-        }
-        Event::WallPick { id } => wall_pick(ctx, id),
-        Event::WallEdit { id } => {
-            open_editor(ctx, &id);
-            Vec::new()
-        }
-        Event::EditorSet { key, value } => {
-            editor_set(ctx, &key, value.as_deref());
-            Vec::new()
-        }
-        Event::EditorSave => {
-            if let Some(draft) = ctx.look.draft() {
-                ctx.look.save_as_custom(&draft);
-                ctx.look.set_draft(None);
-                ctx.look.land_theme("custom", true);
-            }
-            Vec::new()
-        }
-        Event::EditorCancel => {
-            ctx.look.set_draft(None);
-            Vec::new()
-        }
-        Event::Ask { answer } => {
-            let pending = ctx.pending_pick.borrow_mut().take();
-            match (answer, pending) {
-                (AskAnswer::SaveAsCustom, Some(id)) => {
-                    // Switching TO the saved Custom: saving the theme in force would write ITS palette over
-                    // the Custom and the switch would do nothing. Keep the Custom's own palette and save
-                    // the setup in force beside it (review #72).
-                    match (id == "custom").then(|| ctx.look.custom()).flatten() {
-                        Some(c) => {
-                            ctx.look.save_as_custom(&c.palette);
-                            set_custom_window_colours(
-                                ctx.prefs,
-                                Some(&read_window_colours(ctx.prefs)),
-                            );
-                        }
-                        None => save_theme(ctx),
-                    }
-                    switch_theme(ctx, &id);
-                }
-                (AskAnswer::Discard, Some(id)) => switch_theme(ctx, &id),
-                _ => {}
             }
             Vec::new()
         }
@@ -250,13 +175,6 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
     Vec::new()
 }
 
-/// The full editor on theme `id`: a draft of its palette.
-fn open_editor(ctx: &Ctx, id: &str) {
-    let custom = ctx.look.custom();
-    let palette = palette_of(id, custom.as_ref(), &ctx.look.theme_id());
-    ctx.look.set_draft(Some(with_ground_alpha(&palette)));
-}
-
 /// A pick in a colour menu (rule 1807): the first item (Flare, or Same as background) clears the row's pick, a named
 /// colour stores its fixed colour, Custom asks the host for the full picker.
 fn colour_menu_pick(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
@@ -284,8 +202,6 @@ fn choose(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
         return colour_menu_pick(ctx, row, option);
     }
     match row {
-        // The Theme menu (rule 1751): over unsaved mark colours it asks first; the window picks stay (rule 1775).
-        "term-theme" => return wall_pick(ctx, option.to_string()),
         "tab-layout" => tab_layout::set_tab_layout_word(p, option),
         "tab-switch" => tab_switch::set_tab_switch_word(p, option),
         "window-edges" => set_window_edges_word(p, option),
@@ -371,57 +287,6 @@ fn colour_write(ctx: &Ctx, row: &str, stored: Option<&str>) {
     }
 }
 
-/// Save changes from the theme section: the setup as Custom, with the window colours Custom keeps.
-fn save_theme(ctx: &Ctx) {
-    ctx.look.save_term_setup();
-    set_custom_window_colours(ctx.prefs, Some(&read_window_colours(ctx.prefs)));
-}
-
-fn wall_pick(ctx: &Ctx, id: String) -> Vec<Effect> {
-    // The window colour picks stay across a switch (rule 1775), so only unsaved mark colours, which a preset
-    // still puts back to their defaults, ask first.
-    if ctx.look.pick_needs_ask() {
-        *ctx.pending_pick.borrow_mut() = Some(id.clone());
-        return vec![Effect::AskThemeSwitch { to: id }];
-    }
-    switch_theme(ctx, &id);
-    Vec::new()
-}
-
-/// A theme switch (the old Theme menu's, still sent by the headless script): the look no longer reads the theme, so
-/// only the stored id moves. Removed with the theme machinery.
-fn switch_theme(ctx: &Ctx, id: &str) {
-    ctx.look.land_theme(id, false);
-}
-
-fn editor_set(ctx: &Ctx, key: &str, value: Option<&str>) {
-    // Read at call time: two picks in one frame must not drop the first.
-    let Some(mut draft) = ctx.look.draft() else {
-        return;
-    };
-    let colour = match value {
-        Some(v) => match parse_colour(v) {
-            Some(c) => Some(to_stored(&c)),
-            None => return,
-        },
-        None => None,
-    };
-    match key {
-        "bg" => draft.bg = colour.unwrap_or(draft.bg),
-        "fg" => draft.fg = colour.unwrap_or(draft.fg),
-        "cursor" => draft.cursor = colour.unwrap_or(draft.cursor),
-        "selection" => draft.selection = colour,
-        k => {
-            let Some(i) = ANSI_KEYS.iter().position(|a| *a == k) else {
-                return;
-            };
-            // None is Escape putting back a slot the draft never set: it stays unset (rule 1743).
-            draft.ansi[i] = colour;
-        }
-    }
-    ctx.look.set_draft(Some(draft));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,7 +299,6 @@ mod tests {
     use crate::window_colours::{ACCENT, BACKGROUND, SECONDARY};
     use flare_theme::colour_contrast::AlphaRange;
     use flare_theme::named_colours::{flare_colour, named_list};
-    use std::cell::RefCell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -442,7 +306,6 @@ mod tests {
         prefs: PrefStore,
         look: LookStore,
         diag: FakeDiag,
-        pending: RefCell<Option<String>>,
     }
 
     impl Rig {
@@ -452,7 +315,6 @@ mod tests {
                 look: LookStore::new(prefs.clone()),
                 prefs,
                 diag: FakeDiag::new("C:/diag", false),
-                pending: RefCell::new(None),
             }
         }
 
@@ -462,7 +324,6 @@ mod tests {
                     prefs: &self.prefs,
                     look: &self.look,
                     diag: &self.diag,
-                    pending_pick: &self.pending,
                 },
                 ev,
             )
@@ -482,8 +343,6 @@ mod tests {
             })
         }
     }
-
-    const CUSTOM_JSON: &str = r##"{"bg":"#11111180","fg":"#eeeeee","cursor":"#ffffff","ansi":{}}"##;
 
     /// Rule 1404: the quick view's switch is refused with horizontal tabs, so a press that slips past the greyed row
     /// never changes the stored choice.
@@ -622,17 +481,6 @@ mod tests {
     }
 
     #[test]
-    fn the_editor_opens_on_an_opaque_ground() {
-        let r = Rig::new();
-        r.prefs.set(crate::custom_theme::CUSTOM_KEY, CUSTOM_JSON);
-        r.look.set_theme_id("custom");
-        r.go(Event::WallEdit {
-            id: "custom".into(),
-        });
-        assert_eq!(r.look.draft().expect("draft").bg, "#111111");
-    }
-
-    #[test]
     fn colour_commit_rules_through_the_action() {
         let r = Rig::new();
         let range = AlphaRange::default();
@@ -685,32 +533,6 @@ mod tests {
             row: "window-accent".into(),
         });
         assert_eq!(n.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn two_editor_picks_in_one_frame_keep_both() {
-        let r = Rig::new();
-        r.go(Event::WallEdit {
-            id: "dracula".into(),
-        });
-        r.go(Event::EditorSet {
-            key: "bg".into(),
-            value: Some("#010203".into()),
-        });
-        r.go(Event::EditorSet {
-            key: "fg".into(),
-            value: Some("#fafafa".into()),
-        });
-        r.go(Event::EditorSet {
-            key: ANSI_KEYS[1].into(),
-            value: None,
-        });
-        let d = r.look.draft().expect("draft");
-        assert_eq!(d.bg, "#010203");
-        assert_eq!(d.fg, "#fafafa");
-        assert_eq!(d.ansi[1], None, "an unset slot stays unset (rule 1743)");
-        r.go(Event::EditorCancel);
-        assert!(r.look.draft().is_none());
     }
 
     #[test]

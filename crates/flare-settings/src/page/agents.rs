@@ -278,7 +278,7 @@ mod tests {
     use super::*;
     use crate::kv::PrefStore;
     use crate::look::LookStore;
-    use crate::page::{DiagInfo, ThemeColours, all_row_ids, row_of};
+    use crate::page::{DiagInfo, all_row_ids, row_of};
     use crate::verb::VerbState;
 
     fn face(_: &str) -> String {
@@ -308,12 +308,6 @@ mod tests {
             diag_marked: false,
             nvidia: false,
             dictation_wired: false,
-            theme_colours: ThemeColours {
-                accent: String::new(),
-                background: String::new(),
-                secondary: String::new(),
-                surface: String::new(),
-            },
             agent_colours: colours.map(str::to_string),
             face_of,
             mods: None,
@@ -595,12 +589,10 @@ mod tests {
             assert_eq!(section_of(&build(env), "colours").action, None);
         });
         let diag = crate::verb::FakeDiag::new("C:/diag", false);
-        let pending = std::cell::RefCell::new(None);
         let ctx = crate::actions::Ctx {
             prefs: &prefs,
             look: &look,
             diag: &diag,
-            pending_pick: &pending,
         };
         crate::actions::apply(
             &ctx,

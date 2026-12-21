@@ -4,27 +4,15 @@
 
 use flare_theme::colour_contrast::AlphaRange;
 use flare_theme::look::{ColourOverrides, apply_look};
-use flare_theme::named_colours::{ColourRow, colour_in, flare_colour, named_list};
+use flare_theme::named_colours::{ColourRow, colour_in, named_list};
 
-use super::{BlockModel, Button, Control, Opt, PageEnv, PageModel, RowModel, ThemeColours};
+use super::{BlockModel, Button, Control, Opt, PageEnv, PageModel, RowModel};
 use crate::kv::PrefStore;
-use crate::look::LookStore;
 use crate::window_colours::{
     ACCENT, BACKGROUND, ColourPref, DIM, LINE, SECONDARY, SURFACE, TERM_BG, TERM_BLUE, TERM_CURSOR,
     TERM_CYAN, TERM_FG, TERM_GREEN, TERM_GREY, TERM_MAGENTA, TERM_RED, TERM_YELLOW, TEXT,
     same_colour,
 };
-
-/// Flare's own colours of the window, for `PageEnv::theme_colours` (2026-12-21: there are no themes, so this is the
-/// Flare item of each window colour row).
-pub fn theme_colours(_look: &LookStore, _prefs: &PrefStore) -> ThemeColours {
-    ThemeColours {
-        accent: flare_colour(ColourRow::Accent),
-        background: flare_colour(ColourRow::Background),
-        secondary: flare_colour(ColourRow::Secondary),
-        surface: flare_colour(ColourRow::Surface),
-    }
-}
 
 /// The Window colours card's section id.
 pub const WINDOW_CARD: &str = "window-colours";
@@ -429,21 +417,13 @@ mod tests {
     use super::*;
     use crate::kv::PrefStore;
     use crate::look::LookStore;
-    use crate::page::{BlockModel, Control, DiagInfo, PageEnv, ThemeColours, row_of};
+    use crate::page::{BlockModel, Control, DiagInfo, PageEnv, row_of};
     use crate::tab_switch::{TabSwitch, set_tab_switch};
     use crate::verb::VerbState;
+    use flare_theme::named_colours::flare_colour;
 
     fn no_face(_: &str) -> String {
         String::new()
-    }
-
-    fn colours() -> ThemeColours {
-        ThemeColours {
-            accent: "#fe8f34".to_string(),
-            background: "#171717".to_string(),
-            secondary: "#0d0d0d".to_string(),
-            surface: "#1d1d1c".to_string(),
-        }
     }
 
     /// Runs `f` on an environment over the given stores.
@@ -464,7 +444,6 @@ mod tests {
             diag_marked: false,
             nvidia: false,
             dictation_wired: false,
-            theme_colours: colours(),
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: None,
@@ -545,12 +524,10 @@ mod tests {
             );
         }
         let diag = crate::verb::FakeDiag::new("C:/diag", false);
-        let pending = std::cell::RefCell::new(None);
         let ctx = crate::actions::Ctx {
             prefs: &prefs,
             look: &look,
             diag: &diag,
-            pending_pick: &pending,
         };
         crate::actions::apply(
             &ctx,

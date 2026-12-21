@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 use flare_settings::kv::PrefStore;
 use flare_settings::look::LookStore;
-use flare_settings::page::ThemeColours;
 use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
 use flare_tabs::tabs::Os;
 use slint::{ComponentHandle, Model};
@@ -108,12 +107,6 @@ fn fx_full(
         clipboard: Rc::new(|_: &str| {}),
         shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
         face_of: Rc::new(|_: &str| String::new()),
-        theme_colours: Rc::new(|| ThemeColours {
-            accent: String::new(),
-            background: String::new(),
-            secondary: String::new(),
-            surface: String::new(),
-        }),
         agent_colours: Rc::new(|| [String::new(), String::new(), String::new()]),
         post: Arc::clone(&post),
         version: "1.2.3".to_string(),

@@ -28,7 +28,6 @@ import { SelectMenu } from "settings/select.slint";
 import { ColourPopover } from "settings/colour.slint";
 // The terminal preview (rule 1808) is drawn inside the Settings view; imported here so the build lists it.
 import { TermPreview } from "settings/preview.slint";
-import { ThemeEditor, AskThree } from "settings/wall.slint";
 import { DictAsk } from "settings/dictation.slint";
 import { MachineAddDialog, SharingAskDialog, PairCodeDialog } from "settings/machines.slint";
 // Settings > Accounts' rows (rules 1533 to 1541), drawn by the Settings view.
@@ -69,14 +68,13 @@ export { RemoteConvoLine } from "remote_convo.slint";
 
 // The Settings tab (M7 Task 1): every file is listed so the compiler checks it, and the
 // previews, the real components and the two globals are reachable from Rust.
-export { SetKind, BlockKind, SetOption, SetButton, SetRow, SetSection, RailItem, SetHit, WallCard, HelpRowData, HelpChip, EditorWell, RowLook, MachineAddLook, SharingAskLook, PairCodeLook, PreviewRun, PreviewLine } from "settings/types.slint";
+export { SetKind, BlockKind, SetOption, SetButton, SetRow, SetSection, RailItem, SetHit, HelpRowData, HelpChip, RowLook, MachineAddLook, SharingAskLook, PairCodeLook, PreviewRun, PreviewLine } from "settings/types.slint";
 export { ControlsPreview } from "settings/controls.slint";
 export { SliderPreview } from "settings/slider.slint";
 export { SelectPreview } from "settings/select.slint";
 export { RowPreview } from "settings/row.slint";
 export { FramePreview } from "settings/frame.slint";
 export { ColourPreview, PickerOpening } from "settings/colour.slint";
-export { WallPreview } from "settings/wall.slint";
 export { AboutPreview } from "settings/about.slint";
 export { HelpPanelPreview, HelpBridge } from "settings/help_panel.slint";
 export { SettingsPreview, SettingsBridge } from "settings/view.slint";
@@ -818,7 +816,7 @@ export component AppWindow inherits Window {
     // The collapsed sidebar, out on a hover (or sliding), reaches over the panel's slot (a wide sidebar beside a
     // wide panel): it is drawn over the page, so a web panel hides under it like under any overlay.
     property <bool> sidebar-over-slot: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding) && root.panel-slot-w > 0px && root.sidebar-width > page.width - root.panel-slot-w;
-    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.editor-open || SettingsBridge.ask-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
+    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
     changed overlay-open => { root.overlay-changed(); }
 
     // ---- tabs ----
@@ -1324,12 +1322,6 @@ export component AppWindow inherits Window {
     out property <length> scroll-thumb-h: scroll-bar.thumb-h;
     // The grid area's origin in the window.
     out property <length> grid-left: grid-box.absolute-position.x;
-    // The switch question's three buttons in window pixels, x y w h each: Cancel, Discard, Save as Custom.
-    out property <[length]> ask-rects: [
-        ask.cancel-x, ask.cancel-y, ask.cancel-w, ask.cancel-h,
-        ask.discard-x, ask.discard-y, ask.discard-w, ask.discard-h,
-        ask.save-x, ask.save-y, ask.save-w, ask.save-h,
-    ];
     out property <length> grid-top: grid-box.absolute-position.y;
     // The grid area's right edge in the window: a web panel past it is a native window that would cover a bubble.
     out property <length> grid-right: grid-box.absolute-position.x + grid-box.width;
@@ -2427,37 +2419,6 @@ export component AppWindow inherits Window {
         }
         // The Settings overlays (M7 Task 41), above the page and below the dialog. Each is
         // pointer-transparent while closed. The Command help panel joins them in Task 43.
-        Timer {
-            interval: 600ms;
-            running: SettingsBridge.pencil-pending;
-            triggered => { SettingsBridge.pencil-pending = false; }
-        }
-        ThemeEditor {
-            x: 0px;
-            y: 0px;
-            width: root.width;
-            height: root.height;
-            open: SettingsBridge.editor-open;
-            wells: SettingsBridge.editor-wells;
-            preview: SettingsBridge.editor-preview;
-            well-edited(k, t) => { SettingsBridge.editor-well-edited(k, t); }
-            well-committed(k) => { SettingsBridge.editor-well-committed(k); }
-            well-swatch(k, x, y, w, h) => { SettingsBridge.editor-well-swatch(k, x, y, w, h); }
-            save => { SettingsBridge.editor-save(); }
-            cancel => { SettingsBridge.editor-cancel(); }
-            swatch-back: SettingsBridge.swatch-back;
-            swatch-back-taken => { SettingsBridge.swatch-back = ""; }
-            focus-restore => { SettingsBridge.pencil-pending = SettingsBridge.pencil-id != ""; }
-            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
-        }
-        ask := AskThree {
-            x: 0px;
-            y: 0px;
-            width: root.width;
-            height: root.height;
-            open: SettingsBridge.ask-open;
-            answered(n) => { SettingsBridge.ask-answered(n); }
-        }
         // The Dictation page's one-line question before a download (M8 Task 25).
         dict-ask := DictAsk {
             x: 0px;
@@ -2562,7 +2523,7 @@ export component AppWindow inherits Window {
             format-clicked => { SettingsBridge.picker-format-clicked(); }
             dropper-clicked => { SettingsBridge.picker-dropper(); }
             escape-pressed => {
-                SettingsBridge.swatch-back = SettingsBridge.editor-open ? "editor:" + SettingsBridge.picker-label : SettingsBridge.picker-label;
+                SettingsBridge.swatch-back = SettingsBridge.picker-label;
                 SettingsBridge.picker-escape();
             }
             outside-pressed => { SettingsBridge.picker-outside(); }

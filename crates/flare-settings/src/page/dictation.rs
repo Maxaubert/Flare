@@ -535,7 +535,7 @@ mod tests {
     use super::*;
     use crate::kv::PrefStore;
     use crate::look::LookStore;
-    use crate::page::{DiagInfo, ThemeColours};
+    use crate::page::DiagInfo;
     use crate::verb::VerbState;
 
     fn face(_: &str) -> String {
@@ -562,12 +562,6 @@ mod tests {
             diag_marked: false,
             nvidia,
             dictation_wired: true,
-            theme_colours: ThemeColours {
-                accent: String::new(),
-                background: String::new(),
-                secondary: String::new(),
-                surface: String::new(),
-            },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of,
             mods: None,

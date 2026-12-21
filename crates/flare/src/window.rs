@@ -748,7 +748,6 @@ fn settings_deps(
     e2e_on: bool,
     verb: Arc<dyn flare_settings::verb::ExplorerVerb>,
 ) -> crate::settings_ctl::SettingsDeps {
-    let look = LookStore::new(prefs.clone());
     let weak = app.as_weak();
     crate::settings_ctl::SettingsDeps {
         prefs: prefs.clone(),
@@ -818,10 +817,6 @@ fn settings_deps(
                 .next()
                 .unwrap_or_default()
         }),
-        theme_colours: {
-            let prefs = prefs.clone();
-            Rc::new(move || flare_settings::page::appearance::theme_colours(&look, &prefs))
-        },
         agent_colours: {
             let prefs = prefs.clone();
             Rc::new(move || crate::settings_ctl::agent_colours_in_force(&prefs))

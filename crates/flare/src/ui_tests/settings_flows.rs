@@ -1,4 +1,4 @@
-//! UI flows of the picker, the Theme menu, the theme editor and the switch question (M7 Task 48); headless only.
+//! UI flows of the colour picker, the Colours rows and the terminal preview (M7 Task 48); headless only.
 //!
 //! Each test drives the real `SettingsCtl` over a headless `AppWindow`. The bridge callbacks are the
 //! ones the window's Slint code fires, the stores are the real ones (in memory), and the bridge
@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use flare_settings::actions::Event;
 use flare_settings::kv::PrefStore;
 use flare_settings::look::LookStore;
-use flare_settings::page::ThemeColours;
 use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
 use flare_settings::window_colours::{ACCENT, BACKGROUND, SURFACE, TERM_RED};
 use flare_theme::colour::{Rgba, parse_colour};
@@ -75,12 +74,6 @@ fn fx_sized(scale: f32, w: u32, h: u32) -> Fx {
         clipboard: Rc::new(|_: &str| {}),
         shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
         face_of: Rc::new(|_: &str| String::new()),
-        theme_colours: Rc::new(|| ThemeColours {
-            accent: "#fe8f34".into(),
-            background: "#101010".into(),
-            secondary: "#181818".into(),
-            surface: "#181818".into(),
-        }),
         agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
         post,
         version: "1.2.3".to_string(),
@@ -230,18 +223,6 @@ impl Fx {
             .invoke_colour_swatch(id.into(), 300.0, 100.0, 36.0, 24.0);
         self.pump();
     }
-
-    /// Opens the swatch of a theme editor well.
-    fn open_well(&self, key: &str) {
-        self.b()
-            .invoke_editor_well_swatch(key.into(), 300.0, 100.0, 36.0, 24.0);
-        self.pump();
-    }
-
-    /// Opens the theme editor on a theme, as Edit all colours does on the theme in force.
-    fn open_editor_on(&self, id: &str) {
-        self.event(Event::WallEdit { id: id.to_string() });
-    }
 }
 
 /// A flushed pick on the square near its top right (saturation 90, brightness 90). Unlike the hue bar
@@ -324,25 +305,23 @@ fn background_has_no_alpha_and_the_popover_says_so_at(f: &Fx) {
     f.b().invoke_picker_escape();
 }
 
-// ---- the theme editor ----------------------------------------------------------------------------
+// ---- the Background's picker ---------------------------------------------------------------------------
 
 fn a_picked_background_paints_at_once_and_survives_a_tab_switch_and_the_picker_returns_with_focus_at(
     f: &Fx,
 ) {
-    // e2e themeEditorLive. The preview is the editor's own card (`editor-preview`), redrawn by the
-    // rebuild the picker asks for on every editor write.
-    f.open_editor_on(&f.look.theme_id());
-    assert!(f.look.draft().is_some(), "the editor is open");
-    let before = f.look.draft().expect("draft").bg;
-    f.open_well("bg");
+    // e2e pickedGround. Custom in the Background menu opens the picker on the row (rule 1807); every move is
+    // stored at once and the window wears it.
+    f.open_swatch("window-background");
     assert!(f.b().get_picker_open());
     drag_square_to_vivid(f);
-    let picked = f.look.draft().expect("draft").bg;
-    assert_ne!(before, picked, "the pick changed the draft");
+    let picked = BACKGROUND
+        .get(&f.prefs)
+        .expect("the drag stored a Background");
     assert_eq!(
-        f.b().get_editor_preview().bg,
-        slint_colour(&picked),
-        "the preview paints the pick at once"
+        f.look.look().chrome.vars["--p-bg"],
+        picked,
+        "the window paints the pick at once"
     );
     // Another tab takes the window, then Settings comes back.
     f.ctl.borrow_mut().hide();
@@ -351,25 +330,22 @@ fn a_picked_background_paints_at_once_and_survives_a_tab_switch_and_the_picker_r
     f.pump();
     assert!(f.b().get_picker_open(), "the kept picker returns");
     assert_eq!(
-        f.look.draft().expect("the draft survived").bg,
-        picked,
+        BACKGROUND.get(&f.prefs).as_deref(),
+        Some(picked.as_str()),
         "the pick survived the tab switch"
     );
     f.b().invoke_picker_escape();
     f.pump();
 }
 
-fn editor_escape_closes_and_a_user_closed_picker_stays_closed_at(f: &Fx) {
-    f.open_editor_on(&f.look.theme_id());
-    f.open_well("bg");
+fn a_user_closed_picker_stays_closed_after_a_tab_switch_at(f: &Fx) {
+    f.open_swatch("window-background");
     assert!(f.b().get_picker_open());
     // The user closes the picker by pressing outside: it keeps its colour and is forgotten.
     f.b().invoke_picker_outside();
     f.pump();
     assert!(!f.b().get_picker_open());
-    // Escape with the picker shut closes the editor (the question and the editor come before any picker).
-    assert!(f.ctl.borrow_mut().escape(), "Escape closes the editor");
-    assert!(f.look.draft().is_none(), "the editor is shut");
+    f.ctl.borrow_mut().hide();
     f.ctl.borrow_mut().show();
     f.pump();
     assert!(
@@ -378,7 +354,7 @@ fn editor_escape_closes_and_a_user_closed_picker_stays_closed_at(f: &Fx) {
     );
 }
 
-// ---- the switch question and the Theme menu --------------------------------------------------------------
+// ---- the accent --------------------------------------------------------------
 
 fn a_red_accent_is_stored_with_white_text_and_a_near_black_red_is_lifted_at(f: &Fx) {
     // The accent ask: a red accent is stored at once, and white reads on it.
@@ -681,8 +657,8 @@ fn a_picked_background_paints_at_once_and_survives_a_tab_switch_and_the_picker_r
 }
 
 #[test]
-fn editor_escape_closes_and_a_user_closed_picker_stays_closed() {
-    every_scale(editor_escape_closes_and_a_user_closed_picker_stays_closed_at);
+fn a_user_closed_picker_stays_closed_after_a_tab_switch() {
+    every_scale(a_user_closed_picker_stays_closed_after_a_tab_switch_at);
 }
 
 #[test]

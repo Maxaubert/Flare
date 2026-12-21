@@ -1450,7 +1450,6 @@ mod tests {
             include_str!("new_tab.rs"),
             include_str!("agent_prefs.rs"),
             include_str!("look.rs"),
-            include_str!("custom_theme.rs"),
             include_str!("window_colours.rs"),
             include_str!("machine_prefs.rs"),
             include_str!("quick_view.rs"),

@@ -980,13 +980,6 @@ mod tests {
         c.tick(t0 + Duration::from_millis(330));
         assert_eq!(tab.size(), (80, 24));
     }
-    fn with_custom(prefs: &PrefStore) {
-        prefs.set(
-            flare_settings::custom_theme::CUSTOM_KEY,
-            r##"{"bg":"#111111","fg":"#eeeeee","cursor":"#ffffff","ansi":{}}"##,
-        );
-    }
-
     #[derive(Default)]
     struct BlankSource {
         cols: usize,

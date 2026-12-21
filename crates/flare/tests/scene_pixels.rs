@@ -1,6 +1,6 @@
-//! The theme-sample scene through the built binary (Task 28). The per-pixel checks of every theme at
-//! every scale run in process (`theme_scene::tests`, which can reach the window); this file holds what
-//! only the executable shows: the exit codes, the picture it writes and the sample file's bytes.
+//! Scenes through the built binary: what only the executable shows, the exit code of a bad scene and the
+//! picture it writes. (The theme-sample scene left with the themes on 2026-12-21; its mark line check now runs on
+//! the strip-3 scene.)
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -41,19 +41,6 @@ fn decode(path: &Path) -> (u32, u32, Vec<u8>) {
     (info.width, info.height, buf)
 }
 
-fn has_pixel(img: &(u32, u32, Vec<u8>), rgb: [u8; 3]) -> bool {
-    img.2
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .any(|p| p[..3] == rgb && p[3] == 255)
-}
-
-fn sample_file() -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/theme-sample.txt");
-    std::fs::read(path).expect("docs/theme-sample.txt exists")
-}
-
 #[test]
 fn an_unknown_scene_is_an_error() {
     let dir = TempDir::new("unknown");
@@ -61,80 +48,31 @@ fn an_unknown_scene_is_an_error() {
     let png = png.to_str().expect("utf-8 path");
     let out = run(&["--scene", "no-such-scene", "--screenshot", png]);
     assert_eq!(out.status.code(), Some(1), "an unknown scene exits 1");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("theme-sample"));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("strip-3"), "the error names the scenes: {err}");
+    assert!(
+        !err.contains("theme-sample"),
+        "the theme sample is gone: {err}"
+    );
     assert!(!Path::new(png).exists(), "no picture is written");
 }
 
-/// The sample in Flare's look and on a picked light ground (colours without themes, 2026-12-21: `--theme` is
-/// no longer worn).
+/// Colours without themes (2026-12-21): `--theme` is no flag any more, so a run that names it stops with an error.
 #[test]
-fn the_theme_sample_scene_writes_a_picture_in_the_looks_colours() {
-    let dir = TempDir::new("scene");
-    for (name, extra, red, ground) in [
-        ("flare", &[][..], [0xff, 0x61, 0x5a], [0x17, 0x17, 0x17]),
-        (
-            "light",
-            &["--background", "#f6f4ee"][..],
-            [0, 0, 0],
-            [0xf6, 0xf4, 0xee],
-        ),
-        (
-            "flare with --theme paper",
-            &["--theme", "paper"][..],
-            [0xff, 0x61, 0x5a],
-            [0x17, 0x17, 0x17],
-        ),
-    ] {
-        let png = dir.0.join(format!("{}.png", name.replace(' ', "-")));
-        let mut argv = vec![
-            "--scene",
-            "theme-sample",
-            "--renderer",
-            "software",
-            "--size",
-            "1000x640",
-            "--screenshot",
-            png.to_str().expect("utf-8 path"),
-        ];
-        argv.extend_from_slice(extra);
-        let out = run(&argv);
-        assert!(
-            out.status.success(),
-            "{name}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let img = decode(&png);
-        assert_eq!((img.0, img.1), (1000, 640));
-        assert!(
-            has_pixel(&img, ground),
-            "{name}: the ground {ground:02x?} is drawn"
-        );
-        if red != [0, 0, 0] {
-            assert!(
-                has_pixel(&img, red),
-                "{name}: the red block {red:02x?} is drawn"
-            );
-        }
-    }
-}
-
-#[test]
-fn the_sample_file_is_the_stream_the_capture_tool_types() {
-    let bytes = sample_file();
-    let text = String::from_utf8(bytes.clone()).expect("the sample is utf-8");
-    assert!(!text.contains('\u{2014}'), "no em-dash");
-    assert!(text.starts_with("PS C:\\Users\\Admin\\Documents> Get-ChildItem -Recurse\r\n"));
-    assert!(
-        text.ends_with("Documents> "),
-        "the cursor stays after the prompt"
-    );
-    assert_eq!(bytes.iter().filter(|b| **b == b'\x1b').count(), 84);
-    assert!(
-        !bytes.windows(2).any(|w| w[1] == b'\n' && w[0] != b'\r'),
-        "every line end is CRLF"
-    );
-    assert_eq!(text.matches("\r\n").count(), 9);
-    assert!(text.contains("Flare theme sample"));
+fn the_theme_flag_is_refused() {
+    let dir = TempDir::new("theme-flag");
+    let png = dir.0.join("shot.png");
+    let png = png.to_str().expect("utf-8 path");
+    let out = run(&[
+        "--scene",
+        "strip-3",
+        "--theme",
+        "paper",
+        "--screenshot",
+        png,
+    ]);
+    assert_ne!(out.status.code(), Some(0), "--theme is refused");
+    assert!(!Path::new(png).exists(), "no picture is written");
 }
 
 /// Prism Terminal's TitleMark is `pl-3.5 pr-3` around a 17px mark (a 43px box) with its line drawn
@@ -148,9 +86,7 @@ fn the_mark_line_sits_where_prism_terminal_draws_it() {
         let png = dir.0.join(format!("mark-{scale}.png"));
         let out = run(&[
             "--scene",
-            "theme-sample",
-            "--theme",
-            "pt-default",
+            "strip-3",
             "--renderer",
             "software",
             "--scale",
