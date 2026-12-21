@@ -15,6 +15,7 @@ import { SetRow, SetOption, MachineAddLook, SharingAskLook, PairCodeLook } from 
 import { SetTextField } from "controls.slint";
 import { SetSelect, SelectMenu } from "select.slint";
 import { DialogButton } from "../dialog.slint";
+import { SetReveal } from "reveal.slint";
 
 // The columns' left edges as parts of the row's width, shared by the heading and the rows.
 global MachineCols {
@@ -170,6 +171,10 @@ export component SetMachineRow inherits Rectangle {
         height: 30px;
         border-radius: SettingsShape.radius-sm;
         background: mta.has-hover || root.menu-open ? Theme.hover : transparent;
+        // A focus that came by Tab draws the focus edge (rule 1805).
+        property <bool> by-key;
+        border-width: mfs.has-focus && more.by-key ? Px.hair() : 0px;
+        border-color: SettingsInk.focus-edge;
         accessible-role: AccessibleRole.button;
         accessible-label: "More for " + root.data.label;
         accessible-action-default => { root.menu-request(more.absolute-position.x, more.absolute-position.y, more.width, more.height); }
@@ -181,7 +186,27 @@ export component SetMachineRow inherits Rectangle {
             border-radius: 1.6px;
             background: Theme.text-soft;
         }
+        mfs := FocusScope {
+            focus-gained(reason) => {
+                if reason == FocusReason.tab-navigation {
+                    more.by-key = true;
+                }
+                SetReveal.show(self.absolute-position.y, self.height);
+            }
+            key-pressed(e) => {
+                if e.text == Key.Space || e.text == Key.Return || e.text == Key.DownArrow {
+                    root.menu-request(more.absolute-position.x, more.absolute-position.y, more.width, more.height);
+                    return accept;
+                }
+                return reject;
+            }
+        }
         mta := TouchArea {
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    more.by-key = false;
+                }
+            }
             clicked => { root.menu-request(more.absolute-position.x, more.absolute-position.y, more.width, more.height); }
         }
     }

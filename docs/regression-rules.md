@@ -9320,3 +9320,22 @@ prompt box included. Held by `a_plugin_never_types_beside_flares_own_command` (`
 `dictation_waits_for_a_typed_compact_and_for_a_panel_that_changed` (`remote_control_tests.rs`) and
 `a_remote_control_screen_is_up_whatever_its_rows_say` (`flare-agent`). Source: the review of the joined branch,
 2026-12-20.
+
+1805. **Tab walks every settings page in row order.** Max asked: "let me tab from one to the next, that should work for all
+settings if it doesn't already". Tab and Shift+Tab move the keys from one control to the next on every page, in row order,
+each control once and each in view: switches, selects, segments, sliders, steppers, colour fields and swatches, row
+buttons, text fields, a dirty Save, app icon tiles, tick lines, a tap row with no control ("+ Add a machine", "+ Add
+account"), the Slint badge, and the menus, avatars and buttons of machine and account rows. A focus that came by Tab draws
+the control's focus look (the focus edge, its own ring, or the row's fill for a switch); a press takes it off. A tick line
+that is off and a clean Save are not stops. Three things broke it. The panel's clip: Slint's Tab skips a control inside a
+clip that hides it, so no row below the fold could be reached; the panel draws no clip now, and the fills of its first and
+last rows round its corners instead (the stepper the same). Every rebuild gave Slint new models, so a Space on a switch
+destroyed the control with the keys and the next Tab started at the top of the window; `settings_models` now brings the
+rail and the page up to date in place (a row with the same id keeps what Slint made for it). Nothing scrolled the pane; a
+control that takes the keys now asks `SetReveal`, and the frame scrolls just enough to show it, 16 px clear. Native:
+`crates/flare/src/settings_models.rs`, `crates/flare/ui/settings/reveal.slint`, `row.slint`, `frame.slint`,
+`controls.slint` and the other controls' files. Held by `tab_walks_every_page_in_row_order`,
+`the_keys_stay_put_through_the_rebuild_a_change_makes`, `every_stop_tab_reaches_draws_its_focus`
+(`ui_tests/settings_tab.rs`) and `rows_with_the_same_key_stay_and_the_rest_follow_the_new_list` (`settings_models.rs`).
+The walk runs on the test window's pages, which have no machine, account or plugin rows; those rows' stops are not walked
+by a test. Source: Max, 2026-12-21.

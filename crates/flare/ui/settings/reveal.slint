@@ -1,0 +1,14 @@
+// The keys' place in the Settings pane (rule 1805). A control that takes the keys says where it is drawn (its box in the
+// window), and the frame scrolls the pane just enough to show it, so Tab never leaves the focus below the fold.
+export global SetReveal {
+    out property <length> y;
+    out property <length> h;
+    // Grows by one on each ask, so the same box asked twice still moves the pane.
+    out property <int> asks;
+
+    public function show(y: length, h: length) {
+        self.y = y;
+        self.h = h;
+        self.asks += 1;
+    }
+}

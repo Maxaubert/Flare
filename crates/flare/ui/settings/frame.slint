@@ -6,6 +6,7 @@ import { Theme, Px, SettingsInk, SettingsShape, SettingsFixed } from "../theme.s
 import { RailItem, SetHit } from "types.slint";
 import { SetRowFrame, SetPanel } from "row.slint";
 import { TipKind } from "../tip.slint";
+import { SetReveal } from "reveal.slint";
 
 // Rail item: icon and label; chosen is a grey fill, never the accent.
 component RailButton inherits Rectangle {
@@ -157,6 +158,21 @@ export component SetFrame inherits Rectangle {
     changed scroll-y => { fl.content-y = -root.scroll-y; }
     init => { fl.content-y = -root.scroll-y; }
 
+    // A control in the pane took the keys (rule 1805): the pane scrolls just enough to show it, 16 px clear of the
+    // edge. One already in view moves nothing, so a click or a control outside the pane never scrolls it.
+    property <int> reveal-asks: SetReveal.asks;
+    changed reveal-asks => { root.reveal(); }
+    function reveal() {
+        let top = SetReveal.y - fl.absolute-position.y;
+        let foot = top + SetReveal.h;
+        let lowest = min(0px, fl.height - fl.content-height);
+        if top < 0px {
+            fl.content-y = Px.snap(min(0px, fl.content-y - top + 16px));
+        } else if foot > fl.height {
+            fl.content-y = Px.snap(max(lowest, fl.content-y - (foot - fl.height) - 16px));
+        }
+    }
+
     // No ground of its own: the page behind it already paints the ground. The test windows
     // (FramePreview, SettingsPreview) carry their own ground.
 
@@ -288,6 +304,7 @@ export component SetFrame inherits Rectangle {
                     width: parent.width - 2 * Px.hair();
                     height: 58px;
                     first: i == 0;
+                    last: i == root.hits.length - 1;
                     icon: hit.icon;
                     label: hit.label;
                     sub: hit.sub;

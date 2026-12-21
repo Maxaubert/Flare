@@ -3,6 +3,7 @@
 import { Theme, Px, SettingsInk, SettingsShape } from "../theme.slint";
 import { PluginLogo } from "../plugin_look.slint";
 import { TipKind } from "../tip.slint";
+import { SetReveal } from "reveal.slint";
 
 // The 32 by 32 icon tile. `icon` is the SVG path data on a 24 unit box (settings icons.rs).
 export component SetIconTile inherits Rectangle {
@@ -75,11 +76,18 @@ export component SetRowFrame inherits Rectangle {
     in property <bool> warn;
     in property <bool> off;
     in property <bool> first;
+    // The panel's last row: its fills round the panel's lower corners (the panel draws no clip, rule 1805).
+    in property <bool> last;
     in property <bool> after-block;
     in property <bool> hover-fill;
     in property <bool> focus-fill;
     in property <float> flash;
     in property <bool> tap;
+    // A row that is one press and has no control of its own (the Machines page's "+ Add a machine"): it takes the keys
+    // itself, Space or Enter is its press, and a focus that came by Tab draws the focus fill (rule 1805).
+    in property <bool> key-tap;
+    out property <bool> keyboard-focus: tap-fs.has-focus && root.tap-by-key;
+    property <bool> tap-by-key;
     callback tapped();
     callback tip(string, length, length, length, length, TipKind);
 
@@ -88,18 +96,49 @@ export component SetRowFrame inherits Rectangle {
     out property <length> control-right: root.width - 16px;
     out property <bool> rule-visible: !root.first;
 
+    // The panel's corners, which the fills of its first and last rows follow.
+    property <length> top-corner: root.first ? SettingsShape.panel-radius - Px.hair() : 0px;
+    property <length> foot-corner: root.last ? SettingsShape.panel-radius - Px.hair() : 0px;
+
     // The fill: focus is Theme.hover; the hover fill shows for a tappable row under the pointer.
     Rectangle {
         width: parent.width;
         height: parent.height;
-        background: root.focus-fill ? Theme.hover
+        border-top-left-radius: root.top-corner;
+        border-top-right-radius: root.top-corner;
+        border-bottom-left-radius: root.foot-corner;
+        border-bottom-right-radius: root.foot-corner;
+        background: root.focus-fill || root.keyboard-focus ? Theme.hover
             : (root.hover-fill || (root.tap && !root.off && ta.has-hover)) ? SettingsInk.row-hover
             : transparent;
+    }
+    // The FocusScope comes first: a later sibling takes the pointer.
+    tap-fs := FocusScope {
+        enabled: root.key-tap && !root.off;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.tap-by-key = true;
+            }
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
+        key-pressed(e) => {
+            if (e.text == Key.Space || e.text == Key.Return) && root.key-tap && !root.off {
+                root.tap-by-key = true;
+                root.tapped();
+                return accept;
+            }
+            return reject;
+        }
     }
     // A press on the row, off the control, is the tap. A control declared inside the row (a later
     // sibling) takes its own presses first.
     ta := TouchArea {
         enabled: root.tap && !root.off;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.tap-by-key = false;
+            }
+        }
         clicked => { root.tapped(); }
     }
     Rectangle {
@@ -148,6 +187,10 @@ export component SetRowFrame inherits Rectangle {
     Rectangle {
         width: parent.width;
         height: parent.height;
+        border-top-left-radius: root.top-corner;
+        border-top-right-radius: root.top-corner;
+        border-bottom-left-radius: root.foot-corner;
+        border-bottom-right-radius: root.foot-corner;
         background: SettingsInk.flash;
         opacity: root.flash;
     }
@@ -186,13 +229,14 @@ export component SetBlockFrame inherits Rectangle {
     }
 }
 
-// The grouped card: one fill, a 1 px line, the radius, and the rows clipped to the corners.
+// The grouped card: one fill, a 1 px line and the radius. It draws no clip (rule 1805): Slint's Tab skips a control
+// inside a clip that hides it, so a clip here kept Tab from every row below the fold. The fills of the first and last
+// rows follow the corners instead.
 export component SetPanel inherits Rectangle {
     background: SettingsInk.panel-fill;
     border-color: Theme.line;
     border-width: Px.hair();
     border-radius: SettingsShape.panel-radius;
-    clip: true;
     @children
 }
 

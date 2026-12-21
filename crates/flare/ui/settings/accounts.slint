@@ -9,10 +9,11 @@
 // inline "Remove <email>?" is open, `placeholder` its words and `num-text` its red button's, `sub-tip` the line under the
 // row (rules 1600 and 1606), `off` no account of the AI is left (rule 1601).
 
-import { Theme, Px, Motion, SettingsShape, AccountInk } from "../theme.slint";
+import { Theme, Px, Motion, SettingsShape, SettingsInk, AccountInk } from "../theme.slint";
 import { SetRow } from "types.slint";
 import { AiLogos } from "../quick_view.slint";
 import { AccountAvatar } from "../account_avatar.slint";
+import { SetReveal } from "reveal.slint";
 
 // The columns' left edges as parts of the row's width, shared by the heading and the rows.
 global AccountCols {
@@ -110,13 +111,15 @@ component AccountButton inherits Rectangle {
     in property <string> text;
     in property <bool> danger;
     callback clicked();
+    // A focus that came by Tab draws the focus edge (rule 1805); a press takes it off.
+    property <bool> by-key;
     width: label.preferred-width + 16px;
     height: 22px;
     border-radius: 6px;
     background: root.danger ? (ta.has-hover ? Theme.danger.darker(0.1) : Theme.danger)
         : (ta.has-hover ? Theme.hover-hi : Theme.hover);
-    border-width: root.danger ? 0px : Px.hair();
-    border-color: Theme.line;
+    border-width: root.danger && !(fs.has-focus && root.by-key) ? 0px : Px.hair();
+    border-color: fs.has-focus && root.by-key ? SettingsInk.focus-edge : Theme.line;
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
@@ -128,8 +131,28 @@ component AccountButton inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
+    fs := FocusScope {
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.by-key = true;
+            }
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
+        key-pressed(e) => {
+            if e.text == Key.Space || e.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
     ta := TouchArea {
         mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.by-key = false;
+            }
+        }
         clicked => { root.clicked(); }
     }
 }
@@ -148,6 +171,7 @@ export component SetAccountRow inherits Rectangle {
     // The line under the row (rules 1600 and 1606): the columns keep their usual 52 px above it.
     property <bool> noted: root.data.sub-tip != "" && !root.asking;
     property <length> main-h: root.noted ? root.height - 18px : root.height;
+    property <bool> avatar-by-key;
 
     background: row-ta.has-hover || root.menu-open ? Theme.hover : transparent;
     row-ta := TouchArea { }
@@ -170,7 +194,39 @@ export component SetAccountRow inherits Rectangle {
         accessible-action-default => { root.pressed("avatar"); }
         TouchArea {
             mouse-cursor: pointer;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    root.avatar-by-key = false;
+                }
+            }
             clicked => { root.pressed("avatar"); }
+        }
+    }
+    // The avatar's keys (rule 1805), beside it so its clip never hides them from Tab. Space or Enter is its press, and
+    // a focus that came by Tab draws the focus edge round it.
+    if !root.none: FocusScope {
+        x: AccountCols.pad - 2px;
+        y: Px.snap((root.main-h - 26px) / 2) - 2px;
+        width: 30px;
+        height: 30px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.avatar-by-key = true;
+            }
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
+        key-pressed(e) => {
+            if e.text == Key.Space || e.text == Key.Return {
+                root.pressed("avatar");
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            visible: parent.has-focus && root.avatar-by-key;
+            border-radius: 9px;
+            border-width: Px.hair();
+            border-color: SettingsInk.focus-edge;
         }
     }
     if !root.asking: HorizontalLayout {
@@ -335,6 +391,10 @@ export component SetAccountRow inherits Rectangle {
         height: 26px;
         border-radius: 6px;
         background: mta.has-hover || root.menu-open ? Theme.hover-hi : transparent;
+        // A focus that came by Tab draws the focus edge (rule 1805).
+        property <bool> by-key;
+        border-width: mfs.has-focus && more.by-key ? Px.hair() : 0px;
+        border-color: SettingsInk.focus-edge;
         accessible-role: AccessibleRole.button;
         accessible-label: "More for " + root.data.label;
         accessible-action-default => { root.menu-request(more.absolute-position.x, more.absolute-position.y, more.width, more.height); }
@@ -346,7 +406,27 @@ export component SetAccountRow inherits Rectangle {
             border-radius: 1.5px;
             background: mta.has-hover || root.menu-open ? Theme.text : Theme.dim;
         }
+        mfs := FocusScope {
+            focus-gained(reason) => {
+                if reason == FocusReason.tab-navigation {
+                    more.by-key = true;
+                }
+                SetReveal.show(self.absolute-position.y, self.height);
+            }
+            key-pressed(e) => {
+                if e.text == Key.Space || e.text == Key.Return || e.text == Key.DownArrow {
+                    root.menu-request(more.absolute-position.x, more.absolute-position.y, more.width, more.height);
+                    return accept;
+                }
+                return reject;
+            }
+        }
         mta := TouchArea {
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    more.by-key = false;
+                }
+            }
             clicked => { root.menu-request(more.absolute-position.x, more.absolute-position.y, more.width, more.height); }
         }
     }
