@@ -25,6 +25,10 @@ static FOOTER_ROW: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("FOOTER_ROW")
 });
+/// Claude Code's question hint while the cursor is in the typed-answer row: "ctrl+g to edit in Notepad" (the editor's
+/// name differs per system). The hint is worded after the cursor's row, so it shows only there (measured 2026-12-17).
+static TYPED_ROW_HINT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bctrl\+g to edit in\b").expect("TYPED_ROW_HINT"));
 static PERMISSION_ASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Do you want to [^\n]*\?").expect("PERMISSION_ASK"));
 pub(crate) static PERMISSION_YES: LazyLock<Regex> =
@@ -71,6 +75,12 @@ pub fn looks_like_question(rows: &[String]) -> bool {
     }
     // A permission prompt: the question and its first, numbered answer.
     PERMISSION_ASK.is_match(&text) && PERMISSION_YES.is_match(&text)
+}
+
+/// True when a question box shows with its cursor in the typed-answer row (rule 1809): text goes into that row as typed
+/// or pasted, so words for it need not wait for the answer.
+pub fn question_typed_row(rows: &[String]) -> bool {
+    looks_like_question(rows) && TYPED_ROW_HINT.is_match(&rows.join("\n"))
 }
 
 /// How many rows above its "1. Yes" a permission prompt's "Do you want to ...?" line may start (a long line wraps).
@@ -576,6 +586,34 @@ mod tests {
         assert!(!looks_like_question(&rows(&[
             "● Press enter to submit · then esc to",
             "  cancel",
+        ])));
+    }
+
+    /// Rule 1809: the typed-answer row is told by Claude's "ctrl+g to edit in" hint; an option row, a permission box
+    /// and the hint quoted in conversation are not it.
+    #[test]
+    fn the_typed_answer_row_is_seen_by_its_edit_hint() {
+        let typed = rows(&[
+            "  │ What is your favourite colour?",
+            "    1. Red",
+            "  ❯ 2. Type something.",
+            "",
+            "  enter to submit · ctrl+g to edit in Notepad · esc to",
+            "  cancel",
+        ]);
+        assert!(question_typed_row(&typed));
+        let option = rows(&[
+            "  │ What is your favourite colour?",
+            "  ❯ 1. Red",
+            "    2. Type something.",
+            "",
+            "  enter to select · ↑/↓ to navigate · esc to cancel",
+        ]);
+        assert!(looks_like_question(&option));
+        assert!(!question_typed_row(&option));
+        assert!(!question_typed_row(&a_box()));
+        assert!(!question_typed_row(&rows(&[
+            "● Press ctrl+g to edit in Notepad."
         ])));
     }
 

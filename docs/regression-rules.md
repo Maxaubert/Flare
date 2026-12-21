@@ -9320,3 +9320,11 @@ prompt box included. Held by `a_plugin_never_types_beside_flares_own_command` (`
 `dictation_waits_for_a_typed_compact_and_for_a_panel_that_changed` (`remote_control_tests.rs`) and
 `a_remote_control_screen_is_up_whatever_its_rows_say` (`flare-agent`). Source: the review of the joined branch,
 2026-12-20.
+
+1809. **Dictation goes into a question's typed-answer row.** With Claude's question open and its cursor in the row where
+an answer is typed, dictation inside the window held the words ("Question open. Sends after you answer.") although
+Ctrl+V pastes there fine. Claude Code shows "ctrl+g to edit in" only while the cursor is in that row, so
+`question::question_typed_row` reads it and the in-tab paste goes in at once. On an option row the words still wait,
+as a typed letter could pick an answer. Held by `the_typed_answer_row_is_seen_by_its_edit_hint` (`flare-agent`
+`question.rs`) and `an_in_tab_paste_into_a_questions_typed_row_goes_in_at_once` (`dictation_ctl.rs`). Source: Max,
+2026-12-21.

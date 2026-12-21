@@ -400,6 +400,10 @@ pub trait DictHost {
     fn prompt_box(&self, _tab: &str, _kind: &str) -> PromptBox {
         PromptBox::Unread("no-reader".into())
     }
+    /// Whether Claude's question in this tab has its cursor in the typed-answer row, read off its screen (rule 1809).
+    fn question_typed_row(&self, _tab: &str) -> bool {
+        false
+    }
     /// This copy's tabs, as the send rules see them.
     fn send_tabs(&self) -> Vec<SendTab>;
     /// A later failure of held words: the taskbar button flashes if the window is not in front (no widget, Max Q6).
@@ -3397,6 +3401,20 @@ impl DictHost for AppHost {
         flare_agent::question::prompt_draft(&h.typed_tail(flare_agent::indicator::SCREEN_TAIL_ROWS))
     }
 
+    fn question_typed_row(&self, tab: &str) -> bool {
+        let Some(rc) = self.ctl.upgrade() else {
+            return false;
+        };
+        let Ok(c) = rc.try_borrow() else {
+            return false;
+        };
+        c.handle_of(tab).is_some_and(|h| {
+            flare_agent::question::question_typed_row(
+                &h.typed_tail(flare_agent::indicator::SCREEN_TAIL_ROWS),
+            )
+        })
+    }
+
     fn send_tabs(&self) -> Vec<SendTab> {
         let Some(rc) = self.ctl.upgrade() else {
             return Vec::new();
@@ -4022,6 +4040,8 @@ mod tests {
         flashes: Cell<u32>,
         /// Codex's box reads empty (else it cannot be read).
         codex_empty: Cell<bool>,
+        /// Claude's question has its cursor in the typed-answer row.
+        typed_row: Cell<bool>,
     }
 
     impl FakeHost {
@@ -4047,6 +4067,7 @@ mod tests {
                 quit_copies: RefCell::default(),
                 flashes: Cell::new(0),
                 codex_empty: Cell::new(false),
+                typed_row: Cell::new(false),
             })
         }
     }
@@ -4086,6 +4107,9 @@ mod tests {
             } else {
                 PromptBox::Unread("no-rule".into())
             }
+        }
+        fn question_typed_row(&self, _tab: &str) -> bool {
+            self.typed_row.get()
         }
         fn prompt_draft(&self, tab: &str) -> Option<bool> {
             if !self.claude_screen.get() {
@@ -5272,6 +5296,25 @@ mod tests {
         *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind")];
         r.d.paste("t1", "more ");
         assert_eq!(r.host.pastes.borrow().len(), 1);
+    }
+
+    /// Rule 1809: a question whose cursor is in its typed-answer row takes the words at once, as a paste with Ctrl+V
+    /// would; nothing is held and no "Question open" note shows.
+    #[test]
+    fn an_in_tab_paste_into_a_questions_typed_row_goes_in_at_once() {
+        let mut r = Rig::on_with_model(true);
+        r.host.claude_screen.set(true);
+        r.host.typed_row.set(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "blue ");
+        assert_eq!(r.host.pastes.borrow().len(), 1, "pasted into the typed row");
+        assert!(r.d.held_now().is_empty(), "nothing waits");
+        assert_eq!(r.d.paste_end, None);
+        // The cursor back on an option row: the words wait again.
+        r.host.typed_row.set(false);
+        r.d.paste("t1", "more ");
+        assert_eq!(r.host.pastes.borrow().len(), 1);
+        assert_eq!(r.d.held_now().len(), 1);
     }
 
     /// Spec 5.4: agy's vim NORMAL mode cannot be seen, so while its gate is shut words for an asking agy tab are copied

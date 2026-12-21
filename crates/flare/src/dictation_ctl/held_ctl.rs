@@ -118,6 +118,10 @@ impl Dict {
         if t.state.as_deref() != Some("question") {
             return false;
         }
+        // The cursor is in the question's typed-answer row: the words go in there as a paste would (rule 1809).
+        if self.host.question_typed_row(&t.id) {
+            return false;
+        }
         match route::typeable(t) {
             SendDecision::Wait(t) => {
                 let identity = if t.agent.as_deref() == Some("claude") {
