@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use flare_e2e_proto::{Button, PointerAction, Reply, Request};
 use serde_json::{json, Value};
 
-use super::driver::pick_theme;
+use super::driver::pick_background;
 use crate::ctx::{App, Ctx, Launch};
 use crate::session::AppState;
 use crate::until::{wait_on, SystemClock};
@@ -436,16 +436,16 @@ fn link_paint_stall_run(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         format!("and no task held the window 200 ms or more while it lit up (longest {after_find:.0} ms)"),
     );
 
-    // PT: run.mjs:3707-3712. A full pass over B's 10,000 lines: a theme, and back, picked on the
-    // real Settings Theme menu (driver::pick_theme). PT counts long tasks; Flare's counterpart is M9's
+    // PT: run.mjs:3707-3712. A full pass over B's 10,000 lines: a Background, and back, picked on the
+    // real Settings Background menu (driver::pick_background). PT counts long tasks; Flare's counterpart is M9's
     // stall lines in the diag log (`main-lag` for a UI thread held, `frame-slow` for a frame that
     // took long, `ui-stack` for one held a long while). The frame gap is not read here: Settings
     // hides the grid, so no frame is drawn for the while it is in front.
     let profile = ctx.ensure_world().profile.clone();
     let from = epoch_ms();
-    let picked = pick_theme(ctx, app, "paper");
+    let picked = pick_background(ctx, app, "paper");
     pause(2_000);
-    let back = pick_theme(ctx, app, "pt-default");
+    let back = pick_background(ctx, app, "flare");
     pause(3_000);
     let lines = flare_diag::reader::read_lines(&crate::world::logs_dir(&profile));
     let worst = worst_stall(&lines, from);

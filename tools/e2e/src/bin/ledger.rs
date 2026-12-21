@@ -112,6 +112,26 @@ const RETIRED: &[(&str, &str)] = &[
         "seeThrough",
         "retired 2026-11-28: the see-through window was removed (Liquid Glass on the Mac comes later)",
     ),
+    (
+        "windowColoursSave",
+        "retired 2026-12-21: Flare has no themes, a pick per colour is stored at once (colours without themes)",
+    ),
+    (
+        "accentAsk",
+        "retired 2026-12-21: Flare has no themes, a pick per colour is stored at once (colours without themes)",
+    ),
+    (
+        "themeEditorLive",
+        "retired 2026-12-21: Flare has no themes, a pick per colour is stored at once (colours without themes)",
+    ),
+    (
+        "themeSwitch",
+        "retired 2026-12-21: Flare has no themes, a pick per colour is stored at once (colours without themes)",
+    ),
+    (
+        "themeCards",
+        "retired 2026-12-21: Flare has no themes, a pick per colour is stored at once (colours without themes)",
+    ),
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -459,22 +479,34 @@ mod tests {
     }
 
     #[test]
-    fn the_flare_ports_are_the_73_scenarios_of_all() {
+    fn the_flare_ports_are_the_68_scenarios_of_all() {
         // 70 before M8, plus the five dictation scenarios (Tasks 29 to 31), none waiting any more, less pathLinks,
         // retired on 2026-11-11 (Flare guesses no file paths), and seeThrough, retired on 2026-11-28 (the
-        // see-through window was removed).
+        // see-through window was removed), less windowColoursSave, accentAsk, themeEditorLive, themeSwitch and
+        // themeCards, retired on 2026-12-21 (Flare has no themes).
         let rows = ledger(&scenarios_dir());
         let ported = rows
             .iter()
             .filter(|r| matches!(r.port, Port::Flare { .. }))
             .count();
-        assert_eq!(ported, 73);
+        assert_eq!(ported, 68);
         let retired: Vec<&str> = rows
             .iter()
             .filter(|r| matches!(r.port, Port::Retired(_)))
             .map(|r| r.name.as_str())
             .collect();
-        assert_eq!(retired, ["pathLinks", "seeThrough"]);
+        assert_eq!(
+            retired,
+            [
+                "windowColoursSave",
+                "accentAsk",
+                "pathLinks",
+                "themeEditorLive",
+                "themeSwitch",
+                "seeThrough",
+                "themeCards"
+            ]
+        );
     }
 
     #[test]

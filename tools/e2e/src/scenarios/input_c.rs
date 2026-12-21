@@ -3,7 +3,7 @@
 //! PT: run.mjs:3831-3930 (termReplies), 3932-4015 (termClipboard), 4125-4152 (bell), 4153-4214
 //! (hiddenResize). Flare answers PT's page queries through `app.state` (the Copied badge and the
 //! tabs), `grid.text` (the rows of the tab in front), `clip.last` (the clipboard), `settings.row` and
-//! `settings.select` (the Theme menu), `ui.rect` (the cog and the tabs), `flash.count` (the bell) and
+//! `settings.select` (the Background menu), `ui.rect` (the cog and the tabs), `flash.count` (the bell) and
 //! `scrollbar.rect` (the slider). The stand-in programs write what they hear to a file the scenario
 //! reads: `K <code>` for each key or reply byte, `W <cols>` for each width change, `R` once ready.
 //! Printed as text, the replies would be read back by the terminal as escape sequences.
@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use crate::ctx::{App, Ctx, Launch};
 use crate::world::{prompt_showing, rows_text, Shell};
 
-use super::driver::pick_theme;
+use super::driver::pick_background;
 
 /// A rectangle in css px: x, y, w, h.
 type Rect4 = (f64, f64, f64, f64);
@@ -370,8 +370,8 @@ pub fn term_replies(ctx: &mut Ctx) -> Result<(), String> {
         "the version answers come before DA1, in stream order",
     );
 
-    // The theme is switched in the real Theme menu, by pointer, never by a write probe.
-    let _ = pick_theme(ctx, &mut app, "paper");
+    // The Background is switched in the real Background menu, by pointer, never by a write probe.
+    let _ = pick_background(ctx, &mut app, "paper");
     back_to_first(ctx, &mut app);
     let light = ctx.until("the program told light", 5_000, &mut || {
         count(&heard(&log).bytes, LIGHT) >= 1
@@ -400,12 +400,12 @@ pub fn term_replies(ctx: &mut Ctx) -> Result<(), String> {
     });
     ctx.ok(paper, "asked again, OSC 11 answers Paper's ground");
 
-    let _ = pick_theme(ctx, &mut app, "pt-default");
+    let _ = pick_background(ctx, &mut app, "flare");
     back_to_first(ctx, &mut app);
     let dark = ctx.until("the program told dark again", 5_000, &mut || {
         count(&heard(&log).bytes, DARK) >= 2
     });
-    ctx.ok(dark, "back to PT Default tells the program dark");
+    ctx.ok(dark, "back to Flare's Background tells the program dark");
     // DROPPED: "a font size change sends the program nothing" because the terminal font size is a
     // dropdown whose options no probe reads (settings_b keeps the same skip for it).
     ctx.skip("DROPPED: a font size change sends nothing (the font size menu has no probe to pick an option)");

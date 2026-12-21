@@ -425,17 +425,6 @@ fn row_ink(
     Some((ground, best))
 }
 
-fn hex_rgb(hex: &str) -> Rgb {
-    let h = hex.trim_start_matches('#');
-    let ch = |i: usize| u8::from_str_radix(h.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0);
-    [ch(0), ch(2), ch(4)]
-}
-
-fn alpha_of_hex8(hex: &str) -> f64 {
-    let h = hex.trim_start_matches('#');
-    f64::from(u8::from_str_radix(h.get(6..8).unwrap_or("ff"), 16).unwrap_or(255)) / 255.0
-}
-
 /// The scenario's tab and Settings launch: one tab on the alpha folder, a window big enough that a
 /// page shows many rows.
 fn launch_settings(
@@ -463,69 +452,6 @@ fn launch_settings(
 }
 
 // ---- colourPicker ----------------------------------------------------------------------------------------
-
-/// Picks a theme in the Theme menu (rule 1751; a wall card before rule 1763); true when it is the theme in
-/// force afterwards.
-fn pick_card(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
-    let _ = driver::choose_option(ctx, app, "term-theme", id);
-    // A pick with changes unsaved opens the question instead of switching, so that is an answer
-    // too: the wait ends on either, records nothing, and the caller's check says which it wanted.
-    ctx.poll(4_000, &mut || {
-        driver::theme_now(app) == id || state(app)["ask_open"] == json!(true)
-    });
-    driver::theme_now(app) == id
-}
-
-/// Opens the theme editor on the theme in force, `id`, by Edit all colours (rule 1752; the card's pencil
-/// before rule 1763).
-fn open_editor(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
-    if driver::theme_now(app) != id {
-        return false;
-    }
-    driver::open_edit_all(ctx, app)
-}
-
-fn editor(app: &mut App) -> Value {
-    probe(app, "picker.editor", Value::Null)
-}
-
-/// The editor's well with this label (any case).
-fn well(app: &mut App, label: &str) -> Option<Value> {
-    editor(app)["wells"]
-        .as_array()?
-        .iter()
-        .find(|w| str_of(w, "label").eq_ignore_ascii_case(label))
-        .cloned()
-}
-
-/// Opens a well's popover, walks its alpha to `to`, then a press on the editor's own title keeps the
-/// colour and closes the popover. Returns the alpha it stopped at.
-fn walk_well(ctx: &mut Ctx, app: &mut App, label: &str, to: i64) -> Option<i64> {
-    let w = well(app, label)?;
-    click_r(app, &w["swatch"]);
-    if !wait_picker(ctx, app, true, &format!("the {label} picker to open")) {
-        return None;
-    }
-    let got = walk_alpha(ctx, app, to);
-    press(app, "Tab"); // stays inside, keeps the colour
-                       // A press outside the popover, on the editor's own title (not its scrim, which cancels the
-                       // editor), keeps the colour and closes it.
-    let b = rect_of(&editor(app)["box"]).unwrap_or((400.0, 200.0, 600.0, 400.0));
-    click_at(app, ((b.0 + 60.0) as f32, (b.1 + 30.0) as f32));
-    wait_picker(ctx, app, false, &format!("the {label} picker to close"));
-    Some(got)
-}
-
-fn custom_json(app: &App) -> Value {
-    pref(app, "flare.term.custom")
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(Value::Null)
-}
-
-/// The contrast of a (foreground, background) pair of `#rrggbbaa` strings, and the foreground's alpha.
-fn pair_contrast(fg: &str, bg: &str) -> (f64, f64) {
-    (contrast(hex_rgb(fg), hex_rgb(bg)), alpha_of_hex8(fg))
-}
 
 /// PT: run.mjs:6014-6288. The agent colour's picker, the format toggle, the typed code, the
 /// eyedropper and the two layers that put it away; then the theme editor's alphas, saved as Custom.
@@ -872,222 +798,22 @@ pub fn colour_picker(ctx: &mut Ctx) -> Result<(), String> {
         v.is_none()
     });
 
-    // The theme editor: red at 40%, the text at 30%, saved as Custom.
-    goto_page(ctx, &mut app, "appearance");
-    pick_card(ctx, &mut app, "pitch");
-    let editor_open = open_editor(ctx, &mut app, "pitch");
-    let red = walk_well(ctx, &mut app, "red", 40);
-    let fore = walk_well(ctx, &mut app, "Foreground", 30);
-    // PT: run.mjs:6190
-    ctx.ok(
-        editor_open && red == Some(40) && fore == Some(30),
-        format!("red walks to 40 percent and the text to 30 ({red:?}, {fore:?})"),
-    );
-    // The preview card draws what the terminal draws (#113 review): the 30 percent text composited
-    // and floored to 4.5:1, not painted at 30.
-    let preview = editor(&mut app)["preview"].clone();
-    let (cr, ca) = pair_contrast(str_of(&preview, "fg"), str_of(&preview, "bg"));
-    // PT: run.mjs:6207
-    ctx.ok(
-        ca == 1.0 && cr >= 4.5,
-        format!(
-            "the editor's preview draws the 30 percent text as the terminal does ({cr:.2}:1, {})",
-            str_of(&preview, "fg")
-        ),
-    );
-    // The Selection's cap is 254/255: never announced as 100 percent opaque. The cap is the
-    // alpha bar's top: End walks to it.
-    if let Some(w) = well(&mut app, "Selection") {
-        click_r(&mut app, &w["swatch"]);
-        wait_picker(ctx, &mut app, true, "the Selection picker to open");
-    }
-    press(&mut app, "Tab");
-    press(&mut app, "Tab");
-    press(&mut app, "End");
-    ctx.until("the alpha to rest at its top", 2_000, &mut || {
-        alpha_now(&mut app) >= 99
-    });
-    let top = alpha_now(&mut app);
-    // PT: run.mjs:6217. Where PT reads aria-valuemax, End on the bar walks to the cap.
-    ctx.ok(
-        top == 99,
-        format!("the Selection's alpha tops out at 99 percent, not 100 ({top})"),
-    );
-    escape_picker(ctx, &mut app);
-    // The format toggle widens every code field, which moves the swatches in the editor's grid: the
-    // open picker follows its own (#113 review).
-    let beside = |app: &mut App| -> Option<(bool, f64, f64)> {
-        let w = well(app, "Foreground")?;
-        let sw = rect_of(&w["swatch"])?;
-        let p = rect_of(&state(app)["parts"]["box"])?;
-        let under =
-            (p.1 - (sw.1 + sw.3 + 6.0)).abs() <= 1.5 || ((p.1 + p.3) - (sw.1 - 6.0)).abs() <= 1.5;
-        Some((
-            ((p.0 + p.2) - (sw.0 + sw.2)).abs() <= 1.5 && under,
-            sw.0 + sw.2,
-            p.0 + p.2,
-        ))
-    };
-    if let Some(w) = well(&mut app, "Foreground") {
-        click_r(&mut app, &w["swatch"]);
-        wait_picker(ctx, &mut app, true, "the Foreground picker to open");
-    }
-    let at_hex = beside(&mut app);
-    click_format(&mut app);
-    ctx.until("the editor's fields to widen", 3_000, &mut || {
-        str_of(&state(&mut app), "format") == "RGBA"
-    });
-    let at_rgba = beside(&mut app);
-    let moved = matches!((at_hex, at_rgba), (Some(a), Some(b)) if (a.1 - b.1).abs() > 0.5);
-
-    // PT: run.mjs:6232
-    ctx.ok(
-        at_hex.is_some_and(|a| a.0) && at_rgba.is_some_and(|b| b.0) && moved,
-        format!(
-            "the picker stays on its swatch as RGBA widens the fields ({at_hex:?} to {at_rgba:?})"
-        ),
-    );
-    ctx.shot(&mut app, "editor-rgba");
-    click_format(&mut app);
-    click_format(&mut app);
-    ctx.until("the format to be back to HEX", 3_000, &mut || {
-        str_of(&state(&mut app), "format") == "HEX"
-    });
-    // PT: run.mjs:6236
-    ctx.ok(
-        str_of(&state(&mut app), "format") == "HEX",
-        "and back to HEX",
-    );
-    escape_picker(ctx, &mut app);
-    let bg_well = well(&mut app, "Background");
-
-    // PT: run.mjs:6239
-    ctx.ok(bg_well.is_some(), "the Background well is there");
-    if let Some(w) = &bg_well {
-        click_r(&mut app, &w["swatch"]);
-        wait_picker(ctx, &mut app, true, "the Background picker to open");
-    }
-    // The theme's Background is a colour only (owner, 2026-10-13); the window is solid.
-    // PT: run.mjs:6244
-    ctx.ok(
-        state(&mut app)["alpha_on"] == json!(false),
-        "the theme's Background has no Alpha",
-    );
-    escape_picker(ctx, &mut app);
-    ctx.shot(&mut app, "editor");
-    let save = editor(&mut app)["save"].clone();
-    if let Some(s) = rect_of(&save) {
-        click_at(&mut app, ((s.0 + 16.0) as f32, (s.1 + s.3 / 2.0) as f32));
-    }
-    ctx.until("the Custom theme to be saved", 4_000, &mut || {
-        pref(&app, "flare.term.custom").is_some()
-    });
-    let custom = custom_json(&app);
-    let red_c = custom["ansi"]["red"].as_str().unwrap_or("").to_string();
-    let fg_c = custom["fg"].as_str().unwrap_or("").to_string();
-    // PT: run.mjs:6252
-    ctx.ok(
-        red_c.len() == 9 && red_c.ends_with("66") && fg_c.len() == 9 && fg_c.ends_with("4d"),
-        format!("the saved Custom keeps both alphas (red {red_c}, text {fg_c})"),
-    );
-    // The terminal wears it: a dark red line and the 30 percent text, measured off the snapshot.
-    if let Some(t) = tabs_of(&mut app).first().and_then(|t| rect_of(&t["rect"])) {
-        click_at(&mut app, centre(t));
-    }
-    type_line(&mut app, "cls; Write-Host REDTEXT -ForegroundColor DarkRed");
-    let seen = ctx.until("the red line to show", 8_000, &mut || {
-        probe(&mut app, "grid.text", Value::Null)["rows"]
-            .as_array()
-            .is_some_and(|r| {
-                r.iter()
-                    .any(|l| l.as_str().is_some_and(|s| s.trim() == "REDTEXT"))
-            })
-    });
-    // PT: run.mjs:6279
-    ctx.ok(seen, "the red line is on screen");
-    if seen {
-        let red_row = row_ink(ctx, &mut app, "redtext", &|l| l.trim() == "REDTEXT");
-        let text_row = row_ink(ctx, &mut app, "prompt", &|l| {
-            l.trim_start().starts_with("PS ")
-        });
-        let red_ratio = red_row.map_or(0.0, |(g, i)| contrast(i, g));
-        // PT: run.mjs:6281
-        ctx.ok(
-            red_ratio >= 3.0,
-            format!(
-                "the applied red reads at 3:1 on the ground ({red_ratio:.2}:1, {:?})",
-                red_row.map(|r| r.1)
-            ),
-        );
-        let text_ratio = text_row.map_or(0.0, |(g, i)| contrast(i, g));
-        // PT: run.mjs:6282
-        ctx.ok(
-            text_ratio >= 4.5,
-            format!(
-                "and the 30 percent text at 4.5:1 ({text_ratio:.2}:1, {:?})",
-                text_row.map(|r| r.1)
-            ),
-        );
-    }
-    open_settings(ctx, &mut app);
-    goto_page(ctx, &mut app, "appearance");
-    let reopened = open_editor(ctx, &mut app, "custom");
-    // REPLACED: PT reads the wall's Custom card. Flare's wall is gone (rule 1763); the card left is the
-    // editor's preview, drawn from the same resolved Custom.
-    let preview = editor(&mut app)["preview"].clone();
-    let (cr2, ca2) = pair_contrast(str_of(&preview, "fg"), str_of(&preview, "bg"));
-    // PT: run.mjs:6255
-    ctx.ok(
-        reopened && preview["id"].is_string() && ca2 == 1.0 && cr2 >= 4.5,
-        format!("the Custom card draws the text as the terminal does ({cr2:.2}:1)"),
-    );
-    let shown = |app: &mut App, label: &str| -> String {
-        well(app, label)
-            .map(|w| str_of(&w, "text").to_string())
-            .unwrap_or_default()
-    };
-    let (sr, sf) = (shown(&mut app, "red"), shown(&mut app, "Foreground"));
-    // PT: run.mjs:6291
-    ctx.ok(
-        reopened && sr.to_lowercase().ends_with("66") && sf.to_lowercase().ends_with("4d"),
-        format!("reopening Custom shows the 40 and 30 percent alphas ({sr}, {sf})"),
-    );
-    let cancel = editor(&mut app)["cancel"].clone();
-    if let Some(c) = rect_of(&cancel) {
-        click_at(&mut app, ((c.0 + 14.0) as f32, (c.1 + c.3 / 2.0) as f32));
-    }
-    ctx.until("the editor to close", 3_000, &mut || {
-        editor(&mut app)["open"] == json!(false)
-    });
-    // Save changes: lit by an agent colour, it keeps the palette's alphas.
-    goto_page(ctx, &mut app, "agents");
-    reveal(ctx, &mut app, ID);
-    type_code(&mut app, ID, "#3da9fc");
-    pref_becomes(ctx, &app, KEY, "the agent colour to be stored", &|v| {
-        v.is_some()
-    });
-    // The Save sits in the Mark colours section of the Agents page, where the lit colour is.
-    bring_into_view(ctx, &mut app, "the Save button", &mut |a| {
-        let s = probe(a, "picker.save", Value::Null);
-        Some((s["point"]["y"].as_f64()?, s["visible"] == json!(true)))
-    });
-    let sv = probe(&mut app, "picker.save", Value::Null);
-    if let (Some(x), Some(y)) = (sv["point"]["x"].as_f64(), sv["point"]["y"].as_f64()) {
-        click_at(&mut app, (x as f32, y as f32));
-    }
-    ctx.settle(50);
-    let again = {
-        hold(ctx, 450);
-        custom_json(&app)
-    };
-    // PT: run.mjs:6303
-    ctx.ok(
-        again["ansi"]["red"] == custom["ansi"]["red"] && again["fg"] == custom["fg"],
-        format!(
-            "Save changes keeps them (red {}, text {})",
-            again["ansi"]["red"], again["fg"]
-        ),
-    );
+    // PT run.mjs:6190-6303: the theme editor, its wells, its preview card and its Save as Custom. Flare has no
+    // themes and no editor (colours without themes, 2026-12-21): each colour is a row whose pick is stored at once.
+    // DROPPED: red walks to 40 percent and the text to 30 in the editor
+    // DROPPED: the editor's preview draws the 30 percent text as the terminal does
+    // DROPPED: the Selection's alpha tops out at 99 percent in the editor
+    // DROPPED: the picker stays on its swatch as RGBA widens the editor's fields
+    // DROPPED: and back to HEX in the editor
+    // DROPPED: the editor's Background well is there
+    // DROPPED: the theme's Background has no Alpha in the editor
+    // DROPPED: the saved Custom keeps both alphas
+    // DROPPED: the red line of the saved Custom is on screen
+    // DROPPED: the applied red reads at 3:1 on the ground
+    // DROPPED: and the 30 percent text at 4.5:1
+    // DROPPED: the Custom card draws the text as the terminal does
+    // DROPPED: reopening Custom shows the 40 and 30 percent alphas
+    // DROPPED: Save changes keeps the palette's alphas
     // End idle, so the close is not held on the agent question.
     if let Some(t) = tabs_of(&mut app).first().and_then(|t| rect_of(&t["rect"])) {
         click_at(&mut app, centre(t));
@@ -1280,10 +1006,10 @@ pub fn opacity_alpha(ctx: &mut Ctx) -> Result<(), String> {
         ),
     );
     let theme = settled_pref(ctx, &app, "flare.term.theme");
-    // PT: run.mjs:6377 (Flare: no level is stored)
+    // PT: run.mjs:6377 (Flare: no level is stored, and no theme since 2026-12-21: Flare has no themes)
     ctx.ok(
-        theme.as_deref() == Some("dracula") && pref(&app, "flare.term.seeThrough").is_none(),
-        format!("the theme is imported and no see-through level is ({theme:?})"),
+        theme.is_none() && pref(&app, "flare.term.seeThrough").is_none(),
+        format!("neither the theme nor a see-through level is imported ({theme:?})"),
     );
     let picked = pref(&app, "flare.window.background");
     // PT: run.mjs:6379 (Flare: no Background is made from the old alpha)
@@ -1318,12 +1044,8 @@ pub fn opacity_alpha(ctx: &mut Ctx) -> Result<(), String> {
         "the Background picker has no Alpha",
     );
     escape_picker(ctx, &mut app);
-    let save = probe(&mut app, "picker.save", Value::Null);
-    // PT: run.mjs:6409 (Flare: nothing to save, the import changed nothing of the theme)
-    ctx.ok(
-        save["dirty"] == json!(false),
-        "the import leaves nothing to save",
-    );
+    // PT: run.mjs:6409
+    ctx.skip("DROPPED: the import leaves nothing to save: Flare has no Save changes (colours without themes, 2026-12-21)");
 
     // 2. A Custom saved at 80, left live at 60.
     let custom = r##"{"bg":"#1d1f21cc","fg":"#c5c8c6","cursor":"#f0c674","ansi":{},"acrylic":true,"opacity":80,"seeThrough":20}"##;
@@ -1334,32 +1056,27 @@ pub fn opacity_alpha(ctx: &mut Ctx) -> Result<(), String> {
         ("custom", custom),
     ];
     let mut app = relaunch_with(ctx, &mut app, &seed2, None)?;
-    let opaque = ctx.until(
-        "the Custom's own ground to paint solid",
-        10_000,
-        &mut || ground_now(&mut app) == "#1d1f21ff",
-    );
-    // PT: run.mjs:6436 (Flare: solid)
+    let solid = ctx.until("the ground to paint solid", 10_000, &mut || {
+        let g = ground_now(&mut app);
+        is_hex8(&g) && g.ends_with("ff")
+    });
+    // PT: run.mjs:6436 (Flare: solid; the Custom is not imported since 2026-12-21, Flare has no themes)
     ctx.ok(
-        opaque,
+        solid && ground_now(&mut app) != "#1d1f21ff",
         format!(
-            "a Custom saved see-through paints its own ground solid ({})",
+            "a Custom saved see-through is not worn and the window is solid ({})",
             ground_now(&mut app)
         ),
     );
-    let slot = custom_json(&app);
-    // PT: run.mjs:6438 (Flare: the glass fields are gone)
+    // PT: run.mjs:6438 (Flare: no Custom is kept at all)
     ctx.ok(
-        slot["bg"] == json!("#1d1f21")
-            && slot.get("seeThrough").is_none()
-            && slot.get("opacity").is_none()
-            && slot.get("acrylic").is_none(),
-        format!("its ground is opaque and it keeps no see-through ({slot})"),
+        pref(&app, "flare.term.custom").is_none() && pref(&app, "flare.term.theme").is_none(),
+        "and no Custom or theme is kept",
     );
     // PT: run.mjs:6448
     let live_gone = settled_pref(ctx, &app, "flare.window.background").is_none();
     ctx.ok(live_gone, "and the live 60 made no Background");
-    ctx.shot(&mut app, "custom");
+    ctx.shot(&mut app, "import-solid");
     // Prism Terminal's checks of its see-through slider have no twin: the window is solid (2026-11-28).
     // PT: run.mjs:6388
     ctx.skip("the slider reads 40: there is no See-through slider since 2026-11-28");

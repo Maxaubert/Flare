@@ -527,7 +527,7 @@ fn ground_spots(
 }
 
 /// PT: run.mjs:1082-1143. Dark is the default and the chrome paints the theme's ground; a light
-/// preset turns it light, and the strip follows.
+/// Background turns it light, and the strip follows.
 pub fn theme(ctx: &mut Ctx) -> Result<(), String> {
     let mut app = ctx.launch(Launch {
         renderer: Some("software"),
@@ -573,16 +573,19 @@ pub fn theme(ctx: &mut Ctx) -> Result<(), String> {
     // is drawn at its own size, so there is no strip under the last row to get wrong.
     app.close();
 
-    // The light half: a second launch with the light preset (picking a card is not probed yet).
+    // The light half: a second launch on the Paper (light) Background.
     let mut light = ctx.launch(Launch {
         renderer: Some("software"),
-        args: vec!["--theme".into(), "paper".into()],
+        args: vec!["--background".into(), "#f6f4ee".into()],
         tabs_along_the_top: true,
         ..Launch::default()
     })?;
     let _one = first_tab(ctx, &mut light);
     let g = probe(&mut light, "window.ground", Value::Null);
-    ctx.ok(g["light"] == true, "a light preset turns the chrome light");
+    ctx.ok(
+        g["light"] == true,
+        "a light Background turns the chrome light",
+    );
     let lum = g["luminance"].as_f64().unwrap_or(0.0);
     ctx.ok(
         lum > 0.4,
