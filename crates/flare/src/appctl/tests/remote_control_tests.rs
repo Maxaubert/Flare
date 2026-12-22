@@ -12,6 +12,7 @@ const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
 const RULE: &str = "────────────────────────────────────────";
 
 fn written(f: &Fx, cwd: &str) -> String {
+    f.drain_writes();
     String::from_utf8_lossy(&f.made_with(cwd)[0].written()).into_owned()
 }
 

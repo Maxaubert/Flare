@@ -1,5 +1,5 @@
-//! Settings C probes (Task 35): the colour popover, a colour menu's trigger, the theme editor, the switch
-//! question, the Save button, the window's paint and the working mark. Read-only: every answer is
+//! Settings C probes (Task 35): the colour popover, a colour menu's trigger, a section heading's action, the
+//! window's paint and the working mark. Read-only: every answer is
 //! read from the `SettingsBridge` global (which the controller writes), from the Slint theme or from
 //! the tab rows, and nothing here sets a property. Rectangles are css pixels in window-client
 //! coordinates, as `ui.rect` gives them. Nothing runs without --e2e, because `e2e_glue::install` is
@@ -41,7 +41,6 @@ const COLOUR_SLINT: &str = include_str!("../../ui/settings/colour.slint");
 pub fn register(r: &mut ProbeRegistry) {
     r.add("picker.state", picker_state);
     r.add("picker.row", picker_row);
-    r.add("picker.editor", picker_editor);
     r.add("picker.layers", picker_layers);
     r.add("picker.save", picker_save);
     r.add("ground.paint", ground_paint);
@@ -209,91 +208,6 @@ pub fn popover_parts(x: f64, y: f64, alpha_on: bool) -> Value {
     })
 }
 
-/// The theme editor's boxes in a window `win_w` by `win_h`, with `n` wells (two to a row, the first
-/// on its own); `any_wide` is true when a code field is in a long format. The wells' swatches, the
-/// Save and Cancel buttons (their widths are the words', so the width here is a lower bound).
-pub struct EditorGeo {
-    pub box_: Rect,
-    pub beside: bool,
-    pub swatches: Vec<Rect>,
-    pub save: Rect,
-    pub cancel: Rect,
-    pub card: Rect,
-}
-
-pub fn editor_geometry(win_w: f64, win_h: f64, k: f64, n: usize, any_wide: bool) -> EditorGeo {
-    let field_w = if any_wide { 214.0 } else { 118.0 };
-    let col_w = 86.0 + 8.0 + field_w;
-    let grid_w = 2.0 * col_w + 24.0;
-    let rows = n.div_ceil(2) as f64;
-    let grid_h = if rows > 0.0 {
-        rows * 24.0 + (rows - 1.0) * 6.0
-    } else {
-        0.0
-    };
-    let card_w = 196.0;
-    let card_h = 124.0 + 2.0 * hair(k);
-    let avail = win_w - 48.0;
-    let beside = avail - 40.0 >= grid_w + 24.0 + card_w;
-    let title_h = 20.0;
-    let inner_h = grid_h + if beside { 0.0 } else { 24.0 + card_h };
-    let content_w = if beside {
-        grid_w + 24.0 + card_w
-    } else {
-        grid_w.max(card_w)
-    };
-    let content_h = 20.0 + title_h + 12.0 + inner_h + 16.0 + 32.0 + 20.0;
-    let box_w = snap(avail.min(content_w + 40.0), k);
-    let box_h = snap(content_h.min(win_h * 0.85), k);
-    let box_x = snap((win_w - box_w) / 2.0, k);
-    let box_y = snap((win_h - box_h) / 2.0, k);
-    let grid_x = box_x + 20.0;
-    let grid_y = box_y + 20.0 + title_h + 12.0;
-    let swatches = (0..n)
-        .map(|j| {
-            let col = (j % 2) as f64;
-            let row = (j / 2) as f64;
-            let cell_x = snap(20.0 + col * (col_w + 24.0), k);
-            let cell_y = snap(20.0 + title_h + 12.0 + row * 30.0, k);
-            Rect {
-                x: box_x + cell_x + col_w - SWATCH_W,
-                y: box_y + cell_y,
-                w: SWATCH_W,
-                h: SWATCH_H,
-            }
-        })
-        .collect();
-    let button_y = grid_y + inner_h + 16.0;
-    EditorGeo {
-        box_: Rect {
-            x: box_x,
-            y: box_y,
-            w: box_w,
-            h: box_h,
-        },
-        beside,
-        swatches,
-        save: Rect {
-            x: grid_x,
-            y: button_y,
-            w: 100.0,
-            h: 32.0,
-        },
-        cancel: Rect {
-            x: grid_x + 108.0 + 8.0,
-            y: button_y,
-            w: 50.0,
-            h: 32.0,
-        },
-        card: Rect {
-            x: grid_x + if beside { grid_w + 24.0 } else { 0.0 },
-            y: grid_y + if beside { 0.0 } else { grid_h + 24.0 },
-            w: card_w,
-            h: card_h,
-        },
-    }
-}
-
 /// The text of `out property <string> <name>: "...";` in a Slint source, or None.
 pub fn slint_string(src: &str, name: &str) -> Option<String> {
     let key = format!("property <string> {name}:");
@@ -353,12 +267,6 @@ fn frame_of(ctx: &ProbeCtx) -> Frame {
     }
 }
 
-fn css_window(ctx: &ProbeCtx) -> (f64, f64) {
-    let s = ctx.app.window().size();
-    let k = f64::from(ctx.app.window().scale_factor());
-    (s.width as f64 / k, s.height as f64 / k)
-}
-
 /// The pane's visible height in css px (the view reports it).
 fn pane_h(ctx: &ProbeCtx) -> f64 {
     ctx.app.global::<SettingsBridge>().get_pane_h() as f64
@@ -396,8 +304,6 @@ fn picker_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         "now": hex8(b.get_picker_now()),
         "names": names_json(),
         "parts": if open { popover_parts(x, y, alpha_on) } else { Value::Null },
-        "editor_open": b.get_editor_open(),
-        "ask_open": b.get_ask_open(),
     }))
 }
 
@@ -462,13 +368,13 @@ fn picker_row(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
     Err(format!("picker.row: no row {id} on the page in front"))
 }
 
-/// `picker.save`: the first section heading that carries a Save button: its id, whether it is lit,
-/// its title and a point inside the button (the heading's right edge, in window css px).
+/// `picker.save`: the first section heading that carries an action (a Colours card's Reset all): its id, whether
+/// it is on, its words and a point inside it (the heading's right edge, in window css px).
 fn picker_save(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let b = ctx.app.global::<SettingsBridge>();
     let f = frame_of(ctx);
     for s in b.get_sections().iter() {
-        if !s.action_save {
+        if s.action_label.is_empty() {
             continue;
         }
         let panel = f.panel(s.panel_y as f64, s.panel_h as f64);
@@ -484,60 +390,17 @@ fn picker_save(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         };
         return Ok(json!({
             "section": s.id.to_string(),
-            "dirty": s.action_dirty,
-            "title": s.action_title.to_string(),
+            "dirty": s.action_on,
+            "title": s.action_label.to_string(),
             "point": point,
             "visible": in_pane(ctx, area),
         }));
     }
-    // The Appearance page keeps its Save changes as a row of the theme section, not a heading
-    // action: the same button settings.theme lists.
-    let t = super::settings_b::settings_theme(ctx, &Value::Null)?;
-    if let Some(s) = t["saves"].as_array().and_then(|a| a.first()) {
-        return Ok(s.clone());
-    }
-    Err("picker.save: no section on this page has a Save".into())
+    Err("picker.save: no section on this page has a heading action".into())
 }
 
-/// `picker.editor`: the theme editor: open or not, each well (key, label, the code shown, its colour,
-/// wide, open, the swatch's rectangle), the preview card's ground and ink, and the buttons.
-fn picker_editor(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
-    let b = ctx.app.global::<SettingsBridge>();
-    let (ww, wh) = css_window(ctx);
-    let k = f64::from(ctx.app.window().scale_factor());
-    let wells: Vec<_> = b.get_editor_wells().iter().collect();
-    let any_wide = wells.iter().any(|w| w.wide);
-    let geo = editor_geometry(ww, wh, k, wells.len(), any_wide);
-    let wells_json: Vec<Value> = wells
-        .iter()
-        .zip(&geo.swatches)
-        .map(|(w, sw)| {
-            json!({
-                "key": w.key.to_string(),
-                "label": w.label.to_string(),
-                "text": w.text.to_string(),
-                "colour": hex8(w.colour),
-                "wide": w.wide,
-                "open": w.open,
-                "swatch": sw.json(),
-            })
-        })
-        .collect();
-    let p = b.get_editor_preview();
-    Ok(json!({
-        "open": b.get_editor_open(),
-        "wells": wells_json,
-        "preview": { "bg": hex8(p.bg), "fg": hex8(p.fg), "id": p.id.to_string() },
-        "box": geo.box_.json(),
-        "beside": geo.beside,
-        "save": geo.save.json(),
-        "cancel": geo.cancel.json(),
-        "card": geo.card.json(),
-    }))
-}
-
-/// `picker.layers`: what is on top of the page: Command help, the update window and its chip, the
-/// editor, the question and the popover.
+/// `picker.layers`: what is on top of the page: Command help, the update window and its chip and the
+/// popover.
 fn picker_layers(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let a = ctx.app;
     let b = a.global::<SettingsBridge>();
@@ -551,8 +414,6 @@ fn picker_layers(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
             "w": a.get_update_chip_w(),
             "h": a.get_update_chip_h(),
         },
-        "editor_open": b.get_editor_open(),
-        "ask_open": b.get_ask_open(),
         "picker_open": b.get_picker_open(),
     }))
 }
@@ -672,43 +533,6 @@ mod tests {
         assert_eq!(s.w, 218.0);
         assert_eq!(row.right() - s.right(), 16.0);
         assert!(s.y >= row.y && s.bottom() <= row.bottom());
-    }
-
-    #[test]
-    fn the_editor_has_twenty_swatches_in_two_columns_and_the_buttons_under_them() {
-        for k in SCALES {
-            let g = editor_geometry(1600.0, 1000.0, k, 20, false);
-            assert!(
-                g.beside,
-                "the card sits beside the grid in a wide window at {k}"
-            );
-            assert_eq!(g.swatches.len(), 20);
-            // Two columns: even wells left, odd wells right; ten rows, 30 px apart.
-            assert!(g.swatches[1].x > g.swatches[0].x + 100.0);
-            assert!((g.swatches[2].y - g.swatches[0].y - 30.0).abs() <= 1.0);
-            assert!(
-                g.swatches
-                    .iter()
-                    .all(|s| s.right() <= g.box_.right() && s.y >= g.box_.y)
-            );
-            // The buttons are under the last row.
-            let last = g.swatches[19];
-            assert!(g.save.y > last.bottom(), "{k}");
-            assert!(g.cancel.x > g.save.x);
-            assert!(g.save.bottom() <= g.box_.bottom() + 1.0, "{k}");
-        }
-    }
-
-    #[test]
-    fn the_card_goes_under_the_grid_in_a_narrow_window_and_a_long_format_widens_the_columns() {
-        let narrow = editor_geometry(700.0, 1000.0, 1.0, 20, false);
-        assert!(!narrow.beside);
-        let short = editor_geometry(1600.0, 1000.0, 1.0, 20, false);
-        let long = editor_geometry(1600.0, 1000.0, 1.0, 20, true);
-        assert!(long.box_.w > short.box_.w);
-        assert!(
-            long.swatches[1].x - long.swatches[0].x > short.swatches[1].x - short.swatches[0].x
-        );
     }
 
     #[test]

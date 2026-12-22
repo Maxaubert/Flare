@@ -95,3 +95,6 @@ both, the blocks, the cursor and the inverse cell stay opaque, the tab rule and 
 designed. Over a saturated backdrop without acrylic, `paper` at 70 loses contrast on the red and yellow ink, as PT's own glass
 does; in the real window the acrylic layer sits under the ground (material.md). Expected, not a defect; worth a look
 by eye when the owner tries glass on a light theme.
+
+Since 2026-12-21 (regression rule 1810) Flare has no themes: the `theme-sample` scene, the `--theme` flag and
+`tools/theme-matrix` are gone, so these pictures are a record of M4 and can no longer be regenerated.

@@ -860,14 +860,14 @@ fn general_cell(
                 ctx.ok(there, format!("{label}: the {id} page is drawn"));
             }
         }
-        // A theme switch: the Theme menu pick, a frame at once and one settled.
+        // A Background switch: the Background menu pick, a frame at once and one settled.
         let appear = probe(&mut app, "settings.rail", json!({ "id": "appearance" }));
         if let Some((x, y)) = rect_c(&appear) {
             let _ = app.session.click(x, y);
             pause(300);
         }
-        for theme in ["tokyonight", "paper", "pt-default"] {
-            let picked = driver::pick_theme(ctx, &mut app, theme);
+        for theme in ["navy", "paper", "flare"] {
+            let picked = driver::pick_background(ctx, &mut app, theme);
             let p0 = named(&dir, &mut n, &format!("theme-{theme}-at-once"));
             let t0 = shot_to(&mut app, &p0);
             pause(450);

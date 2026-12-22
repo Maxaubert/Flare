@@ -279,7 +279,7 @@ mod tests {
     use crate::look::LookStore;
     use crate::new_tab::set_new_tab_folder;
     use crate::page::all_row_ids;
-    use crate::page::{DiagInfo, PageEnv, ThemeColours};
+    use crate::page::{DiagInfo, PageEnv};
     use crate::term_prefs::{save_shell_id, set_agent_keys};
 
     fn face_of_test(id: &str) -> String {
@@ -306,12 +306,6 @@ mod tests {
             diag_marked: false,
             nvidia: false,
             dictation_wired: false,
-            theme_colours: ThemeColours {
-                accent: String::new(),
-                background: String::new(),
-                secondary: String::new(),
-                surface: String::new(),
-            },
             agent_colours: [String::new(), String::new(), String::new()],
             face_of: face,
             mods: None,

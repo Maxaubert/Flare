@@ -2878,7 +2878,15 @@ mod flow {
         w.run(50);
         w.raw_drag(0, 0, 5, false, false);
         w.clip.set_text("picked by the program");
-        w.run(200);
+        // A look whose clipboard read ran past its 8 ms of real time sees nothing, and the next look (up to 1000 ms)
+        // finds the copy: every look gets its turn, with real time between for the read's worker.
+        for _ in 0..24 {
+            w.step(50);
+            if w.h.comp.get_copied_phase() == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(w.h.comp.get_copied_phase(), 1, "the copy is announced");
         // The clipboard did not change: no badge, however long the looks go on.
         let w = Wx::new(1.0);

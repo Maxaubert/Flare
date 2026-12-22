@@ -15,10 +15,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use flare_settings::actions::{self, AskAnswer, Ctx, Effect, Event, SaveFrom};
+use flare_settings::actions::{self, Ctx, Effect, Event};
 use flare_settings::app_icon::ShellRestart;
 use flare_settings::colour_format::{COLOUR_FORMAT_KEY, colour_format};
-use flare_settings::custom_theme::CUSTOM_KEY;
 use flare_settings::find::{IndexEnv, page_names, settings_index};
 use flare_settings::find_state::{
     FLASH_MS, FieldOut, FindState, FlashStep, FlashWatch, Key, ListOut, POLL_MS, centre_scroll,
@@ -35,32 +34,29 @@ use flare_settings::look::LookStore;
 use flare_settings::page::dictation::{GpuRow, ModelRow, ModelState, Vendor};
 use flare_settings::page::{
     BlockModel, Control, DiagInfo, DictationPage, PageEnv, PageModel, RowModel, SectionModel,
-    ThemeColours, build_page,
+    build_page,
 };
 use flare_settings::pages::{DEFAULT_PAGE, PAGES};
 use flare_settings::picker::{CodeField, Rect};
 use flare_settings::rows::all_rows;
 use flare_settings::verb::{DiagControlApi, ExplorerVerb, VerbState};
-use flare_settings::window_colours::{CUSTOM_COLOURS_KEY, EDGES_KEY};
+use flare_settings::window_colours::EDGES_KEY;
 use flare_tabs::keymap::KeyOs;
-use flare_theme::ansi::ANSI_KEYS;
 use flare_theme::colour::{ColourFormat, Rgba, parse_colour};
-use flare_theme::look::card_ansi;
-use flare_theme::resolve::resolve_custom_theme;
 use flare_win::eyedrop::PickResult;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::appctl::{Post, UiMsg};
 use crate::picker_ctl::{PickerCtl, PickerCtx, RowColour};
 use crate::{
-    AppWindow, BlockKind as SlintBlock, EditorWell, KeySheetRow, RailItem, SetButton, SetHit,
-    SetKind, SetOption, SetRow, SetSection, SettingsBridge, WallCard,
+    AppWindow, BlockKind as SlintBlock, KeySheetRow, RailItem, SetButton, SetHit, SetKind,
+    SetOption, SetRow, SetSection, SettingsBridge,
 };
 
 /// How long the Mark button says Marked.
 const MARKED_MS: u64 = 1200;
 /// The Select menu is never taller than this.
-/// 352 holds the Accent menu whole: Theme, ten names and Custom (theme menus, rule 1754).
+/// The colour menus (22 options) scroll inside it. The e2e driver counts with the same number (rule 1811).
 const MENU_MAX_H: f64 = 352.0;
 /// One option of the Select menu, and the menu's own padding top and bottom.
 const OPTION_H: f64 = 28.0;
@@ -145,7 +141,6 @@ pub struct SettingsDeps {
     pub clipboard: Rc<dyn Fn(&str)>,
     pub shell_list: Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>,
     pub face_of: Rc<dyn Fn(&str) -> String>,
-    pub theme_colours: Rc<dyn Fn() -> ThemeColours>,
     pub agent_colours: Rc<dyn Fn() -> [String; 3]>,
     pub post: Post,
     pub version: String,
@@ -196,17 +191,13 @@ pub struct SettingsCtl {
     sheet_shown: Option<flare_mods::hub::Shown>,
     /// The Flare hotkeys sheet is open (rule 1262).
     keys_open: bool,
-    pending_pick: RefCell<Option<String>>,
     /// The colour popover, the typed codes of the colour rows and the dropper.
     picker: PickerCtl,
     picker_timer: slint::Timer,
-    /// Typed codes of the theme editor's wells, by key.
-    well_drafts: HashMap<String, CodeField>,
     built: Option<Built>,
     frame: Option<(f64, f64)>,
     visible: bool,
     stale: bool,
-    ask_open: bool,
     select_row: String,
     /// Where the open Select menu's trigger sits: a colour menu's Custom opens the picker there (rule 1756).
     select_anchor: [f64; 4],
@@ -252,7 +243,6 @@ pub fn control_kind(c: &Control) -> SetKind {
         Control::Slider { .. } => SetKind::Slider,
         Control::Stepper { .. } => SetKind::Stepper,
         Control::Colour { .. } => SetKind::Colour,
-        Control::Save { .. } => SetKind::Save,
         Control::Key { .. } => SetKind::Key,
         Control::Mic { .. } => SetKind::Mic,
         Control::Text { .. } => SetKind::Text,
@@ -283,6 +273,23 @@ fn colour_of(s: &str) -> slint::Color {
 fn rgba_colour(c: &Rgba) -> slint::Color {
     let b = |v: f64| v.round().clamp(0.0, 255.0) as u8;
     slint::Color::from_argb_u8(b(c.a * 255.0), b(c.r), b(c.g), b(c.b))
+}
+
+/// The option `dir` (-1 or 1) from `value` in `opts` (rule 1804): `None` past either end or when `value` is not
+/// there. `skip_custom` steps over the Custom item of a window colour menu.
+fn step_option(
+    opts: &[flare_settings::page::Opt],
+    value: &str,
+    dir: i32,
+    skip_custom: bool,
+) -> Option<String> {
+    let usable: Vec<&flare_settings::page::Opt> = opts
+        .iter()
+        .filter(|o| !(skip_custom && o.id == "custom"))
+        .collect();
+    let at = usable.iter().position(|o| o.id == value)?;
+    let next = if dir < 0 { at.checked_sub(1)? } else { at + 1 };
+    usable.get(next).map(|o| o.id.clone())
 }
 
 fn options_of(opts: &[flare_settings::page::Opt]) -> ModelRc<SetOption> {
@@ -466,8 +473,8 @@ pub fn to_slint_row(r: &RowModel, y: f64, h: f64, ctx: &RowCtx<'_>) -> SetRow {
             };
             out.code = code.into();
             out.code_wide = ctx.format != ColourFormat::Hex;
-            // The menu's Theme item is the row's reset: no Reset link beside it.
-            out.reset = false;
+            // A changed row shows Reset beside its menu (rule 1807).
+            out.reset = r.reset;
         }
         Control::Colour { value, range, .. } => {
             out.colour = colour_of(value);
@@ -477,10 +484,6 @@ pub fn to_slint_row(r: &RowModel, y: f64, h: f64, ctx: &RowCtx<'_>) -> SetRow {
             };
             out.code = code.into();
             out.code_wide = ctx.format != ColourFormat::Hex;
-        }
-        Control::Save { dirty, title } => {
-            out.save_dirty = *dirty;
-            out.save_title = title.as_str().into();
         }
         Control::Text { value, placeholder } => {
             out.value = value.as_str().into();
@@ -667,6 +670,9 @@ pub fn to_slint_section(s: &SectionModel, l: &SectionLayout, ctx: &RowCtx<'_>) -
                     block_row("account-head", SlintBlock::AccountHead, y, rl.h)
                 }
                 BlockModel::Account(a) => to_slint_account(a, y, rl.h),
+                BlockModel::TermPreview => {
+                    block_row("term-preview", SlintBlock::TermPreview, y, rl.h)
+                }
             };
             if section_flash > 0.0 {
                 row.flash = section_flash;
@@ -679,9 +685,8 @@ pub fn to_slint_section(s: &SectionModel, l: &SectionLayout, ctx: &RowCtx<'_>) -
         id: s.id.into(),
         title: s.title.as_str().into(),
         tag: s.tag.clone().unwrap_or_default().into(),
-        action_save: action.is_some(),
-        action_dirty: action.is_some_and(|a| a.dirty),
-        action_title: action.map(|a| a.title.clone()).unwrap_or_default().into(),
+        action_label: action.map(|a| a.label.clone()).unwrap_or_default().into(),
+        action_on: action.is_some_and(|a| a.on),
         title_y: l.title_y as f32,
         panel_y: l.panel_y as f32,
         panel_h: l.panel_h as f32,
@@ -875,14 +880,6 @@ fn key_of(word: &str) -> Option<Key> {
     })
 }
 
-/// What a well of the theme editor shows for ANSI colour `i` when the draft has not set it: the colour the terminal
-/// draws for that slot (`chrome_apply::palette_of` fills it from pt-default, decision D10), never a stand-in grey
-/// (rule 1743).
-fn unset_ansi(drawn: &flare_theme::resolve::TermTheme, i: usize) -> String {
-    let c = crate::chrome_apply::palette_of(drawn).ansi[i];
-    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
-}
-
 /// Runs `f` on a named worker; a failure to start is logged and nothing is posted.
 fn spawn_worker(name: &str, f: impl FnOnce() + Send + 'static) {
     if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(f) {
@@ -984,15 +981,12 @@ impl SettingsCtl {
             sheet: None,
             sheet_shown: None,
             keys_open: false,
-            pending_pick: RefCell::new(None),
             picker: PickerCtl::default(),
             picker_timer: slint::Timer::default(),
-            well_drafts: HashMap::new(),
             built: None,
             frame: None,
             visible: false,
             stale: true,
-            ask_open: false,
             select_row: String::new(),
             select_anchor: [0.0; 4],
             row_menu: None,
@@ -1084,12 +1078,12 @@ impl SettingsCtl {
             keys.extend(r.keys.iter().copied());
         }
         keys.extend(HELP_KEYS);
-        keys.extend([CUSTOM_KEY, COLOUR_FORMAT_KEY, CUSTOM_COLOURS_KEY, EDGES_KEY]);
+        keys.extend([COLOUR_FORMAT_KEY, EDGES_KEY]);
         let mut subs: Vec<Subscription> = keys
             .into_iter()
             .map(|k| deps.prefs.on_change(k, notify.clone()))
             .collect();
-        // The look keys, the window colours and the editor's draft.
+        // The look keys and the window and terminal colours.
         subs.push(deps.look.on_look_change(notify));
         subs
     }
@@ -1137,11 +1131,12 @@ impl SettingsCtl {
             on_row_text,
             |c, id: SharedString, t: SharedString| c.row_text(&id, &t)
         );
-        on!(app, rc, on_row_reset, |c, id: SharedString| c.event(
-            Event::Reset {
-                row: id.to_string()
-            }
-        ));
+        on!(
+            app,
+            rc,
+            on_row_reset,
+            |c, id: SharedString, by_key: bool| c.reset_row(&id, by_key)
+        );
         on!(
             app,
             rc,
@@ -1162,6 +1157,8 @@ impl SettingsCtl {
         on!(app, rc, on_select_chosen, |c, id: SharedString| c
             .select_chosen(&id));
         on!(app, rc, on_select_dismissed, |c| c.close_select());
+        on!(app, rc, on_select_step, |c, id: SharedString, d: i32| c
+            .select_step(&id, d));
         on!(
             app,
             rc,
@@ -1177,19 +1174,13 @@ impl SettingsCtl {
                 c.close_select();
             }
         });
-        on!(app, rc, on_save_clicked, |c, id: SharedString| c
-            .save_clicked(&id));
         on!(
             app,
             rc,
-            on_editor_well_edited,
-            |c, k: SharedString, t: SharedString| c.well_edited(&k, &t)
+            on_section_action,
+            |c, id: SharedString, by_key: bool| c.reset_card(&id, by_key)
         );
-        on!(app, rc, on_editor_well_committed, |c, k: SharedString| c
-            .well_committed(&k));
-        on!(app, rc, on_editor_save, |c| c.event(Event::EditorSave));
-        on!(app, rc, on_editor_cancel, |c| c.event(Event::EditorCancel));
-        on!(app, rc, on_ask_answered, |c, n: i32| c.ask_answered(n));
+        on!(app, rc, on_preview_tab_chosen, |c, i: i32| c.preview_tab(i));
         on!(app, rc, on_dict_ask_answered, |c, n: i32| c
             .dict_ask_answered(n));
         on!(app, rc, on_notice_closed, |c| c.close_notice());
@@ -1216,21 +1207,8 @@ impl SettingsCtl {
             app,
             rc,
             on_colour_swatch,
-            |c, id: SharedString, x: f32, y: f32, w: f32, h: f32| c.picker_open(
-                &id,
-                false,
-                [x, y, w, h].map(f64::from)
-            )
-        );
-        on!(
-            app,
-            rc,
-            on_editor_well_swatch,
-            |c, k: SharedString, x: f32, y: f32, w: f32, h: f32| c.picker_open(
-                &k,
-                true,
-                [x, y, w, h].map(f64::from)
-            )
+            |c, id: SharedString, x: f32, y: f32, w: f32, h: f32| c
+                .picker_open(&id, [x, y, w, h].map(f64::from))
         );
         on!(app, rc, on_picker_sv, |c, x: f32, y: f32, k: bool| c
             .picker_do(|p, _| p.on_sv(f64::from(x), f64::from(y), k)));
@@ -1287,7 +1265,6 @@ impl SettingsCtl {
         self.close_sheet();
         self.close_keys();
         self.picker_do(|p, _| p.hide_for_tab_switch());
-        self.drop_pencil_wait();
         // The Add a machine dialog closes with the page (a check that runs still saves what answered).
         if let Some(m) = self.machines.as_mut() {
             m.cancel_form();
@@ -1316,7 +1293,6 @@ impl SettingsCtl {
         self.find.set_query("");
         self.finish_watch();
         self.flash = None;
-        self.ask_open = false;
         self.stale = true;
         self.close_sheet();
         self.close_keys();
@@ -1329,7 +1305,6 @@ impl SettingsCtl {
             b.set_scroll_y(0.0);
             b.set_select_open(false);
             b.set_picker_open(false);
-            b.set_ask_open(false);
         }
         if self.visible {
             self.rebuild();
@@ -1779,8 +1754,8 @@ impl SettingsCtl {
         self.page
     }
 
-    /// Escape reaches here only when no Slint control took it: closes one overlay (ask, editor,
-    /// picker, select, in that order), else false (the host's).
+    /// Escape reaches here only when no Slint control took it: closes one overlay (picker, select, in that
+    /// order), else false (the host's).
     pub fn escape(&mut self) -> bool {
         let Some(app) = self.weak.upgrade() else {
             return false;
@@ -1800,18 +1775,6 @@ impl SettingsCtl {
         }
         if crate::dictation_ctl::page_snap().ask.is_some() {
             self.dict_ask_answered(0);
-            return true;
-        }
-        if self.ask_open {
-            self.event(Event::Ask {
-                answer: AskAnswer::Cancel,
-            });
-            self.ask_open = false;
-            b.set_ask_open(false);
-            return true;
-        }
-        if self.deps.look.draft().is_some() {
-            self.event(Event::EditorCancel);
             return true;
         }
         if self.picker.is_open() {
@@ -1921,7 +1884,6 @@ impl SettingsCtl {
             // The GPU card is offered only where it can work: the pack is NVIDIA's (answered once per process).
             nvidia: self.page == "dictation" && flare_dictation::gpu::has_nvidia(),
             dictation_wired: crate::dictation_ctl::wired(),
-            theme_colours: (self.deps.theme_colours)(),
             agent_colours: (self.deps.agent_colours)(),
             face_of: &*self.deps.face_of,
             mods: mods_info.as_ref(),
@@ -2049,7 +2011,7 @@ impl SettingsCtl {
                 y: (if p.end { end_y } else { rl.items[i].0 }) as f32,
             })
             .collect();
-        b.set_rail(ModelRc::new(VecModel::from(rail)));
+        crate::settings_models::put_rail(&b, rail);
         b.set_narrow(rl.narrow);
         b.set_page_title(page_label.into());
 
@@ -2116,10 +2078,10 @@ impl SettingsCtl {
             .zip(&built.layout.sections)
             .map(|(s, l)| to_slint_section(s, l, &ctx))
             .collect();
-        b.set_sections(ModelRc::new(VecModel::from(sections)));
+        crate::settings_models::put_sections(&b, sections);
+        self.push_preview(app);
 
         // The overlays.
-        b.set_ask_open(self.ask_open);
         b.set_dict_ask_open(crate::dictation_ctl::page_snap().ask.is_some());
         b.set_dict_ask_text(flare_dictation::catalog::LIMITED_LANGUAGES_TEXT.into());
         self.push_machine_add(app);
@@ -2127,7 +2089,6 @@ impl SettingsCtl {
         self.push_pair_code(app);
         b.set_notice_open(self.notice.is_some());
         b.set_notice_text(self.notice.as_deref().unwrap_or_default().into());
-        self.push_editor(app, format);
     }
 
     /// The sharing dialog into the bridge (rules 1254 and 1255): open while the switch asks something, drawn only over
@@ -2176,88 +2137,6 @@ impl SettingsCtl {
                     .to_string()
             })
             .unwrap_or_default()
-    }
-
-    /// The theme editor: the draft as twenty wells and the preview card.
-    fn push_editor(&self, app: &AppWindow, format: ColourFormat) {
-        let b = app.global::<SettingsBridge>();
-        let Some(draft) = self.deps.look.draft() else {
-            b.set_editor_open(false);
-            b.set_editor_wells(ModelRc::new(VecModel::from(Vec::<EditorWell>::new())));
-            return;
-        };
-        let drawn = resolve_custom_theme(&draft, None);
-        let mut entries: Vec<(String, String, String, f64)> = vec![
-            ("bg".into(), "Background".into(), draft.bg.clone(), 1.0),
-            ("fg".into(), "Foreground".into(), draft.fg.clone(), 1.0),
-            ("cursor".into(), "Cursor".into(), draft.cursor.clone(), 1.0),
-            (
-                "selection".into(),
-                "Selection".into(),
-                draft
-                    .selection
-                    .clone()
-                    .unwrap_or_else(|| drawn.selection_background.clone()),
-                254.0 / 255.0,
-            ),
-        ];
-        for (i, k) in ANSI_KEYS.iter().enumerate() {
-            entries.push((
-                (*k).to_string(),
-                (*k).to_string(),
-                draft.ansi[i]
-                    .clone()
-                    .unwrap_or_else(|| unset_ansi(&drawn, i)),
-                1.0,
-            ));
-        }
-        let wells: Vec<EditorWell> = entries
-            .into_iter()
-            .map(|(key, label, value, alpha_max)| {
-                let range = Self::well_info(&self.deps.look, &key).map_or(
-                    flare_theme::colour_contrast::AlphaRange {
-                        alpha: true,
-                        alpha_min: 0.0,
-                        alpha_max,
-                    },
-                    |i| i.range,
-                );
-                let text = match self.well_drafts.get(&key) {
-                    Some(f) => f.shown(&value, &range, format),
-                    None => CodeField::default().shown(&value, &range, format),
-                };
-                EditorWell {
-                    colour: colour_of(&value),
-                    text: text.into(),
-                    wide: format != ColourFormat::Hex,
-                    open: self.picker.is_open_for(&key, true),
-                    label: label.into(),
-                    key: key.into(),
-                }
-            })
-            .collect();
-        let ca = card_ansi(&drawn);
-        let preview = WallCard {
-            id: "custom-preview".into(),
-            name: "Custom".into(),
-            on: true,
-            edit: false,
-            edit_name: "".into(),
-            bg: colour_of(&drawn.background),
-            fg: colour_of(&drawn.foreground),
-            cursor: colour_of(&drawn.cursor),
-            green: colour_of(&ca.green),
-            yellow: colour_of(&ca.yellow),
-            blue: colour_of(&ca.blue),
-            cyan: colour_of(&ca.cyan),
-            red: colour_of(&ca.red),
-            x: 0.0,
-            y: 0.0,
-            w: 0.0,
-        };
-        b.set_editor_wells(ModelRc::new(VecModel::from(wells)));
-        b.set_editor_preview(preview);
-        b.set_editor_open(true);
     }
 
     // ---- events ---------------------------------------------------------------------------------------
@@ -2372,7 +2251,6 @@ impl SettingsCtl {
                 prefs: &self.deps.prefs,
                 look: &self.deps.look,
                 diag: &*self.deps.diag,
-                pending_pick: &self.pending_pick,
             };
             actions::apply(&ctx, ev)
         };
@@ -2381,14 +2259,39 @@ impl SettingsCtl {
         }
     }
 
+    /// A row's Reset. Pressed by key, the link goes away with the pick, so the page is drawn again now and the keys
+    /// go to the row's own control (rule 1807).
+    fn reset_row(&mut self, row: &str, by_key: bool) {
+        self.event(Event::Reset {
+            row: row.to_string(),
+        });
+        if by_key {
+            self.focus_after_reset(row);
+        }
+    }
+
+    /// A Colours card's Reset all. Pressed by key, the link goes faint and takes no keys, so the page is drawn again
+    /// now and the keys go to the card's first row (rule 1807).
+    fn reset_card(&mut self, card: &str, by_key: bool) {
+        self.event(Event::ResetAll {
+            card: card.to_string(),
+        });
+        if by_key && let Some(first) = flare_settings::page::appearance::card_rows(card).next() {
+            self.focus_after_reset(first.id);
+        }
+    }
+
+    /// Draws the page again at once (so the coalesced change that follows draws nothing new) and hands the keys to
+    /// `row`'s control: the row takes them when it is made, or at once if it is already there.
+    fn focus_after_reset(&mut self, row: &str) {
+        self.rebuild();
+        if let Some(app) = self.weak.upgrade() {
+            app.global::<SettingsBridge>().set_focus_id(row.into());
+        }
+    }
+
     fn effect(&mut self, e: Effect) {
         match e {
-            Effect::AskThemeSwitch { .. } => {
-                self.ask_open = true;
-                if let Some(app) = self.weak.upgrade() {
-                    app.global::<SettingsBridge>().set_ask_open(true);
-                }
-            }
             Effect::PickFolder => {
                 let post = Arc::clone(&self.deps.post);
                 (self.deps.pick_folder)(
@@ -2425,7 +2328,7 @@ impl SettingsCtl {
             // Custom in a window colour menu (rule 1756): the full picker under the menu's trigger.
             Effect::OpenColourPicker { row } => {
                 let anchor = self.select_anchor;
-                self.picker_open(&row, false, anchor);
+                self.picker_open(&row, anchor);
             }
         }
     }
@@ -2474,16 +2377,6 @@ impl SettingsCtl {
             && self.accounts_button(row, button)
         {
             return;
-        }
-        // Edit all colours opens the theme editor: the keys come back to this button when it closes (rule 1763).
-        use flare_settings::page::appearance::{EDIT_BUTTON, EDIT_ROW};
-        if row == EDIT_ROW
-            && button == EDIT_BUTTON
-            && let Some(app) = self.weak.upgrade()
-        {
-            let b = app.global::<SettingsBridge>();
-            b.set_pencil_id(row.into());
-            b.set_pencil_pending(false);
         }
         if row == flare_settings::page::machines::ADD_ROW {
             self.machines_button(button);
@@ -2730,14 +2623,24 @@ impl SettingsCtl {
         true
     }
 
-    fn save_clicked(&mut self, id: &str) {
-        // The theme section's heading holds its Save changes since the theme row became a menu (rule 1751).
-        let from = if id == "term-theme" || id == "theme" {
-            SaveFrom::Theme
-        } else {
-            SaveFrom::MarkColours
+    /// A tab of the terminal preview (rule 1808): only the sample changes, never the preview's size.
+    fn preview_tab(&mut self, i: i32) {
+        let Some(app) = self.weak.upgrade() else {
+            return;
         };
-        self.event(Event::SaveChanges { from });
+        let tab = crate::term_preview::Tab::from_index(i);
+        app.global::<SettingsBridge>().set_preview_tab(tab.index());
+        self.push_preview(&app);
+    }
+
+    /// The terminal preview's sample in the terminal colours in force (rule 1808).
+    fn push_preview(&self, app: &AppWindow) {
+        let b = app.global::<SettingsBridge>();
+        let look = self.deps.look.look();
+        let tab = crate::term_preview::Tab::from_index(b.get_preview_tab());
+        b.set_preview_ground(colour_of(&look.term.background));
+        b.set_preview_ink(colour_of(&look.term.foreground));
+        b.set_preview_lines(crate::term_preview::lines_model(tab, &look));
     }
 
     /// The Dictation page's one-line question: 0 Cancel, 1 Download.
@@ -2747,32 +2650,10 @@ impl SettingsCtl {
         }
     }
 
-    fn ask_answered(&mut self, n: i32) {
-        let answer = match n {
-            1 => AskAnswer::Discard,
-            2 => AskAnswer::SaveAsCustom,
-            _ => AskAnswer::Cancel,
-        };
-        self.ask_open = false;
-        if let Some(app) = self.weak.upgrade() {
-            app.global::<SettingsBridge>().set_ask_open(false);
-        }
-        self.event(Event::Ask { answer });
-        self.rebuild();
-    }
-
     // ---- colour codes, the popover and the dropper (PickerCtl owns the session) ------------------------
 
-    /// What the colour row (or editor well) `id` holds now.
-    fn colour_info(
-        built: Option<&Built>,
-        look: &LookStore,
-        id: &str,
-        in_editor: bool,
-    ) -> Option<RowColour> {
-        if in_editor {
-            return Self::well_info(look, id);
-        }
+    /// What the colour row `id` holds now.
+    fn colour_info(built: Option<&Built>, id: &str) -> Option<RowColour> {
         let row = flare_settings::page::row_of(&built?.model, id)?;
         match &row.control {
             Control::Colour {
@@ -2798,65 +2679,6 @@ impl SettingsCtl {
         }
     }
 
-    /// A well of the theme editor: its colour in force and what the draft stores.
-    fn well_info(look: &LookStore, key: &str) -> Option<RowColour> {
-        let draft = look.draft()?;
-        let drawn = resolve_custom_theme(&draft, None);
-        let (label, value, stored, alpha_max) = match key {
-            "bg" => (
-                "Background".to_string(),
-                draft.bg.clone(),
-                Some(draft.bg.clone()),
-                1.0,
-            ),
-            "fg" => (
-                "Foreground".to_string(),
-                draft.fg.clone(),
-                Some(draft.fg.clone()),
-                1.0,
-            ),
-            "cursor" => (
-                "Cursor".to_string(),
-                draft.cursor.clone(),
-                Some(draft.cursor.clone()),
-                1.0,
-            ),
-            "selection" => (
-                "Selection".to_string(),
-                draft
-                    .selection
-                    .clone()
-                    .unwrap_or_else(|| drawn.selection_background.clone()),
-                draft.selection.clone(),
-                254.0 / 255.0,
-            ),
-            k => {
-                let i = ANSI_KEYS.iter().position(|a| *a == k)?;
-                (
-                    k.to_string(),
-                    draft.ansi[i]
-                        .clone()
-                        .unwrap_or_else(|| unset_ansi(&drawn, i)),
-                    draft.ansi[i].clone(),
-                    1.0,
-                )
-            }
-        };
-        Some(RowColour {
-            label,
-            value,
-            stored,
-            // The theme's Background is a colour only (owner, 2026-10-13: a colour never makes the window
-            // see-through; the window is solid), so its popover has no Alpha bar.
-            range: flare_theme::colour_contrast::AlphaRange {
-                alpha: key != "bg",
-                alpha_min: 0.0,
-                alpha_max,
-            },
-            alpha_disabled: key == "bg",
-        })
-    }
-
     /// Runs `f` against the picker with its world, applies the events it produced, redraws the
     /// popover and keeps the 16 ms frame timer running only while a write is queued.
     fn picker_do<R>(&mut self, f: impl FnOnce(&mut PickerCtl, &PickerCtx) -> R) -> Option<R> {
@@ -2868,9 +2690,7 @@ impl SettingsCtl {
             f64::from(size.height) / scale,
         );
         let built = &self.built;
-        let look = &self.deps.look;
-        let lookup =
-            |id: &str, in_editor: bool| Self::colour_info(built.as_ref(), look, id, in_editor);
+        let lookup = |id: &str| Self::colour_info(built.as_ref(), id);
         let ctx = PickerCtx {
             prefs: &self.deps.prefs,
             window,
@@ -2884,13 +2704,8 @@ impl SettingsCtl {
             post: &self.deps.post,
         };
         let r = f(&mut self.picker, &ctx);
-        let events = self.picker.take_events();
-        let editor = events.iter().any(|e| matches!(e, Event::EditorSet { .. }));
-        for e in events {
+        for e in self.picker.take_events() {
             self.event(e);
-        }
-        if editor {
-            self.rebuild();
         }
         self.push_picker(&app);
         self.picker_frames();
@@ -2919,7 +2734,7 @@ impl SettingsCtl {
         );
     }
 
-    fn picker_open(&mut self, id: &str, in_editor: bool, anchor: [f64; 4]) {
+    fn picker_open(&mut self, id: &str, anchor: [f64; 4]) {
         let rect = Rect {
             x: anchor[0],
             y: anchor[1],
@@ -2930,27 +2745,15 @@ impl SettingsCtl {
         if let Some(app) = self.weak.upgrade()
             && app.global::<crate::PickerOpening>().get_reanchor()
         {
-            self.picker_do(|p, ctx| p.reanchor(id, in_editor, rect, ctx));
+            self.picker_do(|p, ctx| p.reanchor(id, rect, ctx));
             return;
         }
         self.close_select();
         self.close_row_menu();
-        // The keys are the popover's now: the pencil stops waiting for them (rule 1195).
-        self.drop_pencil_wait();
-        self.picker_do(|p, ctx| p.open(id, in_editor, rect, ctx));
+        self.picker_do(|p, ctx| p.open(id, rect, ctx));
     }
 
-    /// The button that opened the theme editor (Edit all colours) asks for the keys for 600 ms after the editor
-    /// closes (`pencil-pending`, app.slint), and a button made in that time takes them from its `init` (rule 1763).
-    /// A picker opened or a tab switch in that time ends the wait, or the page the return rebuilds took the keys
-    /// from the picker that came back with it, and the popover shut on `focus-left` (rule 1195).
-    fn drop_pencil_wait(&self) {
-        if let Some(app) = self.weak.upgrade() {
-            app.global::<SettingsBridge>().set_pencil_pending(false);
-        }
-    }
-
-    /// The popover's properties on the bridge, and the editor wells' open marks.
+    /// The popover's properties on the bridge.
     fn push_picker(&self, app: &AppWindow) {
         let b = app.global::<SettingsBridge>();
         let Some(v) = self.picker.view(&self.deps.prefs) else {
@@ -2994,33 +2797,6 @@ impl SettingsCtl {
         if self.picker.field_escape(id) {
             self.rebuild();
         }
-    }
-
-    fn well_edited(&mut self, key: &str, text: &str) {
-        self.well_drafts
-            .entry(key.to_string())
-            .or_default()
-            .edit(text);
-    }
-
-    fn well_committed(&mut self, key: &str) {
-        // The same value and alpha range as the popover's: the Background takes no alpha, the
-        // Selection stops at 254/255, and an unset Selection is compared with the colour drawn.
-        let Some(info) = Self::well_info(&self.deps.look, key) else {
-            return;
-        };
-        let (value, range) = (info.value, info.range);
-        let stored = self
-            .well_drafts
-            .remove(key)
-            .and_then(|mut f| f.commit(&value, &range));
-        if let Some(stored) = stored {
-            self.event(Event::EditorSet {
-                key: key.to_string(),
-                value: Some(stored),
-            });
-        }
-        self.rebuild();
     }
 
     // ---- the Select menu -------------------------------------------------------------------------------
@@ -3094,9 +2870,45 @@ impl SettingsCtl {
         }
         if !row.is_empty() {
             self.event(Event::Choose {
-                row,
+                row: row.clone(),
                 option: id.to_string(),
             });
+            self.keys_back_to(&row);
+        }
+    }
+
+    /// Up or Down (`dir` -1 or 1) on a closed select (rule 1804): the option before or after the pick is chosen,
+    /// as a pick in its menu would be. Nothing past either end, and a window colour menu steps over Custom (it opens
+    /// the full picker).
+    fn select_step(&mut self, row: &str, dir: i32) {
+        let Some(next) = self.built.as_ref().and_then(|built| {
+            let r = flare_settings::page::row_of(&built.model, row)?;
+            let (value, options, custom) = match &r.control {
+                Control::Select { value, options } | Control::Mic { value, options, .. } => {
+                    (value, options, false)
+                }
+                Control::ColourMenu { pick, options, .. } => (pick, options, true),
+                _ => return None,
+            };
+            step_option(options, value, dir, custom)
+        }) else {
+            return;
+        };
+        self.event(Event::Choose {
+            row: row.to_string(),
+            option: next,
+        });
+        self.keys_back_to(row);
+    }
+
+    /// The row a pick or a step rebuilt takes the keys back, so Up and Down go on from it (rule 1804). Not while
+    /// the pick opened the colour picker, which has the keys itself.
+    fn keys_back_to(&mut self, row: &str) {
+        if let Some(app) = self.weak.upgrade() {
+            let b = app.global::<SettingsBridge>();
+            if !b.get_picker_open() {
+                b.set_keys_row(row.into());
+            }
         }
     }
 
@@ -3358,21 +3170,14 @@ pub fn agent_colours_in_force(prefs: &PrefStore) -> [String; 3] {
     use flare_settings::look::AgentColourState;
     use flare_theme::agent_colours::theme_agent_colours;
     use flare_theme::look::apply_look;
-    use flare_theme::resolve::preset_accent;
     let look = LookStore::new(prefs.clone());
     let snap = look.input_snapshot();
     let applied = apply_look(&snap.as_input());
-    let accent = preset_accent(
-        &applied.theme_id,
-        &applied.theme_id,
-        snap.custom.as_ref(),
-        snap.draft.as_ref(),
-    );
     let themed = theme_agent_colours(
         &applied.term,
-        accent.as_deref(),
-        snap.background.as_deref(),
-        snap.accent.as_deref(),
+        flare_theme::look::base_accent(),
+        snap.overrides.background.as_deref(),
+        snap.overrides.accent.as_deref(),
     );
     let pick = |state: AgentColourState, themed: &str| {
         let chosen = look.agent_colour_choice(state);
@@ -3402,33 +3207,6 @@ mod tests {
     use std::cell::Cell;
     use std::collections::{BTreeSet, VecDeque};
     use std::sync::Mutex;
-
-    /// Rule 1743: an ANSI slot the draft never set shows the colour the terminal draws for it (pt-default's,
-    /// through `palette_of`), and stays unset; a set slot shows itself.
-    #[test]
-    fn an_unset_ansi_well_shows_the_colour_the_terminal_draws() {
-        let look = LookStore::new(flare_settings::kv::PrefStore::memory());
-        let mut ansi: flare_theme::ansi::PartialAnsi = Default::default();
-        ansi[2] = Some("#00aa00".to_string());
-        let draft = flare_theme::resolve::CustomPalette {
-            bg: "#101010".to_string(),
-            fg: "#e0e0e0".to_string(),
-            cursor: "#ffcc00".to_string(),
-            selection: None,
-            ansi,
-            accent: None,
-        };
-        look.set_draft(Some(draft.clone()));
-        let drawn = crate::chrome_apply::palette_of(&resolve_custom_theme(&draft, None)).ansi[1];
-        let red = SettingsCtl::well_info(&look, ANSI_KEYS[1]).expect("the red well");
-        assert_eq!(
-            red.value,
-            format!("#{:02x}{:02x}{:02x}", drawn.r, drawn.g, drawn.b)
-        );
-        assert_eq!(red.stored, None, "it stays unset");
-        let green = SettingsCtl::well_info(&look, ANSI_KEYS[2]).expect("the green well");
-        assert_eq!(green.stored.as_deref(), Some("#00aa00"));
-    }
 
     /// A store that remembers every key written to it.
     struct RecBackend {
@@ -3524,12 +3302,6 @@ mod tests {
             clipboard: Rc::new(|_: &str| {}),
             shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
             face_of: Rc::new(|_: &str| String::new()),
-            theme_colours: Rc::new(|| ThemeColours {
-                accent: "#fe8f34".into(),
-                background: "#101010".into(),
-                secondary: "#181818".into(),
-                surface: "#181818".into(),
-            }),
             agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
             post,
             version: "1.2.3".to_string(),
@@ -3701,13 +3473,6 @@ mod tests {
                 },
                 SetKind::Colour,
             ),
-            (
-                Control::Save {
-                    dirty: true,
-                    title: "Save changes".into(),
-                },
-                SetKind::Save,
-            ),
         ];
         for (control, kind) in cases {
             let row = to_slint_row(&model_row(control.clone()), 58.0, 58.0, &ctx);
@@ -3765,17 +3530,6 @@ mod tests {
         assert_eq!(r.code, "#fe8f34");
         assert_eq!(r.colour, slint::Color::from_rgb_u8(0xfe, 0x8f, 0x34));
         assert!(!r.code_wide);
-        let r = to_slint_row(
-            &model_row(Control::Save {
-                dirty: true,
-                title: "Save changes".into(),
-            }),
-            0.0,
-            58.0,
-            &ctx,
-        );
-        assert!(r.save_dirty);
-        assert_eq!(r.save_title, "Save changes");
     }
 
     #[test]
@@ -3864,37 +3618,6 @@ mod tests {
         f.page("terminal");
         f.b().invoke_row_switch("agent-guard".into(), false);
         assert_eq!(f.prefs.get("flare.window.agentGuard").as_deref(), Some("0"));
-    }
-
-    #[test]
-    fn a_theme_pick_while_dirty_opens_the_question_and_cancel_changes_nothing() {
-        let f = fx();
-        // An unsaved mark colour asks; a window colour pick alone would not (rule 1775).
-        ACCENT.set(&f.prefs, Some("#112233"));
-        f.look
-            .set_agent_colour(flare_settings::look::AgentColourState::Working, "#123456");
-        let before = f.look.theme_id();
-        let target = flare_theme::listed::LISTED_THEMES
-            .iter()
-            .map(|id| id.to_string())
-            .find(|id| *id != before)
-            .unwrap();
-        let pick = |id: &str| {
-            f.b()
-                .invoke_select_open_request("term-theme".into(), 600.0, 200.0, 200.0, 32.0);
-            f.b().invoke_select_chosen(id.into());
-        };
-        pick(&target);
-        assert!(f.b().get_ask_open(), "the question opens");
-        assert_eq!(f.look.theme_id(), before, "nothing changed yet");
-        f.b().invoke_ask_answered(0);
-        assert!(!f.b().get_ask_open());
-        assert_eq!(f.look.theme_id(), before, "Cancel changes nothing");
-        // Discard lands the pick, and the window colour pick stays.
-        pick(&target);
-        f.b().invoke_ask_answered(1);
-        assert_eq!(f.look.theme_id(), target);
-        assert_eq!(ACCENT.get(&f.prefs).as_deref(), Some("#112233"));
     }
 
     #[test]
@@ -4173,22 +3896,11 @@ mod tests {
     fn escape_closes_overlays_in_order() {
         let f = fx();
         let b = f.b();
-        // Everything open at once.
-        f.ctl.borrow_mut().ask_open = true;
-        b.set_ask_open(true);
-        let id = f.look.theme_id();
-        f.ctl.borrow_mut().event(Event::WallEdit { id });
+        // Both open at once.
         b.invoke_colour_swatch("window-accent".into(), 300.0, 100.0, 36.0, 24.0);
         assert!(b.get_picker_open());
         b.set_select_open(true);
-        assert!(f.ctl.borrow_mut().escape(), "the question first");
-        assert!(!b.get_ask_open());
-        let drafted = |f: &Fx| f.ctl.borrow().deps.look.draft().is_some();
-        assert!(drafted(&f), "the editor is still open");
-        assert!(f.ctl.borrow_mut().escape(), "then the editor");
-        assert!(!drafted(&f));
-        assert!(b.get_picker_open());
-        assert!(f.ctl.borrow_mut().escape(), "then the picker");
+        assert!(f.ctl.borrow_mut().escape(), "the picker first");
         assert!(!b.get_picker_open());
         assert!(b.get_select_open());
         assert!(f.ctl.borrow_mut().escape(), "then the select");
@@ -4202,54 +3914,13 @@ mod tests {
         let b = f.b();
         b.invoke_colour_swatch("window-accent".into(), 300.0, 100.0, 36.0, 24.0);
         assert!(b.get_picker_open());
-        assert_eq!(b.get_picker_label().as_str(), "Accent colour");
+        assert_eq!(b.get_picker_label().as_str(), "Accent");
         b.invoke_picker_hue_moved(0.7, false);
         f.ctl.borrow_mut().picker_do(|p, _| p.frame());
         assert!(ACCENT.get(&f.prefs).is_some(), "the drag was written");
         b.invoke_picker_escape();
         assert!(!b.get_picker_open());
         assert_eq!(ACCENT.get(&f.prefs), None, "back to following the theme");
-    }
-
-    #[test]
-    fn a_typed_code_follows_the_popovers_alpha_rules() {
-        let f = fx();
-        let id = f.look.theme_id();
-        f.ctl.borrow_mut().event(Event::WallEdit { id });
-        let draft = || f.ctl.borrow().deps.look.draft().expect("an open draft");
-        // Background takes no alpha: a half-clear code does not make the draft see-through.
-        f.ctl.borrow_mut().well_edited("bg", "#ff000080");
-        f.ctl.borrow_mut().well_committed("bg");
-        let bg = draft().bg;
-        assert!(
-            bg.eq_ignore_ascii_case("#ff0000") || bg.eq_ignore_ascii_case("#ff0000ff"),
-            "background kept alpha: {bg}"
-        );
-        // Selection stops at 254/255.
-        f.ctl.borrow_mut().well_edited("selection", "#ffffffff");
-        f.ctl.borrow_mut().well_committed("selection");
-        let sel = draft().selection.expect("a stored selection");
-        assert!(
-            sel.to_lowercase().ends_with("fe"),
-            "selection alpha above the cap: {sel}"
-        );
-    }
-
-    #[test]
-    fn retyping_the_drawn_selection_does_not_pin_it() {
-        let f = fx();
-        let id = f.look.theme_id();
-        f.ctl.borrow_mut().event(Event::WallEdit { id });
-        let info = SettingsCtl::well_info(&f.look, "selection").expect("a well");
-        if f.look.draft().unwrap().selection.is_some() {
-            return; // this theme pins a selection already: nothing to follow
-        }
-        f.ctl.borrow_mut().well_edited("selection", &info.value);
-        f.ctl.borrow_mut().well_committed("selection");
-        assert!(
-            f.look.draft().unwrap().selection.is_none(),
-            "the shown colour was retyped: it still follows the theme"
-        );
     }
 
     #[test]
@@ -4320,9 +3991,15 @@ mod tests {
                         f.b()
                             .invoke_colour_edited(id.as_str().into(), "#336699".into());
                         f.b().invoke_colour_committed(id.as_str().into());
-                        f.b().invoke_row_reset(id.as_str().into());
+                        f.b().invoke_row_reset(id.as_str().into(), false);
                     }
                     SetKind::Save => f.b().invoke_save_clicked(id.as_str().into()),
+                    SetKind::ColourMenu => {
+                        for o in r.options.iter().filter(|o| o.id != "custom") {
+                            f.b().invoke_row_choose(id.as_str().into(), o.id.clone());
+                        }
+                        f.b().invoke_row_reset(id.as_str().into(), false);
+                    }
                     _ => {}
                 }
                 for b in r.buttons.iter() {
@@ -4330,15 +4007,14 @@ mod tests {
                 }
             }
             for s in f.sections() {
-                if s.action_save {
-                    f.b().invoke_save_clicked(s.id.clone());
+                if !s.action_label.is_empty() {
+                    f.b().invoke_section_action(s.id.clone(), false);
                 }
             }
         }
         let allowed: BTreeSet<String> = all_rows()
             .flat_map(|r| r.keys.iter().map(|k| (*k).to_string()))
             .chain(HELP_KEYS.iter().map(|k| (*k).to_string()))
-            .chain([CUSTOM_KEY.to_string(), CUSTOM_COLOURS_KEY.to_string()])
             .collect();
         let written = f.written.keys.lock().unwrap().clone();
         let stray: Vec<&String> = written.iter().filter(|k| !allowed.contains(*k)).collect();
@@ -4697,59 +4373,112 @@ mod tests {
 
     // ---- the theme menus (rules 1750 to 1756) ------------------------------------------------------
 
-    /// Rule 1751: the Theme menu opens with the eight themes, each with its dot, Flare picked.
+    /// Rule 1804: Up and Down on a closed colour menu step through Flare and the named colours, never onto Custom,
+    /// and stop at either end; the row the rebuild drew takes the keys back, after a step and after a pick in the menu.
     #[test]
-    fn the_theme_menu_opens_with_the_eight_themes() {
+    fn up_and_down_on_a_closed_select_step_through_its_options() {
         let f = fx();
-        let row = f.row("term-theme").expect("the theme row");
-        assert_eq!(row.kind, SetKind::Select);
-        assert_eq!(row.value, "pt-default");
+        let id = "window-background";
         f.b()
-            .invoke_select_open_request("term-theme".into(), 600.0, 200.0, 200.0, 32.0);
-        assert!(f.b().get_select_open());
+            .invoke_select_open_request(id.into(), 600.0, 300.0, 200.0, 32.0);
         let opts = f.b().get_select_options();
-        let names: Vec<String> = (0..opts.row_count())
+        let ids: Vec<String> = (0..opts.row_count())
             .filter_map(|i| opts.row_data(i))
-            .map(|o| o.name.to_string())
+            .map(|o| o.id.to_string())
             .collect();
-        assert_eq!(
-            names,
-            [
-                "Flare",
-                "Pitch",
-                "Graphite",
-                "Cinder",
-                "Tokyo Night",
-                "Catppuccin",
-                "Paper",
-                "Mist"
-            ]
+        f.b().invoke_select_dismissed();
+        assert_eq!(ids.first().map(String::as_str), Some("flare"));
+        assert_eq!(ids.last().map(String::as_str), Some("custom"));
+        let named = &ids[1..ids.len() - 1];
+        assert!(named.len() >= 3, "a few named colours");
+        let pick = |f: &Fx| f.row(id).expect("the background row").value.to_string();
+        let step = |f: &Fx, d: i32| {
+            f.b().set_keys_row("".into());
+            f.b().invoke_select_step(id.into(), d);
+            f.pump();
+        };
+        assert_eq!(pick(&f), "flare");
+        step(&f, -1);
+        assert_eq!(pick(&f), "flare", "nothing before the first");
+        step(&f, 1);
+        assert_eq!(pick(&f), named[0]);
+        assert!(
+            flare_settings::window_colours::BACKGROUND
+                .get(&f.ctl.borrow().deps.prefs)
+                .is_some(),
+            "a step lands like a pick"
         );
-        assert!((0..opts.row_count()).all(|i| opts.row_data(i).is_some_and(|o| o.dot == 2)));
-        // A pick lands (over unsaved mark colours it would ask first, and Discard lands it).
-        f.b().invoke_select_chosen("paper".into());
-        assert!(!f.b().get_select_open());
-        if f.b().get_ask_open() {
-            f.b().invoke_ask_answered(1);
+        assert_eq!(
+            f.b().get_keys_row().as_str(),
+            id,
+            "the row takes the keys back"
+        );
+        step(&f, 1);
+        assert_eq!(pick(&f), named[1]);
+        step(&f, -1);
+        assert_eq!(pick(&f), named[0]);
+        for _ in 0..ids.len() + 2 {
+            step(&f, 1);
         }
+        assert_eq!(
+            pick(&f),
+            named[named.len() - 1],
+            "nothing past the last, and never Custom"
+        );
+        assert!(!f.b().get_picker_open(), "a step does not open the picker");
+        step(&f, -1);
+        assert_eq!(pick(&f), named[named.len() - 2]);
+        f.b().set_keys_row("".into());
+        f.b()
+            .invoke_select_open_request(id.into(), 600.0, 300.0, 200.0, 32.0);
+        f.b().invoke_select_chosen("flare".into());
         f.pump();
-        assert_eq!(f.ctl.borrow().deps.look.theme_id(), "paper");
-        assert_eq!(f.row("term-theme").expect("the theme row").value, "paper");
+        assert_eq!(pick(&f), "flare");
+        assert_eq!(
+            f.b().get_keys_row().as_str(),
+            id,
+            "a pick hands the keys back too"
+        );
     }
 
-    /// Rule 1754: a named colour picked in the menu is stored and painted: the row's dot is its colour.
+    #[test]
+    fn a_step_skips_custom_and_stops_at_the_ends() {
+        let o = |id: &str| flare_settings::page::Opt {
+            id: id.into(),
+            ..Default::default()
+        };
+        let opts = [o("a"), o("custom"), o("b")];
+        assert_eq!(step_option(&opts, "a", 1, true).as_deref(), Some("b"));
+        assert_eq!(step_option(&opts, "a", 1, false).as_deref(), Some("custom"));
+        assert_eq!(step_option(&opts, "a", -1, true), None);
+        assert_eq!(step_option(&opts, "b", 1, true), None);
+        assert_eq!(
+            step_option(&opts, "custom", 1, true),
+            None,
+            "Custom itself does not step"
+        );
+        assert_eq!(step_option(&opts, "gone", 1, false), None);
+    }
+
+    /// Rule 1807: a named colour picked in the menu is stored at once and painted: the row's dot is its colour, and
+    /// Reset shows; Flare clears it again.
     #[test]
     fn a_named_colour_from_the_menu_is_stored_and_painted() {
         let f = fx();
         let row = f.row("window-accent").expect("the accent row");
         assert_eq!(row.kind, SetKind::ColourMenu);
-        assert_eq!(row.value, "theme");
+        assert_eq!(row.value, "flare");
+        assert!(!row.reset);
         f.b()
             .invoke_select_open_request("window-accent".into(), 600.0, 300.0, 200.0, 32.0);
         let opts = f.b().get_select_options();
-        assert_eq!(opts.row_count(), 12, "Theme, ten names and Custom");
+        assert_eq!(opts.row_count(), 22, "Flare, twenty names and Custom");
         assert_eq!(
-            opts.row_data(11).map(|o| o.dot),
+            opts.row_data(0).map(|o| o.name.to_string()).as_deref(),
+            Some("Flare")
+        );
+        assert_eq!(
+            opts.row_data(21).map(|o| o.dot),
             Some(3),
             "Custom's rainbow"
         );
@@ -4764,11 +4493,11 @@ mod tests {
         let row = f.row("window-accent").expect("the accent row");
         assert_eq!(row.value, "blue");
         assert_eq!(row.colour, colour_of("#4a9ff5"));
-        assert!(!row.reset, "the menu's Theme item is the reset");
-        // Theme clears it again.
+        assert!(row.reset, "a changed row shows Reset");
+        // Flare clears it again.
         f.b()
             .invoke_select_open_request("window-accent".into(), 600.0, 300.0, 200.0, 32.0);
-        f.b().invoke_select_chosen("theme".into());
+        f.b().invoke_select_chosen("flare".into());
         f.pump();
         assert_eq!(
             flare_settings::window_colours::ACCENT.get(&f.ctl.borrow().deps.prefs),
@@ -4776,7 +4505,7 @@ mod tests {
         );
         assert_eq!(
             f.row("window-accent").expect("the accent row").value,
-            "theme"
+            "flare"
         );
     }
 
@@ -4790,7 +4519,7 @@ mod tests {
         f.b().invoke_select_chosen("custom".into());
         assert!(!f.b().get_select_open());
         assert!(f.b().get_picker_open(), "the picker opened");
-        assert_eq!(f.b().get_picker_label(), "Surface colour");
+        assert_eq!(f.b().get_picker_label(), "Cards");
         f.tick(50);
         f.pump();
         assert!(f.b().get_picker_open(), "the picker stays open");

@@ -143,6 +143,8 @@ fn the_token_names_are_the_chrome_tokens_minus_the_prefix() {
     let mut expected = mapped;
     // Task 25: the window edge, drawn by Slint because the DWM border does not show (docs/material.md E4).
     expected.insert("edge".to_string());
+    // Rule 1807: the terminal's ground (the grid palette's background), worn by the page behind the grid.
+    expected.insert("term-ground".to_string());
     // Flare's own inks beside PT's 31: each names its token in its comment, and the tokens are
     // FLARE_EXTRA_TOKENS, so a new ink needs no second list here.
     let inks = flare_inks(&theme_text());

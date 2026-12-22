@@ -24,7 +24,7 @@ Test mapping: [docs/test-port.md](docs/test-port.md).
 
 ## Features
 
-- Terminal tabs with a shell per tab, restore, single instance and 39 themes.
+- Terminal tabs with a shell per tab, restore and single instance. One Flare look, with a pick for each window and terminal colour.
 - Updates (one click, per user, off until the repository is public), the Explorer verb "Open in Flare", and a local diagnostics log (`cargo diag`; nothing leaves the PC).
 - Selection on the grid: character, word, line and block (Alt drag), drag scroll and Shift to extend.
 - Copy (Ctrl+C with a selection, the Copied badge, OSC 52), paste (Ctrl+V, Ctrl+Shift+V, right-click Paste) and file drop (a quoted path, never Enter).
@@ -137,8 +137,6 @@ Development tools in `tools/`, never shipped in the installer:
   and the generated `presets_data.rs` and `fonts_data.rs`, with Flare's named-colour fixes laid over the presets (rule 1490). Its README says how to regenerate them.
 - `tools/pt-shot`: Playwright (from Prism's `node_modules`) drives the installed Prism Terminal to
   take the reference screenshots.
-- `tools/theme-matrix`: PowerShell scripts that take the theme screenshots of every theme at 100,
-  150 and 225 percent, compose the contact sheets and compare the two renderers.
 
 - `tools/oracle-help`: Node (v24, no install step). It generates Flare's command help catalogue and the
   search golden vectors from Prism Terminal's own help code; `node --test tools/oracle-help/` checks them.

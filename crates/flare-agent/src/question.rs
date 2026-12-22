@@ -25,6 +25,10 @@ static FOOTER_ROW: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("FOOTER_ROW")
 });
+/// Claude Code's question hint while the cursor is in the typed-answer row: "ctrl+g to edit in Notepad" (the editor's
+/// name differs per system). The hint is worded after the cursor's row, so it shows only there (measured 2026-12-17).
+static TYPED_ROW_HINT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bctrl\+g to edit in\b").expect("TYPED_ROW_HINT"));
 static PERMISSION_ASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Do you want to [^\n]*\?").expect("PERMISSION_ASK"));
 pub(crate) static PERMISSION_YES: LazyLock<Regex> =
@@ -71,6 +75,20 @@ pub fn looks_like_question(rows: &[String]) -> bool {
     }
     // A permission prompt: the question and its first, numbered answer.
     PERMISSION_ASK.is_match(&text) && PERMISSION_YES.is_match(&text)
+}
+
+/// True when a question box shows with its cursor in the typed-answer row (rule 1809): text goes into that row as typed
+/// or pasted, so words for it need not wait for the answer. The hint counts only inside the question tool's own
+/// footer (the last one on the rows): a permission box, or the words quoted in conversation, never pass.
+pub fn question_typed_row(rows: &[String]) -> bool {
+    if !looks_like_question(rows) {
+        return false;
+    }
+    let text = rows.join("\n");
+    FOOTER_ROW
+        .find_iter(&text)
+        .last()
+        .is_some_and(|m| TYPED_ROW_HINT.is_match(m.as_str()) && text[m.end()..].trim().is_empty())
 }
 
 /// How many rows above its "1. Yes" a permission prompt's "Do you want to ...?" line may start (a long line wraps).
@@ -577,6 +595,43 @@ mod tests {
             "● Press enter to submit · then esc to",
             "  cancel",
         ])));
+    }
+
+    /// Rule 1809: the typed-answer row is told by Claude's "ctrl+g to edit in" hint; an option row, a permission box
+    /// and the hint quoted in conversation are not it.
+    #[test]
+    fn the_typed_answer_row_is_seen_by_its_edit_hint() {
+        let typed = rows(&[
+            "  │ What is your favourite colour?",
+            "    1. Red",
+            "  ❯ 2. Type something.",
+            "",
+            "  enter to submit · ctrl+g to edit in Notepad · esc to",
+            "  cancel",
+        ]);
+        assert!(question_typed_row(&typed));
+        let option = rows(&[
+            "  │ What is your favourite colour?",
+            "  ❯ 1. Red",
+            "    2. Type something.",
+            "",
+            "  enter to select · ↑/↓ to navigate · esc to cancel",
+        ]);
+        assert!(looks_like_question(&option));
+        assert!(!question_typed_row(&option));
+        assert!(!question_typed_row(&a_box()));
+        assert!(!question_typed_row(&rows(&[
+            "● Press ctrl+g to edit in Notepad."
+        ])));
+        // A permission box under conversation that quotes the hint is still a permission box.
+        let mut quoted = rows(&["● The footer says ctrl+g to edit in Notepad · esc to cancel"]);
+        quoted.extend(a_box());
+        assert!(looks_like_question(&quoted));
+        assert!(!question_typed_row(&quoted));
+        // An old typed-row footer higher up, a permission box at the bottom now.
+        let mut old = typed.clone();
+        old.extend(a_box());
+        assert!(!question_typed_row(&old));
     }
 
     #[test]

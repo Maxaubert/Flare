@@ -1396,6 +1396,10 @@ fn two_tabs() -> (Fx, String, String) {
         .map(|t| t.id.clone())
         .collect();
     let (a, b) = (ids[0].clone(), ids[1].clone());
+    // The shells start on a worker: a test that speaks for one before that finds no fake.
+    f.pump_until("both shells", |f| {
+        f.shell_of_tab(&a).is_some() && f.shell_of_tab(&b).is_some()
+    });
     f.ctl.borrow_mut().model.pick(&a);
     f.ctl.borrow_mut().refresh();
     (f, a, b)

@@ -7,7 +7,7 @@
 //! Claude is stood in for by a PowerShell title (the same glyphs PT types) and a footer line.
 //!
 //! The Bar style, the Finished switches and the theme are driven on the real Settings page by the
-//! pointer (`agent_misc::pick_seg`, `set_switch`, `driver::pick_theme`); a mark's pixels (the front
+//! pointer (`agent_misc::pick_seg`, `set_switch`, `driver::pick_background`); a mark's pixels (the front
 //! tab's rule, a ring's ink, a foot line's thickness and cover) are read off a snapshot
 //! (`marks_px.rs` holds the maths), and a mark's pause under a minimised window comes from the probe.
 //! Where Flare differs, the assertion is listed as `DROPPED:` with its reason: the tab name's
@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use flare_e2e_proto::{PointerAction, Request};
 
 use super::agent_misc::{goto_row, open_settings, pick_seg, stored};
-use super::driver::pick_theme;
+use super::driver::pick_background;
 use super::marks_px::{best_ink, covered, dist, foot_thickness, hex_rgb, leading_run, thick_rows};
 use super::strip::{
     mark_strip, picture_breathe, read_png, snap, snap_full_breath, Snap, FULL_BREATH, MARK_FOLDERS,
@@ -666,15 +666,15 @@ pub fn attention(ctx: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// `indicatorStyles`: on Tokyo Night and Paper (PT: Volt, hidden from the Theme menu since rule 1751), Ring's mark at each marked tab's end in its name's ink, or
+/// `indicatorStyles`: on the Navy and Paper Backgrounds (PT: Volt; Flare has no themes since 2026-12-21), Ring's mark at each marked tab's end in its name's ink, or
 /// Bar's line along the foot; the tab in front is told apart in every state; the rainbow flows, and
 /// under reduced motion nothing moves at all; a minimised window holds the marks.
 pub fn indicator_styles(ctx: &mut Ctx) -> Result<(), String> {
     let mut app = launch_marked(ctx, false)?;
     let marked = [0usize, 2, 3, 4, 5];
-    for theme in ["tokyonight", "paper"] {
-        let themed = pick_theme(ctx, &mut app, theme);
-        ctx.ok(themed, format!("{theme} is the theme in force"));
+    for theme in ["navy", "paper"] {
+        let themed = pick_background(ctx, &mut app, theme);
+        ctx.ok(themed, format!("{theme} is the Background in force"));
         for style in ["minimal", "ring"] {
             let picked = use_style(ctx, &mut app, style);
             click_tab(&mut app, 0);

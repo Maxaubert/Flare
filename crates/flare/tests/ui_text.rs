@@ -282,7 +282,7 @@ fn no_em_dash_in_any_slint_file() {
 }
 
 /// The Settings tab's Slint files (M7 Task 1 creates them; each later task fills its own).
-const SETTINGS_SLINT: [&str; 11] = [
+const SETTINGS_SLINT: [&str; 10] = [
     "settings/types.slint",
     "settings/controls.slint",
     "settings/slider.slint",
@@ -290,7 +290,6 @@ const SETTINGS_SLINT: [&str; 11] = [
     "settings/row.slint",
     "settings/frame.slint",
     "settings/colour.slint",
-    "settings/wall.slint",
     "settings/about.slint",
     "settings/help_panel.slint",
     "settings/view.slint",

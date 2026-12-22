@@ -231,6 +231,13 @@ pub fn send_refusal(text: &str) -> Option<String> {
     line_refusal(text, SEND_MAX)
 }
 
+/// Whether `text` could work as a key of a question or permission prompt (a number, one letter, only signs). While Claude
+/// works such a prompt can come up between the look at the screen and the paste, so these are not sent then (rule 1802).
+pub fn could_be_a_key(text: &str) -> bool {
+    let t = text.trim();
+    t.chars().count() < 2 || !t.chars().any(char::is_alphabetic)
+}
+
 /// Why a typed answer (the "Type something" row of a form's question) may not be typed, or None: the rules of a
 /// message ([`send_refusal`]), at most [`flare_agent::form_widget::TEXT_MAX`] characters.
 pub fn answer_text_refusal(text: &str) -> Option<String> {

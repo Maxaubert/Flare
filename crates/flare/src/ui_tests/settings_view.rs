@@ -99,13 +99,16 @@ fn section(rows: Vec<SetRow>, save: bool) -> SetSection {
         id: "sec".into(),
         title: "Section".into(),
         tag: SharedString::new(),
-        action_save: save,
-        action_dirty: save,
+        action_label: if save {
+            "Reset all".into()
+        } else {
+            SharedString::new()
+        },
+        action_on: save,
         title_y: TITLE_Y,
         panel_y: PANEL_Y,
         panel_h: n * ROW_H + 2.0,
         rows: ModelRc::new(VecModel::from(rows)),
-        ..Default::default()
     }
 }
 
@@ -157,13 +160,15 @@ fn make(scale: f32, sections: Vec<SetSection>) -> (Harness<SettingsPreview>, Log
     let l = log.clone();
     b.on_row_button(move |id, bid| l.borrow_mut().push(format!("button:{id}:{bid}")));
     let l = log.clone();
-    b.on_row_reset(move |id| l.borrow_mut().push(format!("reset:{id}")));
+    b.on_row_reset(move |id, _| l.borrow_mut().push(format!("reset:{id}")));
     let l = log.clone();
     b.on_colour_swatch(move |id, _, _, _, _| l.borrow_mut().push(format!("swatch:{id}")));
     let l = log.clone();
     b.on_select_open_request(move |id, _, _, _, _| l.borrow_mut().push(format!("select:{id}")));
     let l = log.clone();
     b.on_save_clicked(move |id| l.borrow_mut().push(format!("save:{id}")));
+    let l = log.clone();
+    b.on_section_action(move |id, _| l.borrow_mut().push(format!("action:{id}")));
     let l = log.clone();
     b.on_hit_chosen(move |i| l.borrow_mut().push(format!("hit:{i}")));
     let l = log.clone();
@@ -257,12 +262,12 @@ fn the_events_carry_the_row_id() {
             vec!["reset:col".to_string()],
             "scale {s}: reset"
         );
-        // The heading's Save button is right aligned in the heading.
+        // The heading's action (Reset all, rule 1807) is right aligned in the heading.
         h.click(right - 8.0, TITLE_Y + 10.0);
         assert_eq!(
             take(&log),
-            vec!["save:sec".to_string()],
-            "scale {s}: heading save"
+            vec!["action:sec".to_string()],
+            "scale {s}: heading action"
         );
         assert!(left < right);
     }

@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Appearance: one Flare look, change any colour</title>
+<style>
+*{box-sizing:border-box}
+html{background:#0c0c0b}
+body{margin:0;font:13px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:#dedacf;padding:24px 32px 60px}
+h1{font-size:18px;font-weight:600;margin:0 0 4px}.lede{color:#929089;max-width:100ch;margin:0 0 18px;font-size:12.5px}.lede b{color:#c2bfb5}
+.win{display:flex;gap:0;width:1140px;border:1px solid #ffffff1f;border-radius:10px;overflow:hidden;background:var(--bg);color:var(--text)}
+.rail{width:170px;background:var(--side);padding:14px 8px;border-right:1px solid var(--line)}
+.rail div{padding:6px 10px;border-radius:6px;color:var(--dim);font-size:12.5px}.rail div.on{background:var(--hover);color:var(--text)}
+.page{flex:1;padding:18px 22px;display:flex;gap:20px;align-items:flex-start}
+.col{width:540px;flex:none}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:8px;margin-bottom:14px}
+.sh{display:flex;justify-content:space-between;align-items:center;padding:10px 16px 6px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+.sh a{text-transform:none;letter-spacing:0;font-weight:500;color:var(--dim);cursor:pointer}.sh a:hover{color:var(--text)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 16px;border-top:1px solid var(--line)}
+.row b{display:block;font-weight:600;font-size:13px}.row i{font-style:normal;font-size:12px;color:var(--dim)}
+.ctl{display:flex;align-items:center;gap:8px}
+.reset{font-size:11.5px;color:var(--dim);cursor:pointer;visibility:hidden}.reset.show{visibility:visible}.reset:hover{color:var(--text)}
+select{appearance:none;width:190px;height:32px;border-radius:6px;background:var(--ctl);border:1px solid var(--line);color:var(--text);font:600 12px "Segoe UI",system-ui;padding:0 10px 0 32px;cursor:pointer}
+.sw{position:relative}.sw span{position:absolute;left:9px;top:8px;width:16px;height:16px;border-radius:4px;border:1px solid #8884;pointer-events:none}
+.prev{position:sticky;top:20px;flex:1}
+.tabs{display:flex;gap:4px;margin-bottom:8px}.tabs button{font:600 12px "Segoe UI";padding:5px 11px;border-radius:6px;border:1px solid var(--line);background:var(--ctl);color:var(--dim);cursor:pointer}.tabs button.on{color:var(--text);border-color:var(--accent)}
+.term{background:var(--tbg);color:var(--tfg);font:12.5px/1.55 "Cascadia Mono",Consolas,monospace;border-radius:8px;border:1px solid var(--line);padding:12px 14px;white-space:pre;min-height:300px}
+.cur{background:var(--cursor);color:var(--tbg)}
+.btn{display:inline-block;margin-top:10px;background:var(--accent);color:#1a1208;font-weight:600;padding:6px 14px;border-radius:6px;font-size:12px}
+.note{margin-top:10px;color:var(--dim);font-size:12px}
+.c0{color:var(--a0)}.c1{color:var(--a1)}.c2{color:var(--a2)}.c3{color:var(--a3)}.c4{color:var(--a4)}.c5{color:var(--a5)}.c6{color:var(--a6)}.c7{color:var(--a7)}.c8{color:var(--a8)}.bd{font-weight:700}
+</style></head><body>
+<h1>Appearance: one Flare look, change any colour</h1>
+<p class="lede">No themes. You start from Flare's grey and orange, and <b>each row changes one colour</b>. Every change saves itself, and Reset (shown only on a changed row) brings back Flare's colour. Each list has many more colours, plus Custom for any colour. The preview on the right shows how the terminal looks: pick Code, PowerShell, Git or Claude. <b>Try the menus</b>: the whole mockup repaints.</p>
+<div class="win" id="win">
+ <div class="rail"><div>General</div><div class="on">Appearance</div><div>Terminal</div><div>Agents</div><div>Keys</div></div>
+ <div class="page"><div class="col" id="rows"></div>
+  <div class="prev"><div class="tabs" id="tabs"></div><div class="term" id="term"></div><span class="btn">A button in the accent</span><div class="note">Each terminal row changes the matching colour in all four previews.</div></div></div>
+</div>
+<script>
+const W=[ // window colours
+ ['bg','Background','Behind everything','#171717',{'Flare grey':'#171717','Charcoal':'#1f1f1f','Graphite':'#262626','Soft black':'#0f0f0f','Black':'#000000','Ink':'#14161b','Slate':'#1c2129','Navy':'#111827','Ocean':'#0d2230','Teal':'#0f2224','Pine':'#0f1f18','Moss':'#151d15','Olive':'#1d1f12','Brown':'#221c17','Wine':'#2a1318','Rose':'#22171b','Plum':'#1e1626','Indigo':'#17172a','Paper (light)':'#f6f4ee','White':'#ffffff'}],
+ ['side','Sidebar','The left side and panels','#1f1f1e',null],
+ ['surface','Cards','Cards, menus and this box','#1c1c1b',null],
+ ['accent','Accent','Buttons, marks and the selected tab','#fe8f34',{'Flare orange':'#fe8f34','Amber':'#f0b03c','Gold':'#d8b44a','Lime':'#a8d14f','Green':'#6fbf73','Mint':'#5fd3a6','Teal':'#3fb8c8','Cyan':'#4fd0e6','Sky':'#6cb6ff','Blue':'#4a9ff5','Indigo':'#7c7cf0','Violet':'#9b7cf0','Plum':'#b07ce0','Magenta':'#d86cd8','Pink':'#ee7fb8','Rose':'#e4719a','Red':'#e2475c','Coral':'#f07a5f','Sand':'#d3b58c','Grey':'#a0a0a0'}],
+ ['text','Text','Labels and titles','#dedacf',{'Flare cream':'#dedacf','White':'#ffffff','Soft white':'#ececec','Light grey':'#c8c8c8','Warm grey':'#cfc8b8','Cool grey':'#c5cbd6','Sand':'#e3d5b8','Mint':'#cfe8dc','Ice':'#d6e6f5','Black (for light)':'#1a1a1a','Ink (for light)':'#2a2620'}],
+ ['dim','Dim text','Descriptions under labels','#929089',null],
+ ['line','Lines','Borders and lines between rows','#2b2b2a',null]];
+const T=[ // terminal colours
+ ['tbg','Terminal background','Behind the text','same',null],
+ ['tfg','Terminal text','Normal output','#dedacf',null],
+ ['cursor','Cursor','The blinking block','#bbbbbb',null],
+ ['a1','Red','Errors','#ff615a',null],['a2','Green','Success, added lines','#b1e969',null],['a3','Yellow','Warnings','#ebd99c',null],
+ ['a4','Blue','Paths, keywords','#5da9f6',null],['a5','Magenta','Strings, branches','#e86aff',null],['a6','Cyan','Types, links','#82fff7',null],['a8','Grey','Comments, faint text','#6b6b6b',null]];
+const HUES={'Flare':null,'Soft':0.65,'Bright':1.25};
+function shades(base){const n=parseInt(base.slice(1),16),r=n>>16,g=n>>8&255,b=n&255;const out={};
+ [['Deepest',-.5],['Deeper',-.3],['Deep',-.15],['Flare',0],['Light',.1],['Lighter',.2],['Lightest',.35],['Pale',.55]].forEach(([k,f])=>{const m=c=>Math.round(f<0?c*(1+f):c+(255-c)*f);out[k]='#'+[m(r),m(g),m(b)].map(x=>x.toString(16).padStart(2,'0')).join('');});
+ const tint=[['Warm','#e8a060'],['Cool','#6090e0'],['Green','#60c080'],['Pink','#e070a0'],['Purple','#a080e0']];
+ tint.forEach(([k,t])=>{const tn=parseInt(t.slice(1),16);const mx=(a,c)=>Math.round(a*.82+c*.18);out[k+' tint']='#'+[mx(r,tn>>16),mx(g,tn>>8&255),mx(b,tn&255)].map(x=>x.toString(16).padStart(2,'0')).join('');});return out;}
+const cur={};[...W,...T].forEach(r=>cur[r[0]]=r[3]);
+function opts(r){if(r[0]==='tbg')return Object.assign({'Same as background':'same'},shades('#171717'));return r[4]||shades(r[3]);}
+function rowHtml(r){const o=opts(r);const named=Object.entries(o).find(([k,v])=>v.toLowerCase()===cur[r[0]].toLowerCase());
+ return `<div class="row"><div><b>${r[1]}</b><i>${r[2]}</i></div><div class="ctl"><span class="reset ${cur[r[0]]!==r[3]?'show':''}" data-k="${r[0]}">Reset</span><div class="sw"><span style="background:${cur[r[0]]==='same'?cur.bg:cur[r[0]]}"></span><select data-k="${r[0]}">${Object.entries(o).map(([k,v])=>`<option value="${v}" ${named&&named[0]===k?'selected':''}>${k}</option>`).join('')}<option value="custom">Custom…</option></select></div></div></div>`;}
+function paint(){const s=document.documentElement.style;for(const k in cur)s.setProperty('--'+k,cur[k]);if(cur.tbg==='same')s.setProperty('--tbg',cur.bg);
+ const l=parseInt(cur.bg.slice(1),16);const light=((l>>16)*.3+(l>>8&255)*.59+(l&255)*.11)>140;
+ s.setProperty('--ctl',light?'#0000000d':'#ffffff0a');s.setProperty('--hover',light?'#00000012':'#ffffff10');
+ document.getElementById('rows').innerHTML=`<div class="card"><div class="sh">Window colours<a data-all="W">Reset all</a></div>${W.map(rowHtml).join('')}</div><div class="card"><div class="sh">Terminal colours<a data-all="T">Reset all</a></div>${T.map(rowHtml).join('')}</div>`;
+ document.querySelectorAll('select').forEach(e=>e.onchange=()=>{if(e.value==='custom'){const v=prompt('Colour code','#');if(v)cur[e.dataset.k]=v;}else cur[e.dataset.k]=e.value;paint();});
+ document.querySelectorAll('.reset').forEach(e=>e.onclick=()=>{const r=[...W,...T].find(r=>r[0]===e.dataset.k);cur[r[0]]=r[3];paint();});
+ document.querySelectorAll('[data-all]').forEach(e=>e.onclick=()=>{(e.dataset.all==='W'?W:T).forEach(r=>cur[r[0]]=r[3]);paint();});
+ term();}
+const S={
+ Code:`<span class="c8">// The Flare preview</span>
+<span class="c4">fn</span> <span class="c6">main</span>() {
+    <span class="c4">let</span> name: <span class="c6">String</span> = <span class="c5">"Flare"</span>.into();
+    <span class="c4">if</span> name.len() > <span class="c3">3</span> {
+        println!(<span class="c5">"hello {name}"</span>);
+    }
+}`,
+ PowerShell:`<span class="c4">PS C:\\Users\\Max\\Flare></span> Get-ChildItem <span class="c8">-Filter</span> *.rs
+<span class="c2 bd">    Directory:</span> C:\\Users\\Max\\Flare\\src
+<span class="c6">-a---</span>   12/21/2026   main.rs
+<span class="c6">-a---</span>   12/21/2026   theme.rs
+<span class="c4">PS C:\\Users\\Max\\Flare></span> cargo test
+<span class="c2 bd">   Compiling</span> flare v0.1.0
+<span class="c3 bd">warning</span>: unused import: <span class="c6">FilePath</span>
+<span class="c1 bd">error[E0308]</span>: mismatched types
+test result: <span class="c2">ok</span>. 4075 passed <span class="c8">(4 slow)</span>
+<span class="c4">PS C:\\Users\\Max\\Flare></span> <span class="cur"> </span>`,
+ Git:`<span class="c4">~/flare</span> <span class="c5">main</span> <span class="c3">↑2</span> $ git status
+On branch <span class="c5">main</span>
+Changes not staged for commit:
+        <span class="c1">modified:   src/theme.rs</span>
+        <span class="c1">deleted:    src/themes.rs</span>
+Untracked files:
+        <span class="c1">src/colours.rs</span>
+<span class="c4">~/flare</span> <span class="c5">main</span> $ git diff --stat
+ src/theme.rs | 12 <span class="c2">++++++</span><span class="c1">------</span>
+<span class="c4">~/flare</span> <span class="c5">main</span> $ <span class="cur"> </span>`,
+ Claude:`<span class="c8">╭──────────────────────────────────────╮</span>
+<span class="c8">│</span> <span class="bd" style="color:var(--accent)">✻</span> Welcome to <span class="bd">Claude Code</span>            <span class="c8">│</span>
+<span class="c8">╰──────────────────────────────────────╯</span>
+<span class="bd">></span> remove the theme picker
+<span class="c2">●</span> I'll read the Appearance page first.
+  <span class="c8">⎿</span> Read <span class="c6">appearance.rs</span> <span class="c8">(1420 lines)</span>
+<span class="c2">●</span> <span class="bd">Update</span>(<span class="c6">named_colours.rs</span>)
+  <span class="c8">⎿</span> <span class="c2">+ 12 lines</span>, <span class="c1">- 4 lines</span>
+<span class="c3">●</span> Running the tests…
+<span class="c8">  ? for shortcuts</span>`};
+let tab='PowerShell';
+function term(){document.getElementById('tabs').innerHTML=Object.keys(S).map(k=>`<button class="${k===tab?'on':''}">${k}</button>`).join('');
+ document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{tab=b.textContent;term();});document.getElementById('term').innerHTML=S[tab];}
+paint();
+</script></body></html>

@@ -10,6 +10,7 @@ import { SetRowButton } from "controls.slint";
 import { SetSelect } from "select.slint";
 import { SetSubtext } from "row.slint";
 import { TipKind } from "../tip.slint";
+import { SetReveal } from "reveal.slint";
 
 // The simple-icons outlines PT's VendorMark draws (CC0), on a 24 unit box.
 export global DictVendor {
@@ -33,6 +34,9 @@ export component DictKeyField inherits HorizontalLayout {
     out property <length> field-w: key.width;
     out property <length> field-h: key.height;
     out property <bool> reset-shown: root.reset && !root.capturing;
+    // A focus that came by Tab (rule 1805): the field wears the focus edge. A press takes it off.
+    out property <bool> keyboard-focus: fs.has-focus && root.by-key;
+    property <bool> by-key;
 
     public function focus-me() {
         fs.focus();
@@ -57,7 +61,7 @@ export component DictKeyField inherits HorizontalLayout {
             border-radius: SettingsShape.radius-sm;
             background: root.capturing ? transparent : (ta.has-hover && !root.disabled ? Theme.hover : Theme.control);
             border-width: Px.hair();
-            border-color: root.capturing ? Theme.accent-hi : Theme.divider;
+            border-color: root.capturing ? Theme.accent-hi : (root.keyboard-focus ? SettingsInk.focus-edge : Theme.divider);
             opacity: root.disabled ? 0.5 : 1;
             accessible-role: button;
             accessible-label: root.label;
@@ -84,8 +88,15 @@ export component DictKeyField inherits HorizontalLayout {
             fs := FocusScope {
                 width: parent.width;
                 height: parent.height;
+                focus-gained(reason) => {
+                    if reason == FocusReason.tab-navigation {
+                        root.by-key = true;
+                    }
+                    SetReveal.show(self.absolute-position.y, self.height);
+                }
                 key-pressed(e) => {
                     if (e.text == Key.Space || e.text == Key.Return) && !root.disabled && !root.capturing {
+                        root.by-key = true;
                         root.pressed();
                         return accept;
                     }
@@ -96,6 +107,11 @@ export component DictKeyField inherits HorizontalLayout {
                 width: parent.width;
                 height: parent.height;
                 enabled: !root.disabled;
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down {
+                        root.by-key = false;
+                    }
+                }
                 clicked => { root.pressed(); }
             }
         }
@@ -115,6 +131,8 @@ export component DictMicField inherits HorizontalLayout {
     in property <bool> open;
     callback test-clicked();
     callback open-request(length, length, length, length);
+    callback step(int);
+    callback left();
     callback tip(string, length, length, length, length, TipKind);
     out property <length> track-x: track.absolute-position.x;
     out property <length> track-y: track.absolute-position.y;
@@ -126,6 +144,9 @@ export component DictMicField inherits HorizontalLayout {
     out property <length> select-x: sel.absolute-position.x;
     out property <length> select-w: sel.width;
 
+    public function focus-ring() {
+        sel.focus-ring();
+    }
     public function focus-me() {
         sel.focus-me();
     }
@@ -179,6 +200,9 @@ export component DictMicField inherits HorizontalLayout {
             label: root.label;
             sub: root.sub;
             open: root.open;
+            steps: true;
+            step(d) => { root.step(d); }
+            left => { root.left(); }
             open-request(x, y, w, h) => { root.open-request(x, y, w, h); }
         }
     }
@@ -251,6 +275,8 @@ component DictPill inherits Rectangle {
 export component DictModelRow inherits Rectangle {
     in property <SetRow> data;
     in property <bool> first;
+    // The panel's last row: the fill rounds its lower corners (the panel draws no clip, rule 1805).
+    in property <bool> last;
     // The id of the button pressed.
     callback pressed(string);
     callback tip(string, length, length, length, length, TipKind);
@@ -284,6 +310,10 @@ export component DictModelRow inherits Rectangle {
     Rectangle {
         width: parent.width;
         height: parent.height;
+        border-top-left-radius: root.first ? SettingsShape.panel-radius - Px.hair() : 0px;
+        border-top-right-radius: root.first ? SettingsShape.panel-radius - Px.hair() : 0px;
+        border-bottom-left-radius: root.last ? SettingsShape.panel-radius - Px.hair() : 0px;
+        border-bottom-right-radius: root.last ? SettingsShape.panel-radius - Px.hair() : 0px;
         background: root.active ? Theme.text.with-alpha(0.025) : transparent;
     }
     // The hairline above the row, from the text column (before:left-16).

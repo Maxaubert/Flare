@@ -2,6 +2,7 @@
 import { AboutSlint, Palette } from "std-widgets.slint";
 import { Theme, Px, SettingsShape, SettingsFixed, SettingsInk } from "../theme.slint";
 import { AppMark } from "../mark.slint";
+import { SetReveal } from "reveal.slint";
 
 // 96 high: padding 20 by 18, the icon 56, a gap of 18.
 export component AboutCard inherits Rectangle {
@@ -73,10 +74,50 @@ export component SlintBadge inherits Rectangle {
         y: 0;
     }
 
+    // The keys (rule 1805): Tab reaches the badge, Space or Enter opens the link, and a focus that came by Tab draws
+    // the focus edge round the logo.
+    property <bool> by-key;
+    Rectangle {
+        x: logo.x - 4px;
+        y: 0px;
+        width: logo.width + 8px;
+        height: root.height;
+        visible: fs.has-focus && root.by-key;
+        border-radius: SettingsShape.panel-radius;
+        border-width: Px.hair();
+        border-color: SettingsInk.focus-edge;
+    }
+    fs := FocusScope {
+        x: logo.x;
+        width: logo.width;
+        height: root.height;
+        accessible-role: button;
+        accessible-label: "Made with Slint";
+        accessible-action-default => { root.open-url("https://slint.dev"); }
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.by-key = true;
+            }
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
+        key-pressed(e) => {
+            if e.text == Key.Space || e.text == Key.Return {
+                root.open-url("https://slint.dev");
+                return accept;
+            }
+            return reject;
+        }
+    }
+
     // Declared after the logo, so it is the top item under the pointer and takes the press.
     ta := TouchArea {
         width: root.width;
         height: root.height;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.by-key = false;
+            }
+        }
         clicked => { root.open-url("https://slint.dev"); }
     }
 }

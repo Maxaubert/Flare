@@ -8,7 +8,6 @@ pub mod app_icon;
 pub mod atomic;
 pub mod colour_format;
 pub mod copy_rules;
-pub mod custom_theme;
 pub mod debounce;
 pub mod find;
 pub mod find_state;

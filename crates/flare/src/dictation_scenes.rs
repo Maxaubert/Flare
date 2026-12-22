@@ -227,7 +227,7 @@ mod tests {
             crate::dictation_ctl::fixture::hold_page_state();
         }
         let (saved, prep) = setup(name);
-        let scene = Scene::build_with(&args, saved, prep, false, false).expect("the scene builds");
+        let scene = Scene::build_with(&args, saved, prep, false).expect("the scene builds");
         if is_dictation_page_scene(name) {
             // The GPU card needs NVIDIA: the scene says so, as `run_scene` does.
             // SAFETY: one fixed value, set before the answer is read; no test reads this variable another way.

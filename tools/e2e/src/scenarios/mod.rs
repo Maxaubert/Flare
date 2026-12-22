@@ -222,12 +222,6 @@ pub const ALL: &[Scenario] = &[
         limit_secs: 360,
     },
     Scenario {
-        name: "windowColoursSave",
-        group: "settings_b",
-        run: settings_b::window_colours_save,
-        limit_secs: 180,
-    },
-    Scenario {
         name: "tooltips",
         group: "strip",
         run: strip::tooltips,
@@ -261,12 +255,6 @@ pub const ALL: &[Scenario] = &[
         name: "cogToggle",
         group: "chrome",
         run: chrome::cog_toggle,
-        limit_secs: 180,
-    },
-    Scenario {
-        name: "accentAsk",
-        group: "settings_b",
-        run: settings_b::accent_ask,
         limit_secs: 180,
     },
     Scenario {
@@ -432,18 +420,6 @@ pub const ALL: &[Scenario] = &[
         limit_secs: 180,
     },
     Scenario {
-        name: "themeEditorLive",
-        group: "settings_b",
-        run: settings_b::theme_editor_live,
-        limit_secs: 180,
-    },
-    Scenario {
-        name: "themeSwitch",
-        group: "settings_b",
-        run: settings_b::theme_switch,
-        limit_secs: 180,
-    },
-    Scenario {
         name: "reviewSettings",
         group: "settings_b",
         run: settings_b::review_settings,
@@ -465,12 +441,6 @@ pub const ALL: &[Scenario] = &[
         name: "opacityAlpha",
         group: "settings_c",
         run: settings_c::opacity_alpha,
-        limit_secs: 180,
-    },
-    Scenario {
-        name: "themeCards",
-        group: "settings_d",
-        run: settings_d::theme_cards,
         limit_secs: 180,
     },
     Scenario {

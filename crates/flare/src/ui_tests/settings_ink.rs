@@ -8,8 +8,7 @@
 //! text or fill (`fields.tsx`), kept as PT has them and listed below.
 
 use flare_theme::ansi::{contrast_ratio, mix_hex};
-use flare_theme::edges::DEFAULT_WINDOW_EDGES;
-use flare_theme::look::{AppliedLook, LookInput, apply_look};
+use flare_theme::look::AppliedLook;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::chrome_apply::colour;
@@ -27,16 +26,7 @@ const ROW_H: f32 = 58.0;
 const PANEL_Y: f32 = 50.0;
 
 fn look(id: &str) -> AppliedLook {
-    apply_look(&LookInput {
-        theme_id: id,
-        custom: None,
-        draft: None,
-        background: None,
-        accent: None,
-        secondary: None,
-        surface: None,
-        edges: DEFAULT_WINDOW_EDGES,
-    })
+    crate::chrome_apply::look_named(id)
 }
 
 /// A look's token as a `#rrggbb` string.
@@ -107,7 +97,7 @@ fn label_and_subtext_hold_4_5_the_icon_3_and_the_warning_4_5_on_a_dark_and_a_lig
 // ---- source scans -----------------------------------------------------------------------------
 
 /// Every `.slint` file of `ui/settings`, with its name.
-fn settings_sources() -> [(&'static str, &'static str); 11] {
+fn settings_sources() -> [(&'static str, &'static str); 10] {
     [
         ("about.slint", include_str!("../../ui/settings/about.slint")),
         (
@@ -134,7 +124,6 @@ fn settings_sources() -> [(&'static str, &'static str); 11] {
         ),
         ("types.slint", include_str!("../../ui/settings/types.slint")),
         ("view.slint", include_str!("../../ui/settings/view.slint")),
-        ("wall.slint", include_str!("../../ui/settings/wall.slint")),
     ]
 }
 
@@ -283,17 +272,11 @@ fn row_frame_and_frame_carry_no_accent_the_flash_aside() {
 }
 
 #[test]
-fn no_other_settings_file_uses_the_accent_except_the_wall_and_help_marks() {
-    // Allowed without a focus word: the wall and help panel (chosen card edge, pencil, Save as
-    // Custom; chip on, caret, glow); controls' ON switch, Save and the Reset link (PT fields.tsx: Reset
+fn no_other_settings_file_uses_the_accent_except_the_help_marks() {
+    // Allowed without a focus word: the help panel (chip on, caret, glow); controls' ON switch, Save and the Reset link (PT fields.tsx: Reset
     // is accent-hi text); Select's on-option text and check (PT fields.tsx Select); Slider's fill (see
     // the report: PT has no slider source in this scan, the owner decides).
-    const ALL_OK: [&str; 4] = [
-        "wall.slint",
-        "help_panel.slint",
-        "select.slint",
-        "slider.slint",
-    ];
+    const ALL_OK: [&str; 3] = ["help_panel.slint", "select.slint", "slider.slint"];
     // SetTickLine: a ticked box wears the accent as an ON switch does (rule 1532).
     const CONTROLS_OK: [&str; 4] = ["SetSwitch", "SetSaveButton", "SetResetLink", "SetTickLine"];
     // Checked by their own tests: colour.slint (the picker) and row/frame (zero hits).
@@ -338,8 +321,6 @@ fn a_rendered_appearance_page_paints_the_accent_only_in_save_and_on_switches() {
             id: "sec".into(),
             title: "Section".into(),
             tag: SharedString::new(),
-            action_save: false,
-            action_dirty: false,
             title_y: 20.0,
             panel_y: PANEL_Y,
             panel_h: 2.0 * ROW_H + 2.0,

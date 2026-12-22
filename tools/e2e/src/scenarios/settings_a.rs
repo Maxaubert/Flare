@@ -342,7 +342,7 @@ fn pixel(app: &mut App, x: f64, y: f64) -> Option<[u8; 3]> {
 
 /// PT: run.mjs:5088-5230. Every terminal option is on the page, each core section is drawn once in
 /// one panel in the list's order, this app's own rows are listed and drawn, and nothing else claims
-/// to be a setting. The layout checks run on the rows' heights and the Theme menu's options; the Flare bridge
+/// to be a setting. The layout checks run on the rows' heights; the Flare bridge
 /// does not carry the icon tile, the panel's corner, the rule or the padding (skipped, with why).
 pub fn options(ctx: &mut Ctx) -> Result<(), String> {
     let mut app = launch_with_tab(ctx)?;
@@ -541,21 +541,9 @@ pub fn options(ctx: &mut Ctx) -> Result<(), String> {
         !heights.is_empty() && min_h >= 58.0,
         format!("every row is at least 58px tall ({min_h:.1}px)"),
     );
-    // The themes are the Theme menu's since rule 1751 (the wall of cards went with rule 1763): PT's check that
-    // the wall wraps into rows reads, in Flare, that the menu lists every listed theme and Custom.
-    let _ = goto_page(ctx, &mut app, "appearance");
-    let menu = app
-        .session
-        .probe("settings.theme", Value::Null)
-        .unwrap_or(Value::Null)["menu"]["options"]
-        .as_array()
-        .map_or(0, Vec::len);
-    ctx.ok(
-        menu >= 8,
-        format!("and the Theme menu lists the themes ({menu} options)"),
-    );
+    ctx.skip("DROPPED: the wall of theme cards wraps into rows: Flare has no themes (colours without themes, 2026-12-21)");
     ctx.skip(
-        "a theme card's width: the wall of cards is gone (rule 1763), the Theme menu has no cards",
+        "DROPPED: a theme card's width: Flare has no themes (colours without themes, 2026-12-21)",
     );
     // The tile and the hairline are read from the paint: the row's box is a window rectangle now.
     goto_page(ctx, &mut app, "terminal");
@@ -661,21 +649,10 @@ pub fn settings_look(ctx: &mut Ctx) -> Result<(), String> {
     }
     ctx.skip("only Save changes and on switches wear the accent: held by ui_tests (settings_ink::a_rendered_appearance_page_paints_the_accent_only_in_save_and_on_switches, settings_controls::no_control_but_save_and_the_on_switch_paints_the_accent)");
 
-    // Lit Save changes: an agent colour of one's own lights the Mark colours' Save changes, and the
-    // theme's with it. The acrylic check needs the GPU renderer (software stays solid, DIFF-5).
-    let typed = driver::fill_row_colour(ctx, &mut app, "agent-color", "#3da9fc");
-    let lit = ctx.until("Mark colours' Save changes to light", 4_000, &mut || {
-        driver::save_lit(&mut app)
-    });
-    ctx.ok(
-        typed && lit,
-        "an agent colour of your own lights Mark colours' Save changes",
-    );
-    let there = driver::goto_row(ctx, &mut app, "term-theme");
-    ctx.ok(
-        there && driver::save_lit(&mut app),
-        "and the theme's Save changes with it",
-    );
+    // Lit Save changes: PT's agent colour of one's own lights Save changes. Flare stores every pick at once and
+    // has no Save changes (colours without themes, 2026-12-21).
+    ctx.skip("DROPPED: an agent colour of your own lights Mark colours' Save changes: Flare has no Save changes");
+    ctx.skip("DROPPED: and the theme's Save changes with it: Flare has no themes");
     ctx.skip("with acrylic on, label and subtext still read: the window is solid (the see-through window was removed on 2026-11-28)");
 
     // 900 px: still the full rail, with its names, and nothing sideways.

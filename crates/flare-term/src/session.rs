@@ -1219,6 +1219,14 @@ impl SessionManager {
         }
     }
 
+    /// The bytes written to the tab that its pty has not taken yet; 0 when all are through or there is no session.
+    pub fn queued_bytes(&self, id: &str) -> usize {
+        lk(&self.sh.st)
+            .sessions
+            .get(id)
+            .map_or(0, |s| s.queued.load(Ordering::SeqCst))
+    }
+
     /// The emulator's answer to a question the program asked (a cursor report, the device attributes, a colour): written
     /// as `write` does, except to a remote tab, whose host emulator answers its program itself. A remote tab's answers
     /// would reach the host late and as keys.
@@ -2737,6 +2745,23 @@ mod tests {
         assert!(f.written().is_empty() || f.written().len() <= 1);
         f.unblock_writes();
         assert!(wait_until(|| f.written().len() == 200));
+    }
+
+    #[test]
+    fn queued_bytes_reach_zero_only_once_the_pty_has_them() {
+        let sp = FakeSpawner::new();
+        let m = mgr(&sp);
+        assert!(spawn_a(&m));
+        assert_eq!(m.queued_bytes("a"), 0);
+        assert_eq!(m.queued_bytes("nope"), 0);
+        let f = Arc::clone(&sp.made()[0]);
+        f.block_writes();
+        m.write("a", b"/compact");
+        m.write("a", b"\r");
+        assert_eq!(m.queued_bytes("a"), 9);
+        f.unblock_writes();
+        assert!(wait_until(|| m.queued_bytes("a") == 0));
+        assert_eq!(f.written(), b"/compact\r");
     }
 
     #[test]

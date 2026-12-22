@@ -1,8 +1,9 @@
-//! Settings D scenarios (Task 36): themeCards, edges, accent. Each follows its Prism Terminal lines
-//! (PT: run.mjs 6580, 6683, 6864); a body says where Flare differs.
+//! Settings D scenarios (Task 36): edges, accent. Each follows its Prism Terminal lines
+//! (PT: run.mjs 6683, 6864); a body says where Flare differs. themeCards was retired with the themes
+//! (colours without themes, 2026-12-21).
 //!
-//! Flare answers through `settings.row`, `settings.theme` and `settings.select` (rectangles and values of the
-//! rows, the Theme menu and its options; the wall of cards went with the theme menus, rule 1763), `theme.tokens` and `window.edge` (e2e_probes/settings_d.rs: the chrome tokens the
+//! Flare answers through `settings.row` and `settings.select` (rectangles and values of the
+//! rows and the colour menus' options), `theme.tokens` and `window.edge` (e2e_probes/settings_d.rs: the chrome tokens the
 //! window paints, and the border the controller computes), `ui.rect` and `app.state` (the strip and
 //! the tabs), `registry.writes`, and the stored settings in `<profile>\settings.json` (PT reads
 //! localStorage). The PT checks that read the DOM's computed colours read the TOKEN the window paints
@@ -214,11 +215,11 @@ fn fill_row_colour(ctx: &mut Ctx, app: &mut App, id: &str, text: &str) -> bool {
     }
 }
 
-/// Presses a colour row's Reset link: it sits 10 px left of the code box (settings_c's rule). A window colour
-/// menu has no link: its Theme item is the reset (rule 1754).
+/// Presses a colour row's Reset link: it sits 10 px left of the code box (settings_c's rule). A colour
+/// menu has no link: its Flare item is the reset (rule 1807).
 fn press_reset(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
     if row(app, id)["kind"] == json!("colourmenu") {
-        return driver::choose_option(ctx, app, id, "theme");
+        return driver::choose_option(ctx, app, id, "flare");
     }
     match rect_of(&row(app, id)["code_rect"]) {
         Some(b) => click_at(app, b.0 - 10.0 - 14.0, b.1 + b.3 / 2.0),
@@ -292,68 +293,6 @@ fn seed(profile: &Path, pairs: &[(&str, &str)]) -> Result<(), String> {
     std::fs::create_dir_all(profile).map_err(|e| e.to_string())?;
     let text = serde_json::to_string(&map).map_err(|e| e.to_string())?;
     std::fs::write(profile.join("settings.json"), text).map_err(|e| e.to_string())
-}
-
-/// The Theme menu's themes in order, less Custom (PT's `wallOrder`, now the menu: rule 1751).
-fn menu_ids(app: &mut App) -> Vec<String> {
-    probe(app, "settings.theme", Value::Null)["menu"]["options"]
-        .as_array()
-        .map(|o| {
-            o.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .filter(|id| id != "custom")
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The order the Theme menu must run in: the listed themes of `flare_theme::listed::LISTED_THEMES`, read from
-/// its source (the e2e crate does not link the app's crates), PT Default first.
-fn expected_menu_order() -> Result<Vec<String>, String> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../crates/flare-theme/src/listed.rs"
-    );
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    listed_themes(&text).ok_or_else(|| format!("{path}: no LISTED_THEMES array"))
-}
-
-/// The quoted ids of the `LISTED_THEMES` array in `listed.rs`.
-fn listed_themes(src: &str) -> Option<Vec<String>> {
-    let at = src.find("pub const LISTED_THEMES")?;
-    let body = &src[at..];
-    let open = body.find('[')?;
-    let body = &body[open..];
-    let close = body.find("];")?;
-    let ids: Vec<String> = body[..close]
-        .split('"')
-        .skip(1)
-        .step_by(2)
-        .map(str::to_string)
-        .collect();
-    (!ids.is_empty()).then_some(ids)
-}
-
-/// Where the Theme menu's row and its trigger, and the row under the menus, sit in the page (the scroll taken
-/// off): a pick must move none of them.
-#[derive(Debug, Clone, PartialEq)]
-struct MenuPage {
-    theme: Option<R>,
-    trigger: Option<R>,
-    below: Option<f64>,
-}
-
-fn measure_menu(app: &mut App) -> MenuPage {
-    let scroll = probe(app, "picker.row", json!({ "id": "term-theme" }))["scroll_y"]
-        .as_f64()
-        .unwrap_or(0.0);
-    let page = |r: R| (r.0, r.1 + scroll, r.2, r.3);
-    let t = row(app, "term-theme");
-    MenuPage {
-        theme: rect_of(&t["rect"]).map(page),
-        trigger: rect_of(&t["trigger"]).map(page),
-        below: rect_of(&row(app, "theme-edit")["rect"]).map(|r| r.1 + scroll),
-    }
 }
 
 /// The knob rule of PT's `knobRule`, ported: the theme's ink for a switch's knob on this ground,
@@ -442,18 +381,6 @@ fn code6(s: &str) -> String {
         .to_lowercase()
 }
 
-/// Launches the app on the alpha folder, with the software renderer and the marks as Bar: themeCards'
-/// Reset check picks the agent colour, a Mark colours row that Ring (the default) leaves out (rule 1140).
-fn launch_one(ctx: &mut Ctx) -> Result<App, String> {
-    let alpha = ctx.ensure_world().alpha.clone();
-    ctx.launch(Launch {
-        folders: vec![alpha],
-        renderer: Some("software"),
-        marks_as_bar: true,
-        ..Launch::default()
-    })
-}
-
 /// Forgets the last session's tabs, so a launch that is meant to start with two folders gets two
 /// tabs and no restored ones (the app restores tabs.json on every start).
 fn fresh_tabs(profile: &Path) {
@@ -471,106 +398,6 @@ fn launch_two(ctx: &mut Ctx) -> Result<App, String> {
         renderer: Some("software"),
         ..Launch::default()
     })
-}
-
-// ---- themeCards ----------------------------------------------------------------------------------------
-
-/// themeCards (PT run.mjs:6580): a pick moves nothing; the themes run in the order the list holds; a plain
-/// Reset word puts the theme's colour back. Flare's themes are the Theme menu's since rule 1751, and the wall
-/// of cards PT checks is gone (rule 1763): the order is the menu's, and "moves nothing" is the menu's row, its
-/// trigger and the rows under it. The wall's own checks (its columns, the strip right of a row, a card's
-/// painted edge, one card height) have no wall to read: DROPPED below.
-pub fn theme_cards(ctx: &mut Ctx) -> Result<(), String> {
-    let mut app = launch_one(ctx)?;
-    if !wait_for(15_000, &mut || tabs(&mut app).len() == 1) {
-        ctx.ok(false, "one tab open");
-        app.close();
-        return Ok(());
-    }
-    if !open_settings(&mut app) || !goto_page(&mut app, "appearance") {
-        ctx.ok(false, "Settings opens on the Appearance page");
-        app.close();
-        return Ok(());
-    }
-    wait_for(10_000, &mut || !menu_ids(&mut app).is_empty());
-
-    // THE ORDER (#157): PT Default leads, then the listed themes in their order.
-    let want = expected_menu_order()?;
-    let got = menu_ids(&mut app);
-    ctx.ok(
-        want.len() == 8 && got == want,
-        format!(
-            "the Theme menu runs PT Default, then the listed themes ({} vs {})",
-            got.join(" "),
-            want.join(" ")
-        ),
-    );
-    ctx.skip("DROPPED: the wall has floor((width + 12) / 184) columns: the wall is gone (rule 1763), the Theme menu is one column");
-    ctx.skip("DROPPED: a card's painted right edge and the strip right of a row: the wall is gone (rule 1763)");
-    ctx.skip("DROPPED: every card is one height, selected or not: the wall is gone (rule 1763), the menu's trigger is checked instead");
-
-    // A pick moves nothing: two picks, then nothing on the page has moved.
-    let _ = driver::goto_row(ctx, &mut app, "term-theme");
-    let before = measure_menu(&mut app);
-    let mut seen: Vec<MenuPage> = Vec::new();
-    let mut landed = true;
-    for id in ["paper", "pitch"] {
-        landed &= driver::pick_theme(ctx, &mut app, id);
-        hold(ctx, 500);
-        seen.push(measure_menu(&mut app));
-    }
-    ctx.ok(
-        landed,
-        format!("two picks land ({})", driver::theme_now(&mut app)),
-    );
-    ctx.ok(
-        before.theme.is_some() && seen.iter().all(|m| m.theme == before.theme),
-        format!(
-            "the Theme row stays put when the pick changes ({:?} -> {:?})",
-            before.theme,
-            seen.last().map(|m| m.theme)
-        ),
-    );
-    ctx.ok(
-        before.trigger.is_some() && seen.iter().all(|m| m.trigger == before.trigger),
-        format!(
-            "and its menu keeps its place and size ({:?} -> {:?})",
-            before.trigger,
-            seen.last().map(|m| m.trigger)
-        ),
-    );
-    ctx.ok(
-        before.below.is_some_and(|b| b >= 0.0) && seen.iter().all(|m| m.below == before.below),
-        format!(
-            "and nothing below the menu moves ({:?} -> {:?})",
-            before.below,
-            seen.last().map(|m| m.below)
-        ),
-    );
-
-    // A colour put back to the theme's is a plain Reset word (the link's own look is not probed).
-    goto_row(&mut app, "agent-color");
-    let themed = code6(
-        row(&mut app, "agent-color")["colour"]
-            .as_str()
-            .unwrap_or(""),
-    );
-    fill_row_colour(ctx, &mut app, "agent-color", "#e07a2f");
-    let offered = wait_for(5_000, &mut || {
-        row(&mut app, "agent-color")["reset"] == json!(true)
-    });
-    ctx.ok(
-        offered,
-        "a picked colour offers a plain \"Reset\" word (the link's border and fill are not probed)",
-    );
-    press_reset(ctx, &mut app, "agent-color");
-    let back = wait_for(5_000, &mut || {
-        let r = row(&mut app, "agent-color");
-        code6(r["colour"].as_str().unwrap_or("")) == themed && r["reset"] != json!(true)
-    });
-    ctx.ok(back, "and Reset puts the theme's colour back and goes away");
-    app.close();
-    Ok(())
 }
 
 // ---- edges ---------------------------------------------------------------------------------------------
@@ -811,7 +638,7 @@ pub fn edges(ctx: &mut Ctx) -> Result<(), String> {
     }
     open_settings(&mut a);
     goto_page(&mut a, "appearance");
-    driver::pick_theme(ctx, &mut a, "paper");
+    driver::pick_background(ctx, &mut a, "paper");
     let light = settled_edges(&mut a, &|m| {
         rgb_eq(rgb_of(&m.divider), [0.0; 3]) && near(m.title, 0.26)
     });
@@ -914,8 +741,8 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     // Nothing is chosen at first, so there is nothing to follow back to.
     let idle_row = row(&mut app, "window-accent");
     ctx.ok(
-        stored(&profile, "flare.window.accent").is_none() && idle_row["value"] == json!("theme"),
-        "nothing is chosen at first, so there is nothing to follow back to (the Accent menu reads Theme)",
+        stored(&profile, "flare.window.accent").is_none() && idle_row["value"] == json!("flare"),
+        "nothing is chosen at first, so there is nothing to follow back to (the Accent menu reads Flare)",
     );
     ctx.ok(
         code6(idle_row["code"].as_str().unwrap_or("")) == code6(&before_accent),
@@ -1048,7 +875,7 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     });
     ctx.ok(
         stored(&profile, "flare.window.accent").is_none()
-            && row(&mut app, "window-accent")["value"] == json!("theme"),
+            && row(&mut app, "window-accent")["value"] == json!("flare"),
         format!(
             "and forgets the choice (stored {:?}, the menu reads {})",
             stored(&profile, "flare.window.accent"),
@@ -1056,32 +883,27 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
         ),
     );
 
-    // THE DEFAULT THEME IS PT DEFAULT: a fresh profile has it selected, and it leads the Theme menu.
-    let _ = driver::goto_row(ctx, &mut app, "term-theme");
+    // THE DEFAULT LOOK IS FLARE'S OWN: a fresh profile's Background menu reads Flare (PT: PT Default is the
+    // default theme; Flare has no themes since 2026-12-21).
+    let _ = driver::goto_row(ctx, &mut app, "window-background");
     ctx.ok(
-        driver::theme_now(&mut app) == "pt-default",
-        "a fresh profile wears PT Default, the default theme",
+        driver::background_now(&mut app) == "flare",
+        "a fresh profile wears Flare's own Background",
     );
-    ctx.ok(
-        menu_ids(&mut app).first().map(String::as_str) == Some("pt-default"),
-        "and it is the first theme in the Theme menu",
-    );
+    // DROPPED: and it is the first theme in the Theme menu (Flare has no Theme menu)
 
-    // BACKGROUND AND ACCENT SIT RIGHT UNDER THE THEME MENU (the See-through row went on 2026-11-28; the wall
-    // between them went with rule 1763).
+    // BACKGROUND LEADS THE COLOURS (the See-through row went on 2026-11-28, the Theme menu on 2026-12-21).
     let order = page_rows(&mut app);
-    let at = order.iter().position(|id| id == "term-theme");
+    let at = order.iter().position(|id| id == "window-background");
     let in_order = at.is_some_and(|i| {
-        order.get(i + 1).map(String::as_str) == Some("window-background")
-            && order.get(i + 2).map(String::as_str) == Some("window-secondary")
+        order.get(i + 1).map(String::as_str) == Some("window-secondary")
+            && order.get(i + 2).map(String::as_str) == Some("window-surface")
             && order.get(i + 3).map(String::as_str) == Some("window-accent")
-            && order.get(i + 4).map(String::as_str) == Some("window-surface")
-            && order.get(i + 5).map(String::as_str) == Some("theme-edit")
     });
     ctx.ok(
         in_order,
         format!(
-            "Background, Secondary, Accent and Surface come right after the Theme menu, then Edit all colours ({})",
+            "Background, Secondary, Surface and Accent lead the Colours ({})",
             order.join(" > ")
         ),
     );
@@ -1104,13 +926,13 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     });
     ctx.ok(
         painted,
-        "a picked background is the window ground, stored, with Reset offered (the menu's Theme item)",
+        "a picked background is the window ground, stored, with Reset offered (the menu's Flare item)",
     );
     press_reset(ctx, &mut app, "window-background");
     let ground_back = wait_for(8_000, &mut || {
         hex6(&tok(&mut app, "ground_solid")) == hex6(&theme_ground)
             && stored(&profile, "flare.window.background").is_none()
-            && row(&mut app, "window-background")["value"] == json!("theme")
+            && row(&mut app, "window-background")["value"] == json!("flare")
     });
     ctx.ok(ground_back, "Reset puts the theme's background back");
 
@@ -1118,7 +940,7 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     // PT waits 900 ms for the strip's colour transitions (550 ms) before it clicks a card. Without that
     // wait the first click lands during the transition and selects nothing (seen 2 runs in 3).
     hold(ctx, 900);
-    let paper_picked = driver::pick_theme(ctx, &mut app, "paper");
+    let paper_picked = driver::pick_background(ctx, &mut app, "paper");
     let light_track = tok(&mut app, "sel_bg");
     let light_accent = tok(&mut app, "accent");
     ctx.ok(
@@ -1151,10 +973,10 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
         rgb_eq(pale_knob, BLACK) && pale_r < 2.0,
         format!("there it flips to black: white would read {pale_r:.2}:1"),
     );
-    // Back to PT Default first. The switch keeps the picked accent (rule 1775), so Theme in the Accent menu
+    // Back to Flare's Background first. The switch keeps the picked accent, so Flare in the Accent menu
     // lets it go and the deep checks start from no pick, as they did when the switch dropped it.
-    driver::pick_theme(ctx, &mut app, "pt-default");
-    let _ = driver::choose_option(ctx, &mut app, "window-accent", "theme");
+    driver::pick_background(ctx, &mut app, "flare");
+    let _ = driver::choose_option(ctx, &mut app, "window-accent", "flare");
     wait_for(4_000, &mut || {
         stored(&profile, "flare.window.accent").is_none()
     });
@@ -1200,19 +1022,6 @@ mod tests {
         let r = ratio(BLACK, WHITE);
         assert!((r - 19.6).abs() < 0.2, "{r}");
         assert!(ratio([0.0; 3], WHITE) > 20.9);
-    }
-
-    #[test]
-    fn the_listed_themes_are_read_from_their_source() {
-        let src = "/// x\npub const LISTED_THEMES: [&str; 2] = [\n    \"pt-default\",\n    \"paper\",\n];\n";
-        assert_eq!(
-            listed_themes(src),
-            Some(vec!["pt-default".to_string(), "paper".to_string()])
-        );
-        assert_eq!(listed_themes("nothing"), None);
-        let real = expected_menu_order().expect("listed.rs reads");
-        assert_eq!(real.first().map(String::as_str), Some("pt-default"));
-        assert_eq!(real.len(), 8);
     }
 
     #[test]

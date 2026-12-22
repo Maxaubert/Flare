@@ -13,7 +13,8 @@ the three scripts here read it). The images are `<page>-<variant>-<pct>.png`:
 - the six pages (`plain`) at 100, 150 and 225 percent;
 - Appearance with `picker`, `editor`, `ask` and `help`, and Terminal with `select` and `help`, at the
   same three scalings (no Appearance select image: Prism Terminal draws its theme as a wall of cards;
-  Flare's wall and its `wall-expanded` image went with the theme menus, rule 1763);
+  Flare's wall and its `wall-expanded` image went with the theme menus, rule 1763). Flare renders no `editor`
+  or `ask` image since 2026-12-21: it has no theme editor and no switch question (rule 1810);
 - a Find result (`find`, the text `colour`) for Appearance at the same three;
 - Appearance and Terminal (`plain`) at all eight scalings: 100, 125, 150, 175, 200, 225, 250, 300.
 
@@ -31,8 +32,7 @@ Both sides show the same fixed state: theme `pt-default`, font `cascadia`, size 
   Prompt", "Ubuntu"; the Explorer verb off; version `0.0.0-scene`; glass supported; the log folder
   `C:\Users\You\AppData\Roaming\Flare\logs`; no NVIDIA) over an in-memory store. It reads and
   writes no profile folder. Open overlays: `select` (the first select row of the page), `picker` (the
-  first colour row, or Custom in the first colour menu), `editor` (Edit all colours), `ask` (the accent
-  is changed so the theme is dirty, then another theme is picked in the Theme menu), `help` (F1) and
+  first colour row, or Custom in the first colour menu), `help` (F1) and
   `colour-menu` (the Accent colour menu). A control below the fold is scrolled to the middle first, as a click does.
 - **Prism Terminal**: the installed app, driven by Playwright's Electron driver from the Prism repo's
   `node_modules`, in a throwaway `--user-data-dir` under `%TEMP%`, with `--e2e` (offscreen, unfocusable).

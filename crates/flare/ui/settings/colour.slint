@@ -7,6 +7,7 @@
 // from the TOP (the square's brightness is 1 - y, worked out in Rust).
 import { Px, SettingsFixed, SettingsShape, Theme } from "../theme.slint";
 import { TipKind } from "../tip.slint";
+import { SetReveal } from "reveal.slint";
 
 // How the last swatch was opened. PT's square takes the focus on open and its ring is
 // `focus-visible`: a click opens the popover with no ring, Enter or Space with it (Task 53).
@@ -146,10 +147,11 @@ export component ColourField inherits Rectangle {
         border-color: input.has-focus ? Theme.accent-hi : Theme.line;
         background: Theme.control;
 
-        // The scope sees a key the text input leaves alone (Escape).
+        // The scope sees a key the text input leaves alone (Escape). Tab passes it by for the field (rule 1805).
         FocusScope {
             width: parent.width;
             height: parent.height;
+            focus-on-tab-navigation: false;
             key-pressed(e) => {
                 if e.text == Key.Escape && root.draft {
                     root.draft = false;
@@ -184,6 +186,9 @@ export component ColourField inherits Rectangle {
                     root.commit();
                 }
                 changed has-focus => {
+                    if self.has-focus {
+                        SetReveal.show(root.absolute-position.y, root.height);
+                    }
                     if !self.has-focus {
                         root.commit();
                     }
@@ -249,6 +254,9 @@ export component ColourField inherits Rectangle {
         x: root.swatch-x;
         width: root.swatch-w;
         height: root.swatch-h;
+        focus-gained => {
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
         key-pressed(e) => {
             if e.text == Key.Space || e.text == Key.Return {
                 root.swatch-by-pointer = false;

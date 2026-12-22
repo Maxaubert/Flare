@@ -249,16 +249,7 @@ fn screenshots_of_the_tips() {
     };
     // The window in a preset's colours.
     let wear = |f: &Fx, theme_id: &str| {
-        let look = flare_theme::look::apply_look(&flare_theme::look::LookInput {
-            theme_id,
-            custom: None,
-            draft: None,
-            background: None,
-            accent: None,
-            secondary: None,
-            surface: None,
-            edges: flare_theme::edges::DEFAULT_WINDOW_EDGES,
-        });
+        let look = crate::chrome_apply::look_named(theme_id);
         crate::chrome_apply::apply_chrome(&f.h.comp, &look);
     };
     for (theme, pre) in [

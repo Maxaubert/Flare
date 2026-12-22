@@ -1,0 +1,143 @@
+// The terminal preview under the Terminal colours card (rule 1808, the approved mockup
+// docs/mockups/2026-12-21-colours-builder/simple.html): four tabs, Code, PowerShell, Git and Claude, over a sample
+// drawn as lines of coloured runs in the terminal colours in force. Its height is one constant
+// (flare_settings::layout::TERM_PREVIEW_H, 280): the tabs and the longest sample (10 lines, room for 11) always fit, the sample box
+// never grows or shrinks with the tab, and a long line is clipped, so switching tabs never moves anything (Max,
+// 2026-12-21).
+import { Theme, Px, SettingsShape, SettingsFixed, SettingsInk } from "../theme.slint";
+import { PreviewLine } from "types.slint";
+import { SetReveal } from "reveal.slint";
+
+// One tab: words in a small bordered button, the shown tab's border in the accent. Focusable; Space or Enter picks it.
+component PreviewTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    out property <bool> keyboard-focus: fs.has-focus && root.by-key;
+    callback clicked();
+    property <bool> by-key;
+
+    width: t.preferred-width + 22px;
+    height: 26px;
+    border-radius: SettingsShape.radius-sm;
+    background: ta.has-hover ? Theme.hover : Theme.control;
+    border-width: Px.hair();
+    border-color: root.keyboard-focus ? SettingsInk.focus-edge : root.on ? Theme.accent : Theme.line;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checked: root.on;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    t := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        font-family: SettingsFixed.font-text;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: root.on ? Theme.text : Theme.dim;
+    }
+
+    fs := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        // A tab Tab reaches draws its focus edge (rule 1805).
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.by-key = true;
+            }
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
+        key-pressed(e) => {
+            if e.text == Key.Space || e.text == Key.Return {
+                root.by-key = true;
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        focus-changed-event => {
+            if !self.has-focus {
+                root.by-key = false;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => {
+            root.by-key = false;
+            fs.focus();
+            root.clicked();
+        }
+    }
+}
+
+export component TermPreview inherits Rectangle {
+    in property <[PreviewLine]> lines;
+    in property <int> tab;
+    // The terminal's ground and text in force.
+    in property <color> ground;
+    in property <color> ink;
+    callback tab-chosen(int);
+    // The sample box, read by the tests (logical px, inside the preview).
+    out property <length> box-y: box.y;
+    out property <length> box-h: box.height;
+
+    property <[string]> names: ["Code", "PowerShell", "Git", "Claude"];
+    property <length> pad: 14px;
+    property <length> line-h: 18px;
+
+    HorizontalLayout {
+        x: root.pad;
+        y: root.pad;
+        height: 26px;
+        spacing: 4px;
+        alignment: start;
+        for name[i] in root.names: PreviewTab {
+            label: name;
+            on: i == root.tab;
+            clicked => { root.tab-chosen(i); }
+        }
+    }
+
+    box := Rectangle {
+        x: root.pad;
+        y: Px.snap(root.pad + 26px + 8px);
+        width: root.width - 2 * root.pad;
+        height: root.height - self.y - root.pad;
+        border-radius: SettingsShape.radius-sm;
+        border-width: Px.hair();
+        border-color: Theme.line;
+        background: root.ground;
+        clip: true;
+        accessible-role: text;
+        accessible-label: "Terminal preview";
+
+        for line[j] in root.lines: HorizontalLayout {
+            x: 12px;
+            y: 10px + j * root.line-h;
+            height: root.line-h;
+            spacing: 0px;
+            alignment: start;
+            for run in line.runs: Rectangle {
+                background: run.fill;
+                HorizontalLayout {
+                    Text {
+                        text: run.text;
+                        color: run.ink;
+                        font-family: SettingsFixed.font-mono;
+                        font-size: 12px;
+                        font-weight: run.bold ? 700 : 400;
+                        vertical-alignment: center;
+                        wrap: no-wrap;
+                    }
+                }
+            }
+        }
+    }
+}

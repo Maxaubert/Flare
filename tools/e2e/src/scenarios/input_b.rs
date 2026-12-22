@@ -986,8 +986,8 @@ fn marker_links_review(ctx: &mut Ctx, app: &mut App, notes: &Path) -> Result<(),
 /// PT: run.mjs:4215-4337. A printed link wears the link blue, its full stop is not part of it, a
 /// wrapped link is painted on every row, the alternate screen keeps the blue through a hover, a
 /// row rewritten in place keeps no link colour, and on a light theme the link takes a colour that
-/// reads there. The light half is a second launch on the paper preset (chrome's `theme` does the
-/// same), since Flare has no probe for picking a theme card yet.
+/// reads there. The light half is a second launch on the Paper (light) Background (chrome's `theme` does the
+/// same).
 pub fn links(ctx: &mut Ctx) -> Result<(), String> {
     let alpha = ctx.ensure_world().alpha.clone();
     for renderer in renderers(false) {
@@ -996,7 +996,7 @@ pub fn links(ctx: &mut Ctx) -> Result<(), String> {
             ctx,
             renderer,
             &alpha,
-            vec!["--theme".into(), "paper".into()],
+            vec!["--background".into(), "#f6f4ee".into()],
             links_paper,
         )?;
     }
@@ -1120,12 +1120,12 @@ fn links_default(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     Ok(())
 }
 
-/// The light half of `links` (see there): the link on the paper preset must read on the ground.
+/// The light half of `links` (see there): the link on the Paper Background must read on the ground.
 fn links_paper(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     const URL: &str = "https://go.microsoft.com/fwlink/?LinkID=108518";
     prompt(app)?;
     type_line(app, &format!("cls; Write-Host 'see {URL}'"))?;
-    let seen = ctx.until("the link on the paper theme", 8_000, &mut || {
+    let seen = ctx.until("the link on the Paper Background", 8_000, &mut || {
         web_marks(app).iter().any(|(u, _, _)| u == URL)
     });
     let ink = marks(app).1;

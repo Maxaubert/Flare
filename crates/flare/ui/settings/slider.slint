@@ -3,7 +3,8 @@
 // ring, and a 38 wide value cell at 12 px. Every edge snaps to whole device pixels (Px.snap). The
 // thumb centre travels 9 px to 159 px (9 + pct * 150). Rust gives the value and the text; a change
 // is reported through `changed` and never stored here.
-import { Px, SettingsFixed, SettingsShape, Theme } from "../theme.slint";
+import { Px, SettingsFixed, SettingsInk, SettingsShape, Theme } from "../theme.slint";
+import { SetReveal } from "reveal.slint";
 
 export component SetSlider inherits Rectangle {
     in property <int> value;
@@ -33,6 +34,9 @@ export component SetSlider inherits Rectangle {
     out property <length> value-w: Px.snap(root.track-x + 218px) - root.value-x;
 
     callback changed(int);
+    // A focus that came by Tab (rule 1805): the thumb's ring wears the focus edge. A press takes it off.
+    out property <bool> keyboard-focus: keys.has-focus && root.by-key;
+    property <bool> by-key;
     // The slider took or lost the keys.
     callback focus-changed(bool);
     // A rebuilt page makes a new slider: this one takes the keys at once when the old one had them.
@@ -102,8 +106,8 @@ export component SetSlider inherits Rectangle {
         height: root.thumb-h;
         border-radius: self.width / 2;
         background: SettingsFixed.white;
-        border-width: 1px;
-        border-color: SettingsFixed.shadow;
+        border-width: root.keyboard-focus ? 2px : 1px;
+        border-color: root.keyboard-focus ? SettingsInk.focus-edge : SettingsFixed.shadow;
         opacity: root.disabled ? 0.5 : 1;
     }
 
@@ -128,6 +132,12 @@ export component SetSlider inherits Rectangle {
         width: root.track-w;
         height: root.height;
         changed has-focus => { root.focus-changed(self.has-focus); }
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                root.by-key = true;
+            }
+            SetReveal.show(self.absolute-position.y, self.height);
+        }
         key-pressed(e) => {
             if (root.disabled) {
                 return reject;
@@ -170,6 +180,7 @@ export component SetSlider inherits Rectangle {
         enabled: !root.disabled;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.by-key = false;
                 // The press hands the keys over, as a range input does: Left and Right then step it.
                 keys.focus();
                 root.focus-changed(true);

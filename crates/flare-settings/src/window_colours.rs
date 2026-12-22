@@ -1,6 +1,7 @@
-//! Background, accent, secondary, surface and the edges preference (Task 15; surface 2026-12-17).
+//! Background, accent, secondary, surface and the edges preference (Task 15; surface 2026-12-17), and the text,
+//! dim text, lines and terminal colours (2026-12-21, colours without themes).
 //!
-//! The window colours are this app's own picks over a theme: unset means the theme's own, set is a
+//! The window and terminal colours are this app's own picks over Flare's look: unset means Flare's own, set is a
 //! six or eight digit hex, anything else in the store reads as unset. The edges setting is the
 //! window's own chrome (hairline, faint, solid or none). Keys are `flare.window.*` (decision O10).
 
@@ -9,7 +10,8 @@ use flare_theme::edges::{WindowEdges, valid_window_edges};
 
 use crate::kv::{PrefStore, Subscription};
 
-/// One window colour setting: one key, unset means the theme's own.
+/// One colour setting: one key, unset means Flare's own colour.
+#[derive(Debug)]
 pub struct ColourPref {
     pub key: &'static str,
 }
@@ -27,6 +29,76 @@ pub const SECONDARY: ColourPref = ColourPref {
 pub const SURFACE: ColourPref = ColourPref {
     key: "flare.window.surface",
 };
+/// The window's text, worn as picked (2026-12-21).
+pub const TEXT: ColourPref = ColourPref {
+    key: "flare.window.text",
+};
+/// The window's dim text, worn as picked (2026-12-21).
+pub const DIM: ColourPref = ColourPref {
+    key: "flare.window.dim",
+};
+/// The window's lines and dividers (2026-12-21).
+pub const LINE: ColourPref = ColourPref {
+    key: "flare.window.line",
+};
+
+/// The terminal's ground; unset follows the window Background (2026-12-21).
+pub const TERM_BG: ColourPref = ColourPref {
+    key: "flare.term.colour.bg",
+};
+pub const TERM_FG: ColourPref = ColourPref {
+    key: "flare.term.colour.fg",
+};
+pub const TERM_CURSOR: ColourPref = ColourPref {
+    key: "flare.term.colour.cursor",
+};
+pub const TERM_RED: ColourPref = ColourPref {
+    key: "flare.term.colour.red",
+};
+pub const TERM_GREEN: ColourPref = ColourPref {
+    key: "flare.term.colour.green",
+};
+pub const TERM_YELLOW: ColourPref = ColourPref {
+    key: "flare.term.colour.yellow",
+};
+pub const TERM_BLUE: ColourPref = ColourPref {
+    key: "flare.term.colour.blue",
+};
+pub const TERM_MAGENTA: ColourPref = ColourPref {
+    key: "flare.term.colour.magenta",
+};
+pub const TERM_CYAN: ColourPref = ColourPref {
+    key: "flare.term.colour.cyan",
+};
+/// ANSI 8 (bright black).
+pub const TERM_GREY: ColourPref = ColourPref {
+    key: "flare.term.colour.grey",
+};
+
+/// The seven window colour prefs, in the order of `WindowColours`.
+pub const WINDOW_PREFS: [&ColourPref; 7] = [
+    &BACKGROUND,
+    &ACCENT,
+    &SECONDARY,
+    &SURFACE,
+    &TEXT,
+    &DIM,
+    &LINE,
+];
+
+/// The ten terminal colour prefs, in the order of `TermColours`.
+pub const TERM_PREFS: [&ColourPref; 10] = [
+    &TERM_BG,
+    &TERM_FG,
+    &TERM_CURSOR,
+    &TERM_RED,
+    &TERM_GREEN,
+    &TERM_YELLOW,
+    &TERM_BLUE,
+    &TERM_MAGENTA,
+    &TERM_CYAN,
+    &TERM_GREY,
+];
 
 impl ColourPref {
     /// The stored colour in its canonical form, or None to follow the theme.
@@ -48,13 +120,16 @@ impl ColourPref {
     }
 }
 
-/// The four window colours; each None follows the theme.
+/// The seven window colours; each None is Flare's own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowColours {
     pub background: Option<String>,
     pub accent: Option<String>,
     pub secondary: Option<String>,
     pub surface: Option<String>,
+    pub text: Option<String>,
+    pub dim: Option<String>,
+    pub line: Option<String>,
 }
 
 pub const NO_COLOURS: WindowColours = WindowColours {
@@ -62,6 +137,9 @@ pub const NO_COLOURS: WindowColours = WindowColours {
     accent: None,
     secondary: None,
     surface: None,
+    text: None,
+    dim: None,
+    line: None,
 };
 
 pub fn read_window_colours(s: &PrefStore) -> WindowColours {
@@ -70,6 +148,9 @@ pub fn read_window_colours(s: &PrefStore) -> WindowColours {
         accent: ACCENT.get(s),
         secondary: SECONDARY.get(s),
         surface: SURFACE.get(s),
+        text: TEXT.get(s),
+        dim: DIM.get(s),
+        line: LINE.get(s),
     }
 }
 
@@ -78,89 +159,67 @@ pub fn set_window_colours(s: &PrefStore, c: &WindowColours) {
     ACCENT.set(s, c.accent.as_deref());
     SECONDARY.set(s, c.secondary.as_deref());
     SURFACE.set(s, c.surface.as_deref());
+    TEXT.set(s, c.text.as_deref());
+    DIM.set(s, c.dim.as_deref());
+    LINE.set(s, c.line.as_deref());
 }
 
-/// Subscribes one callback to all four colour keys; the returned subscriptions stop them.
+/// Subscribes one callback to all seven window colour keys; the returned subscriptions stop them.
 pub fn on_any_window_colour_change(
     s: &PrefStore,
     cb: impl Fn() + Send + Sync + Clone + 'static,
 ) -> Vec<Subscription> {
-    [&ACCENT, &BACKGROUND, &SECONDARY, &SURFACE]
+    WINDOW_PREFS
         .iter()
         .map(|p| p.on_change(s, cb.clone()))
         .collect()
 }
 
-/// The key Custom keeps its window colours under.
-pub const CUSTOM_COLOURS_KEY: &str = "flare.window.customColours";
+/// The ten terminal colours (2026-12-21); each None is Flare's own (the ground: the window Background).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TermColours {
+    pub bg: Option<String>,
+    pub fg: Option<String>,
+    pub cursor: Option<String>,
+    pub red: Option<String>,
+    pub green: Option<String>,
+    pub yellow: Option<String>,
+    pub blue: Option<String>,
+    pub magenta: Option<String>,
+    pub cyan: Option<String>,
+    pub grey: Option<String>,
+}
+
+pub fn read_term_colours(s: &PrefStore) -> TermColours {
+    TermColours {
+        bg: TERM_BG.get(s),
+        fg: TERM_FG.get(s),
+        cursor: TERM_CURSOR.get(s),
+        red: TERM_RED.get(s),
+        green: TERM_GREEN.get(s),
+        yellow: TERM_YELLOW.get(s),
+        blue: TERM_BLUE.get(s),
+        magenta: TERM_MAGENTA.get(s),
+        cyan: TERM_CYAN.get(s),
+        grey: TERM_GREY.get(s),
+    }
+}
+
+pub fn set_term_colours(s: &PrefStore, c: &TermColours) {
+    TERM_BG.set(s, c.bg.as_deref());
+    TERM_FG.set(s, c.fg.as_deref());
+    TERM_CURSOR.set(s, c.cursor.as_deref());
+    TERM_RED.set(s, c.red.as_deref());
+    TERM_GREEN.set(s, c.green.as_deref());
+    TERM_YELLOW.set(s, c.yellow.as_deref());
+    TERM_BLUE.set(s, c.blue.as_deref());
+    TERM_MAGENTA.set(s, c.magenta.as_deref());
+    TERM_CYAN.set(s, c.cyan.as_deref());
+    TERM_GREY.set(s, c.grey.as_deref());
+}
 
 /// The edges key.
 pub const EDGES_KEY: &str = "flare.window.edges";
-
-/// Whether a value is a six or eight digit hex with the `#`; returned lower-cased.
-fn valid_hex(v: &str) -> Option<String> {
-    let h = v.strip_prefix('#')?;
-    let ok = (h.len() == 6 || h.len() == 8) && h.bytes().all(|b| b.is_ascii_hexdigit());
-    ok.then(|| v.to_ascii_lowercase())
-}
-
-fn field(v: Option<&serde_json::Value>) -> Option<String> {
-    v.and_then(serde_json::Value::as_str).and_then(valid_hex)
-}
-
-/// Each field a valid hex (lower-cased), else None. A value that is not an object reads as none.
-pub fn valid_colours(v: &serde_json::Value) -> WindowColours {
-    WindowColours {
-        background: field(v.get("background")),
-        accent: field(v.get("accent")),
-        secondary: field(v.get("secondary")),
-        surface: field(v.get("surface")),
-    }
-}
-
-/// What Custom keeps. Junk or a missing value reads as none.
-pub fn custom_window_colours(s: &PrefStore) -> WindowColours {
-    match s
-        .get(CUSTOM_COLOURS_KEY)
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-    {
-        Some(v) => valid_colours(&v),
-        None => NO_COLOURS,
-    }
-}
-
-/// Stores what Custom keeps, validated first; None removes it.
-pub fn set_custom_window_colours(s: &PrefStore, c: Option<&WindowColours>) {
-    match c {
-        Some(c) => {
-            let v = valid_colours(&serde_json::json!({
-                "background": c.background,
-                "accent": c.accent,
-                "secondary": c.secondary,
-                "surface": c.surface,
-            }));
-            let json = serde_json::json!({
-                "background": v.background,
-                "accent": v.accent,
-                "secondary": v.secondary,
-                "surface": v.surface,
-            });
-            s.set(CUSTOM_COLOURS_KEY, &json.to_string());
-        }
-        None => s.remove(CUSTOM_COLOURS_KEY),
-    }
-}
-
-/// Whether the picks in force differ from what the theme in front keeps, both validated first.
-pub fn colours_differ(now: &WindowColours, kept: &WindowColours) -> bool {
-    let norm = |c: &WindowColours| WindowColours {
-        background: c.background.as_deref().and_then(valid_hex),
-        accent: c.accent.as_deref().and_then(valid_hex),
-        secondary: c.secondary.as_deref().and_then(valid_hex),
-        surface: c.surface.as_deref().and_then(valid_hex),
-    };
-    norm(now) != norm(kept)
-}
 
 /// Whether two colours are the same colour: case, `#rgb` against `#rrggbb` and an `ff` alpha against none all
 /// compare equal. Anything that is not a colour equals nothing.
@@ -169,21 +228,6 @@ pub fn same_colour(a: &str, b: &str) -> bool {
     match (parse_colour(a), parse_colour(b)) {
         (Some(x), Some(y)) => to_stored(&x) == to_stored(&y),
         _ => false,
-    }
-}
-
-/// The picks with each one that equals the theme's own colour (`own`, field by field) read as no pick: such a
-/// pick paints what the theme paints, so it is not a change to show a Reset for or to save.
-pub fn without_theme_equal(c: &WindowColours, own: &WindowColours) -> WindowColours {
-    let keep = |pick: &Option<String>, theme: &Option<String>| match (pick, theme) {
-        (Some(p), Some(t)) if same_colour(p, t) => None,
-        _ => pick.clone(),
-    };
-    WindowColours {
-        background: keep(&c.background, &own.background),
-        accent: keep(&c.accent, &own.accent),
-        secondary: keep(&c.secondary, &own.secondary),
-        surface: keep(&c.surface, &own.surface),
     }
 }
 
@@ -210,7 +254,6 @@ pub fn on_window_edges_change(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -335,6 +378,9 @@ mod tests {
             accent: None,
             secondary: Some("#2a2a2a".into()),
             surface: None,
+            text: Some("#eeeeee".into()),
+            dim: None,
+            line: Some("#33333380".into()),
         };
         set_window_colours(&s, &c);
         assert_eq!(read_window_colours(&s), c);
@@ -360,61 +406,61 @@ mod tests {
     }
 
     #[test]
-    fn custom_keeps_no_window_colours_until_save_keeps_some() {
+    fn the_new_window_colours_are_heard_and_kept_like_the_others() {
         let s = PrefStore::memory();
-        assert_eq!(custom_window_colours(&s), NO_COLOURS);
-        let kept = WindowColours {
-            background: Some("#101010".into()),
-            accent: None,
-            secondary: Some("#2A2A2A".into()),
-            surface: None,
-        };
-        set_custom_window_colours(&s, Some(&kept));
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = Arc::clone(&n);
+        let subs = on_any_window_colour_change(&s, move || {
+            n2.fetch_add(1, Ordering::SeqCst);
+        });
+        TEXT.set(&s, Some("#EEEEEE"));
+        DIM.set(&s, Some("#80808080"));
+        LINE.set(&s, Some("junk"));
+        assert_eq!(n.load(Ordering::SeqCst), 3);
+        assert_eq!(TEXT.get(&s).as_deref(), Some("#eeeeee"));
+        assert_eq!(DIM.get(&s).as_deref(), Some("#80808080"));
+        assert_eq!(LINE.get(&s), None);
         assert_eq!(
-            custom_window_colours(&s),
-            WindowColours {
-                background: Some("#101010".into()),
-                accent: None,
-                secondary: Some("#2a2a2a".into()),
-                surface: None,
-            }
+            [TEXT.key, DIM.key, LINE.key],
+            ["flare.window.text", "flare.window.dim", "flare.window.line"]
         );
-        set_custom_window_colours(&s, None);
-        assert_eq!(custom_window_colours(&s), NO_COLOURS);
-        assert_eq!(s.get(CUSTOM_COLOURS_KEY), None);
+        drop(subs);
     }
 
     #[test]
-    fn custom_window_colours_read_junk_as_none() {
+    fn the_terminal_colours_each_have_their_own_key_and_round_trip() {
         let s = PrefStore::memory();
-        s.set(CUSTOM_COLOURS_KEY, "{nope");
-        assert_eq!(custom_window_colours(&s), NO_COLOURS);
-        let v = json!({"background": "red", "accent": 12, "secondary": "#abcdef"});
+        let keys: Vec<&str> = TERM_PREFS.iter().map(|p| p.key).collect();
         assert_eq!(
-            valid_colours(&v),
-            WindowColours {
-                background: None,
-                accent: None,
-                secondary: Some("#abcdef".into()),
-                surface: None,
-            }
+            keys,
+            [
+                "flare.term.colour.bg",
+                "flare.term.colour.fg",
+                "flare.term.colour.cursor",
+                "flare.term.colour.red",
+                "flare.term.colour.green",
+                "flare.term.colour.yellow",
+                "flare.term.colour.blue",
+                "flare.term.colour.magenta",
+                "flare.term.colour.cyan",
+                "flare.term.colour.grey",
+            ]
         );
-        assert_eq!(valid_colours(&json!("not an object")), NO_COLOURS);
-    }
-
-    #[test]
-    fn a_pick_that_differs_from_what_is_kept_is_a_change_to_save() {
-        assert!(!colours_differ(&NO_COLOURS, &NO_COLOURS));
-        let accent_only = WindowColours {
-            accent: Some("#FF8800".into()),
-            ..NO_COLOURS
+        assert_eq!(read_term_colours(&s), TermColours::default());
+        let c = TermColours {
+            bg: Some("#101010".into()),
+            red: Some("#aa0000".into()),
+            grey: Some("#444444".into()),
+            ..TermColours::default()
         };
-        assert!(colours_differ(&accent_only, &NO_COLOURS));
-        let kept = WindowColours {
-            accent: Some("#ff8800".into()),
-            ..NO_COLOURS
-        };
-        assert!(!colours_differ(&accent_only, &kept));
+        set_term_colours(&s, &c);
+        assert_eq!(read_term_colours(&s), c);
+        TERM_RED.set(&s, Some("nope"));
+        assert_eq!(read_term_colours(&s).red, None);
+        set_term_colours(&s, &TermColours::default());
+        for p in TERM_PREFS {
+            assert_eq!(s.get(p.key), None, "{}", p.key);
+        }
     }
 
     #[test]

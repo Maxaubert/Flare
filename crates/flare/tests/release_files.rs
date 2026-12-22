@@ -663,13 +663,62 @@ fn the_advisory_gate_runs_in_the_release_before_the_updater_can_be_built_in() {
     }
 }
 
+/// Runs `run` until it ends with an exit code, three times at most. `code` is None when a signal killed the process:
+/// .NET itself aborted at start on a Mac runner once (signal 6, before any script ran). An exit code is an answer and
+/// is never asked for again.
+fn until_exited<T>(mut run: impl FnMut() -> T, code: impl Fn(&T) -> Option<i32>) -> T {
+    for _ in 0..2 {
+        let got = run();
+        if code(&got).is_some() {
+            return got;
+        }
+        eprintln!("PowerShell was killed by a signal; once more");
+    }
+    let got = run();
+    assert!(
+        code(&got).is_some(),
+        "PowerShell was killed by a signal three times"
+    );
+    got
+}
+
+/// The output of a PowerShell command, past a run a signal ended (`until_exited`).
+fn ps_output(cmd: &mut std::process::Command) -> std::process::Output {
+    let out = until_exited(|| cmd.output().unwrap(), |o| o.status.code());
+    eprint!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+#[test]
+fn only_a_run_a_signal_ended_is_run_again() {
+    let run = |codes: &[Option<i32>]| {
+        let mut left = codes.iter();
+        let got = until_exited(|| *left.next().expect("one run too many"), |c| *c);
+        (got, left.len())
+    };
+    assert_eq!(run(&[None, None, Some(0)]), (Some(0), 0));
+    assert_eq!(
+        run(&[Some(1), Some(0)]),
+        (Some(1), 1),
+        "a real failure stays"
+    );
+    assert!(std::panic::catch_unwind(|| run(&[None, None, None, Some(0)])).is_err());
+}
+
 fn pwsh() -> Option<&'static str> {
     ["pwsh", "powershell"].into_iter().find(|p| {
-        std::process::Command::new(p)
-            .args(["-NoProfile", "-Command", "exit 0"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        let mut cmd = std::process::Command::new(p);
+        cmd.args(["-NoProfile", "-Command", "exit 0"]);
+        // One that does not start (not installed) is an answer too.
+        until_exited(
+            || cmd.output(),
+            |r| r.as_ref().map_or(Some(-1), |o| o.status.code()),
+        )
+        .is_ok_and(|o| o.status.success())
     })
 }
 
@@ -695,11 +744,11 @@ fn the_release_notes_keep_their_line_breaks() {
         ),
     )
     .unwrap();
-    let ok = std::process::Command::new(ps)
-        .args(["-NoProfile", "-NonInteractive", "-File"])
-        .arg(&run)
-        .output()
-        .unwrap();
+    let ok = ps_output(
+        std::process::Command::new(ps)
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(&run),
+    );
     assert!(ok.status.success(), "{ok:?}");
     assert_eq!(
         fs::read_to_string(&out).unwrap(),
@@ -724,9 +773,9 @@ fn run_gate(deny_toml: &str, live: bool) -> i32 {
     if live {
         cmd.arg("-Live");
     }
-    let code = cmd.status().unwrap().code().unwrap_or(-1);
+    let out = ps_output(&mut cmd);
     let _ = fs::remove_dir_all(&dir);
-    code
+    out.status.code().expect("an exit code")
 }
 
 #[test]
@@ -746,14 +795,15 @@ fn the_advisory_gate_fails_only_for_a_live_build_that_still_ignores_zip_advisori
     assert_eq!(run_gate(without, true), 0, "live + ignores gone passes");
     // The real file: while the updater is off the release must still pass...
     assert_eq!(
-        std::process::Command::new(pwsh().unwrap())
-            .args(["-NoProfile", "-File"])
-            .arg(root().join(ADVISORY_GATE))
-            .arg("-Deny")
-            .arg(root().join("deny.toml"))
-            .status()
-            .unwrap()
-            .code(),
+        ps_output(
+            std::process::Command::new(pwsh().unwrap())
+                .args(["-NoProfile", "-File"])
+                .arg(root().join(ADVISORY_GATE))
+                .arg("-Deny")
+                .arg(root().join("deny.toml"))
+        )
+        .status
+        .code(),
         Some(0)
     );
 }

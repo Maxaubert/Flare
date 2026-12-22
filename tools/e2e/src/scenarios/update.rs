@@ -1062,8 +1062,8 @@ fn light_theme(ctx: &mut Ctx, app: &mut App) -> bool {
     ctx.until("the Appearance page", 6_000, &mut || {
         probe(app, "settings.rows", json!({}))["page"] == json!("appearance")
     });
-    // Through the Theme menu (rule 1751; a wall card before rule 1763).
-    let paper = super::driver::pick_theme(ctx, app, "paper");
+    // Through the Background menu (the Theme menu went with the themes, 2026-12-21).
+    let paper = super::driver::pick_background(ctx, app, "paper");
     paper
         && ctx.until("a light theme", 8_000, &mut || {
             tokens(app)["light"] == json!(true)

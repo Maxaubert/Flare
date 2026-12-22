@@ -524,14 +524,14 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `tabSwitch` | 9 | `scenarios/strip.rs`, `tab_switch` | 15 | 1 | ok |
 | `indicatorStyles` | 8 | `scenarios/indicators.rs`, `indicator_styles` | 17 | 0 | ok |
 | `verticalTabs` | 82 | `scenarios/vertical.rs`, `vertical_tabs` | 76 | 10 | ok |
-| `windowColoursSave` | 9 | `scenarios/settings_b.rs`, `window_colours_save` | 11 | 0 | ok |
+| `windowColoursSave` | 9 | retired 2026-12-21: Flare has no themes, a pick per colour is stored at once (colours without themes) | - | 0 | retired |
 | `tooltips` | 11 | `scenarios/strip.rs`, `tooltips` | 18 | 1 | ok |
 | `manyTabs` | 13 | `scenarios/strip.rs`, `many_tabs` | 13 | 0 | ok |
 | `backgroundWork` | 3 | `scenarios/agent_misc.rs`, `background_work` | 5 | 0 | ok |
 | `systemMenu` | 1 | `scenarios/chrome.rs`, `system_menu` | 2 | 0 | ok |
 | `agentKeys` | 10 | `scenarios/agent_misc.rs`, `agent_keys` | 10 | 0 | ok |
 | `cogToggle` | 8 | `scenarios/chrome.rs`, `cog_toggle` | 8 | 0 | ok |
-| `accentAsk` | 7 | `scenarios/settings_b.rs`, `accent_ask` | 8 | 0 | ok |
+| `accentAsk` | 7 | retired 2026-12-21: Flare has no themes, a pick per colour is stored at once (colours without themes) | - | 0 | retired |
 | `titleBar` | 9 | `scenarios/chrome.rs`, `title_bar` | 7 | 2 | ok |
 | `settingsPage` | 7 | `scenarios/chrome.rs`, `settings_page` | 7 | 0 | ok |
 | `launchSkeleton` | 9 | `scenarios/agent_launch.rs`, `launch_skeleton` | 5 | 8 | ok |
@@ -553,21 +553,21 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `reviewKeys` | 16 | `scenarios/input_d.rs`, `review_keys` | 17 | 0 | ok |
 | `dropAndMenu` | 6 | `scenarios/input_d.rs`, `drop_and_menu` | 7 | 0 | ok |
 | `helpPanel` | 89 | `scenarios/help.rs`, `help_panel` | 90 | 2 | ok |
-| `options` | 19 | `scenarios/settings_a.rs`, `options` | 17 | 3 | ok |
+| `options` | 19 | `scenarios/settings_a.rs`, `options` | 16 | 4 | ok |
 | `diagLog` | 26 | `scenarios/diag.rs`, `diag_log` | 24 | 2 | ok |
-| `settingsLook` | 16 | `scenarios/settings_a.rs`, `settings_look` | 14 | 3 | ok |
+| `settingsLook` | 16 | `scenarios/settings_a.rs`, `settings_look` | 12 | 5 | ok |
 | `settingsSearch` | 15 | `scenarios/settings_a.rs`, `settings_search` | 15 | 1 | ok |
 | `settingsKeys` | 8 | `scenarios/settings_a.rs`, `settings_keys` | 4 | 3 | by hand |
-| `themeEditorLive` | 17 | `scenarios/settings_b.rs`, `theme_editor_live` | 20 | 1 | ok |
-| `themeSwitch` | 15 | `scenarios/settings_b.rs`, `theme_switch` | 18 | 1 | ok |
-| `reviewSettings` | 19 | `scenarios/settings_b.rs`, `review_settings` | 21 | 3 | ok |
-| `colourPicker` | 46 | `scenarios/settings_c.rs`, `colour_picker` | 47 | 1 | ok |
+| `themeEditorLive` | 17 | retired 2026-12-21: Flare has no themes, a pick per colour is stored at once (colours without themes) | - | 0 | retired |
+| `themeSwitch` | 15 | retired 2026-12-21: Flare has no themes, a pick per colour is stored at once (colours without themes) | - | 0 | retired |
+| `reviewSettings` | 19 | `scenarios/settings_b.rs`, `review_settings` | 11 | 11 | ok |
+| `colourPicker` | 46 | `scenarios/settings_c.rs`, `colour_picker` | 33 | 15 | ok |
 | `pickedGround` | 3 | `scenarios/settings_c.rs`, `picked_ground` | 4 | 0 | ok |
-| `opacityAlpha` | 19 | `scenarios/settings_c.rs`, `opacity_alpha` | 11 | 8 | ok |
+| `opacityAlpha` | 19 | `scenarios/settings_c.rs`, `opacity_alpha` | 10 | 9 | ok |
 | `seeThrough` | 22 | retired 2026-11-28: the see-through window was removed (Liquid Glass on the Mac comes later) | - | 0 | retired |
-| `themeCards` | 7 | `scenarios/settings_d.rs`, `theme_cards` | 9 | 3 | ok |
+| `themeCards` | 7 | retired 2026-12-21: Flare has no themes, a pick per colour is stored at once (colours without themes) | - | 0 | retired |
 | `edges` | 25 | `scenarios/settings_d.rs`, `edges` | 25 | 1 | ok |
-| `accent` | 33 | `scenarios/settings_d.rs`, `accent` | 32 | 2 | ok |
+| `accent` | 33 | `scenarios/settings_d.rs`, `accent` | 31 | 3 | ok |
 | `updateWindow` | 78 | `scenarios/update.rs`, `update_window` | 78 | 0 | ok |
 | `updateGuard` | 26 | `scenarios/update.rs`, `update_guard` | 26 | 0 | ok |
 | `updateNotes` | 9 | `scenarios/update.rs`, `update_notes` | 9 | 0 | ok |

@@ -1,7 +1,7 @@
 // The shared structs of the Settings tab (M7 Task 1). Change them only through the orchestrator.
 
 export enum SetKind { none, pill, switch, segmented, select, slider, colour, save, key, mic, text, icons, stepper, colour-menu }
-export enum BlockKind { row, wall, about, slint, note, model, machine-head, machine, tick, account-head, account }
+export enum BlockKind { row, wall, about, slint, note, model, machine-head, machine, tick, account-head, account, term-preview }
 
 // face: the font-family for the font select ("" = the UI font); vendor: a system's logo before the name (mac, pc, linux, ""), the
 // Add a machine dialog's nearby computers (machine pairing PR 3) and SSH hosts (rule 1278); `blank` keeps the logo's
@@ -58,26 +58,19 @@ export struct SetRow {
 }
 export struct SetSection {
     id: string, title: string, tag: string,
-    action-save: bool, action-dirty: bool, action-title: string,
+    // The heading action at the right (each Colours card's Reset all, rule 1807): its words ("" for none) and whether
+    // it would change anything (off, it is faint and takes no press).
+    action-label: string, action-on: bool,
     title-y: length, panel-y: length, panel-h: length,
     rows: [SetRow],
 }
 export struct RailItem { id: string, label: string, icon: string, end: bool, chosen: bool, y: length }
 export struct SetHit { id: string, icon: string, label: string, sub: string, where: string, selected: bool, y: length }
-export struct WallCard {
-    id: string, name: string, on: bool, edit: bool, edit-name: string,
-    bg: color, fg: color, cursor: color, green: color, yellow: color, blue: color, cyan: color, red: color,
-    x: length, y: length,
-    // the laid-out width (whole device pixel edges); 0 draws the card's own 196
-    w: length,
-}
 export struct HelpRowData {
     key: string, name: string, command: string, header: string,
     keys: bool, danger: bool, active: bool, striped: bool, copied: bool, failed: bool,
 }
 export struct HelpChip { id: string, name: string, on: bool }
-// one colour well of the theme editor
-export struct EditorWell { key: string, label: string, text: string, colour: color, wide: bool, open: bool }
 
 // What one Dictation model row drew, for the e2e (and the row's own tests): its mark and name, and each of its
 // two buttons' rectangle (in the row) and look. Lengths are css px, relative to the row.
@@ -103,3 +96,7 @@ export struct SheetTile {
     key: string, label: string, caps: string, kind: int, on: bool, value: string, value-name: string, tone: int,
     chosen: int, options: [SheetOption], detail: string, words: string, tip: string,
 }
+
+// The terminal preview (rule 1808): one run of a sample line, its text in `ink` on `fill` (transparent for none).
+export struct PreviewRun { text: string, ink: color, fill: color, bold: bool }
+export struct PreviewLine { runs: [PreviewRun] }

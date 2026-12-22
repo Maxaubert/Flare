@@ -287,6 +287,34 @@ fn a_long_list_scrolls_inside_300() {
     assert!((h.comp.get_menu_h() - 88.0).abs() < 0.5);
 }
 
+/// Rule 1811: a long menu opens scrolled to its pick, so the first option is not where it stands unscrolled until Home
+/// takes the list back to its top. The e2e driver presses Home before it clicks by the unscrolled places.
+#[test]
+fn a_long_menu_opens_at_its_pick_and_home_brings_the_first_option_back() {
+    for s in SCALES {
+        let opts: Vec<SetOption> = (0..22)
+            .map(|i| opt(&format!("o{i}"), &format!("Option {i}"), ""))
+            .collect();
+        let h = make(s, opts, "o21");
+        let c = &h.comp;
+        let (x, y) = (c.get_menu_x() + 40.0, c.get_menu_y() + 2.0 + 14.0);
+        open(&h);
+        assert_eq!(c.get_highlight(), 21, "scale {s}");
+        h.click(x, y);
+        assert_ne!(
+            c.get_value().as_str(),
+            "o0",
+            "scale {s}: scrolled to the pick"
+        );
+        c.set_value("o21".into());
+        h.advance(0);
+        open(&h);
+        key(&h, Key::Home);
+        h.click(x, y);
+        assert_eq!(c.get_value().as_str(), "o0", "scale {s}");
+    }
+}
+
 #[test]
 fn the_menu_has_no_shadow_and_the_row_radius() {
     for s in [1.0f32, 2.0] {
@@ -440,4 +468,41 @@ fn the_trigger_word_is_semibold_and_the_menu_rows_regular() {
             "scale {s}: the trigger word has {trig} ink pixels, the menu row {row} (ratio {ratio:.2})"
         );
     }
+}
+
+/// Rule 1804: with `steps` on, Up and Down on the closed trigger step (-1, 1) and show the ring; Alt+Down, Return and
+/// Space open; a menu that closes hands the keys back to the trigger, so the next Down steps again.
+#[test]
+fn a_stepping_trigger_steps_on_the_arrows_and_takes_the_keys_back() {
+    let h = three(1.0, "a");
+    h.comp.set_steps(true);
+    let steps = Rc::new(RefCell::new(Vec::<i32>::new()));
+    let s2 = steps.clone();
+    h.comp.on_stepped(move |d| s2.borrow_mut().push(d));
+    h.comp.invoke_focus_trigger();
+    h.advance(0);
+    key(&h, Key::DownArrow);
+    key(&h, Key::UpArrow);
+    assert_eq!(*steps.borrow(), vec![1, -1]);
+    assert!(!h.comp.get_open(), "a step does not open the menu");
+    assert!(h.comp.get_trigger_ring(), "a step shows the ring");
+    assert_eq!(h.comp.get_leaked(), 0, "the arrows stop at the trigger");
+    for k in [Key::Return, Key::Space] {
+        key(&h, k);
+        assert!(h.comp.get_open(), "{k:?} opens");
+        key(&h, Key::Escape);
+        assert!(!h.comp.get_open());
+    }
+    // a pick in the menu, then Down steps again from the trigger
+    key(&h, Key::Return);
+    key(&h, Key::DownArrow);
+    key(&h, Key::Return);
+    assert!(!h.comp.get_open());
+    h.advance(0);
+    key(&h, Key::DownArrow);
+    assert_eq!(
+        *steps.borrow(),
+        vec![1, -1, 1],
+        "the closed menu gave the keys back"
+    );
 }

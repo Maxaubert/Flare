@@ -268,7 +268,16 @@ fn credits_text(c: &Value) -> Option<String> {
 
 fn plan_text(v: Option<&Value>) -> Option<String> {
     let s = v?.as_str()?.trim();
-    (!s.is_empty() && s.len() <= 40).then(|| capital(s))
+    (!s.is_empty() && s.len() <= 40).then(|| plan_name(s))
+}
+
+/// The plan's name as OpenAI sells it, from its code (rule 1803). `prolite` is the smaller Pro plan, sold as "Pro";
+/// any other code reads with its first letter in capitals.
+pub fn plan_name(code: &str) -> String {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "prolite" | "pro_lite" => "Pro".into(),
+        _ => capital(code.trim()),
+    }
 }
 
 /// A 200 answer of `wham/usage`: `plan_type`, `rate_limit.{primary_window, secondary_window}`, `credits` and
@@ -646,7 +655,7 @@ mod tests {
     #[test]
     fn nulls_unlimited_and_junk() {
         let u = parse_wham(r#"{"plan_type":"prolite","rate_limit":{"primary_window":null,"secondary_window":null},"credits":{"has_credits":true,"unlimited":true,"balance":null},"additional_rate_limits":null}"#).unwrap();
-        assert_eq!(u.plan.as_deref(), Some("Prolite"));
+        assert_eq!(u.plan.as_deref(), Some("Pro"));
         assert_eq!(u.credits.as_deref(), Some("Unlimited"));
         assert!(u.limits.is_empty());
         let u = parse_wham(r#"{"plan_type":"plus","credits":{"has_credits":false,"unlimited":false,"balance":"0"}}"#).unwrap();

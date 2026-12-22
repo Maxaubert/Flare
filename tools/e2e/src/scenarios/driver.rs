@@ -1,7 +1,7 @@
-//! The theme-pick driver the scenarios share (M10 D11): Settings from the cog, the Appearance
-//! page, the Theme menu wheeled into view, opened and its option clicked, by pointer on the real
-//! menu (a pick is a write, so there is no write probe for it). The wall of cards it clicked before
-//! went with the theme menus (rules 1751 and 1763).
+//! The colour-pick driver the scenarios share (M10 D11): Settings from the cog, the Appearance
+//! page, a colour menu wheeled into view, opened and its option clicked, by pointer on the real
+//! menu (a pick is a write, so there is no write probe for it). The Theme menu it picked from before
+//! went with the themes (colours without themes, 2026-12-21): a light or dark window is now a Background pick.
 
 use flare_e2e_proto::{PointerAction, Request};
 use serde_json::{json, Value};
@@ -43,11 +43,6 @@ pub fn wait_quiet(ms: u64, cond: &mut dyn FnMut() -> bool) -> bool {
     crate::until::wait_on(&mut crate::until::SystemClock::new(), ms, cond)
 }
 
-/// Whether the switch question (a theme pick over unsaved mark colours, rule 1775) is open.
-fn ask_open(app: &mut App) -> bool {
-    probe(app, "settings.theme", Value::Null)["ask"]["open"] == json!(true)
-}
-
 /// One option of the open Select menu (`settings.select`): its id, its rectangle, and whether the menu
 /// shows it whole.
 #[derive(Debug, Clone)]
@@ -83,7 +78,7 @@ pub fn select_menu(app: &mut App) -> Value {
     probe(app, "settings.select", Value::Null)
 }
 
-/// Opens the menu of row `id` (a select, the Theme menu or a colour menu) by a click on its trigger, and
+/// Opens the menu of row `id` (a select or a colour menu) by a click on its trigger, and
 /// clicks the option `option` in it, by pointer (a pick is a write, so there is no write probe for it).
 /// True when the option was clicked and the menu closed; the caller checks what the pick did.
 pub fn choose_option(ctx: &mut Ctx, app: &mut App, id: &str, option: &str) -> bool {
@@ -103,6 +98,10 @@ pub fn choose_option(ctx: &mut Ctx, app: &mut App, id: &str, option: &str) -> bo
     if !open {
         return false;
     }
+    // The menu opens scrolled to its pick, and the probe reads the unscrolled places: Home takes the list to its top.
+    ctx.settle(50);
+    let _ = app.session.key("Home");
+    ctx.settle(50);
     let options = menu_options(&select_menu(app));
     let Some(at) = options.iter().position(|o| o.id == option) else {
         // Not listed: the menu is closed again so the page is left as it was.
@@ -144,6 +143,20 @@ pub fn choose_option(ctx: &mut Ctx, app: &mut App, id: &str, option: &str) -> bo
     })
 }
 
+/// The tallest a Select menu gets (`MENU_MAX_H` in the app's `settings_ctl.rs`); a longer list scrolls inside it.
+const MENU_MAX_H: f64 = 352.0;
+
+/// How far to wheel the pane (`gy`, `gh`: its top and height) so the menu of a trigger with `n` options has room under
+/// it; None when it has, or when the trigger is as high as it may go. A step never takes the trigger past 48 px under
+/// the pane's top: out of the pane, the click on it would miss.
+fn menu_room_wheel(trigger: Rect4, n: usize, gy: f64, gh: f64) -> Option<f64> {
+    // 4 px under the trigger, 28 px an option and 8 px of padding up to the cap, 8 px from the edge.
+    let menu_h = (n as f64 * 28.0 + 8.0).min(MENU_MAX_H);
+    let foot = trigger.1 + trigger.3 + 4.0 + menu_h + 8.0;
+    let up = trigger.1 - (gy + 48.0);
+    (foot > gy + gh && up > 0.5).then(|| -up.min(160.0))
+}
+
 /// Wheels the pane so the whole menu of row `id` fits under its trigger, as a person scrolls a low row up
 /// before opening it: a menu with too little room below scrolls inside itself (`place_menu`), and an option
 /// it scrolls out of view cannot be clicked. Stops when the row nears the pane's top or the page ends.
@@ -161,9 +174,10 @@ fn make_menu_room(ctx: &mut Ctx, app: &mut App, id: &str) {
         ) else {
             return;
         };
-        // The menu's foot: 4 px under the trigger, 28 px an option and 4 px of padding, 8 px from the edge.
-        let foot = t.1 + t.3 + 4.0 + n as f64 * 28.0 + 4.0 + 8.0;
-        if foot <= gy + gh || t.1 < gy + 48.0 || (t.1 - last).abs() < 0.5 {
+        let Some(dy) = menu_room_wheel(t, n, gy, gh) else {
+            break;
+        };
+        if (t.1 - last).abs() < 0.5 {
             break;
         }
         last = t.1;
@@ -172,12 +186,20 @@ fn make_menu_room(ctx: &mut Ctx, app: &mut App, id: &str) {
             y: at.1,
             action: PointerAction::Wheel {
                 dx: 0.0,
-                dy: -160.0,
+                dy: dy as f32,
             },
         });
+        // The next step is measured from where this one ends, so the pane's glide is over first.
         for _ in 0..3 {
             ctx.settle(50);
         }
+        let mut prev = Value::Null;
+        wait_quiet(2_000, &mut || {
+            let now = row(app, id)["trigger"].clone();
+            let still = now == prev;
+            prev = now;
+            still
+        });
     }
     // The pane glides after the wheel: the trigger is clicked once it holds still.
     let mut prev = Value::Null;
@@ -189,55 +211,29 @@ fn make_menu_room(ctx: &mut Ctx, app: &mut App, id: &str) {
     });
 }
 
-/// The theme the Theme menu shows as picked (`term-theme`'s value), "" when the row is not drawn.
-pub fn theme_now(app: &mut App) -> String {
-    row(app, "term-theme")["value"]
+/// The Background menu's pick (`window-background`'s value: `flare`, a named colour or `custom`), "" when the
+/// row is not drawn.
+pub fn background_now(app: &mut App) -> String {
+    row(app, "window-background")["value"]
         .as_str()
         .unwrap_or("")
         .to_string()
 }
 
-/// Picks the theme `id` in the Settings Theme menu (rule 1751; the wall of cards before it). The window colour
-/// picks stay (rule 1775); a pick over unsaved mark colours asks first, and Discard is taken (Tab, Tab, Enter), as
-/// the other scenarios do. True when `id` is in force after.
-pub fn pick_theme(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
-    if !goto_row(ctx, app, "term-theme") {
+/// Picks `id` in the Settings Background menu (`flare` for Flare's own, or a named colour such as `paper`, the
+/// light one). True when `id` is in force after.
+pub fn pick_background(ctx: &mut Ctx, app: &mut App, id: &str) -> bool {
+    if !goto_row(ctx, app, "window-background") {
         return false;
     }
-    if theme_now(app) == id {
+    if background_now(app) == id {
         return true;
     }
-    if !choose_option(ctx, app, "term-theme", id) {
+    if !choose_option(ctx, app, "window-background", id) {
         return false;
     }
-    // A switch keeps the window colour picks and lands at once (rule 1775); only unsaved mark colours ask first,
-    // and then the question is answered with Discard.
-    wait_quiet(2_000, &mut || ask_open(app) || theme_now(app) == id);
-    if ask_open(app) {
-        let _ = app.session.key("Tab");
-        let _ = app.session.key("Tab");
-        let _ = app.session.key("Enter");
-        wait_quiet(3_000, &mut || !ask_open(app));
-    }
-    ctx.until(&format!("the {id} theme on"), 4_000, &mut || {
-        theme_now(app) == id
-    })
-}
-
-/// Presses Edit all colours (rule 1752), the one button right in its row, and waits for the editor.
-pub fn open_edit_all(ctx: &mut Ctx, app: &mut App) -> bool {
-    if !goto_row(ctx, app, "theme-edit") {
-        return false;
-    }
-    let Some((x, y, w, h)) = rect_of(&row(app, "theme-edit")["rect"]) else {
-        return false;
-    };
-    // The button ends 16 px in from the row's right (`SetRowButton`, at least 40 wide): 14 px inside it.
-    let _ = app
-        .session
-        .click((x + w - 16.0 - 14.0) as f32, (y + h / 2.0) as f32);
-    ctx.until("the theme editor opens", 4_000, &mut || {
-        probe(app, "settings.theme", Value::Null)["editor"]["open"] == json!(true)
+    ctx.until(&format!("the {id} Background on"), 4_000, &mut || {
+        background_now(app) == id
     })
 }
 
@@ -415,37 +411,6 @@ pub fn pick_seg(ctx: &mut Ctx, app: &mut App, id: &str, want: &[&str]) -> bool {
     row_is(app, id, want)
 }
 
-/// Types a colour into a colour row's code field: the field is clicked, its text cleared, the new
-/// text typed and Enter pressed (the row is brought into view first). A window colour menu is set to
-/// Custom first, which draws its code field (rule 1756).
-pub fn fill_row_colour(ctx: &mut Ctx, app: &mut App, id: &str, text: &str) -> bool {
-    if !goto_row(ctx, app, id) {
-        return false;
-    }
-    // A window colour is a menu of named colours (rule 1754): its code field shows on Custom.
-    if row(app, id)["kind"] == json!("colourmenu") && !colour_menu_custom(ctx, app, id) {
-        return false;
-    }
-    let Some(r) = rect_of(&row(app, id)["code_rect"]) else {
-        return false;
-    };
-    let (x, y) = centre(r);
-    let _ = app.session.click(x, y);
-    let _ = app.session.key(crate::chord::FIELD_END);
-    for _ in 0..12 {
-        let _ = app.session.key("Backspace");
-    }
-    let _ = app.session.type_text(text);
-    let _ = app.session.key("Enter");
-    true
-}
-
-/// Whether the Save changes of the page in front is lit: a section heading's (Mark colours) or the
-/// Appearance page's own row (`picker.save` answers for either).
-pub fn save_lit(app: &mut App) -> bool {
-    probe(app, "picker.save", Value::Null)["dirty"] == json!(true)
-}
-
 /// Whether nothing on the open page runs past the pane's sides: every row's box lies inside the
 /// frame (`ui.rect` grid), which is what "nothing scrolls sideways" means for a pane that never
 /// scrolls that way. `None` when the page or the frame cannot be read.
@@ -467,6 +432,45 @@ pub fn nothing_sideways(app: &mut App) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rule 1811: a list longer than the menu's cap (22 colours) never wheels its trigger out of the pane.
+    #[test]
+    fn making_room_for_a_long_menu_keeps_the_trigger_in_the_pane() {
+        let gy = 36.0;
+        for gh in [604.0, 310.0] {
+            for start in [60.0, 300.0, gy + gh - 40.0, 900.0] {
+                let mut y = start;
+                let mut steps = 0;
+                while let Some(dy) = menu_room_wheel((700.0, y, 200.0, 32.0), 22, gy, gh) {
+                    assert!((-160.0..0.0).contains(&dy), "{dy}");
+                    y += dy;
+                    steps += 1;
+                    assert!(steps < 12, "pane {gh}, from {start}: it ends");
+                }
+                assert!(
+                    y >= (gy + 48.0).min(start) - 0.5,
+                    "pane {gh}, from {start}: the trigger ends at {y}"
+                );
+                if gh > 500.0 {
+                    let foot = y + 32.0 + 4.0 + MENU_MAX_H + 8.0;
+                    assert!(foot <= gy + gh, "from {start}: the capped menu fits");
+                }
+            }
+        }
+        // A short list low in the pane still gets its room, and one that fits moves nothing.
+        assert!(menu_room_wheel((0.0, 560.0, 200.0, 32.0), 3, gy, 604.0).is_some());
+        assert_eq!(
+            menu_room_wheel((0.0, 300.0, 200.0, 32.0), 3, gy, 604.0),
+            None
+        );
+    }
+
+    /// Rule 1811: the driver's cap is the app's own (this crate does not link the app, so its source is read).
+    #[test]
+    fn the_menu_cap_is_the_apps() {
+        let app = include_str!("../../../../crates/flare/src/settings_ctl.rs");
+        assert!(app.contains(&format!("const MENU_MAX_H: f64 = {MENU_MAX_H:.1};")));
+    }
 
     #[test]
     fn the_menu_options_read_their_id_rect_and_flags() {
