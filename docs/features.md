@@ -450,6 +450,8 @@ M6 plan's Tasks 2 to 35.
   forge a post (`a_plain_shell_cannot_forge_a_question_shown_post`). The dictation engine likewise trusts its
   port only when its own server is the listener (`a_stranger_answering_on_the_engines_port_is_never_trusted`),
   and a plugin refresh writes a temp file and renames it (`a_refresh_goes_through_a_temp_file_and_a_rename`).
+  2026-12-22 (#385, rule 1823): agy's question form is watched too, in tabs recognised as agy, so Sonara can read
+  question 2 and on as the person moves through the form. A form taller than the tab is not followed.
 - **D10** Diagnostics go through `DiagSink`; M9 implements it over `diag.jsonl`
   (`diagnostics_get_the_four_kinds_and_no_text`).
 - **D11** The agent colours are M4's; the picks replace the theme's working, finished and question

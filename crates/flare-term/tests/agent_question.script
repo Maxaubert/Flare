@@ -1,0 +1,35 @@
+-- The pages of agy's ask_question form (rule 1823): record_the_question_fixtures_of_agy in agent_record.rs, against
+-- tools/question-probe/stub_gemini.py with its form3 (short, wrapping, several answers): the first question, on and back
+-- with the arrows, an answer that opens the next, an own answer being typed, the last one with a tick, and the end.
+type ask me things
+sleep 500
+keys ^M
+sleep 5000
+save question-1
+keys ^[[C
+sleep 800
+save question-2
+keys ^[[D
+sleep 800
+save question-1-back
+keys ^[[B
+sleep 300
+keys ^M
+sleep 1000
+keys ^[[B
+keys ^[[B
+keys ^[[B
+sleep 300
+keys ^M
+sleep 700
+type my own words
+sleep 500
+save question-2-own
+keys ^M
+sleep 1000
+keys  
+sleep 500
+save question-3-ticked
+keys ^M
+sleep 2500
+save question-done

@@ -115,8 +115,11 @@ fn wait_quiet(rec: &Rec, ms: u64, cap_ms: u64) {
     }
 }
 
+/// From this many characters on, a piece of the folder's name is replaced with no `…` after it.
+const BARE_CUT: usize = 20;
+
 /// The bytes with the working folder's name replaced by a placeholder of the same length (Claude's banner shows it,
-/// whole or cut short with `…`), so a fixture carries no path of the machine it was recorded on.
+/// whole or cut short, with `…` or without), so a fixture carries no path of the machine it was recorded on.
 fn scrub(raw: &[u8], work: &Path) -> Vec<u8> {
     let abs = work.to_string_lossy().into_owned();
     let mut names = vec![abs.clone()];
@@ -139,7 +142,8 @@ fn scrub(raw: &[u8], work: &Path) -> Vec<u8> {
         let chars: Vec<char> = name.chars().collect();
         for n in (8..=chars.len()).rev() {
             let cut: String = chars[..n].iter().collect();
-            let find = if n == chars.len() {
+            // agy cuts it at the edge of a narrow screen with no `…`: a long piece is replaced as it is.
+            let find = if n == chars.len() || n >= BARE_CUT {
                 cut.clone()
             } else {
                 format!("{cut}\u{2026}")

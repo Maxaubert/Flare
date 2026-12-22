@@ -153,6 +153,16 @@ impl RowSource for HandleRows<'_> {
     }
 }
 
+/// The rows agy's form is read from: the live screen only. agy draws no more of a form than fits the screen, so what
+/// stands above in the history is never part of it (rule 1823).
+struct ScreenRows<'a>(&'a TermHandle);
+
+impl RowSource for ScreenRows<'_> {
+    fn live_rows(&self) -> Vec<String> {
+        self.0.screen_rows()
+    }
+}
+
 fn kind_word(k: DetectedAgent) -> String {
     match k {
         DetectedAgent::Claude => "claude",
@@ -259,6 +269,10 @@ pub struct AgentHub {
     ind: Indicator,
     arms: ArmMap,
     watches: HashMap<String, QuestionWatch>,
+    /// The same for the tabs that run agy (rule 1823). A map of its own: its words are posted to Sonara and go nowhere
+    /// else, while everything that reads `watches` (notifications, the plugins' question bridge, remote status) is about
+    /// a question of Claude's.
+    agy_watches: HashMap<String, QuestionWatch>,
     /// Tabs the hub has heard of and not yet been told closed.
     tabs: HashSet<String>,
     /// The same tabs in the order the hub first heard of them (the dictation picker's order).
@@ -340,6 +354,7 @@ impl AgentHub {
             ind: Indicator::new(),
             arms: ArmMap::default(),
             watches: HashMap::new(),
+            agy_watches: HashMap::new(),
             tabs: HashSet::new(),
             order: Vec::new(),
             folders: HashMap::new(),
@@ -1002,6 +1017,17 @@ impl AgentHub {
                             .entry(id.clone())
                             .or_insert_with(|| QuestionWatch::new(QUESTION_SETTLE_MS))
                             .on_output(now);
+                        if self.is_agy(id) {
+                            self.agy_watches
+                                .entry(id.clone())
+                                .or_insert_with(|| {
+                                    QuestionWatch::with_reader(
+                                        QUESTION_SETTLE_MS,
+                                        flare_agent::agy_question::extract_agy_question,
+                                    )
+                                })
+                                .on_output(now);
+                        }
                     }
                 }
                 HostEvent::Typed { id } => {
@@ -1091,6 +1117,7 @@ impl AgentHub {
         if let Some(mut w) = self.watches.remove(tab) {
             w.dispose();
         }
+        self.agy_watches.remove(tab);
         self.ind.activity.mark_touched(tab, now);
         self.ind.activity.suppress(tab, now, REMOTE_ATTACH_QUIET_MS);
     }
@@ -1273,6 +1300,7 @@ impl AgentHub {
         if let Some(mut w) = self.watches.remove(tab) {
             w.dispose();
         }
+        self.agy_watches.remove(tab);
         self.tabs.remove(tab);
         self.order.retain(|t| t != tab);
         self.folders.remove(tab);
@@ -1422,17 +1450,49 @@ impl AgentHub {
                 .watches
                 .get_mut(&tab)
                 .and_then(|w| w.poll(now, &HandleRows(&handle)));
-            // A hidden session's question is read (its opener hears the words through `remote.status`) but never said
-            // on this machine (rule 1304).
-            if let Some(q) = shown
-                && !self.hidden.contains(&tab)
-                && let Some(token) = (self.deps.token)(&tab)
-            {
-                (self.deps.post_question)(token, q);
-            }
+            self.post_shown(&tab, shown);
+        }
+        let due: Vec<String> = self
+            .agy_watches
+            .iter()
+            .filter(|(_, w)| w.next_due().is_some_and(|d| d <= now))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for tab in due {
+            // agy left the tab: its screen is not read, and nothing is remembered as shown.
+            let handle = self
+                .is_agy(&tab)
+                .then(|| (self.deps.handle)(&tab))
+                .flatten();
+            let Some(handle) = handle else {
+                self.agy_watches.remove(&tab);
+                continue;
+            };
+            let shown = self
+                .agy_watches
+                .get_mut(&tab)
+                .and_then(|w| w.poll(now, &ScreenRows(&handle)));
+            self.post_shown(&tab, shown);
         }
         self.diag.tick(now);
         self.settle(now);
+    }
+
+    /// Tells Sonara which question `tab` shows now.
+    fn post_shown(&self, tab: &str, shown: Option<ShownQuestion>) {
+        // A hidden session's question is read (its opener hears the words through `remote.status`) but never said
+        // on this machine (rule 1304).
+        if let Some(q) = shown
+            && !self.hidden.contains(tab)
+            && let Some(token) = (self.deps.token)(tab)
+        {
+            (self.deps.post_question)(token, q);
+        }
+    }
+
+    /// A tab that runs agy, by its detected kind only: what is on the screen never says so (rule 1823).
+    fn is_agy(&self, tab: &str) -> bool {
+        self.ind.agent_kind(tab) == Some(DetectedAgent::Agy)
     }
 
     /// A tab that runs Claude Code (known by the poll or the title, or armed): only Claude asks through
@@ -1446,6 +1506,7 @@ impl AgentHub {
         [
             self.ind.next_due(),
             self.watches.values().filter_map(|w| w.next_due()).min(),
+            self.agy_watches.values().filter_map(|w| w.next_due()).min(),
             self.diag.next_due(),
         ]
         .into_iter()
@@ -2901,6 +2962,112 @@ mod tests {
         r.print("b", &paint(&screens("run2-01-question-1")));
         r.advance(150);
         assert_eq!(r.posts.lock().unwrap().len(), 2);
+    }
+
+    /// A page of agy's question form as recorded from the real program (rule 1823).
+    fn agy_page(name: &str) -> Vec<u8> {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../flare-term/tests/fixtures/agy_box/question-{name}.raw"
+        ));
+        let mut e = flare_term::emulator::Emulator::new(120, 40);
+        e.feed(&std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())));
+        e.release_sync();
+        paint(&e.screen_rows())
+    }
+
+    /// Rule 1823: each page of agy's form is told to Sonara once, and again after going back, and nothing else of the
+    /// hub hears its words.
+    #[test]
+    fn agys_question_is_posted_once_per_change_and_goes_to_sonara_only() {
+        let mut r = Rig::new();
+        r.open("a", None);
+        r.hub.queue_poll_answer("a", true, Some(DetectedAgent::Agy));
+        r.hub.drain_poll();
+        let token = r.host.borrow().manager().tab_token("a").expect("a token");
+        for page in ["1", "2", "2-own", "1-back", "3-ticked"] {
+            r.print("a", &agy_page(page));
+            assert!(
+                r.hub.next_due().is_some_and(|d| d <= r.clock.get() + 150),
+                "{page}: a look is due"
+            );
+            r.advance(150);
+            assert_eq!(r.hub.question_text("a"), None, "{page}");
+            assert!(!r.hub.question_up("a"), "{page}");
+            assert_eq!(r.hub.pending_question("a"), None, "{page}");
+        }
+        let service = "When the installer finds the search service already running from an earlier version, which of \
+                       these steps should it take before it replaces the files on the disk?";
+        let want: Vec<_> = [
+            "Pick a colour?",
+            service,
+            "Pick a colour?",
+            "Which days work for you?",
+        ]
+        .iter()
+        .map(|q| (token.clone(), ShownQuestion::Text((*q).into())))
+        .collect();
+        assert_eq!(r.posts.lock().unwrap().clone(), want);
+        // With agy's own report the tab asks, and still no words of the screen are given.
+        r.print(
+            "a",
+            b"\x1b]7501;state=blocked:kind=question:app=antigravity\x07",
+        );
+        r.advance(150);
+        assert!(r.hub.question_up("a"));
+        assert_eq!(r.hub.question_text("a"), None);
+        let given = r.hub.pending_question("a").expect("a question").to_string();
+        assert!(!given.contains("Which days"), "{given}");
+        assert_eq!(r.posts.lock().unwrap().len(), 4, "no second post");
+        // The same question asked again after the form went is a new one.
+        r.print("a", &agy_page("done"));
+        r.advance(150);
+        r.print("a", &agy_page("3-ticked"));
+        r.advance(150);
+        assert_eq!(r.posts.lock().unwrap().len(), 5);
+        // The tab closed: nothing waits for it.
+        r.print("a", &agy_page("1"));
+        r.hub.on_closed("a");
+        assert!(r.hub.agy_watches.is_empty());
+    }
+
+    /// Rule 1823: the reader goes by the agent the tab runs, never by what the screen shows.
+    #[test]
+    fn agys_form_counts_in_an_agy_tab_only_and_claudes_form_not_there() {
+        let mut r = Rig::new();
+        r.open("a", None);
+        for kind in [
+            None,
+            Some(DetectedAgent::Codex),
+            Some(DetectedAgent::Claude),
+            Some(DetectedAgent::Other),
+        ] {
+            r.hub.queue_poll_answer("a", kind.is_some(), kind);
+            r.hub.drain_poll();
+            r.print("a", &agy_page("1"));
+            r.advance(150);
+            assert!(r.posts.lock().unwrap().is_empty(), "{kind:?}");
+        }
+        r.open("b", None);
+        r.hub.queue_poll_answer("b", true, Some(DetectedAgent::Agy));
+        r.hub.drain_poll();
+        r.print("b", &paint(&screens("run2-01-question-1")));
+        r.advance(150);
+        assert!(r.posts.lock().unwrap().is_empty(), "a form of Claude's");
+        // agy left before the look: its last page is not read.
+        r.print("b", &agy_page("1"));
+        r.hub.queue_poll_answer("b", false, None);
+        r.hub.drain_poll();
+        r.advance(150);
+        assert!(r.posts.lock().unwrap().is_empty(), "agy is gone");
+        assert!(r.hub.agy_watches.is_empty());
+        // A hidden session's question is its opener's (rule 1304).
+        r.open("h", None);
+        r.hub.on_hidden_tab("h");
+        r.hub.queue_poll_answer("h", true, Some(DetectedAgent::Agy));
+        r.hub.drain_poll();
+        r.print("h", &agy_page("1"));
+        r.advance(150);
+        assert!(r.posts.lock().unwrap().is_empty(), "a hidden session");
     }
 
     #[test]
