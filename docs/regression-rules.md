@@ -5252,6 +5252,7 @@ reaches the program. Native: `crates/flare-ctl/src/remote.rs` (`MouseIntent`, `p
 `remote_pty::tests::every_mouse_report_round_trips_through_the_encoder`,
 `remote_pty::tests::mouse_motion_coalesces_in_the_outbox`, `remote_pty::tests::a_snapshots_mouse_mode_is_built_from_its_word`,
 `handle::tests::a_remote_mouse_event_is_written_only_while_the_program_asked_for_reports`,
+`handle::tests::the_keys_and_the_click_that_open_a_footer_row_arrive_from_a_viewer_as_a_local_tab_writes_them` (issue #401),
 `handle::tests::a_snapshot_names_the_programs_mouse_mode`,
 `remote_link::tests::a_click_reaches_the_host_as_mouse_intents_in_order_with_the_typing`,
 `remote_link::tests::an_older_host_without_mouse_intents_still_gets_the_keys_and_the_link_stays`,

@@ -1195,6 +1195,32 @@ mod tests {
         assert_eq!(t.h.last_typist(), Some(Typist::Local));
     }
 
+    /// Issue #401, rules 279 and 1317: what opens Claude's workflow row in a local tab (Down, Enter, Escape, a click)
+    /// reaches the host's program from a remote viewer as the very bytes a local tab writes, one write a key.
+    #[test]
+    fn the_keys_and_the_click_that_open_a_footer_row_arrive_from_a_viewer_as_a_local_tab_writes_them()
+     {
+        let t = T::started();
+        t.fake().feed(b"\x1b[?1000h\x1b[?1006h");
+        wait_until("the mouse mode", || t.h.mode().sgr_mouse);
+        let mut sent = Vec::new();
+        for bytes in [
+            &b"\x1b[B"[..],
+            b"\r",
+            b"\x1b",
+            b"\x1b[<0;5;20M",
+            b"\x1b[<0;5;20m",
+        ] {
+            assert_eq!(
+                t.h.remote_input(&crate::remote_pty::decode_typing(bytes)),
+                1
+            );
+            sent.extend_from_slice(bytes);
+        }
+        wait_until("the writes", || t.fake().written().len() >= sent.len());
+        assert_eq!(t.fake().written(), sent);
+    }
+
     /// Rules 1500 and 1502: a form key is the plain key's bytes; a typed answer is its words as keys, and one with a
     /// control character (an escape that would start ANSI or a bracketed paste) writes nothing.
     #[test]
