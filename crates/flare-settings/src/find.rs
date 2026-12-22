@@ -637,7 +637,8 @@ mod tests {
         let index = index_all();
         for word in ["context", "branch", "second line"] {
             let found = search_settings(&index, word, &page_names());
-            assert!(found.iter().any(|r| r.id == "tab-line"), "{word}");
+            let hit = found.iter().find(|r| r.id == "tab-line");
+            assert_eq!(hit.map(|r| r.page.as_str()), Some("tabs"), "{word}");
         }
     }
 

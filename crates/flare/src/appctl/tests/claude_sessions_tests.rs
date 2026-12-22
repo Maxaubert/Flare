@@ -548,7 +548,8 @@ fn compact_forgets_the_context_when_claude_leaves() {
 }
 
 /// Rule 1819: with the Context bar as the second line, a tab's own percent is on its row at once, with nothing else
-/// asking for a refresh; it goes when it is forgotten: a null report, a compact, Claude leaving, another account.
+/// asking for a refresh; it goes when it is forgotten: a null report, a compact, Claude leaving. Another account in use
+/// keeps it: the plugin sends a percent again only once it moves (rule 1580).
 #[test]
 fn the_context_bar_follows_the_tabs_own_context_at_once() {
     use flare_settings::tab_line::{TabLine, set_tab_line};
@@ -576,11 +577,12 @@ fn the_context_bar_follows_the_tabs_own_context_at_once() {
     later(&f, ENTER_AFTER_MS);
     f.pump_until("the Enter", |f| written(f, "C:\\a") == "/compact\r");
     assert_eq!(line(0), path, "after the compact");
-    // Another account in use takes every kept number.
+    // Another account in use: the session, and so its context, is the same.
     context_report(&f, &a, Some(20.0));
     assert_eq!(line(0), bar(20));
     f.ctl.borrow_mut().account_switched("claude");
-    assert_eq!(line(0), path, "after the account");
+    f.pump();
+    assert_eq!(line(0), bar(20), "after the account");
     // Claude leaves.
     context_report(&f, &a, Some(88.0));
     f.agent_exits(&a);
@@ -592,6 +594,10 @@ fn the_context_bar_follows_the_tabs_own_context_at_once() {
     f.pump();
     context_report(&f, &id_of(&f, "C:\\b"), Some(50.0));
     assert_eq!(line(1), path);
+    // Chosen again: the kept percent shows with no new report.
+    set_tab_line(&f.prefs, TabLine::Context);
+    f.pump();
+    assert_eq!(line(1), bar(50));
 }
 
 /// The accounts of the sample (Claude: the default, `3fa9c2d1` signed in, `5be0a7c4` with no login), read at start

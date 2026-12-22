@@ -7519,7 +7519,7 @@ remote Claude tab gets it only through its host (amended 2026-12-13, rule 1581),
 use as a whole percent ("62%"), empty while not known; while Claude works or a question is up the row is disabled with
 "After this turn". The percent comes from `flare-mcp --status-line` (`context_window.used_percentage`, clamped, sent as
 `context`, fed by the plugin's context module (rule 1580) or a person's own status line; `null` when Claude Code gives null, which forgets the kept one, so no stale high percent shows after a
-compact), kept per tab in `UsageState` in memory and dropped when the tab goes, when Claude leaves it and when its session changes (`clear_agent_decor`), so a later Claude there shows none until its own status line reports. It is never a limits reading and never
+compact), kept per tab in `UsageState` in memory and dropped when the tab goes, when Claude leaves it and when its session changes (`clear_agent_decor`), so a later Claude there shows none until its own status line reports. An account switch keeps it (2026-12-22: the session is the same, and rule 1580 sends a percent again only once it moves). It is never a limits reading and never
 reaches the quick view (rule 1418 still holds for the card); since 2026-12-22 the tab's row shows it too when the
 second line is the Context bar (rule 1819). A pick reads the tab's facts again and types `/compact`
 only into an idle Claude's empty prompt box, its Enter only once the box reads exactly `/compact` (within 2 s), and
@@ -7528,7 +7528,8 @@ way types nothing (`Runner::compact`, outcomes logged as `claude-session-compact
 `the_compact_row_shows_the_tabs_own_context`, `compact_types_its_command_and_its_enter_once_echoed`,
 `compact_gives_up_rather_than_wait_or_send_a_draft` (`claude_sessions.rs`), `compact_shows_the_tabs_own_context`,
 `compact_types_in_its_tab_only_and_waits_for_no_turn`, `compact_forgets_the_context_when_claude_leaves` (`appctl/tests/claude_sessions_tests.rs`),
-`a_context_is_no_limits_reading`, `a_tabs_context_is_kept_until_null_says_forget` (`usage_feed.rs`),
+`a_context_is_no_limits_reading`, `a_tabs_context_is_kept_until_null_says_forget`,
+`another_account_forgets_the_limits_and_keeps_the_tabs_contexts` (`usage_feed.rs`),
 `only_the_limits_and_the_context_go_to_flare_clamped`, `the_context_alone_goes_and_a_null_one_says_forget`
 (`flare-mcp` `status_line.rs`), `the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`) and
 `the_session_keys_write_only_their_fixed_words` (`flare-term` `handle.rs`). Not held by a test: a real Claude Code's
@@ -9648,7 +9649,8 @@ Held by `the_built_in_motions_show_without_a_pick_and_a_plugins_pick_comes_first
 Path (the default, as before), Context bar, Branch or Hidden (`flare.window.tabLine`; any other word reads as Path).
 - **Context bar:** the tab's own percent in use as a bar and a number, for a tab whose agent is Claude: this machine's
   (rule 1531) or, for a remote tab, its host's (rule 1581). It moves as soon as the percent does and goes when that is
-  forgotten. The bars of the rows with no logo end at one place, and the edges are whole device pixels.
+  forgotten (a null report, a compact, Claude leaving). Another account in use keeps it. A bar's end does not move with its
+  percent, and the edges are whole device pixels.
 - **Branch:** the branch checked out in the folder the git marks read (rule 1532). With Git info off the same worker runs
   for it, asks GitHub nothing and puts no mark or tooltip line on a row. A detached HEAD
   and a tab whose folder that worker does not read (rule 1532) or finds no repo in keep the path.
