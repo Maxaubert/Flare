@@ -103,7 +103,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 75. **The DWM border is one pixel and only its contrast changes.** Native: `DwmSetWindowAttribute` `DWMWA_BORDER_COLOR` (34) as COLORREF 0x00BBGGRR, `DWMWA_COLOR_NONE` (-2) for none, from one debounced task (250 ms) after WM_SIZE, WM_SETTINGCHANGE or a theme change; removed when maximised or full screen. Source: regression-rules.md window-edge-hairline; windowEdge.ts. M4 tests: `apply_is_debounced_250_ms`, `a_new_apply_restarts_the_wait`, `maximised_or_full_screen_has_no_border`, `no_edges_is_no_border_whatever_the_ground`, `oracle_edge_vectors`, `colorref_has_red_in_the_low_byte`.
 76. **Edges are a setting with four words and the default is the old look.** Native: closed enum with serde default Hairline; unknown maps to Hairline. Source: src/shared/windowEdges.ts.
 77. **Settings ask nothing nobody changed.** Native: commit a colour or code field only on editing-finished with parseable text that differs from the stored value; focus traversal and Escape never write. Source: regression-rules.md settings-ask-nothing (#71); fields.test.
-78. **Settings controls are neutral; only Save changes and ON switches wear the accent.** Native: Slint style tokens with neutral control brushes and one accent token used by two components; a test greps the style file for the accent token outside those. Source: regression-rules.md SETTINGS CONTROLS ARE NEUTRAL; neutralControls.test.
+78. **Settings controls are neutral; only ON switches wear the accent.** (Save changes did too until it went, rule 1807.) Native: Slint style tokens with neutral control brushes and one accent token used by two components; a test greps the style file for the accent token outside those. Source: regression-rules.md SETTINGS CONTROLS ARE NEUTRAL; neutralControls.test.
 79. **Settings copy is plain words.** Native: a unit test over the row tables and Slint string tables: letters, digits, spaces, commas and full stops, no key names, subtext at most eight words (see open decision O8). Source: core/shared/settingsCopy.ts.
 80. **Search reaches every row it indexes, and Off means off.** Native: the index is built from the same row table the pages draw from; a test types each label and checks the result opens its page; command help off removes the component, not only greys it. Source: settingsSearch e2e; coreIndex.ts.
 81. **Layout is measured, not just present.** All Prism Terminal e2e checks once passed over a ruined page (#20). Native: Slint layout tests or screenshot diffs with measured geometry, and side-by-side screenshots at each UI milestone. Source: regression-rules.md page-looks-right.
@@ -8915,7 +8915,7 @@ preset and retired id loads its colours and the menu shows it. Held by
 1763. *(Retired 2026-12-21 by rule 1807: the Theme menu, Save changes and Edit all colours left the page. A test named here that is gone was removed with them; one that is left holds only what rule 1807 kept.)* **The theme wall is gone, and closing the editor gives the keys back to Edit all colours.** Nothing drew the wall
 of cards once the Theme menu came (rule 1751), so its code went: `flare_settings::wall`, `ThemeWallView`,
 `BlockModel::Wall`, the Show all toggle and its timer, and `--settings-open wall-expanded`. The theme order helpers
-(`flare_theme::order`) stay. When the full editor closes (Save, Cancel or Escape), focus returns to the Edit all colours
+(`flare_theme::order`) stayed until 2026-12-22 (issue #441). When the full editor closes (Save, Cancel or Escape), focus returns to the Edit all colours
 button, which opened it, and not to a card that no longer exists: Enter opens the editor again at once. The live e2e
 picks themes in the Theme menu and window colours through their menus (Custom opens the picker with its code field), and
 a hidden theme a scenario picked (Fawn, Volt, Nord, Campbell) is swapped for a listed one of the same kind. Held by
@@ -9368,10 +9368,10 @@ menus Up and Down walk Flare and the named colours and never land on Custom (rul
 1805. **Tab walks every settings page in row order.** Max asked: "let me tab from one to the next, that should work for all
 settings if it doesn't already". Tab and Shift+Tab move the keys from one control to the next on every page, in row order,
 each control once and each in view: switches, selects, segments, sliders, steppers, colour fields and swatches, row
-buttons, text fields, a dirty Save, app icon tiles, tick lines, a tap row with no control ("+ Add a machine", "+ Add
+buttons, text fields, app icon tiles, tick lines, a tap row with no control ("+ Add a machine", "+ Add
 account"), the Slint badge, and the menus, avatars and buttons of machine and account rows. A focus that came by Tab draws
 the control's focus look (the focus edge, its own ring, or the row's fill for a switch); a press takes it off. A tick line
-that is off and a clean Save are not stops; a switch, select or button that is off still is. Three things broke it. The panel's clip: Slint's Tab skips a control inside a
+that is off is not a stop; a switch, select or button that is off still is. Three things broke it. The panel's clip: Slint's Tab skips a control inside a
 clip that hides it, so no row below the fold could be reached; the panel draws no clip now, and the fills of its first and
 last rows round its corners instead (the stepper the same). Every rebuild gave Slint new models, so a Space on a switch
 destroyed the control with the keys and the next Tab started at the top of the window; `settings_models` now brings the
@@ -9382,7 +9382,7 @@ control that takes the keys now asks `SetReveal`, and the frame scrolls just eno
 `the_keys_stay_put_through_the_rebuild_a_change_makes`, `every_stop_tab_reaches_draws_its_focus`
 `machine_and_account_rows_take_the_keys_in_row_order` (`ui_tests/settings_tab.rs`) and
 `rows_with_the_same_key_stay_and_the_rest_follow_the_new_list` (`settings_models.rs`). The walks cover every page, the
-Agents colour rows, Appearance's tick lines and lit Save, a machine and the sample accounts; no test walks plugin cards
+Agents colour rows, Appearance's tick lines and lit Reset all, a machine and the sample accounts; no test walks plugin cards
 (the test window has none). Source: Max, 2026-12-21.
 
 1806. **The look is Flare's with seventeen picks over it; a pick is worn exactly.** `apply_look` always starts from the

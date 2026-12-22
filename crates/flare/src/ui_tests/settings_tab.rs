@@ -104,7 +104,6 @@ fn stops_of(r: &SetRow) -> usize {
                 SetKind::Mic => 2,
                 SetKind::Stepper => 3,
                 SetKind::Text => usize::from(!r.off),
-                SetKind::Save => usize::from(r.save_dirty),
                 SetKind::None => usize::from(r.tap && !r.off && buttons == 0),
                 SetKind::Pill => 0,
             };

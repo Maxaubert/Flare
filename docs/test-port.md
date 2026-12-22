@@ -88,7 +88,7 @@ re-expressed natively and listed in `docs/regression-rules.md`.
 | flare-settings | `core/renderer/lib/termPrefs.test.ts` | port | saved shell id, undefined until chosen, in the Flare settings file |
 | flare-settings | `core/renderer/settings/fields.test.ts` | port | colour commit rules: nothing typed, same colour, typed alpha |
 | flare-settings | `core/renderer/settings/layout/search.test.ts` | port | word-prefix match, folding, label-first ranking, hidden keywords |
-| flare (`ui_tests/settings_ink`), flare (`tests/settings_text`) | `core/renderer/settings/neutralControls.test.ts` | port (rewritten) | asserts the Slint style constants (only Save and on-switch use the accent); the Prism source-scan form is dropped |
+| flare (`ui_tests/settings_ink`), flare (`tests/settings_text`) | `core/renderer/settings/neutralControls.test.ts` | port (rewritten) | asserts the Slint style constants (only the on-switch uses the accent); the Prism source-scan form is dropped |
 | flare-settings | `core/renderer/settings/options.test.ts` | port | list parity, section order, storage keys, copy rules, flat entries as tests over the row tables |
 | flare-settings | `core/renderer/settings/sections/opts.test.ts` | port | see-through row name, Find words the row as the page does, Save title |
 | flare-settings | `core/renderer/settings/theme/useTermSetup.test.ts` | port | dirty state, see-through level in Save, picked background never lights Save, editor opens on opaque ground |
@@ -144,7 +144,7 @@ re-expressed natively and listed in `docs/regression-rules.md`.
 | flare-theme | `core/renderer/lib/termTheme.test.ts` | port | preset and Custom resolution, alpha selection, renderer value shape |
 | flare-theme | `core/renderer/lib/termThemeRetired.test.ts` | port | retired id map, kept ids, wearer resolves to replacement |
 | flare-theme | `core/renderer/lib/themeDraft.test.ts` | port | draft worn while open, Cancel drops it, origin accent kept on Custom |
-| flare-theme | `core/renderer/lib/themeOrder.test.ts` | port | achromatic, neutral-then-coloured black to white, stable ties, 0.001 gap guard |
+| flare-theme | `core/renderer/lib/themeOrder.test.ts` | dropped 2026-12-22 | was ported; dropped with the wall order (Flare has no themes, regression rule 1810) |
 | flare-theme | `src/renderer/src/lib/accentLift.test.ts` | port | near-black accent lifted to a visible red |
 | flare-theme | `src/renderer/src/lib/agentColors.test.ts` | port (M4, consumed by M6 T27) | working = accent, finished, question and failed colours per theme preset; marksApart |
 | flare-theme | `src/renderer/src/lib/chromeTheme.opacity.test.ts` | port | ground alpha as a byte, opacity migration snapshot values (case list not enumerated; read the file) |
@@ -279,7 +279,7 @@ task is the authority). Dropped = not ported, with the reason. The last column n
 | `core/renderer/lib/termTheme.snapshot.test.ts` | 3 | flare-theme, T10 | the three snapshots become `oracle_*` tests against PT's own answers (verified equal to its `.snap`) | none |
 | `core/renderer/lib/termGround.test.ts` | 3 | flare-theme, T10 | all 3 + the oracle vectors | none |
 | `core/renderer/lib/themeDraft.test.ts` | 6 | flare-theme, T10 (4 pure) and flare-settings, T16 (the store half) | all 6 | none |
-| `core/renderer/lib/themeOrder.test.ts` | 8 | flare-theme, T7 | all 8 (the snapshot is the explicit list) | none |
+| `core/renderer/lib/themeOrder.test.ts` | 8 | flare-theme, T7 | none since 2026-12-22 | all 8 (no themes, no wall order: regression rule 1810) |
 | `core/renderer/lib/nameInk.test.ts` | 6 | flare-theme, T11 | all 6 | none |
 | `core/renderer/lib/switchKnob.test.ts` | 4 | flare-theme, T11 | all 4 | none |
 | `core/renderer/lib/markColours.test.ts` | 8 | flare-theme, T11 | all 8 | none |

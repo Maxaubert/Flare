@@ -650,7 +650,7 @@ pub fn settings_look(ctx: &mut Ctx) -> Result<(), String> {
             ctx.ok(inside, format!("{tab}: nothing scrolls sideways at 1600px"));
         }
     }
-    ctx.skip("only Save changes and on switches wear the accent: held by ui_tests (settings_ink::a_rendered_appearance_page_paints_the_accent_only_in_save_and_on_switches, settings_controls::no_control_but_save_and_the_on_switch_paints_the_accent)");
+    ctx.skip("only on switches (PT: Save changes too) wear the accent: held by ui_tests (settings_ink::a_rendered_appearance_page_paints_the_accent_only_on_on_switches, settings_controls::no_control_but_the_on_switch_and_reset_paints_the_accent)");
 
     // Lit Save changes: PT's agent colour of one's own lights Save changes. Flare stores every pick at once and
     // has no Save changes (colours without themes, 2026-12-21).

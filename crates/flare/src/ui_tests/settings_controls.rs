@@ -41,15 +41,6 @@ fn sw_rect(h: &Harness<ControlsPreview>) -> (f32, f32, f32, f32) {
     )
 }
 
-fn save_rect(h: &Harness<ControlsPreview>) -> (f32, f32, f32, f32) {
-    (
-        h.comp.get_save_x(),
-        h.comp.get_save_y(),
-        h.comp.get_save_w(),
-        h.comp.get_save_h(),
-    )
-}
-
 fn seg_rect(h: &Harness<ControlsPreview>) -> (f32, f32, f32, f32) {
     (
         h.comp.get_seg_x(),
@@ -199,33 +190,6 @@ fn a_segment_click_chooses_it() {
 }
 
 #[test]
-fn save_is_accent_when_dirty_and_grey_when_clean() {
-    let h = harness(1.0);
-    h.advance(300);
-    let (x, y, _, hh) = save_rect(&h);
-    let f = h.render();
-    assert!(
-        Frame::near(px_at(&h, &f, x + 3.0, y + hh / 2.0), ACCENT, 3),
-        "dirty Save is the accent"
-    );
-    let c = centre(save_rect(&h));
-    h.click(c.0, c.1);
-    assert_eq!(h.comp.get_save_clicks(), 1, "a dirty Save fires");
-
-    h.comp.set_save_dirty(false);
-    h.advance(300);
-    let f = h.render();
-    let p = px_at(&h, &f, x + 3.0, y + hh / 2.0);
-    assert!(!is_accent(p), "clean Save is not the accent");
-    assert!(
-        p[0].abs_diff(p[1]) < 8 && p[1].abs_diff(p[2]) < 8,
-        "clean Save is grey"
-    );
-    h.click(c.0, c.1);
-    assert_eq!(h.comp.get_save_clicks(), 1, "a clean Save fires nothing");
-}
-
-#[test]
 fn row_button_is_32_high_and_the_marked_button_keeps_its_width() {
     let h = harness(1.0);
     assert!(close(h.comp.get_btn_h(), 32.0));
@@ -281,12 +245,12 @@ fn reset_key_press_fires_it() {
 }
 
 #[test]
-fn no_control_but_save_and_the_on_switch_paints_the_accent() {
+fn no_control_but_the_on_switch_and_reset_paints_the_accent() {
     for s in [1.0, 2.25] {
         let h = harness(s);
         h.advance(300);
         let f = h.render();
-        let allowed = [sw_rect(&h), save_rect(&h), reset_rect(&h)];
+        let allowed = [sw_rect(&h), reset_rect(&h)];
         let stray = f.count_where(0, 0, f.w, f.h, is_accent);
         let mut outside = 0;
         for py in 0..f.h {
@@ -296,10 +260,7 @@ fn no_control_but_save_and_the_on_switch_paints_the_accent() {
                 }
             }
         }
-        assert!(
-            stray > 0,
-            "the on switch, Save and Reset paint the accent at {s}"
-        );
+        assert!(stray > 0, "the on switch and Reset paint the accent at {s}");
         assert_eq!(outside, 0, "no other control paints the accent at {s}");
     }
 }
