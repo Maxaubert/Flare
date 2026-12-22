@@ -530,9 +530,12 @@ impl Indicator {
         self.focused && self.active.as_deref() == Some(tab)
     }
 
-    /// The tab's question is its host's to take down (rule 1814).
+    /// The tab's question is its host's to take down (rule 1814). Not once an answer key was pressed here: its read is
+    /// about to take the question down, and the work that follows it is shown.
     fn host_asks(&self, tab: &str, screen: &dyn Screen) -> bool {
-        self.question.contains(tab) && screen.host_holds(tab)
+        self.question.contains(tab)
+            && screen.host_holds(tab)
+            && !self.timers.armed(tab, Slot::AnswerRead(0))
     }
 
     /// Looking takes a mark down, unless it is HELD (raised while the window was away).
@@ -2203,9 +2206,22 @@ mod tests {
         assert!(!has(h.ind.question_ids(), "r"));
         h.hook(30_300, "r", HookState::Working);
         assert!(has(h.ind.working_ids(), "r"));
+        // Work that follows the key before its read is the answer's: it shows at once, and stays.
+        h.hook(30_301, "r", HookState::Question);
+        h.ev(
+            30_302,
+            Event::Key {
+                tab: "r".into(),
+                key: "1".into(),
+            },
+        );
+        h.hook(30_303, "r", HookState::Working);
+        assert!(!has(h.ind.question_ids(), "r") && has(h.ind.working_ids(), "r"));
+        h.tick(30_302 + ANSWER_READS_MS[0]);
+        assert!(!has(h.ind.question_ids(), "r") && has(h.ind.working_ids(), "r"));
         // A failure is the end of the turn on both machines.
-        h.hook(30_310, "r", HookState::Question);
-        h.hook(30_320, "r", HookState::Failed);
+        h.hook(40_000, "r", HookState::Question);
+        h.hook(40_010, "r", HookState::Failed);
         assert!(!has(h.ind.question_ids(), "r") && has(h.ind.failed_ids(), "r"));
 
         // Titles only, no hook heard.

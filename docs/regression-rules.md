@@ -9553,7 +9553,8 @@ output, this screen is blind to the box (rule 289), so the question went; the ho
 news, so nothing put it back. (Max's log, 2026-12-14: the question went 42 ms after it came, and twice more in 7 s.)
 (a) While the question shows and the host has answered its status, live work, a Stop, its timers, a title and a read of
 the blank screen leave it alone, however it was raised. The host's next word, a failure hook, an agent's own OSC 7501
-report or an answer key here takes it down. With no host status heard (an older host) work takes it down as before.
+report or an answer key here takes it down. Work that comes between that key and its read (250 ms) is the answer's and
+shows at once. With no host status heard (an older host) work takes it down as before.
 (b) While the question mark differs from the host's last word, the window asks the link for the next status even if it
 says the same (`RemoteLive::want_status_again`). The same word with the same question is applied when it is heard a
 second time in a row, about 3 s, since one poll can be older than the mark; a tab back in step starts the count again.
