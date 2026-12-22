@@ -9550,7 +9550,7 @@ follows), and Codex without `--no-daemon`. Held by `codex_and_agy_take_the_same_
 1814. **A remote tab's question stands until its host says otherwise or an answer key here settles it.** (Issue #393.) A
 permission prompt on the host showed as "working" here: a subagent's `working` hook or a spinner title came in the live
 output, this screen is blind to the box (rule 289), so the question went; the host still said `question`, which was no
-news, so nothing put it back. (Max's log, 2026-12-14: the question went 42 ms after it came, twice in one minute.)
+news, so nothing put it back. (Max's log, 2026-12-14: the question went 42 ms after it came, and twice more in 7 s.)
 (a) While the question shows and the host has answered its status, live work, a Stop, its timers, a title and a read of
 the blank screen leave it alone, however it was raised. The host's next word, a failure hook, an agent's own OSC 7501
 report or an answer key here takes it down. With no host status heard (an older host) work takes it down as before.
@@ -9560,7 +9560,8 @@ second time in a row, about 3 s, since one poll can be older than the mark; a ta
 Only the question mark counts as out of step, never idle or done: an old `idle` must raise no Finished. A changed word
 is applied at once, as before. So one prompt is one question and one notification. All of it is on the viewer: the
 host needs no new Flare. **The sound half of #393 is open**: Flare has no question chime, only the system notification,
-which is off by default. Native: `crates/flare-agent/src/indicator.rs` (`Screen::host_holds`, `host_asks`),
+which is off by default (`notify_ask_on`); what Max hears was not found out. Native:
+`crates/flare-agent/src/indicator.rs` (`Screen::host_holds`, `host_asks`),
 `crates/flare/src/agent_hub.rs` (`HandleScreen`, `on_remote_status`, `remote_out_of_step`),
 `crates/flare/src/remote_link.rs` (`poll_status`), `crates/flare/src/appctl/remote_glue.rs` (`want_remote_status`).
 Held by `a_question_the_host_holds_stands_until_the_host_or_a_key_says_otherwise` (`indicator.rs`),

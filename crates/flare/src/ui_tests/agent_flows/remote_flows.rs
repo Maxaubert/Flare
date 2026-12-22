@@ -483,7 +483,7 @@ fn a_remote_permission_prompt_is_one_question_and_one_notification() {
     says("working");
     assert!(!live.status_again_wanted());
     print(Q);
-    assert!(asks());
+    until(&f, "the question", |_| asks());
     assert!(live.status_again_wanted(), "the host has not said it yet");
     print(W);
     assert!(asks(), "a subagent's hook");
@@ -493,6 +493,7 @@ fn a_remote_permission_prompt_is_one_question_and_one_notification() {
     print(Q);
     print(W);
     assert!(asks());
+    until(&f, "the notification", |_| !got.borrow().is_empty());
     for _ in 0..20 {
         f.step(100);
     }
@@ -506,10 +507,7 @@ fn a_remote_permission_prompt_is_one_question_and_one_notification() {
             id: id.clone(),
             key: "\r".into(),
         }]);
-    for _ in 0..4 {
-        f.step(100);
-    }
-    assert!(!asks());
+    until(&f, "the answer read", |_| !asks());
     assert!(live.status_again_wanted());
     says("working");
     assert!(working(&f, &id) && !live.status_again_wanted());
