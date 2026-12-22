@@ -3,8 +3,8 @@
 //!
 //! Every string here is MEASURED (Claude Code 2.1.345, fullscreen, plan step 0, fixture
 //! `tests/fixtures/remote_control_screens.json`), but for what says NOT MEASURED. The status panel's rows are those of
-//! 2.1.345: a newer Claude words them differently, and [`panel_step`] is then None. Each matcher is anchored on the structure around its text, never on
-//! the text alone: a conversation that quotes these words (this very repo is worked on in Claude) is not a state.
+//! 2.1.345: where a newer Claude words them differently, [`panel_step`] is None. Each matcher is anchored on the structure
+//! around its text, never on the text alone: a conversation that quotes these words (this very repo is worked on in Claude) is not a state.
 //!
 //! The rows are a screen's rows, top to bottom, as the emulator gives them. A no-break space (Claude's prompt glyph is
 //! U+276F then U+00A0) reads as a space, and trailing blanks are dropped, so the emulator's trimmed rows and the
@@ -210,8 +210,8 @@ pub fn screen_up(rows: &[String]) -> bool {
 }
 
 /// The result of a `/remote-control` that is the last thing in the transcript: the row right under the transcript's
-/// `❯ /remote-control` (or `❯ /remote-control off`) echo, with nothing after it above the prompt box. `Some(true)` for "is active", `Some(false)`
-/// for "disconnected". Typing the command fires no hook, so this is newer than any hook report while it stands.
+/// `❯ /remote-control` (or `❯ /remote-control off`) echo, with nothing after it above the prompt box. `Some(true)` for
+/// "is active", `Some(false)` for "disconnected". Typing the command fires no hook, so this is newer than any hook report while it stands.
 pub fn last_result(rows: &[String]) -> Option<bool> {
     let rows = rows_norm(rows);
     let top = box_top(&rows)?;

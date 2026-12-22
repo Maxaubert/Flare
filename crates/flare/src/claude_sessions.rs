@@ -809,7 +809,7 @@ impl Runner {
                         self.finish(&id, why);
                         continue;
                     }
-                    // A Remote Control job has the box or the status panel (rule 1799): one job a tab.
+                    // A Remote Control job has the box (rule 1799): one job a tab.
                     if f.busy || f.rc_job {
                         if until.is_some_and(|u| now >= u) {
                             self.finish(&id, Outcome::GaveUp);

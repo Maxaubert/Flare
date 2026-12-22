@@ -6226,7 +6226,7 @@ until idle", "Failed"), or for a tab under 140 columns ("Tab too narrow", rule 1
 header, read only on the alternate screen (its three logo rows at the top, the last ending ` · /rc` or
 ` · /rc connecting…`, or whole with no `/rc` text and room for the longest suffix, which is `Off`); the selected
 `/remote-control` slash row or the status panel; the result row right under a transcript `❯ /remote-control` (or `❯ /remote-control off`) with
-nothing after it; the runner's own measured result until a newer hook report, in the Claude session it was read in
+nothing after it, unless the slash row proved that row wrong since (rule 1812); the runner's own measured result until a newer hook report, in the Claude session it was read in
 only; the turn hooks' report (`rc=1` or `rc=0` from UserPromptSubmit and Stop: whether
 `CLAUDE_CODE_BRIDGE_SESSION_ID` is set, never its value, counted only for the tab's current Claude session). With none,
 the row is an empty box that may be ticked, never unticked (rule 1812; it was greyed until 2026-12-22, Max's Q2). Text inside the conversation never counts. Held by
@@ -9493,7 +9493,8 @@ ticks. `/remote-control` is typed, and the selected slash row, measured both way
 while the box reads exactly `/remote-control`, and the row shows ticked. The job stands until the box reads empty, so a
 Compact or a plugin's Enter never meets the command (rules 1799 and 1800); a box that stays full for 2 s is "Failed" (crumb
 `left-in-box`). What was read holds until a newer hook report, in that Claude session, or while that Claude runs when it
-named no session (Flare's hooks off): else an on tab could never be turned off. A tab under 140 columns stays greyed and says
+named no session (Flare's hooks off): else an on tab could never be turned off. It also stands over a result row that was on
+the screen when the slash row proved it wrong (the connection dropped with no command). A tab under 140 columns stays greyed and says
 "Tab too narrow".
 Measured on Claude 2.1.354 with no login (`claude_record.rs`, a stand-in key, fullscreen, 150 columns, no Enter): the box
 reads `/remote-control off` once ` off` is typed, and one Ctrl+U empties it, also with the slash menu open (on `/compact`:
@@ -9502,11 +9503,13 @@ without a login Claude lists no `/remote-control`).
 ` off` typed there; the transcript echo and the result of `/remote-control off` (Claude's changelog for 2.1.347 says "now
 turns it off", and the words "Remote Control disconnected." are still in the 2.1.354 program); the slash row in Claude's
 normal view; any width under 140; the new status panel. The tests draw these screens from the 2.1.345
-rows. If the real ones differ, no unchecked Enter follows: the row says "Failed", and the next click reads the slash row
-again. Before 2.1.347 the argument was a session name, so an untick there is expected to end in "Failed", perhaps with the
+rows. If the real ones differ, no unchecked Enter follows and the row says "Failed". An Enter whose result is not known: the
+next click reads the slash row again. A slash row that is not known: the command stays in the box, and a click types nothing
+until the person clears it. Before 2.1.347 the argument was a session name, so an untick there is expected to end in "Failed", perhaps with the
 status panel up. Held by `an_unread_state_that_is_off_connects`,
-`an_unread_state_with_no_slash_row_gets_no_enter`, `a_tick_on_a_connected_session_clears_the_command`,
+`an_unread_state_with_no_slash_row_gets_no_enter`, `the_slash_row_corrects_an_old_result_row`, `a_tick_on_a_connected_session_clears_the_command`,
 `a_box_that_does_not_clear_is_told`, `a_narrow_tab_types_nothing` (`remote_control.rs`),
 `an_unread_tab_is_ticked_by_its_slash_row`, `an_unread_tab_that_is_on_is_cleared_and_shown_ticked`,
+`a_claude_with_no_session_keeps_its_reading_until_the_shell_is_back`,
 `a_narrow_tab_gets_no_key` (`remote_control_tests.rs`), `the_result_row_counts_only_right_under_its_echo` (`flare-agent`) and
 `the_session_keys_write_only_their_fixed_words` (`flare-term`). Source: Max, 2026-12-21, issue #439.

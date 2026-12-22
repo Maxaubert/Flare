@@ -2,6 +2,7 @@
 //! measured screens (the strings of plan step 0's fixture, in a short tab), the rows of the Flare mark's menu (and a
 //! tab's "Manage session" tick) picked through `menu_picked`, and the keys read back from what each fake shell was sent.
 
+use flare_agent::remote_control::RcState;
 use slint::Model;
 
 use super::*;
@@ -306,6 +307,40 @@ fn an_unread_tab_that_is_on_is_cleared_and_shown_ticked() {
         written(&f, "C:\\a"),
         "/remote-control\x15/remote-control off"
     );
+}
+
+/// Rule 1812: a Claude that named no session (Flare's hooks off) keeps what the slash row said while it runs, and it goes
+/// once the shell's prompt is back: the next Claude in the tab starts unread.
+#[test]
+fn a_claude_with_no_session_keeps_its_reading_until_the_shell_is_back() {
+    let f = fx();
+    open(&f, &["C:\\a"]);
+    let a = f.claude_in("C:\\a");
+    draw(&f, "C:\\a", None, &[], Some(""));
+    assert_eq!(f.ctl.borrow().hub.claude_session(&a), None);
+    let read = || {
+        f.ctl
+            .borrow()
+            .rc_run
+            .reading(&a, &f.ctl.borrow().rc_facts(&a))
+    };
+    pick(&f, "a");
+    draw(
+        &f,
+        "C:\\a",
+        None,
+        &[SLASH_DISCONNECT],
+        Some("/remote-control"),
+    );
+    later(&f, ENTER_AFTER_MS);
+    draw(&f, "C:\\a", None, &[], Some(""));
+    later(&f, 5_000);
+    assert_eq!(read(), RcState::Active, "kept");
+    super::claude_sessions_tests::prompt(&f, "C:\\a");
+    later(&f, 0);
+    f.claude_in("C:\\a");
+    draw(&f, "C:\\a", None, &[], Some(""));
+    assert_eq!(read(), RcState::Unknown, "another Claude");
 }
 
 /// Spec 4.5: with the header gone, the turn hook's report is the state; the job's own result wins over an older one.

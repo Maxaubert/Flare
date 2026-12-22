@@ -246,6 +246,8 @@ struct Known {
     seq: Option<u64>,
     /// None: a Claude that named no session (Flare's hooks are off).
     session: Option<String>,
+    /// The result row on the screen that the slash row proved wrong: this result stands over it.
+    over: Option<bool>,
 }
 
 /// The tick and untick runner, one job a tab, and what it learnt.
@@ -265,9 +267,9 @@ pub struct RcRunner {
 impl RcRunner {
     /// The state a row goes by (spec 4.5: the screen while it shows the state, then the hook, then nothing).
     /// In order: the live fullscreen header (on the alternate screen only); the slash row or the status panel, whose
-    /// words name the state; the result row of a `/remote-control` that is the last thing in the transcript; this
-    /// runner's own measured result while no newer hook report came, in the same Claude session; the last hook
-    /// report. With none of them, `Unknown`.
+    /// words name the state; the result row of a `/remote-control` that is the last thing in the transcript, unless the
+    /// slash row proved it wrong since; this runner's own measured result while no newer hook report came, in the same
+    /// Claude session; the last hook report. With none of them, `Unknown`.
     pub fn reading(&self, id: &str, f: &RcFacts) -> RcState {
         if !f.tab.local || !f.tab.claude {
             return RcState::Unknown;
@@ -284,14 +286,16 @@ impl RcRunner {
         if panel_step(&f.rows).is_some() {
             return RcState::Active;
         }
-        if let Some(on) = last_result(&f.rows) {
-            return on_off(on);
-        }
+        let result = last_result(&f.rows);
         if let Some(k) = self.known.get(id)
             && k.seq == f.hook.map(|h| h.1)
             && f.session == k.session
+            && (result.is_none() || result == k.over)
         {
             return on_off(k.on);
+        }
+        if let Some(on) = result {
+            return on_off(on);
         }
         match f.hook {
             Some((on, _)) => on_off(on),
@@ -609,8 +613,8 @@ impl RcRunner {
                     if now < at {
                         continue;
                     }
-                    // No slash row is asked for: the menu with an argument typed was never measured on a login. The box alone
-                    // decides, and a bare `/remote-control` in it gets no Enter (it would open the panel).
+                    // No slash row is asked for: the menu with an argument typed was never measured on a login. The box
+                    // alone decides, and a bare `/remote-control` in it gets no Enter (it would open the panel).
                     if f.tab.busy || f.cols < MIN_COLS {
                         self.finish(&id, Outcome::LeftInBox, Some(&f));
                     } else if f.tab.prompt_box.as_deref() == Some(COMMAND_OFF) {
@@ -629,6 +633,10 @@ impl RcRunner {
                     if f.tab.at_prompt {
                         self.finish(&id, Outcome::LeftAtShell, None);
                     } else if f.tab.prompt_box.as_deref() == Some("") {
+                        // The slash menu is gone: a result row that shows again is older than what it said.
+                        if let Some(k) = self.known.get_mut(&id) {
+                            k.over = last_result(&f.rows);
+                        }
                         self.finish(&id, Outcome::Already, Some(&f));
                     } else if now >= until {
                         self.finish(&id, Outcome::LeftInBox, Some(&f));
@@ -663,6 +671,7 @@ impl RcRunner {
                 on,
                 seq: f.hook.map(|h| h.1),
                 session: f.session.clone(),
+                over: None,
             },
         );
     }
@@ -906,6 +915,55 @@ mod tests {
         assert_eq!(r.take_done()[0].2, Outcome::LeftInBox);
         let v = r.row_view("a", Some(&w.get("a")));
         assert_eq!((v.check, v.word, v.enabled), (Check::Failed, FAILED, true));
+        // The command still stands in the box: a click types nothing until the person clears it.
+        assert!(w.click(&mut r, "a", 10_000).is_empty());
+        assert_eq!(r.take_done()[0].2, Outcome::KeptDraft);
+        w.set("a", |t| t.tab.prompt_box = Some(String::new()));
+        assert_eq!(w.click(&mut r, "a", 20_000), [key("a", RcKey::Command)]);
+    }
+
+    /// Rule 1812: the slash row is newer than a result row still last in the transcript (the connection dropped, or came
+    /// back, with no command). What it said stands until a newer hook
+    /// report, so the next click goes the other way.
+    #[test]
+    fn the_slash_row_corrects_an_old_result_row() {
+        for (result, slash, was) in [
+            ("r2AfterReconnect", "r2SlashMenuOff", RcState::Active),
+            ("r2AfterDisconnect", "r2SlashMenuConnected", RcState::Off),
+        ] {
+            // The header scrolled away: only the result row is left of the screen's state.
+            let gone = |name: &str| {
+                let mut rows = fixture(name);
+                rows[1..4].fill(String::new());
+                rows
+            };
+            let mut a = claude("a", result);
+            a.rows = gone(result);
+            let w = World::new(vec![a]);
+            let mut r = RcRunner::default();
+            assert_eq!(r.reading("a", &w.get("a")), was, "{result}");
+            w.click(&mut r, "a", 0);
+            w.set("a", |t| {
+                t.rows[33] = fixture(slash)[33].clone();
+                t.tab.prompt_box = Some("/remote-control".into());
+            });
+            assert_eq!(w.step(&mut r, ENTER_AFTER_MS), [key("a", RcKey::Clear)]);
+            w.set("a", |t| {
+                t.rows = gone(result);
+                t.tab.prompt_box = Some(String::new());
+            });
+            w.step(&mut r, ENTER_AFTER_MS + 10);
+            assert_eq!(r.take_done()[0].2, Outcome::Already);
+            let now = if was == RcState::Active {
+                RcState::Off
+            } else {
+                RcState::Active
+            };
+            assert_eq!(r.reading("a", &w.get("a")), now, "{result}: corrected");
+            w.set("a", |t| t.hook = Some((was == RcState::Active, 1)));
+            w.set("a", |t| t.rows = gone("fsAfterPanelContinue"));
+            assert_eq!(r.reading("a", &w.get("a")), was, "a newer hook report");
+        }
     }
 
     /// Rule 1522: "All sessions" ticking an on session types nothing into it.
@@ -1305,8 +1363,8 @@ mod tests {
         assert_eq!(all_view(&[grey]), (Check::Empty, 0, 1));
     }
 
-    /// Only 140 columns were measured: a narrower tab is greyed with the reason (its state still shows), a click and "All sessions"
-    /// type nothing, and a job queued before the tab narrowed ends with no key.
+    /// Only 140 columns were measured: a narrower tab is greyed with the reason (its state still shows), a click and
+    /// "All sessions" type nothing, and a job queued before the tab narrowed ends with no key.
     #[test]
     fn a_narrow_tab_types_nothing() {
         for cols in [100, 70] {
