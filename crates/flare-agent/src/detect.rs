@@ -14,6 +14,7 @@
 
 use crate::kinds::DetectedAgent;
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::sync::LazyLock;
 
@@ -41,7 +42,7 @@ static PREFILTER_RE: LazyLock<Regex> =
 /// by a package signature. Never by a word somewhere in the arguments: a tool run in a folder named
 /// `claude` or `gemini`, or `git -C C:\src\claude status`, is not an agent.
 pub fn classify(cmd: &str) -> Option<DetectedAgent> {
-    let argv = split_command_line(cmd);
+    let argv = split_command_line(&without_cmd_quotes(cmd));
     let first = argv
         .first()
         .filter(|a| !(POSIX_RULES && is_bundle_app(a)))
@@ -172,6 +173,24 @@ pub fn is_bundle_app(arg: &str) -> bool {
 /// Whether a command line is an AI agent (Claude Code, codex and kin).
 pub fn looks_like_agent(cmd: &str) -> bool {
     classify(cmd).is_some()
+}
+
+/// `cmd` without the pair of quotes cmd.exe takes off the line after `/c` (`cmd.exe /c ""C:\npm\claude.cmd" -c"`, as
+/// PowerShell starts a `.cmd`). Left on, they turn the inner quotes inside out: the shim and its arguments read as one
+/// word and the agent is missed. Any other line is returned as it is.
+fn without_cmd_quotes(cmd: &str) -> Cow<'_, str> {
+    let line = cmd.trim_end();
+    if let Some(at) = line.find(" \"\"")
+        && let Some(inner) = line[at + 2..].strip_suffix('"')
+        && let before = split_command_line(&line[..at])
+        && before.first().is_some_and(|p| program_name(p) == "cmd")
+        && before
+            .last()
+            .is_some_and(|a| a.eq_ignore_ascii_case("/c") || a.eq_ignore_ascii_case("/k"))
+    {
+        return Cow::Owned(format!("{} {inner}", &line[..at]));
+    }
+    Cow::Borrowed(cmd)
 }
 
 /// The arguments of a Windows command line, quotes removed (a program path may hold spaces).
@@ -441,6 +460,27 @@ mod tests {
             classify(r"pwsh -File C:\npm\codex.ps1"),
             Some(DetectedAgent::Codex)
         );
+    }
+
+    /// Rule 1801: PowerShell runs a shim as `cmd.exe /c ""<shim>" <args>"`, one pair of quotes around the whole line.
+    #[test]
+    fn a_shim_powershell_runs_with_arguments_is_still_an_agent() {
+        for cmd in [
+            r#"C:\WINDOWS\system32\cmd.exe /c ""C:\npm\claude.cmd" C""#,
+            r#"C:\WINDOWS\system32\cmd.exe /c ""C:\npm\claude.cmd" --resume "a b"""#,
+            r#""C:\WINDOWS\system32\cmd.exe" /d /s /c ""C:\My Tools\claude.cmd" -c""#,
+            r#"C:\WINDOWS\system32\cmd.exe /c ""C:\npm\claude.cmd"""#,
+        ] {
+            assert_eq!(classify(cmd), Some(DetectedAgent::Claude), "{cmd}");
+        }
+        for cmd in [
+            r#"cmd.exe /c ""C:\npm\vite.cmd" C:\src\claude""#,
+            r#"cmd.exe /c ""C:\Claude Projects\build.cmd" claude""#,
+            r#"cmd.exe /c """#,
+            r#"cmd.exe /c """"#,
+        ] {
+            assert_eq!(classify(cmd), None, "{cmd}");
+        }
     }
 
     #[test]
