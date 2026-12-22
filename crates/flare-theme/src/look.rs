@@ -135,7 +135,8 @@ fn pick(v: &Option<String>) -> Option<&str> {
 
 /// The base terminal theme with the terminal picks laid over it, exactly as picked (never lifted for contrast). The
 /// base is first floored on `ground` as it always was (`on_ground`), so only the unpicked slots move. ANSI 0, 7 and
-/// 15 stay Flare's; a picked 1 to 6 also sets its bright (9 to 14); an unpicked one keeps the base's curated pair.
+/// 15 stay Flare's; a picked 1 to 6 also sets its bright (9 to 14); an unpicked one keeps the base's curated pair. The
+/// selection follows a picked Cursor.
 fn term_with_picks(base: &TermTheme, ground: Option<&str>, o: &ColourOverrides) -> TermTheme {
     let mut term = on_ground(base, ground);
     let exact = |c: &str, fallback: &str| normalize_color(c, fallback);
@@ -144,6 +145,9 @@ fn term_with_picks(base: &TermTheme, ground: Option<&str>, o: &ColourOverrides) 
     }
     if let Some(c) = pick(&o.cursor) {
         term.cursor = exact(c, &term.cursor);
+        // The selection is the cursor's colour, held to show on the ground as every derived one is.
+        let shown = ensure_contrast(&term.cursor, &term.background, 3.0);
+        term.selection_background = format!("{shown}55");
     }
     let hues = [
         (idx::RED, &o.red),
@@ -680,6 +684,54 @@ mod tests {
         // Not lifted, even where it hardly shows.
         let b = with(|o| o.cursor = Some("#1a1a1a".into()));
         assert_eq!(b.caret.fill, "#1a1a1a");
+    }
+
+    #[test]
+    fn the_selection_follows_a_picked_cursor_as_far_as_it_shows() {
+        let unset = apply_look(&input());
+        let a = with(|o| o.cursor = Some("#ff00aa".into()));
+        assert_eq!(a.term.selection_background, "#ff00aa55");
+        assert_eq!(slots_changed(&a.term, &unset.term), Vec::<usize>::new());
+        // A cursor that hardly shows is worn as picked, but the selection keeps the floor every derived one has.
+        for (bg, cursor) in [(None, "#1a1a1a"), (Some("#f4f1ea"), "#f0f0e0")] {
+            let b = with(|o| {
+                o.term_bg = bg.map(str::to_string);
+                o.cursor = Some(cursor.into());
+            });
+            assert_eq!(b.term.cursor, cursor);
+            let (ink, alpha) = b.term.selection_background.split_at(7);
+            assert_eq!(alpha, "55");
+            assert!(contrast_ratio(ink, &b.term.background) >= 2.98, "{bg:?}");
+        }
+    }
+
+    #[test]
+    fn a_picked_text_is_worn_exactly_on_every_fill_it_is_drawn_on() {
+        // Hard to read on each fill on purpose, on a dark and on a light window.
+        for (bg, pick) in [(None, "#333333"), (Some("#f4f1ea"), "#d0ccc4")] {
+            let a = with(|o| {
+                o.background = bg.map(str::to_string);
+                o.text = Some(pick.into());
+            });
+            assert_eq!(v(&a.chrome, "--p-side-text"), pick, "{bg:?}");
+            assert_eq!(a.chrome.extra["--f-secondary-text"], pick, "{bg:?}");
+            assert_eq!(a.chrome.extra["--f-hover-ink"], pick, "{bg:?}");
+            if bg.is_none() {
+                // On a light window the chosen segment wears the ground's colour, not the text's.
+                assert_eq!(a.chrome.extra["--f-pressed-ink"], pick);
+            }
+        }
+    }
+
+    #[test]
+    fn a_picked_dim_is_worn_exactly_in_the_sidebar_too() {
+        for (bg, pick) in [(None, "#2a2a2a"), (Some("#f4f1ea"), "#d8d4cc")] {
+            let a = with(|o| {
+                o.background = bg.map(str::to_string);
+                o.dim = Some(pick.into());
+            });
+            assert_eq!(v(&a.chrome, "--p-side-dim"), pick, "{bg:?}");
+        }
     }
 
     #[test]

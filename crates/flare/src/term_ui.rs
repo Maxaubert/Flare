@@ -293,6 +293,18 @@ thread_local! {
     static WORN_FIND: Cell<Option<[flare_render::color::Rgba; 4]>> = const { Cell::new(None) };
 }
 
+thread_local! {
+    /// The selection colour of the worn look, with its alpha (`TermTheme::selection_background`), set by the look apply.
+    static WORN_SELECTION: Cell<Option<flare_render::color::Rgba>> = const { Cell::new(None) };
+}
+
+/// Records the look's selection colour for the decoration (rule 1806); junk is ignored.
+pub fn set_worn_selection(hex: &str) {
+    if let Some(c) = flare_render::color::Rgba::from_hex(hex) {
+        WORN_SELECTION.with(|w| w.set(Some(c)));
+    }
+}
+
 /// Records the theme's find colours (match, its line, the active match, its line); junk is ignored.
 pub fn set_worn_find(find: &flare_theme::find_ink::FindInk) {
     use flare_render::color::Rgba;
@@ -310,7 +322,7 @@ pub fn set_worn_link(hex: &str) {
     }
 }
 
-/// The default ink with the worn theme's link colour, or `None` before any theme was worn.
+/// The default ink with the worn look's link, find and selection colours, or `None` before any theme was worn.
 fn worn_ink() -> Option<DecorInk> {
     WORN_LINK.with(Cell::get).map(|link| {
         let mut ink = DecorInk {
@@ -322,6 +334,9 @@ fn worn_ink() -> Option<DecorInk> {
             ink.find_border = border;
             ink.active_bg = active_bg;
             ink.active_border = active_border;
+        }
+        if let Some(selection) = WORN_SELECTION.with(Cell::get) {
+            ink.selection = selection;
         }
         ink
     })

@@ -203,6 +203,7 @@ pub fn grid_palette(look: &AppliedLook) -> Palette {
 pub fn apply_to_host(host: &mut GridHost, look: &AppliedLook) {
     crate::term_ui::set_worn_link(&look.link_colour);
     crate::term_ui::set_worn_find(&look.find);
+    crate::term_ui::set_worn_selection(&look.term.selection_background);
     host.set_look(grid_palette(look));
 }
 

@@ -4143,6 +4143,8 @@ Rules 1806 to 1808 and 1810. Max, 2026-12-21: no themes, one Flare look, and eve
   Accent, Text, Dim text, Lines. Terminal colours: Terminal background, Terminal text, Cursor, Red, Green, Yellow,
   Blue, Magenta, Cyan, Grey. Each row is a menu: Flare first, then fixed named colours, then Custom (the colour
   picker). A pick is saved at once. Reset shows only on a changed row; each card has Reset all.
+- **A pick is what you get.** A picked Text or Dim text is the same colour on the page, in the sidebar and on the title
+  bar, even where it is hard to read. Selected terminal text is marked in the picked Cursor's colour.
 - **Terminal preview.** Under the Terminal colours card, with the tabs Code, PowerShell, Git and Claude. It keeps one
   height on every tab.
 - **Old settings.** The first start removes `flare.term.theme`, `flare.term.custom` and

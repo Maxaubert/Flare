@@ -338,10 +338,13 @@ pub fn chrome_tokens_with_surface(
     let side_held = |c: &str, floor: f64| -> String {
         ensure_contrast(&ensure_contrast(c, &side_solid, floor), &pill, floor)
     };
-    let side_text = side_held(&fg, SIDE_TEXT_FLOOR);
-    // A picked dim is the sidebar's dim too, held to read there like the derived one.
+    // A picked text or dim is the sidebar's too, worn as picked there as everywhere.
+    let side_text = match &text_pick {
+        Some(t) => t.clone(),
+        None => side_held(&fg, SIDE_TEXT_FLOOR),
+    };
     let side_dim = match &dim_pick {
-        Some(d) => side_held(d, TEXT_FLOOR),
+        Some(d) => d.clone(),
         None => side_held(
             &mix_hex(&fg, &side_solid, if light { 0.42 } else { 0.55 }),
             TEXT_FLOOR,
@@ -387,9 +390,14 @@ pub fn chrome_tokens_with_surface(
     } else {
         (mix_hex(&mix_hex(&bg, &fg, 0.035), &fg, 0.16), fg.clone())
     };
+    // The text on another fill than the ground: held to read there, but a picked text is worn as picked.
+    let text_on = |fill: &str| match &text_pick {
+        Some(t) => t.clone(),
+        None => ensure_contrast(&fg, fill, TEXT_FLOOR),
+    };
     // Flare's own inks, each held on the fill it is drawn on (see FLARE_EXTRA_TOKENS).
     let secondary_flat = composite(&secondary, &bg);
-    let secondary_text = ensure_contrast(&fg, &secondary_flat, TEXT_FLOOR);
+    let secondary_text = text_on(&secondary_flat);
     let secondary_icon = ensure_contrast(
         &mix_hex(&fg, &secondary_flat, if light { 0.18 } else { 0.38 }),
         &secondary_flat,
@@ -399,12 +407,19 @@ pub fn chrome_tokens_with_surface(
         &format!("{ink}{}", pct_hex(if light { 12.0 } else { 11.0 })),
         &bg,
     );
-    let hover_ink = ensure_contrast(
-        &ensure_contrast(&fg, &hover_flat, TEXT_FLOOR),
-        &bg,
-        TEXT_FLOOR,
-    );
-    let pressed_held = ensure_contrast(&pressed_ink, &pressed, TEXT_FLOOR);
+    let hover_ink = match &text_pick {
+        Some(t) => t.clone(),
+        None => ensure_contrast(&text_on(&hover_flat), &bg, TEXT_FLOOR),
+    };
+    // On a light theme the chosen segment's ink is the ground's colour, so it is held whatever the text is.
+    let held_on_pressed = |fill: &str| {
+        if light {
+            ensure_contrast(&pressed_ink, fill, TEXT_FLOOR)
+        } else {
+            text_on(fill)
+        }
+    };
+    let pressed_held = held_on_pressed(&pressed);
     let track_held = ensure_contrast(
         &mix_hex(&stage, &fg, if light { 0.5 } else { 0.26 }),
         &bg,
@@ -432,9 +447,12 @@ pub fn chrome_tokens_with_surface(
             let away = if light { "#ffffff" } else { "#000000" };
             // A picked text or dim is worn as picked, so the surface is not held for it: it may never read, and the
             // hold would then run the surface all the way to black or white.
-            let mut body_inks: Vec<&str> = vec![&text_soft, &side_text, &side_dim, &accent_ink];
+            let mut body_inks: Vec<&str> = vec![&text_soft, &accent_ink];
             if text_pick.is_none() {
-                body_inks.insert(0, &fg);
+                body_inks.extend([fg.as_str(), side_text.as_str()]);
+            }
+            if dim_pick.is_none() {
+                body_inks.push(&side_dim);
             }
             let body = hold_surface(pick, &body_inks, TEXT_FLOOR, &fg, away);
             let quiet_floor = if light { TEXT_FLOOR } else { QUIET_FLOOR };
@@ -464,7 +482,7 @@ pub fn chrome_tokens_with_surface(
             );
             if !light {
                 pressed = mix_hex(&control, &fg, 0.16);
-                pressed_held = ensure_contrast(&pressed_ink, &pressed, TEXT_FLOOR);
+                pressed_held = held_on_pressed(&pressed);
             }
             [
                 s.clone(),

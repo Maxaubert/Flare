@@ -9389,24 +9389,30 @@ Agents colour rows, Appearance's tick lines and lit Save, a machine and the samp
 1806. **The look is Flare's with seventeen picks over it; a pick is worn exactly.** `apply_look` always starts from the
 `pt-default` preset; the stored theme, Custom and the editor's draft are not read. With nothing picked every chrome token
 and the terminal theme are byte for byte what Flare wore before. Window picks (`flare.window.{background,secondary,surface,
-accent,text,dim,line}`): Text replaces the raw foreground and is not lifted (what derives from it follows, at its own
-floors); Dim text sets `--p-dim` as picked, and `--p-dim2`, `--p-side-dim` and the dark `--p-icon` follow it; a picked Surface is not held for a picked text or dim (it would run to black). Lines sets the
+accent,text,dim,line}`): Text replaces the raw foreground and is not lifted, on the page or on any other fill (the
+sidebar, the title bar, the chosen rail page and, on a dark window, the chosen segment); inks mixed from it (the soft and
+dim texts, the icons) follow at their own floors. Dim text sets `--p-dim`, `--p-side-dim` and the dark `--p-icon` as
+picked, and `--p-dim2` follows it. A picked Surface is not held for a picked text or dim (it would run to black). Lines sets the
 ink of `--p-line` and `--p-divider` and the Edges setting keeps their alpha (hover keeps the mode's ink). Accent keeps its
 lift. Terminal picks (`flare.term.colour.{bg,fg,cursor,red,green,yellow,blue,magenta,cyan,grey}`) are laid over the base
 after it is floored on its ground, so only unpicked slots move: the ground is the terminal pick, else the window
 Background, else Flare's; text, cursor, ANSI 1 to 6 and 8 are worn as picked; a picked 1 to 6 sets its bright (9 to 14)
 through `bright_of` (lighter in OKLab, same hue); 0, 7 and 15 and every unpicked bright stay Flare's. A picked Cursor is
-the caret's colour, else the accent is. A terminal pick never moves the chrome. Every key is in `LOOK_KEYS`, so a change
+the caret's colour, else the accent is. The painted selection is the terminal theme's (its cursor at 55, Flare's grey
+with nothing picked), and a picked Cursor gives it its colour, moved only as far as 3:1 on the ground. A terminal pick never moves the chrome. Every key is in `LOOK_KEYS`, so a change
 repaints at once. The first `LookStore` over a store removes `flare.term.theme`, `flare.term.custom` and
 `flare.window.customColours` once and touches nothing when they are absent. Held by `unset_overrides_wear_flare_exactly`,
-`a_picked_text_is_worn_exactly_and_what_derives_from_it_follows`, `a_picked_dim_changes_exactly_the_dim_inks`,
+`a_picked_text_is_worn_exactly_and_what_derives_from_it_follows`,
+`a_picked_text_is_worn_exactly_on_every_fill_it_is_drawn_on`, `a_picked_dim_changes_exactly_the_dim_inks`,
+`a_picked_dim_is_worn_exactly_in_the_sidebar_too`, `the_selection_follows_a_picked_cursor_as_far_as_it_shows`,
 `a_picked_line_changes_exactly_the_lines_and_keeps_the_edges_strength`, `terminal_picks_never_move_the_chrome`,
 `each_terminal_colour_changes_exactly_its_slots_as_picked`,
 `the_terminal_ground_is_its_pick_else_the_window_background_else_flares`, `a_picked_cursor_wins_over_the_accent_exactly`,
 `a_picked_surface_is_not_run_to_black_for_a_picked_text_or_dim` (`flare-theme` `look.rs`), `bright_of_is_lighter_with_the_same_hue` (`ansi.rs`),
 `look_reads_everything_through_apply_look`, `on_look_change_hears_every_look_key` (the draft went with PR D),
 `the_first_look_store_removes_the_old_theme_prefs_once` and `a_store_without_old_theme_prefs_tells_no_listener`
-(`flare-settings` `look.rs`). Source: Max, 2026-12-21.
+(`flare-settings` `look.rs`) and `the_painted_selection_follows_a_picked_cursor` (`ui_tests/term.rs`). Source: Max,
+2026-12-21, and issue #441 for the other fills and the selection.
 
 1807. **Appearance has a Colours section: two cards of colour menus that save at once.** Under Sidebar, the Window
 colours card (Background, Sidebar, Cards, Accent, Text, Dim text, Lines) and the Terminal colours card (Terminal
