@@ -3415,10 +3415,12 @@ Follow-ups to A1 to A6 (PR #339).
   you see all your sessions and can tick the ones you'd like to be remote control"; mockup variant 3). Since
   2026-12-20 it sits in the Flare mark's menu (rule 1721): "Remote Control" ("N of M") opens a flyout with "All sessions"
   and one row per Claude tab, each with a tick box. A Claude tab's "Manage session" has one tick for that tab. Ticked is on. A tick types `/remote-control` and Enter; an untick types
-  `/remote-control`, Enter, and walks Claude's status panel (Up, Up, Enter on "Disconnect this session"). Every key
-  waits for its measured screen; a busy session waits until idle; the menu stays open and the rows update in place.
-  The state comes from the turn hooks (connected or not, never the id) and the screen; with neither, the row is greyed.
-  No icon on the tabs. Rules 1520 to 1527 and 1799. Held by `remote_control.rs`'s tests in `flare-agent` and `flare`,
+  `/remote-control off` and Enter (it needs Claude Code 2.1.347 or later). Every key
+  waits for its screen; a busy session waits until idle; the menu stays open and the rows update in place.
+  The state comes from the turn hooks (connected or not, never the id) and the screen. With neither, the box is empty and may be ticked: Claude's own slash
+  menu then says which way it is, and a session that was on already just shows ticked (issue #439). A tab under 140
+  columns is greyed and says "Tab too narrow".
+  No icon on the tabs. Rules 1520 to 1527, 1799 and 1812. Held by `remote_control.rs`'s tests in `flare-agent` and `flare`,
   `appctl/tests/remote_control_tests.rs` and the menu tests. Design:
   `docs/superpowers/specs/2026-12-11-remote-control-flyout-design.md`.
 

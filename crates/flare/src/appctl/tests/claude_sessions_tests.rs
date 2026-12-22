@@ -208,7 +208,7 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
             r(CLOSE_ALL, "3", false),
             r(RC_HEAD, "0 of 1", false),
             r(RC_ALL, "0 of 1 on", true),
-            r("a", "", true),
+            r("a", "Tab too narrow", true),
             r(SETTINGS, "Ctrl+,", false),
         ]
     );

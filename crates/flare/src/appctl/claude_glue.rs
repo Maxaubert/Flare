@@ -28,8 +28,7 @@ pub(crate) struct ClaudeAsk {
 }
 
 impl AppCtl {
-    /// Flare itself types in this tab now (rule 1800): a Remote Control job has typed its command or walks the status
-    /// panel, or a Compact or an End has typed its word. A job that only waits for the turn does not count.
+    /// Flare itself types in this tab now (rule 1800): a Remote Control job has typed its command, or a Compact or an End has typed its word. A job that only waits for the turn does not count.
     pub(crate) fn flare_types_in(&self, id: &str) -> bool {
         self.rc_run.typing(id) || self.claude_run.typed(id)
     }
