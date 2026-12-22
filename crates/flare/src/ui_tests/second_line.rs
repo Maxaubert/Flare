@@ -177,6 +177,14 @@ fn every_second_line_is_drawn_in_one_sidebar() {
                     machine: 1,
                     ..row("Remote 100", 2, 100)
                 },
+                TabRow {
+                    line: "Opus 5.6".into(),
+                    ..row("Model", 1, 0)
+                },
+                TabRow {
+                    line: "High effort".into(),
+                    ..row("Effort", 1, 0)
+                },
                 row("Branch", 1, 0),
                 row("Hidden", 3, 0),
                 TabRow {

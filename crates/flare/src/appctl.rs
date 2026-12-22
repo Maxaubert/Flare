@@ -3526,6 +3526,7 @@ impl AppCtl {
         self.convo.forget(id);
         self.usage
             .context(id, crate::usage_feed::ContextNews::Forget);
+        self.usage.about_gone(id);
         self.dev_forget(id);
         self.s7.notifier.forget(id);
         self.web.close_tab(id);
@@ -4897,7 +4898,7 @@ impl AppCtl {
     /// which). True when a tab lost something it showed.
     fn clear_agent_decor(&mut self) -> bool {
         let mut changed = false;
-        for (tab, _why) in self.hub.take_decor_gone() {
+        for (tab, why) in self.hub.take_decor_gone() {
             changed |= self.decor.clear_source(&tab, &DecorSource::Agent);
             // The context percent was that session's (rule 1531): a new session or a later Claude in this tab must
             // not show it before its own status line reports.
@@ -4905,6 +4906,10 @@ impl AppCtl {
             changed |= self
                 .usage
                 .context(&tab, crate::usage_feed::ContextNews::Forget);
+            // The model and effort outlive a session (a /clear keeps them), not their Claude (rule 1820).
+            if why == crate::agent_hub::DecorGone::AgentLeft {
+                changed |= self.usage.about_gone(&tab);
+            }
         }
         changed
     }
@@ -5366,6 +5371,7 @@ impl AppCtl {
                 tab,
                 report,
                 context,
+                about,
             } => {
                 if self.session_tab_folder(&tab).is_none() {
                     return Err(no_tab());
@@ -5373,6 +5379,8 @@ impl AppCtl {
                 // The tab's own context, for its menu's "Compact" row (rule 1531) and, when chosen, its row's second
                 // line (rule 1819): the quick view is not drawn for it (rule 1418).
                 self.set_context(&tab, context);
+                // So are its model and effort (rule 1820).
+                self.set_about(&tab, about);
                 // The quick view is drawn again only when a number it shows changed. A tab running under another
                 // Claude account than the one in use is not heard (rule 1536).
                 // A status line at its limit asks the usage call again now (rule 1733). Its numbers are that tab's

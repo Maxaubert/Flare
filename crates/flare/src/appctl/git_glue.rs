@@ -152,6 +152,15 @@ impl AppCtl {
         }
     }
 
+    /// Takes what is said of `tab`'s model and effort (rule 1820); its row follows when it shows one of them.
+    pub(super) fn set_about(&mut self, tab: &str, news: crate::usage_feed::AboutNews) {
+        let shown =
+            self.vertical() && matches!(tab_line(&self.prefs), TabLine::Model | TabLine::Effort);
+        if self.usage.about(tab, news) && shown {
+            self.refresh();
+        }
+    }
+
     /// Puts the second line on the rows (rule 1819), after [`AppCtl::wear_git`] read the folders.
     pub(super) fn wear_line(&self, rows: &mut [RowData]) {
         crate::tabs_ui::wear_line(
@@ -163,6 +172,7 @@ impl AppCtl {
                     .context_of(id)
                     .or_else(|| self.remote_compact.get(id).copied().flatten())
             },
+            &|id| self.usage.about_of(id),
             &|id| self.git.branch_of(id),
         );
     }

@@ -53,6 +53,7 @@ fn report(f: &Fx, tab: &str, r: Report) {
             tab: tab.to_string(),
             report: r,
             context: crate::usage_feed::ContextNews::Keep,
+            about: Default::default(),
         },
     )
     .expect("the report is taken");

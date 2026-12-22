@@ -6,7 +6,7 @@
 //! 1408 to 1411), wins. A limit whose reset time has passed is no longer shown: it reads as unknown until a new
 //! reading. The quick view keeps no per-session number (rule 1418). The report's `context` ([`ContextNews`]) is the
 //! tab's own: it is kept per tab, apart from the limits, for the tab menu's "Compact" row (rule 1531) and the sidebar
-//! row's context bar (rule 1819).
+//! row's context bar (rule 1819). So are its `model` and `effort` ([`About`]), for that row's second line (rule 1820).
 
 use serde_json::Value;
 
@@ -71,6 +71,66 @@ impl ContextNews {
             Some(v) => pct(v).map_or(ContextNews::Keep, ContextNews::Used),
         }
     }
+}
+
+/// What a report says of a tab's model or effort (rule 1820).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum WordNews {
+    /// Nothing about it: the kept one stays.
+    #[default]
+    Keep,
+    /// The report has a null one (an effort: the model takes none): the kept one is forgotten.
+    Forget,
+    Is(String),
+}
+
+impl WordNews {
+    /// The text at `key` in `params`: one short line.
+    pub fn from_params(params: &Value, key: &str) -> WordNews {
+        match params.get(key) {
+            Some(Value::Null) => WordNews::Forget,
+            Some(Value::String(s)) => match flare_ctl::text::clean_text(s, 40) {
+                s if s.is_empty() => WordNews::Keep,
+                s => WordNews::Is(s),
+            },
+            _ => WordNews::Keep,
+        }
+    }
+
+    /// Puts it on `kept`. True when that changed.
+    fn apply(self, kept: &mut Option<String>) -> bool {
+        let new = match self {
+            WordNews::Keep => return false,
+            WordNews::Forget => None,
+            WordNews::Is(s) => Some(s),
+        };
+        let changed = *kept != new;
+        *kept = new;
+        changed
+    }
+}
+
+/// The model's name and the effort level a report gives.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AboutNews {
+    pub model: WordNews,
+    pub effort: WordNews,
+}
+
+impl AboutNews {
+    pub fn from_params(params: &Value) -> AboutNews {
+        AboutNews {
+            model: WordNews::from_params(params, "model"),
+            effort: WordNews::from_params(params, "effort"),
+        }
+    }
+}
+
+/// A tab's own model ("Opus 5.6") and effort level ("high"), while known (rule 1820).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct About {
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// A percentage: a finite number, clamped to 0 to 100.
@@ -254,21 +314,25 @@ pub struct UsageState {
     others: std::collections::HashMap<AgentKind, AiUsage>,
     /// Each tab's context in use (rule 1531), by tab id: never drawn on the quick view (rule 1418).
     contexts: std::collections::HashMap<String, f32>,
+    /// Each tab's model and effort (rule 1820), by tab id: never drawn on the quick view either.
+    abouts: std::collections::HashMap<String, About>,
 }
 
 pub use flare_agent::kinds::AgentKind;
 
 impl UsageState {
     /// The account in use of `ai` changed (rule 1536): its numbers, its plan and its credits are forgotten, so the
-    /// card never shows one account's numbers under another. A tab's context is its session's, not the account's, and
-    /// is sent again only once it moves (rule 1580), so it stays (rule 1531).
+    /// card never shows one account's numbers under another. A tab's context, model and effort are its session's, not
+    /// the account's, and are sent again only once they move (rule 1580), so they stay (rules 1531 and 1820).
     pub fn forget(&mut self, ai: AgentKind) {
         if ai == AgentKind::Claude {
             let others = std::mem::take(&mut self.others);
             let contexts = std::mem::take(&mut self.contexts);
+            let abouts = std::mem::take(&mut self.abouts);
             *self = UsageState {
                 others,
                 contexts,
+                abouts,
                 ..UsageState::default()
             };
         } else {
@@ -301,6 +365,25 @@ impl UsageState {
         self.contexts
             .get(tab)
             .map(|c| c.round().clamp(0.0, 100.0) as u8)
+    }
+
+    /// Takes what a report of `tab` says of its model and effort (rule 1820). True when a kept one changed.
+    pub fn about(&mut self, tab: &str, news: AboutNews) -> bool {
+        let kept = self.abouts.entry(tab.to_string()).or_default();
+        let model = news.model.apply(&mut kept.model);
+        news.effort.apply(&mut kept.effort) || model
+    }
+
+    /// Claude left `tab`, or it closed: its model and effort go. True when one was known.
+    pub fn about_gone(&mut self, tab: &str) -> bool {
+        self.abouts
+            .remove(tab)
+            .is_some_and(|a| a != About::default())
+    }
+
+    /// `tab`'s model and effort, while known (rule 1820).
+    pub fn about_of(&self, tab: &str) -> Option<&About> {
+        self.abouts.get(tab)
     }
 
     /// Takes one reading from the Claude account at `now_unix` (rule 1411): its limits replace the kept ones like a
@@ -559,14 +642,50 @@ mod tests {
         assert!(!s.context("a", ContextNews::Forget));
     }
 
-    /// Rules 1531 and 1536: another account in use takes the limits, never a tab's context.
+    /// Rule 1820: a tab's model and effort are vetted text and its own; no key or a wrong one keeps them, null forgets
+    /// that one, and neither is a limits reading.
     #[test]
-    fn another_account_forgets_the_limits_and_keeps_the_tabs_contexts() {
+    fn a_tabs_model_and_effort_are_kept_until_said_otherwise() {
+        let news = |v: serde_json::Value| AboutNews::from_params(&v);
+        let mut s = UsageState::default();
+        let both = json!({"model": "Opus 5.6", "effort": "high"});
+        assert!(Report::from_params(&both, NOW).is_empty());
+        assert!(s.about("a", news(both.clone())));
+        assert!(!s.about("a", news(both)), "the same");
+        assert!(!s.about("a", news(json!({"context": 3}))), "no key");
+        assert!(!s.about("a", news(json!({"model": 5, "effort": " "}))));
+        let read = |s: &UsageState, tab: &str| {
+            let a = s.about_of(tab).cloned().unwrap_or_default();
+            (a.model, a.effort)
+        };
+        let t = |s: &str| Some(s.to_string());
+        assert_eq!(read(&s, "a"), (t("Opus 5.6"), t("high")));
+        assert_eq!(read(&s, "b"), (None, None), "a's is a's own");
+        assert!(s.about("a", news(json!({"model": "Haiku\n4.5", "effort": null}))));
+        assert_eq!(read(&s, "a"), (t("Haiku 4.5"), None));
+        s.context("a", ContextNews::Forget);
+        assert_eq!(read(&s, "a").0, t("Haiku 4.5"), "a compact keeps it");
+        assert!(s.about_gone("a"));
+        assert!(!s.about_gone("a"));
+        assert_eq!(read(&s, "a"), (None, None));
+        let WordNews::Is(long) = WordNews::from_params(&json!({"model": "x".repeat(500)}), "model")
+        else {
+            panic!("a text");
+        };
+        assert!(long.len() <= 43, "{long}");
+    }
+
+    /// Rules 1531, 1536 and 1820: another account in use takes the limits, never a tab's context, model or effort.
+    #[test]
+    fn another_account_forgets_the_limits_and_keeps_what_is_the_tabs() {
         let mut s = UsageState::default();
         let full = json!({"five_hour": {"used": 62, "resets_at": NOW + 600}});
         assert!(s.report(Report::from_params(&full, NOW), NOW));
         s.context("a", ContextNews::Used(41.0));
+        s.about("a", AboutNews::from_params(&json!({"model": "Opus 5.6"})));
         s.forget(AgentKind::Claude);
+        let model = s.about_of("a").and_then(|a| a.model.as_deref());
+        assert_eq!(model, Some("Opus 5.6"));
         assert_eq!((s.five_hour(NOW), s.limits_at()), (None, None));
         assert_eq!(s.context_of("a"), Some(41));
     }
