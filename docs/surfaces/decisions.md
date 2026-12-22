@@ -988,7 +988,7 @@ Spec and plan: `docs/superpowers/specs/2026-10-26-agy-and-agent-motion.md`. Rese
   agent wears now (`{agent, motion}`, and `cleared` for clear).
 - 2026-10-27, PR 2, **the sample mod `agent-moves`** (`sample-plugins/agent-moves/`): `agent-looks`, `panel` and `actions`;
   its background page sets the owner's picks (or the ones kept in its store) when it starts, and a tab menu's "Agent
-  motions" opens its panel with one picker per agent.
+  motions" opens its panel with one picker per agent. Built in since 2026-12-22 (rule 1818); the sample is gone.
 
 ## New tab: a folder arrow on the sidebar button, and no ask mode (`feat/new-tab-arrow`), 2026-10-27
 

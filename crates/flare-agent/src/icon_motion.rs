@@ -1,6 +1,7 @@
 //! Agent icon motion (owner decision 2026-10-26, PR 2): how an agent's tab icon moves while its tab works, as pure
 //! functions of the mark clock, and which motion each agent wears. A plugin picks it (`agents.motion.*`, permission
-//! `agent-looks`) from Flare's fixed list; Flare draws it. Without a pick the icon stands still (today's look).
+//! `agent-looks`) from Flare's fixed list; Flare draws it. Without a pick the icon wears Flare's own motion while "Agent
+//! animations" is on (Settings > Tabs, rule 1818), else it stands still.
 //!
 //! The timings are the mocks the owner picked: Claude H1 (`docs/surfaces/agent-motion-mock.html`, class `hb1`), Codex
 //! O6 (`spinpulse`), agy A1 (`docs/surfaces/agy-motion-mock.html`, `flow`), and for any agent the hop of H1 without its
@@ -41,6 +42,16 @@ impl IconMotion {
         IconMotion::Spin,
         IconMotion::Breathe,
     ];
+
+    /// The motion the owner picked for `agent` (docs/surfaces/agent-motion-mock.html, agy-motion-mock.html): what
+    /// "Agent animations" shows.
+    pub fn builtin_of(agent: AgentKind) -> IconMotion {
+        match agent {
+            AgentKind::Claude => IconMotion::HopBlink,
+            AgentKind::Codex => IconMotion::SpinFade,
+            AgentKind::Agy => IconMotion::RainbowFlow,
+        }
+    }
 
     /// The wire name.
     pub fn name(self) -> &'static str {
@@ -309,16 +320,24 @@ struct Pick {
 }
 
 /// Which motion each agent wears: the plugins' picks, the last one set winning. A plugin that clears its pick, or is
-/// turned off, takes it away, and the pick set before it shows again (the decor rule).
+/// turned off, takes it away, and the pick set before it shows again (the decor rule). An agent no plugin picked for
+/// wears Flare's own motion while "Agent animations" is on (rule 1818).
 #[derive(Clone, Debug, Default)]
 pub struct MotionPicks {
     /// Oldest first; at most one per agent and plugin.
     picks: Vec<Pick>,
+    /// "Agent animations" (Settings > Tabs) is on.
+    builtin: bool,
 }
 
 impl MotionPicks {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// "Agent animations" was switched.
+    pub fn set_builtin(&mut self, on: bool) {
+        self.builtin = on;
     }
 
     /// The motion `agent` wears now.
@@ -327,7 +346,16 @@ impl MotionPicks {
             .iter()
             .rev()
             .find(|p| p.agent == agent)
-            .map_or(IconMotion::None, |p| p.motion)
+            .map_or_else(
+                || {
+                    if self.builtin {
+                        IconMotion::builtin_of(agent)
+                    } else {
+                        IconMotion::None
+                    }
+                },
+                |p| p.motion,
+            )
     }
 
     /// `plugin` picks `motion` for `agent` (it becomes the newest). True when what `agent` wears changed.
@@ -597,5 +625,28 @@ mod tests {
         p.set(AgentKind::Codex, "a", IconMotion::SpinFade);
         p.set(AgentKind::Codex, "b", IconMotion::None);
         assert_eq!(p.of(AgentKind::Codex), IconMotion::None);
+    }
+
+    /// Rule 1818: with "Agent animations" on, each agent wears the owner's motion; a plugin's pick, `none` included,
+    /// comes before it and gives it back.
+    #[test]
+    fn the_built_in_motions_show_without_a_pick_and_a_plugins_pick_comes_first() {
+        let mut p = MotionPicks::new();
+        let all = RESUMABLE_AGENTS;
+        assert!(all.iter().all(|a| p.of(*a) == IconMotion::None), "off");
+        p.set_builtin(true);
+        assert_eq!(p.of(AgentKind::Claude), IconMotion::HopBlink);
+        assert_eq!(p.of(AgentKind::Codex), IconMotion::SpinFade);
+        assert_eq!(p.of(AgentKind::Agy), IconMotion::RainbowFlow);
+        assert!(all.iter().all(|a| p.of(*a).fits(*a)));
+        assert!(p.set(AgentKind::Claude, "a", IconMotion::None));
+        assert_eq!(p.of(AgentKind::Claude), IconMotion::None, "held still");
+        assert!(p.clear_plugin("a"));
+        assert_eq!(p.of(AgentKind::Claude), IconMotion::HopBlink);
+        p.set_builtin(false);
+        assert!(
+            all.iter().all(|a| p.of(*a) == IconMotion::None),
+            "off again"
+        );
     }
 }

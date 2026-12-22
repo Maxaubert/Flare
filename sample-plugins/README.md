@@ -40,13 +40,6 @@ per system: `helper` (or `helpers.windows`) for the Windows `.exe`, `helpers.mac
   in front, until you bring that tab back. Claude's `set_steps {steps: [{name, weight?, done}]}` puts a weighted
   progress chip on its tab: the weights done over all the weights, so 9 of 10 steps done reads 50 % when the last one
   is half the work. (A tab's own icon and effects, `tabs.icon.*` and `tabs.effect.*` in the design, are not built.)
-- `agent-moves/`: `agent-looks`. The agents' tab icons move while they work: Claude hops and
-  blinks (`hop-blink`), Codex turns while it fades (`spin-fade`), Antigravity's rainbow flows along its arch
-  (`rainbow-flow`), set with `agents.motion.set` when its background page starts. It adds nothing to a tab's menu.
-  Turning it off makes the icons still again; so does
-  Windows' "animation effects" switch, or "Reduce motion" on a Mac. On a Mac: copy the folder to
-  `~/Library/Application Support/Flare/plugins/agent-moves/`, or zip it (`cd sample-plugins && zip -r
-  agent-moves.zip agent-moves`) and use Settings > Plugins > "Install from file"; then turn it on there.
 - `game-mode/`: `actions`, `chrome`, `limits`, `tools`. Windows only. A "Game" button with a controller icon in the
   top bar, and "Turn on game mode" in a tab's menu. On: every program in Flare's tabs runs at the lowest priority and
   shares a CPU cap (25 % by default), and the whole top bar turns the theme's accent colour so a game mode left on is

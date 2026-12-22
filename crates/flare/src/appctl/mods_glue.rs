@@ -36,7 +36,8 @@ use serde_json::{Value, json};
 use super::{AppCtl, UiMsg};
 use crate::ctl_app::CtlOp;
 use crate::mods_ctl::{
-    ModCtl, ModsMsg, ModsMsgBox, ModsSettings, PING_EVERY, STOPPED_CAP, STOPPED_CRASHED,
+    AGENT_MOVES_PLUGIN, ModCtl, ModsMsg, ModsMsgBox, ModsSettings, PING_EVERY, STOPPED_CAP,
+    STOPPED_CRASHED,
 };
 use crate::settings_ctl::{ModsPort, SettingsMsg};
 use crate::web_ctl::WebOut;
@@ -223,9 +224,15 @@ impl AppCtl {
             return;
         }
         match m {
-            ModsMsg::Scanned(change) => {
+            ModsMsg::Scanned {
+                mut change,
+                agent_moves,
+            } => {
                 if let Some(c) = self.mods.as_mut() {
                     c.scan_done();
+                }
+                if agent_moves {
+                    self.agent_moves_built_in(&mut change);
                 }
                 self.apply_mods_change(&change);
                 self.settings_changed();
@@ -324,6 +331,38 @@ impl AppCtl {
             } => self.plugin_send_enter(&plugin, &tab, generation, &text),
             // Install, update, remove and the helpers (plugins phase 7).
             other => self.on_install_msg(other),
+        }
+    }
+
+    /// Rule 1818: whoever has the Agent moves plugin on gets "Agent animations" on, once, and the plugin goes off (its
+    /// picks would win over the switch). A choice already made in Settings stays, and so does the plugin then.
+    fn agent_moves_built_in(&mut self, change: &mut Change) {
+        use flare_settings::agent_prefs::{agent_moves_chosen, set_agent_moves_on};
+        let Some(c) = self.mods.as_ref() else { return };
+        // The scan's worker looked a moment ago: the person may have switched the plugin off since.
+        // Settings that cannot be saved would forget the motion at the next start.
+        if agent_moves_chosen(&self.prefs)
+            || !self.prefs.saves()
+            || !c.hub().is_enabled(AGENT_MOVES_PLUGIN)
+        {
+            return;
+        }
+        let Ok(off) = c.hub().set_enabled(AGENT_MOVES_PLUGIN, false) else {
+            return;
+        };
+        set_agent_moves_on(&self.prefs, true);
+        self.motions.set_builtin(true);
+        // The setting is on disk before the plugin's switch is: an app that dies in between must not lose both.
+        let prefs = self.prefs.clone();
+        c.persist_after(AGENT_MOVES_PLUGIN, move || prefs.flush());
+        log::info!(
+            "the Agent moves plugin is built in now: Agent animations is on, the plugin off"
+        );
+        change.tools_changed |= off.tools_changed;
+        for id in off.revoked {
+            if !change.revoked.contains(&id) {
+                change.revoked.push(id);
+            }
         }
     }
 

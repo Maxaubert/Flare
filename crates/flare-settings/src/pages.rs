@@ -11,9 +11,9 @@ pub struct PageDef {
     pub end: bool,
 }
 
-/// The nine pages, in the rail's order. Machines (remote sessions PR 7) follows Plugins; Accounts (rule 1533) follows
-/// Agents.
-pub const PAGES: [PageDef; 9] = [
+/// The ten pages, in the rail's order. Machines (remote sessions PR 7) follows Plugins; Tabs (rule 1817) follows
+/// Agents and Accounts (rule 1533) follows it.
+pub const PAGES: [PageDef; 10] = [
     PageDef {
         id: "appearance",
         label: "Appearance",
@@ -30,6 +30,12 @@ pub const PAGES: [PageDef; 9] = [
         id: "agents",
         label: "Agents",
         icon: "agents",
+        end: false,
+    },
+    PageDef {
+        id: "tabs",
+        label: "Tabs",
+        icon: "tabs",
         end: false,
     },
     PageDef {
@@ -79,7 +85,8 @@ pub const DEFAULT_PAGE: &str = "appearance";
 pub fn page_of_section(section_id: &str) -> Option<&'static str> {
     match section_id {
         "shell" | "text" | "help" => Some("terminal"),
-        "marks" | "claude" | "colours" => Some("agents"),
+        "claude" => Some("agents"),
+        "marks" | "colours" => Some("tabs"),
         "dictation" | "listening" | "while" | "models" | "gpu" | "anywhere" => Some("dictation"),
         "diagnostics" => Some("diagnostics"),
         _ => None,
@@ -109,6 +116,7 @@ mod tests {
                 "appearance",
                 "terminal",
                 "agents",
+                "tabs",
                 "accounts",
                 "dictation",
                 "mods",
@@ -139,7 +147,7 @@ mod tests {
         }
         assert_eq!(page_of_section("shell"), Some("terminal"));
         assert_eq!(page_of_section("theme"), None);
-        assert_eq!(page_of_section("colours"), Some("agents"));
+        assert_eq!(page_of_section("colours"), Some("tabs"));
         assert_eq!(page_of_section("gpu"), Some("dictation"));
         assert_eq!(page_of_section("diagnostics"), Some("diagnostics"));
     }

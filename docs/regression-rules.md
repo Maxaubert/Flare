@@ -2859,10 +2859,10 @@ Held by `the_route_is_named_by_the_app_in_front_at_the_press`,
 `dictation_panel_floats_never_activates_and_is_placed_in_top_left_points` (crates/flare-win/tests/appkit.rs, a window
 never shown). Source: Max, dictating from another app transcribes but never pastes or shows the session list
 (2026-11-11).
-1140. **Settings > Agents draws the Mark colours section (Agent working, finished and question colour, with its
+1140. **Settings > Tabs (Settings > Agents until rule 1817) draws the Mark colours section (Agent working, finished and question colour, with its
 Save changes) only while the tab marks are Bar; with Ring it is left out, and Find does not offer its three rows.**
 The Ring mark (`MarkRing` in `crates/flare/ui/tabmark.slint`) is mono and draws with the tab name's ink, so the
-three colours changed nothing a Ring user could see on the tab. `page::agents::build` reads
+three colours changed nothing a Ring user could see on the tab. `page::tabs::build` reads
 `env.look.agent_indicator()` as the indicator row does (`Minimal` is Bar, everything else Ring) through
 `mark_colours_drawn`; the page rebuilds on every look change, so the segmented control hides and re-shows the
 section live. `IndexEnv::mark_colours` drops the `colours` rows from the find index under Ring, and
@@ -2870,7 +2870,7 @@ section live. `IndexEnv::mark_colours` drops the `colours` rows from the find in
 Find never leads to a hidden section. The one Ring surface that still wears the colours is the dots on the +N button
 of an overflowing strip (`tabs_ui` `Dot.colour` is the row's `mark_color`); a pick made under Bar stays in force
 there, and with no pick they follow the theme. Same on Windows and the Mac. Native:
-`crates/flare-settings/src/page/agents.rs`, `find.rs`, `find_state.rs`, `crates/flare/src/settings_ctl.rs`. Held by
+`crates/flare-settings/src/page/tabs.rs`, `find.rs`, `find_state.rs`, `crates/flare/src/settings_ctl.rs`. Held by
 `ring_draws_no_mark_colours_section`, `bar_draws_the_mark_colours_with_no_save`,
 `switching_the_indicator_hides_and_reshows_the_mark_colours`, `the_mark_colour_rows_are_indexed_only_for_bar`,
 `a_new_index_redoes_the_hits_of_the_query_in_the_field` and
@@ -3475,7 +3475,8 @@ Native: `crates/flare/ui/tabmark.slint` (`AgentIcon`), `crates/flare-agent/src/i
 `the_shut_clawd_is_the_agent_crates_path_swapped_in_for_the_body`; on the GPU renderer (femtovg on wgpu, Metal on the
 Mac, at 2.0 and 1.0) by the two tests in `crates/flare-render/tests/femtovg_clawd_hop.rs` (rule 1203). Source: Max,
 2026-11-13 ("Keep squash, snap to pixels").
-1200. **The Agent moves sample adds nothing to a tab's menu.** Max, 2026-11-13: "the plugin agent moves dont need to
+1200. **Retired 2026-12-22 (rule 1818): Flare draws the motions itself and the sample is gone, with the tests named here.**
+It was: **the Agent moves sample adds nothing to a tab's menu.** Max, 2026-11-13: "the plugin agent moves dont need to
 add itsself to the reight click menu". Its "Agent motions" item (an `actions` entry, `where: ["tab-menu"]`) and the
 picker panel it opened are gone, with the `panel` and `actions` permissions; the plugin asks for `agent-looks` only
 and sets the owner's three motions from its background page. Picks saved by 0.1 (its store, key `picks`) still apply.
@@ -9428,7 +9429,7 @@ paint in the colours in force. Held by `the_colour_cards_hold_their_rows_in_orde
 `a_pick_of_flares_own_colour_is_no_pick_and_only_the_accent_keeps_alpha`,
 `a_named_pick_equal_to_the_unpicked_colour_is_still_stored`,
 `a_cursor_pick_of_flares_orange_is_kept_while_the_caret_follows_a_picked_accent` (`actions.rs`),
-`the_mark_colours_have_no_save_and_a_pick_is_kept_at_once` (`page/agents.rs`),
+`the_mark_colours_have_no_save_and_a_pick_is_kept_at_once` (`page/tabs.rs`),
 `every_list_is_distinct_and_never_paints_the_flare_colour`,
 `background_and_accent_have_about_twenty_and_every_other_row_about_twelve` (`flare-theme` `named_colours.rs`),
 `a_named_colour_from_the_menu_is_stored_and_painted`, `settings_never_writes_a_key_the_pages_do_not_name`
@@ -9612,3 +9613,31 @@ a Mac only: checked for `aarch64-apple-darwin`, not linked or run yet). Not held
 is lost (nothing else shows the page again), a page that goes to another site while hidden, the CPU and memory of CEF's
 helpers, whether macOS says "occluded" when the screen sleeps or locks, and a main process that stops while the page is
 in sight (it can tell CEF nothing). Source: issue #404, which stays open until it is measured on a Mac.
+1817. **How the tabs look is set on one page, Settings > Tabs, right after Agents.** It holds the Working indicator, Agent
+animations and Badge in taskbar under Tab marks, and the Mark colours with Bar only (rule 1140). Agents keeps the quick
+view, Notifications and the Device panel. No stored key changed, so every choice made before stands. Find asks
+`page_of_section` before a row's own page, so both name Tabs. Native: `flare-settings/src/pages.rs`, `rows.rs`,
+`page/tabs.rs`. Held by `the_rail_order_is_the_reference_with_about_last_and_at_the_end`,
+`the_tabs_page_holds_the_marks_and_their_colours`, `the_page_is_the_quick_view_then_notifications`,
+`rows_say_where_they_live` and `the_storage_keys_are_the_snapshot`. Source: issue #442 (Max, 2026-12-21).
+1818. **"Agent animations" is Flare's own setting, and whoever had the Agent moves plugin on keeps the motion.** On, a
+working Claude hops and blinks, Codex turns while it fades and Antigravity's rainbow flows; only while the tab works, and
+never with animation effects off. It is off until switched on (`flare.window.agentMoves`), so nobody without the plugin
+gets a new look. A plugin's pick (`agents.motion.set`), `none` included, comes before it. **The move:** a scan that finds
+`agent-moves` on turns the setting on and the plugin off, saved, before the plugin's page starts: its picks would win over
+the switch. The setting is written to disk before the plugin's switch is, so an app that dies in between loses no motion.
+It does so only while the setting was never switched, both files can be written, the plugin names Flare's page as its
+home and its store holds no other motion (version 0.1 had a picker); a safe start reads every plugin as off and moves
+nothing. The plugin's folder stays, and turned on again by hand it stays on. The store is read on the scan's worker (rule
+34). Not held: the switch file being read-only, a write of the settings that fails (a full disk), and an app that dies
+between the two saves (then the plugin stays on beside the setting, with the same motions, until it is turned off by
+hand). Native: `MotionPicks`
+(`flare-agent/src/icon_motion.rs`), `agent_moves_plugin_on` (`mods_ctl.rs`), `agent_moves_built_in` (`mods_glue.rs`).
+Held by `the_built_in_motions_show_without_a_pick_and_a_plugins_pick_comes_first`,
+`the_built_in_animations_move_only_a_working_agents_tab`,
+`the_agent_animations_switch_reads_off_unless_stored_one`, `the_agent_moves_plugin_becomes_the_setting`,
+`the_agent_moves_plugin_stays_when_the_setting_could_not_take_its_place`,
+`the_setting_is_saved_before_the_agent_moves_plugin_goes_off`,
+`agent_animations_apply_at_once_and_a_plugins_pick_comes_first`,
+`a_safe_start_leaves_the_agent_moves_plugin_for_the_next_one` and, for effects off, the test of a plugin's pick
+`a_picked_motion_moves_a_working_agents_icon_from_the_mark_clock_and_stills_with_effects_off`. Source: issue #442.

@@ -36,7 +36,7 @@ struct RowLook {
 }
 
 /// Reads a plain row of the open page from a snapshot: one with a top hairline (`with_rule`) or the
-/// first of a panel (none). The row must be
+/// first of a panel (none). A greyed row is passed over: its words are faint on purpose. The row must be
 /// in view; `None` when it is not or the page has no such row.
 fn read_row_look(ctx: &mut Ctx, app: &mut App, with_rule: bool, name: &str) -> Option<RowLook> {
     let page = rows_now(app);
@@ -48,7 +48,9 @@ fn read_row_look(ctx: &mut Ctx, app: &mut App, with_rule: bool, name: &str) -> O
         .filter_map(|s| s["ids"][0].as_str().map(str::to_string))
         .collect();
     let r = rows.iter().find(|r| {
-        str_of(r, "block") == "row" && firsts.iter().any(|f| f == str_of(r, "id")) != with_rule
+        str_of(r, "block") == "row"
+            && r["off"] != json!(true)
+            && firsts.iter().any(|f| f == str_of(r, "id")) != with_rule
     })?;
     let has_sub = !str_of(r, "sub").is_empty();
     let id = str_of(r, "id").to_string();
@@ -134,10 +136,11 @@ fn read_row_look(ctx: &mut Ctx, app: &mut App, with_rule: bool, name: &str) -> O
 }
 
 /// The pages of the rail, in the rail's order.
-const PAGES: [&str; 8] = [
+const PAGES: [&str; 9] = [
     "appearance",
     "terminal",
     "agents",
+    "tabs",
     "accounts",
     "dictation",
     "machines",

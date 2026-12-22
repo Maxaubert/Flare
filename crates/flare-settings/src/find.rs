@@ -36,7 +36,7 @@ pub type PageNames = std::collections::HashMap<String, String>;
 pub struct IndexEnv {
     pub nvidia: bool,
     pub dictation_wired: bool,
-    /// The Agents page draws its Mark colours section (`page::agents::mark_colours_drawn`).
+    /// The Tabs page draws its Mark colours section (`page::tabs::mark_colours_drawn`).
     pub mark_colours: bool,
 }
 
@@ -284,7 +284,7 @@ mod tests {
         // menu, four window colours and Edit all colours were.
         assert_eq!(
             n,
-            68 + usize::from(crate::page::agents::device_section_drawn())
+            69 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {
@@ -566,7 +566,7 @@ mod tests {
         assert_eq!(at("window-accent"), "appearance/Window colours");
         assert_eq!(at("term-red"), "appearance/Terminal colours");
         assert_eq!(at("term-shell"), "terminal/Shell");
-        assert_eq!(at("taskbar-badge"), "agents/Tab marks");
+        assert_eq!(at("taskbar-badge"), "tabs/Tab marks");
         assert_eq!(at("dictation-enabled"), "dictation/");
         assert_eq!(at("app-version"), "about/");
         assert_eq!(at("diag-verbose"), "diagnostics/");
@@ -623,6 +623,13 @@ mod tests {
                 e.label
             );
         }
+    }
+
+    #[test]
+    fn the_agent_animations_are_found_by_what_they_do() {
+        let index = index_all();
+        let found = search_settings(&index, "animation", &page_names());
+        assert_eq!(found.first().map(|r| r.id.as_str()), Some("agent-moves"));
     }
 
     #[test]

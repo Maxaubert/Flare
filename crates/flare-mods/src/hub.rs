@@ -1011,6 +1011,11 @@ impl Hub {
         store.set_full(id, on, &approved, &who, &choices)
     }
 
+    /// The switch file is of a newer Flare, so no switch can be saved.
+    pub fn is_read_only(&self) -> bool {
+        self.lock().read_only
+    }
+
     pub fn is_enabled(&self, id: &str) -> bool {
         self.lock().on.contains(id)
     }

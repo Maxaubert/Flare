@@ -379,7 +379,7 @@ pub fn indicator(ctx: &mut Ctx) -> Result<(), String> {
         format!("the indicator is Ring out of the box ({kind})"),
     );
 
-    // The Agents page offers Ring and Bar; Bar is stored as `minimal`.
+    // The Tabs page offers Ring and Bar; Bar is stored as `minimal`.
     let there = open_settings(ctx, &mut app) && goto_row(ctx, &mut app, "agent-indicator");
     let names: Vec<String> = probe(&mut app, "settings.row", json!({ "id": "agent-indicator" }))
         ["options"]

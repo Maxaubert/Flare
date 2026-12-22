@@ -1,7 +1,8 @@
 //! Agent icon motions picked by a plugin (owner decision 2026-10-26, PR 2): `agents.motion.set` and
 //! `agents.motion.clear` need `agent-looks`, take a motion from Flare's fixed list that fits the agent, are spent from
 //! the decor rate, and the newest pick wins; a plugin turned off takes its picks with it, and a working Claude tab
-//! wears the pick. The plugins are real folders, the hub and the dispatcher the real ones, the background pages the
+//! wears the pick. "Agent animations" (rule 1818) shows without a plugin and takes over from the Agent moves sample. The
+//! plugins are real folders, the hub and the dispatcher the real ones, the background pages the
 //! fake browser's.
 
 use super::*;
@@ -226,4 +227,241 @@ fn a_working_claude_tab_wears_the_pick_and_the_rate_is_the_decors() {
         json!({"agent": "codex", "motion": "spin"}),
     );
     assert_eq!(code_of(&r), "", "{r}");
+}
+
+const MOVES_KEY: &str = "flare.window.agentMoves";
+const MOVES_HOME: &str = "https://github.com/Maxaubert/Flare/tree/main/sample-plugins/agent-moves";
+
+/// The Agent moves plugin as Flare shipped it, on in `mods.json`, with `picks` in its store, then the first scan. The
+/// prefs hold `stored`.
+fn with_agent_moves(home: &str, picks: Option<Value>, stored: Option<&str>) -> (Fx, String, World) {
+    let (f, a, _b) = two_tabs();
+    let w = agent_moves_world(&f, home, picks, stored);
+    (f, a, w)
+}
+
+fn agent_moves_world(f: &Fx, home: &str, picks: Option<Value>, stored: Option<&str>) -> World {
+    let _slot = with_fake(f);
+    if let Some(v) = stored {
+        f.ctl.borrow().prefs.set(MOVES_KEY, v);
+    }
+    let profile = f.dir.path().to_path_buf();
+    world(f, |root| {
+        looks_plugin(root, "agent-moves", &["agent-looks"]);
+        let manifest = root.join("agent-moves/plugin.json");
+        let text = std::fs::read_to_string(&manifest).unwrap(); // sync-ok: test code only, never the app
+        let text = text.replace("https://example.com/agent-moves", home);
+        std::fs::write(&manifest, text).unwrap(); // sync-ok: test code only, never the app
+        if let Some(picks) = picks {
+            let store = profile.join("plugins-storage");
+            std::fs::create_dir_all(&store).unwrap(); // sync-ok: test code only, never the app
+            let text = json!({ "picks": picks }).to_string();
+            std::fs::write(store.join("agent-moves.json"), text).unwrap(); // sync-ok: test code only, never the app
+        }
+        // The switch as an earlier run saved it.
+        let hub = Hub::new(Config {
+            dir: root.to_path_buf(),
+            old_mods_dir: None,
+            state_file: profile.join("mods.json"),
+        });
+        hub.scan();
+        hub.set_enabled("agent-moves", true).unwrap();
+        hub.persist("agent-moves").unwrap();
+    })
+}
+
+/// A settings store that notes, at each flush, whether the plugin's switch on disk still says on.
+struct WatchedPrefs {
+    map: flare_settings::kv::MemoryBackend,
+    profile: std::path::PathBuf,
+    saves: bool,
+    on_at_flush: Arc<Mutex<Vec<bool>>>,
+}
+
+impl flare_settings::kv::Backend for WatchedPrefs {
+    fn get(&self, key: &str) -> Option<String> {
+        self.map.get(key)
+    }
+    fn set(&self, key: &str, value: &str) {
+        self.map.set(key, value);
+    }
+    fn remove(&self, key: &str) {
+        self.map.remove(key);
+    }
+    fn flush(&self) {
+        let on = plugin_on_disk(&self.profile);
+        self.on_at_flush.lock().unwrap().push(on);
+    }
+    fn saves(&self) -> bool {
+        self.saves
+    }
+}
+
+/// Whether the next start would find the Agent moves plugin on.
+fn plugin_on_disk(profile: &Path) -> bool {
+    let next = Hub::new(Config {
+        dir: profile.join("plugins"),
+        old_mods_dir: None,
+        state_file: profile.join("mods.json"),
+    });
+    next.scan();
+    next.is_enabled("agent-moves")
+}
+
+/// Rule 1818: the setting is on disk before the plugin's switch goes off there, so a crash between the two loses
+/// nothing; and settings that cannot be saved take nothing over.
+#[test]
+fn the_setting_is_saved_before_the_agent_moves_plugin_goes_off() {
+    for saves in [true, false] {
+        let (f, _a, _b) = two_tabs();
+        let on_at_flush = Arc::<Mutex<Vec<bool>>>::default();
+        let profile = f.dir.path().to_path_buf();
+        f.ctl.borrow_mut().prefs = flare_settings::kv::PrefStore::new(Arc::new(WatchedPrefs {
+            map: flare_settings::kv::MemoryBackend::new(),
+            profile: profile.clone(),
+            saves,
+            on_at_flush: Arc::clone(&on_at_flush),
+        }));
+        let w = agent_moves_world(&f, MOVES_HOME, None, None);
+        if saves {
+            f.pump_until("the switch is saved", |_| !plugin_on_disk(&profile));
+            assert_eq!(on_at_flush.lock().unwrap().first(), Some(&true));
+            assert_eq!(stored_moves(&f).as_deref(), Some("1"));
+        } else {
+            assert_eq!(stored_moves(&f), None);
+            assert!(w.hub.is_enabled("agent-moves") && plugin_on_disk(&profile));
+        }
+    }
+}
+
+fn stored_moves(f: &Fx) -> Option<String> {
+    f.ctl.borrow().prefs.get(MOVES_KEY)
+}
+
+/// Rule 1818: the first scan finds the plugin on: the setting goes on, the plugin off for good and before its page ever
+/// runs, and a working Claude tab wears the same motion as before.
+#[test]
+fn the_agent_moves_plugin_becomes_the_setting() {
+    let same = json!({"claude": "hop-blink"});
+    for picks in [None, Some(json!({})), Some(same)] {
+        let (f, a, w) = with_agent_moves(MOVES_HOME, picks, None);
+        assert_eq!(stored_moves(&f).as_deref(), Some("1"));
+        assert!(!w.hub.is_enabled("agent-moves"));
+        assert!(running(&f).is_empty(), "its page never ran");
+        assert_eq!(wears(&f, AgentKind::Claude), IconMotion::HopBlink);
+        assert_eq!(wears(&f, AgentKind::Codex), IconMotion::SpinFade);
+        assert_eq!(wears(&f, AgentKind::Agy), IconMotion::RainbowFlow);
+        f.made_with("C:\\a")[0].feed(b"\x1b]777;flare-agent;state=working\x07");
+        f.pump_until("the working tab moves", |f| {
+            let rows = f.h.comp.get_tab_rows();
+            (0..rows.row_count())
+                .filter_map(|i| rows.row_data(i))
+                .any(|r| r.id.as_str() == a && r.motion == IconMotion::HopBlink.code())
+        });
+        // Saved off too, so the next start does not bring it back.
+        f.pump_until("the switch is saved", |_| {
+            let next = Hub::new(Config {
+                dir: w.root.clone(),
+                old_mods_dir: None,
+                state_file: w.state_file.clone(),
+            });
+            next.scan();
+            !next.is_enabled("agent-moves")
+        });
+        // Turned on again by hand it stays on: the move happens once.
+        turn(&f, "agent-moves", true);
+        let scans = f.ctl.borrow().mods.as_ref().unwrap().scans;
+        mods_msg(&f, ModsMsg::Rescan);
+        f.pump_until("another scan", |f| {
+            f.ctl.borrow().mods.as_ref().unwrap().scans > scans
+        });
+        assert!(w.hub.is_enabled("agent-moves"));
+    }
+}
+
+/// Rule 1818: a choice made in Settings, a pick of another motion (the picker of 0.1) and somebody else's plugin of the
+/// same id change nothing.
+#[test]
+fn the_agent_moves_plugin_stays_when_the_setting_could_not_take_its_place() {
+    for (home, picks, stored) in [
+        (MOVES_HOME, None, Some("0")),
+        (MOVES_HOME, None, Some("1")),
+        (MOVES_HOME, Some(json!({"claude": "spin"})), None),
+        (MOVES_HOME, Some(json!({"codex": "none"})), None),
+        ("https://example.com/mine", None, None),
+    ] {
+        let (f, _a, w) = with_agent_moves(home, picks.clone(), stored);
+        assert_eq!(stored_moves(&f).as_deref(), stored, "{home} {picks:?}");
+        assert!(
+            w.hub.is_enabled("agent-moves"),
+            "{home} {picks:?} {stored:?}"
+        );
+        assert_eq!(running(&f), ["agent-moves"]);
+    }
+}
+
+/// Rule 1818: the switch applies at once, both ways, and a plugin's pick comes before it.
+#[test]
+fn agent_animations_apply_at_once_and_a_plugins_pick_comes_first() {
+    let (f, _a, _b) = two_tabs();
+    let slot = with_fake(&f);
+    let _w = world(&f, |r| looks_plugin(r, "moves", &["agent-looks"]));
+    assert_eq!(
+        wears(&f, AgentKind::Claude),
+        IconMotion::None,
+        "off by default"
+    );
+    let switch = |on: bool| {
+        flare_settings::agent_prefs::set_agent_moves_on(&f.ctl.borrow().prefs.clone(), on);
+    };
+    switch(true);
+    f.pump_until("on", |f| {
+        wears(f, AgentKind::Claude) == IconMotion::HopBlink
+    });
+    turn(&f, "moves", true);
+    bg_up(&f, &slot, "moves");
+    let none = json!({"agent": "claude", "motion": "none"});
+    let r = bg_call(&f, &slot, "moves", 1, "agents.motion.set", none);
+    assert_eq!(r["result"]["motion"], "none", "{r}");
+    let r = bg_call(
+        &f,
+        &slot,
+        "moves",
+        2,
+        "agents.motion.clear",
+        json!({"agent": "claude"}),
+    );
+    assert_eq!(r["result"]["motion"], "hop-blink", "{r}");
+    switch(false);
+    f.pump_until("off", |f| wears(f, AgentKind::Claude) == IconMotion::None);
+}
+
+/// Rule 1818: a safe start reads every plugin as off, so it moves nothing and the next start still can.
+#[test]
+fn a_safe_start_leaves_the_agent_moves_plugin_for_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("plugins");
+    looks_plugin(&root, "agent-moves", &["agent-looks"]);
+    let manifest = root.join("agent-moves/plugin.json");
+    let text = std::fs::read_to_string(&manifest).unwrap(); // sync-ok: test code only, never the app
+    let text = text.replace("https://example.com/agent-moves", MOVES_HOME);
+    std::fs::write(&manifest, text).unwrap(); // sync-ok: test code only, never the app
+    let hub = || {
+        Hub::new(Config {
+            dir: root.clone(),
+            old_mods_dir: None,
+            state_file: dir.path().join("mods.json"),
+        })
+    };
+    let first = hub();
+    first.scan();
+    first.set_enabled("agent-moves", true).unwrap();
+    first.persist("agent-moves").unwrap();
+    let safe = hub();
+    safe.set_safe_mode("Plugins are off for this start.");
+    safe.scan();
+    assert!(!crate::mods_ctl::agent_moves_plugin_on(&safe));
+    let next = hub();
+    next.scan();
+    assert!(crate::mods_ctl::agent_moves_plugin_on(&next));
 }

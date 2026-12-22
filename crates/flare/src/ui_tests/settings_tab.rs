@@ -221,7 +221,7 @@ fn check_page(f: &Fx, o: (f32, f32), p: &str) {
     );
 }
 
-/// Rule 1805: every page, then the states that bring more controls: the Agents page's colour rows (the Bar indicator),
+/// Rule 1805: every page, then the states that bring more controls: the Tabs page's colour rows (the Bar indicator),
 /// and on Appearance the tick lines (Git info on) and a lit Reset all.
 fn tab_walks_every_page_in_row_order_at(f: &Fx) {
     let o = origin(f);
@@ -232,7 +232,7 @@ fn tab_walks_every_page_in_row_order_at(f: &Fx) {
     f.b()
         .invoke_row_choose("agent-indicator".into(), "minimal".into());
     f.pump();
-    check_page(f, o, "agents");
+    check_page(f, o, "tabs");
     assert!(
         expected(f).iter().any(|(r, _)| r == "agent-color"),
         "the colour rows were walked"
@@ -426,7 +426,7 @@ fn every_stop_tab_reaches_draws_its_focus() {
     f.b()
         .invoke_row_choose("agent-indicator".into(), "minimal".into());
     f.pump();
-    check_looks(&f, o, "agents");
+    check_looks(&f, o, "tabs");
     f.b().invoke_row_switch("git-info".into(), true);
     f.pump();
     f.event(flare_settings::actions::Event::Choose {

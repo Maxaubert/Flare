@@ -935,7 +935,7 @@ fn index_env_of(look: &flare_settings::look::LookStore) -> IndexEnv {
     IndexEnv {
         nvidia: false,
         dictation_wired: crate::dictation_ctl::wired(),
-        mark_colours: flare_settings::page::agents::mark_colours_drawn(look.agent_indicator()),
+        mark_colours: flare_settings::page::tabs::mark_colours_drawn(look.agent_indicator()),
     }
 }
 
@@ -3866,14 +3866,14 @@ mod tests {
 
     #[test]
     fn typing_in_a_code_field_is_not_clobbered_by_a_rebuild() {
-        // The Appearance page's colours are menus now (rule 1754): the Agents page keeps code fields.
+        // The Appearance page's colours are menus now (rule 1754): the Tabs page keeps code fields.
         let f = fx();
         f.ctl
             .borrow()
             .deps
             .look
             .set_agent_indicator(flare_settings::look::AgentIndicator::Minimal);
-        f.page("agents");
+        f.page("tabs");
         f.b()
             .invoke_colour_edited("agent-color".into(), "#12".into());
         f.ctl.borrow_mut().rebuild();

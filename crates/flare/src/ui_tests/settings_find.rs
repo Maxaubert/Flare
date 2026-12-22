@@ -222,8 +222,8 @@ fn the_index_has_31_rows_on_this_pc() {
     let device = usize::from(flare_settings::page::agents::device_section_drawn());
     assert_eq!(
         n,
-        65 + device,
-        "the 55 rows of the other pages (the two recent folder rows of rule 1470, no Mark colours with Ring, Computer sharing, Add a machine, the app icon, Git info, the two caret rows, the 17 Colours rows of rule 1807 and no Theme menu or Edit all colours since 2026-12-21, Add account, Switch account at the limit, Usage in the sidebar and its three AIs among them; no account row, no tab mark switches and no Exact status row since 2026-12-04; no See-through row since 2026-11-28) and the 10 dictation rows (the look row since 2026-12-17)"
+        66 + device,
+        "the 56 rows of the other pages (Agent animations of rule 1818, the two recent folder rows of rule 1470, no Mark colours with Ring, Computer sharing, Add a machine, the app icon, Git info, the two caret rows, the 17 Colours rows of rule 1807 and no Theme menu or Edit all colours since 2026-12-21, Add account, Switch account at the limit, Usage in the sidebar and its three AIs among them; no account row, no tab mark switches and no Exact status row since 2026-12-04; no See-through row since 2026-11-28) and the 10 dictation rows (the look row since 2026-12-17)"
     );
     assert!(n >= 30, "PT's own gate says at least 30");
 }
@@ -508,7 +508,7 @@ fn settings_opens_on_appearance_keeps_dictation_across_tab_switches_and_resets_o
 #[test]
 fn the_page_shows_the_tables_and_nothing_else() {
     let f = fx();
-    // Bar, so the Agents page draws its Mark colours too (Ring hides them, rule 1140).
+    // Bar, so the Tabs page draws its Mark colours too (Ring hides them, rule 1140).
     f.b()
         .invoke_row_choose("agent-indicator".into(), "minimal".into());
     f.pump();
@@ -600,13 +600,13 @@ fn no_gpu_row_without_nvidia() {
 const COLOUR_ROWS: [&str; 3] = ["agent-color", "agent-done-color", "agent-question-color"];
 
 /// Rule 1140 (Max, 2026-11-11: "these should be hidden if you use the ring style"): with Ring the
-/// Agents page draws no Mark colours and Find does not offer them; the segmented control's Bar
+/// Tabs page draws no Mark colours and Find does not offer them; the segmented control's Bar
 /// brings both back live, and Ring takes them away again.
 #[test]
 fn the_mark_colours_show_and_are_found_only_with_bar_and_follow_the_switch_live() {
     let f = fx();
     let has_colours = |f: &Fx| f.sections().iter().any(|s| s.id == "colours");
-    f.page("agents");
+    f.page("tabs");
     assert!(!has_colours(&f), "Ring: no Mark colours section");
     assert!(f.row("agent-color").is_none());
     let colour_hit = |f: &Fx| {

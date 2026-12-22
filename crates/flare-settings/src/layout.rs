@@ -619,10 +619,11 @@ mod tests {
     use crate::page::test_env::with_env;
     use crate::page::{NoDictation, build_page, section};
 
-    const PAGES: [&str; 6] = [
+    const PAGES: [&str; 7] = [
         "appearance",
         "terminal",
         "agents",
+        "tabs",
         "dictation",
         "diagnostics",
         "about",

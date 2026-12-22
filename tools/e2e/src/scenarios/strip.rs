@@ -754,7 +754,7 @@ pub fn tab_looks(ctx: &mut Ctx) -> Result<(), String> {
     let after = edges(&mut app);
     ctx.ok(landed && before == after, "clicking a tab moves no tab");
 
-    // PT: run.mjs:1919. No Tab style row: the mark's look is the Agents page's indicator choice.
+    // PT: run.mjs:1919. No Tab style row: the mark's look is the Tabs page's indicator choice.
     let no_style = !driver::catalogue(&mut app)
         .iter()
         .any(|r| has_word(r, "tab-style", "tab style"));

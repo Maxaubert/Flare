@@ -60,8 +60,9 @@ pub const STOPPED_CAP: &str = "Not started: at most 6 plugins with a background 
 
 /// What a worker or the Settings page says to the mods controller (carried by `UiMsg::Mods`).
 pub enum ModsMsg {
-    /// A scan finished (a worker): what changed.
-    Scanned(Change),
+    /// A scan finished (a worker): what changed, and whether the Agent moves plugin is on as it shipped
+    /// ([`agent_moves_plugin_on`]).
+    Scanned { change: Change, agent_moves: bool },
     /// A switch was written to `mods.json` (or could not be).
     Persisted {
         id: String,
@@ -161,7 +162,7 @@ pub struct ModsMsgBox(pub ModsMsg);
 impl std::fmt::Debug for ModsMsgBox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self.0 {
-            ModsMsg::Scanned(_) => "ModsMsg::Scanned",
+            ModsMsg::Scanned { .. } => "ModsMsg::Scanned",
             ModsMsg::Persisted { .. } => "ModsMsg::Persisted",
             ModsMsg::Reply { .. } => "ModsMsg::Reply",
             ModsMsg::Rescan => "ModsMsg::Rescan",
@@ -182,6 +183,35 @@ impl std::fmt::Debug for ModsMsgBox {
             ModsMsg::AskExpired { .. } => "ModsMsg::AskExpired",
         })
     }
+}
+
+/// The sample plugin that "Agent animations" replaced (issue #442, rule 1818), and the page its manifest names.
+pub const AGENT_MOVES_PLUGIN: &str = "agent-moves";
+const AGENT_MOVES_HOME: &str =
+    "https://github.com/Maxaubert/Flare/tree/main/sample-plugins/agent-moves";
+
+/// Whether the Agent moves plugin is on and shows what "Agent animations" shows, so the setting can take its place: it is
+/// Flare's own, its switch can be saved, and its store (version 0.1 had a picker) holds no other motion. Never in safe
+/// mode, where every plugin reads as off. Reads the store: a worker's.
+pub(crate) fn agent_moves_plugin_on(hub: &Hub) -> bool {
+    use flare_agent::icon_motion::IconMotion;
+    use flare_agent::kinds::RESUMABLE_AGENTS;
+    if hub.safe_mode().is_some() || hub.is_read_only() || !hub.is_enabled(AGENT_MOVES_PLUGIN) {
+        return false;
+    }
+    let ours = hub
+        .found(AGENT_MOVES_PLUGIN)
+        .is_some_and(|f| f.manifest.homepage.as_deref() == Some(AGENT_MOVES_HOME));
+    ours && hub
+        .storage()
+        .get(AGENT_MOVES_PLUGIN, Some("picks"))
+        .is_ok_and(|picks| {
+            RESUMABLE_AGENTS.iter().all(|a| {
+                picks[a.as_str()]
+                    .as_str()
+                    .is_none_or(|m| m == IconMotion::builtin_of(*a).name())
+            })
+        })
 }
 
 /// Messages kept for a page that is not ready (the oldest are dropped past this).
@@ -353,8 +383,12 @@ impl ModCtl {
             // folder button has somewhere to go. The old mods folder is never made.
             let _ = std::fs::create_dir_all(&hub.config().dir); // sync-ok: the scan worker
             let change = hub.scan();
+            let agent_moves = agent_moves_plugin_on(&hub);
             flag.store(false, Ordering::SeqCst);
-            post(UiMsg::Mods(ModsMsgBox(ModsMsg::Scanned(change))));
+            post(UiMsg::Mods(ModsMsgBox(ModsMsg::Scanned {
+                change,
+                agent_moves,
+            })));
         };
         if let Err(e) = std::thread::Builder::new()
             .name("flare-mods-scan".into())
@@ -377,11 +411,17 @@ impl ModCtl {
 
     /// Writes a switch on a worker (the file gets the mod's state as it is when the write runs).
     pub fn persist(&self, id: &str) {
+        self.persist_after(id, || {});
+    }
+
+    /// As [`ModCtl::persist`], with `first` run on the same worker before the switch is written.
+    pub fn persist_after(&self, id: &str, first: impl FnOnce() + Send + 'static) {
         let (hub, post) = (Arc::clone(&self.hub), Arc::clone(&self.post));
         let id = id.to_string();
         let job = {
             let id = id.clone();
             move || {
+                first();
                 let result = hub.persist(&id);
                 post(UiMsg::Mods(ModsMsgBox(ModsMsg::Persisted { id, result })));
             }
@@ -1373,7 +1413,7 @@ mod tests {
         let (tx, rx) = mpsc::channel::<String>();
         let tx = Mutex::new(tx);
         let post: Post = Arc::new(move |m: UiMsg| {
-            if let UiMsg::Mods(ModsMsgBox(ModsMsg::Scanned(_))) = m {
+            if let UiMsg::Mods(ModsMsgBox(ModsMsg::Scanned { .. })) = m {
                 let _ = tx.lock().unwrap().send("scanned".into());
             }
         });

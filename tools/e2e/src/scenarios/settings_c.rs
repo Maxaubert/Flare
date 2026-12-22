@@ -501,8 +501,8 @@ pub fn colour_picker(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(working, "a working stand-in agent is on the strip");
 
     let opened_settings = open_settings(ctx, &mut app);
-    if !opened_settings || !goto_page(ctx, &mut app, "agents") {
-        ctx.ok(false, "the cog opens Settings on the Agents page");
+    if !opened_settings || !goto_page(ctx, &mut app, "tabs") {
+        ctx.ok(false, "the cog opens Settings on the Tabs page");
         app.close();
         return Ok(());
     }
@@ -898,7 +898,7 @@ pub fn picked_ground(ctx: &mut Ctx) -> Result<(), String> {
     type_window_code(ctx, &mut app, "window-background", "#F4F1E8");
     reveal(ctx, &mut app, "window-accent");
     type_window_code(ctx, &mut app, "window-accent", "#1D3FBF");
-    goto_page(ctx, &mut app, "agents");
+    goto_page(ctx, &mut app, "tabs");
     reveal(ctx, &mut app, "agent-color");
     let working = ctx.until(
         "the working indicator to follow the accent",
