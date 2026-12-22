@@ -162,6 +162,16 @@ fn a_windowless_page_paints_into_a_pixel_buffer_with_no_window_on_screen() {
 }
 
 #[test]
+fn a_hidden_view_stops_painting_an_endless_animation_and_paints_again_when_shown() {
+    let run = run_probe("hidden", "hidden");
+    assert_clean(&run);
+    let got = ids(&run.report);
+    for id in ["hidden.stops", "hidden.paints-again", "hidden.look"] {
+        assert!(got.iter().any(|g| g == id), "{id} ran: {got:?}");
+    }
+}
+
+#[test]
 fn the_devtools_methods_agent_job_uses_answer_in_chromiums_shapes() {
     let run = run_probe("cdp", "cdp");
     assert_clean(&run);

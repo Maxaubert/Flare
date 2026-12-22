@@ -50,6 +50,11 @@ pub const PAINT: &str = r#"<!doctype html><html><head><meta charset="utf-8"><tit
 <style>html,body{margin:0;background:#ffffff} #sq{position:absolute;left:0;top:0;width:200px;height:100px;background:#3366cc}</style>
 </head><body><div id="sq"></div><p style="position:absolute;top:150px;left:10px">painted text</p></body></html>"#;
 
+/// Something that never stops moving: every frame is a new picture.
+pub const MOVING: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Moving</title>
+<style>#m{position:absolute;top:50px;width:80px;height:80px;background:#c33;animation:go 1s linear infinite alternate}
+@keyframes go{from{left:0}to{left:600px}}</style></head><body><div id="m"></div></body></html>"#;
+
 /// State a runaway must not lose, and a page function that never returns.
 pub const RUNAWAY: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Runaway</title></head><body>
 <button id="rb">Runaway button</button><p id="txt">runaway text</p>

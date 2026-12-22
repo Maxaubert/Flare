@@ -44,6 +44,7 @@ fn body_of(path: &str) -> Option<String> {
         "/same" => pages::SAME.to_string(),
         "/page2" => pages::PAGE2.to_string(),
         "/paint" => pages::PAINT.to_string(),
+        "/moving" => pages::MOVING.to_string(),
         "/runaway" => pages::RUNAWAY.to_string(),
         "/trap" => pages::TRAP.to_string(),
         _ => return None,

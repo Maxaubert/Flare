@@ -1128,6 +1128,10 @@ one controller per tab with an open web panel, parented to Flare's window.
   `unavailable` and drops the environment before the window hides; nothing opens again afterwards. Held by
   `quitting_closes_every_web_view_before_the_window_goes` (`web_tests.rs`) and the e2e `webPanel`, which watches the browser's
   process end when the window quits.
+- **macOS: a page nobody can see rests (issue #404, rule 1816).** While the window is minimised or wholly covered by other
+  windows, the page and a plugin's bar are hidden from the browser engine, as for a tab behind, so they should stop drawing
+  (the saving is not measured on a Mac yet). The page itself hears it is hidden, so a site may pause its video. An agent can
+  still look at it and use it. Windows is unchanged.
 - **The page sits exactly on the slot.** The controller's rectangle is the box Slint lays out inside the panel body less the slot's
   hairline, in physical pixels, after every layout change, settled splitter drag, scale change and monitor move; at 100 and 225
   percent the controller's own bounds, the child window of Flare's window, Slint's box and `flare_surfaces::web::web_rect` agree.

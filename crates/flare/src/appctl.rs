@@ -7408,6 +7408,15 @@ mod tests {
     }
 
     impl Fx {
+        /// The window is wholly covered (or no longer), as the owner's app hears it: under `--e2e`, which these
+        /// tests' windows are, it is ignored.
+        fn occlude(&self, on: bool) {
+            let mut c = self.ctl.borrow_mut();
+            c.deps.e2e = false;
+            c.on_occluded(on);
+            c.deps.e2e = true;
+        }
+
         fn pump(&self) {
             loop {
                 let m = self.q.lock().unwrap().pop_front();
