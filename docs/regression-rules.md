@@ -9352,19 +9352,18 @@ for both readers (the usage answer and `auth.json`'s id token): `prolite` reads 
 with a capital. Held by `nulls_unlimited_and_junk` (`codex_usage.rs`) and
 `codex_shows_the_plan_under_the_name_it_is_sold_as` (`accounts.rs`). Source: Max, 2026-12-20.
 
-1804. **Up and Down on a closed settings dropdown step through its options.** Picking a theme meant a click into the
-menu for every theme. On a closed Settings dropdown (`SetSelect` with `steps`: the selects, the window colour menus and
+1804. **Up and Down on a closed settings dropdown step through its options.** Trying the options meant a click into
+the menu for each one. On a closed Settings dropdown (`SetSelect` with `steps`: the selects, the window colour menus and
 the microphone) Up and Down now choose the option before or after the pick and apply it at once, as a pick in the menu
 does; nothing happens past either end, and a window colour menu steps over Custom (it opens the full picker). Return,
 Space and Alt+Down open the menu. After a pick in the menu or a step, the dropdown keeps the keys with its focus ring:
-Rust sets `SettingsBridge.keys-row`, and the row a rebuild draws takes the focus at once (a theme change rebuilds the
-page more than once); the mark goes when the focus leaves the dropdown. Not while the pick opened the colour picker or a
-question. The Add a machine dialog's dropdown keeps Down to open. Held by
+Rust sets `SettingsBridge.keys-row`, and the row takes the focus at once, also when a rebuild draws it new; the mark
+goes when the focus leaves the dropdown. Not while the pick opened the colour picker. The Add a machine dialog's
+dropdown keeps Down to open. Held by
 `up_and_down_on_a_closed_select_step_through_its_options` and `a_step_skips_custom_and_stops_at_the_ends`
 (`settings_ctl.rs`), `a_stepping_trigger_steps_on_the_arrows_and_takes_the_keys_back` (`ui_tests/settings_select.rs`)
-and `down_walks_the_background_menu_without_a_click` (`ui_tests/settings_flows.rs`). With themes gone (rule 1810) the
-colour menus are the stepping dropdowns of Appearance: Up and Down walk Flare and the named colours and never land on
-Custom. Source: Max, 2026-12-21 (issue #434).
+and `down_walks_the_background_menu_without_a_click` (`ui_tests/settings_flows.rs`). In the colour
+menus Up and Down walk Flare and the named colours and never land on Custom (rule 1807). Source: Max, 2026-12-21 (issue #434).
 
 1805. **Tab walks every settings page in row order.** Max asked: "let me tab from one to the next, that should work for all
 settings if it doesn't already". Tab and Shift+Tab move the keys from one control to the next on every page, in row order,
@@ -9735,3 +9734,11 @@ snapshot that fails, a pid really reused between the two looks (the test only gi
 time), and a real process that cannot be read. Not covered: an unreadable process older than the host that joined its
 console later, and a last client that starts another one and ends during both looks. Not known: why the host of
 11 December stayed, and so whether this would have ended it. Source: issue #396.
+
+1822. **Shift+Tab on the first page of the Settings rail goes to Find.** Tab in the Find field goes to the rail's first
+page (rule 1805), and now Shift+Tab goes the same way back. It used to follow the window's own order and leave Settings
+for a zero-size stop at the window's edge, where no control showed the keys. Shift+Tab in the field goes on to the last
+control of the page, so the keys go round inside Settings both ways. Native: `RailButton`'s `tab-back` in
+`ui/settings/frame.slint`. Held by `shift_tab_from_the_first_page_goes_to_the_find_field_and_on_to_the_page`
+(`ui_tests/settings_tab.rs`), which also types into the field after it. Not held: the narrow frame, where Find opens over
+the pane, and a real keyboard (some systems send Shift+Tab as its own key, which the code takes too). Source: issue #441.
