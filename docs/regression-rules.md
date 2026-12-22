@@ -9650,8 +9650,8 @@ Path (the default, as before), Context bar, Branch or Hidden (`flare.window.tabL
   (rule 1531) or, for a remote tab, its host's (rule 1581). It moves as soon as the percent does and goes when that is
   forgotten. The bars of the rows with no logo end at one place, and the edges are whole device pixels.
 - **Branch:** the branch checked out in the folder the git marks read (rule 1532). With Git info off the same worker runs
-  for it, asks GitHub nothing and puts no mark or tooltip line on a row. A detached HEAD, a remote tab, a network share
-  and a folder outside git keep the path.
+  for it, asks GitHub nothing and puts no mark or tooltip line on a row. A detached HEAD
+  and a tab whose folder that worker does not read (rule 1532) or finds no repo in keep the path.
 - **Hidden:** the name alone, in the middle of a row as tall as before. A remote tab keeps its machine's logo.
 The folder in the row's data, its tooltip, the +N list and Dictation's tab list never change with the choice. With
 horizontal tabs there is no second line: the setting is greyed, refuses a change and keeps the choice. Native:
@@ -9665,5 +9665,5 @@ horizontal tabs there is no second line: the setting is greyed, refuses a change
 `a_remote_claude_tabs_context_bar_is_its_hosts` (`ui_tests/term.rs`),
 `the_branch_is_the_second_line_with_git_info_off_and_brings_no_marks` (`appctl.rs`),
 `the_second_line_is_picked_in_settings_and_greyed_with_horizontal_tabs` (`ui_tests/settings_live.rs`) and
-`ui_tests/second_line.rs` (the pixels, at 100 to 200 percent). Not held: a real Claude Code's percent and a real git
+`ui_tests/second_line.rs` (the pixels, at 100 to 300 percent). Not held: a real Claude Code's percent and a real git
 reaching the row (the tests use stand-ins). Source: issue #442.

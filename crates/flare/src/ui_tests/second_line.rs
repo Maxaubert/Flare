@@ -3,10 +3,9 @@
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use crate::ui_harness::{Frame, Harness};
+use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::{TabRow, TabSidebarPreview};
 
-const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
 const SIDE_W: f32 = 260.0;
 
 fn row(label: &str, kind: i32, pct: i32) -> TabRow {
