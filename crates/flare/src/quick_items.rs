@@ -1183,7 +1183,7 @@ pub fn accessible(items: &[Item], ai: Option<&str>) -> String {
                 "no reading".to_string()
             } else if let Some(p) = i.value.strip_suffix('%') {
                 format!("{p} %")
-            } else if i.kind == Kind::Text && i.id.starts_with("ai.") {
+            } else if matches!(i.id, "ai.five_hour" | "ai.weekly" | "ai.models") {
                 // An amount-only limit's words ("12 left"), without the popover's countdown (rule 1815).
                 i.value.clone()
             } else {
@@ -1509,7 +1509,7 @@ mod tests {
         // An amount with no fraction: the card's name says the amount only.
         f.usage.limits[0].used = None;
         f.usage.limits[0].left = Some(12.0);
-        let i = limit_item(five, &f.usage.limits[0], &f, &utc);
+        let i = item(five, &f, &utc);
         assert_eq!(i.detail, "12 left \u{b7} 03:03 \u{b7} in 2 h 9 m");
         assert_eq!(
             accessible(&[i], None),

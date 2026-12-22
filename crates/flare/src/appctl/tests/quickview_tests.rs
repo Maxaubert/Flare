@@ -237,6 +237,33 @@ fn a_limit_whose_reset_passed_shows_the_dash() {
     assert_eq!(pick(&f, "ai.five_hour").value, "\u{2013}");
 }
 
+/// Rule 1815: the quick view's 30 s tick alone redraws an open popover's countdown.
+#[test]
+fn the_tick_moves_an_open_popovers_countdown() {
+    let f = live_side();
+    let weekly = |left: i64| Report {
+        fable: None,
+        five_hour: None,
+        weekly: Some(Limit {
+            used: 50.0,
+            resets_at: unix_now() + left,
+        }),
+    };
+    let id = f.ctl.borrow().front_id().unwrap();
+    report(&f, &id, weekly(1200));
+    f.ctl.borrow_mut().quick_clicked();
+    // What the start still had to redraw is through.
+    f.h.advance(1000);
+    let ends = |w: &str| pick(&f, "ai.weekly").value.ends_with(w);
+    assert!(ends(" \u{b7} in 20 m"));
+    // Ten minutes less, with nothing told to redraw (the test's clock does not move the wall's).
+    f.ctl.borrow_mut().usage.report(weekly(600), unix_now());
+    f.h.advance(20_000);
+    assert!(ends(" \u{b7} in 20 m"), "nothing else redraws it");
+    f.h.advance(10_000);
+    assert!(ends(" \u{b7} in 10 m"));
+}
+
 #[test]
 fn the_card_hides_with_the_switch_off_or_horizontal_tabs_and_the_popover_closes() {
     let f = live_side();

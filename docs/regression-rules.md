@@ -9584,6 +9584,6 @@ Uptime row's words. The time left is rounded up to a whole minute, so it never r
 the popover's row the name takes its own width and the value the rest; with the old fixed 140 px the countdown was cut.
 Native: `left_text`, `limit_parts` and `accessible` (`quick_items.rs`), `quick_view.slint`. Held by
 `every_item_reads_its_value_and_units`, `a_limits_popover_value_counts_down_to_its_reset` (`quick_items.rs`),
-`a_limit_whose_reset_passed_shows_the_dash` (`appctl/tests/quickview_tests.rs`) and
-`the_longest_countdown_and_its_name_are_not_cut` (`ui_tests/quick_view.rs`). Not held by a test: that the 30 s tick
-redraws an open popover. Source: issue #382.
+`a_limit_whose_reset_passed_shows_the_dash`, `the_tick_moves_an_open_popovers_countdown`
+(`appctl/tests/quickview_tests.rs`) and `the_longest_countdown_and_its_name_are_not_cut` (`ui_tests/quick_view.rs`).
+Source: issue #382.
