@@ -30,6 +30,8 @@ pub const APP_SECTIONS: &[(&str, &str)] = &[
     ("opening", "Opening terminals"),
     ("keys", "Keys"),
     ("links", "Links and previews"),
+    // Rule 1819: what a sidebar row shows under its name, on the Tabs page after the marks.
+    ("tab-line", "Sidebar rows"),
     // Surfaces stage 7: the notification switch, last on the Agents page but for the macOS Device panel.
     // Provider tabs (issue #354): the quick view's switch and its AIs, first on the Agents page.
     ("quickview", "Quick view"),

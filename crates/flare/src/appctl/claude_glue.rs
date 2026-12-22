@@ -467,8 +467,7 @@ impl AppCtl {
         for (tab, why) in &compacts {
             // Sent: the kept percent is from before the compact; the row shows none until the next report.
             if *why == Outcome::Sent {
-                self.usage
-                    .context(tab, crate::usage_feed::ContextNews::Forget);
+                self.set_context(tab, crate::usage_feed::ContextNews::Forget);
             }
         }
         let all = ends

@@ -4,7 +4,7 @@ export struct TabRow {
     id: string,
     label: string,
     tip: string,        // the whole folder path: the strip's tooltip; "" for Settings
-    folder: string,     // the sidebar's second line (folder_line); "" for Settings
+    folder: string,     // the folder line (folder_line), the sidebar's second line while line-kind is 0; "" for Settings
     settings: bool,
     active: bool,
     loading: bool,      // coming back to an agent: the ring at the tab's end
@@ -56,6 +56,11 @@ export struct TabRow {
     git-pr: string,
     git-pr-tone: int,
     git-pr-rank: int,
+    // The sidebar's second line (rule 1819): 0 the folder, 1 `line`, 2 a bar with `line-pct` (0 to 100) and its
+    // percent, 3 none.
+    line-kind: int,
+    line: string,
+    line-pct: int,
 }
 
 // One row of the plugins' sidebar sections (plugins phase 4), the sidebar's and the Plugins dropdown's alike:

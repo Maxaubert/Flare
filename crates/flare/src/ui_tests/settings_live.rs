@@ -502,6 +502,43 @@ fn drawn_row(f: &Fx, id: &str) -> Option<crate::SetRow> {
         .find(|r| r.id.as_str() == id)
 }
 
+/// Rule 1819: Settings > Tabs > Second line is picked on the page and kept, and the page follows a change of Tab
+/// position: greyed with horizontal tabs, where a pick changes nothing. `FLARE_SAVE_SECOND_LINE_PNG=<dir>` saves the
+/// page both ways.
+#[test]
+fn the_second_line_is_picked_in_settings_and_greyed_with_horizontal_tabs() {
+    use flare_settings::tab_layout::{TabLayout, set_tab_layout};
+    let key = "flare.window.tabLine";
+    for s in [1.0_f32, 1.5] {
+        let f = Fx::new(s);
+        let save = |tag: &str| {
+            if let Ok(dir) = std::env::var("FLARE_SAVE_SECOND_LINE_PNG") {
+                let name = format!("settings-tabs-{tag}-{}.png", (s * 100.0) as u32);
+                f.h.render()
+                    .save_png(&std::path::Path::new(&dir).join(name))
+                    .unwrap();
+            }
+        };
+        set_tab_layout(&f.prefs, TabLayout::Vertical);
+        f.page("tabs");
+        f.pump();
+        assert!(!drawn_row(&f, "tab-line").expect("the row").off);
+        f.b().invoke_row_choose("tab-line".into(), "context".into());
+        f.pump();
+        assert_eq!(f.prefs.get(key).as_deref(), Some("context"));
+        save("vertical");
+        set_tab_layout(&f.prefs, TabLayout::Horizontal);
+        f.pump();
+        let row = drawn_row(&f, "tab-line").expect("the row");
+        assert!(row.off);
+        assert_eq!(row.sub.as_str(), "Only with vertical tabs.");
+        f.b().invoke_row_choose("tab-line".into(), "hidden".into());
+        f.pump();
+        assert_eq!(f.prefs.get(key).as_deref(), Some("context"), "kept");
+        save("horizontal");
+    }
+}
+
 /// Rule 1470 (Max, 2026-12-05): "Recent folders shown" is a stepper from 1 to 30 showing 5, and "Hide folders open in
 /// a tab" a switch that is off. The stepper's buttons and a typed number are stored clamped (words change nothing),
 /// the switch flips, and the page draws what is stored, all with Settings open. At 100% and 150%.

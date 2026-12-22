@@ -684,7 +684,7 @@ impl AppCtl {
     /// Rule 1279: the folder the host names (already a safe path, `remote_status::host_folder`) becomes the tab's, so
     /// a tab opened in the host's home (`~`) shows its real folder within a poll of opening, without the first
     /// prompt's folder report the snapshot strips (rule 289); it also names that home for the recent folders (rule
-    /// 1213). True when a tab's folder changed.
+    /// 1213). True when a tab's folder, or the context its row shows, changed.
     pub(crate) fn sync_remote_status(&mut self) -> bool {
         let news: Vec<(String, flare_term::remote_pty::HostStatus)> = self
             .model
@@ -703,11 +703,15 @@ impl AppCtl {
         for (id, st) in news {
             self.rconvo.heard(&id, st.host_sized, st.session.is_some());
             self.hub.on_remote_status(&id, &st);
+            let was = self.remote_compact.get(&id).copied().flatten();
             if st.compact {
                 self.remote_compact.insert(id.clone(), st.context);
             } else {
                 self.remote_compact.remove(&id);
             }
+            // The row may show it (rule 1819).
+            let now = self.remote_compact.get(&id).copied().flatten();
+            changed |= now != was && self.context_on_rows();
             if let Some(folder) = st
                 .folder
                 .as_deref()

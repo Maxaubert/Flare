@@ -17,6 +17,7 @@ use crate::new_tab;
 use crate::page::appearance;
 use crate::quick_view;
 use crate::tab_layout;
+use crate::tab_line;
 use crate::tab_switch;
 use crate::term_prefs;
 use crate::verb::DiagControlApi;
@@ -205,6 +206,10 @@ fn choose(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
     match row {
         "tab-layout" => tab_layout::set_tab_layout_word(p, option),
         "tab-switch" => tab_switch::set_tab_switch_word(p, option),
+        // Greyed with horizontal tabs (rule 1819): the stored choice stays as it was.
+        "tab-line" if tab_layout::tab_layout(p) == tab_layout::TabLayout::Vertical => {
+            tab_line::set_tab_line_word(p, option);
+        }
         "window-edges" => set_window_edges_word(p, option),
         "app-icon" => crate::app_icon::set_app_icon_word(p, option),
         "term-shell" => term_prefs::save_shell_id(p, option),
@@ -376,6 +381,23 @@ mod tests {
         set_tab_layout(&r.prefs, TabLayout::Vertical);
         flip(true);
         assert!(quick_view::quickview_on(&r.prefs));
+    }
+
+    /// Rule 1819: the second line is chosen only with vertical tabs, so a pick that slips past the greyed row never
+    /// changes the stored choice.
+    #[test]
+    fn the_second_line_changes_only_with_vertical_tabs() {
+        use crate::tab_layout::{TabLayout, set_tab_layout};
+        use crate::tab_line::{TabLine, tab_line};
+        let r = Rig::new();
+        r.choose("tab-line", "context");
+        assert_eq!(tab_line(&r.prefs), TabLine::Context);
+        set_tab_layout(&r.prefs, TabLayout::Horizontal);
+        r.choose("tab-line", "hidden");
+        assert_eq!(tab_line(&r.prefs), TabLine::Context, "refused");
+        set_tab_layout(&r.prefs, TabLayout::Vertical);
+        r.choose("tab-line", "hidden");
+        assert_eq!(tab_line(&r.prefs), TabLine::Hidden);
     }
 
     /// Rule 1807: every named colour of every Colours row is stored at once as its fixed colour, and the first item

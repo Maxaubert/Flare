@@ -2281,6 +2281,7 @@ impl AppCtl {
         crate::tabs_ui::wear_motions(&mut view.rows, &self.motions);
         let working = self.hub.indicator().working_ids().clone();
         self.wear_git(&mut view.rows, &working);
+        self.wear_line(&mut view.rows);
 
         sync_rows(&self.rows_model, &view.rows);
         self.push_plugins(&app);
@@ -4900,7 +4901,9 @@ impl AppCtl {
             changed |= self.decor.clear_source(&tab, &DecorSource::Agent);
             // The context percent was that session's (rule 1531): a new session or a later Claude in this tab must
             // not show it before its own status line reports.
-            self.usage
+            // Its row may show it (rule 1819).
+            changed |= self
+                .usage
                 .context(&tab, crate::usage_feed::ContextNews::Forget);
         }
         changed
@@ -5367,9 +5370,9 @@ impl AppCtl {
                 if self.session_tab_folder(&tab).is_none() {
                     return Err(no_tab());
                 }
-                // The tab's own context, for its menu's "Compact" row only (rule 1531): the quick view is not drawn
-                // for it (rule 1418).
-                self.usage.context(&tab, context);
+                // The tab's own context, for its menu's "Compact" row (rule 1531) and, when chosen, its row's second
+                // line (rule 1819): the quick view is not drawn for it (rule 1418).
+                self.set_context(&tab, context);
                 // The quick view is drawn again only when a number it shows changed. A tab running under another
                 // Claude account than the one in use is not heard (rule 1536).
                 // A status line at its limit asks the usage call again now (rule 1733). Its numbers are that tab's
@@ -11221,6 +11224,78 @@ two",
         set_tab_layout(&f.prefs, TabLayout::Horizontal);
         f.ctl.borrow_mut().refresh();
         assert_eq!(f.row(0).git_pr.as_str(), "");
+    }
+
+    /// Rule 1819: with Branch as the second line the git worker runs with Git info off too: the row names the branch, GitHub
+    /// is not asked and no mark shows; a folder with no branch keeps its path; another choice ends the worker.
+    #[test]
+    fn the_branch_is_the_second_line_with_git_info_off_and_brings_no_marks() {
+        use crate::git_marks::{LocalGit, PrInfo, PrState};
+        use crate::git_watch::FolderGit;
+        use flare_settings::tab_line::{TabLine, set_tab_line};
+        let f = fx_with_prefs(Opts::default(), |p| {
+            set_tab_layout(p, TabLayout::Vertical);
+            set_tab_line(p, TabLine::Branch);
+        });
+        f.open_tabs(&["C:\\a", "C:\\b", "C:\\c"]);
+        let git = |branch: Option<&str>| FolderGit {
+            local: Some(LocalGit {
+                branch: branch.map(str::to_string),
+                upstream: Some("origin/x".into()),
+                ahead: 2,
+                behind: 0,
+                counted: true,
+            }),
+            pr: Some(PrInfo {
+                number: 77,
+                state: PrState::Open,
+                draft: false,
+                ci_failed: true,
+            }),
+        };
+        let snap = || {
+            crate::git_watch::Snapshot::from([
+                ("C:\\a".to_string(), git(Some("feat/x"))),
+                ("C:\\b".to_string(), git(None)),
+            ])
+        };
+        let line = |i: usize| (f.row(i).line_kind, f.row(i).line.to_string());
+        let path = (0, String::new());
+        assert_eq!(line(0), path, "not read yet");
+        assert_eq!(
+            f.ctl.borrow().git_asked(),
+            Some(false),
+            "GitHub is not asked"
+        );
+        f.ctl.borrow_mut().on_msg(UiMsg::Git(snap()));
+        assert_eq!(line(0), (1, "feat/x".to_string()));
+        let r = f.row(0);
+        assert_eq!((r.git_push.as_str(), r.git_pr.as_str()), ("", ""));
+        assert_eq!(
+            (r.tip.as_str(), r.folder.as_str()),
+            ("C:\\a", "C:"),
+            "the tooltip and the folder stay"
+        );
+        assert_eq!(line(1), path, "a detached HEAD");
+        assert_eq!(line(2), path, "no repo");
+        // Git info on as well: the marks come, and GitHub is asked for them.
+        flare_settings::sidebar::set_git_on(&f.prefs, true);
+        f.pump();
+        assert_eq!(f.ctl.borrow().git_asked(), Some(true));
+        f.ctl.borrow_mut().on_msg(UiMsg::Git(snap()));
+        assert_eq!(f.row(0).git_push.as_str(), "\u{2191}2");
+        assert_eq!(line(0), (1, "feat/x".to_string()));
+        // Neither: no worker, and the path again.
+        flare_settings::sidebar::set_git_on(&f.prefs, false);
+        set_tab_line(&f.prefs, TabLine::Path);
+        f.pump();
+        assert_eq!(f.ctl.borrow().git_asked(), None);
+        assert_eq!(line(0), path);
+        // Tabs along the top: no worker for the branch either.
+        set_tab_line(&f.prefs, TabLine::Branch);
+        set_tab_layout(&f.prefs, TabLayout::Horizontal);
+        f.pump();
+        assert_eq!(f.ctl.borrow().git_asked(), None);
     }
 
     fn a_badge_and_a_progress_from_the_channel_reach_the_drawn_row_body() {

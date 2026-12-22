@@ -4100,6 +4100,47 @@ mod flow {
             .map_or(-1, |r| r.agent)
     }
 
+    /// Rule 1819: a remote Claude tab's context bar shows its host's percent as soon as the host says it, and the path
+    /// while the host does not know it or is too old to say.
+    #[test]
+    fn a_remote_claude_tabs_context_bar_is_its_hosts() {
+        use flare_settings::tab_layout::{TabLayout, set_tab_layout};
+        use flare_settings::tab_line::{TabLine, set_tab_line};
+        use flare_term::remote_pty::HostStatus;
+        let w = Wx::new(1.0);
+        set_tab_layout(&w.prefs, TabLayout::Vertical);
+        set_tab_line(&w.prefs, TabLine::Context);
+        w.pump();
+        let (id, live) = remote_in_front(&w);
+        let line = |w: &Wx| {
+            let rows = w.h.comp.get_tab_rows();
+            (0..rows.row_count())
+                .filter_map(|i| rows.row_data(i))
+                .find(|r| r.id == id)
+                .map(|r| (r.line_kind, r.line_pct))
+                .expect("the row")
+        };
+        let says = |context: Option<u8>, compact: bool| {
+            live.set_status(HostStatus {
+                state: "idle".into(),
+                agent: Some("claude".into()),
+                context,
+                compact,
+                ..HostStatus::default()
+            });
+            w.ctl.borrow_mut().on_msg(UiMsg::HostWake);
+        };
+        says(None, true);
+        w.pump_until("the Claude icon", |w| row_agent(w, &id) == 1);
+        assert_eq!(line(&w), (0, 0));
+        says(Some(41), true);
+        assert_eq!(line(&w), (2, 41));
+        says(Some(43), true);
+        assert_eq!(line(&w), (2, 43));
+        says(None, false);
+        assert_eq!(line(&w), (0, 0));
+    }
+
     /// Rule 1390 (Max, 2026-11-28: "the tab icon resets to showing that its a terminal tab and not a claude or codex
     /// tab"): a remote tab wears the agent its host names, idle or not, from the first status after an attach; the
     /// agent is saved with the tab for its icon; once the host names none, the icon and the saved agent go.

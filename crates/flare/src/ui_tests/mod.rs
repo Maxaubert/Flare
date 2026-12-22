@@ -30,6 +30,7 @@ mod quick_view;
 mod remote_convo;
 mod remote_folder;
 mod scrollbar;
+mod second_line;
 mod secret_error;
 mod secret_verify;
 mod settings_about;

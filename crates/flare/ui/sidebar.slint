@@ -11,9 +11,35 @@ import { PluginSections } from "plugin_sections.slint";
 import { QuickViewCard } from "quick_view.slint";
 import { TipKind } from "tip.slint";
 
+// The bar of a row's second line (rule 1819): 4 px in the line's middle, in its dim ink. A layout puts its box between
+// device pixels, so the bar's edges are snapped in the window.
+component LineBar inherits Rectangle {
+    in property <int> pct;
+    property <length> left: Px.snap(root.absolute-position.x) - root.absolute-position.x;
+    property <length> track-w: max(0px, Px.snap(root.width - root.left));
+    min-width: 0px;
+    Rectangle {
+        x: root.left;
+        y: Px.snap(root.absolute-position.y + (root.height - self.height) / 2) - root.absolute-position.y;
+        width: root.track-w;
+        height: Px.snap(4px);
+        border-radius: self.height / 2;
+        background: Theme.side-dim.with-alpha(0.25);
+        Rectangle {
+            x: 0px;
+            width: Px.snap(root.track-w * clamp(root.pct, 0, 100) / 100);
+            height: parent.height;
+            border-radius: parent.border-radius;
+            background: Theme.side-dim;
+        }
+    }
+}
+
 // One 46 px slot of the column; the visible card moves inside it by the carry offset.
 component SideRow inherits Rectangle {
     in property <TabRow> tab;
+    // A remote tab's system has a logo: it stays when the second line is hidden (rule 1819).
+    property <bool> machine-logo: root.tab.machine == 1 || root.tab.machine == 2;
     in property <int> index;
     in property <bool> carrying;
     // The sidebar is collapsed (it slides over the terminal): no git marks (rule 1532).
@@ -204,10 +230,12 @@ component SideRow inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
-            // A remote tab's machine (remote sessions PR 7, owner pick Vertical 4): its system's logo before the folder.
-            if !root.tab.settings && root.tab.folder != "": HorizontalLayout {
+            // The second line (rule 1819): the folder, a text or a bar, or none. A remote tab's machine (remote sessions
+            // PR 7, owner pick Vertical 4) has its system's logo before it.
+            if !root.tab.settings && (root.tab.line-kind == 0 ? root.tab.folder != ""
+                : root.tab.line-kind == 3 ? root.machine-logo : true): HorizontalLayout {
                 spacing: 4px;
-                if root.tab.machine == 1 || root.tab.machine == 2: VerticalLayout {
+                if root.machine-logo: VerticalLayout {
                     alignment: center;
                     Path {
                         width: 11px;
@@ -218,13 +246,26 @@ component SideRow inherits Rectangle {
                         fill: Theme.side-dim;
                     }
                 }
-                Text {
-                    text: root.tab.folder;
+                if root.tab.line-kind < 2: Text {
+                    text: root.tab.line-kind == 0 ? root.tab.folder : root.tab.line;
                     color: Theme.side-dim;
                     font-size: 11.5px;
                     font-family: Theme.font-ui;
                     overflow: elide;
                     horizontal-stretch: 1;
+                }
+                if root.tab.line-kind == 2: LineBar {
+                    pct: root.tab.line-pct;
+                    horizontal-stretch: 1;
+                }
+                if root.tab.line-kind == 2: Text {
+                    text: root.tab.line-pct + "%";
+                    color: Theme.side-dim;
+                    font-size: 11.5px;
+                    font-family: Theme.font-ui;
+                    // "100%" fits, so the bar's end does not move with the percent.
+                    min-width: 30px;
+                    horizontal-alignment: right;
                 }
             }
         }

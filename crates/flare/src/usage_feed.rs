@@ -5,7 +5,8 @@
 //! The limits are the account's, so the newest reading from any tab, or from the account itself (`usage_api`, rules
 //! 1408 to 1411), wins. A limit whose reset time has passed is no longer shown: it reads as unknown until a new
 //! reading. The quick view keeps no per-session number (rule 1418). The report's `context` ([`ContextNews`]) is the
-//! tab's own: it is kept per tab, apart from the limits, for the tab menu's "Compact" row only (rule 1531).
+//! tab's own: it is kept per tab, apart from the limits, for the tab menu's "Compact" row (rule 1531) and the sidebar
+//! row's context bar (rule 1819).
 
 use serde_json::Value;
 
@@ -259,12 +260,15 @@ pub use flare_agent::kinds::AgentKind;
 
 impl UsageState {
     /// The account in use of `ai` changed (rule 1536): its numbers, its plan and its credits are forgotten, so the
-    /// card never shows one account's numbers under another.
+    /// card never shows one account's numbers under another. A tab's context is its session's, not the account's, and
+    /// is sent again only once it moves (rule 1580), so it stays (rule 1531).
     pub fn forget(&mut self, ai: AgentKind) {
         if ai == AgentKind::Claude {
             let others = std::mem::take(&mut self.others);
+            let contexts = std::mem::take(&mut self.contexts);
             *self = UsageState {
                 others,
+                contexts,
                 ..UsageState::default()
             };
         } else {
@@ -553,6 +557,18 @@ mod tests {
             "no stale high percent after a compact"
         );
         assert!(!s.context("a", ContextNews::Forget));
+    }
+
+    /// Rules 1531 and 1536: another account in use takes the limits, never a tab's context.
+    #[test]
+    fn another_account_forgets_the_limits_and_keeps_the_tabs_contexts() {
+        let mut s = UsageState::default();
+        let full = json!({"five_hour": {"used": 62, "resets_at": NOW + 600}});
+        assert!(s.report(Report::from_params(&full, NOW), NOW));
+        s.context("a", ContextNews::Used(41.0));
+        s.forget(AgentKind::Claude);
+        assert_eq!((s.five_hour(NOW), s.limits_at()), (None, None));
+        assert_eq!(s.context_of("a"), Some(41));
     }
 
     #[test]
