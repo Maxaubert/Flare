@@ -5782,6 +5782,8 @@ impl AppCtl {
         // The agent: its deadlines, and every resuming tab's reveal clock (a key, an exit or a
         // failed spawn reveal through the handle itself).
         self.hub.tick();
+        // An answer key's read may have taken a remote tab's question down.
+        self.want_remote_status();
         if self.hub.take_changed() {
             self.sync_model_agents();
             changed = true;

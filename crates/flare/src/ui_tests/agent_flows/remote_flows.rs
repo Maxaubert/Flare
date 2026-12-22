@@ -404,6 +404,117 @@ fn remote_status_says_the_windows_own_marks_as_words() {
     assert!(f.posts.lock().unwrap().is_empty(), "no question post here");
 }
 
+/// Rule 1814 (issue #393): a hidden session's permission prompt is `question` on its host, and a subagent's hook under
+/// the box does not change that word.
+#[test]
+fn remote_status_says_question_while_a_permission_box_is_up() {
+    let f = Fx::new();
+    f.tabs(&["C:\\work"]);
+    serving(&f);
+    let id = hidden(&f, "C:\\there");
+    claude_in(&f, &id, "C:\\there");
+    let state = |f: &Fx| {
+        ask(f, CtlOp::RemoteStatus).expect("the status")["tabs"][0]["state"]
+            .as_str()
+            .map(str::to_string)
+    };
+    f.say("C:\\there", W);
+    until(&f, "the work", |f| working(f, &id));
+    f.say("C:\\there", &paint(&PERMISSION_BOX));
+    f.say("C:\\there", Q);
+    until(&f, "the question", |f| {
+        state(f).as_deref() == Some("question")
+    });
+    f.say("C:\\there", W);
+    for _ in 0..10 {
+        f.step(100);
+        assert_eq!(state(&f).as_deref(), Some("question"));
+    }
+}
+
+/// Rule 1814 (issue #393) in the viewer's window: a permission prompt on the host with a subagent at work is one question
+/// mark and one notification here; and the link is asked for the same status again as long as the mark is out of step,
+/// from the output that raised a question and from the timer that read an answer.
+#[test]
+fn a_remote_permission_prompt_is_one_question_and_one_notification() {
+    use flare_term::remote_pty::HostStatus;
+    let f = Fx::new();
+    set_notify_ask_on(&f.prefs, true);
+    let got: Rc<RefCell<Vec<Toast>>> = Rc::default();
+    let sink = Rc::clone(&got);
+    f.ctl
+        .borrow_mut()
+        .set_toast_sink(Rc::new(move |t: &Toast| sink.borrow_mut().push(t.clone())));
+    f.tabs(&["C:\\work"]);
+    let id = f
+        .ctl
+        .borrow_mut()
+        .open_remote("mac", "/Users/max/p", None, false);
+    f.visit(0);
+    let live = f
+        .ctl
+        .borrow()
+        .model()
+        .remote_live(&id)
+        .expect("remote")
+        .clone();
+    let says = |state: &str| {
+        live.set_status(HostStatus {
+            state: state.into(),
+            agent: Some("claude".into()),
+            ..HostStatus::default()
+        });
+        f.ctl.borrow_mut().host_wake();
+    };
+    let print = |s: &str| {
+        f.remote
+            .made()
+            .last()
+            .expect("a remote tab")
+            .1
+            .push_output(s.as_bytes());
+        for _ in 0..10 {
+            f.step(50);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    };
+    let asks = || f.ctl.borrow_mut().hub_mut().question_tabs() == [id.as_str()];
+    f.pump_until("the remote tab", |f| f.remote.made().len() == 1);
+    says("working");
+    assert!(!live.status_again_wanted());
+    print(Q);
+    assert!(asks());
+    assert!(live.status_again_wanted(), "the host has not said it yet");
+    print(W);
+    assert!(asks(), "a subagent's hook");
+    says("question");
+    assert!(!live.status_again_wanted());
+    print(W);
+    print(Q);
+    print(W);
+    assert!(asks());
+    for _ in 0..20 {
+        f.step(100);
+    }
+    assert_eq!(got.borrow().len(), 1, "{:?}", got.borrow());
+    assert_eq!(got.borrow()[0].tab, id);
+    // An answer key here: the timer takes the mark down, and the host's word is wanted again.
+    f.ctl
+        .borrow_mut()
+        .hub_mut()
+        .on_host_events(&[crate::tab_host::HostEvent::AnswerKey {
+            id: id.clone(),
+            key: "\r".into(),
+        }]);
+    for _ in 0..4 {
+        f.step(100);
+    }
+    assert!(!asks());
+    assert!(live.status_again_wanted());
+    says("working");
+    assert!(working(&f, &id) && !live.status_again_wanted());
+}
+
 /// Rule 1440 (question bridge, phase 1): the wide `tabs.list` carries a tab's pending question (its id, kind and words)
 /// only when the window is asked for it; without it the tab says `question` and nothing more. A hook's report that
 /// comes in through the window (`convo.question`) adds the options of the question on screen. Which caller may ask

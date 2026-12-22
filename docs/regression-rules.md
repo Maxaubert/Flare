@@ -1030,8 +1030,9 @@ the tab with one red line (rule 1308).
 289. **Replayed output never raises an agent mark.** What a remote tab shows as it attaches is the past: the snapshot is
 plain text (`plain_snapshot` takes every sequence out of it), and what a reconnect catches up on has the agent's
 signals (OSC 777, OSC 7501) taken out (`SignalStrip`, which keeps a signal cut across the end of the replay out whole).
-The hub reads a remote tab's screen as blank (no question box or background work is read off a replayed screen), keeps
-no question watch for it, is blind to it in the process poll, and does not score its first 3 s of output as work. Live
+The hub reads a remote tab's screen as blank (no question box or background work is read off a replayed screen; that a
+blank screen shows no box takes no question down while the host answers its status, rule 1814), keeps no question watch
+for it, is blind to it in the process poll, and does not score its first 3 s of output as work. Live
 output keeps its signals. The host's own state crosses the link as words in PR 4 (`remote.status`). Native:
 `crates/flare-term/src/remote_pty.rs` (`SignalStrip`, `plain_snapshot`), `crates/flare/src/remote_link.rs`
 (`catch_up`), `agent_hub.rs` (`on_remote_tab`, `HandleScreen`). Held by `signals_are_taken_out_of_replayed_output_only`,
@@ -1076,7 +1077,8 @@ processes and screen are the host's (rule 289), so the host says what its own ma
 shell tab with one state word (`question`, `failed`, `working`, `done`, `idle`, in that order of weight), the agent,
 its session, the folder, the title, the question's words and the failure's kind, and nothing it read from a file. The
 viewer's link polls it every 1.5 s (at once after each attach) and hands the window its own tab's entry when it
-changed; the hub applies a word only when it differs from the last one applied. Work and a question are shown as the
+changed; the hub applies a word only when it differs from the last one applied (or when the question mark here is out of
+step with it, rule 1814). Work and a question are shown as the
 host says them (the tab holds an agent). A finished or failed turn is never copied: when the host stops working, the
 viewer raises its own Finished or Failed mark only if it showed the tab working or asking and nobody here looks at it,
 and its own looking holds and clears it (rule 61). So a status read again after a reconnect raises nothing twice, and
@@ -1144,7 +1146,8 @@ whose window is focused on the tab raises no done mark of its own and says `idle
 viewer takes `idle` as it takes `done`: it raises its own Finished mark when it showed the tab working or asking and
 nobody here looks, and nothing otherwise. (c) The hub skips the word it applied last only while the tab's marks still
 show it: an answer key here that read the mirrored box gone took the question down with the host's word still
-`question`, and the host's next question (new words, no `working` seen between two polls) raises it again. Native:
+`question`, and the host's next question (new words, no `working` seen between two polls) raises it again; with the same
+words, or none (a permission prompt), the word said twice does (rule 1814). Native:
 `crates/flare/src/remote_link.rs` (`poll_status`), `crates/flare-agent/src/indicator.rs` (`remote_mark`),
 `crates/flare/src/agent_hub.rs` (`on_remote_status`, `remote_marks_show`). Held by
 `a_passing_status_refusal_keeps_the_polls_and_a_later_question_still_arrives`,
@@ -7815,8 +7818,7 @@ session's own facts (`claude_facts_of`): `ok` once "/compact" is typed, `busy` f
 or an End under way (nothing typed), `not_claude` with no Claude there. The Enter follows the echo as in rule 1531, and
 the host forgets the kept percent once it is pressed, so the viewer's next status shows none. End, Start and the
 flyout never act on a remote or hidden tab, and agents still cannot type into a remote tab: this is the menu only.
-`remote.compact` rides the anchor connection and is never sent twice. Out of scope here: a remote permission prompt
-shows as "working" (issue #393), so until that is fixed a remote row can read "After this turn" during one. Held by
+`remote.compact` rides the anchor connection and is never sent twice. Held by
 `a_remote_claude_tab_gets_compact_through_its_host_only` (`claude_sessions.rs`),
 `a_status_answer_says_the_context_and_whether_the_host_compacts` (`remote_status.rs`),
 `a_compact_errand_asks_the_host_and_types_nothing` (`remote_link_tests.rs`, a fake host),
@@ -9543,3 +9545,27 @@ follows), and Codex without `--no-daemon`. Held by `codex_and_agy_take_the_same_
 `an_account_switch_leaves_codex_and_agy_alone`, `dictation_waits_while_flare_types_into_codex`
 (`claude_sessions_tests.rs`) and `the_session_rows_words_read_exactly_and_the_box_is_empty_after` (`agent_box.rs`). Source: Max,
 2026-12-21, issue #440.
+
+1814. **A remote tab's question stands until its host says otherwise or an answer key here settles it.** (Issue #393.) A
+permission prompt on the host showed as "working" here: a subagent's `working` hook or a spinner title came in the live
+output, this screen is blind to the box (rule 289), so the question went; the host still said `question`, which was no
+news, so nothing put it back. (Max's log, 2026-12-14: the question went 42 ms after it came, twice in one minute.)
+(a) While the question shows and the host has answered its status, live work, a Stop, its timers, a title and a read of
+the blank screen leave it alone, however it was raised. The host's next word, a failure hook, an agent's own OSC 7501
+report or an answer key here takes it down. With no host status heard (an older host) work takes it down as before.
+(b) While the question mark differs from the host's last word, the window asks the link for the next status even if it
+says the same (`RemoteLive::want_status_again`). The same word with the same question is applied when it is heard a
+second time in a row, about 3 s, since one poll can be older than the mark; a tab back in step starts the count again.
+Only the question mark counts as out of step, never idle or done: an old `idle` must raise no Finished. A changed word
+is applied at once, as before. So one prompt is one question and one notification. All of it is on the viewer: the
+host needs no new Flare. **The sound half of #393 is open**: Flare has no question chime, only the system notification,
+which is off by default. Native: `crates/flare-agent/src/indicator.rs` (`Screen::host_holds`, `host_asks`),
+`crates/flare/src/agent_hub.rs` (`HandleScreen`, `on_remote_status`, `remote_out_of_step`),
+`crates/flare/src/remote_link.rs` (`poll_status`), `crates/flare/src/appctl/remote_glue.rs` (`want_remote_status`).
+Held by `a_question_the_host_holds_stands_until_the_host_or_a_key_says_otherwise` (`indicator.rs`),
+`a_remote_question_stands_under_live_work_until_the_hosts_word_changes`,
+`a_question_mark_out_of_step_is_put_right_by_the_hosts_second_equal_word` (`agent_hub.rs`),
+`the_hosts_status_of_the_tab_reaches_the_window_on_change_and_wakes_it` (`remote_link_tests.rs`),
+`a_remote_permission_prompt_is_one_question_and_one_notification` and
+`remote_status_says_question_while_a_permission_box_is_up` (`ui_tests/agent_flows/remote_flows.rs`). Not held by a test: a
+real link between two machines. Source: Max, 2026-12-13, issue #393.

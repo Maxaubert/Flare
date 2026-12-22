@@ -719,7 +719,20 @@ impl AppCtl {
                 self.remember_remote_home(&id, folder);
             }
         }
+        self.want_remote_status();
         changed
+    }
+
+    /// Each remote tab's link hands on its host's next status, the same one too, while the tab's question mark is out of
+    /// step with the host's last word (rule 1814).
+    pub(crate) fn want_remote_status(&self) {
+        for t in &self.model.state.tabs {
+            if t.remote.is_some()
+                && let Some(live) = self.model.remote_live(&t.id)
+            {
+                live.want_status_again(self.hub.remote_out_of_step(&t.id));
+            }
+        }
     }
 
     /// Remote sessions PR 7 (rule 1193): each remote tab's link polls its conversation only while its view is wanted,
