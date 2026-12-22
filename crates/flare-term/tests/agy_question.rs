@@ -14,11 +14,15 @@ fn fixtures(dir: &str) -> PathBuf {
         .join(dir)
 }
 
-fn rows_of(path: &Path, cols: usize) -> Vec<String> {
+fn fed(path: &Path, cols: usize) -> Emulator {
     let mut e = Emulator::new(cols, 40);
     e.feed(&std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())));
     e.release_sync_if_due(Instant::now() + Duration::from_secs(5));
-    e.screen_rows()
+    e
+}
+
+fn rows_of(path: &Path, cols: usize) -> Vec<String> {
+    fed(path, cols).screen_rows()
 }
 
 fn stage(name: &str, cols: usize) -> Vec<String> {
@@ -58,7 +62,8 @@ fn every_recorded_page_of_agys_form_reads_its_whole_question() {
 fn a_form_taller_than_the_screen_reads_as_nothing() {
     let rows = stage("question-tall", 120);
     assert!(rows.iter().any(|r| r == "  61. Write-in..."), "{rows:#?}");
-    assert!(!rows.iter().any(|r| r.starts_with("Question 1/2")));
+    let all = fed(&fixtures("agy_box").join("question-tall.raw"), 120).watch_rows();
+    assert!(!all.iter().any(|r| r.starts_with("Question 1/2")));
     assert_eq!(extract_agy_question(&rows), None);
 }
 
