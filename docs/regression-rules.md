@@ -7711,8 +7711,9 @@ Before the start cleans up the leftovers that `install.json` lists (`Good` and `
 `confirm`), `staged::end_stuck_runs` ends a process only when all of these hold: its image path
 (`QueryFullProcessImageNameW`, resolved, case ignored) is exactly one of the listed `<name>.old` or `<name>.old<n>`
 files in `current\`; that file is not the main exe's `.old` (an open window of the old build in another profile
-runs from it); and its parent is gone or ended (a live `flare-mcp` that an agent still talks to has a parent). Every
-process is opened with read access only; a match alone is opened again with terminate access, and that handle checks
+runs from it), nor `OpenConsole.exe.old` (since 2026-12-22, #396: this looks for no programs still in a console; the
+file then stays until its host exits); and its parent is gone or ended (a live `flare-mcp` that an agent still talks
+to has a parent). Every process is opened with read access only; a match alone is opened again with terminate access, and that handle checks
 the creation time and image again before the end, so a reused pid is never hit. A path is resolved on disk only when
 its file name matches. The wait is 2 s at most in all. macOS does nothing.
 Held by `a_stuck_run_of_an_old_file_is_ended_and_nothing_else_is` (`staged.rs`: a suspended orphan of a listed
@@ -9702,3 +9703,29 @@ that a new effort or model goes out with the next request, and the `[1m]` name (
 with no request since by a real Claude Code (the module's tests drive one), `turn.step` on an older Claude Code (the type file
 of 2.1.346 has it), a real subagent, a model id from another provider, a numeric effort, and a real Claude's report
 reaching a Flare row. Source: issue #442.
+1821. **An orphaned console host is ended 30 s after a start, and a host seen in use never is.** `conpty.dll` starts one
+`OpenConsole.exe` per tab as a child of Flare (rules 29 and 138). It cannot join the kill-on-close job: it would die with
+Flare and leave the tab's console children running (tried in #398). So a Flare that dies can leave a host behind. Once,
+30 s after the start, on a worker thread and never under `--e2e`, `flare-term` `orphan_hosts::sweep` ends a host only
+when all of these hold:
+- **File:** its image is exactly this Flare's own bundled `OpenConsole.exe` (full path, resolved, case ignored).
+- **Session:** it is in the same session.
+- **Parent:** its parent is gone, ended, or a newer process with the same pid. A parent that cannot be opened, or has no
+  known creation time, counts as running. So the hosts of another Flare that runs from the same folder stay.
+- **Clients:** no process has it as its console host.
+- **Unreadable processes:** no process of the session that cannot be read is as new as the host or newer, or of unknown
+  age. The system's own (csrss, winlogon, dwm) are older.
+- **Second look:** on one handle that may end it, the creation time and image are the same, and a new list of all
+  processes says the same again.
+The list is one system snapshot. If it fails, or does not show this process with its true creation time, nothing ends.
+The log says the pid only. Held in `orphan_hosts.rs` by `only_a_host_with_no_parent_and_no_client_may_end`,
+`a_parent_that_may_run_keeps_the_host`, `a_process_that_cannot_be_read_keeps_a_host_it_may_use`,
+`another_file_session_or_an_empty_list_keeps_the_host` (the decision, as tables),
+`the_snapshot_reads_the_true_parent_session_and_time`, `an_orphaned_host_of_this_file_is_ended_and_no_other` (real
+orphans of two temp copies) and `a_host_in_use_stays_until_its_last_client_is_gone` (a real tab whose owner aborts: its
+frozen host stays while a ping runs in it, also for the second look alone, and is ended after), and in `stuck.rs` by
+`the_main_exe_and_other_names_are_never_candidates`. Not held: the 30 s timer and its worker in `window.rs`, a system
+snapshot that fails, a pid really reused between the two looks (the test only gives the second look another creation
+time), and a real process that cannot be read. Not covered: an unreadable process older than the host that joined its
+console later, and a last client that starts another one and ends during both looks. Not known: why the host of
+11 December stayed, and so whether this would have ended it. Source: issue #396.

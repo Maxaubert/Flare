@@ -69,6 +69,9 @@ use flare_term::mac_keys::PtyKey;
 
 /// How long the state files wait before they are written (Prism Terminal's debounce).
 const SAVE_DELAY: Duration = Duration::from_millis(400);
+/// How long after the start the orphaned console hosts are looked for: the start itself has the machine first.
+#[cfg(windows)]
+const CONSOLE_SWEEP_MS: u64 = 30_000;
 
 /// The first instance's claim on the profile: the lock, kept for the whole run, and its
 /// hand-off server.
@@ -1747,6 +1750,23 @@ fn run_window_with(
                 .spawn(move || p(crate::appctl::UiMsg::Machines(machines_io.list())));
             if let Err(e) = started {
                 log::warn!("could not read the machines: {e}");
+            }
+            // Console hosts a Flare that died left behind (#396, rule 1821): once, a while after the start, on a worker.
+            // Never under --e2e: the test build's console file is not only this run's.
+            #[cfg(windows)]
+            if !e2e::global().on() {
+                crate::timer_registry::set("console.sweep", CONSOLE_SWEEP_MS, false, || {
+                    let started = std::thread::Builder::new()
+                        .name("flare-console-sweep".into())
+                        .spawn(|| {
+                            if let Ok(b) = flare_term::conpty::load_bundled() {
+                                flare_term::orphan_hosts::sweep(&b.open_console);
+                            }
+                        });
+                    if let Err(e) = started {
+                        log::warn!("could not look for orphaned console hosts: {e}");
+                    }
+                });
             }
             // The CPU temperature helper (rule 1485): the real OS calls, none under --e2e (no pipe read, no UAC
             // prompt). Settings' row reads the window's state.

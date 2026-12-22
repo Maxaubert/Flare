@@ -6,7 +6,7 @@
 //! At start, before the `.old` cleanup, [`end_stuck`] ends only processes that match all of these:
 //! - their image is exactly one of the listed `.old` files (full path, case ignored), and
 //! - that file is not the main exe's `.old` (a still open window of the old build, in another profile, runs from it),
-//!   and
+//!   nor the console host's (programs of a tab may still run in it, which this does not look for; rule 1821), and
 //! - their parent is gone (an orphan). A live `flare-mcp` that an agent of an old window still talks to has a parent.
 //!
 //! Every other process is never touched. macOS: does nothing (a bundle aside is not locked by a run).
@@ -30,7 +30,7 @@ fn before_aside(name: &str) -> &str {
 }
 
 /// Pure: which of `left` (names in `current\`, as `install.json` lists them) may have stuck runs ended: the `.old`
-/// asides, except the main exe's.
+/// asides, except the main exe's and the console host's.
 pub fn candidates(left: &[String], exe_name: &str) -> Vec<String> {
     left.iter()
         .filter(|n| {
@@ -38,7 +38,10 @@ pub fn candidates(left: &[String], exe_name: &str) -> Vec<String> {
                 .file_name()
                 .map(|f| f.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            is_old_aside(&file) && !before_aside(&file).eq_ignore_ascii_case(exe_name)
+            let was = before_aside(&file);
+            is_old_aside(&file)
+                && !was.eq_ignore_ascii_case(exe_name)
+                && !was.eq_ignore_ascii_case("OpenConsole.exe")
         })
         .cloned()
         .collect()
@@ -261,6 +264,8 @@ mod tests {
             "flare-mcp.exe.old",
             "flare-mcp.exe.old2",
             "flare-mcp.exe.bad",
+            "OpenConsole.exe.old",
+            "openconsole.exe.old1",
             "claude-plugin\\hooks.json.old",
             "busy",
         ]

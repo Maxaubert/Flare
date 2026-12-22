@@ -22,6 +22,8 @@ pub mod link_target;
 pub mod links;
 pub mod mac_keys;
 pub mod mouse_report;
+#[cfg(windows)]
+pub mod orphan_hosts;
 pub mod osc52;
 pub mod osc8;
 pub mod path_grammar;

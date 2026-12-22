@@ -77,6 +77,9 @@ are added as milestones land.
   to 141 hold the ConPTY start-up, environment, query and synchronized-update lessons; rules 133
   to 136 hold the security fixes (cd lines, UNC reports, the click-to-open allowlist, inert paste,
   the PowerShell 7 lookup).
+- **A console host left by a crash is cleaned up (issue #396, 2026-12-22).** When Flare dies, a tab's `OpenConsole.exe` can
+  stay behind. The next Flare ends it 30 s after its start, but only when its parent is gone and no program uses it.
+  Windows only. Code: `crates/flare-term/src/orphan_hosts.rs`; rule 1821.
 
 ## Tabs, restore, single instance (M3), 2026-10-17
 
