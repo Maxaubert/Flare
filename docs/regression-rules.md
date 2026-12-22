@@ -6256,8 +6256,8 @@ Enter: the command is cleared (rule 1812). Claude's first-use question gets no k
 `a_reply_that_quotes_the_first_use_words_is_no_dialog`. Source: Max, 2026-12-11.
 
 1523. **An untick types `/remote-control off`, never the status panel.** (Rewritten 2026-12-22, issue #439; it walked the
-panel of Claude 2.1.345 with Up, Up, Enter. Newer versions word that panel differently, so the walk stopped on the first
-screen and Remote Control stayed on.) `/remote-control`; then ` off` only with the box reading exactly that and the slash row
+panel of Claude 2.1.345 with Up, Up, Enter. The log shows the walk giving up on a screen it did not know. That newer
+versions word the panel differently is inferred from the program's strings; no new panel was recorded.) `/remote-control`; then ` off` only with the box reading exactly that and the slash row
 "Disconnect Remote Control"; then, at least 300 ms later, Enter only once the box reads exactly `/remote-control off` (given
 up after 2 s more with no Enter). A box that still reads the bare command gets no Enter: it would open the panel. A slash
 row that reads "Control this session..." (off already) never gets its Enter: it would connect, and the command is cleared
@@ -9487,7 +9487,7 @@ a signal ended it, never after an exit code: the one exception to "no retry loop
 
 1812. **An unread Remote Control state may be turned on, and the slash row decides.** (Issue #439; this changes Max's Q2 of
 2026-12-11, "greyed, no word".) A restored Claude tab logs no hook report until its next prompt and its header scrolls
-away, so most rows were greyed and nothing could be turned on. Now such a row is an empty box that a click or "All sessions"
+away in a long reply, so (inferred from the log) most rows were greyed and nothing could be turned on. Now such a row is an empty box that a click or "All sessions"
 ticks. `/remote-control` is typed, and the selected slash row, measured both ways, names the direction before any Enter.
 "Control this session..." gets the Enter. "Disconnect Remote Control" (on already) gets none: Ctrl+U clears the command, only
 while the box reads exactly `/remote-control`, and the row shows ticked. The job stands until the box reads empty, so a
@@ -9495,10 +9495,13 @@ Compact or a plugin's Enter never meets the command (rules 1799 and 1800); a box
 `left-in-box`). What was read holds until a newer hook report, in that Claude session, or while that Claude runs when it
 named no session (Flare's hooks off): else an on tab could never be turned off. A tab under 140 columns stays greyed and says
 "Tab too narrow".
-**NOT MEASURED** (a recording needs a real login, so none was made): the box, the slash menu and the transcript echo with
-` off` typed; the result of `/remote-control off` (Claude's changelog for 2.1.347 says "now turns it off", and the words
-"Remote Control disconnected." are still in the 2.1.354 program); Ctrl+U with the slash menu open (Claude's box
-takes it as "delete to the line's start", `CLAUDE.keys` in `prompt_keys.rs`); any width under 140; the new status panel. The tests draw these screens from the 2.1.345
+Measured on Claude 2.1.354 with no login (`claude_record.rs`, a stand-in key, fullscreen, 150 columns, no Enter): the box
+reads `/remote-control off` once ` off` is typed, and one Ctrl+U empties it, also with the slash menu open (on `/compact`:
+without a login Claude lists no `/remote-control`).
+**NOT MEASURED** (it needs a real login, so none was made): the slash row of a Claude newer than 2.1.345, and the menu with
+` off` typed there; the transcript echo and the result of `/remote-control off` (Claude's changelog for 2.1.347 says "now
+turns it off", and the words "Remote Control disconnected." are still in the 2.1.354 program); the slash row in Claude's
+normal view; any width under 140; the new status panel. The tests draw these screens from the 2.1.345
 rows. If the real ones differ, no unchecked Enter follows: the row says "Failed", and the next click reads the slash row
 again. Before 2.1.347 the argument was a session name, so an untick there is expected to end in "Failed", perhaps with the
 status panel up. Held by `an_unread_state_that_is_off_connects`,

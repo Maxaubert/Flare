@@ -62,8 +62,8 @@ const HEADER_ROWS: usize = 6;
 
 /// The command, as typed and as the slash menu and transcript echo it.
 pub const COMMAND: &str = "/remote-control";
-/// The command that turns Remote Control off with no panel, from Claude Code 2.1.347 on (its changelog). How the box and
-/// the transcript show it is NOT MEASURED: read as the command and its argument, as typed.
+/// The command that turns Remote Control off with no panel, from Claude Code 2.1.347 on (its changelog). The box
+/// reads so (MEASURED, 2.1.354 without a login); the transcript's echo of it is NOT MEASURED.
 pub const COMMAND_OFF: &str = "/remote-control off";
 const SLASH_DISCONNECT: &str = "Disconnect Remote Control";
 const SLASH_CONNECT: &str = "Control this session from your phone or claude.ai/code";

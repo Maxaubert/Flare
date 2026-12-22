@@ -609,7 +609,7 @@ impl RcRunner {
                     if now < at {
                         continue;
                     }
-                    // No slash row is asked for: the menu with an argument typed was never measured. The box alone
+                    // No slash row is asked for: the menu with an argument typed was never measured on a login. The box alone
                     // decides, and a bare `/remote-control` in it gets no Enter (it would open the panel).
                     if f.tab.busy || f.cols < MIN_COLS {
                         self.finish(&id, Outcome::LeftInBox, Some(&f));
@@ -847,7 +847,7 @@ mod tests {
         }
     }
 
-    /// The box once ` off` is typed after the command. NOT MEASURED: the box's text as typed, no slash row looked at.
+    /// The box once ` off` is typed after the command (MEASURED, 2.1.354 without a login; rule 1812).
     const OFF_TYPED: &str = "/remote-control off";
 
     /// Rule 1522: a tick types into a session read off, then the Enter after the echo with the "Control this
@@ -1463,7 +1463,7 @@ mod tests {
     }
 
     /// The bytes written for each runner key are the ones plan step 0 sent (fixture `r2Keys`). The Up of its panel walk is
-    /// no longer typed (rule 1523). ` off` and Ctrl+U have no recording with this command.
+    /// no longer typed (rule 1523). ` off` and Ctrl+U were measured later (rule 1812).
     #[test]
     fn the_keys_written_are_the_measured_bytes() {
         let all: serde_json::Value = serde_json::from_str(include_str!(

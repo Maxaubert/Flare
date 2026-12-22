@@ -343,7 +343,7 @@ fn a_busy_tab_shows_waits_until_idle_and_acts_when_idle() {
 }
 
 /// Rule 1523: an untick types the command, then ` off` on the "Disconnect" slash row, then the Enter once the box reads
-/// all of it. It opens no panel. (The box with the argument and the row under its echo are NOT MEASURED.)
+/// all of it. It opens no panel. (The echo with the argument and the row under it are NOT MEASURED.)
 #[test]
 fn an_untick_types_off_and_opens_no_panel() {
     let f = fx();
@@ -446,8 +446,8 @@ fn draw_rows(f: &Fx, cwd: &str, name: &str, rows: &[String]) {
     seen(f);
 }
 
-/// Rule 1523 on the measured screens, up to the slash row. NOT MEASURED: the box with ` off` typed and the echo with
-/// it, made here from the fixture's rows.
+/// Rule 1523 on the measured screens, up to the slash row. NOT MEASURED: the rest of the screen with ` off` typed
+/// and the echo with it, made here from the fixture's rows.
 #[test]
 fn an_untick_walks_the_fixture_screens() {
     let f = fx();
