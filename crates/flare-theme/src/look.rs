@@ -719,6 +719,13 @@ mod tests {
             if bg.is_none() {
                 // On a light window the chosen segment wears the ground's colour, not the text's.
                 assert_eq!(a.chrome.extra["--f-pressed-ink"], pick);
+                // A picked Surface draws the segment anew, with the same text.
+                let b = with(|o| {
+                    o.surface = Some("#2b1745".into());
+                    o.text = Some(pick.into());
+                });
+                assert!(b.chrome.surface_picked);
+                assert_eq!(b.chrome.extra["--f-pressed-ink"], pick);
             }
         }
     }

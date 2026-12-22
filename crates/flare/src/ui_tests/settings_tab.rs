@@ -400,6 +400,11 @@ fn shift_tab_from_the_first_page_goes_to_the_find_field_and_on_to_the_page() {
     // Forward and back again.
     tab(&f, false);
     assert_ne!(focus_box(&f), Some(find), "Tab left the field");
+    // With Ctrl held it is another key (the previous tab's), so the keys stay on the page.
+    let first_page = focus_box(&f);
+    f.h.key_with(true, true, &char::from(Key::Tab).to_string());
+    f.h.advance(0);
+    assert_eq!(focus_box(&f), first_page, "Ctrl+Shift+Tab moves nothing");
     tab(&f, true);
     assert_eq!(
         focus_box(&f),

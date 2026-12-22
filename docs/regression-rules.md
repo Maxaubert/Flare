@@ -103,7 +103,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 75. **The DWM border is one pixel and only its contrast changes.** Native: `DwmSetWindowAttribute` `DWMWA_BORDER_COLOR` (34) as COLORREF 0x00BBGGRR, `DWMWA_COLOR_NONE` (-2) for none, from one debounced task (250 ms) after WM_SIZE, WM_SETTINGCHANGE or a theme change; removed when maximised or full screen. Source: regression-rules.md window-edge-hairline; windowEdge.ts. M4 tests: `apply_is_debounced_250_ms`, `a_new_apply_restarts_the_wait`, `maximised_or_full_screen_has_no_border`, `no_edges_is_no_border_whatever_the_ground`, `oracle_edge_vectors`, `colorref_has_red_in_the_low_byte`.
 76. **Edges are a setting with four words and the default is the old look.** Native: closed enum with serde default Hairline; unknown maps to Hairline. Source: src/shared/windowEdges.ts.
 77. **Settings ask nothing nobody changed.** Native: commit a colour or code field only on editing-finished with parseable text that differs from the stored value; focus traversal and Escape never write. Source: regression-rules.md settings-ask-nothing (#71); fields.test.
-78. **Settings controls are neutral; only ON switches wear the accent.** (Save changes did too until it went, rule 1807.) Native: Slint style tokens with neutral control brushes and one accent token used by two components; a test greps the style file for the accent token outside those. Source: regression-rules.md SETTINGS CONTROLS ARE NEUTRAL; neutralControls.test.
+78. **Settings controls are neutral; only ON switches and ticked boxes wear the accent as a fill.** (Save changes did too until it went, rule 1807. The Reset link's word, a slider's fill, a select's chosen option and the help panel's marks wear it too, each named in the test.) Native: Slint style tokens with neutral control brushes and one accent token used by the named components; a test greps the style file for the accent token outside those. Source: regression-rules.md SETTINGS CONTROLS ARE NEUTRAL; neutralControls.test.
 79. **Settings copy is plain words.** Native: a unit test over the row tables and Slint string tables: letters, digits, spaces, commas and full stops, no key names, subtext at most eight words (see open decision O8). Source: core/shared/settingsCopy.ts.
 80. **Search reaches every row it indexes, and Off means off.** Native: the index is built from the same row table the pages draw from; a test types each label and checks the result opens its page; command help off removes the component, not only greys it. Source: settingsSearch e2e; coreIndex.ts.
 81. **Layout is measured, not just present.** All Prism Terminal e2e checks once passed over a ruined page (#20). Native: Slint layout tests or screenshot diffs with measured geometry, and side-by-side screenshots at each UI milestone. Source: regression-rules.md page-looks-right.
@@ -9738,7 +9738,8 @@ console later, and a last client that starts another one and ends during both lo
 1822. **Shift+Tab on the first page of the Settings rail goes to Find.** Tab in the Find field goes to the rail's first
 page (rule 1805), and now Shift+Tab goes the same way back. It used to follow the window's own order and leave Settings
 for a zero-size stop at the window's edge, where no control showed the keys. Shift+Tab in the field goes on to the last
-control of the page, so the keys go round inside Settings both ways. Native: `RailButton`'s `tab-back` in
-`ui/settings/frame.slint`. Held by `shift_tab_from_the_first_page_goes_to_the_find_field_and_on_to_the_page`
-(`ui_tests/settings_tab.rs`), which also types into the field after it. Not held: the narrow frame, where Find opens over
-the pane, and a real keyboard (some systems send Shift+Tab as its own key, which the code takes too). Source: issue #441.
+control of the page, so the keys go round inside Settings both ways. With Ctrl, Alt or the Windows key held it is not
+this key and moves nothing. Native: `RailButton`'s `tab-back` in `ui/settings/frame.slint`. Held by
+`shift_tab_from_the_first_page_goes_to_the_find_field_and_on_to_the_page` (`ui_tests/settings_tab.rs`), which also types
+into the field after it and tries the key with Ctrl. Not held: Alt, the Windows key, the narrow frame, where Find opens
+over the pane, and a real keyboard (some systems send Shift+Tab as its own key, which the code takes too). Source: issue #441.

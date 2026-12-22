@@ -188,7 +188,8 @@ sizes part still holds.)*
   4.5:1, marks 3:1, sidebar tab names 7:1, name flip under 2:1.
 - **PT Default is the default and leads the wall after Custom.** A fresh profile wears PT Default
   (owner brief, 2026-10-17). The wall is Custom (when saved), PT Default, then the rest in measured
-  order. Held by `the_wall_is_custom_then_the_default_then_the_rest` and `a_fresh_store_wears_pt_default_at_100_percent`.
+  order. *(Ended 2026-12-21, rule 1810: Flare has no themes and no wall. A fresh profile wears Flare's look, held by
+  `a_fresh_store_wears_flare_at_100_percent`.)*
 - **Unset means the theme's.** Background, Accent and Secondary are optional; unset follows the
   theme. A theme pick forgets all three, except that Custom restores what it kept. Each row shows the
   theme's colour until a pick, then a plain Reset forgets it. Held by `unset_overrides_wear_flare_exactly`,
@@ -516,6 +517,8 @@ the icon. Every size is held to a layout test (`layout::rows_match_prism_termina
   accents folded, ranked label first. Choosing a result switches page, scrolls the row to the middle, flashes it
   and focuses its first control. Tests: `settings_find::typing_each_label_opens_its_page_flashes_and_focuses_its_first_control`,
   `find_state::*`.
+- **Tab goes round inside Settings (rules 1805 and 1822).** Tab walks the Find field, the pages and the page's controls,
+  then starts again at Find. Shift+Tab goes the same way back.
 - **Neutral controls (rule 78).** Only an ON switch and a ticked box wear the accent as a fill. The chosen rail page is a
   grey fill. Rendered pixels prove it (`settings_ink::no_other_settings_file_uses_the_accent_except_the_help_marks`).
 - **Plain words (rule 79).** Every label is plain, every subtext is at most eight words and names no key. The

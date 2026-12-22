@@ -97,7 +97,6 @@ const STOCK_ID_FILES: &[&str] = &[
     "crates/flare-theme/src/presets_data.rs",
     "crates/flare-theme/src/resolve.rs",
     "crates/flare-theme/src/preset.rs",
-    "crates/flare-theme/src/order.rs",
     "crates/flare-theme/src/look.rs",
 ];
 
