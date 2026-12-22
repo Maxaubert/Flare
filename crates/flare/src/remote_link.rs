@@ -1828,16 +1828,23 @@ impl Worker {
     }
 
     /// The host's status of the tab, every `status_every` (remote sessions PR 4, rule 294): a change is handed to the
-    /// window and wakes it. A host with no `remote.status` (an older Flare, `unknown_method`) is asked no more on this
-    /// link; any other refusal (a host UI wait that timed out, a busy or rate refusal) is passing and the next poll asks
-    /// again (rule 298). A broken link ends the polls as any call's does.
+    /// window and wakes it; so is the same status while the window asks for it (rule 1814). A host with no
+    /// `remote.status` (an older Flare, `unknown_method`) is asked no more on this link; any other refusal (a host UI
+    /// wait that timed out, a busy or rate refusal) is passing and the next poll asks again (rule 298). A broken link
+    /// ends the polls as any call's does.
     fn poll_status(&mut self, link: &mut dyn Link, tab: &str) -> Result<(), LinkError> {
         if !self.status.due(Instant::now()) {
             return Ok(());
         }
         match link.call(Method::RemoteStatus, json!({}), self.t.call) {
             Ok(v) => {
-                if let Some(s) = self.status.news(&v, tab) {
+                let again = self.spec.live.status_again_wanted();
+                let s = self.status.news(&v, tab).or_else(|| {
+                    again
+                        .then(|| crate::remote_status::status_of(&v, tab))
+                        .flatten()
+                });
+                if let Some(s) = s {
                     self.agent.clone_from(&s.agent);
                     self.spec.live.set_status(s);
                     if let Some(w) = &self.wake {

@@ -1503,6 +1503,22 @@ fn the_hosts_status_of_the_tab_reaches_the_window_on_change_and_wakes_it() {
     let polls = host.calls("remote.status");
     wait_for("more polls", || host.calls("remote.status") > polls + 3);
     assert_eq!(live.take_status(), None);
+    // Rule 1814: while the window's question mark is out of step, the same status is handed on too, and only then.
+    live.want_status_again(true);
+    for _ in 0..2 {
+        wait_for("the same status", || {
+            live.take_status().is_some_and(|s| s.state == "working")
+        });
+    }
+    live.want_status_again(false);
+    let polls = host.calls("remote.status");
+    wait_for("the poll under way", || {
+        host.calls("remote.status") > polls + 1
+    });
+    let _ = live.take_status();
+    let polls = host.calls("remote.status");
+    wait_for("more polls", || host.calls("remote.status") > polls + 3);
+    assert_eq!(live.take_status(), None);
     lk(&host)
         .states
         .as_mut()

@@ -120,10 +120,13 @@ impl PollCtl for PollWorker {
 }
 
 /// The indicator's Screen over the live handles. A remote tab's screen is the host's, partly a replay: it reads as
-/// blank, so nothing on it raises a question or a background mark here (rule 289).
+/// blank, so nothing on it raises a question or a background mark here (rule 289), and a question of it stands while its
+/// host's word is heard (rule 1814).
 struct HandleScreen<'a> {
     handle: &'a dyn Fn(&str) -> Option<Arc<TermHandle>>,
     blind: &'a HashSet<String>,
+    /// The host's last word of each remote tab.
+    said: &'a HashMap<String, String>,
 }
 
 impl Screen for HandleScreen<'_> {
@@ -134,6 +137,10 @@ impl Screen for HandleScreen<'_> {
         (self.handle)(tab)
             .map(|h| h.screen_tail(rows))
             .unwrap_or_default()
+    }
+
+    fn host_holds(&self, tab: &str) -> bool {
+        self.blind.contains(tab) && self.said.contains_key(tab)
     }
 }
 
@@ -290,6 +297,9 @@ pub struct AgentHub {
     remote: HashSet<String>,
     /// The state word a remote tab's host said last, as applied (remote sessions PR 4): only a new word moves a mark.
     remote_said: HashMap<String, String>,
+    /// Remote tabs whose host said its last word once more while the question mark here is out of step with it: said
+    /// again, it is applied (rule 1814). A tab back in step is taken out.
+    remote_repeat: HashSet<String>,
     /// The words of a remote tab's question, as its host read them off its screen (rule 294).
     remote_question: HashMap<String, String>,
     /// The agent a remote tab's host names in its status, idle or not (rule 1305: the opener asks before a Close while
@@ -346,6 +356,7 @@ impl AgentHub {
             decor_gone: Vec::new(),
             remote: HashSet::new(),
             remote_said: HashMap::new(),
+            remote_repeat: HashSet::new(),
             remote_question: HashMap::new(),
             remote_kind: HashMap::new(),
             hidden: HashSet::new(),
@@ -476,6 +487,7 @@ impl AgentHub {
         let screen = HandleScreen {
             handle: &*self.deps.handle,
             blind: &self.remote,
+            said: &self.remote_said,
         };
         let effects = self.ind.handle(now, ev, &screen);
         self.run_effects(effects);
@@ -563,6 +575,9 @@ impl AgentHub {
                 None => rec.words = Some((words, now)),
             }
         }
+        let mut repeat = std::mem::take(&mut self.remote_repeat);
+        repeat.retain(|t| self.remote_out_of_step(t));
+        self.remote_repeat = repeat;
         let recs = &self.question_recs;
         self.hook_questions.retain(|t, (at, _, _)| {
             recs.contains_key(t) || now.saturating_sub(*at) <= HOOK_PAIR_MS
@@ -1098,7 +1113,9 @@ impl AgentHub {
 
     /// A remote tab's host said what its agent does (remote sessions PR 4, rule 294): the question's words, the
     /// session, and one state word. The word last applied is skipped while the marks still show it, so a status read
-    /// again after a reconnect raises nothing; done and failed are never copied (`Indicator::remote_mark`).
+    /// again after a reconnect raises nothing; done and failed are never copied (`Indicator::remote_mark`). The same
+    /// word and question while the question mark is out of step is applied when it is heard a second time: one poll can
+    /// be older than what the tab's output raised or a key here answered (rule 1814).
     pub fn on_remote_status(&mut self, tab: &str, st: &flare_term::remote_pty::HostStatus) {
         if !self.remote.contains(tab) {
             return;
@@ -1159,7 +1176,14 @@ impl AgentHub {
         // answer key read the box gone) is raised again by the host's next word (rule 298).
         let again =
             self.remote_said.get(tab) == Some(&st.state) && self.remote_marks_show(tab, &st.state);
-        if !again && let Some(mark) = crate::remote_status::mark_of(st) {
+        let first_repeat = self.remote_said.get(tab) == Some(&st.state)
+            && asked_before == question
+            && self.remote_out_of_step(tab)
+            && self.remote_repeat.insert(tab.to_string());
+        if !again
+            && !first_repeat
+            && let Some(mark) = crate::remote_status::mark_of(st)
+        {
             self.remote_said.insert(tab.to_string(), st.state.clone());
             self.ind.remote_mark(now, tab, mark, kind);
         }
@@ -1223,6 +1247,14 @@ impl AgentHub {
             "question" => asking && !working,
             _ => !working && !asking,
         }
+    }
+
+    /// Whether the question mark here differs from the host's last word (rule 1814): that word is then wanted again
+    /// (`RemoteLive::want_status_again`). Only the question: an old `idle` said again must raise no Finished.
+    pub fn remote_out_of_step(&self, tab: &str) -> bool {
+        self.remote_said
+            .get(tab)
+            .is_some_and(|said| (said == "question") != self.ind.question_ids().contains(tab))
     }
 
     /// PT `forget`: every record of the tab goes, and its question watch with it.
@@ -1364,6 +1396,7 @@ impl AgentHub {
         let screen = HandleScreen {
             handle: &*self.deps.handle,
             blind: &self.remote,
+            said: &self.remote_said,
         };
         let effects = self.ind.tick(now, &screen);
         self.run_effects(effects);
@@ -3315,6 +3348,95 @@ mod tests {
             r.hub.question_text("r").as_deref(),
             Some("Allow the command?")
         );
+    }
+
+    /// Rule 1814 (issue #393): a permission prompt on the host while a subagent goes on working. The log of 2026-12-14
+    /// replayed: each live `working` took the question down here, and the host, still at `question`, said nothing new.
+    /// The question now stands until the host's word changes. A host that never answered its status holds nothing.
+    #[test]
+    fn a_remote_question_stands_under_live_work_until_the_hosts_word_changes() {
+        let drain = |r: &mut Rig| {
+            for _ in 0..4 {
+                r.advance(100);
+                r.pump();
+            }
+        };
+        let mut r = Rig::new();
+        r.open("b", None);
+        r.open_remote("r");
+        r.hub.set_looking(Some("b"), true);
+        // No status heard yet (an older host): work clears the question, as before.
+        r.push_remote(&osc("question"));
+        r.pump_until("the question", |h| h.question_tabs() == ["r"]);
+        r.push_remote(&osc("working"));
+        r.pump_until("the work", |h| h.working("r"));
+        assert!(r.hub.question_tabs().is_empty());
+
+        r.hub.on_remote_status("r", &host_status("working", None));
+        r.push_remote(&osc("question"));
+        r.pump_until("the question", |h| h.question_tabs() == ["r"]);
+        r.push_remote(&osc("working"));
+        drain(&mut r);
+        assert_eq!(r.hub.question_tabs(), ["r"], "a subagent's hook, 42 ms on");
+        r.hub.on_remote_status("r", &host_status("question", None));
+        r.push_remote(&osc("working"));
+        drain(&mut r);
+        assert_eq!(r.hub.question_tabs(), ["r"], "and after the host's word");
+        assert!(!r.hub.working("r"));
+        assert!(!r.hub.remote_out_of_step("r"));
+        r.hub.on_remote_status("r", &host_status("working", None));
+        assert!(r.hub.question_tabs().is_empty() && r.hub.working("r"));
+    }
+
+    /// Rule 1814: a question mark that differs from the host's last word is put right by that word said twice, never by
+    /// one poll that may be old; a tab that came back in step in between starts the count again.
+    #[test]
+    fn a_question_mark_out_of_step_is_put_right_by_the_hosts_second_equal_word() {
+        let mut r = Rig::new();
+        r.open("b", None);
+        r.open_remote("r");
+        r.hub.set_looking(Some("b"), true);
+        assert!(!r.hub.remote_out_of_step("r"), "no word yet");
+        let asks = |r: &mut Rig| {
+            r.push_remote(&osc("question"));
+            r.pump_until("the question", |h| h.question_tabs() == ["r"]);
+        };
+        let answer = |r: &mut Rig| {
+            r.ev(HostEvent::AnswerKey {
+                id: "r".into(),
+                key: "\r".into(),
+            });
+            r.advance(300);
+            assert!(r.hub.question_tabs().is_empty(), "answered here");
+        };
+        // Raised live and answered on the host between two polls: the host says `working` all along.
+        let work = host_status("working", None);
+        r.hub.on_remote_status("r", &work);
+        asks(&mut r);
+        assert!(r.hub.remote_out_of_step("r"));
+        r.hub.on_remote_status("r", &work);
+        assert_eq!(r.hub.question_tabs(), ["r"], "one poll may be old");
+        // Back in step by a key here, then asked again: the first word heard before does not count.
+        answer(&mut r);
+        assert!(!r.hub.remote_out_of_step("r"));
+        asks(&mut r);
+        r.hub.on_remote_status("r", &work);
+        assert_eq!(r.hub.question_tabs(), ["r"], "counted from the start");
+        r.hub.on_remote_status("r", &work);
+        assert!(r.hub.question_tabs().is_empty() && r.hub.working("r"));
+        // A key here took it down and the host still asks the same.
+        let ask = host_status("question", None);
+        r.hub.on_remote_status("r", &ask);
+        answer(&mut r);
+        assert!(r.hub.remote_out_of_step("r"));
+        r.hub.on_remote_status("r", &ask);
+        assert!(r.hub.question_tabs().is_empty(), "one poll may be old");
+        r.hub.on_remote_status("r", &ask);
+        assert_eq!(r.hub.question_tabs(), ["r"]);
+        assert!(!r.hub.remote_out_of_step("r"));
+        // A silent machine has no last word.
+        r.hub.on_remote_silent("r");
+        assert!(!r.hub.remote_out_of_step("r"));
     }
 
     fn host_status(state: &str, question: Option<&str>) -> flare_term::remote_pty::HostStatus {

@@ -75,6 +75,9 @@ struct LiveInner {
     state: AtomicU8,
     /// The host's newest status of the tab that the window has not taken yet (remote sessions PR 4).
     status: Mutex<Option<HostStatus>>,
+    /// The window's question mark is out of step with the host's last word: the next status is wanted even if it says
+    /// the same (rule 1814).
+    status_want: std::sync::atomic::AtomicBool,
     /// File work for the link, in the order asked (remote sessions PR 6).
     errands: Mutex<VecDeque<Errand>>,
     /// Remote sessions PR 7, the fitted conversation view: the window wants the conversation polled, what the link
@@ -330,6 +333,16 @@ impl RemoteLive {
     /// The host's status the window has not taken yet, taken (the UI thread, at each wake).
     pub fn take_status(&self) -> Option<HostStatus> {
         lk(&self.0.status).take()
+    }
+
+    /// The window's question mark is out of step with the host's last word (rule 1814): while this is on, the link hands
+    /// on every status, the same one too.
+    pub fn want_status_again(&self, on: bool) {
+        self.0.status_want.store(on, Ordering::SeqCst);
+    }
+
+    pub fn status_again_wanted(&self) -> bool {
+        self.0.status_want.load(Ordering::SeqCst)
     }
 
     /// File work for the link (the window): done between the link's polls, in the order asked. A tab whose link has

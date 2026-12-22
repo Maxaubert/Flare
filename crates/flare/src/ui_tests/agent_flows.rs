@@ -23,7 +23,7 @@ use flare_settings::term_prefs::set_agent_keys;
 use flare_shells::list::ShellDef;
 use flare_tabs::restore::{NoSessions, SavedTab, SavedTabs, SessionLookup, tabs_json};
 use flare_tabs::tabs_store::TabsStore;
-use flare_term::fake::{FakeShells, FakeSpawner, FakeState};
+use flare_term::fake::{FakeRemote, FakeShells, FakeSpawner, FakeState};
 use flare_term::keys::KeyEvent;
 use flare_win::clipboard_port::MemoryClipboard;
 use flare_win::taskbar::{Disc, OverlayShell, TaskbarBadge};
@@ -158,6 +158,8 @@ struct Fx {
     ctl: Rc<RefCell<AppCtl>>,
     q: Queue,
     sp: Arc<FakeSpawner>,
+    /// The links of the tabs that run on another machine.
+    remote: Arc<FakeRemote>,
     _dir: tempfile::TempDir,
     clock: Rc<Cell<u64>>,
     prefs: PrefStore,
@@ -226,7 +228,17 @@ impl Fx {
             Some(defs) => FakeShells::with(defs),
             None => FakeShells::new(),
         };
-        let host = TabHost::new(sp.clone(), shells, prefs.clone(), waker, None);
+        let remote = FakeRemote::new();
+        let host = TabHost::new(
+            Arc::new(flare_term::pty::RoutingSpawner {
+                local: sp.clone(),
+                remote: remote.clone(),
+            }),
+            shells,
+            prefs.clone(),
+            waker,
+            None,
+        );
         let clip = Arc::new(MemoryClipboard::new());
         let clock = Rc::new(Cell::new(0u64));
         let mut term = TermPorts::inert();
@@ -296,6 +308,7 @@ impl Fx {
             ctl,
             q,
             sp,
+            remote,
             _dir: dir,
             clock,
             prefs,

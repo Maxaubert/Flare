@@ -37,6 +37,12 @@ pub const FALLBACK_QUIET_MS: u64 = 2000;
 /// renderer what was drawn last sits above empty rows). Unknown tab: empty.
 pub trait Screen {
     fn tail(&self, tab: &str, rows: usize) -> Vec<String>;
+
+    /// Whether another machine says this tab's state (a remote tab whose host answers its status). Its box cannot be
+    /// read here, so a question of it stands until that machine says otherwise (rule 1814).
+    fn host_holds(&self, _tab: &str) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -524,6 +530,14 @@ impl Indicator {
         self.focused && self.active.as_deref() == Some(tab)
     }
 
+    /// The tab's question is its host's to take down (rule 1814). Not once an answer key was pressed here: its read is
+    /// about to take the question down, and the work that follows it is shown.
+    fn host_asks(&self, tab: &str, screen: &dyn Screen) -> bool {
+        self.question.contains(tab)
+            && screen.host_holds(tab)
+            && !self.timers.armed(tab, Slot::AnswerRead(0))
+    }
+
     /// Looking takes a mark down, unless it is HELD (raised while the window was away).
     fn seeing(&self, tab: &str) -> bool {
         self.looked_at(tab) && !self.held.contains(tab)
@@ -708,6 +722,10 @@ impl Indicator {
         }
         // The program's own reports say more than its title.
         if self.status.contains_key(tab) {
+            return;
+        }
+        // The host still asks: a spinner is no answer (rule 1814).
+        if r.state != AgentTitleState::Idle && self.host_asks(tab, screen) {
             return;
         }
         self.why(tab, &format!("title {}", r.state.as_str()));
@@ -957,6 +975,19 @@ impl Indicator {
             }
             return;
         };
+        // The box is on the host's screen: only the host, a failure or an answer key takes its question down.
+        let failed = matches!(&ev, HookEvent::Signal(s) if s.state == HookState::Failed);
+        if !failed
+            && (o.working || o.clear.contains(&AttentionMark::Question))
+            && self.host_asks(tab, screen)
+        {
+            // A spinner comes about once a second: only the hooks are worth a line.
+            if let HookEvent::Signal(s) = &ev {
+                let why = format!("hook {}, the host still asks", s.state.as_str());
+                self.why(tab, &why);
+            }
+            return;
+        }
         self.hooked.insert(
             tab.to_string(),
             HookSession {
@@ -1056,6 +1087,8 @@ impl Indicator {
 
     fn run_action(&mut self, now: u64, tab: &str, action: Action, screen: &dyn Screen) {
         match action {
+            // A screen that is not read here cannot say that the box is gone.
+            Action::ReadQuestion if self.host_asks(tab, screen) => {}
             Action::ReadQuestion => {
                 let asking = self.title_state.get(tab) == Some(&AgentTitleState::Idle)
                     && looks_like_question(&screen.tail(tab, SCREEN_TAIL_ROWS));
@@ -1234,6 +1267,7 @@ mod tests {
     struct FakeScreen {
         rows: HashMap<String, Vec<String>>,
         reads: Cell<usize>,
+        held: HashSet<String>,
     }
 
     impl FakeScreen {
@@ -1246,6 +1280,10 @@ mod tests {
         fn tail(&self, tab: &str, _rows: usize) -> Vec<String> {
             self.reads.set(self.reads.get() + 1);
             self.rows.get(tab).cloned().unwrap_or_default()
+        }
+
+        fn host_holds(&self, tab: &str) -> bool {
+            self.held.contains(tab)
         }
     }
 
@@ -2121,6 +2159,89 @@ mod tests {
         h.scr.set("t1", finished());
         h.hook(30, "t1", HookState::Working);
         assert!(!has(h.ind.question_ids(), "t1"));
+    }
+
+    /// Rule 1814: a remote tab's box is not on this screen, so while its host answers its status the question stands
+    /// under a sibling's hook, a Stop, a spinner and a blank read, however it was raised. The host's word or an answer
+    /// key here takes it down; with no host status ever heard, work does, as before.
+    #[test]
+    fn a_question_the_host_holds_stands_until_the_host_or_a_key_says_otherwise() {
+        let asks = |h: &H| has(h.ind.question_ids(), "r") && !has(h.ind.working_ids(), "r");
+        let mut h = H::fronted();
+        h.scr.held.insert("r".into());
+        h.title(0, "r", "✳ Claude Code");
+        // Raised by a live hook.
+        h.hook(0, "r", HookState::Working);
+        h.hook(10, "r", HookState::Question);
+        h.hook(20, "r", HookState::Working);
+        assert!(asks(&h), "a sibling's hook");
+        h.title(30, "r", "◐ Claude Code");
+        assert!(asks(&h), "a spinner title");
+        h.hook(40, "r", HookState::Done);
+        assert!(asks(&h), "a Stop");
+        h.tick(20_000);
+        assert!(asks(&h), "every timer");
+        h.ind.remote_mark(20_010, "r", RemoteMark::Working, None);
+        assert!(!has(h.ind.question_ids(), "r") && has(h.ind.working_ids(), "r"));
+        // Raised by the host's word: the hooks' own phase is still Working, or a Stop that waits for its title.
+        h.hook(20_020, "r", HookState::Working);
+        h.ind.remote_mark(20_030, "r", RemoteMark::Question, None);
+        h.hook(20_040, "r", HookState::Working);
+        assert!(asks(&h));
+        h.ind.remote_mark(20_050, "r", RemoteMark::Working, None);
+        h.hook(20_060, "r", HookState::Done);
+        h.ind.remote_mark(20_070, "r", RemoteMark::Question, None);
+        h.tick(20_060 + STOP_SETTLE_MS);
+        assert!(asks(&h), "a Stop that settles");
+        assert!(!has(h.ind.done_ids(), "r"));
+        // An answer key here still takes it down, and work shows again.
+        h.ev(
+            30_000,
+            Event::Key {
+                tab: "r".into(),
+                key: "\r".into(),
+            },
+        );
+        h.tick(30_000 + ANSWER_READS_MS[0]);
+        assert!(!has(h.ind.question_ids(), "r"));
+        h.hook(30_300, "r", HookState::Working);
+        assert!(has(h.ind.working_ids(), "r"));
+        // Work that follows the key before its read is the answer's: it shows at once, and stays.
+        h.hook(30_301, "r", HookState::Question);
+        h.ev(
+            30_302,
+            Event::Key {
+                tab: "r".into(),
+                key: "1".into(),
+            },
+        );
+        h.hook(30_303, "r", HookState::Working);
+        assert!(!has(h.ind.question_ids(), "r") && has(h.ind.working_ids(), "r"));
+        h.tick(30_302 + ANSWER_READS_MS[0]);
+        assert!(!has(h.ind.question_ids(), "r") && has(h.ind.working_ids(), "r"));
+        // A failure is the end of the turn on both machines.
+        h.hook(40_000, "r", HookState::Question);
+        h.hook(40_010, "r", HookState::Failed);
+        assert!(!has(h.ind.question_ids(), "r") && has(h.ind.failed_ids(), "r"));
+
+        // Titles only, no hook heard.
+        let mut h = H::fronted();
+        h.scr.held.insert("r".into());
+        h.title(0, "r", "✳ Claude Code");
+        h.title(5, "r", "◐ Claude Code");
+        assert!(has(h.ind.working_ids(), "r"));
+        h.ind.remote_mark(10, "r", RemoteMark::Question, None);
+        h.title(20, "r", "◐ Claude Code");
+        assert!(asks(&h), "a spinner title");
+        h.title(30, "r", "✳ Claude Code");
+        h.tick(30 + QUESTION_READ_MS);
+        assert!(asks(&h), "a blank screen says nothing");
+
+        // A host that never answered its status holds nothing.
+        let mut h = H::fronted();
+        h.hook(0, "r", HookState::Question);
+        h.hook(10, "r", HookState::Working);
+        assert!(!has(h.ind.question_ids(), "r"));
     }
 
     #[test]

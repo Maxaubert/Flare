@@ -4,7 +4,8 @@
 //! for a question (rule 289). So the host says what its own marks say, as words: `remote.status` answers every host
 //! tab with one state word (`working`, `question`, `done`, `failed`, `idle`), the agent, its Claude session and the
 //! words of its question, and its folder ([`host_folder`], rule 1279). The tab's link polls it every second or two
-//! ([`StatusPoll`]) and hands a change to the window, which gives it to the hub (`AgentHub::on_remote_status`) and
+//! ([`StatusPoll`]) and hands a change to the window (and, while the window's question mark is out of step with the
+//! host's word, the same status too, rule 1814), which gives it to the hub (`AgentHub::on_remote_status`) and
 //! takes the folder as the tab's own.
 //!
 //! What the hub makes of it ([`mark_of`]): a question and work are shown as the host says them; a finished turn or
