@@ -1369,7 +1369,7 @@ fn agent_draws(f: &Fx, cwd: &str, agent: &str, stage: &str) {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
         "../flare-term/tests/fixtures/{agent}_box/{stage}.raw"
     ));
-    let raw = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    let raw = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())); // sync-ok: test fixture
     // A clean terminal first: every recording starts with the program's start.
     f.made_with(cwd)[0].feed(b"\x1bc");
     f.made_with(cwd)[0].feed(&raw);
@@ -1462,7 +1462,10 @@ fn compact_all_and_end_all_reach_codex_and_agy() {
             agent_draws(&f, cwd, name, stage);
             // The Enter is due: it follows the recording's own answers as soon as the box reads the word.
             f.pump_until("the Enter", |f| written(f, cwd).ends_with('\r'));
-            // Codex and agy answered: at rest again with an empty box.
+            let all = since(&f, cwd, mark);
+            assert_eq!(all.matches(word).count(), 1, "{name}: typed once");
+            assert_eq!(all.matches('\r').count(), 1, "{name}: one Enter");
+            // A recorded rest screen stands in for the end of a real compact, which was not measured (it needs a login).
             if word == "/compact" {
                 agent_draws(&f, cwd, name, "session-escaped");
             }

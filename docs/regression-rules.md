@@ -9530,10 +9530,11 @@ both words typed in one write read back exactly with the command menu open; `/ex
 shell's prompt came back; `/compact` and Enter ran (Codex started a request, agy had nothing to compact); one Escape stopped a
 turn that was trying to connect, and a draft stayed in the box; with a message queued behind the turn, Codex sent that message at once
 and worked on, so End now leaves such a tab running after 60 s (behind a compact the message went back into the box, a draft
-that keeps the tab). Codex took `/quit` and agy `/quit` as the same command, not used here.
+that keeps the tab). Both also list `/quit` in the command menu; its Enter was not tried and it is not used.
 **NOT MEASURED:** a compact of a real conversation (it needs a login), Escape on a turn that gets an answer or on a
-question, agy's vim NORMAL mode (it shows nothing: stray letters can stay in its box, no Enter follows), and Codex
-without `--no-daemon`. Held by `codex_and_agy_take_the_same_words_as_claude`,
+question, what Codex reports while it asks for approval, agy's
+busy state with no OSC 7501, agy's vim NORMAL mode (it shows nothing: stray letters can stay in its box, no Enter
+follows), and Codex without `--no-daemon`. Held by `codex_and_agy_take_the_same_words_as_claude`,
 `end_now_sends_no_escape_to_a_question_of_codex_or_agy`, `another_agent_in_the_tab_drops_the_job`,
 `an_agent_flare_cannot_read_gets_no_key`, `only_local_claude_tabs_are_listed`, `each_row_touches_only_its_own_tabs`
 (`claude_sessions.rs`), `compact_all_and_end_all_reach_codex_and_agy`, `a_working_codex_or_agy_waits_or_is_stopped_first`,

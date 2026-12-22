@@ -3,7 +3,7 @@
 //! of terminal events and on the timer. The decisions are `crate::claude_sessions`'s; here the facts are read and its
 //! acts are typed.
 
-use flare_agent::kinds::{AgentKind, DetectedAgent};
+use flare_agent::kinds::DetectedAgent;
 use flare_tabs::keymap::ChordId;
 use flare_tabs::tabs::TabKind;
 use flare_term::handle::SessionKey;
@@ -91,11 +91,7 @@ impl AppCtl {
         let armed = self.hub.armed_agent(id).is_some();
         let agent = self.hub.agent_kind(id).filter(|_| here && !claude);
         // Codex or agy: their own reports say work and questions, their measured readers the box (rule 1813).
-        let read = match agent {
-            Some(DetectedAgent::Codex) => Some(AgentKind::Codex),
-            Some(DetectedAgent::Agy) => Some(AgentKind::Agy),
-            _ => None,
-        };
+        let read = agent.and_then(DetectedAgent::resumable);
         // The screen is read for these agents only, and the box only when the agent is not busy (this runs on every
         // drained batch of terminal output while a job waits).
         let working = (claude || read.is_some()) && self.hub.working(id);

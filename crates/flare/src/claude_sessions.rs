@@ -85,9 +85,8 @@ impl TabFacts {
 
     /// "End session" and "Compact session" act here: a local Claude, Codex or Antigravity (rule 1813).
     pub fn can_end(&self) -> bool {
-        self.local
-            && (self.claude
-                || matches!(self.agent, Some(DetectedAgent::Codex | DetectedAgent::Agy)))
+        let read = self.agent.and_then(DetectedAgent::resumable);
+        self.local && (self.claude || read.is_some())
     }
 
     /// A local Claude tab: what the Remote Control rows and `remote.compact` act on.
@@ -329,8 +328,9 @@ fn now_later(now: usize, later: usize) -> String {
 }
 
 /// The Flare mark's menu (rule 1721; Max, 2026-12-18: "make it a normal menu like a right click menu ... more general,
-/// like close all sessions, compact all sessions"; 2026-12-21: "Close all sessions" goes, issue #440): the rows that act on every session, each with its count, greyed
-/// with a reason when nothing applies, then Settings. `queued`: the tabs where a compact already waits. `settings_key`: the Settings chord's label. `rc`: the Remote Control sessions (rule
+/// like close all sessions, compact all sessions"; 2026-12-21: "Close all sessions" goes, issue #440): the rows
+/// that act on every session, each with its count, greyed with a reason when nothing applies, then Settings. `queued`:
+/// the tabs where a compact already waits. `settings_key`: the Settings chord's label. `rc`: the Remote Control sessions (rule
 /// 1520), in strip order, for the "Remote Control" row and its flyout ([`rc_rows`]).
 pub fn mark_rows(
     all: &[TabFacts],
@@ -1071,7 +1071,8 @@ mod tests {
         }
     }
 
-    /// Rules 1380 and 1813: End touches the local Claude, Codex and agy tabs only; Start the polled local shells at their prompt with no agent.
+    /// Rules 1380 and 1813: End touches the local Claude, Codex and agy tabs only; Start the polled local
+    /// shells at their prompt with no agent.
     #[test]
     fn each_row_touches_only_its_own_tabs() {
         let mut remote = claude("remote");
