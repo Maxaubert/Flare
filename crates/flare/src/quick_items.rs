@@ -368,7 +368,7 @@ pub struct Item {
     pub value: String,
     /// The dial's value: "62", "2/5", "71", or the dash.
     pub dial: String,
-    /// The popover's value: "62% · 14:40", "2 of 5", "21 / 64 GB", "↓ 4.2 · ↑ 0.3 MB/s".
+    /// The popover's value: "62% · 14:40 · in 2 h 10 m", "2 of 5", "21 / 64 GB", "↓ 4.2 · ↑ 0.3 MB/s".
     pub detail: String,
     /// 0 to 1, or `None` for no reading (empty ticks).
     pub fraction: Option<f32>,
@@ -572,8 +572,8 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
     }
 }
 
-/// One limit's fraction, card value and popover detail: "62%" and "62% · 14:40"; agy's reads "70% left · 14:40" in
-/// the popover; an amount with no fraction reads "12 left"; no reading reads the dash.
+/// One limit's fraction, card value and popover detail: "62%" and "62% · 14:40 · in 2 h 10 m" (rule 1815); agy's
+/// reads "70% left" first in the popover; an amount with no fraction reads "12 left"; no reading reads the dash.
 fn limit_parts(
     l: &NamedLimit,
     now_unix: i64,
@@ -581,7 +581,13 @@ fn limit_parts(
 ) -> (Option<f32>, String, String) {
     let reset = l
         .resets_at
-        .map(|t| format!(" \u{b7} {}", reset_text(t, now_unix, tz)))
+        .map(|t| {
+            format!(
+                " \u{b7} {} \u{b7} in {}",
+                reset_text(t, now_unix, tz),
+                left_text(t, now_unix)
+            )
+        })
         .unwrap_or_default();
     match (l.used, l.left) {
         (Some(u), _) => {
@@ -1049,6 +1055,12 @@ pub fn reset_text(resets_at: i64, now_unix: i64, tz: &dyn Fn(i64) -> [i32; 7]) -
     }
 }
 
+/// The time left until a reset, rounded up to a whole minute so it never reads "0 m": "2 h 10 m", "3 d 0 h".
+fn left_text(resets_at: i64, now_unix: i64) -> String {
+    let left = resets_at.saturating_sub(now_unix).max(1) as u64;
+    uptime_text(left.div_ceil(60) * 60)
+}
+
 /// Monday 0 to Sunday 6 of a calendar date (days from 1970-01-01, a Thursday).
 fn weekday(y: i32, m: i32, d: i32) -> usize {
     let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
@@ -1171,6 +1183,9 @@ pub fn accessible(items: &[Item], ai: Option<&str>) -> String {
                 "no reading".to_string()
             } else if let Some(p) = i.value.strip_suffix('%') {
                 format!("{p} %")
+            } else if matches!(i.id, "ai.five_hour" | "ai.weekly" | "ai.models") {
+                // An amount-only limit's words ("12 left"), without the popover's countdown (rule 1815).
+                i.value.clone()
             } else {
                 i.detail.clone()
             };
@@ -1422,8 +1437,8 @@ mod tests {
         // NOW is 2026-11-30 00:53:20 UTC, a Monday.
         assert_eq!(utc(NOW * 1000)[..5], [2026, 11, 30, 0, 53]);
         let d = |id: &str| val(id).detail;
-        assert_eq!(d("ai.five_hour"), "62% \u{b7} 03:03");
-        assert_eq!(d("ai.weekly"), "84% \u{b7} Thu 00:53");
+        assert_eq!(d("ai.five_hour"), "62% \u{b7} 03:03 \u{b7} in 2 h 10 m");
+        assert_eq!(d("ai.weekly"), "84% \u{b7} Thu 00:53 \u{b7} in 3 d 0 h");
         assert_eq!(d("ai.agents"), "2 of 5");
         assert_eq!(d("pc.ram"), "21 / 64 GB");
         assert_eq!(d("pc.vram"), "9.3 / 16 GB");
@@ -1468,6 +1483,43 @@ mod tests {
         // No reading yet (the first tick): the dash, like every item.
         f.pc.cpu_temp = None;
         assert_eq!(item(def("pc.cpu_temp").unwrap(), &f, &utc).value, NONE);
+    }
+
+    /// Rule 1815: the popover counts down to a limit's reset in whole minutes, rounded up; no reset time gives no
+    /// countdown, a passed one the dash, and the card's value and accessible name never carry it.
+    #[test]
+    fn a_limits_popover_value_counts_down_to_its_reset() {
+        assert_eq!(left_text(NOW + 30, NOW), "1 m");
+        assert_eq!(left_text(NOW + 60, NOW), "1 m");
+        assert_eq!(left_text(NOW + 61, NOW), "2 m");
+        assert_eq!(left_text(NOW + 59 * 60 + 30, NOW), "1 h 0 m");
+        assert_eq!(left_text(NOW + 86_400 - 1, NOW), "1 d 0 h");
+
+        let five = def("ai.five_hour").unwrap();
+        let mut f = facts();
+        f.now_unix += 60;
+        let i = item(five, &f, &utc);
+        assert_eq!(i.detail, "62% \u{b7} 03:03 \u{b7} in 2 h 9 m");
+        assert_eq!(i.value, "62%", "the card's value stays short");
+        f.usage.limits[0].as_left = true;
+        assert_eq!(
+            item(five, &f, &utc).detail,
+            "38% left \u{b7} 03:03 \u{b7} in 2 h 9 m"
+        );
+        // An amount with no fraction: the card's name says the amount only.
+        f.usage.limits[0].used = None;
+        f.usage.limits[0].left = Some(12.0);
+        let i = item(five, &f, &utc);
+        assert_eq!(i.detail, "12 left \u{b7} 03:03 \u{b7} in 2 h 9 m");
+        assert_eq!(
+            accessible(&[i], None),
+            "Quick view: 5-hour 12 left. Opens the choices."
+        );
+        f.usage = f.usage.live(NOW + 7800);
+        assert_eq!(item(five, &f, &utc).detail, NONE);
+        f = facts();
+        f.usage.limits[0].resets_at = None;
+        assert_eq!(item(five, &f, &utc).detail, "62%");
     }
 
     /// Rule 1417: an item this machine cannot read is left out of the popover and the card, not drawn as a dash.

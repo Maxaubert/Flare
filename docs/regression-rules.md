@@ -9573,3 +9573,17 @@ Held by `a_question_the_host_holds_stands_until_the_host_or_a_key_says_otherwise
 `a_remote_permission_prompt_is_one_question_and_one_notification` (`ui_tests/agent_flows/remote_flows.rs`). That the host
 itself says `question` under a subagent's hook: `remote_status_says_question_while_a_permission_box_is_up` (same file).
 Not held by a test: a real link between two machines. Source: Max, 2026-12-13, issue #393.
+
+## The countdown to a limit's reset (2026-12-22)
+
+1815. **The quick view's popover shows when a limit resets and how long that is from now; the card does not.** The value
+reads "62% · 14:40 · in 2 h 10 m" ("84% · Thu 09:00 · in 3 d 0 h" on another day, "85% left · ..." for agy), in the
+Uptime row's words. The time left is rounded up to a whole minute, so it never reads "0 m", and the quick view's own
+30 s tick moves it: no timer of its own. A limit with no reset time has neither; a passed reset reads the dash (rule
+1402). The card's value and its accessible name never carry the countdown, so the name does not change every minute. In
+the popover's row the name takes its own width and the value the rest; with the old fixed 140 px the countdown was cut.
+Native: `left_text`, `limit_parts` and `accessible` (`quick_items.rs`), `quick_view.slint`. Held by
+`every_item_reads_its_value_and_units`, `a_limits_popover_value_counts_down_to_its_reset` (`quick_items.rs`),
+`a_limit_whose_reset_passed_shows_the_dash`, `the_tick_moves_an_open_popovers_countdown`
+(`appctl/tests/quickview_tests.rs`) and `the_longest_countdown_and_its_name_are_not_cut` (`ui_tests/quick_view.rs`).
+Source: issue #382.

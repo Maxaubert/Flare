@@ -21,6 +21,7 @@ drawn as bars or as half dials. Click the card (or focus it with Tab and press E
   item, Alt+Shift+Up and Alt+Shift+Down move its section.
 - The popover has the same strip of logos under its title. It switches the card's AI too. Left and Right pick
   the AI beside the selected one, on the strip and in the popover.
+- In the popover each limit also shows when it resets and how long that is from now: "62% · 14:40 · in 2 h 10 m".
 
 **Usage** has the same items, in the same order, for every AI, with one set of ticks: a tick you make on one AI's tab
 is the tick on every tab.
