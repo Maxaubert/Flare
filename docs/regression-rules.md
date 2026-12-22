@@ -9559,7 +9559,8 @@ shows at once. With no host status heard (an older host) work takes it down as b
 says the same (`RemoteLive::want_status_again`). The same word with the same question is applied when it is heard a
 second time in a row, about 3 s, since one poll can be older than the mark; a tab back in step starts the count again.
 Only the question mark counts as out of step, never idle or done: an old `idle` must raise no Finished. A changed word
-is applied at once, as before. So one prompt is one question and one notification. All of it is on the viewer: the
+is applied at once, as before. So one prompt is one question and one notification, unless
+a changed word that is older than the question comes in after it: the host's next poll then raises it again. All of it is on the viewer: the
 host needs no new Flare. **The sound half of #393 is open**: Flare has no question chime, only the system notification,
 which is off by default (`notify_ask_on`); what Max hears was not found out. Native:
 `crates/flare-agent/src/indicator.rs` (`Screen::host_holds`, `host_asks`),
@@ -9569,6 +9570,6 @@ Held by `a_question_the_host_holds_stands_until_the_host_or_a_key_says_otherwise
 `a_remote_question_stands_under_live_work_until_the_hosts_word_changes`,
 `a_question_mark_out_of_step_is_put_right_by_the_hosts_second_equal_word` (`agent_hub.rs`),
 `the_hosts_status_of_the_tab_reaches_the_window_on_change_and_wakes_it` (`remote_link_tests.rs`),
-`a_remote_permission_prompt_is_one_question_and_one_notification` and
-`remote_status_says_question_while_a_permission_box_is_up` (`ui_tests/agent_flows/remote_flows.rs`). Not held by a test: a
-real link between two machines. Source: Max, 2026-12-13, issue #393.
+`a_remote_permission_prompt_is_one_question_and_one_notification` (`ui_tests/agent_flows/remote_flows.rs`). That the host
+itself says `question` under a subagent's hook: `remote_status_says_question_while_a_permission_box_is_up` (same file).
+Not held by a test: a real link between two machines. Source: Max, 2026-12-13, issue #393.
