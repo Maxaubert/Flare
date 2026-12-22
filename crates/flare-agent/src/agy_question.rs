@@ -34,14 +34,17 @@ static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^─{20,}$").expect
 /// An option's first row, the cursor on it or not. The rows it wraps onto start at the edge.
 static OPTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[> ] ([0-9]+)\. ").expect("OPTION"));
-/// The last option of every form, which agy adds.
+/// The last option of every form, which agy adds. Once an own answer was given it shows a tick and those words instead,
+/// cut short, which a narrow tab wraps.
 static WRITE_IN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[> ] ([0-9]+)\. Write-in\.\.\.$").expect("WRITE_IN"));
+    LazyLock::new(|| Regex::new(r"^[> ] [0-9]+\. (?:Write-in\.\.\.$|✓ )").expect("WRITE_IN"));
 /// The hint's opening: a narrow tab cuts off the rest. The second is the page where an own answer is typed.
 static HINT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^  (?:↑/↓ Navigate|enter Submit)\b").expect("HINT"));
 /// Over the field for an own answer, which stands between the options and the hint.
 const OWN_ANSWER: &str = "  Your answer:";
+/// The opening of the hint on that page.
+const OWN_HINT: &str = "  enter Submit";
 /// The most rows of a status line under the hint. The person's own `statusLine` command may print any words there, over
 /// more than one row (two were recorded).
 const STATUS_ROWS: usize = 4;
@@ -60,28 +63,31 @@ pub fn extract_agy_question(rows: &[String]) -> Option<ShownQuestion> {
     {
         return None;
     }
-    let write_in = rows[..hint].iter().rposition(|r| WRITE_IN.is_match(r))?;
-    if rows[write_in + 1..hint]
-        .iter()
-        .find(|r| !r.trim().is_empty())
-        .is_some_and(|r| r != OWN_ANSWER)
-    {
-        return None;
-    }
-    // Up over the options, each number one less than the one under it, to the first.
-    let mut first = write_in;
-    let mut number: usize = WRITE_IN.captures(&rows[write_in])?[1].parse().ok()?;
-    while number > 1 {
-        first = first.checked_sub(1)?;
-        if rows[first].trim().is_empty() {
+    let end = if rows[hint].starts_with(OWN_HINT) {
+        rows[..hint].iter().rposition(|r| r == OWN_ANSWER)?
+    } else {
+        hint
+    };
+    // Up over the options, the write-in first, each number one less than the one under it, to 1.
+    let mut first = rows[..end].iter().rposition(|r| !r.trim().is_empty())?;
+    let mut under: Option<usize> = None;
+    loop {
+        let row = &rows[first];
+        if row.trim().is_empty() {
             return None;
         }
-        if let Some(c) = OPTION.captures(&rows[first]) {
-            number -= 1;
-            if c[1].parse() != Ok(number) {
+        if let Some(c) = OPTION.captures(row) {
+            let number: usize = c[1].parse().ok()?;
+            let fits = under.map_or_else(|| WRITE_IN.is_match(row), |u| number == u - 1);
+            if !fits {
                 return None;
             }
+            if number <= 1 {
+                break;
+            }
+            under = Some(number);
         }
+        first = first.checked_sub(1)?;
     }
     let header = rows[..first].iter().rposition(|r| HEADER.is_match(r))?;
     let titled = header >= 3

@@ -48,6 +48,11 @@ fn every_recorded_page_of_agys_form_reads_its_whole_question() {
         ("question-2-cols50", 50, SERVICE),
         ("question-2-own-cols50", 50, SERVICE),
         ("question-2-cols30", 30, SERVICE),
+        // An own answer was given: its words stand in the place of "Write-in...", wrapped at 30 columns.
+        ("question-2-own-back", 120, SERVICE),
+        ("question-2-own-again", 120, SERVICE),
+        ("question-2-own-back-cols30", 30, SERVICE),
+        ("question-2-own-again-cols30", 30, SERVICE),
         ("question-list", 120, list),
         ("question-status-line", 120, "Pick a colour?"),
     ] {

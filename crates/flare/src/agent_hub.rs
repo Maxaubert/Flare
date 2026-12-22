@@ -2984,7 +2984,7 @@ mod tests {
         r.hub.queue_poll_answer("a", true, Some(DetectedAgent::Agy));
         r.hub.drain_poll();
         let token = r.host.borrow().manager().tab_token("a").expect("a token");
-        for page in ["1", "2", "2-own", "1-back", "3-ticked"] {
+        for page in ["1", "2", "2-own", "1-back", "2-own-back", "3-ticked"] {
             r.print("a", &agy_page(page));
             assert!(
                 r.hub.next_due().is_some_and(|d| d <= r.clock.get() + 150),
@@ -3001,6 +3001,7 @@ mod tests {
             "Pick a colour?",
             service,
             "Pick a colour?",
+            service,
             "Which days work for you?",
         ]
         .iter()
@@ -3017,13 +3018,13 @@ mod tests {
         assert_eq!(r.hub.question_text("a"), None);
         let given = r.hub.pending_question("a").expect("a question").to_string();
         assert!(!given.contains("Which days"), "{given}");
-        assert_eq!(r.posts.lock().unwrap().len(), 4, "no second post");
+        assert_eq!(r.posts.lock().unwrap().len(), 5, "no second post");
         // The same question asked again after the form went is a new one.
         r.print("a", &agy_page("done"));
         r.advance(150);
         r.print("a", &agy_page("3-ticked"));
         r.advance(150);
-        assert_eq!(r.posts.lock().unwrap().len(), 5);
+        assert_eq!(r.posts.lock().unwrap().len(), 6);
         // The tab closed: nothing waits for it.
         r.print("a", &agy_page("1"));
         r.hub.on_closed("a");
@@ -3068,6 +3069,16 @@ mod tests {
         r.print("h", &agy_page("1"));
         r.advance(150);
         assert!(r.posts.lock().unwrap().is_empty(), "a hidden session");
+        // A remote tab's screen is the host's: it is not read here, whatever kind it is known as.
+        r.open("r", None);
+        r.hub.queue_poll_answer("r", true, Some(DetectedAgent::Agy));
+        r.hub.drain_poll();
+        assert!(r.hub.is_agy("r"));
+        r.hub.on_remote_tab("r");
+        assert!(r.hub.is_agy("r"));
+        r.print("r", &agy_page("1"));
+        r.advance(150);
+        assert!(r.posts.lock().unwrap().is_empty(), "a remote tab");
     }
 
     #[test]
