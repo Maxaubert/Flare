@@ -127,10 +127,12 @@ pub fn start_targets(tabs: &[TabFacts]) -> Vec<String> {
 }
 
 /// What the prompt box of Codex or agy holds, for [`TabFacts::prompt_box`] (rule 1813). A shell prompt keeps its `!`, so an
-/// empty one is not an empty box: "/exit" typed there would go to a shell.
+/// empty one is not an empty box: "/exit" typed there would go to a shell. Nor is a box with rows out of sight, whatever its
+/// rows on the screen hold: the Enter would send the rest too.
 pub fn box_text(kind: AgentKind, screen: &BoxScreen) -> Option<String> {
     match read_prompt(agent_prompt(kind), screen) {
         Ok(t) if t.shell => Some(format!("!{}", t.text())),
+        Ok(t) if t.scrolled() => Some(format!("\u{2026}{}", t.text())),
         Ok(t) => Some(t.text()),
         Err(_) if kind == AgentKind::Agy && agy_note(screen) => Some(String::new()),
         Err(_) => None,
@@ -1031,6 +1033,7 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flare_term::prompt_keys::BoxLine;
 
     const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
 
@@ -2112,6 +2115,45 @@ mod tests {
             w.end(&mut Runner::default(), true, 0),
             [press("c", Press::Interrupt)]
         );
+    }
+
+    /// Rule 1813: a box with rows out of sight is a draft, also when the one row on the screen is empty or holds the word;
+    /// and agy's note counts in its box only, not as a message above a picker.
+    #[test]
+    fn rows_out_of_sight_are_a_draft_and_agys_note_counts_in_its_box_only() {
+        let rule = "\u{2500}".repeat(40);
+        let screen = |rows: &[&str], cursor| BoxScreen {
+            lines: rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let mut l = BoxLine::text(i, &format!("{r:<40}"));
+                    // agy writes its count of rows in grey.
+                    if r.contains(" more line") {
+                        l.cells.iter_mut().skip(2).for_each(|c| c.ghost = true);
+                    }
+                    l
+                })
+                .collect(),
+            cols: 40,
+            cursor,
+        };
+        for (word, col) in [("", 2), ("/exit", 7)] {
+            let row = format!("  {word}");
+            let s = screen(
+                &[&rule, "> \u{2191} 5 more lines", &row, &rule],
+                Some((2, col)),
+            );
+            let t = read_prompt(agent_prompt(AgentKind::Agy), &s).expect("a box");
+            assert_eq!((t.text().as_str(), t.hidden), (word, (5, 0)));
+            let read = box_text(AgentKind::Agy, &s).expect("a box");
+            assert!(!read.is_empty() && read != word, "{read:?}");
+        }
+        let note = "> Nothing to compact yet.";
+        let boxed = screen(&[&rule, note, &rule], None);
+        assert_eq!(box_text(AgentKind::Agy, &boxed), Some(String::new()));
+        let sent = screen(&[&rule, note, "", "Select a model", &rule], None);
+        assert_eq!(box_text(AgentKind::Agy, &sent), None);
     }
 
     /// Rule 1813: a job is for the agent it was picked for: another one started in the tab meanwhile gets no key, nor the

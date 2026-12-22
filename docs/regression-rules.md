@@ -6209,9 +6209,9 @@ puts what acts on all sessions in the Flare mark's menu and a tab's own actions 
 Every screen string is MEASURED (plan step 0, Claude Code 2.1.345, fixture
 `crates/flare-agent/tests/fixtures/remote_control_screens.json`), but for what rule 1812 lists.
 
-1520. **The "Remote Control" row and its flyout.** The Flare mark's menu (rule 1721) has "Remote Control" after "Close all
-sessions", with the hint "N of M" (N on, M listed); with no Claude session it is greyed with "None running" and has no
-flyout. Its flyout: "All sessions", then one row per local Claude tab of this window (the tabs "End all sessions" counts,
+1520. **The "Remote Control" row and its flyout.** The Flare mark's menu (rule 1721) has "Remote Control" after "Start
+sessions in all tabs", with the hint "N of M" (N on, M listed); with no Claude session it is greyed with "None running" and has no
+flyout. Its flyout: "All sessions", then one row per local Claude tab of this window (no Codex or agy, rule 1813;
 in strip order, labelled as the strip labels them). A local Claude tab's "Manage session" flyout (rule 1720) ends in one
 tick, "Remote Control", for that tab only; its label never becomes the tab's title. Other tabs have no such row.
 Each row has a tick box in the icon slot and a word only for progress or trouble ("Turning on", "Turning off", "Waits
@@ -9517,14 +9517,14 @@ act on every local Claude, Codex and agy tab (`TabFacts::can_end`) and their cou
 words, `/exit` and `/compact`, under rules 1381 and 1722: only at rest, only into a box read empty, the Enter only once the
 box reads exactly the word. For Codex and agy, rest and questions come from the hub (their OSC 7501 reports, else their
 title or output) and the box from `read_prompt` with their row (rule 1235). A shell prompt (`!`) is never empty, even with
-nothing after it: `/exit` there would go to a shell. A picker, a menu with the arrows or Codex's vim NORMAL mode is no
-box. agy's "Nothing to compact yet." with the caret hidden is an empty box, and a key replaces it (`agy_note`). A job
+nothing after it: `/exit` there would go to a shell. Nor is a box with rows out of sight: the Enter would send them. A picker, a menu with the arrows or Codex's vim NORMAL mode is no
+box. agy's "Nothing to compact yet." with the caret hidden, between the box's two rules, is an empty box, and a key replaces it (`agy_note`). A job
 is for the agent it was picked for: another agent in the tab drops it. Dictation sees a tab Flare types in as asking, for
 Codex and agy too. The Remote Control rows, `remote.compact` and the account moves stay Claude's. "Start session" still
 starts Claude. **Any other agent, Gemini too, stays greyed with "Not for this agent"**: Gemini is not on this PC, so its box,
 busy state and words were not measured.
 Escape: "End now" sends one to a Codex or agy at work, none to a question of theirs, which is left running if it is not
-answered in 60 s. (Rule 1235's "never Escape" is about the prompt keys, at rest.)
+answered in 60 s. (Rule 1235's "never Enter or Escape" is about the prompt keys.)
 Measured on 2026-12-22 on Codex 0.177.4 and agy 1.6.1 (`agent_session.script`: own home, stand-in key, closed port, 120x40):
 both words typed in one write read back exactly with the command menu open; `/exit` and Enter ended each program and the
 shell's prompt came back; `/compact` and Enter ran (Codex started a request, agy had nothing to compact); one Escape stopped a
@@ -9535,6 +9535,7 @@ that keeps the tab). Both also list `/quit` in the command menu; its Enter was n
 question, what Codex reports while it asks for approval, agy's
 busy state with no OSC 7501, agy's vim NORMAL mode (it shows nothing: stray letters can stay in its box, no Enter
 follows), and Codex without `--no-daemon`. Held by `codex_and_agy_take_the_same_words_as_claude`,
+`rows_out_of_sight_are_a_draft_and_agys_note_counts_in_its_box_only`,
 `end_now_sends_no_escape_to_a_question_of_codex_or_agy`, `another_agent_in_the_tab_drops_the_job`,
 `an_agent_flare_cannot_read_gets_no_key`, `only_local_claude_tabs_are_listed`, `each_row_touches_only_its_own_tabs`
 (`claude_sessions.rs`), `compact_all_and_end_all_reach_codex_and_agy`, `a_working_codex_or_agy_waits_or_is_stopped_first`,
