@@ -6159,8 +6159,8 @@ the same key. No entitlement is needed: Flare is hardened, not sandboxed. Held b
 
 ## Claude sessions in all tabs (2026-11-28)
 
-1380. **The session rows act only on tabs they can act on.** End and Compact act where Claude Code (not Codex or agy)
-runs, Start where the shell waits at its prompt with no agent. There is no restart row (Max, 2026-11-28). A tab counts
+1380. **The session rows act only on tabs they can act on.** End and Compact act where Claude Code, Codex or
+Antigravity runs (rule 1813; before 2026-12-22 Claude only), Start where the shell waits at its prompt with no agent. There is no restart row (Max, 2026-11-28). A tab counts
 only as a local shell tab of this window with a live shell (never a remote or hidden one). Amended 2026-12-13 (rule 1581): "Compact session" is the one row a remote Claude tab
 can use, and only through its host (`remote.compact`); a hidden session is compacted only by that request, never by an
 End or a Start. Start needs the poll to have
@@ -6194,7 +6194,7 @@ the line is not made for. Held by `the_typed_start_line_resumes_a_known_session_
 
 1382. **A busy Claude asks once before an End: Cancel, Wait (the default), End now.** "N sessions are working". Cancel does nothing,
 the idle tabs included. Wait ends each busy tab as soon as it is idle, with no time limit. End now sends Escape once
-to each busy tab, looks again after 800 ms, and gives a tab 60 s to come to rest, then leaves it running. The dialog's
+to each busy tab, looks again after 800 ms, and gives a tab 60 s to come to rest, then leaves it running. (Codex and agy: no Escape to a question, rule 1813.) The dialog's
 third button exists only for this question; downloads and app-link questions wait behind it. Held by
 `wait_ends_each_busy_claude_when_it_next_goes_idle`, `end_now_interrupts_first_and_gives_up_on_a_turn_that_never_rests`,
 `a_busy_claude_asks_and_cancel_does_nothing`, `wait_ends_the_busy_claude_once_it_rests`,
@@ -6209,9 +6209,9 @@ puts what acts on all sessions in the Flare mark's menu and a tab's own actions 
 Every screen string is MEASURED (plan step 0, Claude Code 2.1.345, fixture
 `crates/flare-agent/tests/fixtures/remote_control_screens.json`), but for what rule 1812 lists.
 
-1520. **The "Remote Control" row and its flyout.** The Flare mark's menu (rule 1721) has "Remote Control" after "Close all
-sessions", with the hint "N of M" (N on, M listed); with no Claude session it is greyed with "None running" and has no
-flyout. Its flyout: "All sessions", then one row per local Claude tab of this window (the tabs "End all sessions" counts,
+1520. **The "Remote Control" row and its flyout.** The Flare mark's menu (rule 1721) has "Remote Control" after "Start
+sessions in all tabs", with the hint "N of M" (N on, M listed); with no Claude session it is greyed with "None running" and has no
+flyout. Its flyout: "All sessions", then one row per local Claude tab of this window (no Codex or agy, rule 1813;
 in strip order, labelled as the strip labels them). A local Claude tab's "Manage session" flyout (rule 1720) ends in one
 tick, "Remote Control", for that tab only; its label never becomes the tab's title. Other tabs have no such row.
 Each row has a tick box in the icon slot and a word only for progress or trouble ("Turning on", "Turning off", "Waits
@@ -8727,13 +8727,13 @@ Max, 2026-12-17 and 2026-12-18; mockups `docs/mockups/2026-12-17-session-menus/`
 1720. **A tab's menu has one "Manage session" row, a flyout, and nothing about all sessions.** After the tab's own
 rows (Close tab and Copy folder path stay first) comes "Manage session" with a flyout: "Compact session" and "End
 session" always, greyed with a short reason where they do nothing ("No session" for a plain shell, "Remote tab",
-"Not for Codex", "Not for Antigravity", "Not for this agent"), and "Start session" for a local shell with no agent
+"Not for this agent" for one that is not Claude, Codex or Antigravity, rule 1813), and "Start session" for a local shell with no agent
 (greyed with "Not ready yet" before the poll looked, "Shell is busy" without a fresh prompt report, "Not for this shell"
 where no start line is made), and for a local Claude tab its Remote Control tick (rule 1520). While Claude works, Compact's hint is "After this turn" and End's "Asks
 first"; while a
 compact waits the row reads "Cancel queued compact" and takes it back. A tab that is no shell tab (Settings) has no
 such row. No row or hint says "Claude". Held by `the_tab_rows_follow_the_tabs_state`,
-`the_rows_follow_the_tabs_and_show_their_counts` and `a_codex_tab_is_greyed_and_left_alone`. Source: Max, 2026-12-17
+`the_rows_follow_the_tabs_and_show_their_counts` and `compact_all_and_end_all_reach_codex_and_agy`. Source: Max, 2026-12-17
 ("on each tab have one item in the right click menu called manage session") and 2026-12-18 ("don't focus on Claude
 specifically").
 
@@ -8745,13 +8745,11 @@ lands on the menu's scrim and closes it. It is icon-only, so it has a tooltip, "
 title buttons (a focus ring), Space or Enter opens the menu, and screen readers see a button named "Flare menu". A
 double-click on the mark itself opens and closes the menu (in the sidebar's bar the rest of the bar still maximises). Its rows, each with its count as the hint, greyed with a reason when nothing
 applies: "Compact all sessions" ("N", "N now, M later", "M later"; "None running"), "End all sessions" ("None
-running"), "Start sessions in all tabs" ("No idle shell"), "Close all sessions" (the tabs of the strip; "No tabs"),
+running"), "Start sessions in all tabs" ("No idle shell"),
 "Remote Control" with its flyout (rule 1520; "None running"),
 then, in its own group, "Settings" with its shortcut (opens Settings or brings it to the front, never closes it).
-"Close all sessions" closes every tab of the strip (hidden sessions are left) and the window stays; when an agent works
-in one it asks first, the window's close question worded "Stop the agent and close all tabs?" with "Close all tabs";
-Cancel closes none. Held by `the_mark_rows_show_counts_and_grey_with_a_reason`,
-`a_click_on_the_mark_opens_its_menu_and_a_drag_does_not`, `close_all_closes_every_tab_and_asks_when_one_works`,
+There is no row that closes tabs: "Close all sessions" was removed on 2026-12-22 (Max, 2026-12-21, issue #440). Held by `the_mark_rows_show_counts_and_grey_with_a_reason`,
+`a_click_on_the_mark_opens_its_menu_and_a_drag_does_not`,
 `the_settings_row_opens_settings`, `nothing_to_act_on_greys_the_rows`, `the_mark_has_a_tooltip` and
 `both_menus_are_drawn_where_they_belong`.
 Source: Max, 2026-12-18.
@@ -8763,11 +8761,11 @@ queued, with no time limit, and fires on the first step that finds the box empty
 until the box has been empty for 1.5 s (`DRAFT_SETTLE_MS`), so a box the person just cleared to type again is not typed
 into at once. It is never refused and never interrupts. A second pick adds nothing; an End picked meanwhile replaces a
 compact not yet typed; a compact never joins an End under way. It is dropped when its tab closes, its agent leaves, or the person picks "Cancel
-queued compact"; once typed it goes on. Codex, agy, Gemini and remote tabs get none. Held by
+queued compact"; once typed it goes on. Codex and agy get one too (rule 1813); Gemini and remote tabs get none. Held by
 `an_idle_claude_compacts_at_once_and_the_enter_waits_for_the_echo`,
 `a_busy_claudes_compact_waits_for_the_turn_and_fires_once`,
 `a_queued_compact_is_dropped_with_its_tab_or_agent_or_on_cancel`, `end_takes_the_place_of_a_queued_compact`,
-`only_a_local_claude_compacts`, `compact_types_the_word_then_the_enter`,
+`an_agent_flare_cannot_read_gets_no_key`, `compact_types_the_word_then_the_enter`,
 `a_busy_compact_waits_for_the_turn_and_fires_once`, `a_compact_held_by_a_draft_waits_for_the_box_to_settle`,
 `a_queued_compact_is_cancelled_or_goes_with_its_tab` and
 `the_session_keys_write_only_their_fixed_words`. Source: Max, 2026-12-17 (mockup variant 7, "Queue after the turn").
@@ -8779,8 +8777,8 @@ it: one that would wait is taken back and answered `busy`. Compact outcomes stay
 (`Runner::take_compacts_done`), apart from the ends the account moves read.
 
 1723. **macOS has a Sessions menu in the menu bar.** The mark is hidden behind the traffic lights there, so the bar has
-"Sessions" between View and Window: "Compact All Sessions", "End All Sessions", "Start Sessions in All Tabs", then
-"Close All Sessions", each the mark's own pick (`mac_menu::session_pick`), no key. Their tags come after every older
+"Sessions" between View and Window: "Compact All Sessions", "End All Sessions" and "Start Sessions in All Tabs"
+("Close All Sessions" went with the mark's row, issue #440), each the mark's own pick (`mac_menu::session_pick`), no key. Their tags come after every older
 item's, so no tag moves. Settings stays in the Flare menu. The bar has no Remote Control item: on a Mac each tab's own
 tick (rule 1520) is the way. Held by `the_sessions_menu_runs_the_marks_picks` and
 `the_bar_has_the_mac_menus_in_order`. Not checked on a Mac yet: `window.rs`'s `run_menu_cmd` is built on macOS only.
@@ -9513,3 +9511,35 @@ status panel up. Held by `an_unread_state_that_is_off_connects`,
 `a_claude_with_no_session_keeps_its_reading_until_the_shell_is_back`,
 `a_narrow_tab_gets_no_key` (`remote_control_tests.rs`), `the_result_row_counts_only_right_under_its_echo` (`flare-agent`) and
 `the_session_keys_write_only_their_fixed_words` (`flare-term`). Source: Max, 2026-12-21, issue #439.
+
+1813. **End and Compact reach Codex and Antigravity too, through their measured prompt readers.** (Issue #440.) The rows
+act on every local Claude, Codex and agy tab (`TabFacts::can_end`) and their counts cover all three. All three get the same
+words, `/exit` and `/compact`, under rules 1381 and 1722: only at rest, only into a box read empty, the Enter only once the
+box reads exactly the word. For Codex and agy, rest and questions come from the hub (their OSC 7501 reports, else their
+title or output) and the box from `read_prompt` with their row (rule 1235). A shell prompt (`!`) is never empty, even with
+nothing after it: `/exit` there would go to a shell. Nor is a box with rows out of sight: the Enter would send them. A picker, a menu with the arrows or Codex's vim NORMAL mode is no
+box. agy's "Nothing to compact yet." with the caret hidden, between the box's two rules, is an empty box, and a key replaces it (`agy_note`). A job
+is for the agent it was picked for: another agent in the tab drops it. Dictation sees a tab Flare types in as asking, for
+Codex and agy too. The Remote Control rows, `remote.compact` and the account moves stay Claude's. "Start session" still
+starts Claude. **Any other agent, Gemini too, stays greyed with "Not for this agent"**: Gemini is not on this PC, so its box,
+busy state and words were not measured.
+Escape: "End now" sends one to a Codex or agy at work, none to a question of theirs, which is left running if it is not
+answered in 60 s. (Rule 1235's "never Enter or Escape" is about the prompt keys.)
+Measured on 2026-12-22 on Codex 0.177.4 and agy 1.6.1 (`agent_session.script`: own home, stand-in key, closed port, 120x40):
+both words typed in one write read back exactly with the command menu open; `/exit` and Enter ended each program and the
+shell's prompt came back; `/compact` and Enter ran (Codex started a request, agy had nothing to compact); one Escape stopped a
+turn that was trying to connect, and a draft stayed in the box; with a message queued behind the turn, Codex sent that message at once
+and worked on, so End now leaves such a tab running after 60 s (behind a compact the message went back into the box, a draft
+that keeps the tab). Both also list `/quit` in the command menu; its Enter was not tried and it is not used.
+**NOT MEASURED:** a compact of a real conversation (it needs a login), Escape on a turn that gets an answer or on a
+question, what Codex reports while it asks for approval, agy's
+busy state with no OSC 7501, agy's vim NORMAL mode (it shows nothing: stray letters can stay in its box, no Enter
+follows), and Codex without `--no-daemon`. Held by `codex_and_agy_take_the_same_words_as_claude`,
+`rows_out_of_sight_are_a_draft_and_agys_note_counts_in_its_box_only`,
+`end_now_sends_no_escape_to_a_question_of_codex_or_agy`, `another_agent_in_the_tab_drops_the_job`,
+`an_agent_flare_cannot_read_gets_no_key`, `only_local_claude_tabs_are_listed`, `each_row_touches_only_its_own_tabs`
+(`claude_sessions.rs`), `compact_all_and_end_all_reach_codex_and_agy`, `a_working_codex_or_agy_waits_or_is_stopped_first`,
+`a_shell_prompt_a_draft_or_a_picker_of_codex_or_agy_gets_nothing`, `agys_note_after_a_compact_is_an_empty_box`,
+`an_account_switch_leaves_codex_and_agy_alone`, `dictation_waits_while_flare_types_into_codex`
+(`claude_sessions_tests.rs`) and `the_session_rows_words_read_exactly_and_the_box_is_empty_after` (`agent_box.rs`). Source: Max,
+2026-12-21, issue #440.

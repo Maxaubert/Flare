@@ -1,0 +1,37 @@
+-- The stages of the session rows (rule 1813): record_the_session_fixtures_of_codex and _agy in agent_record.rs, at 120
+-- columns. The words Flare types, each in one write; what Enter on /compact leaves; Escape while a turn runs (the
+-- message goes to the closed port and is tried again); and with a message queued behind Codex's turn, which Escape sends
+-- at once, so Codex works on. First an empty shell prompt: a `!` alone.
+type !
+save session-shell
+keys ^?
+sleep 500
+keys /exit
+save session-exit
+press ClearPrompt
+keys /compact
+save session-compact
+keys ^M
+sleep 2500
+save session-compact-sent
+@codex keys ^[
+@codex sleep 1500
+type hello there
+sleep 500
+keys ^M
+sleep 2500
+snap session-working
+keys ^[
+sleep 1500
+save session-escaped
+@codex type hello again
+@codex sleep 500
+@codex keys ^M
+@codex sleep 2500
+@codex type queued words
+@codex sleep 500
+@codex keys ^M
+@codex sleep 700
+@codex keys ^[
+@codex sleep 1500
+@codex save session-queue-escaped

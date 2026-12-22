@@ -4,16 +4,17 @@
 //! busy agents, and the runner that ends, compacts and starts sessions tab by tab.
 //!
 //! Pure: the window hands in each tab's facts and the time, and carries out the acts the runner returns (keys typed
-//! through `TermHandle::session_key`). Nothing here closes a tab or touches a shell's process ("Close all sessions" is
-//! the window's own close path).
+//! through `TermHandle::session_key`). Nothing here closes a tab or touches a shell's process.
 //!
-//! Which agents the rows drive: Claude Code only, for now. Ending and compacting type a fixed word into the agent's
-//! prompt box and press Enter only once the box shows exactly that word (rule 1381); Flare reads Claude's box and its
-//! busy state, not yet those of Codex, Antigravity or Gemini, so their rows are greyed with "Not for Codex" and the like.
+//! Which agents the rows drive: Claude Code, Codex and Antigravity (rule 1813). Ending and compacting type a fixed word
+//! into the agent's prompt box and press Enter only once the box shows exactly that word (rule 1381); all three take
+//! `/exit` and `/compact`. Any other agent (Gemini too) has no box Flare can read, so its rows are greyed with "Not for
+//! this agent".
 
 use std::collections::BTreeMap;
 
-use flare_agent::kinds::DetectedAgent;
+use flare_agent::kinds::{AgentKind, DetectedAgent};
+use flare_term::prompt_keys::{BoxScreen, agent_prompt, agy_note, read_prompt};
 
 use crate::menus_ui::MenuRowData;
 use crate::remote_control::{Check, RowView, Tone, all_target, all_view};
@@ -31,13 +32,13 @@ pub struct TabFacts {
     pub claude: bool,
     /// Another agent (Codex, agy, one not known), or an agent armed by its title before the poll said which.
     pub other_agent: bool,
-    /// The other agent's kind, when the poll named it (the greyed rows' reason names it).
+    /// The other agent's kind, when the poll named it.
     pub agent: Option<DetectedAgent>,
     /// A shell tab at all, local or remote (not Settings): it gets the "Manage session" row (rule 1720).
     pub shell_tab: bool,
     /// A remote tab: its rows are greyed with "Remote tab".
     pub remote: bool,
-    /// Claude works, or a question is up (an Enter there would answer it).
+    /// The agent works, or a question is up (an Enter there would answer it).
     pub busy: bool,
     /// Of `busy`: a question is up (the log tells the two apart, rule 1584).
     pub question: bool,
@@ -46,8 +47,9 @@ pub struct TabFacts {
     pub held: bool,
     /// A Remote Control job waits or types here: an End, a Compact and an account move wait for it (rule 1799).
     pub rc_job: bool,
-    /// The text in Claude's prompt box (`flare_agent::question::prompt_text`): None when no box is on the screen (a
-    /// picker, a menu, the transcript view, an editor: "/exit" is typed only into an empty box). Read for Claude only.
+    /// The text in the agent's prompt box (Claude's `flare_agent::question::prompt_text`, Codex's and agy's [`box_text`]):
+    /// None when no box is on the screen (a picker, a menu, the transcript view, an editor: "/exit" is typed only into an
+    /// empty box) or the agent is not one Flare reads.
     pub prompt_box: Option<String>,
     /// Claude shows its "This session belongs to another account" dialog (`n to exit`), with no prompt box.
     pub account_dialog: bool,
@@ -81,9 +83,21 @@ impl TabFacts {
             .is_some_and(|s| flare_shells::resume::typed_start_line_prior(s, None, None).is_some())
     }
 
-    /// "End session" and "Compact session" act here.
+    /// "End session" and "Compact session" act here: a local Claude, Codex or Antigravity (rule 1813).
     pub fn can_end(&self) -> bool {
+        let read = self.agent.and_then(DetectedAgent::resumable);
+        self.local && (self.claude || read.is_some())
+    }
+
+    /// A local Claude tab: what the Remote Control rows and `remote.compact` act on.
+    pub fn claude_here(&self) -> bool {
         self.local && self.claude
+    }
+
+    /// "End now" may press Escape here (rule 1382). In Codex and agy it is measured to stop a turn at work, not what it
+    /// does to a question of theirs: that one gets no key.
+    fn interruptible(&self) -> bool {
+        self.busy && (self.claude || !self.question)
     }
 
     /// "Start session" acts here: a polled local shell at its prompt, no agent of any kind, a shell the line is made for.
@@ -102,14 +116,27 @@ pub fn end_targets(tabs: &[TabFacts]) -> Vec<String> {
     ids(tabs, TabFacts::can_end)
 }
 
-/// The sessions the "Remote Control" flyout lists (rule 1520): the local Claude tabs, as "End all" counts them.
+/// The sessions the "Remote Control" flyout lists (rule 1520): the local Claude tabs.
 pub fn rc_listed(tabs: &[TabFacts]) -> Vec<String> {
-    end_targets(tabs)
+    ids(tabs, TabFacts::claude_here)
 }
 
 /// The tabs "Start sessions in all tabs" touches.
 pub fn start_targets(tabs: &[TabFacts]) -> Vec<String> {
     ids(tabs, TabFacts::can_start_here)
+}
+
+/// What the prompt box of Codex or agy holds, for [`TabFacts::prompt_box`] (rule 1813). A shell prompt keeps its `!`, so an
+/// empty one is not an empty box: "/exit" typed there would go to a shell. Nor is a box with rows out of sight, whatever its
+/// rows on the screen hold: the Enter would send the rest too.
+pub fn box_text(kind: AgentKind, screen: &BoxScreen) -> Option<String> {
+    match read_prompt(agent_prompt(kind), screen) {
+        Ok(t) if t.shell => Some(format!("!{}", t.text())),
+        Ok(t) if t.scrolled() => Some(format!("\u{2026}{}", t.text())),
+        Ok(t) => Some(t.text()),
+        Err(_) if kind == AgentKind::Agy && agy_note(screen) => Some(String::new()),
+        Err(_) => None,
+    }
 }
 
 fn ids(tabs: &[TabFacts], keep: fn(&TabFacts) -> bool) -> Vec<String> {
@@ -138,14 +165,13 @@ pub enum Pick {
     CompactAll,
     EndAll,
     StartAll,
-    CloseAll,
     Settings,
 }
 
 /// The mark a session row's path starts with: a NUL first, so no folder or plugin action reads as one.
 pub const ROW: &str = "\u{0}session:";
 
-const PICKS: [Pick; 9] = [
+const PICKS: [Pick; 8] = [
     Pick::CompactTab,
     Pick::CancelCompact,
     Pick::EndTab,
@@ -153,7 +179,6 @@ const PICKS: [Pick; 9] = [
     Pick::CompactAll,
     Pick::EndAll,
     Pick::StartAll,
-    Pick::CloseAll,
     Pick::Settings,
 ];
 
@@ -167,7 +192,6 @@ impl Pick {
             Pick::CompactAll => "compact-all",
             Pick::EndAll => "end-all",
             Pick::StartAll => "start-all",
-            Pick::CloseAll => "close-all",
             Pick::Settings => "settings",
         }
     }
@@ -202,21 +226,12 @@ pub const NO_START_LINE: &str = "Not for this shell";
 pub const COMPACT_ALL: &str = "Compact all sessions";
 pub const END_ALL: &str = "End all sessions";
 pub const START_ALL: &str = "Start sessions in all tabs";
-pub const CLOSE_ALL: &str = "Close all sessions";
 pub const SETTINGS: &str = "Settings";
 pub const NONE_RUNNING: &str = "None running";
 pub const NO_IDLE_SHELL: &str = "No idle shell";
-pub const NO_TABS: &str = "No tabs";
 
-/// The hint of a row that does nothing for this agent: "Not for Codex".
-fn not_for(agent: Option<DetectedAgent>) -> String {
-    let who = match agent {
-        Some(DetectedAgent::Codex) => "Codex",
-        Some(DetectedAgent::Agy) => "Antigravity",
-        _ => "this agent",
-    };
-    format!("Not for {who}")
-}
+/// An agent whose prompt box Flare cannot read (rule 1813).
+pub const NOT_THIS_AGENT: &str = "Not for this agent";
 
 fn row(label: &str, hint: &str, disabled: bool, pick: Pick) -> (MenuRowData, String) {
     let mut r = MenuRowData::labelled(label);
@@ -243,11 +258,11 @@ pub fn tab_rows(
         return Vec::new();
     };
     let reason = if t.remote {
-        REMOTE_TAB.to_string()
+        REMOTE_TAB
     } else if t.other_agent {
-        not_for(t.agent)
+        NOT_THIS_AGENT
     } else {
-        NO_SESSION.to_string()
+        NO_SESSION
     };
     // The context in use ("62%", rule 1531), shown while the compact would go at once; empty while not known.
     let context = t.context.map(|c| format!("{c}%")).unwrap_or_default();
@@ -276,10 +291,10 @@ pub fn tab_rows(
         // queues it, so the row is greyed while the host says Claude works or asks. End stays the host's.
         let hint = if t.busy { AFTER_TURN } else { &context };
         children.push(row(COMPACT_TAB, hint, t.busy, Pick::CompactTab));
-        children.push(row(END_TAB, &reason, true, Pick::EndTab));
+        children.push(row(END_TAB, reason, true, Pick::EndTab));
     } else {
-        children.push(row(COMPACT_TAB, &reason, true, Pick::CompactTab));
-        children.push(row(END_TAB, &reason, true, Pick::EndTab));
+        children.push(row(COMPACT_TAB, reason, true, Pick::CompactTab));
+        children.push(row(END_TAB, reason, true, Pick::EndTab));
     }
     if t.local && !t.claude && !t.other_agent {
         let why = if !t.polled {
@@ -315,15 +330,14 @@ fn now_later(now: usize, later: usize) -> String {
 }
 
 /// The Flare mark's menu (rule 1721; Max, 2026-12-18: "make it a normal menu like a right click menu ... more general,
-/// like close all sessions, compact all sessions"): the rows that act on every session, each with its count, greyed
-/// with a reason when nothing applies, then Settings. `queued`: the tabs where a compact already waits. `tabs`: the
-/// tabs "Close all sessions" closes. `settings_key`: the Settings chord's label. `rc`: the Remote Control sessions (rule
+/// like close all sessions, compact all sessions"; 2026-12-21: "Close all sessions" goes, issue #440): the rows
+/// that act on every session, each with its count, greyed with a reason when nothing applies, then Settings. `queued`:
+/// the tabs where a compact already waits. `settings_key`: the Settings chord's label. `rc`: the Remote Control sessions (rule
 /// 1520), in strip order, for the "Remote Control" row and its flyout ([`rc_rows`]).
 pub fn mark_rows(
     all: &[TabFacts],
     queued: &[String],
     rc: &[RcSession],
-    tabs: usize,
     settings_key: &str,
 ) -> Vec<(MenuRowData, String)> {
     let compact: Vec<&TabFacts> = all.iter().filter(|t| t.can_end()).collect();
@@ -350,8 +364,6 @@ pub fn mark_rows(
     rows.push(row(END_ALL, &hint, off, Pick::EndAll));
     let (hint, off) = count(start_targets(all).len(), NO_IDLE_SHELL);
     rows.push(row(START_ALL, &hint, off, Pick::StartAll));
-    let (hint, off) = count(tabs, NO_TABS);
-    rows.push(row(CLOSE_ALL, &hint, off, Pick::CloseAll));
     rows.extend(rc_rows(rc, rows.len()));
     let mut settings = row(SETTINGS, settings_key, false, Pick::Settings);
     settings.0.group = true;
@@ -622,6 +634,15 @@ impl Cmd {
 struct Job {
     phase: Phase,
     cmd: Cmd,
+    /// The agent the job was made for ([`TabFacts::agent`]: None is Claude): the word is never typed into another.
+    agent: Option<DetectedAgent>,
+}
+
+impl Job {
+    /// The job's own agent is still the one in the tab.
+    fn agent_here(&self, f: &TabFacts) -> bool {
+        f.can_end() && f.agent == self.agent
+    }
 }
 
 /// What became of a tab the runner let go.
@@ -657,7 +678,7 @@ pub struct Runner {
 }
 
 impl Runner {
-    /// Starts ending `tabs`. `interrupt`: a busy tab gets Escape first and has
+    /// Starts ending `tabs`. `interrupt`: a busy tab gets Escape first (no question of Codex or agy does) and has
     /// [`INTERRUPT_WAIT_MS`] to come to rest; without it a busy tab waits as long as it takes. A tab still waiting for
     /// idle starts over; one whose "/exit" is typed already keeps its job (a second "/exit" would join the first). The
     /// tabs that are idle are acted on at once (the returned acts); other tabs' jobs are not touched.
@@ -674,10 +695,12 @@ impl Runner {
             }
             fresh.push(t.id.clone());
             let phase = if interrupt && t.busy {
-                acts.push(Act::Press {
-                    tab: t.id.clone(),
-                    key: Press::Interrupt,
-                });
+                if t.interruptible() {
+                    acts.push(Act::Press {
+                        tab: t.id.clone(),
+                        key: Press::Interrupt,
+                    });
+                }
                 Phase::Idle {
                     not_before: now + INTERRUPT_SETTLE_MS,
                     until: Some(now + INTERRUPT_WAIT_MS),
@@ -693,6 +716,7 @@ impl Runner {
                 Job {
                     phase,
                     cmd: Cmd::Exit,
+                    agent: t.agent,
                 },
             );
         }
@@ -720,6 +744,7 @@ impl Runner {
                         until: None,
                     },
                     cmd: Cmd::Compact,
+                    agent: t.agent,
                 },
             );
         }
@@ -798,10 +823,10 @@ impl Runner {
                     if now < not_before {
                         continue;
                     }
-                    // The shell reported its prompt after the last key: it is in front, not Claude (a stale
-                    // agent mark), so nothing is typed. Claude is gone (the person ended it): the end is done, and a
+                    // The shell reported its prompt after the last key: it is in front, not the agent (a
+                    // stale mark), so nothing is typed. The agent is gone (the person ended it): the end is done, and a
                     // queued compact has nothing left to compact.
-                    if !f.claude || f.at_prompt {
+                    if !job.agent_here(&f) || f.at_prompt {
                         let why = match job.cmd {
                             Cmd::Exit => Outcome::Done,
                             Cmd::Compact => Outcome::Dropped,
@@ -883,7 +908,7 @@ impl Runner {
                         continue;
                     }
                     // Checked again: a question that came up since would take the Enter as its answer.
-                    if !f.claude || f.busy || f.at_prompt {
+                    if !job.agent_here(&f) || f.busy || f.at_prompt {
                         self.finish(&id, Outcome::GaveUp);
                         continue;
                     }
@@ -1008,6 +1033,7 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flare_term::prompt_keys::BoxLine;
 
     const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
 
@@ -1025,6 +1051,17 @@ mod tests {
         }
     }
 
+    /// Codex, agy or an agent Flare does not know, at rest with an empty box.
+    fn other(id: &str, kind: DetectedAgent) -> TabFacts {
+        TabFacts {
+            claude: false,
+            other_agent: true,
+            agent: Some(kind),
+            session: None,
+            ..claude(id)
+        }
+    }
+
     fn shell(id: &str) -> TabFacts {
         TabFacts {
             id: id.into(),
@@ -1037,14 +1074,14 @@ mod tests {
         }
     }
 
-    /// Rule 1380: End touches the local Claude tabs only; Start the polled local shells at their prompt with no agent.
+    /// Rules 1380 and 1813: End touches the local Claude, Codex and agy tabs only; Start the polled local
+    /// shells at their prompt with no agent.
     #[test]
     fn each_row_touches_only_its_own_tabs() {
         let mut remote = claude("remote");
         remote.local = false;
-        let mut codex = shell("codex");
-        codex.other_agent = true;
-        codex.at_prompt = false;
+        let mut far = other("far", DetectedAgent::Codex);
+        far.local = false;
         let mut armed = shell("armed");
         armed.other_agent = true;
         let mut unpolled = shell("unpolled");
@@ -1061,7 +1098,10 @@ mod tests {
             claude("a"),
             busy,
             remote,
-            codex,
+            other("cx", DetectedAgent::Codex),
+            other("ag", DetectedAgent::Agy),
+            other("gemini", DetectedAgent::Other),
+            far,
             armed,
             unpolled,
             running,
@@ -1069,7 +1109,7 @@ mod tests {
             wsl_claude,
             shell("b"),
         ];
-        assert_eq!(end_targets(&tabs), ["a", "busy", "wslc"]);
+        assert_eq!(end_targets(&tabs), ["a", "busy", "cx", "ag", "wslc"]);
         assert_eq!(start_targets(&tabs), ["b"]);
         assert_eq!(
             busy_among(&end_targets(&tabs), &tabs),
@@ -1154,20 +1194,31 @@ mod tests {
             hints(&tab_rows(Some(&wsl), false, None, 0))[3],
             h(START_TAB, NO_START_LINE, true)
         );
-        // Codex, agy, an agent not known: greyed and named, no Start.
-        for (agent, word) in [
-            (Some(DetectedAgent::Codex), "Not for Codex"),
-            (Some(DetectedAgent::Agy), "Not for Antigravity"),
-            (Some(DetectedAgent::Other), "Not for this agent"),
-            (None, "Not for this agent"),
-        ] {
-            let mut t = shell("x");
-            t.other_agent = true;
-            t.at_prompt = false;
+        // Codex and agy as Claude (rule 1813); an agent not known: greyed. No Start for any of them.
+        for kind in [DetectedAgent::Codex, DetectedAgent::Agy] {
+            let mut t = other("x", kind);
+            assert_eq!(
+                hints(&tab_rows(Some(&t), false, None, 0))[1..],
+                [h(COMPACT_TAB, "", false), h(END_TAB, "", false)]
+            );
+            t.busy = true;
+            assert_eq!(
+                hints(&tab_rows(Some(&t), false, None, 0))[1..],
+                [
+                    h(COMPACT_TAB, AFTER_TURN, false),
+                    h(END_TAB, ASKS_FIRST, false)
+                ]
+            );
+        }
+        for agent in [Some(DetectedAgent::Other), None] {
+            let mut t = other("x", DetectedAgent::Other);
             t.agent = agent;
             assert_eq!(
                 hints(&tab_rows(Some(&t), false, None, 0))[1..],
-                [h(COMPACT_TAB, word, true), h(END_TAB, word, true)]
+                [
+                    h(COMPACT_TAB, NOT_THIS_AGENT, true),
+                    h(END_TAB, NOT_THIS_AGENT, true)
+                ]
             );
         }
         // A remote tab: greyed, no Start.
@@ -1204,23 +1255,27 @@ mod tests {
     fn the_mark_rows_show_counts_and_grey_with_a_reason() {
         let mut busy = claude("b");
         busy.busy = true;
-        let mut codex = shell("x");
-        codex.other_agent = true;
-        codex.at_prompt = false;
-        let tabs = vec![claude("a"), busy, claude("q"), codex, shell("c")];
-        let rows = mark_rows(&tabs, &["q".to_string()], &[], 5, "Ctrl+,");
+        let tabs = vec![
+            claude("a"),
+            busy,
+            claude("q"),
+            other("x", DetectedAgent::Codex),
+            other("y", DetectedAgent::Agy),
+            other("g", DetectedAgent::Other),
+            shell("c"),
+        ];
+        let rows = mark_rows(&tabs, &["q".to_string()], &[], "Ctrl+,");
         assert_eq!(
             hints(&rows),
             [
-                h(COMPACT_ALL, "1 now, 2 later", false),
-                h(END_ALL, "3", false),
+                h(COMPACT_ALL, "3 now, 2 later", false),
+                h(END_ALL, "5", false),
                 h(START_ALL, "1", false),
-                h(CLOSE_ALL, "5", false),
                 h(RC_HEAD, NONE_RUNNING, true),
                 h(SETTINGS, "Ctrl+,", false),
             ]
         );
-        assert!(rows[5].0.group && !rows[..5].iter().any(|(r, _)| r.group));
+        assert!(rows[4].0.group && !rows[..4].iter().any(|(r, _)| r.group));
         let picks: Vec<_> = rows.iter().filter_map(|(_, p)| Pick::of_path(p)).collect();
         assert_eq!(
             picks,
@@ -1228,22 +1283,20 @@ mod tests {
                 Pick::CompactAll,
                 Pick::EndAll,
                 Pick::StartAll,
-                Pick::CloseAll,
                 Pick::Settings
             ]
         );
-        assert_eq!(hints(&mark_rows(&[claude("a")], &[], &[], 1, ""))[0].1, "1");
+        assert_eq!(hints(&mark_rows(&[claude("a")], &[], &[], ""))[0].1, "1");
         let mut b2 = claude("b");
         b2.busy = true;
-        assert_eq!(hints(&mark_rows(&[b2], &[], &[], 1, ""))[0].1, "1 later");
+        assert_eq!(hints(&mark_rows(&[b2], &[], &[], ""))[0].1, "1 later");
         // Nothing anywhere: every session row greyed with its reason, Settings still there.
         assert_eq!(
-            hints(&mark_rows(&[], &[], &[], 0, "Ctrl+,")),
+            hints(&mark_rows(&[], &[], &[], "Ctrl+,")),
             [
                 h(COMPACT_ALL, NONE_RUNNING, true),
                 h(END_ALL, NONE_RUNNING, true),
                 h(START_ALL, NO_IDLE_SHELL, true),
-                h(CLOSE_ALL, NO_TABS, true),
                 h(RC_HEAD, NONE_RUNNING, true),
                 h(SETTINGS, "Ctrl+,", false),
             ]
@@ -1282,11 +1335,12 @@ mod tests {
         assert_eq!(compact_child(&a, true), (AFTER_TURN.to_string(), false));
         a.busy = true;
         assert_eq!(compact_child(&a, false), (AFTER_TURN.to_string(), false));
-        let mut codex = shell("codex");
-        codex.other_agent = true;
-        codex.at_prompt = false;
-        codex.context = Some(10);
-        assert!(compact_child(&codex, false).1, "greyed for Codex");
+        let mut gemini = other("g", DetectedAgent::Other);
+        gemini.context = Some(10);
+        assert!(
+            compact_child(&gemini, false).1,
+            "greyed for an agent not read"
+        );
         assert!(!AFTER_TURN.contains('\u{2014}'));
     }
 
@@ -1351,14 +1405,13 @@ mod tests {
             session("b", view(Check::Empty, false, true)),
             session("c", view(Check::Empty, false, false)),
         ];
-        let rows = mark_rows(&tabs, &[], &rc, 4, "Ctrl+,");
+        let rows = mark_rows(&tabs, &[], &rc, "Ctrl+,");
         assert_eq!(
             labels(&rows),
             [
                 COMPACT_ALL,
                 END_ALL,
                 START_ALL,
-                CLOSE_ALL,
                 RC_HEAD,
                 RC_ALL,
                 "tab a",
@@ -1367,14 +1420,14 @@ mod tests {
                 SETTINGS
             ]
         );
-        let head = &rows[4].0;
+        let head = &rows[3].0;
         assert!(head.flyout && head.parent < 0 && !head.disabled);
         assert_eq!(head.hint, "1 of 3");
-        assert_eq!(rows[4].1, rc_head_path());
-        let kids = &rows[5..9];
+        assert_eq!(rows[3].1, rc_head_path());
+        let kids = &rows[4..8];
         assert!(
-            kids.iter().all(|(r, _)| r.parent == 4),
-            "under the row at index 4"
+            kids.iter().all(|(r, _)| r.parent == 3),
+            "under the row at index 3"
         );
         assert!(kids.iter().all(|(r, _)| r.keep_open && r.icon.is_empty()));
         assert_eq!(kids[0].0.hint, "1 of 3 on");
@@ -1385,9 +1438,9 @@ mod tests {
         );
         assert!(kids[3].0.disabled, "the greyed session");
         assert!(
-            rows[..5]
+            rows[..4]
                 .iter()
-                .chain(&rows[9..])
+                .chain(&rows[8..])
                 .all(|(r, _)| !r.keep_open && r.check == Check::None && r.parent < 0)
         );
     }
@@ -1420,14 +1473,16 @@ mod tests {
         }
     }
 
-    /// Rule 1520: only the local Claude tabs are listed (End all's tabs): no Codex, plain shell, remote or other tab.
+    /// Rule 1520: only the local Claude tabs are listed: no Codex or agy, plain shell, remote or other tab.
     #[test]
     fn only_local_claude_tabs_are_listed() {
         let mut remote = claude("remote");
         remote.local = false;
-        let mut codex = shell("codex");
-        codex.other_agent = true;
-        assert_eq!(rc_listed(&[claude("a"), remote, codex, shell("s")]), ["a"]);
+        let codex = other("codex", DetectedAgent::Codex);
+        let agy = other("agy", DetectedAgent::Agy);
+        assert!(codex.can_end() && agy.can_end());
+        let tabs = [claude("a"), remote, codex, agy, shell("s")];
+        assert_eq!(rc_listed(&tabs), ["a"]);
     }
 
     /// Rule 1525: "All sessions" is disabled when no row can act, and its box follows the acting rows only.
@@ -1464,7 +1519,7 @@ mod tests {
     #[test]
     fn no_claude_session_greys_the_remote_control_row() {
         let shells = vec![shell("c"), shell("d")];
-        let rows = mark_rows(&shells, &[], &[], 2, "");
+        let rows = mark_rows(&shells, &[], &[], "");
         assert!(!labels(&rows).contains(&RC_ALL.to_string()));
         let (head, path) = rows.iter().find(|(r, _)| r.label == RC_HEAD).expect("row");
         assert!(head.disabled && !head.flyout);
@@ -1561,6 +1616,8 @@ mod tests {
         fn left(&self, id: &str) {
             self.set(id, |t| {
                 t.claude = false;
+                t.other_agent = false;
+                t.agent = None;
                 t.prompts += 1;
                 t.at_prompt = true;
             });
@@ -1988,16 +2045,135 @@ mod tests {
         assert_eq!(w.step(&mut r, 2), [press("a", Press::Exit)]);
     }
 
-    /// Rule 1722: Codex, agy, a remote or a plain shell get no compact.
+    /// Rules 1722 and 1813: an agent Flare cannot read, a remote or a plain shell get no compact and no end.
     #[test]
-    fn only_a_local_claude_compacts() {
-        let mut codex = shell("x");
-        codex.other_agent = true;
-        let mut remote = claude("r");
+    fn an_agent_flare_cannot_read_gets_no_key() {
+        let mut unnamed = other("u", DetectedAgent::Other);
+        unnamed.agent = None;
+        let mut remote = other("r", DetectedAgent::Codex);
         remote.local = false;
-        let w = World::new(vec![codex, remote, shell("s")]);
+        let all = vec![
+            other("x", DetectedAgent::Other),
+            unnamed,
+            remote,
+            shell("s"),
+        ];
+        let w = World::new(all);
         let mut r = Runner::default();
-        assert!(w.compact(&mut r, &["x", "r", "s"], 0).is_empty());
+        assert!(w.compact(&mut r, &["x", "u", "r", "s"], 0).is_empty());
+        assert!(w.end(&mut r, true, 0).is_empty());
+        assert!(!r.active());
+    }
+
+    /// Rule 1813: Codex and agy take the same two words as Claude, each Enter only once the box shows the word.
+    #[test]
+    fn codex_and_agy_take_the_same_words_as_claude() {
+        for kind in [DetectedAgent::Codex, DetectedAgent::Agy] {
+            let w = World::new(vec![other("a", kind)]);
+            let mut r = Runner::default();
+            assert_eq!(w.compact(&mut r, &["a"], 0), [press("a", Press::Compact)]);
+            w.set("a", |t| t.prompt_box = Some("/compact now".into()));
+            assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty(), "other words");
+            w.set("a", |t| t.prompt_box = Some("/compact".into()));
+            assert_eq!(
+                w.step(&mut r, ENTER_AFTER_MS + 1),
+                [press("a", Press::Enter)]
+            );
+            assert_eq!(r.take_compacts_done(), [("a".to_string(), Outcome::Sent)]);
+            assert_eq!(w.end(&mut r, false, 1000), [press("a", Press::Exit)]);
+            assert_eq!(
+                w.step(&mut r, 1000 + ENTER_AFTER_MS),
+                [press("a", Press::Enter), Act::LookSoon]
+            );
+            w.left("a");
+            w.step(&mut r, 1500);
+            assert_eq!(r.take_done(), [("a".to_string(), Outcome::Done)]);
+        }
+    }
+
+    /// Rules 1382 and 1813: End now presses Escape on a Codex or agy at work, never on a question of theirs (not
+    /// measured): that one is left running when nobody answers it in time.
+    #[test]
+    fn end_now_sends_no_escape_to_a_question_of_codex_or_agy() {
+        for kind in [DetectedAgent::Codex, DetectedAgent::Agy] {
+            let mut works = other("w", kind);
+            works.busy = true;
+            let mut asks = other("q", kind);
+            asks.busy = true;
+            asks.question = true;
+            let w = World::new(vec![works, asks]);
+            let mut r = Runner::default();
+            assert_eq!(w.end(&mut r, true, 0), [press("w", Press::Interrupt)]);
+            assert!(w.step(&mut r, INTERRUPT_WAIT_MS).is_empty());
+            assert!(r.take_done().contains(&("q".to_string(), Outcome::GaveUp)));
+        }
+        let mut c = claude("c");
+        c.busy = true;
+        c.question = true;
+        let w = World::new(vec![c]);
+        assert_eq!(
+            w.end(&mut Runner::default(), true, 0),
+            [press("c", Press::Interrupt)]
+        );
+    }
+
+    /// Rule 1813: a box with rows out of sight is a draft, also when the one row on the screen is empty or holds the word;
+    /// and agy's note counts in its box only, not as a message above a picker.
+    #[test]
+    fn rows_out_of_sight_are_a_draft_and_agys_note_counts_in_its_box_only() {
+        let rule = "\u{2500}".repeat(40);
+        let screen = |rows: &[&str], cursor| BoxScreen {
+            lines: rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let mut l = BoxLine::text(i, &format!("{r:<40}"));
+                    // agy writes its count of rows in grey.
+                    if r.contains(" more line") {
+                        l.cells.iter_mut().skip(2).for_each(|c| c.ghost = true);
+                    }
+                    l
+                })
+                .collect(),
+            cols: 40,
+            cursor,
+        };
+        for (word, col) in [("", 2), ("/exit", 7)] {
+            let row = format!("  {word}");
+            let s = screen(
+                &[&rule, "> \u{2191} 5 more lines", &row, &rule],
+                Some((2, col)),
+            );
+            let t = read_prompt(agent_prompt(AgentKind::Agy), &s).expect("a box");
+            assert_eq!((t.text().as_str(), t.hidden), (word, (5, 0)));
+            let read = box_text(AgentKind::Agy, &s).expect("a box");
+            assert!(!read.is_empty() && read != word, "{read:?}");
+        }
+        let note = "> Nothing to compact yet.";
+        let boxed = screen(&[&rule, note, &rule], None);
+        assert_eq!(box_text(AgentKind::Agy, &boxed), Some(String::new()));
+        let sent = screen(&[&rule, note, "", "Select a model", &rule], None);
+        assert_eq!(box_text(AgentKind::Agy, &sent), None);
+    }
+
+    /// Rule 1813: a job is for the agent it was picked for: another one started in the tab meanwhile gets no key, nor the
+    /// Enter of a word already typed.
+    #[test]
+    fn another_agent_in_the_tab_drops_the_job() {
+        let mut x = other("x", DetectedAgent::Codex);
+        x.busy = true;
+        let w = World::new(vec![x, other("y", DetectedAgent::Codex)]);
+        let mut r = Runner::default();
+        assert_eq!(w.end(&mut r, false, 0), [press("y", Press::Exit)]);
+        for id in ["x", "y"] {
+            w.set(id, |t| {
+                t.busy = false;
+                t.claude = true;
+                t.other_agent = false;
+                t.agent = None;
+            });
+        }
+        assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
         assert!(!r.active());
     }
 

@@ -3919,32 +3919,33 @@ compact that waits for the turn).
   - "Compact all sessions" ("3", or "2 now, 1 later" when some are mid-turn; "None running")
   - "End all sessions" ("None running"; asks first when one is busy: Cancel, Wait, End now)
   - "Start sessions in all tabs" ("No idle shell")
-  - "Close all sessions" (closes every tab; the window stays; asks first when an agent works: "Stop the agent and close
-    all tabs?" with "Close all tabs"; "No tabs")
+  - ("Close all sessions" closed every tab. Max had it removed: issue #440, 2026-12-22.)
   - Settings (its shortcut as the hint; opens Settings, never closes it)
 - **Each tab's menu has one "Manage session" row** (rule 1720), after Close tab and Copy folder path, with a flyout:
   "Compact session" ("After this turn" while the agent works; "Cancel queued compact" while one waits), "End session"
   ("Asks first" while it works), and for a shell with no agent "Start session" (greyed with "Shell is busy", "Not ready
   yet" or "Not for this shell"). A plain shell shows Compact and End greyed with "No session", a remote tab with "Remote
-  tab", another agent with "Not for Codex" or "Not for Antigravity". The old "Claude sessions" flyout and the Claude rows
+  tab", an agent Flare cannot read with "Not for this agent". The old "Claude sessions" flyout and the Claude rows
   are gone from the tab menu.
 - **A compact on a busy session waits for the turn** (rule 1722) instead of being refused, as long as it takes, and is
   typed once: `/compact` into the empty prompt box, its Enter only once the box shows exactly that. A draft or a picker
   on the screen keeps it waiting. It goes with its tab, with its agent, or when taken back; an End picked meanwhile
   takes its place.
-- **Which agents:** Claude Code only, for now. Flare reads Claude's prompt box and busy state; it does not yet read
-  those of Codex, Antigravity or Gemini, and typing without that check could send a draft or reach a running turn, so
-  their rows are greyed and named. No restart row (rule 1380 still holds).
+- **Which agents** (rule 1813, 2026-12-22): Claude Code, Codex and Antigravity. "End all sessions", "Compact all sessions"
+  and each tab's own rows reach all three, and the counts cover them. Codex and Antigravity get `/exit` and `/compact` as
+  Claude does, only at rest and into an empty prompt box, and Enter only once the box shows exactly that word. "End now"
+  stops a turn with Escape, but sends none to a question of theirs. Gemini and any other agent stay greyed: Flare has not
+  measured their prompt. No restart row (rule 1380 still holds).
 - **Keys in every menu** (rule 1724): Down and Up walk the rows that are not greyed and wrap, Right or Enter opens a
   flyout beside its row with its first row lit, Left or Escape goes back, Enter or Space picks, Escape closes. The mark
   has a "Sessions" tooltip, Tab reaches it like the title buttons (Space or Enter opens the menu), and screen readers
   see a button named "Flare menu". A double-click on the mark opens and closes the menu; in the sidebar's bar the rest
   of the bar still maximises the window.
 - **macOS** (rule 1723): the mark is hidden behind the traffic lights, so the menu bar has a Sessions menu with "Compact
-  All Sessions", "End All Sessions", "Start Sessions in All Tabs" and "Close All Sessions", the same picks as the
+  All Sessions", "End All Sessions" and "Start Sessions in All Tabs", the same picks as the
   mark's rows (Settings is in the Flare menu already).
 - **Tests.** `claude_sessions.rs` (rows by state, the compact queue), `appctl/tests/claude_sessions_tests.rs` (the
-  picks in the window, the mark's click against a drag, Close all, the drawn menus), `ui_tests/menus.rs` (the keys),
+  picks in the window, the mark's click against a drag, Codex and agy on their recorded screens, the drawn menus), `ui_tests/menus.rs` (the keys),
   `mac_menu.rs` (the Sessions menu). Off-screen renders of both menus: set `FLARE_SAVE_SESSION_MENU_PNG` to a folder
   and run `both_menus_are_drawn_where_they_belong`.
 

@@ -7,9 +7,9 @@ use slint::Model;
 
 use super::*;
 use crate::claude_sessions::{
-    AFTER_TURN, CANCEL_COMPACT, CLOSE_ALL, COMPACT_ALL, COMPACT_TAB, END_ALL, END_TAB,
-    ENTER_AFTER_MS, INTERRUPT_SETTLE_MS, MANAGE, NO_SESSION, NONE_RUNNING, RC_ALL, RC_HEAD,
-    SETTINGS, START_ALL, START_TAB,
+    AFTER_TURN, CANCEL_COMPACT, COMPACT_ALL, COMPACT_TAB, END_ALL, END_TAB, ENTER_AFTER_MS,
+    INTERRUPT_SETTLE_MS, MANAGE, NO_SESSION, NONE_RUNNING, RC_ALL, RC_HEAD, SETTINGS, START_ALL,
+    START_TAB,
 };
 
 pub(super) const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
@@ -205,7 +205,6 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
             r(COMPACT_ALL, "1", false),
             r(END_ALL, "1", false),
             r(START_ALL, "1", false),
-            r(CLOSE_ALL, "3", false),
             r(RC_HEAD, "0 of 1", false),
             r(RC_ALL, "0 of 1 on", true),
             r("a", "Tab too narrow", true),
@@ -232,8 +231,7 @@ fn nothing_to_act_on_greys_the_rows() {
         rows[2],
         r(START_ALL, crate::claude_sessions::NO_IDLE_SHELL, true)
     );
-    assert_eq!(rows[3], r(CLOSE_ALL, "1", false));
-    assert_eq!(rows[4], r(RC_HEAD, NONE_RUNNING, true));
+    assert_eq!(rows[3], r(RC_HEAD, NONE_RUNNING, true));
 }
 
 /// Rule 1381: End all types "/exit" in each idle Claude, the Enter 300 ms later, and every tab stays open.
@@ -459,7 +457,7 @@ fn compact_of(f: &Fx, tab: &str) -> Option<(String, bool)> {
 
 /// Rule 1531 on rule 1720's flyout: a Claude tab's "Compact session" shows its own context as the hint, none while not
 /// known, and a null report (just after a compact) forgets it; another tab's report never shows there; a plain shell and
-/// a Codex tab get the row greyed with their reason; the tab menu has no "Compact all" (it is the mark's).
+/// an agent Flare cannot read get the row greyed with their reason; the tab menu has no "Compact all" (it is the mark's).
 #[test]
 fn compact_shows_the_tabs_own_context() {
     let f = fx();
@@ -467,15 +465,7 @@ fn compact_shows_the_tabs_own_context() {
     let a = idle_claude(&f, "C:\\a");
     let b = idle_claude(&f, "C:\\b");
     let c = plain_shell(&f, "C:\\c");
-    let d = id_of(&f, "C:\\d");
-    f.ctl
-        .borrow()
-        .hub
-        .queue_poll_answer(&d, true, Some(flare_agent::kinds::DetectedAgent::Codex));
-    f.ctl.borrow_mut().host_wake();
-    f.pump_until("codex", |f| {
-        f.ctl.borrow().hub.agent_kind(&d) == Some(flare_agent::kinds::DetectedAgent::Codex)
-    });
+    let d = polled_agent(&f, "C:\\d", DetectedAgent::Other);
     assert_eq!(
         compact_of(&f, &a),
         Some((String::new(), false)),
@@ -496,8 +486,8 @@ fn compact_shows_the_tabs_own_context() {
     );
     assert_eq!(
         compact_of(&f, &d),
-        Some(("Not for Codex".to_string(), true)),
-        "Codex: Flare cannot read its box yet"
+        Some(("Not for this agent".to_string(), true)),
+        "Flare cannot read its box"
     );
     assert!(
         !menu_full(&f, &a)
@@ -1361,63 +1351,239 @@ fn a_queued_compact_is_cancelled_or_goes_with_its_tab() {
     assert_eq!(written(&f, "C:\\a"), "", "taken back: nothing typed");
 }
 
-/// Rule 1720: a Codex tab's rows are greyed and named; Compact all and End all leave it alone.
-#[test]
-fn a_codex_tab_is_greyed_and_left_alone() {
-    let f = fx();
-    f.open_tabs(&["C:\\x", "C:\\a"]);
-    let x = id_of(&f, "C:\\x");
-    f.ctl
-        .borrow()
-        .hub
-        .queue_poll_answer(&x, true, Some(flare_agent::kinds::DetectedAgent::Codex));
+/// The poll finds `kind` in the tab of `cwd`.
+fn polled_agent(f: &Fx, cwd: &str, kind: DetectedAgent) -> String {
+    let id = id_of(f, cwd);
+    f.ctl.borrow().hub.queue_poll_answer(&id, true, Some(kind));
     f.ctl.borrow_mut().host_wake();
-    f.pump_until("codex", |f| f.ctl.borrow().hub.agent_here(&x));
-    idle_claude(&f, "C:\\a");
-    let rows = tab_menu(&f, &x);
-    assert_eq!(
-        rows[2..5],
-        [
-            r(MANAGE, "", false),
-            r(COMPACT_TAB, "Not for Codex", true),
-            r(END_TAB, "Not for Codex", true)
-        ]
-    );
-    pick_mark(&f, COMPACT_ALL);
-    f.pump_until("a's word", |f| written(f, "C:\\a") == "/compact");
-    assert_eq!(written(&f, "C:\\x"), "", "Codex gets nothing");
+    f.pump_until("the agent", |f| {
+        f.ctl.borrow().hub.agent_kind(&id) == Some(kind)
+    });
+    id
 }
 
-/// Rule 1721: Close all sessions closes every tab at once when no agent works, and asks first when one does: Cancel
-/// keeps them all, the go-ahead closes them all and the window stays.
-#[test]
-fn close_all_closes_every_tab_and_asks_when_one_works() {
+/// The tab of `cwd` shows a recorded screen of Codex or agy (`agent_session.script`, 120x40), its own status reports
+/// included. The recording asks the terminal questions, so what was `written` before this is not compared again: use
+/// [`since`].
+fn agent_draws(f: &Fx, cwd: &str, agent: &str, stage: &str) {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../flare-term/tests/fixtures/{agent}_box/{stage}.raw"
+    ));
+    let raw = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())); // sync-ok: test fixture
+    // A clean terminal first: every recording starts with the program's start.
+    f.made_with(cwd)[0].feed(b"\x1bc");
+    f.made_with(cwd)[0].feed(&raw);
+    let id = id_of(f, cwd);
+    let at_work = stage == "session-working" || stage == "session-queue-escaped";
+    let last = raw.len();
+    f.pump_until("the recorded screen", |f| {
+        let seen = f.made_with(cwd)[0].written().len();
+        last > 0 && seen > 0 && f.ctl.borrow().hub.working(&id) == at_work
+    });
+    // The last row the recording leaves is there: all of it was read.
+    let mut e = flare_term::emulator::Emulator::new(120, 40);
+    e.feed(&raw);
+    e.release_sync_if_due(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    let want: Vec<String> = screen_text(&e.prompt_screen());
+    f.pump_until("all of the screen", |f| {
+        let c = f.ctl.borrow();
+        let h = c.handle_of(&id).expect("a handle");
+        h.with_emu_quiet(|e| screen_text(&e.prompt_screen())) == want
+    });
+}
+
+fn screen_text(s: &flare_term::prompt_keys::BoxScreen) -> Vec<String> {
+    s.lines
+        .iter()
+        .map(|l| l.cells.iter().map(|c| c.c).collect())
+        .collect()
+}
+
+/// What was typed into the shell of `cwd` after its first `mark` characters.
+fn since(f: &Fx, cwd: &str, mark: usize) -> String {
+    written(f, cwd)[mark..].to_string()
+}
+
+/// A Codex or agy tab at rest with an empty prompt, the grid as recorded.
+fn agent_fx(cwds: &[&str]) -> Fx {
     let f = fx();
-    f.open_tabs(&["C:\\a", "C:\\b"]);
+    f.ctl.borrow_mut().on_grid_dims(120, 40);
+    f.open_tabs(cwds);
+    f
+}
+
+const CODEX_AND_AGY: [(DetectedAgent, &str, &str); 2] = [
+    (DetectedAgent::Codex, "codex", "C:\\x"),
+    (DetectedAgent::Agy, "agy", "C:\\y"),
+];
+
+/// Rule 1813: Compact all and End all reach Codex and Antigravity as they reach Claude, on their recorded screens: the
+/// word, the Enter once the box shows exactly it, and every tab stays. An agent Flare cannot read gets nothing.
+#[test]
+fn compact_all_and_end_all_reach_codex_and_agy() {
+    let f = agent_fx(&["C:\\x", "C:\\y", "C:\\a", "C:\\o"]);
+    for (kind, name, cwd) in CODEX_AND_AGY {
+        polled_agent(&f, cwd, kind);
+        agent_draws(&f, cwd, name, "session-escaped");
+    }
     idle_claude(&f, "C:\\a");
-    working(&f, "C:\\a");
-    pick_mark(&f, CLOSE_ALL);
-    assert!(f.h.comp.get_dialog_open());
+    let o = polled_agent(&f, "C:\\o", DetectedAgent::Other);
+    let ids = f.ids();
     assert_eq!(
-        f.h.comp.get_dialog_title().as_str(),
-        "Stop the agent and close all tabs?"
+        mark_menu(&f)[..2],
+        [r(COMPACT_ALL, "3", false), r(END_ALL, "3", false)]
     );
-    assert_eq!(f.h.comp.get_dialog_primary().as_str(), "Close all tabs");
-    f.h.comp.invoke_dialog_cancel();
-    assert_eq!(f.ids().len(), 2, "Cancel keeps them");
-    pick_mark(&f, CLOSE_ALL);
-    f.h.comp.invoke_dialog_confirm();
-    assert!(f.ids().is_empty(), "all closed");
-    assert!(!f.ctl.borrow().ended, "the window stays");
-    // Nothing at work: no question.
-    f.open_tabs(&["C:\\c", "C:\\d"]);
-    pick_mark(&f, CLOSE_ALL);
-    assert!(!f.h.comp.get_dialog_open());
-    assert!(f.ids().is_empty());
     assert_eq!(
-        mark_menu(&f)[3],
-        r(CLOSE_ALL, crate::claude_sessions::NO_TABS, true)
+        tab_menu(&f, &ids[0])[3..5],
+        [r(COMPACT_TAB, "", false), r(END_TAB, "", false)]
     );
+    assert_eq!(
+        tab_menu(&f, &o)[3..5],
+        [
+            r(COMPACT_TAB, "Not for this agent", true),
+            r(END_TAB, "Not for this agent", true)
+        ]
+    );
+    for (row, word, stage) in [
+        (COMPACT_ALL, "/compact", "session-compact"),
+        (END_ALL, "/exit", "session-exit"),
+    ] {
+        let marks = CODEX_AND_AGY.map(|(_, _, cwd)| written(&f, cwd).len());
+        pick_mark(&f, row);
+        assert!(!f.h.comp.get_dialog_open(), "nobody works");
+        for ((_, name, cwd), mark) in CODEX_AND_AGY.into_iter().zip(marks) {
+            f.pump_until("the word", |f| since(f, cwd, mark) == word);
+            later(&f, ENTER_AFTER_MS);
+            assert_eq!(
+                since(&f, cwd, mark),
+                word,
+                "{name}: no Enter before it shows"
+            );
+            agent_draws(&f, cwd, name, stage);
+            // The Enter is due: it follows the recording's own answers as soon as the box reads the word.
+            f.pump_until("the Enter", |f| written(f, cwd).ends_with('\r'));
+            let all = since(&f, cwd, mark);
+            assert_eq!(all.matches(word).count(), 1, "{name}: typed once");
+            assert_eq!(all.matches('\r').count(), 1, "{name}: one Enter");
+            // A recorded rest screen stands in for the end of a real compact, which was not measured (it needs a login).
+            if word == "/compact" {
+                agent_draws(&f, cwd, name, "session-escaped");
+            }
+        }
+        // Claude's own word waits for its box; it is taken back so the next round starts clean.
+        later(&f, crate::claude_sessions::ECHO_WAIT_MS + ENTER_AFTER_MS);
+        boxed(&f, "C:\\a", "");
+    }
+    prompt(&f, "C:\\x");
+    prompt(&f, "C:\\y");
+    assert!(f.ctl.borrow().claude_running().is_empty(), "both done");
+    assert_eq!(written(&f, "C:\\o"), "", "the other agent gets nothing");
+    assert_eq!(f.ids(), ids, "no tab closed");
+}
+
+/// Rule 1813: a working Codex or agy (its own OSC 7501 report) is waited for, and End now stops its turn with one Escape,
+/// as measured, before the word is typed.
+#[test]
+fn a_working_codex_or_agy_waits_or_is_stopped_first() {
+    for (kind, name, cwd) in CODEX_AND_AGY {
+        let f = agent_fx(&[cwd]);
+        let x = polled_agent(&f, cwd, kind);
+        agent_draws(&f, cwd, name, "session-working");
+        assert_eq!(
+            tab_menu(&f, &x)[3],
+            r(COMPACT_TAB, AFTER_TURN, false),
+            "{name}"
+        );
+        let mark = written(&f, cwd).len();
+        pick(&f, &x, COMPACT_TAB);
+        later(&f, 60_000);
+        assert_eq!(since(&f, cwd, mark), "", "{name}: nothing while it works");
+        pick(&f, &x, END_TAB);
+        assert_eq!(f.h.comp.get_dialog_title().as_str(), "1 session is working");
+        f.h.comp.invoke_dialog_confirm();
+        f.pump_until("the Escape", |f| since(f, cwd, mark) == "\x1b");
+        agent_draws(&f, cwd, name, "session-escaped");
+        let mark = written(&f, cwd).len();
+        later(&f, INTERRUPT_SETTLE_MS);
+        f.pump_until("the exit", |f| since(f, cwd, mark) == "/exit");
+    }
+}
+
+/// Rule 1813: an empty shell prompt (`!`) of Codex or agy is not an empty prompt: "/exit" there would go to a shell. Nor is
+/// a draft; a picker is no prompt at all. Nothing is typed into any of them.
+#[test]
+fn a_shell_prompt_a_draft_or_a_picker_of_codex_or_agy_gets_nothing() {
+    for (kind, name, cwd) in CODEX_AND_AGY {
+        for stage in ["session-shell", "shell-typed", "typed", "model-picker"] {
+            let f = agent_fx(&[cwd]);
+            let x = polled_agent(&f, cwd, kind);
+            agent_draws(&f, cwd, name, stage);
+            let mark = written(&f, cwd).len();
+            pick(&f, &x, END_TAB);
+            later(&f, 5_000);
+            assert_eq!(since(&f, cwd, mark), "", "{name} {stage}: End");
+            assert!(f.ctl.borrow().claude_running().is_empty(), "let go");
+            pick(&f, &x, COMPACT_TAB);
+            later(&f, 5_000);
+            assert_eq!(since(&f, cwd, mark), "", "{name} {stage}: Compact");
+        }
+    }
+}
+
+/// Rule 1813: agy's "Nothing to compact yet." stands in its empty box with no caret until a key: End still works there.
+#[test]
+fn agys_note_after_a_compact_is_an_empty_box() {
+    let f = agent_fx(&["C:\\y"]);
+    let y = polled_agent(&f, "C:\\y", DetectedAgent::Agy);
+    agent_draws(&f, "C:\\y", "agy", "session-compact-sent");
+    let mark = written(&f, "C:\\y").len();
+    pick(&f, &y, END_TAB);
+    f.pump_until("the exit", |f| since(f, "C:\\y", mark) == "/exit");
+}
+
+/// Rules 1800 and 1813: while Flare types an End into Codex, dictation sees the tab as asking, so its words never join the
+/// command.
+#[test]
+fn dictation_waits_while_flare_types_into_codex() {
+    let f = agent_fx(&["C:\\x"]);
+    let x = polled_agent(&f, "C:\\x", DetectedAgent::Codex);
+    agent_draws(&f, "C:\\x", "codex", "session-escaped");
+    let asks = |f: &Fx| {
+        let tabs = f.ctl.borrow().dictation_tabs();
+        assert_eq!(tabs[0].agent.as_deref(), Some("codex"));
+        tabs[0].state.as_deref() == Some("question")
+    };
+    assert!(!asks(&f), "at rest");
+    pick(&f, &x, END_TAB);
+    assert!(asks(&f), "the word is typed");
+}
+
+/// Rule 1813: a switch of the Claude account moves Claude tabs only (rule 1544): Codex and agy, now ones the rows can end,
+/// get no key.
+#[test]
+fn an_account_switch_leaves_codex_and_agy_alone() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    with_accounts(&f);
+    f.ctl.borrow_mut().on_grid_dims(120, 40);
+    f.open_tabs(&["C:\\x", "C:\\y", "C:\\a"]);
+    for (kind, name, cwd) in CODEX_AND_AGY {
+        polled_agent(&f, cwd, kind);
+        agent_draws(&f, cwd, name, "session-escaped");
+    }
+    idle_claude(&f, "C:\\a");
+    let marks = CODEX_AND_AGY.map(|(_, _, cwd)| written(&f, cwd).len());
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.pump_until("a's exit", |f| written(f, "C:\\a") == "/exit");
+    later(&f, 5_000);
+    for ((_, name, cwd), mark) in CODEX_AND_AGY.into_iter().zip(marks) {
+        assert_eq!(since(&f, cwd, mark), "", "{name}");
+        assert_eq!(f.made_with(cwd).len(), 1, "{name}: its shell stays");
+    }
+    crate::accounts::set_active_dir("claude", None);
 }
 
 /// Rule 1721: the Settings row opens Settings, and never closes it.

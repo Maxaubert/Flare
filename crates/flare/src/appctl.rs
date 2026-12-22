@@ -3072,7 +3072,8 @@ impl AppCtl {
     }
 
     /// The tabs as the dictation send rules see them: the hub's, each named as the strip names it. A Claude whose screen
-    /// shows a question the mark has not seen yet asks all the same (rule 1798).
+    /// shows a question the mark has not seen yet asks all the same (rule 1798), and so does a Codex or agy
+    /// that Flare types an End or a Compact into (rules 1800 and 1813).
     pub(crate) fn dictation_tabs(&self) -> Vec<flare_dictation::route::SendTab> {
         let strip: Vec<(String, String)> = self
             .model
@@ -3084,9 +3085,9 @@ impl AppCtl {
             .collect();
         let mut tabs = self.hub.send_tabs_named(&strip);
         for t in &mut tabs {
-            if t.agent.as_deref() == Some("claude")
-                && t.state.as_deref() != Some("question")
-                && self.claude_asks_on_screen(&t.id)
+            if t.state.as_deref() != Some("question")
+                && (self.flare_types_in(&t.id)
+                    || (t.agent.as_deref() == Some("claude") && self.claude_asks_on_screen(&t.id)))
             {
                 t.state = Some("question".into());
             }
@@ -6301,7 +6302,7 @@ impl AppCtl {
         busy
     }
 
-    /// The agents at work in the strip's tabs (hidden sessions left out): "Close all sessions" asks about these.
+    /// The agents at work in the strip's tabs (hidden sessions left out).
     fn busy_shown_agents(&self) -> Vec<(String, DetectedAgent, u64)> {
         let labels = self.model.labels();
         self.model
@@ -6593,7 +6594,6 @@ impl AppCtl {
                 self.close_now(&id);
                 self.focus_terminal();
             }
-            crate::startup::AskTarget::AllTabs => self.close_all_now(),
             crate::startup::AskTarget::Window => {
                 match self.close_flow.confirm() {
                     Confirmed::Quit | Confirmed::Close => {}

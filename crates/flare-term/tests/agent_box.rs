@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use flare_agent::kinds::AgentKind;
 use flare_term::emulator::Emulator;
 use flare_term::prompt_keys::{
-    AGY, AgentPrompt, CODEX, Unread, agent_prompt, box_shape, read_prompt,
+    AGY, AgentPrompt, CODEX, Unread, agent_prompt, agy_note, box_shape, read_prompt,
 };
 
 fn raw(a: &AgentPrompt, stage: &str) -> Vec<u8> {
@@ -235,4 +235,38 @@ fn codex_in_vim_normal_mode_is_no_prompt_and_agys_vim_mode_is_not_yet_recorded()
     assert_eq!(after.text(), "hello worldi");
     let pasted = read_prompt(&AGY, &screen(&AGY, "paste-vim-normal").prompt_screen()).expect("agy");
     assert_eq!(pasted.text(), "hello world");
+}
+
+/// Rule 1813: the words the session rows type read back exactly with the command menu open, so the Enter may follow; a
+/// turn Escape stopped leaves an empty box. agy's "Nothing to compact yet." is known by its hidden caret (Codex 0.177.4 and
+/// agy 1.6.1, `agent_session.script`).
+#[test]
+fn the_session_rows_words_read_exactly_and_the_box_is_empty_after() {
+    for a in AGENTS {
+        for (stage, text) in [
+            ("session-exit", "/exit"),
+            ("session-compact", "/compact"),
+            ("session-working", ""),
+            ("session-escaped", ""),
+        ] {
+            let s = screen(a, stage).prompt_screen();
+            let t = read_prompt(a, &s)
+                .unwrap_or_else(|w| panic!("{} {stage}: {w:?}; {}", a.name, box_shape(&s.lines)));
+            assert_eq!(
+                (t.text().as_str(), t.shell, t.hidden),
+                (text, false, (0, 0)),
+                "{} {stage}",
+                a.name
+            );
+        }
+        let shell = read_prompt(a, &screen(a, "session-shell").prompt_screen()).expect(a.name);
+        assert!(shell.is_empty() && shell.shell, "{}: an empty `!`", a.name);
+    }
+    let sent = |a| screen(a, "session-compact-sent").prompt_screen();
+    assert!(read_prompt(&CODEX, &sent(&CODEX)).is_ok_and(|t| t.is_empty()));
+    assert_eq!(read_prompt(&AGY, &sent(&AGY)), Err(Unread::CursorHidden));
+    assert!(agy_note(&sent(&AGY)));
+    let mut e = screen(&AGY, "session-compact-sent");
+    e.feed(b"\x1b[?25h");
+    assert!(!agy_note(&e.prompt_screen()), "with a caret it is a draft");
 }
