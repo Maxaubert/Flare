@@ -422,13 +422,18 @@ fn the_enter_waits_for_the_echo() {
 
 /// `tab`'s status line reported its context (rule 1531): a number, or null (`None`).
 fn context_report(f: &Fx, tab: &str, used: Option<f64>) {
-    let params = serde_json::json!({ "context": used });
+    usage_report(f, tab, serde_json::json!({ "context": used }));
+}
+
+/// `tab` sent a `usage.report` with `params`.
+fn usage_report(f: &Fx, tab: &str, params: serde_json::Value) {
     ctl_call(
         f,
         crate::ctl_app::CtlOp::UsageReport {
             tab: tab.to_string(),
             report: crate::usage_feed::Report::default(),
             context: crate::usage_feed::ContextNews::from_params(&params),
+            about: crate::usage_feed::AboutNews::from_params(&params),
         },
     )
     .expect("the report is taken");
@@ -598,6 +603,62 @@ fn the_context_bar_follows_the_tabs_own_context_at_once() {
     set_tab_line(&f.prefs, TabLine::Context);
     f.pump();
     assert_eq!(line(1), bar(50));
+}
+
+/// Rule 1820: with Model or Effort as the second line, a tab's own Claude's is on its row at once, with nothing else
+/// asking for a refresh. A compact, another session (a /clear) and another account keep them, for nothing sends them
+/// again until they move; a null effort and Claude leaving bring the path back.
+#[test]
+fn the_model_and_effort_follow_the_tabs_own_claude_at_once() {
+    use flare_settings::tab_line::{TabLine, set_tab_line};
+    let f = fx_with_prefs(Opts::default(), |p| {
+        set_tab_layout(p, TabLayout::Vertical);
+        set_tab_line(p, TabLine::Model);
+    });
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    let a = idle_claude(&f, "C:\\a");
+    idle_claude(&f, "C:\\b");
+    f.pump();
+    let line = |i: usize| (f.row(i).line_kind, f.row(i).line.to_string());
+    let path = (0, String::new());
+    let text = |s: &str| (1, s.to_string());
+    let says = |model: &str, effort: Option<&str>| {
+        usage_report(
+            &f,
+            &a,
+            serde_json::json!({"model": model, "effort": effort}),
+        );
+    };
+    assert_eq!(line(0), path, "not known yet");
+    says("Opus 5.6", Some("high"));
+    assert_eq!(line(0), text("Opus 5.6"));
+    assert_eq!(line(1), path, "a's is a's own");
+    says("Sonnet 5.6", Some("high"));
+    assert_eq!(line(0), text("Sonnet 5.6"));
+    context_report(&f, &a, None);
+    f.ctl.borrow_mut().account_switched("claude");
+    let next = "11111111-2222-4333-8444-555555555555";
+    f.say(
+        "C:\\a",
+        &format!("\x1b]777;flare-agent;state=done;session={next}\x07"),
+    );
+    f.pump_until("the new session", |f| {
+        f.ctl.borrow().hub.claude_session(&a) == Some(next)
+    });
+    assert_eq!(line(0), text("Sonnet 5.6"), "still that Claude's");
+    set_tab_line(&f.prefs, TabLine::Effort);
+    f.pump();
+    assert_eq!(line(0), text("High effort"), "the kept one, no new report");
+    says("Sonnet 5.6", Some("low"));
+    assert_eq!(line(0), text("Low effort"));
+    says("Sonnet 4.5", None);
+    assert_eq!(line(0), path, "a model without effort");
+    says("Opus 5.6", Some("max"));
+    assert_eq!(line(0), text("Max effort"));
+    f.agent_exits(&a);
+    f.say("C:\\a", "\x1b]0;\x07");
+    prompt(&f, "C:\\a");
+    f.pump_until("the path again", |_| line(0) == path);
 }
 
 /// The accounts of the sample (Claude: the default, `3fa9c2d1` signed in, `5be0a7c4` with no login), read at start

@@ -6,6 +6,7 @@
 #![allow(dead_code)] // the controller (Task 30) is the caller
 
 use crate::mark_colours::{UiMarks, colour_of};
+use crate::usage_feed::About;
 use flare_agent::icon::{IconKind, icon_kind};
 use flare_agent::icon_motion::MotionPicks;
 use flare_agent::kinds::{AgentKind, DetectedAgent};
@@ -482,26 +483,45 @@ pub fn wear_motions(rows: &mut [RowData], picks: &MotionPicks) {
     }
 }
 
-/// The sidebar's second line as Settings > Tabs says (rule 1819): the folder, the context in use of a tab whose agent is
-/// Claude (`context_of`, a percent by tab id), its folder's branch (`branch_of`) or nothing. A tab with no such number or
-/// branch keeps its folder; the Settings tab has no second line.
-pub fn wear_line(
+/// The sidebar's second line as Settings > Tabs says (rules 1819 and 1820): the folder, the context in use of a tab whose
+/// agent is Claude (`context_of`, a percent by tab id), that Claude's model or effort (`about_of`), the folder's branch
+/// (`branch_of`) or nothing. A tab where that is not known keeps its folder; the Settings tab has no second line.
+pub fn wear_line<'a>(
     rows: &mut [RowData],
     choice: TabLine,
     context_of: &dyn Fn(&str) -> Option<u8>,
+    about_of: &dyn Fn(&str) -> Option<&'a About>,
     branch_of: &dyn Fn(&str) -> Option<String>,
 ) {
     for r in rows.iter_mut().filter(|r| !r.settings) {
+        let claude = agent_of_icon(r.agent) == Some(AgentKind::Claude);
+        let about = claude.then(|| about_of(&r.id)).flatten();
         r.line = match choice {
             TabLine::Path => RowLine::Folder,
-            TabLine::Context => (agent_of_icon(r.agent) == Some(AgentKind::Claude))
+            TabLine::Context => claude
                 .then(|| context_of(&r.id))
                 .flatten()
                 .map_or(RowLine::Folder, RowLine::Bar),
+            TabLine::Model => about
+                .and_then(|a| a.model.clone())
+                .map_or(RowLine::Folder, RowLine::Text),
+            TabLine::Effort => about
+                .and_then(|a| a.effort.as_deref())
+                .map_or(RowLine::Folder, |level| RowLine::Text(effort_words(level))),
             TabLine::Branch => branch_of(&r.id).map_or(RowLine::Folder, RowLine::Text),
             TabLine::Hidden => RowLine::Hidden,
         };
     }
+}
+
+/// An effort level as a row says it: "High effort". Claude Code's `xhigh` is spelled out.
+fn effort_words(level: &str) -> String {
+    if level == "xhigh" {
+        return "Extra high effort".to_string();
+    }
+    let mut chars = level.chars();
+    let first = chars.next().map(|c| c.to_uppercase().to_string());
+    format!("{}{} effort", first.unwrap_or_default(), chars.as_str())
 }
 
 /// The edge: nothing else touches Slint.
@@ -1522,11 +1542,18 @@ mod tests {
         ];
         let folders: Vec<String> = rows.iter().map(|r| r.folder.clone()).collect();
         let context = |id: &str| (id != "unread").then_some(62);
+        let known = About {
+            model: Some("Opus 5.6".to_string()),
+            effort: Some("high".to_string()),
+        };
+        let about = |id: &str| (id != "unread").then_some(&known);
         let branch = |id: &str| (id != "shell").then(|| format!("feat/{id}"));
         let text = |s: &str| RowLine::Text(s.to_string());
         let f = || RowLine::Folder;
         for (choice, want) in [
             (TabLine::Context, [RowLine::Bar(62), f(), f(), f(), f()]),
+            (TabLine::Model, [text("Opus 5.6"), f(), f(), f(), f()]),
+            (TabLine::Effort, [text("High effort"), f(), f(), f(), f()]),
             (
                 TabLine::Branch,
                 [
@@ -1549,10 +1576,13 @@ mod tests {
             ),
             (TabLine::Path, [f(), f(), f(), f(), f()]),
         ] {
-            wear_line(&mut rows, choice, &context, &branch);
+            wear_line(&mut rows, choice, &context, &about, &branch);
             let got: Vec<RowLine> = rows.iter().map(|r| r.line.clone()).collect();
             assert_eq!(got, want, "{choice:?}");
             assert!(rows.iter().map(|r| &r.folder).eq(&folders), "{choice:?}");
+        }
+        for (level, want) in [("xhigh", "Extra high effort"), ("42", "42 effort")] {
+            assert_eq!(effort_words(level), want);
         }
         let mut r = row("a", 0.0);
         for (line, want) in [

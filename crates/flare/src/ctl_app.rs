@@ -511,6 +511,8 @@ pub enum CtlOp {
         report: crate::usage_feed::Report,
         /// The tab's own context in use (rule 1531), for its menu's "Compact" row; never the quick view's.
         context: crate::usage_feed::ContextNews,
+        /// The tab's own model and effort (rule 1820), for its row's second line; never the quick view's.
+        about: crate::usage_feed::AboutNews,
     },
     /// `accounts.login` (rule 1604): "/login" was typed in this tab's Claude. Answered with `{result}`.
     AccountLogin {
@@ -3695,10 +3697,12 @@ impl AppDispatcher {
                             crate::usage_feed::unix_now(),
                         );
                         let context = crate::usage_feed::ContextNews::from_params(&params);
+                        let about = crate::usage_feed::AboutNews::from_params(&params);
                         self.ask(CtlOp::UsageReport {
                             tab,
                             report,
                             context,
+                            about,
                         })
                     }
                     Some("agy") => {
@@ -5896,6 +5900,7 @@ mod tests {
             String,
             crate::usage_feed::Report,
             crate::usage_feed::ContextNews,
+            crate::usage_feed::AboutNews,
         );
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
         let got = seen.clone();
@@ -5905,9 +5910,11 @@ mod tests {
                     tab,
                     report,
                     context,
+                    about,
                 } = op
                 {
-                    got.lock().unwrap().push((tab.clone(), *report, *context));
+                    let seen = (tab.clone(), *report, *context, about.clone());
+                    got.lock().unwrap().push(seen);
                 }
                 Ok(json!({}))
             },
@@ -5919,7 +5926,8 @@ mod tests {
         r.d.call(
             &agent_in_tab(),
             Method::UsageReport,
-            json!({"five_hour": {"used": 162, "resets_at": now + 600}, "context": 41, "tab": "someone-else"}),
+            json!({"five_hour": {"used": 162, "resets_at": now + 600}, "context": 41, "tab": "someone-else",
+                "model": "Opus\u{7} 5.6", "effort": null}),
         )
         .unwrap();
         let first = seen.lock().unwrap()[0].clone();
@@ -5932,6 +5940,14 @@ mod tests {
         assert_eq!(first.1.weekly, None);
         // The context is the tab's own, apart from the limits (rules 1418 and 1531).
         assert_eq!(first.2, crate::usage_feed::ContextNews::Used(41.0));
+        // So are its model and effort, as clean text (rule 1820).
+        assert_eq!(
+            first.3,
+            crate::usage_feed::AboutNews {
+                model: crate::usage_feed::WordNews::Is("Opus 5.6".into()),
+                effort: crate::usage_feed::WordNews::Forget,
+            }
+        );
         let ui = ctx(Some("tab-1"), Grant::Ui);
         assert_eq!(
             code_of(r.d.call(&ui, Method::UsageReport, json!({}))),

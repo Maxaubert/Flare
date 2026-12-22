@@ -643,7 +643,8 @@ fn the_session_start_hook_tells_a_flare_session_about_file_links_once() {
     );
 }
 
-/// Rules 1400 and 1531: `--status-line` passes only the limits and the context's percent to its own tab, prints nothing,
+/// Rules 1400, 1531 and 1820: `--status-line` passes only the limits, the context's percent, the model's name and the
+/// effort level to its own tab, prints nothing,
 /// exits 0, and never holds the status line: outside Flare, with no Flare on the pipe, and with a stdin that never
 /// closes.
 #[test]
@@ -653,7 +654,7 @@ fn the_status_line_feed_reports_to_its_tab_and_prints_nothing() {
     let _ = std::fs::remove_dir_all(&temp);
     std::fs::create_dir_all(&temp).unwrap();
     let temp_text = temp.to_string_lossy().to_string();
-    let input = r#"{"session_id":"s-1","transcript_path":"/home/x.jsonl","rate_limits":{"seven_day":{"used_percentage":84,"resets_at":1796518800}},"context_window":{"used_percentage":41}}"#;
+    let input = r#"{"session_id":"s-1","transcript_path":"/home/x.jsonl","rate_limits":{"seven_day":{"used_percentage":84,"resets_at":1796518800}},"context_window":{"used_percentage":41},"model":{"id":"claude-opus-5-6","display_name":"Opus 5.6"},"effort":{"level":"high"}}"#;
     let run = |env: &[(&str, &str)], remove: &[&str]| -> (String, Duration) {
         let started = Instant::now();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_flare-mcp"));
@@ -748,7 +749,8 @@ fn the_status_line_feed_reports_to_its_tab_and_prints_nothing() {
     assert_eq!(tab.as_deref(), Some("tab-7"));
     assert_eq!(
         *p,
-        json!({"weekly": {"used": 84.0, "resets_at": 1796518800}, "context": 41.0})
+        json!({"weekly": {"used": 84.0, "resets_at": 1796518800}, "context": 41.0,
+            "model": "Opus 5.6", "effort": "high"})
     );
     // The same numbers again at once: not sent.
     run(&env, &[]);

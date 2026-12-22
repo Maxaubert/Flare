@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { percentOf, shouldSend } from '../hooks/context'
+import { aboutOf, percentOf, shouldSend } from '../hooks/context'
 
 // Run with tools/claude-plugin-test.py: it renders the plugin into a temp folder, copies this file into its
 // `tests` folder and runs `claude plugin test` there. The shipped plugin never holds a test file.
@@ -79,6 +79,102 @@ describe('context feed', () => {
     const runs = engine(on, 160000)
     await $.session.measure({ ...measure(1000, 1), changed: ['cost'] })
     expect(runs).toEqual([])
+  })
+})
+
+describe('model and effort (rule 1820)', () => {
+  const step = (more: object) => ({ turnId: 't', index: 0, model: 'claude-opus-5-6', messageCount: 1, ...more }) as never
+  const sent = (runs: Run[]) => runs.map(r => JSON.parse(r.stdin ?? ''))
+  const opus = { model: { id: 'claude-opus-5-6' }, effort: { level: 'high' } }
+
+  /** The model's answer beneath the plugin. */
+  function answers(on: On): void {
+    on('turn.step', async function* (_, e) {
+      yield { kind: 'text', index: 0, text: 'hi' } as never
+      return { turnId: e.turnId, index: e.index, answer: 'hi', toolUses: [] } as never
+    })
+  }
+  async function run(stream: AsyncIterable<unknown>): Promise<number> {
+    let chunks = 0
+    for await (const _ of stream) {
+      chunks += 1
+    }
+    return chunks
+  }
+
+  test('a request sends them at once, and only when they moved', async ($, on) => {
+    mock.env(on, { FLARE_MCP_EXE: 'x', FLARE_TAB_TOKEN: 't' })
+    const runs = engine(on, 100000)
+    answers(on)
+    expect(await run($.turn.step(step({ effort: 'high' })))).toBe(1)
+    await run($.turn.step(step({ effort: 'high', index: 1 })))
+    await run($.turn.step(step({ effort: 'low', index: 2 })))
+    await run($.turn.step(step({ model: 'claude-sonnet-4-5', index: 3 })))
+    expect(sent(runs)).toEqual([
+      opus,
+      { ...opus, effort: { level: 'low' } },
+      { model: { id: 'claude-sonnet-4-5' }, effort: null },
+    ])
+  })
+
+  test('a request never waits for them', async ($, on) => {
+    mock.env(on, { FLARE_MCP_EXE: 'x', FLARE_TAB_TOKEN: 't' })
+    let asked = () => {}
+    const request = new Promise<void>(done => { asked = done })
+    let runs = 0
+    on('process.run', async () => {
+      // The feed program ends only once the request is out: a hook that waited for it first would hang here.
+      await request
+      runs += 1
+      return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    on('turn.step', async function* (_, e) {
+      asked()
+      yield { kind: 'text', index: 0, text: 'hi' } as never
+      return { turnId: e.turnId, index: e.index, answer: 'hi', toolUses: [] } as never
+    })
+    expect(await run($.turn.step(step({ effort: 'high' })))).toBe(1)
+    expect(runs).toBe(1)
+  })
+
+  test('a feed program that cannot start leaves the answer alone', async ($, on) => {
+    mock.env(on, { FLARE_MCP_EXE: 'x', FLARE_TAB_TOKEN: 't' })
+    on('process.run', () => { throw new Error('no such program') })
+    answers(on)
+    expect(await run($.turn.step(step({ effort: 'high' })))).toBe(1)
+  })
+
+  test('a subagent request is not the tab model', async ($, on) => {
+    mock.env(on, { FLARE_MCP_EXE: 'x', FLARE_TAB_TOKEN: 't' })
+    const runs = engine(on, 100000)
+    answers(on)
+    expect(await run($.turn.step(step({ model: 'claude-haiku-4-5', agentId: 'a1' })))).toBe(1)
+    expect(runs).toEqual([])
+  })
+
+  test('every percent carries them, and a session end sends them again with no context change', async ($, on) => {
+    mock.env(on, { FLARE_MCP_EXE: 'x', FLARE_TAB_TOKEN: 't' })
+    const runs = engine(on, 100000)
+    answers(on)
+    on('session.end', () => ({ sessionId: 's' }))
+    await run($.turn.step(step({ effort: 'high' })))
+    await $.session.measure(measure(31000))
+    await $.session.end({ reason: 'clear' } as never)
+    await $.session.measure({ ...measure(31000), changed: ['cost'] })
+    const both = { context_window: { used_percentage: 31 }, ...opus }
+    expect(sent(runs)).toEqual([opus, both, both])
+  })
+
+  test('outside a Flare tab a request runs nothing', async ($, on) => {
+    mock.env(on, {})
+    const runs = engine(on, 100000)
+    answers(on)
+    expect(await run($.turn.step(step({ effort: 'high' })))).toBe(1)
+    expect(runs).toEqual([])
+  })
+
+  test('a numeric effort is sent as text', () => {
+    expect(aboutOf({ model: 'm', effort: 42 })).toEqual({ model: { id: 'm' }, effort: { level: '42' } })
   })
 })
 

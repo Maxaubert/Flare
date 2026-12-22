@@ -121,7 +121,7 @@ send it: it waits until Claude Code renews it.
 ### The status line feed
 
 The tab menu's Compact row needs no status line: Flare's Claude plugin has a hooks module (`hooks/context.ts`, rule
-1580) that sends the context in use after each turn (Claude Code 2.1.346 or newer). The status line feed below is for
+1580) that sends the context in use after each turn (Claude Code 2.1.346 or newer), and the model and effort. The status line feed below is for
 the 5-hour and weekly limits, and it works beside the module.
 
 Your status line script reads the JSON Claude Code sends on its standard input. After it reads it, pipe the same text to
@@ -145,9 +145,10 @@ input=$(cat)
 # ... the rest of your script, which prints the status line ...
 ```
 
-It sends only the 5-hour and weekly limits (percent used and reset time) and the share of the context window in use
-(`context_window.used_percentage`) to the Flare tab it runs in, over Flare's local control channel. The context shows
-only in that tab's right-click menu, beside **Compact** (rule 1531), never on the card. It prints nothing, always exits 0, and stops after 300 ms at most.
+It sends only the 5-hour and weekly limits (percent used and reset time), the share of the context window in use
+(`context_window.used_percentage`), the model's name and the effort level to the Flare tab it runs in, over Flare's local
+control channel. The context shows in that tab's right-click menu, beside **Compact** (rule 1531), and the context, model
+or effort on the tab's own sidebar row when Settings > Tabs > Second line says so; never on the card. It prints nothing, always exits 0, and stops after 300 ms at most.
 
 ## Codex
 

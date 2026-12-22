@@ -2,8 +2,9 @@
 //! script pipes the JSON Claude Code gave it on stdin to this program, once per status line run. It takes only the
 //! account's 5-hour and weekly limits (`rate_limits.five_hour`, `rate_limits.seven_day`: `used_percentage`,
 //! `resets_at`), and the share of the context window in use (`context_window.used_percentage`, for the tab menu's
-//! "Compact" row, rule 1531), and sends them to the Flare tab it runs in as one `usage.report`. Nothing else of the
-//! input leaves this process. The context is the tab's own and never reaches the app-wide quick view (rule 1418).
+//! "Compact" row, rule 1531) and the model's name and effort level (for the sidebar row's second line, rule 1820), and
+//! sends them to the Flare tab it runs in as one `usage.report`. Nothing else of the input leaves this process. The
+//! context, model and effort are the tab's own and never reach the app-wide quick view (rule 1418).
 //!
 //! A status line runs often and must never get slower or print more because of this: outside Flare (no tab token) it
 //! returns at once, it prints nothing on any path, it always exits 0, and the whole run is capped at
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flare_ctl::Method;
+use flare_ctl::text::clean_text;
 use serde_json::{Map, Value, json};
 
 use crate::{Channel, FlareChannel, TAB_TOKEN_VAR, hook};
@@ -32,11 +34,15 @@ pub const STATUS_TIMEOUT: Duration = Duration::from_millis(250);
 pub const STATUS_BUDGET: Duration = Duration::from_millis(300);
 /// The same numbers are not sent again within this long.
 pub const SAME_SKIP_S: i64 = 2;
+/// The most characters of a model's name or an effort level that go to Flare.
+const WORD_MAX: usize = 40;
 
 /// The `usage.report` params in a status line's JSON, or `None` when it has nothing for Flare. Percentages are
 /// clamped to 0 to 100; a limit that is missing, null or not a number is left out (Flare then keeps what it had).
 /// `context` (rule 1531) is the percent in use, or `null` when Claude Code gives null (before the first answer and
 /// just after a compact: Flare then forgets the tab's last one); with no `context_window` at all it is left out.
+/// `model` and `effort` (rule 1820) go together: an effort that is missing or null beside a model is `null`, for a model
+/// that takes none; with no model both are left out.
 pub fn report_params(input: &str) -> Option<Value> {
     let v: Value = serde_json::from_str(input).ok()?;
     let mut out = Map::new();
@@ -63,7 +69,52 @@ pub fn report_params(input: &str) -> Option<Value> {
             }
         }
     }
+    if let Some(name) = v.get("model").and_then(model_name) {
+        out.insert("model".into(), json!(name));
+        let level = v.pointer("/effort/level").and_then(Value::as_str);
+        out.insert("effort".into(), json!(level.and_then(word)));
+    }
     (!out.is_empty()).then_some(Value::Object(out))
+}
+
+/// A short text of one line, or `None` when nothing is left of it.
+fn word(s: &str) -> Option<String> {
+    Some(clean_text(s, WORD_MAX)).filter(|s| !s.is_empty())
+}
+
+/// The name of a `{id, display_name}` model. Flare's Claude plugin knows only the id and a status line gives both, so an
+/// id Claude Code itself would name ("claude-opus-5-6": "Opus 5.6") is named here the same way: the two never differ.
+/// Any other id has its display name, else itself.
+fn model_name(model: &Value) -> Option<String> {
+    let text = |key: &str| model.get(key).and_then(Value::as_str).and_then(word);
+    let id = text("id");
+    id.as_deref()
+        .and_then(name_of_id)
+        .or_else(|| text("display_name"))
+        .or(id)
+}
+
+/// "claude-sonnet-4-5-20250929" is "Sonnet 4.5": one family word, then numbers, then maybe a date.
+fn name_of_id(id: &str) -> Option<String> {
+    let mut parts = id.strip_prefix("claude-")?.split('-');
+    let family = parts.next()?;
+    let mut numbers: Vec<&str> = parts.collect();
+    if numbers.last().is_some_and(|n| n.len() == 8) {
+        numbers.pop();
+    }
+    let digits = |n: &&str| matches!(n.len(), 1 | 2) && n.bytes().all(|b| b.is_ascii_digit());
+    if numbers.is_empty()
+        || !numbers.iter().all(digits)
+        || !family.bytes().all(|b| b.is_ascii_lowercase())
+    {
+        return None;
+    }
+    let (first, rest) = family.split_at_checked(1)?;
+    Some(format!(
+        "{}{rest} {}",
+        first.to_ascii_uppercase(),
+        numbers.join(".")
+    ))
 }
 
 fn pct(v: &Value) -> Option<f64> {
@@ -153,6 +204,7 @@ mod tests {
         "session_id": "1b2c3d4e-0000-4000-8000-000000000000",
         "cwd": "C:\\repo",
         "model": {"id": "claude-x", "display_name": "X"},
+        "effort": {"level": "high"},
         "transcript_path": "C:\\secret\\path.jsonl",
         "rate_limits": {
             "five_hour": {"used_percentage": 62.5, "resets_at": 1796015356},
@@ -183,17 +235,19 @@ mod tests {
         dir
     }
 
-    /// Rules 1400 and 1531: only the limits and the context's percent go to Flare, clamped; never the window's size,
-    /// the session, its paths or its model.
+    /// Rules 1400, 1531 and 1820: only the limits, the context's percent, the model's name and the effort level go to
+    /// Flare, the numbers clamped; never the window's size, the session, its paths or the model's id.
     #[test]
-    fn only_the_limits_and_the_context_go_to_flare_clamped() {
+    fn only_the_limits_the_context_the_model_and_the_effort_go_to_flare() {
         let p = report_params(SAMPLE).unwrap();
         assert_eq!(
             p,
             json!({
                 "five_hour": {"used": 62.5, "resets_at": 1796015356},
                 "weekly": {"used": 100.0, "resets_at": 1796518800},
-                "context": 41.0
+                "context": 41.0,
+                "model": "X",
+                "effort": "high"
             })
         );
         let text = p.to_string();
@@ -202,12 +256,54 @@ mod tests {
             "transcript",
             "secret",
             "cwd",
-            "model",
+            "claude-x",
+            "display_name",
             "context_window",
             "200000",
         ] {
             assert!(!text.contains(secret), "{secret} leaked: {text}");
         }
+    }
+
+    /// Rule 1820: a model id Claude Code names has that name with or without its display name (the pairs a real Claude
+    /// Code 2.1.355 gave, 2026-12-22); any other id has its display name, else itself; a model without effort says so.
+    #[test]
+    fn a_model_has_the_name_claude_code_gives_it() {
+        for (id, name) in [
+            ("claude-opus-5-6", "Opus 5.6"),
+            ("claude-sonnet-5-6", "Sonnet 5.6"),
+            ("claude-haiku-5-5", "Haiku 5.5"),
+            ("claude-sonnet-4-5-20250929", "Sonnet 4.5"),
+            ("claude-fable-5", "Fable 5"),
+        ] {
+            assert_eq!(model_name(&json!({"id": id})).as_deref(), Some(name));
+            let both = json!({"id": id, "display_name": name});
+            assert_eq!(model_name(&both).as_deref(), Some(name));
+        }
+        for odd in [
+            "claude-3-5-sonnet-20241022",
+            "my-model",
+            "claude-",
+            "claude-x",
+            "claude-opus-latest",
+        ] {
+            assert_eq!(model_name(&json!({"id": odd})).as_deref(), Some(odd));
+            let named = json!({"id": odd, "display_name": "Mine"});
+            assert_eq!(model_name(&named).as_deref(), Some("Mine"));
+        }
+        let long = "x".repeat(200);
+        let cut = model_name(&json!({"id": long})).unwrap();
+        assert!(cut.chars().count() <= WORD_MAX + 3, "{cut}");
+        let sent = |s: &str| report_params(s);
+        assert_eq!(
+            sent(r#"{"model": {"id": "claude-haiku-5-5"}, "effort": null}"#),
+            Some(json!({"model": "Haiku 5.5", "effort": null}))
+        );
+        assert_eq!(
+            sent(r#"{"model": {"display_name": "Haiku 5.5"}}"#),
+            Some(json!({"model": "Haiku 5.5", "effort": null}))
+        );
+        assert_eq!(sent(r#"{"effort": {"level": "high"}}"#), None, "no model");
     }
 
     #[test]

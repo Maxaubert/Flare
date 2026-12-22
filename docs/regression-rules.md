@@ -6540,11 +6540,12 @@ delay"; step 1 approved: measure and quick wins, no push protocol).
 
 ## The sidebar quick view's feed (2026-11-30)
 
-1400. **`flare-mcp --status-line` passes on only the limits and the context, prints nothing, exits 0 and never holds the status
+1400. **`flare-mcp --status-line` passes on only the limits, the context, the model and the effort, prints nothing, exits 0 and never holds the status
 line.** It reads at most 64 KiB of the status line's JSON and sends one `usage.report` with `rate_limits.five_hour`
 and `.seven_day` (`used_percentage`, `resets_at`, as `five_hour` and `weekly`), percentages clamped to 0 to 100; every
-other key (session id, transcript path, folders, model, costs) stays in the process. Since 2026-12-12 it also sends
-`context_window.used_percentage` as `context` (null as null) for the tab menu's "Compact" row (rule 1531). Outside a Flare tab (no tab token) it returns at once; each connect or
+other key (session id, transcript path, folders, costs) stays in the process. Since 2026-12-12 it also sends
+`context_window.used_percentage` as `context` (null as null) for the tab menu's "Compact" row (rule 1531), and since 2026-12-22 the model's name and the
+effort level for the row's second line (rule 1820). Outside a Flare tab (no tab token) it returns at once; each connect or
 answer waits 250 ms and the whole run is capped at 300 ms; the same numbers within 2 s are not sent again (a note per
 tab under `%TEMP%\flare-mcp`, named by a hash, never the token). Held by the tests in `flare-mcp` `status_line.rs` and
 `the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`). Source: issue #354, spec
@@ -7529,8 +7530,8 @@ way types nothing (`Runner::compact`, outcomes logged as `claude-session-compact
 `compact_gives_up_rather_than_wait_or_send_a_draft` (`claude_sessions.rs`), `compact_shows_the_tabs_own_context`,
 `compact_types_in_its_tab_only_and_waits_for_no_turn`, `compact_forgets_the_context_when_claude_leaves` (`appctl/tests/claude_sessions_tests.rs`),
 `a_context_is_no_limits_reading`, `a_tabs_context_is_kept_until_null_says_forget`,
-`another_account_forgets_the_limits_and_keeps_the_tabs_contexts` (`usage_feed.rs`),
-`only_the_limits_and_the_context_go_to_flare_clamped`, `the_context_alone_goes_and_a_null_one_says_forget`
+`another_account_forgets_the_limits_and_keeps_what_is_the_tabs` (`usage_feed.rs`),
+`only_the_limits_the_context_the_model_and_the_effort_go_to_flare`, `the_context_alone_goes_and_a_null_one_says_forget`
 (`flare-mcp` `status_line.rs`), `the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`) and
 `the_session_keys_write_only_their_fixed_words` (`flare-term` `handle.rs`). Not held by a test: a real Claude Code's
 autocomplete list under `/compact` (the Enter picks its top entry, which is `/compact` itself, as for `/exit`). Source:
@@ -7796,7 +7797,7 @@ changes it reads `FLARE_MCP_EXE` and `FLARE_TAB_TOKEN`; with either missing it d
 response's input tokens over the compaction window (`$.session.usage({ breakdown: 'summary' })` `rawMaxTokens`, so
 the number Claude shows; it may compact a little before 100), else the engine's own percent, rounded and clamped to 0 to 100, and null with no
 reading (a fresh session, just after a compact). It runs `$FLARE_MCP_EXE --status-line` with
-`{"context_window":{"used_percentage":N}}` on stdin only when the value moved (a first value, to or from null, or 1
+`{"context_window":{"used_percentage":N}}` (with the model and effort, rule 1820) on stdin only when the value moved (a first value, to or from null, or 1
 point or more). The feed program always exits 0, so a value Flare did not take (busy or restarting) goes again only once
 it moves; a session end (a /clear too) forgets the last value, so the next session's first one always goes. It writes no
 file and never changes or fails the measurement. `flare-mcp --status-line` takes this JSON with no `rate_limits` and sends `context` alone; a context alone
@@ -9646,7 +9647,8 @@ Held by `the_built_in_motions_show_without_a_pick_and_a_plugins_pick_comes_first
 `a_safe_start_leaves_the_agent_moves_plugin_for_the_next_one` and, for effects off, the test of a plugin's pick
 `a_picked_motion_moves_a_working_agents_icon_from_the_mark_clock_and_stills_with_effects_off`. Source: issue #442.
 1819. **A sidebar row's second line is what Settings > Tabs > Second line says, and the path where that is not known.**
-Path (the default, as before), Context bar, Branch or Hidden (`flare.window.tabLine`; any other word reads as Path).
+Path (the default, as before), Context bar, Model or Effort (rule 1820), Branch or Hidden (`flare.window.tabLine`; any
+other word reads as Path).
 - **Context bar:** the tab's own percent in use as a bar and a number, for a tab whose agent is Claude: this machine's
   (rule 1531) or, for a remote tab, its host's (rule 1581). It moves as soon as the percent does and goes when that is
   forgotten (a null report, a compact, Claude leaving). Another account in use keeps it. A bar's end does not move with its
@@ -9660,7 +9662,7 @@ horizontal tabs there is no second line: the setting is greyed, refuses a change
 `flare-settings/src/tab_line.rs`, `wear_line` (`tabs_ui.rs`), `appctl/git_glue.rs`, `SideRow` and `LineBar`
 (`ui/sidebar.slint`). Held by `the_second_line_is_the_path_until_chosen_and_each_choice_is_kept`,
 `an_unknown_second_line_reads_as_the_path_and_is_never_stored`,
-`the_second_line_offers_four_choices_and_is_greyed_with_horizontal_tabs`,
+`the_second_line_offers_six_choices_and_is_greyed_with_horizontal_tabs`,
 `the_second_line_changes_only_with_vertical_tabs` (`flare-settings`),
 `the_second_line_shows_the_choice_or_the_folder` (`tabs_ui.rs`),
 `the_context_bar_follows_the_tabs_own_context_at_once` (`appctl/tests/claude_sessions_tests.rs`),
@@ -9669,3 +9671,27 @@ horizontal tabs there is no second line: the setting is greyed, refuses a change
 `the_second_line_is_picked_in_settings_and_greyed_with_horizontal_tabs` (`ui_tests/settings_live.rs`) and
 `ui_tests/second_line.rs` (the pixels, at 100 to 300 percent). Not held: a real Claude Code's percent and a real git
 reaching the row (the tests use stand-ins). Source: issue #442.
+1820. **Model and Effort on a sidebar row are its own Claude's, as its requests name them, else the path.** Model shows
+Claude Code's own name ("Opus 5.6"), Effort the level in words ("High effort", "Extra high effort" for `xhigh`).
+- **Source:** Flare's Claude plugin (`context.ts`, rule 1580) reads the model id and the effort of each request of the main
+  conversation (`turn.step` with no `agentId`; a subagent's are not the tab's). It sends them when they moved, beside the
+  request and never before it, and again with every percent. So a change with `/model` or `/effort` shows with the next
+  prompt, and a new Claude shows the path until its first. A person's own status line feed (rule 1400) says it at once.
+- **One name:** the plugin knows only the id and a status line gives a name too, so `flare-mcp` names an id of Claude
+  Code's own form itself, and the row never flips between two spellings. Another id shows its display name, else itself.
+- **Effort goes with the model:** a model that takes none (Sonnet 4.5) forgets the last one. A number shows as it is.
+- **Kept** over a compact, a /clear and an account switch, for nothing sends them again until they move; gone when Claude
+  leaves the tab or the tab closes. They are in memory only, clean text of one short line, and never on the quick view.
+A remote tab keeps the path (its host does not say them), and so do Codex, Antigravity and a shell. Held by
+`the_second_line_shows_the_choice_or_the_folder` (`tabs_ui.rs`), `the_model_and_effort_follow_the_tabs_own_claude_at_once`
+(`appctl/tests/claude_sessions_tests.rs`), `a_tabs_model_and_effort_are_kept_until_said_otherwise`,
+`another_account_forgets_the_limits_and_keeps_what_is_the_tabs` (`usage_feed.rs`),
+`usage_report_is_vetted_and_only_a_tabs_own_token_sends_it` (`ctl_app.rs`), `a_model_has_the_name_claude_code_gives_it`,
+`only_the_limits_the_context_the_model_and_the_effort_go_to_flare` (`flare-mcp` `status_line.rs`),
+`the_status_line_feed_reports_to_its_tab_and_prints_nothing` (`tests/stdio.rs`),
+`the_second_line_offers_six_choices_and_is_greyed_with_horizontal_tabs` (`flare-settings`) and, not in CI, "model and
+effort (rule 1820)" in `context.test.ts` (`python tools/claude-plugin-test.py`). Checked by hand on 2026-12-22 with Claude
+Code 2.1.355 in a sandbox (fake key, local fake API, a stand-in for `flare-mcp`): the ids, names and efforts above, and
+that a new effort or model goes out with the next request. Not checked: `turn.step` on an older Claude Code (the type file
+of 2.1.346 has it), a real subagent, a model id from another provider, a numeric effort, and a real Claude's report
+reaching a Flare row. Source: issue #442.

@@ -3666,18 +3666,23 @@ strip). User doc: `docs/quick-view.md`.
 
 ## A sidebar row's second line, 2026-12-22
 
-Issue #442, rule 1819. Settings > Tabs > Second line picks what a row shows under its name:
+Issue #442, rules 1819 and 1820. Settings > Tabs > Second line picks what a row shows under its name:
 
 - **Path** (the default): the folder, as before.
 - **Context bar**: how full the tab's Claude context window is, as a bar and a percent ("62%"). Flare's Claude plugin or a
   status line gives the number, the same one the tab menu shows by Compact. A remote tab shows its host's. A tab with no
   number yet, Codex, Antigravity and a plain shell show the path.
+- **Model**: the model the tab's Claude uses ("Opus 5.6").
+- **Effort**: its effort level ("High effort"). A model without effort levels shows the path.
 - **Branch**: the git branch of the tab's folder. It works with Git info off, and then asks GitHub nothing. A remote tab, a
   detached HEAD and a folder outside git show the path.
 - **Hidden**: the name alone, in the middle of the row. A remote tab keeps its machine's logo.
 
-The row's tooltip always has the whole path. With horizontal tabs the setting is greyed. Model and effort are not choices
-yet: Flare reads neither per tab.
+The row's tooltip always has the whole path. With horizontal tabs the setting is greyed.
+
+Model and Effort come from Flare's Claude plugin with each prompt, so a change with `/model` or `/effort` shows with the
+next prompt, and a new Claude shows the path until its first. With the status line feed (`docs/quick-view.md`) it shows
+at once. A remote tab, Codex, Antigravity and a plain shell show the path.
 
 ## Git marks in the sidebar, 2026-12-12
 

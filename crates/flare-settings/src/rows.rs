@@ -874,7 +874,7 @@ pub const APP_OPTIONS: [RowDef; 48] = [
         section: "tab-line",
         page: "tabs",
         icon: "sidebar",
-        keywords: "path folder context bar percent window git branch hide hidden none subtitle row name",
+        keywords: "path folder context bar percent window model effort git branch hide hidden none subtitle row name",
         keys: &["flare.window.tabLine"],
         kind: RowKind::Choice,
         source: Source::App,

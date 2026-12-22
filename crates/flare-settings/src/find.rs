@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn the_second_line_is_found_by_what_it_can_show() {
         let index = index_all();
-        for word in ["context", "branch", "second line"] {
+        for word in ["context", "model", "effort", "branch", "second line"] {
             let found = search_settings(&index, word, &page_names());
             let hit = found.iter().find(|r| r.id == "tab-line");
             assert_eq!(hit.map(|r| r.page.as_str()), Some("tabs"), "{word}");

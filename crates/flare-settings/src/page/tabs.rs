@@ -93,6 +93,8 @@ fn line_section(env: &PageEnv<'_>) -> SectionModel {
             options: opts(&[
                 ("path", "Path"),
                 ("context", "Context bar"),
+                ("model", "Model"),
+                ("effort", "Effort"),
                 ("branch", "Branch"),
                 ("hidden", "Hidden"),
             ]),
@@ -199,9 +201,9 @@ mod tests {
         }
     }
 
-    /// Rule 1819: the four choices, Path first and in force; greyed with horizontal tabs, the choice kept.
+    /// Rules 1819 and 1820: the six choices, Path first and in force; greyed with horizontal tabs, the choice kept.
     #[test]
-    fn the_second_line_offers_four_choices_and_is_greyed_with_horizontal_tabs() {
+    fn the_second_line_offers_six_choices_and_is_greyed_with_horizontal_tabs() {
         use crate::tab_layout::set_tab_layout;
         use crate::tab_line::{TabLine, set_tab_line};
         let prefs = PrefStore::memory();
@@ -219,7 +221,10 @@ mod tests {
             got.expect("the row")
         };
         let (value, names, sub, off) = read();
-        assert_eq!(names, ["Path", "Context bar", "Branch", "Hidden"]);
+        assert_eq!(
+            names,
+            ["Path", "Context bar", "Model", "Effort", "Branch", "Hidden"]
+        );
         assert_eq!((value.as_str(), off), ("path", false));
         assert_eq!(sub, "Shown under each tab name.");
         set_tab_line(&prefs, TabLine::Branch);

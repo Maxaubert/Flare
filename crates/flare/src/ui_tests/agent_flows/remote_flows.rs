@@ -1141,6 +1141,7 @@ fn a_remote_compact_types_compact_into_a_hidden_claude_only_at_rest() {
             tab: id.clone(),
             report: crate::usage_feed::Report::default(),
             context: crate::usage_feed::ContextNews::Used(62.4),
+            about: Default::default(),
         },
     )
     .expect("the report");

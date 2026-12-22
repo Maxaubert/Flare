@@ -1,11 +1,12 @@
 //! TabLine pref (issue #442): what a sidebar row shows under its name.
-//! Key `flare.window.tabLine`; words `path`, `context`, `branch` and `hidden`; `path` until somebody chooses.
+//! Key `flare.window.tabLine`; words `path`, `context`, `model`, `effort`, `branch` and `hidden`; `path` until
+//! somebody chooses.
 
 use crate::kv::{EnumPref, PrefStore};
 
 const PREF: EnumPref = EnumPref {
     key: "flare.window.tabLine",
-    allowed: &["path", "context", "branch", "hidden"],
+    allowed: &["path", "context", "model", "effort", "branch", "hidden"],
     fallback: "path",
 };
 
@@ -13,6 +14,8 @@ const PREF: EnumPref = EnumPref {
 pub enum TabLine {
     Path,
     Context,
+    Model,
+    Effort,
     Branch,
     Hidden,
 }
@@ -22,6 +25,8 @@ impl TabLine {
         match self {
             TabLine::Path => "path",
             TabLine::Context => "context",
+            TabLine::Model => "model",
+            TabLine::Effort => "effort",
             TabLine::Branch => "branch",
             TabLine::Hidden => "hidden",
         }
@@ -31,6 +36,8 @@ impl TabLine {
 pub fn tab_line(s: &PrefStore) -> TabLine {
     match PREF.get(s) {
         "context" => TabLine::Context,
+        "model" => TabLine::Model,
+        "effort" => TabLine::Effort,
         "branch" => TabLine::Branch,
         "hidden" => TabLine::Hidden,
         _ => TabLine::Path,
@@ -41,7 +48,7 @@ pub fn set_tab_line(s: &PrefStore, v: TabLine) {
     PREF.set(s, v.word());
 }
 
-/// Stores a word as given, or the fallback when it is not one of the four.
+/// Stores a word as given, or the fallback when it is not one of them.
 pub fn set_tab_line_word(s: &PrefStore, word: &str) {
     PREF.set(s, word);
 }
@@ -56,6 +63,8 @@ mod tests {
         assert_eq!(tab_line(&s), TabLine::Path);
         for v in [
             TabLine::Context,
+            TabLine::Model,
+            TabLine::Effort,
             TabLine::Branch,
             TabLine::Hidden,
             TabLine::Path,
@@ -69,7 +78,7 @@ mod tests {
     #[test]
     fn an_unknown_second_line_reads_as_the_path_and_is_never_stored() {
         let s = PrefStore::memory();
-        s.set("flare.window.tabLine", "model");
+        s.set("flare.window.tabLine", "limits");
         assert_eq!(tab_line(&s), TabLine::Path);
         set_tab_line_word(&s, "cost");
         assert_eq!(s.get("flare.window.tabLine").as_deref(), Some("path"));
