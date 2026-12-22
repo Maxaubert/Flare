@@ -402,10 +402,13 @@ impl AppCtl {
         }
     }
 
-    /// The window is occluded (macOS): the device's stream pauses. Not under `--e2e`, where the parked window may
-    /// count as hidden (rule 1117) and the scenario still reads the frames handed to Slint.
+    /// The window is occluded (macOS): the device's stream pauses and the web page rests (rule 1816). Not under
+    /// `--e2e`, where the parked window may count as hidden (rule 1117) and the scenario still reads the frames handed
+    /// to Slint.
     pub fn on_occluded(&mut self, hidden: bool) {
-        self.device.set_occluded(hidden && !self.deps.e2e);
+        let hidden = hidden && !self.deps.e2e;
+        self.device.set_occluded(hidden);
+        self.web.set_occluded(hidden);
         self.refresh();
     }
 

@@ -236,6 +236,12 @@ fn a_bar_shows_under_the_front_tabs_terminal_which_gives_up_its_height_once_and_
     f.h.advance(0);
     f.ctl.borrow_mut().web_moved();
     assert_eq!(bar_shown(&slot, &a).last(), Some(&true));
+    // So does a window nobody can see (macOS, rule 1816).
+    f.occlude(true);
+    assert_eq!(bar_shown(&slot, &a).last(), Some(&false));
+    f.occlude(false);
+    assert_eq!(bar_shown(&slot, &a).last(), Some(&true));
+    assert_eq!(bar_opens(&slot, &a).len(), 1);
 
     // Hidden by its plugin: the view closes, the terminal takes the height back.
     let r = bg_call(&f, &slot, "player", 3, "bar.hide", json!({"tab": a}));

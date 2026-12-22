@@ -678,6 +678,11 @@ pub struct WebCtl {
     /// The tab whose browser window is shown (live, behind an overlay or being captured), if any.
     shown_tab: Option<String>,
     phase: Phase,
+    /// macOS: nobody can see the window (rule 1816): it is minimised, or wholly covered by other windows.
+    minimised: bool,
+    occluded: bool,
+    /// The page in front is hidden for that alone (set by every sync): it would be live in a window in sight.
+    resting: bool,
     token: u64,
     bounds: Option<(String, PhysRect)>,
     /// The web panel's last rectangle while a web page was in front: the size a parked page keeps.
@@ -1074,6 +1079,9 @@ impl WebCtl {
             tabs: HashMap::new(),
             shown_tab: None,
             phase: Phase::Hidden,
+            minimised: false,
+            occluded: false,
+            resting: false,
             token: 0,
             bounds: None,
             slot_rect: None,
@@ -1335,6 +1343,20 @@ impl WebCtl {
         self.hide(tab);
     }
 
+    /// The window is minimised (macOS, rule 1816). The next sync hides the page and the bar.
+    pub fn set_minimised(&mut self, on: bool) {
+        self.minimised = on;
+    }
+
+    /// The window is occluded (macOS, rule 1816). The next sync hides the page and the bar.
+    pub fn set_occluded(&mut self, on: bool) {
+        self.occluded = on;
+    }
+
+    fn unseen(&self) -> bool {
+        self.minimised || self.occluded
+    }
+
     // ---- the window's properties ---------------------------------------------------------------
 
     /// Follows the window: opens, moves, shows, hides and closes the tab's browser, and pushes what
@@ -1461,6 +1483,9 @@ impl WebCtl {
             }
             _ => WebShow::Hidden,
         };
+        // Rule 1816: a window nobody can see rests its page. A page under a menu is hidden already and keeps its still.
+        self.resting = want == WebShow::Live && self.unseen();
+        let want = if self.resting { WebShow::Hidden } else { want };
         if let Some(tab) = self.shown_tab.clone() {
             let rect = self.drag_rect(&tab, rect);
             // The window follows the slot: only a change is sent.
@@ -1872,8 +1897,9 @@ impl WebCtl {
 
     /// Makes the bar views agree with the bars the tabs show (`wanted`) and puts the front tab's on screen in the
     /// window's bar row (its rectangle is the layout's `bar-web-*`), hidden while a Flare overlay is open or the grid is
-    /// not in front. A view is made the first time its tab is in front with a bar (lazily), hidden while its tab is
-    /// behind, closed when its tab no longer shows that plugin's bar, and an older one behind is closed past
+    /// not in front, or while nobody can see the window (rule 1816). A view is made the first time its tab is in front
+    /// with a bar (lazily), hidden while its tab is behind, closed when its tab no longer shows that plugin's bar, and
+    /// an older one behind is closed past
     /// [`crate::plugin_bar::LIVE_PER_PLUGIN`] a plugin and past [`crate::plugin_bar::MAX_VIEWS`] plugin views in all.
     /// Only a change is sent to the browser.
     pub fn sync_bars(
@@ -1902,7 +1928,8 @@ impl WebCtl {
             app.get_bar_web_h(),
             scale,
         );
-        let on_screen = app.get_bar_shown() && !app.get_overlay_open() && !rect.is_empty();
+        let on_screen =
+            app.get_bar_shown() && !app.get_overlay_open() && !rect.is_empty() && !self.unseen();
         let shown = front
             .filter(|_| on_screen)
             .and_then(|t| wanted.iter().find(|w| w.tab == t));
@@ -2552,8 +2579,9 @@ impl WebCtl {
                 // Only a page that is painting has a picture: not one collapsed, covered by a menu or
                 // in a minimized window (each would wait out the whole picture budget).
                 // A page behind a pop-up is hidden too: its list is read, never the pop-up (rule 250).
+                // One that only rests (rule 1816) paints for this call, so it still has its picture.
                 picture: self.shown_tab.as_deref() == Some(tab)
-                    && matches!(self.phase, Phase::Live | Phase::Capturing(_))
+                    && (self.resting || matches!(self.phase, Phase::Live | Phase::Capturing(_)))
                     && !self.hwnd.is_some_and(window_minimized)
                     && t.popups.is_empty(),
             },

@@ -3478,6 +3478,135 @@ fn a_page_behind_paints_off_the_window_while_the_agent_works_on_it() {
     assert_eq!(last_bounds(&slot, &id), Some(panel));
 }
 
+/// Rule 1816 (issue #404): on a Mac a window nobody can see, minimised or wholly covered, rests its page: the browser
+/// is told it is hidden, once, until the window is in sight again for both reasons. Its place and picture stay.
+#[test]
+fn a_page_in_a_window_nobody_can_see_rests_until_the_window_is_in_sight() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    f.h.advance(0);
+    f.pump();
+    let panel = last_bounds(&slot, &id).expect("the page has its place");
+    assert_eq!(last_visible(&slot, &id), Some(true));
+    let minimise = |on: bool| {
+        f.ctl.borrow_mut().web.set_minimised(on);
+        f.ctl.borrow_mut().refresh();
+        f.h.advance(0);
+        f.pump();
+    };
+    let cover = |on: bool| {
+        f.occlude(on);
+        f.h.advance(0);
+        f.pump();
+    };
+    // An `--e2e` window may count as covered: it is ignored there.
+    f.ctl.borrow_mut().on_occluded(true);
+    assert_eq!(last_visible(&slot, &id), Some(true), "ignored under e2e");
+    cover(true);
+    assert_eq!(last_visible(&slot, &id), Some(false), "covered");
+    minimise(true);
+    cover(false);
+    assert_eq!(last_visible(&slot, &id), Some(false), "still minimised");
+    minimise(false);
+    assert_eq!(last_visible(&slot, &id), Some(true), "in sight again");
+    assert_eq!(last_bounds(&slot, &id), Some(panel));
+    assert_eq!(f.ctl.borrow().web.phase_name(), "live");
+    let told: Vec<bool> = fake(&slot)
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::Visible(t, v) if t == id => Some(v),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [true, false, true], "only a change is sent");
+}
+
+/// Rule 1816: minimising rests the page on a Mac only. On Windows a hidden WebView2 hands the keyboard to the window,
+/// so the page would lose it with every minimise.
+#[test]
+fn a_minimise_rests_the_page_on_a_mac_and_leaves_it_alone_on_windows() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    f.h.advance(0);
+    f.pump();
+    f.ctl.borrow_mut().on_minimised(true);
+    assert_eq!(last_visible(&slot, &id), Some(!cfg!(target_os = "macos")));
+    f.ctl.borrow_mut().on_minimised(false);
+    assert_eq!(last_visible(&slot, &id), Some(true));
+}
+
+/// Rule 1816: the agent's look and click work in a window nobody can see: the page paints off the window for the call
+/// and a moment after (rule 193), so the look has its picture, then it rests again.
+#[test]
+fn an_agent_uses_a_resting_page_which_paints_for_it_and_then_rests() {
+    use crate::web_ctl::{PARK_AT, PARK_AWAKE_MS};
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    f.h.advance(0);
+    f.pump();
+    let panel = last_bounds(&slot, &id).expect("the page has its place");
+    f.occlude(true);
+    f.pump();
+    assert_eq!(last_visible(&slot, &id), Some(false));
+    with_shop(&slot);
+    let rx = look(&f, &id);
+    assert_eq!(
+        last_visible(&slot, &id),
+        Some(true),
+        "it paints for the look"
+    );
+    f.pump();
+    assert!(
+        rx.try_recv().unwrap().unwrap()["image"].is_object(),
+        "with its picture"
+    );
+    let rx = click_ref(&f, &id, "e1");
+    f.pump();
+    assert!(rx.try_recv().unwrap().is_ok(), "the click is answered");
+    let parked = last_bounds(&slot, &id).unwrap();
+    assert_eq!(
+        (parked.x, parked.w, parked.h),
+        (PARK_AT, panel.w, panel.h),
+        "off the window, at the panel's size"
+    );
+    agent_turn(&f, PARK_AWAKE_MS + 100);
+    assert_eq!(last_visible(&slot, &id), Some(false), "then it rests");
+    f.occlude(false);
+    f.pump();
+    assert_eq!(last_visible(&slot, &id), Some(true));
+    assert_eq!(last_bounds(&slot, &id), Some(panel));
+}
+
+/// Rule 1816: a menu's still stays while the window is out of sight (the page under it is hidden already), and the
+/// page rests on when the menu closes there.
+#[test]
+fn a_still_under_a_menu_stays_while_the_window_is_out_of_sight() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    f.h.advance(0);
+    f.pump();
+    f.h.comp.set_dialog_open(true);
+    f.h.advance(0);
+    f.pump();
+    assert_eq!(f.ctl.borrow().web.phase_name(), "still");
+    f.occlude(true);
+    f.pump();
+    assert_eq!(f.ctl.borrow().web.phase_name(), "still");
+    f.h.comp.set_dialog_open(false);
+    f.h.advance(0);
+    f.pump();
+    assert_eq!(f.ctl.borrow().web.phase_name(), "hidden");
+    assert_eq!(last_visible(&slot, &id), Some(false));
+    f.occlude(false);
+    f.pump();
+    assert_eq!(last_visible(&slot, &id), Some(true));
+}
+
 /// A page in front, live, is never moved off the window for the agent: it is used where it is.
 #[test]
 fn a_page_in_front_is_not_parked() {

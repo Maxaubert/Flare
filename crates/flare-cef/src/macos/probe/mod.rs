@@ -4,6 +4,7 @@
 //! the command line).
 //!
 //! - `paint`: a page with a known colour comes out of `on_paint` as pixels.
+//! - `hidden`: a page with an endless animation stops painting while its view is hidden, and paints again after.
 //! - `cdp`: the real `flare_surfaces::agent_job::Job` (the state machine Windows runs) drives look, click, type,
 //!   press, scroll, wait and eval over `SendDevToolsMessage`; every one of the 14 DevTools methods it uses answers
 //!   in Chromium's shapes.
@@ -319,6 +320,39 @@ fn navigate(engine: &Engine, view: &View, url: &str, title: &str) -> bool {
 }
 
 // ---- scenarios ---------------------------------------------------------------------------------------------
+
+/// Rule 1816: what a view that is told it is hidden does with a page that never stops moving.
+fn hidden(engine: &Engine, srv: &server::Server, rep: &mut Report) -> Result<(), String> {
+    let view = open(engine, &srv.url("/moving"), rep)?;
+    let more = |n: u64| {
+        let from = view.state().paints;
+        engine.pump_until(5_000, || view.state().paints >= from + n)
+    };
+    let before = more(10);
+    view.set_hidden(true);
+    // A frame already on its way may still land.
+    engine.pump_for(500);
+    let from = view.state().paints;
+    engine.pump_for(2_000);
+    let while_hidden = view.state().paints - from;
+    view.set_hidden(false);
+    let after = more(10);
+    rep.check(
+        "hidden.stops",
+        before && while_hidden == 0,
+        "an endless animation paints while its view shows and not once in 2 s while it is hidden",
+        json!({"painted_before": before, "paints_while_hidden": while_hidden}),
+    );
+    rep.check(
+        "hidden.paints-again",
+        after,
+        "shown again, the animation paints again",
+        json!({"painted_after": after}),
+    );
+    view.close();
+    engine.pump_for(300);
+    Ok(())
+}
 
 fn paint(engine: &Engine, srv: &server::Server, rep: &mut Report) -> Result<(), String> {
     let view = open(engine, &srv.url("/paint"), rep)?;
@@ -766,6 +800,7 @@ pub fn main() -> i32 {
     let result = server::start().and_then(|srv| {
         let r = match scenario.as_str() {
             "paint" => paint(&engine, &srv, &mut rep),
+            "hidden" => hidden(&engine, &srv, &mut rep),
             "cdp" => cdp(&engine, &srv, &mut rep),
             "runaway" => runaway(&engine, &srv, &mut rep),
             other => Err(format!("no scenario {other:?}")),

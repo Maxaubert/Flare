@@ -9587,3 +9587,25 @@ Native: `left_text`, `limit_parts` and `accessible` (`quick_items.rs`), `quick_v
 `a_limit_whose_reset_passed_shows_the_dash`, `the_tick_moves_an_open_popovers_countdown`
 (`appctl/tests/quickview_tests.rs`) and `the_longest_countdown_and_its_name_are_not_cut` (`ui_tests/quick_view.rs`).
 Source: issue #382.
+
+## A browser panel nobody can see (2026-12-22)
+
+1816. **macOS: a web page or a plugin's bar in a window nobody can see is hidden from CEF.** Nobody can see it when the
+window is minimised or macOS says it is occluded. CEF was told "hidden" only for a tab behind, a closed panel and a menu
+over the page, so a page in front went on drawing at up to 60 frames a second under other windows. The page keeps its
+place and its last picture, and shows again when neither reason is left. A page under a menu is hidden already and keeps
+its still. A page an agent uses paints for the call and 5 s after (rule 193), so its look still has a picture.
+Occlusion is ignored under `--e2e` (rule 1117: the parked window may count as covered). Windows does not do this: hiding
+WebView2 hands its keyboard focus to the window, so every minimise would take the keys from the page. The 33 ms turns of
+CEF's work go on (rule 1185). Native: `WebCtl::set_minimised`, `set_occluded`, `sync`, `sync_bars` (`web_ctl.rs`),
+`on_minimised` (`appctl.rs`), `on_occluded` (`appctl/device_glue.rs`). Held by
+`a_page_in_a_window_nobody_can_see_rests_until_the_window_is_in_sight`,
+`a_minimise_rests_the_page_on_a_mac_and_leaves_it_alone_on_windows`,
+`an_agent_uses_a_resting_page_which_paints_for_it_and_then_rests`,
+`a_still_under_a_menu_stays_while_the_window_is_out_of_sight` (`appctl/tests/web_tests.rs`, a stand-in browser) and
+`a_bar_shows_under_the_front_tabs_terminal_which_gives_up_its_height_once_and_a_second_plugin_is_busy`
+(`mods_tests/plugin_bar.rs`). That a hidden CEF view stops painting an endless animation:
+`a_hidden_view_stops_painting_an_endless_animation_and_paints_again_when_shown` (`flare-cef/tests/engine_macos.rs`, on a
+Mac only, not run yet). Not held or measured: the CPU and memory of CEF's helpers, whether macOS says "occluded" when the
+screen sleeps or locks, and a main process that stops while the page is in sight (it can tell CEF nothing). Source:
+issue #404, which stays open until it is measured on a Mac.
