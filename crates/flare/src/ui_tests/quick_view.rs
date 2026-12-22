@@ -1315,6 +1315,67 @@ fn one_ai_draws_no_strip() {
     assert_eq!((*picked.borrow(), *n.borrow()), (0, 1));
 }
 
+/// A popover item drawn with these words: the picture, its row's middle line of px (top, bottom), and the words' inked
+/// columns (left, right), the box and the grip left out.
+fn words_of(p: &Pop, id: &str, name: &str, value: &str) -> (Frame, (u32, u32), (u32, u32)) {
+    use slint::Model;
+    let picks = p.h.comp.get_picks();
+    let (i, row) = (0..picks.row_count())
+        .filter_map(|i| Some((i, picks.row_data(i)?)))
+        .find(|(_, r)| r.id == id)
+        .unwrap();
+    picks.set_row_data(
+        i,
+        QuickPick {
+            name: name.into(),
+            value: value.into(),
+            ..row.clone()
+        },
+    );
+    p.h.advance(0);
+    let f = p.h.render();
+    let (x, y) = (p.h.comp.get_card_x() + 12.0, p.h.comp.get_list_y() + row.y);
+    let (x0, x1) = (p.h.phys(x + 33.0), p.h.phys(x + 340.0));
+    let (y0, y1) = (p.h.phys(y + 3.0), p.h.phys(y + row.h - 3.0));
+    let ground = f.px(x0, p.h.phys(y + row.h / 2.0));
+    let (l, _, r, _) = f
+        .bbox_where(x0, y0, x1, y1, |q| !Frame::near(q, ground, 40))
+        .expect("the words are drawn");
+    picks.set_row_data(i, row);
+    (f, (y0, y1), (l, r + 1))
+}
+
+/// Rule 1815: the longest countdown and its limit's name are both drawn whole, with a gap between them, at every scale.
+/// A cut value is narrower than its two halves drawn apart; side by side, each draws exactly as it does alone.
+#[test]
+fn the_longest_countdown_and_its_name_are_not_cut() {
+    let (a, b) = ("100% left \u{b7} Wed 23:59", "\u{b7} in 23 h 59 m");
+    let long = format!("{a} {b}");
+    for s in SCALES {
+        let p = pop(s);
+        for (id, name) in [("ai.weekly", "Weekly limit"), ("ai.models", "Model limits")] {
+            let at = format!("scale {s}, {name}");
+            let wide = |v: &str| {
+                let (_, _, (l, r)) = words_of(&p, id, "", v);
+                r - l
+            };
+            assert!(wide(&long) > wide(a) + wide(b), "{at}: the value is cut");
+            let (value_f, _, (value_l, value_r)) = words_of(&p, id, "", &long);
+            let (name_f, _, (name_l, name_r)) = words_of(&p, id, name, "");
+            assert!(
+                value_l >= name_r + p.h.phys(7.0),
+                "{at}: the name ends at {name_r}, the value starts at {value_l}"
+            );
+            let (both, (y0, y1), _) = words_of(&p, id, name, &long);
+            let same = |alone: &Frame, l: u32, r: u32| {
+                (y0..y1).all(|y| (l..r).all(|x| both.px(x, y) == alone.px(x, y)))
+            };
+            assert!(same(&name_f, name_l, name_r), "{at}: the name is cut");
+            assert!(same(&value_f, value_l, value_r), "{at}: the value is cut");
+        }
+    }
+}
+
 /// The popover's strip under its title picks too, and moves the list down by its room.
 #[test]
 fn the_popover_strip_picks_and_moves_the_list_down() {

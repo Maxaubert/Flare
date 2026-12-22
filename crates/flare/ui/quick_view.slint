@@ -1042,26 +1042,29 @@ export component QuickViewPopover inherits Rectangle {
                         on: p.ticked;
                         faint: p.locked;
                     }
-                    if p.kind == 1: Text {
-                        x: 15px + 14px + 9px;
-                        width: parent.width - self.x - 140px;
-                        height: p.h;
-                        text: p.name;
-                        color: Theme.text;
-                        font-size: 12.5px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    if p.kind == 1: Text {
-                        x: parent.width - 140px;
-                        width: 140px;
-                        height: p.h;
-                        text: p.value;
-                        color: p.na ? Theme.dim2 : Theme.dim;
-                        font-size: 11.5px;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        overflow: elide;
+                    // The name takes its own width and the value the rest, so a limit's countdown is not cut.
+                    if p.kind == 1: Rectangle {
+                        item-name := Text {
+                            x: 15px + 14px + 9px;
+                            width: min(self.preferred-width, parent.width - self.x - 140px);
+                            height: p.h;
+                            text: p.name;
+                            color: Theme.text;
+                            font-size: 12.5px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            x: item-name.x + item-name.width + 8px;
+                            width: parent.width - self.x;
+                            height: p.h;
+                            text: p.value;
+                            color: p.na ? Theme.dim2 : Theme.dim;
+                            font-size: 11.5px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
                     }
                     if p.kind == 1: Rectangle {
                         accessible-role: checkbox;

@@ -230,6 +230,11 @@ fn a_limit_whose_reset_passed_shows_the_dash() {
         .find(|r| r.id == "ai.five_hour")
         .unwrap();
     assert_eq!((five.value.as_str(), five.ticks), ("\u{2013}", 0));
+    // Rule 1815: the popover counts down to the reset that is still ahead, and only to that one.
+    f.ctl.borrow_mut().quick_clicked();
+    let weekly = pick(&f, "ai.weekly").value;
+    assert!(weekly.ends_with(" \u{b7} in 10 m"), "{weekly}");
+    assert_eq!(pick(&f, "ai.five_hour").value, "\u{2013}");
 }
 
 #[test]

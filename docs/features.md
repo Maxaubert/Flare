@@ -3602,7 +3602,8 @@ Claude Code status line does not have to carry them." Spec: `docs/superpowers/sp
   A tall card takes at most half of the free height and scrolls inside. Near the sidebar's 150 px floor the ticks
   become one bar and the dials shrink.
 - **The popover, "Show in the sidebar".** Each section under a heading with a grip and its own Bars | Dials, then its
-  items with a box, a grip and the live value ("84% · Thu 09:00", "2 of 5", "21 / 64 GB", "↓ 4.2 · ↑ 0.3 MB/s").
+  items with a box, a grip and the live value ("84% · Thu 09:00 · in 2 d 5 h", "2 of 5", "21 / 64 GB",
+  "↓ 4.2 · ↑ 0.3 MB/s"). A limit reads its reset time and the time left until it, in whole minutes (rule 1815).
   A grip drags an item inside its section, or a whole section; the other rows slide aside (160 ms), the slot comes from
   the layout frozen at the drag's start with a 6 px dead zone (no flicker), and the release glides the row into place.
   Keys: Up, Down, Space, Enter, Alt+Up and Alt+Down (the item), Alt+Shift+Up and Alt+Shift+Down (its section), Escape.
