@@ -56,7 +56,7 @@ use crate::{
 /// How long the Mark button says Marked.
 const MARKED_MS: u64 = 1200;
 /// The Select menu is never taller than this.
-/// 352 holds the Accent menu whole: Theme, ten names and Custom (theme menus, rule 1754).
+/// The colour menus (22 options) scroll inside it. The e2e driver counts with the same number (rule 1811).
 const MENU_MAX_H: f64 = 352.0;
 /// One option of the Select menu, and the menu's own padding top and bottom.
 const OPTION_H: f64 = 28.0;

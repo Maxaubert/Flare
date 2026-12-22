@@ -465,6 +465,13 @@ mod tests {
         );
     }
 
+    /// Rule 1811: the driver's cap is the app's own (this crate does not link the app, so its source is read).
+    #[test]
+    fn the_menu_cap_is_the_apps() {
+        let app = include_str!("../../../../crates/flare/src/settings_ctl.rs");
+        assert!(app.contains(&format!("const MENU_MAX_H: f64 = {MENU_MAX_H:.1};")));
+    }
+
     #[test]
     fn the_menu_options_read_their_id_rect_and_flags() {
         let menu = json!({ "open": true, "options": [
