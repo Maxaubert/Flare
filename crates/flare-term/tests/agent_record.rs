@@ -270,3 +270,23 @@ fn record_the_vim_fixtures_of_agy() {
         agent_drive::drive(&l, &(AGY_FIRST.to_string() + &steps_for("agy", VIM)));
     }
 }
+
+const SESSION: &str = include_str!("agent_session.script");
+
+/// The stages of the session rows (rule 1813): `/exit`, `/compact` and Escape while a turn runs. agy says its state by
+/// OSC 7501 only when asked: `FLARE_RECORD_AGENT_ENV` = `AGY_CLI_OSC7501=on`, as Flare sets it.
+#[test]
+#[ignore = "records the real Codex: by hand with FLARE_RECORD_AGENT=<folder>"]
+fn record_the_session_fixtures_of_codex() {
+    if let Some(l) = codex() {
+        agent_drive::drive(&l, &steps_for("codex", SESSION));
+    }
+}
+
+#[test]
+#[ignore = "records the real agy: by hand with FLARE_RECORD_AGENT=<folder>"]
+fn record_the_session_fixtures_of_agy() {
+    if let Some(l) = agy() {
+        agent_drive::drive(&l, &(AGY_FIRST.to_string() + &steps_for("agy", SESSION)));
+    }
+}

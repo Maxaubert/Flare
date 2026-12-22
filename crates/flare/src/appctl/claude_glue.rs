@@ -3,15 +3,15 @@
 //! of terminal events and on the timer. The decisions are `crate::claude_sessions`'s; here the facts are read and its
 //! acts are typed.
 
-use flare_agent::kinds::DetectedAgent;
+use flare_agent::kinds::{AgentKind, DetectedAgent};
 use flare_tabs::keymap::ChordId;
 use flare_tabs::tabs::TabKind;
 use flare_term::handle::SessionKey;
 
 use super::{AppCtl, BAR_H};
 use crate::claude_sessions::{
-    Act, Outcome, Pick, Press, Runner, TabFacts, ask_words, busy_among, end_targets, mark_rows,
-    tab_rows,
+    Act, Outcome, Pick, Press, Runner, TabFacts, ask_words, box_text, busy_among, end_targets,
+    mark_rows, tab_rows,
 };
 use crate::menus_ui::{MenuKind, MenuRowData};
 
@@ -89,9 +89,16 @@ impl AppCtl {
         let here = self.hub.agent_here(id);
         let claude = here && self.hub.agent_kind(id) == Some(DetectedAgent::Claude);
         let armed = self.hub.armed_agent(id).is_some();
-        // The screen is read for a Claude tab only, and its box only when Claude is not busy (this runs on every
+        let agent = self.hub.agent_kind(id).filter(|_| here && !claude);
+        // Codex or agy: their own reports say work and questions, their measured readers the box (rule 1813).
+        let read = match agent {
+            Some(DetectedAgent::Codex) => Some(AgentKind::Codex),
+            Some(DetectedAgent::Agy) => Some(AgentKind::Agy),
+            _ => None,
+        };
+        // The screen is read for these agents only, and the box only when the agent is not busy (this runs on every
         // drained batch of terminal output while a job waits).
-        let working = claude && self.hub.working(id);
+        let working = (claude || read.is_some()) && self.hub.working(id);
         // Looked for first: an old prompt box or question can still be on the screen above it (rule 1623).
         let account_dialog = claude
             && !working
@@ -100,6 +107,7 @@ impl AppCtl {
             && !account_dialog
             && (self.hub.question_up(id)
                 || (!working && flare_agent::question::looks_like_question(&h.question_rows())));
+        let question = question || (read.is_some() && self.hub.question_up(id));
         let busy = working || question;
         // A Remote Control panel has no box: two rules of a reply above it are not one (rule 1800).
         let prompt_box = (claude
@@ -111,14 +119,18 @@ impl AppCtl {
                 &h.typed_tail(flare_agent::indicator::SCREEN_TAIL_ROWS),
             )
         })
-        .flatten();
+        .flatten()
+        .or_else(|| {
+            let kind = read.filter(|_| !busy)?;
+            box_text(kind, &h.with_emu_quiet(|e| e.prompt_screen()))
+        });
         TabFacts {
             id: id.to_string(),
             local: true,
             polled: self.hub.polled(id),
             claude,
             other_agent: !claude && (here || armed),
-            agent: self.hub.agent_kind(id).filter(|_| here && !claude),
+            agent,
             shell_tab: true,
             remote: false,
             busy,
@@ -182,17 +194,6 @@ impl AppCtl {
         rows.extend(tab_rows(Some(&this), queued, rc.first(), rows.len()));
     }
 
-    /// The tabs "Close all sessions" closes: every tab of the strip (hidden sessions belong to other windows' openers).
-    fn closable_tabs(&self) -> Vec<String> {
-        self.model
-            .state
-            .tabs
-            .iter()
-            .filter(|t| !self.model.is_hidden(&t.id))
-            .map(|t| t.id.clone())
-            .collect()
-    }
-
     /// The Flare mark was clicked (rule 1721): its menu opens under the mark, or closes when it is up.
     pub(crate) fn mark_clicked(&mut self) {
         if self
@@ -209,7 +210,6 @@ impl AppCtl {
             &all,
             &self.claude_run.queued_compacts(),
             &self.rc_sessions(&all),
-            self.closable_tabs().len(),
             self.key_label_of(ChordId::Settings),
         );
         self.show_menu(MenuKind::Sessions, rows, MARK_MENU_X, BAR_H);
@@ -263,7 +263,6 @@ impl AppCtl {
                 let acts = Runner::start(&all);
                 self.claude_acts(acts);
             }
-            Pick::CloseAll => self.close_all_sessions(),
             Pick::Settings => {
                 // Opens Settings, or brings it in front; never closes it.
                 let front = self.model.state.active_id.as_deref();
@@ -281,39 +280,13 @@ impl AppCtl {
         self.refresh();
     }
 
-    /// Compacts `tabs` (rule 1722): at once where Claude is idle, queued after the turn where it works.
+    /// Compacts `tabs` (rule 1722): at once where the agent is idle, queued after the turn where it works.
     fn claude_compact(&mut self, tabs: &[TabFacts]) {
         let now = self.now();
         let acts = self.claude_run.compact(tabs, now);
         self.claude_acts(acts);
         self.claude_note_done();
         self.kick();
-    }
-
-    /// "Close all sessions" (rule 1721): every tab closes, through the close question when an agent is at work (the
-    /// window's question, worded for all tabs); at once when none is.
-    pub(super) fn close_all_sessions(&mut self) {
-        let ids = self.closable_tabs();
-        if ids.is_empty() {
-            return;
-        }
-        let busy = self.busy_shown_agents();
-        if let Some(mut ask) = crate::startup::window_ask(&busy) {
-            ask.target = crate::startup::AskTarget::AllTabs;
-            self.drop_install_ask();
-            self.ask = Some(ask);
-            self.show_ask();
-            return;
-        }
-        self.close_all_now();
-    }
-
-    /// Closes every tab of the strip now.
-    pub(super) fn close_all_now(&mut self) {
-        for id in self.closable_tabs() {
-            self.close_now(&id);
-        }
-        self.focus_terminal();
     }
 
     /// Ends `ids`: at once when none is busy, else after the busy question (rule 1382). Nothing for no
@@ -370,7 +343,7 @@ impl AppCtl {
     /// for anything else (a turn, a question, a draft, no prompt box, an End under way).
     pub(crate) fn claude_compact_hidden(&mut self, tab: &str) -> &'static str {
         let facts = self.claude_facts_of(tab);
-        if !facts.can_end() {
+        if !facts.claude_here() {
             return "not_claude";
         }
         let now = self.now();

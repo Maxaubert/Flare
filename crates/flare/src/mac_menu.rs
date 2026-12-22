@@ -47,11 +47,10 @@ pub enum MenuCmd {
     CompactAllSessions,
     EndAllSessions,
     StartAllSessions,
-    CloseAllSessions,
 }
 
 /// Every app command, in menu order (the tag is the place in this list).
-pub const ALL: [MenuCmd; 35] = [
+pub const ALL: [MenuCmd; 34] = [
     MenuCmd::Settings,
     MenuCmd::Quit,
     MenuCmd::NewTab,
@@ -87,7 +86,6 @@ pub const ALL: [MenuCmd; 35] = [
     MenuCmd::CompactAllSessions,
     MenuCmd::EndAllSessions,
     MenuCmd::StartAllSessions,
-    MenuCmd::CloseAllSessions,
 ];
 
 /// The item's tag (its place in `ALL`, from 1: AppKit's default tag is 0).
@@ -134,8 +132,7 @@ pub fn key_event(cmd: MenuCmd) -> Option<KeyEvent> {
         | MenuCmd::CommandHelp
         | MenuCmd::CompactAllSessions
         | MenuCmd::EndAllSessions
-        | MenuCmd::StartAllSessions
-        | MenuCmd::CloseAllSessions => return None,
+        | MenuCmd::StartAllSessions => return None,
     })
 }
 
@@ -146,7 +143,6 @@ pub fn session_pick(cmd: MenuCmd) -> Option<crate::claude_sessions::Pick> {
         MenuCmd::CompactAllSessions => Pick::CompactAll,
         MenuCmd::EndAllSessions => Pick::EndAll,
         MenuCmd::StartAllSessions => Pick::StartAll,
-        MenuCmd::CloseAllSessions => Pick::CloseAll,
         _ => return None,
     })
 }
@@ -284,8 +280,6 @@ pub fn main_menu() -> Vec<MenuSpec> {
                 app("Compact All Sessions", MenuCmd::CompactAllSessions),
                 app("End All Sessions", MenuCmd::EndAllSessions),
                 app("Start Sessions in All Tabs", MenuCmd::StartAllSessions),
-                Entry::Separator,
-                app("Close All Sessions", MenuCmd::CloseAllSessions),
             ],
         ),
         menu("Window", MenuRole::Window, window),
@@ -361,8 +355,7 @@ mod tests {
             [
                 "Compact All Sessions",
                 "End All Sessions",
-                "Start Sessions in All Tabs",
-                "Close All Sessions"
+                "Start Sessions in All Tabs"
             ]
         );
         assert!(sessions.items().all(|i| i.key.is_empty()), "no key");
@@ -378,8 +371,7 @@ mod tests {
             [
                 Some(Pick::CompactAll),
                 Some(Pick::EndAll),
-                Some(Pick::StartAll),
-                Some(Pick::CloseAll)
+                Some(Pick::StartAll)
             ]
         );
         assert!(titles.iter().all(|t| !t.contains("Claude")));

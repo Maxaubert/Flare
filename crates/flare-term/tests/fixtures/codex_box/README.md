@@ -37,3 +37,10 @@ fails there), then words pasted and sent while a `!ping` shell command runs (the
 and the `vim-*` stages come from `record_the_vim_fixtures_of_*` (`../../agent_vim.script`) with vim on in the recorder's
 own settings (`FLARE_RECORD_AGENT_CONFIG`). Same sandbox: own home, stand-in key, no login, nothing sent. Codex 0.177.4,
 agy 1.5.31. agy did not turn vim on from `"vim": true`, so its NORMAL mode is still not recorded.
+
+## The session rows' stages (2026-12-22, rule 1813)
+
+`session-*` come from `record_the_session_fixtures_of_codex` (`../../agent_session.script`), Codex 0.177.4, the same sandbox: an empty
+shell prompt, `/exit` and `/compact` typed in one write, the Enter on `/compact`, a turn that tries the closed port, and
+Escape in it. `session-queue-escaped`: Escape with a message queued behind the turn: Codex sends it at once and works on.
+Not a file here: under `cmd /k` the Enter on `/exit` ended the program and the shell's prompt came back.

@@ -55,9 +55,9 @@ pub enum PluginInput<'a> {
     Type(&'a str),
 }
 
-/// What the session rows type (rules 2, 1381 and 1722): fixed words, never caller text. `Exit` ends an idle Claude the
-/// way the person's `/exit` does (its Enter is a separate `Enter`, a moment later); `Compact` is `/compact`, its Enter
-/// a separate `Enter` the same way; `Interrupt` is Claude's own Escape ("esc to interrupt"); `Start` types the start
+/// What the session rows type (rules 2, 1381 and 1722): fixed words, never caller text. `Exit` ends an idle Claude, Codex
+/// or agy (rule 1813) the way the person's `/exit` does (its Enter is a separate `Enter`, a moment later); `Compact` is `/compact`, its Enter
+/// a separate `Enter` the same way; `Interrupt` is the agent's own Escape ("esc to interrupt"); `Start` types the start
 /// line of `flare_shells::resume::typed_start_line` and its Enter at a shell's prompt, the id checked again here.
 /// `AccountExit` presses `n` on Claude's "This session belongs to another account" dialog (`n to exit`, rule 1623).
 /// `RemoteControl`, `RemoteControlOff` and `RemoteControlClear` are the Remote Control rows' (rules 1522, 1523 and 1812):

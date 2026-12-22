@@ -318,8 +318,6 @@ pub fn raise_plan(e2e: bool, minimised: bool) -> Vec<RaiseStep> {
 pub enum AskTarget {
     Tab(String),
     Window,
-    /// "Close all sessions" in the Flare mark's menu (rule 1721): every tab of the strip closes, the window stays.
-    AllTabs,
 }
 
 /// The close question as data.
@@ -382,7 +380,6 @@ pub fn ask_view(a: &Ask, ink: &str) -> AskView {
         match a.target {
             AskTarget::Tab(_) => CloseTarget::Tab,
             AskTarget::Window => CloseTarget::Window,
-            AskTarget::AllTabs => CloseTarget::AllTabs,
         }
     };
     AskView {

@@ -207,6 +207,16 @@ pub static AGY: AgentPrompt = AgentPrompt {
     },
 };
 
+/// agy 1.6.1 answers `/compact` in a new conversation with a note in its empty box, the caret hidden, until the next key
+/// replaces it (measured, `session-compact-sent`). With a caret on the screen the same words are a draft.
+pub fn agy_note(s: &BoxScreen) -> bool {
+    s.cursor.is_none()
+        && s.lines.iter().any(|l| {
+            let t: String = l.cells.iter().map(|c| c.c).collect();
+            t.trim_end() == "> Nothing to compact yet."
+        })
+}
+
 /// The prompt of the agent armed in a tab.
 pub fn agent_prompt(kind: AgentKind) -> &'static AgentPrompt {
     match kind {

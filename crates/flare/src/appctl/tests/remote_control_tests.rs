@@ -970,7 +970,7 @@ fn the_remote_control_rows_are_drawn_in_both_menus() {
         ]
     );
     let my = f.h.comp.get_menu_panel_y();
-    let shot = hovered(my + 1.0 + 4.0 * 29.0 + 14.0);
+    let shot = hovered(my + 1.0 + 3.0 * 29.0 + 14.0);
     save(&shot, "mark-menu-remote-control.png");
     assert_eq!(f.h.comp.get_menu_open_sub(), index_of(&f, RC_HEAD));
     assert!(f.h.comp.get_menu_fly_x() > f.h.comp.get_menu_panel_x() + 100.0);
