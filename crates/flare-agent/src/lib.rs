@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod agy_hook;
+pub mod agy_question;
 pub mod arm;
 pub mod background;
 pub mod badge;

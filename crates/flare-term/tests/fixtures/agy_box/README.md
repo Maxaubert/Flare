@@ -39,3 +39,27 @@ shell prompt, `/exit` and `/compact` typed in one write, the Enter on `/compact`
 Escape in it. `session-compact-sent`: "Nothing to compact yet." stands in the empty box, the caret hidden, until the next key. Recorded with
 `FLARE_RECORD_AGENT_ENV=AGY_CLI_OSC7501=on`, as Flare sets it.
 Not a file here: under `cmd /k` the Enter on `/exit` ended the program and the shell's prompt came back.
+
+## The question form (2026-12-22, rule 1823)
+
+`question-*` come from agy 1.6.1, the same sandbox, but with a model that asks: `tools/question-probe/stub_gemini.py`, a
+fake Gemini API on 127.0.0.1. All other traffic still goes to the closed port.
+
+```
+python tools/question-probe/stub_gemini.py 18977 <log.jsonl> form3
+FLARE_RECORD_AGENT_ENV=GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:18977 FLARE_RECORD_AGENT=<empty folder> cargo test -p flare-term --test agent_record -- --ignored --nocapture record_the_question_fixtures_of_agy
+```
+
+| Files | Run |
+|---|---|
+| `question-1`, `-2`, `-1-back`, `-2-own`, `-2-own-back`, `-2-own-again`, `-3-ticked`, `-done` | `form3`, 120 columns, `../../agent_question.script` |
+| `question-2-cols50`, `question-2-own-cols50`, `question-2-cols30`, `question-2-own-back-cols30`, `question-2-own-again-cols30` | the same stages with `FLARE_RECORD_AGENT_COLS` = 50 and 30 |
+| `question-list` | `list2`, its first page: a numbered list in the question, an option that wraps |
+| `question-tall` | `tall2`, its first page: 60 options in 40 rows |
+| `question-status-line` | `form3`, its first page, with `FLARE_RECORD_AGENT_CONFIG` = `,"statusLine":{"type":"command","command":"echo MY LINE&echo SECOND"}` |
+
+What they show: `Question n/m:`, the full question, the options with a "Write-in..." added; no review page after the last.
+Back on a question that got an own answer, its last option is "✓" and the start of those words, no more "Write-in...".
+A narrow tab cuts the hint off. The person's own status line takes the place of the last row. A form taller than the
+screen shows its end only, with nothing of it in the history. OSC 7501 (`AGY_CLI_OSC7501=on`) says `blocked`,
+`kind=question` with the first question's words, and says nothing when the next one shows.

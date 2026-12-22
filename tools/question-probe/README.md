@@ -72,3 +72,8 @@ how much output came, and what the watch and `extract_question` read. `QPROBE_DU
 
 After a Claude Code update, run `collect.py` and `cargo nextest run -p flare-agent --test measured_forms`; a failure
 means the widget changed. What was measured, and when: `docs/session-bridge.md`, "Not verified yet".
+
+## agy
+
+`stub_gemini.py` is the same for Antigravity (agy): a fake Gemini API that answers with an `ask_question` call. The
+recorder is `crates/flare-term/tests/agent_record.rs`; how to run it: `crates/flare-term/tests/fixtures/agy_box/README.md`.

@@ -19,8 +19,13 @@ pub trait RowSource {
 /// The longest a look waits for output to settle (ms), counted from the first output not yet looked at (rule 1695).
 pub const MAX_WAIT_MS: u64 = 1000;
 
+/// Reads the question showing off screen rows.
+pub type Reader = fn(&[String]) -> Option<ShownQuestion>;
+
 /// The watch state for one tab.
 pub struct QuestionWatch {
+    /// What reads the rows: Claude's widget unless another agent's reader was given.
+    read: Reader,
     /// The question last reported or seen; None once the widget is gone.
     last: Option<ShownQuestion>,
     /// The permission prompt's "Do you want to ...?" line at the last look, None when none showed (question bridge,
@@ -42,7 +47,13 @@ pub struct QuestionWatch {
 impl QuestionWatch {
     /// A watch that looks `delay_ms` after output settles.
     pub fn new(delay_ms: u64) -> Self {
+        Self::with_reader(delay_ms, extract_question)
+    }
+
+    /// The same watch over another agent's question screen (rule 1823).
+    pub fn with_reader(delay_ms: u64, read: Reader) -> Self {
         QuestionWatch {
+            read,
             last: None,
             permission: None,
             looked: None,
@@ -81,7 +92,7 @@ impl QuestionWatch {
         self.pending_since = None;
         self.looked = Some(now);
         let rows = src.live_rows();
-        let current = extract_question(&rows);
+        let current = (self.read)(&rows);
         self.permission = permission_line(&rows);
         if same_question(current.as_ref(), self.last.as_ref()) {
             return None;

@@ -9743,3 +9743,21 @@ this key and moves nothing. Native: `RailButton`'s `tab-back` in `ui/settings/fr
 `shift_tab_from_the_first_page_goes_to_the_find_field_and_on_to_the_page` (`ui_tests/settings_tab.rs`), which also types
 into the field after it and tries the key with Ctrl. Not held: Alt, the Windows key, the narrow frame, where Find opens
 over the pane, and a real keyboard (some systems send Shift+Tab as its own key, which the code takes too). Source: issue #441.
+1823. **agy's question form is read off the live screen and told to Sonara only.** agy shows the questions of one
+`ask_question` form one at a time, and its OSC 7501 reports name the first one only (measured), so the screen says which
+one shows. `agy_question.rs` in `flare-agent` reads it from the bottom up: the hint, the options down to 1 (the last is
+"Write-in...", or a tick and the own answer once one was given), then the question up to its "Question 2/3:" header under the
+form's title and rule. The question may have blank rows and a numbered list of its own. It must be the lowest thing on the screen but for a status line of at most
+four rows, whose words are the person's own. What does not fit reads as nothing: no post. agy draws only the end of a form
+taller than the screen, so that form is not followed. The reader is chosen by the agent the tab runs, never by the
+screen, and its watch is a map of its own in `AgentHub` (`agy_watches`): the words do not reach notifications, remote
+status or the plugins' question bridge. A page is posted once per change; hidden sessions (rule 1304) and remote tabs
+post nothing. Measured on 2026-12-22 on agy 1.6.1 at 120, 50 and 30 columns and 40 rows
+(`fixtures/agy_box/question-*.raw`: own home, stand-in key, `tools/question-probe/stub_gemini.py` as the model). Held by
+`every_recorded_page_of_agys_form_reads_its_whole_question`, `a_form_taller_than_the_screen_reads_as_nothing`,
+`no_other_recorded_screen_reads_as_agys_question`, `a_half_drawn_page_never_reads_as_other_words`,
+`a_form_that_is_not_the_lowest_thing_or_not_whole_reads_as_nothing` (`flare-term/tests/agy_question.rs`),
+`agys_question_is_posted_once_per_change_and_goes_to_sonara_only` and
+`agys_form_counts_in_an_agy_tab_only_and_claudes_form_not_there` (`agent_hub.rs`). Not checked: the spoken
+result with a real Sonara, that agy's hooks see `FLARE_TAB_ID`, agy on a Mac, a tab resized while the form is up,
+and a status line of more than two rows. Source: issue #385.

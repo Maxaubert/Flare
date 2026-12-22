@@ -290,3 +290,15 @@ fn record_the_session_fixtures_of_agy() {
         agent_drive::drive(&l, &(AGY_FIRST.to_string() + &steps_for("agy", SESSION)));
     }
 }
+
+const QUESTION: &str = include_str!("agent_question.script");
+
+/// The pages of agy's `ask_question` form (rule 1823). This one needs a model that asks: `tools/question-probe/stub_gemini.py`,
+/// a fake Gemini API on this PC, named by `FLARE_RECORD_AGENT_ENV` = `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:<port>`.
+#[test]
+#[ignore = "records the real agy: by hand with FLARE_RECORD_AGENT=<folder> and stub_gemini.py"]
+fn record_the_question_fixtures_of_agy() {
+    if let Some(l) = agy() {
+        agent_drive::drive(&l, &(AGY_FIRST.to_string() + QUESTION));
+    }
+}
