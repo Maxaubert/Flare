@@ -7599,7 +7599,9 @@ mod tests {
             ..Opts::default()
         });
         f.start_restore_and_wait();
-        f.pump_until("both spawns", |f| f.sp.made().len() >= 2);
+        // Each by its folder: the warm shell counts as a spawn too.
+        f.wait_made("C:\\a");
+        f.wait_made("C:\\b");
         let mut spawned: Vec<String> = f.sp.made().iter().map(|m| m.spec().cwd).collect();
         spawned.sort();
         assert!(spawned.starts_with(&["C:\\a".to_string(), "C:\\b".to_string()]));
@@ -7952,7 +7954,9 @@ mod tests {
         AppCtl::start_restore(&f.ctl);
         AppCtl::start_restore(&f.ctl);
         f.pump_until("the restore", |f| f.ctl.borrow().model().restore_done());
-        f.pump_until("both spawns", |f| f.sp.made().len() >= 2);
+        // Each by its folder: the warm shell counts as a spawn too.
+        f.wait_made("C:\\a");
+        f.wait_made("C:\\b");
         // A second run would answer after the first: give it the time to.
         std::thread::sleep(Duration::from_millis(100));
         f.pump();
