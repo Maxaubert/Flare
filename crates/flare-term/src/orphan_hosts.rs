@@ -326,7 +326,7 @@ mod tests {
     use std::path::PathBuf;
     use std::process::{Child, Command};
     use std::time::{Duration, Instant};
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME,
         PROCESS_TERMINATE, TerminateProcess,
@@ -481,21 +481,32 @@ mod tests {
         }
     }
 
-    /// Processes a helper of this test started, ended whatever the outcome.
-    struct EndAll(Vec<u32>);
-    impl Drop for EndAll {
-        fn drop(&mut self) {
-            self.0.iter().for_each(|p| end(*p));
+    /// Processes a helper of this test started, ended whatever the outcome. The handles are opened while all of them
+    /// run and are held to the end, so no pid here can become another process's.
+    struct EndAll(Vec<HANDLE>);
+    impl EndAll {
+        fn hold(pids: &[u32]) -> Self {
+            let mut all = Self(Vec::new());
+            for &pid in pids {
+                // SAFETY: plain values in; a null handle means failure and is checked.
+                let h = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+                assert!(!h.is_null(), "process {pid} of the helper runs");
+                all.0.push(h);
+            }
+            all
+        }
+
+        fn end(&self, i: usize) {
+            // SAFETY: a live handle with terminate access; an ended process only makes the call fail.
+            unsafe { TerminateProcess(self.0[i], 1) };
         }
     }
-
-    fn end(pid: u32) {
-        // SAFETY: plain values in; the handle is checked and closed once.
-        unsafe {
-            let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
-            if !h.is_null() {
-                TerminateProcess(h, 1);
-                CloseHandle(h);
+    impl Drop for EndAll {
+        fn drop(&mut self) {
+            for i in 0..self.0.len() {
+                self.end(i);
+                // SAFETY: the handle is ours and closed once.
+                unsafe { CloseHandle(self.0[i]) };
             }
         }
     }
@@ -605,7 +616,7 @@ mod tests {
             .unwrap();
         assert!(status.success(), "the helper ran");
         let pids = pids_in(&out);
-        let _guard = EndAll(pids.clone());
+        let _guard = EndAll::hold(&pids);
         let (orphan, other) = (pids[0], pids[1]);
         let child = Started(
             Command::new(&ours)
@@ -689,7 +700,7 @@ mod tests {
         );
         until("the tab runs", || out.exists());
         let pids = pids_in(&out);
-        let _guard = EndAll(pids.clone());
+        let held = EndAll::hold(&pids);
         let (host, shell, ping) = (pids[0], pids[1], pids[2]);
 
         // A running Flare: its host has a parent, and both programs in the tab are seen as clients.
@@ -708,10 +719,19 @@ mod tests {
         assert!(alive(host) && alive(ping));
         assert_eq!(keep_now(host, &ours), Some(Keep::Client(ping)));
         assert_eq!(sweep(&ours), 0);
+        // The second look alone keeps it too, as when the first look had missed the ping.
+        let wanted = normal(&ours);
+        let (procs, _) = win::processes(&wanted).unwrap();
+        let mut row = procs.into_iter().find(|p| p.pid == host).unwrap();
+        assert!(!win::end_if(&row, &wanted));
         assert!(alive(host), "a host in use is never ended");
 
-        end(ping);
+        held.end(2);
         until("the ping ends", || !alive(ping));
+        // Another creation time is another process with this pid.
+        row.created += 1;
+        assert!(!win::end_if(&row, &wanted));
+        assert!(alive(host));
         let why = keep_now(host, &ours);
         assert_eq!(sweep(&ours), 1, "the host was kept for {why:?}");
         until("the host ends", || !alive(host));
