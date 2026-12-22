@@ -9632,6 +9632,7 @@ worker (rule 34). Not held: the switch file being read-only, and an app that die
 is on beside the setting, with the same motions, or off with the setting off). Native: `MotionPicks`
 (`flare-agent/src/icon_motion.rs`), `agent_moves_plugin_on` (`mods_ctl.rs`), `agent_moves_built_in` (`mods_glue.rs`).
 Held by `the_built_in_motions_show_without_a_pick_and_a_plugins_pick_comes_first`,
+`the_built_in_animations_move_only_a_working_agents_tab`,
 `the_agent_animations_switch_reads_off_unless_stored_one`, `the_agent_moves_plugin_becomes_the_setting`,
 `the_agent_moves_plugin_stays_when_the_setting_could_not_take_its_place`,
 `agent_animations_apply_at_once_and_a_plugins_pick_comes_first`,

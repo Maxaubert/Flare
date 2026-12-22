@@ -453,7 +453,7 @@ fn agent_of_icon(agent: i32) -> Option<AgentKind> {
 }
 
 /// The agents' icon motions (owner decision 2026-10-26): the tab of an agent that is working (its Working mark is
-/// on) wears the motion a plugin picked for that agent; every other row stands still. The mark clock runs while a
+/// on) wears the motion a plugin picked for that agent, or Flare's own (rule 1818); every other row stands still. The mark clock runs while a
 /// tab works, so nothing new ticks for it.
 pub fn wear_motions(rows: &mut [RowData], picks: &MotionPicks) {
     for r in rows {
@@ -1421,6 +1421,37 @@ mod tests {
         picks.clear_plugin("p");
         wear_motions(&mut rows, &picks);
         assert!(rows.iter().all(|r| r.motion == 0));
+    }
+
+    /// Rule 1818: "Agent animations" with no pick moves the working agents' tabs only, each in its own motion.
+    #[test]
+    fn the_built_in_animations_move_only_a_working_agents_tab() {
+        use flare_agent::icon_motion::IconMotion;
+        let mut picks = MotionPicks::new();
+        picks.set_builtin(true);
+        let with = |agent: i32, state: i32, settings: bool| {
+            let mut r = row("t", 0.0);
+            (r.agent, r.mark_state, r.settings) = (agent, state, settings);
+            r
+        };
+        let mut rows = vec![
+            with(1, 1, false),
+            with(2, 1, false),
+            with(3, 1, false),
+            with(1, 0, false),
+            with(1, 2, false),
+            with(1, 3, false),
+            with(0, 1, false),
+            with(1, 1, true),
+        ];
+        wear_motions(&mut rows, &picks);
+        let got: Vec<i32> = rows.iter().map(|r| r.motion).collect();
+        let (c, x, a) = (
+            IconMotion::HopBlink.code(),
+            IconMotion::SpinFade.code(),
+            IconMotion::RainbowFlow.code(),
+        );
+        assert_eq!(got, [c, x, a, 0, 0, 0, 0, 0]);
     }
 
     #[test]
