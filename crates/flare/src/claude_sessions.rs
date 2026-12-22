@@ -1095,8 +1095,8 @@ mod tests {
             claude("a"),
             busy,
             remote,
-            other("codex", DetectedAgent::Codex),
-            other("agy", DetectedAgent::Agy),
+            other("cx", DetectedAgent::Codex),
+            other("ag", DetectedAgent::Agy),
             other("gemini", DetectedAgent::Other),
             far,
             armed,
@@ -1106,7 +1106,7 @@ mod tests {
             wsl_claude,
             shell("b"),
         ];
-        assert_eq!(end_targets(&tabs), ["a", "busy", "codex", "agy", "wslc"]);
+        assert_eq!(end_targets(&tabs), ["a", "busy", "cx", "ag", "wslc"]);
         assert_eq!(start_targets(&tabs), ["b"]);
         assert_eq!(
             busy_among(&end_targets(&tabs), &tabs),
