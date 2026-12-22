@@ -94,24 +94,31 @@ fn model_name(model: &Value) -> Option<String> {
         .or(id)
 }
 
-/// "claude-sonnet-4-5-20250929" is "Sonnet 4.5": one family word, then numbers, then maybe a date.
+/// "claude-sonnet-4-5-20250929" is "Sonnet 4.5": one family word, then numbers, then maybe a date and maybe `[1m]`, which
+/// Claude Code names "(1M context)".
 fn name_of_id(id: &str) -> Option<String> {
+    let (id, long) = match id.strip_suffix("[1m]") {
+        Some(id) => (id, " (1M context)"),
+        None => (id, ""),
+    };
     let mut parts = id.strip_prefix("claude-")?.split('-');
     let family = parts.next()?;
     let mut numbers: Vec<&str> = parts.collect();
-    if numbers.last().is_some_and(|n| n.len() == 8) {
+    let digits = |n: &str| n.bytes().all(|b| b.is_ascii_digit());
+    if numbers.last().is_some_and(|n| n.len() == 8 && digits(n)) {
         numbers.pop();
     }
-    let digits = |n: &&str| matches!(n.len(), 1 | 2) && n.bytes().all(|b| b.is_ascii_digit());
     if numbers.is_empty()
-        || !numbers.iter().all(digits)
+        || !numbers
+            .iter()
+            .all(|n| matches!(n.len(), 1 | 2) && digits(n))
         || !family.bytes().all(|b| b.is_ascii_lowercase())
     {
         return None;
     }
     let (first, rest) = family.split_at_checked(1)?;
     Some(format!(
-        "{}{rest} {}",
+        "{}{rest} {}{long}",
         first.to_ascii_uppercase(),
         numbers.join(".")
     ))
@@ -236,7 +243,7 @@ mod tests {
     }
 
     /// Rules 1400, 1531 and 1820: only the limits, the context's percent, the model's name and the effort level go to
-    /// Flare, the numbers clamped; never the window's size, the session, its paths or the model's id.
+    /// Flare, the numbers clamped; never the window's size, the session, its paths or the id of a model with a name.
     #[test]
     fn only_the_limits_the_context_the_model_and_the_effort_go_to_flare() {
         let p = report_params(SAMPLE).unwrap();
@@ -275,6 +282,7 @@ mod tests {
             ("claude-haiku-5-5", "Haiku 5.5"),
             ("claude-sonnet-4-5-20250929", "Sonnet 4.5"),
             ("claude-fable-5", "Fable 5"),
+            ("claude-sonnet-4-5-20250929[1m]", "Sonnet 4.5 (1M context)"),
         ] {
             assert_eq!(model_name(&json!({"id": id})).as_deref(), Some(name));
             let both = json!({"id": id, "display_name": name});
@@ -286,6 +294,8 @@ mod tests {
             "claude-",
             "claude-x",
             "claude-opus-latest",
+            "claude-opus-5-abcdefgh",
+            "claude-x[1m]",
         ] {
             assert_eq!(model_name(&json!({"id": odd})).as_deref(), Some(odd));
             let named = json!({"id": odd, "display_name": "Mine"});

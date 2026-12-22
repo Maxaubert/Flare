@@ -7797,7 +7797,7 @@ changes it reads `FLARE_MCP_EXE` and `FLARE_TAB_TOKEN`; with either missing it d
 response's input tokens over the compaction window (`$.session.usage({ breakdown: 'summary' })` `rawMaxTokens`, so
 the number Claude shows; it may compact a little before 100), else the engine's own percent, rounded and clamped to 0 to 100, and null with no
 reading (a fresh session, just after a compact). It runs `$FLARE_MCP_EXE --status-line` with
-`{"context_window":{"used_percentage":N}}` (with the model and effort, rule 1820) on stdin only when the value moved (a first value, to or from null, or 1
+`{"context_window":{"used_percentage":N}}` (after a request with its model and effort, rule 1820) on stdin only when the value moved (a first value, to or from null, or 1
 point or more). The feed program always exits 0, so a value Flare did not take (busy or restarting) goes again only once
 it moves; a session end (a /clear too) forgets the last value, so the next session's first one always goes. It writes no
 file and never changes or fails the measurement. `flare-mcp --status-line` takes this JSON with no `rate_limits` and sends `context` alone; a context alone
@@ -9675,16 +9675,22 @@ reaching the row (the tests use stand-ins). Source: issue #442.
 Claude Code's own name ("Opus 5.6"), Effort the level in words ("High effort", "Extra high effort" for `xhigh`).
 - **Source:** Flare's Claude plugin (`context.ts`, rule 1580) reads the model id and the effort of each request of the main
   conversation (`turn.step` with no `agentId`; a subagent's are not the tab's). It sends them when they moved, beside the
-  request and never before it, and again with every percent. So a change with `/model` or `/effort` shows with the next
-  prompt, and a new Claude shows the path until its first. A person's own status line feed (rule 1400) says it at once.
+  request and never before it, and once more with the percent after that request. A percent with no request since (after a
+  compact) goes without them, so it never brings back what a /model or /effort replaced. So a change with `/model` or
+  `/effort` shows with the next prompt, and a new Claude shows the path until its first. A person's own status line feed
+  (rule 1400) says it at once.
 - **One name:** the plugin knows only the id and a status line gives a name too, so `flare-mcp` names an id of Claude
-  Code's own form itself, and the row never flips between two spellings. Another id shows its display name, else itself.
+  Code's own form itself (a `[1m]` one is "Sonnet 4.5 (1M context)", as Claude Code says it), and the row never flips
+  between two spellings of it. Another id shows its display name, else itself: with a status line feed beside the plugin
+  such a row can show either.
 - **Effort goes with the model:** a model that takes none (Sonnet 4.5) forgets the last one. A number shows as it is.
-- **Kept** over a compact, a /clear and an account switch, for nothing sends them again until they move; gone when Claude
-  leaves the tab or the tab closes. They are in memory only, clean text of one short line, and never on the quick view.
+- **Kept** over a compact, a /clear and another account in use, for nothing sends them again until they move; gone when
+  Claude leaves the tab (also to start again under another account, rule 1544) or the tab closes. They are in memory
+  only, clean text of one short line, and never on the quick view.
 A remote tab keeps the path (its host does not say them), and so do Codex, Antigravity and a shell. Held by
 `the_second_line_shows_the_choice_or_the_folder` (`tabs_ui.rs`), `the_model_and_effort_follow_the_tabs_own_claude_at_once`
-(`appctl/tests/claude_sessions_tests.rs`), `a_tabs_model_and_effort_are_kept_until_said_otherwise`,
+and `a_switch_moves_each_claude_tab_once_it_rests` (gone with the move; both in `appctl/tests/claude_sessions_tests.rs`),
+`a_tabs_model_and_effort_are_kept_until_said_otherwise`,
 `another_account_forgets_the_limits_and_keeps_what_is_the_tabs` (`usage_feed.rs`),
 `usage_report_is_vetted_and_only_a_tabs_own_token_sends_it` (`ctl_app.rs`), `a_model_has_the_name_claude_code_gives_it`,
 `only_the_limits_the_context_the_model_and_the_effort_go_to_flare` (`flare-mcp` `status_line.rs`),
@@ -9692,6 +9698,7 @@ A remote tab keeps the path (its host does not say them), and so do Codex, Antig
 `the_second_line_offers_six_choices_and_is_greyed_with_horizontal_tabs` (`flare-settings`) and, not in CI, "model and
 effort (rule 1820)" in `context.test.ts` (`python tools/claude-plugin-test.py`). Checked by hand on 2026-12-22 with Claude
 Code 2.1.355 in a sandbox (fake key, local fake API, a stand-in for `flare-mcp`): the ids, names and efforts above, and
-that a new effort or model goes out with the next request. Not checked: `turn.step` on an older Claude Code (the type file
+that a new effort or model goes out with the next request, and the `[1m]` name (Sonnet 4.5). Not checked: a percent sent
+with no request since by a real Claude Code (the module's tests drive one), `turn.step` on an older Claude Code (the type file
 of 2.1.346 has it), a real subagent, a model id from another provider, a numeric effort, and a real Claude's report
 reaching a Flare row. Source: issue #442.

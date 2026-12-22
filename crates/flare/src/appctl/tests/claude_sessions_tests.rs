@@ -659,6 +659,14 @@ fn the_model_and_effort_follow_the_tabs_own_claude_at_once() {
     f.say("C:\\a", "\x1b]0;\x07");
     prompt(&f, "C:\\a");
     f.pump_until("the path again", |_| line(0) == path);
+    // Forgotten, not only not drawn: another Claude in the same tab starts with the path.
+    idle_claude(&f, "C:\\a");
+    f.pump();
+    assert_eq!(line(0), path, "a new Claude's is not known yet");
+    says("Opus 5.6", Some("low"));
+    assert_eq!(line(0), text("Low effort"));
+    f.ctl.borrow_mut().close_now(&a);
+    assert_eq!(f.ctl.borrow().usage.about_of(&a), None, "closed");
 }
 
 /// The accounts of the sample (Claude: the default, `3fa9c2d1` signed in, `5be0a7c4` with no login), read at start
@@ -712,6 +720,8 @@ fn a_switch_moves_each_claude_tab_once_it_rests() {
     let c = plain_shell(&f, "C:\\c");
     working(&f, "C:\\b");
     assert_eq!(f.ctl.borrow().quick_ai(), AgentKind::Claude);
+    let says = serde_json::json!({"model": "Opus 5.6", "effort": "high"});
+    usage_report(&f, &a, says);
     f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
     f.pump_until("a's exit", |f| written(f, "C:\\a") == "/exit");
     boxed(&f, "C:\\a", "/exit");
@@ -722,6 +732,8 @@ fn a_switch_moves_each_claude_tab_once_it_rests() {
     let old = &f.made_with("C:\\a")[0];
     assert!(old.killed(), "the old shell ended");
     let new = &f.made_with("C:\\a")[1];
+    // The new Claude may run another model (rule 1820): the row waits for its first prompt.
+    assert_eq!(f.ctl.borrow().usage.about_of(&a), None);
     assert!(
         env_var(new, "CLAUDE_CONFIG_DIR").is_some_and(|v| v.ends_with("3fa9c2d1")),
         "the new account"

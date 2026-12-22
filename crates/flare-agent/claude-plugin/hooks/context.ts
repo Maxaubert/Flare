@@ -9,7 +9,9 @@ import type { EngineInterface, On, SessionContextUsage, TurnStepInput } from 'cl
  *
  * It also sends the model and effort of the main conversation's requests, for the sidebar row's second line (rule
  * 1820): `{"model":{"id":"claude-opus-5-6"},"effort":{"level":"high"}}`, the shape a status line gets. `effort` is null
- * for a model that takes none. They go as soon as a request names other ones, and again with every percent.
+ * for a model that takes none. They go as soon as a request names other ones, and once more with the percent that
+ * follows a request. A percent with no request since (after a compact) goes without them: a /model or /effort may have
+ * changed them, which a person's own status line has said by then.
  */
 
 /**
@@ -18,7 +20,7 @@ import type { EngineInterface, On, SessionContextUsage, TurnStepInput } from 'cl
  */
 let lastSent: number | null | undefined
 
-/** The model and effort of the main conversation's last request, or undefined before the first. */
+/** The model and effort of the main conversation's last request, until the measurement after it; else undefined. */
 let about: { model: { id: string }; effort: { level: string } | null } | undefined
 
 /** `about` as last handed to the feed (its JSON); it starts over like `lastSent`. */
@@ -100,7 +102,7 @@ async function feed($: EngineInterface, context?: SessionContextUsage): Promise<
     if (percent !== undefined) {
       lastSent = percent
     }
-    aboutSent = sent
+    aboutSent = sent ?? aboutSent
   }
 }
 
@@ -115,6 +117,7 @@ async function feed($: EngineInterface, context?: SessionContextUsage): Promise<
 export function register(on: On): void {
   on('session.end', ($, e, next) => {
     lastSent = undefined
+    about = undefined
     aboutSent = undefined
     return next(e)
   })
@@ -137,6 +140,9 @@ export function register(on: On): void {
       } catch {
         // Best effort: a run that cannot start sends nothing, and the next measurement tries again.
       }
+    }
+    if (!aboutMoved()) {
+      about = undefined
     }
     return result
   })

@@ -152,17 +152,21 @@ describe('model and effort (rule 1820)', () => {
     expect(runs).toEqual([])
   })
 
-  test('every percent carries them, and a session end sends them again with no context change', async ($, on) => {
+  test('the percent after a request carries them, and one with no request since does not', async ($, on) => {
     mock.env(on, { FLARE_MCP_EXE: 'x', FLARE_TAB_TOKEN: 't' })
     const runs = engine(on, 100000)
     answers(on)
     on('session.end', () => ({ sessionId: 's' }))
     await run($.turn.step(step({ effort: 'high' })))
     await $.session.measure(measure(31000))
+    // An /effort here is one the plugin does not know: a compact's percent must not bring the old one back.
+    await $.session.measure(measure(undefined))
+    await run($.turn.step(step({ effort: 'high', index: 1 })))
     await $.session.end({ reason: 'clear' } as never)
-    await $.session.measure({ ...measure(31000), changed: ['cost'] })
-    const both = { context_window: { used_percentage: 31 }, ...opus }
-    expect(sent(runs)).toEqual([opus, both, both])
+    await $.session.measure(measure(31000))
+    await run($.turn.step(step({ effort: 'high', index: 2 })))
+    const percent = (n: number | null) => ({ context_window: { used_percentage: n } })
+    expect(sent(runs)).toEqual([opus, { ...percent(31), ...opus }, percent(null), percent(31), opus])
   })
 
   test('outside a Flare tab a request runs nothing', async ($, on) => {
