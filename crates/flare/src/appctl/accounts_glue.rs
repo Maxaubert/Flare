@@ -387,6 +387,10 @@ impl AppCtl {
             }
         }
         self.accounts_redraw();
+        // The tabs' contexts went with the old numbers: rows that showed them follow (rule 1819).
+        if self.context_on_rows() {
+            self.refresh();
+        }
     }
 
     /// An account was removed in Settings (rules 1538 and 1600). When it was the one in use, the window and the open

@@ -6736,7 +6736,8 @@ research `Documents\Claude\research\flare\2026-11-30-quick-view-hardware-stats.m
 1418. **The quick view shows no per-session numbers.** The card is app-wide, so it offers only what is the same in
 every tab: the account's limits, the agents working and the PC. A session's own number (its context, its cost, its
 model) is not an item on the card. (Since 2026-12-12 the status line's context is read and kept per tab for the tab
-menu's "Compact" row only, rule 1531; it never reaches the card.) A stored pref that still names a dropped item
+menu's "Compact" row, rule 1531, and since 2026-12-22 for the tab's own sidebar row when chosen, rule 1819; it never
+reaches the card.) A stored pref that still names a dropped item
 (`claude.context`, removed 2026-11-30) loses it silently when read (`RETIRED` in `flare-settings` `quick_view.rs`): it
 is neither kept as an unknown id nor counted as ticked, so a card whose only ticked item it was falls back as rule
 1404 says. Held by `a_stored_context_item_drops_silently` (`flare-settings`) and `a_context_is_no_limits_reading`
@@ -7519,7 +7520,8 @@ use as a whole percent ("62%"), empty while not known; while Claude works or a q
 "After this turn". The percent comes from `flare-mcp --status-line` (`context_window.used_percentage`, clamped, sent as
 `context`, fed by the plugin's context module (rule 1580) or a person's own status line; `null` when Claude Code gives null, which forgets the kept one, so no stale high percent shows after a
 compact), kept per tab in `UsageState` in memory and dropped when the tab goes, when Claude leaves it and when its session changes (`clear_agent_decor`), so a later Claude there shows none until its own status line reports. It is never a limits reading and never
-reaches the quick view (rule 1418 still holds for the card). A pick reads the tab's facts again and types `/compact`
+reaches the quick view (rule 1418 still holds for the card); since 2026-12-22 the tab's row shows it too when the
+second line is the Context bar (rule 1819). A pick reads the tab's facts again and types `/compact`
 only into an idle Claude's empty prompt box, its Enter only once the box reads exactly `/compact` (within 2 s), and
 forgets the kept percent once the Enter is pressed; busy, a draft, no box, the shell in front, or a tab with an End under
 way types nothing (`Runner::compact`, outcomes logged as `claude-session-compact`). Held by
@@ -7537,7 +7539,7 @@ top compact and on the right side it says a percentage which is the context"; mo
 ## Git marks in the sidebar (2026-12-12)
 
 1532. **Git marks read nothing while off, never take the name's room, and never show a window.** While Settings >
-Appearance > Sidebar > Git info is off (the default), or the tabs run along the top, no worker runs, no file is statted and no program starts. On, a
+Appearance > Sidebar > Git info is off (the default) and the second line is not Branch (rule 1819), or the tabs run along the top, no worker runs, no file is statted and no program starts. On, a
 session row shows plain marks after its name on line 1 ("↑N" to push, "↓N" to pull, "#N" its branch's pull request:
 dim when open, draft or closed, red when its checks failed, purple when merged), each only while its tick is on (a failed
 or merged number shows with "Open PR number" off). A mark shows only when it and every more urgent mark fit beside the
@@ -9614,7 +9616,8 @@ is lost (nothing else shows the page again), a page that goes to another site wh
 helpers, whether macOS says "occluded" when the screen sleeps or locks, and a main process that stops while the page is
 in sight (it can tell CEF nothing). Source: issue #404, which stays open until it is measured on a Mac.
 1817. **How the tabs look is set on one page, Settings > Tabs, right after Agents.** It holds the Working indicator, Agent
-animations and Badge in taskbar under Tab marks, and the Mark colours with Bar only (rule 1140). Agents keeps the quick
+animations and Badge in taskbar under Tab marks, the Second line under Sidebar rows (rule 1819), and the Mark colours
+with Bar only (rule 1140). Agents keeps the quick
 view, Notifications and the Device panel. No stored key changed, so every choice made before stands. Find asks
 `page_of_section` before a row's own page, so both name Tabs. Native: `flare-settings/src/pages.rs`, `rows.rs`,
 `page/tabs.rs`. Held by `the_rail_order_is_the_reference_with_about_last_and_at_the_end`,
@@ -9641,3 +9644,26 @@ Held by `the_built_in_motions_show_without_a_pick_and_a_plugins_pick_comes_first
 `agent_animations_apply_at_once_and_a_plugins_pick_comes_first`,
 `a_safe_start_leaves_the_agent_moves_plugin_for_the_next_one` and, for effects off, the test of a plugin's pick
 `a_picked_motion_moves_a_working_agents_icon_from_the_mark_clock_and_stills_with_effects_off`. Source: issue #442.
+1819. **A sidebar row's second line is what Settings > Tabs > Second line says, and the path where that is not known.**
+Path (the default, as before), Context bar, Branch or Hidden (`flare.window.tabLine`; any other word reads as Path).
+- **Context bar:** the tab's own percent in use as a bar and a number, for a tab whose agent is Claude: this machine's
+  (rule 1531) or, for a remote tab, its host's (rule 1581). It moves as soon as the percent does and goes when that is
+  forgotten. The bars of the rows with no logo end at one place, and the edges are whole device pixels.
+- **Branch:** the branch checked out in the folder the git marks read (rule 1532). With Git info off the same worker runs
+  for it, asks GitHub nothing and puts no mark or tooltip line on a row. A detached HEAD, a remote tab, a network share
+  and a folder outside git keep the path.
+- **Hidden:** the name alone, in the middle of a row as tall as before. A remote tab keeps its machine's logo.
+The folder in the row's data, its tooltip, the +N list and Dictation's tab list never change with the choice. With
+horizontal tabs there is no second line: the setting is greyed, refuses a change and keeps the choice. Native:
+`flare-settings/src/tab_line.rs`, `wear_line` (`tabs_ui.rs`), `appctl/git_glue.rs`, `SideRow` and `LineBar`
+(`ui/sidebar.slint`). Held by `the_second_line_is_the_path_until_chosen_and_each_choice_is_kept`,
+`an_unknown_second_line_reads_as_the_path_and_is_never_stored`,
+`the_second_line_offers_four_choices_and_is_greyed_with_horizontal_tabs`,
+`the_second_line_changes_only_with_vertical_tabs` (`flare-settings`),
+`the_second_line_shows_the_choice_or_the_folder` (`tabs_ui.rs`),
+`the_context_bar_follows_the_tabs_own_context_at_once` (`appctl/tests/claude_sessions_tests.rs`),
+`a_remote_claude_tabs_context_bar_is_its_hosts` (`ui_tests/term.rs`),
+`the_branch_is_the_second_line_with_git_info_off_and_brings_no_marks` (`appctl.rs`),
+`the_second_line_is_picked_in_settings_and_greyed_with_horizontal_tabs` (`ui_tests/settings_live.rs`) and
+`ui_tests/second_line.rs` (the pixels, at 100 to 200 percent). Not held: a real Claude Code's percent and a real git
+reaching the row (the tests use stand-ins). Source: issue #442.

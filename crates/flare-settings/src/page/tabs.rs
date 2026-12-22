@@ -1,7 +1,8 @@
 //! The Tabs page model (issue #442): how the tabs look.
 //!
 //! Sections in order: the tab marks (the indicator, the agent animations, then the taskbar badge; the finished, rainbow,
-//! question and failed marks are always on, their switches removed 2026-12-04) and the mark colours (three colour rows;
+//! question and failed marks are always on, their switches removed 2026-12-04), what a sidebar row shows under its name
+//! (rule 1819) and the mark colours (three colour rows;
 //! a pick saves at once, rule 1807). The mark colours are drawn only while the indicator is Bar: the Ring marks are mono,
 //! in the tab name's ink, so the three colours change nothing on them (Max, 2026-11-11: "these should be hidden if you
 //! use the ring style"). The one Ring surface that still wears them is the dots on the +N button of an overflowing strip;
@@ -14,6 +15,8 @@ use super::{
 use crate::agent_prefs::{agent_moves_on, taskbar_badge_on};
 use crate::look::{AgentColourState, AgentIndicator};
 use crate::rows::{RowDef, row};
+use crate::tab_layout::{TabLayout, tab_layout};
+use crate::tab_line::tab_line;
 use flare_theme::colour_contrast::AlphaRange;
 
 /// The subtext of each indicator choice (PT's `INDICATOR_SUB`, Ring and Bar).
@@ -26,9 +29,12 @@ const OWN_COLOUR: &str = "Your own colour.";
 /// The Tabs page id.
 const PAGE_ID: &str = "tabs";
 
-/// The Tabs page: the marks and, with Bar only, their colours.
+/// The second line's subtext with horizontal tabs, where no row has one.
+const LINE_SUB_HORIZONTAL: &str = "Only with vertical tabs.";
+
+/// The Tabs page: the marks, the second line and, with Bar only, the marks' colours.
 pub fn build(env: &PageEnv<'_>) -> PageModel {
-    let mut sections = vec![marks_section(env)];
+    let mut sections = vec![marks_section(env), line_section(env)];
     if mark_colours_drawn(env.look.agent_indicator()) {
         sections.push(colours_section(env));
     }
@@ -75,6 +81,28 @@ fn marks_section(env: &PageEnv<'_>) -> SectionModel {
         )),
     ];
     section("marks", blocks)
+}
+
+/// The second line of a sidebar row (rule 1819): greyed with horizontal tabs, the stored choice kept.
+fn line_section(env: &PageEnv<'_>) -> SectionModel {
+    let open = tab_layout(env.prefs) == TabLayout::Vertical;
+    let mut row = plain_row(
+        def("tab-line"),
+        Control::Select {
+            value: tab_line(env.prefs).word().to_string(),
+            options: opts(&[
+                ("path", "Path"),
+                ("context", "Context bar"),
+                ("branch", "Branch"),
+                ("hidden", "Hidden"),
+            ]),
+        },
+    );
+    if !open {
+        row.sub = LINE_SUB_HORIZONTAL.to_string();
+    }
+    row.off = !open;
+    section("tab-line", vec![BlockModel::Row(row)])
 }
 
 fn colours_section(env: &PageEnv<'_>) -> SectionModel {
@@ -132,13 +160,14 @@ mod tests {
         with_env(&prefs, &look, ["#ff0000", "#00ff00", "#0000ff"], |env| {
             let page = build(env);
             let ids: Vec<&str> = page.sections.iter().map(|s| s.id).collect();
-            assert_eq!(ids, ["marks", "colours"]);
+            assert_eq!(ids, ["marks", "tab-line", "colours"]);
             assert_eq!(
                 all_row_ids(&page),
                 [
                     "agent-indicator",
                     "agent-moves",
                     "taskbar-badge",
+                    "tab-line",
                     "agent-color",
                     "agent-done-color",
                     "agent-question-color",
@@ -168,6 +197,36 @@ mod tests {
                 assert_eq!(row.control, Control::Switch { on }, "stored {stored:?}");
             });
         }
+    }
+
+    /// Rule 1819: the four choices, Path first and in force; greyed with horizontal tabs, the choice kept.
+    #[test]
+    fn the_second_line_offers_four_choices_and_is_greyed_with_horizontal_tabs() {
+        use crate::tab_layout::set_tab_layout;
+        use crate::tab_line::{TabLine, set_tab_line};
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        let read = || {
+            let mut got = None;
+            with_env(&prefs, &look, ["", "", ""], |env| {
+                let row = the_row(&build(env), "tab-line");
+                let Control::Select { value, options } = &row.control else {
+                    panic!("a dropdown, not {:?}", row.control);
+                };
+                let names: Vec<String> = options.iter().map(|o| o.name.clone()).collect();
+                got = Some((value.clone(), names, row.sub.clone(), row.off));
+            });
+            got.expect("the row")
+        };
+        let (value, names, sub, off) = read();
+        assert_eq!(names, ["Path", "Context bar", "Branch", "Hidden"]);
+        assert_eq!((value.as_str(), off), ("path", false));
+        assert_eq!(sub, "Shown under each tab name.");
+        set_tab_line(&prefs, TabLine::Branch);
+        set_tab_layout(&prefs, TabLayout::Horizontal);
+        let (value, _, sub, off) = read();
+        assert_eq!((value.as_str(), off), ("branch", true));
+        assert_eq!(sub, "Only with vertical tabs.");
     }
 
     #[test]
@@ -372,7 +431,7 @@ mod tests {
         fresh(|env| {
             let page = build(env);
             let ids: Vec<&str> = page.sections.iter().map(|s| s.id).collect();
-            assert_eq!(ids, ["marks"]);
+            assert_eq!(ids, ["marks", "tab-line"]);
             for id in ["agent-color", "agent-done-color", "agent-question-color"] {
                 assert!(row_of(&page, id).is_none(), "{id} is not drawn with Ring");
             }

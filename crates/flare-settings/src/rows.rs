@@ -380,7 +380,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 47] = [
+pub const APP_OPTIONS: [RowDef; 48] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -866,6 +866,20 @@ pub const APP_OPTIONS: [RowDef; 47] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Issue #442 (rule 1819).
+    RowDef {
+        id: "tab-line",
+        label: "Second line",
+        sub: "Shown under each tab name.",
+        section: "tab-line",
+        page: "tabs",
+        icon: "sidebar",
+        keywords: "path folder context bar percent window git branch hide hidden none subtitle row name",
+        keys: &["flare.window.tabLine"],
+        kind: RowKind::Choice,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "quickview-on",
         label: "Usage in the sidebar",
@@ -1027,7 +1041,7 @@ pub const APP_OPTIONS: [RowDef; 47] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 71] = [
+pub const ROW_ORDER: [&str; 72] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -1071,6 +1085,7 @@ pub const ROW_ORDER: [&str; 71] = [
     "agent-indicator",
     "agent-moves",
     "taskbar-badge",
+    "tab-line",
     "agent-color",
     "agent-done-color",
     "agent-question-color",
@@ -1156,14 +1171,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 71);
+        assert_eq!(ids.len(), 72);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 71);
+        assert_eq!(distinct.len(), 72);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1305,6 +1320,7 @@ mod tests {
                 "dev-preview=flare.window.devPreview",
                 "agent-moves=flare.window.agentMoves",
                 "taskbar-badge=flare.window.taskbarBadge",
+                "tab-line=flare.window.tabLine",
                 "quickview-on=flare.quickview.on+flare.quickview.items+flare.quickview.look",
                 "quickview-ai-claude=flare.quickview.hidden_ais",
                 "quickview-ai-codex=flare.quickview.hidden_ais",
@@ -1318,7 +1334,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 47);
+        assert_eq!(app.len(), 48);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
@@ -1435,6 +1451,7 @@ mod tests {
                     "window-colours",
                     "term-colours",
                     "marks",
+                    "tab-line",
                     "notify",
                     "claude",
                     "quickview",
@@ -1460,6 +1477,7 @@ mod tests {
             include_str!("help_prefs.rs"),
             include_str!("term_prefs.rs"),
             include_str!("tab_layout.rs"),
+            include_str!("tab_line.rs"),
             include_str!("tab_switch.rs"),
             include_str!("app_icon.rs"),
             include_str!("sidebar.rs"),

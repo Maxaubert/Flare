@@ -1,7 +1,8 @@
 //! Git marks in the sidebar (rule 1532, docs/features.md "Git marks in the sidebar"): the window's side. Each refresh
 //! puts the marks the worker last read on the rows, and tells the worker which folders to read, only when that set
 //! changes. A tab's folder is its agent's folder, else its shell's (as file links read them); a remote tab, a network
-//! share and a tab with no folder read nothing. While the Settings switch is off there is no worker at all. An agent's
+//! share and a tab with no folder read nothing. While the Settings switch is off there is no worker at all, unless the
+//! rows' second line shows the branch (rule 1819): then the worker reads, but asks GitHub nothing and no mark shows. An agent's
 //! turn that ends (its tab leaves the working set) asks the worker to read again at once.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -11,6 +12,7 @@ use super::{AppCtl, UiMsg, link_folder};
 use crate::git_marks::{Ticks, marks_for};
 use crate::git_watch::{GitWatch, NoRunner, ProcRunner, Runner, Snapshot, Want, local_folder};
 use crate::tabs_ui::RowData;
+use flare_settings::tab_line::{TabLine, tab_line};
 
 /// What the window keeps of the git marks.
 #[derive(Default)]
@@ -18,7 +20,21 @@ pub struct GitMarks {
     watch: Option<GitWatch>,
     sent: Option<Want>,
     snap: Snapshot,
+    /// The folder read for each tab, by tab id.
+    folders: HashMap<String, String>,
     working: HashSet<String>,
+}
+
+impl GitMarks {
+    /// The branch checked out in `tab`'s folder, while read; none for a detached HEAD.
+    pub fn branch_of(&self, tab: &str) -> Option<String> {
+        self.snap
+            .get(self.folders.get(tab)?)?
+            .local
+            .as_ref()?
+            .branch
+            .clone()
+    }
 }
 
 /// The ticks in force.
@@ -44,10 +60,13 @@ impl AppCtl {
         }
     }
 
-    /// Puts the git marks on the rows (none while the switch is off) and keeps the worker on the folders shown.
+    /// Puts the git marks on the rows (none while the switch is off) and keeps the worker on the folders shown, for the
+    /// marks or for the branch on the second line (rule 1819).
     pub(super) fn wear_git(&mut self, rows: &mut [RowData], working: &HashSet<String>) {
+        let marks = flare_settings::sidebar::git_on(&self.prefs);
+        let branch = tab_line(&self.prefs) == TabLine::Branch;
         // Off, or tabs along the top (no sidebar to show them): no worker, nothing read, nothing kept.
-        if !flare_settings::sidebar::git_on(&self.prefs) || !self.vertical() {
+        if !(marks || branch) || !self.vertical() {
             if self.git.watch.is_some() || !self.git.snap.is_empty() {
                 self.git = GitMarks::default();
             }
@@ -68,7 +87,7 @@ impl AppCtl {
             .collect();
         let want = Want {
             folders: folders.values().cloned().collect::<BTreeSet<_>>(),
-            github: ticks.wants_github(),
+            github: marks && ticks.wants_github(),
         };
         if self.git.watch.is_none() {
             let post = Arc::clone(&self.deps.post);
@@ -90,9 +109,18 @@ impl AppCtl {
             w.nudge();
         }
         self.git.working.clone_from(working);
+        self.git.folders = folders;
+        if !marks {
+            return;
+        }
 
         for r in rows.iter_mut().filter(|r| !r.settings) {
-            let Some(g) = folders.get(&r.id).and_then(|f| self.git.snap.get(f)) else {
+            let Some(g) = self
+                .git
+                .folders
+                .get(&r.id)
+                .and_then(|f| self.git.snap.get(f))
+            else {
                 continue;
             };
             r.git = marks_for(g.local.as_ref(), g.pr.as_ref(), ticks);
@@ -108,6 +136,42 @@ impl AppCtl {
                 r.tip = tip;
             }
         }
+    }
+
+    /// Whether the rows show each tab's context (rule 1819): only then does a new percent redraw them.
+    pub(super) fn context_on_rows(&self) -> bool {
+        self.vertical() && tab_line(&self.prefs) == TabLine::Context
+    }
+
+    /// Takes what is said of `tab`'s context (rule 1531); its row follows when it shows it.
+    pub(super) fn set_context(&mut self, tab: &str, news: crate::usage_feed::ContextNews) {
+        let before = self.usage.context_of(tab);
+        self.usage.context(tab, news);
+        if self.usage.context_of(tab) != before && self.context_on_rows() {
+            self.refresh();
+        }
+    }
+
+    /// Puts the second line on the rows (rule 1819), after [`AppCtl::wear_git`] read the folders.
+    pub(super) fn wear_line(&self, rows: &mut [RowData]) {
+        crate::tabs_ui::wear_line(
+            rows,
+            tab_line(&self.prefs),
+            // A remote tab's percent is its host's (rule 1581).
+            &|id| {
+                self.usage
+                    .context_of(id)
+                    .or_else(|| self.remote_compact.get(id).copied().flatten())
+            },
+            &|id| self.git.branch_of(id),
+        );
+    }
+
+    /// Whether the worker was told to ask GitHub; `None` while there is no worker.
+    #[cfg(test)]
+    pub(super) fn git_asked(&self) -> Option<bool> {
+        self.git.watch.as_ref()?;
+        self.git.sent.as_ref().map(|w| w.github)
     }
 
     /// The worker read something new.

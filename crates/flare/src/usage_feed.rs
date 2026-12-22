@@ -5,7 +5,8 @@
 //! The limits are the account's, so the newest reading from any tab, or from the account itself (`usage_api`, rules
 //! 1408 to 1411), wins. A limit whose reset time has passed is no longer shown: it reads as unknown until a new
 //! reading. The quick view keeps no per-session number (rule 1418). The report's `context` ([`ContextNews`]) is the
-//! tab's own: it is kept per tab, apart from the limits, for the tab menu's "Compact" row only (rule 1531).
+//! tab's own: it is kept per tab, apart from the limits, for the tab menu's "Compact" row (rule 1531) and the sidebar
+//! row's context bar (rule 1819).
 
 use serde_json::Value;
 

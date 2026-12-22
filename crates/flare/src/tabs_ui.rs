@@ -11,6 +11,7 @@ use flare_agent::icon_motion::MotionPicks;
 use flare_agent::kinds::{AgentKind, DetectedAgent};
 use flare_agent::tab_look::{Switches, TabSets, tab_look, tab_title};
 use flare_agent::tab_mark::{MarkColour, MarkPlace, MarkState};
+use flare_settings::tab_line::TabLine;
 use flare_tabs::decor::{Badge, Decors, MAX_DRAWN, Source, progress_code, room_for};
 use flare_tabs::model::TabModel;
 use flare_tabs::sidebar_rows::{PathRules, find_keeps, folder_line, folder_line_by};
@@ -33,6 +34,18 @@ pub enum MarkRole {
     Done,
     Question,
     Failed,
+}
+
+/// What a sidebar row draws under its name (rule 1819).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RowLine {
+    /// [`RowData::folder`].
+    #[default]
+    Folder,
+    Text(String),
+    /// A bar and its percent, 0 to 100.
+    Bar(u8),
+    Hidden,
 }
 
 /// One tab as the strip, the sidebar and the +N list draw it.
@@ -76,6 +89,8 @@ pub struct RowData {
     pub hover: Vec<crate::plugin_ui::Button>,
     /// The git marks after the name in the sidebar (rule 1532; none until the window sets them).
     pub git: crate::git_marks::RowMarks,
+    /// The sidebar's second line ([`wear_line`] fills it; the folder until then).
+    pub line: RowLine,
 }
 
 /// What a row carries of its decor, as the flat fields of the Slint row.
@@ -311,6 +326,7 @@ pub fn build_view(inp: &ViewInput) -> View {
             chips: RowChips::default(),
             hover: Vec::new(),
             git: Default::default(),
+            line: RowLine::Folder,
         });
     }
 
@@ -466,8 +482,36 @@ pub fn wear_motions(rows: &mut [RowData], picks: &MotionPicks) {
     }
 }
 
+/// The sidebar's second line as Settings > Tabs says (rule 1819): the folder, the context in use of a tab whose agent is
+/// Claude (`context_of`, a percent by tab id), its folder's branch (`branch_of`) or nothing. A tab with no such number or
+/// branch keeps its folder; the Settings tab has no second line.
+pub fn wear_line(
+    rows: &mut [RowData],
+    choice: TabLine,
+    context_of: &dyn Fn(&str) -> Option<u8>,
+    branch_of: &dyn Fn(&str) -> Option<String>,
+) {
+    for r in rows.iter_mut().filter(|r| !r.settings) {
+        r.line = match choice {
+            TabLine::Path => RowLine::Folder,
+            TabLine::Context => (agent_of_icon(r.agent) == Some(AgentKind::Claude))
+                .then(|| context_of(&r.id))
+                .flatten()
+                .map_or(RowLine::Folder, RowLine::Bar),
+            TabLine::Branch => branch_of(&r.id).map_or(RowLine::Folder, RowLine::Text),
+            TabLine::Hidden => RowLine::Hidden,
+        };
+    }
+}
+
 /// The edge: nothing else touches Slint.
 pub fn to_slint_row(row: &RowData) -> crate::TabRow {
+    let (line_kind, line, line_pct) = match &row.line {
+        RowLine::Folder => (0, "", 0),
+        RowLine::Text(t) => (1, t.as_str(), 0),
+        RowLine::Bar(pct) => (2, "", i32::from(*pct)),
+        RowLine::Hidden => (3, "", 0),
+    };
     crate::TabRow {
         id: row.id.as_str().into(),
         label: row.label.as_str().into(),
@@ -513,6 +557,9 @@ pub fn to_slint_row(row: &RowData) -> crate::TabRow {
         git_pr: row.git.pr.as_str().into(),
         git_pr_tone: row.git.pr_tone,
         git_pr_rank: row.git.pr_rank,
+        line_kind,
+        line: line.into(),
+        line_pct,
     }
 }
 
@@ -1300,6 +1347,7 @@ mod tests {
             chips: RowChips::default(),
             hover: Vec::new(),
             git: Default::default(),
+            line: RowLine::Folder,
         }
     }
 
@@ -1452,6 +1500,71 @@ mod tests {
             IconMotion::RainbowFlow.code(),
         );
         assert_eq!(got, [c, x, a, 0, 0, 0, 0, 0]);
+    }
+
+    /// Rule 1819: each choice of the second line, and the folder where nothing better is known. The folder itself never
+    /// changes: the +N list and Dictation read it.
+    #[test]
+    fn the_second_line_shows_the_choice_or_the_folder() {
+        let agent_row = |id: &str, agent: i32| {
+            let mut r = row(id, 0.0);
+            (r.agent, r.folder) = (agent, format!("~/{id}"));
+            r
+        };
+        let mut settings = agent_row("settings", 1);
+        settings.settings = true;
+        let mut rows = vec![
+            agent_row("claude", 1),
+            agent_row("unread", 1),
+            agent_row("codex", 2),
+            agent_row("shell", 0),
+            settings,
+        ];
+        let folders: Vec<String> = rows.iter().map(|r| r.folder.clone()).collect();
+        let context = |id: &str| (id != "unread").then_some(62);
+        let branch = |id: &str| (id != "shell").then(|| format!("feat/{id}"));
+        let text = |s: &str| RowLine::Text(s.to_string());
+        let f = || RowLine::Folder;
+        for (choice, want) in [
+            (TabLine::Context, [RowLine::Bar(62), f(), f(), f(), f()]),
+            (
+                TabLine::Branch,
+                [
+                    text("feat/claude"),
+                    text("feat/unread"),
+                    text("feat/codex"),
+                    f(),
+                    f(),
+                ],
+            ),
+            (
+                TabLine::Hidden,
+                [
+                    RowLine::Hidden,
+                    RowLine::Hidden,
+                    RowLine::Hidden,
+                    RowLine::Hidden,
+                    f(),
+                ],
+            ),
+            (TabLine::Path, [f(), f(), f(), f(), f()]),
+        ] {
+            wear_line(&mut rows, choice, &context, &branch);
+            let got: Vec<RowLine> = rows.iter().map(|r| r.line.clone()).collect();
+            assert_eq!(got, want, "{choice:?}");
+            assert!(rows.iter().map(|r| &r.folder).eq(&folders), "{choice:?}");
+        }
+        let mut r = row("a", 0.0);
+        for (line, want) in [
+            (RowLine::Folder, (0, "", 0)),
+            (text("main"), (1, "main", 0)),
+            (RowLine::Bar(7), (2, "", 7)),
+            (RowLine::Hidden, (3, "", 0)),
+        ] {
+            r.line = line;
+            let s = to_slint_row(&r);
+            assert_eq!((s.line_kind, s.line.as_str(), s.line_pct), want);
+        }
     }
 
     #[test]

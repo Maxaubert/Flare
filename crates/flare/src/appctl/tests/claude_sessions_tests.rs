@@ -547,6 +547,53 @@ fn compact_forgets_the_context_when_claude_leaves() {
     });
 }
 
+/// Rule 1819: with the Context bar as the second line, a tab's own percent is on its row at once, with nothing else
+/// asking for a refresh; it goes when it is forgotten: a null report, a compact, Claude leaving, another account.
+#[test]
+fn the_context_bar_follows_the_tabs_own_context_at_once() {
+    use flare_settings::tab_line::{TabLine, set_tab_line};
+    let f = fx_with_prefs(Opts::default(), |p| {
+        set_tab_layout(p, TabLayout::Vertical);
+        set_tab_line(p, TabLine::Context);
+    });
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    let a = idle_claude(&f, "C:\\a");
+    idle_claude(&f, "C:\\b");
+    f.pump();
+    let line = |i: usize| (f.row(i).line_kind, f.row(i).line_pct);
+    let (path, bar) = ((0, 0), |pct: i32| (2, pct));
+    assert_eq!(line(0), path, "not known yet");
+    context_report(&f, &a, Some(62.4));
+    assert_eq!(line(0), bar(62));
+    assert_eq!(line(1), path, "a's is a's own");
+    context_report(&f, &a, None);
+    assert_eq!(line(0), path, "null forgets");
+    // A compact: the old percent goes with its Enter.
+    context_report(&f, &a, Some(96.0));
+    pick(&f, &a, COMPACT_TAB);
+    f.pump_until("/compact", |f| written(f, "C:\\a") == "/compact");
+    boxed(&f, "C:\\a", "/compact");
+    later(&f, ENTER_AFTER_MS);
+    f.pump_until("the Enter", |f| written(f, "C:\\a") == "/compact\r");
+    assert_eq!(line(0), path, "after the compact");
+    // Another account in use takes every kept number.
+    context_report(&f, &a, Some(20.0));
+    assert_eq!(line(0), bar(20));
+    f.ctl.borrow_mut().account_switched("claude");
+    assert_eq!(line(0), path, "after the account");
+    // Claude leaves.
+    context_report(&f, &a, Some(88.0));
+    f.agent_exits(&a);
+    f.say("C:\\a", "\x1b]0;\x07");
+    prompt(&f, "C:\\a");
+    f.pump_until("the path again", |_| line(0) == path);
+    // Not chosen: the percent is kept for the menu only.
+    set_tab_line(&f.prefs, TabLine::Path);
+    f.pump();
+    context_report(&f, &id_of(&f, "C:\\b"), Some(50.0));
+    assert_eq!(line(1), path);
+}
+
 /// The accounts of the sample (Claude: the default, `3fa9c2d1` signed in, `5be0a7c4` with no login), read at start
 /// through the window's own queue.
 pub(super) fn with_accounts(f: &Fx) -> std::sync::Arc<crate::accounts::FakeIo> {

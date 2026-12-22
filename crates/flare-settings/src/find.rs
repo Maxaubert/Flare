@@ -281,10 +281,10 @@ mod tests {
         .len();
         // The device panel's row is drawn on macOS only.
         // Rule 1470 added the two recent folder rows. Rule 1807 (2026-12-21) put the 17 Colours rows where the Theme
-        // menu, four window colours and Edit all colours were.
+        // menu, four window colours and Edit all colours were. Rule 1819 added the second line.
         assert_eq!(
             n,
-            69 + usize::from(crate::page::agents::device_section_drawn())
+            70 + usize::from(crate::page::agents::device_section_drawn())
         );
         assert!(
             settings_index(&IndexEnv {
@@ -630,6 +630,15 @@ mod tests {
         let index = index_all();
         let found = search_settings(&index, "animation", &page_names());
         assert_eq!(found.first().map(|r| r.id.as_str()), Some("agent-moves"));
+    }
+
+    #[test]
+    fn the_second_line_is_found_by_what_it_can_show() {
+        let index = index_all();
+        for word in ["context", "branch", "second line"] {
+            let found = search_settings(&index, word, &page_names());
+            assert!(found.iter().any(|r| r.id == "tab-line"), "{word}");
+        }
     }
 
     #[test]

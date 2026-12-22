@@ -3663,6 +3663,22 @@ strip). User doc: `docs/quick-view.md`.
   the Agents page tests in `flare-settings`.
 - **Not yet.** Following the focused terminal tab, an "All" tab, UI tests of the strip's keys and tooltips, new
   screenshots, and the headless e2e with fake readings for all three AIs.
+
+## A sidebar row's second line, 2026-12-22
+
+Issue #442, rule 1819. Settings > Tabs > Second line picks what a row shows under its name:
+
+- **Path** (the default): the folder, as before.
+- **Context bar**: how full the tab's Claude context window is, as a bar and a percent ("62%"). Flare's Claude plugin or a
+  status line gives the number, the same one the tab menu shows by Compact. A remote tab shows its host's. A tab with no
+  number yet, Codex, Antigravity and a plain shell show the path.
+- **Branch**: the git branch of the tab's folder. It works with Git info off, and then asks GitHub nothing. A remote tab, a
+  detached HEAD and a folder outside git show the path.
+- **Hidden**: the name alone, in the middle of the row. A remote tab keeps its machine's logo.
+
+The row's tooltip always has the whole path. With horizontal tabs the setting is greyed. Model and effort are not choices
+yet: Flare reads neither per tab.
+
 ## Git marks in the sidebar, 2026-12-12
 
 Max asked (2026-12-12): "show github stuff in the sidebar for each session ... next to the main title ... arrows or
@@ -3686,7 +3702,8 @@ check the things you want to show". On the plain mockup: "ok yes this is good bu
   merged pull request keeps its number with "Open PR number" off. Keys: `flare.sidebar.git` and
   `flare.sidebar.git.{push,pull,pr,fail,merged}`. There is no Sidebar page in Settings, so the section sits on
   Appearance under Window (the mockup's rail showed a Sidebar page).
-- **Where the numbers come from.** Nothing at all is read while the switch is off, or while the tabs run along the top
+- **Where the numbers come from.** Nothing at all is read while the switch is off (unless a row's second line shows the
+  branch, rule 1819), or while the tabs run along the top
   (there is no sidebar to show them). Each session's folder is its agent's
   folder, else its shell's (as file links read them); remote tabs, network shares and folders outside git show
   nothing. One worker thread (`git_watch.rs`) finds each folder's repo by walking up to `.git` (a worktree's `.git`
