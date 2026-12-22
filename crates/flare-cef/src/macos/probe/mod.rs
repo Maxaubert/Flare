@@ -4,7 +4,8 @@
 //! the command line).
 //!
 //! - `paint`: a page with a known colour comes out of `on_paint` as pixels.
-//! - `hidden`: a page with an endless animation stops painting while its view is hidden, and paints again after.
+//! - `hidden`: a page with an endless animation stops painting while its view is hidden, and paints again after; a
+//!   look right after it is shown again has its picture.
 //! - `cdp`: the real `flare_surfaces::agent_job::Job` (the state machine Windows runs) drives look, click, type,
 //!   press, scroll, wait and eval over `SendDevToolsMessage`; every one of the 14 DevTools methods it uses answers
 //!   in Chromium's shapes.
@@ -348,6 +349,24 @@ fn hidden(engine: &Engine, srv: &server::Server, rep: &mut Report) -> Result<(),
         after,
         "shown again, the animation paints again",
         json!({"painted_after": after}),
+    );
+    // An agent's look at a resting page: shown and asked for its picture at once.
+    view.set_hidden(true);
+    engine.pump_for(500);
+    view.set_hidden(false);
+    let (look, _, look_ms) =
+        Driver::new(engine, &view).run(Op::Look { picture: true }, &RefMap::default());
+    let png = look
+        .as_ref()
+        .ok()
+        .and_then(|v| v.pointer("/image/data"))
+        .and_then(Value::as_str)
+        .and_then(flare_surfaces::agent_web::png_size_b64);
+    rep.check(
+        "hidden.look",
+        png.is_some(),
+        "a look asked for the moment the view shows again has its picture",
+        json!({"ms": look_ms, "png": format!("{png:?}"), "look": brief_look(&look)}),
     );
     view.close();
     engine.pump_for(300);

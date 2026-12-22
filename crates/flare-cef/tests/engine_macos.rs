@@ -166,7 +166,7 @@ fn a_hidden_view_stops_painting_an_endless_animation_and_paints_again_when_shown
     let run = run_probe("hidden", "hidden");
     assert_clean(&run);
     let got = ids(&run.report);
-    for id in ["hidden.stops", "hidden.paints-again"] {
+    for id in ["hidden.stops", "hidden.paints-again", "hidden.look"] {
         assert!(got.iter().any(|g| g == id), "{id} ran: {got:?}");
     }
 }

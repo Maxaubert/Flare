@@ -2806,9 +2806,6 @@ impl AppCtl {
         }
         self.minimised = minimised;
         self.device.set_minimised(minimised);
-        // Not on Windows: a hidden WebView2 gives its keyboard focus to the window, so a restore would lose the page's.
-        self.web
-            .set_minimised(minimised && cfg!(target_os = "macos"));
         self.refresh();
         self.update_clock();
         self.sync_chip();

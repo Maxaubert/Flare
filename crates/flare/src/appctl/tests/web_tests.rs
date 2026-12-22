@@ -3478,8 +3478,8 @@ fn a_page_behind_paints_off_the_window_while_the_agent_works_on_it() {
     assert_eq!(last_bounds(&slot, &id), Some(panel));
 }
 
-/// Rule 1816 (issue #404): on a Mac a window nobody can see, minimised or wholly covered, rests its page: the browser
-/// is told it is hidden, once, until the window is in sight again for both reasons. Its place and picture stay.
+/// Rule 1816 (issue #404): a window macOS calls occluded (wholly covered, or minimised) rests its page: the browser is
+/// told it is hidden, once, until the window is in sight again. Its place stays.
 #[test]
 fn a_page_in_a_window_nobody_can_see_rests_until_the_window_is_in_sight() {
     let (f, _h, _) = live(Opts::default());
@@ -3489,12 +3489,6 @@ fn a_page_in_a_window_nobody_can_see_rests_until_the_window_is_in_sight() {
     f.pump();
     let panel = last_bounds(&slot, &id).expect("the page has its place");
     assert_eq!(last_visible(&slot, &id), Some(true));
-    let minimise = |on: bool| {
-        f.ctl.borrow_mut().web.set_minimised(on);
-        f.ctl.borrow_mut().refresh();
-        f.h.advance(0);
-        f.pump();
-    };
     let cover = |on: bool| {
         f.occlude(on);
         f.h.advance(0);
@@ -3505,10 +3499,9 @@ fn a_page_in_a_window_nobody_can_see_rests_until_the_window_is_in_sight() {
     assert_eq!(last_visible(&slot, &id), Some(true), "ignored under e2e");
     cover(true);
     assert_eq!(last_visible(&slot, &id), Some(false), "covered");
-    minimise(true);
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(last_visible(&slot, &id), Some(false), "a refresh keeps it");
     cover(false);
-    assert_eq!(last_visible(&slot, &id), Some(false), "still minimised");
-    minimise(false);
     assert_eq!(last_visible(&slot, &id), Some(true), "in sight again");
     assert_eq!(last_bounds(&slot, &id), Some(panel));
     assert_eq!(f.ctl.borrow().web.phase_name(), "live");
@@ -3523,18 +3516,22 @@ fn a_page_in_a_window_nobody_can_see_rests_until_the_window_is_in_sight() {
     assert_eq!(told, [true, false, true], "only a change is sent");
 }
 
-/// Rule 1816: minimising rests the page on a Mac only. On Windows a hidden WebView2 hands the keyboard to the window,
-/// so the page would lose it with every minimise.
+/// Rule 1816: a minimise alone never hides the page. On Windows a hidden WebView2 hands the keyboard to the window, so
+/// the page would lose it with every minimise; on a Mac the occlusion that comes with it rests the page, and a
+/// "minimised" that outlives the restore (rule 1528) can not keep it at rest.
 #[test]
-fn a_minimise_rests_the_page_on_a_mac_and_leaves_it_alone_on_windows() {
+fn a_minimise_alone_leaves_the_page_as_it_is_and_a_stale_one_never_holds_it_at_rest() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
     f.h.advance(0);
     f.pump();
     f.ctl.borrow_mut().on_minimised(true);
-    assert_eq!(last_visible(&slot, &id), Some(!cfg!(target_os = "macos")));
-    f.ctl.borrow_mut().on_minimised(false);
+    assert_eq!(last_visible(&slot, &id), Some(true));
+    f.occlude(true);
+    assert_eq!(last_visible(&slot, &id), Some(false));
+    // In sight again, with the restore not heard yet.
+    f.occlude(false);
     assert_eq!(last_visible(&slot, &id), Some(true));
 }
 

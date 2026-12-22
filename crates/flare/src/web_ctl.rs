@@ -678,8 +678,7 @@ pub struct WebCtl {
     /// The tab whose browser window is shown (live, behind an overlay or being captured), if any.
     shown_tab: Option<String>,
     phase: Phase,
-    /// macOS: nobody can see the window (rule 1816): it is minimised, or wholly covered by other windows.
-    minimised: bool,
+    /// macOS: nobody can see the window (rule 1816): it is wholly covered by other windows, or minimised.
     occluded: bool,
     /// The page in front is hidden for that alone (set by every sync): it would be live in a window in sight.
     resting: bool,
@@ -1079,7 +1078,6 @@ impl WebCtl {
             tabs: HashMap::new(),
             shown_tab: None,
             phase: Phase::Hidden,
-            minimised: false,
             occluded: false,
             resting: false,
             token: 0,
@@ -1343,18 +1341,11 @@ impl WebCtl {
         self.hide(tab);
     }
 
-    /// The window is minimised (macOS, rule 1816). The next sync hides the page and the bar.
-    pub fn set_minimised(&mut self, on: bool) {
-        self.minimised = on;
-    }
-
-    /// The window is occluded (macOS, rule 1816). The next sync hides the page and the bar.
+    /// The window is occluded, as a minimised one is too (macOS, rule 1816). The next sync hides the page and the bar.
+    /// The one word for both: a "minimised" kept beside it could be left behind by a restore, and the page would stay
+    /// at rest in front of the person.
     pub fn set_occluded(&mut self, on: bool) {
         self.occluded = on;
-    }
-
-    fn unseen(&self) -> bool {
-        self.minimised || self.occluded
     }
 
     // ---- the window's properties ---------------------------------------------------------------
@@ -1484,7 +1475,7 @@ impl WebCtl {
             _ => WebShow::Hidden,
         };
         // Rule 1816: a window nobody can see rests its page. A page under a menu is hidden already and keeps its still.
-        self.resting = want == WebShow::Live && self.unseen();
+        self.resting = want == WebShow::Live && self.occluded;
         let want = if self.resting { WebShow::Hidden } else { want };
         if let Some(tab) = self.shown_tab.clone() {
             let rect = self.drag_rect(&tab, rect);
@@ -1929,7 +1920,7 @@ impl WebCtl {
             scale,
         );
         let on_screen =
-            app.get_bar_shown() && !app.get_overlay_open() && !rect.is_empty() && !self.unseen();
+            app.get_bar_shown() && !app.get_overlay_open() && !rect.is_empty() && !self.occluded;
         let shown = front
             .filter(|_| on_screen)
             .and_then(|t| wanted.iter().find(|w| w.tab == t));
