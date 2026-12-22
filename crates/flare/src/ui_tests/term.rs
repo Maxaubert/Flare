@@ -1270,13 +1270,14 @@ mod flow {
         w.feed("hello world");
         w.drag(0, 0, 5);
         assert!(w.count_in(&w.frame(), 0, 0..5, SELECTION) > 100);
-        wear(Some("#4aa5f0"));
-        // #4aa5f0 at 0x55 over the ground #171717.
-        let blue = flare_render::blend::blend_mask(
-            [0x17, 0x17, 0x17, 255],
-            flare_render::color::Rgba::rgb(0x4a, 0xa5, 0xf0),
-            0x55,
-        );
+        // The terminal's own blue: it shows on the ground, so the selection is that colour at 0x55.
+        let pal = flare_render::color::Palette::pt_default();
+        let (bg, pick) = (pal.bg, pal.ansi[4]);
+        wear(Some(&format!(
+            "#{:02x}{:02x}{:02x}",
+            pick.r, pick.g, pick.b
+        )));
+        let blue = flare_render::blend::blend_mask([bg.r, bg.g, bg.b, 255], pick, 0x55);
         let f = w.frame();
         assert!(w.count_in(&f, 0, 0..5, [blue[0], blue[1], blue[2], 255]) > 100);
         assert_eq!(w.count_in(&f, 0, 0..5, SELECTION), 0);
