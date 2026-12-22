@@ -340,7 +340,11 @@ impl AppCtl {
         use flare_settings::agent_prefs::{agent_moves_chosen, set_agent_moves_on};
         let Some(c) = self.mods.as_ref() else { return };
         // The scan's worker looked a moment ago: the person may have switched the plugin off since.
-        if agent_moves_chosen(&self.prefs) || !c.hub().is_enabled(AGENT_MOVES_PLUGIN) {
+        // Settings that cannot be saved would forget the motion at the next start.
+        if agent_moves_chosen(&self.prefs)
+            || !self.prefs.saves()
+            || !c.hub().is_enabled(AGENT_MOVES_PLUGIN)
+        {
             return;
         }
         let Ok(off) = c.hub().set_enabled(AGENT_MOVES_PLUGIN, false) else {
@@ -348,7 +352,9 @@ impl AppCtl {
         };
         set_agent_moves_on(&self.prefs, true);
         self.motions.set_builtin(true);
-        c.persist(AGENT_MOVES_PLUGIN);
+        // The setting is on disk before the plugin's switch is: an app that dies in between must not lose both.
+        let prefs = self.prefs.clone();
+        c.persist_after(AGENT_MOVES_PLUGIN, move || prefs.flush());
         log::info!(
             "the Agent moves plugin is built in now: Agent animations is on, the plugin off"
         );

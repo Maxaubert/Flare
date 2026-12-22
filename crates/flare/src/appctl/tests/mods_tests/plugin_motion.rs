@@ -236,12 +236,17 @@ const MOVES_HOME: &str = "https://github.com/Maxaubert/Flare/tree/main/sample-pl
 /// prefs hold `stored`.
 fn with_agent_moves(home: &str, picks: Option<Value>, stored: Option<&str>) -> (Fx, String, World) {
     let (f, a, _b) = two_tabs();
-    let _slot = with_fake(&f);
+    let w = agent_moves_world(&f, home, picks, stored);
+    (f, a, w)
+}
+
+fn agent_moves_world(f: &Fx, home: &str, picks: Option<Value>, stored: Option<&str>) -> World {
+    let _slot = with_fake(f);
     if let Some(v) = stored {
         f.ctl.borrow().prefs.set(MOVES_KEY, v);
     }
     let profile = f.dir.path().to_path_buf();
-    let w = world(&f, |root| {
+    world(f, |root| {
         looks_plugin(root, "agent-moves", &["agent-looks"]);
         let manifest = root.join("agent-moves/plugin.json");
         let text = std::fs::read_to_string(&manifest).unwrap(); // sync-ok: test code only, never the app
@@ -262,8 +267,71 @@ fn with_agent_moves(home: &str, picks: Option<Value>, stored: Option<&str>) -> (
         hub.scan();
         hub.set_enabled("agent-moves", true).unwrap();
         hub.persist("agent-moves").unwrap();
+    })
+}
+
+/// A settings store that notes, at each flush, whether the plugin's switch on disk still says on.
+struct WatchedPrefs {
+    map: flare_settings::kv::MemoryBackend,
+    profile: std::path::PathBuf,
+    saves: bool,
+    on_at_flush: Arc<Mutex<Vec<bool>>>,
+}
+
+impl flare_settings::kv::Backend for WatchedPrefs {
+    fn get(&self, key: &str) -> Option<String> {
+        self.map.get(key)
+    }
+    fn set(&self, key: &str, value: &str) {
+        self.map.set(key, value);
+    }
+    fn remove(&self, key: &str) {
+        self.map.remove(key);
+    }
+    fn flush(&self) {
+        let on = plugin_on_disk(&self.profile);
+        self.on_at_flush.lock().unwrap().push(on);
+    }
+    fn saves(&self) -> bool {
+        self.saves
+    }
+}
+
+/// Whether the next start would find the Agent moves plugin on.
+fn plugin_on_disk(profile: &Path) -> bool {
+    let next = Hub::new(Config {
+        dir: profile.join("plugins"),
+        old_mods_dir: None,
+        state_file: profile.join("mods.json"),
     });
-    (f, a, w)
+    next.scan();
+    next.is_enabled("agent-moves")
+}
+
+/// Rule 1818: the setting is on disk before the plugin's switch goes off there, so a crash between the two loses
+/// nothing; and settings that cannot be saved take nothing over.
+#[test]
+fn the_setting_is_saved_before_the_agent_moves_plugin_goes_off() {
+    for saves in [true, false] {
+        let (f, _a, _b) = two_tabs();
+        let on_at_flush = Arc::<Mutex<Vec<bool>>>::default();
+        let profile = f.dir.path().to_path_buf();
+        f.ctl.borrow_mut().prefs = flare_settings::kv::PrefStore::new(Arc::new(WatchedPrefs {
+            map: flare_settings::kv::MemoryBackend::new(),
+            profile: profile.clone(),
+            saves,
+            on_at_flush: Arc::clone(&on_at_flush),
+        }));
+        let w = agent_moves_world(&f, MOVES_HOME, None, None);
+        if saves {
+            f.pump_until("the switch is saved", |_| !plugin_on_disk(&profile));
+            assert_eq!(on_at_flush.lock().unwrap().first(), Some(&true));
+            assert_eq!(stored_moves(&f).as_deref(), Some("1"));
+        } else {
+            assert_eq!(stored_moves(&f), None);
+            assert!(w.hub.is_enabled("agent-moves") && plugin_on_disk(&profile));
+        }
+    }
 }
 
 fn stored_moves(f: &Fx) -> Option<String> {

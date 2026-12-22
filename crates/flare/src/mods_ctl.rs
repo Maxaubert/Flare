@@ -411,11 +411,17 @@ impl ModCtl {
 
     /// Writes a switch on a worker (the file gets the mod's state as it is when the write runs).
     pub fn persist(&self, id: &str) {
+        self.persist_after(id, || {});
+    }
+
+    /// As [`ModCtl::persist`], with `first` run on the same worker before the switch is written.
+    pub fn persist_after(&self, id: &str, first: impl FnOnce() + Send + 'static) {
         let (hub, post) = (Arc::clone(&self.hub), Arc::clone(&self.post));
         let id = id.to_string();
         let job = {
             let id = id.clone();
             move || {
+                first();
                 let result = hub.persist(&id);
                 post(UiMsg::Mods(ModsMsgBox(ModsMsg::Persisted { id, result })));
             }

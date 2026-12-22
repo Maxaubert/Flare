@@ -18,6 +18,10 @@ pub trait Backend: Send + Sync {
     fn remove(&self, key: &str);
     /// FileBackend writes its pending state now; the others have nothing to write.
     fn flush(&self) {}
+    /// False when a choice made now is gone at the next start.
+    fn saves(&self) -> bool {
+        true
+    }
 }
 
 /// Values in memory: tests, and the default store until the file is opened.
@@ -133,6 +137,9 @@ impl Backend for FileBackend {
     }
     fn flush(&self) {
         self.file.flush();
+    }
+    fn saves(&self) -> bool {
+        !self.read_only
     }
 }
 
@@ -266,6 +273,11 @@ impl PrefStore {
 
     pub fn flush(&self) {
         self.backend.flush();
+    }
+
+    /// False when a choice made now is gone at the next start (a settings file that could not be read).
+    pub fn saves(&self) -> bool {
+        self.backend.saves()
     }
 }
 
@@ -421,7 +433,7 @@ mod tests {
         let file = dir.path().join("settings.json");
         std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
         let b = FileBackend::open(&file, Duration::from_millis(20));
-        assert!(!b.is_read_only());
+        assert!(!b.is_read_only() && b.saves());
         b.set("a", "1");
         b.flush();
         assert_eq!(
@@ -447,6 +459,7 @@ mod tests {
             .unwrap();
         let b = FileBackend::open(&file, Duration::from_millis(20));
         assert!(b.is_read_only());
+        assert!(!b.saves());
         b.set("a", "lost");
         b.flush();
         drop(held);

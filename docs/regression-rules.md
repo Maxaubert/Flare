@@ -9429,7 +9429,7 @@ paint in the colours in force. Held by `the_colour_cards_hold_their_rows_in_orde
 `a_pick_of_flares_own_colour_is_no_pick_and_only_the_accent_keeps_alpha`,
 `a_named_pick_equal_to_the_unpicked_colour_is_still_stored`,
 `a_cursor_pick_of_flares_orange_is_kept_while_the_caret_follows_a_picked_accent` (`actions.rs`),
-`the_mark_colours_have_no_save_and_a_pick_is_kept_at_once` (`page/agents.rs`),
+`the_mark_colours_have_no_save_and_a_pick_is_kept_at_once` (`page/tabs.rs`),
 `every_list_is_distinct_and_never_paints_the_flare_colour`,
 `background_and_accent_have_about_twenty_and_every_other_row_about_twelve` (`flare-theme` `named_colours.rs`),
 `a_named_colour_from_the_menu_is_stored_and_painted`, `settings_never_writes_a_key_the_pages_do_not_name`
@@ -9625,16 +9625,19 @@ working Claude hops and blinks, Codex turns while it fades and Antigravity's rai
 never with animation effects off. It is off until switched on (`flare.window.agentMoves`), so nobody without the plugin
 gets a new look. A plugin's pick (`agents.motion.set`), `none` included, comes before it. **The move:** a scan that finds
 `agent-moves` on turns the setting on and the plugin off, saved, before the plugin's page starts: its picks would win over
-the switch. It does so only while the setting was never switched, the switch file can be written, the plugin names Flare's
-page as its home and its store holds no other motion (version 0.1 had a picker); a safe start reads every plugin as off
-and moves nothing. The plugin's folder stays, and turned on again by hand it stays on. The store is read on the scan's
-worker (rule 34). Not held: the switch file being read-only, and an app that dies between the two saves (then the plugin
-is on beside the setting, with the same motions, or off with the setting off). Native: `MotionPicks`
+the switch. The setting is written to disk before the plugin's switch is, so an app that dies in between loses no motion.
+It does so only while the setting was never switched, both files can be written, the plugin names Flare's page as its
+home and its store holds no other motion (version 0.1 had a picker); a safe start reads every plugin as off and moves
+nothing. The plugin's folder stays, and turned on again by hand it stays on. The store is read on the scan's worker (rule
+34). Not held: the switch file being read-only, a write of the settings that fails (a full disk), and an app that dies
+between the two saves (then the plugin stays on beside the setting, with the same motions, until it is turned off by
+hand). Native: `MotionPicks`
 (`flare-agent/src/icon_motion.rs`), `agent_moves_plugin_on` (`mods_ctl.rs`), `agent_moves_built_in` (`mods_glue.rs`).
 Held by `the_built_in_motions_show_without_a_pick_and_a_plugins_pick_comes_first`,
 `the_built_in_animations_move_only_a_working_agents_tab`,
 `the_agent_animations_switch_reads_off_unless_stored_one`, `the_agent_moves_plugin_becomes_the_setting`,
 `the_agent_moves_plugin_stays_when_the_setting_could_not_take_its_place`,
+`the_setting_is_saved_before_the_agent_moves_plugin_goes_off`,
 `agent_animations_apply_at_once_and_a_plugins_pick_comes_first`,
 `a_safe_start_leaves_the_agent_moves_plugin_for_the_next_one` and, for effects off, the test of a plugin's pick
 `a_picked_motion_moves_a_working_agents_icon_from_the_mark_clock_and_stills_with_effects_off`. Source: issue #442.
