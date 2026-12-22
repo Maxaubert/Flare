@@ -2,6 +2,7 @@
 //! "Manage session". The facts read for each listed Claude tab, the picks, the runner stepped beside the session runner,
 //! the keys typed, and the rows of an open menu updated in place. The decisions are `crate::remote_control`'s.
 
+use flare_agent::kinds::DetectedAgent;
 use slint::Model;
 
 use super::{AppCtl, menu_model};
@@ -157,10 +158,16 @@ impl AppCtl {
 
     /// Moves the Remote Control jobs on with the tabs as they are now, and the open menu's rows with them.
     pub(super) fn rc_step(&mut self) {
-        // What was learnt in a session a tab has left goes (a new Claude in the same tab starts with nothing).
+        // What was learnt in a session a tab has left goes (a new Claude in the same tab starts with nothing). A Claude
+        // that named no session (Flare's hooks off) keeps it until its shell's prompt is back or another agent is there.
         let hub = &self.hub;
-        self.rc_run
-            .sweep(&|id| hub.claude_session(id).map(str::to_string));
+        self.rc_run.sweep(&|id| match hub.claude_session(id) {
+            Some(s) => Some(Some(s.to_string())),
+            None => (hub.agent_here(id)
+                && hub.agent_kind(id) == Some(DetectedAgent::Claude)
+                && !hub.at_prompt(id))
+            .then_some(None),
+        });
         let mut moved = false;
         if self.rc_run.active() {
             let now = self.now();
@@ -225,8 +232,8 @@ impl AppCtl {
     }
 
     /// An "End all" takes these tabs (rule 1524): a Remote Control job that only waits goes first, with no key. A tab
-    /// whose job is typing or walking the status panel is left out of the End (its box holds the command, or the panel
-    /// is up) and written to the log; the tabs End may take are returned.
+    /// whose job is typing is left out of the End (its box holds the command) and written to the log; the tabs End may
+    /// take are returned.
     pub(super) fn rc_cancel(&mut self, ids: &[String]) -> Vec<String> {
         let mut take = Vec::new();
         for id in ids {

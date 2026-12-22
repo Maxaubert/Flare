@@ -2,11 +2,12 @@
 //! measured screens (the strings of plan step 0's fixture, in a short tab), the rows of the Flare mark's menu (and a
 //! tab's "Manage session" tick) picked through `menu_picked`, and the keys read back from what each fake shell was sent.
 
+use flare_agent::remote_control::RcState;
 use slint::Model;
 
 use super::*;
 use crate::claude_sessions::{COMPACT_TAB, END_ALL, RC_ALL, RC_HEAD, SETTINGS};
-use crate::remote_control::{ENTER_AFTER_MS, KEY_GAP_MS};
+use crate::remote_control::ENTER_AFTER_MS;
 
 const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
 const RULE: &str = "────────────────────────────────────────";
@@ -262,20 +263,84 @@ fn all_sessions_ticks_every_off_tab_once() {
     );
 }
 
-/// Rule 1521: a tab whose state cannot be read (no header, no hook report) is greyed and gets nothing.
+/// Rule 1812: a tab whose state cannot be read (no header, no hook report: a restored tab after a long reply) may be
+/// ticked. The slash row says it is off, so the Enter goes and the row turns ticked.
 #[test]
-fn an_unknown_tab_is_greyed_and_gets_nothing() {
+fn an_unread_tab_is_ticked_by_its_slash_row() {
     let f = fx();
     open(&f, &["C:\\a"]);
-    claude(&f, "C:\\a", None);
+    let a = claude(&f, "C:\\a", None);
     open_mark(&f);
     let r = row_of(&f, "a");
-    assert!(r.3, "disabled");
-    assert_eq!((r.1.as_str(), r.2), ("", 1));
-    assert!(row_of(&f, RC_ALL).3, "nothing for All sessions to do");
+    assert_eq!((r.1.as_str(), r.2, r.3), ("", 1, false), "empty, clickable");
+    assert!(!row_of(&f, RC_ALL).3, "All sessions may tick it");
     pick(&f, "a");
+    assert_eq!(written(&f, "C:\\a"), "/remote-control");
+    draw(&f, "C:\\a", None, &[SLASH_CONNECT], Some("/remote-control"));
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\r");
+    draw(&f, "C:\\a", Some(" · /rc"), &[], Some(""));
+    assert_eq!(row_of(&f, "a").2, 2, "ticked in place");
+    assert!(!f.ctl.borrow().rc_running(&a));
+}
+
+/// Rule 1812: an unread tab that was on after all gets no Enter: the command is cleared again (Ctrl+U), the row shows
+/// ticked, and the next click turns it off.
+#[test]
+fn an_unread_tab_that_is_on_is_cleared_and_shown_ticked() {
+    let f = fx();
+    open(&f, &["C:\\a"]);
+    let a = claude(&f, "C:\\a", None);
+    pick(&f, "a");
+    let slash = [SLASH_DISCONNECT];
+    draw(&f, "C:\\a", None, &slash, Some("/remote-control"));
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\x15");
+    assert!(f.ctl.borrow().rc_running(&a), "until the box reads empty");
+    draw(&f, "C:\\a", None, &[], Some(""));
+    assert!(!f.ctl.borrow().rc_running(&a));
+    assert_eq!(row_of(&f, "a").2, 2, "ticked in place");
+    pick(&f, "a");
+    draw(&f, "C:\\a", None, &slash, Some("/remote-control"));
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(
+        written(&f, "C:\\a"),
+        "/remote-control\x15/remote-control off"
+    );
+}
+
+/// Rule 1812: a Claude that named no session (Flare's hooks off) keeps what the slash row said while it runs, and it goes
+/// once the shell's prompt is back: the next Claude in the tab starts unread.
+#[test]
+fn a_claude_with_no_session_keeps_its_reading_until_the_shell_is_back() {
+    let f = fx();
+    open(&f, &["C:\\a"]);
+    let a = f.claude_in("C:\\a");
+    draw(&f, "C:\\a", None, &[], Some(""));
+    assert_eq!(f.ctl.borrow().hub.claude_session(&a), None);
+    let read = || {
+        f.ctl
+            .borrow()
+            .rc_run
+            .reading(&a, &f.ctl.borrow().rc_facts(&a))
+    };
+    pick(&f, "a");
+    draw(
+        &f,
+        "C:\\a",
+        None,
+        &[SLASH_DISCONNECT],
+        Some("/remote-control"),
+    );
+    later(&f, ENTER_AFTER_MS);
+    draw(&f, "C:\\a", None, &[], Some(""));
     later(&f, 5_000);
-    assert_eq!(written(&f, "C:\\a"), "");
+    assert_eq!(read(), RcState::Active, "kept");
+    super::claude_sessions_tests::prompt(&f, "C:\\a");
+    later(&f, 0);
+    f.claude_in("C:\\a");
+    draw(&f, "C:\\a", None, &[], Some(""));
+    assert_eq!(read(), RcState::Unknown, "another Claude");
 }
 
 /// Spec 4.5: with the header gone, the turn hook's report is the state; the job's own result wins over an older one.
@@ -312,9 +377,10 @@ fn a_busy_tab_shows_waits_until_idle_and_acts_when_idle() {
     f.pump_until("the command", |f| written(f, "C:\\a") == "/remote-control");
 }
 
-/// Rule 1523: an untick walks the measured panel, one checked key at a time: the command, Enter, Up, Up, Enter.
+/// Rule 1523: an untick types the command, then ` off` on the "Disconnect" slash row, then the Enter once the box reads
+/// all of it. It opens no panel. (The echo with the argument and the row under it are NOT MEASURED.)
 #[test]
-fn an_untick_walks_the_measured_panel() {
+fn an_untick_types_off_and_opens_no_panel() {
     let f = fx();
     open(&f, &["C:\\a"]);
     let a = claude(&f, "C:\\a", Some(" · /rc"));
@@ -329,29 +395,25 @@ fn an_untick_walks_the_measured_panel() {
         Some("/remote-control"),
     );
     later(&f, ENTER_AFTER_MS);
-    assert_eq!(written(&f, "C:\\a"), "/remote-control\r");
-    draw_panel(&f, "C:\\a", 2);
-    later(&f, KEY_GAP_MS);
-    assert_eq!(written(&f, "C:\\a"), "/remote-control\r\x1b[A");
-    // Still on Continue (not redrawn): no second Up.
-    later(&f, KEY_GAP_MS);
-    assert_eq!(written(&f, "C:\\a"), "/remote-control\r\x1b[A");
-    assert!(
-        !f.ctl.borrow().hub.question_up(&a) && !f.ctl.borrow().hub.working(&a),
-        "the panel's footer is no question"
-    );
-    draw_panel(&f, "C:\\a", 1);
-    later(&f, KEY_GAP_MS);
-    assert_eq!(written(&f, "C:\\a"), "/remote-control\r\x1b[A\x1b[A");
-    draw_panel(&f, "C:\\a", 0);
-    later(&f, KEY_GAP_MS);
-    assert_eq!(written(&f, "C:\\a"), "/remote-control\r\x1b[A\x1b[A\r");
+    assert_eq!(written(&f, "C:\\a"), "/remote-control off");
+    // The box still shows the bare command, whose Enter would open the panel: none is pressed.
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control off");
     draw(
         &f,
         "C:\\a",
-        Some(""),
+        Some(" · /rc"),
+        &[],
+        Some("/remote-control off"),
+    );
+    later(&f, 10);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control off\r");
+    draw(
+        &f,
+        "C:\\a",
+        None,
         &[
-            "❯ /remote-control",
+            "❯ /remote-control off",
             "  ⎿ \u{a0}Remote Control disconnected.",
         ],
         Some(""),
@@ -399,7 +461,10 @@ fn fixture(name: &str) -> Vec<String> {
 
 /// Draws the measured screen `name` on the alternate screen and waits until the tab shows it.
 fn draw_fixture(f: &Fx, cwd: &str, name: &str) {
-    let rows = fixture(name);
+    draw_rows(f, cwd, name, &fixture(name));
+}
+
+fn draw_rows(f: &Fx, cwd: &str, name: &str, rows: &[String]) {
     f.say(
         cwd,
         &format!("\x1b[?1049h\x1b[2J\x1b[H{}", rows.join("\r\n")),
@@ -416,7 +481,8 @@ fn draw_fixture(f: &Fx, cwd: &str, name: &str) {
     seen(f);
 }
 
-/// Rule 1523 on the measured screens themselves: the untick's keys, each only after the fixture screen it was sent on.
+/// Rule 1523 on the measured screens, up to the slash row. NOT MEASURED: the rest of the screen with ` off` typed
+/// and the echo with it, made here from the fixture's rows.
 #[test]
 fn an_untick_walks_the_fixture_screens() {
     let f = fx();
@@ -427,25 +493,16 @@ fn an_untick_walks_the_fixture_screens() {
     assert_eq!(written(&f, "C:\\a"), "/remote-control");
     draw_fixture(&f, "C:\\a", "r2SlashMenuConnected");
     later(&f, ENTER_AFTER_MS);
-    assert_eq!(written(&f, "C:\\a"), "/remote-control\r");
-    later(&f, KEY_GAP_MS);
-    assert_eq!(written(&f, "C:\\a"), "/remote-control\r", "no panel yet");
-    draw_fixture(&f, "C:\\a", "r2PanelOnContinue");
-    later(&f, KEY_GAP_MS);
-    assert_eq!(written(&f, "C:\\a"), "/remote-control\r\x1b[A");
-    later(&f, KEY_GAP_MS);
-    assert_eq!(
-        written(&f, "C:\\a"),
-        "/remote-control\r\x1b[A",
-        "not redrawn"
-    );
-    draw_fixture(&f, "C:\\a", "r2PanelOnShowQr");
-    later(&f, KEY_GAP_MS);
-    assert_eq!(written(&f, "C:\\a"), "/remote-control\r\x1b[A\x1b[A");
-    draw_fixture(&f, "C:\\a", "r2PanelOnDisconnect");
-    later(&f, KEY_GAP_MS);
-    assert_eq!(written(&f, "C:\\a"), "/remote-control\r\x1b[A\x1b[A\r");
-    draw_fixture(&f, "C:\\a", "r2AfterDisconnect");
+    assert_eq!(written(&f, "C:\\a"), "/remote-control off");
+    let mut typed = fixture("r2SlashMenuConnected");
+    typed[33] = String::new();
+    typed[35] = "\u{276f}\u{a0}/remote-control off".into();
+    draw_rows(&f, "C:\\a", "off typed", &typed);
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control off\r");
+    let mut done = fixture("r2AfterDisconnect");
+    done[12] = "❯ /remote-control off".into();
+    draw_rows(&f, "C:\\a", "off", &done);
     assert_eq!(row_of(&f, "a").2, 1, "unticked in place");
     assert!(!f.ctl.borrow().rc_running(&a));
 }
@@ -467,7 +524,8 @@ fn a_tick_walks_the_fixture_screens() {
     assert!(!f.ctl.borrow().rc_running(&a));
 }
 
-/// Only 140 columns were measured: in a narrower tab the row is greyed, and a click or "All sessions" types nothing.
+/// Only 140 columns were measured: in a narrower tab the row is greyed with the reason (rule 1812), and a click or "All
+/// sessions" types nothing.
 #[test]
 fn a_narrow_tab_gets_no_key() {
     for cols in [100, 70] {
@@ -479,6 +537,7 @@ fn a_narrow_tab_gets_no_key() {
         open_mark(&f);
         let r = row_of(&f, "a");
         assert_eq!((r.2, r.3), (2, true), "{cols}: ticked, greyed");
+        assert_eq!(r.1, "Tab too narrow", "{cols}: the reason");
         assert!(row_of(&f, RC_ALL).3, "{cols}: nothing for All sessions");
         pick(&f, "a");
         pick(&f, "b");
@@ -489,11 +548,11 @@ fn a_narrow_tab_gets_no_key() {
     }
 }
 
-/// Rule 1524: "End all" leaves a tab whose Remote Control job has typed the command or is in the status panel (End
-/// would find a draft, or no box), and ends the others.
+/// Rule 1524: "End all" leaves a tab whose Remote Control job has typed the command, alone or with its ` off` (End
+/// would find a draft), and ends the others.
 #[test]
 fn end_all_leaves_a_tab_whose_remote_control_job_is_typing() {
-    for in_panel in [false, true] {
+    for with_off in [false, true] {
         let f = fx();
         open(&f, &["C:\\a", "C:\\b"]);
         let a = claude(&f, "C:\\a", Some(" · /rc"));
@@ -501,7 +560,7 @@ fn end_all_leaves_a_tab_whose_remote_control_job_is_typing() {
         pick(&f, "a");
         assert_eq!(written(&f, "C:\\a"), "/remote-control");
         let mut sent = "/remote-control".to_string();
-        if in_panel {
+        if with_off {
             draw(
                 &f,
                 "C:\\a",
@@ -510,8 +569,7 @@ fn end_all_leaves_a_tab_whose_remote_control_job_is_typing() {
                 Some("/remote-control"),
             );
             later(&f, ENTER_AFTER_MS);
-            draw_panel(&f, "C:\\a", 2);
-            sent.push('\r');
+            sent.push_str(" off");
             assert_eq!(written(&f, "C:\\a"), sent);
         }
         f.ctl.borrow_mut().close_menu();
@@ -519,7 +577,7 @@ fn end_all_leaves_a_tab_whose_remote_control_job_is_typing() {
         assert!(!f.h.comp.get_dialog_open(), "nobody is busy");
         f.pump_until("b ends", |f| written(f, "C:\\b") == "/exit");
         later(&f, 50);
-        assert_eq!(written(&f, "C:\\a"), sent, "in_panel {in_panel}: no /exit");
+        assert_eq!(written(&f, "C:\\a"), sent, "with_off {with_off}: no /exit");
         assert!(f.ctl.borrow().rc_running(&a), "the job goes on");
     }
 }
@@ -530,7 +588,8 @@ fn end_all_leaves_a_tab_whose_remote_control_job_is_typing() {
 fn a_tab_closed_under_the_open_menu_gets_nothing() {
     let f = fx();
     open(&f, &["C:\\a", "C:\\b"]);
-    let a = claude(&f, "C:\\a", None);
+    // Connecting: "All sessions" has nothing to do there.
+    let a = claude(&f, "C:\\a", Some(" · /rc connecting…"));
     claude(&f, "C:\\b", Some(""));
     open_mark(&f);
     assert_eq!(row_of(&f, RC_HEAD).1, "0 of 2");
@@ -726,7 +785,7 @@ fn dictation_waits_while_a_tick_types_or_the_panel_is_up() {
     );
     later(&f, ENTER_AFTER_MS);
     draw_panel(&f, "C:\\a", 1);
-    // Not the panel the Up needs: the job gives up and the panel stays for the person.
+    // A panel in place of the box: no Enter, the job gives up and the panel stays for the person.
     later(&f, 60_000);
     assert!(!f.ctl.borrow().rc_running(&a));
     assert_eq!(state(&f).as_deref(), Some("question"), "the panel is up");

@@ -2,8 +2,9 @@
 //! `docs/superpowers/specs/2026-12-11-remote-control-flyout-design.md`).
 //!
 //! Every string here is MEASURED (Claude Code 2.1.345, fullscreen, plan step 0, fixture
-//! `tests/fixtures/remote_control_screens.json`). Each matcher is anchored on the structure around its text, never on
-//! the text alone: a conversation that quotes these words (this very repo is worked on in Claude) is not a state.
+//! `tests/fixtures/remote_control_screens.json`), but for what says NOT MEASURED. The status panel's rows are those of
+//! 2.1.345: where a newer Claude words them differently, [`panel_step`] is None. Each matcher is anchored on the structure
+//! around its text, never on the text alone: a conversation that quotes these words (this very repo is worked on in Claude) is not a state.
 //!
 //! The rows are a screen's rows, top to bottom, as the emulator gives them. A no-break space (Claude's prompt glyph is
 //! U+276F then U+00A0) reads as a space, and trailing blanks are dropped, so the emulator's trimmed rows and the
@@ -61,6 +62,9 @@ const HEADER_ROWS: usize = 6;
 
 /// The command, as typed and as the slash menu and transcript echo it.
 pub const COMMAND: &str = "/remote-control";
+/// The command that turns Remote Control off with no panel, from Claude Code 2.1.347 on (its changelog). The box
+/// reads so (MEASURED, 2.1.354 without a login); the transcript's echo of it is NOT MEASURED.
+pub const COMMAND_OFF: &str = "/remote-control off";
 const SLASH_DISCONNECT: &str = "Disconnect Remote Control";
 const SLASH_CONNECT: &str = "Control this session from your phone or claude.ai/code";
 
@@ -206,14 +210,14 @@ pub fn screen_up(rows: &[String]) -> bool {
 }
 
 /// The result of a `/remote-control` that is the last thing in the transcript: the row right under the transcript's
-/// `❯ /remote-control` echo, with nothing after it above the prompt box. `Some(true)` for "is active", `Some(false)`
-/// for "disconnected". Typing the command fires no hook, so this is newer than any hook report while it stands.
+/// `❯ /remote-control` (or `❯ /remote-control off`) echo, with nothing after it above the prompt box. `Some(true)` for
+/// "is active", `Some(false)` for "disconnected". Typing the command fires no hook, so this is newer than any hook report while it stands.
 pub fn last_result(rows: &[String]) -> Option<bool> {
     let rows = rows_norm(rows);
     let top = box_top(&rows)?;
     let r = last_above(&rows, top)?;
     let echo = last_above(&rows, r)?;
-    if rows[echo] != format!("❯ {COMMAND}") {
+    if ![COMMAND, COMMAND_OFF].contains(&rows[echo].strip_prefix("❯ ")?) {
         return None;
     }
     let row = rows[r].trim_start();
@@ -448,6 +452,12 @@ mod tests {
         );
         assert_eq!(last_result(&case("fsAfterPanelContinue")), None);
         assert_eq!(last_result(&case("r2ActiveAfterReply")), None);
+        // Under `/remote-control off` (NOT MEASURED: the fixture's screen with that echo), and under no other argument.
+        let mut off = case("r2AfterDisconnect");
+        off[12] = format!("❯ {COMMAND_OFF}");
+        assert_eq!(last_result(&off), Some(false));
+        off[12] = "❯ /remote-control offer".into();
+        assert_eq!(last_result(&off), None);
     }
 
     /// Rule 1521: a reply that quotes the header, the panel or the result words is no state.
@@ -516,7 +526,7 @@ mod tests {
         assert_eq!(last_result(&named("r2AfterReconnect")), Some(true));
     }
 
-    /// The fixture's own key list is what the runner holds: the text, Enter and Up, each after its measured screen.
+    /// The fixture's own key list: the text, Enter and Up, each after its measured screen (the runner types no Up any more).
     #[test]
     fn the_fixture_keys_are_the_measured_ones() {
         let keys = fixture()["r2Keys"].as_array().expect("r2Keys").clone();

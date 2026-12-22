@@ -7,6 +7,10 @@ Changed 2026-12-20: the placement in sections 1 and 3 is out of date. Max's newe
 1720 and 1721) removed the "Claude sessions" flyout, so the rows are in the Flare mark's menu, and each Claude tab's
 "Manage session" flyout has one tick for that tab (rule 1520). How the job types is unchanged; rule 1799 adds the turns it
 takes with Compact, account moves and dictation.
+Changed 2026-12-22 (issue #439, rules 1521 to 1523 and 1812), which replaces 4.3's `Unknown` row, 5 and 6 where they differ: an
+untick types `/remote-control off` and never opens the status panel; an `Unknown` row may be ticked, and the slash row says
+which way it is; a command that is not needed is cleared with Ctrl+U; a tab under 140 columns says "Tab too narrow". What of
+this is not measured is listed in rule 1812.
 Plan: `docs/superpowers/plans/2026-12-11-remote-control-flyout.md`.
 Mockup: `docs/superpowers/specs/2026-12-11-remote-control-flyout.html`, variant 3 ("Tick boxes plus an All sessions row").
 Research: `C:\Users\Admin\Documents\Claude\research\flare\2026-12-11-remote-control-all-tabs.md`.

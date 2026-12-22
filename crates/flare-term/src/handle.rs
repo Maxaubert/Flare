@@ -60,8 +60,8 @@ pub enum PluginInput<'a> {
 /// a separate `Enter` the same way; `Interrupt` is Claude's own Escape ("esc to interrupt"); `Start` types the start
 /// line of `flare_shells::resume::typed_start_line` and its Enter at a shell's prompt, the id checked again here.
 /// `AccountExit` presses `n` on Claude's "This session belongs to another account" dialog (`n to exit`, rule 1623).
-/// `RemoteControl` and `PanelUp` are the Remote Control rows' (rules 1522 and 1523): the command `/remote-control`, and
-/// the Up arrow (`ESC [ A`, MEASURED in plan step 0) that walks Claude's status panel one choice up.
+/// `RemoteControl`, `RemoteControlOff` and `RemoteControlClear` are the Remote Control rows' (rules 1522, 1523 and 1812):
+/// the command `/remote-control`, its argument ` off`, and the Ctrl+U that takes the command out of the box again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionKey<'a> {
     Exit,
@@ -70,7 +70,8 @@ pub enum SessionKey<'a> {
     Enter,
     Interrupt,
     RemoteControl,
-    PanelUp,
+    RemoteControlOff,
+    RemoteControlClear,
     Start {
         shell: &'a str,
         resume: Option<&'a str>,
@@ -90,7 +91,8 @@ impl SessionKey<'_> {
             SessionKey::Enter => Some(b"\r"),
             SessionKey::Interrupt => Some(b"\x1b"),
             SessionKey::RemoteControl => Some(b"/remote-control"),
-            SessionKey::PanelUp => Some(b"\x1b[A"),
+            SessionKey::RemoteControlOff => Some(b" off"),
+            SessionKey::RemoteControlClear => Some(b"\x15"),
             SessionKey::Start { .. } => None,
         }
     }
@@ -2116,11 +2118,12 @@ mod tests {
         assert!(t.h.session_key(SessionKey::Enter));
         assert!(t.h.session_key(SessionKey::Interrupt));
         assert!(t.h.session_key(SessionKey::RemoteControl));
-        assert!(t.h.session_key(SessionKey::PanelUp));
+        assert!(t.h.session_key(SessionKey::RemoteControlOff));
+        assert!(t.h.session_key(SessionKey::RemoteControlClear));
         wait_until("the keys", || {
-            t.fake().written() == b"/exitn\r\x1b/remote-control\x1b[A"
+            t.fake().written() == b"/exitn\r\x1b/remote-control off\x15"
         });
-        assert_eq!(t.h.drain_events(), vec![TermEvent::Typed; 6]);
+        assert_eq!(t.h.drain_events(), vec![TermEvent::Typed; 7]);
         let id = "5a1d0c2e-1111-4222-8333-94445555a666";
         assert!(t.h.session_key(SessionKey::Start {
             shell: "pwsh",
@@ -2137,7 +2140,7 @@ mod tests {
             resume: None,
             switch: false,
         }));
-        let want = format!("/exitn\r\x1b/remote-control\x1b[Aclaude --resume {id}\rclaude\r");
+        let want = format!("/exitn\r\x1b/remote-control off\x15claude --resume {id}\rclaude\r");
         wait_until("the lines", || t.fake().written() == want.as_bytes());
         std::thread::sleep(std::time::Duration::from_millis(50)); // sync-ok: test code only
         assert_eq!(
