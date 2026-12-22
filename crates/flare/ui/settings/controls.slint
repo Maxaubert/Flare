@@ -1,6 +1,6 @@
-// The settings controls (M7 Task 31): the switch, the segmented pill, the Save button, the row
-// button and the Reset link (PT settings/fields.tsx). Controls are neutral: only Save when dirty
-// and an ON switch wear the accent (rule 78). Each control is its own FocusScope.
+// The settings controls (M7 Task 31): the switch, the segmented pill, the row button and the
+// Reset link (PT settings/fields.tsx). Controls are neutral: only an ON switch and a ticked box wear
+// the accent fill (rule 78). Each control is its own FocusScope.
 import { Theme, Px, SettingsShape, SettingsFixed, SettingsInk, Motion } from "../theme.slint";
 import { SetOption } from "types.slint";
 import { TipKind } from "../tip.slint";
@@ -325,86 +325,6 @@ export component SetSegmented inherits Rectangle {
                 clicked => {
                     root.chosen(o.id);
                 }
-            }
-        }
-    }
-}
-
-// PT Save: radius-sm, padding 12 by 4, 11.5 px weight 600. Dirty: accent fill; clean: a line border
-// and the hover fill, no pointer feedback, and a click does nothing.
-export component SetSaveButton inherits Rectangle {
-    in property <bool> dirty;
-    in property <string> title;
-    // A focus that came by Tab (rule 1805): the button wears the focus edge. Only a dirty Save is a Tab stop; the scope
-    // stays enabled, so a Save that goes clean under the keys still hears them leave.
-    out property <bool> keyboard-focus: fs.has-focus && root.by-key;
-    callback clicked();
-    callback tip(string, length, length, length, length, TipKind);
-    property <bool> by-key;
-
-    width: lbl.preferred-width + 24px;
-    height: lbl.preferred-height + 8px;
-    border-radius: SettingsShape.radius-sm;
-    background: root.dirty ? (ta.has-hover ? Theme.accent.brighter(0.1) : Theme.accent) : Theme.hover;
-    border-width: Px.hair();
-    border-color: root.keyboard-focus ? SettingsInk.focus-edge : (root.dirty ? transparent : Theme.line);
-    accessible-role: button;
-    accessible-label: "Save changes";
-    accessible-action-default => {
-        if root.dirty {
-            root.clicked();
-        }
-    }
-
-    lbl := Text {
-        x: 12px;
-        y: 4px;
-        text: "Save changes";
-        font-family: SettingsFixed.font-text;
-        font-size: 11.5px;
-        font-weight: 600;
-        color: root.dirty ? Theme.on-accent : Theme.dim2;
-    }
-
-    // The FocusScope comes first: a later sibling takes the pointer.
-    fs := FocusScope {
-        width: parent.width;
-        height: parent.height;
-        focus-on-tab-navigation: root.dirty;
-        focus-gained(reason) => {
-            if reason == FocusReason.tab-navigation {
-                root.by-key = true;
-            }
-            SetReveal.show(self.absolute-position.y, self.height);
-        }
-        key-pressed(e) => {
-            if (e.text == Key.Space || e.text == Key.Return) && root.dirty {
-                root.by-key = true;
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    ta := TouchArea {
-        width: parent.width;
-        height: parent.height;
-        pointer-event(e) => {
-            if e.kind == PointerEventKind.down {
-                root.by-key = false;
-            }
-        }
-        clicked => {
-            if root.dirty {
-                root.clicked();
-            }
-        }
-        changed has-hover => {
-            if ta.has-hover {
-                root.tip(root.title, root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.name);
-            } else {
-                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
             }
         }
     }
@@ -1035,11 +955,9 @@ export component ControlsPreview inherits Window {
     in-out property <bool> sw-on: true;
     in-out property <bool> sw-disabled: false;
     in-out property <string> seg-value: "dark";
-    in-out property <bool> save-dirty: true;
     in-out property <bool> btn-alt: false;
     out property <int> toggles: 0;
     out property <int> seg-picks: 0;
-    out property <int> save-clicks: 0;
     out property <int> btn-clicks: 0;
     out property <int> reset-clicks: 0;
     out property <float> win-scale: 1px / 1phx;
@@ -1057,10 +975,6 @@ export component ControlsPreview inherits Window {
     out property <length> seg-w: seg.width;
     out property <length> seg-h: seg.height;
     out property <length> seg4-w: seg4.width;
-    out property <length> save-x: save.absolute-position.x;
-    out property <length> save-y: save.absolute-position.y;
-    out property <length> save-w: save.width;
-    out property <length> save-h: save.height;
     out property <length> btn-w: btn.width;
     out property <length> btn-h: btn.height;
     out property <length> reset-x: reset.absolute-position.x;
@@ -1137,16 +1051,6 @@ export component ControlsPreview inherits Window {
             { id: "solid", name: "Solid", face: "" }
         ];
         value: "hairline";
-    }
-
-    save := SetSaveButton {
-        x: 20px;
-        y: 130px;
-        dirty: root.save-dirty;
-        title: root.save-dirty ? "Save the settings" : "Nothing to save yet";
-        clicked => {
-            root.save-clicks += 1;
-        }
     }
 
     btn := SetRowButton {

@@ -13,7 +13,7 @@ import { PluginSheet } from "plugin_sheet.slint";
 import { HotkeySheet } from "hotkey_sheet.slint";
 import { SetFrame } from "frame.slint";
 import { SetRowFrame, SetBlockFrame, SetPanel, SetSectionHeading } from "row.slint";
-import { SetSwitch, SetSegmented, SetSaveButton, SetRowButton, SetResetLink, SetHeadingLink, SetTextField, SetStepper, SetTickLine } from "controls.slint";
+import { SetSwitch, SetSegmented, SetRowButton, SetResetLink, SetHeadingLink, SetTextField, SetStepper, SetTickLine } from "controls.slint";
 import { SetSlider } from "slider.slint";
 import { SetSelect, SelectMenu } from "select.slint";
 import { ColourField, ColourPopover } from "colour.slint";
@@ -177,7 +177,6 @@ export global SettingsBridge {
     callback row-menu-request(string, length, length, length, length);
     callback row-menu-picked(int);
     callback row-menu-dismissed();
-    callback save-clicked(string);
     // A section heading's action (each Colours card's Reset all, rule 1807), by section id.
     callback section-action(string, bool);
     callback preview-tab-chosen(int);
@@ -612,15 +611,6 @@ component RowControls inherits HorizontalLayout {
             off: root.data.off;
             edited(t) => { SettingsBridge.row-text(root.data.id, t); }
             accepted => { SettingsBridge.row-button(root.data.id, "submit"); }
-        }
-    }
-    if root.data.kind == SetKind.save: VerticalLayout {
-        alignment: center;
-        SetSaveButton {
-            dirty: root.data.save-dirty;
-            title: root.data.save-title;
-            clicked => { SettingsBridge.save-clicked(root.data.id); }
-            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
     for b[bi] in root.data.buttons: VerticalLayout {

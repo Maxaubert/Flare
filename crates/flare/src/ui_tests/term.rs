@@ -1254,6 +1254,35 @@ mod flow {
 
     // ---- selection ----------------------------------------------------------------------------
 
+    /// Rule 1806: the painted selection is the look's: Flare's grey unpicked, the picked Cursor's colour after a pick,
+    /// at once on a selection that is already there.
+    #[test]
+    fn the_painted_selection_follows_a_picked_cursor() {
+        use flare_theme::look::{LookInput, apply_look};
+        let w = Wx::new(1.0);
+        let wear = |cursor: Option<&str>| {
+            let mut i = LookInput::default();
+            i.overrides.cursor = cursor.map(str::to_string);
+            let look = apply_look(&i);
+            crate::chrome_apply::apply_to_host(&mut w.host.borrow_mut(), &look);
+        };
+        wear(None);
+        w.feed("hello world");
+        w.drag(0, 0, 5);
+        assert!(w.count_in(&w.frame(), 0, 0..5, SELECTION) > 100);
+        // The terminal's own blue: it shows on the ground, so the selection is that colour at 0x55.
+        let pal = flare_render::color::Palette::pt_default();
+        let (bg, pick) = (pal.bg, pal.ansi[4]);
+        wear(Some(&format!(
+            "#{:02x}{:02x}{:02x}",
+            pick.r, pick.g, pick.b
+        )));
+        let blue = flare_render::blend::blend_mask([bg.r, bg.g, bg.b, 255], pick, 0x55);
+        let f = w.frame();
+        assert!(w.count_in(&f, 0, 0..5, [blue[0], blue[1], blue[2], 255]) > 100);
+        assert_eq!(w.count_in(&f, 0, 0..5, SELECTION), 0);
+    }
+
     /// PT selectionEdit: a drag selects, Ctrl+C copies and the pill says Copied, then fades.
     #[test]
     fn a_drag_then_ctrl_c_copies_and_says_copied() {

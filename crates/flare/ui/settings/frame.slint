@@ -27,6 +27,8 @@ component RailButton inherits Rectangle {
     init => { self.take-focus(); }
     callback chosen();
     callback key(string);
+    // Shift+Tab on the first page.
+    callback tab-back();
     callback tip(string, length, length, length, length, TipKind);
     public function focus-it() { fs.focus(); }
     out property <bool> focused: fs.has-focus;
@@ -45,6 +47,13 @@ component RailButton inherits Rectangle {
             if (e.text == Key.Home) { root.key("Home"); return accept; }
             if (e.text == Key.End) { root.key("End"); return accept; }
             if (e.text == Key.Return || e.text == " ") { root.chosen(); return accept; }
+            // Back from the first page is the Find field, whose Tab leads here (rule 1822). The window's own order
+            // would leave Settings for its top row.
+            if (root.index == 0 && (e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift))
+                && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta) {
+                root.tab-back();
+                return accept;
+            }
             return reject;
         }
     }
@@ -226,6 +235,7 @@ export component SetFrame inherits Rectangle {
                 on: item.chosen && !root.searching;
                 chosen => { root.page-chosen(item.id); }
                 key(k) => { root.rail-key(k, i); }
+                tab-back => { input.focus(); }
                 tip(a, b, c, d, e, tk) => { root.tip(a, b, c, d, e, tk); }
             }
         }

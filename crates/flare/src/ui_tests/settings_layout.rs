@@ -684,7 +684,7 @@ fn the_rows_and_controls_match_the_reference_boxes() {
                 "@{key}: select-min-w"
             );
         }
-        // The segmented pill and the Save button: heights (the widths follow the text).
+        // The segmented pill: heights (the widths follow the text).
         {
             // PT's `segmented` is one segment (17.25 of text and 4 above and below: 25.25 high); the
             // pill round it is `rowControl` (1 border, 3 padding: 33.25 at 100 percent, 32.58 at 150).
@@ -692,12 +692,7 @@ fn the_rows_and_controls_match_the_reference_boxes() {
             // a documented difference (listed in docs/screenshots/m7/README.md by Task 53).
             let seg = pt_box(key, "appearance", "segmented");
             let pill = pt_box(key, "appearance", "rowControl");
-            let save = pt_box(key, "appearance", "saveTerm");
             const SEGMENT_DIFF: f64 = 1.3;
-            // The Save button: PT is 17.25 of text (line height 1.5) + 8 + a 2 px border = 27.25; Flare
-            // sizes it to the 16 px line of its text, 3.25 short. Also listed for Task 53. macOS's Flare
-            // Selawik has Segoe UI's line, so the same holds there (rule 1232).
-            const SAVE_DIFF: f64 = 3.3;
             let hn = Harness::new(s, 400, 200, || ControlsPreview::new().expect("controls"));
             hn.advance(0);
             assert!(
@@ -710,12 +705,6 @@ fn the_rows_and_controls_match_the_reference_boxes() {
                 within(24.0, seg.3, SEGMENT_DIFF),
                 "@{key}: the segment is 24 high, PT's {}",
                 seg.3
-            );
-            assert!(
-                within(css_h(hn.comp.get_save_h()), save.3, SAVE_DIFF),
-                "@{key}: Save height {} vs {}",
-                hn.comp.get_save_h(),
-                save.3
             );
         }
         // The slider track: 168 by 6.

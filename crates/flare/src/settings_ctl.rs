@@ -3993,7 +3993,6 @@ mod tests {
                         f.b().invoke_colour_committed(id.as_str().into());
                         f.b().invoke_row_reset(id.as_str().into(), false);
                     }
-                    SetKind::Save => f.b().invoke_save_clicked(id.as_str().into()),
                     SetKind::ColourMenu => {
                         for o in r.options.iter().filter(|o| o.id != "custom") {
                             f.b().invoke_row_choose(id.as_str().into(), o.id.clone());

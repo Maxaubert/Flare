@@ -284,7 +284,6 @@ fn settings_row(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
                 "on": r.on,
                 "capturing": r.capturing,
                 "reset": r.reset,
-                "save_dirty": r.save_dirty,
                 "colour": hex8(r.colour),
                 "code": r.code.to_string(),
                 "options": r.options.iter().map(|o| o.name.to_string()).collect::<Vec<_>>(),

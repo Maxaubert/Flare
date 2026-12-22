@@ -104,7 +104,6 @@ fn stops_of(r: &SetRow) -> usize {
                 SetKind::Mic => 2,
                 SetKind::Stepper => 3,
                 SetKind::Text => usize::from(!r.off),
-                SetKind::Save => usize::from(r.save_dirty),
                 SetKind::None => usize::from(r.tap && !r.off && buttons == 0),
                 SetKind::Pill => 0,
             };
@@ -381,6 +380,58 @@ fn the_keys_stay_put_through_the_rebuild_a_change_makes() {
         Some(stops[first + 1].row.clone()),
         "Tab goes on to the next control"
     );
+}
+
+/// Rule 1822: the Find field and the rail's first page are neighbours both ways, so Shift+Tab goes on inside Settings
+/// (it used to leave the first page for a zero-size stop in the window's top row), and from the field to the page's
+/// last control.
+#[test]
+fn shift_tab_from_the_first_page_goes_to_the_find_field_and_on_to_the_page() {
+    let f = fx_at(1.0);
+    let o = origin(&f);
+    f.page("terminal");
+    f.quiet();
+    let last = walk_forward(&f, o).pop().expect("the page has controls");
+    let after = focus_box(&f);
+    f.h.comp.invoke_settings_focus_find();
+    f.h.advance(0);
+    let find = focus_box(&f).expect("the Find field has the keys");
+    assert_eq!(after, Some(find), "Tab from the last control goes to Find");
+    // Forward and back again.
+    tab(&f, false);
+    assert_ne!(focus_box(&f), Some(find), "Tab left the field");
+    // With Ctrl held it is another key (the previous tab's), so the keys stay on the page.
+    let first_page = focus_box(&f);
+    f.h.key_with(true, true, &char::from(Key::Tab).to_string());
+    f.h.advance(0);
+    assert_eq!(focus_box(&f), first_page, "Ctrl+Shift+Tab moves nothing");
+    tab(&f, true);
+    assert_eq!(
+        focus_box(&f),
+        Some(find),
+        "Shift+Tab from the first page goes back to the Find field"
+    );
+    // The keys typed now land in the field.
+    f.h.key_text("z");
+    f.pump();
+    assert_eq!(f.b().get_find_text().as_str(), "z");
+    f.h.key_text(&char::from(Key::Backspace).to_string());
+    f.pump();
+    f.quiet();
+    tab(&f, true);
+    assert_eq!(
+        stop(&f, o).map(|s| s.row),
+        Some(last.row),
+        "Shift+Tab from the field goes to the page's last control"
+    );
+    // From another page of the rail, Shift+Tab goes to the page above it.
+    f.h.comp.invoke_settings_focus_rail(0);
+    f.h.advance(0);
+    let first = focus_box(&f);
+    f.h.comp.invoke_settings_focus_rail(1);
+    f.h.advance(0);
+    tab(&f, true);
+    assert_eq!(focus_box(&f), first, "the second page goes to the first");
 }
 
 /// Every stop Tab reaches on the page draws its focus look (a ring, an edge or the row's fill): the stop's box, with

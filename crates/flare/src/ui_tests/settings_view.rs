@@ -77,8 +77,10 @@ fn every_kind() -> Vec<SetRow> {
     r.code = "#FE8F34".into();
     r.colour = slint::Color::from_rgb_u8(0xfe, 0x8f, 0x34);
     v.push(r);
-    let mut r = row("sv", SetKind::Save, 6);
-    r.save_dirty = true;
+    let mut r = row("st", SetKind::Stepper, 6);
+    r.num = 3;
+    r.num_min = 1;
+    r.num_max = 9;
     v.push(r);
     let mut r = row("bt", SetKind::None, 7);
     r.buttons = ModelRc::new(VecModel::from(vec![SetButton {
@@ -166,8 +168,6 @@ fn make(scale: f32, sections: Vec<SetSection>) -> (Harness<SettingsPreview>, Log
     let l = log.clone();
     b.on_select_open_request(move |id, _, _, _, _| l.borrow_mut().push(format!("select:{id}")));
     let l = log.clone();
-    b.on_save_clicked(move |id| l.borrow_mut().push(format!("save:{id}")));
-    let l = log.clone();
     b.on_section_action(move |id, _| l.borrow_mut().push(format!("action:{id}")));
     let l = log.clone();
     b.on_hit_chosen(move |i| l.borrow_mut().push(format!("hit:{i}")));
@@ -246,7 +246,7 @@ fn the_events_carry_the_row_id() {
             (3, ctl_right - 20.0, "select:sel"),
             (4, ctl_right - 218.0 + 9.0 + 150.0, "slide:sl"),
             (5, ctl_right - 10.0, "swatch:col"),
-            (6, ctl_right - 8.0, "save:sv"),
+            (6, ctl_right - 8.0, "slide:st"),
             (7, ctl_right - 8.0, "button:bt:go"),
         ];
         for (i, x, want) in cases {

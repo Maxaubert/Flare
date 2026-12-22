@@ -3,7 +3,7 @@
 //! The contrast test samples the rendered panel of `RowPreview` under the two reference looks
 //! (`pt-default`, dark, and `paper`, light) and reads the ink colours Slint derives from them. The
 //! neutral tests read the Slint sources of `ui/settings` and hold every accent use to a named place
-//! (PT's `neutralControls.test.ts`, rule 78): only Save, an ON switch, the flash, and the keyboard
+//! (PT's `neutralControls.test.ts`, rule 78): only an ON switch, the flash, and the keyboard
 //! focus rings may wear the accent. Slider and Select, and the Reset link, are PT's own accent
 //! text or fill (`fields.tsx`), kept as PT has them and listed below.
 
@@ -243,26 +243,6 @@ fn the_colour_picker_uses_the_accent_only_for_focus_outlines() {
 }
 
 #[test]
-fn the_save_button_uses_the_accent() {
-    let body = body_of(
-        include_str!("../../ui/settings/controls.slint"),
-        "SetSaveButton",
-    );
-    let bg = body
-        .lines()
-        .find(|l| l.contains("background:"))
-        .expect("SetSaveButton has a background");
-    assert!(
-        bg.contains("root.dirty"),
-        "Save is accent only when dirty: {bg}"
-    );
-    assert!(
-        bg.contains("Theme.accent"),
-        "dirty Save is the accent: {bg}"
-    );
-}
-
-#[test]
 fn row_frame_and_frame_carry_no_accent_the_flash_aside() {
     // row.slint paints the flash through SettingsInk.flash; no other accent token is allowed there.
     for name in ["row.slint", "frame.slint"] {
@@ -273,12 +253,12 @@ fn row_frame_and_frame_carry_no_accent_the_flash_aside() {
 
 #[test]
 fn no_other_settings_file_uses_the_accent_except_the_help_marks() {
-    // Allowed without a focus word: the help panel (chip on, caret, glow); controls' ON switch, Save and the Reset link (PT fields.tsx: Reset
+    // Allowed without a focus word: the help panel (chip on, caret, glow); controls' ON switch and the Reset link (PT fields.tsx: Reset
     // is accent-hi text); Select's on-option text and check (PT fields.tsx Select); Slider's fill (see
     // the report: PT has no slider source in this scan, the owner decides).
     const ALL_OK: [&str; 3] = ["help_panel.slint", "select.slint", "slider.slint"];
     // SetTickLine: a ticked box wears the accent as an ON switch does (rule 1532).
-    const CONTROLS_OK: [&str; 4] = ["SetSwitch", "SetSaveButton", "SetResetLink", "SetTickLine"];
+    const CONTROLS_OK: [&str; 3] = ["SetSwitch", "SetResetLink", "SetTickLine"];
     // Checked by their own tests: colour.slint (the picker) and row/frame (zero hits).
     const OWN_TEST: [&str; 3] = ["colour.slint", "row.slint", "frame.slint"];
     for (file, src) in settings_sources() {
@@ -298,7 +278,7 @@ fn no_other_settings_file_uses_the_accent_except_the_help_marks() {
 }
 
 #[test]
-fn a_rendered_appearance_page_paints_the_accent_only_in_save_and_on_switches() {
+fn a_rendered_appearance_page_paints_the_accent_only_on_on_switches() {
     // The warm test: the accent family is orange, far redder than blue.
     let warm = |p: [u8; 4]| p[0] as i32 - p[2] as i32 > 60;
     let row = |id: &str, kind: SetKind, y: f32| SetRow {
@@ -312,11 +292,10 @@ fn a_rendered_appearance_page_paints_the_accent_only_in_save_and_on_switches() {
         h: ROW_H,
         ..Default::default()
     };
-    let page = |switch_on: bool, save_dirty: bool| {
+    let page = |switch_on: bool| {
         let mut sw = row("sw", SetKind::Switch, 0.0);
         sw.on = switch_on;
-        let mut sv = row("sv", SetKind::Save, ROW_H);
-        sv.save_dirty = save_dirty;
+        let off = row("off", SetKind::Switch, ROW_H);
         SetSection {
             id: "sec".into(),
             title: "Section".into(),
@@ -324,33 +303,31 @@ fn a_rendered_appearance_page_paints_the_accent_only_in_save_and_on_switches() {
             title_y: 20.0,
             panel_y: PANEL_Y,
             panel_h: 2.0 * ROW_H + 2.0,
-            rows: ModelRc::new(VecModel::from(vec![sw, sv])),
+            rows: ModelRc::new(VecModel::from(vec![sw, off])),
             ..Default::default()
         }
     };
-    let render = |scale: f32, switch_on: bool, save_dirty: bool| {
+    let render = |scale: f32, switch_on: bool| {
         let h = Harness::new(scale, 1000, 604, || {
             SettingsPreview::new().expect("the preview builds")
         });
         let b = h.comp.global::<SettingsBridge>();
         b.set_page_title("Appearance".into());
         b.set_content_h(900.0);
-        b.set_sections(ModelRc::new(VecModel::from(vec![page(
-            switch_on, save_dirty,
-        )])));
+        b.set_sections(ModelRc::new(VecModel::from(vec![page(switch_on)])));
         h.advance(0);
         h.render()
     };
     for scale in [1.0_f32, 2.0, 2.25] {
         // Nothing lit: no accent anywhere on the page.
-        let quiet = render(scale, false, false);
+        let quiet = render(scale, false);
         assert_eq!(
             quiet.count_where(0, 0, quiet.w, quiet.h, warm),
             0,
             "scale {scale}: the page paints the accent with nothing lit"
         );
-        // The ON switch and a dirty Save: accent in exactly those two bands, and only on the right.
-        let lit = render(scale, true, true);
+        // The ON switch: accent in its band alone, not in the off one's, and only on the right.
+        let lit = render(scale, true);
         let band = |top: f32| {
             lit.count_where(
                 0,
@@ -364,9 +341,10 @@ fn a_rendered_appearance_page_paints_the_accent_only_in_save_and_on_switches() {
             band(0.0) > 0,
             "scale {scale}: the ON switch paints the accent"
         );
-        assert!(
-            band(ROW_H) > 0,
-            "scale {scale}: a dirty Save paints the accent"
+        assert_eq!(
+            band(ROW_H),
+            0,
+            "scale {scale}: an off switch paints no accent"
         );
         let leftmost = lit
             .bbox_where(0, 0, lit.w, lit.h, warm)
