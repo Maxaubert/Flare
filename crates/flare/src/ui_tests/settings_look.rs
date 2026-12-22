@@ -292,15 +292,15 @@ fn the_select_menu_and_popover_sit_on_the_pixel_grid() {
         );
         b.set_select_open(false);
 
-        // The popover: placed under the swatch. Appearance's colours are menus (rule 1754); the Agents page's Mark
+        // The popover: placed under the swatch. Appearance's colours are menus (rule 1754); the Tabs page's Mark
         // colours (drawn with Minimal marks) keep their fields.
         let prefs = flare_settings::kv::PrefStore::memory();
         flare_settings::look::LookStore::new(prefs.clone())
             .set_agent_indicator(flare_settings::look::AgentIndicator::Minimal);
-        let probe = Scene::with_prefs("agents", s, 1000, 604, prefs.clone());
+        let probe = Scene::with_prefs("tabs", s, 1000, 604, prefs.clone());
         let full_h = probe.layout.content_h.ceil() as u32 + 1;
         drop(probe);
-        let sc2 = Scene::with_prefs("agents", s, 1000, full_h, prefs);
+        let sc2 = Scene::with_prefs("tabs", s, 1000, full_h, prefs);
         let anchors: Anchors = Rc::default();
         let b2 = sc2.h.comp.global::<SettingsBridge>();
         let a = anchors.clone();
@@ -308,7 +308,7 @@ fn the_select_menu_and_popover_sit_on_the_pixel_grid() {
             a.borrow_mut().push((id.to_string(), [x, y, w, h]));
         });
         let (_, _, rl2) = first_of_kind(&sc2, |c| matches!(c, Control::Colour { .. }))
-            .expect("the Agents page has a colour row");
+            .expect("the Tabs page has a colour row");
         click_control(&sc2, rl2, 18.0);
         sc2.h.advance(0);
         let got = anchors.borrow().last().cloned();
@@ -373,12 +373,12 @@ fn the_dictation_page_draws_its_cards() {
             rows.contains(&"dictation-enabled"),
             "@{s}: the master row is drawn ({rows:?})"
         );
-        // The rail lists every page, Dictation fifth, About pinned last.
+        // The rail lists every page, Dictation sixth, About pinned last.
         let rail = sc.h.comp.global::<SettingsBridge>().get_rail();
         let ids: Vec<String> = rail.iter().map(|r| r.id.to_string()).collect();
         let want: Vec<String> = PAGES.iter().map(|p| p.id.to_string()).collect();
         assert_eq!(ids, want, "@{s}: the rail lists every page");
-        assert_eq!(ids[4], "dictation");
+        assert_eq!(ids[5], "dictation");
         let chosen: Vec<String> = rail
             .iter()
             .filter(|r| r.chosen)
@@ -430,7 +430,14 @@ fn the_dictation_page_draws_its_cards() {
 #[test]
 fn every_row_has_a_label_a_tile_and_a_control_where_it_should() {
     for s in REFERENCE {
-        for page in ["appearance", "terminal", "agents", "diagnostics", "about"] {
+        for page in [
+            "appearance",
+            "terminal",
+            "agents",
+            "tabs",
+            "diagnostics",
+            "about",
+        ] {
             let sc = tall(page, s, 1000);
             let drawn: Vec<String> =
                 sc.h.comp

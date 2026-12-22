@@ -72,6 +72,8 @@ pub const INVENTORY: &[(&str, &str)] = &[
     // The mod manifest's homepage check: a string compare on the `https://` prefix, no request (the address is
     // only shown on the mod's card in Settings).
     ("flare-mods/src/manifest.rs", "Mods"),
+    // Rule 1818: the homepage of Flare's own Agent moves plugin, compared with a manifest's (no request).
+    ("flare/src/mods_ctl.rs", "Mods"),
     ("e2e/src/scenarios/mini_app.rs", "Web panel"),
     // The mods scenario names the address a mod's page is served from (a local name Flare answers itself).
     ("e2e/src/scenarios/mods.rs", "Web panel"),

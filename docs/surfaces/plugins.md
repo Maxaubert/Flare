@@ -6,7 +6,7 @@ allow it, a program of its own. It runs on your PC and gets exactly the permissi
 approve. This file is the contract, for plugin authors and for the Prism Terminal port, which must keep the same rules.
 
 - Samples: `../../sample-plugins/` (`manifest-tour`, `browser-badge`, `todo`, `what-next`, `sonara-bar`,
-  `session-buttons`, `look`, `agent-moves`, `game-mode`). Every folder there loads as a valid plugin in
+  `session-buttons`, `look`, `game-mode`). Every folder there loads as a valid plugin in
   `flare_mods::discover::tests::the_sample_plugins_are_valid`, so a sample that breaks a rule fails the build.
 - Protocol 1 mods (`mod.json`, the older format) keep working unchanged; their own notes, the stage 8 rules this file
   builds on and the port's test vectors are in `mods.md`. Every rule there holds for a plugin too, unless this file
@@ -454,15 +454,16 @@ sends the agent's artwork, never draws a check or a dot, and the agent's marks (
 - **When it moves.** Only on the tab of an agent that is working (its Working mark is on), in the strip and the sidebar
   (the +N list keeps its icons still), and never with Windows' animation effects off or a Mac's "Reduce motion" on
   (System Settings > Accessibility > Display, rule 1135). Every frame comes from the mark
-  clock that already runs while a tab works, so nothing new ticks while all is idle. Without a pick an icon stands
-  still, as before. (On the software renderer a turn is left out; the icon still fades.)
+  clock that already runs while a tab works, so nothing new ticks while all is idle. Without a pick an icon wears
+  Flare's own motion with Settings > Tabs > Agent animations on (rule 1818), else it stands still. (On the software renderer a turn is left out; the icon still fades.)
 - **Who wins.** One pick per plugin per agent; the newest pick wins. A plugin that clears its pick, is turned off or
-  removed, or whose background page ends, takes its picks with it, and the older pick of another plugin shows again.
+  removed, or whose background page ends, takes its picks with it, and the older pick of another plugin shows again, or Flare's own motion with Agent
+  animations on. A pick, `none` included, always comes before Flare's own.
 - **Answers.** `set` answers `{agent, motion}`; `clear` answers `{agent, cleared, motion}` with the motion the agent wears
   now. A motion or an agent not on the list, or `rainbow-flow` for an agent that is not agy, is `bad_params`, and the
   message lists what fits. A protocol 1 mod cannot ask for `agent-looks`.
-- Sample: `../../sample-plugins/agent-moves/` sets the owner's picks (Claude `hop-blink`, Codex `spin-fade`, agy
-  `rainbow-flow`) from its background page. It has no panel and adds nothing to a tab's menu (owner, 2026-11-13).
+- The sample `agent-moves` set the owner's picks (Claude `hop-blink`, Codex `spin-fade`, agy `rainbow-flow`) until
+  2026-12-22; Agent animations shows them now and turns that plugin off (rule 1818).
 
 ## The top bar's tint and the tabs' limits (game mode)
 

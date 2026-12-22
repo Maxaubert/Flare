@@ -44,7 +44,6 @@ fn every_sample_plugin_loads_turns_on_and_answers_one_round_trip_of_its_protocol
     assert_eq!(
         ids,
         [
-            "agent-moves",
             "browser-badge",
             "game-mode",
             "look",
@@ -68,8 +67,7 @@ fn every_sample_plugin_loads_turns_on_and_answers_one_round_trip_of_its_protocol
     assert_eq!(snap.mods.len(), ids.len());
     let tab = f.ctl.borrow().front_id().unwrap();
     // One call each page makes, with the parameters it sends.
-    let calls: [(&str, &str, Value); 8] = [
-        ("agent-moves", "storage.get", json!({"key": "picks"})),
+    let calls: [(&str, &str, Value); 7] = [
         (
             "browser-badge",
             "tabs.badge.set",

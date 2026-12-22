@@ -117,6 +117,7 @@ fn settings_rows(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
                 "y": r.y,
                 "h": r.h,
                 "flash": r.flash,
+                "off": r.off,
             }));
         }
         sections.push(json!({

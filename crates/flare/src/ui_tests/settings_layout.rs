@@ -28,8 +28,9 @@ use crate::{
     SliderPreview,
 };
 
-/// The pages whose geometry Prism Terminal's file holds.
-pub(super) const MEASURED: [&str; 5] = ["appearance", "terminal", "agents", "diagnostics", "about"];
+/// The pages whose geometry Prism Terminal's file holds. Its Agents page began with the tab marks, which are on Tabs here
+/// (rule 1817): [`pt_box`] reads Tabs from its `agents` numbers.
+pub(super) const MEASURED: [&str; 5] = ["appearance", "terminal", "tabs", "diagnostics", "about"];
 /// The frame widths the tests use (css px, rail included): narrow, 900, the reference 1000, 1600.
 pub(super) const WIDTHS: [u32; 4] = [759, 900, 1000, 1600];
 const BADGE_H: f64 = 112.0;
@@ -226,6 +227,7 @@ fn fixture() -> serde_json::Value {
 /// `(x, y, width, height)` of one measured element.
 fn pt_box(scale: &str, page: &str, name: &str) -> (f64, f64, f64, f64) {
     let v = fixture();
+    let page = if page == "tabs" { "agents" } else { page };
     let e = &v["scales"][scale][page][name];
     let n = |k: &str| {
         e[k].as_f64()
@@ -359,6 +361,7 @@ fn nothing_overlaps_and_nothing_scrolls_sideways() {
                 "appearance",
                 "terminal",
                 "agents",
+                "tabs",
                 "dictation",
                 "diagnostics",
                 "about",
@@ -444,6 +447,7 @@ fn every_edge_is_a_whole_device_pixel() {
                 "appearance",
                 "terminal",
                 "agents",
+                "tabs",
                 "dictation",
                 "diagnostics",
                 "about",
@@ -576,15 +580,15 @@ fn the_rail_and_the_find_field_match_reference() {
                 } else {
                     r.items[i].0
                 };
-                // Flare's Accounts page (rule 1533), Mods page (Surfaces stage 8, DIFF-25 in docs/parity.md) and
-                // Machines page (remote sessions PR 7) are items Prism Terminal does not have: a tab below them sits
+                // Flare's Tabs page (rule 1817), Accounts page (rule 1533), Mods page (Surfaces stage 8, DIFF-25 in
+                // docs/parity.md) and Machines page (remote sessions PR 7) are items Prism Terminal does not have: a tab below them sits
                 // one item (36 + 2) lower than Prism Terminal's for each.
                 let extra = if p.end {
                     0
                 } else {
                     PAGES[..i]
                         .iter()
-                        .filter(|q| matches!(q.id, "accounts" | "mods" | "machines"))
+                        .filter(|q| matches!(q.id, "tabs" | "accounts" | "mods" | "machines"))
                         .count()
                 };
                 let want = t.1 + extra as f64 * 38.0;
@@ -619,7 +623,7 @@ fn the_rows_and_controls_match_the_reference_boxes() {
     let css_h = |v: f32| f64::from(v);
     for (key, s) in [("1", 1.0_f32), ("1.5", 1.5_f32)] {
         // The row and the tile: from the real layout and tokens.
-        for page in ["appearance", "terminal", "agents"] {
+        for page in ["appearance", "terminal", "tabs"] {
             let sc = Scene::new(page, s, fx_w(key), 604);
             let (si, ri) = row_blocks(&sc.layout)[0];
             let r = &sc.layout.sections[si].rows[ri];
@@ -646,8 +650,8 @@ fn the_rows_and_controls_match_the_reference_boxes() {
                 "{page} @{key}: tile"
             );
         }
-        // The switch, with its knob (Terminal and Agents).
-        for page in ["terminal", "agents"] {
+        // The switch, with its knob (Terminal and Tabs).
+        for page in ["terminal", "tabs"] {
             let (_, _, w, h) = pt_box(key, page, "switchOne");
             let hn = Harness::new(s, 400, 200, || ControlsPreview::new().expect("controls"));
             hn.advance(0);
@@ -795,14 +799,15 @@ fn the_section_and_header_rhythm_matches() {
                 panel.2
             );
             // (Flare's About panel also holds the "Made with Slint" badge, decision O9, and the Hats credit line, rule
-            // 1667, and its Window panel the app icon picker, rule 1230; Prism Terminal has none of them, so the height
-            // is compared without them.)
+            // 1667, and its Window panel the app icon picker, rule 1230, and its Tab marks panel
+            // the agent animations, rule 1818; Prism Terminal has none of them, so the height is compared without them.)
             let badge: f64 = first
                 .rows
                 .iter()
                 .filter(|r| {
                     r.block == LayoutBlock::Slint
                         || r.id == "app-icon"
+                        || r.id == "agent-moves"
                         || (page == "about" && r.block == LayoutBlock::Note)
                 })
                 .map(|r| r.h)
@@ -810,7 +815,7 @@ fn the_section_and_header_rhythm_matches() {
             // Prism Terminal's Tab marks panel also holds the four mark switches (finished, rainbow,
             // asks, fails) that Flare removed on 2026-12-04 (the marks are always on): each was a
             // switch row as tall as the taskbar badge row.
-            let gone: f64 = if page == "agents" {
+            let gone: f64 = if page == "tabs" {
                 4.0 * first
                     .rows
                     .iter()

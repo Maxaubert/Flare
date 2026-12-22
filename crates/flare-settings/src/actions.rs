@@ -148,6 +148,7 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
         "quickview-ai-claude" | "quickview-ai-codex" | "quickview-ai-agy" => {
             quick_view::set_ai_shown(p, &row["quickview-ai-".len()..], on);
         }
+        "agent-moves" => agent_prefs::set_agent_moves_on(p, on),
         "taskbar-badge" => agent_prefs::set_taskbar_badge_on(p, on),
         "agent-guard" => agent_prefs::set_agent_guard(p, on),
         "accounts-auto-switch" => agent_prefs::set_auto_switch_on(p, on),

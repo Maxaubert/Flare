@@ -214,6 +214,7 @@ fn the_rail_lists_mods_between_dictation_and_diagnostics() {
                 "appearance",
                 "terminal",
                 "agents",
+                "tabs",
                 "accounts",
                 "dictation",
                 "mods",

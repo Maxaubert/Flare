@@ -11,6 +11,8 @@
 use crate::kv::{PrefStore, Subscription, bool_pref_get, bool_pref_set, on_any_change};
 
 const TASKBAR_BADGE: &str = "flare.window.taskbarBadge";
+/// The agents' icon animations (rule 1818): off unless stored on.
+const AGENT_MOVES: &str = "flare.window.agentMoves";
 const AGENT_GUARD: &str = "flare.window.agentGuard";
 const NOTIFY_ASK: &str = "flare.window.notifyAsk";
 const DEVICE_SHUTDOWN: &str = "flare.device.shutdown_on_quit";
@@ -60,6 +62,21 @@ pub fn taskbar_badge_on(s: &PrefStore) -> bool {
 
 pub fn set_taskbar_badge_on(s: &PrefStore, on: bool) {
     bool_pref_set(s, TASKBAR_BADGE, on);
+}
+
+/// "Agent animations" (issue #442): a working agent's tab icon moves. Default OFF, so the look stays as it was for whoever
+/// did not have the Agent moves plugin on.
+pub fn agent_moves_on(s: &PrefStore) -> bool {
+    bool_pref_get(s, AGENT_MOVES, false)
+}
+
+pub fn set_agent_moves_on(s: &PrefStore, on: bool) {
+    bool_pref_set(s, AGENT_MOVES, on);
+}
+
+/// Whether the animations were ever switched, here or by the move from the plugin: such a choice is never replaced.
+pub fn agent_moves_chosen(s: &PrefStore) -> bool {
+    s.get(AGENT_MOVES).is_some()
 }
 
 /// "Notify me when an agent asks" (Surfaces stage 7): a Windows notification when an agent in a tab out of

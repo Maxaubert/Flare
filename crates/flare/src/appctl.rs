@@ -35,7 +35,7 @@ use flare_agent::tab_look::{Switches, TabSets};
 use flare_agent::tab_mark::MarkState;
 use flare_render::metrics::CellMetrics;
 use flare_settings::agent_prefs::{
-    agent_done_on, agent_failed_on, agent_guard, agent_question_on, agent_rainbow,
+    agent_done_on, agent_failed_on, agent_guard, agent_moves_on, agent_question_on, agent_rainbow,
     on_agent_look_change, taskbar_badge_on,
 };
 use flare_settings::kv::PrefStore;
@@ -1223,6 +1223,8 @@ impl AppCtl {
         let agent_view: Rc<dyn AgentView> = deps.term.agent.clone().unwrap_or_else(|| hub.view());
         let term = Self::make_term(app, &deps, Rc::clone(&agent_view));
         let marks = compute_marks(&prefs);
+        let mut motions = MotionPicks::new();
+        motions.set_builtin(agent_moves_on(&prefs));
         let look_subs = {
             let on_change = {
                 let post = Arc::clone(&deps.post);
@@ -1340,7 +1342,7 @@ impl AppCtl {
             hub,
             hub_known: HashSet::new(),
             decor: Decors::default(),
-            motions: MotionPicks::new(),
+            motions,
             git: git_glue::GitMarks::default(),
             tints: crate::plugin_chrome::Newest::default(),
             limit_picks: crate::plugin_chrome::Newest::default(),
@@ -2771,6 +2773,7 @@ impl AppCtl {
     pub fn on_prefs_changed(&mut self) {
         self.prefs_dirty.store(false, Ordering::SeqCst);
         self.dev_settings_changed();
+        self.motions.set_builtin(agent_moves_on(&self.prefs));
         self.refresh();
     }
 

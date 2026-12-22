@@ -367,7 +367,7 @@ sizes part still holds.)*
   `off`, `full` and the Powerline `prompt` style do not exist here, and a stored word `minimal` is
   Bar, anything else Ring. Held by `the_stored_word_minimal_is_bar_everything_else_ring` and
   `the_indicator_pick_turns_a_ring_row_into_a_run_bar`.
-- **Mark colours are a Bar setting (2026-11-11).** Settings > Agents shows the Mark colours section (working,
+- **Mark colours are a Bar setting (2026-11-11).** Settings > Tabs (Agents until 2026-12-22) shows the Mark colours section (working,
   finished and question colour) only while the marks are Bar; Ring marks are mono in the tab name's ink, so the
   section and its Find entries are hidden with Ring and come back live when Bar is picked (the +N button's dots
   still wear a pick). Owner: "these should be hidden if you use the ring style". Rule 1140.
@@ -2052,6 +2052,11 @@ Flare names an agent: `C:\Users\Admin\Documents\Claude\research\flare\2026-10-26
 
 ## Agent icons that move, picked by a plugin, 2026-10-27
 
+**Built in since 2026-12-22 (issue #442, rule 1818).** Settings > Tabs > Agent animations moves the icons with no plugin:
+Claude `hop-blink`, Codex `spin-fade`, Antigravity `rainbow-flow`. Off by default. The sample plugin `agent-moves` that
+did this is gone; whoever had it on gets the setting on and the plugin off at the first start. A plugin can still pick
+other motions, and its pick comes first.
+
 Spec: `docs/superpowers/specs/2026-10-26-agy-and-agent-motion.md`, Part 2 (owner decisions 3 and 4); the mocks Max picked:
 `docs/surfaces/agent-motion-mock.html` (Claude H1, Codex O6) and `docs/surfaces/agy-motion-mock.html` (agy A1).
 
@@ -2059,7 +2064,7 @@ Spec: `docs/superpowers/specs/2026-10-26-agy-and-agent-motion.md`, Part 2 (owner
   motion a plugin picked for that agent: `hop-blink` (H1: a slow hop with a squash, 1.8 s, Clawd's eyes shut every other
   landing), `spin-fade` (O6: a turn every 3.5 s, fading 0.55 to 1 over 1.8 s), `rainbow-flow` (A1, agy only: the arch's
   colours run along it every 3 s), and for any agent `hop`, `spin` (4 s a turn) and `breathe` (0.82 to 1.05 of its size).
-  Without a pick, and for a tab that does not work, the icon stands still as before; with Windows' animation effects off
+  Without a pick (and with Agent animations off), and for a tab that does not work, the icon stands still as before; with Windows' animation effects off
   every icon stands still.
 - **How.** `flare_agent::icon_motion` computes every frame from the mark clock's time (`icon_phase`, no clock read
   there); `push_frame` puts it on `MarkMotion` with the marks; `AgentIcon` (`tabmark.slint`) moves and scales the icon's
@@ -2077,15 +2082,14 @@ Spec: `docs/superpowers/specs/2026-10-26-agy-and-agent-motion.md`, Part 2 (owner
   permission `agent-looks` ("Change how agent icons move while they work"), protocol 2 only; the newest pick wins, and a
   plugin that stops takes its picks with it (`flare_agent::icon_motion::MotionPicks`, kept by the window, applied for the
   plugin generation that was checked). Contract: `docs/surfaces/plugins.md` ("Agent icon motions"), `protocol.md`.
-- **Sample.** `sample-plugins/agent-moves/`: the owner's three picks from its background page, and nothing in a tab's
-  menu (owner, 2026-11-13: the "Agent motions" item and its picker panel are gone; picks saved by 0.1 still apply).
+- **Sample.** `sample-plugins/agent-moves/` held the owner's three picks until 2026-12-22, when they were built in.
 - Held by the `icon_motion` tests (each motion's frames at fixed phases: hop height and squash, the blink's frames, the
   turns, the fade, the flow's colours and offsets, the still frame, the picks), `only_a_working_agents_tab_wears_its_agents_motion`,
   `a_picked_motion_moves_a_working_agents_icon_from_the_mark_clock_and_stills_with_effects_off`,
   `agent_icons_move_by_the_pushed_frame_and_stand_still_when_stilled`, the `plugin_motion` tests (permission, params,
   rate, the newest pick, a plugin turned off), `agent_looks_opens_only_the_agents_motions`,
   `clawds_lids_are_the_agent_crates_path_in_clawds_colour`, `the_agent_icon_moves_by_the_mark_clock_only` and
-  `the_sample_plugins_are_valid`.
+  `the_built_in_motions_show_without_a_pick_and_a_plugins_pick_comes_first`.
 
 ## New tab: a folder arrow on the sidebar button, and no ask mode, 2026-10-27
 

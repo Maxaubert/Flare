@@ -10,6 +10,7 @@ pub mod dictation;
 pub mod machines;
 pub mod misc;
 pub mod mods;
+pub mod tabs;
 pub mod terminal;
 
 use crate::kv::PrefStore;
@@ -379,6 +380,7 @@ pub fn build_page(id: &str, env: &PageEnv<'_>, dictation: &dyn DictationPage) ->
     match id {
         "terminal" => terminal::build_terminal(env),
         "agents" => agents::build(env),
+        "tabs" => tabs::build(env),
         "dictation" => misc::build_dictation(env, dictation),
         "mods" => mods::build(env),
         "machines" => machines::build(env),
@@ -576,7 +578,7 @@ pub(crate) mod test_env {
         )
     }
 
-    /// As `with_env`, with the tab marks on Bar, so the Agents page draws its Mark colours.
+    /// As `with_env`, with the tab marks on Bar, so the Tabs page draws its Mark colours.
     pub(crate) fn with_env_bar<R>(f: impl FnOnce(&PageEnv<'_>) -> R) -> R {
         let look = LookStore::new(PrefStore::memory());
         look.set_agent_indicator(crate::look::AgentIndicator::Minimal);
@@ -602,10 +604,11 @@ mod cross_page_tests {
     use crate::rows::{DICTATION_OPTIONS, ROW_ORDER, row};
     use std::collections::BTreeSet;
 
-    const SIX: [&str; 8] = [
+    const SIX: [&str; 9] = [
         "appearance",
         "terminal",
         "agents",
+        "tabs",
         "accounts",
         "dictation",
         "machines",
@@ -625,7 +628,7 @@ mod cross_page_tests {
 
     #[test]
     fn every_row_of_every_page_is_in_the_row_order_exactly_once() {
-        // With Bar, so the Agents page draws its Mark colours (Ring hides them).
+        // With Bar, so the Tabs page draws its Mark colours (Ring hides them).
         with_env_bar(|env| {
             let drawn: Vec<&str> = SIX
                 .iter()

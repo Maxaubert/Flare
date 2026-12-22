@@ -872,24 +872,6 @@ mod tests {
         ] {
             assert!(page.contains(uses), "the look page uses {uses}");
         }
-        // Agent moves (owner decisions 2026-10-26 and 2026-11-13): the owner's motions for the three agents, set from
-        // the background page. No panel and nothing in a tab's menu.
-        let (moves, page) = sample("agent-moves");
-        assert_eq!(moves.manifest.permissions, [P::AgentLooks]);
-        assert!(moves.entry.is_none() && moves.bar.is_none());
-        assert!(moves.manifest.contributes.actions.is_empty());
-        assert!(moves.manifest.tools.is_empty());
-        for uses in [
-            "agents.motion.set",
-            "'hop-blink'",
-            "'spin-fade'",
-            "'rainbow-flow'",
-            "'plugin'",
-            "storage.get",
-        ] {
-            assert!(page.contains(uses), "the agent-moves page uses {uses}");
-        }
-        assert!(!page.contains("panel.open") && !page.contains("'action'"));
         // Game mode (2026-12-16, rules 1680 to 1682): a labelled top-bar button and a tab-menu item, the bar's tint and
         // the tabs' limit, and Claude's game_mode tool. No helper program: Flare holds the limit.
         let (game, page) = sample("game-mode");

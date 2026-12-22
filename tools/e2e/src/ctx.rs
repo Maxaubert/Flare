@@ -64,7 +64,7 @@ pub struct Launch {
     /// app's default since 2026-11-11; a scenario written for the strip asks for it here.
     pub tabs_along_the_top: bool,
     /// Stores Bar as the tab marks' style in the profile just before the start. Ring is the default,
-    /// and with Ring Settings > Agents draws no Mark colours section (rule 1140); a scenario that
+    /// and with Ring Settings > Tabs draws no Mark colours section (rule 1140); a scenario that
     /// works the three mark colours asks for Bar here.
     pub marks_as_bar: bool,
 }

@@ -125,7 +125,7 @@ pub const TERMINAL_OPTIONS: [RowDef; 9] = [
         label: "Working indicator",
         sub: "A line under the tab while it works.",
         section: "marks",
-        page: "agents",
+        page: "tabs",
         icon: "working",
         keywords: "claude codex busy working bar line mark ring spinner",
         keys: &["flare.term.agentIndicator"],
@@ -138,7 +138,7 @@ pub const TERMINAL_OPTIONS: [RowDef; 9] = [
         label: "Agent working colour",
         sub: "Follows the accent.",
         section: "colours",
-        page: "agents",
+        page: "tabs",
         icon: "working",
         keywords: "color indicator busy",
         keys: &["flare.term.agentColor"],
@@ -151,7 +151,7 @@ pub const TERMINAL_OPTIONS: [RowDef; 9] = [
         label: "Agent finished colour",
         sub: "Follows the terminal green.",
         section: "colours",
-        page: "agents",
+        page: "tabs",
         icon: "done",
         keywords: "color indicator complete",
         keys: &["flare.term.agentDoneColor"],
@@ -164,7 +164,7 @@ pub const TERMINAL_OPTIONS: [RowDef; 9] = [
         label: "Agent question colour",
         sub: "Follows the terminal colours.",
         section: "colours",
-        page: "agents",
+        page: "tabs",
         icon: "ask",
         keywords: "color indicator waiting",
         keys: &["flare.term.agentQuestionColor"],
@@ -380,7 +380,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 46] = [
+pub const APP_OPTIONS: [RowDef; 47] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -839,12 +839,26 @@ pub const APP_OPTIONS: [RowDef; 46] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Issue #442 (rule 1818): the agent-moves sample plugin, built in.
+    RowDef {
+        id: "agent-moves",
+        label: "Agent animations",
+        sub: "Agent icons move while they work.",
+        section: "marks",
+        page: "tabs",
+        icon: "agents",
+        keywords: "animation animate motion move moving icon hop blink spin rainbow claude codex antigravity plugin",
+        keys: &["flare.window.agentMoves"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "taskbar-badge",
         label: "Badge in taskbar",
         sub: "A number on the taskbar button.",
         section: "marks",
-        page: "agents",
+        page: "tabs",
         icon: "taskbar",
         keywords: "count number overlay marked tabs",
         keys: &["flare.window.taskbarBadge"],
@@ -1013,7 +1027,7 @@ pub const APP_OPTIONS: [RowDef; 46] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 70] = [
+pub const ROW_ORDER: [&str; 71] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -1055,14 +1069,15 @@ pub const ROW_ORDER: [&str; 70] = [
     "term-caret-blink",
     "help-enabled",
     "agent-indicator",
+    "agent-moves",
     "taskbar-badge",
+    "agent-color",
+    "agent-done-color",
+    "agent-question-color",
     "quickview-on",
     "quickview-ai-claude",
     "quickview-ai-codex",
     "quickview-ai-agy",
-    "agent-color",
-    "agent-done-color",
-    "agent-question-color",
     "notify-ask",
     "device-shutdown",
     "dictation-enabled",
@@ -1141,14 +1156,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 70);
+        assert_eq!(ids.len(), 71);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 70);
+        assert_eq!(distinct.len(), 71);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1288,6 +1303,7 @@ mod tests {
                 "agent-eval=flare.web.agentEval",
                 "app-network=flare.web.appNetwork",
                 "dev-preview=flare.window.devPreview",
+                "agent-moves=flare.window.agentMoves",
                 "taskbar-badge=flare.window.taskbarBadge",
                 "quickview-on=flare.quickview.on+flare.quickview.items+flare.quickview.look",
                 "quickview-ai-claude=flare.quickview.hidden_ais",
@@ -1302,7 +1318,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 46);
+        assert_eq!(app.len(), 47);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
