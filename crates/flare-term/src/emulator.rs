@@ -2062,6 +2062,41 @@ mod tests {
     }
 
     #[test]
+    fn a_long_link_costs_its_words_once_per_row_and_too_many_leave_the_row_uncached() {
+        use crate::cells::BufferLike;
+        // One 3,000-byte address over 200 cells: written once, not once per cell.
+        let uri = format!("https://x.example/{}", "a".repeat(3000));
+        let mut e = Emulator::new(200, 2);
+        let mut feed = format!("\x1b]8;;{uri}\x1b\\").into_bytes();
+        feed.extend(std::iter::repeat_n(b'L', 200));
+        feed.extend(b"\x1b]8;;\x1b\\");
+        let _ = e.feed(&feed);
+        let sig = row_sig(&e, 0);
+        // Two words a linked cell at most (its word, an empty marks count), and the address once.
+        assert!(sig.len() < 2 * 200 + 3000 / 8 + 16, "{} words", sig.len());
+        // A different long address on every cell: past the cap, no signature, the row is read the slow way.
+        let mut e = Emulator::new(200, 2);
+        let mut feed = Vec::new();
+        for i in 0..200 {
+            feed.extend(
+                format!("\x1b]8;;https://x.example/{i}/{}\x1b\\L", "b".repeat(500)).bytes(),
+            );
+        }
+        feed.extend(b"\x1b]8;;\x1b\\");
+        let _ = e.feed(&feed);
+        let buf = TermBuf::window(e.term(), 0, 0);
+        let mut out = vec![7];
+        assert!(!buf.line(0).unwrap().content_sig(e.cols(), &mut out));
+        assert_eq!(
+            out,
+            vec![7],
+            "a refused signature leaves what was there before"
+        );
+        // The link marks still come out for it.
+        assert!(!e.link_marks(Some("/w"), 1).is_empty());
+    }
+
+    #[test]
     fn a_click_reads_the_link_from_the_live_cells_not_the_cached_marks() {
         // A cached mark that no longer matches the cells (as a forged cache hit would leave) must never
         // be what a release opens or the menu offers.
