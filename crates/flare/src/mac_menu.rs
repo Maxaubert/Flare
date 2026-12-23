@@ -147,6 +147,68 @@ pub fn session_pick(cmd: MenuCmd) -> Option<crate::claude_sessions::Pick> {
     })
 }
 
+/// The Mac's title for a mark row: its words in the menu bar's title case. A session's own title stays as it is.
+fn mac_title(label: &str) -> String {
+    use crate::claude_sessions as cs;
+    match label {
+        cs::COMPACT_ALL => "Compact All Sessions",
+        cs::END_ALL => "End All Sessions",
+        cs::START_ALL => "Start Sessions in All Tabs",
+        cs::RC_ALL => "All Sessions",
+        other => other,
+    }
+    .to_string()
+}
+
+/// Pure: the Sessions menu as it opens (rule 1972), from the Flare mark's rows (`claude_sessions::mark_rows`, rule
+/// 1721): each row with its count, greyed with its reason, and the "Remote Control" row a submenu with "All Sessions"
+/// (mixed when some are on) and one ticked item per session. Settings stays in the Flare menu. Each item's id is its
+/// place in the paths returned, which the pick hands back to `AppCtl::mac_session_picked`.
+pub fn sessions_items(
+    rows: &[(crate::menus_ui::MenuRowData, String)],
+) -> (Vec<flare_win::menu_spec::LiveItem>, Vec<String>) {
+    use crate::claude_sessions::{Pick, RC_HEAD};
+    use crate::remote_control::Check;
+    use flare_win::menu_spec::{LiveItem, Tick};
+    let mut paths = Vec::new();
+    let one = |r: &crate::menus_ui::MenuRowData, path: &str, paths: &mut Vec<String>| {
+        let id = (!r.flyout).then(|| {
+            paths.push(path.to_string());
+            paths.len() - 1
+        });
+        LiveItem {
+            title: mac_title(&r.label),
+            hint: r.hint.clone(),
+            enabled: !r.disabled,
+            tick: match r.check {
+                Check::Ticked => Tick::On,
+                Check::Half => Tick::Mixed,
+                _ => Tick::Off,
+            },
+            id,
+            separator_before: r.label == RC_HEAD,
+            children: Vec::new(),
+        }
+    };
+    let mut items = Vec::new();
+    for (n, (r, path)) in rows.iter().enumerate() {
+        if r.parent >= 0 || Pick::of_path(path) == Some(Pick::Settings) {
+            continue;
+        }
+        let mut item = one(r, path, &mut paths);
+        if r.flyout {
+            for (c, cpath) in rows
+                .iter()
+                .filter(|(c, _)| usize::try_from(c.parent) == Ok(n))
+            {
+                item.children.push(one(c, cpath, &mut paths));
+            }
+        }
+        items.push(item);
+    }
+    (items, paths)
+}
+
 /// The key equivalent AppKit shows and matches for a key press: the character (a letter in lower
 /// case, Shift in the mask) and the modifiers. A shifted symbol ("{", "+") is its own character, as
 /// AppKit takes it, with Shift left out of the mask.
@@ -378,6 +440,130 @@ mod tests {
         // The older items keep their tags.
         assert_eq!(tag(MenuCmd::CommandHelp), 31);
         assert_eq!(session_pick(MenuCmd::Quit), None);
+    }
+
+    fn facts(id: &str) -> crate::claude_sessions::TabFacts {
+        crate::claude_sessions::TabFacts {
+            id: id.into(),
+            shell_tab: true,
+            local: true,
+            ..Default::default()
+        }
+    }
+
+    /// Rule 1972: the Sessions menu shows the mark's counts, greys a row that does nothing with its reason, and leaves
+    /// Settings to the Flare menu; each item picks the mark's own row.
+    #[test]
+    fn the_sessions_menu_has_the_marks_counts_and_reasons() {
+        use crate::claude_sessions::{self as cs, Pick};
+        let mut a = facts("a");
+        a.claude = true;
+        a.polled = true;
+        a.at_prompt = true;
+        let mut b = a.clone();
+        b.id = "b".into();
+        b.busy = true;
+        let rows = cs::mark_rows(&[a, b], &[], &[], "\u{2318},");
+        let (items, paths) = sessions_items(&rows);
+        let shown: Vec<(&str, &str, bool)> = items
+            .iter()
+            .map(|i| (i.title.as_str(), i.hint.as_str(), i.enabled))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Compact All Sessions", "1 now, 1 later", true),
+                ("End All Sessions", "2", true),
+                ("Start Sessions in All Tabs", cs::NO_IDLE_SHELL, false),
+                ("Remote Control", cs::NONE_RUNNING, false),
+            ]
+        );
+        assert!(items[3].children.is_empty(), "no session, no submenu");
+        let picks: Vec<Option<Pick>> = items
+            .iter()
+            .map(|i| i.id.and_then(|n| Pick::of_path(&paths[n])))
+            .collect();
+        assert_eq!(
+            picks,
+            [
+                Some(Pick::CompactAll),
+                Some(Pick::EndAll),
+                Some(Pick::StartAll),
+                None
+            ]
+        );
+        let empty = cs::mark_rows(&[], &[], &[], "");
+        let (items, _) = sessions_items(&empty);
+        assert!(
+            items.iter().all(|i| !i.enabled),
+            "nothing to do: all greyed"
+        );
+        assert_eq!(items[0].hint, cs::NONE_RUNNING);
+    }
+
+    /// Rule 1972: the Remote Control row is a submenu: "All Sessions" mixed while some are on, and a ticked item per
+    /// session, each picking the mark's flyout row.
+    #[test]
+    fn the_sessions_menu_has_the_remote_control_submenu() {
+        use crate::claude_sessions::{self as cs, RcPick, RcSession};
+        use crate::remote_control::{Check, RowView, Tone};
+        use flare_win::menu_spec::Tick;
+        let view = |on: bool| RowView {
+            check: if on { Check::Ticked } else { Check::Empty },
+            on,
+            acts: true,
+            enabled: true,
+            word: if on { "On" } else { "" },
+            tone: Tone::Plain,
+        };
+        let rc = [
+            RcSession {
+                id: "a".into(),
+                title: "proj".into(),
+                view: view(true),
+            },
+            RcSession {
+                id: "b".into(),
+                title: "docs".into(),
+                view: view(false),
+            },
+        ];
+        let rows = cs::mark_rows(&[], &[], &rc, "");
+        let (items, paths) = sessions_items(&rows);
+        let head = items
+            .iter()
+            .find(|i| i.title == cs::RC_HEAD)
+            .expect("the Remote Control item");
+        assert!(head.separator_before);
+        assert_eq!(head.id, None, "it only opens its submenu");
+        assert!(head.enabled);
+        assert_eq!(head.hint, "1 of 2");
+        let kids: Vec<(&str, Tick)> = head
+            .children
+            .iter()
+            .map(|c| (c.title.as_str(), c.tick))
+            .collect();
+        assert_eq!(
+            kids,
+            [
+                ("All Sessions", Tick::Mixed),
+                ("proj", Tick::On),
+                ("docs", Tick::Off)
+            ]
+        );
+        let picks: Vec<Option<RcPick>> = head
+            .children
+            .iter()
+            .map(|c| c.id.and_then(|n| RcPick::of_path(&paths[n])))
+            .collect();
+        assert_eq!(
+            picks,
+            [
+                Some(RcPick::All),
+                Some(RcPick::Tab("a".into())),
+                Some(RcPick::Tab("b".into()))
+            ]
+        );
     }
 
     #[test]
