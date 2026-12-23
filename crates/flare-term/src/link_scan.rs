@@ -66,7 +66,11 @@ pub struct LinkCtx<'a> {
     pub hyperlink: &'a dyn Fn(usize, usize) -> Option<(String, String)>,
 }
 
-type Link = Option<(String, String)>;
+type Link = Option<std::sync::Arc<(String, String)>>;
+
+/// The longest OSC 8 address read as a link (security 2026-12-23); a longer one is plain text, so a
+/// row of them costs a bounded amount.
+pub const OSC8_URI_MAX: usize = 4096;
 
 /// Everything the marks of a built line are made of, kept whole and compared for equality (no hash: terminal
 /// output is untrusted, and a crafted collision must never let cached marks stand for other text). Only for a
@@ -378,7 +382,14 @@ fn line_links(ll: &LogicalLine, cols: usize, ctx: &LinkCtx) -> Vec<Link> {
             let prev = out[i - 1].clone();
             out.push(prev);
         } else {
-            out.push((ctx.hyperlink)(ll.first + i / cols, i % cols));
+            let got = (ctx.hyperlink)(ll.first + i / cols, i % cols)
+                .filter(|(_, uri)| uri.len() <= OSC8_URI_MAX);
+            // A run of one link shares one copy (security 2026-12-23).
+            let link = match (got, out.last()) {
+                (Some(l), Some(Some(prev))) if **prev == l => Some(std::sync::Arc::clone(prev)),
+                (got, _) => got.map(std::sync::Arc::new),
+            };
+            out.push(link);
         }
     }
     out

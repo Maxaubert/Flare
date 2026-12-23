@@ -2094,6 +2094,14 @@ mod tests {
         );
         // The link marks still come out for it.
         assert!(!e.link_marks(Some("/w"), 1).is_empty());
+        // An address over the OSC 8 cap is plain text: no mark, nothing kept for it.
+        let mut e = Emulator::new(40, 2);
+        let long = format!(
+            "https://x.example/{}",
+            "c".repeat(crate::link_scan::OSC8_URI_MAX)
+        );
+        let _ = e.feed(format!("\x1b]8;;{long}\x1b\\word\x1b]8;;\x1b\\").as_bytes());
+        assert!(e.link_marks(Some("/w"), 1).is_empty());
     }
 
     #[test]
