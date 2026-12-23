@@ -3776,7 +3776,7 @@ remove account, add new ones there too".
   animations are off, "Checked N min ago" under it), Login expired (amber, "Sign in again"), Signed out (red, "Sign
   in"), Checking… (a grey turning ring). Checks run only while the page shows (once when it opens, again after 5 min).
 - **Remove, also the account in use (2026-12-14).** The default Claude and Codex account can be removed too: the question
-  says it signs this PC out, also outside Flare, and "Remove and sign out" runs the AI's own sign-out. Chats and settings
+  says it signs this PC (or this Mac) out, also outside Flare, and "Remove and sign out" runs the AI's own sign-out. Chats and settings
   stay. The next account is in use and open Claude tabs move to it. With none left, Settings and the quick view say "No
   account" with "Add account", and new tabs still open. Signed in there again later, the account is listed again. agy has
   no Remove.
@@ -3796,7 +3796,14 @@ remove account, add new ones there too".
   setup screens, the folders you trusted are trusted, and your MCP servers and own themes are there (rule 1624). Claude's own "files changed" diff panel stays closed
   there too when you closed it in your own account, and the IDE auto-connect choice comes along (rule 1633).
   The quick view's numbers follow the account in use. agy keeps one
-  login on this PC for now, so it has no Add account.
+  login on this computer for now, so it has no Add account.
+- **On a Mac (2026-12-22, rules 1921 to 1926).** Claude Code keeps each login in the login keychain, not a file: the
+  default account's item is "Claude Code-credentials", an extra account's "Claude Code-credentials-" and 8 hex digits of
+  its folder's SHA-256. Flare tells an extra account is signed in from its own item's attributes (no secret, no prompt);
+  its plan comes from `.claude.json`, else from the item through `/usr/bin/security`. The quick view reads only the
+  account in use's own item, and sees a renewed login by the item's change time. Removing an extra account deletes its
+  item, never the default one's. "Switch account at the limit" is greyed with its reason until the Mac has the live
+  switch.
 - **Settings are shared by all Claude accounts (2026-12-15).** A theme, a `/config` choice or a user-level permission rule
   set in any account applies to all of them: Flare writes it into your `~/.claude/settings.json` when that Claude ends,
   its tab closes, a tab starts, you switch accounts or Flare starts. A Claude already running elsewhere may show it only

@@ -281,6 +281,63 @@ pub fn claude_paths(home: &Path, dir: Option<&Path>, env_dir: Option<&Path>) -> 
     }
 }
 
+/// The keychain item Claude Code keeps an account's login in on macOS (rule 1921): an extra account's is named after its
+/// folder, the `CLAUDE_CONFIG_DIR` its tabs get ([`tab_env`]); the default account's after the person's own
+/// `CLAUDE_CONFIG_DIR` (`env_dir`), if any.
+pub fn claude_service(profile: &Path, id: &str, env_dir: Option<&std::ffi::OsStr>) -> String {
+    match account_dir(profile, "claude", id) {
+        Some(d) => crate::claude_keychain::service_for(Some(d.as_os_str())),
+        None => crate::claude_keychain::service_for(env_dir),
+    }
+}
+
+/// Whether a Claude account has a login, and the plan its credentials name (rules 1536 and 1921): its
+/// `.credentials.json` (`creds`: Windows, Linux, a Mac's plain-file fallback), else on macOS its own keychain item
+/// (`service`), whose attributes alone tell it is there. The item's secret is read for the plan only when `want_plan`
+/// and the item is there, through the program Claude Code writes it with (no prompt); only the plan is kept.
+/// BLOCKING (a file read; macOS: a keychain query and maybe a program run).
+pub fn claude_login(
+    creds: &Path,
+    kc: &dyn crate::claude_keychain::Keychain,
+    service: Option<&str>,
+    want_plan: bool,
+) -> (bool, Option<String>) {
+    // sync-ok: the accounts worker, never the UI thread
+    if creds.is_file() {
+        let plan = want_plan
+            // sync-ok: the accounts worker, never the UI thread
+            .then(|| std::fs::read_to_string(creds).ok())
+            .flatten()
+            .and_then(|t| crate::usage_api::plan_from(&t));
+        return (true, plan);
+    }
+    let Some(service) = service else {
+        return (false, None);
+    };
+    if !crate::claude_keychain::present(kc, service) {
+        return (false, None);
+    }
+    let plan = want_plan
+        .then(|| kc.secret(service))
+        .flatten()
+        .and_then(|t| crate::usage_api::plan_from(&t));
+    (true, plan)
+}
+
+/// Deletes a removed Claude account's keychain item (macOS, rule 1923): the one named after its folder `acct`, never
+/// the default account's. A failure is logged (no secret is in it) and the folder still goes.
+pub fn forget_claude_login(kc: &dyn crate::claude_keychain::Keychain, acct: &Path) {
+    let service = crate::claude_keychain::service_for(Some(acct.as_os_str()));
+    match crate::claude_keychain::delete_extra(kc, &service) {
+        Ok(n) => {
+            log::info!("accounts: a removed Claude account's keychain login deleted ({n} item(s))")
+        }
+        Err(e) => log::warn!(
+            "accounts: a removed Claude account's keychain login could not be deleted: {e}"
+        ),
+    }
+}
+
 /// The email and plan in a `.claude.json`'s `oauthAccount` (`emailAddress`, `planDisplayName`). Nothing else of the
 /// file is kept.
 pub fn claude_account_from(json: &str) -> AccountRead {
@@ -1550,6 +1607,19 @@ impl RealIo {
     }
 }
 
+impl RealIo {
+    /// An extra Claude account's keychain item is there (macOS, rule 1921); always false elsewhere and for the default
+    /// account, whose login `claude auth status` alone tells. BLOCKING (a keychain query, attributes only).
+    fn claude_item_there(&self, id: &str) -> bool {
+        crate::claude_keychain::USED
+            && id != DEFAULT_ID
+            && crate::claude_keychain::present(
+                crate::claude_keychain::system(),
+                &claude_service(&self.profile, id, None),
+            )
+    }
+}
+
 impl AccountsIo for RealIo {
     fn profile(&self) -> PathBuf {
         self.profile.clone()
@@ -1584,14 +1654,20 @@ impl AccountsIo for RealIo {
                     .map(|t| claude_account_from(&t))
                     .unwrap_or_default();
                 let creds = cfg.join(".credentials.json");
+                // On macOS the login is the account's own keychain item (rule 1921), never the default account's.
+                let service = crate::claude_keychain::USED.then(|| {
+                    claude_service(&self.profile, id, env.as_deref().map(Path::as_os_str))
+                });
+                let (login, plan) = claude_login(
+                    &creds,
+                    crate::claude_keychain::system(),
+                    service.as_deref(),
+                    r.plan.is_none(),
+                );
+                r.login = login;
                 if r.plan.is_none() {
-                    // sync-ok: the accounts worker, never the UI thread
-                    r.plan = std::fs::read_to_string(&creds)
-                        .ok()
-                        .and_then(|t| crate::usage_api::plan_from(&t));
+                    r.plan = plan;
                 }
-                // sync-ok: the accounts worker, never the UI thread
-                r.login = creds.is_file();
                 r
             }
             "codex" => self
@@ -1636,7 +1712,10 @@ impl AccountsIo for RealIo {
         match (ai, self.status_words(ai, id)) {
             (_, None) => Status::SignedOut,
             (_, Some(Err(_))) => Status::Unknown,
-            ("claude", Some(Ok(out))) => claude_status_from(&out, file(".credentials.json")),
+            ("claude", Some(Ok(out))) => claude_status_from(
+                &out,
+                file(".credentials.json") || self.claude_item_there(id),
+            ),
             ("codex", Some(Ok(out))) => codex_status_from(&out, file("auth.json")),
             (_, Some(Ok(out))) => agy_status_from(&out),
         }
@@ -1750,6 +1829,9 @@ impl AccountsIo for RealIo {
                 {
                     self.share_one(&main, &acct, id);
                     keep_unshared(&main, &acct)?;
+                }
+                if ai == "claude" && crate::claude_keychain::USED {
+                    forget_claude_login(crate::claude_keychain::system(), &acct);
                 }
                 remove_account(ai, &acct)
             }
@@ -3570,5 +3652,71 @@ mod live_tests {
             crate::live_switch::Watched::Same
         );
         assert_eq!(fs::read(&live.creds).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod keychain_tests {
+    //! Rules 1921 and 1923: Claude accounts on the macOS keychain, over a fake keychain (never the real one).
+    use super::*;
+    use std::fs;
+
+    /// Rule 1921: on macOS an extra account's login is its own keychain item, read by its attributes; the plan comes
+    /// from the item's JSON only when asked for. The default account's item never stands in for it.
+    #[test]
+    fn an_extra_claude_accounts_login_is_its_own_keychain_item() {
+        use crate::claude_keychain::{FakeKeychain, SERVICE, service_for};
+        let t = tempfile::tempdir().unwrap();
+        let acct = account_dir(t.path(), "claude", "3fa9c2d1").unwrap();
+        fs::create_dir_all(&acct).unwrap();
+        let creds = acct.join(".credentials.json");
+        let mine = claude_service(t.path(), "3fa9c2d1", None);
+        assert_eq!(mine, service_for(Some(acct.as_os_str())));
+        assert_ne!(mine, SERVICE);
+        let json = r#"{"claudeAiOauth":{"subscriptionType":"max","rateLimitTier":"default_claude_max_20x"}}"#;
+        // Only the default account's item: no login for the extra one.
+        let kc = FakeKeychain::with(&[(SERVICE, 1, json)]);
+        assert_eq!(claude_login(&creds, &kc, Some(&mine), true), (false, None));
+        assert!(kc.secret_reads.lock().unwrap().is_empty(), "nothing read");
+        // Its own item: a login, and the plan from its JSON.
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "{}"), (mine.as_str(), 2, json)]);
+        assert_eq!(
+            claude_login(&creds, &kc, Some(&mine), true),
+            (true, Some("Max 20x".to_string()))
+        );
+        // The plan known already: the secret is not read.
+        let kc = FakeKeychain::with(&[(mine.as_str(), 2, json)]);
+        assert_eq!(claude_login(&creds, &kc, Some(&mine), false), (true, None));
+        assert!(kc.secret_reads.lock().unwrap().is_empty());
+        // Off macOS (no service) only the file counts, as before.
+        assert_eq!(claude_login(&creds, &kc, None, true), (false, None));
+        fs::write(&creds, json).unwrap();
+        assert_eq!(
+            claude_login(&creds, &kc, None, true),
+            (true, Some("Max 20x".to_string()))
+        );
+        // The default account's item follows the person's own CLAUDE_CONFIG_DIR.
+        assert_eq!(claude_service(t.path(), DEFAULT_ID, None), SERVICE);
+        assert_eq!(
+            claude_service(t.path(), DEFAULT_ID, Some(std::ffi::OsStr::new("/x"))),
+            service_for(Some(std::ffi::OsStr::new("/x")))
+        );
+    }
+
+    /// Rule 1923: removing an extra Claude account deletes its own keychain item, never the default account's.
+    #[test]
+    fn removing_a_claude_account_forgets_its_keychain_login_only() {
+        use crate::claude_keychain::{FakeKeychain, SERVICE};
+        let t = tempfile::tempdir().unwrap();
+        let acct = account_dir(t.path(), "claude", "3fa9c2d1").unwrap();
+        let mine = claude_service(t.path(), "3fa9c2d1", None);
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "{}"), (mine.as_str(), 2, "{}")]);
+        forget_claude_login(&kc, &acct);
+        assert_eq!(
+            kc.deleted.lock().unwrap().as_slice(),
+            std::slice::from_ref(&mine)
+        );
+        assert!(crate::claude_keychain::present(&kc, SERVICE));
+        assert!(!crate::claude_keychain::present(&kc, &mine));
     }
 }

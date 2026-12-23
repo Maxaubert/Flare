@@ -10378,6 +10378,10 @@ The list above is generated for the Windows build. The macOS build also uses the
 Apache-2.0 OR MIT; Flare takes them under the MIT licence, text above): `objc2-metal` 0.3.2, `objc2-io-surface` 0.3.2
 and `objc2-exception-helper` 0.1.1 (the device panel's sim host, `flare-sim-host`), by Mads Marquart
 (https://github.com/madsmtm/objc2).
+It also uses `security-framework` 3.7.0 and `security-framework-sys` 2.17.0 (Claude accounts on the keychain, rules
+1921 to 1926; by Steven Fackler and Kornel Lesinski, https://github.com/kornelski/rust-security-framework) and
+`core-foundation` 0.10.1 (by The Servo Project Developers, https://github.com/servo/core-foundation-rs), each under
+MIT OR Apache-2.0; Flare takes them under the MIT licence, text above.
 
 ## Ported code
 

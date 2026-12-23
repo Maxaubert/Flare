@@ -31,8 +31,21 @@ pub const SIGN_IN_BUTTON: &str = "sign-in";
 pub const AVATAR_BUTTON: &str = "avatar";
 pub const CANCEL_BUTTON: &str = "cancel";
 pub const REMOVE_BUTTON: &str = "remove";
+/// This computer as the page names it (rule 1925): "this Mac" on macOS, "this PC" elsewhere.
+pub const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
+    "this Mac"
+} else {
+    "this PC"
+};
 /// The dim line under the table: agy has no Add account yet.
-pub const AGY_NOTE: &str = "agy keeps one login on this PC for now.";
+pub const AGY_NOTE: &str = if cfg!(target_os = "macos") {
+    "agy keeps one login on this Mac for now."
+} else {
+    "agy keeps one login on this PC for now."
+};
+/// Why "Switch account at the limit" is greyed (rule 1926): it moves Claude only with the live switch, which runs on
+/// Windows alone so far.
+pub const AUTO_OFF_SUB: &str = "Not on this Mac yet: Claude's live account switch is Windows only.";
 
 /// What an account's status is now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -112,7 +125,7 @@ pub struct AccountRow {
     pub checked: String,
     /// The inline "Remove <email>?" is open.
     pub confirm: bool,
-    /// The user's own home: Remove signs this PC out of it (rule 1600); agy's has no Remove.
+    /// The user's own home: Remove signs this computer out of it (rule 1600); agy's has no Remove.
     pub default: bool,
     /// Its login changed, or is another row's (rule 1606).
     pub notice: Option<crate::accounts::Notice>,
@@ -183,8 +196,8 @@ impl AccountRow {
         let who = self.shown_email();
         if self.default {
             format!(
-                "Remove {who}? This signs this PC out of it, also outside Flare. Open sessions on it stop until you \
-                 sign in again. Your chats and settings stay."
+                "Remove {who}? This signs {THIS_COMPUTER} out of it, also outside Flare. Open sessions on it stop \
+                 until you sign in again. Your chats and settings stay."
             )
         } else {
             format!("Remove {who}? Its login in Flare is deleted.")
@@ -227,10 +240,11 @@ impl AccountRow {
     }
 
     /// The ⋯ menu's choices for this row: the avatar's two, Sign in again, Keep this login (when it changed), Open its
-    /// folder, then Remove. agy keeps its login in Windows, not a folder: no Open its folder, and no Remove.
+    /// folder, then Remove. agy keeps its login with the system, not in a folder: no Open its folder, and no
+    /// Remove.
     pub fn menu(&self) -> Vec<&'static str> {
         let mut out = vec![CHANGE_AVATAR, DEFAULT_AVATAR];
-        // agy keeps one login on this PC (rule 1533): Flare never starts its sign-in, so neither choice is offered.
+        // agy keeps one login on this computer (rule 1533): Flare never starts its sign-in, so neither choice is offered.
         let keep = matches!(self.notice, Some(crate::accounts::Notice::Changed { .. }));
         if self.ai != "agy" {
             out.push(SIGN_IN);
@@ -280,6 +294,9 @@ pub struct AccountsInfo {
     pub rows: Vec<AccountRow>,
     /// agy is found here: its one-login note shows under the table.
     pub agy_note: bool,
+    /// "Switch account at the limit" can do nothing here (rule 1926: no live switch on this system): the row is greyed
+    /// with [`AUTO_OFF_SUB`].
+    pub auto_off: bool,
 }
 
 fn add_row() -> RowModel {
@@ -301,10 +318,13 @@ pub fn build(env: &PageEnv<'_>) -> PageModel {
     }
     blocks.push(BlockModel::Row(add_row()));
     let auto = row(AUTO_ROW).expect("accounts-auto-switch is a row");
-    blocks.push(BlockModel::Row(switch_row(
-        auto,
-        crate::agent_prefs::auto_switch_on(env.prefs),
-    )));
+    let mut auto = switch_row(auto, crate::agent_prefs::auto_switch_on(env.prefs));
+    if info.auto_off {
+        AUTO_OFF_SUB.clone_into(&mut auto.sub);
+        auto.off = true;
+        auto.tap = false;
+    }
+    blocks.push(BlockModel::Row(auto));
     if info.agy_note {
         blocks.push(BlockModel::Note(AGY_NOTE.to_string()));
     }
@@ -363,6 +383,7 @@ mod tests {
                 sample("agy", "default", true),
             ],
             agy_note: true,
+            auto_off: false,
         };
         with_env_accounts(info, |env| {
             let page = build(env);
@@ -435,7 +456,7 @@ mod tests {
         let q = d.question();
         for words in [
             "Remove name@example.com?",
-            "signs this PC out of it, also outside Flare",
+            &format!("signs {THIS_COMPUTER} out of it, also outside Flare"),
             "Open sessions on it stop until you sign in again",
             "chats and settings stay",
         ] {
@@ -530,5 +551,43 @@ mod tests {
         let mut n = sample("codex", "00c0ffee", false);
         n.email.clear();
         assert_eq!(n.shown_email(), "New account");
+    }
+
+    /// Rule 1926: with no live switch here, "Switch account at the limit" is greyed with its reason and cannot be
+    /// flipped; with one it is as it was.
+    #[test]
+    fn the_auto_switch_row_is_greyed_without_a_live_switch() {
+        let auto_of = |info: AccountsInfo| {
+            with_env_accounts(info, |env| {
+                build(env).sections[0]
+                    .blocks
+                    .iter()
+                    .find_map(|b| match b {
+                        BlockModel::Row(r) if r.id == AUTO_ROW => Some(r.clone()),
+                        _ => None,
+                    })
+                    .expect("the auto row")
+            })
+        };
+        let on = auto_of(AccountsInfo::default());
+        assert!(!on.off && on.tap);
+        assert_eq!(on.sub, "Moves Claude to another account at its limit.");
+        let off = auto_of(AccountsInfo {
+            auto_off: true,
+            ..AccountsInfo::default()
+        });
+        assert!(off.off && !off.tap);
+        assert_eq!(off.sub, AUTO_OFF_SUB);
+    }
+
+    /// Rule 1925: a Mac is "this Mac", never "this PC".
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_is_this_mac() {
+        let q = sample("claude", "default", true).question();
+        assert!(q.contains("signs this Mac out of it"), "{q}");
+        for t in [q.as_str(), AGY_NOTE, AUTO_OFF_SUB] {
+            assert!(!t.contains("PC"), "{t}");
+        }
     }
 }
