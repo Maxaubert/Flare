@@ -9784,7 +9784,9 @@ and serve it. `flare_session_bridge::macos` counts a parent of launchd as an end
 orphan, which is served only when it started before Flare or is the shell: the main program of a known terminal app
 (`TERMINALS`: Terminal, iTerm2, Ghostty, WezTerm, Alacritty, Warp) in `/Applications` or `/System/Applications`, never
 any `.app/Contents/MacOS/` program (Xcode's nested `Python.app` is what `/usr/bin/python3` runs, an Electron editor
-runs as `node`), or a process of another user (a system service such as `sshd`).
+runs as `node`), or as another user's process only `sshd` or `sshd-session` (`SYSTEM_STARTERS`). Another user alone
+is not enough: setuid programs such as `login -f $USER` (no password for oneself) or `crontab` run as root for anyone,
+so a program in a tab can leave one behind as an orphan whose parent is launchd.
 Every start is read with sysctl `KERN_PROC_PID` (`kp_proc.p_starttime`), readable for root's processes too, so the walk
 goes on through `login` or `sudo` instead of being served there, and the table is one snapshot: a process whose start
 cannot be read is left out, so the walk never meets an unreadable parent. Flare is the helper's parent
@@ -9793,7 +9795,7 @@ boundary: `open -a`, `osascript` or a launchd job can start a program for an age
 by an administrator account, so a program in a tab can place an app there. A tunnel in a terminal window,
 over ssh or started before Flare is served; one in a tmux server or launchd agent started after Flare is refused. Held
 by `a_parent_of_launchd_is_an_ended_starter`, `only_an_installed_terminal_counts_as_the_shell`,
-`every_processs_start_is_readable` (`flare-session-bridge` `macos.rs`) and
+`only_sshd_of_another_user_counts_as_the_shell`, `every_processs_start_is_readable` (`flare-session-bridge` `macos.rs`) and
 `real_children_and_orphans_are_refused_on_a_mac` (`tests/bridge.rs`, which fails without the launchd rule).
 1953. **The Mac plugin is its own manifest and zip.** `plugin/plugin.macos.json` is `plugin.json` with
 `helpers.macos` (`flare-session-bridge`, `--helper`) in place of the Windows `helper`, and `pack.sh` ships it as

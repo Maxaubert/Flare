@@ -116,17 +116,31 @@ pub fn is_terminal_app(path: &Path) -> bool {
         && TERMINALS.iter().any(|(b, m)| b == bundle && m == main)
 }
 
-/// Whether the end of a chain (a process whose starter is launchd or has ended) is the shell: an installed terminal
-/// ([`is_terminal_app`]), or a process of another user (a system service launchd started for a login, such as
-/// `sshd`; a program in a tab cannot make one without an administrator's password). An orphan of this user that
-/// is no installed terminal is not.
+/// The system services that start a login for a user, whose processes run as root: `sshd` and, since OpenSSH 9.8,
+/// its `sshd-session`. A program in a tab cannot start them as root (they are no setuid programs).
+const SYSTEM_STARTERS: &[&str] = &["/usr/sbin/sshd", "/usr/libexec/sshd-session"];
+
+/// Whether a chain end with program `exe` is the shell: of this user, an installed terminal ([`is_terminal_app`]);
+/// of another user, a system starter ([`SYSTEM_STARTERS`]). Another user alone is not enough: setuid programs such
+/// as `login` (`login -f` needs no password for oneself) or `crontab` run as root for anyone, so a program in a tab
+/// can leave one behind as an orphan.
+pub fn end_is_shell(other_user: bool, exe: Option<&Path>) -> bool {
+    let Some(exe) = exe else { return false };
+    if other_user {
+        SYSTEM_STARTERS.iter().any(|s| exe == Path::new(s))
+    } else {
+        is_terminal_app(exe)
+    }
+}
+
+/// Whether the end of a chain (a process whose starter is launchd or has ended) is the shell ([`end_is_shell`]).
 pub fn is_shell(pid: u32) -> bool {
     let Some(stat) = flare_proc::stat(pid) else {
         return false;
     };
     // SAFETY: no arguments, cannot fail.
     let me = unsafe { libc::geteuid() };
-    stat.uid != me || flare_proc::exe(pid).is_some_and(|p| is_terminal_app(&p))
+    end_is_shell(stat.uid != me, flare_proc::exe(pid).as_deref())
 }
 
 /// Flare: the process that started this helper. None when that is launchd (Flare had already gone when the helper
@@ -185,6 +199,32 @@ mod tests {
         }
     }
 
+    /// Rule 1952: another user's chain end is the shell only as sshd, never as a setuid program such as `login`.
+    #[test]
+    fn only_sshd_of_another_user_counts_as_the_shell() {
+        let p = |s: &'static str| Some(Path::new(s));
+        assert!(end_is_shell(true, p("/usr/sbin/sshd")));
+        assert!(end_is_shell(true, p("/usr/libexec/sshd-session")));
+        for no in [
+            "/usr/bin/login",
+            "/usr/bin/sudo",
+            "/usr/bin/crontab",
+            "/sbin/launchd",
+            "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+        ] {
+            assert!(!end_is_shell(true, p(no)), "{no}");
+        }
+        assert!(!end_is_shell(true, None), "a program that cannot be read");
+        assert!(
+            !end_is_shell(false, p("/usr/sbin/sshd")),
+            "sshd of this user"
+        );
+        assert!(end_is_shell(
+            false,
+            p("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal")
+        ));
+    }
+
     /// Rule 1952: the start sysctl gives is libproc's for this process, and it reads root's launchd too.
     #[test]
     fn every_processs_start_is_readable() {
@@ -196,7 +236,10 @@ mod tests {
             "launchd started first"
         );
         assert!(!is_shell(me), "a test binary of this user is no shell");
-        assert!(is_shell(1), "launchd runs as root");
+        assert!(
+            !is_shell(1),
+            "launchd runs as root but is no system starter"
+        );
         // The test runner started this test, so it is no orphan of launchd.
         assert_eq!(flare_pid(), Some(std::os::unix::process::parent_id()));
     }
