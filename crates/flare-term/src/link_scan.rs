@@ -5,7 +5,9 @@
 //! hyperlinks and ink are unchanged is not scanned again. No decoration is stored: the marks are rebuilt from the
 //! per-line cache on every call.
 
-use crate::cells::{BufferLike, LogicalLine, SCAN_WINDOW_ROWS, logical_line_win};
+use crate::cells::{
+    BufferLike, LineExtent, LogicalLine, QuickKey, SCAN_WINDOW_ROWS, line_extent, logical_line_of,
+};
 use crate::file_marks::find_marks;
 use crate::links::find_links_in;
 use crate::osc8::is_web_link;
@@ -67,8 +69,19 @@ pub struct LinkCtx<'a> {
 
 type Link = Option<(String, String)>;
 
+/// One scanned logical line, by its first row.
+struct Scanned {
+    /// The key of the built line (text, widths, joins, links).
+    key: u64,
+    /// The key of its raw rows (`fast_key`), when the buffer gives one.
+    fast: Option<u64>,
+    /// No text and no hyperlink: nothing to mark.
+    blank: bool,
+    marks: Vec<LinkMark>,
+}
+
 pub struct LinkScanner {
-    cache: HashMap<usize, (u64, Vec<LinkMark>)>,
+    cache: HashMap<usize, Scanned>,
     hidden: bool,
     scanned: usize,
     /// A repaint was asked; the cache is dropped once, at the next scan (the frame).
@@ -136,7 +149,7 @@ impl LinkScanner {
         }
         let last = last.min(b.len() - 1);
         let mut out = Vec::new();
-        let mut next: HashMap<usize, (u64, Vec<LinkMark>)> = HashMap::new();
+        let mut next: HashMap<usize, Scanned> = HashMap::with_capacity(self.cache.len());
         let mut y = first;
         let mut floor = 0;
         // Where the mark the last piece left for this one starts (it touched that piece's bottom edge).
@@ -145,21 +158,46 @@ impl LinkScanner {
             // Across rows a program broke by hand too (`cells::by_hand`): a web address it cut at the
             // edge is read whole, and each row keeps its own piece of the mark.
             // A very long line is read in pieces of a window of rows, each from where the last ended.
-            let ll = logical_line_win(b, cols, y, true, floor, SCAN_WINDOW_ROWS);
-            let row_end = ll.last;
-            let links = line_links(&ll, cols, ctx);
-            let blank = ll.text_end == 0 && links.iter().all(Option::is_none);
-            if blank {
+            let ext = line_extent(b, cols, y, true, floor, SCAN_WINDOW_ROWS);
+            let row_end = ext.last;
+            // Perf 2026-12-23: a line whose raw rows are unchanged is neither rebuilt nor keyed again.
+            let fast = fast_key(b, cols, &ext, ctx.ink_key);
+            let old = self.cache.remove(&ext.first);
+            let entry = match old {
+                Some(e) if fast.is_some() && e.fast == fast => e,
+                old => {
+                    let ll = logical_line_of(b, cols, &ext);
+                    let links = line_links(&ll, cols, ctx);
+                    let blank = ll.text_end == 0 && links.iter().all(Option::is_none);
+                    if blank {
+                        Scanned {
+                            key: 0,
+                            fast,
+                            blank,
+                            marks: Vec::new(),
+                        }
+                    } else {
+                        let key = line_key(&ll, cols, &links, ctx);
+                        let marks = match old {
+                            Some(e) if !e.blank && e.key == key => e.marks,
+                            _ => {
+                                self.scanned += 1;
+                                scan_line(&ll, cols, &links)
+                            }
+                        };
+                        Scanned {
+                            key,
+                            fast,
+                            blank,
+                            marks,
+                        }
+                    }
+                }
+            };
+            if entry.blank {
                 carry = None;
             } else {
-                let key = line_key(&ll, cols, &links, ctx);
-                let marks = match self.cache.remove(&ll.first) {
-                    Some((k, marks)) if k == key => marks,
-                    _ => {
-                        self.scanned += 1;
-                        scan_line(&ll, cols, &links)
-                    }
-                };
+                let marks = &entry.marks;
                 // A piece cut from a longer line: a mark touching the cut edge is only half a link, left to
                 // the piece that has its other half; a mark wholly in the overlap was the last piece's.
                 // A mark the last piece dropped at ITS bottom edge is this piece's, even wholly above `y`.
@@ -167,8 +205,8 @@ impl LinkScanner {
                 out.extend(
                     marks
                         .iter()
-                        .filter(|m| !(ll.cut_top && touches_top(m, &ll)))
-                        .filter(|m| !(ll.cut_bottom && touches_bottom(m, &ll, cols)))
+                        .filter(|m| !(ext.cut_top && touches_top(m, &ext)))
+                        .filter(|m| !(ext.cut_bottom && touches_bottom(m, &ext, cols)))
                         .filter(|m| {
                             m.pieces.iter().any(|p| p.row >= y)
                                 || owed.is_some_and(|c| (m.pieces[0].row, m.pieces[0].col) >= c)
@@ -176,28 +214,31 @@ impl LinkScanner {
                         .cloned(),
                 );
                 // The start of the first mark this piece leaves for the next (touching its bottom edge).
-                carry = if ll.cut_bottom {
+                carry = if ext.cut_bottom {
                     marks
                         .iter()
-                        .filter(|m| touches_bottom(m, &ll, cols))
+                        .filter(|m| touches_bottom(m, &ext, cols))
                         .map(|m| (m.pieces[0].row, m.pieces[0].col))
                         .min()
                 } else {
                     None
                 };
-                next.insert(ll.first, (key, marks));
+            }
+            // A blank line is kept only when its raw key can say it is still blank.
+            if !entry.blank || entry.fast.is_some() {
+                next.insert(ext.first, entry);
             }
             y = row_end + 1;
             // A line cut at the window's bottom goes on in the next piece, which starts a few rows back
             // so a link straddling the cut is read whole in it.
             // The next piece starts a row above the mark left at the bottom edge, if that is further back, so
             // a link longer than the overlap is read whole.
-            floor = if ll.cut_bottom {
+            floor = if ext.cut_bottom {
                 let mut back = y.saturating_sub(CUT_OVERLAP_ROWS);
                 if let Some((row, _)) = carry {
                     back = back.min(row.saturating_sub(1));
                 }
-                back.max(ll.first + 1)
+                back.max(ext.first + 1)
             } else {
                 y
             };
@@ -248,11 +289,11 @@ fn overlaps(a: &LinkMark, b: &LinkMark) -> bool {
     })
 }
 
-fn touches_top(m: &LinkMark, ll: &LogicalLine) -> bool {
+fn touches_top(m: &LinkMark, ll: &LineExtent) -> bool {
     m.pieces.iter().any(|p| p.row == ll.first && p.col == 0)
 }
 
-fn touches_bottom(m: &LinkMark, ll: &LogicalLine, cols: usize) -> bool {
+fn touches_bottom(m: &LinkMark, ll: &LineExtent, cols: usize) -> bool {
     m.pieces
         .iter()
         .any(|p| p.row == ll.last && p.col + p.width >= cols)
@@ -270,6 +311,26 @@ fn line_links(ll: &LogicalLine, cols: usize, ctx: &LinkCtx) -> Vec<Link> {
         }
     }
     out
+}
+
+/// The key of the raw rows of a logical line (each row's `content_key` and wrap), or None when a row
+/// cannot give one. Everything the built line and its links are made of is in it.
+fn fast_key(b: &dyn BufferLike, cols: usize, ext: &LineExtent, ink_key: u32) -> Option<u64> {
+    let mut k = QuickKey::default();
+    k.add(cols as u64);
+    k.add(u64::from(ink_key));
+    k.add(ext.first as u64);
+    k.add(ext.last as u64);
+    for r in ext.first..=ext.last {
+        match b.line(r) {
+            None => k.add(u64::MAX),
+            Some(line) => {
+                k.add(u64::from(line.is_wrapped()));
+                k.add(line.content_key(cols)?);
+            }
+        }
+    }
+    Some(k.finish())
 }
 
 fn line_key(ll: &LogicalLine, cols: usize, links: &[Link], ctx: &LinkCtx) -> u64 {

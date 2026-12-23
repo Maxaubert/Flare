@@ -71,6 +71,49 @@ impl LineLike for RowRef<'_> {
         }
         true
     }
+
+    /// Straight from the cells (perf 2026-12-23): what `load_cell` reads (the character, the
+    /// zero-width marks, the width flags) and each cell's hyperlink, with no copy.
+    fn content_key(&self, cols: usize) -> Option<u64> {
+        let mut k = crate::cells::QuickKey::default();
+        let cols = cols.min(self.cols);
+        k.add(cols as u64);
+        let shape = Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        for x in 0..cols {
+            let cell = &self.row[Column(x)];
+            let c = if cell.c == '\0' { ' ' } else { cell.c };
+            k.add(u64::from(c as u32) | (u64::from((cell.flags & shape).bits()) << 32));
+            if cell.extra.is_some() {
+                if let Some(marks) = cell.zerowidth() {
+                    k.add(0x5A5A | ((marks.len() as u64) << 16));
+                    for m in marks {
+                        k.add(u64::from(*m as u32));
+                    }
+                }
+                if let Some(h) = cell.hyperlink() {
+                    k.add(0x4C4C);
+                    k.add_str(h.id());
+                    k.add_str(h.uri());
+                }
+            }
+        }
+        Some(k.finish())
+    }
+
+    fn starts_any_cell_with(&self, cols: usize, c: char, scratch: &mut ScratchCell) -> bool {
+        let cols = cols.min(self.cols);
+        if c == ' ' || c == '\0' {
+            // Blank cells read as nothing: the slow read says what they start with.
+            return (0..cols).any(|x| {
+                scratch.reset();
+                self.load_cell(x, scratch) && scratch.chars.starts_with(c)
+            });
+        }
+        (0..cols).any(|x| {
+            let cell = &self.row[Column(x)];
+            cell.c == c && !cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+        })
+    }
 }
 
 /// A read-only window onto the term's rows, extended over wrapped lines.

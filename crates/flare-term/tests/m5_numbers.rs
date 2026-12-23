@@ -175,3 +175,100 @@ fn m5_count_job_find_next_and_selection_text_over_10000_lines() {
         text.len()
     );
 }
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// Mean ms per call of `f` over `calls`, median of `runs` runs.
+fn timed(runs: usize, calls: u32, mut f: impl FnMut()) -> f64 {
+    let v = (0..runs)
+        .map(|_| {
+            let t = Instant::now();
+            for _ in 0..calls {
+                f();
+            }
+            t.elapsed().as_secs_f64() * 1000.0 / f64::from(calls)
+        })
+        .collect();
+    median(v)
+}
+
+fn prose_line(i: usize) -> String {
+    format!(
+        "{i:06} Compiling flare-term v0.1.0 (crates/flare-term) warning: unused variable `x` in fn main, \
+         the quick brown fox jumps over the lazy dog and keeps running past the end of {i}"
+    )
+}
+
+/// Perf 2026-12-23: per-frame decoration on screens a tab really shows, median of 7 runs.
+#[test]
+#[ignore = "benchmark: run with --release -- --ignored --nocapture"]
+fn perf_decor_frames() {
+    // A full 200x60 screen of plain prose (no link, no mark): the common shell or build log case.
+    let mut emu = Emulator::new(200, 60);
+    let mut s = String::new();
+    for i in 0..200 {
+        s.push_str(&prose_line(i));
+        s.push_str("\r\n");
+    }
+    let _ = emu.feed(s.as_bytes());
+    let runs = std::env::var("PERF_RUNS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(7);
+    let plain = timed(runs.min(7), 300, || {
+        let _ = decor_once(&mut emu, false);
+    });
+    println!("perf decor 200x60 plain prose, unchanged screen: {plain:.4} ms per call");
+
+    // The link fixture (a URL and a file mark on every line), unchanged screen.
+    let mut emu = Emulator::new(200, 60);
+    fill(&mut emu, 200);
+    let links = timed(runs, 300, || {
+        let _ = decor_once(&mut emu, false);
+    });
+    println!("perf decor 200x60 links on every line, unchanged screen: {links:.4} ms per call");
+
+    // Streaming: one new line, then the frame (the feed is in the number).
+    let mut i = 200;
+    let stream = timed(7, 300, || {
+        let l = format!("{}\r\n", line_text(i));
+        i += 1;
+        let _ = emu.feed(l.as_bytes());
+        let _ = decor_once(&mut emu, false);
+    });
+    let mut j = 0;
+    let feed_only = timed(7, 300, || {
+        let l = format!("{}\r\n", line_text(j));
+        j += 1;
+        let _ = emu.feed(l.as_bytes());
+    });
+    println!(
+        "perf decor 200x60 links, one new line per frame: {stream:.4} ms per frame ({feed_only:.4} ms of it the feed)"
+    );
+}
+
+/// Perf 2026-12-23: find over 10,040 rows, median of 5 runs.
+#[test]
+#[ignore = "benchmark: run with --release -- --ignored --nocapture"]
+fn perf_find_count() {
+    let mut emu = Emulator::new(120, 40);
+    fill(&mut emu, 10_040);
+    let total = emu.total_rows();
+    let cols = emu.cols();
+    for q in ["fox", "zzzz-not-there", "e"] {
+        let ms = timed(5, 3, || {
+            let finder = Finder::new(q, FindOpts::default()).expect("a query");
+            let mut job = CountJob::new(finder, total);
+            let clock = || 0.0;
+            while !job.step(&TermBuf::all(emu.term()), cols, &clock) {}
+        });
+        println!("perf CountJob {q:?} over {total} rows: {ms:.2} ms per pass");
+    }
+    let miss = timed(5, 3, || {
+        let _ = emu.find_next("zzzz-not-there", false);
+    });
+    println!("perf find_next miss over {total} rows: {miss:.2} ms");
+}
