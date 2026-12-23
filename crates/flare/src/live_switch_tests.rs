@@ -467,3 +467,233 @@ fn a_write_while_the_owner_is_asked_is_never_overwritten() {
     );
     assert_eq!(fs::read(&w.live.creds).unwrap(), newer);
 }
+
+// ---- the LiveSlot seam (rules 1931 to 1933): logins kept somewhere other than files ----
+
+thread_local! {
+    /// The slot `Live::of_this_system` gives in this test (None: files).
+    static SYSTEM: std::cell::RefCell<Option<LiveSlot>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What `Live::of_this_system` gives in a test build: files, or the slot the test set with [`use_system_slot`].
+pub(crate) fn system_slot() -> Option<LiveSlot> {
+    SYSTEM.with(|s| s.borrow().clone())
+}
+
+/// Makes `Live::of_this_system` give `slot` on this thread (None: files again).
+pub(crate) fn use_system_slot(slot: Option<LiveSlot>) {
+    SYSTEM.with(|s| *s.borrow_mut() = slot);
+}
+
+/// Logins in memory, the way the keychain keeps them: the live one under "live", a parked folder's under its path.
+#[derive(Clone, Debug, Default)]
+pub struct Memory {
+    inner: std::sync::Arc<std::sync::Mutex<MemoryInner>>,
+}
+
+#[derive(Debug, Default)]
+struct MemoryInner {
+    items: std::collections::HashMap<String, (Vec<u8>, i64)>,
+    /// Whether the live login may be made when there is none (the keychain's may not, rule 1932).
+    live_made: bool,
+    /// The stamp the next write gets.
+    clock: i64,
+    /// How often a login's bytes were read.
+    reads: usize,
+}
+
+impl Memory {
+    /// Logins in memory; `live_made`: whether the live one may be made when there is none.
+    pub fn new(live_made: bool) -> Memory {
+        let m = Memory::default();
+        m.inner.lock().unwrap().live_made = live_made;
+        m.inner.lock().unwrap().clock = 1_000;
+        m
+    }
+    pub fn live(&self) -> MemorySlot {
+        let create = self.inner.lock().unwrap().live_made;
+        MemorySlot {
+            m: self.clone(),
+            key: "live".into(),
+            create,
+        }
+    }
+    pub fn parked(&self, dir: &Path) -> MemorySlot {
+        MemorySlot {
+            m: self.clone(),
+            key: dir.to_string_lossy().into_owned(),
+            create: true,
+        }
+    }
+    pub fn get(&self, key: &str) -> Option<Vec<u8>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .items
+            .get(key)
+            .map(|i| i.0.clone())
+    }
+    pub fn put(&self, key: &str, b: &[u8]) {
+        let mut i = self.inner.lock().unwrap();
+        let at = i.clock;
+        i.items.insert(key.to_string(), (b.to_vec(), at));
+    }
+    pub fn tick(&self, s: i64) {
+        self.inner.lock().unwrap().clock += s;
+    }
+    pub fn reads(&self) -> usize {
+        self.inner.lock().unwrap().reads
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MemorySlot {
+    m: Memory,
+    key: String,
+    create: bool,
+}
+
+impl MemorySlot {
+    pub fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+        let mut i = self.m.inner.lock().unwrap();
+        i.reads += 1;
+        Ok(i.items.get(&self.key).map(|x| x.0.clone()))
+    }
+    pub fn write(&self, b: &[u8]) -> std::io::Result<()> {
+        let mut i = self.m.inner.lock().unwrap();
+        if !self.create && !i.items.contains_key(&self.key) {
+            return Err(std::io::Error::other("never made"));
+        }
+        let at = i.clock;
+        i.items.insert(self.key.clone(), (b.to_vec(), at));
+        Ok(())
+    }
+    pub fn remove(&self) -> std::io::Result<()> {
+        self.m.inner.lock().unwrap().items.remove(&self.key);
+        Ok(())
+    }
+    pub fn stamp(&self) -> Option<i64> {
+        self.m
+            .inner
+            .lock()
+            .unwrap()
+            .items
+            .get(&self.key)
+            .map(|x| x.1)
+    }
+}
+
+/// [`world`], with the logins in memory: A live, B parked under 3fa9c2d1, no login file anywhere.
+fn memory_world(live_made: bool) -> (World, Memory) {
+    let mut w = world();
+    let m = Memory::new(live_made);
+    m.put("live", &fs::read(&w.live.creds).unwrap());
+    fs::remove_file(&w.live.creds).unwrap();
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    m.put(&b.to_string_lossy(), &fs::read(b.join(CREDS)).unwrap());
+    fs::remove_file(b.join(CREDS)).unwrap();
+    w.live.slot = LiveSlot::Memory(m.clone());
+    (w, m)
+}
+
+/// Rule 1931: with the logins in a slot (the macOS keychain), a switch parks and writes them there, never in a file;
+/// the identities stay in the `.claude.json` files.
+#[test]
+fn a_switch_moves_the_logins_through_the_slot_and_writes_no_login_file() {
+    let (w, m) = memory_world(false);
+    let def = parked_dir(&w.profile, "default");
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    assert_eq!(make_live(&w.live, Some(&def), &b), Ok(Done::Switched));
+    assert_eq!(m.get("live").as_deref(), Some(B));
+    assert_eq!(
+        m.get(&def.to_string_lossy()).as_deref(),
+        Some(A),
+        "A parked"
+    );
+    assert!(!w.live.creds.exists(), "no live login file");
+    assert!(!def.join(CREDS).exists(), "no parked login file");
+    assert_eq!(state(&w.live.state)["oauthAccount"], ident("b@example.com"));
+    assert_eq!(
+        state(&def.join(STATE))["oauthAccount"],
+        ident("a@example.com")
+    );
+    // And back.
+    assert_eq!(make_live(&w.live, Some(&b), &def), Ok(Done::Switched));
+    assert_eq!(m.get("live").as_deref(), Some(A));
+    assert_eq!(m.get(&b.to_string_lossy()).as_deref(), Some(B));
+}
+
+/// Rule 1932: a live login that may not be made (the keychain's) and is not there: the switch fails and nothing changes.
+#[test]
+fn a_live_slot_that_is_never_made_refuses_a_switch_with_nobody_live() {
+    let (w, m) = memory_world(false);
+    m.inner.lock().unwrap().items.remove("live");
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    assert_eq!(make_live(&w.live, None, &b), Err(Fail::Write));
+    assert_eq!(m.get("live"), None, "never made");
+    assert_eq!(state(&w.live.state)["oauthAccount"], ident("a@example.com"));
+    // Files (Windows) still make the live file, as before.
+    let w = world();
+    fs::remove_file(&w.live.creds).unwrap();
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    assert_eq!(make_live(&w.live, None, &b), Ok(Done::Switched));
+}
+
+/// Rule 1931: a failed identity write puts the slot's login back byte for byte.
+#[test]
+fn a_failed_identity_write_rolls_the_slots_login_back() {
+    let (w, m) = memory_world(false);
+    let def = parked_dir(&w.profile, "default");
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    fs::write(&w.live.state, b"[1,2,3]").unwrap();
+    assert_eq!(make_live(&w.live, Some(&def), &b), Err(Fail::Write));
+    assert_eq!(m.get("live").as_deref(), Some(A), "the login put back");
+}
+
+/// Rule 1933: the watch looks at a slot's stamp first; its bytes are read only when the stamp moved, or when it
+/// could have moved within the same second.
+#[test]
+fn the_watch_reads_a_slots_bytes_only_when_its_stamp_moved() {
+    assert!(unchanged(Some((5, 6)), Some(5)));
+    assert!(!unchanged(Some((5, 5)), Some(5)), "same second: read again");
+    assert!(!unchanged(Some((5, 6)), Some(7)));
+    assert!(!unchanged(None, Some(5)));
+    assert!(!unchanged(Some((5, 6)), None), "no stamp: always read");
+
+    let (w, m) = memory_world(false);
+    let def = parked_dir(&w.profile, "default");
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    // Stamps far in the past: a look is surely after them.
+    make_live(&w.live, Some(&def), &b).unwrap();
+    let mut watch = Watch::default();
+    watch.seen(&w.live);
+    let parked_of = |e: &str| (e == "a@example.com").then(|| ("default".to_string(), def.clone()));
+    let before = m.reads();
+    for _ in 0..3 {
+        assert_eq!(
+            watch.look(&w.live, &b, "b@example.com", &owner, &parked_of),
+            Watched::Same
+        );
+    }
+    assert_eq!(m.reads(), before, "no bytes read while the stamp stood");
+    // A session refreshes A's token into the live slot.
+    m.tick(10);
+    m.put("live", A2);
+    assert_eq!(
+        watch.look(&w.live, &b, "b@example.com", &owner, &parked_of),
+        Watched::Restored("default".into())
+    );
+    assert_eq!(m.get("live").as_deref(), Some(B), "B live again");
+    assert_eq!(m.get(&def.to_string_lossy()).as_deref(), Some(A2));
+}
+
+/// Rule 1934: the live switch runs on a Mac (its live login is a keychain item), as on Windows.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_live_switch_runs_on_a_mac() {
+    assert!(supported());
+    assert_eq!(
+        crate::claude_relay::launch_allowed(supported(), &|_| None),
+        Ok(())
+    );
+}

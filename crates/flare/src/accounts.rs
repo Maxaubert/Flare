@@ -1758,14 +1758,11 @@ impl AccountsIo for RealIo {
         if ai == "claude"
             && crate::live_switch::read_live_id(&self.profile).is_some_and(|l| l != DEFAULT_ID)
         {
-            let creds = crate::live_switch::parked_dir(&self.profile, DEFAULT_ID)
-                .join(crate::live_switch::CREDS);
-            // sync-ok: the accounts worker
-            return match std::fs::remove_file(creds) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(_) => Err("Couldn't delete its login.".to_string()),
-            };
+            let home = self.home.as_deref().ok_or("Couldn't delete its login.")?;
+            return crate::live_switch::Live::of_this_system(home)
+                .parked(&crate::live_switch::parked_dir(&self.profile, DEFAULT_ID))
+                .remove()
+                .map_err(|_| "Couldn't delete its login.".to_string());
         }
         sign_out_with(
             ai,
@@ -1906,13 +1903,15 @@ impl AccountsIo for RealIo {
         emails: &[(String, Option<String>)],
     ) -> Result<crate::live_switch::Done, crate::live_switch::Fail> {
         use crate::live_switch::{
-            CREDS, Fail, Live, Outgoing, email_in, make_live, outgoing_of, parked_dir, read,
-            read_live_id, write_live_id,
+            Fail, Live, Outgoing, email_in, make_live, outgoing_of, parked_dir, read_live_id,
+            write_live_id,
         };
         let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
         let home = self.home.as_deref().ok_or(Fail::Write)?;
-        let live = Live::of_home(home);
-        let live_bytes = read(&live.creds)
+        let live = Live::of_this_system(home);
+        let live_bytes = live
+            .login()
+            .read()
             .map_err(|_| Fail::Write)?
             .filter(|b| !b.is_empty());
         let email = text_at(&live.state)
@@ -1924,7 +1923,9 @@ impl AccountsIo for RealIo {
         let parked: Vec<(String, Option<Vec<u8>>)> = emails
             .iter()
             .map(|(id, _)| {
-                let b = read(&parked_dir(&self.profile, id).join(CREDS))
+                let b = live
+                    .parked(&parked_dir(&self.profile, id))
+                    .read()
                     .ok()
                     .flatten();
                 (id.clone(), b)
@@ -1989,7 +1990,7 @@ impl AccountsIo for RealIo {
                 .map(|(id, _)| (id.clone(), parked_dir(&profile, id)))
         };
         watch.look(
-            &Live::of_home(home),
+            &Live::of_this_system(home),
             &parked_dir(&self.profile, live_id),
             &email,
             &owner_of,
@@ -1999,12 +2000,13 @@ impl AccountsIo for RealIo {
 
     fn usage_of(&self, id: &str, live: &str) -> Option<crate::auto_switch::Reading> {
         let home = self.home.as_deref()?;
-        let creds = if id == live {
-            crate::live_switch::Live::of_home(home).creds
+        let l = crate::live_switch::Live::of_this_system(home);
+        let slot = if id == live {
+            l.login()
         } else {
-            crate::live_switch::parked_dir(&self.profile, id).join(crate::live_switch::CREDS)
+            l.parked(&crate::live_switch::parked_dir(&self.profile, id))
         };
-        let text = text_at(&creds).ok().flatten()?;
+        let text = String::from_utf8(slot.read().ok().flatten()?).ok()?;
         let r = crate::usage_api::fetch_once(text).ok()?;
         let p =
             |l: Option<crate::usage_feed::Limit>| l.map(|l| l.used.round().clamp(0.0, 100.0) as u8);
@@ -3475,6 +3477,65 @@ mod live_tests {
 
     fn oauth(email: &str) -> String {
         serde_json::json!({"oauthAccount": {"emailAddress": email, "accountUuid": "u"}, "numStartups": 3}).to_string()
+    }
+
+    /// Rule 1935: the real door moves the logins through this system's slot (on a Mac the keychain; here a stand-in in
+    /// memory): a switch parks the default's login in its slot and writes no login file, and signing the parked
+    /// default out takes its login out of that slot only.
+    #[test]
+    fn the_real_door_switches_through_this_systems_login_slot() {
+        use crate::live_switch::LiveSlot;
+        use crate::live_switch::tests::{Memory, use_system_slot};
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let profile = t.path().join("profile");
+        let live = Live::of_home(&home);
+        fs::create_dir_all(&home).unwrap();
+        fs::write(&live.state, oauth("a@example.com")).unwrap();
+        let x = parked_dir(&profile, "3fa9c2d1");
+        fs::create_dir_all(&x).unwrap();
+        fs::write(x.join(".claude.json"), oauth("b@example.com")).unwrap();
+        let m = Memory::new(false);
+        let a = br#"{"claudeAiOauth":{"accessToken":"FAKE-A"}}"#;
+        let b = br#"{"claudeAiOauth":{"accessToken":"FAKE-B"}}"#;
+        m.put("live", a);
+        m.put(&x.to_string_lossy(), b);
+        use_system_slot(Some(LiveSlot::Memory(m.clone())));
+        let io = RealIo {
+            profile: profile.clone(),
+            home: Some(home.clone()),
+        };
+        let emails = vec![
+            (DEFAULT_ID.to_string(), Some("a@example.com".to_string())),
+            ("3fa9c2d1".to_string(), Some("b@example.com".to_string())),
+        ];
+        let switched = io.make_live("3fa9c2d1", &emails);
+        let def = parked_dir(&profile, DEFAULT_ID);
+        let parked_a = m.get(&def.to_string_lossy());
+        let signed_out = io.sign_out_default("claude");
+        use_system_slot(None);
+        assert_eq!(switched, Ok(Done::Switched));
+        assert_eq!(m.get("live").as_deref(), Some(&b[..]));
+        assert!(
+            !live.creds.exists() && !def.join(CREDS).exists(),
+            "no login file"
+        );
+        assert_eq!(
+            crate::live_switch::email_in(&fs::read_to_string(&live.state).unwrap()).as_deref(),
+            Some("b@example.com")
+        );
+        assert_eq!(parked_a.as_deref(), Some(&a[..]), "A parked in its slot");
+        assert_eq!(signed_out, Ok(()));
+        assert_eq!(
+            m.get(&def.to_string_lossy()),
+            None,
+            "the parked default's login gone"
+        );
+        assert_eq!(
+            m.get("live").as_deref(),
+            Some(&b[..]),
+            "the live login untouched"
+        );
     }
 
     /// Rule 1660 through the real door: a switch notes the live account, the default is read from its parked copy

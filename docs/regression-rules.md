@@ -8393,8 +8393,8 @@ flags set is another Flare's relay, never the person's own; `main` removes the t
 does for the account folder. Held by `inherited_relay_variables_are_told_from_the_persons_own`.
 
 1664. **Tabs with the person's own `ANTHROPIC_BASE_URL` (or `CLAUDE_CONFIG_DIR`) are never changed.** The live switch
-(rule 1730) and the relay are off, tabs keep what they had and a pick is the old switch (rule 1544). The same under `--e2e` and on macOS (the live
-login there is a keychain item). Held by `without_the_relay_a_pick_is_the_old_switch`.
+(rule 1730) and the relay are off, tabs keep what they had and a pick is the old switch (rule 1544). The same under `--e2e` (on macOS too
+until 2026-12-22, rule 1934). Held by `without_the_relay_a_pick_is_the_old_switch`.
 
 1665. **The live login is copied whole and never logged or shown; its token is read only for the watch's profile call; a
 failed switch restores it; a wrong account's refresh is parked.** A switch (`live_switch.rs`, after Hats' AccountStore+Activate) parks the live bytes under the account whose
@@ -9811,3 +9811,40 @@ cannot be flipped and says "Not on this Mac yet: Claude's live account switch is
 as it was, also with the live switch off. Held by `the_auto_switch_row_is_greyed_without_a_live_switch`
 (`flare-settings` `page/accounts.rs`) and `the_auto_switch_row_is_greyed_only_off_windows_without_live`
 (`accounts_page.rs`).
+
+## The live account switch on macOS (2026-12-22, Mac catch-up batch 4)
+
+1931. **The live switch moves logins through this system's slot, never a file it does not read.** `live_switch.rs`'s
+`LiveSlot` seam: Windows keeps `~/.claude/.credentials.json` and a parked `<dir>/.credentials.json`; macOS keeps the
+login keychain's generic-password items (`live_switch_macos.rs`, Security framework, no secret in argv, a file or a
+log). `make_live` and the watch park, write, read back byte for byte and roll back through the slot; identities stay in
+the `.claude.json` files. Held by `a_switch_moves_the_logins_through_the_slot_and_writes_no_login_file`,
+`a_failed_identity_write_rolls_the_slots_login_back` (`live_switch_tests.rs`), and on a Mac against scratch items
+`a_switch_moves_the_logins_through_the_keychain`, `a_failed_switch_puts_the_live_items_login_back`
+(`live_switch_macos_tests.rs`). Not checked: real Claude items (unmeasured, the spec's "macOS" section).
+
+1932. **The live keychain item is only ever changed, never made; a parked folder's item is named as Claude Code names
+it; a test never touches a real item.** Live: service "Claude Code-credentials", account `$USER`; none there, no
+switch, nothing changed (an item Flare made would trust Flare alone). Parked: "Claude Code-credentials-" and the first 8
+hex of the SHA-256 of the folder's path, made when missing. A test build panics before any call on a service that
+starts with "Claude Code-credentials"; tests use "Flare test <random>" items they delete, with keychain dialogs off.
+Held by `a_live_slot_that_is_never_made_refuses_a_switch_with_nobody_live`, `with_no_live_item_a_switch_fails_and_makes_none`,
+`an_item_round_trips_and_the_live_one_is_never_made`, `a_parked_folders_item_is_named_as_claude_code_names_it`,
+`a_test_can_never_touch_the_real_item`. Not checked: that Claude Code's sign-in under an account folder writes the
+same suffix, and the keychain's "allow" dialog on a real item.
+
+1933. **The watch reads a keychain login's bytes only when its stamp may have moved.** A slot's stamp is its
+modification date in whole seconds, read from attributes (no secret); a file has none and is hashed at every look, as
+before. The bytes are skipped only when the stamp is the one seen and lies a whole second before that look, so a write
+in the same second is never missed. Rule 1665's park-and-restore then runs as on Windows. Held by
+`the_watch_reads_a_slots_bytes_only_when_its_stamp_moved` and, on a Mac,
+`a_wrong_accounts_refresh_in_the_live_item_is_parked_and_put_right`.
+
+1934. **The live switch runs on macOS.** `live_switch::supported()` is true on Windows, and on a Mac with a user name;
+`launch_allowed` takes it, so live mode and the hidden relay fallback start there as on Windows, never under `--e2e`
+or over the person's own `ANTHROPIC_BASE_URL` or `CLAUDE_CONFIG_DIR` (rule 1664). Linux keeps the old move. Held by
+`the_live_switch_runs_on_a_mac`.
+
+1935. **The real accounts door uses this system's slot for every login it touches.** `RealIo`'s switch, watch, parked
+usage reads and the parked default's sign-out go through `Live::of_this_system`; a test build gets files, or a slot the
+test sets, never the real keychain. Held by `the_real_door_switches_through_this_systems_login_slot` (`accounts.rs`).

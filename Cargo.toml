@@ -78,6 +78,9 @@ base64 = "=0.23.1"
 url = "=2.5.9"
 uuid = { version = "=1.29.3", features = ["v4"] }
 sha2 = "=0.10.9"
+# The live account switch's keychain items on macOS (rule 1931).
+security-framework = { version = "=3.7.0", default-features = false }
+core-foundation = "=0.10.1"
 tempfile = "=3.27.0"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
