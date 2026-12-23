@@ -1851,8 +1851,7 @@ fn follow_gpu(comp: &DictationWidget) {
     if comp.window().set_rendering_notifier(|_, _| {}).is_err() {
         return;
     }
-    // The attributes always ask for a transparent window, on a flat card too.
-    crate::gpu_recovery::follow(comp.window(), true);
+    crate::gpu_recovery::follow(comp.window());
     // untimed: a look at two flags for a frame, nothing for any other event
     comp.window().on_winit_window_event(|window, event| {
         if matches!(event, WindowEvent::RedrawRequested) && crate::gpu_recovery::hold_frame(window)

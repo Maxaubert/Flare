@@ -1098,7 +1098,7 @@ fn run_window_with(
     }
     #[cfg(windows)]
     if !no_notifier.get() {
-        crate::gpu_recovery::follow(app.window(), false);
+        crate::gpu_recovery::follow(app.window());
     }
 
     // ---- the native chrome (macOS): the traffic lights in the top row, applied BEFORE show() -----

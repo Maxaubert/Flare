@@ -1355,7 +1355,15 @@ mod tests {
         sink(r.frame(3));
         f.sync();
         // Only now: Direct3D 12 has one device per adapter in a process, so an earlier second one would be lost as well.
-        let b = crate::backend::build_prepared_on(plan, false).expect("a new device");
+        let b = match crate::backend::build_prepared_on(plan, false) {
+            Ok(b) => b,
+            // Windows' CPU adapter gives a process no second device after a removal (seen on 2026-12-23).
+            Err(e) if a.adapter.get_info().device_type == wgpu::DeviceType::Cpu => {
+                eprintln!("skipping the second half: {e}");
+                return;
+            }
+            Err(e) => panic!("a new device: {e}"),
+        };
         f.detach_gpu();
         f.attach_gpu(&b.device, &b.queue);
         f.sync();

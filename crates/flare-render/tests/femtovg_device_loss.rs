@@ -1,7 +1,8 @@
 //! Regression rule 1824: a GPU device that Windows takes away inside a frame does not end Flare. femtovg 0.27.0 makes
 //! its viewport buffer with `create_buffer_init`, which panics on a dead device where no error handler can stop it.
 //! Flare's patched copy (`third_party/femtovg`, change 3) writes the buffer by hand. Against the upstream crate this
-//! test panics. Windows only: Metal has no call to remove a device.
+//! test panics. Windows only: Metal has no call to remove a device. Direct3D 12 shares one device per adapter in a
+//! process, so this needs a process of its own: one test in this file, and nextest.
 #![cfg(windows)]
 
 use std::sync::Arc;

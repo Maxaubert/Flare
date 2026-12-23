@@ -9778,6 +9778,9 @@ healthy device still panics. What must not be forgotten:
     - Slint gives every window the FIRST device, for good. The dictation widget made after a loss is not shown until it
       has the device in use, since Slint draws inside `show()`.
     - Direct3D 12 has one device per adapter in a process: a second one made before a loss is lost too.
+    - Windows' CPU adapter gives a process no second device after a removal. If that one is lost, Flare keeps trying and
+      the picture stands still until a real GPU is there; the shells run on.
+    - The new surface is asked for with alpha, as Slint makes the first one on Windows, for the main window too.
     - Slint has no public call for this. `renderer_of` casts, so `i-slint-core` and `i-slint-renderer-femtovg` stay at
       Slint's exact version, and the cast is read again at every Slint update.
     - femtovg wrote its viewport buffer with `create_buffer_init`, which panics in a frame that loses the device
@@ -9786,5 +9789,5 @@ Held by `gpu_recovery::tests`, `a_lost_gpu_device_leaves_the_last_frame_to_be_dr
 (`device_region.rs`), `crates/flare-render/tests/femtovg_device_loss.rs` and the e2e scenarios `gpuLoss`,
 `gpuLossWidget` and `gpuLossDevice`, which remove the app's own device with `ID3D12Device5::RemoveDevice` (they ended
 with 0xC0000409 before the fix). Not held: a real driver install, where the adapter changes too, another GPU maker, a
-Mac (Metal has no such removal, and nothing changed there), and a loss while the first window is being made. Source:
-issue #380.
+Mac (Metal has no such removal, and nothing changed there), and a loss while the first window is being made. Not covered
+at all: a start without the prewarmed device (Slint then makes its own, and Flare has none to watch). Source: issue #380.

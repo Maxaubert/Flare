@@ -48,6 +48,11 @@ const QUIET: Duration = Duration::from_secs(10);
 const REAL_GPU_FIRST: Duration = Duration::from_secs(5);
 const REAL_GPU_MAX: Duration = Duration::from_secs(60);
 
+/// What Slint 1.18.1 makes every window's surface with on Windows (`window_attributes` in its winit backend starts from
+/// `with_transparent(true)`, and only a menu bar changes that). The new surface must be the same kind, so it keeps the
+/// alpha mode the first one had.
+const TRANSPARENT: bool = true;
+
 /// The newest generation that is known to be lost. Any thread writes it; an old device's late word changes nothing.
 static LOST: AtomicU64 = AtomicU64::new(0);
 /// The generation in use, for the threads.
@@ -85,8 +90,6 @@ impl Drop for Current {
 struct Fitted {
     adapter: Weak<dyn WindowAdapter>,
     generation: u64,
-    /// Made with a transparent surface (the dictation widget).
-    transparent: bool,
 }
 
 struct State {
@@ -279,7 +282,7 @@ pub fn adopt(gpu: &Prepared, plan: AlphaPlan) {
 
 /// Follows a window that was just made. Call it only when `set_rendering_notifier` said Ok on that window: that is the
 /// proof that Slint draws it with femtovg on wgpu ([`renderer_of`]). The window's event filter must ask [`hold_frame`].
-pub fn follow(window: &slint::Window, transparent: bool) {
+pub fn follow(window: &slint::Window) {
     let adapter = WindowInner::from_pub(window).window_adapter();
     STATE.with(|s| {
         if let Some(s) = s.borrow_mut().as_mut() {
@@ -287,7 +290,6 @@ pub fn follow(window: &slint::Window, transparent: bool) {
             s.windows.push(Fitted {
                 adapter: Rc::downgrade(&adapter),
                 generation: FIRST,
-                transparent,
             });
         }
     });
@@ -497,16 +499,16 @@ fn fit_all() {
             .windows
             .iter()
             .filter(|f| f.generation != now)
-            .filter_map(|f| Some((f.adapter.upgrade()?, f.transparent)))
+            .filter_map(|f| f.adapter.upgrade())
             // A window with no OS window yet has no surface to replace: `ready` sees to it.
-            .filter(|(a, _)| a.window().has_winit_window())
+            .filter(|a| a.window().has_winit_window())
             .collect();
         Some((s.current.gpu.clone(), now, old))
     });
     let Some((gpu, now, old)) = todo else { return };
     // No borrow is held here: the swap runs the window's rendering notifier.
-    for (adapter, transparent) in old {
-        match fit(&adapter, &gpu, transparent) {
+    for adapter in old {
+        match fit(&adapter, &gpu) {
             Ok(()) => STATE.with(|s| {
                 if let Some(s) = s.borrow_mut().as_mut()
                     && let Some(f) = s.windows.iter_mut().find(|f| same(&f.adapter, &adapter))
@@ -546,7 +548,7 @@ unsafe fn renderer_of(adapter: &Rc<dyn WindowAdapter>) -> Option<&FemtoVGRendere
 
 /// Puts `gpu` under one window: Slint lets go of everything made on the old device (its notifier gets
 /// `RenderingTeardown`), then makes a new surface for the same OS window.
-fn fit(adapter: &Rc<dyn WindowAdapter>, gpu: &Prepared, transparent: bool) -> Result<(), String> {
+fn fit(adapter: &Rc<dyn WindowAdapter>, gpu: &Prepared) -> Result<(), String> {
     let window = adapter.window();
     // SAFETY: only followed windows come here.
     let renderer = unsafe { renderer_of(adapter) }.ok_or("the window is not drawn by femtovg")?;
@@ -573,7 +575,7 @@ fn fit(adapter: &Rc<dyn WindowAdapter>, gpu: &Prepared, transparent: bool) -> Re
                 device,
                 queue,
             })),
-            transparent,
+            TRANSPARENT,
         )
         .map_err(|e| e.to_string())?;
     // Straight from the OS window: Slint still waits for the frame that was held back, so its own request does nothing.
