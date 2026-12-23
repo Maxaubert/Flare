@@ -3730,8 +3730,11 @@ check the things you want to show". On the plain mockup: "ok yes this is good bu
   every 3 minutes and about 20 s after a push is seen. Flare never holds the token; `gh` does. Pull requests from forks
   are skipped; open beats merged beats closed. A failure doubles the wait up to 30 minutes; `gh` missing or logged out
   waits 30 minutes and shows no pull request marks, with no error on screen. Every program runs with no window, below
-  normal priority, stdin closed, `GH_PROMPT_DISABLED=1`, and is killed with everything it started (a kill-on-close job)
-  if it hangs (20 s for git, 30 s for gh). When one repo of many is not found, `gh` exits 1 with the answer on stdout;
+  normal priority, stdin closed, `GH_PROMPT_DISABLED=1`, and is killed with everything it started (a kill-on-close job;
+  on a Mac its own process group at nice 10) if it hangs (20 s for git, 30 s for gh). On a Mac, `git` and `gh` are found
+  through the login shell's PATH and Homebrew even when Flare starts from the Dock, Apple's `/usr/bin/git` runs only
+  when the Command Line Tools are installed (never the install dialog), and folders on network volumes show nothing
+  (rules 1911 to 1915). When one repo of many is not found, `gh` exits 1 with the answer on stdout;
   the rest of that answer is still used.
 - **Tests.** `git_marks.rs` (porcelain v2: counts, no upstream, a gone upstream, detached, not a repo; the marks per
   state and tick; the drop order; GitHub remotes; the query's variables; the answer from
