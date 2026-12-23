@@ -9819,19 +9819,20 @@ as it was, also with the live switch off. Held by `the_auto_switch_row_is_greyed
 login keychain's generic-password items (`live_switch_macos.rs`, Security framework, no secret in argv, a file or a
 log). `make_live` and the watch park, write, read back byte for byte and roll back through the slot; identities stay in
 the `.claude.json` files. Held by `a_switch_moves_the_logins_through_the_slot_and_writes_no_login_file`,
-`a_failed_identity_write_rolls_the_slots_login_back` (`live_switch_tests.rs`), and on a Mac against scratch items
+`a_failed_identity_write_rolls_the_slots_login_back`, `a_live_write_that_reads_back_wrong_puts_the_old_login_back`
+(`live_switch_tests.rs`), and on a Mac against scratch items
 `a_switch_moves_the_logins_through_the_keychain`, `a_failed_switch_puts_the_live_items_login_back`
 (`live_switch_macos_tests.rs`). Not checked: real Claude items (unmeasured, the spec's "macOS" section).
 
-1932. **The live keychain item is only ever changed, never made; a parked folder's item is named as Claude Code names
-it; a test never touches a real item.** Live: service "Claude Code-credentials", account `$USER`; none there, no
-switch, nothing changed (an item Flare made would trust Flare alone). Parked: "Claude Code-credentials-" and the first 8
-hex of the SHA-256 of the folder's path, made when missing. A test build panics before any call on a service that
-starts with "Claude Code-credentials"; tests use "Flare test <random>" items they delete, with keychain dialogs off.
-Held by `a_live_slot_that_is_never_made_refuses_a_switch_with_nobody_live`, `with_no_live_item_a_switch_fails_and_makes_none`,
-`an_item_round_trips_and_the_live_one_is_never_made`, `a_parked_folders_item_is_named_as_claude_code_names_it`,
-`a_test_can_never_touch_the_real_item`. Not checked: that Claude Code's sign-in under an account folder writes the
-same suffix, and the keychain's "allow" dialog on a real item.
+1932. **The live keychain item is only ever changed, never made or deleted; a parked folder's item is named as Claude
+Code names it; a test never touches a real item.** Live: service "Claude Code-credentials", account `$USER`; none there,
+no switch, nothing changed (an item Flare made would trust Flare alone); a roll back never deletes it. Parked: "Claude
+Code-credentials-" and the first 8 hex of the SHA-256 of the folder's path, made when missing. A test build panics
+before any call on a service that starts with "Claude Code-credentials"; tests use "Flare test <random>" items they
+delete, with keychain dialogs off. Held by `a_live_slot_that_is_never_made_refuses_a_switch_with_nobody_live`,
+`with_no_live_item_a_switch_fails_and_makes_none`, `an_item_round_trips_and_the_live_one_is_never_made`,
+`a_parked_folders_item_is_named_as_claude_code_names_it`, `a_test_can_never_touch_the_real_item`. Not checked: that
+Claude Code's sign-in under an account folder writes the same suffix, and the keychain's "allow" dialog on a real item.
 
 1933. **The watch reads a keychain login's bytes only when its stamp may have moved.** A slot's stamp is its
 modification date in whole seconds, read from attributes (no secret); a file has none and is hashed at every look, as

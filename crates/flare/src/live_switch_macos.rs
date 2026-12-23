@@ -177,9 +177,13 @@ impl Item {
         }
     }
 
-    /// Deletes the item; none there is fine.
+    /// Deletes the item; none there is fine. The live item ([`Item::create`] false) is never deleted (rule 1932): it is
+    /// Claude Code's own, and a switch that found none wrote none, so a roll back has nothing to take away.
     pub fn remove(&self) -> std::io::Result<()> {
         self.guard();
+        if !self.create {
+            return Ok(());
+        }
         // sync-ok: the accounts worker
         match self.query().delete() {
             Ok(()) => Ok(()),

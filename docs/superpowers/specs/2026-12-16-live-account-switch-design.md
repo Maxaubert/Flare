@@ -203,7 +203,10 @@ Branch `feat/live-account-switch` on top of `feat/account-ui-choices` (#412), wo
 2. **Keychain prompts.** Claude Code makes its items with `/usr/bin/security`, so their access list trusts that tool,
    not Flare. The first read or write of each item by Flare may show macOS's "Flare wants to use ... in your keychain"
    dialog (Always Allow ends it for that item). Check on the first switch; until then a declined prompt fails the
-   switch with "Couldn't switch" and nothing changed.
+   switch with "Couldn't switch" and nothing changed. The other way round too: an item Flare makes (the parked
+   default's) trusts Flare alone, so the quick view's `security find-generic-password` read of it (batch 3) or a
+   Claude run under that folder may ask once. The watch reads the live item's bytes in the background after each
+   token refresh, so such a dialog can also come up unasked; check whether it does after Always Allow.
 3. **The parked item's name.** The suffix (SHA-256 of the folder's path) is what batch 3 confirmed for reading; a
    sign-in under an extra account's folder must land in the same item Flare parks to.
 

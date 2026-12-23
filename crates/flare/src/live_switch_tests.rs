@@ -500,6 +500,8 @@ struct MemoryInner {
     clock: i64,
     /// How often a login's bytes were read.
     reads: usize,
+    /// The next write to this key stores other bytes than it was given (a write the read back catches).
+    garble: Option<String>,
 }
 
 impl Memory {
@@ -565,10 +567,19 @@ impl MemorySlot {
             return Err(std::io::Error::other("never made"));
         }
         let at = i.clock;
-        i.items.insert(self.key.clone(), (b.to_vec(), at));
+        let mut b = b.to_vec();
+        if i.garble.as_deref() == Some(&self.key[..]) {
+            i.garble = None;
+            b.push(b'!');
+        }
+        i.items.insert(self.key.clone(), (b, at));
         Ok(())
     }
     pub fn remove(&self) -> std::io::Result<()> {
+        // As the keychain's: a live login that is never made is never deleted either (rule 1932).
+        if !self.create {
+            return Ok(());
+        }
         self.m.inner.lock().unwrap().items.remove(&self.key);
         Ok(())
     }
@@ -648,6 +659,23 @@ fn a_failed_identity_write_rolls_the_slots_login_back() {
     fs::write(&w.live.state, b"[1,2,3]").unwrap();
     assert_eq!(make_live(&w.live, Some(&def), &b), Err(Fail::Write));
     assert_eq!(m.get("live").as_deref(), Some(A), "the login put back");
+}
+
+/// Rule 1931: a live write whose read back differs puts the old login back byte for byte, and the switch fails.
+#[test]
+fn a_live_write_that_reads_back_wrong_puts_the_old_login_back() {
+    let (w, m) = memory_world(false);
+    let def = parked_dir(&w.profile, "default");
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    m.inner.lock().unwrap().garble = Some("live".into());
+    assert_eq!(make_live(&w.live, Some(&def), &b), Err(Fail::Write));
+    assert_eq!(m.get("live").as_deref(), Some(A), "the old login back");
+    assert_eq!(
+        m.get(&def.to_string_lossy()).as_deref(),
+        Some(A),
+        "and parked under its owner first"
+    );
+    assert_eq!(state(&w.live.state)["oauthAccount"], ident("a@example.com"));
 }
 
 /// Rule 1933: the watch looks at a slot's stamp first; its bytes are read only when the stamp moved, or when it

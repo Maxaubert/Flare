@@ -1758,7 +1758,9 @@ impl AccountsIo for RealIo {
         if ai == "claude"
             && crate::live_switch::read_live_id(&self.profile).is_some_and(|l| l != DEFAULT_ID)
         {
-            let home = self.home.as_deref().ok_or("Couldn't delete its login.")?;
+            // A parked login's place needs no home (the parked folder's file, or its keychain item): without one the
+            // parked login is still deleted, as before the keychain slot.
+            let home = self.home.as_deref().unwrap_or(Path::new(""));
             return crate::live_switch::Live::of_this_system(home)
                 .parked(&crate::live_switch::parked_dir(&self.profile, DEFAULT_ID))
                 .remove()

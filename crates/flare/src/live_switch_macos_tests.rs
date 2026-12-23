@@ -2,6 +2,7 @@
 //! deleted by each test, never Claude Code's own item. The keychain's dialogs are switched off for the test, so a
 //! call that would ask fails instead.
 
+#[cfg(test)]
 use super::*;
 use crate::live_switch::{
     CREDS, Done, Fail, Live, LiveSlot, STATE, Watch, Watched, make_live, parked_dir,
@@ -52,12 +53,27 @@ impl Scratch {
         maker.write(bytes).unwrap();
         self.track(self.items.live())
     }
+
+    /// Takes the live item away (as signing out of Claude Code would).
+    fn drop_live(&self) {
+        Item {
+            create: true,
+            ..self.items.live()
+        }
+        .remove()
+        .unwrap();
+    }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         for i in self.made.lock().unwrap().iter() {
-            let _ = i.remove();
+            // A maker: the live item is never deleted through its own handle.
+            let _ = Item {
+                create: true,
+                ..i.clone()
+            }
+            .remove();
         }
     }
 }
@@ -85,7 +101,7 @@ fn a_test_can_never_touch_the_real_item() {
     let _ = Items::real().unwrap().live().read();
 }
 
-/// Rule 1932: an item is read and written byte for byte; the live one is only ever changed, never made.
+/// Rule 1932: an item is read and written byte for byte; the live one is only ever changed, never made or deleted.
 #[test]
 fn an_item_round_trips_and_the_live_one_is_never_made() {
     let s = Scratch::new();
@@ -112,6 +128,12 @@ fn an_item_round_trips_and_the_live_one_is_never_made() {
         "a parked item is made"
     );
     live.remove().unwrap();
+    assert_eq!(
+        live.read().unwrap().as_deref(),
+        Some(B),
+        "the live item is never deleted"
+    );
+    s.drop_live();
     assert_eq!(live.read().unwrap(), None);
     live.remove().unwrap();
 }
@@ -201,7 +223,7 @@ fn a_failed_switch_puts_the_live_items_login_back() {
 fn with_no_live_item_a_switch_fails_and_makes_none() {
     let s = Scratch::new();
     let w = world(&s);
-    s.items.live().remove().unwrap();
+    s.drop_live();
     let b = parked_dir(&w.profile, "3fa9c2d1");
     assert_eq!(make_live(&w.live, None, &b), Err(Fail::Write));
     assert_eq!(s.items.live().read().unwrap(), None);
