@@ -409,8 +409,7 @@ fn restart_on_software(argv: &[String], args: &config::Args) {
         return;
     };
     let args = software_args(argv, args);
-    let home = std::env::var("USERPROFILE").unwrap_or_default();
-    appctl::staged_glue::spawn_exe()(&exe, &args, &home);
+    appctl::staged_glue::spawn_exe()(&exe, &args, app_facts::home());
 }
 
 /// The arguments of [`restart_on_software`]. The last `--renderer` wins, and folders are not repeated: their tabs come back.
@@ -603,5 +602,22 @@ mod fatal_tests {
         assert!(!fatal_dialog_shows(true, true, true, false));
         assert!(fatal_dialog_shows(true, true, false, false));
         assert!(!fatal_dialog_shows(false, false, false, false));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod software_restart_tests {
+    use crate::config::{RendererChoice, parse_args};
+
+    #[test]
+    fn the_start_after_a_gpu_that_shows_nothing_is_the_same_one_in_software() {
+        let argv: Vec<String> = ["--renderer", "gpu", "--e2e", "--start-hidden", "C:\\a"]
+            .map(String::from)
+            .to_vec();
+        let args = parse_args(&argv, None).unwrap();
+        let again = parse_args(&super::software_args(&argv, &args), Some("gpu")).unwrap();
+        assert_eq!(again.renderer, RendererChoice::Software);
+        assert!(again.e2e && again.start_hidden && again.positional.is_empty());
+        assert_eq!(again.after_pid, Some(std::process::id()));
     }
 }
