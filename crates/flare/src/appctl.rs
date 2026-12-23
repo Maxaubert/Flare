@@ -11270,6 +11270,9 @@ two",
         let line = |i: usize| (f.row(i).line_kind, f.row(i).line.to_string());
         let path = (0, String::new());
         assert_eq!(line(0), path, "not read yet");
+        // Read before the branch comes: how a path splits into a folder differs between Windows and the Mac.
+        let labels = || (f.row(0).tip.to_string(), f.row(0).folder.to_string());
+        let before = labels();
         assert_eq!(
             f.ctl.borrow().git_asked(),
             Some(false),
@@ -11279,11 +11282,7 @@ two",
         assert_eq!(line(0), (1, "feat/x".to_string()));
         let r = f.row(0);
         assert_eq!((r.git_push.as_str(), r.git_pr.as_str()), ("", ""));
-        assert_eq!(
-            (r.tip.as_str(), r.folder.as_str()),
-            ("C:\\a", "C:"),
-            "the tooltip and the folder stay"
-        );
+        assert_eq!(labels(), before, "the tooltip and the folder stay");
         assert_eq!(line(1), path, "a detached HEAD");
         assert_eq!(line(2), path, "no repo");
         // Git info on as well: the marks come, and GitHub is asked for them.
