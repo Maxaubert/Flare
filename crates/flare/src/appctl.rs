@@ -6889,13 +6889,15 @@ impl AppCtl {
         let events = self.deps.host.drain_events();
         // Only tabs behind the front one printed: nothing on screen changed from it, so no whole-window frame (each
         // one cost a full redraw, up to the batch rate per streaming tab). A hidden session's output may be shown in
-        // its opener's panel, and a wake with no events keeps the old redraw.
+        // its opener's panel, and a wake with no events keeps the old redraw. A front grid changed with no event of
+        // its own (a synchronized update's release, a cleared selection) whose wake merged with this one is drawn.
         let front = self.front_id();
         let background_only = !events.is_empty()
             && events.iter().all(|e| {
                 matches!(e, HostEvent::Output { id }
                     if front.as_deref() != Some(id.as_str()) && !self.model.is_hidden(id))
-            });
+            })
+            && !self.front_handle().is_some_and(|h| h.is_dirty());
         let mut changed = false;
         let mut terminal_news = false;
         self.sync_hub();

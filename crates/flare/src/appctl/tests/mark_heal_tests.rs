@@ -240,13 +240,8 @@ fn a_covered_window_draws_no_mark_frames_and_moves_again_when_shown() {
 /// (docs/perf/2026-12-23-app-idle.md).
 #[test]
 fn output_behind_the_front_tab_asks_for_no_window_frame() {
-    let f = fx();
-    f.open_tabs(&["C:\\a", "C:\\b"]);
-    // What opening the tabs reported (their folders, titles) is drained first.
-    for _ in 0..20 {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        f.pump();
-    }
+    // What opening the tabs reported (their folders, titles) is drained first, and the front grid is drawn.
+    let f = two_tabs_drawn();
     let wakes = |cwd: &str| {
         let before = f.ctl.borrow().wake_redraws();
         for i in 0..40 {
@@ -264,4 +259,43 @@ fn output_behind_the_front_tab_asks_for_no_window_frame() {
         "the tab behind printed: nothing on screen changed"
     );
     assert!(front > 0, "the front tab printed: its grid is drawn");
+}
+
+/// Two tabs (the second in front) with what opening them reported drained, and the front grid drawn.
+fn two_tabs_drawn() -> Fx {
+    let f = fx();
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        f.pump();
+    }
+    if let Some(h) = f.ctl.borrow().front_handle() {
+        h.snapshot();
+    }
+    f
+}
+
+/// Folds every queued shell wake into one, as the window's wake gate does when several land before it runs.
+fn merge_wakes(f: &Fx) {
+    let mut q = f.q.lock().unwrap();
+    q.retain(|m| !matches!(m, UiMsg::HostWake));
+    q.push_back(UiMsg::HostWake);
+}
+
+/// The front grid changed with no output event of its own (a synchronized update's release, a selection cleared)
+/// and its wake merged with a background tab's output: the window still draws it.
+#[test]
+fn a_front_grid_change_merged_with_background_output_is_drawn() {
+    let f = two_tabs_drawn();
+    let before = f.ctl.borrow().wake_redraws();
+    let front = f.ctl.borrow().front_handle().expect("a front shell");
+    front.with_emu(|_| ());
+    f.say("C:\\a", "line\r\n");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    merge_wakes(&f);
+    f.pump();
+    assert!(
+        f.ctl.borrow().wake_redraws() > before,
+        "the front grid changed: its frame is asked for"
+    );
 }
