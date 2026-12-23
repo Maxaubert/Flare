@@ -17,10 +17,13 @@
 //! relies on the caller or on ChatGPT having asked anyone.
 
 pub mod link;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod mcp;
 pub mod relay;
 
-/// The local pipe's tag: `\\.\pipe\flare-session-bridge-<hash of the user>`.
+/// The local pipe's tag: `\\.\pipe\flare-session-bridge-<hash of the user>`; on macOS the socket
+/// `<per-user temp folder>/flare-ctl/local-<hash of the user>-<hash of the tag>.sock`.
 pub const PIPE_TAG: &str = "session-bridge";
 /// What every tool says while the helper is not running.
 pub const OFF: &str = "The Flare session bridge is off. Max turns it on in Flare: Settings, Plugins, Session bridge. Nothing was done.";

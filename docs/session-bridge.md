@@ -52,15 +52,20 @@ Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Fl
   `%APPDATA%\Flare\plugins-logs\session-bridge.actions.log` (time, tab, title, the whole message, or for an answer the
   key, its label, the digest and the box's rows), written before the key: no line, no key. Every refusal is in
   `session-bridge.refused.log`. The two roll apart (4 MB and 256 KB, then `.log.1`), so refused calls cannot push a
-  real action out. The helper's own notes are in `%APPDATA%\Flare\plugins-logs\session-bridge.log`.
+  real action out. The helper's own notes are in `%APPDATA%\Flare\plugins-logs\session-bridge.log` (on a Mac
+  `~/Library/Application Support/Flare/plugins-logs/`).
 - **Not for programs inside Flare (defence in depth, not a boundary).** Flare's control channel never gives these powers
   to the agent (rule S3); only a plugin that holds `input`, `tabs` and `sessions` gets them. The helper's pipe is
   owner-only, so any program that runs as you could reach it. The helper therefore refuses a client that runs under
   Flare (an agent in a tab, or anything it starts), and fails closed: a client that has ended, cannot be read, or whose
   parent has ended and that started after Flare (how a program would hide that a tab started it) is refused unless its
-  chain ends at Windows' shell (`explorer.exe`). A program you run outside Flare can still use it while the plugin is
-  on: that is the tunnel's way in. **This is not a boundary.** A program in a tab can still ask Windows to start a
-  program for it (a scheduled task, WMI, the shell), and that program is not under Flare. A real boundary needs a
+  chain ends at Windows' shell (`explorer.exe`). On a Mac (rule 1952) launchd adopts every orphan, so a parent of
+  launchd counts as ended: an orphan made after Flare is refused unless it is an app in `/Applications` or
+  `/System/Applications` (a terminal) or a process of another user (`sshd`); the walk reads every start, root's
+  `login` included. A program you run outside Flare can still use it while the plugin is on: that is the tunnel's way
+  in. **This is not a boundary.** A program in a tab can still ask Windows to start a
+  program for it (a scheduled task, WMI, the shell; on a Mac `open -a`, `osascript`, a launchd job), and that program
+  is not under Flare. A real boundary needs a
   secret the agent cannot read, or a confirmation in Flare for each action: that is Max's decision (open).
 
 ## How it fits together
@@ -71,7 +76,8 @@ ChatGPT dot -> OpenAI -> tunnel-client (on the PC) -> flare-session-bridge.exe -
             -> Flare's control channel: tabs.list, session.read, tabs.answer, tabs.send
 ```
 
-The plugin token stays in memory in the helper. It is never written to disk and never crosses the local pipe.
+On a Mac the pipe is a Unix socket, `<per-user temp folder>/flare-ctl/local-<hash>-<hash>.sock` (0600, in the 0700
+folder Flare's channel uses; rule 1951), and the program has no `.exe`. The plugin token stays in memory in the helper. It is never written to disk and never crosses the local pipe.
 
 ## Set it up
 
@@ -95,6 +101,11 @@ The plugin token stays in memory in the helper. It is never written to disk and 
    scheduled task, or a Windows Terminal window): one started from a Flare tab runs under Flare, and the helper refuses it.
 5. **Turn it on.** Settings, Plugins, Session bridge. Flare shows what it asks for (Tabs, Sessions, Input, Run its own
    program). Turning it on is your approval. Turn it off to stop the bridge at once.
+On a Mac: `sh crates/flare-session-bridge/pack.sh` builds the folder and zip (its `plugin.json` is
+`plugin/plugin.macos.json`, with `helpers.macos`; rule 1953). Install it the same way, copy `flare-session-bridge` out
+of the plugin folder for the tunnel, and start the tunnel from a Terminal, iTerm or ssh window (or before Flare starts).
+A tunnel run in a tmux server or launchd agent started after Flare is refused, as an orphan made after Flare.
+
 6. **In ChatGPT**, refresh the "Flare-Bridge" plugin's tools so it sees the five new ones.
 
 Suggested dot instruction: "Check my Claude sessions in Flare. Answer a permission prompt with allow_once only when the
@@ -199,10 +210,11 @@ command is clearly safe and read-only; otherwise deny or tell me. Never send a m
 ## Files
 
 - `crates/flare-session-bridge/`: the program (`src/mcp.rs` the MCP side, `src/relay.rs` the five tools, `src/link.rs`
-  the pipe and the link to Flare), the plugin manifest (`plugin/plugin.json`) and `pack.ps1`.
+  the pipe and the link to Flare, `src/macos.rs` the Mac process facts), the plugin manifests (`plugin/plugin.json`,
+  `plugin/plugin.macos.json`), `pack.ps1` and `pack.sh`. The Mac socket: `crates/flare-ctl/src/uds.rs`.
 - Flare's side: `tabs.answer` and `tabs.send` (`docs/surfaces/protocol.md`), `crates/flare/src/plugin_answer.rs`,
   `crates/flare/src/appctl/answer_glue.rs`, `crates/flare-agent/src/live_prompt.rs`, and for forms
   `crates/flare-agent/src/form_widget.rs` (the page reader, the key plans and the step check), and
   `crates/flare-agent/src/question_widget.rs` (the tab row and review of both layouts).
 - `tools/question-probe/`: measures Claude Code's form screens and drives a real claude end to end (README there).
-- Regression rules 1444 to 1452, 1500 to 1511 and 1683 (`docs/regression-rules.md`).
+- Regression rules 1444 to 1452, 1500 to 1511, 1683 and 1951 to 1953 (`docs/regression-rules.md`).
