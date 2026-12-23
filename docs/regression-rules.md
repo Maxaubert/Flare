@@ -9837,8 +9837,10 @@ Claude Code's sign-in under an account folder writes the same suffix, and the ke
 1933. **The watch reads a keychain login's bytes only when its stamp may have moved.** A slot's stamp is its
 modification date in whole seconds, read from attributes (no secret); a file has none and is hashed at every look, as
 before. The bytes are skipped only when the stamp is the one seen and lies a whole second before that look, so a write
-in the same second is never missed. Rule 1665's park-and-restore then runs as on Windows. Held by
-`the_watch_reads_a_slots_bytes_only_when_its_stamp_moved` and, on a Mac,
+in the same second is never missed. A read that fails (the person denied or cancelled the keychain's access dialog)
+still notes the stamp, so the bytes are not read again, and the dialog not raised again, until the stamp moves. Rule
+1665's park-and-restore then runs as on Windows. Held by `the_watch_reads_a_slots_bytes_only_when_its_stamp_moved`,
+`a_denied_read_is_not_retried_until_the_stamp_moves` and, on a Mac,
 `a_wrong_accounts_refresh_in_the_live_item_is_parked_and_put_right`.
 
 1934. **The live switch runs on macOS.** `live_switch::supported()` is true on Windows, and on a Mac with a user name;

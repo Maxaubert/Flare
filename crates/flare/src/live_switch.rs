@@ -560,11 +560,19 @@ impl Watch {
         // A keychain item is looked at by its stamp first: its bytes are read only when it may have changed.
         let at = now_s();
         let stamp = slot.stamp();
-        if self.last.is_some() && unchanged(self.stamp, stamp) {
+        // A stamp is noted only after its bytes were read, or their read failed.
+        if unchanged(self.stamp, stamp) {
             return Watched::Same;
         }
-        let Ok(Some(now)) = slot.read() else {
-            return Watched::Same;
+        let now = match slot.read() {
+            Ok(Some(now)) => now,
+            Ok(None) => return Watched::Same,
+            // A read that failed (the person denied the keychain's access dialog) is not tried again until the stamp
+            // moves: the dialog never comes back at every tick.
+            Err(_) => {
+                self.note(stamp, at);
+                return Watched::Same;
+            }
         };
         self.note(stamp, at);
         let h = sha_hex(&now);

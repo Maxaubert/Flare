@@ -502,6 +502,8 @@ struct MemoryInner {
     reads: usize,
     /// The next write to this key stores other bytes than it was given (a write the read back catches).
     garble: Option<String>,
+    /// Reads of this key fail, as a keychain read the person denied.
+    deny: Option<String>,
 }
 
 impl Memory {
@@ -559,6 +561,9 @@ impl MemorySlot {
     pub fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
         let mut i = self.m.inner.lock().unwrap();
         i.reads += 1;
+        if i.deny.as_deref() == Some(&self.key[..]) {
+            return Err(std::io::Error::other("denied"));
+        }
         Ok(i.items.get(&self.key).map(|x| x.0.clone()))
     }
     pub fn write(&self, b: &[u8]) -> std::io::Result<()> {
@@ -713,6 +718,62 @@ fn the_watch_reads_a_slots_bytes_only_when_its_stamp_moved() {
     );
     assert_eq!(m.get("live").as_deref(), Some(B), "B live again");
     assert_eq!(m.get(&def.to_string_lossy()).as_deref(), Some(A2));
+}
+
+/// Rule 1933: a live login whose read failed (the person denied the keychain's access dialog) is not read again until
+/// its stamp moves: no dialog at every tick.
+#[test]
+fn a_denied_read_is_not_retried_until_the_stamp_moves() {
+    let (w, m) = memory_world(false);
+    let def = parked_dir(&w.profile, "default");
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    make_live(&w.live, Some(&def), &b).unwrap();
+    let mut watch = Watch::default();
+    watch.seen(&w.live);
+    let parked_of = |e: &str| (e == "a@example.com").then(|| ("default".to_string(), def.clone()));
+    // A refresh moves the stamp; the person denies the read.
+    m.tick(10);
+    m.put("live", A2);
+    m.tick(10);
+    m.inner.lock().unwrap().deny = Some("live".into());
+    let before = m.reads();
+    assert_eq!(
+        watch.look(&w.live, &b, "b@example.com", &owner, &parked_of),
+        Watched::Same
+    );
+    assert_eq!(m.reads(), before + 1, "asked once");
+    for _ in 0..3 {
+        assert_eq!(
+            watch.look(&w.live, &b, "b@example.com", &owner, &parked_of),
+            Watched::Same
+        );
+    }
+    assert_eq!(
+        m.reads(),
+        before + 1,
+        "not asked again while the stamp stood"
+    );
+    // The stamp moves again: read once more, and now allowed.
+    m.inner.lock().unwrap().deny = None;
+    m.put("live", A2);
+    m.tick(10);
+    m.put("live", A2);
+    assert_eq!(
+        watch.look(&w.live, &b, "b@example.com", &owner, &parked_of),
+        Watched::Restored("default".into())
+    );
+    // A watch whose very first read is denied does not ask again either.
+    let mut fresh = Watch::default();
+    m.tick(10);
+    m.inner.lock().unwrap().deny = Some("live".into());
+    let before = m.reads();
+    for _ in 0..3 {
+        assert_eq!(
+            fresh.look(&w.live, &b, "b@example.com", &owner, &parked_of),
+            Watched::Same
+        );
+    }
+    assert_eq!(m.reads(), before + 1, "a first denied read is not retried");
 }
 
 /// Rule 1934: the live switch runs on a Mac (its live login is a keychain item), as on Windows.
