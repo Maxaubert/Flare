@@ -6,15 +6,14 @@
 //! per-line cache on every call.
 
 use crate::cells::{
-    BufferLike, LineExtent, LogicalLine, QuickKey, SCAN_WINDOW_ROWS, line_extent, logical_line_of,
+    BufferLike, LineExtent, LogicalLine, SCAN_WINDOW_ROWS, SigMap, line_extent, logical_line_of,
+    sig_hash,
 };
 use crate::file_marks::{MarkRows, find_marks_with};
 use crate::links::find_links_in;
 use crate::osc8::is_web_link;
 use crate::path_grammar::is_relative;
 use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkTarget {
@@ -69,19 +68,27 @@ pub struct LinkCtx<'a> {
 
 type Link = Option<(String, String)>;
 
-/// One scanned logical line, by its first row.
-struct Scanned {
-    /// The key of the built line (text, widths, joins, links).
-    key: u64,
-    /// The key of its raw rows (`fast_key`), when the buffer gives one.
-    fast: Option<u64>,
-    /// No text and no hyperlink: nothing to mark.
-    blank: bool,
-    marks: Vec<LinkMark>,
+/// Everything the marks of a built line are made of, kept whole and compared for equality (no hash: terminal
+/// output is untrusted, and a crafted collision must never let cached marks stand for other text). Only for a
+/// buffer whose rows give no `content_sig`.
+#[derive(PartialEq, Eq)]
+struct LineSig {
+    text: String,
+    last: usize,
+    cols: usize,
+    ink_key: u32,
+    widths: Vec<u8>,
+    joins: Vec<usize>,
+    links: Vec<Link>,
 }
 
 pub struct LinkScanner {
-    cache: HashMap<usize, Scanned>,
+    /// Marks by the exact signature of a line's raw rows (`raw_sig`), with rows counted from the line's first
+    /// row, so a line that only moved (the scrollback is full and every row shifts up) is not read again
+    /// (perf 2026-12-23). The map compares the whole signature on a hit, never a bare hash.
+    by_sig: SigMap<Vec<LinkMark>>,
+    /// For a buffer with no `content_sig`: the built line and its marks, by first row.
+    by_row: HashMap<usize, (LineSig, Vec<LinkMark>)>,
     hidden: bool,
     scanned: usize,
     /// A repaint was asked; the cache is dropped once, at the next scan (the frame).
@@ -89,6 +96,26 @@ pub struct LinkScanner {
     repaints: usize,
     /// The rows the file-mark reader read last scan.
     mark_rows: MarkRows,
+    /// Reused for each line's raw signature.
+    sig: Vec<u64>,
+}
+
+/// `marks` with every row moved by `from` rows to `to`.
+fn moved(marks: &[LinkMark], from: usize, to: usize) -> Vec<LinkMark> {
+    marks
+        .iter()
+        .map(|m| LinkMark {
+            target: m.target.clone(),
+            pieces: m
+                .pieces
+                .iter()
+                .map(|p| Piece {
+                    row: p.row - from + to,
+                    ..*p
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 impl Default for LinkScanner {
@@ -100,12 +127,14 @@ impl Default for LinkScanner {
 impl LinkScanner {
     pub fn new() -> Self {
         Self {
-            cache: HashMap::new(),
             hidden: false,
             scanned: 0,
             repaint_pending: false,
             repaints: 0,
             mark_rows: MarkRows::default(),
+            sig: Vec::new(),
+            by_sig: SigMap::default(),
+            by_row: HashMap::new(),
         }
     }
 
@@ -121,6 +150,11 @@ impl LinkScanner {
     /// next scan, once (core/renderer/lib/lookApply.ts, oncePerFrame).
     pub fn repaint(&mut self) {
         self.repaint_pending = true;
+    }
+
+    /// Whether links are hidden (`set_hidden`).
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
     }
 
     /// Cache drops actually done (a test reads it).
@@ -147,13 +181,15 @@ impl LinkScanner {
             return Vec::new();
         }
         if std::mem::take(&mut self.repaint_pending) {
-            self.cache.clear();
+            self.by_sig.clear();
+            self.by_row.clear();
             self.mark_rows = MarkRows::default();
             self.repaints += 1;
         }
         let last = last.min(b.len() - 1);
         let mut out = Vec::new();
-        let mut next: HashMap<usize, Scanned> = HashMap::with_capacity(self.cache.len());
+        let mut next_sig: SigMap<Vec<LinkMark>> = SigMap::with_capacity(self.by_sig.len());
+        let mut next_row: HashMap<usize, (LineSig, Vec<LinkMark>)> = HashMap::new();
         let mut y = first;
         let mut floor = 0;
         // Where the mark the last piece left for this one starts (it touched that piece's bottom edge).
@@ -164,59 +200,82 @@ impl LinkScanner {
             // A very long line is read in pieces of a window of rows, each from where the last ended.
             let ext = line_extent(b, cols, y, true, floor, SCAN_WINDOW_ROWS);
             let row_end = ext.last;
-            // Perf 2026-12-23: a line whose raw rows are unchanged is neither rebuilt nor keyed again.
-            let fast = fast_key(b, cols, &ext, ctx.ink_key);
-            let old = self.cache.remove(&ext.first);
-            let entry = match old {
-                Some(e) if fast.is_some() && e.fast == fast => e,
-                old => {
-                    let ll = logical_line_of(b, cols, &ext);
-                    let links = line_links(&ll, cols, ctx);
-                    let blank = ll.text_end == 0 && links.iter().all(Option::is_none);
-                    if blank {
-                        Scanned {
-                            key: 0,
-                            fast,
-                            blank,
-                            marks: Vec::new(),
-                        }
-                    } else {
-                        let key = line_key(&ll, cols, &links, ctx);
-                        let marks = match old {
-                            Some(e) if !e.blank && e.key == key => e.marks,
-                            _ => {
+            // Perf 2026-12-23: a line whose raw rows are unchanged (word for word) is not rebuilt, wherever
+            // it moved to.
+            let marks: Vec<LinkMark> = if raw_sig(b, cols, &ext, ctx.ink_key, &mut self.sig) {
+                let h = sig_hash(&self.sig);
+                if let Some(rel) = next_sig.get(h, &self.sig) {
+                    // The same line again on this screen.
+                    moved(rel, 0, ext.first)
+                } else {
+                    let (key, rel) = match self.by_sig.take(h, &self.sig) {
+                        Some(hit) => hit,
+                        None => {
+                            let ll = logical_line_of(b, cols, &ext);
+                            let links = line_links(&ll, cols, ctx);
+                            let rel = if ll.text_end == 0 && links.iter().all(Option::is_none) {
+                                Vec::new()
+                            } else {
                                 self.scanned += 1;
-                                scan_line(&ll, cols, &links)
-                            }
-                        };
-                        Scanned {
-                            key,
-                            fast,
-                            blank,
-                            marks,
+                                moved(&scan_line(&ll, cols, &links), ext.first, 0)
+                            };
+                            (self.sig.as_slice().into(), rel)
                         }
-                    }
+                    };
+                    let at = moved(&rel, 0, ext.first);
+                    next_sig.insert(h, key, rel);
+                    at
+                }
+            } else {
+                let ll = logical_line_of(b, cols, &ext);
+                let links = line_links(&ll, cols, ctx);
+                if ll.text_end == 0 && links.iter().all(Option::is_none) {
+                    Vec::new()
+                } else {
+                    let marks = match self.by_row.remove(&ext.first) {
+                        Some((l, marks))
+                            if l.text == ll.text
+                                && l.last == ll.last
+                                && l.cols == cols
+                                && l.ink_key == ctx.ink_key
+                                && l.widths == ll.widths
+                                && l.joins == ll.joins
+                                && l.links == links =>
+                        {
+                            marks
+                        }
+                        _ => {
+                            self.scanned += 1;
+                            scan_line(&ll, cols, &links)
+                        }
+                    };
+                    let LogicalLine {
+                        text,
+                        last,
+                        widths,
+                        joins,
+                        ..
+                    } = ll;
+                    let sig = LineSig {
+                        text,
+                        last,
+                        cols,
+                        ink_key: ctx.ink_key,
+                        widths,
+                        joins,
+                        links,
+                    };
+                    next_row.insert(ext.first, (sig, marks.clone()));
+                    marks
                 }
             };
-            if entry.blank {
+            if marks.is_empty() {
                 carry = None;
             } else {
-                let marks = &entry.marks;
                 // A piece cut from a longer line: a mark touching the cut edge is only half a link, left to
                 // the piece that has its other half; a mark wholly in the overlap was the last piece's.
                 // A mark the last piece dropped at ITS bottom edge is this piece's, even wholly above `y`.
                 let owed = carry;
-                out.extend(
-                    marks
-                        .iter()
-                        .filter(|m| !(ext.cut_top && touches_top(m, &ext)))
-                        .filter(|m| !(ext.cut_bottom && touches_bottom(m, &ext, cols)))
-                        .filter(|m| {
-                            m.pieces.iter().any(|p| p.row >= y)
-                                || owed.is_some_and(|c| (m.pieces[0].row, m.pieces[0].col) >= c)
-                        })
-                        .cloned(),
-                );
                 // The start of the first mark this piece leaves for the next (touching its bottom edge).
                 carry = if ext.cut_bottom {
                     marks
@@ -227,10 +286,16 @@ impl LinkScanner {
                 } else {
                     None
                 };
-            }
-            // A blank line is kept only when its raw key can say it is still blank.
-            if !entry.blank || entry.fast.is_some() {
-                next.insert(ext.first, entry);
+                out.extend(
+                    marks
+                        .into_iter()
+                        .filter(|m| !(ext.cut_top && touches_top(m, &ext)))
+                        .filter(|m| !(ext.cut_bottom && touches_bottom(m, &ext, cols)))
+                        .filter(|m| {
+                            m.pieces.iter().any(|p| p.row >= y)
+                                || owed.is_some_and(|c| (m.pieces[0].row, m.pieces[0].col) >= c)
+                        }),
+                );
             }
             y = row_end + 1;
             // A line cut at the window's bottom goes on in the next piece, which starts a few rows back
@@ -247,7 +312,8 @@ impl LinkScanner {
                 y
             };
         }
-        self.cache = next;
+        self.by_sig = next_sig;
+        self.by_row = next_row;
         let files = file_links(b, cols, first, last, ctx.cwd, &mut self.mark_rows);
         if !files.is_empty() {
             // The session marked these on purpose: a web address or a label under one gives way.
@@ -318,36 +384,34 @@ fn line_links(ll: &LogicalLine, cols: usize, ctx: &LinkCtx) -> Vec<Link> {
     out
 }
 
-/// The key of the raw rows of a logical line (each row's `content_key` and wrap), or None when a row
-/// cannot give one. Everything the built line and its links are made of is in it.
-fn fast_key(b: &dyn BufferLike, cols: usize, ext: &LineExtent, ink_key: u32) -> Option<u64> {
-    let mut k = QuickKey::default();
-    k.add(cols as u64);
-    k.add(u64::from(ink_key));
-    k.add(ext.first as u64);
-    k.add(ext.last as u64);
+/// Writes the exact signature of the raw rows of a logical line (each row's `content_sig` and wrap)
+/// into `out`; false when a row cannot give one. Everything the built line and its links are made of
+/// is in it, and it is compared word for word.
+fn raw_sig(
+    b: &dyn BufferLike,
+    cols: usize,
+    ext: &LineExtent,
+    ink_key: u32,
+    out: &mut Vec<u64>,
+) -> bool {
+    out.clear();
+    out.extend([
+        cols as u64,
+        u64::from(ink_key),
+        (ext.last - ext.first) as u64,
+    ]);
     for r in ext.first..=ext.last {
         match b.line(r) {
-            None => k.add(u64::MAX),
+            None => out.push(0),
             Some(line) => {
-                k.add(u64::from(line.is_wrapped()));
-                k.add(line.content_key(cols)?);
+                out.push(1 + u64::from(line.is_wrapped()));
+                if !line.content_sig(cols, out) {
+                    return false;
+                }
             }
         }
     }
-    Some(k.finish())
-}
-
-fn line_key(ll: &LogicalLine, cols: usize, links: &[Link], ctx: &LinkCtx) -> u64 {
-    let mut h = DefaultHasher::new();
-    ll.text.hash(&mut h);
-    ll.last.hash(&mut h);
-    cols.hash(&mut h);
-    ctx.ink_key.hash(&mut h);
-    ll.widths.hash(&mut h);
-    ll.joins.hash(&mut h);
-    links.hash(&mut h);
-    h.finish()
+    true
 }
 
 /// The pieces for cells `start..end`, one per row of `cols`.

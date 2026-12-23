@@ -250,6 +250,46 @@ fn perf_decor_frames() {
     );
 }
 
+/// Perf 2026-12-23: streaming once the scrollback is full (the steady state of a long session), where
+/// every new line moves every row's absolute index: links on every line, and plain prose.
+#[test]
+#[ignore = "benchmark: run with --release -- --ignored --nocapture"]
+fn perf_decor_full_history() {
+    let mut emu = Emulator::new(200, 60);
+    fill(&mut emu, 10_100);
+    let calls: u32 = std::env::var("PERF_CALLS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300);
+    let mut i = 10_100;
+    let links = timed(7, calls, || {
+        let l = format!("{}\r\n", line_text(i));
+        i += 1;
+        let _ = emu.feed(l.as_bytes());
+        let _ = decor_once(&mut emu, false);
+    });
+    println!(
+        "perf decor 200x60 full history, links, one new line per frame: {links:.4} ms per frame"
+    );
+    let mut emu = Emulator::new(200, 60);
+    let mut s = String::new();
+    for i in 0..10_100 {
+        s.push_str(&prose_line(i));
+        s.push_str("\r\n");
+    }
+    let _ = emu.feed(s.as_bytes());
+    let mut i = 10_100;
+    let plain = timed(7, 300, || {
+        let l = format!("{}\r\n", prose_line(i));
+        i += 1;
+        let _ = emu.feed(l.as_bytes());
+        let _ = decor_once(&mut emu, false);
+    });
+    println!(
+        "perf decor 200x60 full history, plain prose, one new line per frame: {plain:.4} ms per frame"
+    );
+}
+
 /// Perf 2026-12-23: find over 10,040 rows, median of 5 runs.
 #[test]
 #[ignore = "benchmark: run with --release -- --ignored --nocapture"]

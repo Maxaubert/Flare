@@ -101,11 +101,14 @@ pub trait LineLike {
     fn is_wrapped(&self) -> bool;
     /// Loads cell `x` into `into`; false when the line has no such cell.
     fn load_cell(&self, x: usize, into: &mut ScratchCell) -> bool;
-    /// A key of everything `load_cell` reads of cells `0..cols` AND of their hyperlinks, so a line
-    /// whose key is unchanged needs no rebuild (perf 2026-12-23). None, the default, when the line
-    /// cannot give one cheaply: the reader then builds the line to key it.
-    fn content_key(&self, _cols: usize) -> Option<u64> {
-        None
+    /// Appends an exact, self-delimiting signature of everything `load_cell` reads of cells
+    /// `0..cols` AND of their hyperlinks to `out`, so two lines with equal signatures read the same
+    /// (perf 2026-12-23). It is compared word for word, never by a hash alone: terminal output is
+    /// untrusted, and a crafted hash collision must not make a cached link stand for other text.
+    /// False, the default, when the line cannot give one cheaply (`out` is then left as it was):
+    /// the reader builds the line instead.
+    fn content_sig(&self, _cols: usize, _out: &mut Vec<u64>) -> bool {
+        false
     }
     /// Appends the text of cells `0..cols` as `logical_line` joins it (an empty cell as a space, a
     /// spacer as nothing) and, per cell, how many chars it gave (0 only for a spacer).
@@ -140,36 +143,96 @@ pub trait LineLike {
     }
 }
 
-/// A small fast 64-bit key builder (one multiply per word), for cache keys only: a collision costs a
-/// stale cached result for one line, never memory safety.
-#[derive(Clone, Copy, Debug)]
-pub struct QuickKey(u64);
-
-impl Default for QuickKey {
-    fn default() -> Self {
-        Self(0x243F_6A88_85A3_08D3)
+/// Appends `s` to a signature: its length, then its bytes in words (`LineLike::content_sig`).
+pub fn sig_str(out: &mut Vec<u64>, s: &str) {
+    out.push(s.len() as u64);
+    for chunk in s.as_bytes().chunks(8) {
+        let mut w = [0u8; 8];
+        w[..chunk.len()].copy_from_slice(chunk);
+        out.push(u64::from_le_bytes(w));
     }
 }
 
-impl QuickKey {
-    #[inline]
-    pub fn add(&mut self, v: u64) {
-        let x = u128::from(self.0 ^ v) * 0x9E37_79B9_7F4A_7C15_u128;
-        self.0 = (x as u64) ^ ((x >> 64) as u64) ^ 0xD6E8_FEB8_6659_FD93;
-    }
+/// Values by the exact signature of raw rows (`LineLike::content_sig`): a bucket per seeded 64-bit hash
+/// (`sig_hash`), and in it the whole signature, compared word for word before a hit counts, so a crafted
+/// collision only shares a bucket (security 2026-12-23).
+pub struct SigMap<V> {
+    map: std::collections::HashMap<u64, SigBucket<V>>,
+}
 
-    pub fn add_str(&mut self, s: &str) {
-        self.add(s.len() as u64);
-        for chunk in s.as_bytes().chunks(8) {
-            let mut w = [0u8; 8];
-            w[..chunk.len()].copy_from_slice(chunk);
-            self.add(u64::from_le_bytes(w));
+/// The entries of one `SigMap` hash: each whole signature and its value.
+type SigBucket<V> = Vec<(Box<[u64]>, V)>;
+
+impl<V> Default for SigMap<V> {
+    fn default() -> Self {
+        Self::with_capacity(0)
+    }
+}
+
+impl<V> SigMap<V> {
+    pub fn with_capacity(n: usize) -> Self {
+        Self {
+            map: std::collections::HashMap::with_capacity(n),
         }
     }
 
-    pub fn finish(&self) -> u64 {
-        self.0
+    pub fn get(&self, h: u64, sig: &[u64]) -> Option<&V> {
+        self.map
+            .get(&h)?
+            .iter()
+            .find(|(k, _)| &k[..] == sig)
+            .map(|(_, v)| v)
     }
+
+    /// Takes the entry out, its signature with it (moved on, never copied).
+    pub fn take(&mut self, h: u64, sig: &[u64]) -> Option<(Box<[u64]>, V)> {
+        let bucket = self.map.get_mut(&h)?;
+        let i = bucket.iter().position(|(k, _)| &k[..] == sig)?;
+        let hit = bucket.swap_remove(i);
+        if bucket.is_empty() {
+            self.map.remove(&h);
+        }
+        Some(hit)
+    }
+
+    pub fn insert(&mut self, h: u64, sig: Box<[u64]>, v: V) {
+        self.map.entry(h).or_default().push((sig, v));
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+/// A per-process seed for `sig_hash`, so a bucket cannot be aimed at from outside.
+fn sig_seed() -> u64 {
+    static SEED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SEED.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(0x5EED);
+        h.finish() | 1
+    })
+}
+
+/// A fast seeded hash of a signature: it only picks the `SigMap` bucket; equality is always checked.
+pub fn sig_hash(sig: &[u64]) -> u64 {
+    let seed = sig_seed();
+    let k = u128::from(seed | 0x9E37_79B9_7F4A_7C15);
+    let mut h = seed;
+    for &w in sig {
+        let x = u128::from(h ^ w) * k;
+        h = (x as u64) ^ ((x >> 64) as u64);
+    }
+    h
 }
 
 /// A buffer of lines.

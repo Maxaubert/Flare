@@ -73,31 +73,34 @@ impl LineLike for RowRef<'_> {
     }
 
     /// Straight from the cells (perf 2026-12-23): what `load_cell` reads (the character, the
-    /// zero-width marks, the width flags) and each cell's hyperlink, with no copy.
-    fn content_key(&self, cols: usize) -> Option<u64> {
-        let mut k = crate::cells::QuickKey::default();
+    /// zero-width marks, the width flags) and each cell's hyperlink, with no copy. One word per plain
+    /// cell; a cell's word says whether marks and a hyperlink follow it, so the signature reads back
+    /// one way only.
+    fn content_sig(&self, cols: usize, out: &mut Vec<u64>) -> bool {
         let cols = cols.min(self.cols);
-        k.add(cols as u64);
+        out.push(cols as u64);
         let shape = Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
-        for x in 0..cols {
-            let cell = &self.row[Column(x)];
+        out.reserve(cols + 1);
+        for cell in &self.row[..Column(cols)] {
             let c = if cell.c == '\0' { ' ' } else { cell.c };
-            k.add(u64::from(c as u32) | (u64::from((cell.flags & shape).bits()) << 32));
-            if cell.extra.is_some() {
-                if let Some(marks) = cell.zerowidth() {
-                    k.add(0x5A5A | ((marks.len() as u64) << 16));
-                    for m in marks {
-                        k.add(u64::from(*m as u32));
-                    }
-                }
-                if let Some(h) = cell.hyperlink() {
-                    k.add(0x4C4C);
-                    k.add_str(h.id());
-                    k.add_str(h.uri());
-                }
+            let word = u64::from(c as u32) | (u64::from((cell.flags & shape).bits()) << 32);
+            if cell.extra.is_none() {
+                out.push(word);
+                continue;
+            }
+            let marks = cell.zerowidth();
+            let link = cell.hyperlink();
+            out.push(word | (u64::from(marks.is_some()) << 48) | (u64::from(link.is_some()) << 49));
+            if let Some(marks) = marks {
+                out.push(marks.len() as u64);
+                out.extend(marks.iter().map(|m| u64::from(*m as u32)));
+            }
+            if let Some(h) = link {
+                crate::cells::sig_str(out, h.id());
+                crate::cells::sig_str(out, h.uri());
             }
         }
-        Some(k.finish())
+        true
     }
 
     fn push_text(

@@ -109,3 +109,35 @@ fn a_file_mark_over_two_rows_follows_a_change_in_its_second_row() {
         "{t:?}"
     );
 }
+
+#[test]
+fn a_line_that_only_moved_keeps_its_marks_at_its_new_rows_without_a_new_read() {
+    // A full scrollback: each new line moves every row's absolute index up by one.
+    let mut emu = Emulator::new(60, 5);
+    let mut s = String::new();
+    for i in 0..10_050 {
+        s.push_str(&format!("{i} https://m.example/{i}\r\n"));
+    }
+    let _ = emu.feed(s.as_bytes());
+    let _ = emu.link_marks(None, 1);
+    let scanned = emu.lines_scanned();
+    let _ = emu.feed(b"plain words\r\n");
+    let marks = emu.link_marks(None, 1);
+    assert!(
+        emu.lines_scanned() <= scanned + 1,
+        "only the new line is read: {} -> {}",
+        scanned,
+        emu.lines_scanned()
+    );
+    let top = emu.viewport_top();
+    for m in &marks {
+        let row = m.pieces[0].row - top;
+        let LinkTarget::Web(u) = &m.target else {
+            panic!("{m:?}")
+        };
+        // The mark sits on the row that shows its address, as an uncached read puts it.
+        let live = emu.link_live_at_view(row, m.pieces[0].col).expect("live");
+        assert_eq!(&live, m, "{u}");
+    }
+    assert_eq!(marks.len(), 3, "{marks:?}");
+}

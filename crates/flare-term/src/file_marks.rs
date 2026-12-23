@@ -10,7 +10,7 @@
 //! row right of the cell's left border, which that row must have at the same column. A trailing `:line` or `:line:col` is taken off and kept. A lone `⟦`
 //! never eats the screen: a span ends within `MARK_ROWS` rows and `MARK_CHARS` characters, or is no link.
 
-use crate::cells::{BufferLike, ScratchCell};
+use crate::cells::{BufferLike, ScratchCell, SigMap, sig_hash};
 use crate::link_scan::Piece;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -90,12 +90,14 @@ impl MCell {
     }
 }
 
-/// Rows read on one scan, by their `content_key`, so the next scan reads only the rows that changed
-/// (perf 2026-12-23). Keep one per buffer and pass it to every `find_marks_with`.
+/// Rows read on one scan, by their whole `content_sig`, so the next scan reads only the rows that changed
+/// (perf 2026-12-23). The map compares the signature itself on a hit (no bare hash: the output is untrusted).
+/// Keep one per buffer and pass it to every `find_marks_with`.
 #[derive(Default)]
 pub struct MarkRows {
-    last: HashMap<u64, Arc<Vec<MCell>>>,
-    next: HashMap<u64, Arc<Vec<MCell>>>,
+    last: SigMap<Arc<Vec<MCell>>>,
+    next: SigMap<Arc<Vec<MCell>>>,
+    sig: Vec<u64>,
 }
 
 /// The rows a scan reads, each read once.
@@ -114,14 +116,17 @@ impl Rows<'_> {
             let scratch = &mut self.scratch;
             let keep = &mut *self.keep;
             let row = self.b.line(y).map(|line| {
-                let key = line.content_key(cols);
-                if let Some(row) = key.and_then(|k| keep.last.get(&k).or_else(|| keep.next.get(&k)))
-                {
-                    let row = Arc::clone(row);
-                    if let Some(k) = key {
-                        keep.next.insert(k, Arc::clone(&row));
+                keep.sig.clear();
+                let keyed = line.content_sig(cols, &mut keep.sig);
+                let h = keyed.then(|| sig_hash(&keep.sig));
+                if let Some(h) = h {
+                    if let Some(row) = keep.next.get(h, &keep.sig) {
+                        return Arc::clone(row);
                     }
-                    return row;
+                    if let Some((k, row)) = keep.last.take(h, &keep.sig) {
+                        keep.next.insert(h, k, Arc::clone(&row));
+                        return row;
+                    }
                 }
                 let row = Arc::new(
                     (0..cols)
@@ -132,8 +137,9 @@ impl Rows<'_> {
                         })
                         .collect::<Vec<_>>(),
                 );
-                if let Some(k) = key {
-                    keep.next.insert(k, Arc::clone(&row));
+                if let Some(h) = h {
+                    keep.next
+                        .insert(h, keep.sig.as_slice().into(), Arc::clone(&row));
                 }
                 row
             });

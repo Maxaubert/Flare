@@ -158,6 +158,13 @@ pub struct Emulator {
     dev_scanned: Option<Instant>,
     /// The marks of the last `link_marks` call; None before the first scan.
     link_last: Option<Vec<LinkMark>>,
+    /// The folder and ink key of the last `link_marks`, so a click reads its link again the same way.
+    link_ctx: (Option<String>, u32),
+    /// Bumped by everything that can change what the term's cells read (feed, resize, scroll, a sync
+    /// let go, `term_mut`), so a frame over unchanged cells reuses the last marks (perf 2026-12-23).
+    content_gen: u64,
+    /// (content_gen, viewport top, rows, cols, ink key) of `link_last`; None after a repaint or hide.
+    link_gate: Option<(u64, usize, usize, usize, u32)>,
     /// Bumped on every change of the selection (a copy in flight reads it). A redraw or a scroll that
     /// moves the selection does not bump it.
     sel_gen: u64,
@@ -223,6 +230,9 @@ impl Emulator {
             dev_dirty: false,
             dev_scanned: None,
             link_last: None,
+            link_ctx: (None, 0),
+            content_gen: 0,
+            link_gate: None,
             sel_gen: 0,
         }
     }
@@ -335,6 +345,7 @@ impl Emulator {
     /// Scans the chunk, then feeds `vte` in slices that end at each scanner event, acting on the
     /// event between slices. Returns the events in stream order.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
+        self.content_gen += 1;
         self.dev_clear.feed(bytes);
         self.dev_dirty = true;
         let had_sel = self.term.selection.is_some();
@@ -480,6 +491,7 @@ impl Emulator {
         } else {
             None
         };
+        self.content_gen += 1;
         crate::resize::resize_conpty(&mut self.term, cols, rows);
         if let Some((s, e, block)) = kept
             && self.term.selection.is_none()
@@ -558,10 +570,12 @@ impl Emulator {
 
     /// Positive moves toward older output.
     pub fn scroll_view(&mut self, delta_lines: i32) {
+        self.content_gen += 1;
         self.term.scroll_display(Scroll::Delta(delta_lines));
     }
 
     pub fn scroll_to_bottom(&mut self) {
+        self.content_gen += 1;
         self.term.scroll_display(Scroll::Bottom);
     }
 
@@ -767,6 +781,7 @@ impl Emulator {
     }
 
     pub fn term_mut(&mut self) -> &mut Term<Listener> {
+        self.content_gen += 1;
         &mut self.term
     }
 
@@ -788,6 +803,7 @@ impl Emulator {
     pub fn release_sync(&mut self) -> Vec<TermEvent> {
         let mut out = Vec::new();
         if self.sync_deadline().is_some() {
+            self.content_gen += 1;
             self.processor.stop_sync(&mut self.term);
             self.drain(&mut out);
         }
@@ -1493,10 +1509,45 @@ impl Emulator {
     /// The marks on the viewport (D5). Only the logical lines on screen are scanned, and a line
     /// that did not change is not scanned again.
     pub fn link_marks(&mut self, cwd: Option<&str>, ink_key: u32) -> Vec<LinkMark> {
+        if self.cols() == 0 || self.view_rows() == 0 {
+            self.link_last = Some(Vec::new());
+            return Vec::new();
+        }
+        let gate = (
+            self.content_gen,
+            self.viewport_top(),
+            self.view_rows(),
+            self.cols(),
+            ink_key,
+        );
+        if self.link_ctx.0.as_deref() != cwd || self.link_ctx.1 != ink_key {
+            self.link_ctx = (cwd.map(str::to_string), ink_key);
+            self.link_gate = None;
+        }
+        // Nothing the marks are read from changed since the last frame: the same marks (perf 2026-12-23).
+        if self.link_gate == Some(gate)
+            && let Some(marks) = &self.link_last
+        {
+            return marks.clone();
+        }
+        self.link_gate = Some(gate);
+        let mut links = std::mem::take(&mut self.links);
+        let marks = self.scan_view(&mut links, cwd, ink_key);
+        self.links = links;
+        self.link_last = Some(marks.clone());
+        marks
+    }
+
+    /// The viewport's marks through `scanner` (the tab's own, or a new one: nothing cached).
+    fn scan_view(
+        &self,
+        scanner: &mut LinkScanner,
+        cwd: Option<&str>,
+        ink_key: u32,
+    ) -> Vec<LinkMark> {
         let cols = self.cols();
         let rows = self.view_rows();
         if cols == 0 || rows == 0 {
-            self.link_last = Some(Vec::new());
             return Vec::new();
         }
         let top = self.viewport_top();
@@ -1524,17 +1575,37 @@ impl Emulator {
             ink_key,
             hyperlink: &hyperlink,
         };
-        let marks = self.links.scan(&buf, cols, top, last, &mut ctx);
-        self.link_last = Some(marks.clone());
-        marks
+        scanner.scan(&buf, cols, top, last, &mut ctx)
+    }
+
+    /// The mark under a viewport cell read again from the live cells, with nothing cached: what a click
+    /// opens and the menu offers (security 2026-12-23). The frame's marks (`link_at_view`) are only for
+    /// the hover; a press on one and a release on this agree only when both say the same link.
+    pub fn link_live_at_view(&self, row: usize, col: usize) -> Option<LinkMark> {
+        if self.links.is_hidden() {
+            return None;
+        }
+        let abs = self.viewport_top() + row;
+        let marks = self.scan_view(
+            &mut LinkScanner::new(),
+            self.link_ctx.0.as_deref(),
+            self.link_ctx.1,
+        );
+        marks.into_iter().find(|m| {
+            m.pieces
+                .iter()
+                .any(|p| p.row == abs && col >= p.col && col < p.col + p.width)
+        })
     }
 
     /// Drops every cached scan.
     pub fn links_repaint(&mut self) {
+        self.link_gate = None;
         self.links.repaint();
     }
 
     pub fn links_hidden(&mut self, hidden: bool) {
+        self.link_gate = None;
         self.links.set_hidden(hidden);
     }
 
@@ -1593,7 +1664,7 @@ impl Emulator {
         }
         let abs = self.viewport_top() + row;
         let mark = self
-            .link_at_view(row, col)
+            .link_live_at_view(row, col)
             .or_else(|| self.plain_link_at(abs, col));
         if let Some(m) = mark {
             if !matches!(m.target, LinkTarget::Path { .. }) {
@@ -1952,6 +2023,80 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The exact row signature (security 2026-12-23) of absolute row `abs`.
+    fn row_sig(e: &Emulator, abs: usize) -> Vec<u64> {
+        use crate::cells::BufferLike;
+        let buf = TermBuf::window(e.term(), abs, abs);
+        let mut out = Vec::new();
+        assert!(buf.line(abs).unwrap().content_sig(e.cols(), &mut out));
+        out
+    }
+
+    #[test]
+    fn rows_that_differ_never_share_a_signature() {
+        // Pairs a joined hash or a bare concatenation of the cell parts could take for one row.
+        let pairs: [(&[u8], &[u8]); 4] = [
+            (
+                b"\x1b]8;ab;c\x1b\\X\x1b]8;;\x1b\\",
+                b"\x1b]8;a;bc\x1b\\X\x1b]8;;\x1b\\",
+            ),
+            (b"e\xcc\x81e", b"ee\xcc\x81"),
+            (b"ab", b"ba"),
+            (b"\xe4\xb8\x80a", b"a\xe4\xb8\x80"),
+        ];
+        for (a, b) in pairs {
+            let mut ea = Emulator::new(20, 2);
+            let mut eb = Emulator::new(20, 2);
+            let _ = ea.feed(a);
+            let _ = eb.feed(b);
+            assert_ne!(row_sig(&ea, 0), row_sig(&eb, 0), "{a:?} / {b:?}");
+        }
+        // The same cells written twice read the same.
+        let mut ea = Emulator::new(20, 2);
+        let mut eb = Emulator::new(20, 2);
+        let _ = ea.feed(b"same \x1b]8;id=k;https://x.example/\x1b\\t\x1b]8;;\x1b\\");
+        let _ = eb.feed(b"same \x1b]8;id=k;https://x.example/\x1b\\t\x1b]8;;\x1b\\");
+        assert_eq!(row_sig(&ea, 0), row_sig(&eb, 0));
+    }
+
+    #[test]
+    fn a_click_reads_the_link_from_the_live_cells_not_the_cached_marks() {
+        // A cached mark that no longer matches the cells (as a forged cache hit would leave) must never
+        // be what a release opens or the menu offers.
+        let mut e = Emulator::new(60, 4);
+        let _ = e.feed(b"go https://good.example/path now");
+        let marks = e.link_marks(Some("/w"), 1);
+        assert_eq!(
+            marks[0].target,
+            LinkTarget::Web("https://good.example/path".to_string())
+        );
+        let forged = LinkTarget::Web("https://evil.example/".to_string());
+        e.link_last.as_mut().unwrap()[0].target = forged.clone();
+        assert_eq!(
+            e.link_at_view(0, 5).unwrap().target,
+            forged,
+            "the hover reads the frame"
+        );
+        let live = e.link_live_at_view(0, 5).unwrap();
+        assert_eq!(
+            live.target,
+            LinkTarget::Web("https://good.example/path".to_string())
+        );
+        assert_ne!(
+            e.link_at_view(0, 5),
+            Some(live),
+            "a press on the forged mark opens nothing"
+        );
+        let ctx = e.context_at(0, 5);
+        assert_eq!(
+            ctx.link.map(|m| m.target),
+            Some(LinkTarget::Web("https://good.example/path".to_string()))
+        );
+        assert_eq!(e.link_live_at_view(0, 0), None);
+        e.links_hidden(true);
+        assert_eq!(e.link_live_at_view(0, 5), None);
     }
 
     fn xt() -> Vec<u8> {
