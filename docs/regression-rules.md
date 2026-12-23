@@ -9849,8 +9849,9 @@ What must not be forgotten:
       callback is dropped (`FreeSlot`), not when it runs. Otherwise the ring runs out of slots and the picture stops.
 Held by `nothing_is_submitted_while_the_submits_are_held` and `a_slot_is_freed_when_its_callback_is_thrown_away`
 (`device_region.rs`), `only_a_resize_refused_for_a_busy_gpu_is_tried_again` (`gpu_recovery.rs`) and the e2e scenario
-`deviceResize` (160 resizes under a picture that never stands still, which ended Flare 3 times out of 3 before). Not held
-by a test: a real emulator. Not covered: macOS, where the frame thread and wgpu's check are the same and nobody
+`deviceResize` (160 resizes under a picture that never stands still, 500 records a second). Before the fix it ended Flare
+8 times out of 8 on the branch of rule 1824, and 5 out of 5 on main at `5d413e11` with only the test's stream added. Not
+held by a test: a real emulator and its 60 frames a second. Not covered: macOS, where the frame thread and wgpu's check are the same and nobody
 handles the error (read in the source, not seen). Source: issue #380, 2026-12-23.
 1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
 and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group
