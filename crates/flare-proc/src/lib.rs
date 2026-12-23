@@ -4,7 +4,8 @@
 //!
 //! macOS only today (libproc, sysctl `KERN_PROCARGS2`, kqueue `NOTE_EXIT`, the TCP listeners through
 //! `PROC_PIDFDSOCKETINFO`; `guard`: a program in a session of its own whose whole tree ends with
-//! Flare, regression rule 1053). On Windows the crate holds only `job` (a helper in a kill-on-close
+//! Flare, regression rule 1053; `group`: a helper run whose timeout ends its whole group, at low
+//! priority when asked, rules 1911 and 1912). On Windows the crate holds only `job` (a helper in a kill-on-close
 //! job of its own, the Windows match for `guard`, Android plan PR A2); the rest of the Win32 process
 //! code lives in `flare-term` and `flare-win` behind `cfg(windows)` (regression rule 227). The
 //! policy (which processes a tab owns, which a closing tab ends) stays with the callers; this crate
@@ -16,6 +17,10 @@ pub mod job;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
+#[cfg(target_os = "macos")]
+mod group;
+#[cfg(target_os = "macos")]
+pub use group::*;
 #[cfg(target_os = "macos")]
 pub mod guard;
 #[cfg(target_os = "macos")]
