@@ -80,25 +80,53 @@ pub fn start_us(pid: u32) -> Option<u64> {
     u64::try_from(us).ok().filter(|t| *t > 0)
 }
 
-/// Whether `path` is the program of an app installed for everyone: inside an `.app` bundle's `Contents/MacOS` in
-/// `/Applications` or `/System/Applications` (Terminal, iTerm, a code editor), the Mac's match for Windows' shell.
-pub fn is_installed_app(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    let installed = s.starts_with("/Applications/") || s.starts_with("/System/Applications/");
-    installed && !s.contains("/../") && s.contains(".app/Contents/MacOS/")
+/// The terminal apps whose window counts as the shell: (bundle, its main program). Only terminals: an app that runs
+/// scripts (an editor built on Electron, which runs as `node`, Hammerspoon, kitty's Python) or ships an interpreter
+/// inside its bundle (Xcode's `Python.app`, what `/usr/bin/python3` runs) would let any orphan pass as the shell.
+const TERMINALS: &[(&str, &str)] = &[
+    ("Terminal.app", "Terminal"),
+    ("iTerm.app", "iTerm2"),
+    ("Ghostty.app", "ghostty"),
+    ("WezTerm.app", "wezterm-gui"),
+    ("Alacritty.app", "alacritty"),
+    ("Warp.app", "stable"),
+];
+
+/// Whether `path` is the main program of a terminal app installed for everyone: `<bundle>.app/Contents/MacOS/<main>`
+/// of one of [`TERMINALS`] in `/Applications` or `/System/Applications` (or a folder in them, not another bundle),
+/// the Mac's match for Windows' shell.
+pub fn is_terminal_app(path: &Path) -> bool {
+    use std::path::Component;
+    let rest = path
+        .strip_prefix("/Applications")
+        .or_else(|_| path.strip_prefix("/System/Applications"));
+    let Ok(rest) = rest else { return false };
+    let mut parts = Vec::new();
+    for c in rest.components() {
+        let Component::Normal(c) = c else {
+            return false;
+        };
+        let Some(c) = c.to_str() else { return false };
+        parts.push(c);
+    }
+    let [folders @ .., bundle, "Contents", "MacOS", main] = parts.as_slice() else {
+        return false;
+    };
+    folders.iter().all(|f| !f.ends_with(".app"))
+        && TERMINALS.iter().any(|(b, m)| b == bundle && m == main)
 }
 
-/// Whether the end of a chain (a process whose starter is launchd or has ended) is the shell: an installed app
-/// ([`is_installed_app`]), or a process of another user (a system service launchd started for a login, such as
+/// Whether the end of a chain (a process whose starter is launchd or has ended) is the shell: an installed terminal
+/// ([`is_terminal_app`]), or a process of another user (a system service launchd started for a login, such as
 /// `sshd`; a program in a tab cannot make one without an administrator's password). An orphan of this user that
-/// is no installed app is not.
+/// is no installed terminal is not.
 pub fn is_shell(pid: u32) -> bool {
     let Some(stat) = flare_proc::stat(pid) else {
         return false;
     };
     // SAFETY: no arguments, cannot fail.
     let me = unsafe { libc::geteuid() };
-    stat.uid != me || flare_proc::exe(pid).is_some_and(|p| is_installed_app(&p))
+    stat.uid != me || flare_proc::exe(pid).is_some_and(|p| is_terminal_app(&p))
 }
 
 /// Flare: the process that started this helper. None when that is launchd (Flare had already gone when the helper
@@ -130,14 +158,15 @@ mod tests {
         assert_eq!(s.born[&60], 6);
     }
 
-    /// Rule 1952: only an app bundle installed for everyone counts as the shell.
+    /// Rule 1952: only a terminal app installed for everyone counts as the shell, its main program only.
     #[test]
-    fn only_an_installed_app_counts_as_the_shell() {
+    fn only_an_installed_terminal_counts_as_the_shell() {
         for yes in [
             "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
             "/Applications/iTerm.app/Contents/MacOS/iTerm2",
+            "/Applications/Utilities/Ghostty.app/Contents/MacOS/ghostty",
         ] {
-            assert!(is_installed_app(Path::new(yes)), "{yes}");
+            assert!(is_terminal_app(Path::new(yes)), "{yes}");
         }
         for no in [
             "/Users/me/x.app/Contents/MacOS/x",
@@ -145,8 +174,14 @@ mod tests {
             "/Applications/x.app/Contents/MacOS/../../../../tmp/evil",
             "/usr/bin/python3",
             "/Applications/tool",
+            // An interpreter that ships inside an installed app is no shell (`/usr/bin/python3` with Xcode).
+            "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python",
+            // Nor is an app's own program that runs scripts (Electron as node, Hammerspoon's Lua).
+            "/Applications/Visual Studio Code.app/Contents/MacOS/Electron",
+            "/Applications/Hammerspoon.app/Contents/MacOS/Hammerspoon",
+            "/Applications/iTerm.app/Contents/MacOS/sub/iTerm2",
         ] {
-            assert!(!is_installed_app(Path::new(no)), "{no}");
+            assert!(!is_terminal_app(Path::new(no)), "{no}");
         }
     }
 

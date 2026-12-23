@@ -21,7 +21,7 @@ pub struct ProcFacts<'a> {
     /// When a process started (any unit that grows with time), or None when this user may not read it (a system
     /// process: never one a tab started, since a tab's programs run as this user).
     pub born: &'a dyn Fn(u32) -> Option<u64>,
-    /// Whether a process is the shell: Windows' own (`<Windows folder>\explorer.exe`), or on macOS an installed app or a
+    /// Whether a process is the shell: Windows' own (`<Windows folder>\explorer.exe`), or on macOS an installed terminal or a
     /// process of another user ([`crate::macos::is_shell`]).
     pub is_shell: &'a dyn Fn(u32) -> bool,
 }
