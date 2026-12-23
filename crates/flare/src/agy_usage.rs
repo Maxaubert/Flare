@@ -762,7 +762,10 @@ mod tests {
             out.trim().to_string()
         };
         assert_eq!(nice(true), "10");
-        assert_eq!(nice(false), "0");
+        // A normal run keeps the test's own nice (CI runners run at -10, not 0).
+        // SAFETY: getpriority reads this process's nice value and touches no memory.
+        let own = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        assert_eq!(nice(false), own.to_string());
     }
 
     /// Rule 1465: a run that hangs is killed after its budget, with no window (a real process, PowerShell sleeping).

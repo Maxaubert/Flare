@@ -764,9 +764,11 @@ mod tests {
         let pid_file = t.path().join("pid");
         let script = format!("/bin/sleep 30 & echo $! > '{}'; wait", pid_file.display());
         let args = ["-c".to_string(), script];
+        // run_at, not run: the program lookup would read this Mac's login shell inside the timed window.
+        let sh = Path::new("/bin/sh");
         let start = Instant::now();
         assert_eq!(
-            ProcRunner.run("/bin/sh", &args, None, Duration::from_millis(500)),
+            ProcRunner::run_at(sh, &args, None, Duration::from_millis(500), None),
             RunOut::TimedOut
         );
         assert!(
@@ -781,7 +783,7 @@ mod tests {
             .unwrap();
         assert!(flare_proc::wait_for_exit(pid, Duration::from_secs(5)));
         let nice = ["-c".to_string(), "/bin/ps -o nice= -p $$".to_string()];
-        let got = ProcRunner.run("/bin/sh", &nice, None, Duration::from_secs(10));
+        let got = ProcRunner::run_at(sh, &nice, None, Duration::from_secs(10), None);
         assert_eq!(got, RunOut::Ok("10\n".into()), "{got:?}");
     }
 

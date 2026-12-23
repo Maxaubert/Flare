@@ -55,7 +55,10 @@ mod tests {
     #[test]
     fn a_low_run_is_niced_and_a_normal_one_is_not() {
         assert_eq!(nice_of(true), LOW_NICE.to_string());
-        assert_eq!(nice_of(false), "0");
+        // A normal run keeps the test's own nice (CI runners run at -10, not 0).
+        // SAFETY: getpriority reads this process's nice value and touches no memory.
+        let own = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        assert_eq!(nice_of(false), own.to_string());
     }
 
     #[test]
