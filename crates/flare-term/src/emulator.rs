@@ -843,7 +843,7 @@ impl TermSelEnv<'_> {
     }
 
     /// The hyperlink on the cell at line index `i` (a spacer shares its character's).
-    fn hyperlink_at(&self, lc: &LineCells, i: usize) -> Option<(String, String)> {
+    fn hyperlink_at(&self, lc: &LineCells, i: usize) -> Option<crate::link_scan::Hyperlink> {
         let cols = self.emu.cols();
         let mut i = i;
         if lc.cells[i].width == 0 && i > 0 {
@@ -851,8 +851,7 @@ impl TermSelEnv<'_> {
         }
         let line = abs_to_line(self.emu.history_size(), lc.first + i / cols);
         let cell = &self.emu.term.grid()[Point::new(line, Column(i % cols))];
-        cell.hyperlink()
-            .map(|h| (h.id().to_string(), h.uri().to_string()))
+        crate::link_scan::usable_link(cell.hyperlink())
     }
 
     /// Cells `s..e` of the line as a span of boundaries.
@@ -926,7 +925,7 @@ impl SelEnv for TermSelEnv<'_> {
             return None;
         }
         if let Some(link) = self.hyperlink_at(&lc, at)
-            && is_web_link(&link.1)
+            && is_web_link(link.uri())
         {
             let same = |i: usize| self.hyperlink_at(&lc, i).as_ref() == Some(&link);
             let mut s = at;
@@ -1567,8 +1566,7 @@ impl Emulator {
                 return None;
             }
             let cell = &term.grid()[Point::new(abs_to_line(hist, row), Column(col))];
-            cell.hyperlink()
-                .map(|h| (h.id().to_string(), h.uri().to_string()))
+            crate::link_scan::usable_link(cell.hyperlink())
         };
         let mut ctx = LinkCtx {
             cwd,
@@ -1812,8 +1810,10 @@ impl Emulator {
             let lc = env.line_cells(abs);
             let col = b.min(cols - 1);
             let at = (abs - lc.first) * cols + col;
-            let hyper =
-                at < lc.cells.len() && env.hyperlink_at(&lc, at).is_some_and(|h| is_web_link(&h.1));
+            let hyper = at < lc.cells.len()
+                && env
+                    .hyperlink_at(&lc, at)
+                    .is_some_and(|h| is_web_link(h.uri()));
             let c = char_at_cell(&line, cols, abs as i32, col as i32);
             hyper
                 || find_links(&line.text)
@@ -2101,6 +2101,12 @@ mod tests {
             "c".repeat(crate::link_scan::OSC8_URI_MAX)
         );
         let _ = e.feed(format!("\x1b]8;;{long}\x1b\\word\x1b]8;;\x1b\\").as_bytes());
+        assert!(e.link_marks(Some("/w"), 1).is_empty());
+        // So is a short address with an id over its cap.
+        let mut e = Emulator::new(40, 2);
+        let id = "i".repeat(crate::link_scan::OSC8_ID_MAX + 1);
+        let _ =
+            e.feed(format!("\x1b]8;id={id};https://x.example/\x1b\\word\x1b]8;;\x1b\\").as_bytes());
         assert!(e.link_marks(Some("/w"), 1).is_empty());
     }
 

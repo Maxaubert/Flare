@@ -63,14 +63,22 @@ pub struct LinkCtx<'a> {
     /// Changes when the link colour changes: everything is scanned again.
     pub ink_key: u32,
     /// The hyperlink on a cell (absolute row, column) as (id, uri).
-    pub hyperlink: &'a dyn Fn(usize, usize) -> Option<(String, String)>,
+    pub hyperlink: &'a dyn Fn(usize, usize) -> Option<Hyperlink>,
 }
 
-type Link = Option<std::sync::Arc<(String, String)>>;
+/// The terminal's own link handle: a clone shares the cell's strings, never copies them.
+type Link = Option<Hyperlink>;
 
-/// The longest OSC 8 address read as a link (security 2026-12-23); a longer one is plain text, so a
-/// row of them costs a bounded amount.
+pub use alacritty_terminal::term::cell::Hyperlink;
+
+/// The longest OSC 8 address and id read as a link (security 2026-12-23); a longer one is plain text.
 pub const OSC8_URI_MAX: usize = 4096;
+pub const OSC8_ID_MAX: usize = 256;
+
+/// The cell's link, when it is short enough to be read as one (checked on the borrowed strings).
+pub fn usable_link(h: Option<Hyperlink>) -> Option<Hyperlink> {
+    h.filter(|h| h.uri().len() <= OSC8_URI_MAX && h.id().len() <= OSC8_ID_MAX)
+}
 
 /// Everything the marks of a built line are made of, kept whole and compared for equality (no hash: terminal
 /// output is untrusted, and a crafted collision must never let cached marks stand for other text). Only for a
@@ -382,14 +390,8 @@ fn line_links(ll: &LogicalLine, cols: usize, ctx: &LinkCtx) -> Vec<Link> {
             let prev = out[i - 1].clone();
             out.push(prev);
         } else {
-            let got = (ctx.hyperlink)(ll.first + i / cols, i % cols)
-                .filter(|(_, uri)| uri.len() <= OSC8_URI_MAX);
-            // A run of one link shares one copy (security 2026-12-23).
-            let link = match (got, out.last()) {
-                (Some(l), Some(Some(prev))) if **prev == l => Some(std::sync::Arc::clone(prev)),
-                (got, _) => got.map(std::sync::Arc::new),
-            };
-            out.push(link);
+            // A shared handle, so a run of one link is never copied per cell (security 2026-12-23).
+            out.push(usable_link((ctx.hyperlink)(ll.first + i / cols, i % cols)));
         }
     }
     out
@@ -482,7 +484,7 @@ fn scan_line(ll: &LogicalLine, cols: usize, links: &[Link]) -> Vec<LinkMark> {
         {
             j += 1;
         }
-        let uri = &link.1;
+        let uri = link.uri();
         if is_web_link(uri) {
             let dup = spans.iter().any(|(m, s, e)| {
                 *s <= i
@@ -495,7 +497,9 @@ fn scan_line(ll: &LogicalLine, cols: usize, links: &[Link]) -> Vec<LinkMark> {
             });
             let ps = pieces(ll, cols, i, j);
             if !dup && !ps.is_empty() {
-                let target = LinkTarget::Osc8 { uri: uri.clone() };
+                let target = LinkTarget::Osc8 {
+                    uri: uri.to_string(),
+                };
                 spans.push((LinkMark { target, pieces: ps }, i, j));
             }
         }
@@ -582,7 +586,7 @@ mod tests {
             let f = move |r: usize, c: usize| {
                 runs.iter()
                     .find(|(rr, a, e, _, _)| *rr == r && c >= *a && c < *e)
-                    .map(|(_, _, _, id, uri)| (id.to_string(), uri.to_string()))
+                    .map(|(_, _, _, id, uri)| Hyperlink::new(Some(id.to_string()), uri.to_string()))
             };
             let mut ctx = LinkCtx {
                 cwd: self.cwd,
