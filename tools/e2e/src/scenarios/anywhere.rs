@@ -298,6 +298,10 @@ pub fn dictate_anywhere(ctx: &mut Ctx) -> Result<(), String> {
         ),
     );
     // PT: run.mjs:3206
+    // The text is there a moment before the window: at its first use it gets the GPU device in use first (rule 1824).
+    ctx.until("the widget's window", 5_000, &mut || {
+        probe(&mut app, dict_probes::WIDGET, Value::Null)["visible"] == json!(true)
+    });
     let w = probe(&mut app, dict_probes::WIDGET, Value::Null);
     ctx.ok(
         w["focusable"] == json!(false) && w["topmost"] == json!(true),

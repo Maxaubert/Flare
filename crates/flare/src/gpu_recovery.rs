@@ -9,12 +9,15 @@
 //!   wgpu's own callbacks, and a look at the device before each frame.
 //! - **Held back**: while the device is gone no frame reaches Slint ([`hold_frame`]). A draw on a dead device panics
 //!   where no handler can stop it. The old picture stays up meanwhile.
+//!   Slint keeps asking for the held frame at the monitor's rate, and it has no public call to take that back: a little
+//!   CPU for as long as there is no adapter (under 400 ms in 1.5 s, held by the e2e scenario gpuLoss).
 //! - **Tried again** with a growing pause ([`pause`]) on the worker, so neither a missing adapter nor one loss after
-//!   another spins the CPU.
+//!   another spins the CPU. A panic inside wgpu there counts as a failed try ([`caught`]).
 //! - **Let go of first** ([`release`]): Windows gives a process no new device on an adapter while anything still holds
 //!   the removed one. So every window, every picture and Flare itself drop it, and only then the worker asks for a new
 //!   one. Slint keeps what it is handed at start for good, so it is handed a spare on the CPU adapter, and each window
-//!   gets the real device before it is first shown ([`run`], the dictation widget's `attach`).
+//!   gets the real device before it is first shown ([`run`], the dictation widget's `attach`). A start that gets no
+//!   working device within [`FIRST_SHOW_MAX`] goes on with the software renderer ([`no_start`]).
 //! - **A lesser adapter** (the CPU adapter, WARP, or a second GPU) may be all Windows has in the middle of a driver
 //!   install. Flare draws on it and goes back to the first card when that is there again ([`look_for_better`]).
 //!
@@ -56,6 +59,8 @@ const SPARE: u64 = 0;
 const RELEASE_MAX: Duration = Duration::from_secs(3);
 /// A loss this long after the last recovery is a new event: the first try comes at once.
 const QUIET: Duration = Duration::from_secs(10);
+/// How long the first show may wait for a device before Flare starts again with the software renderer.
+const FIRST_SHOW_MAX: Duration = Duration::from_secs(10);
 /// The first and the longest pause between looks for a better GPU while Flare draws on a lesser one.
 const LOOK_FIRST: Duration = Duration::from_secs(5);
 const LOOK_MAX: Duration = Duration::from_secs(60);
@@ -88,6 +93,8 @@ thread_local! {
     static REFUSED: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The main window, while it waits for its device to be shown for the first time.
     static UNSHOWN: RefCell<Option<Weak<dyn WindowAdapter>>> = const { RefCell::new(None) };
+    /// The first show waited [`FIRST_SHOW_MAX`] in vain.
+    static NO_START: Cell<bool> = const { Cell::new(false) };
     /// `--e2e` only: the device is removed inside the next frame.
     static LOSE_IN_FRAME: Cell<bool> = const { Cell::new(false) };
 }
@@ -369,13 +376,21 @@ fn fence_of(raw: ID3D12Device, generation: u64) -> Option<ID3D12Fence> {
 
 /// A new device for the worker, or why there is none.
 fn build(plan: AlphaPlan) -> Result<Prepared, String> {
-    let fail = E2E_FAIL
-        .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
-        .is_ok();
-    if fail {
-        return Err("no adapter (test)".into());
-    }
-    crate::backend::build_prepared_on(plan, E2E_CPU.swap(false, SeqCst))
+    caught(|| {
+        match E2E_FAIL.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)) {
+            Ok(n) if n % 2 == 0 => panic!("no adapter (test)"),
+            Ok(_) => return Err("no adapter (test)".into()),
+            Err(_) => {}
+        }
+        crate::backend::build_prepared_on(plan, E2E_CPU.swap(false, SeqCst))
+    })
+}
+
+/// `make`, with a panic as its error. wgpu unwraps Windows' answers while it lists the adapters, and in the middle of a
+/// driver install an adapter can go between two calls. A dead worker would leave the window on its still picture for good.
+fn caught<T>(make: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(make))
+        .unwrap_or_else(|_| Err("wgpu panicked".into()))
 }
 
 // ---- the windows ------------------------------------------------------------------------------------------------
@@ -383,6 +398,12 @@ fn build(plan: AlphaPlan) -> Result<Prepared, String> {
 /// The device Flare starts with, and the one Slint is handed: `spare`, or `gpu` itself without one. Called once, before
 /// the first window.
 pub fn adopt(gpu: &Prepared, spare: Option<&Prepared>, plan: AlphaPlan) {
+    if let Some(n) = crate::e2e::global()
+        .env(&["FLARE_E2E", "_GPU_REFUSE"].concat())
+        .and_then(|v| v.parse().ok())
+    {
+        E2E_REFUSE.store(n, SeqCst);
+    }
     let current = watch(gpu.clone(), FIRST);
     if let Some(spare) = spare {
         // untimed: nothing is drawn with the spare, so its errors only matter to a reader of the log
@@ -457,9 +478,10 @@ pub fn hold_frame(window: &slint::Window) -> bool {
     }
 }
 
-/// True when Slint may make a new window the plain way: it gives the window the device in use. Otherwise the window has
-/// the spare, or the first, dead device, and must get the one in use ([`ready`]) before its first `show()`.
-pub fn first_device_works() -> bool {
+/// True when a new window may be shown the plain way: the device Slint gives it is the one in use. On a PC with a spare,
+/// the normal case on Windows, that is never so: the window has the spare and must get the device in use ([`ready`])
+/// before its first `show()`. Without a spare it is so until the first loss.
+pub fn slint_gives_the_device_in_use() -> bool {
     STATE.with(|s| {
         s.borrow()
             .as_ref()
@@ -477,7 +499,7 @@ pub fn ready(window: &slint::Window) -> bool {
 /// gets the device in use, and only then it comes up: Slint draws the first frame inside its own show, on the device it
 /// was handed.
 pub fn run(app: &crate::AppWindow) -> Result<(), slint::PlatformError> {
-    if first_device_works() {
+    if slint_gives_the_device_in_use() {
         return app.run();
     }
     let adapter = WindowInner::from_pub(app.window()).window_adapter();
@@ -492,8 +514,23 @@ pub fn run(app: &crate::AppWindow) -> Result<(), slint::PlatformError> {
         show_main();
     })
     .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    slint::Timer::single_shot(FIRST_SHOW_MAX, || {
+        // The PC may have slept meanwhile: one more look before giving up.
+        show_main();
+        if main_is_unshown() {
+            log::warn!("no GPU device shows the window; starting again with the software renderer");
+            crate::diag_ctl::crumb("gpu-no-start", &[]);
+            NO_START.with(|n| n.set(true));
+            let _ = slint::quit_event_loop();
+        }
+    });
     slint::run_event_loop()?;
     app.hide()
+}
+
+/// [`run`] ended because no GPU device could show the window: `main` starts Flare again with the software renderer.
+pub fn no_start() -> bool {
+    NO_START.with(Cell::get)
 }
 
 /// The main window's OS window may be there, but it was not shown yet.
@@ -967,6 +1004,15 @@ pub fn e2e_state() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_while_a_device_is_made_is_a_failed_try() {
+        assert_eq!(caught(|| Ok(1)), Ok(1));
+        assert_eq!(caught(|| Err::<u8, _>("none".into())), Err("none".into()));
+        assert!(
+            caught(|| -> Result<u8, String> { panic!("an adapter went away (test)") }).is_err()
+        );
+    }
 
     #[test]
     fn a_frame_is_drawn_only_on_a_device_that_works() {

@@ -890,13 +890,17 @@ fn map_region(path: &Path) -> std::io::Result<memmap2::MmapMut> {
 }
 
 /// A free slot of `f`'s ring (made, or made again for a new size or device), marked Writing; None when every slot is
-/// held (the frame is dropped).
+/// held (the frame is dropped), or when `gpu` is no longer the renderer's: a ring on it would hold a lost device
+/// (rule 1824).
 fn take_slot(
     shared: &Mutex<Shared>,
     gpu: &Gpu,
     f: &RegionFrame,
 ) -> Option<(u64, usize, wgpu::Texture)> {
     let mut s = lock(shared);
+    if s.gpu.as_ref().map(|g| g.generation) != Some(gpu.generation) {
+        return None;
+    }
     let fits = s
         .rings
         .get(&f.target)
@@ -1442,7 +1446,7 @@ mod tests {
             "the last frame, with no new one sent"
         );
         check(&b.device, &b.queue, kept.borrow().last().unwrap(), 5);
-        assert!(f.path().on_gpu());
+        assert!(matches!(f.path(), FramePath::Gpu | FramePath::Upload));
         // And the frame thread still takes new ones.
         r.write(270, 600, 6);
         sink(r.frame(4));
@@ -1454,6 +1458,27 @@ mod tests {
         f.attach_gpu(&b.device, &b.queue);
         f.sync();
         assert!(f.frame_image(48).is_none());
+    }
+
+    /// Rule 1824: the renderer let go of its device between the frame thread's look at it and its ring. No ring is made on
+    /// that device any more, or it would hold a lost one.
+    #[test]
+    fn no_ring_is_made_on_a_device_the_renderer_let_go() {
+        let Ok((device, queue, _)) = flare_render::gpu::headless_device() else {
+            eprintln!("skipping: no wgpu adapter");
+            return;
+        };
+        let r = TestRegion::new(64, 32);
+        let mut f = RegionFrames::new();
+        f.attach_gpu(&device, &queue);
+        let gpu = lock(&f.shared).gpu.clone().unwrap();
+        assert!(take_slot(&f.shared, &gpu, &r.frame(1)).is_some());
+        f.detach_gpu();
+        assert!(take_slot(&f.shared, &gpu, &r.frame(2)).is_none());
+        assert!(lock(&f.shared).rings.is_empty());
+        f.attach_gpu(&device, &queue);
+        assert!(take_slot(&f.shared, &gpu, &r.frame(3)).is_none());
+        assert!(lock(&f.shared).rings.is_empty());
     }
 
     /// Slot ownership: the slot on show is never written; it is freed only from the work-done callback after the

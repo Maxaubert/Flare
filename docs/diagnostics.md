@@ -120,6 +120,7 @@ kept in a ring of 50 and written as `k = crumb` with a field `a`:
 | `open-failed` | `via` (`file`, `folder`, `reveal`), `ext`, `err` (the opener's own fixed text, at most 80 characters) | `WinOpeners`, when Windows refused the open |
 | `gpu-lost` | `reason` (Windows' code, `0x887A0005` and the like, or `refused` when a working device refused the window's surface), `generation` | `gpu_recovery.rs`, when the GPU device is gone (rule 1824) |
 | `gpu-back` | `adapter`, `luid` (Windows' own number for the adapter entry, new at each boot), `cpu` (Windows' CPU adapter for want of a GPU), `ms` (since the loss was seen, 0 for the way back to a better GPU), `generation` | the same, when every window has a new device |
+| `gpu-no-start` | none | the same, when no GPU device could show the window within 10 s of the start: Flare starts again with the software renderer |
 | `mark-clock-heal` | `why` (`window`, `switch`, `stopped`, `stalled`), `running`, `minimised`, `heldMinimised`, `animations` | AppCtl's mark-clock watchdog, when the agent marks should move and stood still (rule 1528) |
 
 `ext` is a fixed word, never the screen text: an extension from the click allowlist, `none` or `other`

@@ -9787,21 +9787,35 @@ and is tried again. What must not be forgotten:
     - A window goes white when its swapchain is let go, so the main window's last picture is copied and painted into it
       (`flare_win::still_picture`).
     - No picture made on the old device may stay in a property: `RenderingTeardown` empties the grid image and a device
-      panel's GPU picture, but only when it comes from the recovery (`fitting()`): at a quit Slint holds the window and a
-      changed property panics.
+      panel's GPU picture. It asks the picture whether it is a texture, not the frame path: a paused device (a minimised
+      window) has no path, and its last texture then held the lost device. It does so only when it comes from the
+      recovery (`fitting()`): at a quit Slint holds the window and a changed property panics.
     - A still device panel sends no new frame, so the frame thread copies its last record again on the new device.
+    - The frame thread makes no ring on a device the renderer has let go (`take_slot` compares the generation).
+    - A panic inside wgpu on the worker is a failed try (`caught`): a dead worker would leave the window still for good.
+    - The first show waits for a device at most 10 s. Then Flare saves its tabs, ends, and starts again with
+      `--renderer software` (crumb `gpu-no-start`). That holds for that run and for an install from inside it; the next
+      plain start tries the GPU again. Until then a second launch does not raise the window, and
+      the looks for the window's handle do not count (`look_for_handle`).
+    - While there is no adapter Slint asks for the held frame at the monitor's rate: a little CPU, and no public call to
+      stop it.
     - The spare holds the CPU adapter's device. If that one is lost while Flare draws on it, only a real GPU ends the wait.
     - The new surface is asked for with alpha, as Slint makes the first one on Windows, for the main window too.
     - Slint has no public call for this. `renderer_of` casts, so `i-slint-core` and `i-slint-renderer-femtovg` stay at
       Slint's exact version, and the cast is read again at every Slint update.
     - femtovg wrote its viewport buffer with `create_buffer_init`, which panics in a frame that loses the device
       (`third_party/femtovg/FLARE-PATCH.md`, change 3).
-Held by `gpu_recovery::tests`, `a_lost_gpu_device_leaves_the_last_frame_to_be_drawn_on_the_next_one`
-(`device_region.rs`), `crates/flare-render/tests/femtovg_device_loss.rs` and the e2e scenarios `gpuLoss`,
-`gpuLossWidget` and `gpuLossDevice`, which remove the app's own device with `ID3D12Device5::RemoveDevice` (they ended
-with 0xC0000409 before the fix). `gpuLoss` also has the new device refuse the window's surface. Not held by a test: the
+Held by `gpu_recovery::tests`, `a_lost_gpu_device_leaves_the_last_frame_to_be_drawn_on_the_next_one` and
+`no_ring_is_made_on_a_device_the_renderer_let_go` (`device_region.rs`),
+`crates/flare-render/tests/femtovg_device_loss.rs` and the e2e scenarios `gpuLoss`, `gpuLossWidget` and `gpuLossDevice`,
+which remove the app's own device with `ID3D12Device5::RemoveDevice` (they ended with 0xC0000409 before the fix).
+`gpuLossDevice` also loses it under a minimised window with a device panel whose picture is a texture (167 references
+were left before the fix). `gpuLoss` also has the new device refuse the window's surface, and `gpuLossStart` has the
+first ones do it, for a while and for good. Not held by a test: a source that broke while its last picture was a texture
+(the panel is then black after a loss, until a picture comes), the
 still picture (Windows paints nothing into a window parked off every monitor; seen on a hidden desktop on 2026-12-23), the
 way back from a second real GPU (only the choice is tested), a real refusal by DXGI (a wgpu validation error stands in
 for it), a real driver install, where the adapter changes too, another GPU maker, a
-Mac (Metal has no such removal, and nothing changed there), and a loss while the first window is being made. Not covered
+Mac (Metal has no such removal, and nothing changed there), and a device removed (not refused) while the first window is
+being made. Not covered
 at all: a start without the prewarmed device (Slint then makes its own, and Flare has none to watch). Source: issue #380.

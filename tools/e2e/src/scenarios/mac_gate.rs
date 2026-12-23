@@ -49,6 +49,7 @@ pub const GATED: &[(&str, &str)] = &[
     ("gpuLoss", GPU_LOSS),
     ("gpuLossWidget", GPU_LOSS),
     ("gpuLossDevice", GPU_LOSS),
+    ("gpuLossStart", GPU_LOSS),
     ("launchSkeleton", FAKE_CLAUDE),
     ("sonaraQuestion", FAKE_CLAUDE),
     ("imagePaste", FAKE_CLAUDE),

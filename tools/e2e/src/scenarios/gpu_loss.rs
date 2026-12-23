@@ -1,4 +1,5 @@
-//! The GPU device is taken away while Flare runs (issue #380, rule 1824): `gpuLoss`, `gpuLossWidget`, `gpuLossDevice`.
+//! The GPU device is taken away while Flare runs (issue #380, rule 1824): `gpuLoss`, `gpuLossWidget`, `gpuLossDevice`,
+//! `gpuLossStart`.
 //!
 //! Windows removes a program's Direct3D device when the graphics driver is updated or resets. `GpuLose` makes the same
 //! happen to the app's own device only (`ID3D12Device5::RemoveDevice`). Each check then reads the real window from
@@ -18,6 +19,8 @@ use super::device;
 use super::input_b::{probe, prompt, rows};
 use crate::ctx::{App, Ctx, Launch};
 use crate::perf::process_cpu_100ns;
+use crate::proc::Child;
+use crate::session::Session;
 use crate::winshot::{capture, windows_of, Shot};
 
 type Rgb = [u8; 3];
@@ -473,6 +476,78 @@ pub fn gpu_loss_device(ctx: &mut Ctx) -> Result<(), String> {
     let (mut app, _, hwnd) = start(ctx, env(format!("android-region:{}", dir.display())))?;
     let r = device_run(ctx, &mut app, hwnd).and_then(|()| device_hidden(ctx, &mut app, hwnd));
     end(ctx, &mut app, r)
+}
+
+/// The very first surface is refused: twice, then every time.
+pub fn gpu_loss_start(ctx: &mut Ctx) -> Result<(), String> {
+    let env = |n: u32| {
+        vec![(
+            concat!("FLARE_E2E", "_GPU_REFUSE").to_string(),
+            n.to_string(),
+        )]
+    };
+    let (mut app, _, hwnd) = start(ctx, env(2))?;
+    let r = start_run(ctx, &mut app, hwnd);
+    end(ctx, &mut app, r)?;
+    start_without_gpu(ctx, env(u32::MAX))
+}
+
+fn start_run(ctx: &mut Ctx, app: &mut App, hwnd: isize) -> Result<(), String> {
+    let g = gpu(app);
+    ctx.ok(
+        g["losses"] == 2 && g["generation"] == 3,
+        format!("the window came up on the third device ({g})"),
+    );
+    band(ctx, app, hwnd, [0, 200, 90], "and it draws")
+}
+
+/// No device ever shows the window: Flare starts again with the software renderer, and the tab comes back.
+fn start_without_gpu(ctx: &mut Ctx, env: Vec<(String, String)>) -> Result<(), String> {
+    let (alpha, profile, mut all) = {
+        let w = ctx.ensure_world();
+        (w.alpha.clone(), w.profile.clone(), w.env())
+    };
+    all.extend(env);
+    let folder = alpha.to_string_lossy().into_owned();
+    let child = Child::launch(&ctx.exe, &["--renderer", "gpu", &folder], &all, &profile);
+    let quit = ctx.until("the first process to give up", 40_000, &mut || {
+        child.exited().is_some()
+    });
+    ctx.ok(
+        quit && child.exited() == Some(0),
+        format!("the first process ends, exit code {:?}", child.exited()),
+    );
+    let r = on_software(ctx, &profile);
+    crate::proc::reap_by_profile(&profile);
+    r
+}
+
+fn on_software(ctx: &mut Ctx, profile: &std::path::Path) -> Result<(), String> {
+    let mut new = Session::connect(profile, Duration::from_secs(30))?;
+    let hello = new.hello()?;
+    ctx.ok(
+        hello.renderer.starts_with("software"),
+        format!("a new process runs on renderer {:?}", hello.renderer),
+    );
+    let ok = ctx.until("the window, parked and with its tabs", 15_000, &mut || {
+        let park = new.probe("window.park", Value::Null).unwrap_or(Value::Null);
+        let state = new.probe("app.state", Value::Null).unwrap_or(Value::Null);
+        crate::ctx::park_problems(&park).is_empty()
+            && state["tabs"].as_array().is_some_and(|t| !t.is_empty())
+    });
+    let tabs = new.probe("app.state", Value::Null).unwrap_or(Value::Null)["tabs"]
+        .as_array()
+        .map(Vec::len);
+    ctx.ok(
+        ok && tabs.is_some(),
+        format!("its window is up, offscreen, with its tabs ({tabs:?})"),
+    );
+    let _ = new.call(&Request::Quit { force: false });
+    let gone = ctx.until("the new process to quit", 15_000, &mut || {
+        Session::connect(profile, Duration::from_millis(100)).is_err()
+    });
+    ctx.ok(gone, "the new process quits");
+    Ok(())
 }
 
 /// The colour in the middle of the device's picture.

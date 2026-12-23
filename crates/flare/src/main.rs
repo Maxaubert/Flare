@@ -394,7 +394,35 @@ fn main() {
         eprintln!("flare: {e}");
         std::process::exit(1);
     }
+    #[cfg(windows)]
+    if gpu_recovery::no_start() {
+        restart_on_software(&argv, &args);
+    }
     end_process_clean();
+}
+
+/// The GPU gave no picture at start (rule 1824): the same start once more, with the software renderer. By now the tabs
+/// are saved and the instance lock is free.
+#[cfg(windows)]
+fn restart_on_software(argv: &[String], args: &config::Args) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let args = software_args(argv, args);
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    appctl::staged_glue::spawn_exe()(&exe, &args, &home);
+}
+
+/// The arguments of [`restart_on_software`]. The last `--renderer` wins, and folders are not repeated: their tabs come back.
+#[cfg(windows)]
+fn software_args(argv: &[String], args: &config::Args) -> Vec<String> {
+    let mut out = flare_update::handoff::restart_args_keeping(args.user_data_dir.as_deref(), argv);
+    if args.start_hidden {
+        out.push("--start-hidden".into());
+    }
+    out.extend(["--renderer".into(), "software".into()]);
+    out.extend(["--after-pid".into(), std::process::id().to_string()]);
+    out
 }
 
 /// Ends a quit that finished cleanly with exit code 0. By now the shells are gone, the settings are

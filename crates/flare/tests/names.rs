@@ -698,6 +698,9 @@ const E2E_SEAMS: &[&str] = &[
     // Android plan PR A5: the device panel's fake is the Android one (appctl.rs; tools/e2e deviceAgentAndroid and
     // mcpDeviceAndroid set it to `android`).
     "FLARE_E2E_DEVICE",
+    // Rule 1824: the first GPU device refuses this many windows' surfaces at start (gpu_recovery.rs; tools/e2e
+    // gpuLossStart).
+    "FLARE_E2E_GPU_REFUSE",
 ];
 
 /// Every `FLARE_E2E_<NAME>` literal in the text.

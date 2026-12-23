@@ -538,6 +538,18 @@ pub fn poll_handle(polls: u32, max: u32, hwnd: Option<isize>) -> HandlePoll {
     }
 }
 
+/// One look for the window's handle, counted in `polls`. While the window waits for its GPU device (rule 1824) the looks
+/// do not count: what needs the handle must still be set up when that wait was a long one.
+fn look_for_handle(polls: &mut u32, hwnd: Option<isize>) -> HandlePoll {
+    #[cfg(windows)]
+    if crate::gpu_recovery::main_is_unshown() {
+        return HandlePoll::Wait;
+    }
+    let decision = poll_handle(*polls, E2E_HANDLE_POLLS, hwnd);
+    *polls += 1;
+    decision
+}
+
 /// Styles and parks the `--e2e` window as soon as it has a handle. The winit backend makes the
 /// native window only once the event loop runs, so right after `show()` there is no handle yet:
 /// a short timer looks until it exists. Keep the returned timer alive for the run.
@@ -551,8 +563,7 @@ fn park_e2e_window_when_ready(app: &AppWindow) -> Rc<slint::Timer> {
         Duration::from_millis(E2E_HANDLE_POLL_MS),
         move || {
             let Some(app) = weak.upgrade() else { return };
-            let decision = poll_handle(polls, E2E_HANDLE_POLLS, native_view_of(&app));
-            polls += 1;
+            let decision = look_for_handle(&mut polls, native_view_of(&app));
             match decision {
                 HandlePoll::Wait => return,
                 HandlePoll::Found(h) => {
@@ -625,8 +636,7 @@ fn attach_frame_when_ready(
         Duration::from_millis(E2E_HANDLE_POLL_MS),
         move || {
             let Some(app) = weak.upgrade() else { return };
-            let decision = poll_handle(polls, E2E_HANDLE_POLLS, native_view_of(&app));
-            polls += 1;
+            let decision = look_for_handle(&mut polls, native_view_of(&app));
             match decision {
                 HandlePoll::Wait => return,
                 HandlePoll::Found(_) => {
@@ -664,8 +674,7 @@ fn when_handle_ready(
         Duration::from_millis(E2E_HANDLE_POLL_MS),
         move || {
             let Some(app) = weak.upgrade() else { return };
-            let decision = poll_handle(polls, E2E_HANDLE_POLLS, hwnd_of(&app));
-            polls += 1;
+            let decision = look_for_handle(&mut polls, hwnd_of(&app));
             match decision {
                 HandlePoll::Wait => return,
                 HandlePoll::Found(h) => {
@@ -1087,7 +1096,9 @@ fn run_window_with(
                         && let Some(app) = weak.upgrade()
                     {
                         app.set_grid_image(slint::Image::default());
-                        if with_device_frames(&device_frames, |f| f.path().on_gpu()) == Some(true) {
+                        // Ask the picture itself: a paused, hidden or broken device has no frame path, but its last
+                        // texture is still here. A CPU picture stays.
+                        if app.get_panel_device_frame().to_wgpu_30_texture().is_some() {
                             app.set_panel_device_frame(slint::Image::default());
                         }
                     }
@@ -1347,6 +1358,11 @@ fn run_window_with(
                 let weak = app.as_weak();
                 let background_parked = background_parked.clone();
                 Rc::new(move || {
+                    // It still waits for its GPU device and has no picture: it comes up by itself (rule 1824).
+                    #[cfg(windows)]
+                    if crate::gpu_recovery::main_is_unshown() {
+                        return;
+                    }
                     if let Some(app) = weak.upgrade() {
                         // A `--start-hidden` window comes off its parking spot at its first raise (rule 301).
                         if background_parked.replace(false) {

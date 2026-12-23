@@ -1039,7 +1039,8 @@ pub struct Snapshot {
 struct Widget {
     comp: DictationWidget,
     hwnd: Option<isize>,
-    /// Not given to Slint's `show()` yet: it waits for the GPU device in use (rule 1824).
+    /// Not given to Slint's `show()` yet: so it is for a moment after every `make` on the GPU renderer, until `attach`
+    /// gives it the GPU device in use (rule 1824).
     #[cfg(windows)]
     unshown: bool,
     shown: bool,
@@ -1348,9 +1349,10 @@ impl Widget {
         // untimed: a row click only posts one event-loop call and returns at once
         comp.on_pick(|id| on_row_click(id.to_string()));
         follow_gpu(&comp);
-        // Slint gives a new window the device it was handed at start, which is not the one in use, and it draws inside
-        // `show()`: the window is made hidden, gets the device in use, and is shown then (`attach`, rule 1824).
-        let unshown = !first_device_works();
+        // On Windows this is the normal way, with or without a loss: Slint gives a new window the spare it was handed at
+        // start and draws inside `show()`. So the window is made hidden, gets the device in use, and is shown then
+        // (`attach`, rule 1824).
+        let unshown = !slint_gives_the_device_in_use();
         let shown = if unshown { Ok(()) } else { comp.show() };
         CREATING.store(false, Ordering::Relaxed);
         if let Err(e) = shown {
@@ -1868,12 +1870,12 @@ fn follow_gpu(comp: &DictationWidget) {
 fn follow_gpu(_comp: &DictationWidget) {}
 
 #[cfg(windows)]
-fn first_device_works() -> bool {
-    crate::gpu_recovery::first_device_works()
+fn slint_gives_the_device_in_use() -> bool {
+    crate::gpu_recovery::slint_gives_the_device_in_use()
 }
 
 #[cfg(not(windows))]
-fn first_device_works() -> bool {
+fn slint_gives_the_device_in_use() -> bool {
     true
 }
 
