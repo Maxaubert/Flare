@@ -80,40 +80,202 @@ pub fn start_us(pid: u32) -> Option<u64> {
     u64::try_from(us).ok().filter(|t| *t > 0)
 }
 
-/// The terminal apps whose window counts as the shell: (bundle, its main program). Only terminals: an app that runs
-/// scripts (an editor built on Electron, which runs as `node`, Hammerspoon, kitty's Python) or ships an interpreter
-/// inside its bundle (Xcode's `Python.app`, what `/usr/bin/python3` runs) would let any orphan pass as the shell.
-const TERMINALS: &[(&str, &str)] = &[
-    ("Terminal.app", "Terminal"),
-    ("iTerm.app", "iTerm2"),
-    ("Ghostty.app", "ghostty"),
-    ("WezTerm.app", "wezterm-gui"),
-    ("Alacritty.app", "alacritty"),
-    ("Warp.app", "stable"),
+/// The terminal apps whose window counts as the shell: (bundle, its main program, the code requirement its running
+/// program must meet). Only terminals: an app that runs scripts (an editor built on Electron, which runs as `node`,
+/// Hammerspoon, kitty's Python, WezTerm's Lua config) or ships an interpreter inside its bundle (Xcode's `Python.app`,
+/// what `/usr/bin/python3` runs) would let any orphan pass as the shell. The path alone is not enough (security
+/// 2026-12-23): `/Applications` is writable by an admin user, so a program in a tab could put its own
+/// `Ghostty.app` there. The running program must be signed by the terminal's maker (Apple, or the Developer ID team
+/// listed); a terminal shipped without a Developer ID signature (Alacritty) is left out.
+const TERMINALS: &[(&str, &str, &str)] = &[
+    (
+        "Terminal.app",
+        "Terminal",
+        "identifier \"com.apple.Terminal\" and anchor apple",
+    ),
+    (
+        "iTerm.app",
+        "iTerm2",
+        "identifier \"com.googlecode.iterm2\" and anchor apple generic and certificate leaf[subject.OU] = \"H7V7XYVQ7D\"",
+    ),
+    (
+        "Ghostty.app",
+        "ghostty",
+        "identifier \"com.mitchellh.ghostty\" and anchor apple generic and certificate leaf[subject.OU] = \"24VZTF6M5V\"",
+    ),
+    (
+        "Warp.app",
+        "stable",
+        "identifier \"dev.warp.Warp-Stable\" and anchor apple generic and certificate leaf[subject.OU] = \"2BBY89MBSN\"",
+    ),
 ];
 
 /// Whether `path` is the main program of a terminal app installed for everyone: `<bundle>.app/Contents/MacOS/<main>`
 /// of one of [`TERMINALS`] in `/Applications` or `/System/Applications` (or a folder in them, not another bundle),
-/// the Mac's match for Windows' shell.
+/// the Mac's match for Windows' shell. The path only: [`is_shell`] also checks the running program's signature.
 pub fn is_terminal_app(path: &Path) -> bool {
+    terminal_requirement(path).is_some()
+}
+
+/// The code requirement of the [`TERMINALS`] entry `path` is the main program of, when it is one.
+fn terminal_requirement(path: &Path) -> Option<&'static str> {
     use std::path::Component;
     let rest = path
         .strip_prefix("/Applications")
         .or_else(|_| path.strip_prefix("/System/Applications"));
-    let Ok(rest) = rest else { return false };
+    let rest = rest.ok()?;
     let mut parts = Vec::new();
     for c in rest.components() {
         let Component::Normal(c) = c else {
-            return false;
+            return None;
         };
-        let Some(c) = c.to_str() else { return false };
-        parts.push(c);
+        parts.push(c.to_str()?);
     }
     let [folders @ .., bundle, "Contents", "MacOS", main] = parts.as_slice() else {
-        return false;
+        return None;
     };
-    folders.iter().all(|f| !f.ends_with(".app"))
-        && TERMINALS.iter().any(|(b, m)| b == bundle && m == main)
+    if folders.iter().any(|f| f.ends_with(".app")) {
+        return None;
+    }
+    TERMINALS
+        .iter()
+        .find(|(b, m, _)| b == bundle && m == main)
+        .map(|(_, _, req)| *req)
+}
+
+/// Whether the running process `pid` is validly signed and meets the code requirement `req` (Security framework:
+/// the process's own code, as the kernel loaded it, not the file now at its path).
+pub fn signed_as(pid: u32, req: &str) -> bool {
+    codesign::check(pid, req)
+}
+
+mod codesign {
+    use std::ffi::c_void;
+
+    type CFTypeRef = *const c_void;
+    const CF_NUMBER_SINT32: isize = 3;
+    const CF_STRING_UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFTypeDictionaryKeyCallBacks: c_void;
+        static kCFTypeDictionaryValueCallBacks: c_void;
+        fn CFDictionaryCreate(
+            alloc: CFTypeRef,
+            keys: *const CFTypeRef,
+            values: *const CFTypeRef,
+            n: isize,
+            key_cb: *const c_void,
+            value_cb: *const c_void,
+        ) -> CFTypeRef;
+        fn CFNumberCreate(alloc: CFTypeRef, ty: isize, value: *const c_void) -> CFTypeRef;
+        fn CFStringCreateWithBytes(
+            alloc: CFTypeRef,
+            bytes: *const u8,
+            n: isize,
+            encoding: u32,
+            external: u8,
+        ) -> CFTypeRef;
+        fn CFRelease(cf: CFTypeRef);
+    }
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        static kSecGuestAttributePid: CFTypeRef;
+        fn SecCodeCopyGuestWithAttributes(
+            host: CFTypeRef,
+            attributes: CFTypeRef,
+            flags: u32,
+            guest: *mut CFTypeRef,
+        ) -> i32;
+        fn SecRequirementCreateWithString(text: CFTypeRef, flags: u32, req: *mut CFTypeRef) -> i32;
+        fn SecCodeCheckValidity(code: CFTypeRef, flags: u32, req: CFTypeRef) -> i32;
+    }
+
+    /// Releases a Core Foundation object it owns (none when null).
+    struct Owned(CFTypeRef);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: the object was returned by a Create/Copy call, so this reference is ours to release.
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    pub fn check(pid: u32, req: &str) -> bool {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        let Ok(len) = isize::try_from(req.len()) else {
+            return false;
+        };
+        // SAFETY: every pointer passed is valid for the call; each Create/Copy result is owned by an `Owned`, and the
+        // framework statics are read only after the frameworks are linked.
+        unsafe {
+            let text = Owned(CFStringCreateWithBytes(
+                std::ptr::null(),
+                req.as_ptr(),
+                len,
+                CF_STRING_UTF8,
+                0,
+            ));
+            if text.0.is_null() {
+                return false;
+            }
+            let mut r: CFTypeRef = std::ptr::null();
+            if SecRequirementCreateWithString(text.0, 0, &mut r) != 0 {
+                return false;
+            }
+            let r = Owned(r);
+            let num = Owned(CFNumberCreate(
+                std::ptr::null(),
+                CF_NUMBER_SINT32,
+                (&pid as *const i32).cast(),
+            ));
+            if num.0.is_null() {
+                return false;
+            }
+            let keys = [kSecGuestAttributePid];
+            let values = [num.0];
+            let attrs = Owned(CFDictionaryCreate(
+                std::ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                1,
+                std::ptr::addr_of!(kCFTypeDictionaryKeyCallBacks),
+                std::ptr::addr_of!(kCFTypeDictionaryValueCallBacks),
+            ));
+            if attrs.0.is_null() {
+                return false;
+            }
+            let mut code: CFTypeRef = std::ptr::null();
+            if SecCodeCopyGuestWithAttributes(std::ptr::null(), attrs.0, 0, &mut code) != 0 {
+                return false;
+            }
+            let code = Owned(code);
+            !code.0.is_null() && SecCodeCheckValidity(code.0, 0, r.0) == 0
+        }
+    }
+
+    /// Whether `req` is a code requirement the Security framework reads (tests).
+    #[cfg(test)]
+    pub fn parses(req: &str) -> bool {
+        // SAFETY: as in `check`.
+        unsafe {
+            let text = Owned(CFStringCreateWithBytes(
+                std::ptr::null(),
+                req.as_ptr(),
+                req.len() as isize,
+                CF_STRING_UTF8,
+                0,
+            ));
+            let mut r: CFTypeRef = std::ptr::null();
+            let ok = !text.0.is_null() && SecRequirementCreateWithString(text.0, 0, &mut r) == 0;
+            drop(Owned(r));
+            ok
+        }
+    }
 }
 
 /// The system services that start a login for a user, whose processes run as root: `sshd` and, since OpenSSH 9.8,
@@ -125,11 +287,20 @@ const SYSTEM_STARTERS: &[&str] = &["/usr/sbin/sshd", "/usr/libexec/sshd-session"
 /// as `login` (`login -f` needs no password for oneself) or `crontab` run as root for anyone, so a program in a tab
 /// can leave one behind as an orphan.
 pub fn end_is_shell(other_user: bool, exe: Option<&Path>) -> bool {
+    end_is_shell_signed(other_user, exe, |_| true)
+}
+
+/// [`end_is_shell`], with `signed` saying whether the running terminal meets its code requirement.
+fn end_is_shell_signed(
+    other_user: bool,
+    exe: Option<&Path>,
+    signed: impl FnOnce(&str) -> bool,
+) -> bool {
     let Some(exe) = exe else { return false };
     if other_user {
         SYSTEM_STARTERS.iter().any(|s| exe == Path::new(s))
     } else {
-        is_terminal_app(exe)
+        terminal_requirement(exe).is_some_and(signed)
     }
 }
 
@@ -140,7 +311,9 @@ pub fn is_shell(pid: u32) -> bool {
     };
     // SAFETY: no arguments, cannot fail.
     let me = unsafe { libc::geteuid() };
-    end_is_shell(stat.uid != me, flare_proc::exe(pid).as_deref())
+    end_is_shell_signed(stat.uid != me, flare_proc::exe(pid).as_deref(), |req| {
+        signed_as(pid, req)
+    })
 }
 
 /// Flare: the process that started this helper. None when that is launchd (Flare had already gone when the helper
@@ -172,6 +345,39 @@ mod tests {
         assert_eq!(s.born[&60], 6);
     }
 
+    /// Rule 1952 (security 2026-12-23): a terminal counts only when its running program carries its maker's
+    /// signature. Every requirement reads; a real Apple program meets its own; this unsigned test program meets none.
+    #[test]
+    fn a_terminal_counts_only_with_its_makers_signature() {
+        for (_, _, req) in TERMINALS {
+            assert!(codesign::parses(req), "{req}");
+        }
+        let mut sleep = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        assert!(signed_as(
+            sleep.id(),
+            "identifier \"com.apple.sleep\" and anchor apple"
+        ));
+        assert!(
+            !signed_as(sleep.id(), TERMINALS[0].2),
+            "sleep is not Terminal"
+        );
+        let _ = sleep.kill();
+        let _ = sleep.wait();
+        for (_, _, req) in TERMINALS {
+            assert!(!signed_as(std::process::id(), req), "{req}");
+        }
+        assert!(!signed_as(u32::MAX, TERMINALS[0].2), "no such process");
+        // A program at a terminal's path that fails the signature is not the shell.
+        let at = Some(Path::new(
+            "/Applications/Ghostty.app/Contents/MacOS/ghostty",
+        ));
+        assert!(!end_is_shell_signed(false, at, |_| false));
+        assert!(end_is_shell_signed(false, at, |_| true));
+    }
+
     /// Rule 1952: only a terminal app installed for everyone counts as the shell, its main program only.
     #[test]
     fn only_an_installed_terminal_counts_as_the_shell() {
@@ -194,6 +400,9 @@ mod tests {
             "/Applications/Visual Studio Code.app/Contents/MacOS/Electron",
             "/Applications/Hammerspoon.app/Contents/MacOS/Hammerspoon",
             "/Applications/iTerm.app/Contents/MacOS/sub/iTerm2",
+            // WezTerm runs its Lua config; Alacritty ships without a Developer ID signature.
+            "/Applications/WezTerm.app/Contents/MacOS/wezterm-gui",
+            "/Applications/Alacritty.app/Contents/MacOS/alacritty",
         ] {
             assert!(!is_terminal_app(Path::new(no)), "{no}");
         }
