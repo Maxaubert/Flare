@@ -1875,6 +1875,7 @@ dependencies = [
  "flare-render",
  "flare-settings",
  "flare-shells",
+ "flare-soft-frame",
  "flare-surfaces",
  "flare-tabs",
  "flare-temp-helper",
@@ -2193,6 +2194,15 @@ dependencies = [
  "libc",
  "log",
  "tempfile",
+]
+
+[[package]]
+name = "flare-soft-frame"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "png",
+ "slint",
 ]
 
 [[package]]
