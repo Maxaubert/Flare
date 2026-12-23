@@ -9799,3 +9799,36 @@ what it showed before. Windows has no menu bar and is unchanged. Held by
 `a_live_menu_is_filled_from_its_items_and_picks_reach_the_handler` (`flare-win/tests/appkit.rs`, never shown). Not
 checked: the menu opened by hand on a Mac with Claude tabs. Source: the 2026-12-22 Mac catch-up plan, batch 9 (issue
 #440's mark menu).
+
+1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
+and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group
+(`flare_proc::own_group`, `process_group(0)`); at the timeout the whole group gets SIGKILL (`killpg`) before the program
+itself, so a leftover holding the pipes never keeps the worker waiting. The Mac match for the Windows job objects
+(rules 1465, 1532). A program that moves itself to another group or session is not reached. Held by
+`killing_the_group_ends_what_the_program_started` (`flare-proc` `group.rs`), `a_mac_timeout_ends_the_programs_children`
+and `a_hung_run_is_killed_with_its_children` (`agy_usage.rs`), `a_mac_run_is_niced_and_a_timeout_ends_its_group`
+(`git_watch.rs`). Source: Mac catch-up batch 2, 2026-12-22.
+1912. **On macOS a "low" helper run is at nice 10.** `RunOpts::low` (the accounts' checks) and every git marks run set
+`setpriority(PRIO_PROCESS, 0, 10)` between fork and exec, so the program and what it starts run below normal, never in
+the background band (a check still answers within its timeout). The Mac match for `BELOW_NORMAL_PRIORITY_CLASS`. Held by
+`a_low_run_is_niced_and_a_normal_one_is_not` (`group.rs`), `a_mac_low_run_is_niced` (`agy_usage.rs`) and
+`a_mac_run_is_niced_and_a_timeout_ends_its_group` (`git_watch.rs`). Source: Mac catch-up batch 2, 2026-12-22.
+1913. **On macOS the git marks find `git` and `gh` when Flare starts from Finder or the Dock.** launchd gives the app
+`/usr/bin:/bin:/usr/sbin:/sbin`. On the marks worker, the first run reads the login shell's PATH once (`$SHELL -l -c`,
+`/bin/zsh` when unset, 5 s at most, its group killed after; the PATH is read after a mark line, so what a profile prints
+is ignored), then searches it, Flare's own PATH, `/opt/homebrew/bin` and `/usr/local/bin`, in that order, once each. The
+program runs by its full path with that PATH. Not found: missing (no marks, no error). Held by
+`the_printed_path_is_read_after_its_mark_whatever_the_profile_printed` and
+`the_login_path_comes_first_then_flares_then_homebrew_once_each` (`git_watch/macos.rs`). Not held by a test: a real
+start from the Dock. Source: Mac catch-up batch 2, 2026-12-22.
+1914. **On macOS Apple's git shim never opens the Command Line Tools dialog.** `/usr/bin/git` is run only when
+`xcode-select -p` names a developer folder with an executable `usr/bin/git` (a yes is kept, a no asked again after 5
+min); otherwise the search goes on to a later git (Homebrew) or reports git missing. `xcode-select` is no shim and
+shows nothing. Held by `apples_git_shim_is_never_picked_without_the_command_line_tools` (`git_watch/macos.rs`). Not held
+by a test: a Mac without the tools. Source: Mac catch-up batch 2, 2026-12-22.
+1915. **On macOS the git marks skip network volumes.** A folder whose volume `statfs` reports without `MNT_LOCAL` (SMB,
+AFP, NFS under `/Volumes`) is treated like a UNC path: no repo walk, no stats, no git, no gh. A folder `statfs` cannot
+read counts as not local. The check runs on the marks worker, never the UI thread (a dead mount can block), once per new
+folder and again after a turn ends. Held by `only_a_volume_with_mnt_local_counts_as_local` (`git_watch/macos.rs`) and
+`a_folder_on_a_network_volume_runs_no_git` (`git_watch.rs`). Not held by a test: a real network mount. Source: Mac
+catch-up batch 2, 2026-12-22.
