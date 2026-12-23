@@ -257,8 +257,8 @@ pub fn run(program: &Path, args: &[&str]) -> Result<(Option<i32>, String), Failu
     run_for(program, args, RUN_MAX)
 }
 
-/// [`run`] with its own budget. On a timeout the program and, on Windows, every process it started (a job object) are
-/// killed. The output is never waited for past [`READ_GRACE`] after the program ends: a process it left behind with
+/// [`run`] with its own budget. On a timeout the program and every process it started are killed (Windows: a job
+/// object; macOS: its own process group, rule 1911). The output is never waited for past [`READ_GRACE`] after the program ends: a process it left behind with
 /// stdout open would block the read for good, so that reader thread is left to end with it.
 pub fn run_for(
     program: &Path,
@@ -275,8 +275,8 @@ pub struct RunOpts {
     pub set: Vec<(String, std::ffi::OsString)>,
     /// Variables taken out (any case on Windows).
     pub remove: Vec<&'static str>,
-    /// Below-normal priority (a check is never in a hurry). Windows only.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// Below-normal priority (a check is never in a hurry): Windows' below-normal class, nice 10 on macOS (rule 1912).
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub low: bool,
     /// Read stderr too, after stdout: `codex login status` prints its answer there (rule 1546).
     pub stderr: bool,
@@ -318,6 +318,8 @@ pub fn run_with(
         };
         cmd.creation_flags(CREATE_NO_WINDOW | low);
     }
+    #[cfg(target_os = "macos")]
+    flare_proc::own_group(&mut cmd, opts.low);
     let mut child = cmd.spawn().map_err(|_| Failure::NoLogin)?;
     #[cfg(windows)]
     let tree = tree::Tree::of(&child);
@@ -340,6 +342,8 @@ pub fn run_with(
                 if let Some(t) = &tree {
                     t.kill_all();
                 }
+                #[cfg(target_os = "macos")]
+                flare_proc::signal_group(child.id(), flare_proc::Signal::Kill);
                 let _ = child.kill();
                 // sync-ok: agy runs on the quick view's worker, never the UI thread
                 let _ = child.wait();
@@ -710,13 +714,55 @@ mod tests {
             run_for(program, &args, Duration::from_millis(800)),
             Err(Failure::Network)
         );
-        // On Windows the job ends the grandchild too, so the pipe closes at once and READ_GRACE is never used up.
-        let bound = if cfg!(windows) {
+        // On Windows the job ends the grandchild too, and on macOS its process group (rule 1911), so the pipe closes at
+        // once and READ_GRACE is never used up.
+        let bound = if cfg!(any(windows, target_os = "macos")) {
             Duration::from_millis(800) + READ_GRACE - Duration::from_millis(500)
         } else {
             Duration::from_millis(800) + READ_GRACE + Duration::from_millis(1500)
         };
         assert!(start.elapsed() < bound, "{:?}", start.elapsed());
+    }
+
+    /// Rule 1911: on macOS a timeout ends what the program started (its process group), not only the program.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_timeout_ends_the_programs_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = format!("/bin/sleep 30 & echo $! > '{}'; wait", pid_file.display());
+        assert_eq!(
+            run_for(
+                Path::new("/bin/sh"),
+                &["-c", &script],
+                Duration::from_millis(500)
+            ),
+            Err(Failure::Network)
+        );
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(flare_proc::wait_for_exit(pid, Duration::from_secs(5)));
+    }
+
+    /// Rule 1912: a `low` run is niced on macOS, a normal one is not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_low_run_is_niced() {
+        let nice = |low| {
+            let opts = RunOpts {
+                low,
+                ..RunOpts::default()
+            };
+            let args = ["-c", "/bin/ps -o nice= -p $$"];
+            let (_, out) =
+                run_with(Path::new("/bin/sh"), &args, &opts, Duration::from_secs(10)).unwrap();
+            out.trim().to_string()
+        };
+        assert_eq!(nice(true), "10");
+        assert_eq!(nice(false), "0");
     }
 
     /// Rule 1465: a run that hangs is killed after its budget, with no window (a real process, PowerShell sleeping).
