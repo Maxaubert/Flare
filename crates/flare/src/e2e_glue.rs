@@ -2070,8 +2070,9 @@ fn handle(ctx: &GlueCtx, req: Request, resp: Responder) {
         Request::GpuLose {
             in_frame,
             fail,
+            refuse,
             cpu,
-        } => crate::gpu_recovery::e2e_lose(in_frame, fail, cpu),
+        } => crate::gpu_recovery::e2e_lose(in_frame, fail, refuse, cpu),
         #[cfg(not(windows))]
         Request::GpuLose { .. } => Err("Windows only: a Mac cannot remove its device".into()),
     };

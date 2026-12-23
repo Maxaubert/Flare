@@ -1039,7 +1039,7 @@ pub struct Snapshot {
 struct Widget {
     comp: DictationWidget,
     hwnd: Option<isize>,
-    /// Made after a GPU device loss and not given to Slint's `show()` yet (rule 1824).
+    /// Not given to Slint's `show()` yet: it waits for the GPU device in use (rule 1824).
     #[cfg(windows)]
     unshown: bool,
     shown: bool,
@@ -1348,8 +1348,8 @@ impl Widget {
         // untimed: a row click only posts one event-loop call and returns at once
         comp.on_pick(|id| on_row_click(id.to_string()));
         follow_gpu(&comp);
-        // After a GPU device loss Slint still gives a new window its first, dead device, and it draws inside `show()`:
-        // the window is made hidden, gets the device in use, and is shown then (`attach`, rule 1824).
+        // Slint gives a new window the device it was handed at start, which is not the one in use, and it draws inside
+        // `show()`: the window is made hidden, gets the device in use, and is shown then (`attach`, rule 1824).
         let unshown = !first_device_works();
         let shown = if unshown { Ok(()) } else { comp.show() };
         CREATING.store(false, Ordering::Relaxed);
@@ -1851,7 +1851,8 @@ fn follow_gpu(comp: &DictationWidget) {
     if comp.window().set_rendering_notifier(|_, _| {}).is_err() {
         return;
     }
-    crate::gpu_recovery::follow(comp.window());
+    // Its card is see-through at the edges, so no still picture may stay behind it.
+    crate::gpu_recovery::follow(comp.window(), false);
     // untimed: a look at two flags for a frame, nothing for any other event
     comp.window().on_winit_window_event(|window, event| {
         if matches!(event, WindowEvent::RedrawRequested) && crate::gpu_recovery::hold_frame(window)

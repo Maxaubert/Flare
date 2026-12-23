@@ -268,14 +268,16 @@ Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
 
 `tools/e2e/src/scenarios/gpu_loss.rs`. The request `GpuLose` makes the app remove its own Direct3D 12 device
 (`ID3D12Device5::RemoveDevice`), now or inside the next frame (`in_frame`). With `fail` that many tries for a new device
-find no adapter; with `cpu` the next one found is Windows' CPU adapter. No other program is touched. The probe `gpu.state`
-gives the device's generation, whether a new one is on its way, and the generation each window has. The checks read the
+find no adapter; with `cpu` the next one found is Windows' CPU adapter; with `refuse` the new device refuses that many
+windows' surfaces. No other program is touched. The probe `gpu.state` gives the device's generation, its adapter's LUID,
+the LUID at start (`home`), the references left on the lost device (`held`), whether a new one is on its way, and the
+generation each window has. Each plain loss must come back on the same LUID: the name alone hid a fault. The checks read the
 window from outside with `PrintWindow`: a coloured band from the shell, a new colour each time, shows that the picture is
 new and the session alive. All three need the GPU renderer.
 
 - `gpuLoss`: a loss then a resize (the crash of the issue), a loss of an idle window, a loss while minimised and one more
   right before the restore, no adapter for five tries (the shells run on, no CPU is spun), a loss inside a frame, the CPU
-  adapter and back, then the same process and window and a clean quit.
+  adapter and back, a loss of the CPU adapter, a surface refused twice, then the same process and window and a clean quit.
 - `gpuLossWidget`: the dictation widget made after a loss, on show at a loss, and hidden at a loss.
 - `gpuLossDevice`: the device panel's still picture stays.
 

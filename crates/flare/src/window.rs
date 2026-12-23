@@ -355,8 +355,12 @@ fn deliver_on_ui(msg: UiMsg) {
     }
 }
 
-/// The window's HWND, when it has one.
+/// The window's HWND, once it has one and was shown: winit writes its own styles at the first show, over what is set before.
 pub(crate) fn hwnd_of(app: &AppWindow) -> Option<isize> {
+    #[cfg(windows)]
+    if crate::gpu_recovery::main_is_unshown() {
+        return None;
+    }
     app.window()
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
@@ -402,6 +406,10 @@ fn present_geom(app: &AppWindow) -> crate::pulse_watch::PresentGeom {
 /// Windows, the content `NSView` on macOS (`flare_win::ns_window`, `chrome` and `window_park` take
 /// that). Everything that needs a real HWND keeps `hwnd_of`.
 pub(crate) fn native_view_of(app: &AppWindow) -> Option<isize> {
+    #[cfg(windows)]
+    if crate::gpu_recovery::main_is_unshown() {
+        return None;
+    }
     app.window()
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
@@ -1098,7 +1106,7 @@ fn run_window_with(
     }
     #[cfg(windows)]
     if !no_notifier.get() {
-        crate::gpu_recovery::follow(app.window());
+        crate::gpu_recovery::follow(app.window(), true);
     }
 
     // ---- the native chrome (macOS): the traffic lights in the top row, applied BEFORE show() -----
@@ -2287,6 +2295,10 @@ fn run_window_with(
         // The Explorer verb is repaired on a worker once the first frame is up (M10 Task 63).
         crate::startup_trace::after_first_frame("verb_reconcile", move || switch.reconcile());
     }
+    // Windows: the window comes up once it has its GPU device (rule 1824).
+    #[cfg(windows)]
+    let result = crate::gpu_recovery::run(&app);
+    #[cfg(not(windows))]
     let result = app.run();
     // The control channel stops first of all: no call may reach the window once it is going (a waiting
     // one answers `unavailable` within 50 ms; the stop is bounded by its own 2 s, inside the quit).
@@ -3623,7 +3635,9 @@ mod tests {
         let attach = src
             .find("inst.sink.attach(Arc::clone(&post));")
             .expect("the sink attaches");
-        let run = src.find("let result = app.run();").expect("the loop");
+        let run = src
+            .find("let result = crate::gpu_recovery::run(&app);")
+            .expect("the loop");
         assert!(attach < install && install < run);
     }
 

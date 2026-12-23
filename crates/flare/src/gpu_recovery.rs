@@ -11,8 +11,12 @@
 //!   where no handler can stop it. The old picture stays up meanwhile.
 //! - **Tried again** with a growing pause ([`pause`]) on the worker, so neither a missing adapter nor one loss after
 //!   another spins the CPU.
-//! - **The CPU adapter** (WARP) is all Windows has in the middle of a driver install. Flare draws on it and goes back
-//!   to the real GPU when that is there again.
+//! - **Let go of first** ([`release`]): Windows gives a process no new device on an adapter while anything still holds
+//!   the removed one. So every window, every picture and Flare itself drop it, and only then the worker asks for a new
+//!   one. Slint keeps what it is handed at start for good, so it is handed a spare on the CPU adapter, and each window
+//!   gets the real device before it is first shown ([`run`], the dictation widget's `attach`).
+//! - **A lesser adapter** (the CPU adapter, WARP, or a second GPU) may be all Windows has in the middle of a driver
+//!   install. Flare draws on it and goes back to the first card when that is there again ([`look_for_better`]).
 //!
 //! Slint has no public call to change the device of a live window. [`renderer_of`] reaches its renderer with a cast, so
 //! `i-slint-core` and `i-slint-renderer-femtovg` are pinned to Slint's exact version. Read that function again at every
@@ -25,11 +29,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use i_slint_core::graphics::RequestedGraphicsAPI;
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::{ClippedImage, ImageItem};
 use i_slint_core::renderer::Renderer;
 use i_slint_core::window::{WindowAdapter, WindowInner};
 use i_slint_renderer_femtovg::wgpu::WGPUBackend;
 use i_slint_renderer_femtovg::{FemtoVGRenderer, FemtoVGRendererExt};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::Value;
+use slint::ComponentHandle;
 use slint::wgpu_30::WGPUConfiguration;
 use slint::winit_030::WinitWindowAccessor;
 use windows::Win32::Foundation::HANDLE;
@@ -40,13 +48,20 @@ use windows::core::Interface;
 
 use crate::backend::{AlphaPlan, Prepared};
 
-/// The generation of the device Slint was handed at start. Slint gives every new window that one, for good.
+/// The first real device.
 const FIRST: u64 = 1;
+/// The spare on the CPU adapter that Slint is handed at start and gives every new window. Nothing is drawn with it.
+const SPARE: u64 = 0;
+/// How long the worker waits for the last holder of a lost device to let go.
+const RELEASE_MAX: Duration = Duration::from_secs(3);
 /// A loss this long after the last recovery is a new event: the first try comes at once.
 const QUIET: Duration = Duration::from_secs(10);
-/// The first and the longest pause between looks for a real GPU while Flare draws on the CPU adapter.
-const REAL_GPU_FIRST: Duration = Duration::from_secs(5);
-const REAL_GPU_MAX: Duration = Duration::from_secs(60);
+/// The first and the longest pause between looks for a better GPU while Flare draws on a lesser one.
+const LOOK_FIRST: Duration = Duration::from_secs(5);
+const LOOK_MAX: Duration = Duration::from_secs(60);
+/// Looks made while Flare draws on another real GPU: about eight minutes, longer than a driver install. The first card
+/// may be gone for good (an unplugged eGPU), and each look wakes every adapter. On the CPU adapter the looks never end.
+const LOOKS_ON_A_GPU: u32 = 10;
 
 /// What Slint 1.18.1 makes every window's surface with on Windows (`window_attributes` in its winit backend starts from
 /// `with_transparent(true)`, and only a menu bar changes that). The new surface must be the same kind, so it keeps the
@@ -57,14 +72,22 @@ const TRANSPARENT: bool = true;
 static LOST: AtomicU64 = AtomicU64::new(0);
 /// The generation in use, for the threads.
 static CURRENT: AtomicU64 = AtomicU64::new(0);
-/// `--e2e` only: builds that must still fail, and whether the next one takes the CPU adapter.
+/// `--e2e` only: builds that must still fail, windows' surfaces that must still be refused, and whether the next build
+/// takes the CPU adapter.
 static E2E_FAIL: AtomicU32 = AtomicU32::new(0);
+static E2E_REFUSE: AtomicU32 = AtomicU32::new(0);
 static E2E_CPU: AtomicBool = AtomicBool::new(false);
+/// References to the last lost device that were still there when a new one was asked for (the `gpu.state` probe).
+static HELD: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
-    /// True inside [`fit`].
+    /// True inside [`fit`] and [`release`].
     static FITTING: Cell<bool> = const { Cell::new(false) };
+    /// What wgpu refused inside [`fit`]. Slint drops the result of `surface.configure()`, so this is how it is seen.
+    static REFUSED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The main window, while it waits for its device to be shown for the first time.
+    static UNSHOWN: RefCell<Option<Weak<dyn WindowAdapter>>> = const { RefCell::new(None) };
     /// `--e2e` only: the device is removed inside the next frame.
     static LOSE_IN_FRAME: Cell<bool> = const { Cell::new(false) };
 }
@@ -72,8 +95,7 @@ thread_local! {
 /// The device in use. Dropping it ends its watch thread.
 struct Current {
     gpu: Prepared,
-    generation: u64,
-    cpu: bool,
+    card: Card,
     fence: Option<ID3D12Fence>,
 }
 
@@ -86,14 +108,79 @@ impl Drop for Current {
     }
 }
 
+/// Which adapter a device is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Card {
+    /// Windows' name for the adapter entry. A PC may list one card more than once, and a driver install renews it.
+    luid: i64,
+    vendor: u32,
+    device: u32,
+    kind: wgpu::DeviceType,
+}
+
+impl Card {
+    fn of(gpu: &Prepared) -> Card {
+        let info = gpu.adapter.get_info();
+        Card {
+            luid: raw_device(&gpu.device).map_or(0, |d| luid(&d)),
+            vendor: info.vendor,
+            device: info.device,
+            kind: info.device_type,
+        }
+    }
+
+    fn cpu(self) -> bool {
+        self.kind == wgpu::DeviceType::Cpu
+    }
+
+    /// The same piece of hardware, under any adapter entry.
+    fn same_as(self, other: Card) -> bool {
+        (self.vendor, self.device) == (other.vendor, other.device)
+    }
+
+    fn rank(self) -> u8 {
+        match self.kind {
+            wgpu::DeviceType::Cpu => 0,
+            wgpu::DeviceType::DiscreteGpu => 3,
+            wgpu::DeviceType::IntegratedGpu => 2,
+            _ => 1,
+        }
+    }
+}
+
+fn luid(raw: &ID3D12Device) -> i64 {
+    // SAFETY: a plain query of a live device.
+    let l = unsafe { raw.GetAdapterLuid() };
+    (i64::from(l.HighPart) << 32) | i64::from(l.LowPart)
+}
+
+/// Flare started on `home` and draws on `now`: whether a better card is worth looking for.
+fn settles_for_less(home: Card, now: Card) -> bool {
+    !now.same_as(home) && now.rank() <= home.rank()
+}
+
+/// Whether Flare goes from `now` to `found`.
+fn better(home: Card, now: Card, found: Card) -> bool {
+    (found.same_as(home) && !now.same_as(home)) || found.rank() > now.rank()
+}
+
 /// One window Slint draws on the GPU: which device it has now.
 struct Fitted {
     adapter: Weak<dyn WindowAdapter>,
     generation: u64,
+    /// It keeps its last picture while there is no device: a window with no see-through part.
+    solid: bool,
 }
 
 struct State {
-    current: Current,
+    /// None from a loss until there is a new one.
+    current: Option<Current>,
+    /// The number of `current`, or of the last one there was.
+    generation: u64,
+    /// What Slint gives a new window: [`SPARE`], or [`FIRST`] on a PC that has no spare.
+    born: u64,
+    /// The card Flare started on.
+    home: Card,
     plan: AlphaPlan,
     windows: Vec<Fitted>,
     /// Set while a new device is on its way: when the loss was seen.
@@ -101,14 +188,16 @@ struct State {
     recovered_at: Option<Instant>,
     /// How far the pause between tries has grown.
     step: u32,
-    /// The PC had no real GPU at start, so none is looked for later.
-    cpu_from_start: bool,
     losses: u64,
 }
 
 impl State {
     fn lost(&self) -> bool {
-        LOST.load(SeqCst) >= self.current.generation || removed(&self.current.gpu.device).is_some()
+        LOST.load(SeqCst) >= self.generation
+            || self
+                .current
+                .as_ref()
+                .is_none_or(|c| removed(&c.gpu.device).is_some())
     }
 
     fn generation_of(&self, window: &Rc<dyn WindowAdapter>) -> Option<u64> {
@@ -140,9 +229,9 @@ fn first_step(step: u32, since_recovery: Option<Duration>) -> u32 {
     }
 }
 
-/// The next pause between looks for a real GPU.
+/// The next pause between looks for a better GPU.
 fn next_look(d: Duration) -> Duration {
-    (d * 2).min(REAL_GPU_MAX)
+    (d * 2).min(LOOK_MAX)
 }
 
 /// What to do with a frame a window asks for.
@@ -189,6 +278,32 @@ fn removed(device: &wgpu::Device) -> Option<String> {
     removed_reason(&raw_device(device)?)
 }
 
+/// How many references to a device there are, `raw` itself included. Direct3D counts them for debugging only, so nothing
+/// but a wait with an end depends on it.
+fn holders(raw: &ID3D12Device) -> u32 {
+    let extra = std::mem::ManuallyDrop::new(raw.clone());
+    // SAFETY: gives back the one reference the clone above took, and the clone itself is never dropped.
+    unsafe { (extra.vtable().base__.base__.Release)(extra.as_raw()) }
+}
+
+/// The worker waits until nothing but `raw` holds the lost device: the frame thread lets go of its import on its own
+/// time. Then `raw` goes as well.
+fn wait_until_released(raw: ID3D12Device) {
+    let t = Instant::now();
+    while holders(&raw) > 1 && t.elapsed() < RELEASE_MAX {
+        std::thread::sleep(Duration::from_millis(5)); // sync-ok: the recovery worker's own pause, never the UI thread
+    }
+    let left = holders(&raw) - 1;
+    HELD.store(left, SeqCst);
+    if left > 0 {
+        log::warn!(
+            "the lost GPU device is still held ({left} references), so its adapter may be refused"
+        );
+    } else {
+        log::debug!("the lost GPU device was let go after {:?}", t.elapsed());
+    }
+}
+
 /// Any thread: the device of `generation` is gone. The UI thread then looks for itself.
 fn note_lost(generation: u64) {
     if LOST.fetch_max(generation, SeqCst) < generation {
@@ -205,7 +320,10 @@ fn watch(gpu: Prepared, generation: u64) -> Current {
     let mine = raw.clone();
     // untimed: this and the next callback only read a flag, set one and post
     gpu.device.on_uncaptured_error(Arc::new(move |e| {
-        if mine.as_ref().is_some_and(|r| removed_reason(r).is_some())
+        // The device works but the window's surface was refused. That can pass (a driver install under way): `fit` says so.
+        if fitting() {
+            REFUSED.with(|r| *r.borrow_mut() = Some(e.to_string()));
+        } else if mine.as_ref().is_some_and(|r| removed_reason(r).is_some())
             || LOST.load(SeqCst) >= generation
         {
             log::debug!("GPU error after the device was lost: {e}");
@@ -223,9 +341,8 @@ fn watch(gpu: Prepared, generation: u64) -> Current {
     });
     let fence = raw.and_then(|raw| fence_of(raw, generation));
     Current {
-        cpu: gpu.adapter.get_info().device_type == wgpu::DeviceType::Cpu,
+        card: Card::of(&gpu),
         gpu,
-        generation,
         fence,
     }
 }
@@ -263,13 +380,22 @@ fn build(plan: AlphaPlan) -> Result<Prepared, String> {
 
 // ---- the windows ------------------------------------------------------------------------------------------------
 
-/// The device Slint is handed at start. Called once, before the first window.
-pub fn adopt(gpu: &Prepared, plan: AlphaPlan) {
+/// The device Flare starts with, and the one Slint is handed: `spare`, or `gpu` itself without one. Called once, before
+/// the first window.
+pub fn adopt(gpu: &Prepared, spare: Option<&Prepared>, plan: AlphaPlan) {
     let current = watch(gpu.clone(), FIRST);
+    if let Some(spare) = spare {
+        // untimed: nothing is drawn with the spare, so its errors only matter to a reader of the log
+        spare.device.on_uncaptured_error(Arc::new(|e| {
+            log::warn!("GPU error on the spare device: {e}");
+        }));
+    }
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
-            cpu_from_start: current.cpu,
-            current,
+            home: current.card,
+            current: Some(current),
+            generation: FIRST,
+            born: if spare.is_some() { SPARE } else { FIRST },
             plan,
             windows: Vec::new(),
             recovering: None,
@@ -282,14 +408,17 @@ pub fn adopt(gpu: &Prepared, plan: AlphaPlan) {
 
 /// Follows a window that was just made. Call it only when `set_rendering_notifier` said Ok on that window: that is the
 /// proof that Slint draws it with femtovg on wgpu ([`renderer_of`]). The window's event filter must ask [`hold_frame`].
-pub fn follow(window: &slint::Window) {
+/// A `solid` window keeps its last picture on show while there is no device.
+pub fn follow(window: &slint::Window, solid: bool) {
     let adapter = WindowInner::from_pub(window).window_adapter();
     STATE.with(|s| {
         if let Some(s) = s.borrow_mut().as_mut() {
             s.windows.retain(|f| f.adapter.strong_count() > 0);
+            let generation = s.born;
             s.windows.push(Fitted {
                 adapter: Rc::downgrade(&adapter),
-                generation: FIRST,
+                generation,
+                solid,
             });
         }
     });
@@ -304,7 +433,7 @@ fn verdict_for(window: &slint::Window) -> Verdict {
         };
         verdict(
             s.generation_of(&adapter),
-            s.current.generation,
+            s.generation,
             s.lost(),
             s.recovering.is_some(),
         )
@@ -328,13 +457,13 @@ pub fn hold_frame(window: &slint::Window) -> bool {
     }
 }
 
-/// True when Slint may make a new window the plain way. After a loss it still gives a new window the first, dead device,
-/// so such a window must get its device ([`ready`]) before its first `show()`.
+/// True when Slint may make a new window the plain way: it gives the window the device in use. Otherwise the window has
+/// the spare, or the first, dead device, and must get the one in use ([`ready`]) before its first `show()`.
 pub fn first_device_works() -> bool {
     STATE.with(|s| {
         s.borrow()
             .as_ref()
-            .is_none_or(|s| s.current.generation == FIRST && s.recovering.is_none() && !s.lost())
+            .is_none_or(|s| s.generation == s.born && s.recovering.is_none() && !s.lost())
     })
 }
 
@@ -342,6 +471,48 @@ pub fn first_device_works() -> bool {
 /// is there; [`crate::dictation_widget::gpu_is_back`] is called when one is.
 pub fn ready(window: &slint::Window) -> bool {
     window.has_winit_window() && !hold_frame(window)
+}
+
+/// `ComponentHandle::run` for the main window, after its `show()`. The event loop makes the OS window hidden, the window
+/// gets the device in use, and only then it comes up: Slint draws the first frame inside its own show, on the device it
+/// was handed.
+pub fn run(app: &crate::AppWindow) -> Result<(), slint::PlatformError> {
+    if first_device_works() {
+        return app.run();
+    }
+    let adapter = WindowInner::from_pub(app.window()).window_adapter();
+    // The OS window is not there yet, so this only says how it is made. For Slint's own books the window stays shown.
+    adapter.set_visible(false)?;
+    UNSHOWN.with(|u| *u.borrow_mut() = Some(Rc::downgrade(&adapter)));
+    slint::spawn_local(async move {
+        if let Err(e) = adapter.window().winit_window().await {
+            log::warn!("the main window was not made: {e}");
+        }
+        drop(adapter);
+        show_main();
+    })
+    .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    slint::run_event_loop()?;
+    app.hide()
+}
+
+/// The main window's OS window may be there, but it was not shown yet.
+pub fn main_is_unshown() -> bool {
+    UNSHOWN.with(|u| u.borrow().is_some())
+}
+
+/// Shows the main window for the first time, once it has a device. [`arrived`] calls it again after a loss.
+fn show_main() {
+    let Some(adapter) = UNSHOWN.with(|u| u.borrow().as_ref().and_then(Weak::upgrade)) else {
+        return;
+    };
+    if !ready(adapter.window()) {
+        return;
+    }
+    UNSHOWN.with(|u| *u.borrow_mut() = None);
+    if let Err(e) = adapter.set_visible(true) {
+        log::warn!("the main window did not show: {e}");
+    }
 }
 
 /// True while Flare waits for a new device.
@@ -361,6 +532,73 @@ fn check() {
     }
 }
 
+/// Lets go of the device in use, everywhere: the windows' surfaces and caches, the pictures made on it, the device
+/// panel's import (its thread does that part), and Flare's own. The main window keeps a still copy of its last picture
+/// until [`fit`]. Returns the bare device for [`wait_until_released`], None when Slint holds it for good.
+fn release() -> Option<ID3D12Device> {
+    let (raw, windows) = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let s = s.as_mut()?;
+        let raw = s
+            .current
+            .take()
+            // The spare is a second hold on the CPU adapter's device, and Slint's hold on its own never ends: no use to wait.
+            .filter(|c| s.born != s.generation && !(s.born == SPARE && c.card.cpu()))
+            .and_then(|c| raw_device(&c.gpu.device));
+        let has_it: Vec<_> = s
+            .windows
+            .iter()
+            .filter(|f| f.generation == s.generation)
+            .filter_map(|f| Some((f.adapter.upgrade()?, f.solid)))
+            .collect();
+        Some((raw, has_it))
+    })?;
+    // No borrow is held here: this runs the windows' rendering notifiers.
+    let _fitting = Fitting::start();
+    for (adapter, solid) in windows {
+        // SAFETY: only followed windows are in the list.
+        let Some(renderer) = (unsafe { renderer_of(&adapter) }) else {
+            continue;
+        };
+        let still = handle_of(adapter.window())
+            .filter(|_| solid)
+            .and_then(|h| Some((h, flare_win::still_picture::take(h)?)));
+        if let Err(e) = renderer.clear_graphics_context() {
+            log::warn!("a window did not let go of the lost GPU device: {e}");
+        }
+        forget_pictures(&adapter);
+        if let Some((hwnd, picture)) = still {
+            picture.paint(hwnd);
+        }
+    }
+    raw
+}
+
+fn handle_of(window: &slint::Window) -> Option<isize> {
+    window
+        .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            _ => None,
+        })
+        .flatten()
+}
+
+/// Asks every picture in the window for its source. The notifier emptied the properties the pictures come from, but a
+/// Slint binding keeps its last value, a texture of the lost device, until somebody reads it.
+fn forget_pictures(adapter: &Rc<dyn WindowAdapter>) {
+    let Some(tree) = WindowInner::from_pub(adapter.window()).try_component() else {
+        return;
+    };
+    let _ = ItemRc::new_root(tree).visit_descendants(|item| {
+        if let Some(i) = item.downcast::<ImageItem>() {
+            i.as_pin_ref().source();
+        } else if let Some(i) = item.downcast::<ClippedImage>() {
+            i.as_pin_ref().source();
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    });
+}
+
 /// Starts the worker that makes a new device.
 fn recover() {
     let start = STATE.with(|s| {
@@ -372,9 +610,13 @@ fn recover() {
         s.recovering = Some(Instant::now());
         s.losses += 1;
         s.step = first_step(s.step, s.recovered_at.map(|t| t.elapsed()));
-        let generation = s.current.generation;
+        let generation = s.generation;
         LOST.fetch_max(generation, SeqCst);
-        let reason = removed(&s.current.gpu.device).unwrap_or_default();
+        let reason = s
+            .current
+            .as_ref()
+            .and_then(|c| removed(&c.gpu.device))
+            .unwrap_or_else(|| "refused".into());
         Some((s.plan, s.step, generation, reason))
     });
     let Some((plan, step, generation, reason)) = start else {
@@ -388,9 +630,13 @@ fn recover() {
             ("generation", Value::from(generation)),
         ],
     );
+    let old = release();
     let worker = std::thread::Builder::new()
         .name("flare-gpu-recover".into())
         .spawn(move || {
+            if let Some(old) = old {
+                wait_until_released(old);
+            }
             let mut step = step;
             loop {
                 std::thread::sleep(pause(step)); // sync-ok: the recovery worker's own pause, never the UI thread
@@ -423,54 +669,63 @@ fn arrived(gpu: Prepared, step: u32) {
     let facts = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let s = s.as_mut()?;
-        s.current = watch(gpu, s.current.generation + 1);
+        s.generation += 1;
+        let current = watch(gpu, s.generation);
+        let (card, name) = (current.card, current.gpu.adapter.get_info().name);
+        s.current = Some(current);
         s.step = step;
         s.recovered_at = Some(Instant::now());
-        let since = s.recovering.take();
         Some((
-            s.current.generation,
-            s.current.cpu,
-            s.current.gpu.adapter.get_info().name,
-            since,
-            s.current.cpu && !s.cpu_from_start,
+            s.generation,
+            card,
+            name,
+            s.recovering.take(),
+            s.home,
             s.plan,
         ))
     });
-    let Some((generation, cpu, adapter, since, look, plan)) = facts else {
+    let Some((generation, card, adapter, since, home, plan)) = facts else {
         return;
     };
     fit_all();
     let ms = since.map_or(0, |t| t.elapsed().as_millis() as u64);
-    log::info!("GPU device {generation} is in use after {ms} ms: {adapter} (cpu: {cpu})");
+    log::info!(
+        "GPU device {generation} is in use after {ms} ms: {adapter} ({:?}, LUID {:x})",
+        card.kind,
+        card.luid
+    );
     crate::diag_ctl::crumb(
         "gpu-back",
         &[
             ("adapter", crate::diag_ctl::txt(&adapter)),
-            ("cpu", Value::from(cpu)),
+            ("luid", crate::diag_ctl::txt(&format!("{:x}", card.luid))),
+            ("cpu", Value::from(card.cpu())),
             ("ms", Value::from(ms)),
             ("generation", Value::from(generation)),
         ],
     );
-    if look {
-        look_for_real_gpu(generation, plan);
+    if settles_for_less(home, card) {
+        look_for_better(generation, home, card, plan);
     }
+    show_main();
     crate::dictation_widget::gpu_is_back();
 }
 
-/// Flare draws on the CPU adapter for want of a better one: look for a real GPU now and then, until there is one or
+/// Flare draws on `now` for want of the card it started on: look for a better one now and then, until there is one or
 /// this device is no longer the one in use.
-fn look_for_real_gpu(generation: u64, plan: AlphaPlan) {
+fn look_for_better(generation: u64, home: Card, now: Card, plan: AlphaPlan) {
     let spawned = std::thread::Builder::new()
         .name("flare-gpu-look".into())
         .spawn(move || {
-            let mut wait = REAL_GPU_FIRST;
-            loop {
+            let mut wait = LOOK_FIRST;
+            let mut looks = 0;
+            while now.cpu() || looks < LOOKS_ON_A_GPU {
                 std::thread::sleep(wait); // sync-ok: a worker's own pause, never the UI thread
                 if CURRENT.load(SeqCst) != generation || LOST.load(SeqCst) >= generation {
                     return;
                 }
                 if let Ok(gpu) = build(plan)
-                    && gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu
+                    && better(home, now, Card::of(&gpu))
                 {
                     let _ = slint::invoke_from_event_loop(move || {
                         // A loss that came first has its own worker.
@@ -480,11 +735,13 @@ fn look_for_real_gpu(generation: u64, plan: AlphaPlan) {
                     });
                     return;
                 }
+                looks += 1;
                 wait = next_look(wait);
             }
+            log::info!("the GPU Flare started on did not come back; it stays on this one");
         });
     if let Err(e) = spawned {
-        log::warn!("no look for a real GPU: {e}");
+        log::warn!("no look for a better GPU: {e}");
     }
 }
 
@@ -494,7 +751,8 @@ fn fit_all() {
         let mut s = s.borrow_mut();
         let s = s.as_mut()?;
         s.windows.retain(|f| f.adapter.strong_count() > 0);
-        let now = s.current.generation;
+        let now = s.generation;
+        let gpu = s.current.as_ref()?.gpu.clone();
         let old: Vec<_> = s
             .windows
             .iter()
@@ -503,7 +761,7 @@ fn fit_all() {
             // A window with no OS window yet has no surface to replace: `ready` sees to it.
             .filter(|a| a.window().has_winit_window())
             .collect();
-        Some((s.current.gpu.clone(), now, old))
+        Some((gpu, now, old))
     });
     let Some((gpu, now, old)) = todo else { return };
     // No borrow is held here: the swap runs the window's rendering notifier.
@@ -524,9 +782,27 @@ fn fit_all() {
     }
 }
 
-/// True while a window's `RenderingTeardown` comes from here and not from Slint's own quit.
+/// True while a window's `RenderingTeardown` comes from here and not from Slint's own quit, and while what wgpu refuses
+/// on this thread is about a window's new surface.
 pub fn fitting() -> bool {
     FITTING.with(Cell::get)
+}
+
+/// [`fitting`] is true while this lives.
+struct Fitting;
+
+impl Fitting {
+    fn start() -> Fitting {
+        REFUSED.with(|r| *r.borrow_mut() = None);
+        FITTING.with(|f| f.set(true));
+        Fitting
+    }
+}
+
+impl Drop for Fitting {
+    fn drop(&mut self) {
+        FITTING.with(|f| f.set(false));
+    }
 }
 
 /// Slint's renderer of a followed window.
@@ -554,10 +830,10 @@ fn fit(adapter: &Rc<dyn WindowAdapter>, gpu: &Prepared) -> Result<(), String> {
     let renderer = unsafe { renderer_of(adapter) }.ok_or("the window is not drawn by femtovg")?;
     // The OS window is there (checked by the caller), so this is ready at once.
     let os = pollster::block_on(window.winit_window()).map_err(|e| e.to_string())?;
-    FITTING.with(|f| f.set(true));
-    let cleared = renderer.clear_graphics_context();
-    FITTING.with(|f| f.set(false));
-    cleared.map_err(|e| e.to_string())?;
+    let _fitting = Fitting::start();
+    renderer
+        .clear_graphics_context()
+        .map_err(|e| e.to_string())?;
     let target: Box<dyn wgpu::DisplayAndWindowHandle> = Box::new(Arc::clone(&os));
     let Prepared {
         instance,
@@ -565,7 +841,8 @@ fn fit(adapter: &Rc<dyn WindowAdapter>, gpu: &Prepared) -> Result<(), String> {
         device,
         queue,
     } = gpu.clone();
-    renderer
+    e2e_refuse(&device);
+    let set = renderer
         .set_surface(
             target,
             window.size(),
@@ -577,13 +854,39 @@ fn fit(adapter: &Rc<dyn WindowAdapter>, gpu: &Prepared) -> Result<(), String> {
             })),
             TRANSPARENT,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string());
+    let refused = REFUSED.with(|r| r.borrow_mut().take());
+    if let Err(e) = set.and(refused.map_or(Ok(()), Err)) {
+        // No surface at all is safe (Slint skips the frame); one that was never configured panics at the next frame.
+        let _ = renderer.clear_graphics_context();
+        return Err(e);
+    }
     // Straight from the OS window: Slint still waits for the frame that was held back, so its own request does nothing.
     os.request_redraw();
     Ok(())
 }
 
 // ---- the tests' side ----------------------------------------------------------------------------------------------
+
+/// wgpu calls this a validation error, as it does a surface Windows refuses.
+fn provoke_error(device: &wgpu::Device) {
+    let _ = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 16,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE,
+        mapped_at_creation: false,
+    });
+}
+
+/// `--e2e` only: the healthy device refuses something in the middle of [`fit`].
+fn e2e_refuse(device: &wgpu::Device) {
+    if E2E_REFUSE
+        .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+        .is_ok()
+    {
+        provoke_error(device);
+    }
+}
 
 /// Removes this process's own device, as a driver update does.
 fn remove_device(device: &wgpu::Device) -> Result<(), String> {
@@ -601,15 +904,25 @@ pub fn remove_for_test(device: &wgpu::Device) {
     remove_device(device).unwrap();
 }
 
+#[cfg(test)]
+pub fn luid_for_test(device: &wgpu::Device) -> i64 {
+    luid(&raw_device(device).unwrap())
+}
+
 fn lose() -> Result<(), String> {
-    let device = STATE.with(|s| s.borrow().as_ref().map(|s| s.current.gpu.device.clone()));
+    let device = STATE.with(|s| {
+        let s = s.borrow();
+        let current = s.as_ref()?.current.as_ref()?;
+        Some(current.gpu.device.clone())
+    });
     remove_device(&device.ok_or("Flare has no GPU device")?)
 }
 
 /// `--e2e` only: loses the device, now or inside the next frame. `fail` tries for a new one then find no adapter, and
-/// with `cpu` the next one found is the CPU adapter.
-pub fn e2e_lose(in_frame: bool, fail: u32, cpu: bool) -> Result<(), String> {
+/// with `cpu` the next one found is the CPU adapter. `refuse` windows' surfaces are refused by the new device.
+pub fn e2e_lose(in_frame: bool, fail: u32, refuse: u32, cpu: bool) -> Result<(), String> {
     E2E_FAIL.store(fail, SeqCst);
+    E2E_REFUSE.store(refuse, SeqCst);
     E2E_CPU.store(cpu, SeqCst);
     if in_frame {
         LOSE_IN_FRAME.with(|l| l.set(true));
@@ -634,13 +947,18 @@ pub fn e2e_state() -> Value {
         let Some(s) = s.as_ref() else {
             return Value::Null;
         };
+        let current = s.current.as_ref();
         serde_json::json!({
-            "generation": s.current.generation,
+            "generation": s.generation,
             "recovering": s.recovering.is_some(),
             "lost": s.lost(),
             "losses": s.losses,
-            "cpu": s.current.cpu,
-            "adapter": s.current.gpu.adapter.get_info().name,
+            "cpu": current.is_some_and(|c| c.card.cpu()),
+            "adapter": current.map(|c| c.gpu.adapter.get_info().name),
+            "luid": current.map(|c| format!("{:x}", c.card.luid)),
+            "home": format!("{:x}", s.home.luid),
+            "spare": s.born == SPARE,
+            "held": HELD.load(SeqCst),
             "windows": s.windows.iter().map(|f| f.generation).collect::<Vec<_>>(),
         })
     })
@@ -691,14 +1009,42 @@ mod tests {
     }
 
     #[test]
-    fn the_looks_for_a_real_gpu_slow_down_to_one_a_minute() {
-        let mut d = REAL_GPU_FIRST;
+    fn the_looks_for_a_better_gpu_slow_down_to_one_a_minute() {
+        let mut d = LOOK_FIRST;
         let mut all = vec![d.as_secs()];
         for _ in 0..5 {
             d = next_look(d);
             all.push(d.as_secs());
         }
         assert_eq!(all, [5, 10, 20, 40, 60, 60]);
+    }
+
+    #[test]
+    fn a_better_card_is_looked_for_until_the_first_one_is_back() {
+        let card = |vendor, luid, kind| Card {
+            luid,
+            vendor,
+            device: 7,
+            kind,
+        };
+        use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu};
+        let home = card(1, 10, DiscreteGpu);
+        // One card listed twice, or listed anew by a driver install.
+        let again = card(1, 11, DiscreteGpu);
+        let other = card(3, 14, DiscreteGpu);
+        let small = card(2, 12, IntegratedGpu);
+        let cpu = card(9, 13, Cpu);
+        assert!(!settles_for_less(home, home));
+        assert!(!settles_for_less(home, again));
+        for now in [other, small, cpu] {
+            assert!(settles_for_less(home, now), "{now:?}");
+            assert!(better(home, now, again), "{now:?}");
+            assert!(!better(home, now, now), "{now:?}");
+        }
+        assert!(better(home, cpu, small), "a step up on the way home");
+        assert!(!better(home, small, cpu));
+        // A PC that started on its small GPU is glad of the big one.
+        assert!(!settles_for_less(small, home));
     }
 
     /// The thread behind the fence wakes on a real removal and says which device it was. An error on that device is
@@ -720,18 +1066,23 @@ mod tests {
         assert_eq!(LOST.load(SeqCst), 41, "the watch thread said so");
         assert!(removed(&gpu.device).is_some());
         // A validation error (a buffer with no usage that makes sense): wgpu's own handler would panic.
-        let _ = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: 16,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE,
-            mapped_at_creation: false,
-        });
-        drop(current);
+        provoke_error(&gpu.device);
+        let lost = Card::of(&gpu);
+        let raw = raw_device(&gpu.device).unwrap();
+        assert!(holders(&raw) > 1);
+        drop((current, gpu));
+        wait_until_released(raw);
 
-        let Ok(gpu) = crate::backend::build_prepared_on(AlphaPlan::NONE, false) else {
-            return;
-        };
-        drop(watch(gpu, 42));
+        // Nothing holds the lost device any more, so Windows gives a new one on the very same adapter.
+        let gpu = crate::backend::build_prepared_on(AlphaPlan::NONE, false).expect("a new device");
+        assert_eq!(Card::of(&gpu), lost);
+        // A working device that refuses something while a window is fitted to it: noted, no panic.
+        let current = watch(gpu.clone(), 42);
+        let fitting = Fitting::start();
+        provoke_error(&gpu.device);
+        drop(fitting);
+        assert!(REFUSED.with(|r| r.borrow_mut().take()).is_some());
+        drop((current, gpu));
         std::thread::sleep(Duration::from_millis(100)); // sync-ok: a test gives the watch thread time to end
         assert_eq!(LOST.load(SeqCst), 41, "a device let go is not a lost one");
     }

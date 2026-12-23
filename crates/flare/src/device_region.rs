@@ -1354,17 +1354,19 @@ mod tests {
         crate::gpu_recovery::remove_for_test(&a.device);
         sink(r.frame(3));
         f.sync();
-        // Only now: Direct3D 12 has one device per adapter in a process, so an earlier second one would be lost as well.
-        let b = match crate::backend::build_prepared_on(plan, false) {
-            Ok(b) => b,
-            // Windows' CPU adapter gives a process no second device after a removal (seen on 2026-12-23).
-            Err(e) if a.adapter.get_info().device_type == wgpu::DeviceType::Cpu => {
-                eprintln!("skipping the second half: {e}");
-                return;
-            }
-            Err(e) => panic!("a new device: {e}"),
-        };
+        // As the recovery does it: everything lets go of the lost device, the frame thread too, or Windows gives no new
+        // one on the same adapter.
+        let luid = crate::gpu_recovery::luid_for_test(&a.device);
         f.detach_gpu();
+        f.sync();
+        kept.borrow_mut().clear();
+        drop(a);
+        let b = crate::backend::build_prepared_on(plan, false).expect("a new device");
+        assert_eq!(
+            crate::gpu_recovery::luid_for_test(&b.device),
+            luid,
+            "the same adapter: nothing held the lost device"
+        );
         f.attach_gpu(&b.device, &b.queue);
         f.sync();
         assert!(f.take_new(), "the window is asked for a frame");

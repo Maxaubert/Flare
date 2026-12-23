@@ -203,6 +203,9 @@ pub enum Request {
         /// The next `fail` tries for a new device say there is no adapter.
         #[serde(default)]
         fail: u32,
+        /// The new device refuses this many windows' surfaces, though it works.
+        #[serde(default)]
+        refuse: u32,
         /// The next new device is the CPU adapter (WARP).
         #[serde(default)]
         cpu: bool,
@@ -466,6 +469,7 @@ mod tests {
             Request::GpuLose {
                 in_frame: true,
                 fail: 2,
+                refuse: 1,
                 cpu: false,
             },
             Request::DeviceOpen {

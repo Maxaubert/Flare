@@ -9766,20 +9766,31 @@ program's Direct3D device. wgpu 30 drops the errors that say so and panics on a 
 `wgpu_core.rs:4027` ("Surface is not configured for presentation"), and Slint gives up its event loop or keeps the dead
 device. Native (`gpu_recovery.rs`, Windows, GPU renderer): a loss is seen by a fence Windows completes at the removal (a
 sleeping thread, so an idle or minimised window sees it too), by wgpu's own callbacks, and by `GetDeviceRemovedReason`
-before each frame. No `RedrawRequested` reaches Slint while the device is gone. A worker builds a new instance, adapter
-and device, with a pause that grows from 250 ms to 5 s, also when one loss follows another within 10 s. Then each window
-gets it in place (`clear_graphics_context`, `set_surface`), so the process, the window, the shells and the web views stay.
-On Windows' CPU adapter Flare looks for a real GPU after 5 s, then ever more seldom, down to once a minute. An error on a
-healthy device still panics. What must not be forgotten:
+before each frame. No `RedrawRequested` reaches Slint while the device is gone. First everything lets go of the lost
+device (`release`). A worker then builds a new instance, adapter and device, with a pause that grows from 250 ms to 5 s,
+also when one loss follows another within 10 s. Then each window gets it in place (`set_surface`), so the process, the
+window, the shells and the web views stay. On the CPU adapter, or on another card than the one at start, Flare looks for a
+better one after 5 s, then ever more seldom, down to once a minute (ten looks on a real GPU, without end on the CPU
+adapter). An error on a healthy device still panics, except while a window is fitted: a refused surface counts as a loss
+and is tried again. What must not be forgotten:
+    - Direct3D 12 has one device per adapter in a process, and Windows gives no new one (`0x887A0005`) while ANYTHING
+      holds the removed one. A held device sends Flare to another card, then to the CPU adapter, then nowhere. A PC that
+      lists one card more than once hides the fault, so the tests compare the adapter's LUID and not its name.
+    - Slint keeps the device it is handed at start for good. So it is handed a spare on the CPU adapter (`Prewarmed`), and
+      each window gets the real one before its first `show()` draws: the main window in `gpu_recovery::run`, the dictation
+      widget in `attach`. The spare has room for few bindings: the default took 80 MB of memory, this takes about 18 MB.
+      Its cost at start is within the noise, since the adapters are listed once for both devices.
+    - Until the main window is shown, `hwnd_of` and `native_view_of` say there is none: winit writes its own styles at
+      the first show.
+    - A Slint binding keeps its last value until somebody reads it, a texture of the lost device too. `release` reads
+      every picture's source after the properties were emptied.
+    - A window goes white when its swapchain is let go, so the main window's last picture is copied and painted into it
+      (`flare_win::still_picture`).
     - No picture made on the old device may stay in a property: `RenderingTeardown` empties the grid image and a device
       panel's GPU picture, but only when it comes from the recovery (`fitting()`): at a quit Slint holds the window and a
       changed property panics.
     - A still device panel sends no new frame, so the frame thread copies its last record again on the new device.
-    - Slint gives every window the FIRST device, for good. The dictation widget made after a loss is not shown until it
-      has the device in use, since Slint draws inside `show()`.
-    - Direct3D 12 has one device per adapter in a process: a second one made before a loss is lost too.
-    - Windows' CPU adapter gives a process no second device after a removal. If that one is lost, Flare keeps trying and
-      the picture stands still until a real GPU is there; the shells run on.
+    - The spare holds the CPU adapter's device. If that one is lost while Flare draws on it, only a real GPU ends the wait.
     - The new surface is asked for with alpha, as Slint makes the first one on Windows, for the main window too.
     - Slint has no public call for this. `renderer_of` casts, so `i-slint-core` and `i-slint-renderer-femtovg` stay at
       Slint's exact version, and the cast is read again at every Slint update.
@@ -9788,6 +9799,9 @@ healthy device still panics. What must not be forgotten:
 Held by `gpu_recovery::tests`, `a_lost_gpu_device_leaves_the_last_frame_to_be_drawn_on_the_next_one`
 (`device_region.rs`), `crates/flare-render/tests/femtovg_device_loss.rs` and the e2e scenarios `gpuLoss`,
 `gpuLossWidget` and `gpuLossDevice`, which remove the app's own device with `ID3D12Device5::RemoveDevice` (they ended
-with 0xC0000409 before the fix). Not held: a real driver install, where the adapter changes too, another GPU maker, a
+with 0xC0000409 before the fix). `gpuLoss` also has the new device refuse the window's surface. Not held by a test: the
+still picture (Windows paints nothing into a window parked off every monitor; seen on a hidden desktop on 2026-12-23), the
+way back from a second real GPU (only the choice is tested), a real refusal by DXGI (a wgpu validation error stands in
+for it), a real driver install, where the adapter changes too, another GPU maker, a
 Mac (Metal has no such removal, and nothing changed there), and a loss while the first window is being made. Not covered
 at all: a start without the prewarmed device (Slint then makes its own, and Flare has none to watch). Source: issue #380.

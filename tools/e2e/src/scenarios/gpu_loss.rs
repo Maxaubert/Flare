@@ -74,17 +74,53 @@ fn band(ctx: &mut Ctx, app: &mut App, hwnd: isize, c: Rgb, what: &str) -> Result
 }
 
 fn lose(app: &mut App, in_frame: bool, fail: u32, cpu: bool) -> Result<(), String> {
+    lose_and_refuse(app, in_frame, fail, 0, cpu)
+}
+
+/// `refuse`: that many times the new device then refuses the window's surface.
+fn lose_and_refuse(
+    app: &mut App,
+    in_frame: bool,
+    fail: u32,
+    refuse: u32,
+    cpu: bool,
+) -> Result<(), String> {
     app.session
         .call(&Request::GpuLose {
             in_frame,
             fail,
+            refuse,
             cpu,
         })
         .map(|_| ())
 }
 
-/// Waits until the app draws on a device newer than `before`.
+/// `recovered_on`, on the very adapter the app started on. The name does not say so: a PC may list one card more than
+/// once, and Windows refuses the entry of a lost device for as long as anything holds that device.
 fn recovered(ctx: &mut Ctx, app: &mut App, before: u64, what: &str) -> Result<(), String> {
+    recovered_any(ctx, app, before, what)?;
+    let g = gpu(app);
+    let home = app_home(app)?;
+    ctx.ok(
+        g["luid"] == home.as_str() && g["held"] == 0,
+        format!(
+            "on the same adapter, LUID {home} (now {}, {} references left on the lost device)",
+            g["luid"], g["held"]
+        ),
+    );
+    Ok(())
+}
+
+/// The LUID of the adapter the app started on.
+fn app_home(app: &mut App) -> Result<String, String> {
+    gpu(app)["home"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| "gpu.state has no home".into())
+}
+
+/// Waits until the app draws on a device newer than `before`.
+fn recovered_any(ctx: &mut Ctx, app: &mut App, before: u64, what: &str) -> Result<(), String> {
     let ok = ctx.until(what, RECOVERY_MS, &mut || {
         // An app that ended answers nothing more: stop waiting.
         if app.child.exited().is_some() {
@@ -158,7 +194,7 @@ pub fn gpu_loss(ctx: &mut Ctx) -> Result<(), String> {
     let lost = log.matches("\"a\":\"gpu-lost\"").count();
     let back = log.matches("\"a\":\"gpu-back\"").count();
     ctx.ok(
-        lost >= 7 && back >= 7,
+        lost >= 11 && back >= 11,
         format!("the diagnostic log has each loss and recovery ({lost} and {back})"),
     );
     Ok(())
@@ -172,6 +208,11 @@ fn run(ctx: &mut Ctx, app: &mut App, pid: u32, hwnd: isize) -> Result<(), String
     })?;
     band(ctx, app, hwnd, MAGENTA, "the first band shows")?;
     let mut at = generation(app);
+    let g = gpu(app);
+    ctx.ok(
+        g["spare"] == true && g["windows"] == json!([1]),
+        format!("Slint was handed the spare, and the window draws on the real device ({g})"),
+    );
 
     // 1. The crash of #380: the device goes while the window is idle, then the window is resized.
     lose(app, false, 0, false)?;
@@ -276,9 +317,33 @@ fn run(ctx: &mut Ctx, app: &mut App, pid: u32, hwnd: isize) -> Result<(), String
         g["cpu"] == false && g["generation"].as_u64().unwrap_or(0) > at + 1
     });
     ctx.ok(real, format!("it goes back to the real GPU ({})", gpu(app)));
+    let home = app_home(app)?;
+    ctx.ok(
+        gpu(app)["luid"] == home.as_str(),
+        format!("the very adapter it started on, LUID {home}"),
+    );
     band(ctx, app, hwnd, [220, 60, 60], "and draws on it")?;
 
-    // 7. The same process, the same window, still the GPU renderer.
+    // 7. The CPU adapter is lost as well, before the real one is looked for.
+    at = generation(app);
+    lose(app, false, 0, true)?;
+    let cpu = ctx.until("the CPU adapter once more", RECOVERY_MS, &mut || {
+        let g = gpu(app);
+        g["cpu"] == true && g["recovering"] == false
+    });
+    ctx.ok(cpu, "it draws on the CPU adapter once more");
+    lose(app, false, 0, false)?;
+    recovered(ctx, app, at + 1, "a loss of the CPU adapter is recovered")?;
+    band(ctx, app, hwnd, [90, 60, 220], "and it draws again")?;
+
+    // 8. The new device works, but the window's surface is refused twice (wgpu reports that as a validation error).
+    at = generation(app);
+    lose_and_refuse(app, false, 0, 2, false)?;
+    // Each refused device counts, so the third one is it.
+    recovered(ctx, app, at + 2, "a refused surface is tried again")?;
+    band(ctx, app, hwnd, [60, 220, 220], "and the window draws")?;
+
+    // 9. The same process, the same window, still the GPU renderer.
     let same = app.hello()?;
     ctx.ok(
         same.pid == pid && main_window(pid) == Some(hwnd) && same.renderer == "gpu",
