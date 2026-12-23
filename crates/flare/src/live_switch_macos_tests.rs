@@ -225,7 +225,7 @@ fn with_no_live_item_a_switch_fails_and_makes_none() {
     let w = world(&s);
     s.drop_live();
     let b = parked_dir(&w.profile, "3fa9c2d1");
-    assert_eq!(make_live(&w.live, None, &b), Err(Fail::Write));
+    assert_eq!(make_live(&w.live, None, &b), Err(Fail::NoLiveLogin));
     assert_eq!(s.items.live().read().unwrap(), None);
     assert_eq!(email(&w), ident("a@example.com"));
 }

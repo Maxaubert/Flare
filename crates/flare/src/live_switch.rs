@@ -150,6 +150,17 @@ impl Slot {
         }
     }
 
+    /// Whether a write may make the login when there is none: a file may, the live keychain item may not (rule 1932).
+    pub fn may_make(&self) -> bool {
+        match self {
+            Slot::File(_) => true,
+            #[cfg(target_os = "macos")]
+            Slot::Item(i) => i.create,
+            #[cfg(test)]
+            Slot::Memory(m) => m.may_make(),
+        }
+    }
+
     /// When the login last changed, in whole Unix seconds, read without its bytes (a keychain item's modification
     /// date). None where there is no such cheap look: a file is hashed at every look, as before.
     pub fn stamp(&self) -> Option<i64> {
@@ -221,6 +232,9 @@ pub enum Fail {
     OwnerUnknown,
     /// A file could not be written or read back; the old bytes were put back.
     Write,
+    /// There is no live login and this system's live slot may not be made (the macOS keychain item, rule 1932: a
+    /// sign-out deleted it). Nothing was changed; the switch can only work again once Claude Code makes the item.
+    NoLiveLogin,
 }
 
 /// What a switch did.
@@ -429,6 +443,9 @@ pub fn make_live(live: &Live, owner: Option<&Path>, target_dir: &Path) -> Result
     let w = |_| Fail::Write;
     let slot = live.login();
     let live_before = slot.read().map_err(w)?;
+    if live_before.is_none() && !slot.may_make() {
+        return Err(Fail::NoLiveLogin);
+    }
     let state_before = read(&live.state).map_err(w)?;
     if owner == Some(target_dir) {
         // Already live: parked again, so the parked copy has any token refreshed since.

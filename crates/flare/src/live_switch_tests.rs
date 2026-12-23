@@ -588,6 +588,9 @@ impl MemorySlot {
         self.m.inner.lock().unwrap().items.remove(&self.key);
         Ok(())
     }
+    pub fn may_make(&self) -> bool {
+        self.create
+    }
     pub fn stamp(&self) -> Option<i64> {
         self.m
             .inner
@@ -645,7 +648,7 @@ fn a_live_slot_that_is_never_made_refuses_a_switch_with_nobody_live() {
     let (w, m) = memory_world(false);
     m.inner.lock().unwrap().items.remove("live");
     let b = parked_dir(&w.profile, "3fa9c2d1");
-    assert_eq!(make_live(&w.live, None, &b), Err(Fail::Write));
+    assert_eq!(make_live(&w.live, None, &b), Err(Fail::NoLiveLogin));
     assert_eq!(m.get("live"), None, "never made");
     assert_eq!(state(&w.live.state)["oauthAccount"], ident("a@example.com"));
     // Files (Windows) still make the live file, as before.

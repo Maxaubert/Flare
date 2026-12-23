@@ -9865,3 +9865,12 @@ the account in use would read "Login expired". `status_words` removes the variab
 keychain items (`claude_status_unset`), and `claude_item_there` looks at the live item for it (`claude_service_now`).
 Parked accounts keep their folder; Windows keeps the variable as before. Held by
 `the_live_accounts_status_on_a_mac_runs_without_a_config_dir` (`accounts.rs`).
+
+1938. **With no live login a Mac may make, the live switch steps aside instead of failing quietly.** A sign-out
+(Flare's own default-account sign-out, or `/logout` in a tab) deletes the live keychain item, and Flare never makes it
+(rule 1932). `make_live` then answers `Fail::NoLiveLogin` and changes nothing; the hub sets `live_lost`, so
+`live_mode()` is false until the next start: the pick (or the account a removal left in use) moves the old way, new
+tabs get the account's `CLAUDE_CONFIG_DIR` (whose own item holds its login) and no relay variables. A file slot
+(Windows) is always made and never gives this answer. Held by
+`a_live_slot_that_is_never_made_refuses_a_switch_with_nobody_live`,
+`with_no_live_login_to_change_a_pick_moves_the_old_way` and, on a Mac, `with_no_live_item_a_switch_fails_and_makes_none`.
