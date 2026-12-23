@@ -199,3 +199,69 @@ fn the_watchdog_runs_only_while_something_would_move_and_leaves_a_good_clock_alo
         "nothing moves: the watchdog stops too"
     );
 }
+
+/// macOS: a window wholly covered (or on another Space) draws no mark frames, and the watchdog does not "heal" the
+/// standing clock. The marks move again when the window shows.
+#[test]
+fn a_covered_window_draws_no_mark_frames_and_moves_again_when_shown() {
+    let f = working();
+    let before = f.ctl.borrow().mark_frames();
+    for _ in 0..50 {
+        f.step(20);
+    }
+    let open = f.ctl.borrow().mark_frames() - before;
+    eprintln!("mark frames in one second: shown {open}");
+    assert!(open > 20, "{open} frames in a second while shown");
+    // Ignored under `--e2e`, as these windows are: the clock goes on.
+    f.ctl.borrow_mut().on_occluded(true);
+    assert!(f.clock_running());
+    f.occlude(true);
+    assert!(!f.clock_running());
+    let before = f.ctl.borrow().mark_frames();
+    for _ in 0..(3 * WATCHDOG_MS / 100) {
+        f.step(100);
+    }
+    assert_eq!(
+        f.ctl.borrow().mark_frames(),
+        before,
+        "no frames while covered"
+    );
+    eprintln!("mark frames in {} ms covered: 0", 3 * WATCHDOG_MS);
+    assert!(
+        f.ctl.borrow().mark_heals().is_empty(),
+        "a covered window is no stall"
+    );
+    f.occlude(false);
+    assert!(f.clock_running());
+    assert!(f.turns_within(1000), "the marks move again once shown");
+}
+
+/// Output from a tab behind the front one asks for no whole-window frame; the front tab's own output still does
+/// (docs/perf/2026-12-23-app-idle.md).
+#[test]
+fn output_behind_the_front_tab_asks_for_no_window_frame() {
+    let f = fx();
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    // What opening the tabs reported (their folders, titles) is drained first.
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        f.pump();
+    }
+    let wakes = |cwd: &str| {
+        let before = f.ctl.borrow().wake_redraws();
+        for i in 0..40 {
+            f.say(cwd, &format!("line {i}\r\n"));
+            std::thread::sleep(std::time::Duration::from_millis(12));
+            f.pump();
+        }
+        f.ctl.borrow().wake_redraws() - before
+    };
+    let behind = wakes("C:\\a");
+    let front = wakes("C:\\b");
+    eprintln!("whole-window redraws from 40 output batches: behind {behind}, front {front}");
+    assert_eq!(
+        behind, 0,
+        "the tab behind printed: nothing on screen changed"
+    );
+    assert!(front > 0, "the front tab printed: its grid is drawn");
+}
