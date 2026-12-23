@@ -32,6 +32,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use flare_device::emu_client::{OnRegion, RegionFrame};
+use flare_device::geom::Orientation;
+use flare_device::source::SourceEvent;
 use flare_device::target::Target;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
@@ -441,6 +443,72 @@ impl Drop for RegionFrames {
     fn drop(&mut self) {
         // The frame thread ends when its channel closes; it lets go of every region on the way out.
         self.tx = None;
+    }
+}
+
+/// `--e2e` only: stands in for the emulator. Each CPU picture of the fake source goes into a region file and to the
+/// frame thread, so the panel shows a texture of the GPU device, as it does with a real Android device.
+pub struct FakeRegions {
+    dir: PathBuf,
+    sink: OnRegion,
+    region: Option<flare_device::emu::region::Region>,
+}
+
+impl FakeRegions {
+    pub fn new(dir: PathBuf, sink: OnRegion) -> FakeRegions {
+        FakeRegions {
+            dir,
+            sink,
+            region: None,
+        }
+    }
+
+    /// The event the emu host would send for this one of the fake's.
+    pub fn turn(&mut self, e: SourceEvent) -> SourceEvent {
+        let SourceEvent::Picture {
+            target,
+            seq,
+            size_px,
+            rgba,
+        } = e
+        else {
+            return e;
+        };
+        let path = match self.write(size_px.w as u32, size_px.h as u32, &rgba) {
+            Ok(p) => p,
+            Err(why) => return SourceEvent::Broken(format!("the test's region: {why}")),
+        };
+        (self.sink)(RegionFrame {
+            target: target.clone(),
+            seq,
+            t_us: 0,
+            w: size_px.w as u32,
+            h: size_px.h as u32,
+            rotation: Orientation::Rot0,
+            path,
+        });
+        SourceEvent::Region {
+            target,
+            seq,
+            t_us: 0,
+            size_px,
+            rotation: Orientation::Rot0,
+        }
+    }
+
+    fn write(&mut self, w: u32, h: u32, rgba: &[u8]) -> std::io::Result<PathBuf> {
+        use flare_device::emu::region::{Region, bytes_for};
+        use std::io::Write as _;
+        let region = match self.region.take() {
+            Some(r) => r,
+            None => Region::create(&self.dir, std::process::id(), 1, bytes_for(w, h))?,
+        };
+        let path = region.path().to_path_buf();
+        self.region = Some(region);
+        // sync-ok: an e2e run's own small file
+        let mut f = std::fs::OpenOptions::new().write(true).open(&path)?;
+        f.write_all(rgba)?;
+        Ok(path)
     }
 }
 
@@ -1129,7 +1197,6 @@ mod tests {
     use std::time::Duration;
 
     use flare_device::emu::region;
-    use flare_device::geom::Orientation;
 
     use super::*;
 

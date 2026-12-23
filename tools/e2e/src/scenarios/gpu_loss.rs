@@ -464,16 +464,79 @@ fn widget_shown_run(ctx: &mut Ctx, app: &mut App, pid: u32, hwnd: isize) -> Resu
 
 /// The device panel's picture is still there after a loss, though the device sends no new one.
 pub fn gpu_loss_device(ctx: &mut Ctx) -> Result<(), String> {
-    let env = vec![(
-        concat!("FLARE_E2E", "_DEVICE").to_string(),
-        "android".to_string(),
-    )];
-    let (mut app, pid, hwnd) = start(ctx, env)?;
-    let r = device_run(ctx, &mut app, pid, hwnd);
+    // The fake's frames as CPU pictures, then as region frames: only those are textures of the lost device.
+    let env = |v: String| vec![(concat!("FLARE_E2E", "_DEVICE").to_string(), v)];
+    let (mut app, _, hwnd) = start(ctx, env("android".into()))?;
+    let r = device_run(ctx, &mut app, hwnd);
+    end(ctx, &mut app, r)?;
+    let dir = ctx.ensure_world().profile.join("regions");
+    let (mut app, _, hwnd) = start(ctx, env(format!("android-region:{}", dir.display())))?;
+    let r = device_run(ctx, &mut app, hwnd).and_then(|()| device_hidden(ctx, &mut app, hwnd));
     end(ctx, &mut app, r)
 }
 
-fn device_run(ctx: &mut Ctx, app: &mut App, _pid: u32, hwnd: isize) -> Result<(), String> {
+/// The colour in the middle of the device's picture.
+fn device_colour(app: &mut App, hwnd: isize) -> Result<Rgb, String> {
+    let scale = f64::from(app.hello()?.scale);
+    let (x, y) = device::middle(&device::state(app)["picture"]);
+    let at = |v: f32| (f64::from(v) * scale) as u32;
+    Ok(pixel(&capture(hwnd)?, at(x), at(y)))
+}
+
+/// The device's picture is a texture of the GPU device and nobody looks at it when that device goes: the window is
+/// minimised.
+fn device_hidden(ctx: &mut Ctx, app: &mut App, hwnd: isize) -> Result<(), String> {
+    let on_gpu = |app: &mut App| {
+        let s = device::state(app);
+        (s["path"] == "gpu" || s["path"] == "upload") && s["ring_showing"] == true
+    };
+    let ready = ctx.until("a frame on the GPU", 8_000, &mut || on_gpu(app));
+    let s = device::state(app);
+    ctx.ok(
+        ready,
+        format!("the device's picture is on the GPU ({})", s["path"]),
+    );
+    let first = device_colour(app, hwnd)?;
+    let at = generation(app);
+    app.session.call(&Request::Window {
+        op: "minimise".into(),
+    })?;
+    let paused = ctx.until("the device to pause", 5_000, &mut || {
+        device::state(app)["paused"] == true
+    });
+    ctx.ok(paused, "the device is paused while the window is minimised");
+    lose(app, false, 0, false)?;
+    recovered(
+        ctx,
+        app,
+        at,
+        "a loss while the window with the device is minimised is recovered",
+    )?;
+    app.session.call(&Request::Window {
+        op: "restore".into(),
+    })?;
+    // The fake draws the next colour as it goes on.
+    let want = fake_colours();
+    let mut now = first;
+    let seen = ctx.until("the device's next picture", 8_000, &mut || {
+        now = device_colour(app, hwnd).unwrap_or(first);
+        now != first && want.contains(&now)
+    });
+    ctx.ok(
+        seen && app.child.exited().is_none(),
+        format!("the device's new picture shows after the restore ({first:?}, then {now:?})"),
+    );
+    band(ctx, app, hwnd, [0, 200, 90], "the terminal draws too")
+}
+
+/// The fake device's first frames, one solid colour each (`flare_device::fake::colour`).
+fn fake_colours() -> Vec<Rgb> {
+    (1u64..20)
+        .map(|n| [37, 91, 53].map(|k| ((n * k + k) % 256) as u8))
+        .collect()
+}
+
+fn device_run(ctx: &mut Ctx, app: &mut App, hwnd: isize) -> Result<(), String> {
     app.session.call(&Request::Resize {
         w: 1200.0,
         h: 800.0,
