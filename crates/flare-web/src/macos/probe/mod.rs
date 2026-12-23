@@ -452,6 +452,12 @@ fn panel(rep: &mut Report, data: &Path) -> Result<(), String> {
     let mut h = H::new(data, Vec::new());
     h.host.set_downloads_dir(downloads.clone());
     h.host.set_scale(2.0);
+    // The client-certificate server's own key is trusted (its certificate is signed by itself), so CEF gets as far
+    // as asking for a client certificate (`panel.client-certificate`). Only that key: the other TLS server's
+    // certificate error is still one.
+    let mtls_dir = data.join("mtls");
+    tls::make_cert(&mtls_dir)?;
+    h.host.set_trusted_spki(tls::spki_of(&mtls_dir)?);
     let tab = "t1";
     let slot = Slot::panel(tab);
     let main = srv.url("/main");
@@ -1145,7 +1151,7 @@ fn panel(rep: &mut Report, data: &Path) -> Result<(), String> {
         "a screen share is refused and, once CEF asked for it, told to the window (Withheld screen-share)",
         evidence,
     );
-    let mtls = tls::start_with(&data.join("mtls"), true)?;
+    let mtls = tls::start_with(&mtls_dir, true)?;
     let certs_before = h.host.refused(&slot).map_or(0, |r| r.certificates);
     let from = h.mark();
     h.host.navigate(tab, &mtls.url("/"));
@@ -1161,18 +1167,14 @@ fn panel(rep: &mut Report, data: &Path) -> Result<(), String> {
     h.wait(300);
     let certs = h.host.refused(&slot).map_or(0, |r| r.certificates) - certs_before;
     let ev = h.since(from);
-    let mut evidence = json!({"events": ev, "answered_with_none": certs});
-    if told.is_none() && certs == 0 {
-        evidence["skipped"] = json!(
-            "CEF stopped at the untrusted server certificate before the client certificate ask"
-        );
-    }
+    let evidence = json!({"events": ev, "answered_with_none": certs});
+    // The server's key is trusted: CEF must ask, and the ask must be answered with none and told.
     rep.check(
         "panel.client-certificate",
-        (told.is_some() == (certs > 0))
+        certs > 0
             && told
                 .as_ref()
-                .is_none_or(|e| matches!(e, WebEvent::Withheld { site, .. } if site == "127.0.0.1"))
+                .is_some_and(|e| matches!(e, WebEvent::Withheld { site, .. } if site == "127.0.0.1"))
             && screen::windows_of_self() == 0,
         "a site that asks for a client certificate gets none (never one picked, no picker) and the window is told \
          (Withheld client-certificate)",

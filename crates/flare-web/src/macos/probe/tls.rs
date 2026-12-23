@@ -29,14 +29,18 @@ pub fn start(dir: &Path) -> Result<TlsServer, String> {
     start_with(dir, false)
 }
 
-/// The server, asking every client for a certificate (one it may decline) when `client_auth`.
-pub fn start_with(dir: &Path, client_auth: bool) -> Result<TlsServer, String> {
+/// Makes the certificate and its key in `dir`, unless they are there already (made before the engine started, so
+/// its key can be trusted, `spki_of`).
+pub fn make_cert(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let (cert, key, cnf) = (
         dir.join("cert.pem"),
         dir.join("key.pem"),
         dir.join("req.cnf"),
     );
+    if cert.exists() && key.exists() {
+        return Ok(());
+    }
     // A version 3 certificate for the address (rustls takes no other), signed by itself.
     std::fs::write(
         &cnf,
@@ -61,6 +65,69 @@ pub fn start_with(dir: &Path, client_auth: bool) -> Result<TlsServer, String> {
     if !made.success() {
         return Err(format!("openssl req ended {made}"));
     }
+    Ok(())
+}
+
+/// The base64 SHA-256 of the SubjectPublicKeyInfo of the certificate's key in `dir` (`make_cert`): what
+/// `--ignore-certificate-errors-spki-list` takes.
+pub fn spki_of(dir: &Path) -> Result<String, String> {
+    // The public key is the private key's (the system's LibreSSL writes `x509 -pubkey` only to its output).
+    let (key, der, sha) = (
+        dir.join("key.pem"),
+        dir.join("pub.der"),
+        dir.join("pub.sha256"),
+    );
+    let o = |s: &str| std::ffi::OsString::from(s);
+    let steps = [
+        vec![
+            o("pkey"),
+            o("-in"),
+            key.into(),
+            o("-pubout"),
+            o("-outform"),
+            o("der"),
+            o("-out"),
+            der.clone().into(),
+        ],
+        vec![
+            o("dgst"),
+            o("-sha256"),
+            o("-binary"),
+            o("-out"),
+            sha.clone().into(),
+            der.into(),
+        ],
+    ];
+    for args in steps {
+        let ran = Command::new("/usr/bin/openssl")
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("openssl: {e}"))?;
+        if !ran.success() {
+            return Err(format!("openssl {:?} ended {ran}", args[0]));
+        }
+    }
+    let out = Command::new("/usr/bin/openssl")
+        .args(["base64", "-A", "-in"])
+        .arg(&sha)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("openssl: {e}"))?;
+    let hash = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || hash.len() != 44 {
+        return Err(format!("openssl base64 gave {hash:?}"));
+    }
+    Ok(hash)
+}
+
+/// The server, asking every client for a certificate (one it may decline) when `client_auth`.
+pub fn start_with(dir: &Path, client_auth: bool) -> Result<TlsServer, String> {
+    make_cert(dir)?;
+    let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&cert)
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()

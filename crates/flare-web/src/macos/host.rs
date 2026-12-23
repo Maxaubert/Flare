@@ -566,6 +566,8 @@ pub struct WebHost {
     scale: f64,
     /// Chromium's network log for the engine, or none (the tests).
     net_log: Option<PathBuf>,
+    /// The one server key the engine trusts despite its certificate, or none (the probe's, `set_trusted_spki`).
+    trusted_spki: Option<String>,
     /// The web panels' pop-ups (rules 249, 250): the book the new-window rules share, the open ones' views (never
     /// in `views`, so no agent call, script or navigation reaches one), and what their handlers queued.
     book: Book,
@@ -777,6 +779,7 @@ impl WebHost {
             filter: None,
             scale: 2.0,
             net_log: None,
+            trusted_spki: None,
             book: Arc::default(),
             popup_views: HashMap::new(),
             popup_inbox: Arc::default(),
@@ -844,6 +847,13 @@ impl WebHost {
     /// Before the first view; the log is complete once `close_all` shut the engine down.
     pub fn set_net_log(&mut self, path: PathBuf) {
         self.net_log = Some(path);
+    }
+
+    /// The probe's: the engine this host starts trusts the server key `spki` (the base64 SHA-256 of its
+    /// SubjectPublicKeyInfo) despite its certificate, so its own client-certificate server is asked as far as the
+    /// client certificate. Before the first view. Flare never calls it.
+    pub fn set_trusted_spki(&mut self, spki: String) {
+        self.trusted_spki = Some(spki);
     }
 
     /// Where a download the person said yes to is saved (`~/Downloads`; the tests give a folder of their own).
@@ -1086,6 +1096,7 @@ impl WebHost {
             schedule: Some(scheduler.schedule()),
             adopt_app: true,
             net_log: self.net_log.clone(),
+            trusted_spki: self.trusted_spki.clone(),
         };
         ENGINE_STARTS.fetch_add(1, Ordering::SeqCst);
         self.note(WebNote::engine("create", ENGINE_WORD, None));

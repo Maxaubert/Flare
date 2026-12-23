@@ -1776,7 +1776,8 @@ GPU helper was started with `--no-sandbox`; measured). The probe takes its scena
 reason. Held by the quiet scenario's own-switches-only check in
 `the_engine_takes_only_flares_switches_and_calls_no_one_on_its_own` (the probe is started with all four switches: the
 port does not answer, there is no `DevToolsActivePort`, no helper has any of them; the check fails with the setting
-at 0). Source: macOS port phase 5 review (2026-11-08).
+at 0). Source: macOS port phase 5 review (2026-11-08). The one switch beyond `SWITCHES` is the probe's trusted key
+(rule 1962, `trusted_spki_switch`), from `EngineConfig`, never from a command line.
 1031. **macOS: a held download's bytes wait in Flare's staging folder, never in `~/Downloads`.** Chromium writes a
 download's first part while CEF holds the before-download callback, into the profile's default download folder,
 which is `~/Downloads`: a held download left `.<bundle id>.XXXXXX` there before the person's answer (and the tests
@@ -9788,8 +9789,11 @@ Held by `a_pages_asks_go_where_the_windows_host_sends_them` (`macos/host.rs`) an
 every view (CEF's default shows a picker when the keychain has a certificate), counts it (`Refused::certificates`) and
 sends `ViewEvent::ClientCertificate`; for a panel and its pop-ups the window hears `WebEvent::Withheld` with
 `DialogKind::Certificate` and the site. Held by `panel.client-certificate` (a loopback TLS server that asks for a
-certificate). Its server certificate is self-signed: when CEF stops at that error before it asks, the check says so as
-skipped, and the pick is then unproven on a Mac.
+certificate): its certificate is signed by itself, so the probe's engine trusts that one key
+(`EngineConfig::trusted_spki`, `--ignore-certificate-errors-spki-list`, set by `WebHost::set_trusted_spki` before the
+first view, only a base64 SHA-256 hash, `trusted_spki_switch`; Flare never sets one, and the probe's other TLS server
+still meets its certificate error) and CEF gets as far as the ask. The check needs the ask counted and told: with no
+`on_select_client_certificate` it fails, it is never skipped.
 
 1963. **macOS: print and a screen share are refused and told.** The web panel's page gets the Windows guard script
 (`page_guard::GUARD_SCRIPT`, moved out of `host::native_ui` unchanged) as its view's script before the page's own: its
