@@ -9776,11 +9776,13 @@ the background band (a check still answers within its timeout). The Mac match fo
 `a_mac_run_is_niced_and_a_timeout_ends_its_group` (`git_watch.rs`). Source: Mac catch-up batch 2, 2026-12-22.
 1913. **On macOS the git marks find `git` and `gh` when Flare starts from Finder or the Dock.** launchd gives the app
 `/usr/bin:/bin:/usr/sbin:/sbin`. On the marks worker, the first run reads the login shell's PATH once (`$SHELL -l -c`,
-`/bin/zsh` when unset, 5 s at most, its group killed after; the PATH is read after a mark line, so what a profile prints
+`/bin/zsh` when unset, 5 s at most, its group killed after; a job the profile left holding the pipes after the shell
+ended is killed with its group after 2 s, so the worker never waits for it; the PATH is read after a mark line, so what a profile prints
 is ignored), then searches it, Flare's own PATH, `/opt/homebrew/bin` and `/usr/local/bin`, in that order, once each. The
 program runs by its full path with that PATH. Not found: missing (no marks, no error). Held by
 `the_printed_path_is_read_after_its_mark_whatever_the_profile_printed` and
-`the_login_path_comes_first_then_flares_then_homebrew_once_each` (`git_watch/macos.rs`). Not held by a test: a real
+`the_login_path_comes_first_then_flares_then_homebrew_once_each` (`git_watch/macos.rs`) and
+`a_leftover_holding_the_pipes_after_a_normal_exit_is_ended` (`git_watch.rs`). Not held by a test: a real
 start from the Dock. Source: Mac catch-up batch 2, 2026-12-22.
 1914. **On macOS Apple's git shim never opens the Command Line Tools dialog.** `/usr/bin/git` is run only when
 `xcode-select -p` names a developer folder with an executable `usr/bin/git` (a yes is kept, a no asked again after 5
