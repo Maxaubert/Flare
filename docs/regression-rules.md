@@ -9772,9 +9772,12 @@ item is named after its folder, the text its tabs get; the default account's aft
 framework query for attributes only, with items that need the person's say skipped, so no secret and no prompt. The
 default account's item never stands in for an extra one. The plan comes from `.claude.json`; only when that has none,
 from the item's JSON through `/usr/bin/security -w`, the program Claude Code writes and reads the item with (so its
-access list already trusts it), and only the plan is kept. The status check counts the item as a login file ("Login
-expired", not "Signed out"). Held by `the_service_is_claude_codes_own` (`claude_keychain.rs`) and
-`an_extra_claude_accounts_login_is_its_own_keychain_item` (`accounts.rs`, a fake keychain). Not checked: a real extra
+access list already trusts it), and only the plan is kept. The status check counts the same item as a login file ("Login
+expired", not "Signed out"), the default account's included: it used to skip the default account's item, so a default
+login kept in the keychain alone read as Signed out when `claude auth status` printed no JSON, and a failed sign-out
+of it passed for a done one. Held by `the_service_is_claude_codes_own` (`claude_keychain.rs`),
+`an_extra_claude_accounts_login_is_its_own_keychain_item` and
+`the_default_accounts_keychain_item_counts_as_its_login_file` (`accounts.rs`, a fake keychain). Not checked: a real extra
 account's item on a Mac (none was signed in on the measuring Mac), and that `security -w` never prompts for an item
 another program wrote.
 
