@@ -26,6 +26,11 @@ impl TlsServer {
 
 /// Makes the certificate and its key in `dir` and starts the server.
 pub fn start(dir: &Path) -> Result<TlsServer, String> {
+    start_with(dir, false)
+}
+
+/// The server, asking every client for a certificate (one it may decline) when `client_auth`.
+pub fn start_with(dir: &Path, client_auth: bool) -> Result<TlsServer, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let (cert, key, cnf) = (
         dir.join("cert.pem"),
@@ -65,10 +70,25 @@ pub fn start(dir: &Path) -> Result<TlsServer, String> {
     // on loopback with a self-signed certificate, and ring is the provider ureq already brings.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ServerConfig::builder_with_provider(provider)
+    let builder = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .with_no_client_auth()
+        .map_err(|e| e.to_string())?;
+    let builder = if client_auth {
+        // Clients are asked for a certificate its own issued (none is), and may go on without one.
+        let mut roots = rustls::RootCertStore::empty();
+        for c in &certs {
+            roots.add(c.clone()).map_err(|e| e.to_string())?;
+        }
+        let verifier =
+            rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+                .allow_unauthenticated()
+                .build()
+                .map_err(|e| e.to_string())?;
+        builder.with_client_cert_verifier(verifier)
+    } else {
+        builder.with_no_client_auth()
+    };
+    let config = builder
         .with_single_cert(certs, key)
         .map_err(|e| e.to_string())?;
     let config = Arc::new(config);

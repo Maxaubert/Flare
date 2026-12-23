@@ -12,8 +12,9 @@ use flare_web::{
 };
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-use super::{Phase, WebCtl, is_typing_key};
+use super::{Phase, WebCtl, WebMsg, WebMsgBox, is_typing_key};
 use crate::AppWindow;
+use crate::appctl::UiMsg;
 
 /// Two presses closer than this (and a few pixels) are a double click.
 const DOUBLE_MS: u128 = 500;
@@ -223,13 +224,18 @@ pub fn image_of(f: &ViewFrame) -> Image {
 impl WebCtl {
     /// The person pressed a button over the page or typed into it: while an agent works in that tab this is the
     /// person taking the page over (the stop-on-input monitor). The agent's own input is DevTools events and never
-    /// comes through here, as on Windows it moves neither the pointer nor a key.
+    /// comes through here, as on Windows it moves neither the pointer nor a key. A press or a key on a page frozen
+    /// by a dialog held for the agent hands the dialog to the person too (rule 1781, the Windows mouse and key poll):
+    /// through the window's queue, as the Windows poll's `UserInput` is, so the dialog is shown (`on_msg` tells it).
     fn person_input(&mut self, tab: &str) {
-        if !self.splitting
-            && self.phase == Phase::Live
-            && self.tabs.get(tab).is_some_and(|t| t.agent.is_some())
-        {
+        if self.splitting || self.phase != Phase::Live {
+            return;
+        }
+        let Some(t) = self.tabs.get(tab) else { return };
+        if t.agent.is_some() {
             self.user_input();
+        } else if t.dialogs.first().is_some_and(|d| d.agent) {
+            (self.post)(UiMsg::Web(WebMsgBox(WebMsg::UserInput)));
         }
     }
 
