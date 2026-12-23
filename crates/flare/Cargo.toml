@@ -62,6 +62,9 @@ mdns-sd.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+# A new GPU device under a live window after a loss (gpu_recovery.rs, rule 1824).
+i-slint-core.workspace = true
+i-slint-renderer-femtovg.workspace = true
 # The Android frame region as a D3D12 heap and a placed buffer on wgpu's own device (rule 1364): the version and the
 # Direct3D12 feature wgpu-hal already uses.
 windows.workspace = true

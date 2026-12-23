@@ -9761,3 +9761,30 @@ post nothing. Measured on 2026-12-22 on agy 1.6.1 at 120, 50 and 30 columns and 
 `agys_form_counts_in_an_agy_tab_only_and_claudes_form_not_there` (`agent_hub.rs`). Not checked: the spoken
 result with a real Sonara, that agy's hooks see `FLARE_TAB_ID`, agy on a Mac, a tab resized while the form is up,
 and a status line of more than two rows. Source: issue #385.
+1824. **Windows may take the GPU device away, and Flare draws on.** A driver update or a driver reset removes every
+program's Direct3D device. wgpu 30 drops the errors that say so and panics on a later validation error, so Flare ended at
+`wgpu_core.rs:4027` ("Surface is not configured for presentation"), and Slint gives up its event loop or keeps the dead
+device. Native (`gpu_recovery.rs`, Windows, GPU renderer): a loss is seen by a fence Windows completes at the removal (a
+sleeping thread, so an idle or minimised window sees it too), by wgpu's own callbacks, and by `GetDeviceRemovedReason`
+before each frame. No `RedrawRequested` reaches Slint while the device is gone. A worker builds a new instance, adapter
+and device, with a pause that grows from 250 ms to 5 s, also when one loss follows another within 10 s. Then each window
+gets it in place (`clear_graphics_context`, `set_surface`), so the process, the window, the shells and the web views stay.
+On Windows' CPU adapter Flare looks for a real GPU after 5 s, then ever more seldom, down to once a minute. An error on a
+healthy device still panics. What must not be forgotten:
+    - No picture made on the old device may stay in a property: `RenderingTeardown` empties the grid image and a device
+      panel's GPU picture, but only when it comes from the recovery (`fitting()`): at a quit Slint holds the window and a
+      changed property panics.
+    - A still device panel sends no new frame, so the frame thread copies its last record again on the new device.
+    - Slint gives every window the FIRST device, for good. The dictation widget made after a loss is not shown until it
+      has the device in use, since Slint draws inside `show()`.
+    - Direct3D 12 has one device per adapter in a process: a second one made before a loss is lost too.
+    - Slint has no public call for this. `renderer_of` casts, so `i-slint-core` and `i-slint-renderer-femtovg` stay at
+      Slint's exact version, and the cast is read again at every Slint update.
+    - femtovg wrote its viewport buffer with `create_buffer_init`, which panics in a frame that loses the device
+      (`third_party/femtovg/FLARE-PATCH.md`, change 3).
+Held by `gpu_recovery::tests`, `a_lost_gpu_device_leaves_the_last_frame_to_be_drawn_on_the_next_one`
+(`device_region.rs`), `crates/flare-render/tests/femtovg_device_loss.rs` and the e2e scenarios `gpuLoss`,
+`gpuLossWidget` and `gpuLossDevice`, which remove the app's own device with `ID3D12Device5::RemoveDevice` (they ended
+with 0xC0000409 before the fix). Not held: a real driver install, where the adapter changes too, another GPU maker, a
+Mac (Metal has no such removal, and nothing changed there), and a loss while the first window is being made. Source:
+issue #380.

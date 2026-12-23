@@ -497,6 +497,8 @@ struct Worker {
     shared: Arc<Mutex<Shared>>,
     wake: Option<Wake>,
     regions: HashMap<Target, Mapped>,
+    /// The newest record of each device: drawn again on a new wgpu device, since a still screen sends no more.
+    last: HashMap<Target, RegionFrame>,
     pipe: Option<Result<Pipe, ()>>,
 }
 
@@ -506,6 +508,7 @@ impl Worker {
             shared,
             wake,
             regions: HashMap::new(),
+            last: HashMap::new(),
             pipe: None,
         }
     }
@@ -568,10 +571,17 @@ impl Worker {
             }
         }
         self.pipe = None;
+        if generation != 0 {
+            let again: Vec<RegionFrame> = self.last.values().cloned().collect();
+            for f in again {
+                self.frame(&f);
+            }
+        }
     }
 
     /// Lets go of a device's region: the buffer, then (once the GPU is idle) the heap, then the view.
     fn release(&mut self, t: &Target) {
+        self.last.remove(t);
         let Some(mut m) = self.regions.remove(t) else {
             return;
         };
@@ -622,7 +632,13 @@ impl Worker {
         let gpu = self.gpu();
         let cpu_only = lock(&self.shared).cpu_only;
         let shared = Arc::clone(&self.shared);
-        let Some(m) = self.mapped(f) else { return };
+        if self.mapped(f).is_none() {
+            return;
+        }
+        self.last.insert(f.target.clone(), f.clone());
+        let Some(m) = self.regions.get_mut(&f.target) else {
+            return;
+        };
         if f.w == 0 || f.h == 0 || bytes > m.map.len() as u64 {
             log::debug!(
                 "device frames: {}: a frame of {}x{} does not fit its region",
@@ -1311,6 +1327,56 @@ mod tests {
         assert_eq!(f.path(), FramePath::Upload);
         assert!(f.refused().is_some_and(|w| w.contains("turned off")));
         check(&device, &queue, &kept.borrow()[0], 9);
+    }
+
+    /// Rule 1824: the GPU device goes while a still device is on show. The frame thread lives through it (its import waits
+    /// for a dead device), and the last frame is drawn again on the new device, though no new record comes.
+    #[cfg(windows)]
+    #[test]
+    fn a_lost_gpu_device_leaves_the_last_frame_to_be_drawn_on_the_next_one() {
+        let plan = crate::backend::AlphaPlan::NONE;
+        let Ok(a) = crate::backend::build_prepared_on(plan, false) else {
+            eprintln!("skipping: no wgpu adapter");
+            return;
+        };
+        let r = TestRegion::new(270, 600);
+        r.write(270, 600, 5);
+        let kept = Rc::new(RefCell::new(Vec::new()));
+        let mut f = frames_keeping(&kept);
+        f.attach_gpu(&a.device, &a.queue);
+        let sink = f.sink();
+        f.show(Some(target()));
+        sink(r.frame(1));
+        f.sync();
+        assert!(f.frame_image(0).is_some());
+        // Work is under way on the device when it goes, and one more frame comes after that.
+        sink(r.frame(2));
+        crate::gpu_recovery::remove_for_test(&a.device);
+        sink(r.frame(3));
+        f.sync();
+        // Only now: Direct3D 12 has one device per adapter in a process, so an earlier second one would be lost as well.
+        let b = crate::backend::build_prepared_on(plan, false).expect("a new device");
+        f.detach_gpu();
+        f.attach_gpu(&b.device, &b.queue);
+        f.sync();
+        assert!(f.take_new(), "the window is asked for a frame");
+        assert!(
+            f.frame_image(16).is_some(),
+            "the last frame, with no new one sent"
+        );
+        check(&b.device, &b.queue, kept.borrow().last().unwrap(), 5);
+        assert!(f.path().on_gpu());
+        // And the frame thread still takes new ones.
+        r.write(270, 600, 6);
+        sink(r.frame(4));
+        f.sync();
+        assert!(f.frame_image(32).is_some());
+        check(&b.device, &b.queue, kept.borrow().last().unwrap(), 6);
+        // A device let go sends nothing any more, so nothing is drawn for it later.
+        f.release(&target());
+        f.attach_gpu(&b.device, &b.queue);
+        f.sync();
+        assert!(f.frame_image(48).is_none());
     }
 
     /// Slot ownership: the slot on show is never written; it is freed only from the work-done callback after the

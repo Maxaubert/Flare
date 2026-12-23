@@ -1886,6 +1886,8 @@ dependencies = [
  "getrandom 0.2.17",
  "hkdf 0.13.0",
  "hmac 0.12.1",
+ "i-slint-core",
+ "i-slint-renderer-femtovg",
  "image",
  "libc",
  "log",
@@ -2159,6 +2161,7 @@ dependencies = [
  "ttf-parser",
  "unicode-width",
  "wgpu",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

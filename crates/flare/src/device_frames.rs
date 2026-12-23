@@ -55,6 +55,12 @@ impl FramePath {
             FramePath::Cpu => "cpu",
         }
     }
+
+    /// The picture is a texture of the GPU device: it must not outlive that device (rule 1824).
+    #[cfg(windows)]
+    pub fn on_gpu(self) -> bool {
+        matches!(self, FramePath::Gpu | FramePath::Upload)
+    }
 }
 
 #[cfg(target_os = "macos")]

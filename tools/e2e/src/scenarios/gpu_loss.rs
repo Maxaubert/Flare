@@ -130,6 +130,20 @@ fn start(ctx: &mut Ctx, env: Vec<(String, String)>) -> Result<(App, u32, isize),
     Ok((app, hello.pid, hwnd))
 }
 
+/// Closes the app; after a good run it must quit by itself with code 0 (a lost device must not break the quit).
+fn end(ctx: &mut Ctx, app: &mut App, r: Result<(), String>) -> Result<(), String> {
+    let left = app.close();
+    r?;
+    ctx.ok(
+        left && app.child.exited() == Some(0),
+        format!(
+            "the app quits by itself, exit code {:?}",
+            app.child.exited()
+        ),
+    );
+    Ok(())
+}
+
 pub fn gpu_loss(ctx: &mut Ctx) -> Result<(), String> {
     let (mut app, pid, hwnd) = start(ctx, Vec::new())?;
     let r = run(ctx, &mut app, pid, hwnd);
@@ -140,13 +154,7 @@ pub fn gpu_loss(ctx: &mut Ctx) -> Result<(), String> {
             println!("  diag  {}", l.chars().take(400).collect::<String>());
         }
     }
-    let left = app.close();
-    r?;
-    ctx.ok(left, "the app quits by itself after all of that");
-    ctx.ok(
-        app.child.exited() == Some(0),
-        format!("exit code {:?}", app.child.exited()),
-    );
+    end(ctx, &mut app, r)?;
     let lost = log.matches("\"a\":\"gpu-lost\"").count();
     let back = log.matches("\"a\":\"gpu-back\"").count();
     ctx.ok(
@@ -186,7 +194,13 @@ fn run(ctx: &mut Ctx, app: &mut App, pid: u32, hwnd: isize) -> Result<(), String
         "a second loss is seen while the window is idle",
     )?;
     at = generation(app);
-    band(ctx, app, hwnd, [30, 90, 255], "it draws after a second loss")?;
+    band(
+        ctx,
+        app,
+        hwnd,
+        [30, 90, 255],
+        "it draws after a second loss",
+    )?;
 
     // 3. Minimised, with one more loss right on top of the first.
     app.session.call(&Request::Window {
@@ -331,13 +345,11 @@ pub fn gpu_loss_widget(ctx: &mut Ctx) -> Result<(), String> {
     )];
     let (mut app, pid, hwnd) = start(ctx, env.clone())?;
     let r = widget_run(ctx, &mut app, pid, hwnd);
-    app.close();
-    r?;
+    end(ctx, &mut app, r)?;
     // The other order: the widget is there before the first loss.
     let (mut app, pid, hwnd) = start(ctx, env)?;
     let r = widget_shown_run(ctx, &mut app, pid, hwnd);
-    app.close();
-    r
+    end(ctx, &mut app, r)
 }
 
 /// The widget is first used after a loss: its window is born with the dead first device.
@@ -393,8 +405,7 @@ pub fn gpu_loss_device(ctx: &mut Ctx) -> Result<(), String> {
     )];
     let (mut app, pid, hwnd) = start(ctx, env)?;
     let r = device_run(ctx, &mut app, pid, hwnd);
-    app.close();
-    r
+    end(ctx, &mut app, r)
 }
 
 fn device_run(ctx: &mut Ctx, app: &mut App, _pid: u32, hwnd: isize) -> Result<(), String> {
@@ -430,7 +441,12 @@ fn device_run(ctx: &mut Ctx, app: &mut App, _pid: u32, hwnd: isize) -> Result<()
         // Points of the picture that are not the panel's own ground.
         (1..20)
             .flat_map(|i| (1..20).map(move |j| (px + pw * i / 20, py + ph * j / 20)))
-            .filter(|(x, y)| pixel(&c, *x, *y).iter().zip(g).any(|(a, b)| a.abs_diff(*b) > 6))
+            .filter(|(x, y)| {
+                pixel(&c, *x, *y)
+                    .iter()
+                    .zip(g)
+                    .any(|(a, b)| a.abs_diff(*b) > 6)
+            })
             .count()
     };
     let before = look(hwnd);

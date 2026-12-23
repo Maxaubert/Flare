@@ -248,6 +248,7 @@ Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
 | resizeEdges | Windows only: the frameless window's WM_NCHITTEST; the Mac window is titled and AppKit owns its edges |
 | launchSkeleton, closeAsk, sonaraQuestion, imagePaste | Mac port not written: the Claude stand-in there is a `claude.cmd` |
 | visualTour (opt-in) | Windows only: captures the reference terminal with PrintWindow |
+| gpuLoss, gpuLossWidget, gpuLossDevice | Windows only: they remove the app's own Direct3D 12 device; Metal has no such call |
 | quitStress (opt-in) | Windows only: stresses Windows' quit path (#63) with cmd.exe loops and `ping -t` tabs |
 
 ## When a scenario fails
@@ -262,6 +263,23 @@ Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
 ## The visual tour (audit 2026-10-20)
 
 `visualTour` is an opt-in scenario (`OPT_IN`; a plain run never picks it, a filter that names it does) that captures Flare's start-up, session resume, sidebar slide and a general pass at 100, 150 and 225 percent on both renderers into `docs/screenshots/visual/`, with per-frame numbers from the `frames.series` and `sidebar.anim` probes. `tools/pt-shot/pt-visual.mjs` captures Prism Terminal from a copy of its folder, `tools/visual/summarize.py` makes the sheets and tables. How to run it and what it found: `docs/screenshots/visual/README.md`.
+
+## The lost GPU device (#380, 2026-12-23, rule 1824)
+
+`tools/e2e/src/scenarios/gpu_loss.rs`. The request `GpuLose` makes the app remove its own Direct3D 12 device
+(`ID3D12Device5::RemoveDevice`), now or inside the next frame (`in_frame`). With `fail` that many tries for a new device
+find no adapter; with `cpu` the next one found is Windows' CPU adapter. No other program is touched. The probe `gpu.state`
+gives the device's generation, whether a new one is on its way, and the generation each window has. The checks read the
+window from outside with `PrintWindow`: a coloured band from the shell, a new colour each time, shows that the picture is
+new and the session alive. All three need the GPU renderer.
+
+- `gpuLoss`: a loss then a resize (the crash of the issue), a loss of an idle window, a loss while minimised and one more
+  right before the restore, no adapter for five tries (the shells run on, no CPU is spun), a loss inside a frame, the CPU
+  adapter and back, then the same process and window and a clean quit.
+- `gpuLossWidget`: the dictation widget made after a loss, on show at a loss, and hidden at a loss.
+- `gpuLossDevice`: the device panel's still picture stays.
+
+The simulated loss leaves the adapter healthy. A real driver install replaces it as well, and only that proves the rest.
 
 ## The quit stress (#63, 2026-11-10)
 

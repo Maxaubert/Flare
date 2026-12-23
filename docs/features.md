@@ -5,6 +5,9 @@ are added as milestones land.
 
 ## Rendering (M1), 2026-10-17
 
+- **A lost GPU device is replaced while Flare runs (2026-12-23, #380, rule 1824, Windows).** A graphics driver update or
+  reset no longer ends Flare: the window keeps its last picture for about a second and draws on. While Windows has no
+  adapter at all the sessions run on and the picture stands still.
 - **GPU by default, software as the fallback.** Flare starts on Slint's `femtovg-wgpu` renderer
   and paints the terminal grid on the GPU through a shelf-packed glyph atlas. When the GPU cannot
   start (RDP, a VM, WARP only), Flare falls back to the CPU painter and logs

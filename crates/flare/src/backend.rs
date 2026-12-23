@@ -150,7 +150,7 @@ fn gpu_configuration(
         Some(p) => {
             let prepared = take(p).map_err(slint::PlatformError::Other)?;
             #[cfg(windows)]
-            crate::gpu_recovery::adopt(&prepared);
+            crate::gpu_recovery::adopt(&prepared, plan);
             let Prepared {
                 instance,
                 adapter,
@@ -280,6 +280,12 @@ fn prewarm_backends(named: Option<wgpu::Backends>) -> wgpu::Backends {
 /// Builds the instance, the high-performance adapter and the device the way Slint's `Automatic`
 /// path does, except that no window surface exists yet to ask the adapter about.
 fn build_prepared(plan: AlphaPlan) -> Result<Prepared, String> {
+    build_prepared_on(plan, false)
+}
+
+/// `build_prepared`, on the CPU adapter when `cpu` is asked for (a test's way to have no real GPU). After a device loss
+/// this runs again (`gpu_recovery.rs`): a new instance each time, since the old one still lists the old driver.
+pub fn build_prepared_on(plan: AlphaPlan, cpu: bool) -> Result<Prepared, String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: prewarm_backends(wgpu::Backends::from_env()),
         flags: wgpu::InstanceFlags::from_build_config().with_env(),
@@ -289,7 +295,7 @@ fn build_prepared(plan: AlphaPlan) -> Result<Prepared, String> {
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
-        force_fallback_adapter: false,
+        force_fallback_adapter: cpu,
         compatible_surface: None,
         apply_limit_buckets: false,
     }))

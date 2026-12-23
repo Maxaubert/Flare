@@ -1072,6 +1072,17 @@ fn run_window_with(
                     }
                 }
                 RenderingState::RenderingTeardown => {
+                    // The window is getting another device (rule 1824): no picture made on this one may stay in it. Not at
+                    // a quit: Slint holds the window then, and a changed property would panic.
+                    #[cfg(windows)]
+                    if crate::gpu_recovery::fitting()
+                        && let Some(app) = weak.upgrade()
+                    {
+                        app.set_grid_image(slint::Image::default());
+                        if with_device_frames(&device_frames, |f| f.path().on_gpu()) == Some(true) {
+                            app.set_panel_device_frame(slint::Image::default());
+                        }
+                    }
                     host.borrow_mut().detach_gpu();
                     with_device_frames(&device_frames, |f| f.detach_gpu());
                 }
@@ -1084,6 +1095,10 @@ fn run_window_with(
         host.borrow_mut().detach_gpu();
         *note.borrow_mut() = Some(format!("no rendering notifier: {e}"));
         log::info!("grid on the CPU: no rendering notifier ({e})");
+    }
+    #[cfg(windows)]
+    if !no_notifier.get() {
+        crate::gpu_recovery::follow(app.window(), false);
     }
 
     // ---- the native chrome (macOS): the traffic lights in the top row, applied BEFORE show() -----
@@ -3058,6 +3073,12 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
     };
     // untimed: winit events arrive per pixel, so the handler keeps its own cheap path
     app.window().on_winit_window_event(move |window, event| {
+        // The GPU device is gone (rule 1824): no frame before there is a new one.
+        #[cfg(windows)]
+        if matches!(event, WindowEvent::RedrawRequested) && crate::gpu_recovery::hold_frame(window)
+        {
+            return EventResult::PreventDefault;
+        }
         let with_ctl = |f: &mut dyn FnMut(&mut AppCtl)| {
             if let Some(rc) = ctl.upgrade()
                 && let Ok(mut c) = rc.try_borrow_mut()
