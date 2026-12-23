@@ -851,3 +851,84 @@ fn down_walks_the_background_menu_without_a_click_at(f: &Fx) {
 fn down_walks_the_background_menu_without_a_click() {
     every_scale(down_walks_the_background_menu_without_a_click_at);
 }
+
+/// Rule 1825: in the whole window an open Settings dropdown has the keys: it opens on its pick, Down and End move the
+/// highlight, Escape closes it and Enter picks. (The hidden Add a machine dialog's own menu took the focus.)
+fn an_open_dropdown_takes_the_arrows_end_enter_and_escape_at(f: &Fx) {
+    use slint::platform::Key;
+    let row = "window-background";
+    f.page("appearance");
+    f.h.render();
+    let key = |k: Key| {
+        f.h.key_text(&String::from(char::from(k)));
+        f.pump();
+        f.h.advance(0);
+        f.h.render();
+    };
+    let open = || {
+        f.b()
+            .invoke_select_open_request(row.into(), 600.0, 200.0, 200.0, 32.0);
+        f.h.advance(0);
+        f.h.render();
+        assert!(f.b().get_select_open());
+    };
+    open();
+    let ids: Vec<String> = f
+        .b()
+        .get_select_options()
+        .iter()
+        .map(|o| o.id.to_string())
+        .collect();
+    let last = ids.len() as i32 - 1;
+    let at = || f.b().get_select_highlight();
+    key(Key::End);
+    assert_eq!(at(), last, "End goes to the last option");
+    key(Key::Home);
+    assert_eq!(at(), 0);
+    key(Key::DownArrow);
+    assert_eq!(at(), 1, "Down goes one on");
+    key(Key::Escape);
+    assert!(!f.b().get_select_open(), "Escape closes it");
+    assert_eq!(BACKGROUND.get(&f.prefs), None, "and picks nothing");
+    open();
+    key(Key::Home);
+    key(Key::DownArrow);
+    key(Key::Return);
+    assert!(!f.b().get_select_open());
+    assert_eq!(f.row(row).expect("the row").value.as_str(), ids[1]);
+}
+
+#[test]
+fn an_open_dropdown_takes_the_arrows_end_enter_and_escape() {
+    every_scale(an_open_dropdown_takes_the_arrows_end_enter_and_escape_at);
+}
+
+/// Rule 1825: a dropdown opens with its pick highlighted, on the first open and later ones. A frame is drawn before the
+/// change handlers run (the window may do either first): the menu's rows were then made under an open menu, and none
+/// of them saw it open.
+fn a_dropdown_opens_with_its_pick_highlighted_at(f: &Fx) {
+    let row = "window-background";
+    f.page("appearance");
+    f.h.render();
+    for step in [2, 4, 3] {
+        f.b()
+            .invoke_select_open_request(row.into(), 600.0, 200.0, 200.0, 32.0);
+        f.h.render();
+        f.h.advance(0);
+        f.h.render();
+        let options = f.b().get_select_options();
+        let value = f.b().get_select_value();
+        let pick = options.iter().position(|o| o.id == value).expect("a pick");
+        assert_eq!(f.b().get_select_highlight(), pick as i32, "opens on it");
+        let next = options.row_data(step).expect("an option").id;
+        f.b().invoke_select_chosen(next);
+        f.pump();
+        f.h.advance(0);
+        f.h.render();
+    }
+}
+
+#[test]
+fn a_dropdown_opens_with_its_pick_highlighted() {
+    every_scale(a_dropdown_opens_with_its_pick_highlighted_at);
+}

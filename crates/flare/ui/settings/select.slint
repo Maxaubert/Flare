@@ -267,7 +267,8 @@ export component SelectMenu inherits Rectangle {
     }
 
     // Closed, the highlight and the scroll reset; opened, the row of the chosen option sets them
-    // itself (a handler cannot loop, so each row watches `arm`).
+    // itself (a handler cannot loop, so each row watches `arm`, and looks at it once as it is made: a frame
+    // drawn before the handlers run makes the rows of an already open menu, rule 1825).
     changed open => {
         if !root.open {
             root.highlight = -1;
@@ -368,12 +369,14 @@ export component SelectMenu inherits Rectangle {
                 accessible-role: list-item;
                 accessible-label: o.name;
                 property <bool> arm: root.open && o.id == root.value;
-                changed arm => {
+                function show-pick() {
                     if self.arm {
                         root.highlight = i;
                         root.reveal();
                     }
                 }
+                init => { self.show-pick(); }
+                changed arm => { self.show-pick(); }
 
                 if o.vendor != "": OptionLogo {
                     x: 11px;

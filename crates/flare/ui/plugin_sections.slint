@@ -261,12 +261,17 @@ export component PluginsDropdown inherits Rectangle {
                 root.dismissed();
                 return accept;
             }
+            // Tab stays inside: the dropdown has the keys until it closes (rule 1825).
+            if e.text == Key.Tab || e.text == Key.Backtab {
+                return accept;
+            }
             return reject;
         }
     }
     changed open => {
         if root.open { fs.focus(); }
     }
+    public function focus-me() { fs.focus(); }
 
     card := Rectangle {
         width: Px.snap(min(300px, root.width - 16px));

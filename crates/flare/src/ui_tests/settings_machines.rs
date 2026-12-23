@@ -468,6 +468,49 @@ fn the_add_row_opens_the_dialog_and_a_failed_check_is_one_red_line_in_it() {
     }
 }
 
+/// Rule 1825: the Add a machine dialog's own drop-down still has the keys while the dialog is open.
+#[test]
+fn the_dialogs_drop_down_takes_the_keys() {
+    use slint::platform::Key;
+    for s in SCALES2 {
+        let io = FakeIo {
+            hosts: vec!["studio".into(), "nas".into()],
+            ..FakeIo::default()
+        };
+        let f = fx_at(s, io);
+        f.page();
+        f.settle("the read", |f| f.row("machines-add").is_some());
+        f.b().invoke_row_button("machines-add".into(), "tap".into());
+        f.settle("the hosts are read", |f| {
+            slint::Model::row_count(&f.look().options) == 3
+        });
+        // The dialog takes the keys as it opens, before its menu does.
+        f.h.advance(0);
+        f.h.render();
+        let key = |k: Key| {
+            f.h.key_text(&String::from(char::from(k)));
+            f.h.advance(0);
+            f.h.render();
+        };
+        let open = || {
+            f.b()
+                .invoke_select_open_request("machines-add".into(), 280.0, 250.0, 340.0, 32.0);
+            f.h.advance(0);
+            f.h.render();
+        };
+        open();
+        key(Key::End);
+        assert_eq!(f.b().get_select_highlight(), 2, "{s}: End");
+        key(Key::Escape);
+        assert!(!f.b().get_select_open(), "{s}: Escape closes the menu");
+        assert!(f.b().get_machine_add_open(), "{s}: and not the dialog");
+        open();
+        key(Key::Home);
+        key(Key::Return);
+        assert_eq!(f.look().pick.as_str(), "studio", "{s}: Enter picks");
+    }
+}
+
 /// Rule 1251: the dialog draws only over the Machines page. Another page closes it, and a form that is still open
 /// (a check that runs) never draws over another page or over a hidden Settings tab.
 #[test]

@@ -17,7 +17,7 @@ use crate::ime::CaretFollower;
 use crate::window::{KeyPath, handle_focus, handle_key, release_outcome};
 
 /// The key path the window builds, over the fixture's controller and window.
-fn key_path(f: &Fx, front: Option<Arc<TermHandle>>) -> KeyPath {
+pub(super) fn key_path(f: &Fx, front: Option<Arc<TermHandle>>) -> KeyPath {
     KeyPath::new(
         Rc::downgrade(&f.ctl),
         Rc::new(RefCell::new(front)),
@@ -53,7 +53,7 @@ fn select_all_mod() -> (&'static str, &'static str) {
 }
 
 /// A character key; with the select-all modifier (`ctrl`) held winit's text is dropped (`key_event_from_parts`).
-fn letter(c: &str, pressed: bool, ctrl: bool, shift: bool) -> KeyEvent {
+pub(super) fn letter(c: &str, pressed: bool, ctrl: bool, shift: bool) -> KeyEvent {
     let code = format!("Key{}", c.to_ascii_uppercase());
     let mut ev = KeyEvent::new(c, &code);
     ev.pressed = pressed;
@@ -70,7 +70,7 @@ fn letter(c: &str, pressed: bool, ctrl: bool, shift: bool) -> KeyEvent {
 }
 
 /// A named key (Backspace, ArrowLeft) with no modifier.
-fn named(key: &str, pressed: bool) -> KeyEvent {
+pub(super) fn named(key: &str, pressed: bool) -> KeyEvent {
     let mut ev = KeyEvent::new(key, key);
     ev.pressed = pressed;
     ev
@@ -91,7 +91,7 @@ fn slint_text(ev: &KeyEvent) -> Option<slint::SharedString> {
 }
 
 /// One winit key event through the window: `handle_key`, then Slint when the window lets it through.
-fn winit_key(f: &Fx, kp: &KeyPath, ev: &KeyEvent) -> EventResult {
+pub(super) fn winit_key(f: &Fx, kp: &KeyPath, ev: &KeyEvent) -> EventResult {
     let result = handle_key(kp, ev);
     if matches!(result, EventResult::Propagate)
         && let Some(text) = slint_text(ev)
@@ -108,14 +108,14 @@ fn winit_key(f: &Fx, kp: &KeyPath, ev: &KeyEvent) -> EventResult {
 }
 
 /// A key pressed and let go.
-fn tap(f: &Fx, kp: &KeyPath, down: KeyEvent) {
+pub(super) fn tap(f: &Fx, kp: &KeyPath, down: KeyEvent) {
     let mut up = down.clone();
     up.pressed = false;
     winit_key(f, kp, &down);
     winit_key(f, kp, &up);
 }
 
-fn type_text(f: &Fx, kp: &KeyPath, s: &str) {
+pub(super) fn type_text(f: &Fx, kp: &KeyPath, s: &str) {
     for c in s.chars() {
         tap(f, kp, letter(&c.to_string(), true, false, false));
     }

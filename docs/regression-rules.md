@@ -9761,3 +9761,26 @@ post nothing. Measured on 2026-12-22 on agy 1.6.1 at 120, 50 and 30 columns and 
 `agys_form_counts_in_an_agy_tab_only_and_claudes_form_not_there` (`agent_hub.rs`). Not checked: the spoken
 result with a real Sonara, that agy's hooks see `FLARE_TAB_ID`, agy on a Mac, a tab resized while the form is up,
 and a status line of more than two rows. Source: issue #385.
+1825. **A popup drawn over a terminal has the keys while it is open, and a hidden menu never takes the focus.**
+Two faults, one cause: what is on screen and what has the keys were not the same thing.
+    - Settings: the Add a machine dialog holds a drop-down menu of its own, which follows the same `select-open`. While
+      the dialog was hidden that menu still took the focus when any Settings dropdown opened, so Down, End, Enter and
+      Escape went nowhere. Its `menu-open` now asks for `machine-add-open` too, in `ui/app.slint` and in the preview in
+      `ui/settings/view.slint`. A menu opens with its pick highlighted also when a frame is drawn before the change
+      handlers run: each option row looks once as it is made (`show-pick` in `ui/settings/select.slint`).
+    - Over a terminal: the quick view's popover (rule 1405), its account menu (rule 1534), the CPU temperature helper's
+      sheet (rule 1485) and the Plugins dropdown take their keys in Slint, but `handle_key` sends a key there only
+      while `chrome-has-focus` is on, and that did not name them. Escape went to the shell and cleared the typed text,
+      and Enter on the sheet was the shell's Enter. `popup-shown` in `ui/app.slint` names the four, each only while it is
+      drawn, and is part of `chrome-has-focus`. So the wheel, the input method's text, the caret's outline and the Ctrl+C
+      guard follow it too.
+    - `focus-terminal` gives the keys to the open popup, else to the terminal: after a new tab by its chord neither had
+      them. Tab stays inside the four popups. A popup is not a field of the sidebar, so it does not hold a revealed
+      sidebar open (`AppCtl::refresh`): collapsing the sidebar under the popover would have brought it back.
+A new popup with a `FocusScope` of its own over a terminal joins `popup-shown` and `focus-terminal`. Held by
+`an_open_dropdown_takes_the_arrows_end_enter_and_escape`, `a_dropdown_opens_with_its_pick_highlighted`
+(`ui_tests/settings_flows.rs`), `the_dialogs_drop_down_takes_the_keys` (`ui_tests/settings_machines.rs`), the tests in
+`appctl/tests/popup_keys_tests.rs` and `the_plugins_dropdown_has_the_keys_over_a_terminal`
+(`mods_tests/plugin_surfaces.rs`), which send keys through `handle_key` with a shell in front, and by the e2e scenarios
+`settingsLive` (the dropdown) and `verticalStart` (the popover over a real PowerShell). Not held: the input method's
+text, a page or phone panel beside the terminal taking the keys while a popup is open, a Mac, and a real keyboard. Source: the keyboard check of 2026-12-23.
