@@ -49,6 +49,10 @@ undocumented_unsafe_blocks = "warn"
 [workspace.dependencies]
 slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-femtovg-wgpu", "renderer-software", "unstable-wgpu-30", "unstable-winit-030", "unstable-fontique-011", "accessibility"] }
 slint-build = "=1.18.1"
+# The inside of Slint, for one thing only: a new GPU device under a live window after a loss (rule 1824, Windows). Both
+# are already in the lockfile through slint, and both must stay at slint's exact version (`gpu_recovery.rs` says why).
+i-slint-core = { version = "=1.18.1", default-features = false }
+i-slint-renderer-femtovg = { version = "=1.18.1", default-features = false }
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "dx12", "metal", "wgsl", "parking_lot"] }
 cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash"] }
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
@@ -151,10 +155,11 @@ getrandom = "=0.2.17"
 # newest release at least two weeks old on 2026-11-14. Pure Rust, Apache-2.0 or MIT.
 mdns-sd = "=0.21.6"
 
-# femtovg 0.27.0 with Flare's two changes (third_party/femtovg/FLARE-PATCH.md): its wgpu renderer keeps a GPU pipeline
+# femtovg 0.27.0 with Flare's three changes (third_party/femtovg/FLARE-PATCH.md): its wgpu renderer keeps a GPU pipeline
 # until 240 flushes in a row left it unused, instead of dropping every pipeline the last flush did not use (rule 1181),
 # and a concave fill's cover quad takes the fringe on all four corners, so no stencil is left for the next frame (rule
-# 1203). Drop this patch when Slint's femtovg has both (the canaries `crates/flare-render/tests/femtovg_pipelines.rs`
-# and `femtovg_clawd_hop.rs` say when).
+# 1203), and a GPU device lost inside a frame is no panic (rule 1824). Drop this patch when Slint's femtovg has all three
+# (the canaries `crates/flare-render/tests/femtovg_pipelines.rs`, `femtovg_clawd_hop.rs` and `femtovg_device_loss.rs`
+# say when).
 [patch.crates-io]
 femtovg = { path = "third_party/femtovg" }

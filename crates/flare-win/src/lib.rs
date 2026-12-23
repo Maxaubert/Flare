@@ -65,6 +65,8 @@ pub mod shell_open;
 pub mod shell_restart;
 pub mod single_instance;
 #[cfg(windows)]
+pub mod still_picture;
+#[cfg(windows)]
 pub mod sysmenu;
 #[cfg(not(windows))]
 #[path = "macos/sysmenu.rs"]

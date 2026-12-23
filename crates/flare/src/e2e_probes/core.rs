@@ -37,6 +37,15 @@ pub fn register(r: &mut ProbeRegistry) {
     r.add("frames.series", frames_series);
     r.add("sidebar.anim", sidebar_anim);
     r.add("pty.written", pty_written);
+    r.add("gpu.state", gpu_state);
+}
+
+/// `gpu.state`: the GPU device's generation and whether a new one is on its way (issue #380; Windows only).
+fn gpu_state(_ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
+    #[cfg(windows)]
+    return Ok(crate::gpu_recovery::e2e_state());
+    #[cfg(not(windows))]
+    Ok(Value::Null)
 }
 
 /// `pty.written`: the last bytes Flare wrote to each shell (rule 1120).

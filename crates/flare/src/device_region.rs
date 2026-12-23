@@ -32,6 +32,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use flare_device::emu_client::{OnRegion, RegionFrame};
+use flare_device::geom::Orientation;
+use flare_device::source::SourceEvent;
 use flare_device::target::Target;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
@@ -67,6 +69,49 @@ fn slint_import() -> Import {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Held for each `Queue::submit` of the frame thread, and by the UI thread while Flare itself sizes a surface (rule
+/// 1826): wgpu refuses that when another thread submits in the middle of it.
+static SUBMITS: Mutex<()> = Mutex::new(());
+
+/// While this lives the frame thread submits nothing. The wait for it is one submit at most: the frame thread records,
+/// builds and uploads without the lock. Never take it with `Shared` locked (a submit may call back into that).
+pub fn hold_submits() -> MutexGuard<'static, ()> {
+    lock(&SUBMITS)
+}
+
+/// The frame thread's only way to submit.
+fn submit(queue: &wgpu::Queue, work: Option<wgpu::CommandBuffer>) {
+    let _one = hold_submits();
+    queue.submit(work);
+}
+
+/// Frees a replaced slot once wgpu lets go of the work-done callback that owns this. In the drop and not in the
+/// callback: a surface that refuses its new size (rule 1826) makes wgpu throw the callbacks of finished work away.
+struct FreeSlot {
+    shared: Arc<Mutex<Shared>>,
+    target: Target,
+    ring: u64,
+    slot: usize,
+}
+
+impl Drop for FreeSlot {
+    fn drop(&mut self) {
+        if let Some(r) = lock(&self.shared)
+            .rings
+            .get_mut(&self.target)
+            .filter(|r| r.id == self.ring)
+            && r.slots[self.slot] == Slot::Retiring
+        {
+            r.slots[self.slot] = Slot::Free;
+        }
+    }
+}
+
+/// What [`FreeSlot`] is handed to wgpu in: the slot goes back whether wgpu calls this or throws it away.
+fn work_done(free: FreeSlot) -> impl FnOnce() + Send + 'static {
+    move || drop(free)
 }
 
 #[derive(Clone)]
@@ -359,15 +404,14 @@ impl RegionFrames {
             r.slots[slot] = Slot::Retiring;
             match &gpu {
                 Some(g) => {
-                    let shared = Arc::clone(&self.shared);
+                    let free = FreeSlot {
+                        shared: Arc::clone(&self.shared),
+                        target: t,
+                        ring: id,
+                        slot,
+                    };
                     // untimed: the callback only frees a slot (a lock)
-                    g.queue.on_submitted_work_done(move || {
-                        if let Some(r) = lock(&shared).rings.get_mut(&t).filter(|r| r.id == id)
-                            && r.slots[slot] == Slot::Retiring
-                        {
-                            r.slots[slot] = Slot::Free;
-                        }
-                    });
+                    g.queue.on_submitted_work_done(work_done(free));
                 }
                 None => r.slots[slot] = Slot::Free,
             }
@@ -444,6 +488,97 @@ impl Drop for RegionFrames {
     }
 }
 
+/// `--e2e` only: stands in for the emulator. Each CPU picture of the fake source goes into a region file and to the
+/// frame thread, so the panel shows a texture of the GPU device, as it does with a real Android device.
+pub struct FakeRegions {
+    dir: PathBuf,
+    sink: OnRegion,
+    region: Option<flare_device::emu::region::Region>,
+    /// A picture that never stands still: a thread sends the newest record again and again, faster than any emulator.
+    stream: Option<Arc<Mutex<Option<RegionFrame>>>>,
+}
+
+/// The pause between two records of the stream.
+const STREAM_EVERY: std::time::Duration = std::time::Duration::from_millis(2);
+
+impl FakeRegions {
+    pub fn new(dir: PathBuf, sink: OnRegion, stream: bool) -> FakeRegions {
+        let stream = stream.then(|| {
+            let newest: Arc<Mutex<Option<RegionFrame>>> = Arc::default();
+            let (weak, sink) = (Arc::downgrade(&newest), Arc::clone(&sink));
+            std::thread::spawn(move || {
+                // Until the panel's `FakeRegions` goes.
+                while let Some(newest) = weak.upgrade() {
+                    if let Some(f) = lock(&newest).clone() {
+                        sink(f);
+                    }
+                    drop(newest);
+                    std::thread::sleep(STREAM_EVERY); // sync-ok: an e2e run's own thread
+                }
+            });
+            newest
+        });
+        FakeRegions {
+            dir,
+            sink,
+            region: None,
+            stream,
+        }
+    }
+
+    /// The event the emu host would send for this one of the fake's.
+    pub fn turn(&mut self, e: SourceEvent) -> SourceEvent {
+        let SourceEvent::Picture {
+            target,
+            seq,
+            size_px,
+            rgba,
+        } = e
+        else {
+            return e;
+        };
+        let path = match self.write(size_px.w as u32, size_px.h as u32, &rgba) {
+            Ok(p) => p,
+            Err(why) => return SourceEvent::Broken(format!("the test's region: {why}")),
+        };
+        let frame = RegionFrame {
+            target: target.clone(),
+            seq,
+            t_us: 0,
+            w: size_px.w as u32,
+            h: size_px.h as u32,
+            rotation: Orientation::Rot0,
+            path,
+        };
+        if let Some(newest) = &self.stream {
+            *lock(newest) = Some(frame.clone());
+        }
+        (self.sink)(frame);
+        SourceEvent::Region {
+            target,
+            seq,
+            t_us: 0,
+            size_px,
+            rotation: Orientation::Rot0,
+        }
+    }
+
+    fn write(&mut self, w: u32, h: u32, rgba: &[u8]) -> std::io::Result<PathBuf> {
+        use flare_device::emu::region::{Region, bytes_for};
+        use std::io::Write as _;
+        let region = match self.region.take() {
+            Some(r) => r,
+            None => Region::create(&self.dir, std::process::id(), 1, bytes_for(w, h))?,
+        };
+        let path = region.path().to_path_buf();
+        self.region = Some(region);
+        // sync-ok: an e2e run's own small file
+        let mut f = std::fs::OpenOptions::new().write(true).open(&path)?;
+        f.write_all(rgba)?;
+        Ok(path)
+    }
+}
+
 // ---- the frame thread -----------------------------------------------------------------------------------------
 
 /// The zero-copy import: the region as a GPU buffer, and what must outlive it.
@@ -461,12 +596,28 @@ struct Imported {
     /// Held only so it outlives the buffer placed on it (it goes last, after the wait).
     #[cfg(windows)]
     _heap: windows::Win32::Graphics::Direct3D12::ID3D12Heap,
+    /// The view the heap is opened on. After the heap, so the heap goes first; kept with it when it is kept.
+    #[cfg(windows)]
+    map: Arc<memmap2::MmapMut>,
 }
 
 impl Drop for Imported {
     fn drop(&mut self) {
+        // A lost device of the CPU adapter says it is idle while its threads still copy (rule 1824). The poll below would
+        // free what they read, so the import stays for good, and the region's view with it.
+        #[cfg(windows)]
+        if crate::gpu_recovery::lost_on_cpu(&self.device) {
+            std::mem::forget((
+                self.buffer.take(),
+                self.device.clone(),
+                self.queue.clone(),
+                self._heap.clone(),
+                Arc::clone(&self.map),
+            ));
+            return;
+        }
         drop(self.buffer.take());
-        self.queue.submit([]);
+        submit(&self.queue, None);
         // The frame thread may wait: the copies that read the region finish first (no UI thread here).
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         // The heap (Windows) goes after this, with the struct's other fields.
@@ -476,11 +627,11 @@ impl Drop for Imported {
 /// A mapped region and, once tried, its import on one wgpu device.
 ///
 /// `import` is declared before `map`, so a dropped `Mapped` lets go of the import (and waits for the GPU) before it
-/// unmaps the view.
+/// unmaps the view. An import that is kept for good (a lost device of the CPU adapter) keeps the view too.
 struct Mapped {
     path: PathBuf,
     import: Option<Imported>,
-    map: memmap2::MmapMut,
+    map: Arc<memmap2::MmapMut>,
     /// The wgpu device generation the import (or its refusal) belongs to.
     gpu: u64,
     refused: bool,
@@ -497,6 +648,8 @@ struct Worker {
     shared: Arc<Mutex<Shared>>,
     wake: Option<Wake>,
     regions: HashMap<Target, Mapped>,
+    /// The newest record of each device: drawn again on a new wgpu device, since a still screen sends no more.
+    last: HashMap<Target, RegionFrame>,
     pipe: Option<Result<Pipe, ()>>,
 }
 
@@ -506,6 +659,7 @@ impl Worker {
             shared,
             wake,
             regions: HashMap::new(),
+            last: HashMap::new(),
             pipe: None,
         }
     }
@@ -568,10 +722,17 @@ impl Worker {
             }
         }
         self.pipe = None;
+        if generation != 0 {
+            let again: Vec<RegionFrame> = self.last.values().cloned().collect();
+            for f in again {
+                self.frame(&f);
+            }
+        }
     }
 
     /// Lets go of a device's region: the buffer, then (once the GPU is idle) the heap, then the view.
     fn release(&mut self, t: &Target) {
+        self.last.remove(t);
         let Some(mut m) = self.regions.remove(t) else {
             return;
         };
@@ -599,7 +760,7 @@ impl Worker {
                         f.target.clone(),
                         Mapped {
                             path: f.path.clone(),
-                            map,
+                            map: Arc::new(map),
                             import: None,
                             gpu,
                             refused: false,
@@ -622,7 +783,13 @@ impl Worker {
         let gpu = self.gpu();
         let cpu_only = lock(&self.shared).cpu_only;
         let shared = Arc::clone(&self.shared);
-        let Some(m) = self.mapped(f) else { return };
+        if self.mapped(f).is_none() {
+            return;
+        }
+        self.last.insert(f.target.clone(), f.clone());
+        let Some(m) = self.regions.get_mut(&f.target) else {
+            return;
+        };
         if f.w == 0 || f.h == 0 || bytes > m.map.len() as u64 {
             log::debug!(
                 "device frames: {}: a frame of {}x{} does not fit its region",
@@ -696,7 +863,7 @@ impl Worker {
                 depth_or_array_layers: 1,
             },
         );
-        gpu.queue.submit([]);
+        submit(&gpu.queue, None);
         FramePath::Upload
     }
 
@@ -737,7 +904,7 @@ impl Worker {
             let tried = if no_import {
                 Err("the zero-copy import is turned off (test)".to_string())
             } else {
-                import(gpu, m.map.as_mut_ptr(), m.map.len() as u64)
+                import(gpu, &m.map)
             };
             match tried {
                 Ok(i) => m.import = Some(i),
@@ -788,7 +955,7 @@ impl Worker {
             lock(&self.shared).refuse(format!("the GPU refused the region copy: {e}"));
             return false;
         }
-        gpu.queue.submit([cmd]);
+        submit(&gpu.queue, Some(cmd));
         true
     }
 }
@@ -806,13 +973,17 @@ fn map_region(path: &Path) -> std::io::Result<memmap2::MmapMut> {
 }
 
 /// A free slot of `f`'s ring (made, or made again for a new size or device), marked Writing; None when every slot is
-/// held (the frame is dropped).
+/// held (the frame is dropped), or when `gpu` is no longer the renderer's: a ring on it would hold a lost device
+/// (rule 1824).
 fn take_slot(
     shared: &Mutex<Shared>,
     gpu: &Gpu,
     f: &RegionFrame,
 ) -> Option<(u64, usize, wgpu::Texture)> {
     let mut s = lock(shared);
+    if s.gpu.as_ref().map(|g| g.generation) != Some(gpu.generation) {
+        return None;
+    }
     let fits = s
         .rings
         .get(&f.target)
@@ -969,7 +1140,8 @@ fn cpu_copy(shared: &Mutex<Shared>, m: &mut Mapped, f: &RegionFrame) {
 
 /// The zero-copy import (Windows, D3D12): a heap opened on the mapped view, and a buffer placed on it.
 #[cfg(windows)]
-fn import(gpu: &Gpu, base: *mut u8, size: u64) -> Result<Imported, String> {
+fn import(gpu: &Gpu, map: &Arc<memmap2::MmapMut>) -> Result<Imported, String> {
+    let (base, size) = (map.as_ptr().cast_mut(), map.len() as u64);
     let device = &gpu.device;
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -992,7 +1164,7 @@ fn import(gpu: &Gpu, base: *mut u8, size: u64) -> Result<Imported, String> {
             .map_err(|e| format!("no ID3D12Device3: {e}"))?;
         drop(hal);
         // SAFETY: `base` is the start of a live read-write file view of `size` bytes (64 KiB aligned, rule 1363's
-        // region), which outlives the heap: the frame thread drops the heap before the view.
+        // region), which outlives the heap: `Imported` holds both and drops the heap first, or keeps both for good.
         let heap: ID3D12Heap =
             unsafe { dev3.OpenExistingHeapFromAddress(base.cast_const().cast()) }
                 .map_err(|e| format!("OpenExistingHeapFromAddress: {e}"))?;
@@ -1051,12 +1223,14 @@ fn import(gpu: &Gpu, base: *mut u8, size: u64) -> Result<Imported, String> {
         device: gpu.device.clone(),
         queue: gpu.queue.clone(),
         _heap: heap,
+        map: Arc::clone(map),
     })
 }
 
 /// The zero-copy import (macOS, Metal): a no-copy buffer on the mapping (unified memory).
 #[cfg(target_os = "macos")]
-fn import(gpu: &Gpu, base: *mut u8, size: u64) -> Result<Imported, String> {
+fn import(gpu: &Gpu, map: &Arc<memmap2::MmapMut>) -> Result<Imported, String> {
+    let (base, size) = (map.as_ptr().cast_mut(), map.len() as u64);
     let device = &gpu.device;
     use objc2_metal::{MTLDevice, MTLResourceOptions};
     let ptr =
@@ -1102,7 +1276,7 @@ fn import(gpu: &Gpu, base: *mut u8, size: u64) -> Result<Imported, String> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn import(_gpu: &Gpu, _base: *mut u8, _size: u64) -> Result<Imported, String> {
+fn import(_gpu: &Gpu, _map: &Arc<memmap2::MmapMut>) -> Result<Imported, String> {
     Err("no zero-copy import on this system".into())
 }
 
@@ -1113,7 +1287,6 @@ mod tests {
     use std::time::Duration;
 
     use flare_device::emu::region;
-    use flare_device::geom::Orientation;
 
     use super::*;
 
@@ -1311,6 +1484,247 @@ mod tests {
         assert_eq!(f.path(), FramePath::Upload);
         assert!(f.refused().is_some_and(|w| w.contains("turned off")));
         check(&device, &queue, &kept.borrow()[0], 9);
+    }
+
+    /// Rule 1824: the GPU device goes while a still device is on show. The frame thread lives through it (its import waits
+    /// for a dead device), and the last frame is drawn again on the new device, though no new record comes.
+    /// On a PC with only the CPU adapter the lost device is kept, so there is no next one and the test ends there.
+    #[cfg(windows)]
+    #[test]
+    fn a_lost_gpu_device_leaves_the_last_frame_to_be_drawn_on_the_next_one() {
+        let plan = crate::backend::AlphaPlan::NONE;
+        let Ok(a) = crate::backend::build_prepared_on(plan, false) else {
+            eprintln!("skipping: no wgpu adapter");
+            return;
+        };
+        let r = TestRegion::new(270, 600);
+        r.write(270, 600, 5);
+        let kept = Rc::new(RefCell::new(Vec::new()));
+        let mut f = frames_keeping(&kept);
+        f.attach_gpu(&a.device, &a.queue);
+        let sink = f.sink();
+        f.show(Some(target()));
+        sink(r.frame(1));
+        f.sync();
+        assert!(f.frame_image(0).is_some());
+        // Work is under way on the device when it goes, and one more frame comes after that.
+        sink(r.frame(2));
+        crate::gpu_recovery::remove_for_test(&a.device);
+        sink(r.frame(3));
+        f.sync();
+        // As the recovery does it: everything lets go of the lost device, the frame thread too, or Windows gives no new
+        // one on the same adapter.
+        let luid = crate::gpu_recovery::luid_for_test(&a.device);
+        let kept_for_good = crate::gpu_recovery::lost_on_cpu(&a.device);
+        f.detach_gpu();
+        f.sync();
+        kept.borrow_mut().clear();
+        drop(a);
+        if kept_for_good {
+            eprintln!("only the CPU adapter: its lost device is kept, so there is no next one");
+            return;
+        }
+        let b = crate::backend::build_prepared_on(plan, false).expect("a new device");
+        assert_eq!(
+            crate::gpu_recovery::luid_for_test(&b.device),
+            luid,
+            "the same adapter: nothing held the lost device"
+        );
+        f.attach_gpu(&b.device, &b.queue);
+        f.sync();
+        assert!(f.take_new(), "the window is asked for a frame");
+        assert!(
+            f.frame_image(16).is_some(),
+            "the last frame, with no new one sent"
+        );
+        check(&b.device, &b.queue, kept.borrow().last().unwrap(), 5);
+        assert!(matches!(f.path(), FramePath::Gpu | FramePath::Upload));
+        // And the frame thread still takes new ones.
+        r.write(270, 600, 6);
+        sink(r.frame(4));
+        f.sync();
+        assert!(f.frame_image(32).is_some());
+        check(&b.device, &b.queue, kept.borrow().last().unwrap(), 6);
+        // A device let go sends nothing any more, so nothing is drawn for it later.
+        f.release(&target());
+        f.attach_gpu(&b.device, &b.queue);
+        f.sync();
+        assert!(f.frame_image(48).is_none());
+    }
+
+    /// Is a file mapped at `at`?
+    #[cfg(windows)]
+    fn file_mapped_at(at: *const u8) -> bool {
+        use windows_sys::Win32::System::Memory::{
+            MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery,
+        };
+        // SAFETY: a plain-data struct, all zeroes is a valid value.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<MEMORY_BASIC_INFORMATION>();
+        // SAFETY: VirtualQuery reads nothing at `at`, it only writes into `info`.
+        let got = unsafe { VirtualQuery(at.cast(), &mut info, size) };
+        got != 0 && info.Type == MEM_MAPPED
+    }
+
+    /// Rule 1824: the CPU adapter still copies from a region after its device was removed. The region's memory stays then,
+    /// with the import on it: when the panel closes at once, and when the device changes first. A healthy device's region
+    /// goes at once. (Windows itself refuses to unmap a view while a heap is open on it, so this fails when the import
+    /// goes, not when only the view's owner does.)
+    #[cfg(windows)]
+    #[test]
+    fn a_region_stays_mapped_for_a_lost_device_of_the_cpu_adapter() {
+        let plan = crate::backend::AlphaPlan::NONE;
+        let Ok(a) = crate::backend::build_prepared_on(plan, true) else {
+            eprintln!("skipping: no CPU adapter");
+            return;
+        };
+        a.device.on_uncaptured_error(Arc::new(|_| {}));
+        let mut w = Worker::new(Arc::default(), None);
+        lock(&w.shared).gpu = Some(Gpu {
+            device: a.device.clone(),
+            queue: a.queue.clone(),
+            generation: 1,
+        });
+        let regions: Vec<(Target, TestRegion)> = ["Healthy", "Closed", "Changed"]
+            .into_iter()
+            .map(|name| (Target::emu(name).unwrap(), TestRegion::new(270, 600)))
+            .collect();
+        let mut bases = Vec::new();
+        for (t, r) in &regions {
+            let mut f = r.frame(1);
+            f.target = t.clone();
+            w.frame(&f);
+            let m = &w.regions[t];
+            if m.import.is_none() {
+                eprintln!("skipping: the CPU adapter refused the import");
+                return;
+            }
+            assert!(file_mapped_at(m.map.as_ptr()));
+            bases.push(m.map.as_ptr());
+        }
+        w.release(&regions[0].0);
+        assert!(!file_mapped_at(bases[0]), "a healthy device's region goes");
+
+        crate::gpu_recovery::remove_for_test(&a.device);
+        w.release(&regions[1].0);
+        assert!(file_mapped_at(bases[1]), "the panel was closed");
+        lock(&w.shared).gpu = None;
+        w.gpu_changed();
+        w.release(&regions[2].0);
+        assert!(
+            file_mapped_at(bases[2]),
+            "the device changed, then the panel was closed"
+        );
+    }
+
+    /// Rule 1824: the renderer let go of its device between the frame thread's look at it and its ring. No ring is made on
+    /// that device any more, or it would hold a lost one.
+    #[test]
+    fn no_ring_is_made_on_a_device_the_renderer_let_go() {
+        let Ok((device, queue, _)) = flare_render::gpu::headless_device() else {
+            eprintln!("skipping: no wgpu adapter");
+            return;
+        };
+        let r = TestRegion::new(64, 32);
+        let mut f = RegionFrames::new();
+        f.attach_gpu(&device, &queue);
+        let gpu = lock(&f.shared).gpu.clone().unwrap();
+        assert!(take_slot(&f.shared, &gpu, &r.frame(1)).is_some());
+        f.detach_gpu();
+        assert!(take_slot(&f.shared, &gpu, &r.frame(2)).is_none());
+        assert!(lock(&f.shared).rings.is_empty());
+        f.attach_gpu(&device, &queue);
+        assert!(take_slot(&f.shared, &gpu, &r.frame(3)).is_none());
+        assert!(lock(&f.shared).rings.is_empty());
+    }
+
+    /// Rule 1826: while the UI thread holds the submits, the queue is empty after a wait, which is what wgpu asks before it
+    /// sizes a surface. The frame thread's records come without end meanwhile. Without the hold the wait ends with work
+    /// left, and `Surface::configure` calls that an error.
+    #[test]
+    fn nothing_is_submitted_while_the_submits_are_held() {
+        let Ok((device, queue, _)) = flare_render::gpu::headless_device() else {
+            eprintln!("skipping: no wgpu adapter");
+            return;
+        };
+        let r = TestRegion::new(1080, 2400);
+        let mut f = RegionFrames::new();
+        f.attach_gpu(&device, &queue);
+        let (sink, record) = (f.sink(), r.frame(1));
+        let on = std::sync::atomic::AtomicBool::new(true);
+        // The window's own frame: work the wait has to wait for, which leaves the frame thread time to submit.
+        let (a, b) = (
+            ring_texture(&device, 2048, 2048),
+            ring_texture(&device, 2048, 2048),
+        );
+        let busy = || {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            for _ in 0..64 {
+                enc.copy_texture_to_texture(a.as_image_copy(), b.as_image_copy(), a.size());
+            }
+            queue.submit([enc.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap()
+                != wgpu::PollStatus::QueueEmpty
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while on.load(std::sync::atomic::Ordering::Relaxed) {
+                    sink(record.clone());
+                    std::thread::sleep(Duration::from_micros(200)); // sync-ok: test code only
+                }
+            });
+            // The CPU adapter is slow, so the time counts too.
+            let began = Instant::now();
+            let (mut free, mut held, mut waits) = (0, 0, 0);
+            while waits < 200 && began.elapsed() < Duration::from_secs(10) {
+                waits += 1;
+                free += u32::from(busy());
+                let _held = hold_submits();
+                held += u32::from(busy());
+            }
+            on.store(false, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("waits that ended with work left, of {waits}: {free} free, {held} held");
+            assert_eq!(held, 0, "work was submitted while the submits were held");
+            // Nobody submitted in the middle of a wait even with the lock free, so the zero above says nothing. A real GPU
+            // on Windows always shows the race; the CPU adapter and a CI Mac may not.
+            if free == 0 {
+                eprintln!("proved nothing here: no wait was disturbed, with or without the lock");
+                assert!(
+                    cfg!(not(windows))
+                        || device.adapter_info().device_type == wgpu::DeviceType::Cpu,
+                    "the race did not show on a real GPU"
+                );
+            }
+        });
+        f.sync();
+        assert!(f.stats().0 > 0, "the frame thread did copy");
+    }
+
+    /// Rule 1826: wgpu throws the work-done callbacks away when a surface refuses its new size. The slot is free then too,
+    /// or three refusals would end the phone's picture.
+    #[test]
+    fn a_slot_is_freed_when_its_callback_is_thrown_away() {
+        let Ok((device, queue, _)) = flare_render::gpu::headless_device() else {
+            eprintln!("skipping: no wgpu adapter");
+            return;
+        };
+        let r = TestRegion::new(64, 32);
+        let mut f = RegionFrames::new();
+        f.attach_gpu(&device, &queue);
+        let gpu = lock(&f.shared).gpu.clone().unwrap();
+        let (ring, slot, _) = take_slot(&f.shared, &gpu, &r.frame(1)).unwrap();
+        let state = |f: &RegionFrames| lock(&f.shared).rings[&target()].slots[slot];
+        let free = |ring| FreeSlot {
+            shared: Arc::clone(&f.shared),
+            target: target(),
+            ring,
+            slot,
+        };
+        lock(&f.shared).rings.get_mut(&target()).unwrap().slots[slot] = Slot::Retiring;
+        drop(work_done(free(ring + 1)));
+        assert_eq!(state(&f), Slot::Retiring, "another ring's callback");
+        drop(work_done(free(ring)));
+        assert_eq!(state(&f), Slot::Free);
     }
 
     /// Slot ownership: the slot on show is never written; it is freed only from the work-done callback after the

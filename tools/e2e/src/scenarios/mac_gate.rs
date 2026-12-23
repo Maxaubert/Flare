@@ -12,6 +12,8 @@ const WEB: &str = "Mac port not written (phase 8): these drive the WebView2 cont
 const UPDATE: &str = "Mac port not written (phase 8): these drive Velopack's Windows install and swap; the Mac update is a whole-bundle swap, and its scenarios are still to write";
 const DICTATION: &str = "Mac port not written (phase 7): these drive the Windows speech host processes, the WASAPI seam and the Right Alt keyboard hook; Mac dictation and its scenarios are still to write";
 const DPI: &str = "Windows only: drives cmd.exe tabs through WM_DPICHANGED at the eight Windows scale steps (100 to 300 percent) and per-monitor moves; a Mac has no cmd, its backing scale is 1 or 2 and changes only with the screen, and the runner has one 1x display (a Mac launch at another scale is Slint's override, rule 1114)";
+const GPU_LOSS: &str = "Windows only: removes the app's own Direct3D 12 device (RemoveDevice) and reads the window with PrintWindow; Metal has no such call";
+const DEVICE_RESIZE: &str = "Windows only: reads the window with PrintWindow, and the fault it holds is caught in the Windows GPU code (gpu_recovery.rs)";
 const FAKE_CLAUDE: &str = "Mac port not written: the Claude stand-in is a claude.cmd running a PowerShell script (agent_cmd.rs)";
 
 /// Every gated scenario and its reason. A name here that is not a scenario fails a unit test.
@@ -45,6 +47,11 @@ pub const GATED: &[(&str, &str)] = &[
     ("dictateTwoCopies", DICTATION),
     ("dpiMatrix", DPI),
     ("monitorMove", DPI),
+    ("gpuLoss", GPU_LOSS),
+    ("gpuLossWidget", GPU_LOSS),
+    ("gpuLossDevice", GPU_LOSS),
+    ("gpuLossStart", GPU_LOSS),
+    ("deviceResize", DEVICE_RESIZE),
     ("launchSkeleton", FAKE_CLAUDE),
     ("sonaraQuestion", FAKE_CLAUDE),
     ("imagePaste", FAKE_CLAUDE),
