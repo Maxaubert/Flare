@@ -71,6 +71,44 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Held for each `Queue::submit` of the frame thread, and by the UI thread while Flare itself sizes a surface (rule
+/// 1826): wgpu refuses that when another thread submits in the middle of it.
+static SUBMITS: Mutex<()> = Mutex::new(());
+
+/// While this lives the frame thread submits nothing. The wait for it is one submit at most: the frame thread records,
+/// builds and uploads without the lock. Never take it with `Shared` locked (a submit may call back into that).
+pub fn hold_submits() -> MutexGuard<'static, ()> {
+    lock(&SUBMITS)
+}
+
+/// The frame thread's only way to submit.
+fn submit(queue: &wgpu::Queue, work: Option<wgpu::CommandBuffer>) {
+    let _one = hold_submits();
+    queue.submit(work);
+}
+
+/// Frees a replaced slot once wgpu lets go of the work-done callback that owns this. In the drop and not in the
+/// callback: a surface that refuses its new size (rule 1826) makes wgpu throw the callbacks of finished work away.
+struct FreeSlot {
+    shared: Arc<Mutex<Shared>>,
+    target: Target,
+    ring: u64,
+    slot: usize,
+}
+
+impl Drop for FreeSlot {
+    fn drop(&mut self) {
+        if let Some(r) = lock(&self.shared)
+            .rings
+            .get_mut(&self.target)
+            .filter(|r| r.id == self.ring)
+            && r.slots[self.slot] == Slot::Retiring
+        {
+            r.slots[self.slot] = Slot::Free;
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Gpu {
     device: wgpu::Device,
@@ -361,15 +399,14 @@ impl RegionFrames {
             r.slots[slot] = Slot::Retiring;
             match &gpu {
                 Some(g) => {
-                    let shared = Arc::clone(&self.shared);
+                    let free = FreeSlot {
+                        shared: Arc::clone(&self.shared),
+                        target: t,
+                        ring: id,
+                        slot,
+                    };
                     // untimed: the callback only frees a slot (a lock)
-                    g.queue.on_submitted_work_done(move || {
-                        if let Some(r) = lock(&shared).rings.get_mut(&t).filter(|r| r.id == id)
-                            && r.slots[slot] == Slot::Retiring
-                        {
-                            r.slots[slot] = Slot::Free;
-                        }
-                    });
+                    g.queue.on_submitted_work_done(move || drop(free));
                 }
                 None => r.slots[slot] = Slot::Free,
             }
@@ -452,14 +489,35 @@ pub struct FakeRegions {
     dir: PathBuf,
     sink: OnRegion,
     region: Option<flare_device::emu::region::Region>,
+    /// A picture that never stands still: a thread sends the newest record again and again, faster than any emulator.
+    stream: Option<Arc<Mutex<Option<RegionFrame>>>>,
 }
 
+/// The pause between two records of the stream.
+const STREAM_EVERY: std::time::Duration = std::time::Duration::from_millis(2);
+
 impl FakeRegions {
-    pub fn new(dir: PathBuf, sink: OnRegion) -> FakeRegions {
+    pub fn new(dir: PathBuf, sink: OnRegion, stream: bool) -> FakeRegions {
+        let stream = stream.then(|| {
+            let newest: Arc<Mutex<Option<RegionFrame>>> = Arc::default();
+            let (weak, sink) = (Arc::downgrade(&newest), Arc::clone(&sink));
+            std::thread::spawn(move || {
+                // Until the panel's `FakeRegions` goes.
+                while let Some(newest) = weak.upgrade() {
+                    if let Some(f) = lock(&newest).clone() {
+                        sink(f);
+                    }
+                    drop(newest);
+                    std::thread::sleep(STREAM_EVERY); // sync-ok: an e2e run's own thread
+                }
+            });
+            newest
+        });
         FakeRegions {
             dir,
             sink,
             region: None,
+            stream,
         }
     }
 
@@ -478,7 +536,7 @@ impl FakeRegions {
             Ok(p) => p,
             Err(why) => return SourceEvent::Broken(format!("the test's region: {why}")),
         };
-        (self.sink)(RegionFrame {
+        let frame = RegionFrame {
             target: target.clone(),
             seq,
             t_us: 0,
@@ -486,7 +544,11 @@ impl FakeRegions {
             h: size_px.h as u32,
             rotation: Orientation::Rot0,
             path,
-        });
+        };
+        if let Some(newest) = &self.stream {
+            *lock(newest) = Some(frame.clone());
+        }
+        (self.sink)(frame);
         SourceEvent::Region {
             target,
             seq,
@@ -550,7 +612,7 @@ impl Drop for Imported {
             return;
         }
         drop(self.buffer.take());
-        self.queue.submit([]);
+        submit(&self.queue, None);
         // The frame thread may wait: the copies that read the region finish first (no UI thread here).
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         // The heap (Windows) goes after this, with the struct's other fields.
@@ -796,7 +858,7 @@ impl Worker {
                 depth_or_array_layers: 1,
             },
         );
-        gpu.queue.submit([]);
+        submit(&gpu.queue, None);
         FramePath::Upload
     }
 
@@ -888,7 +950,7 @@ impl Worker {
             lock(&self.shared).refuse(format!("the GPU refused the region copy: {e}"));
             return false;
         }
-        gpu.queue.submit([cmd]);
+        submit(&gpu.queue, Some(cmd));
         true
     }
 }
@@ -1569,6 +1631,86 @@ mod tests {
         f.attach_gpu(&device, &queue);
         assert!(take_slot(&f.shared, &gpu, &r.frame(3)).is_none());
         assert!(lock(&f.shared).rings.is_empty());
+    }
+
+    /// Rule 1826: while the UI thread holds the submits, the queue is empty after a wait, which is what wgpu asks before it
+    /// sizes a surface. The frame thread's records come without end meanwhile. Without the hold the wait ends with work
+    /// left, and `Surface::configure` calls that an error.
+    #[test]
+    fn nothing_is_submitted_while_the_submits_are_held() {
+        let Ok((device, queue, _)) = flare_render::gpu::headless_device() else {
+            eprintln!("skipping: no wgpu adapter");
+            return;
+        };
+        let r = TestRegion::new(1080, 2400);
+        let mut f = RegionFrames::new();
+        f.attach_gpu(&device, &queue);
+        let (sink, record) = (f.sink(), r.frame(1));
+        let on = std::sync::atomic::AtomicBool::new(true);
+        // The window's own frame: work the wait has to wait for, which leaves the frame thread time to submit.
+        let (a, b) = (
+            ring_texture(&device, 2048, 2048),
+            ring_texture(&device, 2048, 2048),
+        );
+        let busy = || {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            for _ in 0..64 {
+                enc.copy_texture_to_texture(a.as_image_copy(), b.as_image_copy(), a.size());
+            }
+            queue.submit([enc.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap()
+                != wgpu::PollStatus::QueueEmpty
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while on.load(std::sync::atomic::Ordering::Relaxed) {
+                    sink(record.clone());
+                    std::thread::sleep(Duration::from_micros(200)); // sync-ok: test code only
+                }
+            });
+            // The CPU adapter is slow, so the time counts too.
+            let began = Instant::now();
+            let (mut free, mut held, mut waits) = (0, 0, 0);
+            while waits < 200 && began.elapsed() < Duration::from_secs(10) {
+                waits += 1;
+                free += u32::from(busy());
+                let _held = hold_submits();
+                held += u32::from(busy());
+            }
+            on.store(false, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("waits that ended with work left, of {waits}: {free} free, {held} held");
+            assert_eq!(held, 0, "work was submitted while the submits were held");
+        });
+        f.sync();
+        assert!(f.stats().0 > 0, "the frame thread did copy");
+    }
+
+    /// Rule 1826: wgpu throws the work-done callbacks away when a surface refuses its new size. The slot is free then too,
+    /// or three refusals would end the phone's picture.
+    #[test]
+    fn a_slot_is_freed_when_its_callback_is_thrown_away() {
+        let Ok((device, queue, _)) = flare_render::gpu::headless_device() else {
+            eprintln!("skipping: no wgpu adapter");
+            return;
+        };
+        let r = TestRegion::new(64, 32);
+        let mut f = RegionFrames::new();
+        f.attach_gpu(&device, &queue);
+        let gpu = lock(&f.shared).gpu.clone().unwrap();
+        let (ring, slot, _) = take_slot(&f.shared, &gpu, &r.frame(1)).unwrap();
+        let state = |f: &RegionFrames| lock(&f.shared).rings[&target()].slots[slot];
+        let free = |ring| FreeSlot {
+            shared: Arc::clone(&f.shared),
+            target: target(),
+            ring,
+            slot,
+        };
+        lock(&f.shared).rings.get_mut(&target()).unwrap().slots[slot] = Slot::Retiring;
+        let callback = |free: FreeSlot| move || drop(free);
+        drop(callback(free(ring + 1)));
+        assert_eq!(state(&f), Slot::Retiring, "another ring's callback");
+        drop(callback(free(ring)));
+        assert_eq!(state(&f), Slot::Free);
     }
 
     /// Slot ownership: the slot on show is never written; it is freed only from the work-done callback after the

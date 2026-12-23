@@ -54,7 +54,13 @@ pub mod fill;
 pub mod gpu_loss;
 #[cfg(not(windows))]
 pub mod gpu_loss {
-    super::gated_stubs!(gpu_loss, gpu_loss_widget, gpu_loss_device, gpu_loss_start);
+    super::gated_stubs!(
+        gpu_loss,
+        gpu_loss_widget,
+        gpu_loss_device,
+        gpu_loss_start,
+        device_resize
+    );
 }
 pub mod help;
 pub mod indicators;
@@ -615,6 +621,12 @@ pub const ALL: &[Scenario] = &[
         name: "gpuLossStart",
         group: "gpu",
         run: gpu_loss::gpu_loss_start,
+        limit_secs: 180,
+    },
+    Scenario {
+        name: "deviceResize",
+        group: "gpu",
+        run: gpu_loss::device_resize,
         limit_secs: 180,
     },
     Scenario {

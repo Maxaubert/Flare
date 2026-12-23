@@ -1243,11 +1243,14 @@ impl AppCtl {
         let web = WebCtl::new(Arc::clone(&deps.post));
         // The device panel (PR 4a): the fake source under `--e2e` and in tests only, so a release shows nothing new.
         // `FLARE_E2E_DEVICE=android` makes it the Android fake (Android plan PR A5: the e2e's Android variants), and
-        // `android-region:<folder>` sends that one's frames through region files in the folder and the GPU (rule 1824).
+        // `android-region:<folder>` sends that one's frames through region files in the folder and the GPU (rule 1824),
+        // `android-stream:<folder>` the same without end (rule 1826).
         let fake = crate::e2e::global().env(&["FLARE_E2E", "_DEVICE"].concat());
-        let regions = fake
-            .as_deref()
-            .and_then(|v| v.strip_prefix("android-region:"));
+        let regions = fake.as_deref().and_then(|v| {
+            v.strip_prefix("android-region:")
+                .map(|dir| (dir, false))
+                .or_else(|| v.strip_prefix("android-stream:").map(|dir| (dir, true)))
+        });
         let mut device = DeviceCtl::new(
             Arc::clone(&deps.post),
             Rc::clone(&deps.clock),
@@ -1259,8 +1262,8 @@ impl AppCtl {
                 }
             }),
         );
-        if let Some(dir) = regions {
-            device.use_fake_regions(dir.into());
+        if let Some((dir, stream)) = regions {
+            device.use_fake_regions(dir.into(), stream);
         }
         panels.set_device_offered(device.offered());
         Self::push_rainbow(app, &marks);

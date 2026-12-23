@@ -1,5 +1,5 @@
 //! The GPU device is taken away while Flare runs (issue #380, rule 1824): `gpuLoss`, `gpuLossWidget`, `gpuLossDevice`,
-//! `gpuLossStart`.
+//! `gpuLossStart`. And `deviceResize`: the window is resized while a phone's picture streams (rule 1826).
 //!
 //! Windows removes a program's Direct3D device when the graphics driver is updated or resets. `GpuLose` makes the same
 //! happen to the app's own device only (`ID3D12Device5::RemoveDevice`). Each check then reads the real window from
@@ -481,6 +481,92 @@ pub fn gpu_loss_device(ctx: &mut Ctx) -> Result<(), String> {
     end(ctx, &mut app, r)
 }
 
+/// Rule 1826: a phone plays a video while the window is resized. No device is lost here. The frame thread hands the GPU
+/// work all the time, and wgpu refuses to resize a surface when that happens in the middle of it.
+pub fn device_resize(ctx: &mut Ctx) -> Result<(), String> {
+    let dir = ctx.ensure_world().profile.join("regions");
+    let stream = format!("android-stream:{}", dir.display());
+    let env = vec![(concat!("FLARE_E2E", "_DEVICE").to_string(), stream)];
+    let (mut app, _, hwnd) = start(ctx, env)?;
+    let r = resize_run(ctx, &mut app, hwnd);
+    end(ctx, &mut app, r)
+}
+
+/// Rounds of window sizes, and the sizes in each round. The picture is looked at after each round.
+const ROUNDS: u32 = 20;
+const SIZES: u32 = 8;
+
+fn resize_run(ctx: &mut Ctx, app: &mut App, hwnd: isize) -> Result<(), String> {
+    device_boot(ctx, app)?;
+    let copied = |app: &mut App| device::state(app)["region"]["copied"].as_u64().unwrap_or(0);
+    let from = copied(app);
+    let mut wrong = Vec::new();
+    for round in 0..ROUNDS {
+        for i in 0..SIZES {
+            let n = round * SIZES + i;
+            app.session.call(&Request::Resize {
+                w: 1000.0 + (n * 37 % 240) as f32,
+                h: 640.0 + (n * 53 % 200) as f32,
+            })?;
+        }
+        let mut place = Err(String::new());
+        let ok = ctx.until("the picture at its place", 3_000, &mut || {
+            place = picture_in_place(app, hwnd);
+            place.is_ok()
+        });
+        if let (false, Err(why)) = (ok, place) {
+            wrong.push(format!("round {round}: {why}"));
+        }
+    }
+    let frames = copied(app) - from;
+    ctx.ok(
+        frames > u64::from(ROUNDS * SIZES),
+        format!("the phone's picture came all the time ({frames} frames)"),
+    );
+    ctx.ok(
+        wrong.is_empty(),
+        format!("the window is drawn at its new size after each round (not in {wrong:?})"),
+    );
+    let g = gpu(app);
+    ctx.ok(
+        g["losses"] == 0,
+        format!("no device was lost on the way ({g})"),
+    );
+    band(ctx, app, hwnd, [0, 200, 90], "the terminal draws too")
+}
+
+/// The phone's picture fills its place in the window and ends there: a window drawn at an older size is stretched or
+/// cut, so its edges are elsewhere.
+fn picture_in_place(app: &mut App, hwnd: isize) -> Result<(), String> {
+    let scale = f64::from(app.hello()?.scale);
+    let s = device::state(app);
+    let at = |k: &str| s["picture"][k].as_f64().unwrap_or(0.0) * scale;
+    let (x, y, w, h) = (at("x"), at("y"), at("w"), at("h"));
+    let shot = capture(hwnd)?;
+    let colours = fake_colours();
+    let phone = |x: f64, y: f64| colours.contains(&pixel(&shot, x as u32, y as u32));
+    let (mx, my) = (x + w / 2.0, y + h / 2.0);
+    let inside = [
+        (x + 4.0, my),
+        (x + w - 4.0, my),
+        (mx, y + 4.0),
+        (mx, y + h - 4.0),
+    ];
+    // It may reach the window's bottom edge, so only the left and the top have an outside.
+    let outside = [(x - 4.0, my), (mx, y - 4.0)];
+    let (inside, outside) = (
+        inside.map(|(x, y)| phone(x, y)),
+        outside.map(|(x, y)| phone(x, y)),
+    );
+    if w > 50.0 && inside == [true; 4] && outside == [false; 2] {
+        return Ok(());
+    }
+    Err(format!(
+        "picture {x:.0},{y:.0} {w:.0}x{h:.0} in a window of {}x{}, inside {inside:?}, outside {outside:?}",
+        shot.w, shot.h
+    ))
+}
+
 /// The very first surface is refused: twice, then every time.
 pub fn gpu_loss_start(ctx: &mut Ctx) -> Result<(), String> {
     let env = |n: u32| {
@@ -615,7 +701,8 @@ fn fake_colours() -> Vec<Rgb> {
         .collect()
 }
 
-fn device_run(ctx: &mut Ctx, app: &mut App, hwnd: isize) -> Result<(), String> {
+/// Opens the device panel in a window of 1200 x 800 and boots the fake: its picture shows.
+fn device_boot(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     app.session.call(&Request::Resize {
         w: 1200.0,
         h: 800.0,
@@ -634,6 +721,11 @@ fn device_run(ctx: &mut Ctx, app: &mut App, hwnd: isize) -> Result<(), String> {
         s["state"] == "live" && s["has_frame"] == true
     });
     ctx.ok(live, "the device panel shows a picture");
+    Ok(())
+}
+
+fn device_run(ctx: &mut Ctx, app: &mut App, hwnd: isize) -> Result<(), String> {
+    device_boot(ctx, app)?;
     // The picture's colours in the window, before and after.
     let s = device::state(app);
     let scale = f64::from(app.hello()?.scale);

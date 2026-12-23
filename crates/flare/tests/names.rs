@@ -696,7 +696,7 @@ const E2E_SEAMS: &[&str] = &[
     "FLARE_E2E_REMOTE_COMMAND",
     "FLARE_E2E_REMOTE_OPEN",
     // Android plan PR A5: the device panel's fake is the Android one (appctl.rs; tools/e2e deviceAgentAndroid and
-    // mcpDeviceAndroid set it to `android`).
+    // mcpDeviceAndroid set it to `android`; gpuLossDevice and deviceResize to a region folder, rules 1824 and 1826).
     "FLARE_E2E_DEVICE",
     // Rule 1824: the first GPU device refuses this many windows' surfaces at start (gpu_recovery.rs; tools/e2e
     // gpuLossStart).

@@ -9829,6 +9829,29 @@ for it), a real driver install, where the adapter changes too, another GPU maker
 Mac (Metal has no such removal, and nothing changed there), and a device removed (not refused) while the first window is
 being made. Not covered
 at all: a start without the prewarmed device (Slint then makes its own, and Flare has none to watch). Source: issue #380.
+1826. **A resize of the window while a phone's picture moves never ends Flare.** No lost device is needed for this. wgpu
+waits until the GPU is idle before it sizes a window's surface, and wgpu-core 30.0.1 (`Device::configure_surface`) gives
+up with `ConfigureSurfaceError::GpuWaitTimeout` when another thread submits during that wait. The device panel's frame
+thread is that other thread: it submits each copy at once (rule 1364). wgpu reports a validation error, Slint drops it,
+and Flare's handler panicked on the UI thread. Native (Windows, GPU renderer, `gpu_recovery.rs`): the handler knows this
+one error by its type (`gpu_was_busy`). wgpu changed nothing, so the surface still has its old size. `resize_again` sizes
+it before the window's next frame, with the frame thread's submits held (`device_region::hold_submits`), so the second
+try cannot fail the same way. If it does, that is a bug and Flare panics, as for every other error on a healthy device.
+What must not be forgotten:
+    - The frame thread submits only through `device_region::submit`, which takes the lock for that one call. The UI
+      thread then waits for one submit at most, never for a recording, an import or an upload. A new thread that submits
+      on the window's device must take the lock too.
+    - The first try is not guarded: Slint sizes the surface in its own event handling, with no call before and after it
+      that Flare could use for every case. Submitting on the UI thread instead is no way out: the copy must be at once
+      (rule 1364), and a call posted to the UI thread took 4 ms at p50 and 15 ms at p90 while the window was resized
+      (2026-12-23), of the 16.7 ms until the emulator writes the next frame.
+    - wgpu throws away the work-done callbacks it collected in a refused try. So a slot of the ring is freed when its
+      callback is dropped (`FreeSlot`), not when it runs. Otherwise the ring runs out of slots and the picture stops.
+Held by `nothing_is_submitted_while_the_submits_are_held` and `a_slot_is_freed_when_its_callback_is_thrown_away`
+(`device_region.rs`), `only_a_resize_refused_for_a_busy_gpu_is_tried_again` (`gpu_recovery.rs`) and the e2e scenario
+`deviceResize` (160 resizes under a picture that never stands still, which ended Flare 3 times out of 3 before). Not held
+by a test: a real emulator. Not covered: macOS, where the frame thread and wgpu's check are the same and nobody
+handles the error (read in the source, not seen). Source: issue #380, 2026-12-23.
 1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
 and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group
 (`flare_proc::own_group`, `process_group(0)`); at the timeout the whole group gets SIGKILL (`killpg`) before the program

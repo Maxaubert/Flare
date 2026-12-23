@@ -1363,13 +1363,14 @@ impl DeviceCtl {
         }
     }
 
-    /// `--e2e` only: the Android fake's frames go through region files in `dir`, the frame thread and the GPU.
-    pub fn use_fake_regions(&mut self, dir: PathBuf) {
+    /// `--e2e` only: the Android fake's frames go through region files in `dir`, the frame thread and the GPU. With
+    /// `stream` they come without end, as from an app that plays a video.
+    pub fn use_fake_regions(&mut self, dir: PathBuf, stream: bool) {
         let waker = self.waker();
         let mut frames = self.frames.borrow_mut();
         frames.region().set_wake(waker);
         let sink = frames.region().sink();
-        self.fake_regions = Some(crate::device_region::FakeRegions::new(dir, sink));
+        self.fake_regions = Some(crate::device_region::FakeRegions::new(dir, sink, stream));
     }
 
     /// The fake source, when it is the one in use (tests and the e2e probe).
