@@ -21,10 +21,8 @@
 //! - **A lesser adapter** (the CPU adapter, WARP, or a second GPU) may be all Windows has in the middle of a driver
 //!   install. Flare draws on it and goes back to the first card when that is there again ([`look_for_better`]).
 //!
-//! - **A resize refused on a healthy device** (rule 1826): wgpu waits for the GPU before it sizes a window's surface, and
-//!   gives up when another thread submits meanwhile. The device panel's frame thread does that all the time while a phone's
-//!   picture moves. Slint sizes the surface where Flare cannot stop that thread first, so Flare asks again with the
-//!   thread held ([`resize_again`]) before the window's next frame.
+//! - **A resize refused on a healthy device** (rule 1826) comes through the same error handler. `gpu_resize.rs` heals it,
+//!   on macOS too.
 //!
 //! Slint has no public call to change the device of a live window. [`renderer_of`] reaches its renderer with a cast, so
 //! `i-slint-core` and `i-slint-renderer-femtovg` are pinned to Slint's exact version. Read that function again at every
@@ -55,6 +53,7 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::core::Interface;
 
 use crate::backend::{AlphaPlan, Prepared};
+use crate::gpu_resize;
 
 /// The first real device.
 const FIRST: u64 = 1;
@@ -99,10 +98,6 @@ thread_local! {
     static FITTING: Cell<bool> = const { Cell::new(false) };
     /// What wgpu refused inside [`fit`]. Slint drops the result of `surface.configure()`, so this is how it is seen.
     static REFUSED: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// How the windows' surfaces stand after a resize that came in the middle of another thread's work.
-    static RESIZE: Cell<Resize> = const { Cell::new(Resize::Fine) };
-    /// Resizes that had to be asked for again (the `gpu.state` probe).
-    static RESIZED_AGAIN: Cell<u64> = const { Cell::new(0) };
     /// The main window, while it waits for its device to be shown for the first time.
     static UNSHOWN: RefCell<Option<Weak<dyn WindowAdapter>>> = const { RefCell::new(None) };
     /// The window was asked forward before it could be shown: done once it is.
@@ -111,16 +106,6 @@ thread_local! {
     static NO_START: Cell<bool> = const { Cell::new(false) };
     /// `--e2e` only: the device is removed inside the next frame.
     static LOSE_IN_FRAME: Cell<bool> = const { Cell::new(false) };
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Resize {
-    /// Every surface has its window's size.
-    Fine,
-    /// wgpu refused one: it has its old size, and Slint draws at the new one.
-    Refused,
-    /// [`resize_again`] is at work. Nothing else submits now, so a refusal is a bug.
-    Again,
 }
 
 /// The device in use. Dropping it ends its watch thread.
@@ -377,12 +362,8 @@ fn watch(gpu: Prepared, generation: u64) -> Current {
         {
             log::debug!("GPU error after the device was lost: {e}");
             note_lost(generation);
-        } else if gpu_was_busy(&e) && RESIZE.get() != Resize::Again {
-            // Slint is in the middle of its resize here, so not now.
-            log::debug!("a window's surface was not resized: the GPU got new work meanwhile");
-            RESIZE.set(Resize::Refused);
-            // An error means the event loop is over: nothing is left to draw.
-            let _ = slint::invoke_from_event_loop(resize_again);
+        } else if gpu_resize::refused(&e, resize_again) {
+            // It said so itself, and posted the second try.
         } else if CURRENT.load(SeqCst) != generation {
             log::warn!("GPU error on a device Flare no longer uses: {e}");
         } else {
@@ -402,54 +383,23 @@ fn watch(gpu: Prepared, generation: u64) -> Current {
     }
 }
 
-/// `Surface::configure` gave up because another thread submitted while it waited for the GPU. It changed nothing then.
-/// Asked by type, so any other error stays what it is.
-fn gpu_was_busy(e: &wgpu::Error) -> bool {
-    use wgpu::wgc::{error::ContextError, present::ConfigureSurfaceError};
-    let wgpu::Error::Validation { source, .. } = e else {
-        return false;
-    };
-    source.downcast_ref::<ContextError>().is_some_and(|c| {
-        matches!(
-            c.source.downcast_ref(),
-            Some(ConfigureSurfaceError::GpuWaitTimeout)
-        )
-    })
-}
-
-/// Gives every followed window's surface its window's size once more, with the frame thread held so it cannot fail the
-/// same way. Before the window's next frame ([`hold_frame`]) or as the next event, whichever comes first.
+/// Resizes every followed window's surface once more if wgpu refused one ([`gpu_resize::again`]). Before the window's next
+/// frame ([`hold_frame`]) or as the next event, whichever comes first.
 fn resize_again() {
-    if RESIZE.get() != Resize::Refused {
-        return;
-    }
-    let windows = STATE.with(|s| {
-        let s = s.borrow();
-        let s = s.as_ref()?;
-        // On its way to a new device each window gets a new surface at its size anyway.
-        (s.recovering.is_none() && !s.lost()).then(|| {
+    gpu_resize::again(|| {
+        STATE.with(|s| {
+            let s = s.borrow();
+            // On its way to a new device each window gets a new surface at its size anyway.
+            let Some(s) = s.as_ref().filter(|s| s.recovering.is_none() && !s.lost()) else {
+                return Vec::new();
+            };
             s.windows
                 .iter()
                 .filter(|f| f.generation == s.generation)
                 .filter_map(|f| f.adapter.upgrade())
-                .collect::<Vec<_>>()
+                .collect()
         })
     });
-    RESIZE.set(Resize::Again);
-    // No borrow is held here: wgpu may call back.
-    for adapter in windows.unwrap_or_default() {
-        let window = adapter.window();
-        let resized = {
-            let _held = crate::device_region::hold_submits();
-            adapter.renderer().resize(window.size())
-        };
-        if let Err(e) = resized {
-            log::warn!("a window's surface was not resized: {e}");
-        }
-        window.request_redraw();
-    }
-    RESIZE.set(Resize::Fine);
-    RESIZED_AGAIN.set(RESIZED_AGAIN.get() + 1);
 }
 
 /// A fence that Windows completes when it removes the device, and a thread that sleeps until then. Without it an idle
@@ -1103,6 +1053,7 @@ pub fn e2e_state() -> Value {
             return Value::Null;
         };
         let current = s.current.as_ref();
+        let (refused, again) = gpu_resize::counts();
         serde_json::json!({
             "generation": s.generation,
             "recovering": s.recovering.is_some(),
@@ -1114,7 +1065,8 @@ pub fn e2e_state() -> Value {
             "home": format!("{:x}", s.home.luid),
             "spare": s.born == SPARE,
             "held": HELD.load(SeqCst),
-            "resized_again": RESIZED_AGAIN.get(),
+            "resize_refused": refused,
+            "resized_again": again,
             "windows": s.windows.iter().map(|f| f.generation).collect::<Vec<_>>(),
         })
     })
@@ -1131,32 +1083,6 @@ mod tests {
         assert!(
             caught(|| -> Result<u8, String> { panic!("an adapter went away (test)") }).is_err()
         );
-    }
-
-    /// Rule 1826: only the one refusal that a second try heals is let through. Every other error still ends Flare.
-    #[test]
-    fn only_a_resize_refused_for_a_busy_gpu_is_tried_again() {
-        use wgpu::wgc::{error::ContextError, present::ConfigureSurfaceError as E};
-        let error = |source: E| {
-            let description = source.to_string();
-            wgpu::Error::Validation {
-                source: Box::new(ContextError {
-                    fn_ident: "Surface::configure",
-                    source: Box::new(source),
-                    label: String::new(),
-                }),
-                description,
-            }
-        };
-        assert!(gpu_was_busy(&error(E::GpuWaitTimeout)));
-        assert!(!gpu_was_busy(&error(E::ZeroArea)));
-        assert!(!gpu_was_busy(&error(E::PreviousOutputExists)));
-        // The words alone do not count.
-        let words: Box<dyn std::error::Error + Send + Sync> = E::GpuWaitTimeout.to_string().into();
-        assert!(!gpu_was_busy(&wgpu::Error::Validation {
-            source: words,
-            description: E::GpuWaitTimeout.to_string(),
-        }));
     }
 
     #[test]

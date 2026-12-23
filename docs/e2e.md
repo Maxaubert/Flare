@@ -249,7 +249,7 @@ Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
 | launchSkeleton, closeAsk, sonaraQuestion, imagePaste | Mac port not written: the Claude stand-in there is a `claude.cmd` |
 | visualTour (opt-in) | Windows only: captures the reference terminal with PrintWindow |
 | gpuLoss, gpuLossWidget, gpuLossDevice, gpuLossStart | Windows only: they remove the app's own Direct3D 12 device; Metal has no such call |
-| deviceResize | Windows only: it reads the window with PrintWindow, and the fix it holds is in the Windows GPU code |
+| deviceResize | Windows only: it reads the window with PrintWindow |
 | quitStress (opt-in) | Windows only: stresses Windows' quit path (#63) with cmd.exe loops and `ping -t` tabs |
 
 ## When a scenario fails
@@ -289,8 +289,10 @@ new and the session alive. All four need the GPU renderer.
   software renderer with the tabs.
 
 - `deviceResize` (rule 1826): no loss. `FLARE_E2E_DEVICE=android-stream:<folder>` sends the fake's newest frame again every
-  2 ms, about eight times as often as an emulator may, and the window gets 160 sizes. After every eighth the phone's
-  picture must be at its place in the window. `resized_again` in `gpu.state` counts the resizes that wgpu refused first.
+  2 ms, about eight times as often as an emulator may, and the window gets 160 sizes. After every eighth, and
+  at once after a size that wgpu refused, the phone's picture must be at its place in the window. `resize_refused` in
+  `gpu.state` counts the refusals and `resized_again` the repairs. Both must be over 0, so with no refusal in 160 sizes the
+  run goes on, to 800 at most. On the CPU adapter it may see none and fail.
 
 The simulated loss leaves the adapter healthy. A real driver install replaces it as well, and only that proves the rest.
 

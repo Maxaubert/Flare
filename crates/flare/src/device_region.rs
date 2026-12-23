@@ -109,6 +109,11 @@ impl Drop for FreeSlot {
     }
 }
 
+/// What [`FreeSlot`] is handed to wgpu in: the slot goes back whether wgpu calls this or throws it away.
+fn work_done(free: FreeSlot) -> impl FnOnce() + Send + 'static {
+    move || drop(free)
+}
+
 #[derive(Clone)]
 struct Gpu {
     device: wgpu::Device,
@@ -406,7 +411,7 @@ impl RegionFrames {
                         slot,
                     };
                     // untimed: the callback only frees a slot (a lock)
-                    g.queue.on_submitted_work_done(move || drop(free));
+                    g.queue.on_submitted_work_done(work_done(free));
                 }
                 None => r.slots[slot] = Slot::Free,
             }
@@ -1680,6 +1685,16 @@ mod tests {
             on.store(false, std::sync::atomic::Ordering::Relaxed);
             eprintln!("waits that ended with work left, of {waits}: {free} free, {held} held");
             assert_eq!(held, 0, "work was submitted while the submits were held");
+            // Nobody submitted in the middle of a wait even with the lock free, so the zero above says nothing. A real GPU
+            // on Windows always shows the race; the CPU adapter and a CI Mac may not.
+            if free == 0 {
+                eprintln!("proved nothing here: no wait was disturbed, with or without the lock");
+                assert!(
+                    cfg!(not(windows))
+                        || device.adapter_info().device_type == wgpu::DeviceType::Cpu,
+                    "the race did not show on a real GPU"
+                );
+            }
         });
         f.sync();
         assert!(f.stats().0 > 0, "the frame thread did copy");
@@ -1706,10 +1721,9 @@ mod tests {
             slot,
         };
         lock(&f.shared).rings.get_mut(&target()).unwrap().slots[slot] = Slot::Retiring;
-        let callback = |free: FreeSlot| move || drop(free);
-        drop(callback(free(ring + 1)));
+        drop(work_done(free(ring + 1)));
         assert_eq!(state(&f), Slot::Retiring, "another ring's callback");
-        drop(callback(free(ring)));
+        drop(work_done(free(ring)));
         assert_eq!(state(&f), Slot::Free);
     }
 

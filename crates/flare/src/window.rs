@@ -1002,6 +1002,8 @@ fn run_window_with(
             .set_rendering_notifier(move |state, api| match state {
                 RenderingState::RenderingSetup => {
                     if let GraphicsAPI::WGPU30 { device, queue, .. } = api {
+                        #[cfg(target_os = "macos")]
+                        crate::gpu_resize::watch(device);
                         host.borrow_mut().attach_gpu(device, queue);
                         with_device_frames(&device_frames, |f| f.attach_gpu(device, queue));
                         *note.borrow_mut() = None;
@@ -1119,6 +1121,8 @@ fn run_window_with(
     if !no_notifier.get() {
         crate::gpu_recovery::follow(app.window(), true);
     }
+    #[cfg(target_os = "macos")]
+    crate::gpu_resize::follow(app.window());
 
     // ---- the native chrome (macOS): the traffic lights in the top row, applied BEFORE show() -----
     #[cfg(target_os = "macos")]
@@ -3112,6 +3116,9 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
         {
             return EventResult::PreventDefault;
         }
+        // A phone's picture may have made wgpu refuse the window's new size (rule 1826).
+        #[cfg(target_os = "macos")]
+        crate::gpu_resize::before_frame();
         let with_ctl = |f: &mut dyn FnMut(&mut AppCtl)| {
             if let Some(rc) = ctl.upgrade()
                 && let Ok(mut c) = rc.try_borrow_mut()

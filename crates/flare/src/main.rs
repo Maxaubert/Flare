@@ -48,6 +48,8 @@ mod git_marks;
 mod git_watch;
 #[cfg(windows)]
 mod gpu_recovery;
+#[cfg(any(windows, target_os = "macos"))]
+mod gpu_resize;
 mod headless;
 mod help_ctl;
 mod hidden_start;

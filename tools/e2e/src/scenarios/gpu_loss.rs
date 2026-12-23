@@ -492,40 +492,56 @@ pub fn device_resize(ctx: &mut Ctx) -> Result<(), String> {
     end(ctx, &mut app, r)
 }
 
-/// Rounds of window sizes, and the sizes in each round. The picture is looked at after each round.
+/// Rounds of window sizes, and the sizes in each round. The picture is looked at after each round, and at once after a
+/// size that wgpu refused: the next resize would hide a surface that kept its old size.
 const ROUNDS: u32 = 20;
 const SIZES: u32 = 8;
+/// wgpu refuses about one resize in twenty-five here. With none in `ROUNDS` the run goes on this long to see one.
+const ROUNDS_MAX: u32 = 100;
 
 fn resize_run(ctx: &mut Ctx, app: &mut App, hwnd: isize) -> Result<(), String> {
     device_boot(ctx, app)?;
     let copied = |app: &mut App| device::state(app)["region"]["copied"].as_u64().unwrap_or(0);
+    let of = |app: &mut App, k: &str| gpu(app)[k].as_u64().unwrap_or(0);
     let from = copied(app);
-    let mut wrong = Vec::new();
-    for round in 0..ROUNDS {
-        for i in 0..SIZES {
-            let n = round * SIZES + i;
-            app.session.call(&Request::Resize {
-                w: 1000.0 + (n * 37 % 240) as f32,
-                h: 640.0 + (n * 53 % 200) as f32,
-            })?;
+    let (mut wrong, mut refused, mut looked, mut n) = (Vec::new(), 0, 0, 0);
+    while n < ROUNDS * SIZES || (refused == 0 && n < ROUNDS_MAX * SIZES) {
+        app.session.call(&Request::Resize {
+            w: 1000.0 + (n * 37 % 240) as f32,
+            h: 640.0 + (n * 53 % 200) as f32,
+        })?;
+        n += 1;
+        let now = of(app, "resize_refused");
+        let new = now > refused;
+        refused = now;
+        if !new && n % SIZES != 0 {
+            continue;
         }
+        looked += u32::from(new);
         let mut place = Err(String::new());
         let ok = ctx.until("the picture at its place", 3_000, &mut || {
             place = picture_in_place(app, hwnd);
             place.is_ok()
         });
         if let (false, Err(why)) = (ok, place) {
-            wrong.push(format!("round {round}: {why}"));
+            wrong.push(format!("size {n}, refused {new}: {why}"));
         }
     }
     let frames = copied(app) - from;
     ctx.ok(
-        frames > u64::from(ROUNDS * SIZES),
-        format!("the phone's picture came all the time ({frames} frames)"),
+        frames > u64::from(n),
+        format!("the phone's picture came all the time ({frames} frames, {n} sizes)"),
+    );
+    let again = of(app, "resized_again");
+    ctx.ok(
+        refused > 0 && again > 0,
+        format!("wgpu refused {refused} sizes, and the window was resized again {again} times"),
     );
     ctx.ok(
         wrong.is_empty(),
-        format!("the window is drawn at its new size after each round (not in {wrong:?})"),
+        format!(
+            "the window is drawn at its new size after each round and {looked} refused sizes (not in {wrong:?})"
+        ),
     );
     let g = gpu(app);
     ctx.ok(

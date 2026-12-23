@@ -9833,10 +9833,11 @@ at all: a start without the prewarmed device (Slint then makes its own, and Flar
 waits until the GPU is idle before it sizes a window's surface, and wgpu-core 30.0.1 (`Device::configure_surface`) gives
 up with `ConfigureSurfaceError::GpuWaitTimeout` when another thread submits during that wait. The device panel's frame
 thread is that other thread: it submits each copy at once (rule 1364). wgpu reports a validation error, Slint drops it,
-and Flare's handler panicked on the UI thread. Native (Windows, GPU renderer, `gpu_recovery.rs`): the handler knows this
-one error by its type (`gpu_was_busy`). wgpu changed nothing, so the surface still has its old size. `resize_again` sizes
-it before the window's next frame, with the frame thread's submits held (`device_region::hold_submits`), so the second
-try cannot fail the same way. If it does, that is a bug and Flare panics, as for every other error on a healthy device.
+and the handler (Flare's on Windows, wgpu's own on macOS) panicked on the UI thread. Native (Windows and macOS, GPU
+renderer, `gpu_resize.rs`): the handler knows this one error by its type (`gpu_was_busy`). wgpu changed nothing, so the
+surface still has its old size. `gpu_resize::again` sizes it before the window's next frame, with the frame thread's
+submits held (`device_region::hold_submits`), so the second try cannot fail the same way. If it does, that is a bug and
+Flare panics, as for every other error on a healthy device.
 What must not be forgotten:
     - The frame thread submits only through `device_region::submit`, which takes the lock for that one call. The UI
       thread then waits for one submit at most, never for a recording, an import or an upload. A new thread that submits
@@ -9845,14 +9846,20 @@ What must not be forgotten:
       that Flare could use for every case. Submitting on the UI thread instead is no way out: the copy must be at once
       (rule 1364), and a call posted to the UI thread took 4 ms at p50 and 15 ms at p90 while the window was resized
       (2026-12-23), of the 16.7 ms until the emulator writes the next frame.
+    - The second try must come before the next frame. A frame drawn at the new size on the old surface is another wgpu
+      error ("Attachments have differing sizes") and ends Flare: 5 of 5 runs with the second try taken out. On macOS Slint
+      also draws straight from the display link, with no event that Flare sees first. It runs the due timers before that,
+      so the second try is a timer too.
     - wgpu throws away the work-done callbacks it collected in a refused try. So a slot of the ring is freed when its
       callback is dropped (`FreeSlot`), not when it runs. Otherwise the ring runs out of slots and the picture stops.
 Held by `nothing_is_submitted_while_the_submits_are_held` and `a_slot_is_freed_when_its_callback_is_thrown_away`
-(`device_region.rs`), `only_a_resize_refused_for_a_busy_gpu_is_tried_again` (`gpu_recovery.rs`) and the e2e scenario
-`deviceResize` (160 resizes under a picture that never stands still, 500 records a second). Before the fix it ended Flare
+(`device_region.rs`), `only_a_resize_refused_for_a_busy_gpu_is_tried_again`,
+`the_second_try_is_a_timer_that_is_due_at_once` and `a_repair_with_no_window_to_resize_is_not_counted` (`gpu_resize.rs`)
+and the e2e scenario `deviceResize` (Windows; 160 resizes under a picture that never stands still, 500 records a second,
+and at least one refusal). Before the fix it ended Flare
 8 times out of 8 on the branch of rule 1824, and 5 out of 5 on main at `5d413e11` with only the test's stream added. Not
-held by a test: a real emulator and its 60 frames a second. Not covered: macOS, where the frame thread and wgpu's check are the same and nobody
-handles the error (read in the source, not seen). Source: issue #380, 2026-12-23.
+held by a test: a real emulator and its 60 frames a second, and a Mac. The macOS part (`gpu_resize::watch`, `follow`,
+`before_frame`) comes from reading Slint and wgpu. It was checked for `aarch64-apple-darwin`, not linked or run. Source: issue #380, 2026-12-23.
 1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
 and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group
 (`flare_proc::own_group`, `process_group(0)`); at the timeout the whole group gets SIGKILL (`killpg`) before the program

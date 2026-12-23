@@ -63,13 +63,16 @@ mdns-sd.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 # A new GPU device under a live window after a loss (gpu_recovery.rs, rule 1824).
-i-slint-core.workspace = true
 i-slint-renderer-femtovg.workspace = true
 # The Android frame region as a D3D12 heap and a placed buffer on wgpu's own device (rule 1364): the version and the
 # Direct3D12 feature wgpu-hal already uses.
 windows.workspace = true
 # The emu host's guard and the detached emulator shutdown at quit (Android plan PR A4).
 flare-proc = { path = "../flare-proc" }
+
+# A window's surface resized again after wgpu refused it (gpu_resize.rs, rule 1826); gpu_recovery.rs uses it too.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+i-slint-core.workspace = true
 
 # The process memory and the installed RAM off Windows (macOS: proc_pid_rusage, sysctl).
 [target.'cfg(not(windows))'.dependencies]

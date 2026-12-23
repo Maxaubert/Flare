@@ -1866,7 +1866,18 @@ fn follow_gpu(comp: &DictationWidget) {
     });
 }
 
-#[cfg(not(windows))]
+/// macOS: the widget is drawn on the main window's device, so a phone's picture can refuse its new size too (rule 1826).
+#[cfg(target_os = "macos")]
+fn follow_gpu(comp: &DictationWidget) {
+    crate::gpu_resize::follow(comp.window());
+    // untimed: a look at one flag
+    comp.window().on_winit_window_event(|_, _| {
+        crate::gpu_resize::before_frame();
+        slint::winit_030::EventResult::Propagate
+    });
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn follow_gpu(_comp: &DictationWidget) {}
 
 #[cfg(windows)]
