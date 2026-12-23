@@ -9858,3 +9858,10 @@ asks `claude_service_now`: the live account's login is the live item "Claude Cod
 parked default that was signed out never reads the live account's login, and a live account after `/logout` never
 reads its stale parked copy. Before any switch, `claude_service` as before; Windows reads files and is unchanged. Held
 by `a_claude_login_is_read_from_the_item_it_is_in_now` (`accounts.rs`).
+
+1937. **On a Mac the live Claude account's status runs with no `CLAUDE_CONFIG_DIR`.** Setting the variable at all,
+even to `~/.claude`, makes Claude Code read the suffixed item `Claude Code-credentials-<sha>` and not the live one, so
+the account in use would read "Login expired". `status_words` removes the variable for the live account when logins are
+keychain items (`claude_status_unset`), and `claude_item_there` looks at the live item for it (`claude_service_now`).
+Parked accounts keep their folder; Windows keeps the variable as before. Held by
+`the_live_accounts_status_on_a_mac_runs_without_a_config_dir` (`accounts.rs`).

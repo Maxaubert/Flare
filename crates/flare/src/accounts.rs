@@ -310,6 +310,13 @@ pub fn claude_service_now(
     }
 }
 
+/// Whether a Claude account's status runs with no `CLAUDE_CONFIG_DIR` at all (rule 1937): the live account's on a Mac
+/// (`keychain`), where setting the variable to any folder, `~/.claude` too, makes Claude Code read a suffixed item and
+/// not the live one. Windows reads the same file either way and keeps the variable as before.
+pub fn claude_status_unset(id: &str, live: Option<&str>, keychain: bool) -> bool {
+    keychain && live == Some(id)
+}
+
 /// Whether a Claude account has a login, and the plan its credentials name (rules 1536 and 1921): its
 /// `.credentials.json` (`creds`: Windows, Linux, a Mac's plain-file fallback), else on macOS its own keychain item
 /// (`service`), whose attributes alone tell it is there. The item's secret is read for the plan only when `want_plan`
@@ -1581,7 +1588,13 @@ impl RealIo {
             low: true,
             ..Default::default()
         };
-        if id != DEFAULT_ID
+        let live = (ai == "claude")
+            .then(|| crate::live_switch::read_live_id(&self.profile))
+            .flatten();
+        if ai == "claude" && claude_status_unset(id, live.as_deref(), crate::claude_keychain::USED)
+        {
+            opts.remove.push(CLAUDE_VAR);
+        } else if id != DEFAULT_ID
             && let (Some(var), Some(d)) = (var_of(ai), self.login_dir(ai, id))
         {
             opts.set.push((var.to_string(), d.into_os_string()));
@@ -1634,14 +1647,19 @@ impl RealIo {
 }
 
 impl RealIo {
-    /// An extra Claude account's keychain item is there (macOS, rule 1921); always false elsewhere and for the default
+    /// An extra Claude account's keychain item is there (macOS, rules 1921 and 1937), the live item for the live one; always false elsewhere and for the default
     /// account, whose login `claude auth status` alone tells. BLOCKING (a keychain query, attributes only).
     fn claude_item_there(&self, id: &str) -> bool {
         crate::claude_keychain::USED
             && id != DEFAULT_ID
             && crate::claude_keychain::present(
                 crate::claude_keychain::system(),
-                &claude_service(&self.profile, id, None),
+                &claude_service_now(
+                    &self.profile,
+                    id,
+                    crate::live_switch::read_live_id(&self.profile).as_deref(),
+                    None,
+                ),
             )
     }
 }
@@ -3840,6 +3858,30 @@ mod keychain_tests {
         let kc = FakeKeychain::with(&[(parked_x.as_str(), 2, "{}")]);
         let svc = claude_service_now(p, x, Some(x), None);
         assert_eq!(claude_login(&creds, &kc, Some(&svc), false), (false, None));
+    }
+
+    /// Rule 1937: on a Mac the live account's status runs with no `CLAUDE_CONFIG_DIR`, so Claude Code reads the live
+    /// item; every other account, and Windows, keeps the variable as before.
+    #[test]
+    fn the_live_accounts_status_on_a_mac_runs_without_a_config_dir() {
+        let x = "3fa9c2d1";
+        assert!(claude_status_unset(x, Some(x), true));
+        assert!(claude_status_unset(DEFAULT_ID, Some(DEFAULT_ID), true));
+        assert!(
+            !claude_status_unset(x, Some(DEFAULT_ID), true),
+            "parked: its folder"
+        );
+        assert!(!claude_status_unset(x, None, true), "no switch yet");
+        assert!(
+            !claude_status_unset(x, Some(x), false),
+            "Windows: as before"
+        );
+        // The live X's item is the live one, not its stale parked one.
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(
+            claude_service_now(t.path(), x, Some(x), None),
+            crate::claude_keychain::SERVICE
+        );
     }
 
     /// Rule 1923: removing an extra Claude account deletes its own keychain item, never the default account's.
