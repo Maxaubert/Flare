@@ -1004,6 +1004,8 @@ fn run_window_with(
                     }
                 }
                 RenderingState::BeforeRendering => {
+                    #[cfg(windows)]
+                    crate::gpu_recovery::before_frame();
                     // The sidebar's slide takes its place here: after the swap chain gave the frame its
                     // buffer (the vsync wait), right before the items are drawn.
                     if let Some(rc) = slide_ctl.borrow().as_ref().and_then(std::rc::Weak::upgrade)

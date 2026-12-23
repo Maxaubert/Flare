@@ -148,12 +148,15 @@ fn gpu_configuration(
 ) -> Result<slint::wgpu_30::WGPUConfiguration, slint::PlatformError> {
     match prewarm {
         Some(p) => {
+            let prepared = take(p).map_err(slint::PlatformError::Other)?;
+            #[cfg(windows)]
+            crate::gpu_recovery::adopt(&prepared);
             let Prepared {
                 instance,
                 adapter,
                 device,
                 queue,
-            } = take(p).map_err(slint::PlatformError::Other)?;
+            } = prepared;
             Ok(slint::wgpu_30::WGPUConfiguration::Manual {
                 instance,
                 adapter,
@@ -187,11 +190,12 @@ fn gpu_settings(plan: AlphaPlan) -> slint::wgpu_30::WGPUSettings {
 }
 
 /// The GPU objects built on the prewarm thread, ready for Slint's `Manual` configuration.
+#[derive(Clone)]
 pub struct Prepared {
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
 }
 
 /// A GPU device being built on a worker thread while the app parses its arguments and starts.

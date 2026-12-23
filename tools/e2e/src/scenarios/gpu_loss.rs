@@ -1,0 +1,461 @@
+//! The GPU device is taken away while Flare runs (issue #380, rule 1824): `gpuLoss`, `gpuLossWidget`, `gpuLossDevice`.
+//!
+//! Windows removes a program's Direct3D device when the graphics driver is updated or resets. `GpuLose` makes the same
+//! happen to the app's own device only (`ID3D12Device5::RemoveDevice`). Each check then reads the real window from
+//! outside with `PrintWindow`, so it sees what the swapchain presented and not what Slint would draw. A coloured band
+//! printed by the shell, a new colour each time, proves that the picture is new and that the session still answers.
+//!
+//! What this cannot show: the adapter itself stays healthy here. A real driver install replaces it too.
+
+use std::fs;
+use std::time::{Duration, Instant};
+
+use flare_e2e_proto::{Request, RouteResult};
+use serde_json::{json, Value};
+
+use super::anywhere::{routed, seed};
+use super::device;
+use super::input_b::{probe, prompt, rows};
+use crate::ctx::{App, Ctx, Launch};
+use crate::perf::process_cpu_100ns;
+use crate::winshot::{capture, windows_of, Shot};
+
+type Rgb = [u8; 3];
+
+/// How long a recovery may take here. The app waits longer between tries when losses come close together.
+const RECOVERY_MS: u64 = 30_000;
+/// The device pixels of a band's colour that count as "the band shows".
+const BAND_PX: usize = 3_000;
+
+fn gpu(app: &mut App) -> Value {
+    probe(app, "gpu.state", Value::Null)
+}
+
+fn generation(app: &mut App) -> u64 {
+    gpu(app)["generation"].as_u64().unwrap_or(0)
+}
+
+/// Pixels of `c` in a picture (a small tolerance for the blend at the edges).
+fn count(s: &Shot, c: Rgb) -> usize {
+    s.rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| (0..3).all(|i| p[i].abs_diff(c[i]) <= 4))
+        .count()
+}
+
+/// The app's main window: its largest one.
+fn main_window(pid: u32) -> Option<isize> {
+    windows_of(pid).first().map(|w| w.hwnd)
+}
+
+fn shows(hwnd: isize, c: Rgb) -> bool {
+    capture(hwnd).is_ok_and(|s| count(&s, c) >= BAND_PX)
+}
+
+/// The shell prints a band in `c`.
+fn print_band(app: &mut App, c: Rgb) -> Result<(), String> {
+    let line = format!(
+        "[Console]::Write([char]27+'[48;2;{};{};{}m'+(' '*600)+[char]27+'[0m'+[char]10)",
+        c[0], c[1], c[2]
+    );
+    app.session.type_text(&line)?;
+    app.session.key("Enter")
+}
+
+/// The shell prints a band in `c` and the window shows it.
+fn band(ctx: &mut Ctx, app: &mut App, hwnd: isize, c: Rgb, what: &str) -> Result<(), String> {
+    prompt(app)?;
+    print_band(app, c)?;
+    let seen = ctx.until(what, 15_000, &mut || shows(hwnd, c));
+    ctx.ok(seen, what);
+    Ok(())
+}
+
+fn lose(app: &mut App, in_frame: bool, fail: u32, cpu: bool) -> Result<(), String> {
+    app.session
+        .call(&Request::GpuLose {
+            in_frame,
+            fail,
+            cpu,
+        })
+        .map(|_| ())
+}
+
+/// Waits until the app draws on a device newer than `before`.
+fn recovered(ctx: &mut Ctx, app: &mut App, before: u64, what: &str) -> Result<(), String> {
+    let ok = ctx.until(what, RECOVERY_MS, &mut || {
+        // An app that ended answers nothing more: stop waiting.
+        if app.child.exited().is_some() {
+            return true;
+        }
+        let g = gpu(app);
+        g["generation"].as_u64().unwrap_or(0) > before && g["recovering"] == false
+    });
+    let code = app.child.exited();
+    ctx.ok(
+        ok && code.is_none(),
+        match code {
+            Some(c) => format!("{what}: the app ENDED with code {c}"),
+            None => format!("{what} ({})", gpu(app)),
+        },
+    );
+    match code {
+        Some(c) => Err(format!("the app ended with code {c} after the loss")),
+        None => Ok(()),
+    }
+}
+
+/// The lines of the profile's diagnostic log.
+fn diag(app: &App) -> String {
+    fs::read_to_string(app.profile.join("logs").join("diag.jsonl")).unwrap_or_default()
+}
+
+/// Starts on the GPU renderer, or says why the scenario cannot run here.
+fn start(ctx: &mut Ctx, env: Vec<(String, String)>) -> Result<(App, u32, isize), String> {
+    let alpha = ctx.ensure_world().alpha.clone();
+    let mut app = ctx.launch(Launch {
+        folders: vec![alpha],
+        renderer: Some("gpu"),
+        env,
+        ..Launch::default()
+    })?;
+    let hello = app.hello()?;
+    if hello.renderer != "gpu" {
+        app.close();
+        return Err(format!("needs the GPU renderer, got {:?}", hello.renderer));
+    }
+    let hwnd = main_window(hello.pid).ok_or("the app has no window")?;
+    Ok((app, hello.pid, hwnd))
+}
+
+pub fn gpu_loss(ctx: &mut Ctx) -> Result<(), String> {
+    let (mut app, pid, hwnd) = start(ctx, Vec::new())?;
+    let r = run(ctx, &mut app, pid, hwnd);
+    let log = diag(&app);
+    if r.is_err() {
+        // The last lines say how the app ended (a panic writes its message).
+        for l in log.lines().rev().take(3) {
+            println!("  diag  {}", l.chars().take(400).collect::<String>());
+        }
+    }
+    let left = app.close();
+    r?;
+    ctx.ok(left, "the app quits by itself after all of that");
+    ctx.ok(
+        app.child.exited() == Some(0),
+        format!("exit code {:?}", app.child.exited()),
+    );
+    let lost = log.matches("\"a\":\"gpu-lost\"").count();
+    let back = log.matches("\"a\":\"gpu-back\"").count();
+    ctx.ok(
+        lost >= 7 && back >= 7,
+        format!("the diagnostic log has each loss and recovery ({lost} and {back})"),
+    );
+    Ok(())
+}
+
+fn run(ctx: &mut Ctx, app: &mut App, pid: u32, hwnd: isize) -> Result<(), String> {
+    const MAGENTA: Rgb = [255, 0, 200];
+    app.session.call(&Request::Resize {
+        w: 1100.0,
+        h: 700.0,
+    })?;
+    band(ctx, app, hwnd, MAGENTA, "the first band shows")?;
+    let mut at = generation(app);
+
+    // 1. The crash of #380: the device goes while the window is idle, then the window is resized.
+    lose(app, false, 0, false)?;
+    let _ = app.session.call(&Request::Resize { w: 980.0, h: 640.0 });
+    recovered(ctx, app, at, "a loss followed by a resize is recovered")?;
+    at = generation(app);
+    let back = ctx.until("the old text again", 5_000, &mut || shows(hwnd, MAGENTA));
+    ctx.ok(
+        back,
+        "the text from before the loss shows again, with no key pressed",
+    );
+    band(ctx, app, hwnd, [0, 200, 90], "the shell still answers")?;
+
+    // 2. A second loss, and nobody touches the window: it notices by itself.
+    lose(app, false, 0, false)?;
+    recovered(
+        ctx,
+        app,
+        at,
+        "a second loss is seen while the window is idle",
+    )?;
+    at = generation(app);
+    band(ctx, app, hwnd, [30, 90, 255], "it draws after a second loss")?;
+
+    // 3. Minimised, with one more loss right on top of the first.
+    app.session.call(&Request::Window {
+        op: "minimise".into(),
+    })?;
+    lose(app, false, 0, false)?;
+    recovered(ctx, app, at, "a loss while minimised is recovered")?;
+    at = generation(app);
+    lose(app, false, 0, false)?;
+    app.session.call(&Request::Window {
+        op: "restore".into(),
+    })?;
+    recovered(ctx, app, at, "a loss just before the restore is recovered")?;
+    at = generation(app);
+    band(ctx, app, hwnd, [255, 140, 0], "it draws after the restore")?;
+
+    // 4. No adapter for a while, as in the middle of a driver install.
+    prompt(app)?;
+    lose(app, false, 5, false)?;
+    let waiting = ctx.until("the app to wait for an adapter", 5_000, &mut || {
+        gpu(app)["recovering"] == true
+    });
+    ctx.ok(waiting, "with no adapter the app keeps waiting for one");
+    let ticks = process_cpu_100ns(pid).unwrap_or(0);
+    let t0 = Instant::now();
+    let _ = ctx.poll(2_000, &mut || t0.elapsed() >= Duration::from_millis(1_500));
+    let cpu_ms = process_cpu_100ns(pid)
+        .unwrap_or(u64::MAX)
+        .saturating_sub(ticks)
+        / 10_000;
+    ctx.ok(
+        gpu(app)["recovering"] == true && cpu_ms < 400,
+        format!("it does not spin while it waits ({cpu_ms} ms of CPU in 1.5 s)"),
+    );
+    print_band(app, [160, 0, 255])?;
+    app.session.type_text("'WHILE-' + 'LOST'")?;
+    app.session.key("Enter")?;
+    let alive = ctx.until("the shell to answer meanwhile", 10_000, &mut || {
+        rows(app).contains("WHILE-LOST")
+    });
+    ctx.ok(
+        alive && gpu(app)["recovering"] == true,
+        "the sessions run on while there is no adapter",
+    );
+    recovered(ctx, app, at, "it draws again once an adapter is there")?;
+    at = generation(app);
+    let seen = ctx.until("what the shell printed meanwhile", 5_000, &mut || {
+        shows(hwnd, [160, 0, 255])
+    });
+    ctx.ok(seen, "what the shell printed meanwhile shows");
+
+    // 5. In the middle of a frame.
+    prompt(app)?;
+    lose(app, true, 0, false)?;
+    print_band(app, [200, 200, 0])?;
+    recovered(ctx, app, at, "a loss inside a frame is recovered")?;
+    at = generation(app);
+    let seen = ctx.until("the band printed around that frame", 5_000, &mut || {
+        shows(hwnd, [200, 200, 0])
+    });
+    ctx.ok(seen, "the band printed around that frame shows");
+
+    // 6. Only Windows' CPU adapter is there at first, then the real one is back.
+    lose(app, false, 0, true)?;
+    let cpu = ctx.until("a device on the CPU adapter", RECOVERY_MS, &mut || {
+        gpu(app)["cpu"] == true
+    });
+    ctx.ok(cpu, format!("it draws on the CPU adapter ({})", gpu(app)));
+    band(ctx, app, hwnd, [0, 170, 200], "it draws there")?;
+    at = at.max(1);
+    let real = ctx.until("the real adapter again", 40_000, &mut || {
+        let g = gpu(app);
+        g["cpu"] == false && g["generation"].as_u64().unwrap_or(0) > at + 1
+    });
+    ctx.ok(real, format!("it goes back to the real GPU ({})", gpu(app)));
+    band(ctx, app, hwnd, [220, 60, 60], "and draws on it")?;
+
+    // 7. The same process, the same window, still the GPU renderer.
+    let same = app.hello()?;
+    ctx.ok(
+        same.pid == pid && main_window(pid) == Some(hwnd) && same.renderer == "gpu",
+        format!(
+            "the same process and window, renderer {:?}, pid {}",
+            same.renderer, same.pid
+        ),
+    );
+    Ok(())
+}
+
+fn message(app: &mut App, text: &str) {
+    let r = app.session.call(&Request::DictRouted {
+        result: RouteResult::Message {
+            message: text.into(),
+        },
+    });
+    if let Err(e) = r {
+        println!("  note  the message was refused: {e}");
+    }
+}
+
+/// The widget's window: the app's window that is not `main`, on show.
+fn widget_window(pid: u32, main: isize) -> Option<isize> {
+    windows_of(pid)
+        .into_iter()
+        .map(|w| w.hwnd)
+        .find(|h| *h != main && crate::winshot::state(*h).is_some_and(|s| s.on_screen))
+}
+
+/// The widget's picture has a drawing in it.
+fn widget_drawn(pid: u32, main: isize) -> bool {
+    widget_window(pid, main)
+        .and_then(|h| capture(h).ok())
+        .is_some_and(|s| !crate::winshot::look(&s).blank)
+}
+
+/// Shows `text` on the widget and checks that its window draws.
+fn widget_says(ctx: &mut Ctx, app: &mut App, pid: u32, main: isize, text: &str, what: &str) {
+    message(app, text);
+    let ok = ctx.until(what, 15_000, &mut || {
+        let w = probe(app, "dict.widget", Value::Null);
+        w["visible"] == true && w.to_string().contains(text) && widget_drawn(pid, main)
+    });
+    let w = probe(app, "dict.widget", Value::Null);
+    ctx.ok(
+        ok,
+        format!(
+            "{what} (exists {}, visible {}, drawn {})",
+            w["exists"],
+            w["visible"],
+            widget_drawn(pid, main)
+        ),
+    );
+}
+
+/// The dictation widget is a second window with its own surface, made at its first use.
+pub fn gpu_loss_widget(ctx: &mut Ctx) -> Result<(), String> {
+    let profile = ctx.ensure_world().profile.clone();
+    seed(&profile)?;
+    let env = vec![(
+        concat!("FLARE_DICTATION", "_ROOT").to_string(),
+        profile.join("dictation").to_string_lossy().into_owned(),
+    )];
+    let (mut app, pid, hwnd) = start(ctx, env.clone())?;
+    let r = widget_run(ctx, &mut app, pid, hwnd);
+    app.close();
+    r?;
+    // The other order: the widget is there before the first loss.
+    let (mut app, pid, hwnd) = start(ctx, env)?;
+    let r = widget_shown_run(ctx, &mut app, pid, hwnd);
+    app.close();
+    r
+}
+
+/// The widget is first used after a loss: its window is born with the dead first device.
+fn widget_run(ctx: &mut Ctx, app: &mut App, pid: u32, hwnd: isize) -> Result<(), String> {
+    prompt(app)?;
+    let at = generation(app);
+    lose(app, false, 0, false)?;
+    recovered(ctx, app, at, "the loss before the widget's first use")?;
+    widget_says(
+        ctx,
+        app,
+        pid,
+        hwnd,
+        "First words",
+        "the widget draws at its first use after a loss",
+    );
+    band(ctx, app, hwnd, [0, 200, 90], "the main window draws too")
+}
+
+/// The widget is on show, then hidden, when the device goes.
+fn widget_shown_run(ctx: &mut Ctx, app: &mut App, pid: u32, hwnd: isize) -> Result<(), String> {
+    prompt(app)?;
+    widget_says(ctx, app, pid, hwnd, "Before it", "the widget draws");
+    let at = generation(app);
+    lose(app, false, 0, false)?;
+    recovered(ctx, app, at, "a loss with the widget on show is recovered")?;
+    widget_says(
+        ctx,
+        app,
+        pid,
+        hwnd,
+        "After it",
+        "the widget draws after the loss",
+    );
+    let hidden = ctx.until("the widget to hide", 20_000, &mut || {
+        probe(app, "dict.widget", Value::Null)["visible"] == false
+    });
+    let at = generation(app);
+    lose(app, false, 0, false)?;
+    recovered(ctx, app, at, "a loss with the widget hidden is recovered")?;
+    ctx.ok(hidden, "the widget was hidden then");
+    widget_says(ctx, app, pid, hwnd, "Once more", "the widget draws again");
+    // A text that is heard goes the usual way (no agent runs, so the widget says so).
+    routed(app, "hello");
+    band(ctx, app, hwnd, [30, 90, 255], "the main window draws too")
+}
+
+/// The device panel's picture is still there after a loss, though the device sends no new one.
+pub fn gpu_loss_device(ctx: &mut Ctx) -> Result<(), String> {
+    let env = vec![(
+        concat!("FLARE_E2E", "_DEVICE").to_string(),
+        "android".to_string(),
+    )];
+    let (mut app, pid, hwnd) = start(ctx, env)?;
+    let r = device_run(ctx, &mut app, pid, hwnd);
+    app.close();
+    r
+}
+
+fn device_run(ctx: &mut Ctx, app: &mut App, _pid: u32, hwnd: isize) -> Result<(), String> {
+    app.session.call(&Request::Resize {
+        w: 1200.0,
+        h: 800.0,
+    })?;
+    prompt(app)?;
+    app.session.call(&Request::DeviceOpen {
+        target: Some("emu/Flare_Pixel".into()),
+    })?;
+    ctx.until("the panel to offer Boot", 5_000, &mut || {
+        device::state(app)["button"] == "Boot"
+    });
+    let (x, y) = device::middle(&device::state(app)["button_rect"]);
+    app.session.click(x, y)?;
+    let live = ctx.until("a frame", 8_000, &mut || {
+        let s = device::state(app);
+        s["state"] == "live" && s["has_frame"] == true
+    });
+    ctx.ok(live, "the device panel shows a picture");
+    // The picture's colours in the window, before and after.
+    let s = device::state(app);
+    let scale = f64::from(app.hello()?.scale);
+    let at = |v: &Value, k: &str| (v[k].as_f64().unwrap_or(0.0) * scale) as u32;
+    let (px, py) = (at(&s["picture"], "x"), at(&s["picture"], "y"));
+    let (pw, ph) = (at(&s["picture"], "w"), at(&s["picture"], "h"));
+    let ground = capture(hwnd).map(|c| pixel(&c, px.saturating_sub(4), py + ph / 2));
+    let look = |h: isize| -> usize {
+        let (Ok(c), Ok(g)) = (capture(h), ground.as_ref()) else {
+            return 0;
+        };
+        // Points of the picture that are not the panel's own ground.
+        (1..20)
+            .flat_map(|i| (1..20).map(move |j| (px + pw * i / 20, py + ph * j / 20)))
+            .filter(|(x, y)| pixel(&c, *x, *y).iter().zip(g).any(|(a, b)| a.abs_diff(*b) > 6))
+            .count()
+    };
+    let before = look(hwnd);
+    let gen0 = generation(app);
+    lose(app, false, 0, false)?;
+    recovered(ctx, app, gen0, "a loss with a device on show is recovered")?;
+    let kept = ctx.until("the device's picture", 5_000, &mut || {
+        look(hwnd) * 10 >= before * 8
+    });
+    ctx.ok(
+        kept && before > 100,
+        format!(
+            "the device's picture still shows ({before} points before, {} after)",
+            look(hwnd)
+        ),
+    );
+    let s = device::state(app);
+    ctx.ok(
+        s["state"] == json!("live"),
+        format!("the device is still live ({})", s["state"]),
+    );
+    Ok(())
+}
+
+fn pixel(s: &Shot, x: u32, y: u32) -> Rgb {
+    let i = ((y.min(s.h - 1) * s.w + x.min(s.w - 1)) * 4) as usize;
+    [s.rgba[i], s.rgba[i + 1], s.rgba[i + 2]]
+}

@@ -2066,6 +2066,14 @@ fn handle(ctx: &GlueCtx, req: Request, resp: Responder) {
         Request::DeviceUserInput => ctx.device_user_input(),
         Request::WebZoom { factor } => ctx.web_zoom(factor),
         Request::ToastClick { tab } => ctx.toast_click(&tab),
+        #[cfg(windows)]
+        Request::GpuLose {
+            in_frame,
+            fail,
+            cpu,
+        } => crate::gpu_recovery::e2e_lose(in_frame, fail, cpu),
+        #[cfg(not(windows))]
+        Request::GpuLose { .. } => Err("Windows only: a Mac cannot remove its device".into()),
     };
     resp.reply(match result {
         Ok(()) => Reply::Ok,

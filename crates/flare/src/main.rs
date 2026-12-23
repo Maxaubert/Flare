@@ -46,6 +46,8 @@ mod font_ctl;
 mod frame_ctl;
 mod git_marks;
 mod git_watch;
+#[cfg(windows)]
+mod gpu_recovery;
 mod headless;
 mod help_ctl;
 mod hidden_start;

@@ -106,7 +106,7 @@ pub fn random_key_hex() -> String {
 
 /// Writes the profile's settings before launch: dictation on, the sounds and the media pause off (a test never
 /// plays a cue or pauses the owner's media). The hotkey stays the default, Ctrl+Win.
-fn seed(profile: &Path) -> Result<(), String> {
+pub(super) fn seed(profile: &Path) -> Result<(), String> {
     fs::create_dir_all(profile).map_err(|e| e.to_string())?;
     let text = json!({
         "flare.dictation.enabled": "1",
@@ -240,7 +240,7 @@ fn line(app: &mut App, l: &str) {
 }
 
 /// What the window hands main as heard: the text.
-fn routed(app: &mut App, text: &str) {
+pub(super) fn routed(app: &mut App, text: &str) {
     let r = app.session.call(&Request::DictRouted {
         result: RouteResult::Text { text: text.into() },
     });

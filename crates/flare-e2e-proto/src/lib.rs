@@ -194,6 +194,19 @@ pub enum Request {
     ToastClick {
         tab: String,
     },
+    /// Windows, GPU renderer (issue #380): the app removes its own D3D12 device (`ID3D12Device5::RemoveDevice`), as a
+    /// driver update does. Nothing outside this process is touched.
+    GpuLose {
+        /// Inside the next frame, after Slint took its buffer, instead of now.
+        #[serde(default)]
+        in_frame: bool,
+        /// The next `fail` tries for a new device say there is no adapter.
+        #[serde(default)]
+        fail: u32,
+        /// The next new device is the CPU adapter (WARP).
+        #[serde(default)]
+        cpu: bool,
+    },
 }
 
 /// The routed result of one dictation (M8): the heard text, or a message for the user.
@@ -450,6 +463,11 @@ mod tests {
             },
             Request::Quit { force: false },
             Request::ToastClick { tab: "t-3".into() },
+            Request::GpuLose {
+                in_frame: true,
+                fail: 2,
+                cpu: false,
+            },
             Request::DeviceOpen {
                 target: Some("sim/00000000-0000-4000-8000-000000000001".into()),
             },

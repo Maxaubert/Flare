@@ -50,6 +50,12 @@ pub mod dictation {
 pub mod dpi;
 mod driver;
 pub mod fill;
+#[cfg(windows)]
+pub mod gpu_loss;
+#[cfg(not(windows))]
+pub mod gpu_loss {
+    super::gated_stubs!(gpu_loss, gpu_loss_widget, gpu_loss_device);
+}
 pub mod help;
 pub mod indicators;
 pub mod input_a;
@@ -585,6 +591,24 @@ pub const ALL: &[Scenario] = &[
         name: "mcpDeviceAndroid",
         group: "panel",
         run: device::mcp_device_android,
+        limit_secs: 180,
+    },
+    Scenario {
+        name: "gpuLoss",
+        group: "gpu",
+        run: gpu_loss::gpu_loss,
+        limit_secs: 300,
+    },
+    Scenario {
+        name: "gpuLossWidget",
+        group: "gpu",
+        run: gpu_loss::gpu_loss_widget,
+        limit_secs: 180,
+    },
+    Scenario {
+        name: "gpuLossDevice",
+        group: "gpu",
+        run: gpu_loss::gpu_loss_device,
         limit_secs: 180,
     },
     Scenario {
