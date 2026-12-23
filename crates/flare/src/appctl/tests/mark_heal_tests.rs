@@ -5,6 +5,7 @@
 use flare_agent::mark_motion::{ClockHeal, WATCHDOG_MS};
 
 use super::*;
+use flare_settings::term_prefs::set_dev_preview;
 
 /// A tab whose agent is working, with the mark clock running at controller time 1000.
 fn working() -> Fx {
@@ -298,4 +299,27 @@ fn a_front_grid_change_merged_with_background_output_is_drawn() {
         f.ctl.borrow().wake_redraws() > before,
         "the front grid changed: its frame is asked for"
     );
+}
+
+/// Output behind the front tab arms the question watch: the controller's timer runs it, so a question a background
+/// session prints is read without other input (dev preview off, which used to start the timer by chance).
+#[test]
+fn background_output_starts_the_timer_for_the_question_watch() {
+    let f = two_tabs_drawn();
+    set_dev_preview(&f.prefs, false);
+    for _ in 0..100 {
+        if !f.ctl.borrow().timer_running() {
+            break;
+        }
+        f.clock.set(f.clock.get() + 100);
+        f.h.advance(100);
+    }
+    assert!(!f.ctl.borrow().timer_running(), "the tick went idle");
+    f.say("C:\\a", "line\r\n");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    merge_wakes(&f);
+    f.pump();
+    let c = f.ctl.borrow();
+    assert!(c.hub().next_due().is_some(), "the watch is armed");
+    assert!(c.timer_running(), "the timer runs the armed watch");
 }

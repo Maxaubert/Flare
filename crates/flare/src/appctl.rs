@@ -7022,6 +7022,8 @@ impl AppCtl {
         // (rules 1522 to 1527), which go first (rule 1799).
         self.rc_step();
         self.claude_step();
+        // A question watch the output armed (a background tab's too, which wakes no terminal above) runs on the timer.
+        self.kick();
     }
 }
 
