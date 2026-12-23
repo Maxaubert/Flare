@@ -291,6 +291,25 @@ pub fn claude_service(profile: &Path, id: &str, env_dir: Option<&std::ffi::OsStr
     }
 }
 
+/// The keychain item an account's login is in now (macOS, rule 1936), `live` being the account the live switch made live
+/// (None before any switch): the live account's is the live item "Claude Code-credentials" (live mode runs tabs without
+/// `CLAUDE_CONFIG_DIR`), every other account's is its parked folder's, the default account's included; before any switch,
+/// [`claude_service`].
+pub fn claude_service_now(
+    profile: &Path,
+    id: &str,
+    live: Option<&str>,
+    env_dir: Option<&std::ffi::OsStr>,
+) -> String {
+    match live {
+        Some(l) if l == id => crate::claude_keychain::service_for(None),
+        Some(_) => crate::claude_keychain::service_for(Some(
+            crate::live_switch::parked_dir(profile, id).as_os_str(),
+        )),
+        None => claude_service(profile, id, env_dir),
+    }
+}
+
 /// Whether a Claude account has a login, and the plan its credentials name (rules 1536 and 1921): its
 /// `.credentials.json` (`creds`: Windows, Linux, a Mac's plain-file fallback), else on macOS its own keychain item
 /// (`service`), whose attributes alone tell it is there. The item's secret is read for the plan only when `want_plan`
@@ -1661,9 +1680,15 @@ impl AccountsIo for RealIo {
                     .map(|t| claude_account_from(&t))
                     .unwrap_or_default();
                 let creds = cfg.join(".credentials.json");
-                // On macOS the login is the account's own keychain item (rule 1921), never the default account's.
+                // On macOS the login is the keychain item it is in now (rules 1921 and 1936): the live item for the live
+                // account, its parked folder's for every other.
                 let service = crate::claude_keychain::USED.then(|| {
-                    claude_service(&self.profile, id, env.as_deref().map(Path::as_os_str))
+                    claude_service_now(
+                        &self.profile,
+                        id,
+                        live.as_deref(),
+                        env.as_deref().map(Path::as_os_str),
+                    )
                 });
                 let (login, plan) = claude_login(
                     &creds,
@@ -3774,6 +3799,47 @@ mod keychain_tests {
             claude_service(t.path(), DEFAULT_ID, Some(std::ffi::OsStr::new("/x"))),
             service_for(Some(std::ffi::OsStr::new("/x")))
         );
+    }
+
+    /// Rule 1936: with the live switch on, an account's login is read from the item it is in now: the live account's
+    /// from the live item, the parked default's and every parked extra's from its parked folder's item.
+    #[test]
+    fn a_claude_login_is_read_from_the_item_it_is_in_now() {
+        use crate::claude_keychain::{FakeKeychain, SERVICE, service_for};
+        use crate::live_switch::parked_dir;
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path();
+        let x = "3fa9c2d1";
+        let parked_default = service_for(Some(parked_dir(p, DEFAULT_ID).as_os_str()));
+        let parked_x = service_for(Some(parked_dir(p, x).as_os_str()));
+        assert_ne!(parked_default, SERVICE);
+        // X live: X reads the live item, the default its parked one.
+        assert_eq!(claude_service_now(p, x, Some(x), None), SERVICE);
+        assert_eq!(
+            claude_service_now(p, DEFAULT_ID, Some(x), None),
+            parked_default
+        );
+        // The default live: X reads its parked item.
+        assert_eq!(claude_service_now(p, x, Some(DEFAULT_ID), None), parked_x);
+        assert_eq!(
+            claude_service_now(p, DEFAULT_ID, Some(DEFAULT_ID), None),
+            SERVICE
+        );
+        // Before any switch: as before.
+        assert_eq!(
+            claude_service_now(p, x, None, None),
+            claude_service(p, x, None)
+        );
+        assert_eq!(claude_service_now(p, DEFAULT_ID, None, None), SERVICE);
+        // The default signed out while parked: the live item (X's) never stands in for it.
+        let creds = p.join("none.json");
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "{}"), (parked_x.as_str(), 2, "{}")]);
+        let svc = claude_service_now(p, DEFAULT_ID, Some(x), None);
+        assert_eq!(claude_login(&creds, &kc, Some(&svc), false), (false, None));
+        // The live X signed out (/logout): its stale parked item never stands in for it.
+        let kc = FakeKeychain::with(&[(parked_x.as_str(), 2, "{}")]);
+        let svc = claude_service_now(p, x, Some(x), None);
+        assert_eq!(claude_login(&creds, &kc, Some(&svc), false), (false, None));
     }
 
     /// Rule 1923: removing an extra Claude account deletes its own keychain item, never the default account's.

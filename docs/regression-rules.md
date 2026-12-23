@@ -9851,3 +9851,10 @@ or over the person's own `ANTHROPIC_BASE_URL` or `CLAUDE_CONFIG_DIR` (rule 1664)
 1935. **The real accounts door uses this system's slot for every login it touches.** `RealIo`'s switch, watch, parked
 usage reads and the parked default's sign-out go through `Live::of_this_system`; a test build gets files, or a slot the
 test sets, never the real keychain. Held by `the_real_door_switches_through_this_systems_login_slot` (`accounts.rs`).
+
+1936. **With the live switch on, a Claude account's login is read from where it is now.** On a Mac `RealIo::read`
+asks `claude_service_now`: the live account's login is the live item "Claude Code-credentials", every other account's
+(the parked default's included) its parked folder's item, never the item named after the account's id alone. So a
+parked default that was signed out never reads the live account's login, and a live account after `/logout` never
+reads its stale parked copy. Before any switch, `claude_service` as before; Windows reads files and is unchanged. Held
+by `a_claude_login_is_read_from_the_item_it_is_in_now` (`accounts.rs`).
