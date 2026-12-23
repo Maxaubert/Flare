@@ -107,6 +107,30 @@ pub trait LineLike {
     fn content_key(&self, _cols: usize) -> Option<u64> {
         None
     }
+    /// Appends the text of cells `0..cols` as `logical_line` joins it (an empty cell as a space, a
+    /// spacer as nothing) and, per cell, how many chars it gave (0 only for a spacer).
+    fn push_text(
+        &self,
+        cols: usize,
+        out: &mut String,
+        counts: &mut Vec<u32>,
+        scratch: &mut ScratchCell,
+    ) {
+        for x in 0..cols {
+            scratch.reset();
+            // A missing cell reads as ("", 1), as `buffer_row_cells` reads it.
+            self.load_cell(x, scratch);
+            if scratch.width == 0 {
+                counts.push(0);
+            } else if scratch.chars.is_empty() {
+                out.push(' ');
+                counts.push(1);
+            } else {
+                out.push_str(&scratch.chars);
+                counts.push(scratch.chars.chars().count() as u32);
+            }
+        }
+    }
     /// Whether some cell of `0..cols` reads as text starting with `c`, without copying any cell.
     fn starts_any_cell_with(&self, cols: usize, c: char, scratch: &mut ScratchCell) -> bool {
         (0..cols).any(|x| {

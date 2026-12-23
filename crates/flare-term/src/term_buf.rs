@@ -100,6 +100,43 @@ impl LineLike for RowRef<'_> {
         Some(k.finish())
     }
 
+    fn push_text(
+        &self,
+        cols: usize,
+        out: &mut String,
+        counts: &mut Vec<u32>,
+        scratch: &mut ScratchCell,
+    ) {
+        for x in 0..cols {
+            if x >= self.cols {
+                // Past the row: the general reader says how a missing cell reads.
+                scratch.reset();
+                self.load_cell(x, scratch);
+                out.push(' ');
+                counts.push(1);
+                continue;
+            }
+            let cell = &self.row[Column(x)];
+            let flags = cell.flags;
+            if flags.contains(Flags::WIDE_CHAR_SPACER) && !flags.contains(Flags::WIDE_CHAR) {
+                counts.push(0);
+                continue;
+            }
+            if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) || cell.c == ' ' || cell.c == '\0' {
+                out.push(' ');
+                counts.push(1);
+                continue;
+            }
+            out.push(cell.c);
+            let mut n = 1;
+            if let Some(marks) = cell.zerowidth() {
+                out.extend(marks.iter());
+                n += marks.len() as u32;
+            }
+            counts.push(n);
+        }
+    }
+
     fn starts_any_cell_with(&self, cols: usize, c: char, scratch: &mut ScratchCell) -> bool {
         let cols = cols.min(self.cols);
         if c == ' ' || c == '\0' {
