@@ -501,7 +501,8 @@ fn start_run(ctx: &mut Ctx, app: &mut App, hwnd: isize) -> Result<(), String> {
     band(ctx, app, hwnd, [0, 200, 90], "and it draws")
 }
 
-/// No device ever shows the window: Flare starts again with the software renderer, and the tab comes back.
+/// No device ever shows the window: Flare starts again with the software renderer. Both tabs come back: the one the run
+/// before saved in this profile, and the one of the folder this start named.
 fn start_without_gpu(ctx: &mut Ctx, env: Vec<(String, String)>) -> Result<(), String> {
     let (alpha, profile, mut all) = {
         let w = ctx.ensure_world();
@@ -533,13 +534,13 @@ fn on_software(ctx: &mut Ctx, profile: &std::path::Path) -> Result<(), String> {
         let park = new.probe("window.park", Value::Null).unwrap_or(Value::Null);
         let state = new.probe("app.state", Value::Null).unwrap_or(Value::Null);
         crate::ctx::park_problems(&park).is_empty()
-            && state["tabs"].as_array().is_some_and(|t| !t.is_empty())
+            && state["tabs"].as_array().is_some_and(|t| t.len() == 2)
     });
     let tabs = new.probe("app.state", Value::Null).unwrap_or(Value::Null)["tabs"]
         .as_array()
         .map(Vec::len);
     ctx.ok(
-        ok && tabs.is_some(),
+        ok,
         format!("its window is up, offscreen, with its tabs ({tabs:?})"),
     );
     let _ = new.call(&Request::Quit { force: false });
