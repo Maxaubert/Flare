@@ -2345,8 +2345,10 @@ impl AppCtl {
             app.set_places(ModelRc::from(Rc::new(VecModel::from(places))));
         }
 
-        self.sidebar
-            .hold(app.get_chrome_has_focus(), self.menu.is_some(), now);
+        // A popup with the keys (rule 1825) is not in the sidebar: it holds no revealed one open, and the popover that
+        // a collapse closes does not bring the sidebar back.
+        let field = app.get_chrome_has_focus() && !app.get_popup_shown();
+        self.sidebar.hold(field, self.menu.is_some(), now);
         let sv = self.sidebar.view(self.scale, now);
         app.set_sidebar_collapsed(sv.collapsed);
         app.set_sidebar_revealed(sv.revealed);
@@ -7177,6 +7179,7 @@ mod tests {
     mod mods_tests;
     mod page_dialog_tests;
     mod page_keys_tests;
+    mod popup_keys_tests;
     mod quickview_tests;
     mod splitter_tests;
     mod text_sel_tests;

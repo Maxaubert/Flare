@@ -9860,6 +9860,29 @@ and at least one refusal). Before the fix it ended Flare
 8 times out of 8 on the branch of rule 1824, and 5 out of 5 on main at `5d413e11` with only the test's stream added. Not
 held by a test: a real emulator and its 60 frames a second, and a Mac. The macOS part (`gpu_resize::watch`, `follow`,
 `before_frame`) comes from reading Slint and wgpu. It was checked for `aarch64-apple-darwin`, not linked or run. Source: issue #380, 2026-12-23.
+1825. **A popup drawn over a terminal has the keys while it is open, and a hidden menu never takes the focus.**
+Two faults, one cause: what is on screen and what has the keys were not the same thing.
+    - Settings: the Add a machine dialog holds a drop-down menu of its own, which follows the same `select-open`. While
+      the dialog was hidden that menu still took the focus when any Settings dropdown opened, so Down, End, Enter and
+      Escape went nowhere. Its `menu-open` now asks for `machine-add-open` too, in `ui/app.slint` and in the preview in
+      `ui/settings/view.slint`. A menu opens with its pick highlighted also when a frame is drawn before the change
+      handlers run: each option row looks once as it is made (`show-pick` in `ui/settings/select.slint`).
+    - Over a terminal: the quick view's popover (rule 1405), its account menu (rule 1534), the CPU temperature helper's
+      sheet (rule 1485) and the Plugins dropdown take their keys in Slint, but `handle_key` sends a key there only
+      while `chrome-has-focus` is on, and that did not name them. Escape went to the shell and cleared the typed text,
+      and Enter on the sheet was the shell's Enter. `popup-shown` in `ui/app.slint` names the four, each only while it is
+      drawn, and is part of `chrome-has-focus`. So the wheel, the input method's text, the caret's outline and the Ctrl+C
+      guard follow it too.
+    - `focus-terminal` gives the keys to the open popup, else to the terminal: after a new tab by its chord neither had
+      them. Tab stays inside the four popups. A popup is not a field of the sidebar, so it does not hold a revealed
+      sidebar open (`AppCtl::refresh`): collapsing the sidebar under the popover would have brought it back.
+A new popup with a `FocusScope` of its own over a terminal joins `popup-shown` and `focus-terminal`. Held by
+`an_open_dropdown_takes_the_arrows_end_enter_and_escape`, `a_dropdown_opens_with_its_pick_highlighted`
+(`ui_tests/settings_flows.rs`), `the_dialogs_drop_down_takes_the_keys` (`ui_tests/settings_machines.rs`), the tests in
+`appctl/tests/popup_keys_tests.rs` and `the_plugins_dropdown_has_the_keys_over_a_terminal`
+(`mods_tests/plugin_surfaces.rs`), which send keys through `handle_key` with a shell in front, and by the e2e scenarios
+`settingsLive` (the dropdown) and `verticalStart` (the popover over a real PowerShell). Not held: the input method's
+text, a page or phone panel beside the terminal taking the keys while a popup is open, a Mac, and a real keyboard. Source: the keyboard check of 2026-12-23.
 1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
 and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group
 (`flare_proc::own_group`, `process_group(0)`); at the timeout the whole group gets SIGKILL (`killpg`) before the program

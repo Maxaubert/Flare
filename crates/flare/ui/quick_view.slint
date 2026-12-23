@@ -659,16 +659,23 @@ export component QuickAccountMenu inherits Rectangle {
     if root.open: TouchArea {
         clicked => { root.dismissed(); }
     }
-    if root.open: fs := FocusScope {
-        init => { self.focus(); }
+    fs := FocusScope {
         key-pressed(e) => {
             if e.text == Key.Escape {
                 root.dismissed();
                 return accept;
             }
+            // Tab stays inside: the menu has the keys until it closes (rule 1825).
+            if e.text == Key.Tab || e.text == Key.Backtab {
+                return accept;
+            }
             return reject;
         }
     }
+    changed open => {
+        if root.open { fs.focus(); }
+    }
+    public function focus-me() { fs.focus(); }
     if root.open: Rectangle {
         x: Px.snap(max(4px, min(root.anchor-x, root.width - root.menu-w - 4px)));
         // Upward from the row, 4 px above it, never above the window's top.
@@ -836,6 +843,10 @@ export component QuickViewPopover inherits Rectangle {
         key-pressed(e) => {
             if e.text == Key.Escape {
                 root.dismissed();
+                return accept;
+            }
+            // Tab stays inside: the popover has the keys until it closes (rule 1825).
+            if e.text == Key.Tab || e.text == Key.Backtab {
                 return accept;
             }
             if e.text == Key.UpArrow || e.text == Key.DownArrow {
@@ -1189,6 +1200,7 @@ export component TempHelperSheet inherits Rectangle {
             fs.focus();
         }
     }
+    public function focus-me() { fs.focus(); }
 
     fs := FocusScope {
         width: parent.width;
@@ -1196,6 +1208,10 @@ export component TempHelperSheet inherits Rectangle {
         key-pressed(e) => {
             if e.text == Key.Escape {
                 root.cancel();
+                return accept;
+            }
+            // Tab stays inside: the sheet has the keys until it closes (rule 1825).
+            if e.text == Key.Tab || e.text == Key.Backtab {
                 return accept;
             }
             if e.text == Key.Return {

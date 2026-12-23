@@ -12,8 +12,11 @@
 use flare_e2e_proto::Request;
 use serde_json::{json, Value};
 
-use super::driver::{goto_row, open_settings, pick_seg, row_is, settings_front};
+use super::driver::{
+    goto_row, open_settings, pick_seg, row, row_is, select_menu, settings_front, wait_quiet,
+};
 use crate::ctx::{App, Ctx, Launch};
+use crate::world::{prompt_timeout, rows_text, wait_for_prompt, Shell};
 
 /// 225 percent (96 is 100 percent).
 const DPI_225: u32 = 216;
@@ -157,8 +160,47 @@ pub fn settings_live(ctx: &mut Ctx) -> Result<(), String> {
         && ctx.until("225 percent", 6_000, &mut || scale(&mut app) > 2.2);
     ctx.ok(moved, "the window moved to a 225 percent monitor");
     round(ctx, &mut app, "225%");
+    dropdown_keys(ctx, &mut app);
     app.close();
     Ok(())
+}
+
+/// Flare's own (rule 1825): an open dropdown has the keys. A click opens it with its pick highlighted, Down and End
+/// move the highlight, and Escape closes it.
+fn dropdown_keys(ctx: &mut Ctx, app: &mut App) {
+    let id = "window-background";
+    let there = goto_row(ctx, app, id);
+    let trigger = row(app, id)["trigger"].clone();
+    let n = |k: &str| trigger[k].as_f64().unwrap_or(0.0);
+    let _ = app.session.click(
+        (n("x") + n("w") / 2.0) as f32,
+        (n("y") + n("h") / 2.0) as f32,
+    );
+    let open = ctx.until("the Background menu opens", 4_000, &mut || {
+        select_menu(app)["open"] == json!(true)
+    });
+    ctx.ok(there && open, "a click opens the Background menu");
+    let menu = select_menu(app);
+    let options = menu["options"].as_array().cloned().unwrap_or_default();
+    let pick = options.iter().position(|o| o["id"] == menu["value"]);
+    let last = options.len().saturating_sub(1);
+    let on = |app: &mut App, i: usize| {
+        wait_quiet(1_000, &mut || select_menu(app)["highlight"] == json!(i))
+    };
+    let opens = pick.is_some_and(|i| on(app, i));
+    ctx.ok(
+        opens,
+        format!("it opens with its pick highlighted ({pick:?})"),
+    );
+    for (key, at) in [("End", last), ("Home", 0), ("ArrowDown", 1)] {
+        let _ = app.session.key(key);
+        let moved = on(app, at);
+        let now = select_menu(app)["highlight"].clone();
+        ctx.ok(moved, format!("{key} moves the highlight to {at} ({now})"));
+    }
+    let _ = app.session.key("Escape");
+    let shut = wait_quiet(2_000, &mut || select_menu(app)["open"] != json!(true));
+    ctx.ok(shut, "Escape closes the menu");
 }
 
 /// verticalStart (Flare's own, owner 2026-10-22: "there was a startup bug where it was on vertical
@@ -221,6 +263,57 @@ pub fn vertical_start(ctx: &mut Ctx) -> Result<(), String> {
     fresh_profile_starts_vertical(ctx)
 }
 
+/// The quick view's popover has the keys over a real shell (rule 1825): what is typed at the prompt stays there while
+/// the popover takes a letter and the Escape that closes it, and the next letter is the shell's.
+fn popover_keys(ctx: &mut Ctx, app: &mut App) {
+    let tab = probe(app, "app.state", Value::Null)["tabs"][0]["id"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let shell = Shell::PowerShell;
+    let prompt = wait_for_prompt(app, &tab, shell, prompt_timeout(shell));
+    ctx.ok(prompt, "keys: the shell shows its prompt");
+    let ends = |app: &mut App, want: &str| {
+        wait_quiet(5_000, &mut || {
+            rows_text(app, &tab).trim_end().ends_with(want)
+        })
+    };
+    let _ = app.session.type_text("abc");
+    ctx.ok(ends(app, "> abc"), "keys: a word is typed at the prompt");
+    // The card is the space just above New tab.
+    let foot = probe(app, "sidebar.state", Value::Null)["new_tab"].clone();
+    let n = |k: &str| foot[k].as_f64().unwrap_or(0.0);
+    let _ = app
+        .session
+        .click((n("x") + n("w") / 2.0) as f32, (n("y") - 24.0) as f32);
+    let hold = |ctx: &mut Ctx| {
+        for _ in 0..10 {
+            ctx.settle(50);
+        }
+    };
+    hold(ctx);
+    let _ = app.session.type_text("x");
+    hold(ctx);
+    ctx.ok(
+        ends(app, "> abc"),
+        "keys: with the popover open a letter is not the shell's",
+    );
+    let _ = app.session.key("Escape");
+    hold(ctx);
+    ctx.ok(
+        ends(app, "> abc"),
+        "keys: Escape leaves the typed word alone",
+    );
+    let _ = app.session.type_text("y");
+    let back = ends(app, "> abcy");
+    let last = rows_text(app, &tab);
+    let last = last.trim_end().lines().last().unwrap_or("").to_string();
+    ctx.ok(
+        back,
+        format!("keys: Escape closed the popover, so the next letter is the shell's ({last:?})"),
+    );
+}
+
 /// The second half of verticalStart (Max, 2026-11-11: vertical tabs by default): a profile with no
 /// settings at all opens with the tabs down the side, the sidebar open at 220 px, and stores nothing
 /// for the layout until somebody chooses.
@@ -256,6 +349,7 @@ fn fresh_profile_starts_vertical(ctx: &mut Ctx) -> Result<(), String> {
         (width - 220.0).abs() < 1.0,
         format!("fresh: the sidebar is 220 px wide ({width})"),
     );
+    popover_keys(ctx, &mut app);
     let on_row = goto_row(ctx, &mut app, "tab-layout");
     let value = probe(&mut app, "settings.row", json!({ "id": "tab-layout" }))["value"]
         .as_str()

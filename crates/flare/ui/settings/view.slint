@@ -955,7 +955,8 @@ export component SettingsPreview inherits Window {
         height: parent.height;
         open: SettingsBridge.machine-add-open;
         look: SettingsBridge.machine-add;
-        menu-open: SettingsBridge.select-open;
+        // Only while the dialog shows: its hidden menu would take the focus from the page's (rule 1825).
+        menu-open: SettingsBridge.select-open && SettingsBridge.machine-add-open;
         menu-options: SettingsBridge.select-options;
         menu-value: SettingsBridge.select-value;
         menu-x: SettingsBridge.select-x;
