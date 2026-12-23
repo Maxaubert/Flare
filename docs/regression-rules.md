@@ -9803,16 +9803,20 @@ and is tried again. What must not be forgotten:
     - The CPU adapter (WARP) draws on threads of this process, and they do not stop when its device is removed, but every
       fence of a removed device says "done". wgpu then frees what the last frame uses as soon as the queue goes or is
       polled, and the process dies with an access violation (0xc0000005; CI run 51321203081, 2026-12-23). So a lost device of that
-      adapter is kept for good with its queue (`keep_if_cpu`), and so is a device panel's import on it. A fixed wait is not
-      enough: 500 ms was too short for a heavy frame.
+      adapter is kept for good with its queue (`keep_if_cpu`), and so is a device panel's import on it with the region's
+      view (`Imported` owns a share of it). Windows 11 (build 26300, 2026-12-23) refuses to unmap a view while a heap is
+      open on it (`UnmapViewOfFile` fails with 87), but no document promises that. The file can still be deleted. A fixed
+      wait is not enough: 500 ms was too short for a heavy frame. On a PC with only this adapter there is thus no new
+      device, so a test that needs one ends there.
     - The spare holds the CPU adapter's device. If that one is lost while Flare draws on it, only a real GPU ends the wait.
     - The new surface is asked for with alpha, as Slint makes the first one on Windows, for the main window too.
     - Slint has no public call for this. `renderer_of` casts, so `i-slint-core` and `i-slint-renderer-femtovg` stay at
       Slint's exact version, and the cast is read again at every Slint update.
     - femtovg wrote its viewport buffer with `create_buffer_init`, which panics in a frame that loses the device
       (`third_party/femtovg/FLARE-PATCH.md`, change 3).
-Held by `gpu_recovery::tests`, `a_lost_gpu_device_leaves_the_last_frame_to_be_drawn_on_the_next_one` and
-`no_ring_is_made_on_a_device_the_renderer_let_go` (`device_region.rs`),
+Held by `gpu_recovery::tests`, `a_lost_gpu_device_leaves_the_last_frame_to_be_drawn_on_the_next_one`,
+`a_region_stays_mapped_for_a_lost_device_of_the_cpu_adapter` and `no_ring_is_made_on_a_device_the_renderer_let_go`
+(`device_region.rs`),
 `crates/flare-render/tests/femtovg_device_loss.rs` and the e2e scenarios `gpuLoss`, `gpuLossWidget` and `gpuLossDevice`,
 which remove the app's own device with `ID3D12Device5::RemoveDevice` (they ended with 0xC0000409 before the fix).
 `gpuLossDevice` also loses it under a minimised window with a device panel whose picture is a texture (167 references

@@ -529,12 +529,15 @@ struct Imported {
     /// Held only so it outlives the buffer placed on it (it goes last, after the wait).
     #[cfg(windows)]
     _heap: windows::Win32::Graphics::Direct3D12::ID3D12Heap,
+    /// The view the heap is opened on. After the heap, so the heap goes first; kept with it when it is kept.
+    #[cfg(windows)]
+    map: Arc<memmap2::MmapMut>,
 }
 
 impl Drop for Imported {
     fn drop(&mut self) {
         // A lost device of the CPU adapter says it is idle while its threads still copy (rule 1824). The poll below would
-        // free what they read, so the import stays for good.
+        // free what they read, so the import stays for good, and the region's view with it.
         #[cfg(windows)]
         if crate::gpu_recovery::lost_on_cpu(&self.device) {
             std::mem::forget((
@@ -542,6 +545,7 @@ impl Drop for Imported {
                 self.device.clone(),
                 self.queue.clone(),
                 self._heap.clone(),
+                Arc::clone(&self.map),
             ));
             return;
         }
@@ -556,11 +560,11 @@ impl Drop for Imported {
 /// A mapped region and, once tried, its import on one wgpu device.
 ///
 /// `import` is declared before `map`, so a dropped `Mapped` lets go of the import (and waits for the GPU) before it
-/// unmaps the view.
+/// unmaps the view. An import that is kept for good (a lost device of the CPU adapter) keeps the view too.
 struct Mapped {
     path: PathBuf,
     import: Option<Imported>,
-    map: memmap2::MmapMut,
+    map: Arc<memmap2::MmapMut>,
     /// The wgpu device generation the import (or its refusal) belongs to.
     gpu: u64,
     refused: bool,
@@ -689,7 +693,7 @@ impl Worker {
                         f.target.clone(),
                         Mapped {
                             path: f.path.clone(),
-                            map,
+                            map: Arc::new(map),
                             import: None,
                             gpu,
                             refused: false,
@@ -833,7 +837,7 @@ impl Worker {
             let tried = if no_import {
                 Err("the zero-copy import is turned off (test)".to_string())
             } else {
-                import(gpu, m.map.as_mut_ptr(), m.map.len() as u64)
+                import(gpu, &m.map)
             };
             match tried {
                 Ok(i) => m.import = Some(i),
@@ -1069,7 +1073,8 @@ fn cpu_copy(shared: &Mutex<Shared>, m: &mut Mapped, f: &RegionFrame) {
 
 /// The zero-copy import (Windows, D3D12): a heap opened on the mapped view, and a buffer placed on it.
 #[cfg(windows)]
-fn import(gpu: &Gpu, base: *mut u8, size: u64) -> Result<Imported, String> {
+fn import(gpu: &Gpu, map: &Arc<memmap2::MmapMut>) -> Result<Imported, String> {
+    let (base, size) = (map.as_ptr().cast_mut(), map.len() as u64);
     let device = &gpu.device;
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -1092,7 +1097,7 @@ fn import(gpu: &Gpu, base: *mut u8, size: u64) -> Result<Imported, String> {
             .map_err(|e| format!("no ID3D12Device3: {e}"))?;
         drop(hal);
         // SAFETY: `base` is the start of a live read-write file view of `size` bytes (64 KiB aligned, rule 1363's
-        // region), which outlives the heap: the frame thread drops the heap before the view.
+        // region), which outlives the heap: `Imported` holds both and drops the heap first, or keeps both for good.
         let heap: ID3D12Heap =
             unsafe { dev3.OpenExistingHeapFromAddress(base.cast_const().cast()) }
                 .map_err(|e| format!("OpenExistingHeapFromAddress: {e}"))?;
@@ -1151,12 +1156,14 @@ fn import(gpu: &Gpu, base: *mut u8, size: u64) -> Result<Imported, String> {
         device: gpu.device.clone(),
         queue: gpu.queue.clone(),
         _heap: heap,
+        map: Arc::clone(map),
     })
 }
 
 /// The zero-copy import (macOS, Metal): a no-copy buffer on the mapping (unified memory).
 #[cfg(target_os = "macos")]
-fn import(gpu: &Gpu, base: *mut u8, size: u64) -> Result<Imported, String> {
+fn import(gpu: &Gpu, map: &Arc<memmap2::MmapMut>) -> Result<Imported, String> {
+    let (base, size) = (map.as_ptr().cast_mut(), map.len() as u64);
     let device = &gpu.device;
     use objc2_metal::{MTLDevice, MTLResourceOptions};
     let ptr =
@@ -1202,7 +1209,7 @@ fn import(gpu: &Gpu, base: *mut u8, size: u64) -> Result<Imported, String> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn import(_gpu: &Gpu, _base: *mut u8, _size: u64) -> Result<Imported, String> {
+fn import(_gpu: &Gpu, _map: &Arc<memmap2::MmapMut>) -> Result<Imported, String> {
     Err("no zero-copy import on this system".into())
 }
 
@@ -1414,6 +1421,7 @@ mod tests {
 
     /// Rule 1824: the GPU device goes while a still device is on show. The frame thread lives through it (its import waits
     /// for a dead device), and the last frame is drawn again on the new device, though no new record comes.
+    /// On a PC with only the CPU adapter the lost device is kept, so there is no next one and the test ends there.
     #[cfg(windows)]
     #[test]
     fn a_lost_gpu_device_leaves_the_last_frame_to_be_drawn_on_the_next_one() {
@@ -1440,10 +1448,15 @@ mod tests {
         // As the recovery does it: everything lets go of the lost device, the frame thread too, or Windows gives no new
         // one on the same adapter.
         let luid = crate::gpu_recovery::luid_for_test(&a.device);
+        let kept_for_good = crate::gpu_recovery::lost_on_cpu(&a.device);
         f.detach_gpu();
         f.sync();
         kept.borrow_mut().clear();
         drop(a);
+        if kept_for_good {
+            eprintln!("only the CPU adapter: its lost device is kept, so there is no next one");
+            return;
+        }
         let b = crate::backend::build_prepared_on(plan, false).expect("a new device");
         assert_eq!(
             crate::gpu_recovery::luid_for_test(&b.device),
@@ -1470,6 +1483,71 @@ mod tests {
         f.attach_gpu(&b.device, &b.queue);
         f.sync();
         assert!(f.frame_image(48).is_none());
+    }
+
+    /// Is a file mapped at `at`?
+    #[cfg(windows)]
+    fn file_mapped_at(at: *const u8) -> bool {
+        use windows_sys::Win32::System::Memory::{
+            MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery,
+        };
+        // SAFETY: a plain-data struct, all zeroes is a valid value.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<MEMORY_BASIC_INFORMATION>();
+        // SAFETY: VirtualQuery reads nothing at `at`, it only writes into `info`.
+        let got = unsafe { VirtualQuery(at.cast(), &mut info, size) };
+        got != 0 && info.Type == MEM_MAPPED
+    }
+
+    /// Rule 1824: the CPU adapter still copies from a region after its device was removed. The region's memory stays then,
+    /// with the import on it: when the panel closes at once, and when the device changes first. A healthy device's region
+    /// goes at once. (Windows itself refuses to unmap a view while a heap is open on it, so this fails when the import
+    /// goes, not when only the view's owner does.)
+    #[cfg(windows)]
+    #[test]
+    fn a_region_stays_mapped_for_a_lost_device_of_the_cpu_adapter() {
+        let plan = crate::backend::AlphaPlan::NONE;
+        let Ok(a) = crate::backend::build_prepared_on(plan, true) else {
+            eprintln!("skipping: no CPU adapter");
+            return;
+        };
+        a.device.on_uncaptured_error(Arc::new(|_| {}));
+        let mut w = Worker::new(Arc::default(), None);
+        lock(&w.shared).gpu = Some(Gpu {
+            device: a.device.clone(),
+            queue: a.queue.clone(),
+            generation: 1,
+        });
+        let regions: Vec<(Target, TestRegion)> = ["Healthy", "Closed", "Changed"]
+            .into_iter()
+            .map(|name| (Target::emu(name).unwrap(), TestRegion::new(270, 600)))
+            .collect();
+        let mut bases = Vec::new();
+        for (t, r) in &regions {
+            let mut f = r.frame(1);
+            f.target = t.clone();
+            w.frame(&f);
+            let m = &w.regions[t];
+            if m.import.is_none() {
+                eprintln!("skipping: the CPU adapter refused the import");
+                return;
+            }
+            assert!(file_mapped_at(m.map.as_ptr()));
+            bases.push(m.map.as_ptr());
+        }
+        w.release(&regions[0].0);
+        assert!(!file_mapped_at(bases[0]), "a healthy device's region goes");
+
+        crate::gpu_recovery::remove_for_test(&a.device);
+        w.release(&regions[1].0);
+        assert!(file_mapped_at(bases[1]), "the panel was closed");
+        lock(&w.shared).gpu = None;
+        w.gpu_changed();
+        w.release(&regions[2].0);
+        assert!(
+            file_mapped_at(bases[2]),
+            "the device changed, then the panel was closed"
+        );
     }
 
     /// Rule 1824: the renderer let go of its device between the frame thread's look at it and its ring. No ring is made on
