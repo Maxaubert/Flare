@@ -19,8 +19,8 @@ import tempfile
 import threading
 import time
 
-import pyte
-from winpty import PtyProcess
+# pyte and the pty are loaded by Term only: drive.py uses sandbox() and the stub with Flare's own pty, on Windows and
+# macOS alike, with no package at all (macOS port 2026-12-23).
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAKE_KEY = "sk-ant-api03-PROBE-FAKE-KEY-0000000000000000000000000000000000000000000000000000-FAKEAA"
@@ -54,6 +54,9 @@ def claude_exe():
 
 class Term:
     def __init__(self, argv, env, cwd, cols, rows):
+        import pyte
+        from winpty import PtyProcess
+
         self.screen = pyte.Screen(cols, rows)
         self.stream = pyte.Stream(self.screen)
         self.lock = threading.Lock()
@@ -148,7 +151,10 @@ def max_like_settings(home):
 
 def flare_plugin_copy(home):
     """A copy of the installed Flare build's claude-plugin, rendered the way Flare installs it (hook commands to the
-    absolute System32 cmd.exe), with no MCP server and no flare-mcp hook: outside a Flare tab they do nothing."""
+    absolute System32 cmd.exe), with no MCP server and no flare-mcp hook: outside a Flare tab they do nothing.
+    Windows only: the Mac plugin is rendered another way."""
+    if os.name != "nt":
+        sys.exit("--like-max copies the Windows install's plugin; it is not ported to macOS")
     src = os.path.join(os.environ["LOCALAPPDATA"], "StableFlare", "current", "claude-plugin")
     dest = os.path.join(home, "flare-plugin")
     shutil.copytree(src, dest)
@@ -190,7 +196,8 @@ def claude_args(like_max, mode, home):
 def sandbox(port, like_max=False):
     """A throwaway home with a config dir that knows the fake key, onboarding done, the work folder trusted. With
     `like_max`, the settings are the person's own (max_like_settings), fullscreen."""
-    home = tempfile.mkdtemp(prefix="qprobe-home-")
+    # The real path: macOS's temp folder is a link (/var -> /private/var), and claude trusts a folder by its real path.
+    home = os.path.realpath(tempfile.mkdtemp(prefix="qprobe-home-"))
     cfg = os.path.join(home, ".claude")
     work = os.path.join(home, "work")
     os.makedirs(cfg)
