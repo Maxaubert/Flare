@@ -234,14 +234,33 @@ pub fn drop_engines() {}
 /// cookies and the profiles on disk are written then). For the quit with no host left (the last panel closed and
 /// the window let its host go); [`WebBackend::close_all`] ends it too. Nothing opens again afterwards.
 pub fn end_engine() {
+    let at = Instant::now();
+    if shut_engine() {
+        ENDED_MS.with(|c| c.set(Some(millis(at.elapsed()))));
+    }
+}
+
+thread_local! {
+    /// How long the engine's shutdown took, until the window takes it (rule 1964).
+    static ENDED_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long the process's engine took to shut down, once, after [`end_engine`] shut it (by the host's `close_all` or
+/// with no host left): the window writes it into the diagnostics log itself, as Flare quits (rule 1964).
+pub fn take_engine_end() -> Option<u64> {
+    ENDED_MS.with(std::cell::Cell::take)
+}
+
+/// Shuts the process's engine down; true when it was up and is shut now.
+fn shut_engine() -> bool {
     let Some(taken) = CEF
         .try_with(|c| std::mem::replace(&mut *c.borrow_mut(), ProcessCef::Ended))
         .ok()
     else {
-        return;
+        return false;
     };
     let ProcessCef::Up(cef) = taken else {
-        return;
+        return false;
     };
     let Ok(Cef {
         engine,
@@ -252,7 +271,7 @@ pub fn end_engine() {
         log::warn!(
             "the web engine is still in use at the end: left running until the process ends"
         );
-        return;
+        return false;
     };
     let closing = closing.into_inner();
     // CEF closes a browser asynchronously: its last turns, then the engine goes.
@@ -267,6 +286,7 @@ pub fn end_engine() {
     drop(scheduler);
     engine.shutdown();
     ENGINE_SHUTDOWNS.fetch_add(1, Ordering::SeqCst);
+    true
 }
 
 enum EngineState {
@@ -2104,14 +2124,8 @@ impl WebBackend for WebHost {
             cef.closing.borrow_mut().append(&mut self.closing);
             self.contexts.clear();
             drop(cef);
-            let at = Instant::now();
+            // Its shutdown time is the window's to log (`take_engine_end`): a note sent now is never handled.
             end_engine();
-            // How long the shutdown took (rule 1790): the last word of the host.
-            self.note(WebNote::engine(
-                "ended",
-                ENGINE_WORD,
-                Some(millis(at.elapsed())),
-            ));
         }
         lock(&self.inbox).clear();
     }

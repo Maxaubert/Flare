@@ -9803,7 +9803,9 @@ when the page's call ends before CEF asks). Not covered: a pop-up's own print (p
 1964. **macOS: the diagnostics log says what CEF did (rule 1790).** `web-engine` lines: `create` and `ready` (with its ms)
 of the process's engine (site `engine`) and of each profile (site its kind's word, `walls::Kind::word`: `web`, `app`,
 `app-net`, `plugin`, `plugin-net`), `drop` of a mini-app's profile let go, and `ended` with the shutdown's ms at
-`close_all`. `web-load-failed` carries `http`: `on_load_end`'s status, or for a failed load the main frame's last response
+`close_all`. `ended` is written by `WebCtl::close_all` itself, straight through the gate, from the time `end_engine` keeps
+(`take_engine_end`), also with no host left: a note sent through the host's sink is a message handled after the quit's
+last line, so it never reached the log. Held by `close_all_writes_the_engines_end_into_the_log_at_once` (`web_ctl.rs`). `web-load-failed` carries `http`: `on_load_end`'s status, or for a failed load the main frame's last response
 status (`on_resource_response`, reset as each navigation begins), 0 with no answer. `web-process` for a page's end carries
 `described` from CEF's `error_string`, cut by `WebNote::described`. Held by `panel.diagnostics` (a 500 with no page) and
 `every_kind_of_view_has_the_browser_windows_gives_it` (`walls.rs`, the words). The helpers' ends were noted already (rule
