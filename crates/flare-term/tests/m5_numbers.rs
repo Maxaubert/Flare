@@ -272,3 +272,77 @@ fn perf_find_count() {
     });
     println!("perf find_next miss over {total} rows: {miss:.2} ms");
 }
+
+/// Perf 2026-12-23: what the agent glue reads per drained batch of a Claude tab (claude_glue.rs):
+/// the screen rows, the screen tail, the typed tail and the prompt screen, on 200x50 with 10,000 lines
+/// of history; and the screen tail when the bottom of the screen is blank (after a clear).
+#[test]
+#[ignore = "benchmark: run with --release -- --ignored --nocapture"]
+fn perf_agent_readers() {
+    let mut emu = Emulator::new(200, 50);
+    let mut s = String::new();
+    for i in 0..10_000 {
+        s.push_str(&prose_line(i));
+        s.push_str("\r\n");
+    }
+    s.push_str("\u{256d}\u{2500}\u{2500} claude \u{2500}\u{2500}\u{256e}\r\n\u{2502} > \x1b[2mType a message\x1b[0m \u{2502}\r\n\u{2570}\u{2500}\u{2500}\u{2500}\u{2500}\u{256f}\r\n  ? for shortcuts");
+    let _ = emu.feed(s.as_bytes());
+    let batch = timed(7, 200, || {
+        std::hint::black_box(emu.screen_rows());
+        std::hint::black_box(emu.text_tail(8));
+        std::hint::black_box(emu.typed_tail(16));
+        std::hint::black_box(emu.prompt_screen());
+    });
+    println!("perf agent readers per batch (200x50, 10k history): {batch:.4} ms");
+    // A clear leaves the whole screen blank: the tail search walks up through the history.
+    let _ = emu.feed(b"\x1b[H\x1b[2J");
+    let blank = timed(7, 20, || {
+        std::hint::black_box(emu.text_tail(8));
+        std::hint::black_box(emu.typed_tail(16));
+    });
+    println!("perf agent tails with a blank screen: {blank:.4} ms");
+}
+
+/// Perf 2026-12-23: the output path's own scanners and the parser, per 32 MB fed in 64 KiB slices (as
+/// `handle.rs` feeds them): plain log lines and coloured compiler-style lines.
+#[test]
+#[ignore = "benchmark: run with --release -- --ignored --nocapture"]
+fn perf_output_path() {
+    use flare_term::batcher::{BATCH_MAX_BYTES, BATCH_WINDOW, OutputBatcher};
+    let plain: String = (0..2000)
+        .map(|i| format!("{}\r\n", prose_line(i)))
+        .collect();
+    let colour: String = (0..2000)
+        .map(|i| {
+            format!(
+                "\x1b[1m\x1b[32m   Compiling\x1b[0m crate-{i} v0.1.0 \x1b[33mwarning\x1b[0m: unused `x` at src/lib.rs:{i}\x1b[K\r\n"
+            )
+        })
+        .collect();
+    let total = 32 * 1024 * 1024;
+    for (name, text) in [("plain", &plain), ("coloured", &colour)] {
+        let mut stream = Vec::new();
+        while stream.len() < total {
+            stream.extend_from_slice(text.as_bytes());
+        }
+        stream.truncate(total);
+        let batch = timed(5, 1, || {
+            let mut b = OutputBatcher::new(BATCH_WINDOW, BATCH_MAX_BYTES);
+            let now = Instant::now();
+            for slice in stream.chunks(64 * 1024) {
+                b.push(slice, now);
+                std::hint::black_box(b.flush());
+            }
+        });
+        let mut emu = Emulator::new(120, 40);
+        let feed = timed(5, 1, || {
+            for slice in stream.chunks(64 * 1024) {
+                let _ = emu.feed(slice);
+            }
+        });
+        println!(
+            "perf output path {name} 32 MB: batcher push {batch:.2} ms, Emulator::feed {feed:.2} ms ({:.0} MB/s)",
+            32.0 / (feed / 1000.0)
+        );
+    }
+}
