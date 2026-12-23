@@ -107,6 +107,8 @@ pub struct FakeKeychain {
     pub items: std::sync::Mutex<Vec<(String, u64, String)>>,
     pub deleted: std::sync::Mutex<Vec<String>>,
     pub secret_reads: std::sync::Mutex<Vec<String>>,
+    /// Every delete fails, as a locked or unreachable keychain would.
+    pub fail_delete: bool,
 }
 
 #[cfg(test)]
@@ -146,6 +148,9 @@ impl Keychain for FakeKeychain {
     }
     fn delete(&self, service: &str) -> Result<usize, String> {
         self.deleted.lock().unwrap().push(service.to_string());
+        if self.fail_delete {
+            return Err("the keychain could not be reached".into());
+        }
         let mut items = self.items.lock().unwrap();
         let before = items.len();
         items.retain(|(s, _, _)| s != service);

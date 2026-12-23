@@ -89,6 +89,7 @@ impl Keychain for MacKeychain {
                 c => return Err(format!("security delete ended with {c:?}")),
             }
         }
-        Ok(gone)
+        // Still items left after DELETE_MAX deletes: say so, so the account is not taken away with a login behind.
+        Err(format!("{gone} items deleted and more are left"))
     }
 }

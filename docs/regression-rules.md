@@ -9787,9 +9787,11 @@ Held by `the_quick_view_reads_the_active_accounts_own_item` (`usage_api.rs`, a f
 1923. **Removing an extra Claude account on macOS deletes its keychain item, and never the default account's.** Before
 its folder goes, `/usr/bin/security delete-generic-password -s <its service>` runs until the item is gone (at most 8
 items); only the service name is in the command line and the output is dropped unread. Only a suffixed service
-("Claude Code-credentials-" and 8 hex digits) is ever deleted; the default account's is refused in code. A failure is
-logged (no secret is in it) and the folder still goes. Held by `the_default_item_is_never_deleted`
-(`claude_keychain.rs`) and `removing_a_claude_account_forgets_its_keychain_login_only` (`accounts.rs`). Not checked:
+("Claude Code-credentials-" and 8 hex digits) is ever deleted; the default account's is refused in code. A failure, or
+items still left after 8 deletes, is logged (no secret is in it) and stops the removal: the folder stays, so no
+working login outlives a removed account. Held by `the_default_item_is_never_deleted` (`claude_keychain.rs`),
+`removing_a_claude_account_forgets_its_keychain_login_only` and
+`a_keychain_login_that_cannot_be_deleted_keeps_the_account` (`accounts.rs`). Not checked:
 the delete on a real item.
 
 1924. **On macOS the quick view sees a renewed login by its keychain item's mark.** After a 401 or an expired token the

@@ -326,15 +326,22 @@ pub fn claude_login(
 
 /// Deletes a removed Claude account's keychain item (macOS, rule 1923): the one named after its folder `acct`, never
 /// the default account's. A failure is logged (no secret is in it) and the folder still goes.
-pub fn forget_claude_login(kc: &dyn crate::claude_keychain::Keychain, acct: &Path) {
+pub fn forget_claude_login(
+    kc: &dyn crate::claude_keychain::Keychain,
+    acct: &Path,
+) -> Result<usize, String> {
     let service = crate::claude_keychain::service_for(Some(acct.as_os_str()));
     match crate::claude_keychain::delete_extra(kc, &service) {
         Ok(n) => {
-            log::info!("accounts: a removed Claude account's keychain login deleted ({n} item(s))")
+            log::info!("accounts: a removed Claude account's keychain login deleted ({n} item(s))");
+            Ok(n)
         }
-        Err(e) => log::warn!(
-            "accounts: a removed Claude account's keychain login could not be deleted: {e}"
-        ),
+        Err(e) => {
+            log::warn!(
+                "accounts: a removed Claude account's keychain login could not be deleted: {e}"
+            );
+            Err(e)
+        }
     }
 }
 
@@ -1831,7 +1838,10 @@ impl AccountsIo for RealIo {
                     keep_unshared(&main, &acct)?;
                 }
                 if ai == "claude" && crate::claude_keychain::USED {
-                    forget_claude_login(crate::claude_keychain::system(), &acct);
+                    // A login that could not be deleted keeps the account (rule 1923): the folder stays, so the
+                    // removal is tried again instead of leaving a working token behind.
+                    forget_claude_login(crate::claude_keychain::system(), &acct)
+                        .map_err(std::io::Error::other)?;
                 }
                 remove_account(ai, &acct)
             }
@@ -3711,12 +3721,27 @@ mod keychain_tests {
         let acct = account_dir(t.path(), "claude", "3fa9c2d1").unwrap();
         let mine = claude_service(t.path(), "3fa9c2d1", None);
         let kc = FakeKeychain::with(&[(SERVICE, 1, "{}"), (mine.as_str(), 2, "{}")]);
-        forget_claude_login(&kc, &acct);
+        assert_eq!(forget_claude_login(&kc, &acct), Ok(1));
         assert_eq!(
             kc.deleted.lock().unwrap().as_slice(),
             std::slice::from_ref(&mine)
         );
         assert!(crate::claude_keychain::present(&kc, SERVICE));
         assert!(!crate::claude_keychain::present(&kc, &mine));
+    }
+
+    /// Rule 1923: a keychain login that cannot be deleted is an error, so the account and its folder stay.
+    #[test]
+    fn a_keychain_login_that_cannot_be_deleted_keeps_the_account() {
+        use crate::claude_keychain::FakeKeychain;
+        let t = tempfile::tempdir().unwrap();
+        let acct = account_dir(t.path(), "claude", "3fa9c2d1").unwrap();
+        let mine = claude_service(t.path(), "3fa9c2d1", None);
+        let kc = FakeKeychain {
+            fail_delete: true,
+            ..FakeKeychain::with(&[(mine.as_str(), 2, "{}")])
+        };
+        assert!(forget_claude_login(&kc, &acct).is_err());
+        assert!(crate::claude_keychain::present(&kc, &mine));
     }
 }
