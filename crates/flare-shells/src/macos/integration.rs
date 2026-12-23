@@ -80,7 +80,11 @@ pub fn install(dir: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             mk(parent)?;
         }
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        // A name of its own per write (process and a counter), so two installs at once never share a temp file
+        // and one's rename never takes the other's away (audit 2026-12-23).
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("tmp-{}-{n}", std::process::id()));
         {
             let mut f = std::fs::File::create(&tmp)?; // sync-ok: detect worker
             f.write_all(text.as_bytes())?;
