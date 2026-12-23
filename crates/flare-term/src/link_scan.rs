@@ -8,7 +8,7 @@
 use crate::cells::{
     BufferLike, LineExtent, LogicalLine, QuickKey, SCAN_WINDOW_ROWS, line_extent, logical_line_of,
 };
-use crate::file_marks::find_marks;
+use crate::file_marks::{MarkRows, find_marks_with};
 use crate::links::find_links_in;
 use crate::osc8::is_web_link;
 use crate::path_grammar::is_relative;
@@ -87,6 +87,8 @@ pub struct LinkScanner {
     /// A repaint was asked; the cache is dropped once, at the next scan (the frame).
     repaint_pending: bool,
     repaints: usize,
+    /// The rows the file-mark reader read last scan.
+    mark_rows: MarkRows,
 }
 
 impl Default for LinkScanner {
@@ -103,6 +105,7 @@ impl LinkScanner {
             scanned: 0,
             repaint_pending: false,
             repaints: 0,
+            mark_rows: MarkRows::default(),
         }
     }
 
@@ -145,6 +148,7 @@ impl LinkScanner {
         }
         if std::mem::take(&mut self.repaint_pending) {
             self.cache.clear();
+            self.mark_rows = MarkRows::default();
             self.repaints += 1;
         }
         let last = last.min(b.len() - 1);
@@ -244,7 +248,7 @@ impl LinkScanner {
             };
         }
         self.cache = next;
-        let files = file_links(b, cols, first, last, ctx.cwd);
+        let files = file_links(b, cols, first, last, ctx.cwd, &mut self.mark_rows);
         if !files.is_empty() {
             // The session marked these on purpose: a web address or a label under one gives way.
             out.retain(|m| !files.iter().any(|f| overlaps(m, f)));
@@ -265,8 +269,9 @@ fn file_links(
     first: usize,
     last: usize,
     cwd: Option<&str>,
+    keep: &mut MarkRows,
 ) -> Vec<LinkMark> {
-    find_marks(b, cols, first, last)
+    find_marks_with(b, cols, first, last, keep)
         .into_iter()
         .filter(|m| cwd.is_some() || !is_relative(&m.text))
         .map(|m| LinkMark {

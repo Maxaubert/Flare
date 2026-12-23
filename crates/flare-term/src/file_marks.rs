@@ -13,7 +13,7 @@
 use crate::cells::{BufferLike, ScratchCell};
 use crate::link_scan::Piece;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The start mark.
 pub const MARK_OPEN: char = '\u{27E6}';
@@ -90,21 +90,40 @@ impl MCell {
     }
 }
 
+/// Rows read on one scan, by their `content_key`, so the next scan reads only the rows that changed
+/// (perf 2026-12-23). Keep one per buffer and pass it to every `find_marks_with`.
+#[derive(Default)]
+pub struct MarkRows {
+    last: HashMap<u64, Arc<Vec<MCell>>>,
+    next: HashMap<u64, Arc<Vec<MCell>>>,
+}
+
 /// The rows a scan reads, each read once.
 struct Rows<'a> {
     b: &'a dyn BufferLike,
     cols: usize,
-    got: HashMap<usize, Option<Rc<Vec<MCell>>>>,
+    got: HashMap<usize, Option<Arc<Vec<MCell>>>>,
     scratch: ScratchCell,
+    keep: &'a mut MarkRows,
 }
 
 impl Rows<'_> {
-    fn cells(&mut self, y: usize) -> Option<Rc<Vec<MCell>>> {
+    fn cells(&mut self, y: usize) -> Option<Arc<Vec<MCell>>> {
         if !self.got.contains_key(&y) {
             let cols = self.cols;
             let scratch = &mut self.scratch;
+            let keep = &mut *self.keep;
             let row = self.b.line(y).map(|line| {
-                Rc::new(
+                let key = line.content_key(cols);
+                if let Some(row) = key.and_then(|k| keep.last.get(&k).or_else(|| keep.next.get(&k)))
+                {
+                    let row = Arc::clone(row);
+                    if let Some(k) = key {
+                        keep.next.insert(k, Arc::clone(&row));
+                    }
+                    return row;
+                }
+                let row = Arc::new(
                     (0..cols)
                         .map(|x| {
                             scratch.reset();
@@ -112,7 +131,11 @@ impl Rows<'_> {
                             MCell::of(scratch)
                         })
                         .collect::<Vec<_>>(),
-                )
+                );
+                if let Some(k) = key {
+                    keep.next.insert(k, Arc::clone(&row));
+                }
+                row
             });
             self.got.insert(y, row);
         }
@@ -164,6 +187,29 @@ enum Read {
 
 /// Every span that starts at most `MARK_ROWS - 1` rows above `first` and covers a row of `first..=last`, in order.
 pub fn find_marks(b: &dyn BufferLike, cols: usize, first: usize, last: usize) -> Vec<FileMark> {
+    find_marks_with(b, cols, first, last, &mut MarkRows::default())
+}
+
+/// `find_marks`, reusing the rows `keep` holds from the last scan where they are unchanged.
+pub fn find_marks_with(
+    b: &dyn BufferLike,
+    cols: usize,
+    first: usize,
+    last: usize,
+    keep: &mut MarkRows,
+) -> Vec<FileMark> {
+    let out = find_marks_in(b, cols, first, last, keep);
+    keep.last = std::mem::take(&mut keep.next);
+    out
+}
+
+fn find_marks_in(
+    b: &dyn BufferLike,
+    cols: usize,
+    first: usize,
+    last: usize,
+    keep: &mut MarkRows,
+) -> Vec<FileMark> {
     let mut out = Vec::new();
     if cols == 0 || b.is_empty() {
         return out;
@@ -184,6 +230,7 @@ pub fn find_marks(b: &dyn BufferLike, cols: usize, first: usize, last: usize) ->
         cols,
         got: HashMap::new(),
         scratch: ScratchCell::default(),
+        keep,
     };
     let (mut y, mut x) = (lo, 0);
     while y <= last {

@@ -91,3 +91,21 @@ fn a_file_mark_follows_its_rows() {
         "{t:?}"
     );
 }
+
+#[test]
+fn a_file_mark_over_two_rows_follows_a_change_in_its_second_row() {
+    let mut emu = Emulator::new(20, 10);
+    let _ = emu.feed("\u{27E6}/w/aaaaaaaaaaaaaaaaa/b.rs\u{27E7}\r\n".as_bytes());
+    let t = targets(&mut emu);
+    assert!(
+        matches!(&t[..], [LinkTarget::Path { text, .. }] if text == "/w/aaaaaaaaaaaaaaaaa/b.rs"),
+        "{t:?}"
+    );
+    // Only the wrapped second row changes (its first cell held the last `a`).
+    let _ = emu.feed("\x1b[1A\r/c.rs\u{27E7}\x1b[K\r\n".as_bytes());
+    let t = targets(&mut emu);
+    assert!(
+        matches!(&t[..], [LinkTarget::Path { text, .. }] if text == "/w/aaaaaaaaaaaaaaaa/c.rs"),
+        "{t:?}"
+    );
+}
