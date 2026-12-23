@@ -408,16 +408,20 @@ fn restart_on_software(argv: &[String], args: &config::Args) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let args = software_args(argv, args);
+    let args = software_args(argv, args, gpu_recovery::raise_waits());
     appctl::staged_glue::spawn_exe()(&exe, &args, app_facts::home());
 }
 
-/// The arguments of [`restart_on_software`]. The last `--renderer` wins, and folders are not repeated: their tabs come back.
+/// The arguments of [`restart_on_software`]. The last `--renderer` wins, and folders are not repeated: their tabs come
+/// back. A hidden start that was asked forward meanwhile (`raised`) comes up on show.
 #[cfg(windows)]
-fn software_args(argv: &[String], args: &config::Args) -> Vec<String> {
+fn software_args(argv: &[String], args: &config::Args, raised: bool) -> Vec<String> {
     let mut out = flare_update::handoff::restart_args_keeping(args.user_data_dir.as_deref(), argv);
-    if args.start_hidden {
+    if args.start_hidden && !raised {
         out.push("--start-hidden".into());
+    }
+    if args.sample {
+        out.push("--sample".into());
     }
     out.extend(["--renderer".into(), "software".into()]);
     out.extend(["--after-pid".into(), std::process::id().to_string()]);
@@ -615,9 +619,21 @@ mod software_restart_tests {
             .map(String::from)
             .to_vec();
         let args = parse_args(&argv, None).unwrap();
-        let again = parse_args(&super::software_args(&argv, &args), Some("gpu")).unwrap();
+        let again = parse_args(&super::software_args(&argv, &args, false), Some("gpu")).unwrap();
         assert_eq!(again.renderer, RendererChoice::Software);
         assert!(again.e2e && again.start_hidden && again.positional.is_empty());
+        assert!(!again.sample);
         assert_eq!(again.after_pid, Some(std::process::id()));
+        let raised = parse_args(&super::software_args(&argv, &args, true), None).unwrap();
+        assert!(!raised.start_hidden, "somebody asked for the window");
+    }
+
+    #[test]
+    fn the_sample_window_stays_the_sample_window_in_software() {
+        let argv = vec!["--sample".to_string()];
+        let args = parse_args(&argv, None).unwrap();
+        let again = parse_args(&super::software_args(&argv, &args, false), None).unwrap();
+        assert!(again.sample);
+        assert_eq!(again.renderer, RendererChoice::Software);
     }
 }

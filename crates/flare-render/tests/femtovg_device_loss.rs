@@ -3,6 +3,11 @@
 //! Flare's patched copy (`third_party/femtovg`, change 3) writes the buffer by hand. Against the upstream crate this
 //! test panics. Windows only: Metal has no call to remove a device. Direct3D 12 shares one device per adapter in a
 //! process, so this needs a process of its own: one test in this file, and nextest.
+//!
+//! The device goes with no work under way. A removed device says every fence is done, so wgpu frees what the last frame
+//! uses, and Windows' CPU adapter (WARP) is still drawing with it on its own threads: an access violation when the queue
+//! goes. CI has no GPU and hit it. The app has its own guard for that (`keep_if_cpu` in `gpu_recovery.rs`).
+//! `FLARE_TEST_WARP=1` runs this on the CPU adapter of any PC. The steps on stderr say where a crash was.
 #![cfg(windows)]
 
 use std::sync::Arc;
@@ -51,7 +56,10 @@ fn a_device_lost_inside_a_frame_does_not_panic() {
         memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
         display: None,
     });
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()));
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        force_fallback_adapter: std::env::var_os("FLARE_TEST_WARP").is_some(),
+        ..Default::default()
+    }));
     let Ok(adapter) = adapter else {
         eprintln!("skipping: no adapter");
         return;
@@ -61,12 +69,22 @@ fn a_device_lost_inside_a_frame_does_not_panic() {
         eprintln!("skipping: no device");
         return;
     };
+    let info = adapter.get_info();
+    eprintln!(
+        "step: a device on {} ({:?}, driver {})",
+        info.name, info.device_type, info.driver
+    );
     // What the app's own handler does after a loss: nothing (gpu_recovery.rs).
     device.on_uncaptured_error(Arc::new(|_| {}));
     let t = target(&device);
     let mut canvas =
         Canvas::new(WGPURenderer::new(device.clone(), queue.clone())).expect("a canvas");
     frame(&mut canvas, &queue, &t, (W, H));
+    eprintln!("step: the first frame is submitted");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the first frame ends");
+    eprintln!("step: the first frame is done");
     {
         // SAFETY: only the raw device is used while the guard lives.
         let hal = unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }.expect("DX12");
@@ -74,6 +92,13 @@ fn a_device_lost_inside_a_frame_does_not_panic() {
         // SAFETY: a plain call on this test's own live device; it removes this device only.
         unsafe { d5.RemoveDevice() };
     }
+    eprintln!("step: the device is removed");
     frame(&mut canvas, &queue, &t, (W - 10, H - 10));
+    eprintln!("step: a frame in a new size on the lost device");
     frame(&mut canvas, &queue, &t, (W, H));
+    eprintln!("step: one more frame");
+    drop(canvas);
+    eprintln!("step: the canvas is gone");
+    drop((t, queue, device));
+    eprintln!("step: the device is let go");
 }

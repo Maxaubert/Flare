@@ -335,7 +335,10 @@ fn run(ctx: &mut Ctx, app: &mut App, pid: u32, hwnd: isize) -> Result<(), String
         g["cpu"] == true && g["recovering"] == false
     });
     ctx.ok(cpu, "it draws on the CPU adapter once more");
-    lose(app, false, 0, false)?;
+    // Inside a frame, with the frames before it maybe still being drawn: that adapter draws on the app's own threads.
+    prompt(app)?;
+    lose(app, true, 0, false)?;
+    print_band(app, [40, 160, 120])?;
     recovered(ctx, app, at + 1, "a loss of the CPU adapter is recovered")?;
     band(ctx, app, hwnd, [90, 60, 220], "and it draws again")?;
 

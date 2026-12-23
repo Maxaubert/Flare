@@ -9795,10 +9795,16 @@ and is tried again. What must not be forgotten:
     - A panic inside wgpu on the worker is a failed try (`caught`): a dead worker would leave the window still for good.
     - The first show waits for a device at most 10 s. Then Flare saves its tabs, ends, and starts again with
       `--renderer software` (crumb `gpu-no-start`). That holds for that run and for an install from inside it; the next
-      plain start tries the GPU again. Until then a second launch does not raise the window, and
-      the looks for the window's handle do not count (`look_for_handle`).
+      plain start tries the GPU again. A raise that comes before the first show (a second launch) is done after it
+      (`raise_when_shown`), and a software start after it is not hidden. Until the show the looks for the window's
+      handle do not count (`look_for_handle`).
     - While there is no adapter Slint asks for the held frame at the monitor's rate: a little CPU, and no public call to
       stop it.
+    - The CPU adapter (WARP) draws on threads of this process, and they do not stop when its device is removed, but every
+      fence of a removed device says "done". wgpu then frees what the last frame uses as soon as the queue goes or is
+      polled, and the process dies with an access violation (0xc0000005; CI run 51321203081, 2026-12-23). So a lost device of that
+      adapter is kept for good with its queue (`keep_if_cpu`), and so is a device panel's import on it. A fixed wait is not
+      enough: 500 ms was too short for a heavy frame.
     - The spare holds the CPU adapter's device. If that one is lost while Flare draws on it, only a real GPU ends the wait.
     - The new surface is asked for with alpha, as Slint makes the first one on Windows, for the main window too.
     - Slint has no public call for this. `renderer_of` casts, so `i-slint-core` and `i-slint-renderer-femtovg` stay at

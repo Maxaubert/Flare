@@ -533,6 +533,18 @@ struct Imported {
 
 impl Drop for Imported {
     fn drop(&mut self) {
+        // A lost device of the CPU adapter says it is idle while its threads still copy (rule 1824). The poll below would
+        // free what they read, so the import stays for good.
+        #[cfg(windows)]
+        if crate::gpu_recovery::lost_on_cpu(&self.device) {
+            std::mem::forget((
+                self.buffer.take(),
+                self.device.clone(),
+                self.queue.clone(),
+                self._heap.clone(),
+            ));
+            return;
+        }
         drop(self.buffer.take());
         self.queue.submit([]);
         // The frame thread may wait: the copies that read the region finish first (no UI thread here).

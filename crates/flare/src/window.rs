@@ -1357,12 +1357,7 @@ fn run_window_with(
             raise: {
                 let weak = app.as_weak();
                 let background_parked = background_parked.clone();
-                Rc::new(move || {
-                    // It still waits for its GPU device and has no picture: it comes up by itself (rule 1824).
-                    #[cfg(windows)]
-                    if crate::gpu_recovery::main_is_unshown() {
-                        return;
-                    }
+                let raise: Rc<dyn Fn()> = Rc::new(move || {
                     if let Some(app) = weak.upgrade() {
                         // A `--start-hidden` window comes off its parking spot at its first raise (rule 301).
                         if background_parked.replace(false) {
@@ -1370,7 +1365,17 @@ fn run_window_with(
                         }
                         raise_window(&app, e2e_on);
                     }
-                })
+                });
+                // It still waits for its GPU device and has no picture: the raise comes after its first show (rule 1824).
+                #[cfg(windows)]
+                let raise: Rc<dyn Fn()> = Rc::new(move || {
+                    if crate::gpu_recovery::main_is_unshown() {
+                        crate::gpu_recovery::raise_when_shown(raise.clone());
+                    } else {
+                        raise();
+                    }
+                });
+                raise
             },
             quit: Rc::new(|| {
                 if let Err(e) = slint::quit_event_loop() {

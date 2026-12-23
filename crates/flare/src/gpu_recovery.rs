@@ -61,6 +61,9 @@ const RELEASE_MAX: Duration = Duration::from_secs(3);
 const QUIET: Duration = Duration::from_secs(10);
 /// How long the first show may wait for a device before Flare starts again with the software renderer.
 const FIRST_SHOW_MAX: Duration = Duration::from_secs(10);
+/// How long after the first show a raise that waited for it is done: longer than one look for the window's handle, so a
+/// `--start-hidden` window is parked before the raise takes it off the parking spot.
+const RAISE_AFTER: Duration = Duration::from_millis(50);
 /// The first and the longest pause between looks for a better GPU while Flare draws on a lesser one.
 const LOOK_FIRST: Duration = Duration::from_secs(5);
 const LOOK_MAX: Duration = Duration::from_secs(60);
@@ -93,6 +96,8 @@ thread_local! {
     static REFUSED: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The main window, while it waits for its device to be shown for the first time.
     static UNSHOWN: RefCell<Option<Weak<dyn WindowAdapter>>> = const { RefCell::new(None) };
+    /// The window was asked forward before it could be shown: done once it is.
+    static RAISE: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     /// The first show waited [`FIRST_SHOW_MAX`] in vain.
     static NO_START: Cell<bool> = const { Cell::new(false) };
     /// `--e2e` only: the device is removed inside the next frame.
@@ -308,6 +313,24 @@ fn wait_until_released(raw: ID3D12Device) {
         );
     } else {
         log::debug!("the lost GPU device was let go after {:?}", t.elapsed());
+    }
+}
+
+/// A device on the CPU adapter that is gone. Its last work may still be running: see [`keep_if_cpu`].
+pub fn lost_on_cpu(device: &wgpu::Device) -> bool {
+    device.adapter_info().device_type == wgpu::DeviceType::Cpu && removed(device).is_some()
+}
+
+/// Keeps a lost device of the CPU adapter for good, with its queue. That adapter draws on threads of this process and
+/// does not stop when its device is removed, but every fence of a removed device says "done". Once the queue goes, wgpu
+/// believes the fence and frees what the last frames use, and the threads read freed memory: an access violation. While
+/// the queue lives wgpu frees nothing of theirs. No wait is long enough (it depends on the frame) and Windows has no
+/// call that tells when they end. A real GPU stops, so there the device goes. This costs one device's memory, once: the
+/// adapter gives no second device in this process anyway, since Slint holds the first one.
+fn keep_if_cpu(device: &wgpu::Device, queue: &wgpu::Queue) {
+    if lost_on_cpu(device) {
+        log::info!("the lost device of the CPU adapter is kept: its last frame may still be drawn");
+        std::mem::forget((device.clone(), queue.clone()));
     }
 }
 
@@ -533,6 +556,16 @@ pub fn no_start() -> bool {
     NO_START.with(Cell::get)
 }
 
+/// The window was asked forward but it has no device yet: `raise` runs once it was shown.
+pub fn raise_when_shown(raise: Rc<dyn Fn()>) {
+    RAISE.with(|r| *r.borrow_mut() = Some(raise));
+}
+
+/// Somebody asked for the window and it was never shown: the start after this one must not hide it.
+pub fn raise_waits() -> bool {
+    RAISE.with(|r| r.borrow().is_some())
+}
+
 /// The main window's OS window may be there, but it was not shown yet.
 pub fn main_is_unshown() -> bool {
     UNSHOWN.with(|u| u.borrow().is_some())
@@ -549,6 +582,9 @@ fn show_main() {
     UNSHOWN.with(|u| *u.borrow_mut() = None);
     if let Err(e) = adapter.set_visible(true) {
         log::warn!("the main window did not show: {e}");
+    }
+    if let Some(raise) = RAISE.with(|r| r.borrow_mut().take()) {
+        slint::Timer::single_shot(RAISE_AFTER, move || raise());
     }
 }
 
@@ -576,6 +612,9 @@ fn release() -> Option<ID3D12Device> {
     let (raw, windows) = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let s = s.as_mut()?;
+        if let Some(c) = &s.current {
+            keep_if_cpu(&c.gpu.device, &c.gpu.queue);
+        }
         let raw = s
             .current
             .take()
@@ -1131,6 +1170,34 @@ mod tests {
         drop((current, gpu));
         std::thread::sleep(Duration::from_millis(100)); // sync-ok: a test gives the watch thread time to end
         assert_eq!(LOST.load(SeqCst), 41, "a device let go is not a lost one");
+    }
+
+    /// The CPU adapter draws on after its device was removed, so that device must outlive its last frame. Only a lost one
+    /// is kept: a healthy device goes when nobody uses it.
+    #[test]
+    fn a_lost_device_of_the_cpu_adapter_is_kept() {
+        let Ok(gpu) = crate::backend::build_prepared_on(AlphaPlan::NONE, true) else {
+            eprintln!("skipping: no CPU adapter");
+            return;
+        };
+        let raw = raw_device(&gpu.device).unwrap();
+        gpu.device.on_uncaptured_error(Arc::new(|_| {}));
+        assert!(!lost_on_cpu(&gpu.device));
+        let before = holders(&raw);
+        keep_if_cpu(&gpu.device, &gpu.queue);
+        remove_for_test(&gpu.device);
+        assert!(lost_on_cpu(&gpu.device));
+        keep_if_cpu(&gpu.device, &gpu.queue);
+        drop(gpu);
+        let left = holders(&raw);
+        assert!(left > 1, "kept: {left} references, {before} before");
+    }
+
+    #[test]
+    fn a_raise_before_the_first_show_waits_for_it() {
+        assert!(!raise_waits());
+        raise_when_shown(Rc::new(|| {}));
+        assert!(raise_waits());
     }
 
     /// The cast in `renderer_of` is right for one version of Slint only.
