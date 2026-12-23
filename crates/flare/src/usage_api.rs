@@ -237,7 +237,7 @@ pub fn creds_stamp() -> Option<SystemTime> {
 }
 
 /// [`creds_stamp`] over `kc`: `service`'s item's mark when it is there, else `file`'s time. The mark is made a
-/// [`SystemTime`] only to be compared for a change; it is no time.
+/// [`SystemTime`] (whole seconds, on every system the same) only to be compared for a change; it is no time.
 pub fn stamp_with(
     kc: &dyn crate::claude_keychain::Keychain,
     service: Option<&str>,
@@ -246,7 +246,9 @@ pub fn stamp_with(
     if let Some(s) = service
         && let Ok(Some(mark)) = kc.mark(s)
     {
-        return Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(mark));
+        // Whole seconds (the mark's low 32 bits): a `SystemTime` keeps only 100 ns steps on Windows, so nanoseconds
+        // would make nearby marks one stamp.
+        return Some(SystemTime::UNIX_EPOCH + Duration::from_secs(mark & u64::from(u32::MAX)));
     }
     // sync-ok: the account source's worker, never the UI thread
     std::fs::metadata(file?).and_then(|m| m.modified()).ok()

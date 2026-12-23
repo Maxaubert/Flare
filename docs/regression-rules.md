@@ -9795,7 +9795,7 @@ the delete on a real item.
 1924. **On macOS the quick view sees a renewed login by its keychain item's mark.** After a 401 or an expired token the
 worker waits for the login to change. With the login in the keychain there is no file whose time moves, so the stamp
 is the item's attributes (account, creation and change times) hashed; the file's time is used only without an item.
-The mark is made a `SystemTime` only to be compared. Held by `a_renewed_keychain_login_changes_the_stamp`
+The mark is made a `SystemTime` of whole seconds (its low 32 bits) only to be compared: Windows keeps 100 ns steps, so nanoseconds made nearby marks one stamp there. Held by `a_renewed_keychain_login_changes_the_stamp`
 (`usage_api.rs`).
 
 1925. **The Accounts page says "this Mac" on a Mac.** The default account's Remove question ("This signs this Mac out of
