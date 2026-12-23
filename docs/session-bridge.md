@@ -64,7 +64,7 @@ Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Fl
   `/System/Applications` (a terminal) or a process of another user (`sshd`); the walk reads every start, root's
   `login` included. A program you run outside Flare can still use it while the plugin is on: that is the tunnel's way
   in. **This is not a boundary.** A program in a tab can still ask Windows to start a
-  program for it (a scheduled task, WMI, the shell; on a Mac `open -a`, `osascript`, a launchd job), and that program
+  program for it (a scheduled task, WMI, the shell; on a Mac `open -a`, `osascript`, a launchd job, or an app it puts in `/Applications`, which an administrator account may write), and that program
   is not under Flare. A real boundary needs a
   secret the agent cannot read, or a confirmation in Flare for each action: that is Max's decision (open).
 

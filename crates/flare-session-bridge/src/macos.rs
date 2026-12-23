@@ -101,10 +101,11 @@ pub fn is_shell(pid: u32) -> bool {
     stat.uid != me || flare_proc::exe(pid).is_some_and(|p| is_installed_app(&p))
 }
 
-/// Flare: the process that started this helper. Its parent is launchd once Flare is gone, and launchd is never in
-/// the snapshot's table, so every client is then refused.
+/// Flare: the process that started this helper. None when that is launchd (Flare had already gone when the helper
+/// started), so the helper does not serve: launchd's start is the oldest, and judged against it every terminal app
+/// would be served whatever started it.
 pub fn flare_pid() -> Option<u32> {
-    Some(std::os::unix::process::parent_id()).filter(|p| *p != 0)
+    Some(std::os::unix::process::parent_id()).filter(|p| *p > LAUNCHD)
 }
 
 #[cfg(test)]
@@ -161,5 +162,7 @@ mod tests {
         );
         assert!(!is_shell(me), "a test binary of this user is no shell");
         assert!(is_shell(1), "launchd runs as root");
+        // The test runner started this test, so it is no orphan of launchd.
+        assert_eq!(flare_pid(), Some(std::os::unix::process::parent_id()));
     }
 }

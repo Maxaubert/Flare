@@ -9786,8 +9786,9 @@ orphan, which is served only when it started before Flare or is the shell: an ap
 Every start is read with sysctl `KERN_PROC_PID` (`kp_proc.p_starttime`), readable for root's processes too, so the walk
 goes on through `login` or `sudo` instead of being served there, and the table is one snapshot: a process whose start
 cannot be read is left out, so the walk never meets an unreadable parent. Flare is the helper's parent
-(`getppid`); once Flare is gone it is launchd, never in the table, and every client is refused. Still defence in depth,
-not a boundary: `open -a`, `osascript` or a launchd job can start a program for an agent. A tunnel in a terminal window,
+(`getppid`); a helper whose parent is already launchd (Flare had gone) does not serve. Still defence in depth, not a
+boundary: `open -a`, `osascript` or a launchd job can start a program for an agent, and `/Applications` is writable
+by an administrator account, so a program in a tab can place an app there. A tunnel in a terminal window,
 over ssh or started before Flare is served; one in a tmux server or launchd agent started after Flare is refused. Held
 by `a_parent_of_launchd_is_an_ended_starter`, `only_an_installed_app_counts_as_the_shell`,
 `every_processs_start_is_readable` (`flare-session-bridge` `macos.rs`) and
