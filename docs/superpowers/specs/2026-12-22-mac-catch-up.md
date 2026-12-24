@@ -39,6 +39,6 @@ Windows ConPTY. Mac re-measure, 2026-12-23 (Claude Code 2.1.357, Codex 0.165.0, 
   This covers the question screens and the typed-answer row ("Type it if it is not listed").
 - Codex prompt keys: `agent_record.rs` now runs on a Mac and plans the keys as the Mac build does (`KeyOs::HOST`).
   Every key works in Codex 0.165.0 except undo: Codex logs the F7 Flare sends as an unhandled key (script lines 22
-  and 126; 27 and 29 follow from it). Windows was measured on 0.177.4, and the installed Codex is older than the
-  current 0.179.0, so this needs a run on an up-to-date Codex before Flare's Mac undo for Codex is changed.
+  and 126; 27 and 29 follow from it). Re-run on Codex 0.180.0 (2026-12-24): all 227 steps pass, undo included, and
+  Codex logs no unhandled key, so Flare's Mac undo for Codex needs no change.
 - Not measured on a Mac: agy (not installed) and the Remote Control screens (they need a signed-in Claude).
