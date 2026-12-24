@@ -802,3 +802,29 @@ fn the_plugins_dropdown_opens_from_the_top_bar_only_while_a_section_is_drawn() {
     turn(&f, "lister", false);
     assert!(!f.h.comp.get_plugins_open());
 }
+
+/// Rule 1825: Escape closes the dropdown over a terminal, and no key pressed meanwhile is the shell's.
+#[test]
+fn the_plugins_dropdown_has_the_keys_over_a_terminal() {
+    use super::super::key_release_tests::key_path;
+    use super::super::popup_keys_tests::{holds_the_keys, keys};
+    let (f, _a, _b) = two_tabs();
+    let _slot = with_fake(&f);
+    let _w = world(&f, |r| {
+        surface_plugin(
+            r,
+            "lister",
+            &["sidebar"],
+            r#"{"sidebar":[{"key":"todos","title":"To-dos"}]}"#,
+        );
+    });
+    turn(&f, "lister", true);
+    f.h.activate();
+    let front = f.ctl.borrow().front_handle();
+    let kp = key_path(&f, front);
+    let id = f.ctl.borrow().front_id().expect("a tab in front");
+    let at = f.ids().iter().position(|t| *t == id).expect("its place");
+    let cwd = f.cwds()[at].clone();
+    f.ctl.borrow_mut().plugins_clicked();
+    holds_the_keys(&f, &kp, &cwd, &keys(), |f| f.h.comp.get_plugins_open());
+}

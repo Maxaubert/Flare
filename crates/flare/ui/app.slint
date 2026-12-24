@@ -1163,8 +1163,27 @@ export component AppWindow inherits Window {
     out property <length> thumb-h: thumbbox.bubble-h;
     // ---- focus ----
     // The overflow list focuses its field when it opens, so "open" stands for "its field has the keys".
-    out property <bool> chrome-has-focus: sb.find-has-focus || root.overflow-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open;
-    public function focus-terminal() { keys.focus(); }
+    out property <bool> chrome-has-focus: sb.find-has-focus || root.overflow-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.popup-shown;
+    // The popups that hold the keys over a terminal (rule 1825), each only while it is drawn: a flag left on with
+    // nothing on screen would keep every key from the shell.
+    property <bool> quick-account-shown: root.quick-account-open && root.quick-visible;
+    property <bool> plugins-shown: root.plugins-open && !root.side-mode;
+    out property <bool> popup-shown: root.quick-pop-open || root.quick-account-shown || root.temp-sheet-open || root.plugins-shown;
+    // The keys go back to the terminal, or to the popup that is open over it (a new tab by its chord, a question
+    // closed): with the keys nowhere, neither would hear them.
+    public function focus-terminal() {
+        if root.temp-sheet-open {
+            temp-sheet.focus-me();
+        } else if root.quick-account-shown {
+            qaccount.focus-me();
+        } else if root.quick-pop-open {
+            qpop.focus-list();
+        } else if root.plugins-shown {
+            pdrop.focus-me();
+        } else {
+            keys.focus();
+        }
+    }
     public function focus-find() { find.focus-input(); }
     public function focus-sidebar-find() { sb.focus-find(); }
     public function focus-overflow-field() { ov.focus-field(); }
@@ -2305,7 +2324,7 @@ export component AppWindow inherits Window {
             y: 0px;
             width: root.width;
             height: root.height;
-            open: root.plugins-open && !root.side-mode;
+            open: root.plugins-shown;
             rows: root.plugin-rows;
             anchor-right: top-plugins.absolute-position.x + top-plugins.width - top-plugins.gap;
             anchor-top: Px.snap(Theme.bar-height + 2px);
@@ -2353,20 +2372,20 @@ export component AppWindow inherits Window {
             offer-clicked => { root.quick-offer-clicked(); }
         }
         // The quick view's account menu (rule 1534): upward from the account row, inside the window.
-        QuickAccountMenu {
+        qaccount := QuickAccountMenu {
             x: 0px;
             y: 0px;
             width: root.width;
             height: root.height;
-            open: root.quick-account-open && root.quick-visible;
+            open: root.quick-account-shown;
             lines: root.quick-account-lines;
             can-add: root.quick-account-can-add;
             anchor-x: root.quick-account-x;
             anchor-y: root.quick-account-top;
             anchor-w: root.quick-account-w;
-            picked(id) => { root.quick-account-open = false; root.quick-account-picked(id); }
-            add => { root.quick-account-open = false; root.quick-account-add(); }
-            dismissed => { root.quick-account-open = false; }
+            picked(id) => { root.quick-account-open = false; root.focus-terminal(); root.quick-account-picked(id); }
+            add => { root.quick-account-open = false; root.focus-terminal(); root.quick-account-add(); }
+            dismissed => { root.quick-account-open = false; root.focus-terminal(); }
         }
         menu := ContextMenu {
             x: 0px;
@@ -2440,7 +2459,8 @@ export component AppWindow inherits Window {
             height: root.height;
             open: SettingsBridge.machine-add-open;
             look: SettingsBridge.machine-add;
-            menu-open: SettingsBridge.select-open;
+            // Only while the dialog shows: its hidden menu would take the focus from the page's (rule 1825).
+            menu-open: SettingsBridge.select-open && SettingsBridge.machine-add-open;
             menu-options: SettingsBridge.select-options;
             menu-value: SettingsBridge.select-value;
             menu-x: SettingsBridge.select-x;
