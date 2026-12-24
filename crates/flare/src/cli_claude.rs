@@ -360,7 +360,12 @@ mod tests {
             let why = folder_of(bad, tmp.path()).unwrap_err();
             assert!(why.starts_with("there is no folder "), "{why}");
         }
-        for remote in ["//host.invalid/share", "//host.invalid/share/p/.."] {
+        #[cfg(windows)]
+        let remote = ["//host.invalid/share", "//host.invalid/share/p/.."];
+        // A Mac reads `//x` as `/x`, a local path; its network folders are the automounter's.
+        #[cfg(not(windows))]
+        let remote = ["/net/host.invalid/share", "/net/host.invalid/share/p/.."];
+        for remote in remote {
             let why = folder_of(remote, tmp.path()).unwrap_err();
             assert!(why.contains("network folder"), "{why}");
         }
