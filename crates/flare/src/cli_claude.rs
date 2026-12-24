@@ -39,6 +39,9 @@ flare open: open a tab from a command line
       asks nobody first. Run inside a Flare tab, the new tab opens behind the one
       in front.
 
+      Exit code 0 means the tab opened, not that Claude started: a tab where
+      Claude cannot start says why. Any failure is exit code 1.
+
   flare open --on <machine> <folder> [--resume <session id>]
       Opens a tab that shows a session on a linked machine.
 

@@ -39,11 +39,19 @@ fn it_waits_for_the_saved_tabs_then_joins_them_in_front_with_its_message() {
     assert_eq!(ask(&f, true).unwrap_err().code, flare_ctl::code::BUSY);
     assert_eq!(f.cwds(), ["C:\\a", "C:\\b"], "nothing opened yet");
     f.start_restore_and_wait();
+    // The account in use reaches it as any new tab (rule 1535).
+    let account = ("CLAUDE_CONFIG_DIR".to_string(), "C:\\acc".to_string());
+    f.ctl
+        .borrow()
+        .deps
+        .host
+        .set_account_env(vec![account.clone()]);
     let id = ask(&f, true).unwrap();
     assert_eq!(f.cwds(), ["C:\\a", "C:\\b", "C:\\n"]);
     assert_eq!(f.ctl.borrow().front_id().as_deref(), Some(id.as_str()));
     f.wait_made("C:\\n");
     let made = &f.made_with("C:\\n")[0];
+    assert_eq!(env_of(made, &account.0), Some(account.1));
     let line = made.spec().args.join(" ");
     assert!(!line.contains("say"), "{line}");
     let sent = env_of(made, "FLARE_FIRST_MESSAGE").expect("the message");

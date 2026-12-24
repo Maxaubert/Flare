@@ -9782,7 +9782,7 @@ starts as `--name=`. Shells: PowerShell 7 and Windows PowerShell, zsh, bash and 
 Command Prompt opens in PowerShell and the printed line says so, since cmd reads a variable's text as commands. WSL and a
 shell Flare has no integration for open nothing and say why. On Windows the message goes to a program (`claude.exe`, or
 npm's `claude.ps1`), never to a batch file, and in Windows PowerShell a script gets no message with a quote in it; there the tab says so and
-Claude does not start.
+Claude does not start. The command has answered by then: its exit code 0 means the tab opened, not that Claude started.
 **The tab.** A normal Claude tab: the accounts, the hooks, the saved session and the resume of any other. The message is in
 no saved state, so a restart, a reopened tab or an account move never sends it again. A command run inside a Flare tab opens
 behind the front tab, so what the person types there never lands in the new session (as rule 299). While Flare is still

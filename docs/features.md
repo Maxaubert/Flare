@@ -2755,7 +2755,8 @@ flare open <folder> --claude [--message <text>] [--no-remote-control]
   opens nothing and says why. A `claude` that is only a batch file gets no message: the tab says so.
 - **After that it is a normal Claude tab**: its session is saved and resumed after a restart, and the message is not sent
   again.
-- One line on success. Exit code 0 when the tab is open, 1 on any failure. The release build is a GUI program, so
+- One line on success. Exit code 0 when the tab is open, 1 on any failure. The command does not wait for Claude: with no
+  `claude` on the PATH, or one that cannot take the message, the exit code is still 0 and the tab says why. The release build is a GUI program, so
   PowerShell does not wait for it unless its output is read (`flare open ... | Out-Host`).
 
 Held by `first::tests`, `tests/first_start.rs`, `cli_claude::tests`, `config::tests`, `open_claude_tests` and the e2e
