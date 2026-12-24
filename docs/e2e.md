@@ -390,6 +390,15 @@ B holds one hidden session, types `echo remote-open-6` and reads it once each. I
 profile at the end. `crates/flare/tests/serve_remote.rs` runs every serve process with `--no-start`,
 so no unit test ever starts a Flare hidden.
 
+`openClaude` (`tools/e2e/src/scenarios/open_claude.rs`, rule 1827, Windows only) starts with no Flare running and two tabs
+saved in the profile. The stand-in `claude.exe` is a copy of `flare-e2e` itself, first on the PATH (`standins/claude_exe.rs`):
+it writes each start's arguments to `claude-starts.jsonl`, names its session as Claude's plugin does and stays open. The
+scenario runs `flare open` with a missing folder and with a one-word message (exit 1, no Flare started), then with a message
+full of shell characters (`--e2e` passed on, so the Flare it starts is parked: `window.park`). It checks the two saved tabs,
+the new one in front, the exact arguments and that no variable is left; runs the command again with a tab's own variables
+(it opens behind); waits for both sessions in `tabs.json`, restarts, and checks that both resume and no message is sent
+again. `FLARE_E2E_SESSIONS=1` with a `CLAUDE_CONFIG_DIR` in the world lets the restore read the stand-in's transcripts.
+
 `remoteFiles` (`tools/e2e/src/scenarios/remote.rs`, remote sessions PR 6, Windows only for now) runs the two Flares of
 `remoteViewer`. B's folder holds `remote-note.txt`; A's remote tab prints its name between the file-link marks (a line
 the scenario wrote in full), and a left click on it in A shows B's note in A's side panel (text, two lines, titled with

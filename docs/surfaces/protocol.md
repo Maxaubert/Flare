@@ -394,13 +394,15 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `remote.hello` (the `remote` grant's row: it is **no** in every other one, and for `bridge`) | **no** | **no** (no permission opens it) | yes |
 | `remote.open`, `remote.ls`, `remote.tabs`, `remote.attach`, `remote.detach`, `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot`, `remote.close`, `remote.status`, `remote.convo`, `remote.fetch`, `remote.put`, `remote.compact` (the `remote` and `bridge` grants' rows: **no** in every other one) | **no** | **no** (no permission opens it) | yes |
 | `open.remote` (remote sessions PR 5; **no** for `remote` and `bridge`) | yes, with no prompt (owner decision); the tab it opens takes no typing from it (rule 299) | **no** (no permission opens it) | yes |
+| `open.claude` (2026-12-24; **no** for `remote` and `bridge`) | yes, through `flare open <folder> --claude`, which says hello with no token; no agent tool; only when the person asked, which Flare cannot check (rule 1827) | **no** (no permission opens it; a helper program that says hello without its token is the agent grant, as any program of this user) | yes |
 | `device.list`, `device.boot`, `device.shutdown`, `device.look`, `device.ui`, `device.tap`, `device.swipe`, `device.type`, `device.press`, `device.launch`, `device.install`, `device.state` (device panel PR 5, rule 1322; **no** for `remote` and `bridge`) | yes (its own tab's device panel only) | **no** (no permission opens it, so plugins have no device access) | **no** (the person drives the panel directly) |
 | `install.staged` (2026-11-20; **no** for `remote` and `bridge`) | yes; it arms the install, which waits for every agent to be idle (rule 1326) | **no** (no permission opens it) | yes |
 | `usage.report` (2026-11-30, issue #354; **no** for `remote` and `bridge`) | yes, for its own tab only (a tab token; rule 1401) | **no** (no permission opens it; `decorate` does not) | **no** (the dispatcher answers `forbidden`: it has no tab) |
 | `accounts.login` (2026-12-14, issue #402; **no** for `remote` and `bridge`) | yes, for its own tab only (a tab token; rule 1604); it only opens a sign-in the person does | **no** (no permission opens it) | **no** (the dispatcher answers `forbidden`: it has no tab) |
 
 **Rule S3** is the last row and the `agent` column: the agent can show content and drive its panel
-browser, and open a tab that shows a session on another machine (`open.remote`, rule 299, amending rule 188). It
+browser, open a tab that shows a session on another machine (`open.remote`, rule 299, amending rule 188) and, through
+the command line, one with a new Claude in a folder here (`open.claude`, rule 1827). It
 cannot type into a shell, that tab's included (neither `shell.input` nor a plugin's `tabs.input`), change settings, enable
 mods, answer as a mod, read a session's conversation, keep a plugin's store, or read other tabs' screens. The three methods in the last row are reserved names that exist only so the grant table
 can pin their refusal: nothing over the pipe reaches them, whatever token or permission is held, and
@@ -1380,6 +1382,25 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   viewer never lists a dropped folder's `.DS_Store` or `._name` files, and refuses a dropped macOS package (a folder
   named `*.app`, `*.framework`, `*.bundle` and the like) in one line, copying nothing. A host whose disk ignores case
   merges two folders of a drop that differ only by case (`Src`, `src`) into one.
+
+### open.claude (2026-12-24)
+
+Opens a tab in **this** Flare, in a folder of this computer, whose shell starts a new Claude (rule 1827). Caller:
+`flare open <folder> --claude [--message <text>] [--no-remote-control]`, with its tab's token when it runs in a tab of this
+Flare, else with none (the agent grant); never a mod's or plugin's token, a remote link or the bridge. No tool of `flare-mcp`
+calls it. Any program of this user can say hello with no token, a plugin's helper program too, and is then the agent grant.
+
+Params: `folder` (string, required: an absolute path of a folder that exists, at most 4096 bytes, no control character),
+`message` (string, optional: at most 8000 UTF-16 units, line breaks and tabs the only control characters, not empty, not one
+bare word or flag), `remote_control` (bool, optional, default true), `front` (bool, optional, default false; never honoured
+for a caller with a tab token). Unknown params, refused values and a network folder are `bad_params`; a folder that is not there is
+`not_found`. More than five at once, then one every 12 seconds, is `rate_limited` (one limit for all callers).
+
+Result: `{tab, folder, shell, instead_of?}` as soon as the tab exists; it does not wait for Claude. `instead_of` names the
+person's shell when the tab opened in PowerShell in its place. `busy` while the saved tabs are still opening, or when the
+window did not take the ask in time: nothing was opened, ask again. `timeout` when the window took it and did not answer: the
+tab may have opened, so do not ask again. `unavailable` when no shell here can start Claude this way, or from a hidden
+session's agent that shows its tab's token. A Flare that was started hidden is raised when `front` holds. Timeout: the default.
 
 ### open.remote (remote sessions PR 5, 2026-11-12)
 

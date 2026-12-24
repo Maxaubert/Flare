@@ -1,6 +1,7 @@
 //! Starting this machine's Flare hidden when none runs (remote sessions PR 5).
 //!
-//! Two callers. The serve process (`flare --serve-remote`, started by ssh for the other machine) makes sure a Flare runs
+//! Two callers want it hidden. (A third, `flare open <folder> --claude`, uses the same start with a window: rule 1827.)
+//! The serve process (`flare --serve-remote`, started by ssh for the other machine) makes sure a Flare runs
 //! on this machine before it answers `remote.hello`; `flare open --on` makes sure one runs here before it asks it to
 //! open a remote tab. Neither ever shows a window: the started Flare is `<this exe> --start-hidden`, a normal launch (the
 //! lock, the pipe, the tab restore and live shells as ever) whose window is parked off every screen with the e2e's own
@@ -31,7 +32,7 @@ pub trait Starter {
     /// Whether this process is in a session with a desktop a window could live on (Windows: not session 0, where sshd
     /// runs its logins and no window is ever seen).
     fn has_desktop(&self) -> bool;
-    /// Starts `<this exe> --start-hidden` for this profile and does not wait for it.
+    /// Starts `<this exe>` for this profile (hidden, or as any launch) and does not wait for it.
     fn start(&self) -> std::io::Result<()>;
 }
 
@@ -80,10 +81,13 @@ pub fn ensure_running(s: &dyn Starter, wait: Duration, poll: Duration) -> Result
     }
 }
 
-/// Pure: the started Flare's arguments: `--start-hidden`, the profile when it is not the default one, and `--e2e` when
+/// Pure: the started Flare's arguments: `--start-hidden` when `hidden`, the profile when it is not the default one, and `--e2e` when
 /// the caller runs under the e2e (so a test's host is a test app too, parked and hooked, never the owner's look).
-pub fn background_args(user_data_dir: Option<&Path>, e2e: bool) -> Vec<String> {
-    let mut v = vec!["--start-hidden".to_string()];
+pub fn launch_args(hidden: bool, user_data_dir: Option<&Path>, e2e: bool) -> Vec<String> {
+    let mut v = Vec::new();
+    if hidden {
+        v.push("--start-hidden".to_string());
+    }
     if let Some(d) = user_data_dir {
         v.push(format!("--user-data-dir={}", d.display()));
     }
@@ -106,6 +110,9 @@ pub struct SystemStarter {
     pub pipe: Option<String>,
     pub user_data_dir: Option<PathBuf>,
     pub e2e: bool,
+    /// False for `flare open <folder> --claude` (rule 1827): the person asked for a tab here, so it is a launch like any
+    /// other, with its window on screen.
+    pub hidden: bool,
 }
 
 impl Starter for SystemStarter {
@@ -122,7 +129,7 @@ impl Starter for SystemStarter {
 
     fn start(&self) -> std::io::Result<()> {
         let exe = started_exe(std::env::current_exe()?);
-        let args = background_args(self.user_data_dir.as_deref(), self.e2e);
+        let args = launch_args(self.hidden, self.user_data_dir.as_deref(), self.e2e);
         let env = login_env(std::env::vars(), user_temp_dir());
         spawn_detached(&exe, &args, &env)
     }
@@ -220,6 +227,26 @@ pub fn has_desktop() -> bool {
     true
 }
 
+/// Keeps this process's own stdin, stdout and stderr out of its children. A pipe the caller gave this command is
+/// inheritable, and a new process takes every inheritable handle, whatever its own stdio is set to: the started Flare
+/// held the pipe for as long as it ran, so a caller that read the command's output to its end (an agent's shell tool)
+/// waited with it (rule 1827). What this process prints is not touched.
+#[cfg(windows)]
+fn keep_stdio() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    for h in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        if !h.is_null() {
+            // SAFETY: this process's own standard handle; a failure leaves it as it was.
+            unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+}
+
 /// Starts `exe args` with no console, no stdio and nothing tying it to this process: it outlives the serve process and
 /// the ssh session that started it. `env` is [`login_env`]'s changes.
 fn spawn_detached(
@@ -244,6 +271,7 @@ fn spawn_detached(
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        keep_stdio();
         // Out of the caller's job when the job allows it (sshd ends its job with the login), else as it is.
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
         match cmd.spawn() {
@@ -465,11 +493,16 @@ mod tests {
 
     #[test]
     fn the_hidden_start_is_background_with_the_profile_and_the_e2e_passed_on() {
-        assert_eq!(background_args(None, false), ["--start-hidden"]);
+        assert_eq!(launch_args(true, None, false), ["--start-hidden"]);
+        assert!(launch_args(false, None, false).is_empty());
         let d = Path::new("C:\\p");
         assert_eq!(
-            background_args(Some(d), true),
+            launch_args(true, Some(d), true),
             ["--start-hidden", "--user-data-dir=C:\\p", "--e2e"]
+        );
+        assert_eq!(
+            launch_args(false, Some(d), true),
+            ["--user-data-dir=C:\\p", "--e2e"]
         );
     }
 }

@@ -15,6 +15,17 @@ __flare_osc7() {
   printf '\e]7;file://%s\e\\' "$out"
 }
 
+# A new Claude tab asked for with a first message (rule 1827): FLARE_FIRST_NAME (its Remote Control name) and
+# FLARE_FIRST_MESSAGE are free text, so they are only ever quoted arguments: the message comes after `--`.
+__flare_first_run() {
+  local n=$__flare_first_name m=$__flare_first_message
+  unset __flare_first_name __flare_first_message
+  set --
+  if [ -n "$n" ]; then set -- "$@" "--remote-control=$n"; fi
+  if [ -n "$m" ]; then set -- "$@" -- "$m"; fi
+  claude "$@"
+}
+
 # A restored tab that hosted an agent: the shim kept FLARE_RESUME_ID (a Claude session id Flare has
 # checked, or codex:last / agy:last / claude:new for a new blank Claude) in __flare_resume. It runs
 # once, at the first prompt, so PATH is the one .zprofile and .zshrc set and `claude` is found as
@@ -28,6 +39,7 @@ __flare_resume_run() {
     (claude:new) claude ;;
     (claude:login) claude auth login ;;
     (codex:login) codex login ;;
+    (claude:first) __flare_first_run ;;
     (*)
       if [[ -n $r && $r != -* && $r != *[^0-9A-Fa-f-]* ]]; then
         claude --resume "$r"

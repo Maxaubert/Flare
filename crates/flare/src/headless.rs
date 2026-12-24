@@ -203,6 +203,7 @@ fn start_shell_tab(shell_id: Option<&str>) -> Live {
         root: std::env::temp_dir().to_string_lossy().into_owned(),
         shell_id: shell_id.map(str::to_string),
         resume: None,
+        first: None,
         plugin: None,
         remote: None,
     });

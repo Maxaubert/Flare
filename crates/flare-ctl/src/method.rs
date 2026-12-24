@@ -172,6 +172,10 @@ pub enum Method {
     /// `machines.json`, a folder there and an optional Claude session to resume. The agent's (owner decision: no
     /// prompt) and the `flare open --on` command's. The opened tab takes no typing from either (rule 299).
     OpenRemoteSession,
+    /// Opens a tab in a folder of this computer with a new Claude in it, Remote Control on and a first message given
+    /// (rule 1827): the `flare open <folder> --claude` command's. No agent tool calls it, but the command says hello with
+    /// no token, so the agent grant reaches it. The opened tab takes no typing from the caller.
+    OpenClaudeHere,
     /// The devices this computer can run (device panel, issue #248, PR 5; Android emulators since Android plan PR A5),
     /// under `device`: the agent's only (rule 1322). Each with its `kind` ("iPhone", "iPad", "Android").
     DeviceList,
@@ -253,8 +257,8 @@ pub enum Namespace {
     /// A remote link's methods (`remote.*`, remote sessions): only the remote grant, which only the serve stdio path
     /// issues, enters it. No permission opens it, so no mod or plugin can ask for it.
     Remote,
-    /// What a caller opens in this Flare for the person (`open.remote`, remote sessions PR 5): the agent's and the
-    /// app's. No permission opens it, so no mod or plugin reaches it, and neither does a remote link or the bridge.
+    /// What a caller opens in this Flare for the person (`open.remote`, remote sessions PR 5; `open.claude`, rule 1827):
+    /// the agent's and the app's. No permission opens it, so no mod or plugin reaches it, and neither does a remote link or the bridge.
     Open,
     /// The device panel's agent tools (`device.*`, issue #248 PR 5): the agent's only. No permission opens it, so no
     /// mod or plugin reaches it (rule 1322), and neither does a remote link, the bridge or the app's own UI.
@@ -341,7 +345,7 @@ impl Namespace {
 
 impl Method {
     /// Every method, in documentation order.
-    pub const ALL: [Method; 87] = [
+    pub const ALL: [Method; 88] = [
         Method::Hello,
         Method::TabsList,
         Method::TabsBadgeSet,
@@ -414,6 +418,7 @@ impl Method {
         Method::RemoteFind,
         Method::RemoteCompact,
         Method::OpenRemoteSession,
+        Method::OpenClaudeHere,
         Method::DeviceList,
         Method::DeviceBoot,
         Method::DeviceShutdown,
@@ -506,6 +511,7 @@ impl Method {
             Method::RemoteFind => "remote.find",
             Method::RemoteCompact => "remote.compact",
             Method::OpenRemoteSession => "open.remote",
+            Method::OpenClaudeHere => "open.claude",
             Method::DeviceList => "device.list",
             Method::DeviceBoot => "device.boot",
             Method::DeviceShutdown => "device.shutdown",
@@ -590,7 +596,7 @@ impl Method {
             | Method::RemotePut
             | Method::RemoteFind
             | Method::RemoteCompact => Namespace::Remote,
-            Method::OpenRemoteSession => Namespace::Open,
+            Method::OpenRemoteSession | Method::OpenClaudeHere => Namespace::Open,
             Method::DeviceList
             | Method::DeviceBoot
             | Method::DeviceShutdown
@@ -739,7 +745,7 @@ mod tests {
 
     #[test]
     fn every_method_and_namespace_is_listed_once() {
-        assert_eq!(Method::ALL.len(), 87);
+        assert_eq!(Method::ALL.len(), 88);
         assert_eq!(Namespace::ALL.len(), 27);
         for (i, ns) in Namespace::ALL.iter().enumerate() {
             assert!(!Namespace::ALL[..i].contains(ns), "{ns:?} twice");
@@ -796,6 +802,10 @@ mod tests {
         assert_eq!(Method::OpenRemoteSession.namespace(), Namespace::Open);
         assert_eq!(Method::OpenRemoteSession.timeout(), DEFAULT_TIMEOUT);
         assert_eq!(Namespace::Open.permission(), None);
+        // Rule 1827: `open.claude` is its sibling.
+        assert_eq!(Method::parse("open.claude"), Some(Method::OpenClaudeHere));
+        assert_eq!(Method::OpenClaudeHere.namespace(), Namespace::Open);
+        assert_eq!(Method::OpenClaudeHere.timeout(), DEFAULT_TIMEOUT);
     }
 
     /// Rule 1326: `install.staged` answers at once (it arms the install; it never waits for idle) and no permission

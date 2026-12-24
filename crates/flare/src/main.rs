@@ -19,6 +19,7 @@ mod chords;
 mod chrome_apply;
 mod claude_relay;
 mod claude_sessions;
+mod cli_claude;
 mod cli_install;
 mod cli_open;
 mod clip_flow;
@@ -197,6 +198,21 @@ fn main() {
     if let Some(open) = &args.open_on {
         attach_parent_console();
         std::process::exit(cli_open::run(open, args.user_data_dir.as_deref(), args.e2e));
+    }
+
+    // `flare open <folder> --claude` (rule 1827): a command like the one above, for a folder here.
+    if args.open_help {
+        attach_parent_console();
+        println!("{}", cli_claude::HELP);
+        std::process::exit(0);
+    }
+    if let Some(open) = &args.open_claude {
+        attach_parent_console();
+        std::process::exit(cli_claude::run(
+            open,
+            args.user_data_dir.as_deref(),
+            args.e2e,
+        ));
     }
 
     // `flare --install-staged [--check]` (rule 1326): a command, not a launch. It asks the running Flare to install its
@@ -556,6 +572,8 @@ mod serve_order_tests {
             "window::run_window(",
         ] {
             assert!(open < at(later), "the open branch must come before {later}");
+            // Rule 1827: its message and folder never reach the hand-off either.
+            assert!(at("if let Some(open) = &args.open_claude {") < at(later));
         }
     }
 }

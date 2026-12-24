@@ -50,6 +50,10 @@ pub const GATED: &[(&str, &str)] = &[
     ("imagePaste", FAKE_CLAUDE),
     ("closeAsk", FAKE_CLAUDE),
     (
+        "openClaude",
+        "Mac port not written: a login zsh sets its own PATH, so the stand-in claude first on the PATH is not sure to be the one that starts; the Mac shells' part is held by flare-shells' integration tests",
+    ),
+    (
         "systemMenu",
         "Windows only: the window's system menu (Alt+Space, the strip's right click); a Mac window has none, and Option+Space types (chords.rs holds the Mac side)",
     ),

@@ -30,6 +30,7 @@ pub mod bot_checks;
 #[cfg(windows)]
 pub mod brand;
 pub mod mac_gate;
+pub mod open_claude;
 #[cfg(not(windows))]
 pub mod brand {
     super::gated_stubs!(plugin_brand);
@@ -628,6 +629,12 @@ pub const ALL: &[Scenario] = &[
         group: "ctl",
         run: remote::remote_open,
         limit_secs: 300,
+    },
+    Scenario {
+        name: "openClaude",
+        group: "ctl",
+        run: open_claude::open_claude,
+        limit_secs: 240,
     },
     Scenario {
         name: "remoteFiles",

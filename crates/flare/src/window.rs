@@ -1496,6 +1496,14 @@ fn run_window_with(
                 remote.clone(),
                 // `open.remote` (remote sessions PR 5) names a machine of the profile's `machines.json`.
                 Arc::new(crate::machines::FileMachines::new(&inst.profile.dir)),
+                // `open.claude` (rule 1827): the person's own shell where Claude can be started in it.
+                {
+                    let (prefs, mgr) = (prefs.clone(), Arc::clone(&ctl_mgr));
+                    Arc::new(move || {
+                        let saved = crate::tab_host::shell_id_of(&prefs);
+                        flare_shells::first::pick_shell(saved.as_deref(), &mgr.shells())
+                    })
+                },
             ) {
                 Ok(server) => {
                     if let Some(r) = remote {

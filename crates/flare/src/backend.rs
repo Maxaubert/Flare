@@ -230,6 +230,8 @@ fn prewarm_plan(
         || args.scene.is_some()
         || args.instance_probe
         || args.serve_remote
+        || args.open_claude.is_some()
+        || args.open_help
         || args.live_tabs.is_some());
     if args.renderer != RendererChoice::Gpu || !opens_window {
         return None;

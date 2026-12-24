@@ -173,6 +173,8 @@ pub struct StartOptions {
     pub root: String,
     pub shell_id: Option<String>,
     pub resume: Option<String>,
+    /// A new Claude with its first message (rule 1827), in place of a resume.
+    pub first: Option<flare_shells::first::FirstStart>,
     pub plugin: Option<PluginEnv>,
     /// Some for a remote tab (remote sessions PR 3): the session is the host's, shown through a `RemotePty`. The
     /// shell, the resume and the plugin are then the host's business and are not used here.
@@ -477,8 +479,13 @@ impl TermHandle {
     /// Starts the shell on a worker thread (the spawn blocks).
     pub fn start(self: &Arc<Self>, opts: StartOptions) {
         // On the calling thread, BEFORE the spawn worker: no chunk can arrive first.
-        if let Some(r) = flare_agent::resume::valid_resume(opts.resume.as_deref()) {
-            let st = reveal::start_reveal(reveal::agent_of_resume(r), self.sh.now());
+        let agent = match flare_agent::resume::valid_resume(opts.resume.as_deref()) {
+            Some(r) => Some(reveal::agent_of_resume(r)),
+            None if opts.first.is_some() => Some(flare_agent::kinds::AgentKind::Claude),
+            None => None,
+        };
+        if let Some(agent) = agent {
+            let st = reveal::start_reveal(agent, self.sh.now());
             *lk(&self.sh.reveal) = Some(st);
         }
         let sh = Arc::clone(&self.sh);
@@ -490,9 +497,17 @@ impl TermHandle {
             .spawn(move || {
                 let sink: Arc<dyn SessionSink> = Arc::new(Sink(Arc::downgrade(&sh)));
                 let ok = reserved
-                    && match opts.remote {
-                        Some(remote) => sh.mgr.spawn_remote_reserved(&sh.id, remote, sink),
-                        None => sh.mgr.spawn_reserved(
+                    && match (opts.remote, opts.first) {
+                        (Some(remote), _) => sh.mgr.spawn_remote_reserved(&sh.id, remote, sink),
+                        (None, Some(first)) => sh.mgr.spawn_first_reserved(
+                            &sh.id,
+                            &opts.root,
+                            opts.shell_id.as_deref(),
+                            sink,
+                            &first,
+                            opts.plugin.as_ref(),
+                        ),
+                        (None, None) => sh.mgr.spawn_reserved(
                             &sh.id,
                             &opts.root,
                             opts.shell_id.as_deref(),
