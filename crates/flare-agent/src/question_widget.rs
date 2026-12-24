@@ -473,12 +473,16 @@ fn strip_frame(row: &str) -> String {
     inner.trim().to_string()
 }
 
-/// Two extracts are the same question, or both the review. Both absent counts as the same.
+/// Two extracts are the same question, or both the review. Both absent counts as the same. Blanks do not count: an agent
+/// breaks a long word where the row ends, so a tab of another width reads with a blank at another place (rule 1980).
 pub fn same_question(a: Option<&ShownQuestion>, b: Option<&ShownQuestion>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(ShownQuestion::Review), Some(ShownQuestion::Review)) => true,
-        (Some(ShownQuestion::Text(x)), Some(ShownQuestion::Text(y))) => x == y,
+        (Some(ShownQuestion::Text(x)), Some(ShownQuestion::Text(y))) => {
+            let letters = |s: &'_ str| s.split_whitespace().collect::<String>();
+            letters(x) == letters(y)
+        }
         _ => false,
     }
 }

@@ -9805,13 +9805,15 @@ which Codex shows in pages ("page 1/2": a page is not the whole question), a que
 the "Submit with unanswered questions?" page, an approval, the plan box, and the plain rows of
 `request_user_input_async`. The rest is as rule 1823: the reader goes by the agent the tab runs, never by the screen; the watch is in
 `form_watches`, so the words do not reach notifications, remote status or the plugins' question bridge; one post per
-change; hidden sessions (rule 1304) and remote tabs post nothing. Going back from the unanswered page posts its question
+change (Codex breaks a long word where the row ends, so two texts that differ in blanks only are one question, for every
+agent's watch: a tab made narrower does not say it again); hidden sessions (rule 1304) and remote tabs post nothing. Going back from the unanswered page posts its question
 again. Measured on 2026-12-24 on codex-cli 0.180.0 at 120, 50 and 30 columns, 6 to 40 rows and through a resize
 (`fixtures/codex_box/question-*.raw`: own home, `tools/question-probe/stub_responses.py` as the model). Held by
 `every_recorded_page_of_codexs_form_reads_its_whole_question`, `no_other_recorded_screen_reads_as_codexs_question`,
 `a_half_drawn_page_never_reads_as_other_words`, `a_resize_leaves_no_other_words`,
 `a_form_that_is_not_the_lowest_thing_or_not_whole_reads_as_nothing`,
-`a_scrolled_list_counts_only_with_its_place_in_the_hint` (`flare-term/tests/codex_question.rs`),
+`a_scrolled_list_counts_only_with_its_place_in_the_hint`, `an_option_is_never_taken_for_the_notes`
+(`flare-term/tests/codex_question.rs`), `a_question_that_wraps_at_another_place_is_not_reported_again` (`question_watch.rs`),
 `codexs_question_is_posted_once_per_change_and_goes_to_sonara_only` and
 `codexs_form_counts_in_a_codex_tab_only_and_no_other_form_there` (`agent_hub.rs`). Not checked: the spoken result with a
 real Sonara, Codex on a Mac, a tab under 28 columns, and a header with a countdown ("auto-resolves in", in the program's

@@ -259,6 +259,31 @@ fn a_form_that_is_not_the_lowest_thing_or_not_whole_reads_as_nothing() {
     }
 }
 
+/// Notes open with no room for their field: the chosen option's mark is not the notes' one, also with a list of the
+/// question's own over it that looks like options.
+#[test]
+fn an_option_is_never_taken_for_the_notes() {
+    let rows = |notes: &[&str]| -> Vec<String> {
+        [
+            "  Question 1/1 (1 unanswered)",
+            "  Which way is right?",
+            "    1. Rebuild it",
+            "    2. Patch it",
+            "",
+            "  › 1. Yes",
+            "    2. No",
+        ]
+        .iter()
+        .chain(notes)
+        .chain(&["", "  tab or esc to clear notes | enter to submit answer"])
+        .map(|r| (*r).to_string())
+        .collect()
+    };
+    assert_eq!(extract_codex_question(&rows(&[])), None, "no field");
+    let field = rows(&["", "  › 1. foo"]);
+    assert_eq!(extract_codex_question(&field), None, "a field");
+}
+
 /// A list that scrolled starts at a number over 1, which counts only when the hint says where in the list it is.
 #[test]
 fn a_scrolled_list_counts_only_with_its_place_in_the_hint() {

@@ -63,11 +63,16 @@ pub fn extract_codex_question(rows: &[String]) -> Option<ShownQuestion> {
     if tips.is_empty() {
         return None;
     }
-    // The notes, when their field has room to be drawn: typed words may look like an option.
+    // The notes, when their field has room to be drawn: typed words may look like an option. The chosen option above has
+    // the same mark: with no other mark over it, the lowest one is the option's.
     let mut end = hint;
     if tips.iter().any(|t| t.ends_with(" to clear notes")) {
         let mark = rows[..hint].iter().rposition(|r| r.starts_with(MARK))?;
-        if mark > 0 && rows[mark - 1].trim().is_empty() {
+        let form = rows[..mark].iter().rev();
+        let chosen = form
+            .take_while(|r| !ANY_HEADER.is_match(r))
+            .any(|r| r.starts_with(MARK) && OPTION.is_match(r));
+        if chosen && rows[mark - 1].trim().is_empty() {
             end = mark;
         }
     }

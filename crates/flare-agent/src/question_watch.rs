@@ -255,6 +255,38 @@ mod tests {
         assert!(h.now - start <= MAX_WAIT_MS + 50);
     }
 
+    /// Codex as recorded at 120 and 60 columns: it breaks a long address where the row ends (rule 1980).
+    #[test]
+    fn a_question_that_wraps_at_another_place_is_not_reported_again() {
+        let form = |question: &[&str]| -> Vec<String> {
+            ["", "  Question 1/1 (1 unanswered)"]
+                .iter()
+                .chain(question)
+                .chain(&[
+                    "",
+                    "  › 1. Red   A warm shade.",
+                    "    2. Blue  A cool shade.",
+                    "",
+                    "  tab to add notes | enter to submit answer | esc to interrupt",
+                ])
+                .map(|r| (*r).to_string())
+                .collect()
+        };
+        let mut h = Harness::new(40);
+        h.watch = QuestionWatch::with_reader(150, crate::codex_question::extract_codex_question);
+        h.write(form(&["  Is https://example.com/a/very/long/path right?"]));
+        h.advance(150);
+        h.write(form(&[
+            "  Is https://example.com/a/",
+            "  very/long/path right?",
+        ]));
+        h.advance(150);
+        assert_eq!(
+            h.got,
+            vec![text("Is https://example.com/a/very/long/path right?")]
+        );
+    }
+
     #[test]
     fn reports_the_same_question_again_after_the_widget_went_away() {
         let mut h = Harness::new(40);
