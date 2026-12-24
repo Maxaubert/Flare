@@ -745,6 +745,11 @@ pub type FirstShell = Arc<dyn Fn() -> Result<flare_shells::first::Picked, String
 /// The longest folder `open.remote` and `open.claude` take, in bytes.
 const OPEN_FOLDER_MAX: usize = 4096;
 
+/// New Claudes `open.claude` starts, whoever asks (rule 1827): this many at once, then one every 12 seconds.
+const OPEN_CLAUDE_BURST: f64 = 5.0;
+const OPEN_CLAUDE_RATE: f64 = 1.0 / 12.0;
+const OPEN_CLAUDE_BUCKET: &str = "open.claude";
+
 /// Buckets kept at most; past it the map starts again (a bucket is only a second of memory).
 const DECOR_BUCKETS_MAX: usize = 1024;
 /// Decor changes one plugin may make in a second, all its tabs together (design 13).
@@ -907,6 +912,13 @@ impl AppDispatcher {
             str_param(params, "message")?,
         )
         .map_err(bad)?;
+        // Before the first look at the folder: a look alone makes Windows sign in to the other machine.
+        if flare_shells::cwd::is_remote(folder) {
+            return Err(CtlError::new(
+                code::BAD_PARAMS,
+                "folder is on this computer, not a network path",
+            ));
+        }
         // sync-ok: the call's own worker
         if !path.is_dir() {
             return Err(CtlError::new(
@@ -915,6 +927,12 @@ impl AppDispatcher {
             ));
         }
         let shell = pick().map_err(|why| CtlError::new(code::UNAVAILABLE, why))?;
+        self.spend_bucket(
+            OPEN_CLAUDE_BUCKET.into(),
+            OPEN_CLAUDE_RATE,
+            OPEN_CLAUDE_BURST,
+            || "too many new Claude tabs at once; wait 12 seconds".into(),
+        )?;
         let claim = Arc::new(AtomicBool::new(false));
         let answer = self.ask(CtlOp::OpenClaude {
             folder: folder.to_string(),
@@ -934,13 +952,19 @@ impl AppDispatcher {
                         "Flare's window did not answer in time; the tab may still have opened",
                     )
                 } else {
+                    self.give_back(OPEN_CLAUDE_BUCKET);
                     CtlError::new(
                         code::BUSY,
                         "Flare's window did not answer in time; nothing was opened",
                     )
                 });
             }
-            answer => answer?,
+            Err(e) => {
+                // Nothing opened: the command's own asks while the saved tabs open never use up the limit.
+                self.give_back(OPEN_CLAUDE_BUCKET);
+                return Err(e);
+            }
+            Ok(v) => v,
         };
         out["shell"] = json!(shell.name);
         if let Some(saved) = shell.instead_of {
@@ -1277,6 +1301,14 @@ impl AppDispatcher {
             Ok(())
         } else {
             Err(CtlError::new(code::RATE_LIMITED, why()))
+        }
+    }
+
+    /// Returns a call spent from the bucket `name` that did nothing.
+    fn give_back(&self, name: &str) {
+        let mut map = self.surface_rate.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = map.get_mut(name) {
+            b.give_back();
         }
     }
 
@@ -7621,6 +7653,75 @@ mod tests {
             code_of(d.call(&outside, Method::OpenClaudeHere, json!({"folder": dir}))),
             code::UNAVAILABLE
         );
+    }
+
+    /// Rule 1827: a network folder is refused as one, before anything looks at it (a look answers `not_found`).
+    #[test]
+    fn open_claude_refuses_a_network_folder_before_it_looks() {
+        let r = rig(|_| Ok(json!({"tab": "t9"})), false, &[]);
+        let d = r.d.with_first_shell(Arc::new(|| Err("no shell".into())));
+        #[cfg(windows)]
+        let remote = [
+            r"\\host.invalid\share",
+            "//host.invalid/share",
+            r"\\?\UNC\host.invalid\share",
+            r"\\.\C:\..\UNC\host.invalid\s",
+        ];
+        #[cfg(not(windows))]
+        let remote = ["//host.invalid/share", "/net/host.invalid/share"];
+        for folder in remote {
+            let e = d
+                .call(
+                    &agent_in_tab(),
+                    Method::OpenClaudeHere,
+                    json!({"folder": folder}),
+                )
+                .unwrap_err();
+            assert_eq!(e.code, code::BAD_PARAMS, "{folder}: {}", e.message);
+            assert!(e.message.contains("network"), "{folder}: {}", e.message);
+        }
+    }
+
+    /// Rule 1827: five new Claudes at once, then one every 12 seconds; an ask that opened nothing is not counted.
+    #[test]
+    fn open_claude_has_a_limit_that_only_opened_tabs_use_up() {
+        let busy = Arc::new(AtomicBool::new(true));
+        let b2 = busy.clone();
+        let r = rig(
+            move |_| {
+                if b2.load(Ordering::SeqCst) {
+                    Err(CtlError::new(code::BUSY, "saved tabs"))
+                } else {
+                    Ok(json!({"tab": "t9"}))
+                }
+            },
+            false,
+            &[],
+        );
+        let d = r.d.with_clock(still).with_first_shell(Arc::new(|| {
+            Ok(flare_shells::first::Picked {
+                id: "pwsh".into(),
+                name: "PowerShell 7".into(),
+                instead_of: None,
+            })
+        }));
+        let tmp = tempfile::tempdir().unwrap();
+        let ask = json!({"folder": tmp.path().to_string_lossy()});
+        let call = |ctx: &CallContext| d.call(ctx, Method::OpenClaudeHere, ask.clone());
+        for _ in 0..20 {
+            assert_eq!(code_of(call(&agent_in_tab())), code::BUSY);
+        }
+        busy.store(false, Ordering::SeqCst);
+        for _ in 0..5 {
+            call(&agent_in_tab()).unwrap();
+        }
+        let outside = CallContext {
+            tab: None,
+            ..agent_in_tab()
+        };
+        for ctx in [agent_in_tab(), outside] {
+            assert_eq!(code_of(call(&ctx)), code::RATE_LIMITED);
+        }
     }
 
     /// Rule 1827: an ask the window never took answers `busy` (the command asks again) and can open nothing later; one it

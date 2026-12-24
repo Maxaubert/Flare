@@ -9769,7 +9769,7 @@ post nothing. Measured on 2026-12-22 on agy 1.6.1 at 120, 50 and 30 columns and 
 result with a real Sonara, that agy's hooks see `FLARE_TAB_ID`, agy on a Mac, a tab resized while the form is up,
 and a status line of more than two rows. Source: issue #385.
 1827. **`flare open <folder> --claude` starts a new Claude with a first message, and the message is only ever text.** The
-command opens a tab in any folder of this computer that exists and starts Claude there: Remote Control on and named after
+command opens a tab in any folder of this computer that exists (no network folder) and starts Claude there: Remote Control on and named after
 the folder (`--remote-control=<name>`, unless `--no-remote-control`), then `--`, then the message as one argument, so it is
 never read as the name or as a flag. Owner decision (2026-12-24), in his words: "Any folder but I need to ask don't open
 unprompted". So Flare shows no question, and an agent runs the command only when the person asked for it. **Flare cannot
@@ -9797,6 +9797,13 @@ opens nothing later and no message is sent twice; one the window did take stays 
 Flare running the command starts one as a normal launch, which brings the saved tabs back first, and that Flare holds none of
 the command's pipes. A Flare that was started hidden is raised for a tab in front (rule 301), else nobody would see it; no
 other window is raised.
+**Network folders and the limit.** A network folder (`cwd::is_remote`: `\\server\share`, its device forms, a Mac's `//` and
+`/net`) is refused by the command and again by the running Flare **before** anything looks at it, since a look alone makes
+Windows send the person's login hash to that machine. A drive letter mapped to a share is not seen as one. At most five new
+Claudes at once and then one every 12 seconds, one limit for all callers, so a misled agent cannot open them without end; an
+ask that opened nothing is not counted. Held by `open_claude_refuses_a_network_folder_before_it_looks`,
+`open_claude_has_a_limit_that_only_opened_tabs_use_up` and
+`a_folder_is_made_absolute_where_it_was_typed_and_must_be_there`. Source: security review, 2026-12-24.
 **Who may.** `open.claude` is in the `open` namespace: the app's and the agent grant's, and no permission opens it. So no mod's
 or plugin's token, no plugin page, no remote link and no session bridge reaches it. The command says hello with no token,
 which **is** the agent grant. So, said plainly: any program that runs as this user can run the command or call the method

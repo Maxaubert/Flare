@@ -2744,6 +2744,8 @@ flare open <folder> --claude [--message <text>] [--no-remote-control]
   only when the person asked for a tab, never on its own. Flare cannot check that. `flare open --help` says the same.
   There is no agent tool, menu row or setting for it.
 - **The folder** may be relative to where the command is typed. One that does not exist is an error and opens nothing.
+  A network folder (`\\server\share`) is refused.
+- **A limit.** At most five new tabs at once, then one every 12 seconds, whoever asks.
 - **The message** reaches Claude exactly as Flare received it: quotes, `$()`, backticks, `;`, `%`, line breaks and any script
   are only text. Up to 8000 characters; no other control characters; not one bare word or flag (Claude could take it for a
   command of its own, such as `update`); not a start like `--name=value`. Without `--message` Claude starts and waits.

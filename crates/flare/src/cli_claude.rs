@@ -30,6 +30,8 @@ flare open: open a tab from a command line
   flare open <folder> --claude [--message <text>] [--no-remote-control]
       Opens a tab in <folder> on this computer and starts Claude in it, with
       Remote Control on (named after the folder). Starts Flare when none runs.
+      Not for a network folder (\\\\server\\share). At most five tabs at once, then
+      one every 12 seconds.
       --message <text>       the first message Claude gets, up to 8000
                              characters; line breaks are fine. More than one
                              word, and not starting like --name=value
@@ -78,6 +80,13 @@ fn here(var: impl Fn(&str) -> Option<String>, pipe: &str) -> Here {
 /// The folder as an absolute path that is there, or the line that says why not.
 fn folder_of(raw: &str, base: &Path) -> Result<PathBuf, String> {
     let path = flare_win::argv::absolute_arg(raw, base);
+    // Before the first look: a look alone makes Windows sign in to the other machine.
+    if path.to_str().is_some_and(flare_shells::cwd::is_remote) {
+        return Err(format!(
+            "{} is a network folder; this command opens folders on this computer only",
+            path.display()
+        ));
+    }
     // sync-ok: the command's own thread
     if path.is_absolute() && path.is_dir() {
         Ok(path)
@@ -350,6 +359,15 @@ mod tests {
         for bad in ["gone", "f"] {
             let why = folder_of(bad, tmp.path()).unwrap_err();
             assert!(why.starts_with("there is no folder "), "{why}");
+        }
+        for remote in ["//host.invalid/share", "//host.invalid/share/p/.."] {
+            let why = folder_of(remote, tmp.path()).unwrap_err();
+            assert!(why.contains("network folder"), "{why}");
+        }
+        #[cfg(windows)]
+        {
+            let why = folder_of("p", Path::new(r"\\host.invalid\share")).unwrap_err();
+            assert!(why.contains("network folder"), "{why}");
         }
     }
 

@@ -1393,8 +1393,8 @@ calls it. Any program of this user can say hello with no token, a plugin's helpe
 Params: `folder` (string, required: an absolute path of a folder that exists, at most 4096 bytes, no control character),
 `message` (string, optional: at most 8000 UTF-16 units, line breaks and tabs the only control characters, not empty, not one
 bare word or flag), `remote_control` (bool, optional, default true), `front` (bool, optional, default false; never honoured
-for a caller with a tab token). Unknown params and refused values are `bad_params`; a folder that is not there is
-`not_found`.
+for a caller with a tab token). Unknown params, refused values and a network folder are `bad_params`; a folder that is not there is
+`not_found`. More than five at once, then one every 12 seconds, is `rate_limited` (one limit for all callers).
 
 Result: `{tab, folder, shell, instead_of?}` as soon as the tab exists; it does not wait for Claude. `instead_of` names the
 person's shell when the tab opened in PowerShell in its place. `busy` while the saved tabs are still opening, or when the
