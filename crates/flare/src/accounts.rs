@@ -441,6 +441,19 @@ pub fn claude_status_from(out: &str, creds_there: bool) -> Status {
     }
 }
 
+/// [`claude_status_from`] with the account's keychain item (`service`, macOS only) counted as a credentials file, the
+/// same item [`claude_login`] reads (rule 1921), the default account's included. BLOCKING (a keychain query,
+/// attributes only, made only when the file is not there).
+pub fn claude_status_with(
+    out: &str,
+    file_there: bool,
+    kc: &dyn crate::claude_keychain::Keychain,
+    service: Option<&str>,
+) -> Status {
+    let creds = file_there || service.is_some_and(|s| crate::claude_keychain::present(kc, s));
+    claude_status_from(out, creds)
+}
+
 /// Codex's status from `codex login status` (rule 1536): "Logged in" is Signed in; otherwise Login expired with an
 /// `auth.json`, Signed out without one.
 pub fn codex_status_from(out: &str, auth_there: bool) -> Status {
@@ -1647,20 +1660,19 @@ impl RealIo {
 }
 
 impl RealIo {
-    /// An extra Claude account's keychain item is there (macOS, rules 1921 and 1937), the live item for the live one; always false elsewhere and for the default
-    /// account, whose login `claude auth status` alone tells. BLOCKING (a keychain query, attributes only).
-    fn claude_item_there(&self, id: &str) -> bool {
-        crate::claude_keychain::USED
-            && id != DEFAULT_ID
-            && crate::claude_keychain::present(
-                crate::claude_keychain::system(),
-                &claude_service_now(
-                    &self.profile,
-                    id,
-                    crate::live_switch::read_live_id(&self.profile).as_deref(),
-                    None,
-                ),
+    /// The keychain item [`AccountsIo::read`] counts as an account's login (macOS, rules 1921 and 1936): the item it is
+    /// in now (the live item for the live account, its parked folder's for every other), the default account's after
+    /// the person's `CLAUDE_CONFIG_DIR`. None off macOS, where only the file counts.
+    fn claude_item(&self, id: &str) -> Option<String> {
+        crate::claude_keychain::USED.then(|| {
+            let env = std::env::var_os(CLAUDE_VAR).filter(|v| !v.is_empty());
+            claude_service_now(
+                &self.profile,
+                id,
+                crate::live_switch::read_live_id(&self.profile).as_deref(),
+                env.as_deref(),
             )
+        })
     }
 }
 
@@ -1762,9 +1774,11 @@ impl AccountsIo for RealIo {
         match (ai, self.status_words(ai, id)) {
             (_, None) => Status::SignedOut,
             (_, Some(Err(_))) => Status::Unknown,
-            ("claude", Some(Ok(out))) => claude_status_from(
+            ("claude", Some(Ok(out))) => claude_status_with(
                 &out,
-                file(".credentials.json") || self.claude_item_there(id),
+                file(".credentials.json"),
+                crate::claude_keychain::system(),
+                self.claude_item(id).as_deref(),
             ),
             ("codex", Some(Ok(out))) => codex_status_from(&out, file("auth.json")),
             (_, Some(Ok(out))) => agy_status_from(&out),
@@ -3882,6 +3896,37 @@ mod keychain_tests {
             claude_service_now(t.path(), x, Some(x), None),
             crate::claude_keychain::SERVICE
         );
+    }
+
+    /// Rule 1921: the status check counts the same item the read does, the default account's included, so a default
+    /// login kept in the keychain alone reads as Login expired (not Signed out) when the status words are not its JSON.
+    #[test]
+    fn the_default_accounts_keychain_item_counts_as_its_login_file() {
+        use crate::claude_keychain::{FakeKeychain, SERVICE};
+        let t = tempfile::tempdir().unwrap();
+        let service = claude_service(t.path(), DEFAULT_ID, None);
+        assert_eq!(service, SERVICE);
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "{}")]);
+        for out in ["", "Error: keychain locked"] {
+            assert_eq!(
+                claude_status_with(out, false, &kc, Some(&service)),
+                Status::Expired
+            );
+        }
+        assert_eq!(
+            claude_status_with(r#"{"loggedIn":false}"#, false, &kc, Some(&service)),
+            Status::Expired
+        );
+        assert!(kc.secret_reads.lock().unwrap().is_empty(), "nothing read");
+        // No item: Signed out, as before.
+        let empty = FakeKeychain::with(&[]);
+        assert_eq!(
+            claude_status_with("", false, &empty, Some(&service)),
+            Status::SignedOut
+        );
+        // Off macOS (no service) only the file counts.
+        assert_eq!(claude_status_with("", false, &kc, None), Status::SignedOut);
+        assert_eq!(claude_status_with("", true, &kc, None), Status::Expired);
     }
 
     /// Rule 1923: removing an extra Claude account deletes its own keychain item, never the default account's.
