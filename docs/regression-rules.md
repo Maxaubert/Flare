@@ -9750,7 +9750,7 @@ one shows. `agy_question.rs` in `flare-agent` reads it from the bottom up: the h
 form's title and rule. The question may have blank rows and a numbered list of its own. It must be the lowest thing on the screen but for a status line of at most
 four rows, whose words are the person's own. What does not fit reads as nothing: no post. agy draws only the end of a form
 taller than the screen, so that form is not followed. The reader is chosen by the agent the tab runs, never by the
-screen, and its watch is a map of its own in `AgentHub` (`agy_watches`): the words do not reach notifications, remote
+screen, and its watch is a map of its own in `AgentHub` (`form_watches`, shared with Codex): the words do not reach notifications, remote
 status or the plugins' question bridge. A page is posted once per change; hidden sessions (rule 1304) and remote tabs
 post nothing. Measured on 2026-12-22 on agy 1.6.1 at 120, 50 and 30 columns and 40 rows
 (`fixtures/agy_box/question-*.raw`: own home, stand-in key, `tools/question-probe/stub_gemini.py` as the model). Held by
@@ -9793,3 +9793,25 @@ read counts as not local. The check runs on the marks worker, never the UI threa
 folder and again after a turn ends. Held by `only_a_volume_with_mnt_local_counts_as_local` (`git_watch/macos.rs`) and
 `a_folder_on_a_network_volume_runs_no_git` (`git_watch.rs`). Not held by a test: a real network mount. Source: Mac
 catch-up batch 2, 2026-12-22.
+1980. **Codex's question form is read off the live screen and told to Sonara only.** Codex shows the questions of one
+`request_user_input` form (Plan mode only) one at a time in the place of its prompt box, so the screen says which one shows.
+`codex_question.rs` in `flare-agent` reads it from the bottom up: the hint (known by its words, since the keys are the
+person's own to change), the notes field when it is open (typed notes may look like an option), the options down to 1, then
+the question up to its "Question 2/3 (2 unanswered)" header, whose count is gone once all are answered and cut in a narrow tab. A
+list that scrolled may start at a higher number, only with "option 3/61" in the hint. The form must be the lowest thing on
+the screen, with one header on it. What does not fit reads as nothing: no post. That holds for a question too long for a short tab,
+which Codex shows in pages ("page 1/2": a page is not the whole question), a question with rows that look like the form's own,
+the "Submit with unanswered questions?" page, an approval, the plan box, and the plain rows of
+`request_user_input_async`. The rest is as rule 1823: the reader goes by the agent the tab runs, never by the screen; the watch is in
+`form_watches`, so the words do not reach notifications, remote status or the plugins' question bridge; one post per
+change; hidden sessions (rule 1304) and remote tabs post nothing. Going back from the unanswered page posts its question
+again. Measured on 2026-12-24 on codex-cli 0.180.0 at 120, 50 and 30 columns, 6 to 40 rows and through a resize
+(`fixtures/codex_box/question-*.raw`: own home, `tools/question-probe/stub_responses.py` as the model). Held by
+`every_recorded_page_of_codexs_form_reads_its_whole_question`, `no_other_recorded_screen_reads_as_codexs_question`,
+`a_half_drawn_page_never_reads_as_other_words`, `a_resize_leaves_no_other_words`,
+`a_form_that_is_not_the_lowest_thing_or_not_whole_reads_as_nothing`,
+`a_scrolled_list_counts_only_with_its_place_in_the_hint` (`flare-term/tests/codex_question.rs`),
+`codexs_question_is_posted_once_per_change_and_goes_to_sonara_only` and
+`codexs_form_counts_in_a_codex_tab_only_and_no_other_form_there` (`agent_hub.rs`). Not checked: the spoken result with a
+real Sonara, Codex on a Mac, a tab under 28 columns, and a header with a countdown ("auto-resolves in", in the program's
+strings but never seen; it reads as nothing). Codex refuses a question without options, so there is no such form.

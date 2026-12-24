@@ -1,0 +1,269 @@
+//! Rule 1980: Codex's question form on screens recorded from the real program (codex-cli 0.180.0,
+//! `fixtures/codex_box/question-*`, made by `agent_record.rs`), fed through Flare's own terminal model.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use flare_agent::agy_question::extract_agy_question;
+use flare_agent::codex_question::extract_codex_question;
+use flare_agent::question_widget::{ShownQuestion, extract_question};
+use flare_term::emulator::Emulator;
+
+fn fixtures(dir: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(dir)
+}
+
+fn raw(name: &str) -> Vec<u8> {
+    let path = fixtures("codex_box").join(format!("{name}.raw"));
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn rows_of(bytes: &[u8], cols: usize, rows: usize) -> Vec<String> {
+    let mut e = Emulator::new(cols, rows);
+    e.feed(bytes);
+    e.release_sync_if_due(Instant::now() + Duration::from_secs(5));
+    e.screen_rows()
+}
+
+fn page(name: &str, cols: usize, rows: usize) -> Vec<String> {
+    rows_of(&raw(name), cols, rows)
+}
+
+fn text(s: &str) -> Option<ShownQuestion> {
+    Some(ShownQuestion::Text(s.into()))
+}
+
+const COLOUR: &str = "Pick a colour?";
+const SERVICE: &str = "When the installer finds the search service already running from an earlier version, which of \
+                       these steps should it take before it replaces the files on the disk?";
+const LISTED: &str = "Two ways are open: 1. Rebuild it. 2. Patch it. Which one do you want?";
+
+/// Each recorded page: its name, the tab's size and the question on it (None: it must read as nothing).
+const PAGES: [(&str, usize, usize, Option<&str>); 32] = [
+    ("question-1", 120, 40, Some(COLOUR)),
+    // The option taken away with Backspace: no mark, and no notes in the hint.
+    ("question-1-none", 120, 40, Some(COLOUR)),
+    // "1. foo" typed as notes: it looks like an option.
+    ("question-1-notes", 120, 40, Some(COLOUR)),
+    ("question-1-noted", 120, 40, Some(COLOUR)),
+    ("question-2", 120, 40, Some(SERVICE)),
+    ("question-2-down", 120, 40, Some(SERVICE)),
+    ("question-2-own", 120, 40, Some(SERVICE)),
+    ("question-3", 120, 40, Some(LISTED)),
+    // Every question has an answer: the header has no count.
+    ("question-3-none-left", 120, 40, Some(LISTED)),
+    ("question-1-notes-cols50", 50, 40, Some(COLOUR)),
+    ("question-2-cols50", 50, 40, Some(SERVICE)),
+    ("question-2-own-cols50", 50, 40, Some(SERVICE)),
+    ("question-3-cols50", 50, 40, Some(LISTED)),
+    // The header is cut, "(3 unanswered", and a long list scrolls.
+    ("question-1-cols30", 30, 40, Some(COLOUR)),
+    ("question-2-cols30", 30, 40, Some(SERVICE)),
+    ("question-2-down-cols30", 30, 40, Some(SERVICE)),
+    ("question-2-own-cols30", 30, 40, Some(SERVICE)),
+    ("question-3-cols30", 30, 40, Some(LISTED)),
+    ("question-one-notes-rows", 120, 40, Some(COLOUR)),
+    // So short that no blank row stands around the options; with notes open their field is not drawn at all.
+    ("question-one-rows6", 120, 6, Some(COLOUR)),
+    ("question-one-rows6-notes", 120, 6, Some(COLOUR)),
+    (
+        "question-tall",
+        120,
+        40,
+        Some("Which of these files should go?"),
+    ),
+    (
+        "question-tall-end",
+        120,
+        40,
+        Some("Which of these files should go?"),
+    ),
+    // An option of two paragraphs.
+    ("question-gap", 120, 40, Some("Which way do you want?")),
+    // Words that look like the form's own rows: which are which cannot be told.
+    ("question-odd", 120, 40, None),
+    // Only a part of the question is on the screen.
+    ("question-paged", 120, 10, None),
+    ("question-paged-cols50", 50, 12, None),
+    // No page of a question.
+    ("question-unanswered", 120, 40, None),
+    ("question-unanswered-cols50", 50, 40, None),
+    ("question-done", 120, 40, None),
+    ("question-done-cols50", 50, 40, None),
+    ("async-questions", 120, 40, None),
+];
+
+#[test]
+fn every_recorded_page_of_codexs_form_reads_its_whole_question() {
+    for (name, cols, rows, want) in PAGES {
+        let rows = page(name, cols, rows);
+        assert_eq!(
+            extract_codex_question(&rows),
+            want.and_then(text),
+            "{name}: {rows:#?}"
+        );
+        assert_eq!(extract_question(&rows), None, "{name}: no form of Claude's");
+        assert_eq!(
+            extract_agy_question(&rows),
+            None,
+            "{name}: no form of agy's"
+        );
+    }
+}
+
+#[test]
+fn no_other_recorded_screen_reads_as_codexs_question() {
+    let mut seen = 0;
+    for dir in ["agy_box", "codex_box", "claude_box"] {
+        for f in std::fs::read_dir(fixtures(dir)).unwrap() {
+            let path = f.unwrap().path();
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            if path.extension().is_none_or(|e| e != "raw")
+                || (dir == "codex_box" && name.starts_with("question-"))
+            {
+                continue;
+            }
+            let rows = rows_of(&std::fs::read(&path).unwrap(), 120, 40);
+            assert_eq!(extract_codex_question(&rows), None, "{dir}/{name}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 80, "{seen} recordings");
+}
+
+/// The questions read on the way when the output comes in small pieces, each once until another one shows.
+fn read_on_the_way(e: &mut Emulator, bytes: &[u8], got: &mut Vec<ShownQuestion>) {
+    for b in bytes.chunks(16) {
+        e.feed(b);
+        if let Some(q) = extract_codex_question(&e.screen_rows())
+            && got.last() != Some(&q)
+        {
+            got.push(q);
+        }
+    }
+}
+
+/// Every cut of the recorded output, as a slow program or a busy PC could leave it: right words or none.
+#[test]
+fn a_half_drawn_page_never_reads_as_other_words() {
+    for (name, cols) in [
+        ("question-done", 120),
+        ("question-done-cols50", 50),
+        ("question-3-cols30", 30),
+    ] {
+        let mut got = Vec::new();
+        read_on_the_way(&mut Emulator::new(cols, 40), &raw(name), &mut got);
+        for q in &got {
+            assert!(
+                [COLOUR, SERVICE, LISTED]
+                    .iter()
+                    .any(|k| text(k).as_ref() == Some(q)),
+                "{name}: {q:?}"
+            );
+        }
+        assert!(got.len() >= 5, "{name}: {got:?}");
+    }
+}
+
+/// Where the size of the tab changed in `question-long-back`: after that many bytes, to columns and rows.
+const SIZES: [(usize, usize, usize); 3] = [(15388, 50, 40), (19118, 120, 12), (21290, 120, 40)];
+
+/// Through a resize, with the old frame reflowed until Codex draws again: the whole question or none. At 12 rows it is
+/// paged and reads as nothing.
+#[test]
+fn a_resize_leaves_no_other_words() {
+    let bytes = raw("question-long-back");
+    let mut e = Emulator::new(120, 40);
+    let mut got = Vec::new();
+    let mut at = 0;
+    for (end, cols, rows) in SIZES {
+        read_on_the_way(&mut e, &bytes[at..end], &mut got);
+        let now = extract_codex_question(&e.screen_rows());
+        assert_eq!(
+            now,
+            if e.rows() == 12 { None } else { text(SERVICE) },
+            "{end}"
+        );
+        e.resize(cols, rows);
+        if let Some(q) = extract_codex_question(&e.screen_rows()) {
+            got.push(q);
+        }
+        at = end;
+    }
+    read_on_the_way(&mut e, &bytes[at..], &mut got);
+    assert_eq!(extract_codex_question(&e.screen_rows()), text(SERVICE));
+    assert!(
+        got.iter().all(|q| Some(q) == text(SERVICE).as_ref()),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_form_that_is_not_the_lowest_thing_or_not_whole_reads_as_nothing() {
+    let form = page("question-2", 120, 40);
+    assert_eq!(extract_codex_question(&form), text(SERVICE));
+    let last = form.iter().rposition(|r| !r.trim().is_empty()).unwrap();
+    let under = |more: &[&str]| {
+        let mut rows = form[..=last].to_vec();
+        rows.extend(more.iter().map(|r| (*r).to_string()));
+        extract_codex_question(&rows)
+    };
+    assert_eq!(under(&["› Ask Codex to do anything"]), None, "a prompt");
+    assert_eq!(under(&["", "PS C:\\>"]), None, "a shell");
+    assert_eq!(under(&["", "", ""]), text(SERVICE), "blank rows only");
+    // Another header above, of an older frame or in words the agent wrote.
+    let mut two = form.clone();
+    two[12] = "  Question 1/3 (3 unanswered)".into();
+    assert_eq!(extract_codex_question(&two), None, "two headers");
+    // The parts it is known by.
+    for (what, find) in [
+        ("the header", "  Question 2/3 (2 unanswered)"),
+        (
+            "an option",
+            "    2. Back up the index               A copy is made first.",
+        ),
+        (
+            "the first option",
+            "  › 1. Stop the service (Recommended)  It is stopped first",
+        ),
+        ("the hint", "  tab to add notes | enter to submit answer"),
+    ] {
+        let mut rows = form.clone();
+        let at = rows.iter().rposition(|r| r.starts_with(find)).expect(what);
+        rows[at] = "x".into();
+        assert_eq!(extract_codex_question(&rows), None, "without {what}");
+    }
+    // A header that says something not known: a page, a countdown, numbers that do not fit.
+    let at = form
+        .iter()
+        .rposition(|r| r.starts_with("  Question 2/3"))
+        .unwrap();
+    for header in [
+        "  Question 2/3 (2 unanswered) · page 1/2 (alt+pgup/alt+pgdn)",
+        "  Question 2/3 (2 unanswered) · auto-resolves in 1m 00s",
+        "  Question 4/3 (2 unanswered)",
+        "  Question 0/3 (2 unanswered)",
+        "  Question 2/3 (4 unanswered)",
+        "  Question 2/3 (2 to go)",
+        "Question 2/3 (2 unanswered)",
+    ] {
+        let mut rows = form.clone();
+        rows[at] = header.into();
+        assert_eq!(extract_codex_question(&rows), None, "{header}");
+    }
+}
+
+/// A list that scrolled starts at a number over 1, which counts only when the hint says where in the list it is.
+#[test]
+fn a_scrolled_list_counts_only_with_its_place_in_the_hint() {
+    let form = page("question-tall-end", 120, 40);
+    let hint = form
+        .iter()
+        .rposition(|r| r.starts_with("  option 61/61 | "))
+        .unwrap();
+    let mut rows = form.clone();
+    rows[hint] = rows[hint].replace("option 61/61 | ", "");
+    assert_eq!(extract_codex_question(&rows), None);
+}

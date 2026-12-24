@@ -19,7 +19,7 @@ use flare_agent::indicator::{Effect, Event, Indicator, Screen};
 use flare_agent::kinds::{AgentKind, DetectedAgent};
 use flare_agent::osc7501::parse_program_status;
 use flare_agent::poll::{AGENT_POLL_MIN, AgentSend, PollDeps, PollHandle, PollWorker};
-use flare_agent::question_watch::{QuestionWatch, RowSource};
+use flare_agent::question_watch::{QuestionWatch, Reader, RowSource};
 use flare_agent::question_widget::ShownQuestion;
 use flare_agent::resume::valid_resume;
 use flare_agent::reveal::agent_of_resume;
@@ -153,8 +153,8 @@ impl RowSource for HandleRows<'_> {
     }
 }
 
-/// The rows agy's form is read from: the live screen only. agy draws no more of a form than fits the screen, so what
-/// stands above in the history is never part of it (rule 1823).
+/// The rows agy's and Codex's forms are read from: the live screen only. Neither draws more of a form than fits the
+/// screen, so what stands above in the history is never part of it (rules 1823, 1980).
 struct ScreenRows<'a>(&'a TermHandle);
 
 impl RowSource for ScreenRows<'_> {
@@ -269,10 +269,10 @@ pub struct AgentHub {
     ind: Indicator,
     arms: ArmMap,
     watches: HashMap<String, QuestionWatch>,
-    /// The same for the tabs that run agy (rule 1823). A map of its own: its words are posted to Sonara and go nowhere
-    /// else, while everything that reads `watches` (notifications, the plugins' question bridge, remote status) is about
-    /// a question of Claude's.
-    agy_watches: HashMap<String, QuestionWatch>,
+    /// The same for the tabs that run agy or Codex, with the agent whose form the watch reads (rules 1823, 1980). A map
+    /// of its own: its words are posted to Sonara and go nowhere else, while everything that reads `watches`
+    /// (notifications, the plugins' question bridge, remote status) is about a question of Claude's.
+    form_watches: HashMap<String, (DetectedAgent, QuestionWatch)>,
     /// Tabs the hub has heard of and not yet been told closed.
     tabs: HashSet<String>,
     /// The same tabs in the order the hub first heard of them (the dictation picker's order).
@@ -354,7 +354,7 @@ impl AgentHub {
             ind: Indicator::new(),
             arms: ArmMap::default(),
             watches: HashMap::new(),
-            agy_watches: HashMap::new(),
+            form_watches: HashMap::new(),
             tabs: HashSet::new(),
             order: Vec::new(),
             folders: HashMap::new(),
@@ -1017,16 +1017,16 @@ impl AgentHub {
                             .entry(id.clone())
                             .or_insert_with(|| QuestionWatch::new(QUESTION_SETTLE_MS))
                             .on_output(now);
-                        if self.is_agy(id) {
-                            self.agy_watches
-                                .entry(id.clone())
-                                .or_insert_with(|| {
-                                    QuestionWatch::with_reader(
-                                        QUESTION_SETTLE_MS,
-                                        flare_agent::agy_question::extract_agy_question,
-                                    )
-                                })
-                                .on_output(now);
+                        if let Some((kind, read)) = self.form_reader(id) {
+                            let new =
+                                || (kind, QuestionWatch::with_reader(QUESTION_SETTLE_MS, read));
+                            let w = self.form_watches.entry(id.clone()).or_insert_with(new);
+                            if w.0 != kind {
+                                *w = new();
+                            }
+                            w.1.on_output(now);
+                        } else {
+                            self.form_watches.remove(id);
                         }
                     }
                 }
@@ -1117,7 +1117,7 @@ impl AgentHub {
         if let Some(mut w) = self.watches.remove(tab) {
             w.dispose();
         }
-        self.agy_watches.remove(tab);
+        self.form_watches.remove(tab);
         self.ind.activity.mark_touched(tab, now);
         self.ind.activity.suppress(tab, now, REMOTE_ATTACH_QUIET_MS);
     }
@@ -1300,7 +1300,7 @@ impl AgentHub {
         if let Some(mut w) = self.watches.remove(tab) {
             w.dispose();
         }
-        self.agy_watches.remove(tab);
+        self.form_watches.remove(tab);
         self.tabs.remove(tab);
         self.order.retain(|t| t != tab);
         self.folders.remove(tab);
@@ -1452,26 +1452,25 @@ impl AgentHub {
                 .and_then(|w| w.poll(now, &HandleRows(&handle)));
             self.post_shown(&tab, shown);
         }
-        let due: Vec<String> = self
-            .agy_watches
+        let due: Vec<(String, DetectedAgent)> = self
+            .form_watches
             .iter()
-            .filter(|(_, w)| w.next_due().is_some_and(|d| d <= now))
-            .map(|(id, _)| id.clone())
+            .filter(|(_, (_, w))| w.next_due().is_some_and(|d| d <= now))
+            .map(|(id, (kind, _))| (id.clone(), *kind))
             .collect();
-        for tab in due {
-            // agy left the tab: its screen is not read, and nothing is remembered as shown.
-            let handle = self
-                .is_agy(&tab)
+        for (tab, kind) in due {
+            // The agent left the tab: its screen is not read, and nothing is remembered as shown.
+            let handle = (self.ind.agent_kind(&tab) == Some(kind))
                 .then(|| (self.deps.handle)(&tab))
                 .flatten();
             let Some(handle) = handle else {
-                self.agy_watches.remove(&tab);
+                self.form_watches.remove(&tab);
                 continue;
             };
             let shown = self
-                .agy_watches
+                .form_watches
                 .get_mut(&tab)
-                .and_then(|w| w.poll(now, &ScreenRows(&handle)));
+                .and_then(|(_, w)| w.poll(now, &ScreenRows(&handle)));
             self.post_shown(&tab, shown);
         }
         self.diag.tick(now);
@@ -1490,9 +1489,16 @@ impl AgentHub {
         }
     }
 
-    /// A tab that runs agy, by its detected kind only: what is on the screen never says so (rule 1823).
-    fn is_agy(&self, tab: &str) -> bool {
-        self.ind.agent_kind(tab) == Some(DetectedAgent::Agy)
+    /// What reads the question form of the agent `tab` runs, for agy and Codex. By its detected kind only: what is on the
+    /// screen never says so (rules 1823, 1980).
+    fn form_reader(&self, tab: &str) -> Option<(DetectedAgent, Reader)> {
+        let kind = self.ind.agent_kind(tab)?;
+        let read: Reader = match kind {
+            DetectedAgent::Agy => flare_agent::agy_question::extract_agy_question,
+            DetectedAgent::Codex => flare_agent::codex_question::extract_codex_question,
+            DetectedAgent::Claude | DetectedAgent::Other => return None,
+        };
+        Some((kind, read))
     }
 
     /// A tab that runs Claude Code (known by the poll or the title, or armed): only Claude asks through
@@ -1506,7 +1512,10 @@ impl AgentHub {
         [
             self.ind.next_due(),
             self.watches.values().filter_map(|w| w.next_due()).min(),
-            self.agy_watches.values().filter_map(|w| w.next_due()).min(),
+            self.form_watches
+                .values()
+                .filter_map(|(_, w)| w.next_due())
+                .min(),
             self.diag.next_due(),
         ]
         .into_iter()
@@ -2905,7 +2914,7 @@ mod tests {
         r.print("a", &paint(&screens("run2-01-question-1")));
         r.advance(150);
         assert!(r.posts.lock().unwrap().is_empty());
-        // A Codex tab asks nothing through AskUserQuestion either.
+        // A Codex tab asks nothing through AskUserQuestion either (its own form: rule 1980).
         r.hub
             .queue_poll_answer("a", true, Some(DetectedAgent::Codex));
         r.hub.drain_poll();
@@ -2966,8 +2975,17 @@ mod tests {
 
     /// A page of agy's question form as recorded from the real program (rule 1823).
     fn agy_page(name: &str) -> Vec<u8> {
+        form_page("agy", name)
+    }
+
+    /// The same of Codex's (rule 1980).
+    fn codex_page(name: &str) -> Vec<u8> {
+        form_page("codex", name)
+    }
+
+    fn form_page(agent: &str, name: &str) -> Vec<u8> {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "../flare-term/tests/fixtures/agy_box/question-{name}.raw"
+            "../flare-term/tests/fixtures/{agent}_box/question-{name}.raw"
         ));
         let mut e = flare_term::emulator::Emulator::new(120, 40);
         e.feed(&std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())));
@@ -3028,7 +3046,7 @@ mod tests {
         // The tab closed: nothing waits for it.
         r.print("a", &agy_page("1"));
         r.hub.on_closed("a");
-        assert!(r.hub.agy_watches.is_empty());
+        assert!(r.hub.form_watches.is_empty());
     }
 
     /// Rule 1823: the reader goes by the agent the tab runs, never by what the screen shows.
@@ -3060,7 +3078,7 @@ mod tests {
         r.hub.drain_poll();
         r.advance(150);
         assert!(r.posts.lock().unwrap().is_empty(), "agy is gone");
-        assert!(r.hub.agy_watches.is_empty());
+        assert!(r.hub.form_watches.is_empty());
         // A hidden session's question is its opener's (rule 1304).
         r.open("h", None);
         r.hub.on_hidden_tab("h");
@@ -3073,10 +3091,145 @@ mod tests {
         r.open("r", None);
         r.hub.queue_poll_answer("r", true, Some(DetectedAgent::Agy));
         r.hub.drain_poll();
-        assert!(r.hub.is_agy("r"));
+        assert!(r.hub.form_reader("r").is_some());
         r.hub.on_remote_tab("r");
-        assert!(r.hub.is_agy("r"));
+        assert!(r.hub.form_reader("r").is_some());
         r.print("r", &agy_page("1"));
+        r.advance(150);
+        assert!(r.posts.lock().unwrap().is_empty(), "a remote tab");
+    }
+
+    /// Rule 1980: each page of Codex's form is told to Sonara once, and again after going back, and nothing else of the
+    /// hub hears its words.
+    #[test]
+    fn codexs_question_is_posted_once_per_change_and_goes_to_sonara_only() {
+        let mut r = Rig::new();
+        r.open("a", None);
+        r.hub
+            .queue_poll_answer("a", true, Some(DetectedAgent::Codex));
+        r.hub.drain_poll();
+        let token = r.host.borrow().manager().tab_token("a").expect("a token");
+        let pages = [
+            "1",
+            "1-none",
+            "1-notes",
+            "2",
+            "2-down",
+            "1-noted",
+            "3",
+            // The page that asks about the unanswered ones is no question: the one gone back to is told again.
+            "unanswered",
+            "2-own",
+            "3-none-left",
+        ];
+        for page in pages {
+            r.print("a", &codex_page(page));
+            assert!(
+                r.hub.next_due().is_some_and(|d| d <= r.clock.get() + 150),
+                "{page}: a look is due"
+            );
+            r.advance(150);
+            assert_eq!(r.hub.question_text("a"), None, "{page}");
+            assert!(!r.hub.question_up("a"), "{page}");
+            assert_eq!(r.hub.pending_question("a"), None, "{page}");
+        }
+        let service = "When the installer finds the search service already running from an earlier version, which of \
+                       these steps should it take before it replaces the files on the disk?";
+        let list = "Two ways are open: 1. Rebuild it. 2. Patch it. Which one do you want?";
+        let want: Vec<_> = [
+            "Pick a colour?",
+            service,
+            "Pick a colour?",
+            list,
+            service,
+            list,
+        ]
+        .iter()
+        .map(|q| (token.clone(), ShownQuestion::Text((*q).into())))
+        .collect();
+        assert_eq!(r.posts.lock().unwrap().clone(), want);
+        // With Codex's own report the tab asks, and still no words of the screen are given.
+        r.print("a", b"\x1b]7501;state=blocked:app=codex:kind=question\x07");
+        r.advance(150);
+        assert!(r.hub.question_up("a"));
+        assert_eq!(r.hub.question_text("a"), None);
+        assert_eq!(r.posts.lock().unwrap().len(), 6, "no second post");
+        // The same question asked again after the form went is a new one.
+        r.print("a", &codex_page("done"));
+        r.advance(150);
+        r.print("a", &codex_page("3"));
+        r.advance(150);
+        assert_eq!(r.posts.lock().unwrap().len(), 7);
+        // The tab closed: nothing waits for it.
+        r.print("a", &codex_page("1"));
+        r.hub.on_closed("a");
+        assert!(r.hub.form_watches.is_empty());
+    }
+
+    /// Rule 1980: the reader goes by the agent the tab runs, never by what the screen shows.
+    #[test]
+    fn codexs_form_counts_in_a_codex_tab_only_and_no_other_form_there() {
+        let mut r = Rig::new();
+        r.open("a", None);
+        for kind in [
+            None,
+            Some(DetectedAgent::Claude),
+            Some(DetectedAgent::Agy),
+            Some(DetectedAgent::Other),
+        ] {
+            r.hub.queue_poll_answer("a", kind.is_some(), kind);
+            r.hub.drain_poll();
+            r.print("a", &codex_page("1"));
+            r.advance(150);
+            assert!(r.posts.lock().unwrap().is_empty(), "{kind:?}");
+        }
+        r.open("b", None);
+        r.hub
+            .queue_poll_answer("b", true, Some(DetectedAgent::Codex));
+        r.hub.drain_poll();
+        r.print("b", &agy_page("1"));
+        r.advance(150);
+        r.print("b", &paint(&screens("run2-01-question-1")));
+        r.advance(150);
+        assert!(r.posts.lock().unwrap().is_empty(), "another agent's form");
+        // Codex left before the look: its last page is not read.
+        r.print("b", &codex_page("1"));
+        r.hub.queue_poll_answer("b", false, None);
+        r.hub.drain_poll();
+        r.advance(150);
+        assert!(r.posts.lock().unwrap().is_empty(), "Codex is gone");
+        assert!(r.hub.form_watches.is_empty());
+        // Another agent took the tab before the look: what is drawn next is read as that one's.
+        r.open("c", None);
+        r.hub.queue_poll_answer("c", true, Some(DetectedAgent::Agy));
+        r.hub.drain_poll();
+        r.print("c", &agy_page("1"));
+        r.hub
+            .queue_poll_answer("c", true, Some(DetectedAgent::Codex));
+        r.hub.drain_poll();
+        r.print("c", &codex_page("3"));
+        r.advance(150);
+        let said = r.posts.lock().unwrap().split_off(0);
+        let words = "Two ways are open: 1. Rebuild it. 2. Patch it. Which one do you want?";
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].1, ShownQuestion::Text(words.into()));
+        // A hidden session's question is its opener's (rule 1304).
+        r.open("h", None);
+        r.hub.on_hidden_tab("h");
+        r.hub
+            .queue_poll_answer("h", true, Some(DetectedAgent::Codex));
+        r.hub.drain_poll();
+        r.print("h", &codex_page("1"));
+        r.advance(150);
+        assert!(r.posts.lock().unwrap().is_empty(), "a hidden session");
+        // A remote tab's screen is the host's: it is not read here, whatever kind it is known as.
+        r.open("r", None);
+        r.hub
+            .queue_poll_answer("r", true, Some(DetectedAgent::Codex));
+        r.hub.drain_poll();
+        r.hub.on_remote_tab("r");
+        assert!(r.hub.form_reader("r").is_some());
+        r.print("r", &codex_page("1"));
         r.advance(150);
         assert!(r.posts.lock().unwrap().is_empty(), "a remote tab");
     }

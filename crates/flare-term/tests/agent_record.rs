@@ -114,6 +114,9 @@ fn launch(
         out_dir,
         work,
         cols: var("COLS").and_then(|c| c.parse().ok()).unwrap_or(120),
+        rows: var("ROWS")
+            .and_then(|r| r.parse().ok())
+            .unwrap_or(agent_drive::ROWS),
         answers: var("ANSWERS").unwrap_or_default(),
     })
 }
@@ -300,5 +303,17 @@ const QUESTION: &str = include_str!("agent_question.script");
 fn record_the_question_fixtures_of_agy() {
     if let Some(l) = agy() {
         agent_drive::drive(&l, &(AGY_FIRST.to_string() + QUESTION));
+    }
+}
+
+const QUESTION_CODEX: &str = include_str!("agent_question_codex.script");
+
+/// The pages of Codex's `request_user_input` form (rule 1980), against `tools/question-probe/stub_responses.py`, a fake
+/// Responses API on this PC. How to name it, and the other forms: `fixtures/codex_box/README.md`.
+#[test]
+#[ignore = "records the real Codex: by hand with FLARE_RECORD_AGENT=<folder> and stub_responses.py"]
+fn record_the_question_fixtures_of_codex() {
+    if let Some(l) = codex() {
+        agent_drive::drive(&l, QUESTION_CODEX);
     }
 }

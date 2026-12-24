@@ -27,6 +27,7 @@ pub struct Launch {
     pub out_dir: PathBuf,
     pub work: PathBuf,
     pub cols: u16,
+    pub rows: u16,
     /// Leave the question for the ground's colour (OSC 11) without an answer.
     pub no_ground: bool,
     /// Keys that answer what is asked before the prompt shows: `e` Enter, `u` Up.
@@ -166,6 +167,17 @@ fn scrub(raw: &[u8], work: &Path) -> Vec<u8> {
             }
         }
     }
+    // Codex may draw only the end of it, over a frame that had its start: that piece goes too.
+    let whole: Vec<char> = abs.chars().collect();
+    for n in 1..whole.len().saturating_sub(BARE_CUT) {
+        let end: String = whole[n..].iter().collect();
+        let find = end.as_bytes();
+        for i in 0..out.len().saturating_sub(find.len()) {
+            if out[i..].starts_with(find) {
+                out[i..i + find.len()].fill(b'-');
+            }
+        }
+    }
     // Codex also names the temp folder, which lies in the owner's home.
     let user = std::env::var("USERNAME").unwrap_or_default();
     for sep in ["\\\\", "\\", "/"] {
@@ -211,14 +223,14 @@ pub fn drive(launch: &Launch, script: &str) {
         cwd: work.to_string_lossy().into_owned(),
         env: launch.env.clone(),
         cols,
-        rows: ROWS,
+        rows: launch.rows,
         remote: None,
     };
     let mut pty = PortableSpawner.spawn(&spec).expect("the program starts");
     let mut reader = pty.take_reader().expect("reader");
     let writer = Arc::new(Mutex::new(pty.take_writer().expect("writer")));
     let rec = Arc::new(Rec {
-        emu: Mutex::new(Emulator::new(usize::from(cols), usize::from(ROWS))),
+        emu: Mutex::new(Emulator::new(usize::from(cols), usize::from(launch.rows))),
         raw: Mutex::new(Vec::new()),
         titles: Mutex::new(Vec::new()),
         last: Mutex::new(Instant::now()),
@@ -259,16 +271,28 @@ pub fn drive(launch: &Launch, script: &str) {
         w.write_all(b).expect("write");
         w.flush().expect("flush");
     };
+    // Where in the output the size changed: bytes, columns, rows.
+    let sizes: Mutex<Vec<(usize, u16, u16)>> = Mutex::new(Vec::new());
     let snap = |name: &str| {
         let raw = scrub(&lk(&rec.raw), work);
         std::fs::write(out_dir.join(format!("{name}.raw")), &raw).expect("raw");
         // The dump is of the scrubbed bytes, read again: what a test that feeds the fixture sees.
-        let mut e = Emulator::new(usize::from(cols), usize::from(ROWS));
-        e.feed(&raw);
+        let mut e = Emulator::new(usize::from(cols), usize::from(launch.rows));
+        let mut fed = 0;
+        for (at, cols, rows) in lk(&sizes).iter() {
+            e.feed(&raw[fed..*at]);
+            e.resize(usize::from(*cols), usize::from(*rows));
+            fed = *at;
+        }
+        e.feed(&raw[fed..]);
         e.release_sync_if_due(Instant::now() + Duration::from_secs(5));
         let d = dump(&e);
         std::fs::write(out_dir.join(format!("{name}.dump")), &d).expect("dump");
-        eprintln!("==== {name} ({} bytes)\n{d}", raw.len());
+        eprintln!(
+            "==== {name} ({} bytes, sizes {:?})\n{d}",
+            raw.len(),
+            lk(&sizes)
+        );
     };
     let save = |name: &str| {
         std::thread::sleep(Duration::from_millis(800)); // sync-ok: test
@@ -307,6 +331,31 @@ pub fn drive(launch: &Launch, script: &str) {
         let (verb, arg) = l.split_once(' ').unwrap_or((l, ""));
         match verb {
             "save" => save(arg),
+            // Another size, `resize 50 20`: the emulator first, then the program, as Flare does.
+            "resize" => {
+                let (c, r) = arg.split_once(' ').expect("columns and rows");
+                let (c, r) = (
+                    c.parse::<u16>().expect("cols"),
+                    r.parse::<u16>().expect("rows"),
+                );
+                let mut e = lk(&rec.emu);
+                let at = lk(&rec.raw).len();
+                e.resize(usize::from(c), usize::from(r));
+                lk(&sizes).push((at, c, r));
+                pty.resize(c, r).expect("the program's size");
+            }
+            // Goes on once the live screen shows these words; the program is ended when they do not come.
+            "need" => {
+                let cap = Instant::now() + Duration::from_secs(20);
+                while !lk(&rec.emu).screen_rows().iter().any(|r| r.contains(arg)) {
+                    if Instant::now() > cap {
+                        snap("missing");
+                        pty.kill();
+                        panic!("line {}: {arg:?} is not on the screen", nr + 1);
+                    }
+                    std::thread::sleep(Duration::from_millis(100)); // sync-ok: test
+                }
+            }
             // What is on the screen right now, not waiting for it to be still (while something runs).
             "snap" => snap(arg),
             "type" => {
