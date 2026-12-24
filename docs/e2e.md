@@ -248,6 +248,8 @@ Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
 | resizeEdges | Windows only: the frameless window's WM_NCHITTEST; the Mac window is titled and AppKit owns its edges |
 | launchSkeleton, closeAsk, sonaraQuestion, imagePaste | Mac port not written: the Claude stand-in there is a `claude.cmd` |
 | visualTour (opt-in) | Windows only: captures the reference terminal with PrintWindow |
+| gpuLoss, gpuLossWidget, gpuLossDevice, gpuLossStart | Windows only: they remove the app's own Direct3D 12 device; Metal has no such call |
+| deviceResize | Windows only: it reads the window with PrintWindow |
 | quitStress (opt-in) | Windows only: stresses Windows' quit path (#63) with cmd.exe loops and `ping -t` tabs |
 
 ## When a scenario fails
@@ -262,6 +264,37 @@ Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
 ## The visual tour (audit 2026-10-20)
 
 `visualTour` is an opt-in scenario (`OPT_IN`; a plain run never picks it, a filter that names it does) that captures Flare's start-up, session resume, sidebar slide and a general pass at 100, 150 and 225 percent on both renderers into `docs/screenshots/visual/`, with per-frame numbers from the `frames.series` and `sidebar.anim` probes. `tools/pt-shot/pt-visual.mjs` captures Prism Terminal from a copy of its folder, `tools/visual/summarize.py` makes the sheets and tables. How to run it and what it found: `docs/screenshots/visual/README.md`.
+
+## The lost GPU device (#380, 2026-12-23, rule 1824)
+
+`tools/e2e/src/scenarios/gpu_loss.rs`. The request `GpuLose` makes the app remove its own Direct3D 12 device
+(`ID3D12Device5::RemoveDevice`), now or inside the next frame (`in_frame`). With `fail` that many tries for a new device
+find no adapter (every second one by a panic, as wgpu itself may do); with `cpu` the next one found is Windows' CPU adapter; with `refuse` the new device refuses that many
+windows' surfaces. No other program is touched. The probe `gpu.state` gives the device's generation, its adapter's LUID,
+the LUID at start (`home`), the references left on the lost device (`held`), whether a new one is on its way, and the
+generation each window has. Each plain loss must come back on the same LUID: the name alone hid a fault. The checks read the
+window from outside with `PrintWindow`: a coloured band from the shell, a new colour each time, shows that the picture is
+new and the session alive. All four need the GPU renderer.
+
+- `gpuLoss`: a loss then a resize (the crash of the issue), a loss of an idle window, a loss while minimised and one more
+  right before the restore, no adapter for five tries (the shells run on, no CPU is spun), a loss inside a frame, the CPU
+  adapter and back, a loss of the CPU adapter, a surface refused twice, then the same process and window and a clean quit.
+- `gpuLossWidget`: the dictation widget made after a loss, on show at a loss, and hidden at a loss.
+- `gpuLossDevice`: the device panel's still picture stays. It runs twice: with the Android fake's CPU pictures, and with
+  `FLARE_E2E_DEVICE=android-region:<folder>`, where they go through a region file, the frame thread and the GPU as a real
+  emulator's do. Then the device goes while the window is minimised: nothing may still hold it, and the next picture shows
+  after the restore.
+- `gpuLossStart`: `FLARE_E2E_GPU_REFUSE=<n>` makes the first devices refuse the window's surface from the start. After two
+  refusals the window comes up and draws. When every device refuses, the process ends after 10 s and a new one runs on the
+  software renderer with the tabs.
+
+- `deviceResize` (rule 1826): no loss. `FLARE_E2E_DEVICE=android-stream:<folder>` sends the fake's newest frame again every
+  2 ms, about eight times as often as an emulator may, and the window gets 160 sizes. After every eighth, and
+  at once after a size that wgpu refused, the phone's picture must be at its place in the window. `resize_refused` in
+  `gpu.state` counts the refusals and `resized_again` the repairs. Both must be over 0, so with no refusal in 160 sizes the
+  run goes on, to 800 at most. On the CPU adapter it may see none and fail.
+
+The simulated loss leaves the adapter healthy. A real driver install replaces it as well, and only that proves the rest.
 
 ## The quit stress (#63, 2026-11-10)
 

@@ -9761,6 +9761,105 @@ post nothing. Measured on 2026-12-22 on agy 1.6.1 at 120, 50 and 30 columns and 
 `agys_form_counts_in_an_agy_tab_only_and_claudes_form_not_there` (`agent_hub.rs`). Not checked: the spoken
 result with a real Sonara, that agy's hooks see `FLARE_TAB_ID`, agy on a Mac, a tab resized while the form is up,
 and a status line of more than two rows. Source: issue #385.
+1824. **Windows may take the GPU device away, and Flare draws on.** A driver update or a driver reset removes every
+program's Direct3D device. wgpu 30 drops the errors that say so and panics on a later validation error, so Flare ended at
+`wgpu_core.rs:4027` ("Surface is not configured for presentation"), and Slint gives up its event loop or keeps the dead
+device. Native (`gpu_recovery.rs`, Windows, GPU renderer): a loss is seen by a fence Windows completes at the removal (a
+sleeping thread, so an idle or minimised window sees it too), by wgpu's own callbacks, and by `GetDeviceRemovedReason`
+before each frame. No `RedrawRequested` reaches Slint while the device is gone. First everything lets go of the lost
+device (`release`). A worker then builds a new instance, adapter and device, with a pause that grows from 250 ms to 5 s,
+also when one loss follows another within 10 s. Then each window gets it in place (`set_surface`), so the process, the
+window, the shells and the web views stay. On the CPU adapter, or on another card than the one at start, Flare looks for a
+better one after 5 s, then ever more seldom, down to once a minute (ten looks on a real GPU, without end on the CPU
+adapter). An error on a healthy device still panics, except while a window is fitted: a refused surface counts as a loss
+and is tried again. What must not be forgotten:
+    - Direct3D 12 has one device per adapter in a process, and Windows gives no new one (`0x887A0005`) while ANYTHING
+      holds the removed one. A held device sends Flare to another card, then to the CPU adapter, then nowhere. A PC that
+      lists one card more than once hides the fault, so the tests compare the adapter's LUID and not its name.
+    - Slint keeps the device it is handed at start for good. So it is handed a spare on the CPU adapter (`Prewarmed`), and
+      each window gets the real one before its first `show()` draws: the main window in `gpu_recovery::run`, the dictation
+      widget in `attach`. The spare has room for few bindings: the default took 80 MB of memory, this takes about 18 MB.
+      Its cost at start is within the noise, since the adapters are listed once for both devices.
+    - Until the main window is shown, `hwnd_of` and `native_view_of` say there is none: winit writes its own styles at
+      the first show.
+    - A Slint binding keeps its last value until somebody reads it, a texture of the lost device too. `release` reads
+      every picture's source after the properties were emptied.
+    - A window goes white when its swapchain is let go, so the main window's last picture is copied and painted into it
+      (`flare_win::still_picture`).
+    - No picture made on the old device may stay in a property: `RenderingTeardown` empties the grid image and a device
+      panel's GPU picture. It asks the picture whether it is a texture, not the frame path: a paused device (a minimised
+      window) has no path, and its last texture then held the lost device. It does so only when it comes from the
+      recovery (`fitting()`): at a quit Slint holds the window and a changed property panics.
+    - A still device panel sends no new frame, so the frame thread copies its last record again on the new device.
+    - The frame thread makes no ring on a device the renderer has let go (`take_slot` compares the generation).
+    - A panic inside wgpu on the worker is a failed try (`caught`): a dead worker would leave the window still for good.
+    - The first show waits for a device at most 10 s. Then Flare saves its tabs, ends, and starts again with
+      `--renderer software` (crumb `gpu-no-start`). That holds for that run and for an install from inside it; the next
+      plain start tries the GPU again. A raise that comes before the first show (a second launch) is done after it
+      (`raise_when_shown`), and a software start after it is not hidden. Until the show the looks for the window's
+      handle do not count (`look_for_handle`).
+    - While there is no adapter Slint asks for the held frame at the monitor's rate: a little CPU, and no public call to
+      stop it.
+    - The CPU adapter (WARP) draws on threads of this process, and they do not stop when its device is removed, but every
+      fence of a removed device says "done". wgpu then frees what the last frame uses as soon as the queue goes or is
+      polled, and the process dies with an access violation (0xc0000005; CI run 51321203081, 2026-12-23). So a lost device of that
+      adapter is kept for good with its queue (`keep_if_cpu`), and so is a device panel's import on it with the region's
+      view (`Imported` owns a share of it). Windows 11 (build 26300, 2026-12-23) refuses to unmap a view while a heap is
+      open on it (`UnmapViewOfFile` fails with 87), but no document promises that. The file can still be deleted. A fixed
+      wait is not enough: 500 ms was too short for a heavy frame. On a PC with only this adapter there is thus no new
+      device, so a test that needs one ends there.
+    - The spare holds the CPU adapter's device. If that one is lost while Flare draws on it, only a real GPU ends the wait.
+    - The new surface is asked for with alpha, as Slint makes the first one on Windows, for the main window too.
+    - Slint has no public call for this. `renderer_of` casts, so `i-slint-core` and `i-slint-renderer-femtovg` stay at
+      Slint's exact version, and the cast is read again at every Slint update.
+    - femtovg wrote its viewport buffer with `create_buffer_init`, which panics in a frame that loses the device
+      (`third_party/femtovg/FLARE-PATCH.md`, change 3).
+Held by `gpu_recovery::tests`, `a_lost_gpu_device_leaves_the_last_frame_to_be_drawn_on_the_next_one`,
+`a_region_stays_mapped_for_a_lost_device_of_the_cpu_adapter` and `no_ring_is_made_on_a_device_the_renderer_let_go`
+(`device_region.rs`),
+`crates/flare-render/tests/femtovg_device_loss.rs` and the e2e scenarios `gpuLoss`, `gpuLossWidget` and `gpuLossDevice`,
+which remove the app's own device with `ID3D12Device5::RemoveDevice` (they ended with 0xC0000409 before the fix).
+`gpuLossDevice` also loses it under a minimised window with a device panel whose picture is a texture (167 references
+were left before the fix). `gpuLoss` also has the new device refuse the window's surface, and `gpuLossStart` has the
+first ones do it, for a while and for good. Not held by a test: a source that broke while its last picture was a texture
+(the panel is then black after a loss, until a picture comes), the
+still picture (Windows paints nothing into a window parked off every monitor; seen on a hidden desktop on 2026-12-23), the
+way back from a second real GPU (only the choice is tested), a real refusal by DXGI (a wgpu validation error stands in
+for it), a real driver install, where the adapter changes too, another GPU maker, a
+Mac (Metal has no such removal, and nothing changed there), and a device removed (not refused) while the first window is
+being made. Not covered
+at all: a start without the prewarmed device (Slint then makes its own, and Flare has none to watch). Source: issue #380.
+1826. **A resize of the window while a phone's picture moves never ends Flare.** No lost device is needed for this. wgpu
+waits until the GPU is idle before it sizes a window's surface, and wgpu-core 30.0.1 (`Device::configure_surface`) gives
+up with `ConfigureSurfaceError::GpuWaitTimeout` when another thread submits during that wait. The device panel's frame
+thread is that other thread: it submits each copy at once (rule 1364). wgpu reports a validation error, Slint drops it,
+and the handler (Flare's on Windows, wgpu's own on macOS) panicked on the UI thread. Native (Windows and macOS, GPU
+renderer, `gpu_resize.rs`): the handler knows this one error by its type (`gpu_was_busy`). wgpu changed nothing, so the
+surface still has its old size. `gpu_resize::again` sizes it before the window's next frame, with the frame thread's
+submits held (`device_region::hold_submits`), so the second try cannot fail the same way. If it does, that is a bug and
+Flare panics, as for every other error on a healthy device.
+What must not be forgotten:
+    - The frame thread submits only through `device_region::submit`, which takes the lock for that one call. The UI
+      thread then waits for one submit at most, never for a recording, an import or an upload. A new thread that submits
+      on the window's device must take the lock too.
+    - The first try is not guarded: Slint sizes the surface in its own event handling, with no call before and after it
+      that Flare could use for every case. Submitting on the UI thread instead is no way out: the copy must be at once
+      (rule 1364), and a call posted to the UI thread took 4 ms at p50 and 15 ms at p90 while the window was resized
+      (2026-12-23), of the 16.7 ms until the emulator writes the next frame.
+    - The second try must come before the next frame. A frame drawn at the new size on the old surface is another wgpu
+      error ("Attachments have differing sizes") and ends Flare: 5 of 5 runs with the second try taken out. On macOS Slint
+      also draws straight from the display link, with no event that Flare sees first. It runs the due timers before that,
+      so the second try is a timer too.
+    - wgpu throws away the work-done callbacks it collected in a refused try. So a slot of the ring is freed when its
+      callback is dropped (`FreeSlot`), not when it runs. Otherwise the ring runs out of slots and the picture stops.
+Held by `nothing_is_submitted_while_the_submits_are_held` and `a_slot_is_freed_when_its_callback_is_thrown_away`
+(`device_region.rs`), `only_a_resize_refused_for_a_busy_gpu_is_tried_again`,
+`the_second_try_is_a_timer_that_is_due_at_once` and `a_repair_with_no_window_to_resize_is_not_counted` (`gpu_resize.rs`)
+and the e2e scenario `deviceResize` (Windows; 160 resizes under a picture that never stands still, 500 records a second,
+and at least one refusal). Before the fix it ended Flare
+8 times out of 8 on the branch of rule 1824, and 5 out of 5 on main at `5d413e11` with only the test's stream added. Not
+held by a test: a real emulator and its 60 frames a second, and a Mac. The macOS part (`gpu_resize::watch`, `follow`,
+`before_frame`) comes from reading Slint and wgpu. It was checked for `aarch64-apple-darwin`, not linked or run. Source: issue #380, 2026-12-23.
 1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
 and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group
 (`flare_proc::own_group`, `process_group(0)`); at the timeout the whole group gets SIGKILL (`killpg`) before the program

@@ -1039,6 +1039,10 @@ pub struct Snapshot {
 struct Widget {
     comp: DictationWidget,
     hwnd: Option<isize>,
+    /// Not given to Slint's `show()` yet: so it is for a moment after every `make` on the GPU renderer, until `attach`
+    /// gives it the GPU device in use (rule 1824).
+    #[cfg(windows)]
+    unshown: bool,
     shown: bool,
     face: Option<Face>,
     bounds: Bounds,
@@ -1344,7 +1348,12 @@ impl Widget {
         comp.set_items(ModelRc::from(model.clone()));
         // untimed: a row click only posts one event-loop call and returns at once
         comp.on_pick(|id| on_row_click(id.to_string()));
-        let shown = comp.show();
+        follow_gpu(&comp);
+        // On Windows this is the normal way, with or without a loss: Slint gives a new window the spare it was handed at
+        // start and draws inside `show()`. So the window is made hidden, gets the device in use, and is shown then
+        // (`attach`, rule 1824).
+        let unshown = !slint_gives_the_device_in_use();
+        let shown = if unshown { Ok(()) } else { comp.show() };
         CREATING.store(false, Ordering::Relaxed);
         if let Err(e) = shown {
             log::warn!("dictation widget: cannot show the window: {e}");
@@ -1353,6 +1362,8 @@ impl Widget {
         Some(Widget {
             comp,
             hwnd: None,
+            #[cfg(windows)]
+            unshown,
             shown: false,
             face: None,
             bounds: Bounds::default(),
@@ -1383,6 +1394,19 @@ impl Widget {
     /// Takes the window's handle once the event loop has made the window (show() only registers it). Styles it, tells
     /// it whether clicks pass, and hides it or shows it as the card is meant to be. True once it has a handle.
     fn attach(&mut self) -> bool {
+        #[cfg(windows)]
+        if self.unshown {
+            if !crate::gpu_recovery::ready(self.comp.window()) {
+                return false;
+            }
+            self.unshown = false;
+            if let Some(h) = source_handle(self.comp.window()) {
+                win::prepare(h);
+            }
+            if let Err(e) = self.comp.show() {
+                log::warn!("dictation widget: cannot show the window: {e}");
+            }
+        }
         if self.hwnd.is_none() {
             self.hwnd = source_handle(self.comp.window());
         }
@@ -1416,6 +1440,12 @@ impl Widget {
                     };
                     let Some(w) = slot.as_mut() else { return };
                     if w.attach() {
+                        return;
+                    }
+                    // No GPU device for now: `gpu_is_back` starts this again.
+                    #[cfg(windows)]
+                    if w.unshown && crate::gpu_recovery::waiting() {
+                        w.attach.stop();
                         return;
                     }
                     if tries.get() > 400 {
@@ -1814,6 +1844,63 @@ impl Widget {
             self.place(size);
         }
     }
+}
+
+/// Lets the widget's window follow the GPU device (rule 1824). Its notifier only proves which renderer draws it.
+#[cfg(windows)]
+fn follow_gpu(comp: &DictationWidget) {
+    use slint::winit_030::{EventResult, winit::event::WindowEvent};
+    if comp.window().set_rendering_notifier(|_, _| {}).is_err() {
+        return;
+    }
+    // Its card is see-through at the edges, so no still picture may stay behind it.
+    crate::gpu_recovery::follow(comp.window(), false);
+    // untimed: a look at two flags for a frame, nothing for any other event
+    comp.window().on_winit_window_event(|window, event| {
+        if matches!(event, WindowEvent::RedrawRequested) && crate::gpu_recovery::hold_frame(window)
+        {
+            EventResult::PreventDefault
+        } else {
+            EventResult::Propagate
+        }
+    });
+}
+
+/// macOS: the widget is drawn on the main window's device, so a phone's picture can refuse its new size too (rule 1826).
+#[cfg(target_os = "macos")]
+fn follow_gpu(comp: &DictationWidget) {
+    crate::gpu_resize::follow(comp.window());
+    // untimed: a look at one flag
+    comp.window().on_winit_window_event(|_, _| {
+        crate::gpu_resize::before_frame();
+        slint::winit_030::EventResult::Propagate
+    });
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn follow_gpu(_comp: &DictationWidget) {}
+
+#[cfg(windows)]
+fn slint_gives_the_device_in_use() -> bool {
+    crate::gpu_recovery::slint_gives_the_device_in_use()
+}
+
+#[cfg(not(windows))]
+fn slint_gives_the_device_in_use() -> bool {
+    true
+}
+
+/// There is a new GPU device: a widget that was made while there was none can be shown now.
+#[cfg(windows)]
+pub fn gpu_is_back() {
+    WIDGET.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut()
+            && let Some(w) = slot.as_mut()
+            && w.hwnd.is_none()
+        {
+            w.start_attach_timer();
+        }
+    });
 }
 
 /// Shows `face` (or hides the widget for `None`). `inks` is asked only at an outside start (N32). UI thread only.

@@ -355,8 +355,12 @@ fn deliver_on_ui(msg: UiMsg) {
     }
 }
 
-/// The window's HWND, when it has one.
+/// The window's HWND, once it has one and was shown: winit writes its own styles at the first show, over what is set before.
 pub(crate) fn hwnd_of(app: &AppWindow) -> Option<isize> {
+    #[cfg(windows)]
+    if crate::gpu_recovery::main_is_unshown() {
+        return None;
+    }
     app.window()
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
@@ -402,6 +406,10 @@ fn present_geom(app: &AppWindow) -> crate::pulse_watch::PresentGeom {
 /// Windows, the content `NSView` on macOS (`flare_win::ns_window`, `chrome` and `window_park` take
 /// that). Everything that needs a real HWND keeps `hwnd_of`.
 pub(crate) fn native_view_of(app: &AppWindow) -> Option<isize> {
+    #[cfg(windows)]
+    if crate::gpu_recovery::main_is_unshown() {
+        return None;
+    }
     app.window()
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
@@ -530,6 +538,18 @@ pub fn poll_handle(polls: u32, max: u32, hwnd: Option<isize>) -> HandlePoll {
     }
 }
 
+/// One look for the window's handle, counted in `polls`. While the window waits for its GPU device (rule 1824) the looks
+/// do not count: what needs the handle must still be set up when that wait was a long one.
+fn look_for_handle(polls: &mut u32, hwnd: Option<isize>) -> HandlePoll {
+    #[cfg(windows)]
+    if crate::gpu_recovery::main_is_unshown() {
+        return HandlePoll::Wait;
+    }
+    let decision = poll_handle(*polls, E2E_HANDLE_POLLS, hwnd);
+    *polls += 1;
+    decision
+}
+
 /// Styles and parks the `--e2e` window as soon as it has a handle. The winit backend makes the
 /// native window only once the event loop runs, so right after `show()` there is no handle yet:
 /// a short timer looks until it exists. Keep the returned timer alive for the run.
@@ -543,8 +563,7 @@ fn park_e2e_window_when_ready(app: &AppWindow) -> Rc<slint::Timer> {
         Duration::from_millis(E2E_HANDLE_POLL_MS),
         move || {
             let Some(app) = weak.upgrade() else { return };
-            let decision = poll_handle(polls, E2E_HANDLE_POLLS, native_view_of(&app));
-            polls += 1;
+            let decision = look_for_handle(&mut polls, native_view_of(&app));
             match decision {
                 HandlePoll::Wait => return,
                 HandlePoll::Found(h) => {
@@ -617,8 +636,7 @@ fn attach_frame_when_ready(
         Duration::from_millis(E2E_HANDLE_POLL_MS),
         move || {
             let Some(app) = weak.upgrade() else { return };
-            let decision = poll_handle(polls, E2E_HANDLE_POLLS, native_view_of(&app));
-            polls += 1;
+            let decision = look_for_handle(&mut polls, native_view_of(&app));
             match decision {
                 HandlePoll::Wait => return,
                 HandlePoll::Found(_) => {
@@ -656,8 +674,7 @@ fn when_handle_ready(
         Duration::from_millis(E2E_HANDLE_POLL_MS),
         move || {
             let Some(app) = weak.upgrade() else { return };
-            let decision = poll_handle(polls, E2E_HANDLE_POLLS, hwnd_of(&app));
-            polls += 1;
+            let decision = look_for_handle(&mut polls, hwnd_of(&app));
             match decision {
                 HandlePoll::Wait => return,
                 HandlePoll::Found(h) => {
@@ -985,6 +1002,8 @@ fn run_window_with(
             .set_rendering_notifier(move |state, api| match state {
                 RenderingState::RenderingSetup => {
                     if let GraphicsAPI::WGPU30 { device, queue, .. } = api {
+                        #[cfg(target_os = "macos")]
+                        crate::gpu_resize::watch(device);
                         host.borrow_mut().attach_gpu(device, queue);
                         with_device_frames(&device_frames, |f| f.attach_gpu(device, queue));
                         *note.borrow_mut() = None;
@@ -1004,6 +1023,8 @@ fn run_window_with(
                     }
                 }
                 RenderingState::BeforeRendering => {
+                    #[cfg(windows)]
+                    crate::gpu_recovery::before_frame();
                     // The sidebar's slide takes its place here: after the swap chain gave the frame its
                     // buffer (the vsync wait), right before the items are drawn.
                     if let Some(rc) = slide_ctl.borrow().as_ref().and_then(std::rc::Weak::upgrade)
@@ -1070,6 +1091,19 @@ fn run_window_with(
                     }
                 }
                 RenderingState::RenderingTeardown => {
+                    // The window is getting another device (rule 1824): no picture made on this one may stay in it. Not at
+                    // a quit: Slint holds the window then, and a changed property would panic.
+                    #[cfg(windows)]
+                    if crate::gpu_recovery::fitting()
+                        && let Some(app) = weak.upgrade()
+                    {
+                        app.set_grid_image(slint::Image::default());
+                        // Ask the picture itself: a paused, hidden or broken device has no frame path, but its last
+                        // texture is still here. A CPU picture stays.
+                        if app.get_panel_device_frame().to_wgpu_30_texture().is_some() {
+                            app.set_panel_device_frame(slint::Image::default());
+                        }
+                    }
                     host.borrow_mut().detach_gpu();
                     with_device_frames(&device_frames, |f| f.detach_gpu());
                 }
@@ -1083,6 +1117,12 @@ fn run_window_with(
         *note.borrow_mut() = Some(format!("no rendering notifier: {e}"));
         log::info!("grid on the CPU: no rendering notifier ({e})");
     }
+    #[cfg(windows)]
+    if !no_notifier.get() {
+        crate::gpu_recovery::follow(app.window(), true);
+    }
+    #[cfg(target_os = "macos")]
+    crate::gpu_resize::follow(app.window());
 
     // ---- the native chrome (macOS): the traffic lights in the top row, applied BEFORE show() -----
     #[cfg(target_os = "macos")]
@@ -1321,7 +1361,7 @@ fn run_window_with(
             raise: {
                 let weak = app.as_weak();
                 let background_parked = background_parked.clone();
-                Rc::new(move || {
+                let raise: Rc<dyn Fn()> = Rc::new(move || {
                     if let Some(app) = weak.upgrade() {
                         // A `--start-hidden` window comes off its parking spot at its first raise (rule 301).
                         if background_parked.replace(false) {
@@ -1329,7 +1369,17 @@ fn run_window_with(
                         }
                         raise_window(&app, e2e_on);
                     }
-                })
+                });
+                // It still waits for its GPU device and has no picture: the raise comes after its first show (rule 1824).
+                #[cfg(windows)]
+                let raise: Rc<dyn Fn()> = Rc::new(move || {
+                    if crate::gpu_recovery::main_is_unshown() {
+                        crate::gpu_recovery::raise_when_shown(raise.clone());
+                    } else {
+                        raise();
+                    }
+                });
+                raise
             },
             quit: Rc::new(|| {
                 if let Err(e) = slint::quit_event_loop() {
@@ -2270,6 +2320,10 @@ fn run_window_with(
         // The Explorer verb is repaired on a worker once the first frame is up (M10 Task 63).
         crate::startup_trace::after_first_frame("verb_reconcile", move || switch.reconcile());
     }
+    // Windows: the window comes up once it has its GPU device (rule 1824).
+    #[cfg(windows)]
+    let result = crate::gpu_recovery::run(&app);
+    #[cfg(not(windows))]
     let result = app.run();
     // The control channel stops first of all: no call may reach the window once it is going (a waiting
     // one answers `unavailable` within 50 ms; the stop is bounded by its own 2 s, inside the quit).
@@ -3056,6 +3110,15 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
     };
     // untimed: winit events arrive per pixel, so the handler keeps its own cheap path
     app.window().on_winit_window_event(move |window, event| {
+        // The GPU device is gone (rule 1824): no frame before there is a new one.
+        #[cfg(windows)]
+        if matches!(event, WindowEvent::RedrawRequested) && crate::gpu_recovery::hold_frame(window)
+        {
+            return EventResult::PreventDefault;
+        }
+        // A phone's picture may have made wgpu refuse the window's new size (rule 1826).
+        #[cfg(target_os = "macos")]
+        crate::gpu_resize::before_frame();
         let with_ctl = |f: &mut dyn FnMut(&mut AppCtl)| {
             if let Some(rc) = ctl.upgrade()
                 && let Ok(mut c) = rc.try_borrow_mut()
@@ -3600,7 +3663,9 @@ mod tests {
         let attach = src
             .find("inst.sink.attach(Arc::clone(&post));")
             .expect("the sink attaches");
-        let run = src.find("let result = app.run();").expect("the loop");
+        let run = src
+            .find("let result = crate::gpu_recovery::run(&app);")
+            .expect("the loop");
         assert!(attach < install && install < run);
     }
 

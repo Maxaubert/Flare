@@ -141,19 +141,23 @@ fn try_gpu(
 }
 
 /// The wgpu configuration for Slint: the prewarmed device when there is one (a failed prewarm is
-/// the software fallback with its own reason), otherwise Slint's own creation.
+/// the software fallback with its own reason), otherwise Slint's own creation. On Windows Slint gets the spare: it keeps
+/// what it is handed for good, and a held device that Windows removed blocks its adapter (`gpu_recovery.rs`).
 fn gpu_configuration(
     prewarm: Option<Prewarm>,
     plan: AlphaPlan,
 ) -> Result<slint::wgpu_30::WGPUConfiguration, slint::PlatformError> {
     match prewarm {
         Some(p) => {
+            let Prewarmed { gpu, spare } = take(p).map_err(slint::PlatformError::Other)?;
+            #[cfg(windows)]
+            crate::gpu_recovery::adopt(&gpu, spare.as_ref(), plan);
             let Prepared {
                 instance,
                 adapter,
                 device,
                 queue,
-            } = take(p).map_err(slint::PlatformError::Other)?;
+            } = spare.unwrap_or(gpu);
             Ok(slint::wgpu_30::WGPUConfiguration::Manual {
                 instance,
                 adapter,
@@ -187,20 +191,29 @@ fn gpu_settings(plan: AlphaPlan) -> slint::wgpu_30::WGPUSettings {
 }
 
 /// The GPU objects built on the prewarm thread, ready for Slint's `Manual` configuration.
+#[derive(Clone)]
 pub struct Prepared {
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+/// What the prewarm thread made: the device Flare draws with, and on Windows a spare on the CPU adapter for Slint.
+pub struct Prewarmed {
+    pub gpu: Prepared,
+    pub spare: Option<Prepared>,
 }
 
 /// A GPU device being built on a worker thread while the app parses its arguments and starts.
 pub struct Prewarm {
-    handle: std::thread::JoinHandle<Result<Prepared, String>>,
+    handle: std::thread::JoinHandle<Result<Prewarmed, String>>,
 }
 
 impl Prewarm {
-    fn spawn(build: impl FnOnce() -> Result<Prepared, String> + Send + 'static) -> Option<Prewarm> {
+    fn spawn(
+        build: impl FnOnce() -> Result<Prewarmed, String> + Send + 'static,
+    ) -> Option<Prewarm> {
         std::thread::Builder::new()
             .name("flare-gpu-prewarm".into())
             .spawn(build)
@@ -251,7 +264,7 @@ pub fn prewarm_if_gpu(argv: &[String], env_renderer: Option<&str>) -> Option<Pre
 }
 
 /// Waits for the prewarm thread. A failure carries its reason (the software fallback reports it).
-pub fn take(p: Prewarm) -> Result<Prepared, String> {
+pub fn take(p: Prewarm) -> Result<Prewarmed, String> {
     p.handle
         .join() // sync-ok: start-up, the window needs the device and the thread is nearly done by now
         .unwrap_or_else(|_| Err("the GPU prewarm thread panicked".into()))
@@ -273,27 +286,106 @@ fn prewarm_backends(named: Option<wgpu::Backends>) -> wgpu::Backends {
     }
 }
 
-/// Builds the instance, the high-performance adapter and the device the way Slint's `Automatic`
-/// path does, except that no window surface exists yet to ask the adapter about.
-fn build_prepared(plan: AlphaPlan) -> Result<Prepared, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+fn new_instance(plan: AlphaPlan) -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: prewarm_backends(wgpu::Backends::from_env()),
         flags: wgpu::InstanceFlags::from_build_config().with_env(),
         backend_options: instance_options(plan),
         memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
         display: None,
-    });
+    })
+}
+
+/// Builds the instance, the high-performance adapter and the device the way Slint's `Automatic`
+/// path does, except that no window surface exists yet to ask the adapter about.
+#[cfg(not(windows))]
+fn build_prepared(plan: AlphaPlan) -> Result<Prewarmed, String> {
+    Ok(Prewarmed {
+        gpu: build_prepared_on(plan, false)?,
+        spare: None,
+    })
+}
+
+/// wgpu's own order for `PowerPreference::HighPerformance` (wgpu-core 30 `request_adapter`).
+#[cfg(windows)]
+fn adapter_order(kind: wgpu::DeviceType) -> u8 {
+    match kind {
+        wgpu::DeviceType::DiscreteGpu => 1,
+        wgpu::DeviceType::IntegratedGpu => 2,
+        wgpu::DeviceType::Other => 3,
+        wgpu::DeviceType::VirtualGpu => 4,
+        wgpu::DeviceType::Cpu => 5,
+    }
+}
+
+/// The bindings the spare has room for. Nothing is drawn with it.
+#[cfg(windows)]
+const SPARE_BINDINGS: u32 = 1_000;
+
+/// Builds the instance, the high-performance device and the spare on the CPU adapter. The adapters are listed once for
+/// both: listing them makes a device on each and is most of the cost (about 0.4 s of 0.7 s here, 2026-12-23).
+#[cfg(windows)]
+fn build_prepared(plan: AlphaPlan) -> Result<Prewarmed, String> {
+    let instance = new_instance(plan);
+    let backends = prewarm_backends(wgpu::Backends::from_env());
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(backends));
+    adapters.sort_by_key(|a| adapter_order(a.get_info().device_type));
+    let is_warp = |a: &wgpu::Adapter| {
+        let i = a.get_info();
+        i.device_type == wgpu::DeviceType::Cpu && i.backend == wgpu::Backend::Dx12
+    };
+    let mut adapters = adapters.into_iter();
+    let best = adapters
+        .next()
+        .ok_or("Failed to find an appropriate adapter: there is none")?;
+    let gpu = with_device(instance.clone(), best)?;
+    // Without a spare Slint gets the real device, as before: a lost one is then replaced on another adapter at best.
+    let spare = adapters
+        .find(is_warp)
+        .ok_or_else(|| "there is no CPU adapter".to_string())
+        .and_then(|a| {
+            // Room for the default million bindings is 80 MB of plain memory on the CPU adapter (measured 2026-12-23).
+            let limits = wgpu::Limits {
+                max_non_sampler_bindings: SPARE_BINDINGS,
+                ..wgpu::Limits::default().using_resolution(a.limits())
+            };
+            with_limits(instance, a, limits)
+        })
+        .map_err(|e| log::warn!("no spare GPU device for Slint: {e}"))
+        .ok();
+    Ok(Prewarmed { gpu, spare })
+}
+
+/// A device on the high-performance adapter, or on the CPU adapter when `cpu` is asked for (a test's way to have no real
+/// GPU). After a device loss `gpu_recovery.rs` calls it: a new instance each time, since the old one still lists the old
+/// driver.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn build_prepared_on(plan: AlphaPlan, cpu: bool) -> Result<Prepared, String> {
+    let instance = new_instance(plan);
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
-        force_fallback_adapter: false,
+        force_fallback_adapter: cpu,
         compatible_surface: None,
         apply_limit_buckets: false,
     }))
     .map_err(|e| format!("Failed to find an appropriate adapter: {e}"))?;
+    with_device(instance, adapter)
+}
+
+fn with_device(instance: wgpu::Instance, adapter: wgpu::Adapter) -> Result<Prepared, String> {
+    let limits = wgpu::Limits::default().using_resolution(adapter.limits());
+    with_limits(instance, adapter, limits)
+}
+
+fn with_limits(
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    required_limits: wgpu::Limits,
+) -> Result<Prepared, String> {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("flare"),
         required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+        required_limits,
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: wgpu::MemoryHints::MemoryUsage,
         trace: wgpu::Trace::default(),
@@ -616,18 +708,24 @@ mod tests {
         // The prewarmed device uses the same hint as Slint's own (`device_memory_hints` defaults to
         // MemoryUsage): smaller heaps over speed, which a terminal never needs.
         let src = include_str!("backend.rs");
-        let from = src.find("fn build_prepared").expect("build_prepared");
+        let from = src.find("fn with_limits(").expect("with_limits");
         let body = &src[from..];
         assert!(body.contains("memory_hints: wgpu::MemoryHints::MemoryUsage"));
     }
     #[test]
     fn the_prewarmed_device_has_the_raised_limits() {
         match build_prepared(AlphaPlan::NONE) {
-            Ok(p) => assert!(
-                p.device.limits().max_texture_dimension_2d >= 8192,
-                "{}",
-                p.device.limits().max_texture_dimension_2d
-            ),
+            Ok(p) => {
+                for p in std::iter::once(&p.gpu).chain(&p.spare) {
+                    let max = p.device.limits().max_texture_dimension_2d;
+                    assert!(max >= 8192, "{max}");
+                }
+                // Slint keeps the spare for good, so it is never on the adapter Flare draws with (rule 1824).
+                if let Some(s) = &p.spare {
+                    assert_eq!(s.adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+                    assert_ne!(p.gpu.adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+                }
+            }
             Err(e) => assert!(e.contains("adapter"), "unexpected failure: {e}"),
         }
     }

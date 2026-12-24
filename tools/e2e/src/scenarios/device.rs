@@ -40,7 +40,7 @@ const FAKE: &str = "sim/00000000-0000-4000-8000-000000000001";
 /// Its screen in points (402 x 874).
 const PT: (f64, f64) = (402.0, 874.0);
 
-fn state(app: &mut App) -> Value {
+pub(super) fn state(app: &mut App) -> Value {
     probe(app, "device.state", Value::Null)
 }
 
@@ -49,7 +49,7 @@ fn num(v: &Value) -> f64 {
 }
 
 /// The middle of a `{x, y, w, h}` rect.
-fn middle(r: &Value) -> (f32, f32) {
+pub(super) fn middle(r: &Value) -> (f32, f32) {
     (
         (num(&r["x"]) + num(&r["w"]) / 2.0) as f32,
         (num(&r["y"]) + num(&r["h"]) / 2.0) as f32,

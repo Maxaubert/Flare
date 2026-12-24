@@ -46,6 +46,10 @@ mod font_ctl;
 mod frame_ctl;
 mod git_marks;
 mod git_watch;
+#[cfg(windows)]
+mod gpu_recovery;
+#[cfg(any(windows, target_os = "macos"))]
+mod gpu_resize;
 mod headless;
 mod help_ctl;
 mod hidden_start;
@@ -392,7 +396,38 @@ fn main() {
         eprintln!("flare: {e}");
         std::process::exit(1);
     }
+    #[cfg(windows)]
+    if gpu_recovery::no_start() {
+        restart_on_software(&argv, &args);
+    }
     end_process_clean();
+}
+
+/// The GPU gave no picture at start (rule 1824): the same start once more, with the software renderer. By now the tabs
+/// are saved and the instance lock is free.
+#[cfg(windows)]
+fn restart_on_software(argv: &[String], args: &config::Args) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let args = software_args(argv, args, gpu_recovery::raise_waits());
+    appctl::staged_glue::spawn_exe()(&exe, &args, app_facts::home());
+}
+
+/// The arguments of [`restart_on_software`]. The last `--renderer` wins, and folders are not repeated: their tabs come
+/// back. A hidden start that was asked forward meanwhile (`raised`) comes up on show.
+#[cfg(windows)]
+fn software_args(argv: &[String], args: &config::Args, raised: bool) -> Vec<String> {
+    let mut out = flare_update::handoff::restart_args_keeping(args.user_data_dir.as_deref(), argv);
+    if args.start_hidden && !raised {
+        out.push("--start-hidden".into());
+    }
+    if args.sample {
+        out.push("--sample".into());
+    }
+    out.extend(["--renderer".into(), "software".into()]);
+    out.extend(["--after-pid".into(), std::process::id().to_string()]);
+    out
 }
 
 /// Ends a quit that finished cleanly with exit code 0. By now the shells are gone, the settings are
@@ -573,5 +608,34 @@ mod fatal_tests {
         assert!(!fatal_dialog_shows(true, true, true, false));
         assert!(fatal_dialog_shows(true, true, false, false));
         assert!(!fatal_dialog_shows(false, false, false, false));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod software_restart_tests {
+    use crate::config::{RendererChoice, parse_args};
+
+    #[test]
+    fn the_start_after_a_gpu_that_shows_nothing_is_the_same_one_in_software() {
+        let argv: Vec<String> = ["--renderer", "gpu", "--e2e", "--start-hidden", "C:\\a"]
+            .map(String::from)
+            .to_vec();
+        let args = parse_args(&argv, None).unwrap();
+        let again = parse_args(&super::software_args(&argv, &args, false), Some("gpu")).unwrap();
+        assert_eq!(again.renderer, RendererChoice::Software);
+        assert!(again.e2e && again.start_hidden && again.positional.is_empty());
+        assert!(!again.sample);
+        assert_eq!(again.after_pid, Some(std::process::id()));
+        let raised = parse_args(&super::software_args(&argv, &args, true), None).unwrap();
+        assert!(!raised.start_hidden, "somebody asked for the window");
+    }
+
+    #[test]
+    fn the_sample_window_stays_the_sample_window_in_software() {
+        let argv = vec!["--sample".to_string()];
+        let args = parse_args(&argv, None).unwrap();
+        let again = parse_args(&super::software_args(&argv, &args, false), None).unwrap();
+        assert!(again.sample);
+        assert_eq!(again.renderer, RendererChoice::Software);
     }
 }

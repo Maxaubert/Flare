@@ -959,6 +959,8 @@ pub struct DeviceCtl {
     wake_gate: Arc<AtomicBool>,
     /// A ring frame came since the last wake (a redraw draws it).
     new_frame: bool,
+    /// `--e2e` only: the fake's pictures come as region frames.
+    fake_regions: Option<crate::device_region::FakeRegions>,
     /// The sim host's facts were logged (`device-hello`), and the frame path last logged (`device-path`).
     hello_logged: bool,
     path_logged: FramePath,
@@ -1092,6 +1094,7 @@ impl DeviceCtl {
             state_changed: false,
             wake_gate: Arc::new(AtomicBool::new(false)),
             new_frame: false,
+            fake_regions: None,
             hello_logged: false,
             path_logged: FramePath::None,
         }
@@ -1360,6 +1363,16 @@ impl DeviceCtl {
         }
     }
 
+    /// `--e2e` only: the Android fake's frames go through region files in `dir`, the frame thread and the GPU. With
+    /// `stream` they come without end, as from an app that plays a video.
+    pub fn use_fake_regions(&mut self, dir: PathBuf, stream: bool) {
+        let waker = self.waker();
+        let mut frames = self.frames.borrow_mut();
+        frames.region().set_wake(waker);
+        let sink = frames.region().sink();
+        self.fake_regions = Some(crate::device_region::FakeRegions::new(dir, sink, stream));
+    }
+
     /// The fake source, when it is the one in use (tests and the e2e probe).
     pub fn fake(&self) -> Option<&FakeSource> {
         match &self.src {
@@ -1605,7 +1618,19 @@ impl DeviceCtl {
 
     /// Reads every event the source has (the fake answers at once; the simulator's threads wake the window).
     pub fn drain(&mut self) {
-        while let Some((kind, ev)) = self.src.as_mut().and_then(Src::next) {
+        let mut late = Vec::new();
+        while let Some((kind, mut ev)) = self.src.as_mut().and_then(Src::next) {
+            if let Some(r) = &mut self.fake_regions {
+                ev = r.turn(ev);
+                // The fake sends its first picture before the answer to the attach, an emu host after it.
+                if matches!(ev, SourceEvent::Region { .. }) {
+                    late.push((kind, ev));
+                    continue;
+                }
+            }
+            self.on_event(kind, ev);
+        }
+        for (kind, ev) in late {
             self.on_event(kind, ev);
         }
         if !self.hello_logged

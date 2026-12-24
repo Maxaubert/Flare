@@ -381,7 +381,7 @@ mod tests {
             );
         }
         let run_loop = src
-            .find("let result = app.run();")
+            .find("let result = crate::gpu_recovery::run(&app);")
             .expect("the event loop starts");
         let name = "verb_reconcile";
         let call = src
