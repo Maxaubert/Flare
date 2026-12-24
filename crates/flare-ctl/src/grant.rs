@@ -2,7 +2,8 @@
 //!
 //! Three kinds. The **agent** grant is what a caller with no token gets (Claude Code through
 //! `flare-mcp`): it can show content, drive its own tab's browser panel and put a badge or a progress
-//! chip on its own tab, and open a tab that shows a session on another machine (`open.remote`, rule 299), and nothing
+//! chip on its own tab, open a tab that shows a session on another machine (`open.remote`, rule 299) or a new Claude
+//! in a folder here with a first message (`open.claude`, rule 1827: the command line's, no agent tool), and nothing
 //! else (rule S3): it never types into a shell, that tab's included, reads a session or keeps a store.
 //! A **mod** grant is exactly the permissions its manifest declared and the user accepted (S5), plus its own store.
 //! The **ui** grant is the app's own code, called in-process; it is never issued over the pipe, so
@@ -439,6 +440,7 @@ mod tests {
             Method::ViewAudio,
             Method::ViewModel,
             Method::OpenRemoteSession,
+            Method::OpenClaudeHere,
         ] {
             assert!(g.may_call(m), "agent should call {}", m.name());
         }
@@ -1201,6 +1203,28 @@ mod tests {
             assert!(!g.may_call(Method::OpenRemoteSession), "{}", g.kind());
         }
         assert!(Grant::Ui.may_call(Method::OpenRemoteSession));
+    }
+
+    /// Rule 1827: `flare open <folder> --claude` says hello with no token, so the agent grant opens a new Claude here. It
+    /// still types into no tab afterwards, and no mod, plugin, remote machine or session bridge opens one, whatever it holds.
+    #[test]
+    fn a_new_claude_is_opened_by_the_command_and_the_app_only() {
+        for g in [Grant::agent(), Grant::Agent { eval: true }] {
+            assert!(g.check(Method::OpenClaudeHere).is_ok());
+            for m in [Method::ShellInput, Method::TabsInput, Method::RemoteInput] {
+                assert_eq!(g.check(m).unwrap_err().code, code::FORBIDDEN);
+            }
+        }
+        assert!(Grant::Ui.may_call(Method::OpenClaudeHere));
+        for g in [
+            mod_with(&Permission::ALL),
+            v1_mod_with(&Permission::ALL),
+            Grant::Remote,
+            Grant::Bridge,
+        ] {
+            let e = g.check(Method::OpenClaudeHere).unwrap_err();
+            assert_eq!(e.code, code::FORBIDDEN, "{}", g.kind());
+        }
     }
 
     /// Rule 1326: the agent may install the staged build (armed, it waits for every agent to be idle), as the person's

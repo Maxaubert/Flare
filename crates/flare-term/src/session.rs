@@ -13,6 +13,7 @@ use crate::pty::{PtyProcess, PtySpawner, SpawnSpec};
 use crate::spare_opening::{OPENING_CURSOR_REPLY, Opening, scan_opening};
 use flare_shells::cwd::cd_command;
 use flare_shells::env::{CtlEnv, PluginEnv, plugin_key, pty_env};
+use flare_shells::first::{FirstStart, with_first};
 use flare_shells::list::{ShellDef, shell_by_id};
 use flare_shells::resume::{Launch, with_resume_switch};
 use std::collections::{HashMap, HashSet};
@@ -388,6 +389,15 @@ struct Counts {
 
 pub struct SessionManager {
     sh: Arc<Shared>,
+}
+
+/// The agent a new shell starts by itself.
+#[derive(Clone, Copy)]
+enum AgentStart<'a> {
+    None,
+    /// A session id or a marker `valid_resume` took.
+    Resume(&'a str),
+    First(&'a FirstStart),
 }
 
 /// Counts a spawn or prewarm in flight, so the quit wait also covers a shell that is still being
@@ -827,17 +837,21 @@ impl SessionManager {
         def: &ShellDef,
         root: &str,
         size: (usize, usize),
-        resume: Option<&str>,
+        start: AgentStart<'_>,
         plugin: Option<&PluginEnv>,
         tokens: &ShellTokens,
-    ) -> SpawnSpec {
-        let launch = match resume {
-            Some(r) => with_resume_switch(def, r, plugin.is_some_and(|p| p.account_switch)),
-            None => Launch {
-                exe: def.exe.clone(),
-                args: def.args.clone(),
-                env: None,
-            },
+    ) -> Option<SpawnSpec> {
+        let (exe, args, vars) = match start {
+            AgentStart::First(first) => {
+                let l = with_first(def, first)?;
+                (def.exe.clone(), l.args, l.env)
+            }
+            AgentStart::Resume(r) => {
+                let Launch { exe, args, env } =
+                    with_resume_switch(def, r, plugin.is_some_and(|p| p.account_switch));
+                (exe, args, env.into_iter().collect())
+            }
+            AgentStart::None => (def.exe.clone(), def.args.clone(), Vec::new()),
         };
         let from: Vec<(String, String)> = match &self.sh.opts.base_env {
             Some(b) => b.clone(),
@@ -863,18 +877,16 @@ impl SessionManager {
             Some(&tokens.tab_id),
             ctl.as_ref(),
         );
-        if let Some(pair) = launch.env {
-            env.push(pair);
-        }
-        SpawnSpec {
-            exe: launch.exe,
-            args: launch.args,
+        env.extend(vars);
+        Some(SpawnSpec {
+            exe,
+            args,
             cwd: root.to_string(),
             env,
             cols: size.0.min(u16::MAX as usize) as u16,
             rows: size.1.min(u16::MAX as usize) as u16,
             remote: None,
-        }
+        })
     }
 
     fn size_for(st: &State, id: &str) -> (usize, usize) {
@@ -939,7 +951,34 @@ impl SessionManager {
                 resume.map_or(0, str::len)
             );
         }
-        let resume = valid;
+        let start = valid.map_or(AgentStart::None, AgentStart::Resume);
+        self.spawn_started(id, root, shell_id, sink, start, plugin)
+    }
+
+    /// `spawn_reserved` for a new Claude with a first message (rule 1827). False, and no shell, when the shell is one
+    /// that cannot take it (`pick_shell` never names one).
+    pub fn spawn_first_reserved(
+        &self,
+        id: &str,
+        root: &str,
+        shell_id: Option<&str>,
+        sink: Arc<dyn SessionSink>,
+        first: &FirstStart,
+        plugin: Option<&PluginEnv>,
+    ) -> bool {
+        let start = AgentStart::First(first);
+        self.spawn_started(id, root, shell_id, sink, start, plugin)
+    }
+
+    fn spawn_started(
+        &self,
+        id: &str,
+        root: &str,
+        shell_id: Option<&str>,
+        sink: Arc<dyn SessionSink>,
+        start: AgentStart<'_>,
+        plugin: Option<&PluginEnv>,
+    ) -> bool {
         let _guard = PendingGuard { sh: &self.sh, id };
         // Declared after the pending guard, so it drops first: a kill made below is counted in
         // `dying` before this spawn stops counting as `starting`.
@@ -957,7 +996,7 @@ impl SessionManager {
             if st.killed_pending.contains_key(id) {
                 return false;
             }
-            if resume.is_none()
+            if matches!(start, AgentStart::None)
                 && let Some(i) = st.warm.iter().position(|(k, w)| {
                     *k == key
                         && !w.exited.load(Ordering::SeqCst)
@@ -978,7 +1017,10 @@ impl SessionManager {
             size = Self::size_for(&st, id);
         }
         let tokens = ShellTokens::fresh();
-        let spec = self.spec_for(&def, root, size, resume, plugin, &tokens);
+        let Some(spec) = self.spec_for(&def, root, size, start, plugin, &tokens) else {
+            log::warn!("{} cannot start a new Claude with a message", def.name);
+            return false;
+        };
         let fresh = Fresh {
             spec: &spec,
             def_id: &def.id,
@@ -1119,6 +1161,11 @@ impl SessionManager {
         };
     }
 
+    /// BLOCKING on the first look at this machine: the shells a tab can open in.
+    pub fn shells(&self) -> Vec<ShellDef> {
+        self.sh.shells.shells()
+    }
+
     /// BLOCKING, best effort, never panics: keeps a started shell ready for the next tab in `root`.
     pub fn prewarm(&self, root: &str, shell_id: Option<&str>, plugin: Option<&PluginEnv>) {
         let _starting = StartGuard::new(&self.sh);
@@ -1149,7 +1196,9 @@ impl SessionManager {
             self.dispose(v);
         }
         let tokens = ShellTokens::fresh();
-        let spec = self.spec_for(&def, root, size, None, plugin, &tokens);
+        let Some(spec) = self.spec_for(&def, root, size, AgentStart::None, plugin, &tokens) else {
+            return;
+        };
         let fresh = Fresh {
             spec: &spec,
             def_id: &def.id,
@@ -2251,6 +2300,39 @@ mod tests {
         assert!(wait_until(|| !rec.events().is_empty()));
         assert_eq!(banner_of(&rec), b"\x1b[6n");
         assert!(sp.made()[0].written().is_empty());
+    }
+
+    /// Rule 1827: a new Claude with a first message starts a shell of its own (never the warm spare, whose environment is
+    /// set), its message in the environment and nowhere else. A shell that cannot take it starts nothing.
+    #[test]
+    fn a_first_message_starts_its_own_shell_and_travels_in_the_environment() {
+        let sp = FakeSpawner::new();
+        let def = |id: &str| ShellDef {
+            id: id.into(),
+            name: id.into(),
+            exe: format!("{id}.exe"),
+            args: vec!["-NoLogo".into(), "-Command".into(), "hook".into()],
+        };
+        let m = mgr_with(
+            &sp,
+            FakeShells::with(vec![def("pwsh"), def("wsl-x")]),
+            fast(),
+        );
+        m.prewarm("C:\\home", Some("pwsh"), None);
+        let first = FirstStart::new("C:\\home", true, Some("say \"hi\" & go")).unwrap();
+        assert!(m.reserve("tab"));
+        assert!(m.spawn_first_reserved("tab", "C:\\home", Some("pwsh"), null(), &first, None));
+        assert_eq!(sp.made().len(), 2);
+        let spec = sp.made()[1].spec();
+        assert!(!spec.args.join(" ").contains("say"), "{:?}", spec.args);
+        let has = |k: &str| spec.env.iter().filter(|(n, _)| n == k).count();
+        assert_eq!(
+            (has("FLARE_FIRST_MESSAGE"), has("FLARE_FIRST_NAME")),
+            (1, 1)
+        );
+        assert!(m.reserve("other"));
+        assert!(!m.spawn_first_reserved("other", "C:\\x", Some("wsl-x"), null(), &first, None));
+        assert_eq!(sp.made().len(), 2);
     }
 
     #[test]

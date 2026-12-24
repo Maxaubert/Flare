@@ -256,6 +256,11 @@ impl Bucket {
             false
         }
     }
+
+    /// Returns a taken call that did nothing.
+    pub fn give_back(&mut self) {
+        self.tokens = (self.tokens + 1.0).min(self.burst);
+    }
 }
 
 /// The part of a connection the app side can reach: its tab and the events waiting for it.

@@ -497,6 +497,20 @@ pub enum CtlOp {
         /// (rule 1302), since a tab it opened would show on this screen.
         caller: Option<String>,
     },
+    /// `open.claude` (rule 1827, `flare open <folder> --claude`): a tab here in `folder` (a folder the worker found) whose
+    /// shell (the one the worker picked) starts a new Claude as `first` says. In front only when `front`, which a caller
+    /// inside a tab never gets. Answered with `{tab}`; `busy` until the saved tabs are back.
+    OpenClaude {
+        folder: String,
+        first: flare_shells::first::FirstStart,
+        shell: String,
+        front: bool,
+        /// The caller's own tab: a hidden session's agent is refused, as for `OpenRemote` (rule 1302).
+        caller: Option<String>,
+        /// Set once, by the window as it opens the tab or by the worker that stopped waiting: only the first of the two
+        /// counts, so an ask that timed out opens no tab later and can be asked again.
+        claim: Arc<AtomicBool>,
+    },
     /// `install.staged` (rule 1326): the call's worker read the stage (`sig`, `Manifest::signature`) and checked who
     /// signed it; the window arms its flow for that stage (or with `check` only says where it stands). Answered at once
     /// with `{state, why?}`; the install itself waits for every agent to be idle.
@@ -606,6 +620,7 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::RemoteCompact { .. } => "CtlOp::RemoteCompact",
             CtlOp::RemoteFind { .. } => "CtlOp::RemoteFind",
             CtlOp::OpenRemote { .. } => "CtlOp::OpenRemote",
+            CtlOp::OpenClaude { .. } => "CtlOp::OpenClaude",
             CtlOp::InstallStaged { .. } => "CtlOp::InstallStaged",
             CtlOp::UsageReport { .. } => "CtlOp::UsageReport",
             CtlOp::AccountLogin { .. } => "CtlOp::AccountLogin",
@@ -711,6 +726,8 @@ pub struct AppDispatcher {
     /// Remote sessions (PR 5): the machines `open.remote` may name (the profile's `machines.json`). Without it
     /// `open.remote` is neither listed nor answered.
     machines: Option<Arc<dyn crate::machines::MachinesPort>>,
+    /// The shell a new Claude tab opens in (rule 1827). Without it `open.claude` is neither listed nor answered.
+    first_shell: Option<FirstShell>,
     /// Device panel PR 5: the agent's `device.*` tools work in this run (kept by the window: the panel is offered with
     /// an Xcode, and the window shows). False lists none and answers each `unavailable`.
     device: Arc<AtomicBool>,
@@ -721,8 +738,17 @@ pub struct AppDispatcher {
     staged_mac: bool,
 }
 
-/// The longest host folder `open.remote` takes, in bytes.
+/// Picks the shell a new Claude tab opens in, or says why none can start it (`flare_shells::first::pick_shell`).
+/// BLOCKING on the first look at this machine's shells: a call's worker only.
+pub type FirstShell = Arc<dyn Fn() -> Result<flare_shells::first::Picked, String> + Send + Sync>;
+
+/// The longest folder `open.remote` and `open.claude` take, in bytes.
 const OPEN_FOLDER_MAX: usize = 4096;
+
+/// New Claudes `open.claude` starts, whoever asks (rule 1827): this many at once, then one every 12 seconds.
+const OPEN_CLAUDE_BURST: f64 = 5.0;
+const OPEN_CLAUDE_RATE: f64 = 1.0 / 12.0;
+const OPEN_CLAUDE_BUCKET: &str = "open.claude";
 
 /// Buckets kept at most; past it the map starts again (a bucket is only a second of memory).
 const DECOR_BUCKETS_MAX: usize = 1024;
@@ -755,6 +781,7 @@ impl AppDispatcher {
             clock: Instant::now,
             remote: None,
             machines: None,
+            first_shell: None,
             device: Arc::new(AtomicBool::new(false)),
             staged: None,
             staged_mac: cfg!(target_os = "macos"),
@@ -844,6 +871,106 @@ impl AppDispatcher {
     pub fn with_machines(mut self, machines: Arc<dyn crate::machines::MachinesPort>) -> Self {
         self.machines = Some(machines);
         self
+    }
+
+    /// Opens new Claude tabs here (rule 1827): `open.claude` opens them in the shell `pick` names.
+    pub fn with_first_shell(mut self, pick: FirstShell) -> Self {
+        self.first_shell = Some(pick);
+        self
+    }
+
+    /// `open.claude` (rule 1827): `flare open <folder> --claude`. Everything the command checked is checked again here,
+    /// since any program of this user can say what the command says. The message is never logged or echoed.
+    fn open_claude(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        let pick = self
+            .first_shell
+            .as_ref()
+            .ok_or_else(|| CtlError::new(code::UNAVAILABLE, "this Flare opens no Claude tabs"))?;
+        only_fields(
+            params,
+            &["folder", "message", "remote_control", "front"],
+            "open.claude",
+        )?;
+        let bad = |why: String| CtlError::new(code::BAD_PARAMS, why);
+        let folder =
+            str_param(params, "folder")?.ok_or_else(|| bad("folder is required".into()))?;
+        let path = std::path::Path::new(folder);
+        if folder.len() > OPEN_FOLDER_MAX
+            || folder.chars().any(char::is_control)
+            || !path.is_absolute()
+        {
+            return Err(bad(
+                "folder is an absolute path: no control characters, at most 4096 bytes".into(),
+            ));
+        }
+        let remote_control = bool_param(params, "remote_control")?.unwrap_or(true);
+        // Asked for inside a tab: the front tab stays, so what the person types there never lands in the new session.
+        let front = bool_param(params, "front")? == Some(true) && ctx.tab.is_none();
+        let first = flare_shells::first::FirstStart::new(
+            folder,
+            remote_control,
+            str_param(params, "message")?,
+        )
+        .map_err(bad)?;
+        // Before the first look at the folder: a look alone makes Windows sign in to the other machine.
+        if flare_shells::cwd::is_remote(folder) {
+            return Err(CtlError::new(
+                code::BAD_PARAMS,
+                "folder is on this computer, not a network path",
+            ));
+        }
+        // sync-ok: the call's own worker
+        if !path.is_dir() {
+            return Err(CtlError::new(
+                code::NOT_FOUND,
+                format!("there is no folder {folder}"),
+            ));
+        }
+        let shell = pick().map_err(|why| CtlError::new(code::UNAVAILABLE, why))?;
+        self.spend_bucket(
+            OPEN_CLAUDE_BUCKET.into(),
+            OPEN_CLAUDE_RATE,
+            OPEN_CLAUDE_BURST,
+            || "too many new Claude tabs at once; wait 12 seconds".into(),
+        )?;
+        let claim = Arc::new(AtomicBool::new(false));
+        let answer = self.ask(CtlOp::OpenClaude {
+            folder: folder.to_string(),
+            first,
+            shell: shell.id,
+            front,
+            caller: ctx.tab.clone(),
+            claim: Arc::clone(&claim),
+        });
+        let mut out = match answer {
+            // A window that is slow to start did not take the ask, and now it cannot: the command may ask again and no
+            // message is sent twice.
+            Err(e) if e.code == code::TIMEOUT => {
+                return Err(if claim.swap(true, Ordering::SeqCst) {
+                    CtlError::new(
+                        code::TIMEOUT,
+                        "Flare's window did not answer in time; the tab may still have opened",
+                    )
+                } else {
+                    self.give_back(OPEN_CLAUDE_BUCKET);
+                    CtlError::new(
+                        code::BUSY,
+                        "Flare's window did not answer in time; nothing was opened",
+                    )
+                });
+            }
+            Err(e) => {
+                // Nothing opened: the command's own asks while the saved tabs open never use up the limit.
+                self.give_back(OPEN_CLAUDE_BUCKET);
+                return Err(e);
+            }
+            Ok(v) => v,
+        };
+        out["shell"] = json!(shell.name);
+        if let Some(saved) = shell.instead_of {
+            out["instead_of"] = json!(saved);
+        }
+        Ok(out)
     }
 
     /// `open.remote` (remote sessions PR 5): the agent's tool and `flare open --on`. The machine must be one
@@ -1174,6 +1301,14 @@ impl AppDispatcher {
             Ok(())
         } else {
             Err(CtlError::new(code::RATE_LIMITED, why()))
+        }
+    }
+
+    /// Returns a call spent from the bucket `name` that did nothing.
+    fn give_back(&self, name: &str) {
+        let mut map = self.surface_rate.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = map.get_mut(name) {
+            b.give_back();
         }
     }
 
@@ -3557,6 +3692,9 @@ impl Dispatcher for AppDispatcher {
         if self.machines.is_some() {
             all.push(Method::OpenRemoteSession);
         }
+        if self.first_shell.is_some() {
+            all.push(Method::OpenClaudeHere);
+        }
         // Installing the staged build (rule 1326) only in an installed copy.
         if self.staged.is_some() {
             all.push(Method::InstallStaged);
@@ -3961,6 +4099,7 @@ impl AppDispatcher {
             | Method::RemoteFind
             | Method::RemoteCompact => self.remote_call(ctx, method, &params),
             Method::OpenRemoteSession => self.open_remote(ctx, &params),
+            Method::OpenClaudeHere => self.open_claude(ctx, &params),
             Method::InstallStaged => self.install_staged(&params),
             Method::DeviceList
             | Method::DeviceBoot
@@ -4044,12 +4183,14 @@ impl CtlServer {
         mods: Option<Arc<Hub>>,
         remote: Option<Arc<crate::remote_host::RemoteHost>>,
         machines: Arc<dyn crate::machines::MachinesPort>,
+        first_shell: FirstShell,
     ) -> std::io::Result<Self> {
         let stopping = Arc::new(AtomicBool::new(false));
         let mut d = AppDispatcher::new(post, tab_of, real_resolve(), home, Arc::clone(&stopping))
             .with_eval(eval)
             .with_apps(apps)
-            .with_machines(machines);
+            .with_machines(machines)
+            .with_first_shell(first_shell);
         if let Some(hub) = mods {
             d = d.with_mods(hub);
         }
@@ -7405,6 +7546,222 @@ mod tests {
             )),
             code::UNAVAILABLE
         );
+    }
+
+    /// Rule 1827: `open.claude` (`flare open <folder> --claude`) checks its values again, opens only a folder that is
+    /// there, in the shell picked for it, and never in front for a caller inside a tab. The message is handed to the
+    /// window as a checked start whose debug text does not hold it.
+    #[test]
+    fn open_claude_checks_everything_and_stays_behind_for_a_caller_in_a_tab() {
+        use flare_shells::first::Picked;
+        type Asked = (String, String, bool, Option<String>, String);
+        let seen: Arc<Mutex<Vec<Asked>>> = Arc::default();
+        let s2 = seen.clone();
+        let r = rig(
+            move |op| {
+                if let CtlOp::OpenClaude {
+                    folder,
+                    first,
+                    shell,
+                    front,
+                    caller,
+                    claim: _,
+                } = op
+                {
+                    s2.lock().unwrap().push((
+                        folder.clone(),
+                        shell.clone(),
+                        *front,
+                        caller.clone(),
+                        format!("{first:?}"),
+                    ));
+                }
+                Ok(json!({"tab": "t9"}))
+            },
+            false,
+            &[],
+        );
+        let d = r.d.with_first_shell(Arc::new(|| {
+            Ok(Picked {
+                id: "pwsh".into(),
+                name: "PowerShell 7".into(),
+                instead_of: Some("Command Prompt".into()),
+            })
+        }));
+        assert!(d.capabilities().contains(&Method::OpenClaudeHere));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_string_lossy().into_owned();
+        let outside = CallContext {
+            tab: None,
+            ..agent_in_tab()
+        };
+        for bad in [
+            json!({"message": "do it"}),
+            json!({"folder": "relative"}),
+            json!({"folder": format!("{dir}\u{7}")}),
+            json!({"folder": dir, "message": "update"}),
+            json!({"folder": dir, "message": "a \u{1b}[2J"}),
+            json!({"folder": dir, "message": 7}),
+            json!({"folder": dir, "front": "yes"}),
+            json!({"folder": dir, "remote_control": "no"}),
+            json!({"folder": dir, "command": "calc"}),
+        ] {
+            assert_eq!(
+                code_of(d.call(&outside, Method::OpenClaudeHere, bad.clone())),
+                code::BAD_PARAMS,
+                "{bad}"
+            );
+        }
+        let gone = tmp.path().join("gone").to_string_lossy().into_owned();
+        assert_eq!(
+            code_of(d.call(&outside, Method::OpenClaudeHere, json!({"folder": gone}))),
+            code::NOT_FOUND
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "nothing reached the window"
+        );
+        let ask = json!({"folder": dir, "message": "my secret words", "front": true});
+        let v = d
+            .call(&outside, Method::OpenClaudeHere, ask.clone())
+            .unwrap();
+        assert_eq!(v["tab"], "t9");
+        assert_eq!(v["instead_of"], "Command Prompt");
+        assert!(!v.to_string().contains("secret"));
+        d.call(&agent_in_tab(), Method::OpenClaudeHere, ask)
+            .unwrap();
+        let got = seen.lock().unwrap();
+        assert_eq!(got[0].0, dir);
+        assert_eq!((got[0].1.as_str(), got[0].2), ("pwsh", true));
+        assert_eq!(got[0].3, None);
+        assert!(!got[1].2, "a caller in a tab never opens one in front");
+        assert_eq!(got[1].3, agent_in_tab().tab);
+        assert!(!got[0].4.contains("secret"), "{}", got[0].4);
+
+        let bare = rig(|_| Ok(json!({})), false, &[]);
+        assert!(!bare.d.capabilities().contains(&Method::OpenClaudeHere));
+        assert_eq!(
+            code_of(
+                bare.d
+                    .call(&outside, Method::OpenClaudeHere, json!({"folder": dir}))
+            ),
+            code::UNAVAILABLE
+        );
+        let none = rig(|_| Ok(json!({})), false, &[]);
+        let d = none.d.with_first_shell(Arc::new(|| Err("no shell".into())));
+        assert_eq!(
+            code_of(d.call(&outside, Method::OpenClaudeHere, json!({"folder": dir}))),
+            code::UNAVAILABLE
+        );
+    }
+
+    /// Rule 1827: a network folder is refused as one, before anything looks at it (a look answers `not_found`).
+    #[test]
+    fn open_claude_refuses_a_network_folder_before_it_looks() {
+        let r = rig(|_| Ok(json!({"tab": "t9"})), false, &[]);
+        let d = r.d.with_first_shell(Arc::new(|| Err("no shell".into())));
+        #[cfg(windows)]
+        let remote = [
+            r"\\host.invalid\share",
+            "//host.invalid/share",
+            r"\\?\UNC\host.invalid\share",
+            r"\\.\C:\..\UNC\host.invalid\s",
+        ];
+        #[cfg(not(windows))]
+        let remote = ["//host.invalid/share", "/net/host.invalid/share"];
+        for folder in remote {
+            let e = d
+                .call(
+                    &agent_in_tab(),
+                    Method::OpenClaudeHere,
+                    json!({"folder": folder}),
+                )
+                .unwrap_err();
+            assert_eq!(e.code, code::BAD_PARAMS, "{folder}: {}", e.message);
+            assert!(e.message.contains("network"), "{folder}: {}", e.message);
+        }
+    }
+
+    /// Rule 1827: five new Claudes at once, then one every 12 seconds; an ask that opened nothing is not counted.
+    #[test]
+    fn open_claude_has_a_limit_that_only_opened_tabs_use_up() {
+        let busy = Arc::new(AtomicBool::new(true));
+        let b2 = busy.clone();
+        let r = rig(
+            move |_| {
+                if b2.load(Ordering::SeqCst) {
+                    Err(CtlError::new(code::BUSY, "saved tabs"))
+                } else {
+                    Ok(json!({"tab": "t9"}))
+                }
+            },
+            false,
+            &[],
+        );
+        let d = r.d.with_clock(still).with_first_shell(Arc::new(|| {
+            Ok(flare_shells::first::Picked {
+                id: "pwsh".into(),
+                name: "PowerShell 7".into(),
+                instead_of: None,
+            })
+        }));
+        let tmp = tempfile::tempdir().unwrap();
+        let ask = json!({"folder": tmp.path().to_string_lossy()});
+        let call = |ctx: &CallContext| d.call(ctx, Method::OpenClaudeHere, ask.clone());
+        for _ in 0..20 {
+            assert_eq!(code_of(call(&agent_in_tab())), code::BUSY);
+        }
+        busy.store(false, Ordering::SeqCst);
+        for _ in 0..5 {
+            call(&agent_in_tab()).unwrap();
+        }
+        let outside = CallContext {
+            tab: None,
+            ..agent_in_tab()
+        };
+        for ctx in [agent_in_tab(), outside] {
+            assert_eq!(code_of(call(&ctx)), code::RATE_LIMITED);
+        }
+    }
+
+    /// Rule 1827: an ask the window never took answers `busy` (the command asks again) and can open nothing later; one it
+    /// took and did not answer in time stays `timeout`, so no message is ever sent twice.
+    #[test]
+    fn a_timed_out_open_claude_is_asked_again_only_when_the_window_did_not_take_it() {
+        for taken in [false, true] {
+            let kept: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::default();
+            let k2 = kept.clone();
+            let r = rig(
+                move |op| {
+                    if let CtlOp::OpenClaude { claim, .. } = op {
+                        claim.store(taken, Ordering::SeqCst);
+                        *k2.lock().unwrap() = Some(Arc::clone(claim));
+                    }
+                    Err(CtlError::new(code::TIMEOUT, "late"))
+                },
+                false,
+                &[],
+            );
+            let d = r.d.with_first_shell(Arc::new(|| {
+                Ok(flare_shells::first::Picked {
+                    id: "pwsh".into(),
+                    name: "PowerShell 7".into(),
+                    instead_of: None,
+                })
+            }));
+            let tmp = tempfile::tempdir().unwrap();
+            let ask = json!({"folder": tmp.path().to_string_lossy()});
+            let want = if taken { code::TIMEOUT } else { code::BUSY };
+            assert_eq!(
+                code_of(d.call(&agent_in_tab(), Method::OpenClaudeHere, ask)),
+                want
+            );
+            let claim = kept.lock().unwrap().take().expect("the ask");
+            assert!(
+                claim.load(Ordering::SeqCst),
+                "the window cannot take it now"
+            );
+        }
     }
 
     /// Rule 1326: `install.staged` reads the stage on the worker, says its commit and signer, holds an agent on macOS to

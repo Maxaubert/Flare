@@ -7,7 +7,7 @@
 //!   swapped in since the scan is refused). It is started by its canonical path, in the plugin folder, with the
 //!   manifest's arguments (at most 16 of 200 characters), no console window and stdin closed. Only a plugin that is on
 //!   and holds `process` in its approved grant is ever started (the hub decides, [`crate::Hub::helper_of`]).
-//! - **Its environment.** Flare's own, minus `FLARE_TAB_TOKEN` and `FLARE_RESUME_ID`, plus `FLARE_PLUGIN_TOKEN` (the
+//! - **Its environment.** Flare's own, minus `ENV_REMOVED`, plus `FLARE_PLUGIN_TOKEN` (the
 //!   plugin's own grant token, set on the child only, never the agent's) and `FLARE_CTL_PIPE` (the channel's pipe). It
 //!   speaks the same channel as a plugin page, with the plugin's grant and budget.
 //! - **The job.** It starts suspended, joins a kill-on-close job object of its own, and only then runs: it and every
@@ -68,8 +68,14 @@ use windows_sys::Win32::System::Threading::{
 
 /// The variable that carries the plugin's own token to its helper.
 pub const ENV_TOKEN: &str = "FLARE_PLUGIN_TOKEN";
-/// Variables of Flare's own environment a helper never gets: a tab's secret and the session a shell resumes.
-pub const ENV_REMOVED: [&str; 2] = ["FLARE_TAB_TOKEN", "FLARE_RESUME_ID"];
+/// Variables of Flare's own environment a helper never gets: a tab's secret, the session a shell resumes and
+/// the first message of a new Claude (rule 1827).
+pub const ENV_REMOVED: [&str; 4] = [
+    "FLARE_TAB_TOKEN",
+    "FLARE_RESUME_ID",
+    "FLARE_FIRST_NAME",
+    "FLARE_FIRST_MESSAGE",
+];
 /// A log passes this size, it is moved aside and a new one begins.
 pub const LOG_MAX: u64 = 1024 * 1024;
 /// A helper that ends by itself is started again at most this many times in [`RESTART_WINDOW`].

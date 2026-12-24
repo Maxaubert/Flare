@@ -11,6 +11,7 @@ use flare_settings::kv::PrefStore;
 use flare_settings::recent_roots::remember_root;
 use flare_settings::term_prefs::saved_shell_id;
 use flare_shells::env::PluginEnv;
+use flare_shells::first::FirstStart;
 use flare_term::emulator::TermEvent;
 use flare_term::handle::{StartOptions, TermHandle, Typist};
 use flare_term::pty::PtySpawner;
@@ -24,12 +25,12 @@ use std::time::Duration;
 /// run names in `FLARE_E2E_SHELL` (the Mac E2E runs its PowerShell scenarios in pwsh, rule 1106); the
 /// variable reads as absent without the flag, and Windows never looks.
 #[cfg(not(target_os = "macos"))]
-fn shell_id_of(prefs: &PrefStore) -> Option<String> {
+pub(crate) fn shell_id_of(prefs: &PrefStore) -> Option<String> {
     saved_shell_id(prefs)
 }
 
 #[cfg(target_os = "macos")]
-fn shell_id_of(prefs: &PrefStore) -> Option<String> {
+pub(crate) fn shell_id_of(prefs: &PrefStore) -> Option<String> {
     saved_shell_id(prefs).or_else(|| {
         crate::e2e::global()
             .env(&["FLARE_E2E", "_SHELL"].concat())
@@ -108,6 +109,22 @@ pub enum HostEvent {
 pub enum SizeOwner {
     Local,
     Remote,
+}
+
+/// The agent a new shell starts by itself: a resume (a session id or a marker), or a new Claude's first message.
+#[derive(Default)]
+struct AgentStart<'a> {
+    resume: Option<&'a str>,
+    first: Option<FirstStart>,
+}
+
+impl<'a> AgentStart<'a> {
+    fn resume(resume: Option<&'a str>) -> Self {
+        AgentStart {
+            resume,
+            first: None,
+        }
+    }
 }
 
 pub struct TabHost {
@@ -244,7 +261,7 @@ impl TabHost {
         };
         let at = self.order.iter().position(|x| x == id);
         self.kill(id);
-        self.spawn_in(id, cwd, resume, env, Some(shell));
+        self.spawn_in(id, cwd, AgentStart::resume(resume), env, Some(shell));
         // The tab keeps its place among the live ones.
         if let Some(at) = at {
             self.order.retain(|x| x != id);
@@ -294,7 +311,19 @@ impl TabHost {
         env: Vec<(String, String)>,
     ) {
         let shell_id = shell_id_of(&self.prefs);
-        self.spawn_in(id, cwd, resume, env, shell_id);
+        self.spawn_in(id, cwd, AgentStart::resume(resume), env, shell_id);
+    }
+
+    /// A new Claude with its first message (rule 1827), in the shell the worker picked for it (`pick_shell`) and under
+    /// the accounts any new tab gets. The message goes to that one shell: it is kept nowhere, so no respawn and no
+    /// restored tab sends it again.
+    pub fn spawn_first(&mut self, id: &str, cwd: &str, first: FirstStart, shell_id: &str) {
+        let env = self.account_env();
+        let start = AgentStart {
+            first: Some(first),
+            ..AgentStart::default()
+        };
+        self.spawn_in(id, cwd, start, env, Some(shell_id.to_string()));
     }
 
     /// [`TabHost::spawn_with`] in the shell `shell_id` (None: the default).
@@ -302,7 +331,7 @@ impl TabHost {
         &mut self,
         id: &str,
         cwd: &str,
-        resume: Option<&str>,
+        AgentStart { resume, first }: AgentStart<'_>,
         env: Vec<(String, String)>,
         shell_id: Option<String>,
     ) {
@@ -335,6 +364,7 @@ impl TabHost {
             root: cwd.to_string(),
             shell_id: shell_id.clone(),
             resume: valid.map(str::to_string),
+            first,
             plugin,
             remote: None,
         });

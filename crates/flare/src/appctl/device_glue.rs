@@ -53,6 +53,13 @@ impl AppCtl {
         self.sync_device_gate();
     }
 
+    /// Whether the window was started hidden (`--start-hidden`) and not raised yet (rule 301).
+    pub(super) fn started_hidden(&self) -> bool {
+        self.device_gate
+            .as_ref()
+            .is_some_and(|(_, hidden)| hidden.get())
+    }
+
     /// The agent's device tools work here while the panel is offered with an Xcode and the window shows. A change is
     /// published (`device.changed`), so `flare-mcp` lists its tools again.
     fn sync_device_gate(&mut self) {

@@ -25,6 +25,17 @@ pub fn unquote_arg(a: &str) -> String {
     }
 }
 
+/// One path argument made absolute against `base`, with a lexical clean. No filesystem access.
+pub fn absolute_arg(arg: &str, base: &Path) -> PathBuf {
+    // Explorer's `C:"` is a Windows quirk: on a Mac a name may end in `"` (rule 1064).
+    let raw = if cfg!(windows) {
+        unquote_arg(arg)
+    } else {
+        arg.to_string()
+    };
+    clean(&base.join(raw))
+}
+
 /// EVERY argument is made absolute against `base` (the folder the command line was typed in) with a
 /// lexical clean (`.` and `..`, no canonicalize). Kept when it exists as a file or a folder, once each
 /// (case-insensitive), never one of `ignore`, at most `ARGV_MAX`.
@@ -39,13 +50,7 @@ pub fn paths_from_argv(argv: &[String], ignore: &[PathBuf], base: &Path) -> Vec<
         if arg.starts_with("--") {
             continue;
         }
-        // Explorer's `C:"` is a Windows quirk: on a Mac a name may end in `"` (rule 1064).
-        let raw = if cfg!(windows) {
-            unquote_arg(arg)
-        } else {
-            arg.clone()
-        };
-        let a = clean(&base.join(raw));
+        let a = absolute_arg(arg, base);
         let Ok(meta) = std::fs::metadata(&a) else {
             // sync-ok: runs on the launch / hand-off worker
             continue;

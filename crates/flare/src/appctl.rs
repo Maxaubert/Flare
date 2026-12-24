@@ -3343,6 +3343,35 @@ impl AppCtl {
         self.model.set_agent(id, None);
     }
 
+    /// A new tab in `dir` whose shell starts Claude with a first message (rule 1827, `flare open <folder> --claude`). To
+    /// everything else it is a new Claude tab in which nothing was sent yet (`CLAUDE_NEW`): Claude's hooks name its
+    /// session, which is then saved and resumed as ever, and the message itself is in no saved state. With `front` false
+    /// (asked for inside a Flare tab) the tab in front stays there, for the reason `open_remote` gives (rule 299).
+    pub(crate) fn open_claude(
+        &mut self,
+        dir: &str,
+        first: flare_shells::first::FirstStart,
+        shell: &str,
+        front: bool,
+    ) -> String {
+        use flare_agent::kinds::CLAUDE_NEW;
+        let before = self.model.state.active_id.clone();
+        let id = self.model.open_tab(dir);
+        if !front && let Some(b) = before {
+            self.model.pick(&b);
+        }
+        self.deps.host.spawn_first(&id, dir, first, shell);
+        self.note_spawn(&id, dir, true);
+        self.hub.on_spawned(&id, dir, Some(CLAUDE_NEW));
+        self.model.set_agent(&id, Some(AgentKind::Claude));
+        let session = self.session_to_save(&id, Some(AgentKind::Claude));
+        self.model.set_session(&id, session.as_deref());
+        let now = self.now();
+        self.restoring.insert(id.clone(), (AgentKind::Claude, now));
+        self.refresh();
+        id
+    }
+
     /// A new tab in `dir`, shell started. Never blocks.
     pub(crate) fn open_folder(&mut self, dir: &str) -> String {
         let id = self.model.open_tab(dir);
@@ -5005,6 +5034,9 @@ impl AppCtl {
             // A tab it opens would show on this screen, and with an empty strip it would come to the front.
             CtlOp::OpenRemote {
                 caller: Some(tab), ..
+            }
+            | CtlOp::OpenClaude {
+                caller: Some(tab), ..
             } => (tab, true),
             _ => return None,
         };
@@ -5012,7 +5044,7 @@ impl AppCtl {
             return None;
         }
         let h = self.model.hidden_of(tab)?;
-        let why = if matches!(op, CtlOp::OpenRemote { .. }) {
+        let why = if matches!(op, CtlOp::OpenRemote { .. } | CtlOp::OpenClaude { .. }) {
             format!(
                 "this session shows on {}; it cannot open a tab on this machine's screen",
                 h.opener
@@ -5373,6 +5405,35 @@ impl AppCtl {
             } => {
                 let tab = self.open_remote(&machine, &folder, resume.as_deref(), front);
                 Ok(json!({"tab": tab, "machine": machine, "folder": folder}))
+            }
+            // Rule 1827: `flare open <folder> --claude`. Not before the saved tabs are back, so the new one joins them.
+            CtlOp::OpenClaude {
+                folder,
+                first,
+                shell,
+                front,
+                caller: _,
+                claim,
+            } => {
+                if !self.model.restore_done() {
+                    return Err(CtlError::new(
+                        code::BUSY,
+                        "Flare is still opening its saved tabs",
+                    ));
+                }
+                if claim.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return Err(CtlError::new(
+                        code::TIMEOUT,
+                        "the caller stopped waiting, so nothing was opened",
+                    ));
+                }
+                // A Flare that was started hidden shows itself now, or the person would see nothing of the tab they
+                // asked for (rule 301). A window that shows is not raised.
+                if front && self.started_hidden() {
+                    (self.deps.raise)();
+                }
+                let tab = self.open_claude(&folder, first, &shell, front);
+                Ok(json!({"tab": tab, "folder": folder}))
             }
             // Rule 1326: an agent's install of the staged build, armed until every agent is idle (`staged_glue`).
             CtlOp::InstallStaged { sig, check } => Ok(self.staged_arm(&sig, check)),
@@ -7157,6 +7218,7 @@ mod tests {
     mod arrow_tests;
     mod ask_tests;
     mod claude_sessions_tests;
+    mod open_claude_tests;
     mod remote_control_tests;
     // Rule 1118: a timer steps the slide without an OS window and on a Mac under --e2e only.
     #[test]

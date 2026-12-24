@@ -113,6 +113,11 @@ pub struct Args {
     /// `flare open --on <machine> <folder> [--resume <id>]` (remote sessions PR 5): ask the running Flare (started
     /// with `--start-hidden` when none runs) to open a tab that shows a session on that machine, then exit.
     pub open_on: Option<OpenOn>,
+    /// `flare open <folder> --claude [--message <text>] [--no-remote-control]` (rule 1827): ask the running Flare (a
+    /// normal launch starts one when none runs) for a tab in a folder here with a new Claude in it, then exit.
+    pub open_claude: Option<OpenClaude>,
+    /// `flare open --help`: print how `flare open` is used and exit.
+    pub open_help: bool,
     /// `flare --install-staged [--check]` (rule 1326): ask the running Flare to install its staged build once every
     /// agent is idle (or with `--check` only say where the stage stands), print the answer and exit. `Some(check)`.
     pub install_staged: Option<bool>,
@@ -126,6 +131,25 @@ pub struct OpenOn {
     pub machine: String,
     pub folder: String,
     pub resume: Option<String>,
+}
+
+/// What `flare open <folder> --claude` asks for. The folder is as it was typed; the message is free text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OpenClaude {
+    pub folder: String,
+    pub message: Option<String>,
+    pub remote_control: bool,
+}
+
+/// The message never reaches a log.
+impl std::fmt::Debug for OpenClaude {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenClaude")
+            .field("folder", &self.folder)
+            .field("message", &self.message.as_ref().map(String::len))
+            .field("remote_control", &self.remote_control)
+            .finish()
+    }
 }
 
 /// Flags: --renderer gpu|software, --screenshot <path>, --scale <f32> (default 1.0, allowed
@@ -161,6 +185,8 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
         no_start: false,
         start_hidden: false,
         open_on: None,
+        open_claude: None,
+        open_help: false,
         install_staged: None,
         positional: Vec::new(),
     };
@@ -169,6 +195,9 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
     // path parsing (rule 300).
     let mut on: Option<String> = None;
     let mut resume: Option<String> = None;
+    // `flare open <folder> --claude`'s flags (rule 1827); the message is a value like the two above.
+    let mut claude = ClaudeFlags::default();
+    let mut help = false;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -214,6 +243,11 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
             "--check" => install_check = true,
             "--on" => on = Some(value(args, &mut i, flag)?.to_string()),
             "--resume" => resume = Some(value(args, &mut i, flag)?.to_string()),
+            "--claude" => claude.on = true,
+            "--message" => claude.message = Some(value(args, &mut i, flag)?.to_string()),
+            "--no-remote-control" => claude.no_remote_control = true,
+            // Only `flare open --help`: any other `--help` is an unknown argument, as ever.
+            "--help" if out.positional.first().is_some_and(|w| w == "open") => help = true,
             "--preview-update" => out.preview_update = true,
             "--scene" => out.scene = Some(value(args, &mut i, flag)?.to_string()),
             "--live-tabs" => {
@@ -315,6 +349,22 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
     if out.start_hidden && other_mode {
         return Err("--start-hidden is a launch of the app; it takes no other mode".to_string());
     }
+    if help {
+        out.open_help = true;
+        out.positional.clear();
+        return Ok(out);
+    }
+    if claude.any() && on.is_some() {
+        return Err("--claude opens a tab on this computer; it does not go with --on".to_string());
+    }
+    out.open_claude = open_claude(claude, &mut out.positional)?;
+    if out.open_claude.is_some()
+        && (other_mode || out.start_hidden || out.serve_remote || resume.is_some())
+    {
+        return Err(
+            "flare open <folder> --claude takes no other mode; only --user-data-dir".to_string(),
+        );
+    }
     out.open_on = open_on(on, resume, &mut out.positional)?;
     if out.open_on.is_some() && (other_mode || out.start_hidden) {
         return Err("flare open --on takes no other mode; only --user-data-dir".to_string());
@@ -327,6 +377,7 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
             || out.start_hidden
             || out.serve_remote
             || out.open_on.is_some()
+            || out.open_claude.is_some()
             || !out.positional.is_empty()
         {
             return Err(
@@ -351,6 +402,43 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
         (None, None) => RendererChoice::Gpu,
     };
     Ok(out)
+}
+
+/// The flags of `flare open <folder> --claude` as they were read.
+#[derive(Default)]
+struct ClaudeFlags {
+    on: bool,
+    message: Option<String>,
+    no_remote_control: bool,
+}
+
+impl ClaudeFlags {
+    fn any(&self) -> bool {
+        self.on || self.message.is_some() || self.no_remote_control
+    }
+}
+
+/// `flare open <folder> --claude [--message <text>] [--no-remote-control]`: with `--claude`, the bare words must be
+/// `open` and one folder, and they are taken out of `positional` so no launch opens them. Without it every command line
+/// reads as before, and the two other flags are refused.
+fn open_claude(
+    flags: ClaudeFlags,
+    positional: &mut Vec<String>,
+) -> Result<Option<OpenClaude>, String> {
+    if !flags.any() {
+        return Ok(None);
+    }
+    const USAGE: &str = "use: flare open <folder> --claude [--message <text>] [--no-remote-control]; flare open --help says more";
+    let folder = match positional.as_slice() {
+        [verb, folder] if flags.on && verb == "open" && !folder.trim().is_empty() => folder.clone(),
+        _ => return Err(USAGE.to_string()),
+    };
+    positional.clear();
+    Ok(Some(OpenClaude {
+        folder,
+        message: flags.message,
+        remote_control: !flags.no_remote_control,
+    }))
 }
 
 /// `flare open --on <machine> <folder> [--resume <id>]`: with `--on`, the bare words must be `open` and one folder
@@ -470,6 +558,79 @@ mod tests {
         let plain = parse_args(&a(&["open"]), None).unwrap();
         assert_eq!(plain.positional, ["open"]);
         assert_eq!(plain.open_on, None);
+    }
+
+    /// Rule 1827: `flare open <folder> --claude` reads its message as a value whatever it holds, and leaves no folder for a
+    /// launch to open. Without `--claude`, `flare open <folder>` is what it was.
+    #[test]
+    fn open_claude_reads_its_message_as_a_value() {
+        let args = parse_args(
+            &a(&[
+                "open",
+                "proj",
+                "--claude",
+                "--message",
+                "--print \"x\"",
+                "--no-remote-control",
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            args.open_claude,
+            Some(OpenClaude {
+                folder: "proj".into(),
+                message: Some("--print \"x\"".into()),
+                remote_control: false,
+            })
+        );
+        assert!(args.positional.is_empty());
+        assert!(!format!("{:?}", args.open_claude).contains("print"));
+        let args = parse_args(&a(&["--claude", "open", "."]), None).unwrap();
+        let o = args.open_claude.unwrap();
+        assert_eq!(
+            (o.folder.as_str(), o.message, o.remote_control),
+            (".", None, true)
+        );
+
+        let plain = parse_args(&a(&["open", "proj"]), None).unwrap();
+        assert_eq!(plain.positional, ["open", "proj"]);
+        assert_eq!(plain.open_claude, None);
+        assert!(parse_args(&a(&["open", "--help"]), None).unwrap().open_help);
+        for bad in [
+            &["--help"][..],
+            &["proj", "--help"],
+            &["open", "--claude"],
+            &["open", " ", "--claude"],
+            &["open", "a", "b", "--claude"],
+            &["proj", "--claude"],
+            &["open", "proj", "--message", "hi there"],
+            &["open", "proj", "--no-remote-control"],
+            // Windows PowerShell 5.1 splits 'say "hi there" now' so: refused, never sent cut short.
+            &[
+                "open",
+                "proj",
+                "--claude",
+                "--message",
+                "say hi",
+                "there now",
+            ],
+            &["open", "proj", "--claude", "--message"],
+            &["open", "proj", "--claude", "--on", "mac"],
+            &[
+                "open",
+                "proj",
+                "--claude",
+                "--resume",
+                "3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f",
+            ],
+            &["open", "proj", "--claude", "--start-hidden"],
+            &["open", "proj", "--claude", "--serve-remote"],
+            &["open", "proj", "--claude", "--install-staged"],
+            &["open", "proj", "--claude", "--scene", "strip"],
+        ] {
+            assert!(parse_args(&a(bad), None).is_err(), "{bad:?}");
+        }
     }
 
     /// Rule 1326: `--install-staged` is a command of its own; `--check` only goes with it, and it takes no folder.

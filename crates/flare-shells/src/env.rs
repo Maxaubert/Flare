@@ -142,7 +142,9 @@ pub fn pty_env(
             || up == TAB_TOKEN_VAR
             || up == CTL_PIPE_VAR
             || up == CTL_PID_VAR
-            || up == MCP_EXE_VAR;
+            || up == MCP_EXE_VAR
+            || up == crate::first::NAME_ENV
+            || up == crate::first::MESSAGE_ENV;
         if silences_colour || is_session || up == "TERM" || up == "COLORTERM" || ours {
             continue;
         }
@@ -298,6 +300,8 @@ mod tests {
                 ("Flare_Ctl_Pid", "1"),
                 ("flare_ctl_pipe", "\\\\.\\pipe\\other"),
                 ("Flare_Mcp_Exe", "C:\\evil.exe"),
+                ("FLARE_FIRST_MESSAGE", "an outer tab's words"),
+                ("Flare_First_Name", "outer"),
             ]),
             Some("pwsh"),
             None,
@@ -305,6 +309,9 @@ mod tests {
             Some("tab-id"),
             Some(&ctl()),
         );
+        // Rule 1827: a first message is its own tab's only.
+        assert_eq!(count_upper(&r, crate::first::MESSAGE_ENV), 0);
+        assert_eq!(count_upper(&r, crate::first::NAME_ENV), 0);
         assert_eq!(get(&r, TAB_TOKEN_VAR), Some("ab".repeat(32).as_str()));
         assert_eq!(get(&r, CTL_PIPE_VAR), Some("\\\\.\\pipe\\flare-ctl-1-2"));
         assert_eq!(get(&r, MCP_EXE_VAR), Some("C:\\Flare\\flare-mcp.exe"));
