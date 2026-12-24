@@ -281,12 +281,19 @@ mod tests {
     /// environment, a PATH without the agent) with "exit" on stdin, and answers what the fake agents
     /// on the PATH that the user's own startup file adds were started with.
     fn resume_in(shell: &str, id: &str) -> String {
+        start_in(shell, &[(crate::resume::RESUME_ENV.into(), id.into())]).0
+    }
+
+    /// `resume_in` with every variable of the start given. Also each argument of the last agent ended by a NUL, with
+    /// what it still saw of the first start's variables, and whether a file `pwned` was made.
+    fn start_in(shell: &str, env: &[(String, String)]) -> (String, String, bool) {
         let tmp = tempfile::tempdir().unwrap();
         let si = tmp.path().join("si");
         install(&si).unwrap();
         let bin = tmp.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let log = tmp.path().join("agent.log");
+        let raw = tmp.path().join("agent.args");
         // The fake agents are the programs the checked resume lines start (`RESUMES`), so the agent
         // list stays in flare-agent's kinds: flare-shells cannot depend on flare-agent (flare-agent
         // -> flare-win -> flare-shells would be a cycle).
@@ -296,8 +303,10 @@ mod tests {
             std::fs::write(
                 &p,
                 format!(
-                    "#!/bin/sh\nprintf '{agent} %s|env=%s\\n' \"$*\" \"${{FLARE_RESUME_ID-unset}}\" >> '{}'\n",
-                    log.display()
+                    "#!/bin/sh\nprintf '{agent} %s|env=%s\\n' \"$*\" \"${{FLARE_RESUME_ID-unset}}\" >> '{}'\n\
+                     {{ [ $# = 0 ] || printf '%s\\0' \"$@\"; printf 'env=%s\\0' \"${{FLARE_FIRST_NAME-}}${{FLARE_FIRST_MESSAGE-}}\"; }} > '{}'\n",
+                    log.display(),
+                    raw.display()
                 ),
             )
             .unwrap();
@@ -323,7 +332,7 @@ mod tests {
             .env("PATH", "/usr/bin:/bin")
             .env("TERM", "dumb")
             .env("BASH_SILENCE_DEPRECATION_WARNING", "1")
-            .env(crate::resume::RESUME_ENV, id)
+            .envs(env.iter().cloned())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -340,7 +349,11 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        std::fs::read_to_string(&log).unwrap_or_default()
+        (
+            std::fs::read_to_string(&log).unwrap_or_default(),
+            std::fs::read_to_string(&raw).unwrap_or_default(),
+            tmp.path().join("pwned").exists(),
+        )
     }
 
     /// A Claude session id as a restored tab carries it.
@@ -373,6 +386,44 @@ mod tests {
             // Anything that is not an id is never run.
             assert_eq!(resume_in(shell, "x; touch pwned"), "", "{shell}");
             assert_eq!(resume_in(shell, "--help"), "", "{shell}");
+        }
+    }
+
+    /// Rule 1827: each hard message arrives as one unchanged argument after the name and `--`, through the login shell,
+    /// runs nothing, and leaves neither variable in Claude's environment.
+    #[test]
+    fn a_first_message_reaches_claude_unchanged_and_runs_nothing() {
+        let sh = crate::list::ShellDef {
+            id: "zsh".into(),
+            name: "zsh".into(),
+            exe: "/bin/zsh".into(),
+            args: vec!["-l".into()],
+        };
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            for m in [
+                "say \"hi\" and it's 'quoted'",
+                "$(touch pwned) `touch pwned` ${x} $HOME",
+                "a; touch pwned & b && c | d > pwned",
+                "line one\nline two\n\n- four\\",
+                "--print a flag first",
+                "- a dash first * ? [a] ~ !! %PATH% \\n",
+                "\u{65e5}\u{672c}\u{8a9e} \u{43f}\u{440}\u{438} \u{1f600}",
+                "  spaces around  ",
+            ] {
+                let folder = "/w/a & $(touch pwned) 'b'";
+                let first = crate::first::FirstStart::new(folder, true, Some(m)).unwrap();
+                let env = crate::first::with_first(&sh, &first).unwrap().env;
+                let (_, args, ran) = start_in(shell, &env);
+                assert_eq!(
+                    args,
+                    format!("--remote-control=a & $(touch pwned) 'b'\0--\0{m}\0env=\0"),
+                    "{shell}"
+                );
+                assert!(!ran, "{shell}: the message ran: {m:?}");
+            }
+            let quiet = crate::first::FirstStart::new("/w/p", false, None).unwrap();
+            let env = crate::first::with_first(&sh, &quiet).unwrap().env;
+            assert_eq!(start_in(shell, &env).1, "env=\0", "{shell}");
         }
     }
 

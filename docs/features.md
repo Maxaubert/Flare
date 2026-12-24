@@ -2731,6 +2731,36 @@ viewer", section 5 `remote.status` and `remote.convo`).
 - **Not yet.** The fitted conversation view that shows those entries (PR 7). When the viewer's link drops, the host
   takes its questions back and announces an open one itself.
 
+## A new Claude from the command line (`flare open <folder> --claude`), 2026-12-24
+
+One command opens a tab in a folder on this computer, starts Claude in it with Remote Control on, and gives it a first
+message (rule 1827):
+
+```
+flare open <folder> --claude [--message <text>] [--no-remote-control]
+```
+
+- **For agents: only when the person asked.** Any folder is allowed and Flare asks nothing first, so an agent runs this
+  only when the person asked for a tab, never on its own. Flare cannot check that. `flare open --help` says the same.
+  There is no agent tool, menu row or setting for it.
+- **The folder** may be relative to where the command is typed. One that does not exist is an error and opens nothing.
+- **The message** reaches Claude exactly as it was given: quotes, `$()`, backticks, `;`, `%`, line breaks and any script are
+  only text. Up to 8000 characters; no other control characters; not one bare word (Claude could take it for a command of
+  its own, such as `update`). Without `--message` Claude starts and waits.
+- **Remote Control** is on and named after the folder; `--no-remote-control` leaves it as Claude is set up.
+- **Where the tab opens.** In front, or behind the tab in front when the command runs inside a Flare tab. With no Flare
+  running it starts one as usual and the saved tabs come back first. The Flare window is not raised.
+- **Shells.** PowerShell 7, Windows PowerShell, and zsh, bash and fish on a Mac. With Command Prompt as the shell for new
+  tabs, this one tab opens in PowerShell and the command says so. With WSL (or a Mac shell Flare has no integration for) it
+  opens nothing and says why. A `claude` that is only a batch file gets no message: the tab says so.
+- **After that it is a normal Claude tab**: its session is saved and resumed after a restart, and the message is not sent
+  again.
+- One line on success. Exit code 0 when the tab is open, 1 on any failure. The release build is a GUI program, so
+  PowerShell does not wait for it unless its output is read (`flare open ... | Out-Host`).
+
+Held by `first::tests`, `tests/first_start.rs`, `cli_claude::tests`, `config::tests`, `open_claude_tests` and the e2e
+`openClaude`. Contract: `docs/surfaces/protocol.md` (section 5 `open.claude`).
+
 ## Remote sessions, PR 5: starting sessions (command, agent tool, hidden start), 2026-11-12
 
 A remote session can now be started without the + menu (PR 7): by a command, by an agent, and on a host whose Flare is

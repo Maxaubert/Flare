@@ -9,7 +9,7 @@ builds it; `docs/parity.md` holds the matching checklist lines.
 ## What reaches a shell
 
 1. **Input to a shell is inert until the user acts.** Strip every ESC and C0 control except TAB, LF, CR (plus DEL and C1 CSI) before any paste; quote each dropped path with a per-shell function (PowerShell single quotes with doubling, bash escape, cmd double quotes); start Windows tools by absolute System32 path. Native: pure functions `sanitize_paste` and `quote_path` in `flare-shells`, `Command::new` with absolute paths only, one unit test per quoting rule. Source: regression-rules.md inert-input (#1, #5); core/renderer/lib/termPaste.ts; core/main/sysTools.ts.
-2. **The only commands written into a shell are the agent resume, dictated text, and (open decision O1) the idle-prompt cd line.** The resume is the shell's startup command, built from argv Flare owns, with the id validated and carried in `FLARE_RESUME_ID`; dictation is one bracketed paste with a trailing space, never Enter. Exception (M8, N30; rule 182): dictation from another app types into a RUNNING Claude, Codex or agy prompt and presses Enter, through the checked send only; words for a tab whose agent asks a question are held and typed only after the answer, through the same checks (rule 1650); inside the Flare window dictation only pastes at the cursor and never presses Enter; words for a copy whose window was in front are only pasted. Exception (plugins phase 5, 2026-10-26): a plugin that holds `input`, which the person approved in Settings as full control, types into a tab it may see (its own, any with `tabs`, one a click gave it) through `tabs.input`: one paste the way the person's paste goes (bracketed when the program asked; a control character other than tab and line breaks is refused, not stripped; at most 4 KB; 2 a second per tab) and, when asked, one Enter 300 ms later; the tab, the plugin's generation and its `input` are checked again before each write. The agent never has it (rule 188). Exception (rules 1381 and 1722, 2026-11-28 and 2026-12-18): the session rows (the Flare mark's menu, a tab's "Manage session" flyout, the Mac's Sessions menu), picked by the person, type only fixed words: `/exit` or `/compact` and a separate Enter into an idle Claude, Escape into a busy one after the person's End now, and the start line `claude [--resume <id>]` at a shell's prompt. Exception (rules 1522, 1523 and 1812, 2026-12-11 and 2026-12-22): the Remote Control rows type only `/remote-control`, its argument ` off`, a separate Enter, and the Ctrl+U that clears that command from the box, each after its screen check. Native: no generic "send text to shell" path in the tab code; the pty write API takes typed intents (the plugin's is `TermHandle::plugin_input` with `PluginInput::Paste` or `PluginInput::Enter`, called only by `AppCtl::ctl_tab_input` and `AppCtl::plugin_enter`; the session rows' is `TermHandle::session_key` with `SessionKey`, called only by the session runners in `appctl/claude_glue.rs` and `appctl/rc_glue.rs`). Held for the plugin exception by `tabs_input_types_as_a_paste_with_its_checks_and_the_enter_comes_after`, `the_enter_is_not_pressed_once_the_plugin_is_off_and_a_closed_tab_takes_nothing` and `typing_is_refused_when_empty_too_long_or_holding_a_control_character`. Source: core/main/terminal.ts withResume; core/main/agentResume.ts validResume; core/renderer/lib/dictation.ts finishStop; core/shared/termCwd.ts cdCommand.
+2. **The only commands written into a shell are the agent resume, dictated text, and (open decision O1) the idle-prompt cd line.** The resume is the shell's startup command, built from argv Flare owns, with the id validated and carried in `FLARE_RESUME_ID`; dictation is one bracketed paste with a trailing space, never Enter. Exception (M8, N30; rule 182): dictation from another app types into a RUNNING Claude, Codex or agy prompt and presses Enter, through the checked send only; words for a tab whose agent asks a question are held and typed only after the answer, through the same checks (rule 1650); inside the Flare window dictation only pastes at the cursor and never presses Enter; words for a copy whose window was in front are only pasted. Exception (plugins phase 5, 2026-10-26): a plugin that holds `input`, which the person approved in Settings as full control, types into a tab it may see (its own, any with `tabs`, one a click gave it) through `tabs.input`: one paste the way the person's paste goes (bracketed when the program asked; a control character other than tab and line breaks is refused, not stripped; at most 4 KB; 2 a second per tab) and, when asked, one Enter 300 ms later; the tab, the plugin's generation and its `input` are checked again before each write. The agent never has it (rule 188). Exception (rules 1381 and 1722, 2026-11-28 and 2026-12-18): the session rows (the Flare mark's menu, a tab's "Manage session" flyout, the Mac's Sessions menu), picked by the person, type only fixed words: `/exit` or `/compact` and a separate Enter into an idle Claude, Escape into a busy one after the person's End now, and the start line `claude [--resume <id>]` at a shell's prompt. Exception (rules 1522, 1523 and 1812, 2026-12-11 and 2026-12-22): the Remote Control rows type only `/remote-control`, its argument ` off`, a separate Enter, and the Ctrl+U that clears that command from the box, each after its screen check. A new Claude's first message (rule 1827) is no exception: it is an argument of the shell's startup command, carried in the environment as the resume id is, and nothing types it. Native: no generic "send text to shell" path in the tab code; the pty write API takes typed intents (the plugin's is `TermHandle::plugin_input` with `PluginInput::Paste` or `PluginInput::Enter`, called only by `AppCtl::ctl_tab_input` and `AppCtl::plugin_enter`; the session rows' is `TermHandle::session_key` with `SessionKey`, called only by the session runners in `appctl/claude_glue.rs` and `appctl/rc_glue.rs`). Held for the plugin exception by `tabs_input_types_as_a_paste_with_its_checks_and_the_enter_comes_after`, `the_enter_is_not_pressed_once_the_plugin_is_off_and_a_closed_tab_takes_nothing` and `typing_is_refused_when_empty_too_long_or_holding_a_control_character`. Source: core/main/terminal.ts withResume; core/main/agentResume.ts validResume; core/renderer/lib/dictation.ts finishStop; core/shared/termCwd.ts cdCommand.
 3. **The resume id travels in the environment, and every shell of a kind has the same command line.** Defender judges each new command line inside CreateProcess (700 ms each in Prism Terminal, 3 ms when repeated). Native: set `FLARE_RESUME_ID`, clear it in the startup line before the agent starts, keep each shell kind's command line constant, spawn on a worker, measure a cold restored Claude tab on the release build. Source: regression-rules.md same-command-line (#180); core/main/terminal.ts.
 4. **A claude resume is the newest interactive session of that folder; nothing is guessed.** `--continue` once resumed the wrong conversation. Native: read each transcript's first 4096 bytes, drop a queue-operation first line or a non-cli entrypoint, no session means a plain shell; the lookup runs on a worker, 16 stats at a time. Since rule 1286 this is only the fallback for a Claude tab that saved no session of its own (a file from before the `session` key, or the hooks off); a tab with no session left now comes back as a new blank Claude, and a tab that saved one never takes another. Source: core/main/agentResume.ts; two-apps.md IT RESUMES ONLY YOUR OWN CONVERSATIONS (#87).
 5. **One Ctrl+V is one paste; one image key per agent.** The native paste and the app's paste both ran once. Native: the key handler consumes Ctrl+V and returns handled; the image key is a single lookup by agent kind (ESC v for Claude, ^V otherwise); a test asserts one pty write per key. Source: two-apps.md ONE CTRL+V IS ONE PASTE; core/renderer/lib/termPaste.ts imagePasteKey (#170).
@@ -421,7 +421,9 @@ change settings or enable mods.** `shell.input`, `settings.set` and `mods.enable
 test, and the `ui` grant never crosses the pipe. A plugin's typing (`tabs.input`, rule 2's plugin exception) is in the `Input`
 namespace, which the agent grant never enters, and the dispatcher refuses any caller that is not a plugin; so are
 `session.read` (the `Session` namespace) and a plugin's own `storage.*` (the `Storage` namespace) (plugins phase 5). `tabs.list` gives the agent its own tab only (ids and titles, never a screen); a
-method acts on the connection's own tab and never on a `tab` in its params. Native: `flare-ctl` `grant.rs`, `session.rs`;
+method acts on the connection's own tab and never on a `tab` in its params. Amended by rule 299 (it may open a remote session)
+and rule 1827 (it can open a new Claude here with a first message, through the command line); it types into neither. Native:
+`flare-ctl` `grant.rs`, `session.rs`;
 `ctl_app.rs` (`call`). Held by `rule_s3_the_agent_cannot_type_into_shells_change_settings_or_enable_mods` (with
 `tabs.input`, `session.read` and `storage.*`), `the_agent_enters_no_plugin_namespace`,
 `nothing_over_the_pipe_reaches_the_ui_namespace`, `a_ui_token_is_refused_at_hello`, `tabs_list_gives_the_agent_its_own_tab_only`,
@@ -1161,7 +1163,9 @@ so no mod, remote link or bridge reaches it. The tab it opens takes no typing fr
 no `remote.*`, `shell.input` or `tabs.input`, and it names no tab but its own. The agent's open leaves the front tab in
 front, so what the person types there never lands in the new session; only the command (`front`) brings it forward. The
 machine must be one `machines.json` names (`not_found` lists them); the folder is the other machine's and is never
-statted or opened here. Native: `crates/flare-ctl/src/grant.rs`, `crates/flare/src/ctl_app.rs` (`open_remote`),
+statted or opened here. The namespace's other method, `open.claude`, opens a new Claude in a folder here with a first message
+(rule 1827); the agent types into that tab no more than into this one. Native: `crates/flare-ctl/src/grant.rs`,
+`crates/flare/src/ctl_app.rs` (`open_remote`),
 `crates/flare/src/appctl.rs` (`open_remote`), `crates/flare-mcp/src/lib.rs` (`open_remote_session`). Held by
 `the_agent_may_open_a_remote_session_but_never_type_into_one`, `agent_can_show_and_drive_but_not_eval`,
 `open_remote_names_a_known_machine_and_opens_a_tab_the_agent_cannot_type_into`,
@@ -1171,7 +1175,9 @@ statted or opened here. Native: `crates/flare-ctl/src/grant.rs`, `crates/flare/s
 `--on` and `--resume` as values in `config.rs`, takes `open` and the folder out of the bare words, and runs before the
 lock, the hand-off (whose `paths_from_argv` reads the raw command line for folders) and any window, then exits. So a
 machine name or a session id is never opened as a folder here, and the host folder is never statted on this machine.
-`--user-data-dir` is untouched. Native: `crates/flare/src/config.rs` (`open_on`), `crates/flare/src/main.rs`,
+`--user-data-dir` is untouched. `flare open <folder> --claude` (rule 1827) is read the same way: its message is a value
+whatever it holds, and its folder, one of this machine, is checked by the command and never handed off. Native:
+`crates/flare/src/config.rs` (`open_on`, `open_claude`), `crates/flare/src/main.rs`,
 `crates/flare/src/cli_open.rs`. Held by `open_on_reads_its_values_and_leaves_no_folder_to_open`,
 `open_on_refuses_what_it_cannot_use_with_its_usage`, `open_on_branches_before_the_hand_off_and_the_window` and
 `the_command_asks_the_running_flare_as_the_agent_for_a_tab_in_front`. Source: remote sessions PR 5 (2026-11-12).
@@ -9761,6 +9767,43 @@ post nothing. Measured on 2026-12-22 on agy 1.6.1 at 120, 50 and 30 columns and 
 `agys_form_counts_in_an_agy_tab_only_and_claudes_form_not_there` (`agent_hub.rs`). Not checked: the spoken
 result with a real Sonara, that agy's hooks see `FLARE_TAB_ID`, agy on a Mac, a tab resized while the form is up,
 and a status line of more than two rows. Source: issue #385.
+1827. **`flare open <folder> --claude` starts a new Claude with a first message, and the message is only ever text.** The
+command opens a tab in any folder of this computer that exists and starts Claude there: Remote Control on and named after
+the folder (`--remote-control=<name>`, unless `--no-remote-control`), then `--`, then the message as one argument, so it is
+never read as the name or as a flag. Owner decision (2026-12-24), in his words: "Any folder but I need to ask don't open
+unprompted". So Flare shows no question, and an agent runs the command only when the person asked for it. **Flare cannot
+check that**; `flare open --help` and the docs say it.
+**The message.** The name and the message ride in `FLARE_FIRST_NAME` and `FLARE_FIRST_MESSAGE`. One constant start line per
+shell reads them, removes them and passes them on as arguments: no shell command line ever holds them, nothing types them
+(rule 2), and no log, crumb or printed line shows them. Refused before anything opens, by the command and again by the
+running Flare: an empty message, more than 8000 UTF-16 units, a control character other than a tab or a line break, one
+bare word or a single flag (Claude runs `update` or `purge` as a command of its own even after `--`), and a message that
+starts as `--name=`. Shells: PowerShell 7 and Windows PowerShell, zsh, bash and fish on a Mac. A tab that would open in
+Command Prompt opens in PowerShell and the printed line says so, since cmd reads a variable's text as commands. WSL and a
+shell Flare has no integration for open nothing and say why. On Windows the message goes to a program (`claude.exe`, or
+npm's `claude.ps1`), never to a batch file, and in Windows PowerShell a script gets no message with a quote in it; there the tab says so and
+Claude does not start.
+**The tab.** A normal Claude tab: the accounts, the hooks, the saved session and the resume of any other. The message is in
+no saved state, so a restart, a reopened tab or an account move never sends it again. A command run inside a Flare tab opens
+behind the front tab, so what the person types there never lands in the new session (as rule 299). While Flare is still
+opening its saved tabs the call answers `busy` and the command asks again (60 s at most); with no Flare running the command
+starts one as a normal launch, which brings the saved tabs back first, and that Flare holds none of the command's pipes.
+**Who may.** `open.claude` is in the `open` namespace: the app's and the agent grant's, no permission opens it, so no mod,
+plugin, remote machine or session bridge reaches it, and a hidden session's agent is refused (rule 1302). The command says
+hello with no token, which **is** the agent grant. So, said plainly: any program that runs as this user, an agent too, can
+run the command or call the method unasked, in any folder, and the new Claude acts on the message with that folder's own
+permissions. "Behind" rests on the caller's word: a tab's token forces it, but a caller that drops its tab's variables can
+open in front. What an agent still cannot do: type into that tab or any other, read its screen, or close it. `flare-mcp` has
+no tool for this (owner: the command line only). The person's own shell startup files can see the two variables on
+PowerShell and fish, where they run before the start line. Native: `crates/flare-shells/src/first.rs` and
+`src/macos/scripts`, `crates/flare/src/cli_claude.rs`, `config.rs` (`open_claude`), `ctl_app.rs` and `appctl.rs`
+(`open_claude`), `tab_host.rs` (`spawn_first`), `hidden_start.rs` (`keep_stdio`). Held by `tests/first_start.rs` (real
+PowerShells, a stand-in program), `first::tests`, `a_first_message_reaches_claude_unchanged_and_runs_nothing` (macOS zsh and
+bash), `a_first_message_starts_its_own_shell_and_travels_in_the_environment`,
+`a_new_claude_is_opened_by_the_command_and_the_app_only`,
+`open_claude_checks_everything_and_stays_behind_for_a_caller_in_a_tab`, `open_claude_tests`, `cli_claude::tests`,
+`open_claude_reads_its_message_as_a_value` and the e2e `openClaude`. Not held by a test: fish, and the real Claude (its
+flags were read from the installed program's text and the public reference, 2026-12-24). Source: Max, 2026-12-24.
 1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
 and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group
 (`flare_proc::own_group`, `process_group(0)`); at the timeout the whole group gets SIGKILL (`killpg`) before the program

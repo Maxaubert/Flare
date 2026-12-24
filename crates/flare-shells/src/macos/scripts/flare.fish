@@ -22,6 +22,15 @@ if set -q FLARE_RESUME_ID
             claude auth login
         case codex:login
             codex login
+        case claude:first
+            # A new Claude tab asked for with a first message (rule 1827): both values are free text, so they are only
+            # ever whole arguments, the message after `--`. fish splits no variable on its spaces or line breaks.
+            set -l a
+            set -q FLARE_FIRST_NAME; and set a "--remote-control=$FLARE_FIRST_NAME"
+            set -q FLARE_FIRST_MESSAGE; and set a $a -- "$FLARE_FIRST_MESSAGE"
+            set -e FLARE_FIRST_NAME
+            set -e FLARE_FIRST_MESSAGE
+            claude $a
         case '*'
             if string match -qr -- '^[0-9A-Fa-f][0-9A-Fa-f-]*$' $r
                 claude --resume $r

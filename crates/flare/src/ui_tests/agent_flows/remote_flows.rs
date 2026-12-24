@@ -758,6 +758,19 @@ fn a_hidden_tabs_agent_cannot_open_a_panel_or_front_the_window() {
     .expect_err("an open from the hidden session");
     assert_eq!(e.code, flare_ctl::code::UNAVAILABLE);
     assert!(e.message.contains("shows on Mac Mini"), "{}", e.message);
+    // Nor a new Claude here (`flare open <folder> --claude`, rule 1827).
+    let e = ask(
+        &f,
+        CtlOp::OpenClaude {
+            folder: "C:\\p".into(),
+            first: flare_shells::first::FirstStart::new("C:\\p", true, None).unwrap(),
+            shell: "pwsh".into(),
+            front: false,
+            caller: Some(id.clone()),
+        },
+    )
+    .expect_err("a new Claude from the hidden session");
+    assert!(e.message.contains("shows on Mac Mini"), "{}", e.message);
     assert_eq!(f.ids(), strip, "no tab opened here");
 }
 
