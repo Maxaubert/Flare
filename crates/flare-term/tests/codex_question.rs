@@ -41,7 +41,7 @@ const SERVICE: &str = "When the installer finds the search service already runni
 const LISTED: &str = "Two ways are open: 1. Rebuild it. 2. Patch it. Which one do you want?";
 
 /// Each recorded page: its name, the tab's size and the question on it (None: it must read as nothing).
-const PAGES: [(&str, usize, usize, Option<&str>); 32] = [
+const PAGES: [(&str, usize, usize, Option<&str>); 35] = [
     ("question-1", 120, 40, Some(COLOUR)),
     // The option taken away with Backspace: no mark, and no notes in the hint.
     ("question-1-none", 120, 40, Some(COLOUR)),
@@ -68,6 +68,9 @@ const PAGES: [(&str, usize, usize, Option<&str>); 32] = [
     // So short that no blank row stands around the options; with notes open their field is not drawn at all.
     ("question-one-rows6", 120, 6, Some(COLOUR)),
     ("question-one-rows6-notes", 120, 6, Some(COLOUR)),
+    // The same with the list scrolled to the second option.
+    ("question-one-rows6-down", 120, 6, Some(COLOUR)),
+    ("question-one-rows8-notes", 120, 8, Some(COLOUR)),
     (
         "question-tall",
         120,
@@ -87,6 +90,7 @@ const PAGES: [(&str, usize, usize, Option<&str>); 32] = [
     // Only a part of the question is on the screen.
     ("question-paged", 120, 10, None),
     ("question-paged-cols50", 50, 12, None),
+    ("question-paged-rows6", 120, 6, None),
     // No page of a question.
     ("question-unanswered", 120, 40, None),
     ("question-unanswered-cols50", 50, 40, None),

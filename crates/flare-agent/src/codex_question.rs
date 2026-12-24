@@ -1,7 +1,7 @@
 //! Codex's `request_user_input` form, read off the screen (rule 1980).
 //!
-//! Codex shows the questions of one form one at a time, in the place of its prompt box, and tells its hooks nothing when
-//! the person moves to another one. Recorded from codex-cli 0.180.0 (`flare-term/tests/fixtures/codex_box/question-*.raw`):
+//! Codex shows the questions of one form one at a time, in the place of its prompt box, and its reports (OSC 7501) say
+//! that it asks, never what. Recorded from codex-cli 0.180.0 (`flare-term/tests/fixtures/codex_box/question-*.raw`):
 //!
 //! ```text
 //!   Question 2/3 (2 unanswered)
@@ -120,7 +120,8 @@ fn is_count(count: &str, of: usize) -> bool {
 }
 
 /// The row of the topmost option on `rows`, which end under the options: up from the lowest one, each number one less
-/// than the one under it, to 1. A list that `scrolled` may start at a higher number, right under a blank row.
+/// than the one under it, to 1. A list that `scrolled` may start at a higher number, right under a blank row or, in a tab
+/// too short for one, under the question.
 fn first_option(rows: &[String], scrolled: bool) -> Option<usize> {
     let mut under: Option<usize> = None;
     for (i, row) in rows.iter().enumerate().rev() {
@@ -129,7 +130,8 @@ fn first_option(rows: &[String], scrolled: bool) -> Option<usize> {
             if number == 0 || under.is_some_and(|u| number != u - 1) {
                 return None;
             }
-            let top = i > 0 && rows[i - 1].trim().is_empty();
+            let above = rows.get(i.wrapping_sub(1)).map_or("", String::as_str);
+            let top = !above.starts_with(OPTION_MORE) && !OPTION.is_match(above);
             if number == 1 || (scrolled && top) {
                 return Some(i);
             }

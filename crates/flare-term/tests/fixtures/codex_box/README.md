@@ -69,9 +69,10 @@ The others come from `record_codex` with a short script in `FLARE_RECORD_AGENT_S
 
 | Files | Run |
 |---|---|
-| `question-one-rows6`, `question-one-rows6-notes` | `form one`, `FLARE_RECORD_AGENT_ROWS=6`; then Tab |
+| `question-one-rows6`, `question-one-rows6-notes`, `question-one-rows6-down` | `form one`, `FLARE_RECORD_AGENT_ROWS=6`; then Tab; or Down |
+| `question-one-rows8-notes` | the same with 8 rows: Down, then Tab |
 | `question-one-notes-rows` | `form one`, Tab, notes of two rows (Alt+Enter) |
-| `question-paged`, `question-paged-cols50` | `form list`, 10 rows; 50 columns and 12 rows |
+| `question-paged`, `question-paged-cols50`, `question-paged-rows6` | `form list`, 10 rows; 50 columns and 12 rows; `form long`, 6 rows |
 | `question-tall`, `question-tall-end` | `form tall`: 60 options; then Up, to the last one |
 | `question-odd` | `form odd`: a question with rows that look like the form's own |
 | `question-gap` | `form gap`: an option of two paragraphs |

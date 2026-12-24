@@ -9794,7 +9794,8 @@ folder and again after a turn ends. Held by `only_a_volume_with_mnt_local_counts
 `a_folder_on_a_network_volume_runs_no_git` (`git_watch.rs`). Not held by a test: a real network mount. Source: Mac
 catch-up batch 2, 2026-12-22.
 1980. **Codex's question form is read off the live screen and told to Sonara only.** Codex shows the questions of one
-`request_user_input` form (Plan mode only) one at a time in the place of its prompt box, so the screen says which one shows.
+`request_user_input` form (Plan mode only) one at a time in the place of its prompt box, and its OSC 7501 reports say that it asks, never what, so the screen says
+which one shows.
 `codex_question.rs` in `flare-agent` reads it from the bottom up: the hint (known by its words, since the keys are the
 person's own to change), the notes field when it is open (typed notes may look like an option), the options down to 1, then
 the question up to its "Question 2/3 (2 unanswered)" header, whose count is gone once all are answered and cut in a narrow tab. A
