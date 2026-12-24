@@ -507,6 +507,9 @@ pub enum CtlOp {
         front: bool,
         /// The caller's own tab: a hidden session's agent is refused, as for `OpenRemote` (rule 1302).
         caller: Option<String>,
+        /// Set once, by the window as it opens the tab or by the worker that stopped waiting: only the first of the two
+        /// counts, so an ask that timed out opens no tab later and can be asked again.
+        claim: Arc<AtomicBool>,
     },
     /// `install.staged` (rule 1326): the call's worker read the stage (`sig`, `Manifest::signature`) and checked who
     /// signed it; the window arms its flow for that stage (or with `check` only says where it stands). Answered at once
@@ -912,13 +915,33 @@ impl AppDispatcher {
             ));
         }
         let shell = pick().map_err(|why| CtlError::new(code::UNAVAILABLE, why))?;
-        let mut out = self.ask(CtlOp::OpenClaude {
+        let claim = Arc::new(AtomicBool::new(false));
+        let answer = self.ask(CtlOp::OpenClaude {
             folder: folder.to_string(),
             first,
             shell: shell.id,
             front,
             caller: ctx.tab.clone(),
-        })?;
+            claim: Arc::clone(&claim),
+        });
+        let mut out = match answer {
+            // A window that is slow to start did not take the ask, and now it cannot: the command may ask again and no
+            // message is sent twice.
+            Err(e) if e.code == code::TIMEOUT => {
+                return Err(if claim.swap(true, Ordering::SeqCst) {
+                    CtlError::new(
+                        code::TIMEOUT,
+                        "Flare's window did not answer in time; the tab may still have opened",
+                    )
+                } else {
+                    CtlError::new(
+                        code::BUSY,
+                        "Flare's window did not answer in time; nothing was opened",
+                    )
+                });
+            }
+            answer => answer?,
+        };
         out["shell"] = json!(shell.name);
         if let Some(saved) = shell.instead_of {
             out["instead_of"] = json!(saved);
@@ -7510,6 +7533,7 @@ mod tests {
                     shell,
                     front,
                     caller,
+                    claim: _,
                 } = op
                 {
                     s2.lock().unwrap().push((
@@ -7597,6 +7621,46 @@ mod tests {
             code_of(d.call(&outside, Method::OpenClaudeHere, json!({"folder": dir}))),
             code::UNAVAILABLE
         );
+    }
+
+    /// Rule 1827: an ask the window never took answers `busy` (the command asks again) and can open nothing later; one it
+    /// took and did not answer in time stays `timeout`, so no message is ever sent twice.
+    #[test]
+    fn a_timed_out_open_claude_is_asked_again_only_when_the_window_did_not_take_it() {
+        for taken in [false, true] {
+            let kept: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::default();
+            let k2 = kept.clone();
+            let r = rig(
+                move |op| {
+                    if let CtlOp::OpenClaude { claim, .. } = op {
+                        claim.store(taken, Ordering::SeqCst);
+                        *k2.lock().unwrap() = Some(Arc::clone(claim));
+                    }
+                    Err(CtlError::new(code::TIMEOUT, "late"))
+                },
+                false,
+                &[],
+            );
+            let d = r.d.with_first_shell(Arc::new(|| {
+                Ok(flare_shells::first::Picked {
+                    id: "pwsh".into(),
+                    name: "PowerShell 7".into(),
+                    instead_of: None,
+                })
+            }));
+            let tmp = tempfile::tempdir().unwrap();
+            let ask = json!({"folder": tmp.path().to_string_lossy()});
+            let want = if taken { code::TIMEOUT } else { code::BUSY };
+            assert_eq!(
+                code_of(d.call(&agent_in_tab(), Method::OpenClaudeHere, ask)),
+                want
+            );
+            let claim = kept.lock().unwrap().take().expect("the ask");
+            assert!(
+                claim.load(Ordering::SeqCst),
+                "the window cannot take it now"
+            );
+        }
     }
 
     /// Rule 1326: `install.staged` reads the stage on the worker, says its commit and signer, holds an agent on macOS to

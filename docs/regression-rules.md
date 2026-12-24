@@ -1186,7 +1186,8 @@ process (before it answers `remote.hello`) and `flare open` start `<this exe> --
 pipe. The window is born parked (the e2e's attributes: inactive, off the taskbar, at the parking spot) and parked again
 with the no-activate tool-window style by the same timer, and its parked place is never saved as the person's. A
 `--start-hidden` launch that meets a Flare running hands nothing over and raises nothing. The first raise (a normal
-launch later) takes the window off the parking spot with its normal style and its taskbar button. A Windows process in
+launch later, or `flare open <folder> --claude` for a tab in front, rule 1827) takes the window off the
+parking spot with its normal style and its taskbar button. A Windows process in
 session 0 (sshd's logins) starts nothing, and a host with no Flare to be had answers the hello `host_not_ready` in one
 line, which the viewer shows once. The flag is `--start-hidden`, not the plan's `--background`: that name is the
 background colour's look flag. Native: `crates/flare/src/hidden_start.rs`, `crates/flare/src/serve_remote.rs`
@@ -9778,32 +9779,45 @@ shell reads them, removes them and passes them on as arguments: no shell command
 (rule 2), and no log, crumb or printed line shows them. Refused before anything opens, by the command and again by the
 running Flare: an empty message, more than 8000 UTF-16 units, a control character other than a tab or a line break, one
 bare word or a single flag (Claude runs `update` or `purge` as a command of its own even after `--`), and a message that
-starts as `--name=`. Shells: PowerShell 7 and Windows PowerShell, zsh, bash and fish on a Mac. A tab that would open in
-Command Prompt opens in PowerShell and the printed line says so, since cmd reads a variable's text as commands. WSL and a
-shell Flare has no integration for open nothing and say why. On Windows the message goes to a program (`claude.exe`, or
-npm's `claude.ps1`), never to a batch file, and in Windows PowerShell a script gets no message with a quote in it; there the tab says so and
-Claude does not start. The command has answered by then: its exit code 0 means the tab opened, not that Claude started.
+starts as `--name=`. All of this is about the message as Flare received it: the caller's own shell reads it first (`$()` in
+double quotes, Git Bash's rewrite of a leading `/`, Windows PowerShell's lost `"`), which the help and features.md say. Shells:
+PowerShell 7 and Windows PowerShell, and zsh, bash, fish and PowerShell on a Mac. PowerShell on a Mac expands `*`, `?`, `[` and
+`~` in an argument outside double quotes, a splatted one too, so its line writes each value in double quotes. A tab that would
+open in Command Prompt opens in PowerShell and the printed line says so, since cmd reads a variable's text as commands. WSL and
+a shell Flare has no integration for open no tab and say why (a Flare that was not running is started by then: the running one
+picks the shell). On Windows Flare hands the message to a program (`claude.exe`, or npm's `claude.ps1`), never to a batch file
+itself; it cannot see what an `.exe` that is only a launcher does with its arguments. In Windows PowerShell a script
+gets no message with a quote in it. A tab that cannot hand the message over says so and Claude does not start. The command has answered by then: its exit code 0 means the tab opened, not that Claude started.
 **The tab.** A normal Claude tab: the accounts, the hooks, the saved session and the resume of any other. The message is in
 no saved state, so a restart, a reopened tab or an account move never sends it again. A command run inside a Flare tab opens
 behind the front tab, so what the person types there never lands in the new session (as rule 299). While Flare is still
-opening its saved tabs the call answers `busy` and the command asks again (60 s at most); with no Flare running the command
-starts one as a normal launch, which brings the saved tabs back first, and that Flare holds none of the command's pipes.
-**Who may.** `open.claude` is in the `open` namespace: the app's and the agent grant's, no permission opens it, so no mod,
-plugin, remote machine or session bridge reaches it, and a hidden session's agent is refused (rule 1302). The command says
-hello with no token, which **is** the agent grant. So, said plainly: any program that runs as this user, an agent too, can
-run the command or call the method unasked, in any folder, and the new Claude acts on the message with that folder's own
-permissions. "Behind" rests on the caller's word: a tab's token forces it, but a caller that drops its tab's variables can
-open in front. What an agent still cannot do: type into that tab or any other, read its screen, or close it. `flare-mcp` has
+opening its saved tabs the call answers `busy` and the command asks again (60 s at most); the same when the window was too slow
+to take the ask in time. The window and the waiting worker claim each ask, the first one wins, so an ask that was given up
+opens nothing later and no message is sent twice; one the window did take stays `timeout` and is not asked again. With no
+Flare running the command starts one as a normal launch, which brings the saved tabs back first, and that Flare holds none of
+the command's pipes. A Flare that was started hidden is raised for a tab in front (rule 301), else nobody would see it; no
+other window is raised.
+**Who may.** `open.claude` is in the `open` namespace: the app's and the agent grant's, and no permission opens it. So no mod's
+or plugin's token, no plugin page, no remote link and no session bridge reaches it. The command says hello with no token,
+which **is** the agent grant. So, said plainly: any program that runs as this user can run the command or call the method
+unasked, in any folder, and the new Claude acts on the message with that folder's own permissions. That counts an agent, and
+a plugin's helper program (`process`) that leaves its token out. Two limits rest on the caller showing its tab's token: a
+tab's agent opens behind, and a hidden session's agent is refused (rule 1302). A caller that drops its tab's variables is
+held by neither. What an agent still cannot do: type into that tab or any other, read its screen, or close it. `flare-mcp` has
 no tool for this (owner: the command line only). The person's own shell startup files can see the two variables on
 PowerShell and fish, where they run before the start line. Native: `crates/flare-shells/src/first.rs` and
 `src/macos/scripts`, `crates/flare/src/cli_claude.rs`, `config.rs` (`open_claude`), `ctl_app.rs` and `appctl.rs`
 (`open_claude`), `tab_host.rs` (`spawn_first`), `hidden_start.rs` (`keep_stdio`). Held by `tests/first_start.rs` (real
 PowerShells, a stand-in program), `first::tests`, `a_first_message_reaches_claude_unchanged_and_runs_nothing` (macOS zsh and
-bash), `a_first_message_starts_its_own_shell_and_travels_in_the_environment`,
+bash), `a_first_message_reaches_claude_unchanged_in_powershell_and_fish` (macOS, each where it is installed),
+`a_first_message_starts_its_own_shell_and_travels_in_the_environment`,
 `a_new_claude_is_opened_by_the_command_and_the_app_only`,
-`open_claude_checks_everything_and_stays_behind_for_a_caller_in_a_tab`, `open_claude_tests`, `cli_claude::tests`,
-`open_claude_reads_its_message_as_a_value` and the e2e `openClaude`. Not held by a test: fish, and the real Claude (its
-flags were read from the installed program's text and the public reference, 2026-12-24). Source: Max, 2026-12-24.
+`open_claude_checks_everything_and_stays_behind_for_a_caller_in_a_tab`,
+`a_timed_out_open_claude_is_asked_again_only_when_the_window_did_not_take_it`, `open_claude_tests`, `cli_claude::tests`,
+`open_claude_reads_its_message_as_a_value` and the e2e `openClaude`. Not held by a test: a hidden Flare's
+window coming on screen for real (the raise is counted, not seen), and the real Claude (its flags were read from the installed
+program's text and the public reference, 2026-12-24). The PowerShell and fish lines were also run by hand on Linux
+(PowerShell 7.6.11, fish 4.10.0), not on a Mac, the same day. Source: Max, 2026-12-24.
 1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
 and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group
 (`flare_proc::own_group`, `process_group(0)`); at the timeout the whole group gets SIGKILL (`killpg`) before the program

@@ -5402,12 +5402,24 @@ impl AppCtl {
                 shell,
                 front,
                 caller: _,
+                claim,
             } => {
                 if !self.model.restore_done() {
                     return Err(CtlError::new(
                         code::BUSY,
                         "Flare is still opening its saved tabs",
                     ));
+                }
+                if claim.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return Err(CtlError::new(
+                        code::TIMEOUT,
+                        "the caller stopped waiting, so nothing was opened",
+                    ));
+                }
+                // A Flare that was started hidden shows itself now, or the person would see nothing of the tab they
+                // asked for (rule 301). A window that shows is not raised.
+                if front && self.started_hidden() {
+                    (self.deps.raise)();
                 }
                 let tab = self.open_claude(&folder, first, &shell, front);
                 Ok(json!({"tab": tab, "folder": folder}))

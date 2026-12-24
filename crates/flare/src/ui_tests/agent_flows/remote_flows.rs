@@ -767,6 +767,7 @@ fn a_hidden_tabs_agent_cannot_open_a_panel_or_front_the_window() {
             shell: "pwsh".into(),
             front: false,
             caller: Some(id.clone()),
+            claim: std::sync::Arc::default(),
         },
     )
     .expect_err("a new Claude from the hidden session");

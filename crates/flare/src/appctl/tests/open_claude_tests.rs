@@ -25,6 +25,7 @@ fn op(front: bool) -> CtlOp {
         shell: "pwsh".into(),
         front,
         caller: None,
+        claim: Arc::default(),
     }
 }
 
@@ -92,6 +93,39 @@ fn it_is_saved_as_any_claude_tab_and_the_message_is_sent_once() {
     let made = &f.made_with("C:\\n")[1];
     assert!(env_of(made, "FLARE_FIRST_MESSAGE").is_none());
     assert_eq!(env_of(made, "FLARE_RESUME_ID").as_deref(), Some(SID_A));
+}
+
+/// Rule 301: a Flare that was started hidden shows itself for a tab asked for in front, and for no other: a window that
+/// shows is not raised, and an agent's tab behind brings nothing up.
+#[test]
+fn a_flare_started_hidden_shows_itself_for_a_tab_in_front_only() {
+    for (hidden, front, raised) in [(true, true, 1), (true, false, 0), (false, true, 0)] {
+        let f = fx();
+        f.start_restore_and_wait();
+        f.ctl
+            .borrow_mut()
+            .set_device_gate(Arc::default(), Rc::new(Cell::new(hidden)));
+        ask(&f, front).unwrap();
+        assert_eq!(
+            f.log.borrow().raised,
+            raised,
+            "hidden {hidden}, front {front}"
+        );
+    }
+}
+
+/// The worker that asked has given up (and may ask again): the late ask opens nothing, so no message is sent twice.
+#[test]
+fn an_ask_its_caller_gave_up_on_opens_nothing() {
+    let f = fx();
+    f.start_restore_and_wait();
+    let mut late = op(true);
+    if let CtlOp::OpenClaude { claim, .. } = &mut late {
+        claim.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    let e = f.ctl.borrow_mut().ctl_op(late).unwrap_err();
+    assert_eq!(e.code, flare_ctl::code::TIMEOUT);
+    assert_eq!(f.cwds(), ["C:\\a", "C:\\b"]);
 }
 
 /// Asked for inside a tab it opens behind: what the person types goes on reaching the tab in front.

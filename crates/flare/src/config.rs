@@ -606,6 +606,15 @@ mod tests {
             &["proj", "--claude"],
             &["open", "proj", "--message", "hi there"],
             &["open", "proj", "--no-remote-control"],
+            // Windows PowerShell 5.1 splits 'say "hi there" now' so: refused, never sent cut short.
+            &[
+                "open",
+                "proj",
+                "--claude",
+                "--message",
+                "say hi",
+                "there now",
+            ],
             &["open", "proj", "--claude", "--message"],
             &["open", "proj", "--claude", "--on", "mac"],
             &[

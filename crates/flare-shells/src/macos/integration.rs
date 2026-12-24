@@ -389,6 +389,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_shell_with_no_resume_starts_no_agent() {
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            assert_eq!(resume_in(shell, ""), "", "{shell}");
+        }
+    }
+
+    #[test]
+    fn fish_sources_the_file_quoted() {
+        let a = fish_args(Path::new("/Users/max/Library/Application Support/Flare/si"));
+        assert_eq!(
+            a,
+            [
+                "-l",
+                "--init-command",
+                "source '/Users/max/Library/Application Support/Flare/si/fish/flare.fish'"
+            ]
+        );
+    }
+
     /// Rule 1827: each hard message arrives as one unchanged argument after the name and `--`, through the login shell,
     /// runs nothing, and leaves neither variable in Claude's environment.
     #[test]
@@ -427,23 +447,99 @@ mod tests {
         }
     }
 
+    /// The same in PowerShell and fish, each where this Mac has it. PowerShell expands `*`, `?`, `[` and `~` in an argument
+    /// that is one word of them, so those are here too, in a folder where they match a file, as message and as name.
     #[test]
-    fn a_shell_with_no_resume_starts_no_agent() {
-        for shell in ["/bin/zsh", "/bin/bash"] {
-            assert_eq!(resume_in(shell, ""), "", "{shell}");
-        }
-    }
-
-    #[test]
-    fn fish_sources_the_file_quoted() {
-        let a = fish_args(Path::new("/Users/max/Library/Application Support/Flare/si"));
-        assert_eq!(
-            a,
-            [
-                "-l",
-                "--init-command",
-                "source '/Users/max/Library/Application Support/Flare/si/fish/flare.fish'"
-            ]
+    fn a_first_message_reaches_claude_unchanged_in_powershell_and_fish() {
+        use crate::macos::detect::{RealHost, def_for, find};
+        let tmp = tempfile::tempdir().unwrap();
+        let (si, bin, work) = (
+            tmp.path().join("si"),
+            tmp.path().join("bin"),
+            tmp.path().join("work"),
         );
+        install(&si).unwrap();
+        for d in [&bin, &work] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(work.join("a.txt"), "").unwrap();
+        let raw = tmp.path().join("agent.args");
+        let claude = bin.join("claude");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\n{{ printf '%s\\0' \"$@\"; printf 'env=%s\\0' \"${{FLARE_FIRST_NAME-}}${{FLARE_FIRST_MESSAGE-}}\"; }} > '{}'\n",
+                raw.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for kind in ["pwsh", "fish"] {
+            let Some(exe) = find(&RealHost, kind, None, &[]) else {
+                eprintln!("{kind} is not on this Mac; skipped");
+                continue;
+            };
+            let mut def = def_for(kind, exe, Some(&si));
+            if kind == "pwsh" {
+                // Without the person's profile, and it ends by itself.
+                def.args = [
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$null = 1",
+                ]
+                .map(String::from)
+                .to_vec();
+            }
+            for m in [
+                "say \"hi\" and it's 'quoted'",
+                "$(touch pwned) `touch pwned` ${x} $HOME; touch pwned & b",
+                "line one\nline two\n\n- four\\",
+                "--print a flag first * ? [a] ~",
+                "\u{65e5}\u{672c}\u{8a9e} \u{43f}\u{440}\u{438} \u{1f600}",
+                "~/notes.md says why",
+                "~",
+                "~/*",
+                "*.txt",
+                "[ab].txt",
+            ] {
+                let first = crate::first::FirstStart::new("/w/*", true, Some(m)).unwrap();
+                let l = crate::first::with_first(&def, &first).unwrap();
+                let _ = std::fs::remove_file(&raw);
+                let mut child = std::process::Command::new(&def.exe)
+                    .args(&l.args)
+                    .current_dir(&work)
+                    .env_clear()
+                    .env("HOME", tmp.path())
+                    .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                    .env("TERM", "dumb")
+                    .envs(l.env)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                // A shell that has ended already takes no more input.
+                let _ = child.stdin.take().unwrap().write_all(b"exit\n");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while child.try_wait().unwrap().is_none() {
+                    if std::time::Instant::now() > deadline {
+                        let _ = child.kill();
+                        panic!("{kind} did not exit");
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                assert_eq!(
+                    std::fs::read_to_string(&raw).unwrap_or_default(),
+                    format!("--remote-control=*\0--\0{m}\0env=\0"),
+                    "{kind}"
+                );
+                assert!(
+                    !work.join("pwned").exists(),
+                    "{kind}: the message ran: {m:?}"
+                );
+            }
+        }
     }
 }

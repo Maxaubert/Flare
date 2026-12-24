@@ -2744,15 +2744,23 @@ flare open <folder> --claude [--message <text>] [--no-remote-control]
   only when the person asked for a tab, never on its own. Flare cannot check that. `flare open --help` says the same.
   There is no agent tool, menu row or setting for it.
 - **The folder** may be relative to where the command is typed. One that does not exist is an error and opens nothing.
-- **The message** reaches Claude exactly as it was given: quotes, `$()`, backticks, `;`, `%`, line breaks and any script are
-  only text. Up to 8000 characters; no other control characters; not one bare word (Claude could take it for a command of
-  its own, such as `update`). Without `--message` Claude starts and waits.
+- **The message** reaches Claude exactly as Flare received it: quotes, `$()`, backticks, `;`, `%`, line breaks and any script
+  are only text. Up to 8000 characters; no other control characters; not one bare word or flag (Claude could take it for a
+  command of its own, such as `update`); not a start like `--name=value`. Without `--message` Claude starts and waits.
+- **Your own shell reads the message before Flare does.** Put it in single quotes (double quotes in Command Prompt): inside
+  double quotes bash, zsh and PowerShell run what is in `$()`, and bash and zsh what is in backticks too. Git Bash turns a `/`
+  at the start of the message into a Windows path (`/review the diff` became `C:/Program Files/Git/review the diff`), in
+  single quotes too: set `MSYS_NO_PATHCONV=1` for the command, and write the folder as `C:/...` then, since that setting
+  leaves `/c/...` as it is. Windows PowerShell 5.1 drops the double quotes inside a message; PowerShell 7 keeps them.
 - **Remote Control** is on and named after the folder; `--no-remote-control` leaves it as Claude is set up.
 - **Where the tab opens.** In front, or behind the tab in front when the command runs inside a Flare tab. With no Flare
-  running it starts one as usual and the saved tabs come back first. The Flare window is not raised.
+  running it starts one as usual and the saved tabs come back first. The Flare window is not raised, with one exception: a
+  Flare that was started hidden (`--start-hidden`) and never opened shows itself for a tab in front. For a tab behind it stays
+  hidden.
 - **Shells.** PowerShell 7, Windows PowerShell, and zsh, bash and fish on a Mac. With Command Prompt as the shell for new
   tabs, this one tab opens in PowerShell and the command says so. With WSL (or a Mac shell Flare has no integration for) it
-  opens nothing and says why. A `claude` that is only a batch file gets no message: the tab says so.
+  opens no tab and says why; when no Flare ran, Flare itself is started by then, since the running Flare picks the shell.
+  A `claude` that is only a batch file gets no message: the tab says so.
 - **After that it is a normal Claude tab**: its session is saved and resumed after a restart, and the message is not sent
   again.
 - One line on success. Exit code 0 when the tab is open, 1 on any failure. The command does not wait for Claude: with no

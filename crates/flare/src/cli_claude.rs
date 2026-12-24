@@ -31,8 +31,16 @@ flare open: open a tab from a command line
       Opens a tab in <folder> on this computer and starts Claude in it, with
       Remote Control on (named after the folder). Starts Flare when none runs.
       --message <text>       the first message Claude gets, up to 8000
-                             characters; line breaks are fine
+                             characters; line breaks are fine. More than one
+                             word, and not starting like --name=value
       --no-remote-control    leaves Remote Control as Claude is set up
+
+      Your own shell reads the message first. Put it in single quotes (double
+      quotes in Command Prompt): inside double quotes bash, zsh and PowerShell
+      run what is in $(). Git Bash turns a / at the start of the message into a
+      Windows path; set MSYS_NO_PATHCONV=1 for the command to stop that, and
+      write the folder as C:/... then. Windows PowerShell 5.1 drops double
+      quotes inside the message; PowerShell 7 keeps them.
 
       For agents: run this only when the person asked you to open a tab. Never
       open one on your own. The new Claude acts on the message at once and Flare
@@ -352,6 +360,10 @@ mod tests {
         assert!(HELP.contains(&flare_shells::first::MESSAGE_MAX.to_string()));
         for flag in ["--claude", "--message", "--no-remote-control", "--on"] {
             assert!(HELP.contains(flag), "{flag}");
+        }
+        // What the caller's own shell does to a message before Flare can see it, and what is refused.
+        for told in ["single quotes", "MSYS_NO_PATHCONV=1", "$()", "--name=value"] {
+            assert!(HELP.contains(told), "{told}");
         }
     }
 }

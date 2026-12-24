@@ -190,8 +190,13 @@ const PS_RUN_WINDOWS: &str = concat!(
     "elseif ($n) { & $c --remote-control } else { & $c } }",
 );
 
-/// PowerShell on macOS passes every argument as it is.
-const PS_RUN_UNIX: &str = "else { & $c @a }";
+/// PowerShell on macOS expands `*`, `?`, `[` and `~` in an argument that is not in double quotes, a splatted one too
+/// (`~` alone became the home folder, `*.txt` the files here), so each argument is written in double quotes.
+const PS_RUN_UNIX: &str = concat!(
+    "else { $r = '--remote-control=' + $n; ",
+    "if ($n -and $m) { & $c \"$r\" \"--\" \"$m\" } elseif ($m) { & $c \"--\" \"$m\" } ",
+    "elseif ($n) { & $c \"$r\" } else { & $c } }",
+);
 
 /// The whole step after the shell's own boot, the same for every message.
 fn ps_step(windows: bool) -> String {
@@ -318,14 +323,19 @@ mod tests {
         }
     }
 
-    /// The step is inside a PowerShell `-Command` argument: one line, and no double quote to escape.
+    /// The step is inside a PowerShell `-Command` argument: one line, and on Windows, where the arguments become one
+    /// command line, no double quote to escape. On a Mac each value is in double quotes, or PowerShell expands it.
     #[test]
-    fn the_powershell_step_is_one_line_without_a_double_quote() {
+    fn the_powershell_step_is_one_line_and_quotes_what_its_system_needs() {
         for w in [true, false] {
             let s = ps_step(w);
-            assert!(!s.contains(['"', '\n', '\r']), "{s}");
+            assert!(!s.contains(['\n', '\r']), "{s}");
             assert!(s.contains(NAME_ENV) && s.contains(MESSAGE_ENV));
         }
+        assert!(!ps_step(true).contains('"'));
+        let mac = ps_step(false);
+        assert!(!mac.contains("@a"), "a splatted value is expanded: {mac}");
+        assert!(mac.contains(r#"& $c "$r" "--" "$m""#), "{mac}");
     }
 
     #[test]

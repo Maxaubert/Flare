@@ -394,7 +394,7 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `remote.hello` (the `remote` grant's row: it is **no** in every other one, and for `bridge`) | **no** | **no** (no permission opens it) | yes |
 | `remote.open`, `remote.ls`, `remote.tabs`, `remote.attach`, `remote.detach`, `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot`, `remote.close`, `remote.status`, `remote.convo`, `remote.fetch`, `remote.put`, `remote.compact` (the `remote` and `bridge` grants' rows: **no** in every other one) | **no** | **no** (no permission opens it) | yes |
 | `open.remote` (remote sessions PR 5; **no** for `remote` and `bridge`) | yes, with no prompt (owner decision); the tab it opens takes no typing from it (rule 299) | **no** (no permission opens it) | yes |
-| `open.claude` (2026-12-24; **no** for `remote` and `bridge`) | yes, through `flare open <folder> --claude`, which says hello with no token; no agent tool; only when the person asked, which Flare cannot check (rule 1827) | **no** (no permission opens it) | yes |
+| `open.claude` (2026-12-24; **no** for `remote` and `bridge`) | yes, through `flare open <folder> --claude`, which says hello with no token; no agent tool; only when the person asked, which Flare cannot check (rule 1827) | **no** (no permission opens it; a helper program that says hello without its token is the agent grant, as any program of this user) | yes |
 | `device.list`, `device.boot`, `device.shutdown`, `device.look`, `device.ui`, `device.tap`, `device.swipe`, `device.type`, `device.press`, `device.launch`, `device.install`, `device.state` (device panel PR 5, rule 1322; **no** for `remote` and `bridge`) | yes (its own tab's device panel only) | **no** (no permission opens it, so plugins have no device access) | **no** (the person drives the panel directly) |
 | `install.staged` (2026-11-20; **no** for `remote` and `bridge`) | yes; it arms the install, which waits for every agent to be idle (rule 1326) | **no** (no permission opens it) | yes |
 | `usage.report` (2026-11-30, issue #354; **no** for `remote` and `bridge`) | yes, for its own tab only (a tab token; rule 1401) | **no** (no permission opens it; `decorate` does not) | **no** (the dispatcher answers `forbidden`: it has no tab) |
@@ -1387,7 +1387,8 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
 
 Opens a tab in **this** Flare, in a folder of this computer, whose shell starts a new Claude (rule 1827). Caller:
 `flare open <folder> --claude [--message <text>] [--no-remote-control]`, with its tab's token when it runs in a tab of this
-Flare, else with none (the agent grant); never a mod, a remote link or the bridge. No tool of `flare-mcp` calls it.
+Flare, else with none (the agent grant); never a mod's or plugin's token, a remote link or the bridge. No tool of `flare-mcp`
+calls it. Any program of this user can say hello with no token, a plugin's helper program too, and is then the agent grant.
 
 Params: `folder` (string, required: an absolute path of a folder that exists, at most 4096 bytes, no control character),
 `message` (string, optional: at most 8000 UTF-16 units, line breaks and tabs the only control characters, not empty, not one
@@ -1396,8 +1397,10 @@ for a caller with a tab token). Unknown params and refused values are `bad_param
 `not_found`.
 
 Result: `{tab, folder, shell, instead_of?}` as soon as the tab exists; it does not wait for Claude. `instead_of` names the
-person's shell when the tab opened in PowerShell in its place. `busy` while the saved tabs are still opening (ask again);
-`unavailable` when no shell here can start Claude this way, or from a hidden session's agent. Timeout: the default.
+person's shell when the tab opened in PowerShell in its place. `busy` while the saved tabs are still opening, or when the
+window did not take the ask in time: nothing was opened, ask again. `timeout` when the window took it and did not answer: the
+tab may have opened, so do not ask again. `unavailable` when no shell here can start Claude this way, or from a hidden
+session's agent that shows its tab's token. A Flare that was started hidden is raised when `front` holds. Timeout: the default.
 
 ### open.remote (remote sessions PR 5, 2026-11-12)
 
