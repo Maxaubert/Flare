@@ -1489,6 +1489,17 @@ fn run_window_with(
                     None
                 }
             };
+            // The session list's key (issue #61), for `flare sessions`. Without it written, this run lists nothing.
+            let list_key = flare_term::session::new_ctl_token();
+            let list_key = match crate::session_list::write_key(&inst.profile.dir, &list_key) {
+                Ok(()) => Some(list_key),
+                Err(e) => {
+                    log::warn!(
+                        "the session list key could not be written; no flare sessions this run: {e}"
+                    );
+                    None
+                }
+            };
             match crate::ctl_app::CtlServer::start(
                 &instance.pipe,
                 Arc::clone(&post),
@@ -1528,6 +1539,7 @@ fn run_window_with(
                         flare_shells::first::pick_shell(saved.as_deref(), &mgr.shells())
                     })
                 },
+                list_key,
             ) {
                 Ok(server) => {
                     if let Some(r) = remote {

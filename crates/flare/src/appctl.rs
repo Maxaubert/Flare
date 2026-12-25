@@ -247,6 +247,7 @@ mod rc_glue;
 mod remote_files_glue;
 mod remote_folder_glue;
 mod remote_glue;
+mod session_list_glue;
 mod sessions_glue;
 pub mod staged_glue;
 mod surfaces7;
@@ -5037,20 +5038,25 @@ impl AppCtl {
             }
             | CtlOp::OpenClaude {
                 caller: Some(tab), ..
-            } => (tab, true),
+            }
+            // This machine's folders and sessions are not for a session another computer opened (issue #61).
+            | CtlOp::SessionsList { caller: Some(tab) } => (tab, true),
             _ => return None,
         };
         if !own {
             return None;
         }
         let h = self.model.hidden_of(tab)?;
-        let why = if matches!(op, CtlOp::OpenRemote { .. } | CtlOp::OpenClaude { .. }) {
-            format!(
+        let why = match op {
+            CtlOp::OpenRemote { .. } | CtlOp::OpenClaude { .. } => format!(
                 "this session shows on {}; it cannot open a tab on this machine's screen",
                 h.opener
-            )
-        } else {
-            remote_glue::hidden_unavailable(&h.opener)
+            ),
+            CtlOp::SessionsList { .. } => format!(
+                "this session shows on {}; it cannot list this machine's tabs",
+                h.opener
+            ),
+            _ => remote_glue::hidden_unavailable(&h.opener),
         };
         Some(flare_ctl::CtlError::new(flare_ctl::code::UNAVAILABLE, why))
     }
@@ -5435,6 +5441,7 @@ impl AppCtl {
                 let tab = self.open_claude(&folder, first, &shell, front);
                 Ok(json!({"tab": tab, "folder": folder}))
             }
+            CtlOp::SessionsList { caller } => self.session_list(caller.as_deref()),
             // Rule 1326: an agent's install of the staged build, armed until every agent is idle (`staged_glue`).
             CtlOp::InstallStaged { sig, check } => Ok(self.staged_arm(&sig, check)),
             // The sidebar quick view's numbers (rules 1400 to 1402). A hidden session's status line reports too: its
@@ -7220,6 +7227,7 @@ mod tests {
     mod claude_sessions_tests;
     mod open_claude_tests;
     mod remote_control_tests;
+    mod session_list_tests;
     // Rule 1118: a timer steps the slide without an OS window and on a Mac under --e2e only.
     #[test]
     fn a_timer_steps_the_slide_without_frames_and_in_a_mac_e2e_run() {
