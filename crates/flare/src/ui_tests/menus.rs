@@ -1,9 +1,9 @@
 //! component and flow tests for the menus (Tasks 23 and 31).
 
-use slint::{Model, ModelRc, VecModel};
+use slint::{ModelRc, VecModel};
 
 use crate::ui_harness::{Frame, Harness, SCALES};
-use crate::{MenuRow, MenusPreview, OverflowRow};
+use crate::{MenuRow, MenusPreview};
 
 const SIDE_FLAT: [u8; 4] = [0x1f, 0x1f, 0x1e, 0xff];
 
@@ -32,20 +32,6 @@ fn menu_rows(rows: Vec<MenuRow>) -> ModelRc<MenuRow> {
     ModelRc::new(VecModel::from(rows))
 }
 
-fn orow(id: &str, needs: bool) -> OverflowRow {
-    OverflowRow {
-        id: id.into(),
-        label: format!("tab {id}").into(),
-        folder: "C:\\work".into(),
-        needs,
-        loading: false,
-        settings: false,
-        mark_state: 0,
-        mark_color: slint::Color::from_argb_u8(0, 0, 0, 0),
-        agent: 0,
-    }
-}
-
 fn harness(scale: f32) -> Harness<MenusPreview> {
     Harness::new(scale, 400, 300, || MenusPreview::new().unwrap())
 }
@@ -57,14 +43,6 @@ fn open_menu(h: &Harness<MenusPreview>, rows: Vec<MenuRow>, x: f32, y: f32) {
     h.comp.set_menu_x(x);
     h.comp.set_menu_y(y);
     h.comp.set_menu_open(true);
-    h.advance(0);
-}
-
-fn open_list(h: &Harness<MenusPreview>, rows: Vec<OverflowRow>) {
-    h.comp.set_ov_rows(ModelRc::new(VecModel::from(rows)));
-    h.comp.set_ov_right(900.0 / 2.0 + 0.0);
-    h.comp.set_ov_bottom(36.0);
-    h.comp.set_ov_open(true);
     h.advance(0);
 }
 
@@ -429,28 +407,6 @@ fn a_right_click_outside_reports_its_point_and_a_left_press_only_closes() {
 }
 
 #[test]
-fn the_overflow_list_hands_on_a_right_click_outside_too() {
-    for scale in SCALES {
-        let h = harness(scale);
-        open_list(&h, vec![orow("a", false), orow("b", false)]);
-        h.right_click(5.0, 250.0);
-        assert_eq!(h.comp.get_ov_outside_rights(), 1, "scale {scale}");
-        assert!(
-            (h.comp.get_ov_outside_x() - 5.0).abs() < 0.01,
-            "scale {scale}"
-        );
-        assert!(
-            (h.comp.get_ov_outside_y() - 250.0).abs() < 0.01,
-            "scale {scale}"
-        );
-        assert_eq!(h.comp.get_ov_dismissed(), 0, "scale {scale}");
-        h.click(5.0, 250.0);
-        assert_eq!(h.comp.get_ov_dismissed(), 1, "scale {scale}");
-        assert_eq!(h.comp.get_ov_outside_rights(), 1, "scale {scale}");
-    }
-}
-
-#[test]
 fn a_left_press_on_the_anchor_fringe_outside_the_panel_closes() {
     for scale in SCALES {
         let h = harness(scale);
@@ -479,91 +435,6 @@ fn a_menu_replaced_in_one_turn_starts_without_a_flyout_and_escape_still_closes()
     // The menu holds the keys: a real Escape reaches its FocusScope.
     h.key_text(slint::SharedString::from(slint::platform::Key::Escape).as_str());
     assert_eq!(h.comp.get_menu_dismissed(), 1);
-}
-
-#[test]
-fn the_overflow_list_opens_under_the_anchor_and_focuses_the_field() {
-    let h = harness(1.0);
-    // a wider window so the clamp does not hide the rule: anchor-right 900 needs 900 css px
-    drop(h);
-    let h = Harness::new(1.0, 1000, 300, || MenusPreview::new().unwrap());
-    h.comp
-        .set_ov_rows(ModelRc::new(VecModel::from(vec![orow("t1", false)])));
-    h.comp.set_ov_right(900.0);
-    h.comp.set_ov_bottom(36.0);
-    h.comp.set_ov_open(true);
-    h.advance(0);
-    assert_eq!(h.comp.get_ov_box_x(), 560.0);
-    assert_eq!(h.comp.get_ov_box_y(), 40.0);
-    assert_eq!(h.comp.get_ov_box_w(), 340.0);
-    h.key_text("ap");
-    assert_eq!(h.comp.get_ov_edited().as_str(), "ap");
-    assert_eq!(h.comp.get_ov_query().as_str(), "ap");
-}
-
-#[test]
-fn the_overflow_list_orders_needs_first_and_has_headings() {
-    let h = harness(1.0);
-    let rows = vec![
-        orow("t1", true),
-        orow("t2", true),
-        orow("t3", false),
-        orow("t4", false),
-        orow("t5", false),
-    ];
-    open_list(&h, rows);
-    let heads: Vec<String> = (0..5)
-        .map(|i| h.comp.invoke_ov_heading_for(i).to_string())
-        .collect();
-    assert_eq!(heads, ["Needs you", "", "Other tabs", "", ""]);
-    // without needs rows the heading is Tabs
-    h.comp.set_ov_rows(ModelRc::new(VecModel::from(vec![
-        orow("a", false),
-        orow("b", false),
-    ])));
-    h.advance(0);
-    assert_eq!(h.comp.invoke_ov_heading_for(0).as_str(), "Tabs");
-    assert_eq!(h.comp.invoke_ov_heading_for(1).as_str(), "");
-}
-
-#[test]
-fn enter_accepts_and_a_row_click_picks() {
-    let h = Harness::new(1.0, 1000, 300, || MenusPreview::new().unwrap());
-    let rows: Vec<OverflowRow> = ["t1", "t2", "t3", "t4"]
-        .iter()
-        .map(|i| orow(i, false))
-        .collect();
-    h.comp.set_ov_rows(ModelRc::new(VecModel::from(rows)));
-    h.comp.set_ov_right(900.0);
-    h.comp.set_ov_bottom(36.0);
-    h.comp.set_ov_open(true);
-    h.advance(0);
-    h.key_text("\n");
-    assert_eq!(h.comp.get_ov_accepted(), 1);
-    // the third row: head, 4 padding, one heading, two rows, half a row
-    let x = h.comp.get_ov_box_x() + 100.0;
-    let y = h.comp.get_ov_box_y()
-        + h.comp.get_ov_head_h()
-        + h.comp.get_ov_body_pad()
-        + h.comp.get_ov_heading_h()
-        + 2.0 * h.comp.get_ov_row_h()
-        + 17.0;
-    h.click(x, y);
-    assert_eq!(h.comp.get_ov_picked().as_str(), "t3");
-}
-
-#[test]
-fn an_empty_list_says_so() {
-    let h = harness(1.0);
-    open_list(&h, vec![]);
-    let f = h.render();
-    let x0 = h.phys(h.comp.get_ov_box_x());
-    let y0 = h.phys(h.comp.get_ov_box_y() + h.comp.get_ov_head_h() + 2.0);
-    let ink = f.count_where(x0, y0, x0 + h.phys(300.0), y0 + h.phys(40.0), |p| {
-        !Frame::near(p, SIDE_FLAT, 8)
-    });
-    assert!(ink > 20, "the message is drawn ({ink} ink pixels)");
-    assert_eq!(h.comp.get_ov_rows().row_count(), 0);
 }
 
 #[test]

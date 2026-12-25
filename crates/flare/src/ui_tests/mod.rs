@@ -58,7 +58,6 @@ mod sidebar;
 mod skeleton;
 mod staged_flows;
 mod start;
-mod strip;
 mod temp_helper;
 mod term;
 mod term_green;

@@ -8,7 +8,7 @@
 //! read before Settings is closed. The queue is pumped as the event loop would; the look's one
 //! coalesced turn is run by the pump too (the harness has no event loop). One test per row class:
 //!
-//! - the window's own rows, which the tab view reads on each refresh (tab position, the keys);
+//! - the window's own rows, which the tab view reads on each refresh (the keys);
 //! - the look rows (theme, colours, panel edges), worn by the look controller;
 //! - the terminal font rows, worn by the font controller;
 //! - command help;
@@ -30,7 +30,6 @@ use std::time::Duration;
 
 use flare_settings::kv::PrefStore;
 use flare_settings::look::LookStore;
-use flare_settings::tab_layout::{TabLayout, tab_layout};
 use flare_settings::verb::{DiagControlApi, FakeDiag};
 use flare_tabs::restore::NoSessions;
 use flare_tabs::tabs_store::TabsStore;
@@ -226,31 +225,6 @@ impl Fx {
 
     fn theme(&self) -> Theme<'_> {
         Theme::get(&self.h.comp)
-    }
-}
-
-/// The root of the owner's bug: the tab view read the tab position only on a refresh, and nothing
-/// refreshed it while Settings stayed open.
-#[test]
-fn the_tab_position_moves_the_tabs_while_settings_is_open() {
-    for s in SCALES {
-        let f = Fx::new(s);
-        f.page("appearance");
-        assert!(!f.h.comp.get_layout_vertical(), "scale {s}: along the top");
-        f.choose("tab-layout", "vertical");
-        assert_eq!(tab_layout(&f.prefs), TabLayout::Vertical);
-        assert!(
-            f.h.comp.get_layout_vertical(),
-            "scale {s}: the tabs went down the side with Settings open"
-        );
-        assert!(f.h.comp.get_sidebar_width() > 0.0, "scale {s}: a sidebar");
-        f.still_open("vertical");
-        f.choose("tab-layout", "horizontal");
-        assert!(
-            !f.h.comp.get_layout_vertical(),
-            "scale {s}: back along the top with Settings open"
-        );
-        f.still_open("horizontal");
     }
 }
 

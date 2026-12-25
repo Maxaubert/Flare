@@ -339,11 +339,13 @@ mod scales {
         }
     }
 
-    /// The assembled window with an offer, at `css_w` wide.
-    fn app_with_chip(s: f32, css_w: u32) -> Harness<AppWindow> {
+    /// The assembled window with an offer, at `css_w` wide: with tabs (the bar beside the sidebar) or with none (the
+    /// start screen's row).
+    fn app_with_chip(s: f32, css_w: u32, tabs: bool) -> Harness<AppWindow> {
         let h = Harness::new(s, css_w, 300, || {
             AppWindow::new().expect("the window builds")
         });
+        h.comp.set_has_tabs(tabs);
         h.comp.set_update_chip_shown(true);
         h.comp.set_update_chip_label(LABEL.into());
         h.comp.set_update_chip_aria("Update to 0.56.0".into());
@@ -360,13 +362,9 @@ mod scales {
     fn the_chip_ends_192_css_px_from_the_right_edge_as_in_pt() {
         // Task 3's update.json, `chipLayout.toRightEdge`: 192 (100%), 191.67 (150%), 191.78 (225%)
         // in a 1000 css px window with the help button shown. Read off the drawn fill.
-        for s in SCALES {
-            let h = Harness::new(s, 1000, 300, || {
-                AppWindow::new().expect("the window builds")
-            });
+        for (s, tabs) in SCALES.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+            let h = app_with_chip(s, 1000, tabs);
             h.comp.set_help_visible(true);
-            h.comp.set_update_chip_shown(true);
-            h.comp.set_update_chip_label(LABEL.into());
             h.advance(0);
             let f = h.render();
             let cy = (h.comp.get_update_chip_y() * s).round() as u32 + h.phys(12.0);
@@ -376,7 +374,7 @@ mod scales {
             let to_right = (f.w - (drawn.2 + 1)) as f32 / s;
             assert!(
                 (to_right - 192.0).abs() * s <= 1.0 + 1e-3,
-                "scale {s}: the chip ends {to_right} css px from the right edge, PT 192"
+                "scale {s}, tabs {tabs}: the chip ends {to_right} css px from the right edge, PT 192"
             );
         }
     }
@@ -392,40 +390,36 @@ mod scales {
                 (gap * s - (geom::CHIP_TO_BUTTONS * s).round()).abs() <= 1.0,
                 "scale {s}: preview gap {gap}"
             );
-            for css_w in [1000_u32, 640, 480] {
-                let h = app_with_chip(s, css_w);
+            for (css_w, tabs) in [1000_u32, 640, 480]
+                .into_iter()
+                .flat_map(|w| [(w, false), (w, true)])
+            {
+                let h = app_with_chip(s, css_w, tabs);
                 let buttons_left = css_w as f32 - h.comp.get_title_buttons_w();
                 let chip_right = h.comp.get_update_chip_x() + h.comp.get_update_chip_w();
                 let gap = buttons_left + BLOCK_PAD_LEFT - chip_right;
                 assert!(
                     (gap * s - (geom::CHIP_TO_BUTTONS * s).round()).abs() <= 1.0,
-                    "scale {s} width {css_w}: gap {gap}"
+                    "scale {s} width {css_w} tabs {tabs}: gap {gap}"
                 );
                 // No overlap with the buttons block (Settings is in it), on the drawn frame too.
                 let f = h.render();
                 let right_px = (chip_right * s).round() as u32;
                 let left_px = (buttons_left * s).round() as u32;
-                assert!(right_px < left_px, "scale {s} width {css_w}");
+                assert!(right_px < left_px, "scale {s} width {css_w} tabs {tabs}");
                 let cy = (h.comp.get_update_chip_y() * s).round() as u32 + h.phys(12.0);
                 let drawn = f
                     .bbox_where(0, cy, f.w, cy + 1, |p| Frame::near(p, SEL_BG, 4))
                     .expect("the chip is drawn");
                 assert!(
                     drawn.2 < left_px,
-                    "scale {s} width {css_w}: fill reaches the buttons"
+                    "scale {s} width {css_w} tabs {tabs}: fill reaches the buttons"
                 );
-                // The strip rectangle ends where the chip's slot begins, so a `+` that ends at the
-                // strip's right edge (the narrowest the strip gets) never touches the chip.
-                let strip_left = geom::snap(42.0, s) + geom::hair(s);
-                let strip_w = h.comp.get_update_chip_x() - strip_left;
+                // At the narrowest width it still leaves the mark's corner alone.
+                let mark_right = geom::snap(42.0, s) + geom::hair(s);
                 assert!(
-                    strip_w > 0.0,
-                    "scale {s} width {css_w}: the strip kept no room"
-                );
-                let plus_right = (strip_left * s).round() + (strip_w * s).round();
-                assert!(
-                    plus_right <= (h.comp.get_update_chip_x() * s).round(),
-                    "scale {s} width {css_w}: the `+` button would overlap the chip"
+                    h.comp.get_update_chip_x() > mark_right,
+                    "scale {s} width {css_w} tabs {tabs}: the chip is on the mark"
                 );
             }
         }
