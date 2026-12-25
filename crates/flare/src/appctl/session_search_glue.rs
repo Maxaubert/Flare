@@ -393,6 +393,12 @@ impl AppCtl {
         self.ssearch.as_ref().map(|ui| ui.sheet.is_opening())
     }
 
+    /// The number of the search under way; `None` with no sheet open.
+    #[cfg(test)]
+    pub(super) fn search_seq(&self) -> Option<u64> {
+        self.ssearch.as_ref().map(|ui| ui.sheet.seq())
+    }
+
     fn refuse_session(&mut self, id: &str, why: Why) {
         let at = self
             .ssearch

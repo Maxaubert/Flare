@@ -12,7 +12,7 @@ use super::popup_keys_tests::typed;
 use super::*;
 use crate::accounts::{CLAUDE_VAR, FakeIo, account_dir};
 use crate::claude_sessions::SEARCH;
-use crate::session_search::{SearchMsg, Why};
+use crate::session_search::{SearchMsg, SearchMsgBox, Why};
 use crate::window::KeyPath;
 
 const FRONT: &str = "C:\\a";
@@ -458,17 +458,29 @@ fn escape_closes_stops_the_search_and_gives_the_keys_back() {
     let (f, kp) = started(opts(&[SESSION_B]));
     said(&f, SESSION_B, WORK, "a needle", 10);
     search(&f, &kp, 1);
-    // New words: their search is still to come when the sheet closes.
-    type_text(&f, &kp, "s");
+    // New words, which the session holds too: their search is still to come when the sheet closes.
+    tap(&f, &kp, named("Backspace", true));
+    assert_eq!(f.h.comp.get_ssearch_note(), "Searching...");
+    let seq = f.ctl.borrow().search_seq().expect("the sheet is open");
     tap(&f, &kp, named("Escape", true));
     assert!(!f.h.comp.get_ssearch_open());
     assert_eq!(row_count(&f), 0, "nothing said stays on the window");
     assert_eq!(f.h.comp.get_ssearch_query(), "");
     assert_eq!(f.h.comp.get_ssearch_note(), "");
     std::thread::sleep(Duration::from_millis(300));
+    assert!(!answers(&f, |_| true), "a stopped search says nothing");
+    let late = SearchMsg::Done {
+        seq,
+        cut: false,
+        capped: false,
+    };
+    f.q.lock()
+        .unwrap()
+        .push_back(UiMsg::SessionSearch(SearchMsgBox(late)));
     f.pump();
     assert!(!f.h.comp.get_ssearch_open());
-    assert_eq!(row_count(&f), 0, "no late answer is taken");
+    assert_eq!(row_count(&f), 0);
+    assert_eq!(f.h.comp.get_ssearch_note(), "", "no late answer is taken");
     assert_eq!(typed(&f, FRONT), "");
     tap(&f, &kp, letter("y", true, false, false));
     assert_eq!(typed(&f, FRONT), "y");
