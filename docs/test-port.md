@@ -241,7 +241,7 @@ Tests for `tabMark.test.ts` and `TabMark.test.ts` in flare cover the mark spec; 
 | `src/main/planRestore.test.ts` | 8 | flare-tabs, T13 | all 8 |
 | `src/renderer/src/lib/restorePlan.test.ts` | 7 | flare-tabs, T13 | all 7 |
 | `core/main/atomicWrite.test.ts` | 6 | flare-settings, T2 | all 6 (+ 2 new) |
-| `src/renderer/src/lib/tabLayoutPrefs.test.ts` | 4 | flare-settings, T3 | all 4 |
+| `src/renderer/src/lib/tabLayoutPrefs.test.ts` | 4 | flare-settings, T3 | dropped 2026-12-25 with the setting (issue #355); all 4 were ported |
 | `.../lib/tabSwitchPrefs.test.ts` | 4 | flare-settings, T3 | all 4 |
 | `.../lib/sidebarPrefs.test.ts` | 5 + 1 | flare-settings, T3 (+ T11) | 5 + the toggle test in T3; the slide test in T11 |
 | `.../lib/newTabPrefs.test.ts` | 4 | flare-settings, T3 | all 4 |
