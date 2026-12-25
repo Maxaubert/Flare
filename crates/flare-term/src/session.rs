@@ -1053,6 +1053,12 @@ impl SessionManager {
                 return false;
             }
         };
+        self.register_launched(id, s, size)
+    }
+
+    /// The end of a start: the launched session is the tab's, at the size asked for meanwhile, unless the tab was ended
+    /// while it started. Returns whether the tab now has a session.
+    fn register_launched(&self, id: &str, s: Arc<Session>, size: (usize, usize)) -> bool {
         let mut st = lk(&self.sh.st);
         if let Some(&leave) = st.killed_pending.get(id) {
             // Ended while it started: the quit (or "Hide here only") lets a remote tab go and leaves its host session
@@ -1121,24 +1127,7 @@ impl SessionManager {
                 return false;
             }
         };
-        let mut st = lk(&self.sh.st);
-        if let Some(&leave) = st.killed_pending.get(id) {
-            // Ended while it started: the quit (or "Hide here only") lets a remote tab go and leaves its host session
-            // running (rule 288); only a close closes it.
-            drop(st);
-            end_pty(&self.sh, s, leave);
-            return false;
-        }
-        if s.reported.load(Ordering::SeqCst) {
-            return true;
-        }
-        st.sessions.insert(id.to_string(), Arc::clone(&s));
-        let want = st.desired.get(id).copied().filter(|w| *w != size);
-        drop(st);
-        if let Some((c, r)) = want {
-            self.apply_resize(&s, id, c, r);
-        }
-        true
+        self.register_launched(id, s, size)
     }
 
     /// Hands a warm spare to a tab: its banner first, then the live output.
