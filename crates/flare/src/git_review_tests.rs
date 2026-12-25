@@ -481,6 +481,20 @@ fn a_new_file_that_is_no_small_text_is_only_named() {
 }
 
 #[test]
+fn a_file_that_is_only_in_the_cloud_is_never_opened() {
+    #[cfg(windows)]
+    let (cloud, here) = (
+        [0x1000, 0x4_0000, 0x40_0020],
+        // Read only, archive, normal, a link, compressed, kept on this computer.
+        [0x1, 0x20, 0x80, 0x400, 0x800, 0x8_0020],
+    );
+    #[cfg(not(windows))]
+    let (cloud, here) = ([0x4000_0000, 0x4000_0020], [0, 0x2, 0x20, 0x8000]);
+    assert!(cloud.into_iter().all(away));
+    assert!(!here.into_iter().any(away));
+}
+
+#[test]
 fn a_name_that_is_not_utf8_is_named_and_never_read() {
     let mut said = status(&[]).into_bytes();
     said.extend(b"? n\xFF.txt\0");

@@ -410,6 +410,32 @@ enum NewFile {
     Later,
 }
 
+/// The marks of a file whose content is not on this computer, only its name (OneDrive, iCloud): to open it would fetch
+/// it. Windows: OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS. macOS: SF_DATALESS.
+const AWAY: u32 = if cfg!(windows) {
+    0x1000 | 0x4_0000 | 0x40_0000
+} else {
+    0x4000_0000
+};
+
+fn away(marks: u32) -> bool {
+    marks & AWAY != 0
+}
+
+/// The marks of a file as its system keeps them.
+fn file_marks(meta: &std::fs::Metadata) -> u32 {
+    #[cfg(windows)]
+    let marks = std::os::windows::fs::MetadataExt::file_attributes(meta);
+    #[cfg(target_os = "macos")]
+    let marks = std::os::macos::fs::MetadataExt::st_flags(meta);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let marks = {
+        let _ = meta;
+        0
+    };
+    marks
+}
+
 /// BLOCKING. Reads a plain file of at most [`FILE_MAX`] bytes and takes its size from `left`.
 fn read_new(top: &Path, rel: &str, left: &mut u64) -> NewFile {
     use std::io::Read;
@@ -427,6 +453,9 @@ fn read_new(top: &Path, rel: &str, left: &mut u64) -> NewFile {
     };
     if !meta.is_file() {
         return NewFile::Skip(Skip::NotAFile);
+    }
+    if away(file_marks(&meta)) {
+        return NewFile::Skip(Skip::Unread);
     }
     if meta.len() > FILE_MAX {
         return NewFile::Skip(Skip::Binary);
