@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use flare_surfaces::PanelKind;
 use flare_surfaces::app::{self, AppSpec};
 use flare_surfaces::mdview::{self, MdView};
+use flare_surfaces::page_look::PageLook;
 use flare_surfaces::preview::{self, Cut, Decoded, LINES_MAX, Reason, TEXT_CAP};
 use flare_surfaces::state::{TabPanel, TabPanels};
 use flare_surfaces::store::{PanelStore, SavedTabPanel, is_blank, match_restored};
@@ -960,6 +961,35 @@ impl PanelCtl {
 
     pub fn set_share(&mut self, tab: &str, share: f32) -> bool {
         self.panels.set_width(tab, share)
+    }
+
+    /// The size and the colours the tab's web page shows with. The default for anything but an open plain web page (a
+    /// mini-app, a plugin's page, a file): those are never sized, though the tab's choice is kept for its next page.
+    pub fn page_look(&self, tab: &str) -> PageLook {
+        self.panels
+            .open_on(tab)
+            .filter(|p| p.kind == PanelKind::Web && !self.is_app(tab))
+            .map(|p| p.page)
+            .unwrap_or_default()
+    }
+
+    /// Every tab whose web page shows with a size or colours of its own.
+    pub fn page_looks(&self) -> HashMap<String, PageLook> {
+        self.panels
+            .iter()
+            .map(|(tab, _)| (tab.clone(), self.page_look(tab)))
+            .filter(|(_, look)| !look.is_default())
+            .collect()
+    }
+
+    /// The size and the colours of the tab's web page from now on; the caller refreshes the window. False when that
+    /// changes nothing, or the tab shows no plain web page.
+    pub fn set_page_look(&mut self, tab: &str, look: PageLook) -> bool {
+        if self.web_target(tab).is_none() || self.is_app(tab) {
+            return false;
+        }
+        let old = self.page_look(tab);
+        self.panels.set_page(tab, look) && self.page_look(tab) != old
     }
 
     /// How many panels are open on any tab (a closed one costs nothing).
