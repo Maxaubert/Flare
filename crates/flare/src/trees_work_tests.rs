@@ -305,6 +305,17 @@ fn a_folder_on_the_network_or_in_no_repository_runs_no_git() {
     assert!(git.runs().is_empty());
 }
 
+/// Not held by a test: a real mapped drive.
+#[cfg(windows)]
+#[test]
+fn a_disk_of_this_computer_is_no_network_drive() {
+    let t = tempfile::tempdir().unwrap();
+    assert!(!on_network_drive(t.path()));
+    assert!(is_local(t.path()));
+    assert!(on_network_drive(Path::new(r"\\pc\share\app")));
+    assert!(on_network_drive(Path::new(r"\app")));
+}
+
 // ---- the place ----
 
 #[test]

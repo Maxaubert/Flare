@@ -287,7 +287,32 @@ pub(crate) fn native(text: &str) -> PathBuf {
 /// A folder git may be run in: whole, on a local disk, no network share (the rule of the git marks).
 fn local(folder: &str) -> Option<PathBuf> {
     let p = PathBuf::from(folder);
-    (local_folder(folder) && p.is_absolute() && ON_LOCAL_VOLUME(&p)).then_some(p)
+    let here = local_folder(folder) && p.is_absolute() && ON_LOCAL_VOLUME(&p);
+    (here && !on_network_drive(&p)).then_some(p)
+}
+
+/// Whether a whole path is on a drive letter that stands for a network folder. The git marks do read such a drive; the
+/// long reads and the delete of this file stay off it. Anything but a plain drive letter counts as the network.
+#[cfg(windows)]
+fn on_network_drive(p: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_REMOTE: u32 = 4;
+    let Some(Component::Prefix(prefix)) = p.components().next() else {
+        return true;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return true;
+    };
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: a NUL-terminated wide string that outlives the call.
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+}
+
+/// macOS asks the volume itself ([`ON_LOCAL_VOLUME`]).
+#[cfg(not(windows))]
+fn on_network_drive(_: &Path) -> bool {
+    false
 }
 
 fn is_local(p: &Path) -> bool {
