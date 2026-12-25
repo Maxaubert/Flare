@@ -648,6 +648,8 @@ fn ui_rect(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
         }
         // A row of the Changes file list (Surfaces stage 6).
         n if n.starts_with("convo-file-") => super::panel::rects(ctx, n),
+        // The Files view: a row, its filter, and the way back to it over a file.
+        n if n.starts_with("panel-files-") => super::panel::rects(ctx, n),
         // The Preview chip (stage 7).
         "preview-chip" => super::surf7::rects(ctx, name),
         // The "Build ready" chip: a click installs the staged build (2026-11-10).

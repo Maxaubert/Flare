@@ -9,6 +9,8 @@ import { Theme, Px, SettingsFixed, SettingsInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { ViewThumb } from "scrollbar.slint";
 import { ChangesView, ConvoFileRow, ConvoDiffRow } from "convo.slint";
+import { CodeRun, CodeInk } from "code_ink.slint";
+import { FilesView, FilesRow } from "files.slint";
 import { FindBar } from "find.slint";
 import { TipKind } from "tip.slint";
 
@@ -202,6 +204,8 @@ component TextView inherits Rectangle {
     // keep these columns, so the view stays as wide as they need (a temporary sideways scroll) instead of cutting them.
     in property <int> wrapped-cols;
     in property <int> number-count;
+    // The coloured pieces of each row of a code file; empty (or a row with none) draws the row's plain text.
+    in property <[[CodeRun]]> code;
     // The selection the controller holds, as rows and columns: from column `sel-a-col` of row `sel-a-row` to column
     // `sel-b-col` of row `sel-b-row` (not included); the rows between are drawn whole.
     in property <bool> sel-on;
@@ -229,7 +233,11 @@ component TextView inherits Rectangle {
     // kept clear so a full row never runs under the scrollbar.
     out property <int> wrap-cols: root.char-w <= 0px ? 0 : max(8, floor((root.width - root.gutter-w - Px.snap(16px)) / root.char-w));
     property <int> first: max(0, floor(-flick.content-y / root.row-h + 0.01));
-    property <int> count: ceil(root.view-h / root.row-h) + 2;
+    property <int> count: max(1, ceil(root.view-h / root.row-h) + 2);
+    // The width of one column as the text itself draws it. `char-w` is rounded up to a whole pixel (every preferred
+    // width is), which over a long row is several characters: a coloured piece placed by it would stand away from the
+    // one before it.
+    property <length> step-w: ruler.preferred-width / 100;
     out property <int> first-line: root.first;
     out property <length> content-w: flick.content-width;
     out property <length> scroll-x: flick.content-x;
@@ -271,7 +279,18 @@ component TextView inherits Rectangle {
         flick.content-y = min(0px, max(root.view-h - flick.content-height, flick.content-y));
     }
 
+    pure function ink-of(ink: int) -> color {
+        return ink == 1 ? CodeInk.keyword : ink == 2 ? CodeInk.string : ink == 3 ? CodeInk.number : ink == 4 ? CodeInk.comment : ink == 5 ? CodeInk.name : Theme.text;
+    }
+
     clip: true;
+    // A hundred characters, to measure one to a hundredth of a pixel; never drawn.
+    ruler := Text {
+        visible: false;
+        text: "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";
+        font-family: SettingsFixed.font-mono;
+        font-size: 12px;
+    }
     // Measures one character; never drawn.
     probe := Text {
         visible: false;
@@ -288,7 +307,11 @@ component TextView inherits Rectangle {
         content-width: root.wrapped ? max(root.width, root.gutter-w + root.wrapped-cols * root.char-w + Px.snap(16px)) : max(root.width, root.gutter-w + (root.max-cols + 2) * root.char-w);
         content-height: max(root.content-h, root.view-h);
         for k in root.count: Rectangle {
-            property <int> n: root.first + k;
+            // In a coloured file an element keeps its row while the view scrolls (only the one that left the view takes a
+            // new row), so the coloured pieces of the other rows are not made again. The elements are then not in the
+            // order of the lines, which a screen reader that walks them hears; a plain file keeps the order.
+            property <int> n: root.code.length == 0 ? root.first + k : root.first + mod(k + root.count - mod(root.first, root.count), root.count);
+            property <[CodeRun]> runs: root.code[self.n];
             // The row's share of the selection, and whether a line ends on it (its break is drawn as half a column).
             property <bool> in-sel: root.sel-on && self.n >= root.sel-a-row && self.n <= root.sel-b-row;
             property <bool> ends-line: root.nums.length == 0 || self.n + 1 >= root.nums.length || root.nums[self.n + 1] > 0;
@@ -316,6 +339,7 @@ component TextView inherits Rectangle {
                 font-size: 12px;
                 color: Theme.dim2;
             }
+            // Under a coloured row it draws nothing: it stays the measure and what a screen reader reads.
             row-text := Text {
                 x: root.gutter-w;
                 height: parent.height;
@@ -324,7 +348,18 @@ component TextView inherits Rectangle {
                 wrap: no-wrap;
                 font-family: SettingsFixed.font-mono;
                 font-size: 12px;
-                color: Theme.text;
+                color: parent.runs.length == 0 ? Theme.text : transparent;
+            }
+            for run in self.runs: Text {
+                accessible-role: none;
+                x: root.gutter-w + run.col * root.step-w;
+                height: parent.height;
+                vertical-alignment: center;
+                text: run.text;
+                wrap: no-wrap;
+                font-family: SettingsFixed.font-mono;
+                font-size: 12px;
+                color: root.ink-of(run.ink);
             }
         }
         TouchArea {
@@ -459,6 +494,45 @@ component OpenInButton inherits Rectangle {
         text: root.shown-text;
         font-family: Theme.font-ui;
         font-size: 11.5px;
+        color: ta.has-hover ? Theme.text : Theme.text-soft;
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The way back from a file to the Files view it was opened from: a chevron and the word, as the way back in Changes.
+component FilesBackButton inherits Rectangle {
+    callback clicked();
+    width: Px.snap-up(words.preferred-width) + Px.snap(24px);
+    height: Px.snap(22px);
+    border-radius: Theme.radius-button;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: "Back to the files";
+    accessible-action-default => { root.clicked(); }
+    Path {
+        x: Px.snap(6px) - self.stroke-width / 2;
+        y: Px.snap((parent.height - 10px) / 2) - self.stroke-width / 2;
+        width: 10px + self.stroke-width;
+        height: 10px + self.stroke-width;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: Glyphs.chevron-left;
+        fill: transparent;
+        stroke: ta.has-hover ? Theme.text : Theme.icon;
+        stroke-width: 2.2 * 10px / 24;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    words := Text {
+        x: Px.snap(20px);
+        height: parent.height;
+        vertical-alignment: center;
+        text: "Files";
+        font-family: Theme.font-ui;
+        font-size: 12px;
         color: ta.has-hover ? Theme.text : Theme.text-soft;
     }
     ta := TouchArea {
@@ -802,7 +876,8 @@ export component PanelSlot inherits Rectangle {
     // The slot is drawn only while open. Everything else is set by app.slint from the controller.
     in property <bool> open;
     // 0 nothing yet (a note), 1 image, 2 text, 3 a web page (the browser's own window covers the box),
-    // 4 the Changes of the conversation (stage 6), 5 a device (a phone simulator, issue 248).
+    // 4 the Changes of the conversation (stage 6), 5 a device (a phone simulator, issue 248), 7 the files of the
+    // tab's folder.
     in property <int> kind;
     in property <string> title;
     in property <string> sub;
@@ -833,6 +908,61 @@ export component PanelSlot inherits Rectangle {
     out property <length> convo-list-row-h: changes.list-row-h;
     callback convo-select(string);
     callback convo-open(string);
+    // The files of the tab's folder (kind 7): see `FilesView` for each. While a note is on show there is no list.
+    in property <[FilesRow]> files-rows;
+    in property <int> files-selected: -1;
+    in-out property <string> files-query;
+    in property <bool> files-hide-on;
+    in property <bool> files-can-hide;
+    in property <int> files-item-count;
+    in property <string> files-empty;
+    callback files-edited(string);
+    callback files-row-clicked(int);
+    callback files-row-menu(int, length, length);
+    callback files-hide-toggled();
+    // A key of the list: up, down, pageup, pagedown, home, end, left, right or enter.
+    callback files-key(string);
+    callback files-tip(string, length, length, length, length, TipKind);
+    // The filter took the keys (a click on it): they are the panel's, as after a press anywhere else in it. Slint takes
+    // them away when the list goes, so whoever changes `kind` asks for `focus-panel` again when the panel had them.
+    callback files-filter-taken();
+    public function files-focus-filter() { files.focus-filter(); }
+    public function files-scroll-to(y: length) { files.scroll-to-y(y); }
+    public function files-reveal(row: int) { files.reveal(row); }
+    property <bool> files-on: root.kind == 7 && root.note == "";
+    out property <bool> files-filter-focused: root.open && root.files-on && files.filter-focused;
+    changed files-filter-focused => {
+        if (root.files-filter-focused) {
+            root.files-filter-taken();
+        }
+    }
+    out property <int> files-built: files.built;
+    out property <int> files-first: files.first;
+    out property <int> files-page-rows: files.page-rows;
+    out property <length> files-scroll-y: files.scroll-y;
+    out property <length> files-row-h: files.row-h;
+    out property <length> files-list-x: files.list-x;
+    out property <length> files-list-y: files.list-y;
+    out property <length> files-list-h: files.list-h;
+    out property <length> files-filter-x: files.filter-x;
+    out property <length> files-filter-y: files.filter-y;
+    out property <length> files-filter-w: files.filter-w;
+    out property <length> files-filter-h: files.filter-h;
+    out property <length> files-hide-x: files.hide-x;
+    out property <length> files-hide-y: files.hide-y;
+    out property <length> files-hide-w: files.hide-w;
+    // The way back in the header, while the panel shows a file that was opened from the list.
+    in property <bool> files-back;
+    callback files-back-clicked();
+    out property <bool> files-back-visible: root.open && root.files-back && !root.bar-only;
+    out property <length> files-back-x: files-back-btn.absolute-position.x;
+    out property <length> files-back-y: files-back-btn.absolute-position.y;
+    out property <length> files-back-w: files-back-btn.width;
+    out property <length> files-back-h: files-back-btn.height;
+    // Where the header's title starts, and the room it has.
+    property <length> title-left: root.files-back ? files-back-btn.x + files-back-btn.width + Px.snap(6px) : Px.snap(12px);
+    out property <length> title-x: title-text.absolute-position.x;
+    out property <length> title-w: title-text.width;
     // A web page (kind 3): the bar, and the still drawn while an overlay hides the browser window.
     in property <string> web-url;
     // A mini-app: no bar (the address is Flare's own and the page cannot navigate).
@@ -1036,7 +1166,7 @@ export component PanelSlot inherits Rectangle {
     out property <length> wrap-button-y: wrap-btn.absolute-position.y;
     out property <length> wrap-button-w: wrap-btn.width;
     // The slot holds the keys (the controller moves them here on a click or the focus chord).
-    out property <bool> has-focus: root.open && (keys.has-focus || (root.kind == 5 && device-keys.has-focus));
+    out property <bool> has-focus: root.open && (keys.has-focus || (root.kind == 5 && device-keys.has-focus) || root.files-filter-focused);
 
     // The header's wrap button (a text file): the setting, and a press to flip it. `wrapped` says the rows are wrapped now.
     in property <bool> wrap-on;
@@ -1044,6 +1174,8 @@ export component PanelSlot inherits Rectangle {
     in property <int> wrapped-cols;
     in property <[int]> line-nums;
     in property <int> number-count;
+    // A code file's coloured pieces by row (`TextView`).
+    in property <[[CodeRun]]> code-rows;
     // "Draw arrow" (rule 256): a web page or a mini-app of a tab with an agent (the window says), gone when the panel is
     // too narrow for it. There is no "Ask agent" button (rule 1267): what the person marks reaches a Claude agent
     // quietly (rule 1268).
@@ -1092,7 +1224,7 @@ export component PanelSlot inherits Rectangle {
     // `head-title-min`, else the short word, else no button (the title always keeps its room).
     property <length> head-rest: root.head-wrap + root.head-draw + root.head-md + root.head-device + root.head-slow;
     property <length> head-title-min: Px.snap(80px);
-    property <length> head-room: root.width - Px.snap(12px) - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-rest - (root.sub == "" ? 0px : Px.snap(sub-text.preferred-width + 10px)) - root.head-title-min;
+    property <length> head-room: root.width - root.title-left - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-rest - (root.sub == "" ? 0px : Px.snap(sub-text.preferred-width + 10px)) - root.head-title-min;
     property <int> head-open-mode: root.open-in == "" || root.bar-only ? 0
         : root.head-room >= Px.snap(36px + open-full-probe.preferred-width) + Px.snap(6px) ? 2
         : root.head-room >= Px.snap(36px + open-short-probe.preferred-width) + Px.snap(6px) ? 1
@@ -1122,6 +1254,23 @@ export component PanelSlot inherits Rectangle {
             if (event.text == Key.Escape) {
                 root.escape();
                 return accept;
+            }
+            if (root.files-back-visible && event.text == Key.Backspace) {
+                root.files-back-clicked();
+                return accept;
+            }
+            if (root.files-on) {
+                if (event.text == Key.UpArrow) { root.files-key("up"); return accept; }
+                if (event.text == Key.DownArrow) { root.files-key("down"); return accept; }
+                if (event.text == Key.PageUp) { root.files-key("pageup"); return accept; }
+                if (event.text == Key.PageDown) { root.files-key("pagedown"); return accept; }
+                if (event.text == Key.Home) { root.files-key("home"); return accept; }
+                if (event.text == Key.End) { root.files-key("end"); return accept; }
+                if (event.text == Key.LeftArrow) { root.files-key("left"); return accept; }
+                if (event.text == Key.RightArrow) { root.files-key("right"); return accept; }
+                if (event.text == Key.Return) { root.files-key("enter"); return accept; }
+                if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) { files.menu-at-selected(); return accept; }
+                if (event.text == Key.Tab || event.text == Key.Backtab) { files.focus-filter(); return accept; }
             }
             if (root.kind == 2) {
                 if (event.text == Key.UpArrow) { txt.scroll-by(0px, txt.row-h); return accept; }
@@ -1179,9 +1328,15 @@ export component PanelSlot inherits Rectangle {
             height: root.header-h;
             visible: !root.bar-only;
             background: Theme.tabs;
-            Text {
-                x: Px.snap(12px);
-                width: parent.width - Px.snap(12px) - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-extra - (root.sub == "" ? 0px : Px.snap(sub-text.preferred-width + 10px));
+            files-back-btn := FilesBackButton {
+                x: Px.snap(6px);
+                y: Px.snap((parent.height - self.height) / 2);
+                visible: root.files-back;
+                clicked => { root.files-back-clicked(); }
+            }
+            title-text := Text {
+                x: root.title-left;
+                width: parent.width - root.title-left - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-extra - (root.sub == "" ? 0px : Px.snap(sub-text.preferred-width + 10px));
                 height: parent.height;
                 vertical-alignment: center;
                 text: root.title;
@@ -1874,6 +2029,7 @@ export component PanelSlot inherits Rectangle {
                 max-cols: root.max-cols;
                 foot: root.foot;
                 nums: root.line-nums;
+                code: root.code-rows;
                 wrapped: root.wrapped;
                 wrapped-cols: root.wrapped-cols;
                 number-count: root.number-count;
@@ -1898,6 +2054,32 @@ export component PanelSlot inherits Rectangle {
                 select(p) => { root.convo-select(p); }
                 open(p) => { root.convo-open(p); }
                 pressed => { root.pressed(); }
+            }
+            files := FilesView {
+                width: parent.width;
+                height: parent.height;
+                visible: root.files-on;
+                rows: root.files-rows;
+                selected: root.files-selected;
+                query <=> root.files-query;
+                hide-on: root.files-hide-on;
+                can-hide: root.files-can-hide;
+                item-count: root.files-item-count;
+                empty: root.files-empty;
+                edited(q) => { root.files-edited(q); }
+                row-clicked(i) => { root.files-row-clicked(i); }
+                row-menu(i, x, y) => { root.files-row-menu(i, x, y); }
+                hide-toggled => { root.files-hide-toggled(); }
+                pressed => { root.pressed(); }
+                filter-escape => { root.escape(); }
+                to-list => {
+                    keys.focus();
+                    // With no row picked yet the list starts at its first one.
+                    if (root.files-selected < 0) {
+                        root.files-key("home");
+                    }
+                }
+                tip(s, x, y, w, h, tk) => { root.files-tip(s, x, y, w, h, tk); }
             }
             if root.note != "": PanelNote {
                 width: parent.width;

@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 
 use super::{ProbeCtx, ProbeRegistry};
+use crate::files_ctl::KIND_FILES;
 
 /// Adds this file's probes to `r`.
 pub fn register(r: &mut ProbeRegistry) {
@@ -81,6 +82,34 @@ pub fn rects(ctx: &ProbeCtx, name: &str) -> Result<Value, String> {
                 k,
             ))
         }
+        // A row of the Files view, where it is while the list is scrolled as it is now (it may lie outside the list).
+        n if n.starts_with("panel-files-row:") && a.get_panel_kind() == KIND_FILES => {
+            let i: u16 = n["panel-files-row:".len()..]
+                .parse()
+                .map_err(|_| format!("ui.rect {n}: not a row number"))?;
+            let h = a.get_panel_files_row_h();
+            Ok(rect_json(
+                a.get_panel_files_list_x(),
+                a.get_panel_files_list_y() + a.get_panel_files_scroll_y() + f32::from(i) * h,
+                a.get_panel_body_w(),
+                h,
+                k,
+            ))
+        }
+        "panel-files-filter" if a.get_panel_kind() == KIND_FILES => Ok(rect_json(
+            a.get_panel_files_filter_x(),
+            a.get_panel_files_filter_y(),
+            a.get_panel_files_filter_w(),
+            a.get_panel_files_filter_h(),
+            k,
+        )),
+        "panel-files-back" if a.get_panel_files_back_visible() => Ok(rect_json(
+            a.get_panel_files_back_x(),
+            a.get_panel_files_back_y(),
+            a.get_panel_files_back_w(),
+            a.get_panel_files_back_h(),
+            k,
+        )),
         "panel-image" if a.get_panel_kind() == 1 => Ok(rect_json(
             a.get_panel_image_x(),
             a.get_panel_image_y(),

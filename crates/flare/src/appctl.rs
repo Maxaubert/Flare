@@ -206,6 +206,8 @@ pub enum UiMsg {
     Device(DeviceMsg),
     /// The panel launcher's workers (2026-11-24): a picked file the panel cannot show, a default app's name.
     Launcher(launcher_glue::LauncherMsg),
+    /// A worker's answer for the Files view of the side panel.
+    Files(crate::files_ctl::FilesMsgBox),
     /// The person picked files or a folder for this tab's prompt (Attach, issue #66).
     Attached {
         tab: String,
@@ -242,6 +244,7 @@ mod auto_msg_glue;
 mod bar_glue;
 mod claude_glue;
 mod device_glue;
+mod files_glue;
 mod git_glue;
 mod install_glue;
 mod launcher_glue;
@@ -758,6 +761,8 @@ pub struct AppCtl {
     quick: quickview_glue::QuickState,
     /// The conversation panels' transcript trackers (Surfaces stage 6; none run while no such panel is open).
     convo: ConvoCtl,
+    /// The Files view of the side panel (its worker runs only while it is on show).
+    files: crate::files_ctl::FilesCtl,
     /// The web panel's browser (made by the first web panel; nothing exists while none is open).
     web: WebCtl,
     /// The device panel (issue #248): offered only where a device source exists (the fake under `--e2e`).
@@ -1243,6 +1248,7 @@ impl AppCtl {
         let mut panels = PanelCtl::new(Arc::clone(&deps.post));
         panels.set_double_click(deps.term.dbl);
         let convo = ConvoCtl::new(Arc::clone(&deps.post));
+        let files = crate::files_ctl::FilesCtl::new(Arc::clone(&deps.post));
         let web = WebCtl::new(Arc::clone(&deps.post));
         // The device panel (PR 4a): the fake source under `--e2e` and in tests only, so a release shows nothing new.
         // `FLARE_E2E_DEVICE=android` makes it the Android fake (Android plan PR A5: the e2e's Android variants), and
@@ -1394,6 +1400,7 @@ impl AppCtl {
             usage: crate::usage_feed::UsageState::default(),
             quick,
             convo,
+            files,
             web,
             device,
             device_gate: None,
@@ -1877,6 +1884,22 @@ impl AppCtl {
             .convo_select(path.as_str()));
         bind!(app, rc, on_panel_convo_open, |c, path: SharedString| c
             .convo_open(path.as_str()));
+        // The Files view (`files_glue`).
+        bind!(app, rc, on_panel_files_edited, |c, q: SharedString| c
+            .files_edited(&q));
+        bind!(app, rc, on_panel_files_row_clicked, |c, i: i32| c
+            .files_row_clicked(i));
+        bind!(
+            app,
+            rc,
+            on_panel_files_row_menu,
+            |c, i: i32, x: f32, y: f32| c.files_menu(i, x, y)
+        );
+        bind!(app, rc, on_panel_files_hide_toggled, |c| c
+            .files_hide_toggled());
+        bind!(app, rc, on_panel_files_key, |c, k: SharedString| c
+            .files_key(&k));
+        bind!(app, rc, on_panel_files_back_clicked, |c| c.files_back());
         bind!(app, rc, on_panel_wrap_toggled, |c| c.panel_wrap_toggled());
         bind!(app, rc, on_panel_md_view_picked, |c, i: i32| c
             .panel_md_view_picked(i));
@@ -3545,6 +3568,7 @@ impl AppCtl {
         self.panels.forget(id);
         self.agent_panel_seen.remove(id);
         self.convo.forget(id);
+        self.files.forget(id);
         self.usage
             .context(id, crate::usage_feed::ContextNews::Forget);
         self.usage.about_gone(id);
@@ -3922,8 +3946,13 @@ impl AppCtl {
     }
 
     fn close_menu(&mut self) {
+        let files = self.files_menu_open();
         self.close_menu_quietly();
         self.refresh();
+        if files {
+            // The menu had the keys of the list it was opened from.
+            self.keys_to_panel();
+        }
     }
 
     /// A right-click released outside an open menu or a Settings dropdown: both close, and
@@ -3985,6 +4014,7 @@ impl AppCtl {
                 let (tab, action) = (tab.clone(), path.clone());
                 self.web_more_picked(&tab, &action);
             }
+            MenuKind::Files { tab, rel, root } => self.files_menu_picked(tab, rel, root, path),
             MenuKind::Tab { id, own } => match (path.as_str(), row.label.as_str()) {
                 (TAB_SHOW, _) => self.open_folder_of(own.cwd.clone()),
                 (TAB_NEW, _) => self.open_recent(&own.cwd),
@@ -4577,6 +4607,7 @@ impl AppCtl {
             .as_deref()
             .and_then(|t| self.panels.open_convo_kind(t).map(|k| (t, k)));
         self.convo.push(app, kind.as_ref().map(|(t, k)| (*t, k)));
+        self.sync_files(app, front.as_deref());
         self.sync_chip();
         self.sync_mods();
         self.prune_downloads();
@@ -5965,6 +5996,10 @@ impl AppCtl {
             self.close_menu();
             return KeyOutcome::Consumed;
         }
+        // The menu of a row of the Files view is the panel's: its keys walk it (rule 1724) and never reach the shell.
+        if ev.pressed && !ev.ctrl && !ev.meta && !ev.alt && self.files_menu_open() {
+            return KeyOutcome::Slint;
+        }
         // The panel launcher's open menu (rule 1385): a keyed one holds its keys; Escape closes any.
         if let Some(out) = self.launcher_key(ev) {
             return out;
@@ -6686,6 +6721,7 @@ impl AppCtl {
             UiMsg::SessionSearch(m) => self.session_search_msg(m.0),
             UiMsg::Device(m) => self.device_msg(m),
             UiMsg::Launcher(m) => self.launcher_msg(m),
+            UiMsg::Files(crate::files_ctl::FilesMsgBox(m)) => self.files_msg(m),
             UiMsg::Attached { tab, paths } => self.attached(&tab, &paths.0),
             UiMsg::Pc(r) => self.quick_pc(r),
             UiMsg::PcCaps(caps) => self.quick_caps(caps),
@@ -7211,6 +7247,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     mod ctl_socket_tests;
     mod device_input_tests;
+    mod files_tests;
     mod key_release_tests;
     mod launcher_tests;
     mod live_switch_tests;
@@ -7222,6 +7259,7 @@ mod tests {
     mod page_size_tests;
     mod popup_keys_tests;
     mod quickview_tests;
+    mod source_tests;
     mod splitter_tests;
     mod tab_git_tests;
     mod text_sel_tests;
@@ -10109,6 +10147,20 @@ two",
     }
 
     #[test]
+    fn no_source_only_type_is_on_the_click_allowlist() {
+        // Many of these run when the system opens them: a click must never open one.
+        let exts = flare_surfaces::preview::SOURCE_EXTS
+            .iter()
+            .map(|e| format!("C:\\a\\x.{e}"));
+        let names = flare_surfaces::preview::SOURCE_NAMES
+            .iter()
+            .map(|n| format!("C:\\a\\{n}"));
+        for path in exts.chain(names) {
+            assert!(!flare_term::path_open::may_open(&path), "{path}");
+        }
+    }
+
+    #[test]
     fn the_panel_chord_does_nothing_for_a_kind_this_build_cannot_draw() {
         let f = fx_with(Opts {
             saved: vec![("C:\\a", None)],
@@ -10866,6 +10918,7 @@ two",
             cols: 5,
             bytes: 12,
             foot: String::new(),
+            inks: None,
         };
         f.ctl
             .borrow_mut()

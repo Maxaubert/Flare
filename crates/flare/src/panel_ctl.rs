@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use flare_surfaces::PanelKind;
 use flare_surfaces::app::{self, AppSpec};
+use flare_surfaces::code::{self, Inks};
 use flare_surfaces::mdview::{self, MdView};
 use flare_surfaces::page_look::PageLook;
 use flare_surfaces::preview::{self, Cut, Decoded, LINES_MAX, Reason, TEXT_CAP};
@@ -76,6 +77,8 @@ pub struct TextRows {
     pub bytes: u64,
     /// The foot's words when a cap cut the file short, else empty.
     pub foot: String,
+    /// A code file's colours (`coloured`); None shows it plain.
+    pub inks: Option<Arc<Inks>>,
 }
 
 impl TextRows {
@@ -98,7 +101,17 @@ impl TextRows {
             cols,
             bytes: doc.bytes,
             foot,
+            inks: None,
         }
+    }
+
+    /// The same rows with the colours of the language `path` names; plain for any other file and for one over a cap
+    /// (`flare_surfaces::code`). On the load worker, as a big file takes a while: `stale` stops it.
+    pub fn coloured(mut self, path: &str, stale: &dyn Fn() -> bool) -> Self {
+        self.inks = code::lang_of(path)
+            .and_then(|lang| code::colour(self.lines.as_slice(), lang, stale))
+            .map(Arc::new);
+        self
     }
 }
 
@@ -154,8 +167,10 @@ enum Content {
         shaped: usize,
         /// The columns the shown rows are wrapped to; 0 while they are the lines.
         wrapped_cols: usize,
-        /// Which rows each line is drawn in, for the selection.
-        map: RowMap,
+        /// Which rows each line is drawn in, for the selection and the colours.
+        map: Rc<RowMap>,
+        /// A code file's colours, by line: a wrap leaves them as they are.
+        inks: Option<Arc<Inks>>,
         /// False while a big file waits for its first wrap (the panel says "Opening").
         ready: bool,
     },
@@ -262,6 +277,9 @@ pub struct PanelCtl {
     /// The line a file link or `show_file` named, by tab, with the file it is in: once that file's text is read, the
     /// view goes to the line and marks it (once).
     goto: HashMap<String, (String, usize)>,
+    /// The script or code file outside the click list a tab's panel shows as text (`show_source`), by tab. It counts
+    /// only while the panel points at that file.
+    source: HashMap<String, String>,
     /// A refused "Show in side panel" on a tab whose panel is open: its words sit in the header's second line until the
     /// tab shows something else (the panel itself is left as it was).
     refused: HashMap<String, String>,
@@ -367,8 +385,8 @@ fn is_md(p: &TabPanel) -> bool {
 fn target_ok(kind: &PanelKind, target: &str) -> bool {
     match kind {
         PanelKind::Web => flare_surfaces::web::normalize_url(target).as_deref() == Ok(target),
-        // The conversation panels read no file: their target is the kind's own name, nothing else.
-        PanelKind::Changes => kind.fixed_target() == Some(target),
+        // Changes and Files name no file: their target is the kind's own name, nothing else.
+        PanelKind::Changes | PanelKind::Files => kind.fixed_target() == Some(target),
         // A device is checked by the shape of its target alone (`sim/<udid>`, lower-cased): no file is read and no
         // simulator is asked on the UI thread (rules 34, 1316). `device` is a panel whose device is not chosen yet.
         PanelKind::Device => {
@@ -378,9 +396,12 @@ fn target_ok(kind: &PanelKind, target: &str) -> bool {
     }
 }
 
-/// The header of a panel that reads no file: the conversation's Changes.
-fn convo_title(_kind: &PanelKind) -> &'static str {
-    "Changes"
+/// The header of a panel whose target is only its kind's own name.
+fn fixed_title(kind: &PanelKind) -> &'static str {
+    match kind {
+        PanelKind::Files => "Files",
+        _ => "Changes",
+    }
 }
 
 /// "12 KB", "3.4 MB": plain units, one decimal from a megabyte up.
@@ -407,6 +428,7 @@ impl PanelCtl {
             mods: HashMap::new(),
             apps_root: None,
             titles: HashMap::new(),
+            source: HashMap::new(),
             refused: HashMap::new(),
             memory: HashMap::new(),
             goto: HashMap::new(),
@@ -584,6 +606,36 @@ impl PanelCtl {
         if kind.is_built() && !target_ok(&kind, target) {
             return false;
         }
+        self.put(tab, kind, target)
+    }
+
+    /// Shows a file the person picked itself (a row of a list of files, a file dialog): what `show` takes, and also a
+    /// script or code file (`preview::classify_source`), as text only. Nothing else may call this: a click on text and
+    /// an agent's call go through `show`, which refuses such a file. It is never written to `panels.json`, so the
+    /// restore's check stays the click list's. False for a file the panel cannot show.
+    pub fn show_source(&mut self, tab: &str, target: &str) -> bool {
+        let Some(kind) = preview::classify_source(target) else {
+            return false;
+        };
+        if preview::loadable(target, &kind) {
+            return self.show(tab, kind, target);
+        }
+        if kind != PanelKind::Text || !source_ok(target) || !self.put(tab, kind, target) {
+            return false;
+        }
+        self.source.insert(tab.to_string(), target.to_string());
+        true
+    }
+
+    /// The tab's panel shows a file outside the click list now (`show_source`).
+    fn is_source(&self, tab: &str) -> bool {
+        self.source
+            .get(tab)
+            .is_some_and(|t| self.panels.get(tab).is_some_and(|p| p.target == *t))
+    }
+
+    /// The panel of `tab` opens on a target its caller has checked.
+    fn put(&mut self, tab: &str, kind: PanelKind, target: &str) -> bool {
         // Whatever the tab shows now replaces a mini-app it had, and a line an earlier show was to go to.
         self.drop_app(tab);
         self.goto.remove(tab);
@@ -601,6 +653,7 @@ impl PanelCtl {
         // A click or a restore shows the file under its own name: a title an agent gave an earlier
         // call, and text it handed over, end with what they were for.
         self.titles.remove(tab);
+        self.source.remove(tab);
         self.inline.remove(tab);
         self.refused.remove(tab);
         self.panels.show(tab, kind, target)
@@ -791,7 +844,7 @@ impl PanelCtl {
     /// Opens the Changes panel on the tab (the conversation's, stage 6).
     /// False for any other kind.
     pub fn show_convo(&mut self, tab: &str, kind: PanelKind) -> bool {
-        match kind.fixed_target() {
+        match kind.convo_target() {
             Some(target) => self.show(tab, kind, target),
             None => false,
         }
@@ -808,6 +861,18 @@ impl PanelCtl {
             .open_on(tab)
             .map(|p| p.kind.clone())
             .filter(PanelKind::is_convo)
+    }
+
+    /// What the tab's OPEN panel shows: its kind and its target.
+    pub fn open_panel(&self, tab: &str) -> Option<(&PanelKind, &str)> {
+        self.panels
+            .open_on(tab)
+            .map(|p| (&p.kind, p.target.as_str()))
+    }
+
+    /// The words of a refusal the tab's panel was told to say ([`Self::refuse`]), for a view another controller draws.
+    pub fn refused_on(&self, tab: &str) -> Option<&str> {
+        self.refused.get(tab).map(String::as_str)
     }
 
     /// The tab has a panel (open or closed) of a kind this build draws.
@@ -868,6 +933,7 @@ impl PanelCtl {
 
     pub fn forget(&mut self, tab: &str) {
         self.goto.remove(tab);
+        self.source.remove(tab);
         self.refused.remove(tab);
         self.memory.remove(tab);
         self.drop_app(tab);
@@ -910,6 +976,7 @@ impl PanelCtl {
         if !self.panels.show(tab, PanelKind::Text, &target) {
             return false;
         }
+        self.source.remove(tab);
         self.inline.insert(
             tab.to_string(),
             InlineText {
@@ -929,7 +996,7 @@ impl PanelCtl {
         let app = self.apps.get(tab);
         let module = self.mods.get(tab).and_then(|s| s.module.as_ref());
         let web = p.kind == PanelKind::Web && app.is_none() && module.is_none();
-        let convo = p.kind.is_convo();
+        let fixed = p.kind.fixed_target().is_some();
         let device = p.kind == PanelKind::Device;
         Some(PanelSnap {
             kind: if let Some(m) = module {
@@ -943,15 +1010,15 @@ impl PanelCtl {
             title: self.titles.get(tab).cloned().unwrap_or_else(|| {
                 if web {
                     flare_surfaces::web::host_label(&p.target)
-                } else if convo {
-                    convo_title(&p.kind).to_string()
+                } else if fixed {
+                    fixed_title(&p.kind).to_string()
                 } else if device {
                     "Device".to_string()
                 } else {
                     file_name(&p.target).to_string()
                 }
             }),
-            path: (!inline && !web && !convo && !device && app.is_none() && module.is_none())
+            path: (!inline && !web && !fixed && !device && app.is_none() && module.is_none())
                 .then(|| p.target.clone()),
             url: web.then(|| p.target.clone()),
             open: p.open,
@@ -1014,6 +1081,8 @@ impl PanelCtl {
                         !p.target.starts_with(INLINE)
                             && !self.apps.contains_key(id)
                             && !self.mods.contains_key(id)
+                            // Nor does a script come back: what the file holds is on the click list, always.
+                            && !self.is_source(id)
                             // A device panel whose device was never chosen has nothing to bring back.
                             && !(p.kind == PanelKind::Device && p.target == crate::device_ctl::CHOOSE)
                     })
@@ -1057,12 +1126,13 @@ impl PanelCtl {
         let want = front.and_then(|t| {
             self.panels
                 .open_on(t)
-                // Nor is a device: the device controller owns its content (rule 1316).
+                // Nor is a device: the device controller owns its content (rule 1316). Changes and Files have their own
+                // controllers too.
                 .filter(|p| {
                     p.kind.is_built()
                         && p.kind != PanelKind::Web
                         && p.kind != PanelKind::Device
-                        && !p.kind.is_convo()
+                        && p.kind.fixed_target().is_none()
                 })
                 .map(|p| {
                     (
@@ -1260,7 +1330,7 @@ impl PanelCtl {
                     ..
                 }) = self.shown.as_mut()
                 {
-                    *map = RowMap::wrapped(cols, &nums);
+                    *map = Rc::new(RowMap::wrapped(cols, &nums));
                     *shown = ModelRc::from(Rc::new(VecModel::from(rows)));
                     *n = ModelRc::from(Rc::new(VecModel::from(nums)));
                     *wrapped_cols = cols;
@@ -1482,7 +1552,8 @@ impl PanelCtl {
             bytes: t.bytes,
             shaped,
             wrapped_cols,
-            map,
+            map: Rc::new(map),
+            inks: t.inks,
             ready,
         }
     }
@@ -1639,7 +1710,7 @@ impl PanelCtl {
                     *shown = line_model(lines);
                     *nums = no_nums();
                     *wrapped_cols = 0;
-                    *map = RowMap::lines(lines.len());
+                    *map = Rc::new(RowMap::lines(lines.len()));
                 }
                 self.push(app);
                 self.restore_top(app, top);
@@ -1666,7 +1737,7 @@ impl PanelCtl {
                     ..
                 }) = self.shown.as_mut()
                 {
-                    *map = RowMap::wrapped(want, &new_nums);
+                    *map = Rc::new(RowMap::wrapped(want, &new_nums));
                     *shown = ModelRc::from(Rc::new(VecModel::from(rows)));
                     *nums = ModelRc::from(Rc::new(VecModel::from(new_nums)));
                     *wrapped_cols = want;
@@ -1729,6 +1800,7 @@ impl PanelCtl {
                 app.set_panel_alpha(*alpha);
             }
             Content::Text {
+                lines,
                 shown,
                 nums,
                 count,
@@ -1736,6 +1808,8 @@ impl PanelCtl {
                 foot,
                 bytes,
                 wrapped_cols,
+                map,
+                inks,
                 ..
             } => {
                 app.set_panel_kind(2);
@@ -1762,6 +1836,11 @@ impl PanelCtl {
                 app.set_panel_picture(Image::default());
                 app.set_panel_alpha(false);
                 app.set_panel_lines(shown.clone());
+                app.set_panel_code_rows(
+                    inks.as_ref()
+                        .map(|inks| crate::code_rows::model(lines, inks, map))
+                        .unwrap_or_default(),
+                );
                 app.set_panel_line_nums(nums.clone());
                 app.set_panel_wrapped(*wrapped_cols > 0);
                 app.set_panel_wrapped_cols(i32::try_from(*wrapped_cols).unwrap_or(0));
@@ -1792,7 +1871,7 @@ impl PanelCtl {
                 map,
                 ready: true,
                 ..
-            } => Some((lines, map)),
+            } => Some((lines, map.as_ref())),
             _ => None,
         }
     }
@@ -2019,7 +2098,7 @@ impl PanelCtl {
             .unwrap_or_else(|| file_name(&target).to_string());
         let job = move || {
             let stale = || current.load(Ordering::SeqCst) != generation;
-            let result = vetted(&target, &PanelKind::Text)
+            let result = vetted(&target, &PanelKind::Text, false)
                 .and_then(|real| preview::read_source(Path::new(&real), TEXT_CAP))
                 .and_then(|(src, cut)| {
                     mdview::page_for(view, &src, &title, look, cut, &stale)
@@ -2079,6 +2158,7 @@ impl PanelCtl {
             .filter(|i| i.target == target)
             .map(|i| Arc::clone(&i.text));
         let is_inline = target.starts_with(INLINE);
+        let source = self.is_source(&tab);
         let job = move || {
             let stale = || current.load(Ordering::SeqCst) != generation;
             if is_inline {
@@ -2098,7 +2178,7 @@ impl PanelCtl {
                 return;
             }
             // Every load, a click's or one restored from panels.json, is vetted the same way.
-            let result = vetted(&target, &kind).and_then(|real| match kind {
+            let result = vetted(&target, &kind, source).and_then(|real| match kind {
                 PanelKind::Image => {
                     // A poisoned lock only means an earlier decode panicked; the guard still guards.
                     let _one = DECODE
@@ -2111,7 +2191,7 @@ impl PanelCtl {
                         .map(|d| Loaded::Image(into_loaded(d)))
                 }
                 _ => preview::read_text(Path::new(&real), TEXT_CAP)
-                    .map(|d| Loaded::Text(TextRows::from_doc(d))),
+                    .map(|d| Loaded::Text(TextRows::from_doc(d).coloured(&real, &stale))),
             });
             if stale() {
                 return;
@@ -2175,6 +2255,7 @@ fn blank_body(app: &AppWindow) {
     app.set_panel_picture(Image::default());
     app.set_panel_alpha(false);
     app.set_panel_lines(ModelRc::default());
+    app.set_panel_code_rows(ModelRc::default());
     app.set_panel_max_cols(0);
     app.set_panel_foot("".into());
     reset_wrap_props(app);
@@ -2222,10 +2303,20 @@ enum Loaded {
     Text(TextRows),
 }
 
+/// A file the panel may show as text because the person picked it: on a local drive, a name the system reads as it is
+/// shown, and a text, script or code file by that name.
+fn source_ok(path: &str) -> bool {
+    preview::on_local_drive(path)
+        && flare_term::path_open::plain_name(path)
+        && preview::classify_source(path) == Some(PanelKind::Text)
+}
+
 /// What a load re-checks before it reads, whether the target came from a click or from the file
 /// anyone can edit: the path as the file system names it (a mapped drive becomes a network name, a
-/// link its target) must be on the click allowlist and of the same kind. Gives the path to read.
-fn vetted(target: &str, kind: &PanelKind) -> Result<String, Reason> {
+/// link its target) must be on the click allowlist and of the same kind. `source` (a file the person
+/// picked itself, `show_source`) also lets a script or code file through, to be read as text: both of
+/// its names must then be of that kind. Gives the path to read.
+fn vetted(target: &str, kind: &PanelKind, source: bool) -> Result<String, Reason> {
     let no = || Reason::Other("not allowed".to_string());
     // sync-ok: runs on a worker thread only
     if !Path::new(target).exists() {
@@ -2235,6 +2326,11 @@ fn vetted(target: &str, kind: &PanelKind) -> Result<String, Reason> {
         .parent()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
+    if source {
+        let (_, real) =
+            flare_term::path_open::resolve_file_by(&dir, target, "", &source_ok).ok_or_else(no)?;
+        return Ok(real);
+    }
     let (abs, real) =
         flare_term::path_open::resolve_openable_file(&dir, target, "").ok_or_else(no)?;
     (preview::classify_resolved(&abs, &real).as_ref() == Some(kind)
@@ -2353,6 +2449,38 @@ mod tests {
         assert_eq!(
             back[0].panel.as_ref().map(|p| p.target.clone()),
             Some(device_target())
+        );
+    }
+
+    #[test]
+    fn the_files_panel_has_its_own_name_as_target_and_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("panels.json");
+        let store = || Arc::new(PanelStore::new(file.clone(), std::time::Duration::ZERO));
+        let s1 = store();
+        let mut p = PanelCtl::new(post());
+        p.set_store(Arc::clone(&s1));
+        assert!(!p.show("t1", PanelKind::Files, "C:\\a"));
+        assert!(!p.show("t1", PanelKind::Files, "changes"));
+        assert!(p.show("t1", PanelKind::Files, "files"));
+        assert!(p.has_built("t1"));
+        assert_eq!(
+            p.snap("t1").map(|s| (s.kind, s.title, s.path, s.url)),
+            Some(("files".into(), "Files".into(), None, None))
+        );
+        // It is no conversation: no transcript is followed, and an agent's call does not open it.
+        assert!(p.open_convo().is_empty());
+        assert!(!p.show_convo("t2", PanelKind::Files));
+        assert!(p.show_convo("t2", PanelKind::Changes));
+        assert_eq!(p.snap("t2").map(|s| s.title), Some("Changes".into()));
+        p.persist(&[("t1".into(), "C:\\a".into())]);
+        s1.flush();
+        let mut q = PanelCtl::new(post());
+        q.set_store(store());
+        q.restore(&[("n1".into(), "C:\\a".into())]);
+        assert_eq!(
+            q.snap("n1").map(|s| (s.kind, s.open)),
+            Some(("files".into(), true))
         );
     }
 
