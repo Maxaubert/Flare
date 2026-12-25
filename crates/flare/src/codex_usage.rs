@@ -566,6 +566,12 @@ pub fn fetch_live(home: &Path, now_unix: i64) -> Result<CodexReading, Failure> {
     )
 }
 
+/// One reading for an account not in use, from its own login text `auth` alone. Never the session files: every Codex
+/// account shares them, so their numbers can be another account's.
+pub fn fetch_account(auth: Option<String>, now_unix: i64) -> Result<AiUsage, Failure> {
+    fetch_with(auth, now_unix, |t, a| http_get(URL, t, a), || None).map(|r| r.usage)
+}
+
 /// One GET with the token in the Authorization header and the account id in `ChatGPT-Account-Id`, and nowhere else: no
 /// redirect is followed, 10 s for the whole request, at most 256 KiB read. An error is never formatted.
 fn http_get(
@@ -900,6 +906,43 @@ mod tests {
         let live = u.live(NOW + 200);
         assert_eq!(live.main(Window::FiveHour).and_then(|l| l.used), None);
         assert_eq!(jsonl_from_text("nothing here\n"), None);
+    }
+
+    /// Every Codex account shares one `sessions` folder: an account whose own login cannot be used gives the failure,
+    /// never the numbers in those files. No login here is one that is sent.
+    #[test]
+    fn a_codex_account_not_in_use_never_reads_the_session_files() {
+        use crate::account_limits::Unread;
+        use crate::accounts::{AccountsIo as _, RealIo, account_dir};
+        let t = tempfile::tempdir().unwrap();
+        let io = RealIo {
+            profile: t.path().join("profile"),
+            home: Some(t.path().join("home")),
+        };
+        let dir = account_dir(&io.profile, "codex", "3fa9c2d1").unwrap();
+        std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        std::fs::write(
+            dir.join("sessions").join("rollout.jsonl"),
+            rec("codex", 5.0, 6.0),
+        )
+        .unwrap();
+        assert!(jsonl_reading(&dir, 0).is_some(), "the files have numbers");
+        let unread = |failure| {
+            Err(Unread {
+                failure,
+                gone: false,
+            })
+        };
+        // No file: the login can be in the system's keyring, so it is not called gone.
+        assert_eq!(io.usage_of("codex", "3fa9c2d1"), unread(Failure::NoLogin));
+        for (text, failure) in [
+            (auth(&jwt(1)), Failure::Expired),
+            (r#"{"tokens":null}"#.to_string(), Failure::NoLogin),
+            ("{".to_string(), Failure::NoLogin),
+        ] {
+            std::fs::write(dir.join("auth.json"), text).unwrap();
+            assert_eq!(io.usage_of("codex", "3fa9c2d1"), unread(failure));
+        }
     }
 
     /// Detection and the 2 MiB tail, on a temp home.

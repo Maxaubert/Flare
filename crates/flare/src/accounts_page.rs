@@ -666,10 +666,9 @@ impl AccountsHub {
             self.auto.reading = true;
             self.auto.read_at = Some(now);
             let ids: Vec<String> = order.iter().filter(|id| **id != live).cloned().collect();
-            let l = live.clone();
             self.work("usage", move |io, post| {
                 let got = ids.into_iter().map(|id| {
-                    let r = io.usage_of(&id, &l);
+                    let r = io.usage_of(CLAUDE, &id).ok().map(|u| u.reading());
                     (id, r)
                 });
                 Self::say(post, AccountsMsg::Usages(got.collect()));
