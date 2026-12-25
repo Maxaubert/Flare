@@ -2693,6 +2693,7 @@ export component AppWindow inherits Window {
             width: root.width;
             height: root.height;
             open: root.wtree-open;
+            covered: root.dialog-open || root.pask-open || root.update-open;
             look: root.wtree-look;
             branch-edited(t) => { root.wtree-branch(t); }
             base-chosen(id) => { root.wtree-base(id); }

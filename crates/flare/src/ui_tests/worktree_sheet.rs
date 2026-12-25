@@ -230,6 +230,39 @@ fn a_new_tab_starts_in_the_name_and_typing_replaces_it() {
     );
 }
 
+/// Git's answer comes while a question is drawn over the sheet: what is typed for the question stays out of the sheet,
+/// which gets the keys once the question is gone.
+#[test]
+fn a_sheet_under_a_question_takes_no_keys_until_it_is_answered() {
+    for busy in [false, true] {
+        let h = Harness::new(1.0, 900, 600, || {
+            WorktreeSheetPreview::new().expect("the preview builds")
+        });
+        h.activate();
+        h.comp.set_covered(true);
+        h.comp.set_open(true);
+        put(
+            &h,
+            WorktreeLook {
+                loading: !busy,
+                busy,
+                ..new_tab()
+            },
+        );
+        put(&h, new_tab());
+        assert_eq!(h.comp.get_focused_part(), -1);
+        h.key_text("zz");
+        key(&h, Key::Return);
+        assert_eq!(h.comp.get_branch_typed().as_str(), "");
+        assert_eq!((h.comp.get_gos(), h.comp.get_cancels()), (0, 0));
+        h.comp.set_covered(false);
+        h.advance(0);
+        assert_eq!(h.comp.get_focused_part(), 0);
+        h.key_text("a");
+        assert_eq!(h.comp.get_branch_typed().as_str(), "a");
+    }
+}
+
 /// Enter creates from the name; Escape, Cancel and a press outside cancel; nothing behind the sheet is reached.
 #[test]
 fn enter_creates_and_escape_or_a_press_outside_cancels() {

@@ -122,6 +122,19 @@ impl Wt {
     }
 }
 
+/// A plugin's question for a secret, over everything and with the keys in its field. Gives what is sent from there.
+fn ask_secret(f: &Fx) -> Rc<RefCell<Vec<String>>> {
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let s = Rc::clone(&sent);
+    f.h.comp
+        .on_pask_secret(move |_, t| s.borrow_mut().push(t.to_string()));
+    f.h.activate();
+    f.h.comp.set_pask_kind(1);
+    f.h.comp.set_pask_open(true);
+    f.h.advance(0);
+    sent
+}
+
 /// The open menu's rows with what each opens.
 fn menu(f: &Fx) -> Vec<(MenuRowData, String)> {
     f.ctl.borrow().menu.as_ref().expect("a menu").rows.clone()
@@ -311,6 +324,33 @@ fn create_makes_one_worktree_from_the_picked_base_and_opens_one_tab_there() {
     assert!(tab.remote.is_none() && tab.kind == TabKind::Shell);
     drop(c);
     f.wait_made(&made);
+}
+
+/// Git's answer fills the sheet in under a plugin's question: the rest of the secret and its Enter are the question's.
+#[test]
+fn an_answer_under_a_question_leaves_the_keys_with_the_question() {
+    let w = wt();
+    let f = &w.f;
+    w.hold.store(true, Ordering::SeqCst);
+    w.on_run("worktree list", || {});
+    let main = text(&w.main);
+    f.ctl.borrow_mut().open_new_worktree(&main);
+    f.h.advance(0);
+    let sent = ask_secret(f);
+    w.hold.store(false, Ordering::SeqCst);
+    w.ready();
+    f.h.advance(0);
+    f.h.key_text("zz\n");
+    assert_eq!(*sent.borrow(), ["zz"]);
+    let look = w.look();
+    assert!(look.can_go && !look.busy, "{look:?}");
+    assert_eq!(look.branch, "work-1");
+    // Answered: the sheet has the keys, with its name selected.
+    f.h.comp.set_pask_open(false);
+    f.ctl.borrow_mut().focus_terminal();
+    f.h.advance(0);
+    f.h.key_text("fix");
+    assert_eq!(w.look().branch, "fix");
 }
 
 #[test]

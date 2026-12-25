@@ -23,6 +23,8 @@ component WorktreeFieldLabel inherits Text {
 
 export component WorktreeSheet inherits Rectangle {
     in property <bool> open;
+    // A question is drawn over the sheet and has the keys: the sheet takes them only once it is answered.
+    in property <bool> covered;
     in property <WorktreeLook> look;
     callback branch-edited(string);
     callback base-chosen(string);
@@ -71,6 +73,9 @@ export component WorktreeSheet inherits Rectangle {
         }
     }
     function land() {
+        if root.covered {
+            return;
+        }
         if root.editable {
             root.stop-at(0);
         } else if root.look.removing || root.still {
@@ -125,6 +130,11 @@ export component WorktreeSheet inherits Rectangle {
         root.by-key = false;
         if root.open {
             root.land();
+        }
+    }
+    changed covered => {
+        if root.open && !root.covered {
+            root.focus-me();
         }
     }
     changed loading => {
@@ -377,6 +387,7 @@ export component WorktreeSheetPreview inherits Window {
     init => { Px.scale = self.win-scale; }
 
     in-out property <bool> open;
+    in-out property <bool> covered;
     in-out property <WorktreeLook> look;
     in-out property <string> branch-typed;
     in-out property <string> base-picked;
@@ -408,6 +419,7 @@ export component WorktreeSheetPreview inherits Window {
     }
     sheet := WorktreeSheet {
         open: root.open;
+        covered: root.covered;
         look: root.look;
         branch-edited(t) => { root.branch-typed = t; }
         base-chosen(id) => { root.base-picked = id; }
