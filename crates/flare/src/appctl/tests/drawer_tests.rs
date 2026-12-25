@@ -1031,9 +1031,10 @@ fn what_types_for_the_agent_writes_to_the_tabs_own_shell_whatever_has_the_keys()
     assert_eq!(sent(&shell), "");
 }
 
-/// Dictated words go to the tab's own terminal, and the keyboard with them: the next Enter sends them.
+/// Words dictated just now go to the tab's own terminal, and the keyboard with them: the next Enter sends them. A checked
+/// send and held words leave it where the person types.
 #[test]
-fn dictated_words_take_the_keyboard_to_the_terminal_they_went_to() {
+fn dictated_words_take_the_keyboard_with_them_and_a_send_or_held_words_do_not() {
     use crate::dictation_ctl::{PasteOutcome, window_host};
     let w = world();
     let shell = w.open();
@@ -1051,25 +1052,35 @@ fn dictated_words_take_the_keyboard_to_the_terminal_they_went_to() {
     type_text(&w.f, &keys_of(&w), "x");
     has("one x");
 
-    // Words sent to an agent by name, with or without an Enter of dictation's own.
+    // A checked send with the Enter of its own, and held words: the person goes on in the second shell.
     to_second();
-    assert!(host.write_tab(&w.id, "two"));
+    assert!(host.write_tab(&w.id, "two", false));
     has("two");
-    assert!(!w.view.keys.get());
-    // The person is back in the second shell before that Enter: it moves nothing.
-    to_second();
-    assert!(host.write_tab(&w.id, "\r"));
+    assert!(w.view.keys.get());
+    assert!(host.write_tab(&w.id, "\r", false));
     has("two\r");
     assert!(w.view.keys.get());
+    // Words put in now with no Enter to follow.
+    assert!(host.write_tab(&w.id, "now", true));
+    has("now");
+    assert!(!w.view.keys.get());
+    to_second();
 
-    // Nothing was put in: the window is busy, or the tab is gone.
+    // Nothing was put in: the window is busy, or the tab is gone. What moves nothing only needs to read.
     {
-        let _busy = w.f.ctl.borrow();
+        let _read = w.f.ctl.borrow();
         assert_eq!(host.paste(&w.id, "lost"), PasteOutcome::Busy);
-        assert!(!host.write_tab(&w.id, "lost"));
+        assert!(!host.write_tab(&w.id, "lost", true));
+        assert!(host.write_tab(&w.id, "beside", false));
+    }
+    has("beside");
+    {
+        let _busy = w.f.ctl.borrow_mut();
+        assert!(!host.write_tab(&w.id, "lost", false));
     }
     assert_eq!(host.paste("gone", "lost"), PasteOutcome::Gone);
-    assert!(!host.write_tab("gone", "lost"));
+    assert!(!host.write_tab("gone", "lost", true));
+    assert!(!host.write_tab("gone", "lost", false));
     assert!(w.view.keys.get());
 
     // A tab behind: the one in front keeps its keyboard, and the tab behind too.

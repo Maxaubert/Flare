@@ -3206,8 +3206,8 @@ impl AppCtl {
         self.deps.host.handle(id)
     }
 
-    /// Dictation put words into tab `tab`'s own terminal: in the tab in front that terminal takes the keyboard from the
-    /// second shell, so the next Enter goes where the words are.
+    /// The person dictated words into tab `tab`'s own terminal just now, to send them by hand: in the tab in front that
+    /// terminal takes the keyboard from the second shell, so the next Enter goes where the words are.
     pub(crate) fn dictated_into(&mut self, tab: &str) {
         if self.model.active_shell().is_some_and(|t| t.id == tab) {
             self.keys_to_main();

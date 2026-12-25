@@ -394,10 +394,12 @@ pub trait DictHost {
     fn now_ms(&self) -> f64;
     /// The shell tab in front with a live session, if there is one.
     fn front_session(&self) -> Option<String>;
-    /// Pastes `text` (already sanitised) at the cursor of the tab `session`, as the program asked.
+    /// Pastes `text` (already sanitised) at the cursor of the tab `session`, as the program asked. The person dictated it
+    /// just now and sends it: in the tab in front the keyboard follows it to the tab's own terminal.
     fn paste(&self, session: &str, text: &str) -> PasteOutcome;
-    /// Writes `text` as is to a tab's shell (the checked send's bracketed paste and its Enter).
-    fn write_tab(&self, tab: &str, text: &str) -> bool;
+    /// Writes `text` as is to a tab's shell (the checked send's bracketed paste and its Enter). `keys_follow`: the
+    /// keyboard goes with it, as with `paste`. Only for words dictated just now that dictation sends no Enter after.
+    fn write_tab(&self, tab: &str, text: &str, keys_follow: bool) -> bool;
     /// Whether Claude's prompt box in this tab holds unsent text, read off its screen. `None`: no box to read.
     fn prompt_draft(&self, _tab: &str) -> Option<bool> {
         None
@@ -647,7 +649,9 @@ impl ClientHost for Bridge {
 
     fn write(&self, id: &str, data: &str) -> bool {
         let (id, data) = (id.to_string(), data.to_string());
-        self.call(move |d| d.host.write_tab(&id, &data))
+        // All that comes here is a checked send, whose Enter is dictation's own, or held words, which come later than
+        // they were spoken. The person may be typing in the second shell: the keyboard stays.
+        self.call(move |d| d.host.write_tab(&id, &data, false))
             .unwrap_or(false)
     }
 
@@ -3428,6 +3432,41 @@ impl AppHost {
             clip: RefCell::new(None),
         }
     }
+
+    /// Runs `write` on tab `tab`'s own terminal. `keys_follow`: in the tab in front that terminal then takes the keyboard.
+    /// Only that needs the controller to itself.
+    fn put(
+        &self,
+        tab: &str,
+        keys_follow: bool,
+        write: impl FnOnce(&flare_term::handle::TermHandle),
+    ) -> PasteOutcome {
+        let Some(rc) = self.ctl.upgrade() else {
+            return PasteOutcome::Gone;
+        };
+        if !keys_follow {
+            let Ok(c) = rc.try_borrow() else {
+                return PasteOutcome::Busy;
+            };
+            let Some(h) = c.handle_of(tab) else {
+                return PasteOutcome::Gone;
+            };
+            write(&h);
+            return PasteOutcome::Done;
+        }
+        // To write from the start: words that are in and a keyboard that could not follow them would part.
+        let Ok(mut c) = rc.try_borrow_mut() else {
+            return PasteOutcome::Busy;
+        };
+        let Some(h) = c.handle_of(tab) else {
+            return PasteOutcome::Gone;
+        };
+        write(&h);
+        if h.shell_id().is_some() {
+            c.dictated_into(tab);
+        }
+        PasteOutcome::Done
+    }
 }
 
 /// The window as dictation gets it.
@@ -3447,43 +3486,11 @@ impl DictHost for AppHost {
     }
 
     fn paste(&self, session: &str, text: &str) -> PasteOutcome {
-        let Some(rc) = self.ctl.upgrade() else {
-            return PasteOutcome::Gone;
-        };
-        // To write from the start: once the words are in, the keyboard can follow them.
-        let Ok(mut c) = rc.try_borrow_mut() else {
-            return PasteOutcome::Busy;
-        };
-        match c.handle_of(session) {
-            Some(h) => {
-                h.paste(text);
-                if h.shell_id().is_some() {
-                    c.dictated_into(session);
-                }
-                PasteOutcome::Done
-            }
-            None => PasteOutcome::Gone,
-        }
+        self.put(session, true, |h| h.paste(text))
     }
 
-    fn write_tab(&self, tab: &str, text: &str) -> bool {
-        let Some(rc) = self.ctl.upgrade() else {
-            return false;
-        };
-        let Ok(mut c) = rc.try_borrow_mut() else {
-            return false;
-        };
-        match c.handle_of(tab) {
-            Some(h) => {
-                h.send_text(text);
-                // The checked send's Enter comes on its own, after its words took the keyboard: it puts nothing in.
-                if text != "\r" && h.shell_id().is_some() {
-                    c.dictated_into(tab);
-                }
-                true
-            }
-            None => false,
-        }
+    fn write_tab(&self, tab: &str, text: &str, keys_follow: bool) -> bool {
+        self.put(tab, keys_follow, |h| h.send_text(text)) == PasteOutcome::Done
     }
 
     fn prompt_draft(&self, tab: &str) -> Option<bool> {
@@ -4180,6 +4187,8 @@ mod tests {
         faces: RefCell<Option<OverlayState>>,
         /// What was written into a tab's shell (its PTY): (tab, bytes).
         writes: RefCell<Vec<(String, String)>>,
+        /// One of `writes` was to take the keyboard with it.
+        write_took_keys: Cell<bool>,
         asks: Cell<u32>,
         reduced: Cell<bool>,
         /// Claude's prompt box reads: empty, then the words once a paste is the last write, empty again after an Enter.
@@ -4210,6 +4219,7 @@ mod tests {
                 copy_ok: Cell::new(true),
                 faces: RefCell::default(),
                 writes: RefCell::default(),
+                write_took_keys: Cell::new(false),
                 asks: Cell::new(0),
                 reduced: Cell::new(false),
                 claude_screen: Cell::new(false),
@@ -4241,7 +4251,10 @@ mod tests {
                 .push((session.to_string(), text.to_string()));
             PasteOutcome::Done
         }
-        fn write_tab(&self, tab: &str, text: &str) -> bool {
+        fn write_tab(&self, tab: &str, text: &str, keys_follow: bool) -> bool {
+            if keys_follow {
+                self.write_took_keys.set(true);
+            }
             self.writes
                 .borrow_mut()
                 .push((tab.to_string(), text.to_string()));
@@ -5301,6 +5314,7 @@ mod tests {
                 ("t2".to_string(), "\r".to_string()),
             ]
         );
+        assert!(!r.host.write_took_keys.get(), "a send moves no keyboard");
         assert!(r.host.pastes.borrow().is_empty());
         let end = Instant::now() + Duration::from_secs(5);
         while !matches!(&*r.host.faces.borrow(), Some(OverlayState::Sent { .. })) {
@@ -5413,6 +5427,7 @@ mod tests {
             !r.host.timers.borrow().contains_key(&TimerKey::Held),
             "the look stops"
         );
+        assert!(!r.host.write_took_keys.get(), "held words move none");
         assert_eq!(
             *r.host.faces.borrow(),
             widget,
@@ -5452,6 +5467,7 @@ mod tests {
             )],
             "one paste, never Enter"
         );
+        assert!(!r.host.write_took_keys.get(), "they come later than spoken");
         // A tab that does not ask is pasted at the cursor as today.
         *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind")];
         r.d.paste("t1", "more ");
