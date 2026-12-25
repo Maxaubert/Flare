@@ -11155,6 +11155,7 @@ two",
             width,
             by_agent: false,
             view: None,
+            page: Default::default(),
         };
         let file = f.dir.path().join("panels.json");
         let saved = [
