@@ -530,14 +530,33 @@ impl AppCtl {
     /// Rules 296 and 1302: this host holds the system awake while a hidden session (followed or not: nobody here sees
     /// it, and its opener cannot reach a sleeping host) or a tab a remote viewer follows has an agent at work, and lets
     /// go once none does or the window ends (the hold is dropped with it).
+    ///
+    /// With "Keep the PC awake while agents work" on (rule 296 as amended 2026-12-25) an agent at work in any tab this
+    /// machine runs holds it too, and for a minute after the last of them ([`crate::awake_grace`]). A remote tab's work
+    /// is its own host's: it never holds this machine.
     pub(crate) fn sync_keep_awake(&mut self) {
         let at_work = |t: &str| self.hub.working(t) && self.hub.agent_here(t);
-        let want = self.model.hidden().iter().any(|h| at_work(&h.tab.id))
+        let hidden_work = self.model.hidden().iter().any(|h| at_work(&h.tab.id));
+        let remote_want = hidden_work
             || self
                 .remote_host
                 .as_ref()
                 .is_some_and(|h| h.followed_tabs().iter().any(|t| at_work(t)));
-        match (want, self.awake_hold.is_some()) {
+        let busy = hidden_work
+            || self
+                .model
+                .state
+                .tabs
+                .iter()
+                .any(|t| t.remote.is_none() && at_work(&t.id));
+        let on = flare_settings::agent_prefs::keep_awake_on(&self.prefs);
+        // Stepped every time, a remote session at work or not: the grace counts from the last work it saw.
+        let now = self.now();
+        let local_want = self.awake.step(on, busy, now);
+        if self.awake.next_due().is_some() {
+            self.kick();
+        }
+        match (remote_want || local_want, self.awake_hold.is_some()) {
             (true, false) => {
                 self.awake_hold = self.keep_awake.as_ref().map(|k| k.hold());
                 if self.awake_hold.is_some() {
@@ -581,7 +600,7 @@ impl AppCtl {
         }
     }
 
-    /// The keep-awake the host holds while a remote session works (startup; a test gives a fake).
+    /// What holds the system awake while an agent works (startup; a test gives a fake).
     pub fn set_keep_awake(&mut self, k: Arc<dyn flare_win::keep_awake::KeepAwake>) {
         self.keep_awake = Some(k);
     }

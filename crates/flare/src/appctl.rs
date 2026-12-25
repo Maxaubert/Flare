@@ -827,10 +827,12 @@ pub struct AppCtl {
     ctl_info: Option<CtlInfo>,
     /// Remote sessions (PR 2): the tabs remote viewers follow. None when this run serves none (tests, headless).
     remote_host: Option<Arc<crate::remote_host::RemoteHost>>,
-    /// Remote sessions (PR 4): what holds the system awake while a remote session works, and the hold while it does
-    /// (rule 296). None in a run that serves none.
+    /// What holds the system awake while a remote session works, or while an agent works here and the person asked for
+    /// it, and the hold while it does (rule 296). None in a test that gives none.
     keep_awake: Option<Arc<dyn flare_win::keep_awake::KeepAwake>>,
     awake_hold: Option<flare_win::keep_awake::Hold>,
+    /// The person's switch for this machine's own agents, with its minute after the last work (rule 296).
+    awake: crate::awake_grace::AwakeGrace,
     /// What keeps this app out of App Nap while it serves a remote session, and the hold while it does (rule 1392).
     /// None in a run that serves none.
     no_nap: Option<Arc<dyn flare_win::app_nap::NoNap>>,
@@ -1443,6 +1445,7 @@ impl AppCtl {
             keep_awake: None,
             remote_copies: Arc::new(crate::remote_files::Copies::in_temp()),
             awake_hold: None,
+            awake: crate::awake_grace::AwakeGrace::default(),
             no_nap: None,
             nap_hold: None,
             mods: None,
@@ -2405,7 +2408,7 @@ impl AppCtl {
         // The panel of the tab in front, and the previews switch the terminal reads.
         self.sync_panels(&app);
         self.notify_update();
-        // Remote sessions PR 4: a followed tab that works holds the system awake (rule 296).
+        // An agent that works holds the system awake: a remote session's, or any here with the switch on (rule 296).
         self.sync_keep_awake();
         self.term
             .set_previews(flare_settings::term_prefs::open_previews(&self.prefs));
@@ -5837,6 +5840,8 @@ impl AppCtl {
             self.host_convo_due(),
             self.claude_next_due(),
             self.rc_next_due(),
+            // The minute the keep-awake outlives the last work (rule 296).
+            self.awake.next_due(),
         ]
         .into_iter()
         .flatten()
@@ -5924,6 +5929,9 @@ impl AppCtl {
         }
         if changed {
             self.refresh();
+        }
+        if self.awake.next_due().is_some_and(|t| now >= t) {
+            self.sync_keep_awake();
         }
         if self.next_due().is_none() {
             self.timer.stop();

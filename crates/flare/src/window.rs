@@ -1411,6 +1411,14 @@ fn run_window_with(
             },
         };
         let rc = AppCtl::new(&app, deps);
+        // Rule 296: the system stays awake while a remote session works, or any agent here with the switch on (so a run
+        // without the control channel has it too). Under --e2e a counter stands in, so no test run holds this machine's
+        // sleep.
+        rc.borrow_mut().set_keep_awake(if args.e2e {
+            Arc::new(flare_win::keep_awake::FakeAwake::new())
+        } else {
+            Arc::new(flare_win::keep_awake::SystemAwake::new())
+        });
         // The server answers on its own threads and reaches the window through `post`. A failure
         // (the name is taken, no SID) is logged and the run goes on without the channel.
         // Mini-apps (stage 5) live in `<profile>\apps`. The folders of an earlier run have no panel: the
@@ -1545,13 +1553,6 @@ fn run_window_with(
                     if let Some(r) = remote {
                         let mut c = rc.borrow_mut();
                         c.set_remote_host(r);
-                        // Remote sessions PR 4 (rule 296): the system stays awake while a followed tab works. Under
-                        // --e2e a counter stands in, so no test run holds this machine's sleep.
-                        c.set_keep_awake(if args.e2e {
-                            Arc::new(flare_win::keep_awake::FakeAwake::new())
-                        } else {
-                            Arc::new(flare_win::keep_awake::SystemAwake::new())
-                        });
                         // Rule 1392: no App Nap while a remote viewer follows a tab here. An e2e run holds it off
                         // for its whole life already (`hold_off_app_nap`), so a counter stands in.
                         c.set_no_nap(if args.e2e {
