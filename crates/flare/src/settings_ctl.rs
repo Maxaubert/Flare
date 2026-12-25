@@ -3652,6 +3652,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "the Explorer row is drawn on Windows only")]
     fn the_verb_row_is_checking_with_windows_with_the_pending_backend() {
         let f = fx_with(1.0, Arc::new(PendingVerb));
         f.page("terminal");
@@ -3662,6 +3663,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "the Explorer row is drawn on Windows only")]
     fn the_verb_switch_asks_a_worker_and_the_answer_redraws_the_row() {
         let f = fx_with(1.0, Arc::new(FakeVerb::new(VerbState::Off)));
         f.page("terminal");
@@ -3692,6 +3694,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "the Explorer row is drawn on Windows only")]
     fn two_quick_verb_toggles_run_in_order_so_the_last_request_wins() {
         let verb = Arc::new(SlowOnVerb {
             state: Mutex::new(VerbState::Off),

@@ -4,6 +4,7 @@
 //! `HelpSection`. Sections in order: shell (only once the detected list is in), opening, keys,
 //! links (this app's, Surfaces stage 1), text, help.
 
+use super::agents::row_drawn_on_this_os;
 use super::{
     BlockModel, Button, Control, Opt, PageEnv, PageModel, RowModel, SectionModel, plain_row,
     section, switch_row,
@@ -93,7 +94,8 @@ fn opening_section(env: &PageEnv<'_>) -> SectionModel {
         ..plain_row(newtab, Control::None)
     };
 
-    // The Explorer menu row reads the registry's state: while Windows is being asked it is off.
+    // The Explorer menu row reads the registry's state: while Windows is being asked it is off. Drawn on Windows
+    // only: no other OS has an Explorer menu.
     let verb = def("explorer-verb");
     let busy = env.verb == VerbState::Busy;
     let verb_row = RowModel {
@@ -123,15 +125,15 @@ fn opening_section(env: &PageEnv<'_>) -> SectionModel {
     );
     let hide_open = switch_row(def("recent-hide-open"), hide_open_folders(env.prefs));
 
-    section(
-        "opening",
-        vec![
-            BlockModel::Row(newtab_row),
-            BlockModel::Row(shown),
-            BlockModel::Row(hide_open),
-            BlockModel::Row(verb_row),
-        ],
-    )
+    let mut blocks = vec![
+        BlockModel::Row(newtab_row),
+        BlockModel::Row(shown),
+        BlockModel::Row(hide_open),
+    ];
+    if row_drawn_on_this_os("explorer-verb") {
+        blocks.push(BlockModel::Row(verb_row));
+    }
+    section("opening", blocks)
 }
 
 /// The Flare hotkeys row's info button (rule 1262): it opens the sheet of every hotkey.
@@ -389,29 +391,29 @@ mod tests {
             section_ids(&page),
             vec!["shell", "opening", "keys", "links", "text", "help"]
         );
-        assert_eq!(
-            all_row_ids(&page),
-            vec![
-                "term-shell",
-                "newtab-mode",
-                "recent-shown",
-                "recent-hide-open",
-                "explorer-verb",
-                "agent-keys",
-                "agent-guard",
-                "open-previews",
-                "wrap-previews",
-                "hover-thumbs",
-                "agent-eval",
-                "app-network",
-                "dev-preview",
-                "term-font-family",
-                "term-font",
-                "term-caret",
-                "term-caret-blink",
-                "help-enabled",
-            ]
-        );
+        let mut expected = vec![
+            "term-shell",
+            "newtab-mode",
+            "recent-shown",
+            "recent-hide-open",
+            "explorer-verb",
+            "agent-keys",
+            "agent-guard",
+            "open-previews",
+            "wrap-previews",
+            "hover-thumbs",
+            "agent-eval",
+            "app-network",
+            "dev-preview",
+            "term-font-family",
+            "term-font",
+            "term-caret",
+            "term-caret-blink",
+            "help-enabled",
+        ];
+        // Windows alone has an Explorer menu to add to.
+        expected.retain(|id| cfg!(windows) || *id != "explorer-verb");
+        assert_eq!(all_row_ids(&page), expected);
     }
 
     #[test]
@@ -642,6 +644,17 @@ mod tests {
     }
 
     #[test]
+    fn the_explorer_row_is_drawn_on_windows_only() {
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(prefs.clone());
+        let face: &dyn Fn(&str) -> String = &face_of_test;
+        let ids = all_row_ids(&build_terminal(&env(&prefs, &look, face)));
+        assert_eq!(ids.contains(&"explorer-verb"), cfg!(windows));
+        assert_eq!(row_drawn_on_this_os("explorer-verb"), cfg!(windows));
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "the Explorer row is drawn on Windows only")]
     fn the_explorer_row_is_disabled_and_says_checking_while_busy() {
         let prefs = PrefStore::memory();
         let look = LookStore::new(prefs.clone());

@@ -165,9 +165,14 @@ pub const fn device_section_drawn() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Whether a row of the tables is drawn on this OS: every row but the Device panel's off macOS.
+/// Whether a row of the tables is drawn on this OS: every row but the Device panel's off macOS and the Explorer
+/// menu's off Windows.
 pub fn row_drawn_on_this_os(id: &str) -> bool {
-    id != "device-shutdown" || device_section_drawn()
+    match id {
+        "device-shutdown" => device_section_drawn(),
+        "explorer-verb" => cfg!(windows),
+        _ => true,
+    }
 }
 
 /// The Device panel section: the switch for shutting down at quit the simulators Flare booted.
