@@ -1155,9 +1155,10 @@ enum Strip {
     Ident {
         replay: bool,
     },
-    /// Inside a signal that is being taken out; `esc` after an ESC (an ST may follow).
+    /// Inside a signal that is being taken out; `esc` after an ESC (an ST may follow): whether the chunk that held
+    /// that ESC was replayed.
     Drop {
-        esc: bool,
+        esc: Option<bool>,
     },
 }
 
@@ -1185,6 +1186,21 @@ impl SignalStrip {
         Self::default()
     }
 
+    /// The byte after an ESC that no string holds; `r`: the ESC was in replayed output.
+    fn after_esc(&mut self, b: u8, r: bool, replay: bool, out: &mut Vec<u8>) -> Strip {
+        if b == b']' {
+            self.held = vec![0x1b, b']'];
+            return Strip::Ident { replay: r };
+        }
+        out.push(0x1b);
+        if b == 0x1b {
+            Strip::Esc { replay }
+        } else {
+            out.push(b);
+            Strip::Plain
+        }
+    }
+
     /// The chunk with the signals that began in replayed output taken out.
     pub fn feed(&mut self, bytes: &[u8], replay: bool) -> Vec<u8> {
         let mut out = Vec::with_capacity(bytes.len());
@@ -1198,20 +1214,7 @@ impl SignalStrip {
                         Strip::Plain
                     }
                 }
-                Strip::Esc { replay: r } => {
-                    if b == b']' {
-                        self.held = vec![0x1b, b']'];
-                        Strip::Ident { replay: r }
-                    } else {
-                        out.push(0x1b);
-                        if b == 0x1b {
-                            Strip::Esc { replay }
-                        } else {
-                            out.push(b);
-                            Strip::Plain
-                        }
-                    }
-                }
+                Strip::Esc { replay: r } => self.after_esc(b, r, replay, &mut out),
                 Strip::Ident { replay: r } => {
                     if b.is_ascii_digit() && self.held.len() < 8 {
                         self.held.push(b);
@@ -1220,7 +1223,7 @@ impl SignalStrip {
                         let ident = &self.held[2..];
                         if r && b == b';' && (ident == b"777" || ident == b"7501") {
                             self.held.clear();
-                            Strip::Drop { esc: false }
+                            Strip::Drop { esc: None }
                         } else {
                             out.append(&mut self.held);
                             if b == 0x1b {
@@ -1232,13 +1235,14 @@ impl SignalStrip {
                         }
                     }
                 }
-                Strip::Drop { esc } => {
-                    if b == 0x07 || (esc && b == b'\\') {
-                        Strip::Plain
-                    } else {
-                        Strip::Drop { esc: b == 0x1b }
-                    }
-                }
+                Strip::Drop { esc } => match (esc, b) {
+                    (_, 0x07) | (Some(_), b'\\') => Strip::Plain,
+                    // Any other ESC ends the string for the terminal too: a signal cut short in the middle must not
+                    // take the output after it along.
+                    (Some(r), _) => self.after_esc(b, r, replay, &mut out),
+                    (None, 0x1b) => Strip::Drop { esc: Some(replay) },
+                    (None, _) => Strip::Drop { esc: None },
+                },
             };
         }
         out
@@ -1822,6 +1826,24 @@ mod tests {
         assert_eq!(out, b"xy\x1b[31mz");
         let mut s = SignalStrip::new();
         assert_eq!(s.feed(b"\x1b]7777;x\x07", true), b"\x1b]7777;x\x07");
+    }
+
+    /// Audit 475-92: a replayed signal cut short ends at the next sequence, as it does for the terminal; what follows
+    /// is kept, and a signal that follows is taken out only when it was replayed too.
+    #[test]
+    fn a_replayed_signal_with_no_end_does_not_eat_what_follows() {
+        let mut s = SignalStrip::new();
+        assert_eq!(s.feed(b"\x1b]777;x\x1b[31mhi", true), b"\x1b[31mhi");
+        let mut s = SignalStrip::new();
+        assert_eq!(s.feed(b"\x1b]777;x\x1b]7501;y\x07hi", true), b"hi");
+        let mut s = SignalStrip::new();
+        assert_eq!(s.feed(b"\x1b]777;x", true), b"");
+        let live = b"\x1b]777;y\x07hi";
+        assert_eq!(s.feed(live, false), live);
+        // The ESC at the end of the replay, its byte live.
+        let mut s = SignalStrip::new();
+        assert_eq!(s.feed(b"\x1b]777;x\x1b", true), b"");
+        assert_eq!(s.feed(b"[1mhi", false), b"\x1b[1mhi");
     }
 
     #[test]
