@@ -534,18 +534,15 @@ component WebBar inherits Rectangle {
     callback escape();
     callback close();
     // The More button (rule 1389), left of the close: a vertical three-dot button whose menu holds "Open in browser"
-    // (rule 1388) and "Draw arrow" (rule 256), and whatever comes later. It shows while the menu has a row: a web
-    // address to hand on (`open-in` not "") or the draw mode offered (`draw-shown`). The address field gives up only
-    // its room. The menu is the window's shared one (`more-clicked` with the button's right edge, top and foot); it
-    // is pressed while that menu is open.
-    in property <bool> draw-shown;
-    in property <string> open-in;
+    // (rule 1388), "Draw arrow" (rule 256), the page's size and its colours, and whatever comes later. The last two are
+    // on every page, so the button is too. The address field gives up only its room. The menu is the window's shared one
+    // (`more-clicked` with the button's right edge, top and foot); it is pressed while that menu is open.
     in property <bool> more-open;
     callback more-clicked(length, length, length);
     // Its tooltip ("More"): the text, or "" when the pointer left, and the button's box in the window.
     callback more-tip(string, length, length, length, length, TipKind);
     // Below 200 px (the draw mode's room rule) it gives way, so the address field keeps room to read.
-    property <bool> more-shown: root.width >= 200px && (root.open-in != "" || root.draw-shown);
+    property <bool> more-shown: root.width >= 200px;
     out property <bool> more-visible: root.more-shown;
     out property <length> more-x: more-btn.absolute-position.x;
     out property <length> more-y: more-btn.absolute-position.y;
@@ -1357,8 +1354,6 @@ export component PanelSlot inherits Rectangle {
             visible: root.bar-only;
             url: root.web-url;
             notice: root.sub;
-            open-in: root.open-in;
-            draw-shown: root.draw-shown;
             more-open: root.web-more-open;
             more-clicked(r, t, b) => { root.web-more-clicked(r, t, b); }
             more-tip(s, x, y, w, h, tk) => { root.web-more-tip(s, x, y, w, h, tk); }

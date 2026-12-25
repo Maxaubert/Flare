@@ -549,7 +549,10 @@ fn draw_arrow_starts_and_stops_from_the_more_menu() {
     f.pump();
     f.h.advance(0);
     let _m = mouse(&f);
-    assert_eq!(open_more(&f), ["Open in browser", "Draw arrow"]);
+    assert_eq!(
+        open_more(&f),
+        ["Open in browser", "Draw arrow", "Page size", "Colours"]
+    );
     f.pump();
     assert_ne!(
         f.ctl.borrow().web.phase_name(),
@@ -562,7 +565,15 @@ fn draw_arrow_starts_and_stops_from_the_more_menu() {
     assert!(drawing(&f, &id), "the draw mode is on");
     assert!(f.h.comp.get_panel_draw_active());
     assert_eq!(f.h.comp.get_ask_note().as_str(), "", "no refusal note");
-    assert_eq!(open_more(&f), ["Open in browser", "Stop drawing the arrow"]);
+    assert_eq!(
+        open_more(&f),
+        [
+            "Open in browser",
+            "Stop drawing the arrow",
+            "Page size",
+            "Colours"
+        ]
+    );
     // The menu over the page ends the mode on the agent's next turn (rule 256); the stop is then only a close.
     agent_turn(&f, 16);
     assert!(!drawing(&f, &id), "the menu over the page ended the mode");
@@ -571,7 +582,7 @@ fn draw_arrow_starts_and_stops_from_the_more_menu() {
     f.pump();
     assert!(!drawing(&f, &id), "the draw mode ended");
     assert!(!f.h.comp.get_menu_open());
-    // A page with no web address: only Draw arrow.
+    // A page with no web address: Draw arrow and the page's own rows.
     let rx = ask(
         &f,
         CtlOp::BrowserOpen {
@@ -585,7 +596,7 @@ fn draw_arrow_starts_and_stops_from_the_more_menu() {
     let _ = rx.try_recv();
     f.h.advance(0);
     f.pump();
-    assert_eq!(open_more(&f), ["Draw arrow"]);
+    assert_eq!(open_more(&f), ["Draw arrow", "Page size", "Colours"]);
 }
 
 #[test]

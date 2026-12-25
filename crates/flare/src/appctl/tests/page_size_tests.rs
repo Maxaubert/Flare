@@ -14,6 +14,7 @@ use flare_web::WebEvent;
 use flare_web::fake::{Call, FakeWeb};
 use serde_json::{Value, json};
 
+use super::launcher_tests::{open_more, pick_more, pick_more_under};
 use super::*;
 use crate::ctl_app::{CtlOp, CtlRequest, CtlRequestBox};
 
@@ -686,4 +687,185 @@ fn a_restart_brings_the_size_and_the_colours_back() {
         std::fs::read_to_string(&file) // sync-ok: test code only
             .is_ok_and(|s| s.contains("desktop-large"))
     });
+}
+
+// ---- the choice in the web bar's More menu ----
+
+/// The ticked row under `head` in the open menu.
+fn ticked(f: &Fx, head: &str) -> String {
+    let rows = f.h.comp.get_menu_rows();
+    let rows: Vec<_> = (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .collect();
+    let at = rows.iter().position(|r| r.label.as_str() == head).unwrap() as i32;
+    let on: Vec<_> = rows
+        .iter()
+        .filter(|r| r.parent == at && r.check == 2)
+        .map(|r| r.label.to_string())
+        .collect();
+    assert_eq!(on.len(), 1, "{head}: {on:?}");
+    on[0].clone()
+}
+
+fn chosen(f: &Fx, tab: &str) -> PageLook {
+    f.ctl.borrow().panels.page_look(tab)
+}
+
+fn key(f: &Fx, k: slint::platform::Key) {
+    f.h.key_text(slint::SharedString::from(k).as_str());
+    f.h.advance(0);
+    f.pump();
+}
+
+#[test]
+fn a_pick_in_the_more_menu_lays_the_page_out_and_the_page_is_live_again() {
+    let (f, slot, id) = at_scale(1.0);
+    assert_eq!(open_more(&f), ["Open in browser", "Page size", "Colours"]);
+    assert_eq!(ticked(&f, "Page size"), "Fits the panel");
+    assert_eq!(ticked(&f, "Colours"), "As the app");
+    let laid_out = |want: PageLook| {
+        settle(&f);
+        assert!(!f.h.comp.get_menu_open(), "a pick closes the menu");
+        assert_eq!(f.ctl.borrow().web.phase_name(), "live");
+        assert_eq!(chosen(&f, &id), want);
+        let (rect, ask) = fitted(want, drawn(&f), 1.0);
+        assert_eq!(last_bounds(&slot, &id), Some(rect));
+        assert_eq!(asks(&slot).last(), Some(&ask));
+    };
+    pick_more_under(&f, "Page size", PageSize::Phone.label());
+    let mut want = PageLook {
+        person: true,
+        ..look(PageSize::Phone)
+    };
+    laid_out(want);
+    assert_eq!(
+        open_more(&f),
+        ["Open in browser", "Page size", "Rotate", "Colours"]
+    );
+    assert_eq!(ticked(&f, "Page size"), PageSize::Phone.label());
+    pick_more(&f, "Rotate");
+    want.rotated = true;
+    laid_out(want);
+    open_more(&f);
+    pick_more_under(&f, "Colours", "Dark");
+    want.scheme = Scheme::Dark;
+    laid_out(want);
+    // What the page has already is no change.
+    let told = asks(&slot).len();
+    open_more(&f);
+    assert_eq!(ticked(&f, "Colours"), "Dark");
+    pick_more_under(&f, "Colours", "Dark");
+    laid_out(want);
+    assert_eq!(asks(&slot).len(), told);
+    // The panel's own size again: it fills the box, and Rotate is gone.
+    open_more(&f);
+    pick_more_under(&f, "Page size", "Fits the panel");
+    want.size = PageSize::Fit;
+    want.rotated = false;
+    laid_out(want);
+    assert_eq!(last_bounds(&slot, &id), Some(drawn(&f)));
+    assert_eq!(open_more(&f), ["Open in browser", "Page size", "Colours"]);
+}
+
+/// Rule 1724: the keys go into both flyouts and pick there.
+#[test]
+fn the_keys_pick_a_size_and_colours_in_the_more_menu() {
+    use slint::platform::Key;
+    let (f, _slot, id) = at_scale(1.0);
+    open_more(&f);
+    // "Open in browser", then "Page size"; in its flyout the first size, then the phone.
+    for k in [Key::DownArrow, Key::DownArrow, Key::RightArrow] {
+        key(&f, k);
+    }
+    assert!(f.h.comp.get_menu_open_sub() >= 0, "the sizes are up");
+    key(&f, Key::DownArrow);
+    key(&f, Key::Return);
+    settle(&f);
+    assert!(!f.h.comp.get_menu_open());
+    assert_eq!(chosen(&f, &id).size, PageSize::Phone);
+    open_more(&f);
+    // Up first lands on the last row, "Colours".
+    for k in [Key::UpArrow, Key::RightArrow, Key::DownArrow, Key::Return] {
+        key(&f, k);
+    }
+    settle(&f);
+    assert!(!f.h.comp.get_menu_open());
+    assert_eq!(chosen(&f, &id).scheme, Scheme::Light);
+    assert_eq!(chosen(&f, &id).size, PageSize::Phone, "the size stays");
+}
+
+#[test]
+fn a_new_tabs_page_starts_with_nothing_chosen() {
+    let (f, slot, id) = at_scale(1.0);
+    open_more(&f);
+    pick_more_under(&f, "Page size", PageSize::Tablet.label());
+    settle(&f);
+    f.ctl.borrow_mut().open_folder("C:\\b");
+    f.ctl.borrow_mut().refresh();
+    settle(&f);
+    let other = up(&f, &slot);
+    assert_ne!(other, id);
+    assert_eq!(open_more(&f), ["Open in browser", "Page size", "Colours"]);
+    assert_eq!(ticked(&f, "Page size"), "Fits the panel");
+    assert_eq!(ticked(&f, "Colours"), "As the app");
+    assert!(chosen(&f, &other).is_default());
+    assert_eq!(
+        chosen(&f, &id).size,
+        PageSize::Tablet,
+        "the first tab's own"
+    );
+}
+
+/// Rule 251: the page behind a pop-up does not move.
+#[test]
+fn a_popup_greys_the_sizes_and_one_that_opens_under_the_menu_stops_the_pick() {
+    let (f, slot, id) = at_scale(1.0);
+    choose(&f, &id, look(PageSize::Phone));
+    let told = asks(&slot);
+    fake(&slot).open_popup(&id, "bank.example");
+    settle(&f);
+    let own = open_more(&f);
+    assert_eq!(own, ["Open in browser", "Page size", "Rotate", "Colours"]);
+    let rows = f.h.comp.get_menu_rows();
+    let greyed: Vec<bool> = (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .map(|r| r.disabled)
+        .collect();
+    assert_eq!(greyed, [false, true, true, true], "and no flyout rows");
+    key(&f, slint::platform::Key::Escape);
+    // The menu was up before the pop-up was: its pick comes too late.
+    f.ctl.borrow_mut().web_more_picked(&id, "page-size:tablet");
+    settle(&f);
+    assert_eq!(chosen(&f, &id), look(PageSize::Phone));
+    assert_eq!(asks(&slot), told);
+    // Nor does a pick for a tab that is not in front any more.
+    f.h.comp.invoke_panel_web_popup_close();
+    settle(&f);
+    f.ctl.borrow_mut().open_folder("C:\\b");
+    f.ctl.borrow_mut().refresh();
+    settle(&f);
+    f.ctl.borrow_mut().web_more_picked(&id, "page-size:tablet");
+    assert_eq!(chosen(&f, &id), look(PageSize::Phone));
+}
+
+#[test]
+fn a_new_size_ends_the_agents_call_and_new_colours_do_not() {
+    let (f, slot, id) = at_scale(1.0);
+    // The browser never answers, so the call goes on until something ends it.
+    let call = agent(&f, &id, AgentOp::Look { picture: false });
+    assert!(call.try_recv().is_err());
+    open_more(&f);
+    pick_more_under(&f, "Colours", "Dark");
+    settle(&f);
+    assert!(call.try_recv().is_err(), "the call goes on");
+    open_more(&f);
+    pick_more_under(&f, "Page size", "Fits the panel");
+    settle(&f);
+    assert!(call.try_recv().is_err(), "nothing changed");
+    open_more(&f);
+    pick_more_under(&f, "Page size", PageSize::Phone.label());
+    settle(&f);
+    let ended = call.try_recv().expect("the call ended");
+    assert_eq!(ended.unwrap_err().code, "interrupted");
+    assert!(asks(&slot).last().unwrap().size.is_some());
 }
