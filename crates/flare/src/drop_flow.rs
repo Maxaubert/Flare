@@ -10,9 +10,10 @@ use flare_term::handle::TermHandle;
 /// Quiet time after the last dropped file before the batch is typed.
 pub const DROP_QUIET_MS: u64 = 40;
 
-/// Collects the files of one drop (winit sends one event per file) into one batch.
+/// Collects the files of one drop (winit sends one event per file) into one batch, for the tab they were dropped on.
 #[derive(Debug, Default)]
 pub struct DropBatcher {
+    tab: String,
     paths: Vec<String>,
     last_ms: u64,
 }
@@ -23,21 +24,26 @@ impl DropBatcher {
     }
 
     /// winit delivers one DroppedFile per file; a path that is not valid UTF-16-to-UTF-8 is skipped (never lossy).
-    pub fn push(&mut self, path: &Path, now_ms: u64) {
+    /// A file for another tab than the batch's starts a new one: the older files are let go.
+    pub fn push(&mut self, tab: &str, path: &Path, now_ms: u64) {
         let Some(text) = path.to_str() else {
             log::warn!("a dropped path is not valid text; skipped");
             return;
         };
+        if self.tab != tab {
+            self.paths.clear();
+            self.tab = tab.to_string();
+        }
         self.paths.push(text.to_string());
         self.last_ms = now_ms;
     }
 
-    /// The batch, once `DROP_QUIET_MS` passed since the last push; None before, or when empty.
-    pub fn take_ready(&mut self, now_ms: u64) -> Option<Vec<String>> {
+    /// The batch's tab and its files, once `DROP_QUIET_MS` passed since the last push; None before, or when empty.
+    pub fn take_ready(&mut self, now_ms: u64) -> Option<(String, Vec<String>)> {
         if self.paths.is_empty() || now_ms.saturating_sub(self.last_ms) < DROP_QUIET_MS {
             return None;
         }
-        Some(std::mem::take(&mut self.paths))
+        Some((self.tab.clone(), std::mem::take(&mut self.paths)))
     }
 
     pub fn is_pending(&self) -> bool {
@@ -86,16 +92,29 @@ mod tests {
         s.to_string()
     }
 
+    /// What `take_ready` gives for these files dropped on tab `a`.
+    fn batch(paths: &[&str]) -> Option<(String, Vec<String>)> {
+        Some((p("a"), paths.iter().map(|s| p(s)).collect()))
+    }
+
+    #[test]
+    fn a_file_for_another_tab_starts_a_new_batch() {
+        let mut b = DropBatcher::new();
+        b.push("b", Path::new("one.txt"), 0);
+        b.push("a", Path::new("two.txt"), 10);
+        assert_eq!(b.take_ready(60), batch(&["two.txt"]));
+    }
+
     #[test]
     fn a_burst_is_one_batch() {
         let mut b = DropBatcher::new();
-        b.push(Path::new(r"C:\a.txt"), 0);
-        b.push(Path::new(r"C:\b.txt"), 1);
-        b.push(Path::new(r"C:\c.txt"), 2);
+        b.push("a", Path::new(r"C:\a.txt"), 0);
+        b.push("a", Path::new(r"C:\b.txt"), 1);
+        b.push("a", Path::new(r"C:\c.txt"), 2);
         assert_eq!(b.take_ready(30), None);
         assert_eq!(
             b.take_ready(42),
-            Some(vec![p(r"C:\a.txt"), p(r"C:\b.txt"), p(r"C:\c.txt")])
+            batch(&[r"C:\a.txt", r"C:\b.txt", r"C:\c.txt"])
         );
         assert_eq!(b.take_ready(100), None);
         assert!(!b.is_pending());
@@ -104,19 +123,19 @@ mod tests {
     #[test]
     fn a_later_file_extends_the_wait() {
         let mut b = DropBatcher::new();
-        b.push(Path::new(r"C:\a.txt"), 0);
-        b.push(Path::new(r"C:\b.txt"), 30);
+        b.push("a", Path::new(r"C:\a.txt"), 0);
+        b.push("a", Path::new(r"C:\b.txt"), 30);
         assert_eq!(b.take_ready(50), None);
-        assert_eq!(b.take_ready(70), Some(vec![p(r"C:\a.txt"), p(r"C:\b.txt")]));
+        assert_eq!(b.take_ready(70), batch(&[r"C:\a.txt", r"C:\b.txt"]));
     }
 
     #[test]
     fn two_bursts_are_two_batches() {
         let mut b = DropBatcher::new();
-        b.push(Path::new(r"C:\a.txt"), 0);
-        assert_eq!(b.take_ready(40), Some(vec![p(r"C:\a.txt")]));
-        b.push(Path::new(r"C:\b.txt"), 100);
-        assert_eq!(b.take_ready(140), Some(vec![p(r"C:\b.txt")]));
+        b.push("a", Path::new(r"C:\a.txt"), 0);
+        assert_eq!(b.take_ready(40), batch(&[r"C:\a.txt"]));
+        b.push("a", Path::new(r"C:\b.txt"), 100);
+        assert_eq!(b.take_ready(140), batch(&[r"C:\b.txt"]));
     }
 
     #[test]
@@ -129,9 +148,9 @@ mod tests {
             OsString::from_vec(vec![b'/', 0xff])
         };
         let mut b = DropBatcher::new();
-        b.push(Path::new(&bad), 0);
-        b.push(Path::new(r"C:\ok.txt"), 1);
-        assert_eq!(b.take_ready(100), Some(vec![p(r"C:\ok.txt")]));
+        b.push("a", Path::new(&bad), 0);
+        b.push("a", Path::new(r"C:\ok.txt"), 1);
+        assert_eq!(b.take_ready(100), batch(&[r"C:\ok.txt"]));
     }
 
     #[test]
