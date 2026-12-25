@@ -19,7 +19,7 @@
   The flare.exe to run (default: target\release\flare.exe under the repo root).
 
 .PARAMETER Out
-  The folder for the 592 or 720 images (default: a flare-dpi-matrix folder under TEMP). Keep it out of
+  The folder for the 800 images (default: a flare-dpi-matrix folder under TEMP). Keep it out of
   the repository: only the sheets and the suspects' images are committed (compose.ps1).
 
 .PARAMETER Only
