@@ -141,8 +141,8 @@ impl Wait {
         if !s.ok || s.session != self.session {
             return Some("other-session");
         }
-        // The key and what Claude drew for it come together, so the box counts as it was before the key: one pressed
-        // while no box was there only answered Claude's own limit menu.
+        // A key is known before what Claude drew for it, or together with it, so the box counts as it was before the
+        // key: one pressed while no box was there only answered Claude's own limit menu.
         let used = s.typed != self.typed && self.box_up;
         match self.state {
             // The runner watches the tab itself, and its own words count as typed.

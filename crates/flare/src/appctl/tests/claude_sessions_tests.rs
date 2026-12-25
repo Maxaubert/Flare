@@ -1737,6 +1737,31 @@ fn a_line_of_flares_own_is_typed_between_two_looks_and_holds_the_others_off() {
     assert!(!taken(&f));
 }
 
+/// The person's key is on its way to Claude but not drawn yet, so nothing woke the window for it: it still ends the line,
+/// and Flare never sends the box with it in there.
+#[test]
+fn a_key_that_is_not_drawn_yet_stops_the_enter_of_flares_own_line() {
+    use crate::claude_sessions::Outcome;
+    let line = flare_term::handle::FixedLine::Continue;
+    let words = line.text();
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    assert!(f.ctl.borrow_mut().claude_say(&a, line));
+    poll_says(&f, &a, true);
+    f.pump_until("the words", |f| written(f, "C:\\a") == words);
+    boxed(&f, "C:\\a", &words);
+    // All is there for the Enter but its time.
+    poll_says(&f, &a, true);
+    assert!(lines_done(&f).is_empty());
+    f.ctl.borrow().handle_of(&a).unwrap().send_text("x");
+    f.clock.set(f.clock.get() + ENTER_AFTER_MS);
+    f.ctl.borrow_mut().tick();
+    assert_eq!(lines_done(&f), [Outcome::GaveUp]);
+    assert_eq!(written(&f, "C:\\a"), format!("{words}x"));
+}
+
 /// The screen and the mark still say Claude, but it has left the shell: the look finds none and nothing is typed.
 #[test]
 fn a_line_of_flares_own_never_reaches_the_shell_claude_left() {

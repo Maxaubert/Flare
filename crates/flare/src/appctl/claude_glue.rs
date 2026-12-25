@@ -147,6 +147,8 @@ impl AppCtl {
             box_text(kind, &h.with_emu_quiet(|e| e.prompt_screen()))
         });
         let (looks, look_claude) = self.hub.looks(id);
+        // A key counts from the moment it went to the shell, not from the drain that comes with its echo.
+        let waiting = h.typed_waiting();
         TabFacts {
             id: id.to_string(),
             local: true,
@@ -166,8 +168,12 @@ impl AppCtl {
             shell: h.shell_id(),
             session: self.hub.last_claude_session(id).map(str::to_string),
             session_now: self.hub.claude_session(id).map(str::to_string),
-            typed: self.hub.typed_count(id),
-            typed_ago: self.hub.typed_ago(id),
+            typed: self.hub.typed_count(id) + waiting,
+            typed_ago: if waiting > 0 {
+                Some(0)
+            } else {
+                self.hub.typed_ago(id)
+            },
             prompt_hooks: self.hub.prompt_hooks(id),
             looks,
             look_claude,

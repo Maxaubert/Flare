@@ -1073,6 +1073,15 @@ impl TermHandle {
         std::mem::take(&mut *evs)
     }
 
+    /// How many times something was typed that [`TermHandle::drain_events`] did not hand out yet: typing wakes nobody,
+    /// so it can wait there until the program's next output.
+    pub fn typed_waiting(&self) -> u64 {
+        lk(&self.sh.events)
+            .iter()
+            .filter(|e| matches!(e, TermEvent::Typed))
+            .count() as u64
+    }
+
     /// The last non-blank line of the buffer and the lines above it (see `Emulator::text_tail`).
     pub fn screen_tail(&self, rows: usize) -> Vec<String> {
         self.emu.lock().text_tail(rows)
@@ -2311,13 +2320,16 @@ mod tests {
     fn typing_is_one_typed_event_and_the_next_output_queues_after_it() {
         let t = T::started();
         t.h.drain_events();
+        assert_eq!(t.h.typed_waiting(), 0);
         t.h.send_key(&key_a());
+        assert_eq!(t.h.typed_waiting(), 1, "before any output");
         t.fake().feed(b"echo");
         wait_until("Output", || t.has(&TermEvent::Output));
         assert_eq!(
             t.h.drain_events(),
             vec![TermEvent::Typed, TermEvent::Output]
         );
+        assert_eq!(t.h.typed_waiting(), 0);
 
         t.fake().feed(b"one");
         wait_until("Output", || t.has(&TermEvent::Output));
