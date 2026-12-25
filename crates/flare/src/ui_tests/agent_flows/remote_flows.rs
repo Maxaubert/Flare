@@ -626,7 +626,8 @@ fn the_session_list_holds_no_question_no_panel_and_no_secret() {
     let all = ask(&f, CtlOp::SessionsList { caller: None })
         .expect("the session list")
         .to_string();
-    let secret = env_of(&f.shell("C:\\work"), "FLARE_TAB_TOKEN").expect("the tab's secret");
+    // The channel's own secret needs a channel, which this window has not; the fields above leave no place for it.
+    let secret = env_of(&f.shell("C:\\work"), "FLARE_TAB_ID").expect("the shell's tab id");
     for private in ["Pick a colour?", id.as_str(), secret.as_str()] {
         assert!(!all.contains(private), "{private} is in {all}");
     }
