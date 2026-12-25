@@ -381,6 +381,8 @@ fn main() {
     let outcome = match backend::select_backend_with(args.renderer, born_parked, prewarm) {
         Ok(outcome) => outcome,
         Err(e) => {
+            // The box blocks: a second launch must start by itself, not hand its folders to this dead run.
+            drop(instance);
             attach_parent_console();
             show_fatal(
                 "Flare cannot start",
@@ -408,7 +410,8 @@ fn main() {
     // ConPTY is Windows-only; the macOS pty needs no bundle (port plan phase 2).
     #[cfg(windows)]
     if let Err(e) = flare_term::conpty::verify_bundled() {
-        show_fatal("Flare cannot start", &e.to_string(), true);
+        drop(instance); // as above: the box must not hold the lock
+        show_fatal("Flare cannot start", &e.to_string(), !args.start_hidden);
         std::process::exit(3);
     }
     if let Err(e) = window::run_window(outcome, start, &args, instance) {
@@ -631,6 +634,17 @@ mod fatal_tests {
             let arm = &arm[..arm.find("std::process::exit(1)").expect(start)];
             assert!(arm.contains("show_fatal("), "{start}");
             assert!(arm.contains("!args.start_hidden"), "{start}");
+        }
+        // The two arms that run while this process holds the instance lock let go of it before the box blocks.
+        let backend = &src[src.find("match backend::select_backend_with(").unwrap()..];
+        let backend = &backend[..backend.find("std::process::exit(1)").unwrap()];
+        let before_window = &src[..src.find("= window::run_window(").unwrap()];
+        let conpty = &before_window[before_window.rfind("verify_bundled()").unwrap()..];
+        let conpty = &conpty[..conpty.find("std::process::exit(3)").unwrap()];
+        assert!(conpty.contains("!args.start_hidden"));
+        for arm in [backend, conpty] {
+            let freed = arm.find("drop(instance)").expect("the lock is let go");
+            assert!(freed < arm.find("show_fatal(").unwrap());
         }
     }
 
