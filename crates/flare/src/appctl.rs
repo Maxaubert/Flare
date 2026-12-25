@@ -246,6 +246,7 @@ mod attach_glue;
 mod bar_glue;
 mod claude_glue;
 mod device_glue;
+mod drawer_glue;
 mod git_glue;
 mod install_glue;
 mod launcher_glue;
@@ -7378,6 +7379,10 @@ impl ChordTarget for Target<'_> {
     fn open_tab_folder(&mut self) {
         self.0.open_front_folder();
     }
+
+    fn toggle_drawer(&mut self) {
+        self.0.toggle_drawer();
+    }
 }
 
 /// How many times the system menu was asked for (the `--e2e` hook reads it; a pointer event
@@ -7438,6 +7443,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     mod ctl_socket_tests;
     mod device_input_tests;
+    mod drawer_tests;
     mod key_release_tests;
     mod launcher_tests;
     mod live_switch_tests;
