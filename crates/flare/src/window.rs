@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use flare_render::glyph::GlyphSource as _;
+use flare_render::glyph::GlyphSource;
 use flare_render::raster::{DEFAULT_FAMILIES, Rasterizer};
 use flare_render::stats::{FrameTrace, TracePhase};
 use flare_settings::kv::{FileBackend, PrefStore};
@@ -51,6 +51,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::appctl::{AppCtl, Backends, CloseDecision, Deps, KeyOutcome, Post, TermPorts, UiMsg};
 use crate::backend::BackendOutcome;
 use crate::config::{Args, RendererChoice};
+use crate::drawer_paint::DrawerPaint;
 use crate::e2e;
 use crate::font_ctl::FontCtl;
 use crate::frame_ctl::{SlintWake, WindowFrame};
@@ -843,6 +844,17 @@ fn note_cell_for_e2e(host: &GridHost) {
     }
 }
 
+/// The face a grid draws with.
+fn grid_glyphs(app: &slint::Weak<AppWindow>) -> Box<dyn GlyphSource> {
+    let mut rasterizer = Rasterizer::new(DEFAULT_FAMILIES, 1.0);
+    // A fallback font found off the UI thread must repaint an idle window (GPU path).
+    let weak = app.clone();
+    rasterizer.set_fallback_waker(Arc::new(move || {
+        let _ = weak.upgrade_in_event_loop(|app| app.window().request_redraw());
+    }));
+    Box::new(rasterizer)
+}
+
 /// Runs the window until it closes. `start` is main's start time, for the first-frame log.
 /// `args.sample` keeps M1's sample grid instead of the tabs; then `instance` is `None`.
 pub fn run_window(
@@ -874,15 +886,8 @@ fn run_window_with(
         RendererChoice::Gpu => GridPainter::Gpu,
         RendererChoice::Software => GridPainter::Cpu,
     };
-    let mut rasterizer = Rasterizer::new(DEFAULT_FAMILIES, 1.0);
-    {
-        // A fallback font found off the UI thread must repaint an idle window (GPU path).
-        let weak = app.as_weak();
-        rasterizer.set_fallback_waker(std::sync::Arc::new(move || {
-            let _ = weak.upgrade_in_event_loop(|app| app.window().request_redraw());
-        }));
-    }
-    let host = Rc::new(RefCell::new(GridHost::new(Box::new(rasterizer), painter)));
+    let glyphs = grid_glyphs(&app.as_weak());
+    let host = Rc::new(RefCell::new(GridHost::new(glyphs, painter)));
     // The caret's tick (rule 1233): armed after every painted frame for the next on or off, stopped when
     // nothing ticks, so a background tab or an unfocused window costs no frames.
     let blink_timer = Rc::new(slint::Timer::default());
@@ -915,6 +920,16 @@ fn run_window_with(
 
     // The tab in front. Declared here so every rendered frame can place the IME area (Task 24b).
     let front: FrontCell = Rc::new(RefCell::new(None));
+    // The second shell's drawer of the tab in front, and the grid that draws it. `front` never is a second shell.
+    let drawer_view: Rc<DrawerView> = Rc::default();
+    let drawer_paint = {
+        let weak = app.as_weak();
+        Rc::new(DrawerPaint::new(
+            Rc::clone(&drawer_view),
+            host.clone(),
+            Box::new(move || grid_glyphs(&weak)),
+        ))
+    };
     // The IME caret hold, and the grid size the last frame had (a resize releases the hold).
     let caret: Rc<RefCell<CaretFollower>> = Rc::new(RefCell::new(CaretFollower::new()));
     let ime_dims: Rc<Cell<(usize, usize)>> = Rc::new(Cell::new((0, 0)));
@@ -931,12 +946,14 @@ fn run_window_with(
         let caret = caret.clone();
         let ime_dims = ime_dims.clone();
         let blink_timer = blink_timer.clone();
+        let drawer_paint = drawer_paint.clone();
         move || {
             crate::e2e_glue::on_render(crate::e2e_glue::RenderPhase::Before);
             let Some(app) = weak.upgrade() else { return };
             sync_caret_shape(&app, &host);
             #[cfg(windows)]
             crate::uia_glue::keys(&app, &front);
+            drawer_paint.draw(&app);
             let image = host.borrow_mut().render();
             arm_blink(&host, &blink_timer, &weak);
             if let Some(image) = image {
@@ -969,6 +986,7 @@ fn run_window_with(
         let caret = caret.clone();
         let ime_dims = ime_dims.clone();
         let blink_timer = blink_timer.clone();
+        let drawer_paint = drawer_paint.clone();
         let mut first_frame = true;
         // The frame trace (FLARE_TRACE_FRAME=1): when the render began and when the last one ended.
         let mut render_began: Option<std::time::Instant> = None;
@@ -1035,6 +1053,9 @@ fn run_window_with(
                     sync_caret_shape(&app, &host);
                     #[cfg(windows)]
                     crate::uia_glue::keys(&app, &front);
+                    if drawer_paint.draw(&app) {
+                        app.window().request_redraw();
+                    }
                     if host.borrow().is_dirty() {
                         let image = host.borrow_mut().render();
                         arm_blink(&host, &blink_timer, &weak);
@@ -1077,6 +1098,7 @@ fn run_window_with(
                         && let Some(app) = weak.upgrade()
                     {
                         app.set_grid_image(slint::Image::default());
+                        app.set_drawer_image(slint::Image::default());
                         // Ask the picture itself: a paused, hidden or broken device has no frame path, but its last
                         // texture is still here. A CPU picture stays.
                         if app.get_panel_device_frame().to_wgpu_30_texture().is_some() {
@@ -1084,6 +1106,7 @@ fn run_window_with(
                         }
                     }
                     host.borrow_mut().detach_gpu();
+                    drawer_paint.detach();
                     with_device_frames(&device_frames, |f| f.detach_gpu());
                 }
                 _ => {}
@@ -1263,7 +1286,7 @@ fn run_window_with(
                     )
                 }))
             }),
-            view: Rc::new(DrawerView::default()),
+            view: Rc::clone(&drawer_view),
             waker,
         };
         let argv: Vec<String> = crate::startup::args();
@@ -1997,12 +2020,14 @@ fn run_window_with(
         // tab's scrollback.
         {
             let host = host.clone();
+            let drawer_paint = drawer_paint.clone();
             let weak = Rc::downgrade(&rc);
             crate::memory::set_breakdown_source(Rc::new(move || {
                 let mut b = crate::memory::Breakdown::default();
                 if let Ok(h) = host.try_borrow() {
                     h.fill_breakdown(&mut b);
                 }
+                drawer_paint.fill_breakdown(&mut b);
                 if let Some(c) = weak.upgrade()
                     && let Ok(c) = c.try_borrow()
                 {
@@ -2160,6 +2185,7 @@ fn run_window_with(
             let render_now = render_now.clone();
             let last_paint = last_paint.clone();
             let caret_weak = caret_weak.clone();
+            let drawer_paint = drawer_paint.clone();
             #[cfg(windows)]
             let front = front.clone();
             move || {
@@ -2168,9 +2194,14 @@ fn run_window_with(
                     #[cfg(windows)]
                     crate::uia_glue::keys(&app, &front);
                 }
+                let second = caret_weak.upgrade().filter(|a| drawer_paint.is_due(a));
                 if repaint_due(host.borrow().is_dirty()) {
                     last_paint.set(std::time::Instant::now());
                     crate::diag_ctl::timed("frame_render", &render_now);
+                } else if let Some(app) = second {
+                    // The second shell alone: the tab's grid is not painted again for it.
+                    last_paint.set(std::time::Instant::now());
+                    crate::diag_ctl::timed("frame_render", || drawer_paint.draw(&app));
                 }
             }
         });
@@ -2178,6 +2209,7 @@ fn run_window_with(
             let host = host.clone();
             let render_now = render_now.clone();
             let caret_weak = caret_weak.clone();
+            let drawer_paint = drawer_paint.clone();
             #[cfg(windows)]
             let front = front.clone();
             Rc::new(move || {
@@ -2186,9 +2218,14 @@ fn run_window_with(
                     #[cfg(windows)]
                     crate::uia_glue::keys(&app, &front);
                 }
-                if paint_on_wake(last_paint.get().elapsed(), host.borrow().is_dirty()) {
+                let second = caret_weak.upgrade().filter(|a| drawer_paint.is_due(a));
+                let since = last_paint.get().elapsed();
+                if paint_on_wake(since, host.borrow().is_dirty()) {
                     last_paint.set(std::time::Instant::now());
                     crate::diag_ctl::timed("frame_render", &render_now);
+                } else if let Some(app) = second.filter(|_| paint_on_wake(since, true)) {
+                    last_paint.set(std::time::Instant::now());
+                    crate::diag_ctl::timed("frame_render", || drawer_paint.draw(&app));
                 }
             })
         };
@@ -2914,7 +2951,11 @@ fn system_caret(
 /// no terminal in front, a hidden or hollow caret, Blink off, a window without the focus or a minimised one. The
 /// timer only marks the grid dirty and asks for a redraw when the caret changes; the frame that follows arms it
 /// again.
-fn arm_blink(host: &Rc<RefCell<GridHost>>, timer: &Rc<slint::Timer>, app: &slint::Weak<AppWindow>) {
+pub(crate) fn arm_blink(
+    host: &Rc<RefCell<GridHost>>,
+    timer: &Rc<slint::Timer>,
+    app: &slint::Weak<AppWindow>,
+) {
     let delay = match host.try_borrow() {
         Ok(h) => h.blink_delay(Instant::now()),
         Err(_) => return,
@@ -2940,13 +2981,20 @@ fn arm_blink(host: &Rc<RefCell<GridHost>>, timer: &Rc<slint::Timer>, app: &slint
 }
 
 /// The caret follows the keyboard: an outline while a popup, a dialog or a field holds it (audit V11).
-fn sync_caret_shape(app: &AppWindow, host: &RefCell<GridHost>) {
-    let hollow = crate::live::caret_is_hollow(
+pub(crate) fn sync_caret_shape(app: &AppWindow, host: &RefCell<GridHost>) {
+    host.borrow_mut()
+        .set_hollow_cursor(caret_hollow(app, false));
+}
+
+/// Whether a terminal's caret is an outline: something else holds the keyboard, the other of the two terminals
+/// included. `second`: the second shell's caret, else the tab's own.
+pub(crate) fn caret_hollow(app: &AppWindow, second: bool) -> bool {
+    let second_has_keys = app.get_drawer_keys() && app.get_drawer_shown();
+    crate::live::caret_is_hollow(
         app.get_chrome_has_focus(),
         app.get_find_input_focused(),
         app.get_menu_open(),
-    );
-    host.borrow_mut().set_hollow_cursor(hollow);
+    ) || second_has_keys != second
 }
 
 /// Each rendered frame: the IME rectangle goes to the cell the caret holds (Task 24b). The hold is
@@ -3781,6 +3829,42 @@ mod tests {
             4,
             "a new frame path belongs in the list above"
         );
+    }
+
+    /// The second shell's grid is painted on every path the tab's is, also when only the second shell printed, and lets
+    /// go of a lost GPU device with it.
+    #[test]
+    fn every_frame_path_paints_the_second_shells_drawer() {
+        let src = include_str!("window.rs").replace("\r\n", "\n");
+        let block = |from: &str, to: &str| {
+            let at = src.find(from).unwrap_or_else(|| panic!("no {from}"));
+            let end = src[at..].find(to).unwrap_or_else(|| panic!("no {to}"));
+            &src[at..at + end]
+        };
+        let draw = "drawer_paint.draw(&app)";
+        assert!(block("let render_now = {", "let notifier_result = {").contains(draw));
+        let frame = block(
+            "RenderingState::BeforeRendering => {",
+            "RenderingState::AfterRendering => {",
+        );
+        assert!(
+            frame.contains(&format!("if {draw} {{")),
+            "it asks for a frame"
+        );
+        for (from, to) in [
+            ("frame_timer.start(", "let hook: Rc<dyn Fn()> = {"),
+            ("let hook: Rc<dyn Fn()> = {", "SOFTWARE_PAINT.with("),
+        ] {
+            let body = block(from, to);
+            assert!(body.contains("drawer_paint.is_due("), "{from}");
+            assert!(body.contains(draw), "{from}");
+        }
+        let teardown = block(
+            "RenderingState::RenderingTeardown => {",
+            "if let Err(e) = notifier_result",
+        );
+        assert!(teardown.contains("drawer_paint.detach();"));
+        assert!(teardown.contains("app.set_drawer_image(slint::Image::default());"));
     }
 
     #[test]
