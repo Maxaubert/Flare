@@ -3,8 +3,8 @@
 use super::key_release_tests::{key_path_with, letter, tap, type_text};
 use super::*;
 use crate::live::{ScrollDelta, ScrollPhase};
-use crate::shell_drawer::{Drawer, DrawerParts, DrawerView, drawer_options};
-use crate::window::{KeyPath, ime_text};
+use crate::shell_drawer::{Drawer, DrawerParts, DrawerView, MAIN_MIN, Typing, drawer_options};
+use crate::window::{KeyPath, caret_hollow, ime_text, typing_now};
 use flare_render::metrics::grid_dims;
 use flare_settings::drawer::{drawer_height, set_drawer_height};
 use flare_term::fake::FakeState;
@@ -878,6 +878,73 @@ fn with_no_second_shell_to_take_them_the_drawers_keys_go_nowhere() {
     assert!(matches!(ime_text(&kp, "x"), EventResult::Propagate));
     w.f.drain_writes();
     assert_eq!(sent(&w.main), before);
+}
+
+/// On a page too low to show it, the second shell keeps the keys and gets none, and the tab's own terminal gets none
+/// either: a page that shrinks in the middle of a word sends the rest nowhere. The carets say so.
+#[test]
+fn a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab() {
+    let w = world();
+    let shell = w.open();
+    w.f.h.advance(0);
+    let c = &w.f.h.comp;
+    let kp = keys_of(&w);
+    let page = c.get_drawer_page_h();
+    let main_keeps = |height: f32| {
+        c.set_drawer_main_min(height);
+        w.f.h.advance(0);
+    };
+    // The solid carets: the tab's own, the second shell's.
+    let solid = || (!caret_hollow(c, false), !caret_hollow(c, true));
+    #[cfg(any(windows, target_os = "macos"))]
+    let told = || crate::window::terminal_has_keys(c);
+    type_text(&w.f, &kp, "a");
+    until_written(&shell, |b| b.ends_with(b"a"));
+    assert_eq!((typing_now(c), solid()), (Typing::Second, (false, true)));
+    w.f.drain_writes();
+    let before = sent(&w.main);
+    w.f.clip.set_text("pasted");
+    let nothing_new = || {
+        std::thread::sleep(Duration::from_millis(50)); // sync-ok: test code gives a wrong key time to show
+        w.f.pump();
+        w.f.drain_writes();
+        assert_eq!((sent(&w.main), sent(&shell)), (before.clone(), "a".into()));
+    };
+    // No room at all, and room for a part of the drawer's edge alone.
+    for (keeps, edge) in [(page, false), (page - 1.0, true)] {
+        main_keeps(keeps);
+        assert_eq!(c.get_drawer_shown(), edge);
+        assert_eq!((typing_now(c), solid()), (Typing::Nobody, (false, false)));
+        #[cfg(any(windows, target_os = "macos"))]
+        assert!(!told());
+        type_text(&w.f, &kp, "x");
+        assert!(matches!(ime_text(&kp, "y"), EventResult::Propagate));
+        assert_eq!(w.f.key(paste_key()), KeyOutcome::Consumed);
+        nothing_new();
+    }
+    // A menu that was open over it when the page shrank.
+    main_keeps(MAIN_MIN);
+    w.ptr(0, 2, cell_css(2, 1, false));
+    w.ptr(1, 2, cell_css(2, 1, false));
+    main_keeps(page);
+    w.pick("Paste");
+    nothing_new();
+
+    // Room again: it is typed in as before.
+    main_keeps(MAIN_MIN);
+    assert_eq!((typing_now(c), solid()), (Typing::Second, (false, true)));
+    type_text(&w.f, &kp, "b");
+    until_written(&shell, |b| b.ends_with(b"ab"));
+    // A press in the tab's own terminal takes the keys, also while the other is out of sight.
+    main_keeps(page);
+    w.f.ptr(0, 0, cell_css(1, 0, false));
+    w.f.ptr(1, 0, cell_css(1, 0, false));
+    assert_eq!((typing_now(c), solid()), (Typing::Main, (true, false)));
+    #[cfg(any(windows, target_os = "macos"))]
+    assert!(told());
+    type_text(&w.f, &kp, "c");
+    until_written(&w.main, |b| b.ends_with(b"c"));
+    assert_eq!(sent(&shell), "ab");
 }
 
 /// Shift+Enter, Ctrl+Backspace and a picture's paste; what `to` got, once it has `last`.

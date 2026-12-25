@@ -18,7 +18,7 @@ use crate::host::{GridHost, GridPainter, SampleSource};
 use crate::ime::CaretFollower;
 use crate::live::LiveSource;
 use crate::shell_drawer::DrawerView;
-use crate::window::{arm_blink, caret_hollow, place_drawer_ime};
+use crate::window::{arm_blink, caret_hollow, place_drawer_ime, second_shell_seen};
 
 /// Makes the face the second grid draws with.
 pub type MakeGlyphs = Box<dyn Fn() -> Box<dyn GlyphSource>>;
@@ -124,7 +124,7 @@ impl DrawerPaint {
             u32::try_from(app.get_drawer_phys_height()).unwrap_or(0),
         );
         let front = self.view.front.borrow().clone();
-        let Some(front) = front.filter(|_| size.0 > 0 && size.1 > 0) else {
+        let Some(front) = front.filter(|_| second_shell_seen(app)) else {
             self.put_away(app);
             return None;
         };
@@ -183,6 +183,7 @@ fn corner(app: &AppWindow) -> (f32, f32) {
 mod tests {
     use super::*;
     use crate::appctl::AppCtl;
+    use crate::shell_drawer::MAIN_MIN;
     use crate::ui_harness::{Frame, Harness};
     use crate::window::sync_caret_shape;
     use flare_render::color::{Palette, Rgba};
@@ -306,6 +307,14 @@ mod tests {
             self.h.comp.set_drawer_keys(on);
         }
 
+        /// The page has no room for the drawer, or has it again.
+        fn low_page(&self, on: bool) {
+            let keeps = if on { 5000.0 } else { MAIN_MIN };
+            self.h.comp.set_drawer_main_min(keeps);
+            self.h.advance(0);
+            assert_eq!(second_shell_seen(&self.h.comp), !on);
+        }
+
         fn second(&self) -> Rc<RefCell<GridHost>> {
             Rc::clone(self.paint.host.borrow().as_ref().expect("a second grid"))
         }
@@ -426,6 +435,13 @@ mod tests {
         r.frame();
         assert_eq!(r.caret_ink(), (tab_hollow, tab_hollow));
         r.h.comp.set_menu_open(false);
+        // The page is too low for the drawer that has the keys: nobody is typed in.
+        r.low_page(true);
+        r.frame();
+        assert_eq!(r.caret_ink().0, tab_hollow);
+        r.low_page(false);
+        r.frame();
+        assert_eq!(r.caret_ink(), (tab_hollow, tab_solid));
         // The drawer goes: the tab's caret is solid again.
         r.hide(true);
         r.frame();
@@ -547,6 +563,16 @@ mod tests {
         assert_eq!(frame(), is("t"));
         says(&t, "so does a build");
         assert_eq!(frame(), is("t"));
+        r.keys(true);
+        assert_eq!(frame(), is("t+shell"));
+        r.low_page(true);
+        assert_eq!(frame(), None, "out of sight with the keys");
+        r.low_page(false);
+        assert_eq!(frame(), is("t+shell"));
+        r.low_page(true);
+        r.keys(false);
+        assert_eq!(frame(), is("t"));
+        r.low_page(false);
         r.keys(true);
         assert_eq!(frame(), is("t+shell"));
         r.hide(true);

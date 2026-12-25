@@ -63,7 +63,9 @@ use crate::live::{
 };
 use crate::look_ctl::LookCtl;
 use crate::memory::process_memory;
-use crate::shell_drawer::{DrawerParts, DrawerView, drawer_options, typing_target};
+use crate::shell_drawer::{
+    DrawerParts, DrawerView, Typing, drawer_options, typing_in, typing_target,
+};
 use crate::startup::{Profile, RaiseStep, raise_plan};
 use crate::tab_host::TabHost;
 use crate::{AppWindow, HelpBridge};
@@ -2592,12 +2594,13 @@ impl KeyPath {
         }
     }
 
-    /// The terminal a typed key and an input method's text go to: the tab's own, or its second shell.
+    /// The terminal a typed key and an input method's text go to: the tab's own, or its second shell while it can be seen.
     fn typing_to(&self) -> Option<Arc<TermHandle>> {
+        let app = self.app.upgrade()?;
         typing_target(
             self.front.borrow().as_ref(),
             self.drawer.front.borrow().as_ref(),
-            self.drawer.keys.get(),
+            typing_now(&app),
         )
     }
 
@@ -3058,15 +3061,25 @@ pub(crate) fn sync_caret_shape(app: &AppWindow, host: &RefCell<GridHost>) {
         .set_hollow_cursor(caret_hollow(app, false));
 }
 
+/// Whether the second shell has room on the page: its grid, not only the drawer's edge.
+pub(crate) fn second_shell_seen(app: &AppWindow) -> bool {
+    app.get_drawer_phys_width() > 0 && app.get_drawer_phys_height() > 0
+}
+
+/// Which of the tab's two terminals is typed in now ([`typing_in`]).
+pub(crate) fn typing_now(app: &AppWindow) -> Typing {
+    typing_in(app.get_drawer_keys(), second_shell_seen(app))
+}
+
 /// Whether a terminal's caret is an outline: something else holds the keyboard, the other of the two terminals
-/// included. `second`: the second shell's caret, else the tab's own.
+/// included. `second`: the second shell's caret, else the tab's own. Both are while nobody is typed in.
 pub(crate) fn caret_hollow(app: &AppWindow, second: bool) -> bool {
-    let second_has_keys = app.get_drawer_keys() && app.get_drawer_shown();
+    let own = if second { Typing::Second } else { Typing::Main };
     crate::live::caret_is_hollow(
         app.get_chrome_has_focus(),
         app.get_find_input_focused(),
         app.get_menu_open(),
-    ) || second_has_keys != second
+    ) || typing_now(app) != own
 }
 
 /// Each rendered frame: the IME rectangle goes to the cell the caret holds (Task 24b). The hold is
@@ -3224,7 +3237,7 @@ fn give_ime(app: &AppWindow, area: crate::ime::ImeArea) {
 }
 
 /// For accessibility: whether the terminal holds the keyboard inside the window (no field, dialog, menu, panel or page
-/// does).
+/// does, and it is no second shell out of sight).
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn terminal_has_keys(app: &AppWindow) -> bool {
     let hollow = crate::live::caret_is_hollow(
@@ -3236,7 +3249,7 @@ pub(crate) fn terminal_has_keys(app: &AppWindow) -> bool {
         hollow,
         app.get_panel_has_focus(),
         app.get_panel_web_focused(),
-    )
+    ) && typing_now(app) != Typing::Nobody
 }
 
 /// macOS: tells the terminal's accessibility element (`flare_win::ax_terminal`) the frame: whether the terminal
