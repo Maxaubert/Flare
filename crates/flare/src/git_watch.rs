@@ -175,11 +175,12 @@ impl ProcRunner {
         let read = |rx: &std::sync::mpsc::Receiver<String>| {
             use std::sync::mpsc::RecvTimeoutError;
             match rx.recv_timeout(READ_GRACE) {
+                // sync-ok: the git marks worker, bounded by READ_GRACE
                 Ok(s) => Some(s),
                 Err(RecvTimeoutError::Disconnected) => Some(String::new()),
                 Err(RecvTimeoutError::Timeout) => {
                     flare_proc::signal_group(child.id(), flare_proc::Signal::Kill);
-                    rx.recv_timeout(READ_GRACE).ok()
+                    rx.recv_timeout(READ_GRACE).ok() // sync-ok: the git marks worker, bounded by READ_GRACE
                 }
             }
         };
