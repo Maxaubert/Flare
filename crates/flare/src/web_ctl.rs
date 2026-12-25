@@ -1520,8 +1520,13 @@ impl WebCtl {
             }
             let sized = |c: &Self| c.tabs.get(&tab).is_some_and(|t| t.asked.size.is_some());
             let was_sized = sized(&*self);
+            let layout = |c: &Self| c.tabs.get(&tab).map(|t| (t.look.size, t.look.rotated));
+            let old_layout = layout(&*self);
             let at = self.fit_page(&tab, boxed);
             let sized = was_sized || sized(&*self);
+            if want == WebShow::Still && layout(&*self) != old_layout {
+                self.outdate_still(app, &tab);
+            }
             // The window follows the slot: only a change is sent.
             if !at.is_empty() && self.bounds.as_ref() != Some(&(tab.clone(), at)) {
                 self.bounds = Some((tab.clone(), at));
@@ -1871,6 +1876,23 @@ impl WebCtl {
         }
         app.set_panel_web_has_still(false);
         self.ended_capture = None;
+    }
+
+    /// The page was laid out anew under an open overlay: a picture of the old layout, shown or still on its way, does not
+    /// fit its new rectangle. The page stays hidden with nothing drawn for it until the overlay closes.
+    fn outdate_still(&mut self, app: &AppWindow, tab: &str) {
+        match self.phase {
+            Phase::Capturing(_) => {
+                crate::timer_registry::clear(CAPTURE_TIMER);
+                self.hide(tab);
+                self.phase = Phase::Still;
+            }
+            Phase::Still => {}
+            Phase::Live | Phase::Hidden => return,
+        }
+        self.drop_still(app);
+        // No capture has token 0, so a decode that ends late is not shown.
+        self.still_token = 0;
     }
 
     /// Pushes what the web panel shows. Only the front tab's web panel owns the window's `panel-*`

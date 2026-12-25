@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use super::launcher_tests::{open_more, pick_more, pick_more_under};
 use super::*;
 use crate::ctl_app::{CtlOp, CtlRequest, CtlRequestBox, NavTo};
+use crate::web_ctl::{WebMsg, WebMsgBox};
 
 const PAGE: &str = "https://flare-test.local/index.html";
 const TWO: &str = "https://flare-test.local/two.html";
@@ -385,6 +386,80 @@ fn the_still_under_a_menu_is_drawn_on_the_pages_rectangle() {
     f.h.advance(0);
     f.pump_until("the still", |f| f.h.comp.get_panel_web_has_still());
     assert_eq!(blue_drawn(&f), Some(b));
+}
+
+/// An agent may change the size while a Flare menu or dialog is over the page: the picture of the old layout would be
+/// stretched into the new rectangle.
+#[test]
+fn a_new_size_under_an_open_overlay_drops_the_picture_of_the_old_one() {
+    for in_flight in [false, true] {
+        let (f, slot, id) = at_scale(1.0);
+        choose(&f, &id, look(PageSize::Phone));
+        let mut bytes = Vec::new();
+        {
+            let mut e = png::Encoder::new(&mut bytes, 4, 3);
+            e.set_color(png::ColorType::Rgba);
+            e.set_depth(png::BitDepth::Eight);
+            let mut w = e.write_header().unwrap();
+            w.write_image_data(&BLUE.repeat(12)).unwrap();
+        }
+        {
+            let web = fake(&slot);
+            let mut s = web.state.borrow_mut();
+            s.still = Some(bytes.clone());
+            s.still_silent = in_flight;
+        }
+        let phase = || f.ctl.borrow().web.phase_name();
+        f.h.comp.set_dialog_open(true);
+        settle(&f);
+        if in_flight {
+            assert_eq!(phase(), "capturing");
+        } else {
+            f.pump_until("the still", |f| f.h.comp.get_panel_web_has_still());
+        }
+        let token = fake(&slot)
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|c| match c {
+                Call::Capture(_, t) => Some(t),
+                _ => None,
+            })
+            .expect("a still was asked for");
+        let visible = || {
+            fake(&slot).calls().into_iter().rev().find_map(|c| match c {
+                Call::Visible(t, on) if t == id => Some(on),
+                _ => None,
+            })
+        };
+        let desktop = look(PageSize::Desktop);
+        choose(&f, &id, desktop);
+        assert!(!f.h.comp.get_panel_web_has_still(), "{in_flight}");
+        assert_eq!(phase(), "still", "the overlay is still open");
+        assert_eq!(visible(), Some(false));
+        assert_eq!(page_box(&f), fitted(desktop, drawn(&f), 1.0).0);
+        // The old capture's answer and its decoded picture come too late.
+        fake(&slot).say(WebEvent::Still {
+            tab: id.clone(),
+            token,
+            png: Some(bytes),
+        });
+        settle(&f);
+        f.ctl
+            .borrow_mut()
+            .on_msg(UiMsg::Web(WebMsgBox(WebMsg::Decoded {
+                tab: id.clone(),
+                token,
+                image: Some(slint::SharedPixelBuffer::new(4, 3)),
+            })));
+        settle(&f);
+        assert!(!f.h.comp.get_panel_web_has_still(), "{in_flight}");
+        // The overlay closes: the page is live at its new size.
+        f.h.comp.set_dialog_open(false);
+        settle(&f);
+        assert_eq!(phase(), "live");
+        assert_eq!(visible(), Some(true));
+    }
 }
 
 /// A page with one button in a 600 x 400 viewport.
