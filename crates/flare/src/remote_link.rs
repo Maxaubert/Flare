@@ -5,7 +5,8 @@
 //! stdio (`StdioWire::from_child`). The host and the user are argv items of their own, the remote command is built for
 //! the host's login shell (sh on a Mac, cmd on a PC), and no token or environment of this machine is on the line
 //! (rule 290). Tests join a `Link` to an in-process host instead; under `--e2e` the command can be a loopback
-//! `flare --serve-remote` of another profile (`FLARE_E2E_REMOTE_COMMAND`), never a real ssh.
+//! `flare --serve-remote` of another profile (`FLARE_E2E_REMOTE_COMMAND`), never a real ssh. ssh reads the user's own
+//! config, so a mesh name or a jump host there is how a machine is reached away from home (`machine_opts`).
 //!
 //! Output is polled (`remote.output {since}`), never pushed, in short polls: a call at a time, 30 ms apart while
 //! output flows, up to 250 ms apart when idle, and at once when the tab typed. Rule 1392: after typing the host took,
@@ -39,7 +40,7 @@ use base64::Engine as _;
 use flare_ctl::framing::Wire;
 use flare_ctl::remote::{
     FILE_CHUNK, FILE_CHUNKS_MAX, FILE_MAX, FOLDER_DIRS_MAX, FOLDER_FILES_MAX, FOLDER_MAX, Intent,
-    KeyIntent, MAX_INPUT_BYTES, MAX_INTENTS, MouseAct, MouseBtn, MouseIntent, OUTPUT_MAX,
+    KeyIntent, MAX_INPUT_BYTES, MAX_INTENTS, MouseAct, MouseBtn, MouseIntent, OUTPUT_DEFAULT,
     chunks_of, intent_weight, intents_json,
 };
 use flare_ctl::{
@@ -217,8 +218,16 @@ pub(crate) fn ssh_exe() -> String {
     }
 }
 
-/// How long ssh may take to reach a host (`ConnectTimeout`), so a host that is off never keeps Add waiting.
-pub const CONNECT_TIMEOUT_S: u32 = 5;
+/// How long ssh may take to reach a host (`ConnectTimeout`), so a host that is off never keeps Add waiting. ssh counts
+/// the TCP connect and the handshake in it. Behind a jump host (`ProxyJump` in the user's ssh config) the host's
+/// greeting comes only after the jump host's own connect and login, so the time must fit both.
+pub const CONNECT_TIMEOUT_S: u32 = 15;
+
+/// How often ssh asks a silent host whether it is still there (`ServerAliveInterval`, seconds), and how many questions
+/// in a row may stay without an answer (`ServerAliveCountMax`) before it ends. After a network change or a sleep the
+/// old connection is dead and nothing says so: without this an idle ssh, a Preview tunnel's above all, never ends.
+pub const ALIVE_INTERVAL_S: u32 = 15;
+pub const ALIVE_COUNT: u32 = 3;
 
 /// Pure: an option value that is a file path, as ssh reads it: in double quotes when it holds a space (ssh splits an
 /// option's value at a space; `path_word` already refused `"` and `%`).
@@ -231,9 +240,15 @@ fn ssh_path_value(path: &str) -> String {
 }
 
 /// Pure: the options a machine's own fields add to every ssh it runs, the link's and the tunnel's (rule 1249): the
-/// connect timeout; with Flare's key, that key only (`IdentitiesOnly`, `-i`); with Flare's known-hosts file, that file
-/// only and strict checking (no question, no stranger trusted); the port. Each value is one argv item. None when a
-/// field could be read as an option or break ssh's own parsing.
+/// connect timeout and the keepalive; with Flare's key, that key only (`IdentitiesOnly`, `-i`); with Flare's known-hosts
+/// file, that file only and strict checking (no question, no stranger trusted), and, when its key was pinned at pairing,
+/// that pin's name (`HostKeyAlias`), so a `HostName` or `Port` the user's ssh config gives that address never makes ssh
+/// look the key up under another name; the port. Each value is one argv item. None when a field could be read as an
+/// option or break ssh's own parsing.
+///
+/// Everything else comes from the user's own ssh config, which every ssh here reads: `ProxyJump`, `HostName`, `Port` and
+/// `User` of an alias are how a machine is reached away from home. ssh does not hand these options to the ssh it starts
+/// for a jump host, so that one uses the user's own keys and known hosts.
 pub fn machine_opts(m: &Machine) -> Option<Vec<String>> {
     use crate::machines::path_word;
     // A user may hold a space (a Windows account, rule 1258): it is one argv item of its own after `-l`.
@@ -244,7 +259,14 @@ pub fn machine_opts(m: &Machine) -> Option<Vec<String>> {
     {
         return None;
     }
-    let mut a: Vec<String> = vec!["-o".into(), format!("ConnectTimeout={CONNECT_TIMEOUT_S}")];
+    let mut a: Vec<String> = vec![
+        "-o".into(),
+        format!("ConnectTimeout={CONNECT_TIMEOUT_S}"),
+        "-o".into(),
+        format!("ServerAliveInterval={ALIVE_INTERVAL_S}"),
+        "-o".into(),
+        format!("ServerAliveCountMax={ALIVE_COUNT}"),
+    ];
     if let Some(k) = &m.key {
         if !path_word(k) {
             return None;
@@ -266,6 +288,12 @@ pub fn machine_opts(m: &Machine) -> Option<Vec<String>> {
             "-o".into(),
             "StrictHostKeyChecking=yes".into(),
         ]);
+        if m.host_key.is_some() {
+            a.extend([
+                "-o".into(),
+                format!("HostKeyAlias={}", crate::machine_follow::pin_alias(m)),
+            ]);
+        }
     }
     if let Some(p) = m.port.filter(|p| *p > 0) {
         a.extend(["-p".into(), p.to_string()]);
@@ -1821,13 +1849,20 @@ impl Worker {
     }
 
     /// After a reconnect: everything since the number read, as a replay (its signals taken out); a snapshot when the
-    /// number fell out of the host's ring.
+    /// number fell out of the host's ring. Asked in pieces of [`OUTPUT_DEFAULT`], as large as a live poll's: 1 MB in one
+    /// call needs about 750 kbit/s to fit `Timing::call`, so a slower relayed line timed out, dropped the link and asked
+    /// for the same piece again. Every piece that came moves the number, so a link that breaks midway goes on from it.
+    ///
+    /// It ends on a piece that is not full, or after as many full pieces as the host's ring holds (`TAIL_CAP`): those
+    /// reach everything printed before the catch-up began, so what is left is new output and the live polls take it
+    /// (rule 289). A host that prints faster than the line carries would otherwise hold the tab here with no typing
+    /// sent. A tab let go meanwhile ends it too, so the polls tell the host at once.
     fn catch_up(&mut self, link: &mut dyn Link, tab: &str) -> Result<(), LinkError> {
-        loop {
+        for _ in 0..flare_term::tail::TAIL_CAP.div_ceil(OUTPUT_DEFAULT) {
             let since = self.spec.live.seq();
             let v = link.call(
                 Method::RemoteOutput,
-                json!({"tab": tab, "since": since, "max": OUTPUT_MAX}),
+                json!({"tab": tab, "since": since, "max": OUTPUT_DEFAULT}),
                 self.t.call,
             )?;
             if v["gap"].as_bool() == Some(true) {
@@ -1836,10 +1871,11 @@ impl Worker {
             let data = b64(&v);
             self.io.push_output(&self.strip.feed(&data, true));
             self.spec.live.set_seq(v["to"].as_u64().unwrap_or(since));
-            if data.len() < OUTPUT_MAX {
+            if data.len() < OUTPUT_DEFAULT || self.io.leaving().is_some() {
                 return Ok(());
             }
         }
+        Ok(())
     }
 
     /// The host's status of the tab, every `status_every` (remote sessions PR 4, rule 294): a change is handed to the

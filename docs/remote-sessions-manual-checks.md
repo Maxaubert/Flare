@@ -15,6 +15,69 @@ the PC. Note the date, both Flare versions and the result of each line in the PR
    `user` when needed, and `flare`, the full path of the other machine's Flare (on the Mac
    `/Applications/Flare.app/Contents/MacOS/flare`; on the PC `C:\Users\<you>\AppData\Local\Flare\current\flare.exe`).
 
+## Use it away from home
+
+Flare opens no port and has no setting for this. It runs your own `ssh`, which reads your `~/.ssh/config`. A name that
+works as `ssh studio` in a terminal, with no question asked, is a name Flare can use, at home and away.
+
+**With a mesh network** such as Tailscale, both computers are in the mesh and the name is the same everywhere:
+
+```
+Host studio
+    HostName studio.example-tailnet.ts.net
+    User me
+```
+
+**With a jump host**, a computer you can reach from outside passes the connection on. The connection then goes through
+the jump host at home too:
+
+```
+Host studio
+    HostName 192.0.2.10
+    User me
+    ProxyJump me@jump.example.org
+```
+
+1. Run `ssh studio` in a terminal once and accept the host keys (the jump host has one of its own). Run it again: it
+   must ask nothing. A key with a passphrase must be in your ssh agent. Flare cannot answer a question from ssh.
+2. In Settings > Machines press "+ Add a machine" and pick `studio`. If it is not in the list, Flare may see that
+   computer nearby and show it by its own name instead (rule 1285): pick "Type an address", type `studio` and leave User empty.
+
+**A computer paired with a code** is saved by its address at home, and pairing itself works only on the home network.
+To use it from away, add it as an SSH host as above. A `Host 192.0.2.10` block for the saved address (with `ProxyJump`,
+`HostName` or `Port`) works too, until the router gives the computer another address.
+
+Good to know:
+
+- ssh has 15 s to connect, the jump host included. A tab notices a dead connection in about 15 s, a Preview tunnel
+  within about a minute. A tab tries again after 1 s, then waits longer each time, up to 30 s.
+- What you type while the tab is not connected is kept for 30 s. Older typing is dropped, and the tab says so.
+- A refused key or an unknown host key at the jump host shows the same line as one at the computer itself. Run
+  `ssh studio` in a terminal to see which one it is.
+- With `ControlMaster` in your config a tab may share a connection that a terminal opened, and Flare's limits do not
+  apply to that one. Set `ServerAliveInterval 15` for the host there, so a dead shared connection ends.
+
+### By hand only (not tested yet)
+
+These need a real mesh network, a jump host or a network change. No automated test covers them, and none was run when
+this was written (2026-12-25, issue #233).
+
+- [ ] A mesh name, at home and away: a tab, Test, the folder browser and Preview each work.
+- [ ] The same four with the mesh relayed instead of direct.
+- [ ] A jump host, from a Windows viewer and from a Mac viewer: the same four. No console window flashes on Windows.
+- [ ] After the tab on a jump host closes, and after its Preview tunnel closes, no `ssh -W` process stays.
+- [ ] A jump host whose key is not known, and a jump key with a passphrase and no agent: each ends in one line within
+  about 15 s, and no window or prompt opens.
+- [ ] A paired machine with a `Host <saved address>` block that has `ProxyJump`, then `HostName`, then `Port`: a tab
+  links each time and never says "Its identity changed".
+- [ ] Wi-Fi to cellular and back with a tab open: the tab comes back, no line shows twice, and typing from the last 30 s
+  is sent.
+- [ ] Sleep for a minute, and for an hour, with a tab open: the tab comes back after each.
+- [ ] A network change with a Preview open: the chip shows again within about a minute, and its click opens the page.
+- [ ] A line slowed to about 300 kbit/s with 200 ms delay: typing stays in order, a reconnect after much output catches
+  up, and the log shows no repeated reconnects. A long catch-up can pass the 30 s limit on kept typing: the tab then
+  says that typing was not sent.
+
 ## The link (PRs 1 to 3)
 
 - [x] Spike 1, the PC as host: Windows OpenSSH starts the GUI-subsystem `flare.exe --serve-remote` with sshd's pipes as
@@ -116,7 +179,7 @@ the PC. Note the date, both Flare versions and the result of each line in the PR
   no console window flashes. A second click after the panel moved on uses the same tunnel (one `ssh -N` in the
   viewer's process list). `clear` in the tab, or closing it, ends that `ssh -N`.
 - [ ] A host whose sshd does not forward (`AllowTcpForwarding no`): the click says in one line that the tunnel did not
-  open, within 20 s, and the window never hangs.
+  open, within 30 s, and the window never hangs.
 - [ ] Recent folders: a remote tab opened with `flare open --on <machine> <folder>` (and one from the machine's row,
   once its shell reports its folder) is listed in the + menu with the machine's logo; its pick opens a remote tab
   there. Removing the machine in Settings > Machines takes its folders off the menu.
@@ -148,7 +211,9 @@ the PC. Note the date, both Flare versions and the result of each line in the PR
   machine is saved with `host` and `user` in `machines.json` (no `~/.ssh/config` entry needed when keys are already
   in place), and a tab opens on it from the + menu.
 - [ ] Not answering: with the other machine asleep or its SSH server off, Test (or Add) answers "Not answering"
-  within about 6 s (the 5 s connect timeout), not after 90 s.
+  within about 16 s (the 15 s connect timeout), not after 90 s. A tab or the folder browser on a paired machine with a
+  saved IP address says so sooner, in about 6 s (a 3 s check and a 3 s look for its name), unless the ssh config
+  reaches that address another way.
 - [ ] Not paired: with a key the other machine does not accept, the line reads "Not paired with this computer".
 - [ ] Identity changed: change the host's key line in the viewer's known-hosts file (or point a machine's
   `known_hosts` at a file with another key): the line reads "Its identity changed. Pair again".

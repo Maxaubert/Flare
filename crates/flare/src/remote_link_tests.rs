@@ -81,6 +81,12 @@ struct HostState {
     call_at: Vec<Instant>,
     /// Rule 1392: what each call takes on the line, half before the host answers and half after (ssh's round trip).
     latency: Duration,
+    /// Issue #233: the bytes a second the line carries of an answer's `data` (None: any), and the `max` of every
+    /// `remote.output` that named one.
+    line_speed: Option<u32>,
+    output_maxes: Vec<u64>,
+    /// Issue #233: the next this many `remote.output` calls each find a full piece (`OUTPUT_DEFAULT`) newly printed.
+    full_pieces: u32,
     /// Rule 1581: the word `remote.compact` answers, or None for an older host that does not know it.
     compact_says: Option<&'static str>,
     /// Rule 1613: the host's Flare is paused: its serve process answers every call `unavailable`.
@@ -141,11 +147,18 @@ impl FakeHost {
                 ht.out.extend_from_slice(&b);
             }
         }
+        if m == Method::RemoteOutput && st.full_pieces > 0 {
+            st.full_pieces -= 1;
+            if let Some(t) = st.tabs.get_mut(&tab) {
+                t.out.resize(t.out.len() + OUTPUT_DEFAULT, b'x');
+            }
+        }
         match m {
             Method::RemoteInput => st.events.push("input"),
             Method::RemoteStatus => st.events.push("status"),
             Method::RemoteConvo => st.events.push("convo"),
             Method::RemoteOutput => {
+                st.output_maxes.extend(p["max"].as_u64());
                 let since = p["since"].as_u64().unwrap_or(0) as usize;
                 let more = st.tabs.get(&tab).is_some_and(|t| t.out.len() > since);
                 st.events.push(if more { "echo" } else { "output" });
@@ -436,10 +449,10 @@ struct FakeLink {
 }
 
 impl Link for FakeLink {
-    fn call(&mut self, m: Method, p: Value, _t: Duration) -> Result<Value, LinkError> {
-        let (epoch, latency) = {
+    fn call(&mut self, m: Method, p: Value, t: Duration) -> Result<Value, LinkError> {
+        let (epoch, latency, line_speed) = {
             let st = lk(&self.host);
-            (st.epoch, st.latency)
+            (st.epoch, st.latency, st.line_speed)
         };
         if epoch != self.epoch {
             return Err(LinkError::Down("the link broke".into()));
@@ -458,6 +471,14 @@ impl Link for FakeLink {
         };
         if !latency.is_zero() {
             std::thread::sleep(latency / 2); // sync-ok: test code only, the line's way back
+        }
+        if let (Some(speed), Ok(v)) = (line_speed, &answer) {
+            let size = v["data"].as_str().map_or(0, str::len);
+            let takes = Duration::from_secs_f64(size as f64 / f64::from(speed));
+            std::thread::sleep(takes.min(t)); // sync-ok: test code only, the answer on a slow line
+            if takes > t {
+                return Err(LinkError::Down("the call took too long".into()));
+            }
         }
         let mut st = lk(&self.host);
         if m == Method::RemoteOpen && answer.is_ok() && st.lose_open_answers > 0 {
@@ -985,6 +1006,150 @@ fn a_catch_up_carries_no_agent_signal_and_live_output_does() {
     wait_for("the live signal", || r.text().contains("state=working"));
 }
 
+/// Issue #233: a line too slow for 1 MB in one call still catches up after a reconnect, in pieces that fit. Every byte
+/// comes once and in order over the one new link; before, the call timed out and the link was made again for ever.
+#[test]
+fn a_slow_link_catches_up_in_pieces_and_never_loops() {
+    let timing = Timing {
+        call: Duration::from_millis(250),
+        ..fast()
+    };
+    let r = rig_timed(FakeHost::default(), None, timing);
+    r.live_on();
+    let printed: String = (0..70_000).map(|i| format!("line {i:07}\r\n")).collect();
+    assert!(printed.len() > 900_000);
+    {
+        // The break, the output and the slow line in one step, so the output is the next link's to catch up on.
+        let mut st = lk(&r.host);
+        st.epoch += 1;
+        // As base64, 256 KB takes about 0.1 s and the whole about 0.37 s.
+        st.line_speed = Some(3_500_000);
+        let t = st.tabs.get_mut("h1").unwrap();
+        t.out.extend_from_slice(printed.as_bytes());
+    }
+    wait_for("the whole catch-up", || {
+        r.seen.lock().unwrap().ends_with(b"line 0069999\r\n")
+    });
+    let text = r.text();
+    assert!(
+        text.ends_with(&printed),
+        "a byte is missing or out of order"
+    );
+    assert_eq!(text.matches("line 0000000").count(), 1);
+    assert_eq!(lk(&r.host).connects, 2, "one new link");
+    assert_eq!(r.host.calls("remote.snapshot"), 1, "no new snapshot");
+}
+
+/// Issue #233: a catch-up asks for no more in one call than a live poll gets.
+#[test]
+fn a_catch_up_asks_for_no_more_than_a_live_poll() {
+    let r = rig();
+    r.live_on();
+    r.host.cut();
+    wait_for("the new link", || {
+        !lk(&r.host).output_maxes.is_empty() && r.live.link() == LinkState::Live
+    });
+    let maxes = lk(&r.host).output_maxes.clone();
+    assert!(
+        maxes.iter().all(|m| *m <= OUTPUT_DEFAULT as u64),
+        "{maxes:?}"
+    );
+}
+
+/// Issue #233: a host that prints a full piece or more during every call never holds the tab in its catch-up: after as
+/// many pieces as the host's ring holds, the typing kept meanwhile is sent and the tab is live.
+#[test]
+fn a_host_that_never_stops_printing_ends_the_catch_up_after_the_ring() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).refuse = true;
+    r.host.cut();
+    wait_for("the link down", || r.live.link() != LinkState::Live);
+    r.writer.write_all(b"kept").unwrap();
+    {
+        let mut st = lk(&r.host);
+        st.events.clear();
+        // More than the 16 pieces of the ring, and an end, so the test's output stays small.
+        st.full_pieces = 20;
+        st.refuse = false;
+    }
+    let typed = |r: &Rig| -> String {
+        r.host
+            .typed("h1")
+            .into_iter()
+            .filter_map(|i| match i {
+                Intent::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    };
+    wait_for("the kept typing", || typed(&r) == "kept");
+    let pieces = lk(&r.host)
+        .events
+        .iter()
+        .take_while(|e| **e != "input")
+        .filter(|e| **e == "echo")
+        .count();
+    assert_eq!(pieces, 16, "4 MB in pieces of 256 KB, then the typing");
+    r.live_on();
+    r.writer.write_all(b" live").unwrap();
+    wait_for("the live typing", || typed(&r) == "kept live");
+    assert_eq!(r.host.calls("remote.snapshot"), 1, "no new snapshot");
+}
+
+/// Issue #233: a tab closed during a long catch-up tells the host after the piece on the line, not after all of them.
+#[test]
+fn a_close_during_a_slow_catch_up_reaches_the_host_before_the_rest() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).refuse = true;
+    r.host.cut();
+    wait_for("the link down", || r.live.link() != LinkState::Live);
+    let before = r.host.calls("remote.output");
+    {
+        let mut st = lk(&r.host);
+        let t = st.tabs.get_mut("h1").unwrap();
+        t.out.resize(t.out.len() + 10 * OUTPUT_DEFAULT, b'x');
+        st.latency = Duration::from_millis(100);
+        st.refuse = false;
+    }
+    wait_for("the first piece", || r.host.calls("remote.output") > before);
+    r.pty.kill();
+    wait_for("the close", || r.host.calls("remote.close") == 1);
+    assert_eq!(lk(&r.host).closed, vec!["h1".to_string()]);
+    let pieces = r.host.calls("remote.output") - before;
+    assert!(pieces < 10, "{pieces} pieces were read before the close");
+}
+
+/// Issue #233: a round trip of 300 ms (a relay, a jump host) keeps the typing in order and the link up.
+#[test]
+fn a_slow_round_trip_keeps_typing_in_order_on_one_link() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).latency = Duration::from_millis(300);
+    let typed = |r: &Rig| -> String {
+        r.host
+            .typed("h1")
+            .into_iter()
+            .map(|i| match i {
+                Intent::Text(t) => t,
+                other => panic!("only text was typed, got {other:?}"),
+            })
+            .collect()
+    };
+    let mut want = String::new();
+    // The second and third part are typed while the calls of the one before are still on the line.
+    for part in ["abc", "def", "ghi"] {
+        for c in part.chars() {
+            r.writer.write_all(c.to_string().as_bytes()).unwrap();
+            want.push(c);
+        }
+        wait_for("the typing", || typed(&r) == want);
+    }
+    assert_eq!(lk(&r.host).connects, 1, "the link never dropped");
+    assert_eq!(r.live.link(), LinkState::Live);
+}
+
 /// Rule 288: a restored tab attaches to its host tab (no new one is opened) and starts from a snapshot, since this
 /// machine's screen is empty after the restart.
 #[test]
@@ -1131,7 +1296,11 @@ fn the_ssh_command_is_argv_items_quoted_for_the_hosts_shell() {
             "-o",
             "BatchMode=yes",
             "-o",
-            "ConnectTimeout=5",
+            "ConnectTimeout=15",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
             "-T",
             "-l",
             "max",
@@ -1201,7 +1370,11 @@ fn a_paired_machines_ssh_uses_its_address_port_key_and_known_hosts_as_argv_items
             "-o",
             "BatchMode=yes",
             "-o",
-            "ConnectTimeout=5",
+            "ConnectTimeout=15",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
             "-o",
             "IdentitiesOnly=yes",
             "-i",
@@ -1227,7 +1400,17 @@ fn a_paired_machines_ssh_uses_its_address_port_key_and_known_hosts_as_argv_items
         ..Machine::default()
     };
     let argv = machine_opts(&typed).unwrap();
-    assert_eq!(argv, ["-o", "ConnectTimeout=5"]);
+    assert_eq!(
+        argv,
+        [
+            "-o",
+            "ConnectTimeout=15",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
+        ]
+    );
     assert_eq!(
         machine_dest(&typed),
         ["--".to_string(), "studio.local".to_string()]
@@ -1247,6 +1430,92 @@ fn a_paired_machines_ssh_uses_its_address_port_key_and_known_hosts_as_argv_items
     );
     assert_eq!(with(|m| m.known_hosts = Some("a\"b".into())), None);
     assert_eq!(with(|m| m.known_hosts = Some("a\nb".into())), None);
+}
+
+/// Rule 1249: a paired machine's key is checked under the name it was pinned with, so a `HostName` or `Port` the user's
+/// ssh config gives its address never reads as "Its identity changed". Only with both a pinned key and Flare's own
+/// known-hosts file: any other machine keeps the user's own known hosts and names.
+#[test]
+fn a_pinned_machines_key_is_checked_under_its_pin_whatever_the_ssh_config_says() {
+    let pinned = Machine {
+        id: "studio".into(),
+        name: "Studio".into(),
+        kind: Some(Os::Mac),
+        ssh: "192.0.2.10".into(),
+        flare: "flare".into(),
+        host: Some("192.0.2.10".into()),
+        known_hosts: Some("/p/flare_known_hosts".into()),
+        host_key: Some("AAAApinned".into()),
+        ..Machine::default()
+    };
+    let aliases = |m: &Machine| -> Vec<String> {
+        ssh_argv("ssh", m)
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.starts_with("HostKeyAlias="))
+            .collect()
+    };
+    assert_eq!(aliases(&pinned), ["HostKeyAlias=192.0.2.10"]);
+    let ported = Machine {
+        port: Some(2222),
+        ..pinned.clone()
+    };
+    assert_eq!(aliases(&ported), ["HostKeyAlias=[192.0.2.10]:2222"]);
+    // Nothing looser: still that file only, and strict.
+    let argv = ssh_argv("ssh", &ported).unwrap();
+    for want in [
+        "StrictHostKeyChecking=yes",
+        "UserKnownHostsFile=/p/flare_known_hosts",
+    ] {
+        assert!(argv.iter().any(|a| a == want), "{want}: {argv:?}");
+    }
+    let no_key = Machine {
+        host_key: None,
+        ..pinned.clone()
+    };
+    let no_file = Machine {
+        known_hosts: None,
+        ..pinned
+    };
+    assert!(aliases(&no_key).is_empty());
+    assert!(aliases(&no_file).is_empty());
+}
+
+/// Rule 1249: a machine added by its ssh config alias is reached the way the user's config says, at home and away: the
+/// link and the Preview tunnel name the alias and nothing that would win over its `HostName`, `Port` or `ProxyJump`.
+#[test]
+fn an_ssh_config_alias_keeps_its_own_route() {
+    let alias = Machine {
+        id: "studio".into(),
+        name: "studio".into(),
+        kind: Some(Os::Mac),
+        ssh: "studio".into(),
+        flare: "flare".into(),
+        ..Machine::default()
+    };
+    let link = ssh_argv("ssh", &alias).unwrap();
+    let tunnel = crate::remote_tunnel::tunnel_argv("ssh", &alias, 50123, 5173).unwrap();
+    // The link's last item is the remote command; the tunnel runs none.
+    assert_eq!(link[link.len() - 3..link.len() - 1], ["--", "studio"]);
+    assert_eq!(tunnel[tunnel.len() - 2..], ["--", "studio"]);
+    for argv in [&link, &tunnel] {
+        for a in argv {
+            assert!(
+                !["-p", "-F", "-J", "-l", "-i"].contains(&a.as_str()),
+                "{a}: {argv:?}"
+            );
+            for option in [
+                "HostName=",
+                "Port=",
+                "ProxyJump=",
+                "ProxyCommand=",
+                "HostKeyAlias=",
+                "UserKnownHostsFile=",
+            ] {
+                assert!(!a.starts_with(option), "{a}: {argv:?}");
+            }
+        }
+    }
 }
 
 /// Rule 1277: before ssh reads Flare's key, the key is made private again when others may read it (Windows' OpenSSH

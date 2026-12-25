@@ -20,8 +20,10 @@ use std::time::{Duration, Instant};
 
 use crate::machines::{Machine, argv_word};
 
-/// How long a tunnel may take to come up (ssh's login included) before it is closed and said.
-pub const TUNNEL_WAIT: Duration = Duration::from_secs(20);
+/// How long a tunnel may take to come up (ssh's login included) before it is closed and said. Longer than ssh's own
+/// connect limit with time for the login, so a host that does not answer is said in ssh's words first.
+pub const TUNNEL_WAIT: Duration = Duration::from_secs(30);
+const _: () = assert!(TUNNEL_WAIT.as_secs() > crate::remote_link::CONNECT_TIMEOUT_S as u64);
 
 /// An open tunnel: the local port it listens on, and whether it still carries. Dropping it closes it (off the UI
 /// thread).
@@ -88,7 +90,8 @@ pub fn tunnel_argv(ssh: &str, m: &Machine, local_port: u16, host_port: u16) -> O
     if !argv_word(&m.ssh) || local_port == 0 || host_port == 0 {
         return None;
     }
-    // The machine's own options (rule 1249): the connect timeout, Flare's key and known-hosts file, the port.
+    // The machine's own options (rule 1249): the connect timeout, the keepalive (a tunnel whose network changed ends,
+    // so rule 1214 opens it again), Flare's key and known-hosts file, the port.
     let opts = crate::remote_link::machine_opts(m)?;
     let mut argv = vec![
         ssh.to_string(),
@@ -338,7 +341,11 @@ mod tests {
                 "-L",
                 "127.0.0.1:50123:localhost:5173",
                 "-o",
-                "ConnectTimeout=5",
+                "ConnectTimeout=15",
+                "-o",
+                "ServerAliveInterval=15",
+                "-o",
+                "ServerAliveCountMax=3",
                 "-l",
                 "max",
                 "--",
@@ -355,10 +362,14 @@ mod tests {
         };
         let argv = tunnel_argv("ssh", &paired, 1, 2).unwrap();
         assert_eq!(
-            argv[argv.len() - 16..],
+            argv[argv.len() - 20..],
             [
                 "-o",
-                "ConnectTimeout=5",
+                "ConnectTimeout=15",
+                "-o",
+                "ServerAliveInterval=15",
+                "-o",
+                "ServerAliveCountMax=3",
                 "-o",
                 "IdentitiesOnly=yes",
                 "-i",

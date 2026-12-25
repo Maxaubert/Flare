@@ -159,9 +159,11 @@ Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control c
     waits up to **90 s** for the hello. `flare --serve-remote --no-start` (the process tests) never starts one: the hello
     answers at once and, with no Flare running, every relayed call is `unavailable`.
   - **The viewer** (remote sessions PR 3, `crates/flare/src/remote_link.rs`). Each remote tab has one link and one
-    worker thread. The link is the child `ssh -o BatchMode=yes -T [-l <user>] -- <host> <command>` (ssh by its absolute
-    path, no console window), every part an argv item of its own; `<host>` and `<user>` come from `machines.json` in the
-    profile and must be plain words that cannot be read as an option. `<command>` is the host's Flare path quoted for its
+    worker thread. The link is the child `ssh -o BatchMode=yes <options> -T [-l <user>] -- <host> <command>` (ssh by its
+    absolute path, no console window), every part an argv item of its own; `<options>` are `-o ConnectTimeout=15 -o
+    ServerAliveInterval=15 -o ServerAliveCountMax=3` and the machine's own key, known-hosts file, `HostKeyAlias` and port
+    where it has them (rule 1249), and all else (`HostName`, `ProxyJump`) comes from the user's ssh config; `<host>`
+    and `<user>` come from `machines.json` in the profile and must be plain words that cannot be read as an option. `<command>` is the host's Flare path quoted for its
     login shell (`'<path>' --serve-remote` for a Mac's sh; `cmd /c "<path>" --serve-remote` for a PC, no `&&`) and
     nothing else: no token, no environment (rule 290). A PC's sshd runs cmd or, often, PowerShell (its `DefaultShell`);
     PowerShell refuses a bare `"<path>" --serve-remote` and does not wait for the GUI-subsystem `flare.exe` behind `&`,
@@ -178,8 +180,10 @@ Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control c
     old and 64 KB in all, and sent as `remote.input` calls in the order typed right after the next attach and its
     catch-up; what is older or over the cap (and, once over it, the rest of that outage's typing) is dropped, and the
     tab shows one line saying so. A `no_tab` end drops the kept typing: it is never typed into another host tab. A tab that has shown nothing yet starts from `remote.snapshot`;
-    after a reconnect it calls `remote.output {since: <the number read>, max: 1048576}` until caught up (`gap: true`: a
-    snapshot instead), with the agent's signals taken out of what it catches up on (rule 289). Then, one call at a time:
+    after a reconnect it calls `remote.output {since: <the number read>, max: 262144}` until a piece is shorter than
+    that or 16 pieces were read (4 MB, all the ring holds; what is left is new output for the live polls), or the tab
+    is let go (`gap: true`: a snapshot instead), with the agent's signals taken out of what it catches up on (rule
+    289). Then, one call at a time:
     the typing as `remote.input` calls (each within 1024 intents and 64 KB, a long paste cut on character boundaries;
     a mouse motion right after a motion takes its place, a call of motion alone waits 40 ms after the last one, and a
     mouse event is never kept while the link is down, rule 1317; on a PC, over a tab where a `mac` host's
