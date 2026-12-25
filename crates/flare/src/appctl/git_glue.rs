@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{AppCtl, UiMsg, link_folder};
-use crate::git_marks::{Ticks, marks_for};
+use crate::git_marks::{Ticks, marks_for, shown_branch};
 use crate::git_watch::{GitWatch, NoRunner, ProcRunner, Runner, Snapshot, Want, local_folder};
 use crate::tabs_ui::RowData;
 use flare_settings::tab_line::{TabLine, tab_line};
@@ -26,15 +26,20 @@ pub struct GitMarks {
 }
 
 impl GitMarks {
-    /// The branch checked out in `tab`'s folder, while read; none for a detached HEAD.
+    /// The branch checked out in `tab`'s folder as it is drawn ([`shown_branch`]), while read; none for a detached HEAD.
     pub fn branch_of(&self, tab: &str) -> Option<String> {
-        self.snap
-            .get(self.folders.get(tab)?)?
-            .local
-            .as_ref()?
-            .branch
-            .clone()
+        let folder = self.snap.get(self.folders.get(tab)?)?;
+        shown_branch(folder.local.as_ref()?.branch.as_deref()?)
     }
+}
+
+/// Puts one more line under the row's tooltip (the name comes first when there was none).
+fn add_tip_line(r: &mut RowData, line: &str) {
+    if r.tip.is_empty() {
+        r.tip.clone_from(&r.label);
+    }
+    r.tip.push('\n');
+    r.tip.push_str(line);
 }
 
 /// The ticks in force.
@@ -123,18 +128,12 @@ impl AppCtl {
             else {
                 continue;
             };
-            r.git = marks_for(g.local.as_ref(), g.pr.as_ref(), ticks);
+            let marks = marks_for(g.local.as_ref(), g.pr.as_ref(), ticks);
             // The row's tooltip names the branch and what the marks say, one line (owner spec 2026-12-12).
-            if !r.git.tip.is_empty() {
-                let mut tip = if r.tip.is_empty() {
-                    r.label.clone()
-                } else {
-                    r.tip.clone()
-                };
-                tip.push('\n');
-                tip.push_str(&r.git.tip);
-                r.tip = tip;
+            if !marks.tip.is_empty() {
+                add_tip_line(r, &marks.tip);
             }
+            r.git = marks;
         }
     }
 
@@ -161,11 +160,13 @@ impl AppCtl {
         }
     }
 
-    /// Puts the second line on the rows (rule 1819), after [`AppCtl::wear_git`] read the folders.
+    /// Puts the second line on the rows (rule 1819), after [`AppCtl::wear_git`] read the folders. With Branch the
+    /// tooltip has the whole name, as the row cuts a long one.
     pub(super) fn wear_line(&self, rows: &mut [RowData]) {
+        let choice = tab_line(&self.prefs);
         crate::tabs_ui::wear_line(
             rows,
-            tab_line(&self.prefs),
+            choice,
             // A remote tab's percent is its host's (rule 1581).
             &|id| {
                 self.usage
@@ -175,6 +176,18 @@ impl AppCtl {
             &|id| self.usage.about_of(id),
             &|id| self.git.branch_of(id),
         );
+        if choice != TabLine::Branch {
+            return;
+        }
+        // The line of the marks starts with the branch already.
+        for r in rows
+            .iter_mut()
+            .filter(|r| !r.settings && r.git.tip.is_empty())
+        {
+            if let Some(branch) = self.git.branch_of(&r.id) {
+                add_tip_line(r, &branch);
+            }
+        }
     }
 
     /// Whether the worker was told to ask GitHub; `None` while there is no worker.

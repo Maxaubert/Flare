@@ -11332,7 +11332,8 @@ two",
     }
 
     /// Rule 1819: with Branch as the second line the git worker runs with Git info off too: the row names the branch, GitHub
-    /// is not asked and no mark shows; a folder with no branch keeps its path; another choice ends the worker.
+    /// is not asked and no mark shows; a folder with no branch keeps its path; another choice ends the worker. The tooltip
+    /// has the whole branch name once: on a line of its own, or in the line of the marks.
     #[test]
     fn the_branch_is_the_second_line_with_git_info_off_and_brings_no_marks() {
         use crate::git_marks::{LocalGit, PrInfo, PrState};
@@ -11371,7 +11372,9 @@ two",
         assert_eq!(line(0), path, "not read yet");
         // Read before the branch comes: how a path splits into a folder differs between Windows and the Mac.
         let labels = || (f.row(0).tip.to_string(), f.row(0).folder.to_string());
-        let before = labels();
+        let (tip, folder) = labels();
+        let detached_tip = f.row(1).tip.to_string();
+        let with_branch = format!("{tip}\nfeat/x");
         assert_eq!(
             f.ctl.borrow().git_asked(),
             Some(false),
@@ -11381,8 +11384,13 @@ two",
         assert_eq!(line(0), (1, "feat/x".to_string()));
         let r = f.row(0);
         assert_eq!((r.git_push.as_str(), r.git_pr.as_str()), ("", ""));
-        assert_eq!(labels(), before, "the tooltip and the folder stay");
+        assert_eq!(
+            labels(),
+            (with_branch.clone(), folder),
+            "the folder stays and the tooltip has the branch under the path"
+        );
         assert_eq!(line(1), path, "a detached HEAD");
+        assert_eq!(f.row(1).tip.as_str(), detached_tip, "no branch to name");
         assert_eq!(line(2), path, "no repo");
         // Git info on as well: the marks come, and GitHub is asked for them.
         flare_settings::sidebar::set_git_on(&f.prefs, true);
@@ -11391,17 +11399,64 @@ two",
         f.ctl.borrow_mut().on_msg(UiMsg::Git(snap()));
         assert_eq!(f.row(0).git_push.as_str(), "\u{2191}2");
         assert_eq!(line(0), (1, "feat/x".to_string()));
+        assert_eq!(
+            labels().0,
+            format!("{tip}\nfeat/x: 2 to push, PR #77 checks failed"),
+            "the line of the marks names the branch already"
+        );
+        // Git info on with nothing to say: the branch has its own line again.
+        for id in ["git-push", "git-pr", "git-fail"] {
+            flare_settings::sidebar::set_git_tick(&f.prefs, id, false);
+        }
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(labels().0, with_branch);
         // Neither: no worker, and the path again.
         flare_settings::sidebar::set_git_on(&f.prefs, false);
         set_tab_line(&f.prefs, TabLine::Path);
         f.pump();
         assert_eq!(f.ctl.borrow().git_asked(), None);
         assert_eq!(line(0), path);
+        assert_eq!(labels().0, tip);
         // Tabs along the top: no worker for the branch either.
         set_tab_line(&f.prefs, TabLine::Branch);
         set_tab_layout(&f.prefs, TabLayout::Horizontal);
         f.pump();
         assert_eq!(f.ctl.borrow().git_asked(), None);
+    }
+
+    /// Rule 1819: a branch name comes from a repo anyone may have made, so the second line and the tooltip draw it without
+    /// its hidden characters, and a name of nothing else is no name.
+    #[test]
+    fn a_branch_name_is_cleaned_before_it_is_drawn() {
+        use crate::git_marks::LocalGit;
+        use crate::git_watch::FolderGit;
+        use flare_settings::tab_line::{TabLine, set_tab_line};
+        let f = fx_with_prefs(Opts::default(), |p| {
+            set_tab_layout(p, TabLayout::Vertical);
+            set_tab_line(p, TabLine::Branch);
+        });
+        f.open_tabs(&["C:\\a", "C:\\b"]);
+        let tips = [f.row(0).tip.to_string(), f.row(1).tip.to_string()];
+        let git = |branch: &str| FolderGit {
+            local: Some(LocalGit {
+                branch: Some(branch.to_string()),
+                ..LocalGit::default()
+            }),
+            pr: None,
+            link: None,
+        };
+        f.ctl
+            .borrow_mut()
+            .on_msg(UiMsg::Git(crate::git_watch::Snapshot::from([
+                ("C:\\a".to_string(), git("feat/\u{202E}x")),
+                ("C:\\b".to_string(), git("\u{200B}")),
+            ])));
+        let r = f.row(0);
+        assert_eq!((r.line_kind, r.line.as_str()), (1, "feat/x"));
+        assert_eq!(r.tip.as_str(), format!("{}\nfeat/x", tips[0]));
+        let r = f.row(1);
+        assert_eq!((r.line_kind, r.line.as_str()), (0, ""));
+        assert_eq!(r.tip.as_str(), tips[1]);
     }
 
     fn a_badge_and_a_progress_from_the_channel_reach_the_drawn_row_body() {
