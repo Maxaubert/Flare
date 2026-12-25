@@ -694,10 +694,9 @@ pub fn viewer_session(
     };
     // Audit #3: the list is read before the other computer adds this one's key, and a file that cannot be read whole is
     // never saved over.
-    let mut list = match ctx.io.load() {
-        Ok(list) => list,
-        Err(e) => return fail(e),
-    };
+    if let Err(e) = ctx.io.load() {
+        return fail(e);
+    }
     let public = match ctx.files.ensure_key(&ctx.me.name) {
         Ok(k) => k,
         Err(e) => return fail(e),
@@ -744,6 +743,13 @@ pub fn viewer_session(
         .and_then(|p| u16::try_from(p).ok())
         .filter(|p| *p > 0)
         .unwrap_or(22);
+    // The exchange took a while: the list is read again now, and kept to this pairing until it is saved, so a machine
+    // added, removed or moved meanwhile stays so. The pin is under the lock too: a machine that moved rewrites that file.
+    let one = crate::machines::list_lock();
+    let mut list = match ctx.io.load() {
+        Ok(list) => list,
+        Err(e) => return fail(e),
+    };
     let known = match ctx.files.pin(address, port, &host_key) {
         Ok(p) => p,
         Err(e) => return fail(e),
@@ -787,6 +793,7 @@ pub fn viewer_session(
     if let Err(e) = ctx.io.save(&list) {
         return fail(e);
     }
+    drop(one);
     events(ViewerEvent::Linked { list, id });
 }
 

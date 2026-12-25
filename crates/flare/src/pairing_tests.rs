@@ -1196,6 +1196,46 @@ fn a_broken_list_file_stops_pairing_and_is_not_saved_over() {
     }
 }
 
+/// A machine added on the viewer while the two computers talk stays: the list is read again before it is saved.
+#[test]
+fn a_machine_added_while_a_pairing_runs_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let os = Arc::new(FakeOs::new(Platform::Windows));
+    let (release, hold) = channel();
+    *os.hold_add.lock().unwrap() = Some(hold);
+    let view_io = Arc::new(FakeIo::default());
+    let (v, host_events, ht) = host_thread(Arc::clone(&os), Arc::new(FakeIo::default()));
+    let (codes, view_events, vt) =
+        viewer_thread(v, Arc::clone(&view_io), PairFiles::new(dir.path()));
+    let HostEvent::Ask { code, .. } = next(&host_events) else {
+        panic!("ask");
+    };
+    next(&view_events);
+    codes.send(code).unwrap();
+    // The host holds the viewer's key now, so the viewer read its list and waits for the answer.
+    let end = Instant::now() + Duration::from_secs(10);
+    while os.user_keys.lock().unwrap().is_empty() {
+        assert!(Instant::now() < end, "the key never came");
+        std::thread::sleep(Duration::from_millis(5)); // sync-ok: a test waits for its threads and reads its own files
+    }
+    view_io.list.lock().unwrap().push(Machine {
+        id: "nas".into(),
+        name: "NAS".into(),
+        ssh: "nas".into(),
+        flare: "flare".into(),
+        ..Machine::default()
+    });
+    release.send(()).unwrap();
+    let ViewerEvent::Linked { list, id } = next(&view_events) else {
+        panic!("linked");
+    };
+    vt.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+    ht.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+    let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["nas", id.as_str()]);
+    assert_eq!(view_io.list(), list, "both are saved");
+}
+
 /// Rule 1627 (audit 2026-12-15): when the host cannot save the record of a key it just added, the key comes out
 /// again and the viewer is refused, so no key stays on the host that Remove could not find.
 #[test]

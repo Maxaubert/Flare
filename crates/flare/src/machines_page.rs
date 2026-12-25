@@ -812,6 +812,8 @@ impl MachinesPage {
         let (io, post) = (Arc::clone(&self.io), Arc::clone(&self.post));
         let id = id.to_string();
         worker("flare-machines-save", move || {
+            // Held until the answers are posted, so of two removes the later list also arrives last.
+            let _one = crate::machines::list_lock();
             // Audit #3 and #43: a file that cannot be read is never saved over, and a failed save is shown.
             let answer = io.load().and_then(|all| {
                 let list: Vec<Machine> = all.into_iter().filter(|m| m.id != id).collect();
@@ -967,6 +969,7 @@ impl MachinesPage {
             };
             match io.probe(&probe) {
                 Ok(facts) => {
+                    let _one = crate::machines::list_lock();
                     // Audit #3: a file that cannot be read is the dialog's line, never saved over.
                     let mut list = io.load()?;
                     let taken: Vec<String> = list.iter().map(|m| m.id.clone()).collect();
@@ -1179,6 +1182,8 @@ pub(crate) mod fake {
         pub save_fails: Mutex<Option<String>>,
         /// The saves that landed, of both lists.
         pub saves: std::sync::atomic::AtomicUsize,
+        /// How long a load of the machines takes after it read them.
+        pub load_takes: Mutex<std::time::Duration>,
     }
 
     impl FakeIo {
@@ -1201,7 +1206,12 @@ pub(crate) mod fake {
         fn load(&self) -> Result<Vec<Machine>, String> {
             match self.broken.lock().unwrap().clone() {
                 Some(e) => Err(e),
-                None => Ok(self.list()),
+                None => {
+                    let list = self.list();
+                    let takes = *self.load_takes.lock().unwrap();
+                    std::thread::sleep(takes); // sync-ok: a test's fake disk is slow
+                    Ok(list)
+                }
             }
         }
         fn load_in(&self) -> Result<Vec<Incoming>, String> {
@@ -1830,6 +1840,37 @@ mod tests {
         assert!(r.io.list().is_empty());
         assert!(r.page.machines().is_empty());
         assert!(r.page.info().machines.is_empty());
+    }
+
+    /// Two removes at once both land: the second reads the list only after the first saved it.
+    #[test]
+    fn two_removes_at_once_both_land() {
+        let io = FakeIo::default();
+        let nas = Machine {
+            id: "nas".into(),
+            name: "NAS".into(),
+            ssh: "nas".into(),
+            ..mac()
+        };
+        *io.list.lock().unwrap() = vec![mac(), nas];
+        let mut r = Rig::new(io);
+        r.page.page_shown();
+        r.settle();
+        *r.io.load_takes.lock().unwrap() = std::time::Duration::from_millis(100);
+        r.page.remove("mac-mini");
+        r.page.remove("nas");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut lists = Vec::new();
+        while lists.len() < 2 && std::time::Instant::now() < deadline {
+            lists.extend(r.settle());
+            std::thread::sleep(std::time::Duration::from_millis(5)); // sync-ok: a test waits for its workers
+        }
+        assert!(r.io.list().is_empty(), "{:?}", r.io.list());
+        assert_eq!(
+            lists.last(),
+            Some(&Vec::new()),
+            "the last list is the saved one"
+        );
     }
 
     /// Runs `remove(id)` and waits for its worker's answer (a notice, or the row gone).

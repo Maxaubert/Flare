@@ -356,6 +356,15 @@ pub fn load_machines(path: &Path) -> Result<Vec<Machine>, String> {
     load_list(path, parse_machines_strict)
 }
 
+/// Held while `machines.json` is read, changed and saved back: Add, Remove, a pairing and a machine that moved each
+/// rewrite the whole list on a worker of their own, so two at once would lose a change. BLOCKING, a worker's call; never
+/// held over a link or a prompt.
+pub fn list_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LIST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LIST.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// BLOCKING: [`load_list`] for `machines_in.json`.
 pub fn load_incoming(path: &Path) -> Result<Vec<Incoming>, String> {
     load_list(path, parse_incoming_strict)
