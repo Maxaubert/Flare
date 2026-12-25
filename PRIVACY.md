@@ -8,7 +8,7 @@ To find out why the app froze or failed, Flare keeps a log on your PC (`%APPDATA
 
 ## What reaches the network
 
-Flare makes **no request on its own** in this version, except the quick view's usage limits (below), which go only to the services of the AI tools you are already signed in to. The update check is built but switched off until the project is public; this file changes in the same release that switches it on.
+Flare makes **no request on its own** in this version, except the quick view's usage limits (below), which go only to the services of the AI tools you are already signed in to. The update check is built but switched off for now; this file changes in the same release that switches it on.
 
 Everything else happens **only when you ask for it**:
 

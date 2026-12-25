@@ -554,7 +554,7 @@ fn http_get(url: &str, token: &Token) -> Result<(u16, String), Failure> {
         .header("accept", "application/json")
         .call()
         .map_err(|_| Failure::Network)?;
-    let status = resp.status().as_u16();
+    let status = resp.status().as_u16(); // sync-ok: reads the answer's status code, no process
     if status != 200 {
         return Ok((status, String::new()));
     }
@@ -562,7 +562,7 @@ fn http_get(url: &str, token: &Token) -> Result<(u16, String), Failure> {
         .body_mut()
         .with_config()
         .limit(BODY_MAX)
-        .read_to_string()
+        .read_to_string() // sync-ok: a worker thread, bounded by TIMEOUT and BODY_MAX
         .map_err(|_| Failure::Network)?;
     Ok((status, body))
 }
@@ -878,6 +878,7 @@ fn work<R: Reading>(
             });
         }
         let wait = (lock(pacer).next_at() - secs()).clamp(1, LOOK_EVERY_S);
+        // sync-ok: the usage worker's own wait
         match rx.recv_timeout(Duration::from_secs(wait as u64)) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,

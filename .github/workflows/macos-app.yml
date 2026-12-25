@@ -181,7 +181,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LIVE: ${{ vars.FLARE_LIVE_UPDATES }}
         run: |
-          # The updater stays off while the repository is private, as in release.yml (docs/updater-flip.md).
+          # The updater stays off until the flip in docs/updater-flip.md is applied, and it may never be on in a
+          # private repository, as in release.yml.
           vis="$(gh repo view "${{ github.repository }}" --json visibility --jq .visibility)"
           [ -n "$vis" ] || { echo "could not read the repository visibility"; exit 1; }
           if [ "$LIVE" = on ]; then

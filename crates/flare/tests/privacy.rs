@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// (file suffix, PRIVACY.md keyword). A suffix matches a path ending in it, with forward slashes.
 /// Only the lines the scan really finds are listed; a hit is never silenced by deleting its row.
 pub const INVENTORY: &[(&str, &str)] = &[
-    // The update check and the install path. Off until the repository is public (docs/updater-flip.md).
+    // The update check and the install path. Off until the flip in docs/updater-flip.md is applied.
     ("flare-update/src/velopack_feed.rs", "update check"),
     // Sonara: the question and the tab id go to 127.0.0.1 only.
     ("flare-agent/src/sonara.rs", "Sonara"),

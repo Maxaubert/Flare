@@ -2995,7 +2995,7 @@ fn download_item(id: &str) {
         .name("flare-dict-wait".into())
         .spawn(move || {
             let end = rx
-                .recv()
+                .recv() // sync-ok: waits on its own thread for the download's end
                 .unwrap_or(Err(flare_dictation::store::Failure::Network));
             post_ui(move || finish_download(&id, flight, end));
         })
@@ -3041,7 +3041,7 @@ fn remove_item(id: &str) {
         .spawn(move || {
             // No answer at all is no proof the files went: it reads as the disk failure.
             let end = rx
-                .recv()
+                .recv() // sync-ok: waits on its own thread for the files to go
                 .unwrap_or(Err(flare_dictation::store::Failure::Disk));
             post_ui(move || finish_remove(&id, end));
         })
@@ -3760,6 +3760,7 @@ impl Parts for RealParts {
         std::thread::Builder::new()
             .name("flare-dict-reuse".into())
             .spawn(move || {
+                // sync-ok: its own thread waits for the store's links
                 if let Ok(ids) = rx.recv()
                     && !ids.is_empty()
                 {
