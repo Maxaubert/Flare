@@ -636,6 +636,14 @@ impl AccountsHub {
             return Effect::Nothing;
         }
         let now = (self.clock)();
+        // The clock can step back: a time ahead of it counts as now, so a wait lasts one interval at most.
+        for at in [
+            &mut self.auto.read_at,
+            &mut self.auto.last_switch,
+            &mut self.auto.moved_at,
+        ] {
+            *at = at.map(|t| t.min(now));
+        }
         let live = self.store.active_id(CLAUDE).to_string();
         let order: Vec<String> = self
             .store
@@ -3213,6 +3221,50 @@ mod tests {
             "the live login is the account in use"
         );
         crate::accounts::set_active_dir("claude", None);
+    }
+
+    /// Rule 1666: a clock that steps back never holds the reads, the cool-down or the wait after a switch for longer
+    /// than their own time.
+    #[test]
+    fn a_clock_that_steps_back_holds_nothing_for_longer_than_its_interval() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let now = Arc::new(AtomicI64::new(1_000_000));
+        let n = Arc::clone(&now);
+        let (h, io, seen) = hub();
+        let mut h = h.with_clock(Arc::new(move || n.load(Ordering::SeqCst)));
+        h.set_live(true);
+        h.start();
+        settle(&mut h, &seen);
+        signed_in_all(&mut h);
+        let reads = |io: &FakeIo| {
+            io.calls()
+                .iter()
+                .filter(|c| c.starts_with("usage claude 3fa9c2d1"))
+                .count()
+        };
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        assert_eq!(reads(&io), 1);
+        h.auto.last_switch = Some(1_000_000);
+        h.auto.moved_at = Some(1_000_000);
+        now.fetch_sub(3_600, Ordering::SeqCst);
+        assert_eq!(h.auto_step(true), Effect::Nothing);
+        assert!(!h.auto.reading, "a step back asks nothing by itself");
+        assert!(h.readings_stale());
+        now.fetch_add(READINGS_WAIT_S, Ordering::SeqCst);
+        assert!(!h.readings_stale());
+        now.fetch_add(
+            crate::auto_switch::PARKED_EVERY_S - READINGS_WAIT_S,
+            Ordering::SeqCst,
+        );
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        assert_eq!(reads(&io), 2);
+        assert!(
+            h.auto
+                .last_switch
+                .is_some_and(|t| now.load(Ordering::SeqCst) - t >= crate::auto_switch::COOL_DOWN_S)
+        );
     }
 
     /// Rule 1666: right after a switch, the old login's calls still under way say it is at its limit. That is not the
