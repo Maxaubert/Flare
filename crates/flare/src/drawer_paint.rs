@@ -57,6 +57,15 @@ impl DrawerPaint {
 
     /// Paints the drawer when something in it changed. True when the window has a new picture.
     pub fn draw(&self, app: &AppWindow) -> bool {
+        self.draw_with(app, GridHost::render)
+    }
+
+    /// `draw` with the picture made by `render`: a headless scene takes plain pixels, as for the tab's own grid.
+    pub fn draw_with(
+        &self,
+        app: &AppWindow,
+        render: impl FnOnce(&mut GridHost) -> Option<slint::Image>,
+    ) -> bool {
         let Some(host) = self.ready(app) else {
             return false;
         };
@@ -67,7 +76,7 @@ impl DrawerPaint {
             }
             return false;
         }
-        let image = host.borrow_mut().render();
+        let image = render(&mut host.borrow_mut());
         arm_blink(&host, &self.blink, &app.as_weak());
         let Some(image) = image else { return false };
         FrameTrace::global().time(TracePhase::SetImage, || app.set_drawer_image(image));
@@ -504,6 +513,44 @@ mod tests {
             r.frame();
             assert!(!c.get_drawer_scroll_on());
         }
+    }
+
+    /// One element for the two terminals: a screen reader gets the one with the keyboard. (The Mac's element is told in
+    /// the same place, `place_caret`.)
+    #[cfg(windows)]
+    #[test]
+    fn a_screen_reader_is_given_the_terminal_with_the_keyboard() {
+        use crate::uia_glue::shown_id;
+        use crate::window::{FrontCell, place_ime};
+        let r = rig(1.0, GridPainter::Cpu);
+        let front: FrontCell = Rc::new(RefCell::new(Some(Arc::clone(&r.tab))));
+        let (caret, dims) = (RefCell::new(CaretFollower::new()), Cell::new((0, 0)));
+        let app = &r.h.comp;
+        // A frame in the window's own order.
+        let frame = || {
+            crate::uia_glue::keys(app, &front);
+            if r.frame().0 {
+                let ime_here = !r.view.keys.get();
+                place_ime(app, &front, &caret, &r.main.borrow(), &dims, ime_here);
+            }
+            shown_id()
+        };
+        let is = |id: &str| Some(id.to_string());
+        r.main.borrow_mut().mark_dirty();
+        assert_eq!(frame(), is("t"));
+        let t = terminal("t+shell");
+        r.open(&t, true);
+        assert_eq!(frame(), is("t+shell"));
+        says(&r.tab, "the agent works on");
+        assert_eq!(frame(), is("t+shell"), "output does not take it");
+        r.keys(false);
+        assert_eq!(frame(), is("t"));
+        says(&t, "so does a build");
+        assert_eq!(frame(), is("t"));
+        r.keys(true);
+        assert_eq!(frame(), is("t+shell"));
+        r.hide(true);
+        assert_eq!(frame(), is("t"), "the drawer closed");
     }
 
     #[test]

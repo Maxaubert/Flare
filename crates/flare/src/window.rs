@@ -3071,9 +3071,9 @@ pub(crate) fn caret_hollow(app: &AppWindow, second: bool) -> bool {
 
 /// Each rendered frame: the IME rectangle goes to the cell the caret holds (Task 24b). The hold is
 /// released on the alternate screen, after a resize and on a scrolled-back view. Nothing to place
-/// without a tab in front. `ime_here` is false while the tab's second shell has the keyboard: the input method and the
-/// system caret are its (`place_drawer_ime`).
-fn place_ime(
+/// without a tab in front. `ime_here` is false while the tab's second shell has the keyboard: the input method, the
+/// system caret and the accessibility element are its (`place_drawer_ime`).
+pub(crate) fn place_ime(
     app: &AppWindow,
     front: &FrontCell,
     caret: &RefCell<CaretFollower>,
@@ -3097,20 +3097,33 @@ fn place_ime(
         (app.get_grid_left() * scale).round() as i32,
         (app.get_grid_top() * scale).round() as i32,
     );
+    if ime_here {
+        place_caret(app, &handle, held, host, origin);
+    }
+}
+
+/// Tells the system where the caret of the terminal with the keyboard is, the tab's own or the second shell: the input
+/// method, the system caret and accessibility, which has one element for the two. `held` is the caret's cell and
+/// `origin` the grid's corner in the window, device pixels.
+fn place_caret(
+    app: &AppWindow,
+    handle: &Arc<TermHandle>,
+    held: CaretPos,
+    host: &GridHost,
+    origin: (i32, i32),
+) {
     let area = ime_area(
         held.line.max(0) as usize,
         held.x.max(0) as usize,
         &host.metrics(),
         origin,
     );
-    if ime_here {
-        give_ime(app, area);
-    }
+    give_ime(app, area);
     // Windows: the same cell is the cursor of the terminal's UI Automation element (issue #70, part 2).
     #[cfg(windows)]
     {
         let view = handle.with_emu_quiet(|e| (e.display_offset(), e.sel_generation()));
-        crate::uia_glue::place(app, &handle, held, view, host, origin);
+        crate::uia_glue::place(app, handle, held, view, host, origin);
     }
     // macOS: the same cell is the accessibility text cursor (issue #201, rule 1187), so Zoom, VoiceOver and Wind
     // follow typing. The cursor's line is its text.
@@ -3125,7 +3138,7 @@ fn place_ime(
                 e.row_char_index(row, held.x.max(0) as usize),
             )
         });
-        let m = host.metrics();
+        let (m, dims) = (host.metrics(), host.dims());
         let to_i32 =
             |v: usize, by: u32| (v as i64 * i64::from(by)).clamp(0, i64::from(i32::MAX)) as i32;
         ax_terminal_sync(
@@ -3154,7 +3167,7 @@ fn place_ime(
 /// got other columns or rows, which lets the hold go.
 pub(crate) fn place_drawer_ime(
     app: &AppWindow,
-    shell: &TermHandle,
+    shell: &Arc<TermHandle>,
     caret: &RefCell<CaretFollower>,
     host: &GridHost,
     resized: bool,
@@ -3165,8 +3178,7 @@ pub(crate) fn place_drawer_ime(
         (app.get_drawer_left() * scale).round() as i32,
         (app.get_drawer_top() * scale).round() as i32,
     );
-    let (row, col) = (held.line.max(0) as usize, held.x.max(0) as usize);
-    give_ime(app, ime_area(row, col, &host.metrics(), origin));
+    place_caret(app, shell, held, host, origin);
 }
 
 /// The cell the caret of `handle` holds this frame (Task 24b).

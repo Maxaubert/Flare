@@ -4,6 +4,9 @@
 //! [`place`] runs after each drawn grid, with the cell the IME and the system caret are given (rule 1206). [`keys`]
 //! runs at every frame, because a menu or a field takes the keyboard without a new grid. A frame that changes nothing
 //! ends at a compare here. The text itself is read by [`TermScreen`], only when a tool asks, on the tool's thread.
+//!
+//! There is one element for a tab's two terminals: it is the one with the keyboard. [`place`] is called for that one
+//! alone, the tab's own or the second shell in its drawer.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
@@ -184,6 +187,15 @@ impl Glue {
         }
     }
 
+    /// The second shell the element shows; None while it shows the tab's own terminal, `front`, or nothing. The first
+    /// drawn grid of the drawer brings it in (`place`), so nothing else has to tell which one it is.
+    fn second(&self, front: Option<&Arc<TermHandle>>) -> Option<Arc<TermHandle>> {
+        let shown = self.shown.as_ref()?.handle.upgrade()?;
+        front
+            .is_none_or(|front| !Arc::ptr_eq(front, &shown))
+            .then_some(shown)
+    }
+
     /// Takes the element from the window it was in, when that is not `hwnd`.
     fn leave(&self, hwnd: Option<isize>) {
         let old = self.shown.as_ref().and_then(|s| s.hwnd);
@@ -245,12 +257,22 @@ pub fn place(
     });
 }
 
-/// At every frame: tells who has the keyboard, and takes the element away with no terminal in front.
+/// At every frame: tells who has the keyboard, and takes the element away with no terminal in front. While the second
+/// shell has the keyboard the tab's own terminal, `front`, is not the element's any more.
 pub fn keys(app: &AppWindow, front: &FrontCell) {
     let hwnd = hwnd_of(app);
     let keys = holds_keys(app, hwnd);
     let front = front.borrow();
-    GLUE.with_borrow_mut(|g| g.keys(front.as_ref(), hwnd, keys));
+    let in_drawer = app.get_drawer_keys();
+    GLUE.with_borrow_mut(|g| {
+        let second = g.second(front.as_ref());
+        let handle = if in_drawer {
+            second.as_ref()
+        } else {
+            front.as_ref()
+        };
+        g.keys(handle, hwnd, keys);
+    });
 }
 
 /// No terminal is in front.
@@ -262,6 +284,15 @@ pub fn clear() {
 /// frame, so it is told after the window's own focus event.
 pub fn lose_keys() {
     GLUE.with_borrow_mut(Glue::lose_keys);
+}
+
+/// The terminal the element shows, by name.
+#[cfg(test)]
+pub fn shown_id() -> Option<String> {
+    GLUE.with_borrow(|g| {
+        let shown = g.shown.as_ref()?.handle.upgrade()?;
+        Some(shown.id().to_string())
+    })
 }
 
 #[cfg(test)]
@@ -451,6 +482,22 @@ mod tests {
         g.place(&a, frame_of(1, true), HWND);
         g.keys(Some(&b), HWND, true);
         assert_eq!(told(&g), None, "the old tab's text is not the new tab's");
+    }
+
+    #[test]
+    fn the_second_shell_is_any_shown_terminal_but_the_tabs_own() {
+        let mut g = Glue::default();
+        let (tab, shell) = (term(8, 2, ""), term(8, 2, ""));
+        assert!(g.second(Some(&tab)).is_none(), "nothing is shown");
+        g.place(&tab, frame_of(1, true), HWND);
+        assert!(g.second(Some(&tab)).is_none());
+        g.place(&shell, frame_of(2, true), HWND);
+        assert!(
+            g.second(Some(&tab))
+                .is_some_and(|s| Arc::ptr_eq(&s, &shell))
+        );
+        drop(shell);
+        assert!(g.second(Some(&tab)).is_none(), "it ended");
     }
 
     #[test]
