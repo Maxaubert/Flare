@@ -220,23 +220,19 @@ impl Hub {
         }) {
             log::warn!("where plugin {id} came from was not saved: {why}");
         }
-        let choices_kept = if keep_choices {
-            None
-        } else {
-            self.with_store(|st| st.clear_choices(&id)).err()
-        };
-        if let Some(why) = &choices_kept {
-            log::warn!("the choices made for the old plugin {id} were not cleared on disk: {why}");
+        // Cleared on disk already here, so a run that ends before the scan leaves no old "Always allow" behind. The
+        // clear after the scan is the one that counts.
+        if !keep_choices && let Err(why) = self.with_store(|st| st.clear_choices(&id)) {
+            log::warn!("the choices of the old plugin {id} are not cleared on disk yet: {why}");
         }
         {
             let mut g = self.lock();
             g.installed.insert(id.clone(), record);
-            if !keep_choices {
-                g.choices.remove(&id);
-            }
             // What was started for the old copy is never applied to the new one.
             *g.generations.entry(id.clone()).or_insert(0) += 1;
-            g.paused.remove(&id);
+            // Until the scan has read the new manifest the hub still holds the old one with its grant: no view or
+            // helper starts over the new files, and what the person held back stays held back.
+            g.paused.insert(id.clone());
         }
         if another_maker {
             log::info!(
@@ -245,6 +241,21 @@ impl Hub {
             self.wipe_data(&id);
         }
         let change = self.scan_locked();
+        // From here a choice is one for the new maker. Memory and file go under the store's lock, so a persist runs
+        // before both and is cleared, or after both and writes none of the old ones.
+        let choices_kept = if keep_choices {
+            None
+        } else {
+            self.with_store(|st| {
+                self.lock().choices.remove(&id);
+                st.clear_choices(&id)
+            })
+            .err()
+        };
+        if let Some(why) = &choices_kept {
+            log::warn!("the choices made for the old plugin {id} were not cleared on disk: {why}");
+        }
+        self.lock().paused.remove(&id);
         let needs_approval = self.lock().needs.contains(&id);
         log::info!(
             "plugin {id}: {} {version}",
@@ -419,7 +430,7 @@ mod tests {
 
     struct World {
         dir: tempfile::TempDir,
-        hub: Hub,
+        hub: Arc<Hub>,
     }
 
     fn world() -> World {
@@ -433,7 +444,10 @@ mod tests {
         let profile = dir.path().join("profiles");
         hub.set_profile_dirs(Arc::new(move |id: &str| vec![profile.join(id)]));
         hub.scan();
-        World { dir, hub }
+        World {
+            dir,
+            hub: Arc::new(hub),
+        }
     }
 
     fn install(
@@ -658,7 +672,38 @@ mod tests {
         let moved = install_next(&w, "https://b.example/x.zip");
         assert!(moved.needs_approval && moved.choices_kept.is_none());
         assert_no_choices(&w);
+        assert!(!w.hub.is_paused("demo"));
         // Nor does approving the new maker bring them back.
+        turn_on(&w);
+        assert_no_choices(&w);
+    }
+
+    /// The wipe asks for the profile folders after the new files are in place and before the scan reads them: the
+    /// moment in which the hub still holds the old maker's manifest.
+    #[test]
+    fn a_choice_saved_on_the_old_card_while_another_maker_is_installed_does_not_reach_it() {
+        let w = installed_with_choices("https://a.example/x.zip");
+        let hub = Arc::downgrade(&w.hub);
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = Arc::clone(&ran);
+        w.hub.set_profile_dirs(Arc::new(move |id: &str| {
+            let hub = hub.upgrade().unwrap();
+            assert!(hub.is_paused(id), "nothing of it starts before the scan");
+            hub.set_choice(id, "fill", "always").unwrap();
+            let grant = hub.grant_of_mod(id).expect("the old copy's grant");
+            assert!(
+                !grant.permission_names().contains(&"tabs"),
+                "what was held back stays held back"
+            );
+            hub.persist(id).unwrap();
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            Vec::new()
+        }));
+        let moved = install_next(&w, "https://b.example/x.zip");
+        assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(moved.needs_approval && moved.choices_kept.is_none());
+        assert!(!w.hub.is_paused("demo"));
+        assert_no_choices(&w);
         turn_on(&w);
         assert_no_choices(&w);
     }
