@@ -13,6 +13,7 @@ use alacritty_terminal::sync::FairMutex;
 use flare_agent::reveal::{self, RevealState};
 use flare_render::decor::Decor;
 use flare_shells::env::PluginEnv;
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Instant;
@@ -55,6 +56,56 @@ pub enum PluginInput<'a> {
     Type(&'a str),
 }
 
+/// A sentence Flare types into an idle Claude by itself, when a Settings switch asks for it (rule 2). It holds
+/// only fixed words and a checked number, so no text from GitHub or from any other place can be typed through it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FixedLine {
+    /// Goes on after a usage limit.
+    Continue,
+    /// News of the tab's own pull request: which of the three happened.
+    PullRequest {
+        number: NonZeroU32,
+        checks: bool,
+        conflict: bool,
+        review: bool,
+    },
+}
+
+impl FixedLine {
+    /// The words, with no Enter. No `#`, `@`, `/` or `!`: these open a menu or a mode in Claude's box. Empty for a pull
+    /// request with nothing to tell, which is never typed.
+    pub fn text(self) -> String {
+        match self {
+            FixedLine::Continue => "Continue where you left off.".to_string(),
+            FixedLine::PullRequest {
+                number,
+                checks,
+                conflict,
+                review,
+            } => {
+                let parts: Vec<&str> = [
+                    (checks, "checks failed"),
+                    (conflict, "merge conflict"),
+                    (
+                        review,
+                        "new review or comment from someone with write access",
+                    ),
+                ]
+                .into_iter()
+                .filter_map(|(on, words)| on.then_some(words))
+                .collect();
+                if parts.is_empty() {
+                    return String::new();
+                }
+                format!(
+                    "Pull request {number}: {}. Please look into it.",
+                    parts.join(", ")
+                )
+            }
+        }
+    }
+}
+
 /// What the session rows type (rules 2, 1381 and 1722): fixed words, never caller text. `Exit` ends an idle Claude, Codex
 /// or agy (rule 1813) the way the person's `/exit` does (its Enter is a separate `Enter`, a moment later); `Compact` is `/compact`, its Enter
 /// a separate `Enter` the same way; `Interrupt` is the agent's own Escape ("esc to interrupt"); `Start` types the start
@@ -62,6 +113,7 @@ pub enum PluginInput<'a> {
 /// `AccountExit` presses `n` on Claude's "This session belongs to another account" dialog (`n to exit`, rule 1623).
 /// `RemoteControl`, `RemoteControlOff` and `RemoteControlClear` are the Remote Control rows' (rules 1522, 1523 and 1812):
 /// the command `/remote-control`, its argument ` off`, and the Ctrl+U that takes the command out of the box again.
+/// `Line` is a sentence Flare types by itself ([`FixedLine`]), its Enter a separate `Enter` too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionKey<'a> {
     Exit,
@@ -72,6 +124,7 @@ pub enum SessionKey<'a> {
     RemoteControl,
     RemoteControlOff,
     RemoteControlClear,
+    Line(FixedLine),
     Start {
         shell: &'a str,
         resume: Option<&'a str>,
@@ -81,7 +134,8 @@ pub enum SessionKey<'a> {
 }
 
 impl SessionKey<'_> {
-    /// The bytes of a fixed key (all but `Start`, whose line is made for its shell). The one table `session_key`
+    /// The bytes of a fixed key (all but `Start`, whose line is made for its shell, and `Line`, whose words are
+    /// [`FixedLine::text`]). The one table `session_key`
     /// writes from, so a test can hold it against the keys plan step 0 measured.
     pub fn fixed_bytes(&self) -> Option<&'static [u8]> {
         match self {
@@ -93,7 +147,7 @@ impl SessionKey<'_> {
             SessionKey::RemoteControl => Some(b"/remote-control"),
             SessionKey::RemoteControlOff => Some(b" off"),
             SessionKey::RemoteControlClear => Some(b"\x15"),
-            SessionKey::Start { .. } => None,
+            SessionKey::Line(_) | SessionKey::Start { .. } => None,
         }
     }
 }
@@ -932,7 +986,8 @@ impl TermHandle {
 
     /// The "Claude sessions" rows' typing (rule 1381): only the fixed words of [`SessionKey`], called only by the app's
     /// session runner. Counts as typing, so the tab's prompt is no longer fresh. False when nothing was written (a
-    /// shell the start line is not made for, or a remote tab: its screen and prompt are the other machine's).
+    /// shell the start line is not made for, a line with nothing to tell, or a remote tab: its screen and prompt are the
+    /// other machine's).
     pub fn session_key(&self, key: SessionKey<'_>) -> bool {
         if self.is_remote() {
             return false;
@@ -950,6 +1005,13 @@ impl TermHandle {
                     return false;
                 };
                 line = format!("{l}\r");
+                line.as_bytes()
+            }
+            SessionKey::Line(l) => {
+                line = l.text();
+                if line.is_empty() {
+                    return false;
+                }
                 line.as_bytes()
             }
             fixed => fixed.fixed_bytes().unwrap_or_default(),
@@ -1509,6 +1571,8 @@ mod tests {
         );
         h.paste_unsent("one\ntwo");
         assert_eq!(sent(), vec![RemoteIntent::Paste("one two".into())]);
+        // A line of Flare's own is never typed into a remote tab.
+        assert!(!h.session_key(SessionKey::Line(FixedLine::Continue)));
     }
 
     // The resume reveal.
@@ -2191,8 +2255,56 @@ mod tests {
         );
         // Rule 1722: the compact word, with no Enter of its own.
         assert!(t.h.session_key(SessionKey::Compact));
-        let want = format!("{want}/compact");
+        let mut want = format!("{want}/compact");
         wait_until("/compact", || t.fake().written() == want.as_bytes());
+        // The sentences Flare types by itself, every form of them, with no Enter of their own.
+        let pr = |checks, conflict, review| FixedLine::PullRequest {
+            number: NonZeroU32::new(12).unwrap(),
+            checks,
+            conflict,
+            review,
+        };
+        const REVIEW: &str = "new review or comment from someone with write access";
+        let lines = [
+            (
+                FixedLine::Continue,
+                "Continue where you left off.".to_string(),
+            ),
+            (pr(true, false, false), told("checks failed")),
+            (pr(false, true, false), told("merge conflict")),
+            (pr(false, false, true), told(REVIEW)),
+            (pr(true, true, false), told("checks failed, merge conflict")),
+            (
+                pr(true, false, true),
+                told(&format!("checks failed, {REVIEW}")),
+            ),
+            (
+                pr(false, true, true),
+                told(&format!("merge conflict, {REVIEW}")),
+            ),
+            (
+                pr(true, true, true),
+                told(&format!("checks failed, merge conflict, {REVIEW}")),
+            ),
+        ];
+        for (line, words) in lines {
+            assert_eq!(line.text(), words);
+            assert!(
+                !words.contains(|c: char| c.is_control() || "#@/!".contains(c)),
+                "{words}"
+            );
+            assert!(t.h.session_key(SessionKey::Line(line)));
+            want.push_str(&words);
+            wait_until("the line", || t.fake().written() == want.as_bytes());
+        }
+        // Nothing to tell: nothing typed, not even as typing.
+        t.h.drain_events();
+        assert!(!t.h.session_key(SessionKey::Line(pr(false, false, false))));
+        assert!(t.h.drain_events().is_empty());
+    }
+
+    fn told(what: &str) -> String {
+        format!("Pull request 12: {what}. Please look into it.")
     }
 
     #[test]
