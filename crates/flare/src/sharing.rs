@@ -1579,6 +1579,7 @@ impl SharingOs for RealSharingOs {
     }
 
     fn strip_user_keys(&self) -> Result<usize, String> {
+        let _one = crate::pair_keys::user_keys_lock();
         let file = self.home.join(".ssh").join("authorized_keys");
         let text = match std::fs::read_to_string(&file) {
             // sync-ok: SharingOs calls run on workers
