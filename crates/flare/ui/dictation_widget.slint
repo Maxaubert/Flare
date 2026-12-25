@@ -122,6 +122,8 @@ export component DictationWidget inherits Window {
     in property <string> action;
     callback action-clicked();
     callback dismiss();
+    // The pointer came over one of those two buttons.
+    callback button-hovered();
 
     // The picker: mounted while `picking`, grown while `open` (Rust flips it a frame after mounting, and back a fold
     // before it unmounts). `chosen` is the row that takes the picked look (a digit or a click) before the fold.
@@ -207,6 +209,7 @@ export component DictationWidget inherits Window {
         close-label: "Dismiss";
         close => { root.dismiss(); }
         action-clicked => { root.action-clicked(); }
+        hovered => { root.button-hovered(); }
         surface: root.surface;
         edge: root.divider;
         ink: root.ink;

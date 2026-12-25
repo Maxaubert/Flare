@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use flare_dictation::route::OverlayRow;
 use flare_dictation::service::{OverlayState, Tone};
+use slint::platform::PointerEventButton;
 use slint::{ModelRc, VecModel};
 
 use crate::dictation_widget::{
@@ -559,6 +560,29 @@ fn a_failed_recordings_buttons_fit_the_window_and_answer_at_all_eight_scales() {
             h.click(ax + aw / 2.0, ay + ah / 2.0);
             h.click(c.get_close_x() + 8.0, c.get_close_y() + 8.0);
             assert_eq!(*said.borrow(), ["again", "dismiss"], "scale {s}: {message}");
+            // The pointer over a button is told once, and not when it comes with the press.
+            h.leave();
+            h.advance(16);
+            let overs = Rc::new(std::cell::Cell::new(0));
+            let sink = Rc::clone(&overs);
+            c.on_button_hovered(move || sink.set(sink.get() + 1));
+            for (n, x, y) in [
+                (1, ax + aw / 2.0, ay + ah / 2.0),
+                (2, c.get_close_x() + 8.0, c.get_close_y() + 8.0),
+            ] {
+                h.move_to(x, y);
+                h.advance(16);
+                assert_eq!(overs.get(), n, "scale {s}: {message}");
+                h.leave();
+                h.advance(16);
+                h.move_to(x, y);
+                h.press(x, y, PointerEventButton::Left);
+                h.advance(16);
+                h.release(x, y, PointerEventButton::Left);
+                h.leave();
+                h.advance(16);
+                assert_eq!(overs.get(), n, "with the press, scale {s}: {message}");
+            }
         }
         let note = OverlayState::Note {
             message: STOPPED.into(),
@@ -1755,6 +1779,24 @@ mod mac_panel {
             win::with_stand_in(|s| s.active = true);
             press();
             assert_eq!(panel().handed_back, vec![777]);
+            // The person went to Flare's own window meanwhile: the pointer over a button sees that, so the press
+            // leaves Flare in front.
+            win::with_stand_in(|s| {
+                s.front = None;
+                s.active = true;
+            });
+            crate::dictation_widget::on_button_hover();
+            press();
+            assert_eq!(panel().handed_back, vec![777], "Flare stays in front");
+            // Back in another app, and the click takes the focus: that app gets it.
+            win::with_stand_in(|s| {
+                s.front = Some(888);
+                s.active = false;
+            });
+            crate::dictation_widget::on_button_hover();
+            win::with_stand_in(|s| s.active = true);
+            press();
+            assert_eq!(panel().handed_back, vec![777, 888]);
             show(&OverlayState::Transcribing);
             assert!(panel().through);
         }

@@ -1088,7 +1088,8 @@ struct Widget {
 }
 
 thread_local! {
-    /// The app in front when the picker or the face with "Try again" came up (macOS: the one a click gives the focus
+    /// The app in front when the picker or the face with "Try again" came up, or when the pointer last came over a
+    /// button of that face (macOS: the one a click gives the focus
     /// back to, should the click have activated Flare). Kept apart from `WIDGET` so a click handler never borrows it.
     static CLICK_FRONT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
@@ -1110,6 +1111,14 @@ pub fn on_retry_click() {
 pub fn on_dismiss_click() {
     crate::dictation_ctl::widget_dismiss();
     keep_front();
+}
+
+/// The pointer came over one of those two buttons. Their face stays for minutes, so the app in front is read again just
+/// before a click: `None` with Flare in front, and then no app gets the focus. A press that brings the pointer with it is
+/// not told here (it may have activated Flare already), so the app noted before it stands.
+pub fn on_button_hover() {
+    #[cfg(not(windows))]
+    CLICK_FRONT.with(|f| f.set(win::front_app()));
 }
 
 /// After a click: on macOS the app that was in front gets the focus back, should the click have taken it.
@@ -1398,6 +1407,8 @@ impl Widget {
         comp.on_action_clicked(on_retry_click);
         // untimed: as a row click
         comp.on_dismiss(on_dismiss_click);
+        // untimed: reads which app is in front and returns at once
+        comp.on_button_hovered(on_button_hover);
         follow_gpu(&comp);
         // On Windows this is the normal way, with or without a loss: Slint gives a new window the spare it was handed at
         // start and draws inside `show()`. So the window is made hidden, gets the device in use, and is shown then

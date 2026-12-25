@@ -308,6 +308,8 @@ export component DictToast inherits Rectangle {
     in property <bool> light: Theme.light;
     callback close();
     callback action-clicked();
+    // The pointer came over one of the two buttons, and has not pressed it yet.
+    callback hovered();
     out property <length> toast-w: Px.snap(10px + body.preferred-width + (root.action != "" ? 10px + root.action-w : 0px) + (root.closable ? 6px + 16px : 0px) + 10px + 2 * Px.hair());
     out property <length> toast-h: Px.snap(max(body.preferred-height + 12px, root.action != "" ? 20px + 8px : 0px) + 2 * Px.hair());
     // The two buttons' boxes in the toast.
@@ -382,6 +384,7 @@ export component DictToast inherits Rectangle {
         }
         action-touch := TouchArea {
             clicked => { root.action-clicked(); }
+            changed has-hover => { if (self.has-hover && !self.pressed) { root.hovered(); } }
         }
     }
 
@@ -405,6 +408,7 @@ export component DictToast inherits Rectangle {
         }
         close-touch := TouchArea {
             clicked => { root.close(); }
+            changed has-hover => { if (self.has-hover && !self.pressed) { root.hovered(); } }
         }
     }
 
