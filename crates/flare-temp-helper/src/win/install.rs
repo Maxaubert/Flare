@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
-    ERROR_SERVICE_NOT_ACTIVE, GetLastError, HLOCAL, LocalFree, WAIT_OBJECT_0,
+    ERROR_FILE_NOT_FOUND, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_CANNOT_ACCEPT_CTRL,
+    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE, GetLastError, HLOCAL, LocalFree,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
@@ -217,6 +218,25 @@ fn stop_and_wait(s: &Sc) -> Result<(), String> {
     Ok(())
 }
 
+/// What a refused stop means for the wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopRefused {
+    /// It does not run: done.
+    NotRunning,
+    /// It takes no control right now, as while it is already stopping: wait for STOPPED.
+    Wait,
+    Failed,
+}
+
+/// Pure: [`StopRefused`] for the error `ControlService` left.
+fn stop_refused(error: u32) -> StopRefused {
+    match error {
+        ERROR_SERVICE_NOT_ACTIVE => StopRefused::NotRunning,
+        ERROR_SERVICE_CANNOT_ACCEPT_CTRL => StopRefused::Wait,
+        _ => StopRefused::Failed,
+    }
+}
+
 /// Stops the service and waits until it reports STOPPED (before `until`).
 fn stop_service_only(s: &Sc, until: Instant) -> Result<(), String> {
     // SAFETY: an all-zero SERVICE_STATUS is valid for the out-parameter.
@@ -225,10 +245,11 @@ fn stop_service_only(s: &Sc, until: Instant) -> Result<(), String> {
     if unsafe { ControlService(s.0, SERVICE_CONTROL_STOP, &mut st) } == 0 {
         // SAFETY: the last error of the call above.
         let e = unsafe { GetLastError() };
-        if e != ERROR_SERVICE_NOT_ACTIVE {
-            return Err(format!("could not stop the service ({e})"));
+        match stop_refused(e) {
+            StopRefused::NotRunning => return Ok(()),
+            StopRefused::Wait => {}
+            StopRefused::Failed => return Err(format!("could not stop the service ({e})")),
         }
-        return Ok(());
     }
     while Instant::now() < until {
         // SAFETY: a live service handle opened with SERVICE_QUERY_STATUS.
@@ -763,6 +784,14 @@ mod tests {
         let err = check_admin_only(&mine).unwrap_err();
         assert!(err.contains(&mine.display().to_string()), "{err}");
         let _ = std::fs::remove_dir_all(&mine);
+    }
+
+    /// A service that is already stopping refuses the stop with 1061: that is waited out, not a failure.
+    #[test]
+    fn a_service_that_is_already_stopping_is_waited_for() {
+        assert_eq!(stop_refused(1061), StopRefused::Wait);
+        assert_eq!(stop_refused(1062), StopRefused::NotRunning);
+        assert_eq!(stop_refused(5), StopRefused::Failed);
     }
 
     /// The elevated read of `--pawnio` stays on a local drive and stops at the cap.
