@@ -31,6 +31,7 @@ use crate::mic::{CaptureFailure, TARGET_RATE};
 use crate::prefs::DictPrefs;
 use crate::tape::EndKind;
 use crate::wav::{encode_wav, tail_samples};
+use crate::words::Rewriter;
 
 /// The session id of a recording that belongs to no tab (a recording from another app).
 pub const OUTSIDE: &str = "\u{0}outside";
@@ -268,6 +269,8 @@ struct Rec {
 /// The state machine. See the module comment.
 pub struct Controller {
     prefs: DictPrefs,
+    /// The person's own words, made ready when the list changes. Used once, on the final text.
+    words: Rewriter,
     role: Role,
     armed: bool,
     has_sink: bool,
@@ -282,6 +285,7 @@ impl Controller {
     /// A controller that is not armed yet: send `Event::Prefs` to arm it.
     pub fn new(prefs: DictPrefs) -> Self {
         Controller {
+            words: Rewriter::new(&prefs.words),
             prefs,
             role: Role::None,
             armed: false,
@@ -572,6 +576,7 @@ impl Controller {
             self.tell(fx, now, outside, HEARD_NOTHING);
             return;
         }
+        let text = self.words.rewrite(&text, r.language);
         match r.target {
             // From outside the app the host routes it (and presses Enter there, by the checked send), never a
             // paste into whatever tab is in front.
@@ -608,8 +613,19 @@ impl Controller {
     }
 
     fn on_prefs(&mut self, fx: &mut Vec<Effect>, now: f64, p: DictPrefs) {
-        self.prefs = p;
+        let words_changed = self.prefs.words != p.words;
+        if words_changed {
+            self.words = Rewriter::new(&p.words);
+        }
+        let mut was = std::mem::replace(&mut self.prefs, p);
         let want = self.prefs.enabled;
+        if words_changed && want == self.armed {
+            // The word list alone has nothing to do with the engine: no warm-up, and a recording goes on.
+            was.words.clone_from(&self.prefs.words);
+            if was == self.prefs {
+                return;
+            }
+        }
         // Warm the engine a moment after dictation is armed (the app has just opened), and again when its model
         // or language changes; off means off, so nothing is warmed while it is off.
         if want && self.auto_warm() && !self.prefs.model.is_empty() {
@@ -869,6 +885,7 @@ mod tests {
             model: "tiny".into(),
             anywhere: true,
             look: Default::default(),
+            words: Vec::new(),
         }
     }
 
@@ -1518,6 +1535,81 @@ mod tests {
             pastes(&h.heard(id, "So um we ship it")),
             vec![(TAB.into(), "So we ship it ".into())]
         );
+    }
+
+    // ---- the person's own words ----
+
+    fn own_words() -> Vec<crate::words::Word> {
+        crate::words::read_words(Some(r#"[{"word":"GitHub","sounds":["git up"]}]"#))
+    }
+
+    fn with_words() -> DictPrefs {
+        DictPrefs {
+            words: own_words(),
+            ..prefs()
+        }
+    }
+
+    #[test]
+    fn the_final_is_rewritten_once_and_the_partial_stays_raw() {
+        let mut h = H::with(with_words());
+        h.listen();
+        h.speak(1.5);
+        let id = partial_id(&h.tick()).unwrap();
+        h.heard(id, "um open git up");
+        assert_eq!(h.c.view().live_text, "open git up");
+        let id = final_id(&h.ev(Event::Key(KeyAction::Stop))).unwrap();
+        assert_eq!(
+            pastes(&h.heard(id, "um open git up")),
+            vec![(TAB.into(), "open GitHub ".into())]
+        );
+    }
+
+    #[test]
+    fn the_words_are_right_on_every_way_out() {
+        // From another app: the route gets them.
+        let mut h = H::with(with_words());
+        h.listen_outside();
+        h.speak(2.0);
+        let id = final_id(&h.ev(Event::Outside(OutsideAction::Stop))).unwrap();
+        assert_eq!(
+            routes(&h.heard(id, "open git up")),
+            vec![RouteResult::Text("open GitHub".into())]
+        );
+        // A tab that closed meanwhile: the copy gets them.
+        let mut h = H::with(with_words());
+        let id = h.dictate(2.0);
+        h.ev(Event::TabGone(TAB.into()));
+        let fx = h.heard(id, "open git up");
+        assert_eq!(
+            count(&fx, |e| matches!(e, Effect::Keep(t) if t == "open GitHub")),
+            1
+        );
+    }
+
+    #[test]
+    fn a_word_added_while_recording_keeps_the_recording_and_warms_nothing() {
+        let mut h = H::new();
+        h.listen();
+        h.speak(2.0);
+        assert!(h.set(|p| p.words = own_words()).is_empty());
+        assert!(h.c.recording());
+        let id = final_id(&h.ev(Event::Key(KeyAction::Stop))).unwrap();
+        assert_eq!(
+            pastes(&h.heard(id, "open git up")),
+            vec![(TAB.into(), "open GitHub ".into())]
+        );
+        // With another change beside it the engine is warmed as before, and off is still off.
+        let fx = h.set(|p| {
+            p.words = Vec::new();
+            p.model = "base".into();
+        });
+        assert_eq!(warms(&fx), vec![500]);
+        let fx = h.set(|p| {
+            p.words = own_words();
+            p.enabled = false;
+        });
+        assert_eq!(count(&fx, |e| matches!(e, Effect::StopEngine)), 1);
     }
 
     #[test]

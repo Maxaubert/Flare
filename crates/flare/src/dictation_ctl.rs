@@ -2789,7 +2789,7 @@ fn write_hotkey(h: &Hotkey) {
     page_put(2, &json);
 }
 
-/// Writes one of the nine stored dictation keys (an index of `prefs::KEYS`).
+/// Writes one of the stored dictation keys (an index of `prefs::KEYS`).
 fn page_put(i: usize, value: &str) {
     if let Some(p) = PAGE.with(|p| p.borrow().prefs.clone()) {
         p.set(prefs::KEYS[i], value);
