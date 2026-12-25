@@ -947,6 +947,15 @@ impl Emulator {
         self.term.screen_lines()
     }
 
+    /// For each row of the view: it continues the row above it (a soft wrap).
+    pub fn view_wraps(&self) -> Vec<bool> {
+        let (top, rows) = (self.viewport_top(), self.view_rows());
+        let buf = TermBuf::window(&self.term, top, (top + rows).saturating_sub(1));
+        (top..top + rows)
+            .map(|y| buf.line(y).is_some_and(LineLike::is_wrapped))
+            .collect()
+    }
+
     pub fn is_scrolled_back(&self) -> bool {
         self.display_offset() > 0
     }
