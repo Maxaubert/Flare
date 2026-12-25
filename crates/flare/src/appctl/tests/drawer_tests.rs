@@ -1,11 +1,15 @@
 //! The second shell's drawer through the real controller.
 
+use super::key_release_tests::{key_path_with, letter, tap, type_text};
 use super::*;
+use crate::live::{ScrollDelta, ScrollPhase};
 use crate::shell_drawer::{Drawer, DrawerParts, DrawerView, drawer_options};
+use crate::window::{KeyPath, ime_text};
 use flare_render::metrics::grid_dims;
 use flare_settings::drawer::{drawer_height, set_drawer_height};
 use flare_term::fake::FakeState;
 use flare_term::session::SessionManager;
+use slint::winit_030::EventResult;
 
 fn one_tab() -> Fx {
     let f = fx_with(Opts {
@@ -678,4 +682,522 @@ fn another_tab_coming_to_the_front_lets_go_of_the_edge_and_keeps_nothing() {
     let_go(&w.f, at);
     assert_eq!(drawer_height(&w.f.prefs), 240);
     assert_eq!(w.f.h.comp.get_drawer_visible_h(), 240.0);
+}
+
+// ---- its input ----
+
+/// The key path the window builds, over both terminals.
+fn keys_of(w: &World) -> KeyPath {
+    let main = w.f.ctl.borrow().front_handle();
+    key_path_with(&w.f, main, Rc::clone(&w.view))
+}
+
+/// What a shell was sent, without the emulator's own answers to a starting shell's questions.
+fn sent(shell: &FakeState) -> String {
+    let mut s = String::from_utf8_lossy(&shell.written()).into_owned();
+    for reply in ["\x1b[1;1R", "\x1b[?1;2c"] {
+        s = s.replace(reply, "");
+    }
+    s
+}
+
+fn paste_key() -> KeyEvent {
+    letter("v", true, true, false)
+}
+
+fn copy_key() -> KeyEvent {
+    letter("c", true, true, false)
+}
+
+fn find_key() -> KeyEvent {
+    letter("f", true, true, false)
+}
+
+impl World {
+    fn keys_to_main(&self) {
+        self.f.ctl.borrow_mut().keys_to_main();
+        assert!(!self.view.keys.get());
+    }
+
+    /// The pointer over the drawer's grid, as `Fx::ptr` over the tab's.
+    fn ptr(&self, kind: i32, button: i32, at: (f32, f32)) {
+        self.f
+            .h
+            .comp
+            .invoke_drawer_pointer(kind, button, at.0, at.1, false, false, false);
+    }
+
+    fn drag_cols(&self, a: usize, b: usize) {
+        self.ptr(0, 0, cell_css(a, 0, false));
+        self.ptr(2, 0, cell_css(b, 0, false));
+        self.ptr(1, 0, cell_css(b, 0, false));
+    }
+
+    fn menu_labels(&self) -> Vec<String> {
+        let c = self.f.ctl.borrow();
+        let m = c.menu.as_ref().expect("a menu");
+        m.rows.iter().map(|(r, _)| r.label.clone()).collect()
+    }
+
+    fn pick(&self, label: &str) {
+        let i = self.menu_labels().iter().position(|l| l == label);
+        let i = i.unwrap_or_else(|| panic!("no row {label}"));
+        self.f
+            .ctl
+            .borrow_mut()
+            .menu_picked(i32::try_from(i).unwrap());
+    }
+
+    /// One round of the timer after `ms`.
+    fn later(&self, ms: u64) {
+        self.f.clock.set(self.f.clock.get() + ms);
+        self.f.ctl.borrow_mut().tick();
+        self.f.pump();
+    }
+}
+
+#[test]
+fn typed_keys_an_input_methods_text_and_a_paste_reach_only_the_terminal_with_the_keys() {
+    let w = world();
+    let shell = w.open();
+    let kp = keys_of(&w);
+    w.f.drain_writes();
+    let before = sent(&w.main);
+    w.f.clip.set_text("pasted");
+    let type_all = |to: &FakeState| {
+        type_text(&w.f, &kp, "ls");
+        assert!(matches!(
+            ime_text(&kp, "\u{3042}"),
+            EventResult::PreventDefault
+        ));
+        assert_eq!(w.f.key(paste_key()), KeyOutcome::Consumed);
+        w.f.pump_until("the paste", |_| sent(to).ends_with("pasted"));
+    };
+    type_all(&shell);
+    assert_eq!(sent(&shell), "ls\u{3042}pasted");
+    w.f.drain_writes();
+    assert_eq!(sent(&w.main), before, "nothing for the tab's own shell");
+
+    w.keys_to_main();
+    type_all(&w.main);
+    assert_eq!(sent(&w.main), format!("{before}ls\u{3042}pasted"));
+    assert_eq!(sent(&shell), "ls\u{3042}pasted", "nothing more");
+}
+
+#[test]
+fn with_no_second_shell_to_take_them_the_drawers_keys_go_nowhere() {
+    let w = world();
+    w.open();
+    let kp = keys_of(&w);
+    w.f.drain_writes();
+    let before = sent(&w.main);
+    // Between the shell's end and the next look at it.
+    *w.view.front.borrow_mut() = None;
+    type_text(&w.f, &kp, "rm");
+    assert!(matches!(ime_text(&kp, "x"), EventResult::Propagate));
+    w.f.drain_writes();
+    assert_eq!(sent(&w.main), before);
+}
+
+/// Shift+Enter, Ctrl+Backspace and a picture's paste; what `to` got, once it has `last`.
+fn special_keys(w: &World, to: &FakeState, last: &str) -> String {
+    let kp = keys_of(w);
+    let from = sent(to).len();
+    w.f.clip.set_image(true);
+    tap(&w.f, &kp, KeyEvent::new("Enter", "Enter").shift());
+    tap(&w.f, &kp, KeyEvent::new("Backspace", "Backspace").ctrl());
+    assert_eq!(w.f.key(paste_key()), KeyOutcome::Consumed);
+    w.f.pump_until("the picture's key", |_| sent(to)[from..].ends_with(last));
+    sent(to)[from..].to_string()
+}
+
+#[test]
+fn the_agents_own_keys_are_never_sent_to_the_second_shell() {
+    let shell_key = flare_agent::keys::image_paste_key(None);
+    let agent_key = flare_agent::keys::image_paste_key(Some(AgentKind::Claude));
+    let plain = {
+        let w = world();
+        special_keys(&w, &w.main, shell_key)
+    };
+    let w = world();
+    let shell = w.open();
+    w.f.claude_in("C:\\a");
+    assert_eq!(special_keys(&w, &shell, shell_key), plain);
+    w.keys_to_main();
+    let agents = special_keys(&w, &w.main, agent_key);
+    assert_ne!(agents, plain, "the tab's agent has its own");
+}
+
+#[test]
+fn a_paste_answered_after_the_keys_moved_lands_where_it_was_asked_for() {
+    let w = world();
+    let shell = w.open();
+    w.keys_to_main();
+    w.f.drain_writes();
+    let before = sent(&w.main);
+    w.f.clip.set_text("for main");
+    assert_eq!(w.f.key(paste_key()), KeyOutcome::Consumed);
+    // The answer waits in the queue until the pump.
+    w.f.ctl.borrow_mut().drawer_set_keys(true);
+    w.f.pump_until("the paste", |_| sent(&w.main).ends_with("for main"));
+    assert_eq!(sent(&shell), "");
+
+    w.f.clip.set_text("for the second");
+    assert_eq!(w.f.key(paste_key()), KeyOutcome::Consumed);
+    w.keys_to_main();
+    w.f.pump_until("the paste", |_| !sent(&shell).is_empty());
+    assert_eq!(sent(&shell), "for the second");
+    w.f.drain_writes();
+    assert_eq!(sent(&w.main), format!("{before}for main"));
+}
+
+#[test]
+fn what_types_for_the_agent_writes_to_the_tabs_own_shell_whatever_has_the_keys() {
+    let w = world();
+    let shell = w.open();
+    let main = w.f.ctl.borrow().front_handle().unwrap();
+    {
+        // Dictation, a quick item, session input and another machine all name the tab and get its handle here.
+        let c = w.f.ctl.borrow();
+        assert_eq!(c.dictation_front().as_deref(), Some(w.id.as_str()));
+        assert!(Arc::ptr_eq(&c.handle_of(&w.id).unwrap(), &main));
+        assert!(c.handle_of(&format!("{}+shell", w.id)).is_none());
+    }
+    assert!(w.view.keys.get(), "and none of them moves the keyboard");
+
+    // Attach: the next key is meant for the agent.
+    w.f.ctl
+        .borrow_mut()
+        .attached(&w.id, &[PathBuf::from("C:\\pick.txt")]);
+    until_written(&w.main, |b| String::from_utf8_lossy(b).contains("pick.txt"));
+    assert!(!w.view.keys.get());
+
+    // Text handed to the agent.
+    w.f.claude_in("C:\\a");
+    w.f.ctl.borrow_mut().drawer_set_keys(true);
+    w.f.ctl.borrow_mut().ask_about_grid(&w.id, "the words");
+    until_written(&w.main, |b| {
+        String::from_utf8_lossy(b).contains("the words")
+    });
+    assert!(!w.view.keys.get());
+    assert_eq!(sent(&shell), "");
+}
+
+#[test]
+fn a_dropped_file_goes_to_the_terminal_under_the_pointer_and_gives_it_the_keys() {
+    let w = world();
+    let shell = w.open();
+    w.f.h.advance(0);
+    let c = &w.f.h.comp;
+    let over = |top: f32| (c.get_drawer_left() + 60.0, top + 20.0);
+    w.f.drain_writes();
+    let before = sent(&w.main);
+    w.keys_to_main();
+    let drop_at = |file: &str, at: (f32, f32)| {
+        w.f.ctl
+            .borrow_mut()
+            .on_dropped_path(PathBuf::from(file), at);
+        w.later(1000);
+    };
+    drop_at("C:\\My Dir\\two.txt", over(c.get_drawer_top()));
+    until_written(&shell, |b| String::from_utf8_lossy(b).contains("two.txt"));
+    assert!(w.view.keys.get());
+    assert!(!sent(&shell).contains(['\r', '\n']));
+    w.f.drain_writes();
+    assert_eq!(sent(&w.main), before);
+
+    let second = sent(&shell);
+    drop_at("C:\\My Dir\\one.txt", over(c.get_grid_top()));
+    until_written(&w.main, |b| String::from_utf8_lossy(b).contains("one.txt"));
+    assert!(!w.view.keys.get());
+    assert_eq!(sent(&shell), second);
+}
+
+#[test]
+fn the_agent_guard_acts_only_in_the_tabs_own_terminal() {
+    let w = world();
+    w.open();
+    w.f.claude_in("C:\\a");
+    for (key, code) in [("c", "KeyC"), ("d", "KeyD")] {
+        w.f.ctl.borrow_mut().drawer_set_keys(true);
+        assert_eq!(w.f.key(ctrl(key, code)), KeyOutcome::Pty, "{key}");
+        w.keys_to_main();
+        assert_eq!(w.f.key(ctrl(key, code)), KeyOutcome::Consumed, "{key}");
+    }
+}
+
+#[test]
+fn a_full_screen_program_is_asked_about_in_the_terminal_with_the_keys() {
+    let w = world();
+    w.open();
+    let main = w.f.ctl.borrow().front_handle().unwrap();
+    feed(&main, "\x1b[?1049h");
+    assert!(!w.f.ctl.borrow().key_context().full_screen);
+    feed(&w.shown().unwrap(), "\x1b[?1049h");
+    feed(&main, "\x1b[?1049l");
+    assert!(w.f.ctl.borrow().key_context().full_screen);
+    w.keys_to_main();
+    assert!(!w.f.ctl.borrow().key_context().full_screen);
+}
+
+#[test]
+fn a_click_gives_the_keys_to_the_terminal_it_lands_in() {
+    let w = world();
+    w.open();
+    w.f.h.advance(0);
+    let c = &w.f.h.comp;
+    let left = c.get_grid_left() + 60.0;
+    w.f.h.click(left, c.get_grid_top() + 60.0);
+    assert!(!w.view.keys.get());
+    assert!(c.get_drawer_shown() && !c.get_drawer_keys());
+    w.f.h.click(left, c.get_drawer_top() + 40.0);
+    assert!(w.view.keys.get() && c.get_drawer_keys());
+}
+
+#[test]
+fn another_tab_and_back_keeps_which_terminal_had_the_keys() {
+    let w = world();
+    let shell = w.open();
+    let to = |w: &World, id: &str| {
+        let mut c = w.f.ctl.borrow_mut();
+        c.model.pick(id);
+        c.refresh();
+    };
+    let b = w.f.ctl.borrow_mut().open_folder("C:\\b");
+    assert!(!w.view.keys.get(), "the other tab has no second shell");
+    to(&w, &w.id);
+    assert!(w.view.keys.get());
+    type_text(&w.f, &keys_of(&w), "a");
+    until_written(&shell, |b| b.ends_with(b"a"));
+    w.f.ptr(0, 0, cell_css(1, 0, false));
+    to(&w, &b);
+    to(&w, &w.id);
+    assert!(!w.view.keys.get());
+}
+
+#[test]
+fn the_wheel_scrolls_the_terminal_under_the_pointer() {
+    let w = world();
+    w.open();
+    w.f.h.advance(0);
+    let kp = keys_of(&w);
+    let (main, second) = (w.f.ctl.borrow().front_handle().unwrap(), w.shown().unwrap());
+    feed_history(&main);
+    feed_history(&second);
+    let c = &w.f.h.comp;
+    let tops = || (view_top(&main), view_top(&second));
+    let turn = |y: f32| {
+        let at = (f64::from(c.get_drawer_left() + 60.0), f64::from(y));
+        kp.wheel(
+            ScrollDelta::Lines(1.0),
+            ScrollPhase::Wheel,
+            at,
+            false,
+            false,
+        )
+    };
+    let start = tops();
+    // The second shell has the keys: the wheel does not ask.
+    assert!(matches!(
+        turn(c.get_grid_top() + 60.0),
+        EventResult::PreventDefault
+    ));
+    let one = tops();
+    assert!(one.0 < start.0);
+    assert_eq!(one.1, start.1);
+    turn(c.get_drawer_top() + 40.0);
+    let two = tops();
+    assert_eq!(two.0, one.0);
+    assert!(two.1 < one.1);
+    // A menu over them has the wheel.
+    c.set_menu_open(true);
+    assert!(matches!(
+        turn(c.get_drawer_top() + 40.0),
+        EventResult::Propagate
+    ));
+    assert_eq!(tops(), two);
+}
+
+#[test]
+fn a_selection_is_made_and_copied_in_each() {
+    let w = world();
+    let shell = w.open();
+    let main = w.f.ctl.borrow().front_handle().unwrap();
+    feed(&main, "first");
+    let second = w.shown().unwrap();
+    feed(&second, "other");
+    w.drag_cols(0, 5);
+    assert!(second.with_emu_quiet(|e| e.has_selection()));
+    assert!(!main.with_emu_quiet(|e| e.has_selection()));
+    assert_eq!(w.f.key(copy_key()), KeyOutcome::Consumed);
+    w.f.pump_until("the copy", |f| f.clip_text().as_deref() == Some("other"));
+    w.f.pump_until("the badge", |f| f.h.comp.get_copied_phase() == 1);
+    // Held down, it is not the interrupt.
+    assert_eq!(w.f.key(copy_key().held()), KeyOutcome::Consumed);
+    w.f.drag_cols(0, 0, 5);
+    assert_eq!(w.f.key(copy_key()), KeyOutcome::Consumed);
+    w.f.pump_until("the copy", |f| f.clip_text().as_deref() == Some("first"));
+    assert_eq!(sent(&shell), "");
+}
+
+#[test]
+fn one_find_bar_stands_over_the_terminal_it_searches() {
+    let w = world();
+    w.open();
+    w.f.h.advance(0);
+    let c = &w.f.h.comp;
+    feed(&w.shown().unwrap(), "needle");
+    assert_eq!(w.f.key(find_key()), KeyOutcome::Consumed);
+    w.f.h.advance(0);
+    assert!(c.get_find_open() && c.get_find_in_drawer());
+    assert!(c.get_find_bar_y() > c.get_drawer_top());
+    c.invoke_find_edited("needle".into());
+    w.f.pump_until("the match", |_| {
+        w.later(20);
+        c.get_find_readout() == "1 of 1"
+    });
+    // In the tab's own terminal: the other's closes.
+    w.f.ptr(0, 0, cell_css(1, 1, false));
+    w.f.ptr(1, 0, cell_css(1, 1, false));
+    assert_eq!(w.f.key(find_key()), KeyOutcome::Consumed);
+    w.f.h.advance(0);
+    assert!(c.get_find_open() && !c.get_find_in_drawer());
+    assert!(c.get_find_bar_y() < c.get_drawer_top());
+    assert_eq!(c.get_find_query(), "", "a new search");
+    // And back; then the drawer goes, and its bar with it.
+    w.ptr(0, 0, cell_css(1, 1, false));
+    w.ptr(1, 0, cell_css(1, 1, false));
+    assert_eq!(w.f.key(find_key()), KeyOutcome::Consumed);
+    assert!(c.get_find_open() && c.get_find_in_drawer());
+    press(&w.f);
+    assert!(!c.get_find_open());
+}
+
+#[test]
+fn a_file_link_in_it_opens_in_this_tabs_panel() {
+    let w = world();
+    w.open();
+    let file = w.f.dir.path().join("a.txt");
+    std::fs::write(&file, "x").unwrap(); // sync-ok: test code only, never the app
+    let h = w.shown().unwrap();
+    feed(&h, &format!("\u{27E6}{}\u{27E7}", file.to_string_lossy()));
+    let marks = || {
+        let inputs = w.view.inputs.borrow().clone().expect("its marks");
+        inputs.borrow_mut().decor(&h);
+    };
+    for _ in 0..8 {
+        marks();
+        w.later(60);
+        std::thread::sleep(Duration::from_millis(30)); // sync-ok: test code only
+    }
+    marks();
+    w.ptr(0, 0, cell_css(1, 0, false));
+    w.ptr(1, 0, cell_css(1, 0, false));
+    w.f.pump_until("the panel", |f| f.h.comp.get_panel_title() == "a.txt");
+    assert_eq!(w.f.ctl.borrow().front_id().as_ref(), Some(&w.id));
+}
+
+#[test]
+fn a_program_in_it_copies_only_while_it_has_the_keys_in_front() {
+    let w = world();
+    let shell = w.open();
+    // "second" and "no".
+    shell.feed(b"\x1b]52;c;c2Vjb25k\x07");
+    w.f.pump_until("the copy", |f| f.clip_text().as_deref() == Some("second"));
+    let refused = |folder: &str| {
+        shell.feed(format!("\x1b]52;c;bm8=\x07\x1b]9;9;{folder}\x07").as_bytes());
+        w.f.pump_until("what it said", |_| {
+            w.read(|d| d.cwd == folder) == Some(true)
+        });
+        std::thread::sleep(Duration::from_millis(50)); // sync-ok: test code gives a wrong copy time to show
+        w.f.pump();
+        assert_eq!(w.f.clip_text().as_deref(), Some("second"), "{folder}");
+    };
+    w.keys_to_main();
+    refused("C:\\open");
+    w.f.ctl.borrow_mut().drawer_set_keys(true);
+    w.f.ctl.borrow_mut().open_folder("C:\\b");
+    refused("C:\\behind");
+}
+
+#[test]
+fn its_menu_has_the_plain_rows_and_the_tabs_menu_ends_with_the_row_that_opens_it() {
+    let w = world();
+    let f = &w.f;
+    let key = f.ctl.borrow().key_label_of(ChordId::Drawer);
+    let last = |w: &World| {
+        let c = w.f.ctl.borrow();
+        let (row, _) = c.menu.as_ref().unwrap().rows.last().unwrap();
+        (row.label.clone(), row.hint.clone())
+    };
+    let right = |at: &dyn Fn(i32, i32, (f32, f32))| {
+        at(0, 2, cell_css(2, 1, false));
+        at(1, 2, cell_css(2, 1, false));
+    };
+    let on_main = |k: i32, b: i32, at: (f32, f32)| f.ptr(k, b, at);
+    let on_second = |k: i32, b: i32, at: (f32, f32)| w.ptr(k, b, at);
+
+    right(&on_main);
+    assert_eq!(last(&w), (OPEN_SECOND_SHELL.to_string(), key.to_string()));
+    w.pick(OPEN_SECOND_SHELL);
+    assert!(w.shown().is_some() && w.view.keys.get());
+    f.pump_until("the second shell", |_| !w.sp.made().is_empty());
+
+    // An agent in the tab adds nothing to the second shell's menu.
+    f.claude_in("C:\\a");
+    right(&on_second);
+    assert_eq!(
+        w.menu_labels(),
+        ["Paste", "Find in scrollback", HIDE_SECOND_SHELL]
+    );
+    assert_eq!(last(&w), (HIDE_SECOND_SHELL.to_string(), key.to_string()));
+    // Closing it goes back to the terminal used last.
+    assert_eq!(
+        f.key(KeyEvent::new("Escape", "Escape")),
+        KeyOutcome::Consumed
+    );
+    assert!(!f.h.comp.get_menu_open() && w.view.keys.get());
+
+    right(&on_second);
+    w.pick("Find in scrollback");
+    assert!(f.h.comp.get_find_open() && f.h.comp.get_find_in_drawer());
+
+    right(&on_main);
+    assert!(!w.view.keys.get());
+    assert!(w.menu_labels().iter().any(|l| l == ATTACH_FILES));
+    assert_eq!(last(&w).0, HIDE_SECOND_SHELL);
+    w.pick(HIDE_SECOND_SHELL);
+    assert!(w.shown().is_none());
+
+    press(f);
+    right(&on_second);
+    w.pick(HIDE_SECOND_SHELL);
+    assert!(w.shown().is_none() && !w.view.keys.get());
+}
+
+#[test]
+fn its_menu_pastes_there_and_goes_with_the_drawer() {
+    let w = world();
+    let shell = w.open();
+    w.f.clip.set_text("words");
+    w.ptr(0, 2, cell_css(2, 1, false));
+    w.ptr(1, 2, cell_css(2, 1, false));
+    w.pick("Paste");
+    w.f.pump_until("the paste", |_| sent(&shell) == "words");
+    w.ptr(0, 2, cell_css(2, 1, false));
+    w.ptr(1, 2, cell_css(2, 1, false));
+    assert!(w.f.h.comp.get_menu_open());
+    shell.exit(0);
+    w.f.pump_until("the drawer to go", |_| w.shown().is_none());
+    assert!(!w.f.h.comp.get_menu_open());
+}
+
+#[test]
+fn without_the_windows_part_the_menu_offers_no_second_shell() {
+    let (f, _h, _main) = live(Opts::default());
+    f.ptr(0, 2, cell_css(2, 1, false));
+    f.ptr(1, 2, cell_css(2, 1, false));
+    let c = f.ctl.borrow();
+    let rows = &c.menu.as_ref().expect("the menu").rows;
+    assert!(rows.iter().all(|(r, _)| r.label != OPEN_SECOND_SHELL));
 }
