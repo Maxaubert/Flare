@@ -251,9 +251,10 @@ impl LimitWaits {
         due
     }
 
-    /// A usage reading of the account in use that came at `at`. True when it shows that a limit a tab waited for is
-    /// over.
-    pub fn reading(&mut self, r: &Report, at: i64) -> bool {
+    /// A usage reading of the account in use that came at `at`. `room`: it proves room in both limits
+    /// ([`crate::usage_api::shows_room`]); a limit missing from `r` can also be one that could not be read. True when it
+    /// shows that a limit a tab waited for is over.
+    pub fn reading(&mut self, r: &Report, room: bool, at: i64) -> bool {
         let mut over = false;
         for (tab, w) in &mut self.waits {
             let spent: Vec<Limit> = [r.five_hour, r.weekly, r.fable.filter(|_| w.fable)]
@@ -273,7 +274,7 @@ impl LimitWaits {
                 }
                 (State::Ready { .. }, Some(reset)) => w.state = State::Waiting { reset },
                 // A limit still at 100% whose reset is behind is an old number: no proof.
-                (State::Waiting { reset }, None) if at >= reset && spent.is_empty() => {
+                (State::Waiting { reset }, None) if room && at >= reset && spent.is_empty() => {
                     w.state = State::Ready {
                         proof: at,
                         from: reset + AFTER_RESET_S,
@@ -647,7 +648,7 @@ mod tests {
     /// The same, its reset time known.
     fn waiting(s: &Stop) -> LimitWaits {
         let mut w = stopped(s);
-        assert!(!w.reading(&five(100.0, RESET), T0 + 5));
+        assert!(!w.reading(&five(100.0, RESET), false, T0 + 5));
         assert_eq!(w.view("a", T0 + 5), Some(View::At(RESET + AFTER_RESET_S)));
         w
     }
@@ -655,7 +656,7 @@ mod tests {
     /// The same, its reset passed and proved: due from [`RESET`] + [`AFTER_RESET_S`].
     fn ready(s: &Stop) -> LimitWaits {
         let mut w = waiting(s);
-        assert!(w.reading(&five(2.0, RESET + 18_000), RESET + 5));
+        assert!(w.reading(&five(2.0, RESET + 18_000), true, RESET + 5));
         w
     }
 
@@ -668,14 +669,14 @@ mod tests {
         let s = stop();
         let mut w = stopped(&s);
         assert_eq!(w.view("a", T0), Some(View::NoReset));
-        assert!(!w.reading(&five(99.0, RESET), T0 + 5));
-        assert!(!w.reading(&Report::default(), T0 + 125));
+        assert!(!w.reading(&five(99.0, RESET), true, T0 + 5));
+        assert!(!w.reading(&Report::default(), true, T0 + 125));
         assert!(!step(&mut w, &s, T0 + RESET_UNKNOWN_S - 1));
         assert!(w.active());
         assert!(!step(&mut w, &s, T0 + RESET_UNKNOWN_S));
         assert!(!w.active(), "given up");
         // A limit that is spent later is not this stop's.
-        w.reading(&five(100.0, RESET), T0 + RESET_UNKNOWN_S + 5);
+        w.reading(&five(100.0, RESET), false, T0 + RESET_UNKNOWN_S + 5);
         assert!(!step(&mut w, &s, T0 + RESET_UNKNOWN_S + 10));
         assert!(!w.active());
     }
@@ -688,7 +689,7 @@ mod tests {
             weekly: lim(100.0, RESET + 9_000),
             fable: None,
         };
-        w.reading(&r, T0 + 5);
+        w.reading(&r, false, T0 + 5);
         assert_eq!(
             w.view("a", T0 + 5),
             Some(View::At(RESET + 9_000 + AFTER_RESET_S))
@@ -698,8 +699,8 @@ mod tests {
     #[test]
     fn a_reading_from_before_the_stop_is_not_used() {
         let mut w = stopped(&stop());
-        w.reading(&five(100.0, RESET), T0);
-        w.reading(&five(100.0, RESET), T0 - 30);
+        w.reading(&five(100.0, RESET), false, T0);
+        w.reading(&five(100.0, RESET), false, T0 - 30);
         assert_eq!(w.view("a", T0 + 5), Some(View::NoReset));
     }
 
@@ -708,10 +709,16 @@ mod tests {
         let s = stop();
         let mut w = waiting(&s);
         assert!(!step(&mut w, &s, RESET + 600), "the time alone is no proof");
-        assert!(!w.reading(&five(2.0, RESET), RESET - 1), "before the reset");
-        assert!(!w.reading(&five(100.0, RESET), RESET + 1), "an old number");
+        assert!(
+            !w.reading(&five(2.0, RESET), true, RESET - 1),
+            "before the reset"
+        );
+        assert!(
+            !w.reading(&five(100.0, RESET), false, RESET + 1),
+            "an old number"
+        );
         assert!(!step(&mut w, &s, RESET + 600));
-        assert!(w.reading(&five(2.0, RESET + 18_000), RESET + 5));
+        assert!(w.reading(&five(2.0, RESET + 18_000), true, RESET + 5));
         assert!(
             !step(&mut w, &s, RESET + AFTER_RESET_S - 1),
             "a minute after"
@@ -724,15 +731,25 @@ mod tests {
     fn a_window_that_has_not_started_again_is_room() {
         let s = stop();
         let mut w = waiting(&s);
-        assert!(w.reading(&Report::default(), RESET + 5));
+        assert!(w.reading(&Report::default(), true, RESET + 5));
         assert!(step(&mut w, &s, RESET + AFTER_RESET_S));
+    }
+
+    /// A limit that is there but could not be read is missing from the report too: no proof.
+    #[test]
+    fn a_reading_that_proves_no_room_keeps_the_tab_waiting() {
+        let s = stop();
+        let mut w = waiting(&s);
+        assert!(!w.reading(&Report::default(), false, RESET + 5));
+        assert!(!step(&mut w, &s, RESET + 600));
+        assert!(w.active() && w.wants_reading(RESET + 600));
     }
 
     #[test]
     fn a_later_reset_moves_the_wait() {
         let s = stop();
         let mut w = waiting(&s);
-        assert!(!w.reading(&five(100.0, RESET + 7_200), RESET + 5));
+        assert!(!w.reading(&five(100.0, RESET + 7_200), false, RESET + 5));
         assert_eq!(
             w.view("a", RESET + 5),
             Some(View::At(RESET + 7_200 + AFTER_RESET_S))
@@ -740,7 +757,7 @@ mod tests {
         assert!(!step(&mut w, &s, RESET + 600));
         // Also when the room is gone again before the line went in.
         let mut w = ready(&s);
-        w.reading(&five(100.0, RESET + 18_000), RESET + 30);
+        w.reading(&five(100.0, RESET + 18_000), false, RESET + 30);
         assert!(!step(&mut w, &s, RESET + 600));
         assert!(w.active());
     }
@@ -804,7 +821,7 @@ mod tests {
         };
         step(&mut w, &answered, T0 + 60);
         assert!(w.active());
-        assert!(w.reading(&five(2.0, RESET + 18_000), RESET + 5));
+        assert!(w.reading(&five(2.0, RESET + 18_000), true, RESET + 5));
         assert!(step(&mut w, &answered, RESET + 60));
         // The next one is typed at the box.
         let typed = Stop {
@@ -875,8 +892,8 @@ mod tests {
         assert!(w.step(false, std::slice::from_ref(&s), T0).is_empty());
         step(&mut w, &s, T0 + 10);
         assert!(w.on() && !w.active());
-        w.reading(&five(100.0, RESET), T0 + 15);
-        w.reading(&five(2.0, RESET + 18_000), RESET + 5);
+        w.reading(&five(100.0, RESET), false, T0 + 15);
+        w.reading(&five(2.0, RESET + 18_000), true, RESET + 5);
         assert!(!step(&mut w, &s, RESET + 600));
         // Off drops a wait, and on again does not bring it back.
         let mut w = ready(&s);
@@ -927,15 +944,15 @@ mod tests {
             ..five(40.0, T0 + 9_000)
         };
         let mut w = stopped(&stop());
-        w.reading(&r, T0 + 5);
+        w.reading(&r, true, T0 + 5);
         assert_eq!(w.view("a", T0 + 5), Some(View::NoReset));
         let mut w = stopped(&Stop {
             fable: true,
             ..stop()
         });
-        w.reading(&r, T0 + 5);
+        w.reading(&r, true, T0 + 5);
         assert_eq!(w.view("a", T0 + 5), Some(View::At(RESET + AFTER_RESET_S)));
-        assert!(!w.reading(&r, RESET + 5), "still at 100%");
+        assert!(!w.reading(&r, true, RESET + 5), "still at 100%");
     }
 
     /// Rule 1666's clock: one that steps back never holds a wait for longer than its own time.

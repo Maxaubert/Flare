@@ -75,6 +75,7 @@ fn usage(f: &Fx, at: i64, used: f32, resets_at: i64) {
                     }),
                     fable: None,
                 },
+                room: used < 100.0,
                 ..Default::default()
             }),
             retry_unix: at + 120,

@@ -993,7 +993,7 @@ impl AppCtl {
                         weekly: p(r.report.weekly),
                     });
                 }
-                self.auto_msg_reading(&r.report, a.at_unix);
+                self.auto_msg_reading(&r.report, r.room, a.at_unix);
                 self.default_account_seen(AgentKind::Claude);
                 self.quick_saw(AgentKind::Claude);
                 self.usage.account(r.report, a.at_unix);

@@ -239,9 +239,9 @@ impl AppCtl {
         self.auto_show();
     }
 
-    /// A usage reading of the account in use came at `at`.
-    pub(super) fn auto_msg_reading(&mut self, r: &Report, at: i64) {
-        if self.auto_msg.limits.reading(r, at)
+    /// A usage reading of the account in use came at `at`. `room`: it proves room in both limits.
+    pub(super) fn auto_msg_reading(&mut self, r: &Report, room: bool, at: i64) {
+        if self.auto_msg.limits.reading(r, room, at)
             && let Some(hub) = &self.accounts
         {
             // The stop is over: it never switches the account later.
