@@ -244,6 +244,9 @@ pub enum Effect {
     AllAtLimit,
     /// The use of accounts not in use was read, or could not be: only the quick view is drawn again.
     Limits,
+    /// The same, and one of them came into use while it was asked: the quick view's own source takes over what the
+    /// answer says ([`AccountsHub::limits_known`]).
+    LimitsInUse(&'static str),
     Nothing,
 }
 
@@ -952,9 +955,15 @@ impl AccountsHub {
         }
         self.limits.pacers.insert(key, pacer);
         self.limits_prune(ai);
+        Some(self.limits_known(ai))
+    }
+
+    /// What is known of the account in use of `ai` from the time it was not.
+    pub fn limits_known(&self, ai: &str) -> Moved {
+        let (now, wall) = ((self.pace_clock)(), (self.clock)());
         let l = &self.limits;
-        let key = (ai.to_string(), to);
-        Some(Moved {
+        let key = (ai.to_string(), self.store.active_id(ai).to_string());
+        Moved {
             held: l
                 .pacers
                 .get(&key)
@@ -965,7 +974,12 @@ impl AccountsHub {
                 .get(&key)
                 .filter(|(_, retry)| *retry > wall)
                 .map(|(why, retry)| (why.failure, *retry)),
-        })
+        }
+    }
+
+    /// The quick view's own source asks this account now.
+    fn source_asks(&self, a: &UseAnswer) -> bool {
+        a.id == self.store.active_id(a.ai) && self.limits.in_use.get(a.ai) == Some(&a.id)
     }
 
     /// The store was read: with a default account in use, the usage source asked that one from the start.
@@ -2088,15 +2102,26 @@ impl AccountsHub {
             }
             AccountsMsg::Usages(got) => {
                 self.auto.reading = false;
+                let mut in_use = false;
                 for a in got {
+                    in_use |= self.source_asks(&a);
                     self.limits_answer(a);
                 }
-                Effect::Limits
+                if in_use {
+                    Effect::LimitsInUse(CLAUDE)
+                } else {
+                    Effect::Limits
+                }
             }
             AccountsMsg::Limits(a) => {
                 self.limits.asking = None;
+                let (ai, in_use) = (a.ai, self.source_asks(&a));
                 self.limits_answer(a);
-                Effect::Limits
+                if in_use {
+                    Effect::LimitsInUse(ai)
+                } else {
+                    Effect::Limits
+                }
             }
             AccountsMsg::Loaded(a, agy) => {
                 self.agy_here = agy;
@@ -3939,6 +3964,27 @@ mod tests {
         assert!(h.limits_moved(CLAUDE, none(), None).is_some());
         h.limits_seen(CLAUDE, used(), T);
         assert_eq!(kept_at(&h, DEFAULT_ID), Some(T));
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// Rule 1410: an account that came into use while it was asked gives its source the pace that answer ends with.
+    #[test]
+    fn an_answer_under_way_at_a_switch_goes_to_the_source() {
+        let (mut h, io, seen, _) = timed_hub(false);
+        fail(&io, WORK, Failure::Busy);
+        h.limits_opened(CLAUDE);
+        h.limits_step(CLAUDE, true);
+        assert_eq!(h.limits.asking, Some(claude_key(WORK)));
+        h.switch(CLAUDE, WORK);
+        let moved = h
+            .limits_moved(CLAUDE, Pacer::default().held(0), None)
+            .expect("another account");
+        assert!(moved.failed.is_none(), "not known yet");
+        assert!(settle(&mut h, &seen).contains(&Effect::LimitsInUse(CLAUDE)));
+        let known = h.limits_known(CLAUDE);
+        assert_eq!(known.failed, Some((Failure::Busy, T + 600)));
+        let source = Pacer::from_held(known.held, 0, EVERY_S);
+        assert!(!source.due(599, None) && source.due(600, None));
         crate::accounts::set_active_dir(CLAUDE, None);
     }
 

@@ -919,6 +919,28 @@ fn a_switch_puts_no_old_reading_on_the_card() {
     assert!(all[1].in_use && all[1].at.is_some_and(|at| at <= now - 3_600));
 }
 
+/// Rule 1410: an account picked while the popover's read of it is under way shows that answer when it comes, with no
+/// second call.
+#[test]
+fn an_answer_under_way_at_a_switch_shows_on_the_card() {
+    let f = live_side();
+    let io = with_limits(&f);
+    let hub = f.ctl.borrow().accounts_hub().unwrap();
+    // Without the live switch a pick is in use at once, before the answer is heard.
+    hub.borrow_mut().set_live(false);
+    f.ctl.borrow_mut().quick_clicked();
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    assert_eq!(hub.borrow().store().active_id("claude"), "3fa9c2d1");
+    assert_eq!(f.ctl.borrow().usage.limits_at(), None);
+    f.pump_until("the answer on the card", |f| {
+        let week = f.ctl.borrow().usage.weekly(unix_now());
+        week.map(|l| l.used) == Some(56.0)
+    });
+    let asked = |c: &&String| c.as_str() == "usage claude 3fa9c2d1";
+    assert_eq!(io.calls().iter().filter(asked).count(), 1);
+    crate::accounts::set_active_dir("claude", None);
+}
+
 // ---- every account's limits over the popover's list ----
 
 /// The block's lines: whether a head, its name, its value and whether it is dim.

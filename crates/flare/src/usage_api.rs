@@ -890,6 +890,22 @@ impl<R: Reading> ApiPoller<R> {
         }
     }
 
+    /// Another source's try of the account in use, under way when the account came into use, has ended: its pace `h`
+    /// holds here too (rule 1410). False, and nothing changes, when this source has tried since.
+    pub fn take_held(&self, h: Held) -> bool {
+        let now = self.now();
+        let mut p = lock(&self.pacer);
+        // Two tries are at least the floor apart; the two clocks' whole seconds may differ by one.
+        let since = p
+            .held(now)
+            .asked_ago
+            .is_some_and(|own| h.asked_ago.is_none_or(|ago| own + FLOOR_S / 2 < ago));
+        if !since {
+            *p = Pacer::from_held(h, now, p.every);
+        }
+        !since
+    }
+
     /// The popover opened on an old reading: try now if the floor and any backoff allow.
     pub fn poke(&mut self) {
         if !self.running {
@@ -1466,6 +1482,27 @@ mod tests {
         assert!(api.held().asked_ago.is_some() && api.held().wait == Wait::Busy);
         api.fresh_account_held(None);
         assert_eq!((api.held().asked_ago, api.held().next_in), (None, 0));
+    }
+
+    /// Rule 1410: the pace of a try that ended after the switch holds for the source, unless it tried since.
+    #[test]
+    fn a_pace_that_comes_late_holds_unless_the_source_tried_since() {
+        let (mut api, _, _) = counting(false);
+        let mut p = Pacer::default();
+        p.claim(100, None);
+        api.fresh_account_held(Some(p.held(101)));
+        assert!(api.held().wait == Wait::Normal);
+        let account = api.account();
+        p.tried(102, Err(Failure::Busy));
+        assert!(api.take_held(p.held(102)));
+        let h = api.held();
+        assert!(h.wait == Wait::Busy && h.next_in > BUSY_S - 5);
+        assert_eq!(api.account(), account, "the same account goes on");
+        let mut old = Pacer::default();
+        old.claim(0, None);
+        old.tried(0, Ok(()));
+        assert!(!api.take_held(old.held(90)));
+        assert!(api.held().wait == Wait::Busy);
     }
 
     fn counting(threads: bool) -> (ApiPoller, Arc<AtomicUsize>, Arc<AtomicUsize>) {
