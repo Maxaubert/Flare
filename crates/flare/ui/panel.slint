@@ -307,9 +307,10 @@ component TextView inherits Rectangle {
         content-width: root.wrapped ? max(root.width, root.gutter-w + root.wrapped-cols * root.char-w + Px.snap(16px)) : max(root.width, root.gutter-w + (root.max-cols + 2) * root.char-w);
         content-height: max(root.content-h, root.view-h);
         for k in root.count: Rectangle {
-            // An element keeps its row while the view scrolls (only the one that left the view takes a new row), so
-            // the coloured pieces of the other rows are not made again.
-            property <int> n: root.first + mod(k + root.count - mod(root.first, root.count), root.count);
+            // In a coloured file an element keeps its row while the view scrolls (only the one that left the view takes a
+            // new row), so the coloured pieces of the other rows are not made again. The elements are then not in the
+            // order of the lines, which a screen reader that walks them hears; a plain file keeps the order.
+            property <int> n: root.code.length == 0 ? root.first + k : root.first + mod(k + root.count - mod(root.first, root.count), root.count);
             property <[CodeRun]> runs: root.code[self.n];
             // The row's share of the selection, and whether a line ends on it (its break is drawn as half a column).
             property <bool> in-sel: root.sel-on && self.n >= root.sel-a-row && self.n <= root.sel-b-row;
