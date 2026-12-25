@@ -180,7 +180,10 @@ fn push_chip(app: &AppWindow, v: &DictView) {
     app.set_dict_label(v.a11y.as_str().into());
     app.set_dict_live_text(v.live_text.as_str().into());
     let note = chip_note(v);
-    if note.is_empty() {
+    // A short held notice (no close button) is over in a moment, and a message with "Try again" stays for minutes: the
+    // notice shows over it, then the message comes back.
+    let notice = v.retry && !v.held_note.is_empty() && !v.held_close;
+    if note.is_empty() || notice {
         app.set_dict_note(v.held_note.as_str().into());
         app.set_dict_note_closable(v.held_close);
         app.set_dict_note_action("".into());
@@ -4084,7 +4087,8 @@ mod tests {
     }
 
     /// A failed recording's message comes with "Try again" and a close button, over a held toast too. Every other
-    /// message has neither, and the held toast has its close button alone.
+    /// message has neither, and the held toast has its close button alone. A short held notice shows over the failed
+    /// recording's message for its moment.
     #[test]
     fn a_failed_recordings_message_reaches_the_window_with_its_buttons() {
         let h = crate::ui_harness::Harness::new(1.0, 1000, 640, || {
@@ -4104,15 +4108,21 @@ mod tests {
             held_close: true,
             ..DictView::default()
         };
-        push_chip(&h.comp, &v);
-        assert_eq!(
-            toast(),
-            (
-                "The speech engine stopped. Try again.".into(),
-                "Try again".into(),
-                true
-            )
+        let failed = (
+            "The speech engine stopped. Try again.".to_string(),
+            "Try again".to_string(),
+            true,
         );
+        push_chip(&h.comp, &v);
+        assert_eq!(toast(), failed);
+        v.held_note = "Sent to Web".into();
+        v.held_close = false;
+        push_chip(&h.comp, &v);
+        assert_eq!(toast(), ("Sent to Web".into(), String::new(), false));
+        v.held_note = flare_dictation::held::toast::HELD.into();
+        v.held_close = true;
+        push_chip(&h.comp, &v);
+        assert_eq!(toast(), failed);
         v.message = None;
         v.retry = false;
         push_chip(&h.comp, &v);
