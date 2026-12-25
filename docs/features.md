@@ -4455,11 +4455,13 @@ Rules 1891 to 1899. Ctrl+Shift+J (Cmd+Shift+J on a Mac) opens a plain shell unde
   not: after a restart it is closed.
 - **Which one gets the keys.** Click a terminal. It has the solid caret, and an accent line shows on the drawer's top
   edge while the second shell has the keys. Typed keys, a paste and input method text go there and nowhere else. If the
-  window gets too low to show the second shell while it has the keys, nothing is typed anywhere: make the window taller,
-  hide the shell or click the tab's own terminal.
+  window gets too low to show the second shell while it has the keys, nothing is typed anywhere and Ctrl+F does nothing:
+  make the window taller, hide the shell or click the tab's own terminal. In a window that is already too low, the key
+  opens no second shell and the keys stay where they are.
 - **The agent stays in the tab's own terminal.** Dictation, attached files, text for the agent and typing from another
-  machine always go there. Dictated words, attached files and text for the agent also give it the keys, so the next
-  Enter is the agent's. The tab's mark, name and notifications come from there too.
+  machine always go there. Words you dictate at the cursor, attached files and text for the agent also give it the keys,
+  so the next Enter is the agent's. Dictation that presses Enter itself, and words that waited for a question, leave the
+  keys where you type. The tab's mark, name and notifications come from there too.
 - **Pointer, find, zoom.** The wheel scrolls the terminal under the pointer, and a dropped file goes there. One find bar
   serves both. The zoom is shared.
 - **Limits.** One extra shell a tab, on local tabs only. No hover pictures for links in it. An agent you start in it

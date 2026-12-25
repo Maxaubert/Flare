@@ -3562,9 +3562,8 @@ below (AccessKit's Slint tree) answers, so a field keeps its own focus. The elem
 cursor (zero length) on its value, the cursor's line, and `AXBoundsForRange` (`accessibilityFrameForRange:`) is the
 cell `place_ime` gives the IME, in Cocoa screen space through the view and its window (every display and backing
 scale); its frame is the grid. While the tab's second shell has the keyboard, the element shows that shell; when that
-shell is out of sight the element has no focus for a tool that asks, but nothing is posted then (rule 1899). A focus
-change that a frame or the window tells posts `AXFocusedUIElementChanged`, a new cell `AXSelectedTextChanged`, once per
-change, never per frame. The value is the cursor's line only for now (whole-screen
+shell is out of sight the element gives the focus up (`ax_out_of_sight`, rule 1899). A focus change that a frame or the
+window tells posts `AXFocusedUIElementChanged`, a new cell `AXSelectedTextChanged`, once per change, never per frame. The value is the cursor's line only for now (whole-screen
 text and VoiceOver reading are follow-ups). Native: `crates/flare-win/src/macos/ax_terminal.rs`,
 `crates/flare-win/src/ax_caret.rs`, `crates/flare/src/window.rs` (`place_ime`, `handle_focus`). Held by
 `the_focus_is_claimed_only_with_the_keyboard_and_a_cell`,
@@ -3572,7 +3571,8 @@ text and VoiceOver reading are follow-ups). Native: `crates/flare-win/src/macos/
 `losing_the_keyboard_or_the_terminal_gives_the_focus_up_once`, `a_cell_becomes_points_in_a_plain_or_flipped_view`,
 `a_bad_scale_places_at_one_and_an_empty_cell_is_one_pixel`, `the_text_is_the_cursor_line_and_the_index_counts_utf16`,
 `a_range_is_cells_beside_the_cursor_and_the_insertion_point_is_its_cell` (`ax_caret`),
-`the_terminal_has_the_keys_only_when_no_field_panel_or_page_does` (`live`), and the AppKit probes
+`the_terminal_has_the_keys_only_when_no_field_panel_or_page_does` (`live`),
+`every_frame_path_tells_the_accessibility_element_who_has_the_keys` (`window.rs`, reads the source), and the AppKit probes
 `ax_terminal_is_the_focused_text_area_with_the_cursor_cell_on_the_screen` and
 `ax_terminal_keeps_a_toolkits_own_tree_and_focus_when_the_terminal_has_none` (`crates/flare-win/tests/appkit.rs`, a
 window that is never shown). Source: issue #201 (2026-11-12).
@@ -10834,7 +10834,7 @@ again if it has the keyboard, never when a control has it. An event no tool hear
 terminal in front there is no element, and an old one answers `UIA_E_ELEMENTNOTAVAILABLE`.
 Native: `flare-win/src/uia_terminal.rs`, `crates/flare/src/uia_glue.rs`. Held by `uia_glue::tests`,
 `uia_terminal::tests` (`the_focus_is_told_again_after_accesskit_told_the_window`),
-`every_frame_path_tells_the_uia_element_who_has_the_keys` (`window.rs`),
+`every_frame_path_tells_the_accessibility_element_who_has_the_keys` (`window.rs`),
 `the_terminal_gives_the_keys_up_for_a_menu_a_field_and_the_panel` (`key_release_tests.rs`),
 `the_grid_picture_is_no_element_of_its_own` (`tests/chrome_access.rs`), `crates/flare-win/tests/uia_embed.rs`
 (`the_element_hears_when_the_root_is_told_to_have_the_focus`) and `crates/flare-win/tests/uia_terminal.rs`. Not held
@@ -11360,12 +11360,15 @@ paste, an input method's text, the solid caret and the accessibility element ask
 `window::typing_now`). A press in a terminal gives it the keyboard, and each tab keeps its choice. When the chosen
 terminal is gone, the text goes nowhere (`shell_drawer::typing_target`). A second shell that has the keyboard on a page
 too low to show its grid is not typed in, and neither is the tab: keys, a paste and a Paste picked in its menu go
-nowhere until the page has room again, the drawer is hidden or the tab's own terminal is pressed. A paste answered after
+nowhere until the page has room again, the drawer is hidden or the tab's own terminal is pressed, and the find key opens
+no bar. On such a page Ctrl+Shift+J and the menu's row open no second shell, new or hidden, and the keyboard stays; one
+that was open before the page got too low is still hidden by them. A paste answered after
 the keyboard moved, or after the page got too low, lands in the terminal that asked. The second shell's keys are a plain
 shell's: no agent newline, word-delete or picture key and no agent guard, whatever runs in the tab's own terminal. Held
 by `typed_keys_an_input_methods_text_and_a_paste_reach_only_the_terminal_with_the_keys`,
 `with_no_second_shell_to_take_them_the_drawers_keys_go_nowhere`,
-`a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab`,
+`a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab` (the find key too),
+`on_a_page_too_low_to_show_it_the_key_opens_none_and_still_hides_one`,
 `a_paste_answered_after_the_keys_moved_lands_where_it_was_asked_for`,
 `the_agents_own_keys_are_never_sent_to_the_second_shell`, `the_agent_guard_acts_only_in_the_tabs_own_terminal`,
 `a_click_gives_the_keys_to_the_terminal_it_lands_in`, `another_tab_and_back_keeps_which_terminal_had_the_keys`
@@ -11373,25 +11376,30 @@ by `typed_keys_an_input_methods_text_and_a_paste_reach_only_the_terminal_with_th
 `a_second_shell_out_of_sight_keeps_the_keys_and_gets_none` (`shell_drawer.rs`). Source: owner, 2026-12-25.
 1894. **What Flare types always goes to the tab's own terminal.** Dictation, quick items, text for the agent, Attach,
 session input and typing from another machine never reach the second shell, also while it has the keyboard. Text for the
-agent, Attach and dictated words that reach the running shell of the tab in front also give the tab's own terminal the
-keyboard, so the next Enter is the agent's. Words that were held and are delivered later do so too. The Enter that
-dictation sends on its own after its words moves nothing, and neither do words for a tab behind. Quick items, session
+agent, Attach and words dictated just now that the person sends by hand also give the tab's own terminal the keyboard,
+in the tab in front with a running shell, so the next Enter is the agent's. A checked send, whose Enter is dictation's
+own, never moves the keyboard, and neither do held words delivered later or words for a tab behind: the person may be
+typing in the second shell, and those letters must not land in the agent's prompt. The caller says which it is
+(`keys_follow` of `DictHost::write_tab`; `paste` always moves it); nothing is guessed from the text. Quick items, session
 input and typing from another machine leave the keyboard where it is. Native: `AppCtl::dictated_into`. Held by
 `what_types_for_the_agent_writes_to_the_tabs_own_shell_whatever_has_the_keys` (quick items, session input and remote
 typing through the handle they share, not each one end to end),
-`dictated_words_take_the_keyboard_to_the_terminal_they_went_to` and
+`dictated_words_take_the_keyboard_with_them_and_a_send_or_held_words_do_not`, for held words also
+`an_in_tab_paste_into_an_asking_tab_is_held_and_placed_without_enter` (`dictation_ctl.rs`), and
 `its_code_names_nothing_that_types_or_reports_for_the_agent`. Source: owner, 2026-12-25.
 1895. **The pointer picks the terminal; find and the menu belong to one of the two.** The wheel scrolls the terminal
 under the pointer, whichever has the keyboard. A file dropped on the second shell is typed there, one dropped on the
 tab's terminal or on the plugin's bar under the drawer goes to the tab's own, and that terminal takes the keyboard.
 There is one find bar: it stands over the terminal it searches, opening it in one closes it in the other, and it counts
-again 200 ms after the last output or new size of its own terminal, never held off by the other's. Known gap: while the
-second shell is out of sight (rule 1893) its find bar stands over the tab's terminal. A program in the
+again 200 ms after the last output or new size of its own terminal, never held off by the other's. While the second shell
+has the keyboard out of sight (rule 1893) the find key does nothing. Known gap: a bar that was open over the second shell
+before the page got too low stays, and then stands over the tab's terminal until it is closed. A program in the
 second shell may copy (OSC 52) only while its drawer is open in the tab in front and has the keyboard. Its menu has the
 plain rows and Hide second shell: no Attach, agent or Command help row. A link in it opens in the same tab's panel. Held
 by `the_wheel_scrolls_the_terminal_under_the_pointer`,
 `a_dropped_file_goes_to_the_terminal_under_the_pointer_and_gives_it_the_keys`,
-`one_find_bar_stands_over_the_terminal_it_searches`, `a_find_over_the_second_shell_counts_while_the_agent_prints`,
+`one_find_bar_stands_over_the_terminal_it_searches`,
+`a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab`, `a_find_over_the_second_shell_counts_while_the_agent_prints`,
 `a_find_over_the_tabs_terminal_counts_while_the_second_shell_prints`,
 `a_program_in_it_copies_only_while_it_has_the_keys_in_front`,
 `its_menu_has_the_plain_rows_and_the_tabs_menu_ends_with_the_row_that_opens_it` and
@@ -11432,11 +11440,14 @@ of the second shell, 2026-12-25.
 1899. **A tab's two terminals share one accessibility element: the one with the keyboard.** Its text, caret and place
 are the tab's own terminal's or the second shell's. `window::place_caret` tells the input method, the system caret and
 accessibility together, for that terminal only, and output in the other never takes the element. Closing the drawer
-gives it back. While the second shell has the keyboard out of sight Windows has no element, and the Mac's has no focus
-for a tool that asks (rule 1893). Known gap: the Mac posts no focus change at that moment. Held by `a_screen_reader_is_given_the_terminal_with_the_keyboard` and
+gives it back. While the second shell has the keyboard out of sight (rule 1893) Windows has no element, and the Mac's
+gives the focus up and posts that once (`window::ax_out_of_sight`, at every frame beside `uia_glue::keys`). Held by
+`a_screen_reader_is_given_the_terminal_with_the_keyboard` and
 `the_input_method_and_a_scrollbar_go_to_the_second_shell_with_the_keys` (`drawer_paint.rs`; the first on Windows) and
-`the_second_shell_is_any_shown_terminal_but_the_tabs_own` (`uia_glue.rs`). Not held by a test: the Mac's element (rule
-1187), told in the same function. Source: owner, 2026-12-25.
+`the_second_shell_is_any_shown_terminal_but_the_tabs_own` (`uia_glue.rs`). For the Mac's element (rule 1187) only the
+calls are held, by `every_frame_path_tells_the_accessibility_element_who_has_the_keys` (`window.rs`, reads the source),
+and that a lost focus is posted once, by `losing_the_keyboard_or_the_terminal_gives_the_focus_up_once` (`ax_caret.rs`).
+What a Mac's tools then read is not held by a test. Source: owner, 2026-12-25.
 
 ## The Changes view: git, long lines and notes (2026-12-25)
 
