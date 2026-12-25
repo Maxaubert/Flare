@@ -803,7 +803,8 @@ when the run has a mods hub. A plugin's page calls it through `window.flare.call
 |---|---|---|
 | `notice.show` | `text` (at most 120 characters as sent; every control, line break and hidden formatting character is taken out and white space runs become one space; blank after that is `bad_params`), `kind?` (`"error"`: a red left edge, or `"info"`, the default) | `{"shown": true}` |
 
-One notice a plugin: a newer one takes its place and starts its 6 s again. Any other key is `bad_params`. Limit: 3 in
+One notice a plugin: a newer one takes its place and starts its 6 s again. The 6 s count only
+while Flare is in front. Any other key is `bad_params`. Limit: 3 in
 10 seconds per plugin (`rate_limited`, `at most 3 notices in 10 seconds for one plugin`; a refused call spends
 nothing). Errors: `bad_params`, `forbidden` (no `actions`, the agent), `rate_limited`, `unauthorized` (the plugin
 was turned off since the call was checked), `unavailable` (no mods hub). An older Flare answers `unknown_method`: a

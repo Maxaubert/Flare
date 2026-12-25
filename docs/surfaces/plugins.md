@@ -385,7 +385,8 @@ Sample: `../../sample-plugins/todo/`.
 - **Notices** (2026-11-17, rule 1275). `notice.show {text, kind?}` puts one short line under the title bar, at the top
   right, where Flare's "Build ready" toast sits and in its look and size: the plugin's logo (its brand's, or Flare's chip),
   the line in Flare's own type and ink, and a close button (×, its tooltip "Close"). `kind: "error"` adds a 3 px red left
-  edge; `"info"` (the default) has none. It goes after 6 s; the time stands still while the pointer is on it. One notice a
+  edge; `"info"` (the default) has none. It goes after 6 s; the time stands still while the pointer is on it and
+  while Flare is not in front (another app has the keyboard, or the window is minimised). One notice a
   plugin: a newer one takes its place and starts its time again. Several plugins' notices stack, newest last, under the
   staged toast and the update notice when those show, so they never cover them. `text` is at most 120 characters as
   sent; controls, line breaks and hidden formatting characters (zero-width, bidi, the BOM, tag characters) are taken out
