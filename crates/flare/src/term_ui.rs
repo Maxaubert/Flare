@@ -1400,19 +1400,23 @@ impl TermUi {
             }
             TermKeyAction::Deleted | TermKeyAction::Nothing => KeyDone::Handled,
             TermKeyAction::Paste => {
+                self.watch.other_key();
                 self.read_clipboard(tab.id, PasteMode::Normal);
                 KeyDone::Handled
             }
             TermKeyAction::PastePlain => {
+                self.watch.other_key();
                 self.read_clipboard(tab.id, PasteMode::Plain);
                 KeyDone::Handled
             }
             TermKeyAction::SelectAll => {
+                self.watch.other_key();
                 // macOS Cmd+A: the whole buffer, history and screen.
                 tab.handle.with_emu(|em| em.sel_all());
                 KeyDone::Handled
             }
             TermKeyAction::Newline => {
+                self.watch.other_key();
                 let agent = self.deps.agent.armed(tab.id);
                 tab.handle.send_text(newline_key(agent));
                 KeyDone::Handled
@@ -1527,6 +1531,10 @@ impl TermUi {
             self.copy(cut, COPY_MAX);
         }
         self.prompt_sel = plan.sel.map(|s| (tab.id.to_string(), s));
+        if !plan.pass {
+            // Handled here, so `on_key` never hears it: it ends the program's selection as any other key does.
+            self.watch.other_key();
+        }
         self.redraw();
         (!plan.pass).then_some(KeyDone::Handled)
     }
@@ -1657,8 +1665,8 @@ impl TermUi {
         true
     }
 
-    /// A program in the front tab owns a selection it made itself (the agent guard leaves Ctrl+C
-    /// to it).
+    /// A program in the front tab made a selection of its own and no press, key or tab change ended it. Whether the
+    /// program still has the mouse is `AppCtl::program_selecting`'s to ask.
     pub fn program_selecting(&self) -> bool {
         self.watch.selecting()
     }
@@ -1952,8 +1960,10 @@ impl TermUi {
 
     // ---- tabs ----
 
-    /// The front tab changed: the menu and the find bar close (D17), a drag ends.
+    /// The front tab changed: the menu and the find bar close (D17), a drag ends, and the program's selection in the
+    /// old tab is no reason to let a copy key through in the new one.
     pub fn tab_changed(&mut self, _front: Option<&str>) {
+        self.watch.other_key();
         self.menu = None;
         self.last_rows.borrow_mut().clear();
         self.find_close();

@@ -4607,7 +4607,7 @@ impl AppCtl {
         }
         let has_selection = self.term.has_selection(&info);
         let agent_here = armed.is_some();
-        let program_selecting = self.term.program_selecting();
+        let program_selecting = self.program_selecting();
         let action = {
             let term = &mut self.term;
             let mut delete = || term.selection_delete(&info);
@@ -6019,6 +6019,14 @@ impl AppCtl {
 
     // ---- keys -----------------------------------------------------------------------------------------------------
 
+    /// The program in front has a selection of its own: one it made with the mouse, which it still has.
+    fn program_selecting(&self) -> bool {
+        self.term.program_selecting()
+            && self
+                .front_handle()
+                .is_some_and(|h| h.mode().mouse != MouseTracking::None)
+    }
+
     /// The chord context (PT App.tsx onKey): command help is M7's, the agent fields are M6's.
     pub fn key_context(&self) -> KeyContext {
         let front = self.model.active_shell().map(|t| t.id.as_str());
@@ -6037,7 +6045,7 @@ impl AppCtl {
             agent_working: front.is_some_and(|f| self.hub.working(f)),
             // A selection the program made itself, or Flare's own selection in the grid: Ctrl+C
             // copies it (rule 50), the guard leaves the key alone.
-            agent_selecting: self.term.program_selecting()
+            agent_selecting: self.program_selecting()
                 || self
                     .front_tab()
                     .is_some_and(|f| self.term.has_selection(&f.info())),
@@ -8947,6 +8955,80 @@ mod tests {
         assert_eq!(f.key(ev()), KeyOutcome::Pty);
         // The key ended the program's selection, so the next one is no copy: nothing, never the interrupt.
         assert_eq!(f.key(ev()), KeyOutcome::Consumed);
+    }
+
+    const MOUSE_ON: &str = "\x1b[?1002h\x1b[?1006h";
+
+    /// Neither Ctrl+C nor Ctrl+Shift+C reaches the idle agent in front.
+    fn no_copy_key_reaches_the_agent(f: &Fx) {
+        assert_eq!(f.key(ctrl("c", "KeyC")), KeyOutcome::Consumed);
+        assert_eq!(
+            f.key(KeyEvent::new("C", "KeyC").ctrl().shift()),
+            KeyOutcome::Consumed
+        );
+    }
+
+    #[test]
+    fn a_program_selection_ends_when_another_tab_comes_to_the_front() {
+        let f = fx();
+        f.open_tabs(&["C:\\a", "C:\\b"]);
+        let h = f.ctl.borrow().front_handle().expect("a live tab in front");
+        f.pump_until("the shell", |_| h.shell_id().is_some());
+        feed(&h, MOUSE_ON);
+        f.drag_cols(0, 0, 5);
+        assert!(f.ctl.borrow().program_selecting());
+        f.key(ctrl("Control", "ControlLeft"));
+        assert_eq!(f.key(ctrl("Tab", "Tab")), KeyOutcome::Consumed);
+        assert_eq!(f.ctl.borrow().model().active().unwrap().cwd, "C:\\a");
+        // The new tab's program has the mouse too, so only the change of tab can have ended the selection.
+        let h = f.ctl.borrow().front_handle().expect("a live tab in front");
+        feed(&h, MOUSE_ON);
+        f.claude_in("C:\\a");
+        assert!(!f.ctl.borrow().program_selecting());
+        no_copy_key_reaches_the_agent(&f);
+    }
+
+    #[test]
+    fn a_program_selection_ends_when_the_program_lets_go_of_the_mouse() {
+        let (f, h, _) = live(Opts::default());
+        f.claude_in("C:\\a");
+        feed(&h, MOUSE_ON);
+        f.drag_cols(0, 0, 5);
+        assert!(f.ctl.borrow().program_selecting());
+        feed(&h, "\x1b[?1002l");
+        no_copy_key_reaches_the_agent(&f);
+    }
+
+    /// Rule 50: an idle agent with a selection of its own gets the one Ctrl+C that copies it.
+    #[test]
+    fn an_idle_agent_with_its_own_selection_gets_one_ctrl_c() {
+        let (f, h, _) = live(Opts::default());
+        f.claude_in("C:\\a");
+        feed(&h, MOUSE_ON);
+        f.drag_cols(0, 0, 5);
+        f.key(ctrl("Control", "ControlLeft"));
+        assert_eq!(f.key(ctrl("c", "KeyC")), KeyOutcome::Pty);
+        assert_eq!(f.key(ctrl("c", "KeyC")), KeyOutcome::Consumed);
+    }
+
+    #[test]
+    fn a_paste_and_a_newline_end_a_program_selection() {
+        let (f, h, _) = live(Opts::default());
+        let a = f.claude_in("C:\\a");
+        f.pump_until("claude armed", |f| {
+            f.ctl.borrow().agent_view.armed(&a) == Some(AgentKind::Claude)
+        });
+        feed(&h, MOUSE_ON);
+        for ev in [
+            ctrl("v", "KeyV"),
+            ctrl("V", "KeyV").shift(),
+            KeyEvent::new("Enter", "Enter").shift(),
+        ] {
+            f.drag_cols(0, 0, 5);
+            assert!(f.ctl.borrow().program_selecting(), "{ev:?}");
+            assert_eq!(f.key(ev.clone()), KeyOutcome::Consumed, "{ev:?}");
+            assert!(!f.ctl.borrow().program_selecting(), "{ev:?}");
+        }
     }
 
     #[test]
@@ -12995,6 +13077,28 @@ two",
             .join(format!("../flare-term/tests/fixtures/{agent}_box"))
             .join(format!("{name}.raw"));
         std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())) // sync-ok: test code only
+    }
+
+    /// A key the agent's prompt takes is handled before the terminal's own keys: it ends a program's selection too.
+    #[test]
+    fn a_prompt_key_ends_a_program_selection() {
+        let f = fx();
+        set_agent_keys(&f.prefs, true);
+        let a = f.open_tabs(&["C:\\a"])[0].clone();
+        let h = f.ctl.borrow().deps.host.handle(&a).unwrap();
+        h.resize(120, 40);
+        f.made_with("C:\\a")[0].feed(&recorded("plain-120-typed"));
+        f.pump_until("claude armed", |f| {
+            f.ctl.borrow().agent_view.armed(&a) == Some(AgentKind::Claude)
+        });
+        f.pump_until("the recorded box", |_| {
+            h.screen_tail(40).join("\n").contains("hello world")
+        });
+        feed(&h, MOUSE_ON);
+        f.drag_cols(0, 0, 5);
+        assert!(f.ctl.borrow().program_selecting());
+        assert_eq!(f.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
+        assert!(!f.ctl.borrow().program_selecting());
     }
 
     /// The recording less its title sequences (`ESC ] 0 ; ... ESC \`): only the poll can arm the tab then.
