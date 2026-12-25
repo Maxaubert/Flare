@@ -39,6 +39,7 @@ import { HelpPanel, HelpBridge } from "settings/help_panel.slint";
 import { PanelSlot, DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 import { ConvoFileRow, ConvoDiffRow } from "convo.slint";
 import { CodeRun } from "code_ink.slint";
+import { FilesRow } from "files.slint";
 import { RemoteConvoLine, RemoteConvoView } from "remote_convo.slint";
 import { PreviewChip } from "devchip.slint";
 import { PanelLauncher, LauncherRow } from "launcher.slint";
@@ -65,6 +66,7 @@ export { RemoteFolderPreview } from "remote_folder.slint";
 export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook } from "types.slint";
 export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
 export { CodeRun, CodeInk } from "code_ink.slint";
+export { FilesRow } from "files.slint";
 export { DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
 
@@ -484,7 +486,7 @@ export component AppWindow inherits Window {
     // ---- the panel slot (Surfaces stage 1) ----
     // The front tab has an open panel. The slot shows only on a shell tab with room for it.
     in property <bool> panel-open;
-    // What it shows: 0 a note, 1 an image, 2 a text file.
+    // What it shows: 0 a note, 1 an image, 2 a text file (`PanelSlot.kind` has them all).
     in property <int> panel-kind;
     in property <string> panel-title;
     in property <string> panel-sub;
@@ -513,6 +515,51 @@ export component AppWindow inherits Window {
     out property <length> panel-convo-list-row-h: panel-slot.convo-list-row-h;
     callback panel-convo-select(string);
     callback panel-convo-open(string);
+    // The files of the tab's folder: kind 7 of panel-kind. See `FilesView` (files.slint) for each.
+    in property <[FilesRow]> panel-files-rows;
+    in property <int> panel-files-selected: -1;
+    in-out property <string> panel-files-query;
+    in property <bool> panel-files-hide-on;
+    in property <bool> panel-files-can-hide;
+    in property <int> panel-files-item-count;
+    in property <string> panel-files-empty;
+    callback panel-files-edited(string);
+    callback panel-files-row-clicked(int);
+    // The row, and where its menu goes, in the window.
+    callback panel-files-row-menu(int, length, length);
+    callback panel-files-hide-toggled();
+    // up, down, pageup, pagedown, home, end, left, right or enter.
+    callback panel-files-key(string);
+    public function panel-files-focus-filter() { panel-slot.files-focus-filter(); }
+    public function panel-files-scroll-to(y: length) { panel-slot.files-scroll-to(y); }
+    public function panel-files-reveal(row: int) { panel-slot.files-reveal(row); }
+    out property <int> panel-files-built: panel-slot.files-built;
+    out property <int> panel-files-first: panel-slot.files-first;
+    out property <int> panel-files-page-rows: panel-slot.files-page-rows;
+    out property <length> panel-files-scroll-y: panel-slot.files-scroll-y;
+    out property <length> panel-files-row-h: panel-slot.files-row-h;
+    out property <length> panel-files-list-x: panel-slot.files-list-x;
+    out property <length> panel-files-list-y: panel-slot.files-list-y;
+    out property <length> panel-files-list-h: panel-slot.files-list-h;
+    out property <bool> panel-files-filter-focused: panel-slot.files-filter-focused;
+    out property <length> panel-files-filter-x: panel-slot.files-filter-x;
+    out property <length> panel-files-filter-y: panel-slot.files-filter-y;
+    out property <length> panel-files-filter-w: panel-slot.files-filter-w;
+    out property <length> panel-files-filter-h: panel-slot.files-filter-h;
+    out property <length> panel-files-hide-x: panel-slot.files-hide-x;
+    out property <length> panel-files-hide-y: panel-slot.files-hide-y;
+    out property <length> panel-files-hide-w: panel-slot.files-hide-w;
+    // The header's way back to the files, over a file that was opened from them.
+    in property <bool> panel-files-back;
+    callback panel-files-back-clicked();
+    out property <bool> panel-files-back-visible: panel-slot.files-back-visible;
+    out property <length> panel-files-back-x: panel-slot.files-back-x;
+    out property <length> panel-files-back-y: panel-slot.files-back-y;
+    out property <length> panel-files-back-w: panel-slot.files-back-w;
+    out property <length> panel-files-back-h: panel-slot.files-back-h;
+    // The header's title, in the window.
+    out property <length> panel-title-x: panel-slot.title-x;
+    out property <length> panel-title-w: panel-slot.title-w;
     // The panel launcher (2026-11-24, rules 1384 to 1386): the ghost button over the front tab's terminal while its
     // panel is closed, and its menu. The controller (`appctl/launcher_glue.rs`) sets all of it.
     in property <bool> launcher-shown;
@@ -1213,7 +1260,7 @@ export component AppWindow inherits Window {
     in property <string> find-readout;
     in property <bool> find-can-step;
     // A Slint text field has the keys: the find box or the Command help panel.
-    out property <bool> find-input-focused: find.input-has-focus || help-panel.focused || panel-slot.web-input-focused || panel-slot.web-find-focused;
+    out property <bool> find-input-focused: find.input-has-focus || help-panel.focused || panel-slot.web-input-focused || panel-slot.web-find-focused || panel-slot.files-filter-focused;
     out property <length> help-sheet-w: help-panel.sheet-w;
     in-out property <length> help-viewport-y <=> help-panel.viewport-y;
     out property <length> title-buttons-w: top-buttons.width;
@@ -1966,6 +2013,22 @@ export component AppWindow inherits Window {
                         convo-selected: root.panel-convo-selected;
                         convo-select(p) => { root.panel-convo-select(p); }
                         convo-open(p) => { root.panel-convo-open(p); }
+                        files-rows: root.panel-files-rows;
+                        files-selected: root.panel-files-selected;
+                        files-query <=> root.panel-files-query;
+                        files-hide-on: root.panel-files-hide-on;
+                        files-can-hide: root.panel-files-can-hide;
+                        files-item-count: root.panel-files-item-count;
+                        files-empty: root.panel-files-empty;
+                        files-edited(q) => { root.panel-files-edited(q); }
+                        files-row-clicked(i) => { root.panel-files-row-clicked(i); }
+                        files-row-menu(i, x, y) => { root.panel-files-row-menu(i, x, y); }
+                        files-hide-toggled => { root.panel-files-hide-toggled(); }
+                        files-key(k) => { root.panel-files-key(k); }
+                        files-tip(s, x, y, w, h, tk) => { root.tip-request(s, x, y, w, h, tk); }
+                        files-filter-taken => { root.panel-pressed(); }
+                        files-back: root.panel-files-back;
+                        files-back-clicked => { root.panel-files-back-clicked(); }
                         device-frame: root.panel-device-frame;
                         device-has-frame: root.panel-device-has-frame;
                         device-pt-w: root.panel-device-pt-w;
