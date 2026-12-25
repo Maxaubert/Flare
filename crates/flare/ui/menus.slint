@@ -108,6 +108,7 @@ component MenuItem inherits Rectangle {
         }
         // A tick box in the 13 px icon slot (rule 1520), so its label lines up with the plain rows': empty (track
         // border), ticked (accent fill, on-accent tick), half (a bar), working (the loading ring), failed (error edge).
+        // A row that is not the picked one of several (6) keeps the slot and draws nothing in it.
         if root.item.check != 0: Rectangle {
             width: 13px;
             accessible-role: checkbox;
@@ -119,7 +120,7 @@ component MenuItem inherits Rectangle {
                 height: 13px;
                 y: (parent.height - 13px) / 2;
             }
-            if root.item.check != 4: Rectangle {
+            if root.item.check != 4 && root.item.check != 6: Rectangle {
                 width: 13px;
                 height: 13px;
                 y: Px.snap((parent.height - 13px) / 2);
