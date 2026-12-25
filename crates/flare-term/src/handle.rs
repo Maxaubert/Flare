@@ -88,7 +88,7 @@ impl FixedLine {
                     (conflict, "merge conflict"),
                     (
                         review,
-                        "new review or comment from someone with write access",
+                        "new review or comment from a member or collaborator",
                     ),
                 ]
                 .into_iter()
@@ -2273,7 +2273,7 @@ mod tests {
             conflict,
             review,
         };
-        const REVIEW: &str = "new review or comment from someone with write access";
+        const REVIEW: &str = "new review or comment from a member or collaborator";
         let lines = [
             (
                 FixedLine::Continue,

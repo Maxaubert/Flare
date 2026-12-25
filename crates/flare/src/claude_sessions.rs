@@ -2804,8 +2804,8 @@ mod tests {
             rule.as_str(),
             "\u{276f} Pull request 12: checks failed,",
             "  merge conflict, new review or",
-            "  comment from someone with",
-            "  write access. Please look into",
+            "  comment from a member or",
+            "  collaborator. Please look into",
             "  it.",
             rule.as_str(),
         ]

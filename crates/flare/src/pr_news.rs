@@ -3,8 +3,9 @@
 //! [`Ledger`] that says which failed checks, merge conflict and reviews were not told yet.
 //!
 //! No title, text, check name or login is asked for, and a review or comment is dropped while reading unless its author
-//! has write access to the repository: a stranger's words can neither reach an agent nor start a message. Whatever is
-//! missing or odd in an answer reads as not known, never as "nothing wrong" or "no pull request". No process, no file
+//! is the owner, a member or a collaborator: a stranger's words can neither reach an agent nor start a message. These are
+//! GitHub's words for who the author is, not for what they may do: some can only read the repository. Whatever is missing
+//! or odd in an answer reads as not known, never as "nothing wrong" or "no pull request". No process, no file
 //! and no network here: `git_watch` does the asking. Times are Unix seconds, and GitHub's own.
 
 use std::collections::HashMap;
@@ -51,7 +52,7 @@ pub struct PrFacts {
     pub checks_failed: bool,
     /// Whether it has a merge conflict; `None` while GitHub still works that out.
     pub conflict: Option<bool>,
-    /// Its last reviews and comments by people with write access.
+    /// Its last reviews and comments by the owner, a member or a collaborator.
     pub heard: Vec<Heard>,
 }
 
@@ -116,7 +117,7 @@ fn facts(p: &Value) -> Option<PrFacts> {
     })
 }
 
-/// A review or comment by someone with write access; `None` for anybody else, or with a field missing.
+/// A review or comment by the owner, a member or a collaborator; `None` for anybody else, or with a field missing.
 fn heard(v: &Value, time: &str) -> Option<Heard> {
     if !matches!(
         v["authorAssociation"].as_str(),
@@ -403,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn only_people_with_write_access_are_heard() {
+    fn only_the_owner_members_and_collaborators_are_heard() {
         for (who, heard) in [
             (Some("OWNER"), true),
             (Some("MEMBER"), true),

@@ -810,7 +810,7 @@ fn the_agents_own_comment_starts_no_loop() {
     goes_in(
         &f,
         &a,
-        "Pull request 12: new review or comment from someone with write access. Please look into it.",
+        "Pull request 12: new review or comment from a member or collaborator. Please look into it.",
     );
     nothing_goes_in(&f, &at, "C:\\a");
 }
