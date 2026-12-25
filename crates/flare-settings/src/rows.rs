@@ -1139,7 +1139,7 @@ pub const APP_OPTIONS: [RowDef; 53] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 77] = [
+pub const ROW_ORDER: [&str; 78] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
