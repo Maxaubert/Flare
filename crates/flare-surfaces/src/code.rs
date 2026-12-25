@@ -1823,6 +1823,13 @@ mod tests {
                 assert!(names.contains(&lang.name()), "{ext} has no sample");
             }
         }
+        // The files known by their whole name.
+        let whole = crate::preview::SOURCE_NAMES.iter().copied();
+        for name in whole.chain(["CMakeLists.txt"]) {
+            if let Some(lang) = lang_of(name) {
+                assert!(names.contains(&lang.name()), "{name} has no sample");
+            }
+        }
         for name in ["a.txt", "a.md", "a.log", "a.csv", "a.diff", "LICENSE", "x"] {
             assert!(lang_of(name).is_none(), "{name} stays plain");
         }
