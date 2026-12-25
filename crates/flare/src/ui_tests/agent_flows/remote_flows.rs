@@ -1688,7 +1688,7 @@ fn a_machines_silence_notification_is_not_taken_back_with_the_question_it_replac
     until(&f, "the first one taken back", |_| {
         !back.borrow().is_empty()
     });
-    assert_eq!(*back.borrow(), [id.clone()]);
+    assert_eq!(*back.borrow(), std::slice::from_ref(&id));
     says("question", Some("And now?"));
     until(&f, "the second question", |_| got.borrow().len() == 2);
     assert!(asks());

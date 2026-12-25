@@ -5248,7 +5248,10 @@ fn a_link_replaces_the_agents_page_and_the_panel_is_the_persons() {
     let (f, h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
-    assert_eq!(f.ctl.borrow().panels.agent_tabs(), [id.clone()]);
+    assert_eq!(
+        f.ctl.borrow().panels.agent_tabs(),
+        std::slice::from_ref(&id)
+    );
     print_link(&f, &h, TWO);
     links_in(&f, "panel");
     click_link(&f, &h, 6, false);

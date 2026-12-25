@@ -1,6 +1,6 @@
 //! component and flow tests for the menus (Tasks 23 and 31).
 
-use slint::{ModelRc, VecModel};
+use slint::{Model, ModelRc, VecModel};
 
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::{MenuRow, MenusPreview};

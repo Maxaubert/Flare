@@ -4,7 +4,7 @@ use flare_agent::mark_motion::run_bar_x;
 use slint::{Color, ComponentHandle, ModelRc, VecModel};
 
 use crate::ui_harness::{Frame, Harness, SCALES};
-use crate::{MarkMotion, MarkPreview, MenusPreview, TabRow, TabSidebarPreview};
+use crate::{MarkMotion, MarkPreview, MenusPreview, TabRow, TabSidebarPreview, Theme};
 
 const GROUND: [u8; 4] = [23, 23, 23, 255];
 const INK: [u8; 4] = [0xde, 0xda, 0xcf, 255];

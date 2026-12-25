@@ -143,7 +143,7 @@ fn the_window_lays_out_at_every_scale_without_a_stray_pixel_row() {
 
 #[test]
 fn the_top_row_is_36_css_px_and_the_page_starts_under_it() {
-    for s in [1.0, 1.5, 2.25] {
+    for s in [1.0f32, 1.5, 2.25] {
         let first = |h: Harness<AppWindow>| {
             let f = h.render();
             f.bbox_where(0, 0, f.w, f.h, is_red).expect("page pixels").1

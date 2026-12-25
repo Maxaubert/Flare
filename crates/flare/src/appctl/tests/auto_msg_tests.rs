@@ -73,7 +73,7 @@ fn usage(f: &Fx, at: i64, used: f32, resets_at: i64) {
                         used: 20.0,
                         resets_at: T0 + 400_000,
                     }),
-                    fable: None,
+                    models: None,
                 },
                 room: used < 100.0,
                 ..Default::default()
@@ -155,7 +155,7 @@ fn a_limited_claude_is_continued_after_the_reset() {
     go_to(&f, &at, RESET + 300);
     assert!(lines(&f).is_empty(), "the time alone is no proof");
     usage(&f, RESET + 301, 2.0, RESET + 18_000);
-    assert_eq!(lines(&f), [a.clone()]);
+    assert_eq!(lines(&f), std::slice::from_ref(&a));
     assert_eq!(written(&f, "C:\\a"), "", "not before the look");
     poll_says(&f, &a, true);
     f.pump_until("the words", |f| written(f, "C:\\a") == WORDS);
@@ -209,7 +209,7 @@ fn a_plain_shell_after_claude_left_gets_nothing() {
     // It leaves while the line waits for its look: the look finds no Claude.
     let (f, a, at) = ready();
     go_to(&f, &at, RESET + AFTER_RESET_S);
-    assert_eq!(lines(&f), [a.clone()]);
+    assert_eq!(lines(&f), std::slice::from_ref(&a));
     poll_says(&f, &a, false);
     later(&f, crate::claude_sessions::LINE_LOOK_MS);
     assert_eq!(written(&f, "C:\\a"), "");
@@ -221,7 +221,7 @@ fn a_plain_shell_after_claude_left_gets_nothing() {
 fn a_new_prompt_ends_the_wait() {
     let (f, a, at) = ready();
     go_to(&f, &at, RESET + AFTER_RESET_S);
-    assert_eq!(lines(&f), [a.clone()]);
+    assert_eq!(lines(&f), std::slice::from_ref(&a));
     f.say(
         "C:\\a",
         &format!("\x1b]777;flare-agent;state=working;session={SID}\x07"),
@@ -671,7 +671,7 @@ fn a_check_that_passed_meanwhile_is_not_told() {
 fn an_event_whose_words_stay_in_the_box_counts_as_told() {
     let (f, a, at) = on_a_branch();
     github(&f, &["C:\\a"], &failed('1'));
-    assert_eq!(lines(&f), [a.clone()]);
+    assert_eq!(lines(&f), std::slice::from_ref(&a));
     poll_says(&f, &a, true);
     f.pump_until("the words", |f| written(f, "C:\\a") == FAILED);
     later(&f, LINE_LOOK_MS);
@@ -775,7 +775,7 @@ fn a_muted_tab_gets_nothing_and_can_be_ticked_again() {
     let (f, a, at) = on_a_branch();
     assert_eq!(check(&f, &a), Some(Check::Ticked.code()));
     github(&f, &["C:\\a"], &failed('1'));
-    assert_eq!(lines(&f), [a.clone()]);
+    assert_eq!(lines(&f), std::slice::from_ref(&a));
     pick(&f, &a, PR_MESSAGES);
     assert!(lines(&f).is_empty(), "the line under way is taken back");
     assert_eq!(check(&f, &a), Some(Check::Empty.code()));

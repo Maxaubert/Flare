@@ -22,7 +22,7 @@ use flare_term::handle::FixedLine;
 
 use crate::git_marks::PrKey;
 use crate::pr_news::{Answer, Ledger, News, PrFacts};
-use crate::usage_feed::{Limit, Report};
+use crate::usage_feed::{FABLE, Limit, Report};
 
 /// The most automatic messages in a tab with nothing else typed there in between.
 pub const MAX_IN_A_ROW: u8 = 3;
@@ -256,8 +256,11 @@ impl LimitWaits {
     /// shows that a limit a tab waited for is over.
     pub fn reading(&mut self, r: &Report, room: bool, at: i64) -> bool {
         let mut over = false;
+        let fable = (r.models.iter().flatten())
+            .find(|m| m.id() == FABLE)
+            .and_then(|m| m.limit);
         for (tab, w) in &mut self.waits {
-            let spent: Vec<Limit> = [r.five_hour, r.weekly, r.fable.filter(|_| w.fable)]
+            let spent: Vec<Limit> = [r.five_hour, r.weekly, fable.filter(|_| w.fable)]
                 .into_iter()
                 .flatten()
                 .filter(|l| l.used.round() >= f32::from(crate::auto_switch::LIMIT_PCT))
@@ -634,7 +637,7 @@ mod tests {
         Report {
             five_hour: lim(used, resets_at),
             weekly: lim(20.0, T0 + 400_000),
-            fable: None,
+            models: None,
         }
     }
 
@@ -687,7 +690,7 @@ mod tests {
         let r = Report {
             five_hour: lim(100.0, RESET),
             weekly: lim(100.0, RESET + 9_000),
-            fable: None,
+            models: None,
         };
         w.reading(&r, false, T0 + 5);
         assert_eq!(
@@ -940,7 +943,10 @@ mod tests {
     #[test]
     fn a_fable_limit_counts_only_for_a_fable_tab() {
         let r = Report {
-            fable: lim(100.0, RESET),
+            models: Some(vec![crate::usage_feed::ModelLimit {
+                name: "Fable".into(),
+                limit: lim(100.0, RESET),
+            }]),
             ..five(40.0, T0 + 9_000)
         };
         let mut w = stopped(&stop());
