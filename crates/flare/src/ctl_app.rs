@@ -2350,6 +2350,21 @@ impl AppDispatcher {
         })
     }
 
+    /// The folder a `path` param is resolved against: the folder of `tab`. An absolute path needs none, so the UI
+    /// thread is not asked for one.
+    fn base_for(&self, tab: &str, path: &str, deadline: Instant) -> Result<String, CtlError> {
+        if std::path::Path::new(path).is_absolute() {
+            return Ok(String::new());
+        }
+        let cwd = self.ask_by(
+            CtlOp::TabCwd {
+                tab: tab.to_string(),
+            },
+            deadline,
+        )?;
+        Ok(cwd["cwd"].as_str().unwrap_or_default().to_string())
+    }
+
     /// `view.image` and `view.file`: the path is resolved again here (rule 13), must be on the click
     /// allowlist as named and as the file system names it (rule 14) and be of the kind asked for, and
     /// only then does the UI thread get it.
@@ -2363,9 +2378,7 @@ impl AppDispatcher {
         let path = str_param(params, "path")?
             .filter(|p| !p.trim().is_empty())
             .ok_or_else(|| CtlError::new(code::BAD_PARAMS, "path is required"))?;
-        if path.len() > 4096 || path.contains('\0') {
-            return Err(CtlError::new(code::BAD_PARAMS, "that is not a usable path"));
-        }
+        usable_path(path)?;
         let title = title_param(params)?;
         let line = match params.get("line").filter(|l| !l.is_null()) {
             Some(l) if want == PanelKind::Text => Some(
@@ -2380,13 +2393,7 @@ impl AppDispatcher {
         };
         // One deadline for the whole call: the folder question, the disk read and the show.
         let deadline = Instant::now() + UI_WAIT;
-        // An absolute path needs no folder, so the UI thread is not asked for one.
-        let base = if std::path::Path::new(path).is_absolute() {
-            String::new()
-        } else {
-            let cwd = self.ask_by(CtlOp::TabCwd { tab: tab.clone() }, deadline)?;
-            cwd["cwd"].as_str().unwrap_or_default().to_string()
-        };
+        let base = self.base_for(&tab, path, deadline)?;
         // A path nobody may open (missing, a share, a program, outside the allowlist) answers the same
         // way, so a probe learns nothing about the disk.
         let (abs, real) = (self.resolve)(&base, path, &self.home)
@@ -2499,15 +2506,8 @@ impl AppDispatcher {
                 h.to_string()
             }
             (None, Some(p)) => {
-                if p.trim().is_empty() || p.len() > 4096 || p.contains('\0') {
-                    return Err(bad("that is not a usable path"));
-                }
-                let base = if std::path::Path::new(p).is_absolute() {
-                    String::new()
-                } else {
-                    let cwd = self.ask_by(CtlOp::TabCwd { tab: tab.clone() }, deadline)?;
-                    cwd["cwd"].as_str().unwrap_or_default().to_string()
-                };
+                usable_path(p)?;
+                let base = self.base_for(&tab, p, deadline)?;
                 // A page nobody may show (missing, a share, not html, a link that changes kind) answers
                 // the same way, so a probe learns nothing about the disk.
                 let (_, real) = (apps.resolve_html)(&base, p, &self.home).ok_or_else(|| {
@@ -2557,15 +2557,8 @@ impl AppDispatcher {
         let deadline = Instant::now() + BROWSER_WAIT;
         match (str_param(params, "path")?, str_param(params, "url")?) {
             (Some(p), None) => {
-                if p.trim().is_empty() || p.len() > 4096 || p.contains('\0') {
-                    return Err(bad("that is not a usable path"));
-                }
-                let base = if std::path::Path::new(p).is_absolute() {
-                    String::new()
-                } else {
-                    let cwd = self.ask_by(CtlOp::TabCwd { tab: tab.clone() }, deadline)?;
-                    cwd["cwd"].as_str().unwrap_or_default().to_string()
-                };
+                usable_path(p)?;
+                let base = self.base_for(&tab, p, deadline)?;
                 // A file nobody may open answers the same way as a missing one, so a probe learns nothing.
                 let (abs, real) = (self.resolve)(&base, p, &self.home).ok_or_else(|| {
                     CtlError::new(code::NOT_FOUND, "no such file that Flare may play")
@@ -2633,16 +2626,9 @@ impl AppDispatcher {
         let bad = |m: &str| CtlError::new(code::BAD_PARAMS, m.to_string());
         let title = title_param(params)?.unwrap_or_else(|| model::DEFAULT_TITLE.to_string());
         let p = str_param(params, "path")?.ok_or_else(|| bad("path is required"))?;
-        if p.trim().is_empty() || p.len() > 4096 || p.contains('\0') {
-            return Err(bad("that is not a usable path"));
-        }
+        usable_path(p)?;
         let deadline = Instant::now() + BROWSER_WAIT;
-        let base = if std::path::Path::new(p).is_absolute() {
-            String::new()
-        } else {
-            let cwd = self.ask_by(CtlOp::TabCwd { tab: tab.clone() }, deadline)?;
-            cwd["cwd"].as_str().unwrap_or_default().to_string()
-        };
+        let base = self.base_for(&tab, p, deadline)?;
         // A file nobody may open answers the same way as a missing one, so a probe learns nothing.
         let not_found = || CtlError::new(code::NOT_FOUND, "no such file that Flare may show");
         let (abs, real) = (apps.resolve_model)(&base, p, &self.home).ok_or_else(not_found)?;
@@ -2792,6 +2778,14 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>, CtlErr
             format!("{key} must be a string"),
         )),
     }
+}
+
+/// Refuses a `path` param no `view.*` call may resolve: blank, over 4096 bytes or with a NUL.
+fn usable_path(path: &str) -> Result<(), CtlError> {
+    if path.trim().is_empty() || path.len() > 4096 || path.contains('\0') {
+        return Err(CtlError::new(code::BAD_PARAMS, "that is not a usable path"));
+    }
+    Ok(())
 }
 
 /// A `url` param, vetted: http, https or about:blank, no login, no spaces (`normalize_url`).
