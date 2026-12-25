@@ -321,6 +321,7 @@ mod tests {
             delete_selection: &mut d,
             host_owns: &h,
             agent_here: false,
+            program_selecting: false,
         };
         term_key_action_on(KeyOs::Mac, e, &mut s)
     }

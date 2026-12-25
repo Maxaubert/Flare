@@ -67,7 +67,7 @@ use flare_tabs::tip_place::{BoxF, TipKind, TipSide};
 use flare_term::click_caret::MouseTracking;
 use flare_term::emulator::TermEvent;
 use flare_term::handle::TermHandle;
-use flare_term::keys::{KeyEvent, KeyState, term_key_action_on};
+use flare_term::keys::{KeyEvent, KeyState, TermKeyAction, term_key_action_on};
 use flare_term::path_open::PathOpeners;
 use flare_theme::agent_colours::theme_agent_colours;
 use flare_theme::look::apply_look;
@@ -819,6 +819,9 @@ pub struct AppCtl {
     panel_focus_seen: bool,
     /// The key being handled is one the page's key filter handed back (macOS): it never goes to the page again.
     key_from_page: bool,
+    /// The key (its code) whose press copied the terminal's selection: its repeats go nowhere until a new press, for
+    /// the copy clears the selection and the next Ctrl+C would be the interrupt.
+    copy_held: Option<String>,
     /// The tab that was in front at the last panel sync: another one letting go of a splitter drag.
     panel_front_seen: Option<String>,
     /// Where control channel events go (None: no channel, in tests and headless runs).
@@ -1434,6 +1437,7 @@ impl AppCtl {
             pick_attach: None,
             panel_focus_seen: false,
             key_from_page: false,
+            copy_held: None,
             panel_front_seen: None,
             ctl_events: None,
             ctl_info: None,
@@ -4486,6 +4490,13 @@ impl AppCtl {
     /// A key no chord took, for the shell in front: the terminal's rules decide (copy, delete over
     /// a selection, paste, the agent's newline), else the shell gets it.
     fn term_key(&mut self, ev: &KeyEvent, ctx: &KeyContext) -> KeyOutcome {
+        if ev.pressed {
+            if !ev.repeat {
+                self.copy_held = None;
+            } else if self.copy_held.as_ref() == Some(&ev.code) {
+                return KeyOutcome::Consumed;
+            }
+        }
         let Some(front) = self.front_tab() else {
             return KeyOutcome::Consumed;
         };
@@ -4518,6 +4529,7 @@ impl AppCtl {
         }
         let has_selection = self.term.has_selection(&info);
         let agent_here = armed.is_some();
+        let program_selecting = self.term.program_selecting();
         let action = {
             let term = &mut self.term;
             let mut delete = || term.selection_delete(&info);
@@ -4527,9 +4539,13 @@ impl AppCtl {
                 delete_selection: &mut delete,
                 host_owns: &host,
                 agent_here,
+                program_selecting,
             };
             term_key_action_on(self.key_os, ev, &mut state)
         };
+        if action == TermKeyAction::Copy {
+            self.copy_held = Some(ev.code.clone());
+        }
         let done = self.term.on_key(&info, ev, action);
         self.push_term();
         self.wake_term();
@@ -8816,6 +8832,61 @@ mod tests {
         assert_eq!(f.key(ev.clone()), KeyOutcome::Pty);
         assert!(h.send_key(&ev));
         until_written(&fake, |w| w.contains(&3));
+    }
+
+    #[test]
+    fn ctrl_shift_c_copies_and_with_nothing_selected_writes_no_interrupt() {
+        let (f, h, fake) = live(Opts::default());
+        let ev = || KeyEvent::new("C", "KeyC").ctrl().shift();
+        feed(&h, "hello world");
+        f.drag_cols(0, 0, 5);
+        assert_eq!(f.key(ev()), KeyOutcome::Consumed);
+        f.pump_until("the copy", |f| f.clip_text().as_deref() == Some("hello"));
+        assert!(!h.with_emu_quiet(|e| e.has_selection()));
+        // Nothing is selected now: the key does nothing, and the shell never hears it.
+        assert_eq!(f.key(ev()), KeyOutcome::Consumed);
+        assert_eq!(f.clip_text().as_deref(), Some("hello"));
+        // Ctrl+Insert copies too; with nothing selected it is the shell's.
+        f.drag_cols(0, 6, 11);
+        assert_eq!(f.key(ctrl("Insert", "Insert")), KeyOutcome::Consumed);
+        f.pump_until("the second copy", |f| {
+            f.clip_text().as_deref() == Some("world")
+        });
+        assert_eq!(f.key(ctrl("Insert", "Insert")), KeyOutcome::Pty);
+        assert!(!fake.written().contains(&3));
+    }
+
+    #[test]
+    fn ctrl_shift_c_is_the_programs_while_it_has_a_selection_of_its_own() {
+        let (f, h, _) = live(Opts::default());
+        feed(&h, "\x1b[?1002h\x1b[?1006h");
+        f.drag_cols(0, 0, 5);
+        // The modifiers go down first, as on a real keyboard: they do not end the program's selection.
+        f.key(ctrl("Control", "ControlLeft"));
+        f.key(ctrl("Shift", "ShiftLeft").shift());
+        assert!(f.ctl.borrow().term.program_selecting());
+        let ev = || KeyEvent::new("C", "KeyC").ctrl().shift();
+        assert_eq!(f.key(ev()), KeyOutcome::Pty);
+        // The key ended the program's selection, so the next one is no copy: nothing, never the interrupt.
+        assert_eq!(f.key(ev()), KeyOutcome::Consumed);
+    }
+
+    #[test]
+    fn a_held_ctrl_c_copies_once_and_never_interrupts() {
+        let (f, h, fake) = live(Opts::default());
+        feed(&h, "hello world");
+        f.drag_cols(0, 0, 5);
+        let c = || ctrl("c", "KeyC");
+        assert_eq!(f.key(c()), KeyOutcome::Consumed);
+        f.pump_until("the copy", |f| f.clip_text().as_deref() == Some("hello"));
+        assert!(!h.with_emu_quiet(|e| e.has_selection()));
+        for _ in 0..5 {
+            assert_eq!(f.key(c().held()), KeyOutcome::Consumed);
+        }
+        assert!(!fake.written().contains(&3));
+        // A new press is the interrupt again, and that one repeats as it always did.
+        assert_eq!(f.key(c()), KeyOutcome::Pty);
+        assert_eq!(f.key(c().held()), KeyOutcome::Pty);
     }
 
     fn until_written(fake: &flare_term::fake::FakeState, ok: impl Fn(&[u8]) -> bool) {

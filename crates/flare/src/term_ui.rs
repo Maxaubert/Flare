@@ -1398,7 +1398,7 @@ impl TermUi {
                 self.copy_selection(tab);
                 KeyDone::Handled
             }
-            TermKeyAction::Deleted => KeyDone::Handled,
+            TermKeyAction::Deleted | TermKeyAction::Nothing => KeyDone::Handled,
             TermKeyAction::Paste => {
                 self.read_clipboard(tab.id, PasteMode::Normal);
                 KeyDone::Handled
@@ -1418,7 +1418,9 @@ impl TermUi {
                 KeyDone::Handled
             }
             TermKeyAction::Host | TermKeyAction::Pty => {
-                if ev.pressed {
+                // Ctrl or Shift going down is the start of a key, not another key: the program's selection stands, or
+                // its copy key would never find one.
+                if ev.pressed && !crate::keymap::is_modifier_code(&ev.code) {
                     let now = self.now();
                     if is_key(ev, 'c') && ev.ctrl && !ev.shift && !ev.alt && !ev.meta {
                         self.watch.copy_key(now);
@@ -2455,6 +2457,7 @@ mod tests {
             };
             let has = self.ui.has_selection(&tab);
             let agent_here = self.agent.armed("a").is_some();
+            let program_selecting = self.ui.program_selecting();
             let action = {
                 let ui = &mut self.ui;
                 let mut del = || ui.selection_delete(&tab);
@@ -2464,6 +2467,7 @@ mod tests {
                     delete_selection: &mut del,
                     host_owns: &host,
                     agent_here,
+                    program_selecting,
                 };
                 term_key_action(&ev, &mut st)
             };
