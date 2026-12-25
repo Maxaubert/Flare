@@ -75,6 +75,10 @@ impl AppCtl {
             return false;
         };
         h.paste_unsent(text);
+        // The next key is meant for the agent, not for the tab's second shell.
+        if self.front_id().as_deref() == Some(tab) {
+            self.keys_to_main();
+        }
         self.focus_terminal();
         true
     }

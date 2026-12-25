@@ -9,6 +9,7 @@ pub mod agent_prefs;
 pub mod app_icon;
 pub mod colour_format;
 pub mod copy_rules;
+pub mod drawer;
 pub mod find;
 pub mod find_state;
 pub mod help_prefs;

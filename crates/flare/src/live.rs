@@ -18,6 +18,7 @@ use crate::term_ui::DecorInputs;
 pub struct LiveSource {
     handle: Arc<TermHandle>,
     inputs: Option<Rc<RefCell<DecorInputs>>>,
+    fitted: bool,
 }
 
 impl LiveSource {
@@ -25,6 +26,7 @@ impl LiveSource {
         Self {
             handle,
             inputs: None,
+            fitted: false,
         }
     }
 
@@ -33,12 +35,22 @@ impl LiveSource {
         Self {
             handle,
             inputs: Some(inputs),
+            fitted: false,
         }
+    }
+
+    /// The same for a terminal that something else fits too: one that has the size already is not sized again.
+    pub fn fitted(mut self) -> Self {
+        self.fitted = true;
+        self
     }
 }
 
 impl GridSource for LiveSource {
     fn resize(&mut self, cols: usize, rows: usize) {
+        if self.fitted && self.handle.size() == (cols, rows) {
+            return;
+        }
         self.handle.resize(cols, rows);
     }
 

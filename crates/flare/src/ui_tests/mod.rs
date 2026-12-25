@@ -12,6 +12,7 @@ mod dictation_chip;
 mod dictation_page;
 mod dictation_widget;
 mod files;
+mod drawer;
 mod flows;
 mod git_marks;
 mod icons_misc;

@@ -53,7 +53,7 @@ use crate::clip_flow::{
 };
 use crate::drop_flow::{DROP_QUIET_MS, DropBatcher, type_dropped};
 use crate::link_bases::{BASE_NONE, BaseKind, LinkBases, find_link};
-use crate::term_menu::{TermMenuAct, TermMenuAt, TermMenuRow, term_menu_rows};
+use crate::term_menu::{TermMenuAct, TermMenuAt, TermMenuRow, plain_menu_rows, term_menu_rows};
 use crate::thumbs::{Thumb, ThumbHover, ThumbJob, ThumbView, ThumbWorker, item_box};
 
 /// Which mouse cursor the grid shows.
@@ -1788,6 +1788,10 @@ impl TermUi {
         }
     }
 
+    pub fn find_is_open(&self) -> bool {
+        self.find.open
+    }
+
     pub fn find_state(&self) -> FindBarState {
         let view = self
             .find
@@ -1925,6 +1929,16 @@ impl TermUi {
             return Vec::new();
         };
         let rows = term_menu_rows(&m.at(), help_on, find_label, help_label);
+        *self.last_rows.borrow_mut() = rows.clone();
+        rows
+    }
+
+    /// The rows of a terminal that is a plain shell beside the tab's own (the second shell).
+    pub fn plain_menu_rows(&self, find_label: &str) -> Vec<TermMenuRow> {
+        let Some(m) = &self.menu else {
+            return Vec::new();
+        };
+        let rows = plain_menu_rows(&m.at(), find_label);
         *self.last_rows.borrow_mut() = rows.clone();
         rows
     }
