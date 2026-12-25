@@ -349,6 +349,7 @@ fn the_panel_takes_the_keys_on_request_and_escape_asks_for_them_back() {
 #[test]
 fn a_click_in_the_panel_asks_for_the_keys() {
     let h = window(1.0);
+    h.activate();
     open_text(&h, 50);
     let pressed = Rc::new(Cell::new(0));
     {
@@ -359,8 +360,9 @@ fn a_click_in_the_panel_asks_for_the_keys() {
     let x = h.comp.get_panel_body_x() + h.comp.get_panel_body_w() / 2.0;
     let y = h.comp.get_panel_body_y() + 100.0;
     h.click(x, y);
+    h.advance(0);
     assert_eq!(pressed.get(), 1);
-    assert!(h.comp.get_panel_has_focus() || pressed.get() == 1);
+    assert!(h.comp.get_panel_has_focus());
 }
 
 #[test]
