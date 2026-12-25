@@ -1373,7 +1373,13 @@ mod flow {
     }
 
     /// The terminal menu's rows over plain text (Command help left out, as `menu_labels` does).
-    const PLAIN_ROWS: [&str; 4] = ["Paste", ATTACH_FILES, ATTACH_FOLDER, "Find in scrollback"];
+    const PLAIN_ROWS: [&str; 5] = [
+        "Paste",
+        ATTACH_FILES,
+        ATTACH_FOLDER,
+        "Find in scrollback",
+        "Show changes in this folder",
+    ];
 
     const MOUSE_ON: &str = "\x1b[?1002h\x1b[?1006h";
 
@@ -1914,7 +1920,8 @@ mod flow {
                 "Paste",
                 ATTACH_FILES,
                 ATTACH_FOLDER,
-                "Find in scrollback"
+                "Find in scrollback",
+                "Show changes in this folder"
             ]
         );
         w.pick("Copy path");

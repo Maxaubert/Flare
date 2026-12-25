@@ -40,7 +40,7 @@ fn files(n: usize) -> ModelRc<ConvoFileRow> {
                 name: format!("file{i}.rs").into(),
                 dir: "C:\\p".into(),
                 meta: "2 edits".into(),
-                failed: false,
+                ..ConvoFileRow::default()
             })
             .collect(),
     )
@@ -67,6 +67,7 @@ fn diff(n: usize) -> ModelRc<ConvoDiffRow> {
                     format!("{i}").into()
                 },
                 text: format!("let line_{i} = {i};").into(),
+                line: i as i32,
             })
             .collect(),
     )
@@ -288,6 +289,145 @@ fn backspace_goes_back_from_a_diff_and_the_arrows_do_not_scroll_an_empty_one() {
     open_changes(&h, 2, "", 0);
     h.key_text(&key(Key::Backspace));
     assert_eq!(picks.borrow().len(), 1);
+}
+
+// ---- the source switch and git's rows ----
+
+/// The panel at `want` css px wide, with the switch.
+fn open_sources(s: f32, want: f32) -> Harness<AppWindow> {
+    let h = Harness::new(s, 1400, 640, || {
+        AppWindow::new().expect("the window builds")
+    });
+    AppCtl::push_panel_limits(&h.comp);
+    h.advance(0);
+    h.comp.set_panel_share(want / h.comp.get_page_w());
+    open_changes(&h, 2, "", 0);
+    h.comp.set_panel_sub("2 files".into());
+    h.comp.set_panel_convo_sources(true);
+    h.advance(0);
+    h
+}
+
+#[test]
+fn the_source_switch_fits_the_header_and_the_count_gives_way_first() {
+    for s in SCALES2 {
+        // The narrowest panel, one that still has the short words, and one with the full words.
+        for (want, count) in [(240.0f32, false), (440.0, true), (600.0, true)] {
+            let h = open_sources(s, want);
+            let at = format!("scale {s}, {want} css px");
+            let slot_w = h.comp.get_panel_visible_w();
+            assert!((slot_w - want).abs() < 2.0, "{at}: the slot is {slot_w}");
+            let left = h.comp.get_page_left() + h.comp.get_panel_slot_x();
+            let (x, w) = (
+                h.comp.get_panel_convo_source_x(),
+                h.comp.get_panel_convo_source_w(),
+            );
+            assert!(h.comp.get_panel_convo_sources_visible(), "{at}");
+            assert!(w > 90.0, "{at}: three words, {w}");
+            assert!(x >= left, "{at}: starts at {x}, the panel at {left}");
+            assert!(
+                x + w <= left + slot_w - 28.0,
+                "{at}: ends at {}, over the close button",
+                x + w
+            );
+            assert_eq!(h.comp.get_panel_sub_visible(), count, "{at}: the count");
+            // The text of the title never runs under the switch: it is whole or not there.
+            if count {
+                assert!(h.comp.get_panel_title_visible(), "{at}: the title");
+            }
+        }
+        // No switch: the header is as it was.
+        let h = open_sources(s, 240.0);
+        h.comp.set_panel_convo_sources(false);
+        h.advance(0);
+        assert!(!h.comp.get_panel_convo_sources_visible());
+        assert!(h.comp.get_panel_sub_visible() && h.comp.get_panel_title_visible());
+    }
+}
+
+#[test]
+fn each_segment_picks_its_source_also_the_one_on_show() {
+    for s in SCALES2 {
+        for want in [240.0f32, 600.0] {
+            let h = open_sources(s, want);
+            let picks = Rc::new(RefCell::new(Vec::<i32>::new()));
+            {
+                let picks = picks.clone();
+                h.comp
+                    .on_panel_convo_source_picked(move |i| picks.borrow_mut().push(i));
+            }
+            let (x, y, w) = (
+                h.comp.get_panel_convo_source_x(),
+                h.comp.get_panel_convo_source_y() + 11.0,
+                h.comp.get_panel_convo_source_w(),
+            );
+            h.click(x + 8.0, y);
+            h.click(x + w / 2.0, y);
+            h.click(x + w - 8.0, y);
+            assert_eq!(*picks.borrow(), [0, 1, 2], "scale {s}, {want} css px");
+        }
+    }
+}
+
+#[test]
+fn the_counts_of_a_git_row_wear_the_two_inks() {
+    for s in SCALES2 {
+        for want in [240.0f32, 600.0] {
+            let h = open_sources(s, want);
+            let at = format!("scale {s}, {want} css px");
+            // Greenish and reddish pixels in the first row, right of the name.
+            let tinted = |h: &Harness<AppWindow>| {
+                let f = h.render();
+                let (x, y) = (h.comp.get_panel_body_x(), h.comp.get_panel_body_y());
+                let w = h.comp.get_panel_body_w();
+                let area = (
+                    h.phys(x + w / 2.0),
+                    h.phys(y),
+                    h.phys(x + w - 1.0),
+                    h.phys(y + h.comp.get_panel_convo_list_row_h() / 2.0),
+                );
+                let count = |more: usize, less: usize| {
+                    f.count_where(area.0, area.1, area.2, area.3, |p| {
+                        i32::from(p[more]) - i32::from(p[less]) > 15
+                    })
+                };
+                (count(1, 0), count(0, 1))
+            };
+            let row = |added: &str, removed: &str| {
+                model(vec![ConvoFileRow {
+                    path: "a.rs".into(),
+                    name: "a.rs".into(),
+                    added: added.into(),
+                    removed: removed.into(),
+                    state: "staged".into(),
+                    ..ConvoFileRow::default()
+                }])
+            };
+            h.comp.set_panel_convo_files(row("+12", "-34"));
+            h.advance(0);
+            let (green, red) = tinted(&h);
+            assert!(green > 0 && red > 0, "{at}: {green} green, {red} red");
+            h.comp.set_panel_convo_files(row("+12", ""));
+            h.advance(0);
+            let (green, red) = tinted(&h);
+            assert!(green > 0 && red == 0, "{at}: {green} green, {red} red");
+        }
+    }
+}
+
+#[test]
+fn long_line_numbers_get_the_room_they_need_and_short_ones_keep_theirs() {
+    for s in SCALES2 {
+        let h = window(s);
+        open_changes(&h, 1, "a.rs", 10);
+        let short = h.comp.get_panel_convo_diff_num_w();
+        h.comp.set_panel_convo_num_chars(3);
+        h.advance(0);
+        assert_eq!(h.comp.get_panel_convo_diff_num_w(), short, "scale {s}");
+        h.comp.set_panel_convo_num_chars(6);
+        h.advance(0);
+        assert!(h.comp.get_panel_convo_diff_num_w() > short, "scale {s}");
+    }
 }
 
 // ---- nothing runs ----

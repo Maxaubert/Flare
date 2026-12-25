@@ -502,12 +502,25 @@ export component AppWindow inherits Window {
     in property <[ConvoFileRow]> panel-convo-files;
     in property <[ConvoDiffRow]> panel-convo-rows;
     in property <int> panel-convo-max-cols;
+    in property <int> panel-convo-num-chars;
     in property <string> panel-convo-selected;
+    in property <string> panel-convo-selected-label;
+    // Its source switch (`appctl/review_glue.rs`): offered at all, the one on show, and a pick.
+    in property <bool> panel-convo-sources;
+    in property <int> panel-convo-source;
+    callback panel-convo-source-picked(int);
+    out property <bool> panel-convo-sources-visible: panel-slot.convo-sources-visible;
+    out property <length> panel-convo-source-x: panel-slot.convo-source-x;
+    out property <length> panel-convo-source-y: panel-slot.convo-source-y;
+    out property <length> panel-convo-source-w: panel-slot.convo-source-w;
+    out property <bool> panel-sub-visible: panel-slot.sub-visible;
+    out property <bool> panel-title-visible: panel-slot.title-visible;
     out property <int> panel-convo-list-built: panel-slot.convo-list-built;
     out property <int> panel-convo-list-first: panel-slot.convo-list-first;
     out property <int> panel-convo-diff-built: panel-slot.convo-diff-built;
     out property <int> panel-convo-diff-first: panel-slot.convo-diff-first;
     out property <length> panel-convo-diff-row-h: panel-slot.convo-diff-row-h;
+    out property <length> panel-convo-diff-num-w: panel-slot.convo-diff-num-w;
     out property <length> panel-convo-list-row-h: panel-slot.convo-list-row-h;
     callback panel-convo-select(string);
     callback panel-convo-open(string);
@@ -1958,7 +1971,12 @@ export component AppWindow inherits Window {
                         convo-files: root.panel-convo-files;
                         convo-rows: root.panel-convo-rows;
                         convo-max-cols: root.panel-convo-max-cols;
+                        convo-num-chars: root.panel-convo-num-chars;
                         convo-selected: root.panel-convo-selected;
+                        convo-selected-label: root.panel-convo-selected-label;
+                        convo-sources: root.panel-convo-sources;
+                        convo-source: root.panel-convo-source;
+                        convo-source-picked(i) => { root.panel-convo-source-picked(i); }
                         convo-select(p) => { root.panel-convo-select(p); }
                         convo-open(p) => { root.panel-convo-open(p); }
                         device-frame: root.panel-device-frame;

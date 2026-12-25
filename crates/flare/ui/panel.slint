@@ -467,14 +467,16 @@ component OpenInButton inherits Rectangle {
     }
 }
 
-// The view control over a markdown file (2026-11-10): Compiled, Markdown or Code, the one on show pressed. Flare's own
-// chrome in the header, drawn outside the page. Shorter words when the panel is narrow.
-component MdViewSwitch inherits Rectangle {
+// A choice in the header, the one on show pressed: the views of a markdown file (2026-11-10) and the sources of the
+// Changes panel. Flare's own chrome, drawn outside the page. Shorter words when the panel is narrow.
+component ViewSwitch inherits Rectangle {
     in property <int> current;
     in property <bool> compact;
+    in property <[string]> names;
+    in property <[string]> compact-names;
+    in property <[string]> labels;
+    in property <length> pad: 14px;       // the room beside a word, both sides together
     callback picked(int);
-    property <[string]> names: root.compact ? ["Doc", "Md", "Code"] : ["Compiled", "Markdown", "Code"];
-    property <[string]> labels: ["Show compiled", "Show the markdown", "Show as code"];
     width: lay.preferred-width;
     height: Px.snap(22px);
     border-radius: Theme.radius-button;
@@ -483,8 +485,8 @@ component MdViewSwitch inherits Rectangle {
     lay := HorizontalLayout {
         padding: Px.hair();
         spacing: 0px;
-        for name[i] in root.names: Rectangle {
-            width: Px.snap(word.preferred-width + 14px);
+        for name[i] in root.compact ? root.compact-names : root.names: Rectangle {
+            width: Px.snap(word.preferred-width + root.pad);
             border-radius: Theme.radius-button;
             background: i == root.current ? Theme.hover-hi : (ta.has-hover ? Theme.hover : transparent);
             accessible-role: button;
@@ -824,7 +826,18 @@ export component PanelSlot inherits Rectangle {
     in property <[ConvoFileRow]> convo-files;
     in property <[ConvoDiffRow]> convo-rows;
     in property <int> convo-max-cols;
+    in property <int> convo-num-chars;
     in property <string> convo-selected;
+    in property <string> convo-selected-label;
+    // Where the changes come from (this session 0, not committed 1, this branch 2), and a pick. No switch on a remote tab.
+    in property <bool> convo-sources;
+    in property <int> convo-source;
+    callback convo-source-picked(int);
+    property <bool> sources-shown: root.convo-sources && root.kind == 4;
+    out property <bool> convo-sources-visible: root.open && root.sources-shown;
+    out property <length> convo-source-x: source-switch.absolute-position.x;
+    out property <length> convo-source-y: source-switch.absolute-position.y;
+    out property <length> convo-source-w: source-switch.width;
     public function convo-reset-scroll() {
         changes.reset-scroll();
     }
@@ -833,6 +846,7 @@ export component PanelSlot inherits Rectangle {
     out property <int> convo-diff-built: changes.diff-built;
     out property <int> convo-diff-first: changes.diff-first;
     out property <length> convo-diff-row-h: changes.diff-row-h;
+    out property <length> convo-diff-num-w: changes.diff-num-w;
     out property <length> convo-list-row-h: changes.list-row-h;
     callback convo-select(string);
     callback convo-open(string);
@@ -1087,7 +1101,12 @@ export component PanelSlot inherits Rectangle {
     callback open-in-clicked();
     // The header's room decides its words: the full words when they fit beside the other controls with the title keeping
     // `head-title-min`, else the short word, else no button (the title always keeps its room).
-    property <length> head-rest: root.head-wrap + root.head-draw + root.head-md + root.head-device + root.head-slow;
+    property <length> head-source: root.sources-shown ? source-switch.width + Px.snap(6px) : 0px;
+    property <length> head-rest: root.head-wrap + root.head-draw + root.head-md + root.head-source + root.head-device + root.head-slow;
+    // Beside the source switch the count goes first, then the title: never half a word of either.
+    property <length> head-free: root.width - Px.snap(12px) - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-rest;
+    out property <bool> sub-visible: root.sub != "" && (!root.sources-shown || root.head-free >= title-text.preferred-width + Px.snap(sub-text.preferred-width + 10px));
+    out property <bool> title-visible: !root.sources-shown || root.head-free >= title-text.preferred-width;
     property <length> head-title-min: Px.snap(80px);
     property <length> head-room: root.width - Px.snap(12px) - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-rest - (root.sub == "" ? 0px : Px.snap(sub-text.preferred-width + 10px)) - root.head-title-min;
     property <int> head-open-mode: root.open-in == "" || root.bar-only ? 0
@@ -1176,9 +1195,10 @@ export component PanelSlot inherits Rectangle {
             height: root.header-h;
             visible: !root.bar-only;
             background: Theme.tabs;
-            Text {
+            title-text := Text {
                 x: Px.snap(12px);
-                width: parent.width - Px.snap(12px) - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-extra - (root.sub == "" ? 0px : Px.snap(sub-text.preferred-width + 10px));
+                width: max(0px, parent.width - Px.snap(12px) - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-extra - (root.sub-visible ? Px.snap(sub-text.preferred-width + 10px) : 0px));
+                visible: root.title-visible;
                 height: parent.height;
                 vertical-alignment: center;
                 text: root.title;
@@ -1192,7 +1212,7 @@ export component PanelSlot inherits Rectangle {
                 x: parent.width - close-btn.width - Px.snap(8px) - Px.snap(8px) - root.head-extra - self.preferred-width;
                 height: parent.height;
                 vertical-alignment: center;
-                visible: root.sub != "";
+                visible: root.sub-visible;
                 text: root.sub;
                 font-family: Theme.font-ui;
                 font-size: 11.5px;
@@ -1217,13 +1237,29 @@ export component PanelSlot inherits Rectangle {
                 on: root.draw-active;
                 activated => { root.draw-arrow(); }
             }
-            md-switch := MdViewSwitch {
+            md-switch := ViewSwitch {
                 x: parent.width - close-btn.width - Px.snap(8px) - Px.snap(4px) - root.head-wrap - root.head-draw - Px.snap(2px) - self.width;
                 y: (parent.height - self.height) / 2;
                 visible: root.md-file;
                 current: root.md-view;
                 compact: root.width < 460px;
+                names: ["Compiled", "Markdown", "Code"];
+                compact-names: ["Doc", "Md", "Code"];
+                labels: ["Show compiled", "Show the markdown", "Show as code"];
                 picked(i) => { root.md-view-picked(i); }
+            }
+            // A press on the one on show reads again.
+            source-switch := ViewSwitch {
+                x: parent.width - close-btn.width - Px.snap(8px) - Px.snap(4px) - root.head-wrap - Px.snap(2px) - self.width;
+                y: (parent.height - self.height) / 2;
+                visible: root.sources-shown;
+                current: root.convo-source;
+                compact: root.width < 460px;
+                pad: self.compact ? 8px : 14px;
+                names: ["This session", "Not committed", "This branch"];
+                compact-names: ["Session", "Uncommitted", "Branch"];
+                labels: ["Show changes of this session", "Show changes not committed", "Show changes of this branch"];
+                picked(i) => { root.convo-source-picked(i); }
             }
             // The device's buttons, right to left from the close: a rule, More, Rotate right, Rotate left, Lock, Home.
             Rectangle {
@@ -1884,7 +1920,9 @@ export component PanelSlot inherits Rectangle {
                 files: root.convo-files;
                 rows: root.convo-rows;
                 max-cols: root.convo-max-cols;
+                num-chars: root.convo-num-chars;
                 selected: root.convo-selected;
+                selected-label: root.convo-selected-label;
                 select(p) => { root.convo-select(p); }
                 open(p) => { root.convo-open(p); }
                 pressed => { root.pressed(); }

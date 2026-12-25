@@ -1,0 +1,194 @@
+//! The Changes panel's git sources ("Not committed", "This branch"): when git is read, and by whom. `git_review` does
+//! the reading and `ConvoCtl` keeps the answers.
+//!
+//! A read starts when a git source begins to show in front (the panel opens, the tab comes to front, the source is
+//! picked), when its source is pressed again, and when a turn ends in the tab in front. No timer and no watch; a closed
+//! panel and a tab behind read nothing. Each read is a thread of its own, one at a time per tab: what is asked meanwhile
+//! becomes one more read. Only local tabs: a remote tab's files are not here. Only a person picks a source (rule 188).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use super::{AppCtl, UiMsg, link_folder};
+use crate::AppWindow;
+use crate::convo_ctl::{ConvoMsg, ConvoMsgBox, GitAnswer, GitAsk, Source};
+use crate::git_review::{read_file, read_list};
+use crate::git_watch::Runner;
+
+/// What a read is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Read {
+    /// The list, and the picked file with it.
+    All,
+    /// The file just picked, against the list that is there.
+    File,
+}
+
+/// What the window keeps of the git reads.
+#[derive(Default)]
+pub struct Review {
+    /// The tab whose git source is on show, and that source.
+    front: Option<(String, Source)>,
+    /// The tabs at work at the last refresh: one that left is a turn that ended.
+    working: HashSet<String>,
+    /// The tabs with a read under way.
+    busy: HashSet<String>,
+    /// What was asked while a read was under way.
+    waiting: HashMap<String, Read>,
+    #[cfg(test)]
+    runner: Option<Arc<dyn Runner>>,
+}
+
+/// BLOCKING. Runs on the read's own thread.
+fn answer(runner: &dyn Runner, folder: &str, ask: GitAsk, what: Read) -> GitAnswer {
+    let (list, fresh) = match (what, ask.list) {
+        (Read::File, Some(list)) => (Some(list), None),
+        _ => {
+            let read = read_list(runner, folder, ask.source).map(Arc::new);
+            (read.as_ref().ok().cloned(), Some(read))
+        }
+    };
+    let file = list.zip(ask.picked).and_then(|(list, path)| {
+        let there = list.files.iter().any(|f| f.path == path);
+        there.then(|| {
+            let diff = read_file(runner, &list, &path);
+            (path, diff)
+        })
+    });
+    GitAnswer { list: fresh, file }
+}
+
+impl AppCtl {
+    /// Whether the tab runs on this computer, so git can be read for it.
+    pub(super) fn review_local(&self, tab: &str) -> bool {
+        self.is_shell_tab(tab) && self.model.remote_of(tab).is_none()
+    }
+
+    /// Gives the reads a git of the test's own.
+    #[cfg(test)]
+    pub(crate) fn set_review_runner(&mut self, runner: Arc<dyn Runner>) {
+        self.review.runner = Some(runner);
+    }
+
+    /// The git marks' runner: none in the app's own tests (unless one was given) and under `--e2e`.
+    fn review_runner(&self) -> Arc<dyn Runner> {
+        #[cfg(test)]
+        let given = self.review.runner.clone();
+        #[cfg(not(test))]
+        let given = None;
+        given.unwrap_or_else(|| self.git_runner())
+    }
+
+    /// A segment of the header's switch was pressed. The one on show reads again.
+    pub(super) fn review_source_picked(&mut self, i: i32) {
+        let (Some(source), Some(tab)) = (Source::of_index(i), self.front_id()) else {
+            return;
+        };
+        if !self.review_local(&tab) || self.panels.open_convo_kind(&tab).is_none() {
+            return;
+        }
+        if self.convo.set_source(&tab, source) {
+            // The refresh sees a source that begins to show, and reads it.
+            self.refresh();
+        } else {
+            self.review_read(&tab, Read::All);
+        }
+    }
+
+    /// The window is about to show the Changes panel of `front` (None: of no tab). Reads when a git source begins to
+    /// show.
+    pub(super) fn review_shown(&mut self, app: &AppWindow, front: Option<&str>) {
+        let local = front.filter(|t| self.review_local(t));
+        app.set_panel_convo_sources(local.is_some());
+        let now = local
+            .map(|t| (t.to_string(), self.convo.source(t)))
+            .filter(|(_, s)| *s != Source::Session);
+        if self.review.front == now {
+            return;
+        }
+        self.review.front.clone_from(&now);
+        if let Some((tab, _)) = now {
+            self.review_read(&tab, Read::All);
+        }
+    }
+
+    /// A turn that ended in the tab on show may have changed files.
+    pub(super) fn review_turns(&mut self, working: &HashSet<String>) {
+        let front = self.front_id();
+        let ended = self
+            .review
+            .front
+            .as_ref()
+            .map(|(t, _)| t.clone())
+            .filter(|t| front.as_ref() == Some(t))
+            .filter(|t| self.review.working.contains(t) && !working.contains(t));
+        self.review.working.clone_from(working);
+        if let Some(tab) = ended {
+            self.review_read(&tab, Read::All);
+        }
+    }
+
+    /// A file was picked in the list (or the list again).
+    pub(super) fn review_picked(&mut self, tab: &str) {
+        if self.convo.selected(tab).is_some() {
+            self.review_read(tab, Read::File);
+        }
+    }
+
+    /// Reads the git source on show in `tab`, or after the read under way. A tab that shows none reads nothing.
+    fn review_read(&mut self, tab: &str, what: Read) {
+        if self.review.front.as_ref().is_none_or(|(t, _)| t != tab) {
+            return;
+        }
+        if self.review.busy.contains(tab) {
+            let next = self.review.waiting.entry(tab.to_string()).or_insert(what);
+            if what == Read::All {
+                *next = Read::All;
+            }
+            return;
+        }
+        let Some(ask) = self.convo.git_ask(tab) else {
+            return;
+        };
+        let shell = self
+            .shell_tabs()
+            .into_iter()
+            .find(|t| t.0 == tab)
+            .map(|t| t.1)
+            .filter(|cwd| !cwd.is_empty());
+        let folder = link_folder(self.hub.agent_folder(tab), shell.as_deref()).unwrap_or_default();
+        let runner = self.review_runner();
+        let post = Arc::clone(&self.deps.post);
+        let id = tab.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("flare-review-git".into())
+            .spawn(move || {
+                let generation = ask.generation;
+                let answer = answer(&*runner, &folder, ask, what);
+                post(UiMsg::Convo(ConvoMsgBox(ConvoMsg::Git {
+                    tab: id,
+                    generation,
+                    answer,
+                })));
+            });
+        match spawned {
+            Ok(_) => {
+                self.review.busy.insert(tab.to_string());
+            }
+            Err(e) => log::warn!("could not start the git read: {e}"),
+        }
+    }
+
+    /// A read ended: what it brought is kept while it still counts, and what was asked meanwhile is read now.
+    pub(super) fn review_answer(&mut self, tab: &str, generation: u64, answer: GitAnswer) {
+        self.review.busy.remove(tab);
+        let next = self.review.waiting.remove(tab);
+        let news = self.convo.on_git(tab, generation, answer);
+        if let Some(what) = next {
+            self.review_read(tab, what);
+        }
+        if news && self.front_id().as_deref() == Some(tab) {
+            self.refresh();
+        }
+    }
+}

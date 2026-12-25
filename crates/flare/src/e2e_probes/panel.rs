@@ -133,7 +133,8 @@ fn convo_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let files: Vec<Value> = a
         .get_panel_convo_files()
         .iter()
-        .map(|f| json!({"name": f.name.to_string(), "meta": f.meta.to_string(), "path": f.path.to_string()}))
+        .map(|f| json!({"name": f.name.to_string(), "meta": f.meta.to_string(), "path": f.path.to_string(),
+            "added": f.added.to_string(), "removed": f.removed.to_string(), "state": f.state.to_string()}))
         .collect();
     let rows = a.get_panel_convo_rows();
     let diff: Vec<Value> = rows
@@ -158,6 +159,8 @@ fn convo_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         "sub": a.get_panel_sub().to_string(),
         "note": a.get_panel_note().to_string(),
         "selected": a.get_panel_convo_selected().to_string(),
+        "source": a.get_panel_convo_source(),
+        "source_switch": a.get_panel_convo_sources_visible(),
         "files": files,
         "diff_rows": rows.row_count(),
         "diff": diff,

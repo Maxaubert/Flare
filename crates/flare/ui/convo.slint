@@ -1,4 +1,4 @@
-// The conversation panel (Surfaces stage 6): Changes (the files the agent edited, then one file's diff). It is drawn
+// The conversation panel (Surfaces stage 6): Changes (the files that changed, then one file's diff). It is drawn
 // from rows the controller made on a worker, so the window only wraps them. Only the rows in view are instantiated (a diff can hold thousands), and a closed panel holds no rows at all.
 //
 // Whole device pixels everywhere (`Px.snap`), as the rest of the chrome. Nothing here moves on its own.
@@ -9,11 +9,15 @@ import { ViewThumb } from "scrollbar.slint";
 
 // One changed file in the list.
 export struct ConvoFileRow {
-    path: string,
+    path: string,      // the row's id, never drawn: it may hold hidden characters
     name: string,
     dir: string,
-    meta: string,      // "3 edits", "1 edit, 1 failed"
+    meta: string,      // "3 edits", "1 edit, 1 failed" (this session)
     failed: bool,
+    added: string,     // "+12", "" for none (git)
+    removed: string,   // "-3"
+    state: string,     // "staged", "new" (git)
+    label: string,     // the whole row in words, for a screen reader
 }
 
 // One row of a diff. kind: 0 header, 1 context, 2 removed, 3 added, 4 note.
@@ -22,6 +26,7 @@ export struct ConvoDiffRow {
     old-no: string,
     new-no: string,
     text: string,
+    line: int,         // its row in the diff
 }
 
 // The added and removed inks. Rust sets them from the theme's terminal palette (green and red), so a theme
@@ -34,7 +39,7 @@ export global ConvoInk {
 // The side panel's fading scroll thumb (scrollbar.slint).
 component ConvoThumb inherits ViewThumb {}
 
-// The files the agent changed, newest first.
+// The changed files.
 component FileList inherits Rectangle {
     in property <[ConvoFileRow]> files;
     callback picked(string);
@@ -72,12 +77,12 @@ component FileList inherits Rectangle {
             visible: self.n < root.count;
             background: row-ta.has-hover ? Theme.hover : transparent;
             accessible-role: button;
-            accessible-label: self.f.name + ", " + self.f.meta;
+            accessible-label: self.f.label;
             accessible-action-default => { root.picked(self.f.path); }
             Text {
                 x: Px.snap(14px);
                 y: Px.snap(6px);
-                width: parent.width - Px.snap(28px) - meta-text.preferred-width - Px.snap(8px);
+                width: max(0px, parent.width - Px.snap(28px) - meta-text.preferred-width - removed-text.taken - added-text.preferred-width - Px.snap(8px));
                 height: Px.snap(16px);
                 vertical-alignment: center;
                 text: parent.f.name;
@@ -90,7 +95,7 @@ component FileList inherits Rectangle {
             Text {
                 x: Px.snap(14px);
                 y: Px.snap(24px);
-                width: parent.width - Px.snap(28px);
+                width: max(0px, parent.width - Px.snap(28px) - (parent.f.state == "" ? 0px : state-text.preferred-width + Px.snap(8px)));
                 height: Px.snap(14px);
                 vertical-alignment: center;
                 text: parent.f.dir;
@@ -108,6 +113,37 @@ component FileList inherits Rectangle {
                 font-family: Theme.font-ui;
                 font-size: 11.5px;
                 color: parent.f.failed ? ConvoInk.removed : Theme.dim;
+            }
+            removed-text := Text {
+                property <length> taken: parent.f.removed == "" ? 0px : self.preferred-width + Px.snap(6px);
+                x: parent.width - Px.snap(14px) - self.preferred-width;
+                y: Px.snap(6px);
+                height: Px.snap(16px);
+                vertical-alignment: center;
+                text: parent.f.removed;
+                font-family: Theme.font-ui;
+                font-size: 11.5px;
+                color: ConvoInk.removed;
+            }
+            added-text := Text {
+                x: parent.width - Px.snap(14px) - removed-text.taken - self.preferred-width;
+                y: Px.snap(6px);
+                height: Px.snap(16px);
+                vertical-alignment: center;
+                text: parent.f.added;
+                font-family: Theme.font-ui;
+                font-size: 11.5px;
+                color: ConvoInk.added;
+            }
+            state-text := Text {
+                x: parent.width - Px.snap(14px) - self.preferred-width;
+                y: Px.snap(24px);
+                height: Px.snap(14px);
+                vertical-alignment: center;
+                text: parent.f.state;
+                font-family: Theme.font-ui;
+                font-size: 11px;
+                color: Theme.dim;
             }
             Rectangle {
                 y: parent.height - Px.hair();
@@ -134,17 +170,18 @@ component FileList inherits Rectangle {
     }
 }
 
-// One file's edits as diff rows: monospace, two line-number columns, added and removed rows tinted.
+// One file's changes as diff rows: monospace, two line-number columns, added and removed rows tinted.
 component DiffView inherits Rectangle {
     in property <[ConvoDiffRow]> rows;
     in property <int> max-cols;
+    in property <int> num-chars;          // the digits of the largest line number
     callback pressed();
 
     out property <length> row-h: Px.snap(18px);
     out property <int> count: root.rows.length;
     out property <length> content-h: root.count * root.row-h;
     out property <length> char-w: probe.preferred-width;
-    out property <length> num-w: Px.snap(4 * root.char-w + 8px);
+    out property <length> num-w: Px.snap(max(4, root.num-chars) * root.char-w + 8px);
     out property <length> text-x: Px.snap(2 * root.num-w + 22px);
     // The rows instantiated: the ones in view and two spare, never the whole diff.
     out property <int> built: min(root.rows.length, ceil(root.height / root.row-h) + 2);
@@ -261,7 +298,9 @@ export component ChangesView inherits Rectangle {
     in property <[ConvoFileRow]> files;
     in property <[ConvoDiffRow]> rows;
     in property <int> max-cols;
+    in property <int> num-chars;
     in property <string> selected;        // the path of the file shown, "" for the list
+    in property <string> selected-label;  // that path as it is drawn and spoken
     callback select(string);              // a file picked ("" goes back to the list)
     callback open(string);                // the path was clicked: show the file itself
     callback pressed();
@@ -353,14 +392,14 @@ export component ChangesView inherits Rectangle {
             border-radius: Theme.radius-button;
             background: path-ta.has-hover ? Theme.hover : transparent;
             accessible-role: button;
-            accessible-label: "Open " + root.selected;
+            accessible-label: "Open " + root.selected-label;
             accessible-action-default => { root.open(root.selected); }
             Text {
                 x: Px.snap(8px);
                 width: parent.width - Px.snap(16px);
                 height: parent.height;
                 vertical-alignment: center;
-                text: root.selected;
+                text: root.selected-label;
                 font-family: SettingsFixed.font-mono;
                 font-size: 11px;
                 color: path-ta.has-hover ? Theme.accent-hi : Theme.dim;
@@ -384,6 +423,7 @@ export component ChangesView inherits Rectangle {
         height: parent.height - root.bar-h;
         rows: root.rows;
         max-cols: root.max-cols;
+        num-chars: root.num-chars;
         pressed => { root.pressed(); }
     }
 }

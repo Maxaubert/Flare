@@ -8,19 +8,24 @@
 //! The snapshots arrive as `UiMsg::Convo`; this controller keeps the newest per tab and writes the front tab's into
 //! the window's `panel-convo-*` properties. The diff of the selected file is made on the worker (the tracker is told
 //! which file), so the UI thread only wraps rows.
+//!
+//! The panel's header picks a source per tab ([`Source`]): what Claude edited in this session (the tracker), or what git
+//! says changed in the tab's folder. The git reads are `appctl/review_glue.rs`'s; their answers are kept here, apart from
+//! the tracker's, and go when the panel closes. `convo.state` always answers from the transcript.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flare_convo::track::{Snapshot, Source, Tracker};
-use flare_convo::view::{DiffRow, FileSummary, LINE_CHARS, RowKind};
+use flare_convo::track::{self, Snapshot, Tracker};
+use flare_convo::view::{DiffRow, FileDiff, FileSummary, LINE_CHARS, RowKind};
 use flare_surfaces::PanelKind;
 use serde_json::{Value, json};
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::appctl::{Post, UiMsg};
+use crate::git_review::{GitFile, GitList, GitSource, NO_CHANGES, Reason, shown_text};
 use crate::{AppWindow, ConvoDiffRow, ConvoFileRow};
 
 /// The window's `panel-kind` of the Changes panel.
@@ -30,6 +35,54 @@ pub const KIND_CHANGES: i32 = 4;
 const COLS_MAX: usize = LINE_CHARS;
 /// The most changed files `convo.state` lists.
 const STATE_FILES: usize = 20;
+
+/// Where a tab's Changes panel reads from. The header's switch has them in this order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    /// Claude's own edits, from the transcript.
+    #[default]
+    Session,
+    Uncommitted,
+    Branch,
+}
+
+impl Source {
+    const ALL: [Self; 3] = [Self::Session, Self::Uncommitted, Self::Branch];
+
+    /// The segment's place in the switch.
+    pub fn index(self) -> i32 {
+        self as i32
+    }
+
+    pub fn of_index(i: i32) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.index() == i)
+    }
+
+    pub fn git(self) -> Option<GitSource> {
+        match self {
+            Self::Session => None,
+            Self::Uncommitted => Some(GitSource::Uncommitted),
+            Self::Branch => Some(GitSource::Branch),
+        }
+    }
+}
+
+/// What a git read brought.
+#[derive(Default)]
+pub struct GitAnswer {
+    /// None: only the file was read.
+    pub list: Option<Result<Arc<GitList>, Reason>>,
+    /// The file that was picked when the read started, and its diff.
+    pub file: Option<(String, FileDiff)>,
+}
+
+/// What a git read of a tab needs to know.
+pub struct GitAsk {
+    pub source: GitSource,
+    pub generation: u64,
+    pub picked: Option<String>,
+    pub list: Option<Arc<GitList>>,
+}
 
 /// What a worker (or a click) tells the controller.
 pub enum ConvoMsg {
@@ -48,6 +101,12 @@ pub enum ConvoMsg {
         /// stale and dropped.
         picked: Option<String>,
     },
+    /// A git read ended. `generation` says which list it was for: one for a source since left is dropped.
+    Git {
+        tab: String,
+        generation: u64,
+        answer: GitAnswer,
+    },
 }
 
 /// A `ConvoMsg` that can sit in a `UiMsg` (which is `Debug`): it prints its kind only, never a path.
@@ -58,6 +117,7 @@ impl std::fmt::Debug for ConvoMsgBox {
         f.write_str(match self.0 {
             ConvoMsg::Snap { .. } => "ConvoMsg::Snap",
             ConvoMsg::OpenFile { .. } => "ConvoMsg::OpenFile",
+            ConvoMsg::Git { .. } => "ConvoMsg::Git",
         })
     }
 }
@@ -88,11 +148,65 @@ struct TabView {
     version: u64,
 }
 
+/// A tab's source and what git said for it. The source stays until the tab closes; the rest goes with the panel.
+#[derive(Default)]
+struct GitTab {
+    source: Source,
+    /// The tab's Changes panel is open: only then is an answer kept.
+    open: bool,
+    /// Counts up when what was asked no longer counts (another source, a closed panel).
+    generation: u64,
+    /// None: not read yet.
+    list: Option<Result<Arc<GitList>, Reason>>,
+    /// The picked file, as git names it.
+    selected: Option<String>,
+    diff: Option<(String, FileDiff)>,
+    /// As the ones of `TabView` and `Tracked`.
+    version: u64,
+    files_v: u64,
+    diff_v: u64,
+}
+
+impl GitTab {
+    fn listed(&self) -> Option<&Arc<GitList>> {
+        self.list.as_ref()?.as_ref().ok()
+    }
+
+    fn has(&self, path: &str) -> bool {
+        self.listed()
+            .is_some_and(|l| l.files.iter().any(|f| f.path == path))
+    }
+
+    fn let_go(&mut self) {
+        self.generation += 1;
+        self.list = None;
+        self.selected = None;
+        self.diff = None;
+        self.version += 1;
+        self.files_v += 1;
+        self.diff_v += 1;
+    }
+
+    /// The words over an empty list, or while the picked file is read.
+    fn note(&self) -> &'static str {
+        match &self.list {
+            None => "Reading the changes\u{2026}",
+            Some(Err(why)) => why.words(),
+            Some(Ok(l)) if l.files.is_empty() => NO_CHANGES,
+            Some(Ok(_)) if self.selected.is_some() && self.diff.is_none() => {
+                "Reading the file\u{2026}"
+            }
+            Some(Ok(_)) => "",
+        }
+    }
+}
+
 /// What the window was last given, so a refresh that changes nothing rebuilds nothing.
 #[derive(PartialEq, Eq)]
 struct Pushed {
     tab: String,
     kind: i32,
+    source: Source,
     seq: u64,
     session: Option<String>,
     version: u64,
@@ -106,6 +220,7 @@ pub struct ConvoCtl {
     claude_dir: Option<PathBuf>,
     tracked: HashMap<String, Tracked>,
     views: HashMap<String, TabView>,
+    git: HashMap<String, GitTab>,
     pushed: Option<Pushed>,
     /// The window's models hold rows of ours.
     populated: bool,
@@ -118,6 +233,7 @@ impl ConvoCtl {
             claude_dir: None,
             tracked: HashMap::new(),
             views: HashMap::new(),
+            git: HashMap::new(),
             pushed: None,
             populated: false,
         }
@@ -152,6 +268,13 @@ impl ConvoCtl {
         changed |= self.tracked.len() != before;
         // A tab without a panel loses what the person picked in it; one that only lacks a session keeps it.
         self.views.retain(|tab, _| open.contains(tab.as_str()));
+        for (tab, g) in &mut self.git {
+            let now = open.contains(tab.as_str());
+            if g.open && !now {
+                g.let_go();
+            }
+            g.open = now;
+        }
         let Some(dir) = self.claude_dir() else {
             return changed;
         };
@@ -176,7 +299,7 @@ impl ConvoCtl {
             let post = Arc::clone(&self.post);
             let (tab, sess) = (w.tab.clone(), session.to_string());
             let tracker = Tracker::start(
-                Source {
+                track::Source {
                     transcript,
                     claude_dir: dir.clone(),
                     session: session.to_string(),
@@ -208,6 +331,80 @@ impl ConvoCtl {
     pub fn forget(&mut self, tab: &str) {
         self.tracked.remove(tab);
         self.views.remove(tab);
+        self.git.remove(tab);
+    }
+
+    /// The tab's git state while git is its source.
+    fn git_of(&self, tab: &str) -> Option<&GitTab> {
+        self.git.get(tab).filter(|g| g.source != Source::Session)
+    }
+
+    pub fn source(&self, tab: &str) -> Source {
+        self.git.get(tab).map_or(Source::Session, |g| g.source)
+    }
+
+    /// Changes the tab's source. False when it has that one already.
+    pub fn set_source(&mut self, tab: &str, source: Source) -> bool {
+        if self.source(tab) == source {
+            return false;
+        }
+        let g = self.git.entry(tab.to_string()).or_default();
+        g.source = source;
+        g.let_go();
+        true
+    }
+
+    /// What a read of the tab's git source starts from; None while its panel is closed or shows the session.
+    pub fn git_ask(&self, tab: &str) -> Option<GitAsk> {
+        let g = self.git_of(tab).filter(|g| g.open)?;
+        Some(GitAsk {
+            source: g.source.git()?,
+            generation: g.generation,
+            picked: g.selected.clone(),
+            list: g.listed().cloned(),
+        })
+    }
+
+    /// A git read's answer. False when it is for a source the tab has left, or changes nothing on show.
+    pub fn on_git(&mut self, tab: &str, generation: u64, answer: GitAnswer) -> bool {
+        let Some(g) = self.git.get_mut(tab) else {
+            return false;
+        };
+        if !g.open || g.generation != generation {
+            return false;
+        }
+        let mut news = false;
+        if let Some(list) = answer.list
+            && g.list.as_ref() != Some(&list)
+        {
+            g.list = Some(list);
+            g.files_v += 1;
+            news = true;
+        }
+        // The picked file is no longer changed: back to the list.
+        if g.selected.as_deref().is_some_and(|s| !g.has(s)) {
+            g.selected = None;
+            g.diff = None;
+            g.version += 1;
+            news = true;
+        }
+        if let Some(file) = answer.file
+            && g.selected.as_deref() == Some(file.0.as_str())
+            && g.diff.as_ref() != Some(&file)
+        {
+            g.diff = Some(file);
+            g.diff_v += 1;
+            news = true;
+        }
+        news
+    }
+
+    /// The file on disk behind a path of the panel; None for one that is not in the git list.
+    pub fn open_path(&self, tab: &str, path: &str) -> Option<String> {
+        match self.git_of(tab) {
+            Some(g) => g.listed()?.real_path(path),
+            None => Some(path.to_string()),
+        }
     }
 
     /// How many trackers run (the tests, and the "nothing runs when no panel is open" check).
@@ -230,7 +427,10 @@ impl ConvoCtl {
 
     /// The file picked in the tab's Changes panel.
     pub fn selected(&self, tab: &str) -> Option<String> {
-        self.views.get(tab).and_then(|v| v.selected.clone())
+        match self.git_of(tab) {
+            Some(g) => g.selected.clone(),
+            None => self.views.get(tab).and_then(|v| v.selected.clone()),
+        }
     }
 
     /// A tracker's exit flag (a test waits for it to see the worker really stop).
@@ -239,9 +439,9 @@ impl ConvoCtl {
         self.tracked.get(tab).map(|t| t.tracker.exit_flag())
     }
 
-    /// Whether any tracker runs.
+    /// Whether any tracker runs, or git answers are kept for an open panel.
     pub fn active(&self) -> bool {
-        !self.tracked.is_empty()
+        !self.tracked.is_empty() || self.git.values().any(|g| g.open)
     }
 
     /// A tracker's snapshot. False when it is for a session the tab has left, or changes nothing on show.
@@ -295,6 +495,19 @@ impl ConvoCtl {
 
     /// Shows one file's diff (None: the list).
     pub fn select(&mut self, tab: &str, path: Option<String>) -> bool {
+        if let Some(g) = self
+            .git
+            .get_mut(tab)
+            .filter(|g| g.source != Source::Session)
+        {
+            if g.selected == path || path.as_deref().is_some_and(|p| !g.has(p)) {
+                return false;
+            }
+            g.selected = path;
+            g.diff = None;
+            g.version += 1;
+            return true;
+        }
         let Some(t) = self.tracked.get(tab) else {
             return false;
         };
@@ -348,24 +561,40 @@ impl ConvoCtl {
         let code = KIND_CHANGES;
         let t = self.tracked.get(tab);
         let view = self.views.get(tab);
-        let key = Pushed {
-            tab: tab.to_string(),
-            kind: code,
-            seq: t.and_then(|t| t.snap.as_ref()).map_or(0, |s| s.seq),
-            session: t.map(|t| t.session.clone()),
-            version: view.map_or(0, |v| v.version),
-            files_v: t.map_or(0, |t| t.files_v),
-            diff_v: t.map_or(0, |t| t.diff_v),
+        let git = self.git_of(tab);
+        let key = match git {
+            Some(g) => Pushed {
+                tab: tab.to_string(),
+                kind: code,
+                source: g.source,
+                seq: 0,
+                session: None,
+                version: g.version,
+                files_v: g.files_v,
+                diff_v: g.diff_v,
+            },
+            None => Pushed {
+                tab: tab.to_string(),
+                kind: code,
+                source: Source::Session,
+                seq: t.and_then(|t| t.snap.as_ref()).map_or(0, |s| s.seq),
+                session: t.map(|t| t.session.clone()),
+                version: view.map_or(0, |v| v.version),
+                files_v: t.map_or(0, |t| t.files_v),
+                diff_v: t.map_or(0, |t| t.diff_v),
+            },
         };
         if self.pushed.as_ref() == Some(&key) && app.get_panel_kind() == code {
             return;
         }
-        // A model is written again only when its piece changed (or the tab, kind, session or the person's pick did).
+        // A model is written again only when its piece changed (or the tab, kind, source, session or the person's pick
+        // did).
         let (all, files_new, diff_new) = match &self.pushed {
             Some(p)
                 if self.populated
                     && p.tab == key.tab
                     && p.kind == key.kind
+                    && p.source == key.source
                     && p.session == key.session
                     && app.get_panel_kind() == code =>
             {
@@ -379,7 +608,7 @@ impl ConvoCtl {
             _ => (true, true, true),
         };
         let snap = t.and_then(|t| t.snap.as_ref());
-        let sel = view.and_then(|v| v.selected.clone());
+        let sel = self.selected(tab);
 
         app.set_panel_kind(code);
         app.set_panel_picture(slint::Image::default());
@@ -391,30 +620,42 @@ impl ConvoCtl {
         app.set_panel_foot("".into());
         let list: &[FileSummary] = snap.map_or(&[], |s| s.files.as_slice());
         if files_new {
-            app.set_panel_convo_files(model(file_rows(list)));
+            app.set_panel_convo_files(model(match git {
+                Some(g) => git_file_rows(g.listed().map_or(&[], |l| l.files.as_slice())),
+                None => file_rows(list),
+            }));
         }
         if diff_new {
-            let (r, c) = match (&sel, snap.and_then(|s| s.diff.as_ref())) {
-                (Some(sel), Some((p, d))) if same_path(p, sel) => diff_rows(&d.rows),
-                _ => (Vec::new(), 0),
+            let diff = match git {
+                Some(g) => g.diff.as_ref(),
+                None => snap
+                    .and_then(|s| s.diff.as_ref())
+                    .filter(|(p, _)| sel.as_deref().is_some_and(|sel| same_path(p, sel))),
             };
+            let rows: &[DiffRow] = diff.map_or(&[], |(_, d)| d.rows.as_slice());
+            let (r, c) = diff_rows(rows);
             app.set_panel_convo_rows(model(r));
             app.set_panel_convo_max_cols(i32::try_from(c).unwrap_or(i32::MAX));
+            app.set_panel_convo_num_chars(num_chars(rows));
         }
-        let sub = match list.len() {
-            0 => String::new(),
-            1 => "1 file".to_string(),
-            n => format!("{n} files"),
-        };
-        let note = if list.is_empty() {
-            note_for(t.is_some(), snap, "Claude has not changed a file yet.")
-        } else {
-            String::new()
+        let (sub, note) = match git {
+            Some(g) => (
+                g.listed().map(|l| git_count(l)).unwrap_or_default(),
+                g.note().to_string(),
+            ),
+            None if list.is_empty() => (
+                String::new(),
+                note_for(t.is_some(), snap, "Claude has not changed a file yet."),
+            ),
+            None => (file_count(list.len()), String::new()),
         };
         app.set_panel_title("Changes".into());
         app.set_panel_sub(sub.into());
         app.set_panel_note(note.into());
-        app.set_panel_convo_selected(sel.unwrap_or_default().into());
+        app.set_panel_convo_source(key.source.index());
+        let sel = sel.unwrap_or_default();
+        app.set_panel_convo_selected_label((&*shown_text(&sel)).into());
+        app.set_panel_convo_selected(sel.into());
         // The views are one set shared by every tab: a different tab, kind or session starts at the top.
         if all {
             app.invoke_panel_convo_reset_scroll();
@@ -433,6 +674,7 @@ impl ConvoCtl {
         app.set_panel_convo_files(ModelRc::default());
         app.set_panel_convo_rows(ModelRc::default());
         app.set_panel_convo_selected("".into());
+        app.set_panel_convo_selected_label("".into());
         app.set_panel_convo_max_cols(0);
         if app.get_panel_kind() == KIND_CHANGES {
             app.set_panel_kind(0);
@@ -471,6 +713,64 @@ fn same_content(a: &Snapshot, b: &Snapshot) -> bool {
     a.found == b.found && a.files == b.files && a.summary == b.summary && a.diff == b.diff
 }
 
+/// How many files, for the header; nothing for none.
+fn file_count(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "1 file".to_string(),
+        n => format!("{n} files"),
+    }
+}
+
+/// The count of a git list, which may hold only the first of them.
+fn git_count(l: &GitList) -> String {
+    match (l.files.len(), l.total, l.cut) {
+        (n, total, false) if n < total => format!("first {n} of {total} files"),
+        (n, total, true) if n < total => format!("first {n} of {total}+ files"),
+        (n, _, true) => format!("first {n} files"),
+        (n, _, false) => file_count(n),
+    }
+}
+
+/// Git's files as rows. The path is the row's id and is never drawn; every text is cleaned first.
+pub fn git_file_rows(files: &[GitFile]) -> Vec<ConvoFileRow> {
+    let count = |sign: char, n: Option<u32>| match n {
+        Some(n) if n > 0 => format!("{sign}{n}"),
+        _ => String::new(),
+    };
+    let said = |n: Option<u32>, word: &str| match n {
+        Some(n) if n > 0 => format!("{n} {word}"),
+        _ => String::new(),
+    };
+    files
+        .iter()
+        .map(|f| {
+            // A folder with its own repo ends in a slash, which stays on its name.
+            let bare = f.path.strip_suffix('/').unwrap_or(&f.path);
+            let at = bare.rfind('/');
+            let dir = shown_text(at.map_or("", |i| &f.path[..i]));
+            let name = shown_text(&f.path[at.map_or(0, |i| i + 1)..]);
+            let state = f.state.word();
+            let (added, removed) = (said(f.added, "added"), said(f.removed, "removed"));
+            let label = [&*name, &*dir, added.as_str(), removed.as_str(), state]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            ConvoFileRow {
+                path: f.path.as_str().into(),
+                name: (&*name).into(),
+                dir: (&*dir).into(),
+                added: count('+', f.added).into(),
+                removed: count('-', f.removed).into(),
+                state: state.into(),
+                label: label.into(),
+                ..ConvoFileRow::default()
+            }
+        })
+        .collect()
+}
+
 pub fn file_rows(files: &[FileSummary]) -> Vec<ConvoFileRow> {
     files
         .iter()
@@ -485,24 +785,35 @@ pub fn file_rows(files: &[FileSummary]) -> Vec<ConvoFileRow> {
             } else {
                 edits
             };
+            let name = shown_text(&f.name);
             ConvoFileRow {
                 path: f.path.as_str().into(),
-                name: f.name.as_str().into(),
-                dir: f.dir.as_str().into(),
+                name: (&*name).into(),
+                dir: (&*shown_text(&f.dir)).into(),
+                label: format!("{name}, {meta}").into(),
                 meta: meta.into(),
                 failed: f.failed > 0,
+                ..ConvoFileRow::default()
             }
         })
         .collect()
 }
 
-/// The rows and the widest line in characters.
+/// The digits of the largest line number.
+fn num_chars(rows: &[DiffRow]) -> i32 {
+    let most = rows.iter().map(|r| r.old_no.max(r.new_no)).max();
+    most.unwrap_or(0).to_string().len() as i32
+}
+
+/// The rows, their text cleaned of what is hidden ([`shown_text`]), and the widest line in characters.
 pub fn diff_rows(rows: &[DiffRow]) -> (Vec<ConvoDiffRow>, usize) {
     let mut cols = 0;
     let out = rows
         .iter()
-        .map(|r| {
-            cols = cols.max(r.text.chars().count().min(COLS_MAX));
+        .enumerate()
+        .map(|(i, r)| {
+            let text = shown_text(&r.text);
+            cols = cols.max(text.chars().count().min(COLS_MAX));
             let no = |n: u32| {
                 if n == 0 {
                     SharedString::new()
@@ -520,7 +831,8 @@ pub fn diff_rows(rows: &[DiffRow]) -> (Vec<ConvoDiffRow>, usize) {
                 },
                 old_no: no(r.old_no),
                 new_no: no(r.new_no),
-                text: r.text.as_str().into(),
+                text: (&*text).into(),
+                line: i32::try_from(i).unwrap_or(i32::MAX),
             }
         })
         .collect();
@@ -530,6 +842,7 @@ pub fn diff_rows(rows: &[DiffRow]) -> (Vec<ConvoDiffRow>, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git_review::State;
     use flare_convo::fold::Convo;
     use flare_convo::view;
 
@@ -638,6 +951,170 @@ mod tests {
             rows.iter().all(|r| r.text.chars().count() <= COLS_MAX),
             "no row hands the window more than a viewport of text"
         );
+    }
+
+    fn git_file(path: &str, state: State, added: Option<u32>, removed: Option<u32>) -> GitFile {
+        GitFile {
+            path: path.into(),
+            state,
+            added,
+            removed,
+            on_disk: false,
+            skip: None,
+        }
+    }
+
+    fn git_list(files: Vec<GitFile>) -> GitList {
+        GitList {
+            top: PathBuf::from("repo"),
+            base: None,
+            total: files.len(),
+            files,
+            cut: false,
+        }
+    }
+
+    #[test]
+    fn git_rows_have_counts_a_word_and_a_spoken_label() {
+        let rows = git_file_rows(&[
+            git_file("src/a.rs", State::PartlyStaged, Some(12), Some(3)),
+            git_file("new.txt", State::New, Some(4), Some(0)),
+            git_file("sub/own/", State::New, None, None),
+            git_file("x/y.rs", State::Changed, Some(0), Some(1)),
+        ]);
+        let got: Vec<[&str; 6]> = rows
+            .iter()
+            .map(|r| {
+                [&r.name, &r.dir, &r.added, &r.removed, &r.state, &r.label].map(|s| s.as_str())
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                [
+                    "a.rs",
+                    "src",
+                    "+12",
+                    "-3",
+                    "partly staged",
+                    "a.rs, src, 12 added, 3 removed, partly staged"
+                ],
+                ["new.txt", "", "+4", "", "new", "new.txt, 4 added, new"],
+                ["own/", "sub", "", "", "new", "own/, sub, new"],
+                ["y.rs", "x", "", "-1", "", "y.rs, x, 1 removed"],
+            ]
+        );
+        assert_eq!(rows[2].path.as_str(), "sub/own/", "the id is git's own");
+    }
+
+    #[test]
+    fn the_header_says_how_many_files_there_are_and_how_many_are_listed() {
+        let mut l = git_list(vec![git_file("a", State::New, None, None)]);
+        assert_eq!(git_count(&l), "1 file");
+        l.total = 40;
+        assert_eq!(git_count(&l), "first 1 of 40 files");
+        l.cut = true;
+        assert_eq!(git_count(&l), "first 1 of 40+ files");
+        l.total = 1;
+        assert_eq!(git_count(&l), "first 1 files");
+        assert_eq!(git_count(&git_list(Vec::new())), "");
+    }
+
+    #[test]
+    fn hidden_characters_are_marks_in_every_row_of_both_sources() {
+        let git = git_file_rows(&[git_file("d\u{200B}/a\u{202E}b", State::New, None, None)]);
+        assert_eq!(git[0].name.as_str(), "a<U+202E>b");
+        assert_eq!(git[0].dir.as_str(), "d<U+200B>");
+        assert!(git[0].label.starts_with("a<U+202E>b, d<U+200B>"));
+        let session = file_rows(&[FileSummary {
+            path: "p/a\u{202E}b".into(),
+            name: "a\u{202E}b".into(),
+            dir: "p".into(),
+            edits: 1,
+            failed: 0,
+            by_subagent: false,
+        }]);
+        assert_eq!(session[0].name.as_str(), "a<U+202E>b");
+        assert_eq!(session[0].label.as_str(), "a<U+202E>b, 1 edit");
+        let (rows, cols) = diff_rows(&[
+            view::row(RowKind::Header, 0, 0, "Lines 1 to 2"),
+            view::row(RowKind::Added, 0, 100_000, "\tx\u{200B}"),
+        ]);
+        assert_eq!(rows[1].text.as_str(), "    x<U+200B>");
+        assert_eq!(rows[1].line, 1, "its row in the diff");
+        assert_eq!(cols, 13, "as wide as what is drawn");
+        assert_eq!(num_chars(&[view::row(RowKind::Added, 0, 100_000, "x")]), 6);
+        assert_eq!(num_chars(&[]), 1);
+    }
+
+    /// A tab with an open panel on "Not committed", and the generation of its reads.
+    fn on_git_source() -> (ConvoCtl, Vec<Want>, u64) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = ConvoCtl::new(Arc::new(|_| {}));
+        c.set_claude_dir(Some(dir.path().to_path_buf()));
+        let wants = vec![Want {
+            tab: "t1".into(),
+            folder: "repo".into(),
+            session: None,
+        }];
+        assert!(c.set_source("t1", Source::Uncommitted));
+        assert!(c.git_ask("t1").is_none(), "nothing to read while closed");
+        c.sync(&wants);
+        let generation = c.git_ask("t1").expect("a read").generation;
+        (c, wants, generation)
+    }
+
+    fn listed(paths: &[&str]) -> GitAnswer {
+        let files = paths
+            .iter()
+            .map(|p| git_file(p, State::NotStaged, Some(1), Some(1)))
+            .collect();
+        GitAnswer {
+            list: Some(Ok(Arc::new(git_list(files)))),
+            file: None,
+        }
+    }
+
+    #[test]
+    fn a_git_answer_for_a_source_since_left_or_a_closed_panel_is_dropped() {
+        let (mut c, wants, first) = on_git_source();
+        assert!(c.on_git("t1", first, listed(&["a"])));
+        assert!(!c.on_git("t1", first, listed(&["a"])), "nothing new");
+        assert!(c.set_source("t1", Source::Branch));
+        assert!(!c.set_source("t1", Source::Branch));
+        assert!(!c.on_git("t1", first, listed(&["b"])), "the old source's");
+        let second = c.git_ask("t1").unwrap().generation;
+        assert!(c.on_git("t1", second, listed(&["b"])));
+        // The panel closes: what git said goes, the source stays.
+        c.sync(&[]);
+        assert!(!c.active());
+        assert!(!c.on_git("t1", second, listed(&["c"])));
+        c.sync(&wants);
+        let ask = c.git_ask("t1").unwrap();
+        assert_eq!(ask.source, GitSource::Branch);
+        assert!(ask.list.is_none() && ask.generation != second);
+        assert!(!c.on_git("t1", second, listed(&["c"])));
+        c.forget("t1");
+        assert_eq!(c.source("t1"), Source::Session);
+    }
+
+    #[test]
+    fn a_git_pick_keeps_only_its_own_diff_and_a_file_that_is_gone_ends_it() {
+        let (mut c, _, generation) = on_git_source();
+        assert!(!c.select("t1", Some("a".into())), "nothing is listed yet");
+        c.on_git("t1", generation, listed(&["a", "A"]));
+        assert!(c.select("t1", Some("A".into())));
+        assert_eq!(c.selected("t1").as_deref(), Some("A"));
+        let diff = |path: &str| GitAnswer {
+            list: None,
+            file: Some((path.to_string(), FileDiff::default())),
+        };
+        assert!(!c.on_git("t1", generation, diff("a")), "another file");
+        assert!(c.on_git("t1", generation, diff("A")));
+        assert_eq!(c.open_path("t1", "nope"), None);
+        assert!(c.open_path("t1", "A").is_some());
+        assert!(c.on_git("t1", generation, listed(&["a"])));
+        assert_eq!(c.selected("t1"), None, "back to the list");
     }
 
     #[test]
