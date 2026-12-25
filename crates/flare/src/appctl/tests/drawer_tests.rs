@@ -920,6 +920,8 @@ fn a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab() {
         type_text(&w.f, &kp, "x");
         assert!(matches!(ime_text(&kp, "y"), EventResult::Propagate));
         assert_eq!(w.f.key(paste_key()), KeyOutcome::Consumed);
+        assert_eq!(w.f.key(find_key()), KeyOutcome::Consumed);
+        assert!(!c.get_find_open(), "no find over a shell nobody sees");
         nothing_new();
     }
     // A menu that was open over it when the page shrank.
@@ -945,6 +947,50 @@ fn a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab() {
     type_text(&w.f, &kp, "c");
     until_written(&w.main, |b| b.ends_with(b"c"));
     assert_eq!(sent(&shell), "ab");
+}
+
+/// The key opens no second shell on a page too low to show it, a new one or a hidden one, and the keyboard stays. One
+/// that was open before the page shrank still goes with the key.
+#[test]
+fn on_a_page_too_low_to_show_it_the_key_opens_none_and_still_hides_one() {
+    let w = world();
+    let c = &w.f.h.comp;
+    w.f.h.advance(0);
+    let page = c.get_drawer_page_h();
+    // The plugin's bar takes the page away, down to this.
+    let left = |height: f32| {
+        c.set_bar_h(page - height);
+        w.f.h.advance(0);
+        assert!((c.get_drawer_page_h() - height).abs() < 0.1);
+    };
+    // No room at all, and room for a part of the drawer's edge alone.
+    let low = [MAIN_MIN, MAIN_MIN + 1.0];
+    let opens_none = || {
+        for height in low {
+            left(height);
+            press(&w.f);
+            assert!(w.shown().is_none() && !w.view.keys.get(), "{height}");
+            assert_eq!(typing_now(c), Typing::Main);
+        }
+    };
+    opens_none();
+    assert!(w.read(|_| ()).is_none(), "no shell was started");
+    left(page);
+    let shell = w.open();
+    press(&w.f);
+    assert!(w.shown().is_none());
+    opens_none();
+    assert_eq!(w.read(|d| d.open), Some(false));
+
+    left(page);
+    press(&w.f);
+    assert!(w.shown().is_some());
+    left(MAIN_MIN);
+    assert_eq!(typing_now(c), Typing::Nobody);
+    press(&w.f);
+    assert!(w.shown().is_none() && !w.view.keys.get());
+    assert_eq!(typing_now(c), Typing::Main);
+    assert!(!shell.killed(), "it runs on");
 }
 
 /// Shift+Enter, Ctrl+Backspace and a picture's paste; what `to` got, once it has `last`.
@@ -1031,9 +1077,10 @@ fn what_types_for_the_agent_writes_to_the_tabs_own_shell_whatever_has_the_keys()
     assert_eq!(sent(&shell), "");
 }
 
-/// Dictated words go to the tab's own terminal, and the keyboard with them: the next Enter sends them.
+/// Words dictated just now go to the tab's own terminal, and the keyboard with them: the next Enter sends them. A checked
+/// send and held words leave it where the person types.
 #[test]
-fn dictated_words_take_the_keyboard_to_the_terminal_they_went_to() {
+fn dictated_words_take_the_keyboard_with_them_and_a_send_or_held_words_do_not() {
     use crate::dictation_ctl::{PasteOutcome, window_host};
     let w = world();
     let shell = w.open();
@@ -1051,25 +1098,35 @@ fn dictated_words_take_the_keyboard_to_the_terminal_they_went_to() {
     type_text(&w.f, &keys_of(&w), "x");
     has("one x");
 
-    // Words sent to an agent by name, with or without an Enter of dictation's own.
+    // A checked send with the Enter of its own, and held words: the person goes on in the second shell.
     to_second();
-    assert!(host.write_tab(&w.id, "two"));
+    assert!(host.write_tab(&w.id, "two", false));
     has("two");
-    assert!(!w.view.keys.get());
-    // The person is back in the second shell before that Enter: it moves nothing.
-    to_second();
-    assert!(host.write_tab(&w.id, "\r"));
+    assert!(w.view.keys.get());
+    assert!(host.write_tab(&w.id, "\r", false));
     has("two\r");
     assert!(w.view.keys.get());
+    // Words put in now with no Enter to follow.
+    assert!(host.write_tab(&w.id, "now", true));
+    has("now");
+    assert!(!w.view.keys.get());
+    to_second();
 
-    // Nothing was put in: the window is busy, or the tab is gone.
+    // Nothing was put in: the window is busy, or the tab is gone. What moves nothing only needs to read.
     {
-        let _busy = w.f.ctl.borrow();
+        let _read = w.f.ctl.borrow();
         assert_eq!(host.paste(&w.id, "lost"), PasteOutcome::Busy);
-        assert!(!host.write_tab(&w.id, "lost"));
+        assert!(!host.write_tab(&w.id, "lost", true));
+        assert!(host.write_tab(&w.id, "beside", false));
+    }
+    has("beside");
+    {
+        let _busy = w.f.ctl.borrow_mut();
+        assert!(!host.write_tab(&w.id, "lost", false));
     }
     assert_eq!(host.paste("gone", "lost"), PasteOutcome::Gone);
-    assert!(!host.write_tab("gone", "lost"));
+    assert!(!host.write_tab("gone", "lost", true));
+    assert!(!host.write_tab("gone", "lost", false));
     assert!(w.view.keys.get());
 
     // A tab behind: the one in front keeps its keyboard, and the tab behind too.

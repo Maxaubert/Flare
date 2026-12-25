@@ -74,7 +74,8 @@ impl AppCtl {
     }
 
     /// Ctrl+Shift+J (Cmd+Shift+J on a Mac): shows the front tab's second shell with the keyboard, or hides it. Only a
-    /// local tab with a running shell has one: anywhere else the key is taken and nothing happens.
+    /// local tab with a running shell has one, and it opens only on a page with room to show it: anywhere else the key is
+    /// taken and nothing happens. An open one that got out of sight later is hidden as any other.
     pub(crate) fn toggle_drawer(&mut self) {
         // Nothing starts after the end of life: the quit would not wait for it.
         if self.ended {
@@ -87,7 +88,7 @@ impl AppCtl {
             self.drawer_hide();
             return;
         }
-        if !front.alive {
+        if !front.alive || self.app().is_some_and(|a| self.drawer_opening_h(&a) <= 0) {
             return;
         }
         // A hidden shell that has just ended is not shown again.
@@ -110,18 +111,20 @@ impl AppCtl {
         self.focus_terminal();
     }
 
+    /// The height of the grid of a drawer that opens now, in device pixels: 0 or less on a page too low to show any of it.
+    fn drawer_opening_h(&self, app: &AppWindow) -> i32 {
+        let scale = app.get_scale();
+        // The window snaps both heights to whole device pixels.
+        let px = |css: f32| (css * scale).round() as i32;
+        let height = clamp_height(drawer_height(&self.prefs) as f32, app.get_drawer_page_h());
+        px(height) - px(app.get_drawer_edge_h())
+    }
+
     /// The columns and rows of a drawer that opens now, so its shell is born at the size it is shown at.
     fn drawer_birth_size(&self) -> (usize, usize) {
-        let size = self.app().and_then(|app| {
-            let scale = app.get_scale();
-            // The window snaps both heights to whole device pixels.
-            let px = |css: f32| (css * scale).round() as i32;
-            let height = clamp_height(drawer_height(&self.prefs) as f32, app.get_drawer_page_h());
-            grid_room(
-                app.get_drawer_phys_width(),
-                px(height) - px(app.get_drawer_edge_h()),
-            )
-        });
+        let size = self
+            .app()
+            .and_then(|app| grid_room(app.get_drawer_phys_width(), self.drawer_opening_h(&app)));
         match size {
             Some((w, h)) => grid_dims(w, h, &(self.deps.term.metrics)()),
             None => self.deps.host.dims(),
@@ -485,8 +488,12 @@ impl AppCtl {
         }
     }
 
-    /// The find key while the drawer has the keyboard.
+    /// The find key while the drawer has the keyboard. Nothing while it is out of sight: a bar would search a shell nobody
+    /// sees.
     pub(super) fn drawer_toggle_find(&mut self) {
+        if !self.drawer_typed_in() {
+            return;
+        }
         self.with_drawer(TermUi::toggle_find);
         self.one_find(true);
         self.push_term();
