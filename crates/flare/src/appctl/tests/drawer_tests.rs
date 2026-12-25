@@ -920,6 +920,8 @@ fn a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab() {
         type_text(&w.f, &kp, "x");
         assert!(matches!(ime_text(&kp, "y"), EventResult::Propagate));
         assert_eq!(w.f.key(paste_key()), KeyOutcome::Consumed);
+        assert_eq!(w.f.key(find_key()), KeyOutcome::Consumed);
+        assert!(!c.get_find_open(), "no find over a shell nobody sees");
         nothing_new();
     }
     // A menu that was open over it when the page shrank.

@@ -485,8 +485,12 @@ impl AppCtl {
         }
     }
 
-    /// The find key while the drawer has the keyboard.
+    /// The find key while the drawer has the keyboard. Nothing while it is out of sight: a bar would search a shell nobody
+    /// sees.
     pub(super) fn drawer_toggle_find(&mut self) {
+        if !self.drawer_typed_in() {
+            return;
+        }
         self.with_drawer(TermUi::toggle_find);
         self.one_find(true);
         self.push_term();
