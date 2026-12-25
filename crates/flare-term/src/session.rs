@@ -249,6 +249,9 @@ struct Session {
 /// The most bytes queued for a child that has stopped reading; past it a write is dropped.
 pub const WRITE_BACKLOG_MAX: usize = 4 << 20;
 
+/// The longest `drop_warm_under` waits for the shells it ends.
+const WARM_GONE_WAIT: Duration = Duration::from_secs(3);
+
 fn append_capped(buf: &mut Vec<u8>, bytes: &[u8], cap: usize) {
     let room = cap.saturating_sub(buf.len());
     buf.extend_from_slice(&bytes[..room.min(bytes.len())]);
@@ -1462,6 +1465,31 @@ impl SessionManager {
         }
     }
 
+    /// BLOCKING, at most [`WARM_GONE_WAIT`]: ends every spare whose folder (as `prewarm` was given it, in lower case)
+    /// `in_folder` takes, and waits until its shell is gone. On Windows a running shell holds the folder it is in, so
+    /// that folder could not be deleted. False when the time ran out; the shell of a tab closed just before counts too.
+    pub fn drop_warm_under(&self, in_folder: &dyn Fn(&str) -> bool) -> bool {
+        let gone: Vec<Arc<Session>> = {
+            let mut st = lk(&self.sh.st);
+            let (out, keep): (Vec<_>, Vec<_>) = st.warm.drain(..).partition(|(k, _)| in_folder(k));
+            st.warm = keep;
+            out.into_iter().map(|(_, s)| s).collect()
+        };
+        if gone.is_empty() {
+            return true;
+        }
+        for s in gone {
+            self.dispose(s);
+        }
+        let dying = lk(&self.sh.dying);
+        let (left, _) = self
+            .sh
+            .dying_cv
+            .wait_timeout_while(dying, WARM_GONE_WAIT, |n| n.dying > 0) // sync-ok: a worker about to delete the folder, with a cap
+            .unwrap_or_else(|p| p.into_inner());
+        left.dying == 0
+    }
+
     /// The leader of the job in the tab's terminal foreground: the shell itself while it waits at
     /// its prompt, the program it runs otherwise ("is a program running in this tab"). None when the
     /// tab is gone, and on Windows, where ConPTY cannot say.
@@ -2472,6 +2500,23 @@ mod tests {
         m.prewarm("C:\\b", Some("pwsh"), None);
         m.kill_warm(None);
         assert!(wait_until(|| sp.made().iter().all(|f| f.killed())));
+    }
+
+    #[test]
+    fn the_spares_in_a_folder_end_and_the_others_stay() {
+        let sp = FakeSpawner::new();
+        let m = mgr(&sp);
+        m.prewarm("C:\\r\\W", Some("pwsh"), None);
+        m.prewarm("C:\\r\\w2", Some("pwsh"), None);
+        assert!(m.drop_warm_under(&|f| f == "c:\\r\\w"));
+        // It waited: the shell is gone when the call answers.
+        assert!(sp.made()[0].killed());
+        assert_eq!(m.shells_dying(), 0);
+        assert!(m.drop_warm_under(&|_| false));
+        assert!(!sp.made()[1].killed());
+        // The other one is still a spare: asking for it again starts nothing.
+        m.prewarm("C:\\r\\w2", Some("pwsh"), None);
+        assert_eq!(sp.made().len(), 2);
     }
 
     fn tab_id_of(f: &crate::fake::FakeState) -> String {
