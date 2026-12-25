@@ -1,5 +1,6 @@
-//! `emu-host.log` (`<profile>/logs/emu-host.log`), rotated like `sim-host.log`: 1 MB, then `.1` and `.2` kept. Without
-//! a log file the lines go to stderr (Flare logs the emu host's stderr). Never a token (rule 1362): the callers log
+//! `emu-host.log` in the profile's diagnostics log folder (`startup::logs_dir_of`: `<profile>/logs`, or
+//! `~/Library/Logs/Flare` for the default Mac profile), rotated like `sim-host.log`: 1 MB, then `.1` and `.2` kept.
+//! Without a log file the lines go to stderr (Flare logs the emu host's stderr). Never a token (rule 1362): the callers log
 //! what they choose, and no type that holds a token prints it.
 
 use std::fs::{File, OpenOptions};
