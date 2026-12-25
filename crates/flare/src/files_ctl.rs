@@ -10,8 +10,9 @@
 //!
 //! The rules of the tree and of the search are `flare_surfaces::files`, with no window and no thread.
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1085,22 +1086,54 @@ fn is_guarded(home: &Path, dir: &Path) -> bool {
 }
 
 /// Some link on the way from `path` names a server: following it would call that server. Only the links' own words are
-/// read here.
+/// read here, one part of the path at a time, so no link is read through a folder that has not been looked at.
 pub fn link_leaves_computer(path: &str) -> bool {
-    let mut at = PathBuf::from(path);
-    for _ in 0..32 {
+    let parts = |p: &Path| -> Vec<OsString> {
+        p.components()
+            .filter(|c| *c != Component::CurDir)
+            .map(|c| c.as_os_str().to_os_string())
+            .collect()
+    };
+    // `at` holds no link and no `..`; `todo` is what still comes after it.
+    let mut at = PathBuf::new();
+    let mut todo = VecDeque::from(parts(Path::new(path)));
+    let mut links = 0;
+    while let Some(part) = todo.pop_front() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        // A root or a drive starts `at` again there.
+        at.push(&part);
+        if at.file_name().is_none() {
+            continue;
+        }
+        if is_remote(&at.to_string_lossy()) {
+            return true;
+        }
         // sync-ok: runs on a worker thread only
         let Ok(to) = std::fs::read_link(&at) else {
-            return false;
+            continue;
         };
         // A relative link may hold `..`, which is no server.
-        if to.is_absolute() && is_remote(&to.to_string_lossy()) {
+        if links > LINKS_MAX || (to.has_root() && is_remote(&words)) {
             return true;
         }
         at.pop();
-        at.push(to);
+        for part in parts(&to).into_iter().rev() {
+            todo.push_front(part);
+        }
     }
-    true
+    false
+}
+
+/// A link's words are those of a disk of this computer that Windows shows as a folder (`\\?\Volume{..}\`).
+fn is_mounted_disk(to: &str) -> bool {
+    to.strip_prefix(r"\\?\Volume{")
+        .and_then(|rest| rest.split_once('}'))
+        .is_some_and(|(id, rest)| {
+            id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') && matches!(rest, "" | "\\")
+        })
 }
 
 /// The file of the row `rel`, cleared to be shown: inside the folder as the file system names it, and one the viewer
@@ -1168,6 +1201,9 @@ mod tests {
         let all = [
             FilesMsg::Root {
                 run: 1,
+/// The most links followed on the way to one file.
+const LINKS_MAX: usize = 32;
+
                 root: Ok(PathBuf::from("/secret")),
             },
             FilesMsg::Level {
@@ -1177,6 +1213,11 @@ mod tests {
             },
             FilesMsg::Found {
                 run: 1,
+        let words = to.to_string_lossy();
+        if is_mounted_disk(&words) {
+            continue;
+        }
+        links += 1;
                 ask: 1,
                 found: Found::default(),
             },
@@ -1261,3 +1302,58 @@ mod tests {
         );
     }
 }
+    #[test]
+    fn a_disk_mounted_as_a_folder_is_no_server() {
+        let disk = r"\\?\Volume{0a1b2c3d-0000-1111-2222-333344445555}";
+        assert!(is_mounted_disk(disk) && is_mounted_disk(&format!("{disk}\\")));
+        for other in [
+            r"\\?\Volume{0a}\sub",
+            r"\\?\Volume{..\UNC\evil\share}",
+            r"\\?\UNC\evil\share",
+            r"\\evil\share",
+            r"C:\a",
+        ] {
+            assert!(!is_mounted_disk(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_plain_file_leaves_no_computer() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(!link_leaves_computer(&file.to_string_lossy()));
+        // Refused by its words, before anything is asked of the server.
+        #[cfg(windows)]
+        assert!(link_leaves_computer(r"\\flare-test-host\share\a.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_server_is_found_in_any_part_of_the_way() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let at = |name: &str| d.path().join(name);
+        let leaves = |name: &str| link_leaves_computer(&at(name).to_string_lossy());
+        std::fs::create_dir(at("sub")).unwrap();
+        std::fs::write(at("sub/x.py"), "x").unwrap();
+        // A folder in the middle of a link's words is itself a link to a server.
+        symlink("/net/flare-test-host/share", at("b")).unwrap();
+        symlink("b/x.py", at("a.py")).unwrap();
+        assert!(leaves("a.py"));
+        assert!(leaves("b/x.py"), "a folder above the file");
+        // Up to the root, then down into the automounter.
+        let climb = format!("{}net/flare-test-host/x", "../".repeat(40));
+        symlink(climb, at("climb.py")).unwrap();
+        assert!(leaves("climb.py"));
+        // Links that stay here.
+        symlink("sub/x.py", at("near.py")).unwrap();
+        symlink("./sub/../near.py", at("dots.py")).unwrap();
+        symlink("missing.py", at("gone.py")).unwrap();
+        for name in ["near.py", "dots.py", "gone.py"] {
+            assert!(!leaves(name), "{name}");
+        }
+        symlink("loop.py", at("loop.py")).unwrap();
+        assert!(leaves("loop.py"));
+    }
+
