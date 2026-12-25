@@ -30,6 +30,9 @@ use flare_device::wire::SetupEvent;
 pub const IDLE_LIMIT: Duration = Duration::from_secs(60);
 /// How often a waiting download looks at the cancel flag.
 pub const POLL: Duration = Duration::from_millis(100);
+/// One read of the socket: a reader left behind on a silent line ends after this. A little over [`IDLE_LIMIT`], so the
+/// waiting side gives up first and says so in its own words.
+const READ_LIMIT: Duration = Duration::from_secs(IDLE_LIMIT.as_secs() + 5);
 /// Only so an abandoned reader cannot live for ever.
 const CEILING: Duration = Duration::from_secs(12 * 60 * 60);
 /// At most this often a progress event.
@@ -70,6 +73,7 @@ impl Https {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .https_only(true)
             .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_per_read(Some(READ_LIMIT))
             .timeout_global(Some(CEILING))
             .build()
             .into();
@@ -1196,6 +1200,13 @@ mod tests {
         std::fs::write(&z, w.finish().unwrap().into_inner()).unwrap();
         assert!(unzip(&z, &out, &AtomicBool::new(false)).is_err());
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    /// Audit 475-83: a reader left on a silent line ends soon after the wait gave up, not at the 12 h ceiling.
+    #[test]
+    fn an_abandoned_reader_ends_with_the_dead_line() {
+        let read = Https::new().agent.config().timeout_per_read();
+        assert!(read.is_some_and(|t| t > IDLE_LIMIT && t < IDLE_LIMIT * 2));
     }
 
     #[test]
