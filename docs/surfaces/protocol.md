@@ -85,7 +85,8 @@ Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control c
   still carry the user's SID), could create the predictable pipe name before the app starts, be handed the
   tab's secret and answer with any text that a tool result would carry to the model. `flare-mcp` requires
   `FLARE_CTL_PID`; without it, or with another process serving, it says Flare is not running and sends
-  nothing. A client outside a Flare tab (no pid) may still use the plain check. It opens the pipe
+  nothing. `flare open <folder> --claude` and `flare sessions` keep the same rule in a Flare tab (rule 186). A client
+  outside a Flare tab (no pid) may still use the plain check. It opens the pipe
   with `SECURITY_IDENTIFICATION`, so a server can learn who the client is but never act as it.
 - **Reading**: the server never parks in a blocking read: it asks the pipe how many bytes are ready
   (`PeekNamedPipe`) and sleeps a few milliseconds when none are. A Node port gets the same from its
@@ -350,14 +351,15 @@ remote link. It is issued for one token only, the bridge key the running Flare w
 `the_bridge_grant_comes_only_from_its_key_and_reaches_only_the_relayed_methods`). It is the remote grant's relay, so
 it holds what a remote link holds: typing as intents into the host's shell tabs (rule 279), never `shell.input`.
 
-The `lister` grant (issue #61, 2026-12-25) is `flare sessions` on the pipe. It is issued for one token only, the list key: a
-fresh secret the running Flare writes into its profile at every start (`session-list.key`, written whole by a rename; mode
-0600 on macOS, on Windows the profile folder's own access rules), compared in constant time, never logged, and never for "no
-token" (an agent grant of `lister` answers `internal`). It enters `hello` and `sessions.list` and nothing else, not even
-`tabs.list` (`only_the_list_key_s_grant_lists_the_sessions`, `the_lister_grant_comes_only_from_its_key`). The bridge key does
-not open the list and the list key opens no `remote.*`. **The limit:** the key keeps the list from every caller that says
-`hello` without it (an agent's MCP server, a mod, a plugin's helper), not from a program of this user that reads the profile
-or runs `flare sessions` itself. An agent that drops its tab's variables first gets the full list that way too.
+The `lister` grant (rule 1848, issue #61, 2026-12-25) is `flare sessions` on the pipe. It is issued for one token only,
+the list key: a fresh secret the running Flare writes into its profile at every start (`session-list.key`, written whole
+by a rename; mode 0600 on macOS, on Windows the profile folder's own access rules), compared in constant time, never
+logged, and never for "no token" (an agent grant of `lister` answers `internal`). It enters `hello` and `sessions.list`
+and nothing else, not even `tabs.list` (`only_the_list_key_s_grant_lists_the_sessions`,
+`the_lister_grant_comes_only_from_its_key`). The bridge key does not open the list and the list key opens no `remote.*`.
+**The limit:** the key keeps the list from every caller that says `hello` without it (an agent's MCP server, a mod, a
+plugin's helper), not from a program of this user that reads the profile or runs `flare sessions` itself. An agent that
+drops its tab's variables first gets the full list that way too.
 
 Permissions of a `mod` grant: `panel`, `view`, `browser`, `eval`, `convo`, `tools`. The `agent` grant
 holds `panel`, `view`, `browser` and `convo`, plus `eval` only when the user has turned `browser_eval`
@@ -479,14 +481,14 @@ mod token, unknown tab token; closes), `already_hello`.
 
 Params: none. Result: `{"tabs": [{"id": string, "title": string, "active": bool}]}`. Ids and titles
 only: never screen content (S3). The agent grant gets **its own tab only** (an empty list when the
-connection has no tab); a mod gets its own tab only too (2026-10-22: the `panel` permission no longer widens it). `title` is the label the
-tab strip shows, `active` is "in front". Stage 2.
+connection has no tab); a mod gets its own tab only too (2026-10-22: the `panel` permission no longer widens it).
+`title` is the label the sidebar shows, `active` is "in front". Stage 2.
 
-A plugin that holds `tabs` (plugins phase 3) gets every shell tab, in strip order, with more:
-`{"id", "title", "folder", "active", "agent": "claude"|"codex"|"agy"|null, "state": "working"|"question"|"done"|"failed"|"idle",
-"session": string|null, "panel": string|null}`. `panel` is what the tab's open panel shows: `browser` for the web
-panel, else its kind (`image`, `text`, `changes`, `app`, `mod:<id>`), null when none is open. The same object
-is the `tab` of every `tabs` event a plugin page hears (`plugins.md`, "Events").
+A plugin that holds `tabs` (plugins phase 3) gets every shell tab, in the sidebar's order, with more: `{"id", "title",
+"folder", "active", "agent": "claude"|"codex"|"agy"|null, "state": "working"|"question"|"done"|"failed"|"idle",
+"session": string|null, "panel": string|null}`. `panel` is what the tab's open panel shows: `browser` for the web panel,
+else its kind (`image`, `text`, `changes`, `app`, `mod:<id>`), null when none is open. The same object is the `tab` of
+every `tabs` event a plugin page hears (`plugins.md`, "Events").
 
 A plugin that holds `sessions` as well (question bridge, phase 1, 2026-12-05, rule 1440; `Grant::may_read_questions`)
 also gets, on each tab whose `state` is `question`, a `question` object. Never on a `tabs` or `agent` event, never for a
@@ -544,8 +546,8 @@ plugin without `sessions`, never for the agent (rule S3):
 
 ### tabs.badge.set, tabs.badge.clear, tabs.progress.set, tabs.progress.clear (plugins phase 1)
 
-What a caller draws on its own tab: badges (small glyphs) and one progress, in a bare chip (no ring) Flare draws before the
-tab's end (strip) or left of its ring (sidebar row). Never at the tab's foot, where the agent's bar mark is; nothing in
+What a caller draws on its own tab: badges (small glyphs) and one progress, in a bare chip (no ring) Flare draws left of
+the ring on the tab's sidebar row. Never at the tab's foot, where the agent's bar mark is; nothing in
 it moves. Namespace `Decor` (prefix `tabs`), permission `decorate`; the agent holds it, a protocol 1 mod cannot ask for
 it, a plugin can (phase 3: its pieces are its own source, `plugin:<id>`, and with `tabs` it may name any tab). Every
 param is checked on the channel's worker, and each change is spent from a limit of 10 a second per tab and caller, and
@@ -1430,10 +1432,10 @@ session's agent that shows its tab's token. A Flare that was started hidden is r
 
 ### sessions.list (2026-12-25)
 
-The tabs of **this** Flare for the person's own tools (issue #61). Read only. Caller: `flare sessions [--json]`, with the
-list key as `token` (the `lister` grant, section 4) and, in a tab of this Flare, that tab's `tab_token`; every other grant is
-`forbidden`. No tool of `flare-mcp` calls it. Listed in `capabilities` when this run wrote its list key. `flare sessions
---json` prints the result as one line, unchanged.
+The tabs of **this** Flare for the person's own tools (rule 1848, issue #61). Read only. Caller: `flare sessions
+[--json]`, with the list key as `token` (the `lister` grant, section 4) and, in a tab of this Flare, that tab's
+`tab_token`; every other grant is `forbidden`. No tool of `flare-mcp` calls it. Listed in `capabilities` when this run
+wrote its list key. `flare sessions --json` prints the result as one line, unchanged.
 
 Params: none (any field is `bad_params`). Result:
 
@@ -1452,9 +1454,10 @@ Params: none (any field is `bad_params`). Result:
 
 - `version`: the version of this shape, a number of its own beside `protocol`. Fields and state words may be added within 1,
   so a reader ignores what it does not know. It is raised when a field goes or changes its meaning.
-- `scope`: `all` is every shell tab, in strip order. `own` is the caller's tab only: the call showed the secret of a tab with
-  an agent in it (a saved agent that is still coming back counts), and an agent reads no other tab here either (S3).
-- `name`: the label the tab strip shows. `folder`: the tab's folder.
+- `scope`: `all` is every shell tab, in the sidebar's order. `own` is the caller's tab only: the call showed the secret
+  of a tab with an agent in it (a saved agent that is still coming back counts), and an agent reads no other tab here
+  either (S3).
+- `name`: the label the sidebar shows. `folder`: the tab's folder.
 - `machine`: null for a tab of this computer, else the id in `machines.json` of the machine a remote tab runs on. Its
   `folder` and `session` belong to that machine.
 - `agent`: `claude`, `codex`, `agy` or null. Null with a `state` other than `none` is an agent Flare cannot name.
