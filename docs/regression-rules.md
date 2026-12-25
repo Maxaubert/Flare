@@ -3563,8 +3563,8 @@ cursor (zero length) on its value, the cursor's line, and `AXBoundsForRange` (`a
 cell `place_ime` gives the IME, in Cocoa screen space through the view and its window (every display and backing
 scale); its frame is the grid. While the tab's second shell has the keyboard, the element shows that shell; when that
 shell is out of sight the element gives the focus up (`ax_out_of_sight`, rule 1899). A focus change that a frame or the
-window tells posts `AXFocusedUIElementChanged`, a new cell `AXSelectedTextChanged`, once per change, never per frame. The value is the cursor's line only for now (whole-screen
-text and VoiceOver reading are follow-ups). Native: `crates/flare-win/src/macos/ax_terminal.rs`,
+window tells posts `AXFocusedUIElementChanged`, a new cell `AXSelectedTextChanged`, once per change, never per frame.
+The value is the cursor's line only for now (whole-screen text and VoiceOver reading are follow-ups). Native: `crates/flare-win/src/macos/ax_terminal.rs`,
 `crates/flare-win/src/ax_caret.rs`, `crates/flare/src/window.rs` (`place_ime`, `handle_focus`). Held by
 `the_focus_is_claimed_only_with_the_keyboard_and_a_cell`,
 `a_frame_that_leaves_the_cell_posts_nothing_and_a_move_posts_once`,
@@ -3572,8 +3572,8 @@ text and VoiceOver reading are follow-ups). Native: `crates/flare-win/src/macos/
 `a_bad_scale_places_at_one_and_an_empty_cell_is_one_pixel`, `the_text_is_the_cursor_line_and_the_index_counts_utf16`,
 `a_range_is_cells_beside_the_cursor_and_the_insertion_point_is_its_cell` (`ax_caret`),
 `the_terminal_has_the_keys_only_when_no_field_panel_or_page_does` (`live`),
-`every_frame_path_tells_the_accessibility_element_who_has_the_keys` (`window.rs`, reads the source), and the AppKit probes
-`ax_terminal_is_the_focused_text_area_with_the_cursor_cell_on_the_screen` and
+`every_frame_path_tells_the_accessibility_element_who_has_the_keys` (`window.rs`, reads the source), and the AppKit
+probes `ax_terminal_is_the_focused_text_area_with_the_cursor_cell_on_the_screen` and
 `ax_terminal_keeps_a_toolkits_own_tree_and_focus_when_the_terminal_has_none` (`crates/flare-win/tests/appkit.rs`, a
 window that is never shown). Source: issue #201 (2026-11-12).
 
@@ -11399,7 +11399,8 @@ plain rows and Hide second shell: no Attach, agent or Command help row. A link i
 by `the_wheel_scrolls_the_terminal_under_the_pointer`,
 `a_dropped_file_goes_to_the_terminal_under_the_pointer_and_gives_it_the_keys`,
 `one_find_bar_stands_over_the_terminal_it_searches`,
-`a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab`, `a_find_over_the_second_shell_counts_while_the_agent_prints`,
+`a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab`,
+`a_find_over_the_second_shell_counts_while_the_agent_prints`,
 `a_find_over_the_tabs_terminal_counts_while_the_second_shell_prints`,
 `a_program_in_it_copies_only_while_it_has_the_keys_in_front`,
 `its_menu_has_the_plain_rows_and_the_tabs_menu_ends_with_the_row_that_opens_it` and
