@@ -48,7 +48,7 @@ struct World {
 }
 
 /// Gives `f` the window's part of the drawer, over fake shells.
-fn give_drawer(f: &Fx, shells: Vec<ShellDef>) -> (Arc<FakeSpawner>, Rc<DrawerView>) {
+pub(super) fn give_drawer(f: &Fx, shells: Vec<ShellDef>) -> (Arc<FakeSpawner>, Rc<DrawerView>) {
     let sp = FakeSpawner::new();
     let view: Rc<DrawerView> = Rc::default();
     let post = Arc::clone(&f.ctl.borrow().deps.post);

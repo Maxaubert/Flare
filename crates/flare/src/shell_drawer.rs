@@ -167,6 +167,14 @@ impl DrawerCtl {
         self.drawers.borrow().get(tab).map(f)
     }
 
+    /// The folder each second shell is in, shown or hidden: the one it reported last, else the one it started in. One
+    /// that could not start is in none.
+    pub fn folders(&self) -> Vec<String> {
+        let drawers = self.drawers.borrow();
+        let runs = drawers.values().filter(|d| !d.failed);
+        runs.map(|d| d.cwd.clone()).collect()
+    }
+
     /// The shell of the drawer on the screen, as the window was told last.
     pub fn shown(&self) -> Option<Arc<TermHandle>> {
         self.parts.as_ref()?.view.front.borrow().clone()

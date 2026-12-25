@@ -697,8 +697,8 @@ impl AppCtl {
         tabs.filter(|t| t.remote.is_none() && !t.cwd.is_empty())
     }
 
-    /// The folders on this computer that something of Flare is open in: each shell's, and where its agent works and was
-    /// started (the agent's own program stays there).
+    /// The folders on this computer that something of Flare is open in: each shell's, where its agent works and was
+    /// started (the agent's own program stays there), and each second shell's, in its drawer or hidden.
     fn open_places(&self) -> Vec<String> {
         self.local_shells()
             .flat_map(|t| {
@@ -710,6 +710,7 @@ impl AppCtl {
             })
             .flatten()
             .map(str::to_string)
+            .chain(self.drawer.folders())
             .collect()
     }
 
