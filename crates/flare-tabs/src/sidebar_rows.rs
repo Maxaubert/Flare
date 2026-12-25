@@ -103,13 +103,17 @@ fn folder_line_posix(cwd: &str, home: &str) -> String {
     parent.to_string()
 }
 
-/// Whether a row stays while finding: every word of the query, any order, any case.
+/// Whether a row stays while finding: every word of the query, any order, any case. Both sides are made NFC first, so
+/// a letter and its accent written as two characters (a Mac folder's name can be) match the letter as it is typed; a
+/// plain letter is not the accented one. `cwd` may hold more lines to look in (the git marks' branch and number).
 pub fn find_keeps(query: &str, name: &str, cwd: &str) -> bool {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    use unicode_normalization::UnicodeNormalization as _;
+    let plain = |s: &str| s.nfc().collect::<String>().to_lowercase();
+    let words: Vec<String> = query.split_whitespace().map(plain).collect();
     if words.is_empty() {
         return true;
     }
-    let hay = format!("{name}\n{cwd}").to_lowercase();
+    let hay = plain(&format!("{name}\n{cwd}"));
     words.iter().all(|w| hay.contains(w.as_str()))
 }
 
@@ -208,5 +212,25 @@ mod tests {
             r"C:\Users\Admin\Documents\Claude\Github\Atlas"
         ));
         assert!(!find_keeps("sonara", "Atlas", r"C:\x"));
+    }
+
+    #[test]
+    fn find_reads_a_composed_and_a_decomposed_letter_as_one() {
+        let (one, two) = ("caf\u{e9}", "cafe\u{301}");
+        assert_ne!(one, two);
+        for (query, name) in [(one, two), (two, one), (one, one), (two, two)] {
+            assert!(find_keeps(query, name, "/x"), "{query:?} in the name");
+            assert!(
+                find_keeps(query, "x", &format!("/w/{name}/api")),
+                "{query:?} in the folder"
+            );
+        }
+        assert!(find_keeps("\u{c5}", "a\u{30a}s", "/x"), "any case");
+        for name in [one, two] {
+            assert!(
+                !find_keeps("cafe", name, "/x"),
+                "a plain e is another letter"
+            );
+        }
     }
 }
