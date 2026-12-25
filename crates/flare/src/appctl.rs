@@ -74,6 +74,7 @@ use flare_theme::look::apply_look;
 use flare_win::argv::{folders_from_argv, own_files};
 use flare_win::clipboard_port::ClipboardPort;
 use flare_win::dblclick::DoubleClick;
+use flare_win::pick::PickWhat;
 use flare_win::single_instance::Handoff;
 use flare_win::taskbar::TaskbarBadge;
 use flare_win::window_state::{NormalBounds, Observed, WindowStateStore};
@@ -101,7 +102,7 @@ use crate::tabs_ui::{
     AgentRows, GeomData, RowData, SideDrag, StripDrag, View, ViewInput, build_view, needs_of,
     slot_to_model, sync_rows,
 };
-use crate::term_menu::to_menu_row;
+use crate::term_menu::{ATTACH_FILES, ATTACH_FOLDER, to_menu_row};
 use crate::term_ui::{
     CursorKind, GridGeom, KeyDone, PointerIn, SetThumb, TabInfo, TermDeps, TermMsg, TermUi,
 };
@@ -210,6 +211,11 @@ pub enum UiMsg {
     Device(DeviceMsg),
     /// The panel launcher's workers (2026-11-24): a picked file the panel cannot show, a default app's name.
     Launcher(launcher_glue::LauncherMsg),
+    /// The person picked files or a folder for this tab's prompt (Attach, issue #66).
+    Attached {
+        tab: String,
+        paths: attach_glue::PickedPaths,
+    },
     /// The quick view's RAM and CPU reading (rule 1407), every 2 s while an item shows them.
     Pc(crate::pc_stats::PcReading),
     /// What this machine can read for the quick view (the probe, once per run).
@@ -232,6 +238,7 @@ mod accounts_glue;
 mod answer_glue;
 mod app_keys_glue;
 mod ask_glue;
+mod attach_glue;
 mod bar_glue;
 mod claude_glue;
 mod device_glue;
@@ -806,6 +813,8 @@ pub struct AppCtl {
     quiet_reads: quiet_glue::QuietReads,
     /// The panel launcher and the panel header's "Open in" (2026-11-24, `launcher_glue`).
     launcher: launcher_glue::LauncherState,
+    /// The system's picker of the terminal menu's Attach rows (issue #66). None: the window handed in none.
+    pick_attach: Option<attach_glue::PickAttach>,
     /// The panel had the keys at the last look, so they go back to the terminal when it goes away.
     panel_focus_seen: bool,
     /// The key being handled is one the page's key filter handed back (macOS): it never goes to the page again.
@@ -1422,6 +1431,7 @@ impl AppCtl {
             plugin_notices: crate::plugin_notice::Notices::default(),
             quiet_reads: quiet_glue::QuietReads::default(),
             launcher: launcher_glue::LauncherState::default(),
+            pick_attach: None,
             panel_focus_seen: false,
             key_from_page: false,
             panel_front_seen: None,
@@ -3988,6 +3998,17 @@ impl AppCtl {
                 let selection = self.term.menu_selection().map(str::to_string);
                 self.term.on_menu_pick(None, usize::MAX);
                 self.ask_about_grid(tab, selection.as_deref().unwrap_or(""));
+            }
+            MenuKind::Term { tab }
+                if matches!(row.label.as_str(), ATTACH_FILES | ATTACH_FOLDER) =>
+            {
+                let what = if row.label == ATTACH_FILES {
+                    PickWhat::Files
+                } else {
+                    PickWhat::Folder
+                };
+                self.term.on_menu_pick(None, usize::MAX);
+                self.attach(tab, what);
             }
             MenuKind::Term { tab } if self.convo_menu_picked(tab, &row.label) => {
                 // One of the conversation rows: the terminal's own menu state is let go, nothing else happens.
@@ -6712,6 +6733,7 @@ impl AppCtl {
             UiMsg::RemoteFolder(m) => self.rfolder_answered(m),
             UiMsg::Device(m) => self.device_msg(m),
             UiMsg::Launcher(m) => self.launcher_msg(m),
+            UiMsg::Attached { tab, paths } => self.attached(&tab, &paths.0),
             UiMsg::Pc(r) => self.quick_pc(r),
             UiMsg::PcCaps(caps) => self.quick_caps(caps),
             UiMsg::UsageApi(a) => self.quick_api(a),
