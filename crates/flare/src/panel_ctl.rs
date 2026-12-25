@@ -862,6 +862,18 @@ impl PanelCtl {
             .filter(PanelKind::is_convo)
     }
 
+    /// What the tab's OPEN panel shows: its kind and its target.
+    pub fn open_panel(&self, tab: &str) -> Option<(&PanelKind, &str)> {
+        self.panels
+            .open_on(tab)
+            .map(|p| (&p.kind, p.target.as_str()))
+    }
+
+    /// The words of a refusal the tab's panel was told to say ([`Self::refuse`]), for a view another controller draws.
+    pub fn refused_on(&self, tab: &str) -> Option<&str> {
+        self.refused.get(tab).map(String::as_str)
+    }
+
     /// The tab has a panel (open or closed) of a kind this build draws.
     pub fn has_built(&self, tab: &str) -> bool {
         self.panels.get(tab).is_some_and(|p| self.built(&p.kind))

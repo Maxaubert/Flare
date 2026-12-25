@@ -220,6 +220,34 @@ pub enum MenuKind {
     },
     /// The Flare mark's menu (rule 1721): the rows that act on every session, then Settings.
     Sessions,
+    /// A row of the side panel's Files view: the tab, the row's place and the folder it was listed in, as they were
+    /// when the menu opened. Each row carries its `FILES_*` action.
+    Files {
+        tab: String,
+        rel: String,
+        root: std::path::PathBuf,
+    },
+}
+
+/// The Files view's row menu: what each row does, carried with the row.
+pub const FILES_COPY: &str = "files-copy";
+pub const FILES_REVEAL: &str = "files-reveal";
+pub const FILES_PROMPT: &str = "files-prompt";
+
+/// The menu of a row of the Files view, in order. The last row types into the tab, so it stands in a group of its own.
+pub fn files_menu_rows() -> Vec<(MenuRowData, String)> {
+    let row = |label: &str, icon: &'static str, action: &str| {
+        let mut r = MenuRowData::plain(label);
+        r.icon = icon;
+        (r, action.to_string())
+    };
+    let mut prompt = row("Put path in the prompt", GLYPH_PASTE, FILES_PROMPT);
+    prompt.0.group = true;
+    vec![
+        row("Copy path", GLYPH_COPY, FILES_COPY),
+        row(REVEAL_LABEL, GLYPH_FOLDER, FILES_REVEAL),
+        prompt,
+    ]
 }
 
 /// The web bar's More menu (rule 1389): what each row does, carried with the row (its words change with the state, so

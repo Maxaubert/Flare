@@ -322,8 +322,9 @@ enum Before {
 /// A line as drawn: tabs become four spaces, a hidden or direction-changing character becomes a mark
 /// (`[U+202E]`), and a very long line is cut with a mark. The mark is part of the line from here on,
 /// so measuring, wrapping, colouring and copying all see it. One variation selector and one joiner
-/// after a picture stay: they are part of the emoji (a longer row of them could hide a message).
-fn shape_line(raw: &str) -> String {
+/// after a picture stay: they are part of the emoji (a longer row of them could hide a message). Also for
+/// a file's name in a list: draw this, act on the real one.
+pub fn shape_line(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(LINE_CHARS_MAX + 4));
     let mut n = 0;
     let mut before = Before::Other;

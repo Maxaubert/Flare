@@ -382,6 +382,12 @@ const ON_LOCAL_VOLUME: fn(&Path) -> bool = macos::on_local_volume;
 #[cfg(not(target_os = "macos"))]
 const ON_LOCAL_VOLUME: fn(&Path) -> bool = |_| true;
 
+/// BLOCKING: whether a folder is on a disk of this computer. Windows names a network folder in its path, which the
+/// caller turns away; on a Mac a mounted server looks like any folder.
+pub fn on_local_disk(folder: &Path) -> bool {
+    ON_LOCAL_VOLUME(folder)
+}
+
 impl Worker {
     fn new(runner: Arc<dyn Runner>, post: Arc<dyn Fn(News) + Send + Sync>) -> Self {
         Self {
