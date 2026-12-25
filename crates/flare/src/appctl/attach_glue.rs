@@ -6,9 +6,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use flare_agent::question::looks_like_question;
+use flare_term::handle::TermHandle;
 use flare_win::pick::PickWhat;
 
 use super::{AppCtl, UiMsg};
+use crate::ask_agent::NOTE_QUESTION_UP;
 use crate::drop_flow::path_text;
 
 /// Where the picker's answer goes, on whichever thread it comes. An empty list is a cancel.
@@ -31,13 +34,25 @@ impl AppCtl {
         self.pick_attach = Some(pick);
     }
 
+    /// Whether an agent's question box is up in the tab: a digit in a path typed there could answer it. A tab with no
+    /// agent is never held, whatever its screen says: Attach works in a plain shell too.
+    fn attach_held(&self, tab: &str, h: &TermHandle) -> bool {
+        self.hub.question_up(tab)
+            || (self.hub.agent_here(tab) && looks_like_question(&h.question_rows()))
+    }
+
     /// Opens the picker for `tab`, starting in the folder the tab shows. A remote tab's folder is on its host, so it
-    /// is never looked up here: the picker then starts where the window says (the user's home).
+    /// is never looked up here: the picker then starts where the window says (the user's home). With a question up in the
+    /// tab the picker stays closed and the note says why.
     pub(super) fn attach(&mut self, tab: &str, what: PickWhat) {
-        let live = self
+        let Some(handle) = self
             .handle_of(tab)
-            .is_some_and(|h| h.shell_id().is_some() && self.is_shell_tab(tab));
-        if !live {
+            .filter(|h| h.shell_id().is_some() && self.is_shell_tab(tab))
+        else {
+            return;
+        };
+        if self.attach_held(tab, &handle) {
+            self.ask_note(NOTE_QUESTION_UP);
             return;
         }
         let Some(pick) = self.pick_attach.clone() else {
@@ -67,6 +82,7 @@ impl AppCtl {
 
     /// The paths picked for `tab`: into its prompt, in front or not. They are let go when that tab has gone or its
     /// shell has ended; no other tab ever gets them. The keys move only when the tab is the one in front.
+    /// The answer comes long after the click, so a question that came up meanwhile refuses them, with the note.
     pub(super) fn attached(&mut self, tab: &str, paths: &[PathBuf]) {
         let remote = self
             .model
@@ -80,6 +96,10 @@ impl AppCtl {
             log::info!("attach: the tab that asked is gone; nothing is typed");
             return;
         };
+        if self.attach_held(tab, &handle) {
+            self.ask_note(NOTE_QUESTION_UP);
+            return;
+        }
         let texts = paths.iter().filter_map(|p| path_text(p)).collect();
         self.term.send_files(tab, &handle, remote, texts);
         if self.model.active_shell().is_some_and(|t| t.id == tab) {
