@@ -699,7 +699,14 @@ mod tests {
             seen.store(true, std::sync::atomic::Ordering::SeqCst);
             Vec::new()
         }));
-        let moved = install_next(&w, "https://b.example/x.zip");
+        // Another author at the same address: the old copy is still on in that moment.
+        let moved = install(
+            &w,
+            "b.zip",
+            &plugin_json("1.0.1", r#"["decorate","tabs","fill"]"#, "other"),
+            Some("https://a.example/x.zip"),
+        )
+        .unwrap();
         assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
         assert!(moved.needs_approval && moved.choices_kept.is_none());
         assert!(!w.hub.is_paused("demo"));
