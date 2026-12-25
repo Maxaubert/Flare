@@ -303,17 +303,26 @@ fn enter_creates_and_escape_or_a_press_outside_cancels() {
 /// The Enter that opened the sheet, still held, answers nothing.
 #[test]
 fn a_held_enter_neither_creates_nor_cancels() {
-    for look in [new_tab(), removal()] {
+    for (look, once) in [(new_tab(), (1, 0)), (removal(), (0, 1))] {
+        let removing = look.removing;
         let h = sheet(look);
-        for k in [Key::Return, Key::Space] {
+        let held = |c: char| {
             h.comp
                 .window()
-                .dispatch_event(WindowEvent::KeyPressRepeated {
-                    text: char::from(k).into(),
-                });
-        }
-        h.advance(0);
+                .dispatch_event(WindowEvent::KeyPressRepeated { text: c.into() });
+            h.advance(0);
+        };
+        held(Key::Return.into());
+        held(Key::Space.into());
         assert_eq!((h.comp.get_gos(), h.comp.get_cancels()), (0, 0));
+        // A held letter does reach the sheet, and so does the same Enter pressed anew.
+        if !removing {
+            held('a');
+            let typed = h.comp.get_branch_typed();
+            assert!(typed.ends_with('a'), "{typed:?}");
+        }
+        key(&h, Key::Return);
+        assert_eq!((h.comp.get_gos(), h.comp.get_cancels()), once);
     }
 }
 
