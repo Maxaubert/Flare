@@ -402,7 +402,8 @@ mod tests {
 
     #[test]
     fn no_title_body_or_login_is_asked_for() {
-        let q = graphql_query(&[key()], true).0;
+        // Only the news part: the marks may ask for more.
+        let q = block(0) + FRAGMENT;
         for word in ["title", "body", "login", "author{", "name ", "contexts"] {
             assert!(!q.contains(word), "{word} in {q}");
         }
@@ -528,6 +529,26 @@ mod tests {
             ..bad
         };
         assert_eq!(next(&mut l, &moved), Some((false, true, false)));
+    }
+
+    /// A call that brought no answer reads as not known, so the ledger hears nothing and still tells what it had.
+    #[test]
+    fn a_failed_call_changes_nothing() {
+        let failed = PrFacts {
+            checks_failed: true,
+            ..pr(12)
+        };
+        let mut l = from(&pr(12));
+        let news = next(&mut l, &failed);
+        assert_eq!(news, Some((true, false, false)));
+        for text in ["", "gh: HTTP 502", "{\"data\":null}", "{\"data\":{\"w0\":null}}"] {
+            let answers = parse(text, 1);
+            assert_eq!(answers, [None], "{text}");
+            for a in answers.iter().flatten() {
+                l.see(&key(), a);
+            }
+        }
+        assert_eq!(next(&mut l, &failed), news);
     }
 
     #[test]

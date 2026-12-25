@@ -3,7 +3,8 @@
 //! every few seconds (no process either) and runs `git --no-optional-locks status --porcelain=v2 --branch -uno` only when
 //! one changed, when asked (an agent's turn ended) or when a folder is new. Repos are read once however many sessions
 //! sit in them. With a pull request tick on, one `gh api graphql` call every [`GH_POLL`] asks GitHub about every branch
-//! of a github.com remote at once, and once more soon after a push is seen. Flare never holds the token: `gh` does.
+//! of a github.com remote at once, and once more soon after a push is seen. The same call carries the news of each
+//! branch's pull request (`pr_news`) while that is wanted. Flare never holds the token: `gh` does.
 //! Every program runs with no window, below normal priority, with no input, and is killed when it hangs, with
 //! everything it started (rules 1911 and 1912). On macOS `git` and `gh` are looked for in the login shell's PATH and
 //! Homebrew, Apple's git shim is never run without the Command Line Tools, and network volumes are skipped
