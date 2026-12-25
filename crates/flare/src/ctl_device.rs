@@ -312,10 +312,13 @@ pub fn is_apk(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("apk"))
 }
 
-/// `\\?\C:\x` as `C:\x`: what `canonicalize` gives on Windows, written the way adb and every tool reads it. Any other
-/// form is kept.
+/// `\\?\C:\x` as `C:\x`, and `\\?\UNC\h\s` (a network drive) as `\\h\s`: what `canonicalize` gives on Windows, written
+/// the way adb and every tool reads it. Any other form is kept.
 fn plain(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
     match s.strip_prefix(r"\\?\") {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
         _ => p,
@@ -450,5 +453,19 @@ impl AppDispatcher {
             )),
             other => other,
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// Audit 474-8: an `.apk` in a tab folder on a mapped network drive reaches adb as a path it reads.
+    #[test]
+    fn a_verbatim_path_is_written_plainly_also_on_a_network_drive() {
+        let of = |s: &str| plain(PathBuf::from(s));
+        assert_eq!(of(r"\\?\UNC\h\s\a.apk").to_string_lossy(), r"\\h\s\a.apk");
+        assert_eq!(of(r"\\?\C:\x\a.apk").to_string_lossy(), r"C:\x\a.apk");
+        assert_eq!(of(r"C:\x\a.apk").to_string_lossy(), r"C:\x\a.apk");
     }
 }
