@@ -49,6 +49,8 @@ const IDLE: Duration = Duration::from_secs(300);
 /// An answer from Anthropic with no byte for this long is given up (a connection a sleep or a network change left half
 /// open). A streamed answer pings far more often, however long it runs.
 const UPSTREAM_IDLE: Duration = Duration::from_secs(600);
+/// How long the relay waits after a connection it could not take (no free file handles) before it tries the next.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 /// Headers never passed on (Hats' `GatewayForward.hopByHop`). `accept-encoding` is set to `identity` upstream instead,
 /// so the bytes passed back are the ones Anthropic sent.
 pub const HOP_BY_HOP: [&str; 11] = [
@@ -453,8 +455,22 @@ pub fn take_seen() -> Vec<Seen> {
 }
 
 fn accept_loop(listener: TcpListener, ctx: Arc<Ctx>) {
+    let mut failing = false;
     for conn in listener.incoming() {
-        let Ok(stream) = conn else { continue };
+        let stream = match conn {
+            Ok(s) => s,
+            Err(e) => {
+                // Said once for a run of failures.
+                if !failing {
+                    log::warn!("claude relay: a connection could not be taken: {e}");
+                }
+                failing = true;
+                // sync-ok: the relay's own accept thread
+                std::thread::sleep(ACCEPT_PAUSE);
+                continue;
+            }
+        };
+        failing = false;
         // Loopback only: the listener is bound to 127.0.0.1, and a peer from elsewhere is closed.
         if !stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
             continue;
