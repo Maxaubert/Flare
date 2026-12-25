@@ -203,6 +203,7 @@ pub fn busy_among(ids: &[String], tabs: &[TabFacts]) -> Vec<String> {
 pub enum Pick {
     CompactTab,
     CancelCompact,
+    CancelContinue,
     EndTab,
     StartTab,
     CompactAll,
@@ -214,9 +215,10 @@ pub enum Pick {
 /// The mark a session row's path starts with: a NUL first, so no folder or plugin action reads as one.
 pub const ROW: &str = "\u{0}session:";
 
-const PICKS: [Pick; 8] = [
+const PICKS: [Pick; 9] = [
     Pick::CompactTab,
     Pick::CancelCompact,
+    Pick::CancelContinue,
     Pick::EndTab,
     Pick::StartTab,
     Pick::CompactAll,
@@ -230,6 +232,7 @@ impl Pick {
         match self {
             Pick::CompactTab => "compact-tab",
             Pick::CancelCompact => "cancel-compact",
+            Pick::CancelContinue => "cancel-continue",
             Pick::EndTab => "end-tab",
             Pick::StartTab => "start-tab",
             Pick::CompactAll => "compact-all",
@@ -255,6 +258,8 @@ pub const MANAGE: &str = "Manage session";
 pub const COMPACT_TAB: &str = "Compact session";
 /// A compact waits for the turn to end: picking the row again takes it back.
 pub const CANCEL_COMPACT: &str = "Cancel queued compact";
+/// The tab goes on by itself after a usage limit: picking the row takes that back.
+pub const CANCEL_CONTINUE: &str = "Cancel continue";
 pub const END_TAB: &str = "End session";
 pub const START_TAB: &str = "Start session";
 /// The hints: why a row waits, asks or does nothing.
@@ -281,6 +286,14 @@ fn row(label: &str, hint: &str, disabled: bool, pick: Pick) -> (MenuRowData, Str
     r.hint = hint.to_string();
     r.disabled = disabled;
     (r, pick.path())
+}
+
+/// The row that takes back a "Continue after a usage limit" that waits in the tab: the last of the flyout [`tab_rows`]
+/// made, whose head is row `head` of the menu. `hint`: when it goes on, or nothing.
+pub fn cancel_continue_row(hint: &str, head: usize) -> (MenuRowData, String) {
+    let (mut r, path) = row(CANCEL_CONTINUE, hint, false, Pick::CancelContinue);
+    r.parent = i32::try_from(head).unwrap_or(i32::MAX);
+    (r, path)
 }
 
 /// The tab menu's "Manage session" row and its flyout (rule 1720; Max, 2026-12-17: "on each tab have one item in the
@@ -733,7 +746,6 @@ impl LineJob {
 /// What became of a line of Flare's own: [`Outcome::Sent`], [`Outcome::NotTyped`], [`Outcome::GaveUp`] (the words are in
 /// the box, with no Enter: they are left there for the person) or [`Outcome::Gone`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // the automatic messages of the same branch read it
 pub struct LineDone {
     pub tab: String,
     pub line: FixedLine,
@@ -764,6 +776,23 @@ pub enum Outcome {
     Dropped,
     /// A line of Flare's own was not typed: the tab was not, or no longer, safe for it. Nothing was written.
     NotTyped,
+}
+
+impl Outcome {
+    /// Its word in the log.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Outcome::Done => "done",
+            Outcome::KeptDraft => "kept-draft",
+            Outcome::NoPrompt => "no-prompt",
+            Outcome::GaveUp => "gave-up",
+            Outcome::NotBack => "not-back",
+            Outcome::Gone => "gone",
+            Outcome::Sent => "sent",
+            Outcome::Dropped => "dropped",
+            Outcome::NotTyped => "not-typed",
+        }
+    }
 }
 
 /// The ends under way, one job a tab.
@@ -885,7 +914,6 @@ impl Runner {
     /// after a new look at the processes finds Claude there, and the Enter only after another one; the session, the
     /// typed count and the prompt count must not move between. Never an Escape. [`Runner::take_lines_done`] says how it
     /// ended.
-    #[cfg_attr(not(test), allow(dead_code))] // the automatic messages of the same branch call it
     pub fn say(&mut self, f: &TabFacts, line: FixedLine, now: u64) -> Vec<Act> {
         if line.text().is_empty() || self.holds(&f.id) || !f.takes_line() {
             return Vec::new();
@@ -992,6 +1020,16 @@ impl Runner {
         }
     }
 
+    /// Takes back the line of Flare's own that waits in this tab; one whose words are typed goes on.
+    pub fn cancel_line(&mut self, id: &str) {
+        self.drop_untyped_line(id);
+    }
+
+    /// The line of Flare's own under way in this tab.
+    pub fn line_of(&self, id: &str) -> Option<FixedLine> {
+        self.lines.get(id).map(|j| j.line)
+    }
+
     /// The words of a line of Flare's own are in this tab's box, or on their way there.
     fn line_typed(&self, id: &str) -> bool {
         self.lines.get(id).is_some_and(LineJob::typed_in)
@@ -1004,7 +1042,6 @@ impl Runner {
 
     /// The lines of Flare's own let go since the last take. Never among [`Runner::take_done`]'s ends, which the account
     /// moves read.
-    #[cfg_attr(not(test), allow(dead_code))] // the automatic messages of the same branch read it
     pub fn take_lines_done(&mut self) -> Vec<LineDone> {
         std::mem::take(&mut self.lines_done)
     }
@@ -1392,6 +1429,18 @@ mod tests {
 
     fn h(label: &str, hint: &str, off: bool) -> (String, String, bool) {
         (label.into(), hint.into(), off)
+    }
+
+    /// The row that takes a waiting "Continue" back hangs in the same flyout and names its own pick.
+    #[test]
+    fn the_cancel_continue_row_hangs_from_the_flyout() {
+        let (r, path) = cancel_continue_row("14:01", 2);
+        assert_eq!(
+            (r.label.as_str(), r.hint.as_str()),
+            (CANCEL_CONTINUE, "14:01")
+        );
+        assert!(!r.disabled && r.parent == 2);
+        assert_eq!(Pick::of_path(&path), Some(Pick::CancelContinue));
     }
 
     /// Rule 1720: one "Manage session" flyout row, its children by the tab's state, greyed with a reason where they do
