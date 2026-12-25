@@ -41,7 +41,7 @@ impl Fake {
     fn new(status: &str, diff: &str, more: Vec<(&'static str, BytesOut)>) -> Self {
         let mut answers = more;
         answers.extend([
-            ("config", BytesOut::Failed(String::new())),
+            ("config", BytesOut::Nothing),
             ("status", done(status)),
             ("list", done(diff)),
             ("for-each-ref", done(format!("refs/heads/main\0{MAIN}\n"))),
@@ -397,12 +397,16 @@ fn every_way_to_fail_has_its_reason() {
     let cases = [
         ("config", BytesOut::Missing, Reason::NoGit),
         ("config", failed("unknown option"), Reason::Failed),
+        ("config", failed(""), Reason::Failed),
+        ("config", BytesOut::TimedOut, Reason::Slow),
         ("status", BytesOut::TimedOut, Reason::Slow),
         ("status", failed("dubious ownership"), Reason::Failed),
         ("status", done(""), Reason::Failed),
         ("status", done("# branch.oid --output=x\0"), Reason::Failed),
         ("for-each-ref", done(""), Reason::NoMain),
-        ("merge-base", failed(""), Reason::NoShared),
+        ("merge-base", BytesOut::Nothing, Reason::NoShared),
+        ("merge-base", failed(""), Reason::Failed),
+        ("status", BytesOut::Nothing, Reason::Failed),
         ("merge-base", done("-x\n"), Reason::Failed),
         ("list", failed("bad"), Reason::Failed),
     ];
@@ -420,6 +424,25 @@ fn every_way_to_fail_has_its_reason() {
     std::fs::remove_file(t.path().join(".git/HEAD")).unwrap();
     assert_eq!(ask(t.path().to_str().unwrap()), Reason::NotRepo);
     assert!(fake.verbs().is_empty(), "no git ran");
+}
+
+/// A config that could not be read may name a filter: no other git runs, for the list and for a file.
+#[test]
+fn a_config_read_that_fails_without_a_word_stops_the_read() {
+    let t = repo();
+    let st = status(&[&one(".M", "a")]);
+    let df = diff(&[("M", "1", "1", "a")]);
+    let good = Fake::new(&st, &df, vec![("diff", done(""))]);
+    let l = list(&good, &t, GitSource::Uncommitted).unwrap();
+    assert_eq!(good.verbs(), ["config", "status", "list"]);
+
+    let silent = ("config", BytesOut::Failed(String::new()));
+    let fake = Fake::new(&st, &df, vec![silent]);
+    let got = list(&fake, &t, GitSource::Uncommitted);
+    assert_eq!(got.unwrap_err(), Reason::Failed);
+    let rows = texts(&read_file(&fake, &l, "a", soon()));
+    assert_eq!(rows, [Reason::Failed.words()]);
+    assert_eq!(fake.verbs(), ["config", "config"]);
 }
 
 #[test]

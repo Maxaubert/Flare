@@ -1060,6 +1060,12 @@ fn git_count(l: &GitList) -> String {
     }
 }
 
+/// A file's row in words, for a screen reader: all that is drawn on it, without the parts it does not have.
+fn row_label(parts: &[&str]) -> String {
+    let said: Vec<&str> = parts.iter().copied().filter(|p| !p.is_empty()).collect();
+    said.join(", ")
+}
+
 /// Git's files as rows. The path is the row's id and is never drawn; every text is cleaned first.
 pub fn git_file_rows(files: &[GitFile]) -> Vec<ConvoFileRow> {
     let count = |sign: char, n: Option<u32>| match n {
@@ -1080,11 +1086,7 @@ pub fn git_file_rows(files: &[GitFile]) -> Vec<ConvoFileRow> {
             let name = shown_text(&f.path[at.map_or(0, |i| i + 1)..]);
             let state = f.state.word();
             let (added, removed) = (said(f.added, "added"), said(f.removed, "removed"));
-            let label = [&*name, &*dir, added.as_str(), removed.as_str(), state]
-                .into_iter()
-                .filter(|p| !p.is_empty())
-                .collect::<Vec<_>>()
-                .join(", ");
+            let label = row_label(&[&name, &dir, &added, &removed, state]);
             ConvoFileRow {
                 path: f.path.as_str().into(),
                 name: (&*name).into(),
@@ -1113,12 +1115,12 @@ pub fn file_rows(files: &[FileSummary]) -> Vec<ConvoFileRow> {
             } else {
                 edits
             };
-            let name = shown_text(&f.name);
+            let (name, dir) = (shown_text(&f.name), shown_text(&f.dir));
             ConvoFileRow {
                 path: f.path.as_str().into(),
                 name: (&*name).into(),
-                dir: (&*shown_text(&f.dir)).into(),
-                label: format!("{name}, {meta}").into(),
+                dir: (&*dir).into(),
+                label: row_label(&[&name, &dir, &meta]).into(),
                 meta: meta.into(),
                 failed: f.failed > 0,
                 ..ConvoFileRow::default()
@@ -1280,6 +1282,21 @@ mod tests {
         let meta: Vec<&str> = rows.iter().map(|r| r.meta.as_str()).collect();
         assert_eq!(meta, ["1 edit", "3 edits", "2 edits, 1 failed"]);
         assert!(!rows[0].failed && rows[2].failed);
+        let label: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            label,
+            [
+                r"a.rs, C:\p, 1 edit",
+                r"a.rs, C:\p, 3 edits",
+                r"a.rs, C:\p, 2 edits, 1 failed"
+            ],
+            "the folder that is drawn is said"
+        );
+        let bare = FileSummary {
+            dir: String::new(),
+            ..f(1, 0)
+        };
+        assert_eq!(file_rows(&[bare])[0].label.as_str(), "a.rs, 1 edit");
     }
 
     #[test]
@@ -1491,13 +1508,13 @@ mod tests {
         let session = file_rows(&[FileSummary {
             path: "p/a\u{202E}b".into(),
             name: "a\u{202E}b".into(),
-            dir: "p".into(),
+            dir: "p\u{200B}".into(),
             edits: 1,
             failed: 0,
             by_subagent: false,
         }]);
         assert_eq!(session[0].name.as_str(), "a<U+202E>b");
-        assert_eq!(session[0].label.as_str(), "a<U+202E>b, 1 edit");
+        assert_eq!(session[0].label.as_str(), "a<U+202E>b, p<U+200B>, 1 edit");
         let (rows, cols) = diff_rows(
             &[
                 view::row(RowKind::Header, 0, 0, "Lines 1 to 2"),

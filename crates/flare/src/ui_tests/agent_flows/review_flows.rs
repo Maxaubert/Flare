@@ -80,7 +80,7 @@ impl Runner for FakeGit {
             .push(std::thread::current().id());
         let files = self.files.lock().unwrap().clone();
         let text = if has("config") {
-            return BytesOut::Failed(String::new());
+            return BytesOut::Nothing;
         } else if has("status") {
             self.lists.fetch_add(1, Ordering::SeqCst);
             let end = Instant::now() + Duration::from_secs(5);

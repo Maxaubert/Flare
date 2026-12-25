@@ -21,7 +21,8 @@ use flare_win::uia_text::{Pos, Rect, Screen, ScreenRow, ScreenSource, Span};
 
 use crate::AppWindow;
 use crate::host::GridHost;
-use crate::window::{FrontCell, hwnd_of, terminal_has_keys};
+use crate::shell_drawer::Typing;
+use crate::window::{FrontCell, hwnd_of, terminal_has_keys, typing_now};
 
 /// One terminal's screen, for a tool on any thread. It keeps no closed tab alive.
 struct TermScreen(ScreenReader);
@@ -257,19 +258,20 @@ pub fn place(
     });
 }
 
-/// At every frame: tells who has the keyboard, and takes the element away with no terminal in front. While the second
-/// shell has the keyboard the tab's own terminal, `front`, is not the element's any more.
+/// At every frame: tells who has the keyboard, and takes the element away with no terminal in front, or with a second
+/// shell that has the keyboard out of sight. While the second shell has the keyboard the tab's own terminal, `front`, is
+/// not the element's any more.
 pub fn keys(app: &AppWindow, front: &FrontCell) {
     let hwnd = hwnd_of(app);
     let keys = holds_keys(app, hwnd);
     let front = front.borrow();
-    let in_drawer = app.get_drawer_keys();
+    let typing = typing_now(app);
     GLUE.with_borrow_mut(|g| {
         let second = g.second(front.as_ref());
-        let handle = if in_drawer {
-            second.as_ref()
-        } else {
-            front.as_ref()
+        let handle = match typing {
+            Typing::Main => front.as_ref(),
+            Typing::Second => second.as_ref(),
+            Typing::Nobody => None,
         };
         g.keys(handle, hwnd, keys);
     });

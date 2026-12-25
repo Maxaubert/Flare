@@ -63,14 +63,40 @@ pub fn clamp_height(wanted: f32, page_h: f32) -> f32 {
     wanted.max(DRAWER_MIN).min(room)
 }
 
-/// The terminal a typed key, an IME text or a paste goes to. With the drawer holding the keys that is the drawer's
-/// shell or nothing; without, the main one or nothing. It never falls back from one to the other.
+/// Which of the tab's two terminals has the keyboard, as far as the two alone decide it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typing {
+    /// The tab's own terminal.
+    Main,
+    /// The second shell.
+    Second,
+    /// The second shell has the keys and cannot be seen: the page is too low for it. Nothing is typed anywhere until the
+    /// page has room again, the drawer is hidden or the tab's own terminal is pressed: the keys never move by themselves.
+    Nobody,
+}
+
+/// The one test behind the solid caret, the typed keys, an input method's text, a paste and the accessibility element.
+/// `drawer_keys`: the drawer has the keys. `seen`: its grid has room on the page.
+pub fn typing_in(drawer_keys: bool, seen: bool) -> Typing {
+    match (drawer_keys, seen) {
+        (false, _) => Typing::Main,
+        (true, true) => Typing::Second,
+        (true, false) => Typing::Nobody,
+    }
+}
+
+/// The terminal a typed key, an IME text or a paste goes to: the one `typing` names, or nothing when it is not there.
+/// It never falls back from one to the other.
 pub fn typing_target(
     main: Option<&Arc<TermHandle>>,
     drawer: Option<&Arc<TermHandle>>,
-    drawer_keys: bool,
+    typing: Typing,
 ) -> Option<Arc<TermHandle>> {
-    let target = if drawer_keys { drawer } else { main };
+    let target = match typing {
+        Typing::Main => main,
+        Typing::Second => drawer,
+        Typing::Nobody => None,
+    };
     target.cloned()
 }
 
@@ -165,6 +191,14 @@ impl DrawerCtl {
     /// Reads tab `tab`'s drawer; None when it has no second shell.
     pub fn read<R>(&self, tab: &str, f: impl FnOnce(&Drawer) -> R) -> Option<R> {
         self.drawers.borrow().get(tab).map(f)
+    }
+
+    /// The folder each second shell is in, shown or hidden: the one it reported last, else the one it started in. One
+    /// that could not start is in none.
+    pub fn folders(&self) -> Vec<String> {
+        let drawers = self.drawers.borrow();
+        let runs = drawers.values().filter(|d| !d.failed);
+        runs.map(|d| d.cwd.clone()).collect()
     }
 
     /// The shell of the drawer on the screen, as the window was told last.
@@ -484,11 +518,21 @@ mod tests {
         let drawer = TermHandle::new("t+shell", mgr, 80, 24);
         let id = |t: Option<Arc<TermHandle>>| t.map(|h| h.id().to_string());
         let (m, d) = (Some(&main), Some(&drawer));
-        assert_eq!(id(typing_target(m, d, false)).as_deref(), Some("t"));
-        assert_eq!(id(typing_target(m, d, true)).as_deref(), Some("t+shell"));
-        assert_eq!(id(typing_target(m, None, true)), None, "never the agent's");
-        assert_eq!(id(typing_target(None, d, false)), None, "never the shell's");
-        assert_eq!(id(typing_target(m, None, false)).as_deref(), Some("t"));
-        assert_eq!(id(typing_target(None, None, true)), None);
+        let to = |main, drawer, typing| id(typing_target(main, drawer, typing));
+        assert_eq!(to(m, d, Typing::Main).as_deref(), Some("t"));
+        assert_eq!(to(m, d, Typing::Second).as_deref(), Some("t+shell"));
+        assert_eq!(to(m, d, Typing::Nobody), None, "neither");
+        assert_eq!(to(m, None, Typing::Second), None, "never the agent's");
+        assert_eq!(to(None, d, Typing::Main), None, "never the shell's");
+        assert_eq!(to(m, None, Typing::Main).as_deref(), Some("t"));
+        assert_eq!(to(None, None, Typing::Second), None);
+    }
+
+    #[test]
+    fn a_second_shell_out_of_sight_keeps_the_keys_and_gets_none() {
+        assert_eq!(typing_in(false, false), Typing::Main);
+        assert_eq!(typing_in(false, true), Typing::Main);
+        assert_eq!(typing_in(true, true), Typing::Second);
+        assert_eq!(typing_in(true, false), Typing::Nobody);
     }
 }

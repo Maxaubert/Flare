@@ -58,7 +58,9 @@ pub enum BytesOut {
         out: Vec<u8>,
         cut: bool,
     },
-    /// It ran and failed: its error text.
+    /// It exited with code 1 and printed nothing at all, no error either: how git says that there is none.
+    Nothing,
+    /// It ran and failed in any other way: its error text, which may be empty.
     Failed(String),
     /// It is not installed.
     Missing,
@@ -70,7 +72,8 @@ pub trait Runner: Send + Sync {
     fn run(&self, prog: &str, args: &[String], cwd: Option<&Path>, timeout: Duration) -> RunOut;
 
     /// Runs `git` for the Changes view (`git_review`): at most `max` bytes of what it prints. The real runner also
-    /// shuts it off from the network and from a repo named in Flare's own environment.
+    /// shuts it off from the network and from a repo named in Flare's own environment. A runner with text only knows no
+    /// exit code, so it never answers [`BytesOut::Nothing`].
     fn run_bytes(
         &self,
         prog: &str,
@@ -129,7 +132,7 @@ impl Runner for ProcRunner {
                 out: r.out,
                 cut: r.cut,
             },
-            Ok(r) => BytesOut::Failed(failed_text(lossy(&r.out), lossy(&r.err))),
+            Ok(r) => failed_bytes(&r),
             Err(RunOut::Missing) => BytesOut::Missing,
             Err(RunOut::TimedOut) => BytesOut::TimedOut,
             Err(RunOut::Ok(why) | RunOut::Failed(why)) => BytesOut::Failed(why),
@@ -140,6 +143,8 @@ impl Runner for ProcRunner {
 /// How a program that ran ended, and what it printed.
 struct Raw {
     ok: bool,
+    /// `None` when a signal ended it.
+    code: Option<i32>,
     out: Vec<u8>,
     err: Vec<u8>,
     /// `out` stopped at the limit.
@@ -343,6 +348,7 @@ impl ProcRunner {
             None => Err(RunOut::TimedOut),
             Some(s) => Ok(Raw {
                 ok: s.success(),
+                code: s.code(),
                 out,
                 err,
                 cut,
@@ -358,6 +364,16 @@ fn failed_text(out: String, err: String) -> String {
         out
     } else {
         err
+    }
+}
+
+/// A failed run for the Changes view. Only a clean exit 1 with no output is [`BytesOut::Nothing`]: a crash or a kill
+/// prints nothing either.
+fn failed_bytes(r: &Raw) -> BytesOut {
+    if r.code == Some(1) && r.out.is_empty() && r.err.is_empty() {
+        BytesOut::Nothing
+    } else {
+        BytesOut::Failed(failed_text(lossy(&r.out), lossy(&r.err)))
     }
 }
 
@@ -978,6 +994,28 @@ mod tests {
             cut: false,
         };
         assert!(whole == want);
+    }
+
+    #[test]
+    fn only_a_silent_exit_1_says_that_there_is_nothing() {
+        let ended = |code: Option<i32>, out: &str, err: &str| {
+            failed_bytes(&Raw {
+                ok: false,
+                code,
+                out: out.as_bytes().to_vec(),
+                err: err.as_bytes().to_vec(),
+                cut: false,
+            })
+        };
+        let failed = |why: &str| BytesOut::Failed(why.into());
+        assert_eq!(ended(Some(1), "", ""), BytesOut::Nothing);
+        // A kill, git's own fatal exit and a crash on Windows, all with no word.
+        for code in [None, Some(2), Some(128), Some(-1_073_741_819)] {
+            assert_eq!(ended(code, "", ""), failed(""), "{code:?}");
+        }
+        assert_eq!(ended(Some(1), "", "warning: x"), failed("warning: x"));
+        assert_eq!(ended(Some(1), "x", ""), failed("x"));
+        assert_eq!(ended(Some(1), "", "\n"), failed(""));
     }
 
     /// The runners of the other tests answer a limited read from their text.

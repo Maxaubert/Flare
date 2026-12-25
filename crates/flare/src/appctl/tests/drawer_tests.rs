@@ -3,8 +3,8 @@
 use super::key_release_tests::{key_path_with, letter, tap, type_text};
 use super::*;
 use crate::live::{ScrollDelta, ScrollPhase};
-use crate::shell_drawer::{Drawer, DrawerParts, DrawerView, drawer_options};
-use crate::window::{KeyPath, ime_text};
+use crate::shell_drawer::{Drawer, DrawerParts, DrawerView, MAIN_MIN, Typing, drawer_options};
+use crate::window::{KeyPath, caret_hollow, ime_text, typing_now};
 use flare_render::metrics::grid_dims;
 use flare_settings::drawer::{drawer_height, set_drawer_height};
 use flare_term::fake::FakeState;
@@ -48,7 +48,7 @@ struct World {
 }
 
 /// Gives `f` the window's part of the drawer, over fake shells.
-fn give_drawer(f: &Fx, shells: Vec<ShellDef>) -> (Arc<FakeSpawner>, Rc<DrawerView>) {
+pub(super) fn give_drawer(f: &Fx, shells: Vec<ShellDef>) -> (Arc<FakeSpawner>, Rc<DrawerView>) {
     let sp = FakeSpawner::new();
     let view: Rc<DrawerView> = Rc::default();
     let post = Arc::clone(&f.ctl.borrow().deps.post);
@@ -880,6 +880,73 @@ fn with_no_second_shell_to_take_them_the_drawers_keys_go_nowhere() {
     assert_eq!(sent(&w.main), before);
 }
 
+/// On a page too low to show it, the second shell keeps the keys and gets none, and the tab's own terminal gets none
+/// either: a page that shrinks in the middle of a word sends the rest nowhere. The carets say so.
+#[test]
+fn a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab() {
+    let w = world();
+    let shell = w.open();
+    w.f.h.advance(0);
+    let c = &w.f.h.comp;
+    let kp = keys_of(&w);
+    let page = c.get_drawer_page_h();
+    let main_keeps = |height: f32| {
+        c.set_drawer_main_min(height);
+        w.f.h.advance(0);
+    };
+    // The solid carets: the tab's own, the second shell's.
+    let solid = || (!caret_hollow(c, false), !caret_hollow(c, true));
+    #[cfg(any(windows, target_os = "macos"))]
+    let told = || crate::window::terminal_has_keys(c);
+    type_text(&w.f, &kp, "a");
+    until_written(&shell, |b| b.ends_with(b"a"));
+    assert_eq!((typing_now(c), solid()), (Typing::Second, (false, true)));
+    w.f.drain_writes();
+    let before = sent(&w.main);
+    w.f.clip.set_text("pasted");
+    let nothing_new = || {
+        std::thread::sleep(Duration::from_millis(50)); // sync-ok: test code gives a wrong key time to show
+        w.f.pump();
+        w.f.drain_writes();
+        assert_eq!((sent(&w.main), sent(&shell)), (before.clone(), "a".into()));
+    };
+    // No room at all, and room for a part of the drawer's edge alone.
+    for (keeps, edge) in [(page, false), (page - 1.0, true)] {
+        main_keeps(keeps);
+        assert_eq!(c.get_drawer_shown(), edge);
+        assert_eq!((typing_now(c), solid()), (Typing::Nobody, (false, false)));
+        #[cfg(any(windows, target_os = "macos"))]
+        assert!(!told());
+        type_text(&w.f, &kp, "x");
+        assert!(matches!(ime_text(&kp, "y"), EventResult::Propagate));
+        assert_eq!(w.f.key(paste_key()), KeyOutcome::Consumed);
+        nothing_new();
+    }
+    // A menu that was open over it when the page shrank.
+    main_keeps(MAIN_MIN);
+    w.ptr(0, 2, cell_css(2, 1, false));
+    w.ptr(1, 2, cell_css(2, 1, false));
+    main_keeps(page);
+    w.pick("Paste");
+    nothing_new();
+
+    // Room again: it is typed in as before.
+    main_keeps(MAIN_MIN);
+    assert_eq!((typing_now(c), solid()), (Typing::Second, (false, true)));
+    type_text(&w.f, &kp, "b");
+    until_written(&shell, |b| b.ends_with(b"ab"));
+    // A press in the tab's own terminal takes the keys, also while the other is out of sight.
+    main_keeps(page);
+    w.f.ptr(0, 0, cell_css(1, 0, false));
+    w.f.ptr(1, 0, cell_css(1, 0, false));
+    assert_eq!((typing_now(c), solid()), (Typing::Main, (true, false)));
+    #[cfg(any(windows, target_os = "macos"))]
+    assert!(told());
+    type_text(&w.f, &kp, "c");
+    until_written(&w.main, |b| b.ends_with(b"c"));
+    assert_eq!(sent(&shell), "ab");
+}
+
 /// Shift+Enter, Ctrl+Backspace and a picture's paste; what `to` got, once it has `last`.
 fn special_keys(w: &World, to: &FakeState, last: &str) -> String {
     let kp = keys_of(w);
@@ -938,13 +1005,13 @@ fn what_types_for_the_agent_writes_to_the_tabs_own_shell_whatever_has_the_keys()
     let shell = w.open();
     let main = w.f.ctl.borrow().front_handle().unwrap();
     {
-        // Dictation, a quick item, session input and another machine all name the tab and get its handle here.
+        // A quick item, session input and another machine all name the tab and get its handle here.
         let c = w.f.ctl.borrow();
         assert_eq!(c.dictation_front().as_deref(), Some(w.id.as_str()));
         assert!(Arc::ptr_eq(&c.handle_of(&w.id).unwrap(), &main));
         assert!(c.handle_of(&format!("{}+shell", w.id)).is_none());
     }
-    assert!(w.view.keys.get(), "and none of them moves the keyboard");
+    assert!(w.view.keys.get(), "to look a tab up moves no keyboard");
 
     // Attach: the next key is meant for the agent.
     w.f.ctl
@@ -962,6 +1029,69 @@ fn what_types_for_the_agent_writes_to_the_tabs_own_shell_whatever_has_the_keys()
     });
     assert!(!w.view.keys.get());
     assert_eq!(sent(&shell), "");
+}
+
+/// Dictated words go to the tab's own terminal, and the keyboard with them: the next Enter sends them.
+#[test]
+fn dictated_words_take_the_keyboard_to_the_terminal_they_went_to() {
+    use crate::dictation_ctl::{PasteOutcome, window_host};
+    let w = world();
+    let shell = w.open();
+    let host = window_host(&w.f.ctl, &w.f.h.comp);
+    let to_second = || {
+        w.f.ctl.borrow_mut().drawer_set_keys(true);
+        assert!(w.view.keys.get());
+    };
+    let has = |words: &'static str| {
+        until_written(&w.main, |b| String::from_utf8_lossy(b).contains(words));
+    };
+    assert_eq!(host.paste(&w.id, "one "), PasteOutcome::Done);
+    has("one ");
+    assert!(!w.view.keys.get());
+    type_text(&w.f, &keys_of(&w), "x");
+    has("one x");
+
+    // Words sent to an agent by name, with or without an Enter of dictation's own.
+    to_second();
+    assert!(host.write_tab(&w.id, "two"));
+    has("two");
+    assert!(!w.view.keys.get());
+    // The person is back in the second shell before that Enter: it moves nothing.
+    to_second();
+    assert!(host.write_tab(&w.id, "\r"));
+    has("two\r");
+    assert!(w.view.keys.get());
+
+    // Nothing was put in: the window is busy, or the tab is gone.
+    {
+        let _busy = w.f.ctl.borrow();
+        assert_eq!(host.paste(&w.id, "lost"), PasteOutcome::Busy);
+        assert!(!host.write_tab(&w.id, "lost"));
+    }
+    assert_eq!(host.paste("gone", "lost"), PasteOutcome::Gone);
+    assert!(!host.write_tab("gone", "lost"));
+    assert!(w.view.keys.get());
+
+    // A tab behind: the one in front keeps its keyboard, and the tab behind too.
+    let b = w.f.ctl.borrow_mut().open_folder("C:\\b");
+    let main_b = w.f.ctl.borrow().front_handle().expect("the new tab");
+    w.f.pump_until("its shell", |_| main_b.shell_id().is_some());
+    let pick = |id: &str| {
+        let mut c = w.f.ctl.borrow_mut();
+        c.model.pick(id);
+        c.refresh();
+    };
+    pick(&w.id);
+    assert!(w.view.keys.get());
+    assert_eq!(host.paste(&b, "behind"), PasteOutcome::Done);
+    assert!(w.view.keys.get());
+    pick(&b);
+    assert_eq!(host.paste(&w.id, "three"), PasteOutcome::Done);
+    has("three");
+    pick(&w.id);
+    assert!(w.view.keys.get());
+    assert_eq!(sent(&shell), "");
+    assert!(!String::from_utf8_lossy(&w.main.written()).contains("lost"));
 }
 
 #[test]

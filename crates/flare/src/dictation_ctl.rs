@@ -3310,7 +3310,7 @@ pub fn install(app: &AppWindow, ctl: &Rc<RefCell<AppCtl>>, args: &Args) {
         Err(_) => return,
     };
     let prefs = inputs.prefs.clone();
-    let host: Rc<dyn DictHost> = Rc::new(AppHost::new(Rc::downgrade(ctl), app.as_weak()));
+    let host = window_host(ctl, app);
     let post = make_post();
     let e2e = args.e2e;
     let exe = std::env::current_exe().unwrap_or_default(); // sync-ok: startup, before the window shows
@@ -3430,6 +3430,11 @@ impl AppHost {
     }
 }
 
+/// The window as dictation gets it.
+pub(crate) fn window_host(ctl: &Rc<RefCell<AppCtl>>, app: &AppWindow) -> Rc<dyn DictHost> {
+    Rc::new(AppHost::new(Rc::downgrade(ctl), app.as_weak()))
+}
+
 impl DictHost for AppHost {
     fn now_ms(&self) -> f64 {
         self.t0.elapsed().as_secs_f64() * 1000.0
@@ -3445,12 +3450,16 @@ impl DictHost for AppHost {
         let Some(rc) = self.ctl.upgrade() else {
             return PasteOutcome::Gone;
         };
-        let Ok(c) = rc.try_borrow() else {
+        // To write from the start: once the words are in, the keyboard can follow them.
+        let Ok(mut c) = rc.try_borrow_mut() else {
             return PasteOutcome::Busy;
         };
         match c.handle_of(session) {
             Some(h) => {
                 h.paste(text);
+                if h.shell_id().is_some() {
+                    c.dictated_into(session);
+                }
                 PasteOutcome::Done
             }
             None => PasteOutcome::Gone,
@@ -3461,12 +3470,16 @@ impl DictHost for AppHost {
         let Some(rc) = self.ctl.upgrade() else {
             return false;
         };
-        let Ok(c) = rc.try_borrow() else {
+        let Ok(mut c) = rc.try_borrow_mut() else {
             return false;
         };
         match c.handle_of(tab) {
             Some(h) => {
                 h.send_text(text);
+                // The checked send's Enter comes on its own, after its words took the keyboard: it puts nothing in.
+                if text != "\r" && h.shell_id().is_some() {
+                    c.dictated_into(tab);
+                }
                 true
             }
             None => false,

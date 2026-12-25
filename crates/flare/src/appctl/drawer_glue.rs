@@ -22,7 +22,9 @@ use slint::ComponentHandle;
 use super::{AppCtl, FrontTab, KeyOutcome, TermMsgBox, UiMsg, cursor_of, menu_rows_of};
 use crate::AppWindow;
 use crate::menus_ui::{MenuKind, MenuRowData};
-use crate::shell_drawer::{Birth, DRAWER_MIN, DrawerParts, DrawerView, MAIN_MIN, clamp_height};
+use crate::shell_drawer::{
+    Birth, DRAWER_MIN, DrawerParts, DrawerView, MAIN_MIN, Typing, clamp_height,
+};
 use crate::term_menu::{HIDE_SECOND_SHELL, TermMenuAt, second_shell_row};
 use crate::term_ui::{CursorKind, KeyDone, PointerIn, TabInfo, TermDeps, TermMsg, TermUi, TickOut};
 
@@ -186,6 +188,12 @@ impl AppCtl {
             .unwrap_or(false)
     }
 
+    /// The second shell is typed in: it has the keyboard and can be seen (`typing_now`, as the caret and the window ask).
+    fn drawer_typed_in(&self) -> bool {
+        self.app()
+            .is_some_and(|a| crate::window::typing_now(&a) == Typing::Second)
+    }
+
     /// The next key is meant for the tab's own terminal.
     pub(crate) fn keys_to_main(&mut self) {
         self.drawer_set_keys(false);
@@ -318,9 +326,10 @@ impl AppCtl {
         }
     }
 
-    /// `term_key` for the second shell: no agent's keys, and nothing here reads or tells the tab's agent.
+    /// `term_key` for the second shell: no agent's keys, and nothing here reads or tells the tab's agent. A key for one
+    /// that is out of sight goes nowhere, a paste too.
     pub(super) fn drawer_key(&mut self, ev: &KeyEvent, ctx: &KeyContext) -> KeyOutcome {
-        if self.copy_key_held(ev) {
+        if self.copy_key_held(ev) || !self.drawer_typed_in() {
             return KeyOutcome::Consumed;
         }
         let os = self.key_os;
@@ -521,7 +530,11 @@ impl AppCtl {
     }
 
     pub(super) fn drawer_menu_picked(&mut self, tab: &str, label: &str, i: usize) {
-        let front = self.drawer_tab();
+        // Its page may have become too low under the open menu: then nothing is pasted.
+        let seen = self
+            .app()
+            .is_some_and(|a| crate::window::second_shell_seen(&a));
+        let front = self.drawer_tab().filter(|_| seen);
         if let Some(t) = &mut self.drawer_term {
             // The last row is none of the terminal's own: past its rows a pick only lets its menu go.
             t.on_menu_pick(front.as_ref().map(FrontTab::info).as_ref(), i);
