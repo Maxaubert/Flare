@@ -88,10 +88,11 @@ fn check_inside_syntax(path: &str) -> Result<(), String> {
 }
 
 /// The file `rel` names inside the canonical mod folder `folder`, or why not. `folder` must come from
-/// `std::fs::canonicalize`; `rel` must already pass [`check_relative`].
+/// `std::fs::canonicalize`; `rel` must already pass [`check_relative`]. A `\` in it separates folders on every system
+/// (off Windows it would be a letter of a file name, and the page would not be found).
 pub fn inside(folder: &Path, rel: &str) -> Result<PathBuf, String> {
     check_relative(rel)?;
-    resolve_inside(folder, rel)
+    resolve_inside(folder, &rel.replace('\\', "/"))
 }
 
 /// [`inside`] for the helper program: `rel` must pass [`check_program`].
@@ -461,6 +462,11 @@ mod tests {
                 .unwrap_err()
                 .contains("does not exist")
         );
+        // A manifest written on Windows may separate the folders its own way; it names the same page everywhere.
+        std::fs::create_dir(folder.join("ui")).unwrap(); // sync-ok: test code only
+        std::fs::write(folder.join("ui").join("page.html"), "<p>x</p>").unwrap(); // sync-ok: test code only
+        assert!(inside(&folder, "ui/page.html").is_ok());
+        assert!(inside(&folder, r"ui\page.html").is_ok());
         std::fs::create_dir(folder.join("dir.html")).unwrap(); // sync-ok: test code only
         assert!(
             inside(&folder, "dir.html")
