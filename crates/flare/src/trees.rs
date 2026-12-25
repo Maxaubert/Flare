@@ -72,7 +72,7 @@ pub struct Facts {
     pub place: Place,
 }
 
-/// What is in a worktree. [`parse_state`] fills the counts; the last two come from other reads and stay `None` until
+/// What is in a worktree. [`parse_state`] fills the counts; the last three come from other reads and stay `None` until
 /// they are known.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
@@ -85,6 +85,9 @@ pub struct State {
     pub only_here: Option<u64>,
     /// A merge, rebase, cherry-pick, revert or bisect is not finished.
     pub under_way: Option<bool>,
+    /// Files marked so that git does not look at them (`--assume-unchanged`, `--skip-worktree`): the status is silent
+    /// about their changes.
+    pub hidden: Option<usize>,
 }
 
 /// What a walk through a worktree's files found.
@@ -130,6 +133,8 @@ pub enum Refusal {
     Open,
     /// How many files are changed or untracked.
     Unsaved(usize),
+    /// How many files git was told not to look at.
+    Hidden(usize),
     UnderWay,
     OnlyHere(u64),
     RepoInside,
@@ -153,6 +158,10 @@ impl Refusal {
             Self::Open => "A tab or an agent is open there. Close it first.".into(),
             Self::Unsaved(1) => "1 file is changed or new and not committed.".into(),
             Self::Unsaved(n) => format!("{n} files are changed or new and not committed."),
+            Self::Hidden(1) => "1 file is marked so that git does not see changes in it.".into(),
+            Self::Hidden(n) => {
+                format!("{n} files are marked so that git does not see changes in them.")
+            }
             Self::UnderWay => "A merge or rebase is not finished there.".into(),
             Self::OnlyHere(1) => "1 commit is on no other branch or remote.".into(),
             Self::OnlyHere(n) => format!("{n} commits are on no other branch or remote."),
@@ -174,6 +183,8 @@ impl Refusal {
             Self::Open => "open in a tab".into(),
             Self::Unsaved(1) => "1 unsaved file".into(),
             Self::Unsaved(n) => format!("{n} unsaved files"),
+            Self::Hidden(1) => "1 file git does not watch".into(),
+            Self::Hidden(n) => format!("{n} files git does not watch"),
             Self::UnderWay => "merge or rebase not finished".into(),
             Self::OnlyHere(1) => "1 commit only here".into(),
             Self::OnlyHere(n) => format!("{n} commits only here"),
@@ -218,6 +229,9 @@ pub fn refusal(c: &Checked) -> Option<Refusal> {
         if unsaved > 0 {
             return Some(Refusal::Unsaved(unsaved));
         }
+        if let Some(n @ 1..) = s.hidden {
+            return Some(Refusal::Hidden(n));
+        }
         if yes(s.under_way) {
             return Some(Refusal::UnderWay);
         }
@@ -240,7 +254,10 @@ pub fn refusal(c: &Checked) -> Option<Refusal> {
         && no(c.open_here)
         && record.branch.is_none() == record.detached;
     let state_known = c.state.as_ref().is_some_and(|s| {
-        s.only_here == Some(0) && no(s.under_way) && s.detached == record.detached
+        s.only_here == Some(0)
+            && no(s.under_way)
+            && s.hidden == Some(0)
+            && s.detached == record.detached
     });
     let walk_known = c.walk.is_some_and(|w| !w.unreadable);
     (!(places_known && state_known && walk_known)).then_some(Refusal::NotRead)
@@ -671,7 +688,7 @@ mod tests {
         assert_eq!(s.ignored, ["target/", "a b/.env"]);
         assert!(!s.detached);
         // The other reads fill these; until then nothing is claimed.
-        assert_eq!((s.only_here, s.under_way), (None, None));
+        assert_eq!((s.only_here, s.under_way, s.hidden), (None, None, None));
     }
 
     #[test]
@@ -732,6 +749,7 @@ mod tests {
             state: Some(State {
                 only_here: Some(0),
                 under_way: Some(false),
+                hidden: Some(0),
                 ..State::default()
             }),
             walk: Some(Walk::default()),
@@ -759,7 +777,7 @@ mod tests {
     #[test]
     fn each_reason_alone_refuses() {
         assert_eq!(refusal(&good()), None);
-        let cases: [(Option<Refusal>, Refusal); 16] = [
+        let cases: [(Option<Refusal>, Refusal); 17] = [
             (after(|c| c.record = None), Refusal::NotListed),
             (after(|c| c.is_main = Some(true)), Refusal::Main),
             (after(|c| rec(c).bare = true), Refusal::Main),
@@ -774,6 +792,7 @@ mod tests {
             (after(|c| c.open_here = Some(true)), Refusal::Open),
             (after(|c| st(c).changed = 1), Refusal::Unsaved(1)),
             (after(|c| st(c).untracked = 2), Refusal::Unsaved(2)),
+            (after(|c| st(c).hidden = Some(2)), Refusal::Hidden(2)),
             (after(|c| st(c).under_way = Some(true)), Refusal::UnderWay),
             (after(|c| st(c).only_here = Some(3)), Refusal::OnlyHere(3)),
             (after(|c| wk(c).repo_inside = true), Refusal::RepoInside),
@@ -797,6 +816,7 @@ mod tests {
             after(|c| c.state = None),
             after(|c| st(c).under_way = None),
             after(|c| st(c).only_here = None),
+            after(|c| st(c).hidden = None),
             after(|c| c.walk = None),
             // The list and the status do not agree, or the list named neither a branch nor a detached HEAD.
             after(|c| st(c).detached = true),
@@ -839,6 +859,11 @@ mod tests {
             "1 file is changed or new and not committed."
         );
         assert_eq!(Refusal::Unsaved(2).short(), "2 unsaved files");
+        assert_eq!(
+            Refusal::Hidden(2).words(),
+            "2 files are marked so that git does not see changes in them."
+        );
+        assert_eq!(Refusal::Hidden(1).short(), "1 file git does not watch");
         assert_eq!(Refusal::OnlyHere(1).short(), "1 commit only here");
         assert_eq!(
             Refusal::Locked(String::new()).words(),

@@ -578,7 +578,32 @@ fn state_of(runner: &dyn Runner, record: &TreeRecord, d: &RepoDirs) -> Option<St
     let mut s = parse_state(&answer(out).ok()?)?;
     s.only_here = only_here(runner, record, d);
     s.under_way = under_way(&d.git_dir);
+    s.hidden = hidden(runner, d);
     Some(s)
+}
+
+/// How many files the status says nothing about because they are marked so. One with `--skip-worktree` counts only when
+/// it is on the disk: a sparse checkout marks all that it leaves out.
+fn hidden(runner: &dyn Runner, d: &RepoDirs) -> Option<usize> {
+    let args = ["ls-files", "-v", "-z"];
+    let out = answer(git(runner, &d.top, &d.common, &args, STATUS_TIMEOUT)).ok()?;
+    if out.is_empty() {
+        return Some(0);
+    }
+    let mut n = 0;
+    for entry in out.strip_suffix('\0')?.split('\0') {
+        let (tag, path) = entry.split_once(' ')?;
+        match tag {
+            // A lower-case letter is `--assume-unchanged`.
+            "h" | "s" | "m" | "r" | "c" | "k" => n += 1,
+            // A name that is not UTF-8 cannot be looked for.
+            "S" if path.contains('\u{FFFD}') => return None,
+            "S" if what_is_at(&d.top.join(path)) != At::Nothing => n += 1,
+            "S" | "H" | "M" | "R" | "C" | "K" => {}
+            _ => return None,
+        }
+    }
+    Some(n)
 }
 
 /// How many commits are on no other local branch and on no remote one. Tags do not count.

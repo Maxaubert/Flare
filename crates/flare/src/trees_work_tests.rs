@@ -117,6 +117,7 @@ impl Lab {
         lab.git.ok("check-ref-format --branch new", "new\n");
         lab.git.ok("status", CLEAN);
         lab.git.ok("rev-list", "0\n");
+        lab.git.ok("ls-files", "");
         lab
     }
 
@@ -571,6 +572,30 @@ fn work_that_is_not_saved_refuses() {
     assert_eq!(lab.why(), Some(Refusal::UnderWay));
 }
 
+/// The status is silent about a file that is marked so, whatever is in it.
+#[test]
+fn files_git_was_told_not_to_look_at_refuse() {
+    let lab = Lab::new();
+    lab.git.ok("ls-files", "H a\0h b c\0");
+    assert_eq!(lab.why(), Some(Refusal::Hidden(1)));
+    // A sparse checkout marks what is not on the disk: nothing is lost there.
+    lab.git.ok("ls-files", "H b\0S a\0");
+    assert_eq!(lab.why(), None);
+    std::fs::write(lab.tree.join("a"), "").unwrap();
+    assert_eq!(lab.why(), Some(Refusal::Hidden(1)));
+    for bad in [
+        RunOut::Failed("fatal: x".into()),
+        RunOut::TimedOut,
+        RunOut::Ok("H a".into()),
+        RunOut::Ok("junk\0".into()),
+        RunOut::Ok("x a\0".into()),
+        RunOut::Ok("S a\u{FFFD}\0".into()),
+    ] {
+        lab.git.set("ls-files", bad.clone());
+        assert_eq!(lab.why(), Some(Refusal::NotRead), "{bad:?}");
+    }
+}
+
 #[test]
 fn a_locked_worktree_and_the_main_checkout_run_no_slow_read() {
     let lab = Lab::new();
@@ -942,6 +967,15 @@ fn a_real_worktree_with_work_in_it_is_refused() {
     let path = create(&git, &f, "new", MAIN_REF).unwrap();
     let why = || refusal(&check(&git, &main, &git_text(&path), &[]).unwrap());
     assert_eq!(why(), None);
+    for (on, off) in [
+        ("--assume-unchanged", "--no-assume-unchanged"),
+        ("--skip-worktree", "--no-skip-worktree"),
+    ] {
+        plain(&path, &["update-index", on, "a"]);
+        assert_eq!(why(), Some(Refusal::Hidden(1)), "{on}");
+        plain(&path, &["update-index", off, "a"]);
+        assert_eq!(why(), None, "{off}");
+    }
     std::fs::write(path.join("a"), "changed").unwrap();
     assert_eq!(why(), Some(Refusal::Unsaved(1)));
     plain(&path, &["checkout", "-q", "--", "a"]);
