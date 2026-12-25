@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flare_render::metrics::{CellMetrics, grid_dims};
 use flare_settings::drawer::DRAWER_HEIGHT;
 use flare_shells::env::PluginEnv;
 use flare_tabs::restore::is_unsafe_restore_folder;
@@ -86,6 +87,8 @@ pub struct DrawerView {
     pub front: FrontCell,
     /// The drawer has the keyboard. Never true without a shell in `front`.
     pub keys: Cell<bool>,
+    /// Some tab has a second shell, shown or hidden: its grid is kept for the next open.
+    pub any: Cell<bool>,
 }
 
 /// One tab's second shell.
@@ -117,8 +120,8 @@ pub struct DrawerCtl {
     parts: Option<DrawerParts>,
     mgr: Option<Arc<SessionManager>>,
     drawers: Rc<RefCell<HashMap<String, Drawer>>>,
-    /// Columns and rows of the drawer on the screen, None while none is.
-    dims: Option<(usize, usize)>,
+    /// The size of the grid on the screen in device pixels, None while no drawer is.
+    room: Option<(u32, u32)>,
 }
 
 impl DrawerCtl {
@@ -205,26 +208,29 @@ impl DrawerCtl {
         }
     }
 
-    /// The drawer on the screen holds this many columns and rows now; None once there is none, so a shell is never
+    /// The drawer's grid on the screen has this size in device pixels now; None once there is none, so a shell is never
     /// squeezed because it was hidden.
-    pub fn set_dims(&mut self, dims: Option<(usize, usize)>) {
-        self.dims = dims;
+    pub fn set_room(&mut self, room: Option<(u32, u32)>) {
+        self.room = room;
     }
 
     /// Puts tab `front`'s open drawer, or none, where the window reads it, and fits its shell to the drawer: another
-    /// tab's was sized when it was last on the screen. Whether it has the keyboard; None when no drawer shows.
-    pub fn show(&self, front: Option<&str>) -> Option<bool> {
+    /// tab's was sized when it was last on the screen. `cells` reads the cells' size, which a zoom changes at any time.
+    /// Whether it has the keyboard; None when no drawer shows.
+    pub fn show(&self, front: Option<&str>, cells: impl FnOnce() -> CellMetrics) -> Option<bool> {
         let parts = self.parts.as_ref()?;
         let open = front.and_then(|tab| {
             self.read(tab, |d| d.open.then(|| (Arc::clone(&d.handle), d.keys)))
                 .flatten()
         });
         let keys = open.as_ref().map(|o| o.1);
-        if let (Some((handle, _)), Some((cols, rows))) = (&open, self.dims)
-            && handle.with_emu_quiet(|e| (e.cols(), e.rows())) != (cols, rows)
-        {
-            handle.resize(cols, rows);
+        if let (Some((handle, _)), Some((w, h))) = (&open, self.room) {
+            let (cols, rows) = grid_dims(w, h, &cells());
+            if handle.size() != (cols, rows) {
+                handle.resize(cols, rows);
+            }
         }
+        parts.view.any.set(!self.drawers.borrow().is_empty());
         parts.view.keys.set(keys == Some(true));
         *parts.view.front.borrow_mut() = open.map(|o| o.0);
         keys
@@ -275,7 +281,11 @@ impl DrawerCtl {
     /// The quit: every second shell is told to end, one still starting too.
     pub fn kill_all(&mut self) {
         self.drawers.borrow_mut().clear();
-        self.show(None);
+        if let Some(parts) = &self.parts {
+            parts.view.any.set(false);
+            parts.view.keys.set(false);
+            *parts.view.front.borrow_mut() = None;
+        }
         if let Some(mgr) = &self.mgr {
             mgr.kill_all();
         }

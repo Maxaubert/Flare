@@ -122,13 +122,13 @@ fn it_opens_in_the_tabs_folder_with_the_default_shell_and_takes_the_keys() {
     f.prefs.set("flare.term.shell", "cmd");
     let id = f.ctl.borrow().front_id().unwrap();
     assert!(f.ctl.borrow_mut().model.set_cwd(&id, "C:\\b"));
-    f.ctl.borrow_mut().deps.host.set_dims(101, 31, Some(&id));
     press(&f);
     f.pump_until("the second shell", |_| !sp.made().is_empty());
     let spec = sp.made()[0].spec();
     assert_eq!(spec.cwd, "C:\\b", "the tab's folder now");
     assert_eq!(spec.exe, "cmd.exe");
-    assert_eq!((spec.cols, spec.rows), (101, 31), "born at its size");
+    f.h.advance(0);
+    assert_eq!((spec.cols, spec.rows), drawer_cells(&f), "born at its size");
     let shown = view.front.borrow().as_ref().map(|h| h.id().to_string());
     assert_eq!(shown, Some(format!("{id}+shell")));
     assert!(view.keys.get());
@@ -506,6 +506,80 @@ fn the_window_shows_the_drawer_and_its_shell_fits_it_once_after_a_drag() {
     // The keys go back to the tab's own terminal: the line goes, the drawer stays.
     w.f.ctl.borrow_mut().keys_to_main();
     assert!(c.get_drawer_shown() && !c.get_drawer_keys());
+}
+
+#[test]
+fn it_is_born_at_the_size_it_is_shown_at_on_every_scale() {
+    for scale in [1.0f32, 1.25, 2.25] {
+        for height in [333.0, 4000.0] {
+            let (f, _h, _main) = live(Opts {
+                scale,
+                ..Opts::default()
+            });
+            set_drawer_height(&f.prefs, height);
+            let (sp, _view) = give_drawer(&f, vec![resume_pwsh()]);
+            f.h.advance(0);
+            press(&f);
+            f.pump_until("the second shell", |_| !sp.made().is_empty());
+            let spec = sp.made()[0].spec();
+            f.h.advance(0);
+            assert_eq!(
+                (spec.cols, spec.rows),
+                drawer_cells(&f),
+                "scale {scale}, height {height}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_zoom_fits_the_second_shell_too_and_a_refresh_leaves_it() {
+    use crate::host::{GridHost, GridPainter};
+    let w = world();
+    let grid = Rc::new(RefCell::new(GridHost::new(
+        Box::new(FakeGlyphs::new(8, 16)),
+        GridPainter::Cpu,
+    )));
+    grid.borrow_mut().resize(648, 264, 1.0);
+    {
+        let mut c = w.f.ctl.borrow_mut();
+        let cells = Rc::clone(&grid);
+        c.deps.term.metrics = Rc::new(move || cells.borrow().metrics());
+        let store = LookStore::new(w.f.prefs.clone());
+        c.set_font_ctl(FontCtl::new(store, Rc::clone(&grid)));
+    }
+    w.open();
+    w.f.h.advance(0);
+    let h = w.shown().unwrap();
+    let fits = || {
+        let c = &w.f.h.comp;
+        grid_dims(
+            c.get_drawer_phys_width() as u32,
+            c.get_drawer_phys_height() as u32,
+            &grid.borrow().metrics(),
+        )
+    };
+    let before = h.size();
+    assert_eq!(before, fits());
+    for _ in 0..4 {
+        assert!(w.f.ctl.borrow_mut().zoom_front(1.0));
+    }
+    assert!(h.size().0 < before.0, "larger cells, fewer columns");
+    assert_eq!(h.size(), fits());
+    w.f.ctl.borrow_mut().refresh();
+    assert_eq!(h.size(), fits());
+}
+
+#[test]
+fn its_grid_is_kept_while_any_tab_has_a_second_shell() {
+    let w = world();
+    assert!(!w.view.any.get());
+    w.open();
+    assert!(w.view.any.get());
+    press(&w.f);
+    assert!(w.view.any.get(), "hidden, it runs on");
+    w.f.ctl.borrow_mut().request_close(&w.id);
+    assert!(!w.view.any.get());
 }
 
 #[test]

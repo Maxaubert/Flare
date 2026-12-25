@@ -39,7 +39,7 @@ impl AppCtl {
             root: front.shell_cwd.unwrap_or_else(|| self.deps.home.clone()),
             shell_id: crate::tab_host::shell_id_of(&self.prefs),
             plugin_dir: self.deps.host.plugin_env().map(|p| p.dir),
-            size: self.deps.host.dims(),
+            size: self.drawer_birth_size(),
         };
         self.drawer.open(&front.id, birth, |h| {
             // As a new tab's: its colour queries are right from its first byte.
@@ -50,6 +50,24 @@ impl AppCtl {
         });
         self.refresh();
         self.focus_terminal();
+    }
+
+    /// The columns and rows of a drawer that opens now, so its shell is born at the size it is shown at.
+    fn drawer_birth_size(&self) -> (usize, usize) {
+        let size = self.app().and_then(|app| {
+            let scale = app.get_scale();
+            // The window snaps both heights to whole device pixels.
+            let px = |css: f32| (css * scale).round() as i32;
+            let height = clamp_height(drawer_height(&self.prefs) as f32, app.get_drawer_page_h());
+            grid_room(
+                app.get_drawer_phys_width(),
+                px(height) - px(app.get_drawer_edge_h()),
+            )
+        });
+        match size {
+            Some((w, h)) => grid_dims(w, h, &(self.deps.term.metrics)()),
+            None => self.deps.host.dims(),
+        }
     }
 
     /// Whether the tab in front shows its second shell.
@@ -90,11 +108,7 @@ impl AppCtl {
     /// The drawer's grid is `w` by `h` device pixels now (0 high while none shows): the shell in it gets the columns
     /// and rows that fit, in the cells of the tab's own terminal.
     pub(super) fn drawer_resized(&mut self, w: i32, h: i32) {
-        let dims = match (u32::try_from(w), u32::try_from(h)) {
-            (Ok(w), Ok(h)) if w > 0 && h > 0 => Some(grid_dims(w, h, &(self.deps.term.metrics)())),
-            _ => None,
-        };
-        self.drawer.set_dims(dims);
+        self.drawer.set_room(grid_room(w, h));
         self.sync_drawer();
     }
 
@@ -115,11 +129,17 @@ impl AppCtl {
                 .any(|t| t.id == id && t.kind == TabKind::Shell && t.remote.is_none())
         });
         let front = self.model.active_shell().map(|t| t.id.as_str());
-        let keys = self.drawer.show(front);
+        let keys = self.drawer.show(front, || (self.deps.term.metrics)());
         if let Some(app) = self.app() {
             app.set_drawer_h(drawer_height(&self.prefs) as f32);
             app.set_drawer_keys(keys == Some(true));
             app.set_drawer_open(keys.is_some());
         }
     }
+}
+
+/// A grid's size in device pixels; None when it has no room at all.
+fn grid_room(w: i32, h: i32) -> Option<(u32, u32)> {
+    let (w, h) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+    (w > 0 && h > 0).then_some((w, h))
 }

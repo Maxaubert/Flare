@@ -6514,6 +6514,8 @@ impl AppCtl {
             self.grid_dims = (cols, rows);
             self.deps.host.refit_all(cols, rows);
         }
+        // The second shell too, also when the tabs' own grid kept its columns and rows.
+        self.sync_drawer();
         if let Some(app) = self.app() {
             app.window().request_redraw();
         }
