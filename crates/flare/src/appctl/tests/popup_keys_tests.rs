@@ -33,7 +33,7 @@ fn live_side() -> (Fx, KeyPath) {
 }
 
 /// The keys the shell of `cwd` was sent, without the emulator's own answers to a starting shell's questions.
-fn typed(f: &Fx, cwd: &str) -> String {
+pub(super) fn typed(f: &Fx, cwd: &str) -> String {
     f.drain_writes();
     let mut w = String::from_utf8_lossy(&f.made_with(cwd)[0].written()).into_owned();
     for reply in ["\x1b[1;1R", "\x1b[?1;2c"] {

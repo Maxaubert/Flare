@@ -207,7 +207,8 @@ fn the_chord_opens_the_sheet_also_over_settings() {
 fn the_chord_does_nothing_under_a_question_or_the_remote_folder_browser() {
     let (f, kp) = started(opts(&[]));
     let chord = shift_ctrl("H", "KeyH");
-    let dialogs: [(&str, fn(&AppWindow, bool)); 3] = [
+    type Show = fn(&AppWindow, bool);
+    let dialogs: [(&str, Show); 3] = [
         ("a question", |w, up| w.set_dialog_open(up)),
         ("a plugin's question", |w, up| w.set_pask_open(up)),
         ("the browser", |w, up| w.set_rfolder_open(up)),

@@ -710,8 +710,11 @@ mod tests {
             account: None,
             aside: false,
         };
-        assert_eq!(stores_of(Some(&claude), Some(&profile)), [main.clone()]);
-        assert_eq!(stores_of(Some(&claude), None), [main.clone()]);
+        assert_eq!(
+            stores_of(Some(&claude), Some(&profile)),
+            std::slice::from_ref(&main)
+        );
+        assert_eq!(stores_of(Some(&claude), None), std::slice::from_ref(&main));
 
         let profile = tmp.path().join("other");
         let own = account_projects(&profile, "projects");

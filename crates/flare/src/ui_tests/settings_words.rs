@@ -1,8 +1,8 @@
 //! Settings > Dictation > Your words, headless: the dialog that adds a word or changes one (its drawing, its keys, its
 //! red line), the list worked with the keys alone, where the keys go after each action, and what closes the dialog.
 
+use slint::Model;
 use slint::platform::Key;
-use slint::{ComponentHandle, Model};
 
 use super::settings_flows::{Fx, fx_at};
 use super::settings_tab::{origin, stop, tab, to_rail_end, walk_forward};
@@ -326,7 +326,8 @@ fn a_remove_by_mouse_moves_no_keys() {
 #[test]
 fn whatever_leaves_the_page_closes_the_dialog() {
     let f = page(1.0, TWO);
-    let ends: [(&str, fn(&Fx)); 4] = [
+    type End = fn(&Fx);
+    let ends: [(&str, End); 4] = [
         ("another page", |f| f.page("terminal")),
         ("hidden", |f| f.ctl.borrow_mut().hide()),
         ("tab closed", |f| f.ctl.borrow_mut().on_settings_tab(false)),

@@ -444,7 +444,6 @@ impl AppCtl {
     /// Puts the sheet that is to be shown on the screen: what else is open closes, and the sheet gets the keys.
     fn raise_wtree(&mut self) {
         self.close_menu_quietly();
-        self.close_overflow_quietly();
         self.clear_tip();
         self.term.hide_thumb();
         if let Some(app) = self.app() {

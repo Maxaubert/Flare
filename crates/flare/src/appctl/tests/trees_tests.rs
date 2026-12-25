@@ -30,7 +30,6 @@ struct Wt {
 
 fn wt() -> Wt {
     let f = fx_with_prefs(Opts::default(), |p| {
-        set_tab_layout(p, TabLayout::Vertical);
         set_git_on(p, false);
     });
     let lab = Lab::new();
