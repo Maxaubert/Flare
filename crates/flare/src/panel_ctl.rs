@@ -384,8 +384,8 @@ fn is_md(p: &TabPanel) -> bool {
 fn target_ok(kind: &PanelKind, target: &str) -> bool {
     match kind {
         PanelKind::Web => flare_surfaces::web::normalize_url(target).as_deref() == Ok(target),
-        // The conversation panels read no file: their target is the kind's own name, nothing else.
-        PanelKind::Changes => kind.fixed_target() == Some(target),
+        // Changes and Files name no file: their target is the kind's own name, nothing else.
+        PanelKind::Changes | PanelKind::Files => kind.fixed_target() == Some(target),
         // A device is checked by the shape of its target alone (`sim/<udid>`, lower-cased): no file is read and no
         // simulator is asked on the UI thread (rules 34, 1316). `device` is a panel whose device is not chosen yet.
         PanelKind::Device => {
@@ -395,9 +395,12 @@ fn target_ok(kind: &PanelKind, target: &str) -> bool {
     }
 }
 
-/// The header of a panel that reads no file: the conversation's Changes.
-fn convo_title(_kind: &PanelKind) -> &'static str {
-    "Changes"
+/// The header of a panel whose target is only its kind's own name.
+fn fixed_title(kind: &PanelKind) -> &'static str {
+    match kind {
+        PanelKind::Files => "Files",
+        _ => "Changes",
+    }
 }
 
 /// "12 KB", "3.4 MB": plain units, one decimal from a megabyte up.
@@ -840,7 +843,7 @@ impl PanelCtl {
     /// Opens the Changes panel on the tab (the conversation's, stage 6).
     /// False for any other kind.
     pub fn show_convo(&mut self, tab: &str, kind: PanelKind) -> bool {
-        match kind.fixed_target() {
+        match kind.convo_target() {
             Some(target) => self.show(tab, kind, target),
             None => false,
         }
@@ -980,7 +983,7 @@ impl PanelCtl {
         let app = self.apps.get(tab);
         let module = self.mods.get(tab).and_then(|s| s.module.as_ref());
         let web = p.kind == PanelKind::Web && app.is_none() && module.is_none();
-        let convo = p.kind.is_convo();
+        let fixed = p.kind.fixed_target().is_some();
         let device = p.kind == PanelKind::Device;
         Some(PanelSnap {
             kind: if let Some(m) = module {
@@ -994,15 +997,15 @@ impl PanelCtl {
             title: self.titles.get(tab).cloned().unwrap_or_else(|| {
                 if web {
                     flare_surfaces::web::host_label(&p.target)
-                } else if convo {
-                    convo_title(&p.kind).to_string()
+                } else if fixed {
+                    fixed_title(&p.kind).to_string()
                 } else if device {
                     "Device".to_string()
                 } else {
                     file_name(&p.target).to_string()
                 }
             }),
-            path: (!inline && !web && !convo && !device && app.is_none() && module.is_none())
+            path: (!inline && !web && !fixed && !device && app.is_none() && module.is_none())
                 .then(|| p.target.clone()),
             url: web.then(|| p.target.clone()),
             open: p.open,
@@ -1081,12 +1084,13 @@ impl PanelCtl {
         let want = front.and_then(|t| {
             self.panels
                 .open_on(t)
-                // Nor is a device: the device controller owns its content (rule 1316).
+                // Nor is a device: the device controller owns its content (rule 1316). Changes and Files have their own
+                // controllers too.
                 .filter(|p| {
                     p.kind.is_built()
                         && p.kind != PanelKind::Web
                         && p.kind != PanelKind::Device
-                        && !p.kind.is_convo()
+                        && p.kind.fixed_target().is_none()
                 })
                 .map(|p| {
                     (
@@ -2403,6 +2407,38 @@ mod tests {
         assert_eq!(
             back[0].panel.as_ref().map(|p| p.target.clone()),
             Some(device_target())
+        );
+    }
+
+    #[test]
+    fn the_files_panel_has_its_own_name_as_target_and_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("panels.json");
+        let store = || Arc::new(PanelStore::new(file.clone(), std::time::Duration::ZERO));
+        let s1 = store();
+        let mut p = PanelCtl::new(post());
+        p.set_store(Arc::clone(&s1));
+        assert!(!p.show("t1", PanelKind::Files, "C:\\a"));
+        assert!(!p.show("t1", PanelKind::Files, "changes"));
+        assert!(p.show("t1", PanelKind::Files, "files"));
+        assert!(p.has_built("t1"));
+        assert_eq!(
+            p.snap("t1").map(|s| (s.kind, s.title, s.path, s.url)),
+            Some(("files".into(), "Files".into(), None, None))
+        );
+        // It is no conversation: no transcript is followed, and an agent's call does not open it.
+        assert!(p.open_convo().is_empty());
+        assert!(!p.show_convo("t2", PanelKind::Files));
+        assert!(p.show_convo("t2", PanelKind::Changes));
+        assert_eq!(p.snap("t2").map(|s| s.title), Some("Changes".into()));
+        p.persist(&[("t1".into(), "C:\\a".into())]);
+        s1.flush();
+        let mut q = PanelCtl::new(post());
+        q.set_store(store());
+        q.restore(&[("n1".into(), "C:\\a".into())]);
+        assert_eq!(
+            q.snap("n1").map(|s| (s.kind, s.open)),
+            Some(("files".into(), true))
         );
     }
 
