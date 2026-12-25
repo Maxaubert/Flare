@@ -476,40 +476,32 @@ fn drawn_row(f: &Fx, id: &str) -> Option<crate::SetRow> {
         .find(|r| r.id.as_str() == id)
 }
 
-/// Rule 1819: Settings > Tabs > Second line is picked on the page and kept, and the page follows a change of Tab
-/// position: greyed with horizontal tabs, where a pick changes nothing. `FLARE_SAVE_SECOND_LINE_PNG=<dir>` saves the
-/// page both ways.
+/// Rule 1819: Settings > Tabs > Second line is picked on the page and kept, and the row stays open when the profile
+/// still stores horizontal tabs, which are gone (issue #355). `FLARE_SAVE_SECOND_LINE_PNG=<dir>` saves the page.
 #[test]
-fn the_second_line_is_picked_in_settings_and_greyed_with_horizontal_tabs() {
-    use flare_settings::tab_layout::{TabLayout, set_tab_layout};
+fn the_second_line_is_picked_in_settings() {
     let key = "flare.window.tabLine";
     for s in [1.0_f32, 1.5] {
         let f = Fx::new(s);
-        let save = |tag: &str| {
-            if let Ok(dir) = std::env::var("FLARE_SAVE_SECOND_LINE_PNG") {
-                let name = format!("settings-tabs-{tag}-{}.png", (s * 100.0) as u32);
-                f.h.render()
-                    .save_png(&std::path::Path::new(&dir).join(name))
-                    .unwrap();
-            }
-        };
-        set_tab_layout(&f.prefs, TabLayout::Vertical);
+        f.prefs.set("flare.window.tabLayout", "horizontal");
         f.page("tabs");
         f.pump();
-        assert!(!drawn_row(&f, "tab-line").expect("the row").off);
-        f.b().invoke_row_choose("tab-line".into(), "context".into());
-        f.pump();
-        assert_eq!(f.prefs.get(key).as_deref(), Some("context"));
-        save("vertical");
-        set_tab_layout(&f.prefs, TabLayout::Horizontal);
-        f.pump();
-        let row = drawn_row(&f, "tab-line").expect("the row");
-        assert!(row.off);
-        assert_eq!(row.sub.as_str(), "Only with vertical tabs.");
-        f.b().invoke_row_choose("tab-line".into(), "hidden".into());
-        f.pump();
-        assert_eq!(f.prefs.get(key).as_deref(), Some("context"), "kept");
-        save("horizontal");
+        for word in ["context", "hidden"] {
+            let row = drawn_row(&f, "tab-line").expect("the row");
+            assert!(!row.off, "scale {s}");
+            assert_eq!(row.sub.as_str(), "Shown under each tab name.");
+            f.choose("tab-line", word);
+            assert_eq!(f.prefs.get(key).as_deref(), Some(word), "scale {s}");
+            let row = drawn_row(&f, "tab-line").expect("the row");
+            assert_eq!(row.value.as_str(), word, "scale {s}");
+        }
+        if let Ok(dir) = std::env::var("FLARE_SAVE_SECOND_LINE_PNG") {
+            let name = format!("settings-tabs-{}.png", (s * 100.0) as u32);
+            f.h.render()
+                .save_png(&std::path::Path::new(&dir).join(name))
+                .unwrap();
+        }
+        f.still_open("the second line");
     }
 }
 
