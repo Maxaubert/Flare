@@ -164,25 +164,31 @@ pub fn named_hosts_with(
     read_dir: &dyn Fn(&Path) -> Vec<String>,
 ) -> Vec<SshHost> {
     let mut items: Vec<Item> = Vec::new();
-    walk(path, home, read, read_dir, 0, &mut items);
+    let mut files_left = FILES_MAX;
+    walk(path, home, read, read_dir, 0, &mut files_left, &mut items);
     named_hosts_of(&items)
 }
 
 /// The most lines kept from one config and its `Include`s (a file that includes itself twice would grow without end).
 const ITEMS_MAX: usize = 20_000;
+/// The most files read for one config: one with no host lines that includes itself twice never meets [`ITEMS_MAX`], and
+/// would be read 2^17 times within [`INCLUDE_DEPTH`].
+const FILES_MAX: usize = 1_000;
 
-/// The file's lines that matter, its `Include`s followed in place.
+/// The file's lines that matter, its `Include`s followed in place while `files_left` lasts.
 fn walk(
     path: &Path,
     home: &Path,
     read: &dyn Fn(&Path) -> Option<String>,
     read_dir: &dyn Fn(&Path) -> Vec<String>,
     depth: usize,
+    files_left: &mut usize,
     out: &mut Vec<Item>,
 ) {
-    if depth > INCLUDE_DEPTH {
+    if depth > INCLUDE_DEPTH || *files_left == 0 {
         return;
     }
+    *files_left -= 1;
     let Some(text) = read(path) else {
         return;
     };
@@ -191,9 +197,11 @@ fn walk(
             return;
         }
         match item {
+            // Nothing more is read, nor a folder listed; the lines read so far still count.
+            Item::Include(_) if *files_left == 0 => {}
             Item::Include(arg) => {
                 for f in include_files(&include_path(&arg, home), read_dir) {
-                    walk(&f, home, read, read_dir, depth + 1, out);
+                    walk(&f, home, read, read_dir, depth + 1, files_left, out);
                 }
             }
             other => out.push(other),
@@ -370,6 +378,19 @@ mod tests {
         let files = [(".ssh/config", "Include config\nHost once\n")];
         assert_eq!(hosts(&files), ["once"]);
         assert!(hosts(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_config_that_includes_itself_twice_is_read_a_bounded_number_of_times() {
+        let home = PathBuf::from("/home/max");
+        let reads = std::cell::Cell::new(0usize);
+        let read = |_: &Path| {
+            reads.set(reads.get() + 1);
+            Some("Include config\nInclude config\n".to_string())
+        };
+        let got = named_hosts_with(&home.join(".ssh/config"), &home, &read, &|_| Vec::new());
+        assert!(got.is_empty());
+        assert!(reads.get() <= FILES_MAX, "{} reads", reads.get());
     }
 
     fn named(files: &[(&str, &str)]) -> Vec<(String, String)> {

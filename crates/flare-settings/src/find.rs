@@ -132,8 +132,8 @@ fn drawn(row: &RowDef, env: &IndexEnv) -> bool {
     if row.id.starts_with("dictation-") && !env.dictation_wired {
         return false;
     }
-    // The device panel's row is drawn on macOS only (`page::agents::device_section_drawn`).
-    if row.section == "device" && !crate::page::agents::device_section_drawn() {
+    // The device panel's row is drawn on macOS only, the Explorer menu's on Windows only.
+    if !crate::page::agents::row_drawn_on_this_os(row.id) {
         return false;
     }
     true
@@ -279,12 +279,13 @@ mod tests {
             mark_colours: true,
         })
         .len();
-        // The device panel's row is drawn on macOS only.
+        // The device panel's row is drawn on macOS only, the Explorer menu's on Windows only.
         // Rule 1470 added the two recent folder rows. Rule 1807 (2026-12-21) put the 17 Colours rows where the Theme
         // menu, four window colours and Edit all colours were. Rule 1819 added the second line.
         assert_eq!(
             n,
-            70 + usize::from(crate::page::agents::device_section_drawn())
+            69 + usize::from(crate::page::agents::device_section_drawn())
+                + usize::from(cfg!(windows))
         );
         assert!(
             settings_index(&IndexEnv {

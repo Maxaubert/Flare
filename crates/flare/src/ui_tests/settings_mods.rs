@@ -12,13 +12,11 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flare_settings::kv::PrefStore;
-use flare_settings::look::LookStore;
 use flare_settings::page::mods::{ModInfo, ModsInfo, Problem};
-use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
 use slint::{ComponentHandle, Model};
 
 use crate::appctl::{Post, UiMsg};
-use crate::settings_ctl::{ModsPort, SettingsCtl, SettingsDeps, SettingsMsg};
+use crate::settings_ctl::{ModsPort, SettingsCtl, SettingsDeps, SettingsMsg, test_deps};
 use crate::ui_harness::Harness;
 use crate::{AppWindow, SetRow, SetSection, SettingsBridge};
 
@@ -113,7 +111,6 @@ fn info(mods: Vec<ModInfo>) -> ModsInfo {
 
 fn fx_at(scale: f32, page: ModsInfo) -> Fx {
     let prefs = PrefStore::memory();
-    let look = LookStore::new(prefs.clone());
     let q: Queue = Arc::default();
     let post: Post = {
         let q = Arc::clone(&q);
@@ -128,27 +125,11 @@ fn fx_at(scale: f32, page: ModsInfo) -> Fx {
     h.advance(0);
     let opened: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
     let deps = SettingsDeps {
-        prefs: prefs.clone(),
-        look: look.clone(),
-        diag: Rc::new(FakeDiag::new("C:/logs", false)),
-        verb: Arc::new(FakeVerb::new(VerbState::Off)),
-        shell_restart: Arc::new(flare_settings::app_icon::FakeShellRestart::new()),
-        dictation: Rc::new(crate::dictation_page::DictationPageProvider),
-        pick_folder: Rc::new(|_, done| done(None)),
         open_path: {
             let opened = Rc::clone(&opened);
             Rc::new(move |p: &Path| opened.borrow_mut().push(p.to_path_buf()))
         },
-        clipboard: Rc::new(|_: &str| {}),
-        shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
-        face_of: Rc::new(|_: &str| String::new()),
-        agent_colours: Rc::new(|| [String::new(), String::new(), String::new()]),
-        post,
-        version: "1.2.3".to_string(),
-        copyright: "Copyright 2026".to_string(),
-        e2e: true,
-        clock: Rc::new(|| 1_000),
-        still: Rc::new(|| false),
+        ..test_deps(&prefs, post)
     };
     let ctl = SettingsCtl::new(&h.comp, deps);
     let port = Rc::new(FakePort::default());

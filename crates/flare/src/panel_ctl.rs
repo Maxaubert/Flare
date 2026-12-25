@@ -1653,41 +1653,26 @@ impl PanelCtl {
             .map_or_else(|| file_name(&s.target), String::as_str);
         app.set_panel_title(title.into());
         app.set_panel_actual(false);
-        let empty_rows: ModelRc<SharedString> = ModelRc::default();
         match &s.content {
             // The page's browser draws the panel and the web controller pushes its properties: the native views let
             // go of what they held.
             Content::Page => {
                 app.set_panel_note("".into());
-                app.set_panel_picture(Image::default());
-                app.set_panel_alpha(false);
-                app.set_panel_lines(empty_rows);
-                app.set_panel_max_cols(0);
-                app.set_panel_foot("".into());
-                reset_wrap_props(app);
+                blank_body(app);
                 return;
             }
-            Content::Reading => {
+            // A big file waiting for its first wrap shows the same as one being read.
+            Content::Reading | Content::Text { ready: false, .. } => {
                 app.set_panel_kind(0);
                 app.set_panel_sub("".into());
                 app.set_panel_note("Opening\u{2026}".into());
-                app.set_panel_picture(Image::default());
-                app.set_panel_alpha(false);
-                app.set_panel_lines(empty_rows);
-                app.set_panel_max_cols(0);
-                app.set_panel_foot("".into());
-                reset_wrap_props(app);
+                blank_body(app);
             }
             Content::Failed(why) => {
                 app.set_panel_kind(0);
                 app.set_panel_sub("".into());
                 app.set_panel_note(why.as_str().into());
-                app.set_panel_picture(Image::default());
-                app.set_panel_alpha(false);
-                app.set_panel_lines(empty_rows);
-                app.set_panel_max_cols(0);
-                app.set_panel_foot("".into());
-                reset_wrap_props(app);
+                blank_body(app);
             }
             Content::Image {
                 image,
@@ -1702,25 +1687,10 @@ impl PanelCtl {
                     format!("{w} x {h}{}", if *scaled { ", scaled down" } else { "" }).into(),
                 );
                 app.set_panel_note("".into());
+                blank_body(app);
                 app.set_panel_picture(image.clone());
                 app.set_panel_checker(checker);
                 app.set_panel_alpha(*alpha);
-                app.set_panel_lines(empty_rows);
-                app.set_panel_max_cols(0);
-                app.set_panel_foot("".into());
-                reset_wrap_props(app);
-            }
-            // A big file waiting for its first wrap: the same as reading.
-            Content::Text { ready: false, .. } => {
-                app.set_panel_kind(0);
-                app.set_panel_sub("".into());
-                app.set_panel_note("Opening\u{2026}".into());
-                app.set_panel_picture(Image::default());
-                app.set_panel_alpha(false);
-                app.set_panel_lines(empty_rows);
-                app.set_panel_max_cols(0);
-                app.set_panel_foot("".into());
-                reset_wrap_props(app);
             }
             Content::Text {
                 shown,
@@ -1981,14 +1951,9 @@ impl PanelCtl {
         app.set_panel_title("".into());
         app.set_panel_sub("".into());
         app.set_panel_note("".into());
-        app.set_panel_picture(Image::default());
-        app.set_panel_alpha(false);
         app.set_panel_actual(false);
-        app.set_panel_lines(ModelRc::default());
-        app.set_panel_max_cols(0);
-        app.set_panel_foot("".into());
         app.set_panel_sel_on(false);
-        reset_wrap_props(app);
+        blank_body(app);
     }
 
     /// Makes the markdown view's page on a worker thread: the file is vetted and read as any text file is, the page
@@ -2165,6 +2130,17 @@ fn shaped_len(lines: &[SharedString]) -> usize {
 /// A file too big to wrap where it arrives.
 fn is_big(lines: &[SharedString]) -> bool {
     shaped_len(lines) > WRAP_INLINE_MAX
+}
+
+/// The panel's body shows nothing: no picture, no rows, no foot line. A ready text sets its own rows and is never
+/// blanked first, as an empty list in between could move the scroll position.
+fn blank_body(app: &AppWindow) {
+    app.set_panel_picture(Image::default());
+    app.set_panel_alpha(false);
+    app.set_panel_lines(ModelRc::default());
+    app.set_panel_max_cols(0);
+    app.set_panel_foot("".into());
+    reset_wrap_props(app);
 }
 
 /// The window shows no wrapped text: its numbers and flags go back to the default.

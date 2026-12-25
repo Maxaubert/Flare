@@ -1,6 +1,6 @@
 use super::*;
 use crate::machines_page::MachinesPage;
-use crate::machines_page::fake::FakeIo;
+use crate::machines_page::fake::{FakeIo, list_lock_held};
 use crate::pair_keys::{ED25519, KNOWN_HOSTS_FILE};
 use crate::pair_wire::pipe;
 use crate::sharing::Platform;
@@ -249,7 +249,7 @@ fn an_admin_account_adds_the_key_with_one_elevated_script() {
     // The folder and an existing file are checked before Flare writes there as an administrator (rule 1253's check).
     let at = |want: &str| s.find(want).unwrap_or_else(|| panic!("{want}\n{s}"));
     assert!(at("Assert-AdminOnly $dir") < at("$step = 'addkey'"));
-    assert!(at("Assert-AdminOnly $f") < at("Set-Content -LiteralPath $f"));
+    assert!(at("Assert-AdminOnly $f") < at("Write-KeyLines $f"));
     assert!(
         s.contains("flare-pair:Max''s-Mac-mini"),
         "the name's quote is doubled"
@@ -291,6 +291,19 @@ fn an_admin_account_adds_the_key_with_one_elevated_script() {
     vt.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
     ht.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
     assert!(view_io.list().is_empty());
+}
+
+/// Rule 1261: the late end of a declined request leaves the newer request in the slot, so Decline still ends that one;
+/// a request's own end frees it.
+#[test]
+fn a_late_end_of_an_old_request_leaves_the_newer_one_in_the_slot() {
+    let mut active: Option<(u64, Closer)> = Some((2, Box::new(|| {})));
+    release_slot(&mut active, 1);
+    assert!(active.as_ref().is_some_and(|(id, _)| *id == 2));
+    release_slot(&mut active, 2);
+    assert!(active.is_none());
+    release_slot(&mut active, 2);
+    assert!(active.is_none());
 }
 
 /// Rule 1257: a wrong code is "Wrong code" and the request stays; the third wrong code closes the host's window.
@@ -1078,6 +1091,48 @@ fn removing_a_computer_whose_key_is_in_the_admin_file_asks_once() {
     assert!(scripts[0].contains("remove a paired computer's key"));
 }
 
+/// A computer that pairs while Remove waits at the UAC prompt stays listed: a key with no row is one nobody can remove.
+#[test]
+fn a_computer_that_pairs_while_remove_waits_at_the_prompt_stays() {
+    let hub = Arc::new(Hub::default());
+    let mut host = page(&hub, "192.0.2.139", pc(), true);
+    let os = Arc::clone(&host.os);
+    *os.elevated.lock().unwrap() = Ok(crate::sharing::fake::ok_outcome(false, false, false));
+    let computer = |id: &str, key: String| crate::machines::Incoming {
+        id: id.into(),
+        name: id.into(),
+        key,
+        admin: Some(true),
+        ..Default::default()
+    };
+    let mini = computer(
+        "mini",
+        parse_public_key(&host_key(), &[ED25519]).unwrap().key,
+    );
+    // Each computer has a key of its own.
+    let book = computer("book", "Ym9vaw==".into());
+    *host.io.incoming.lock().unwrap() = vec![mini];
+    host.page.page_shown();
+    until(&mut [&mut host], "read", |p| {
+        !p[0].page.info().machines.is_empty()
+    });
+    // The fake prompt notes its script, then waits for this lock.
+    let prompt = os.elevated.lock().unwrap();
+    host.page.remove(&format!("{INCOMING_PREFIX}mini"));
+    until(&mut [&mut host], "the prompt", |p| {
+        !p[0].os.scripts.lock().unwrap().is_empty()
+    });
+    host.io.incoming.lock().unwrap().push(book.clone());
+    drop(prompt);
+    until(&mut [&mut host], "removed", |p| {
+        p[0].page.info().machines.iter().all(|m| m.name != "mini")
+    });
+    assert_eq!(host.io.list_in(), [book]);
+    let shown = host.page.info().machines;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].name, "book");
+}
+
 /// Rule 1260: an entry written before Flare kept where its key went says nothing. Remove then never takes it as the
 /// user's own file: when the switch noted an admin key, or the account is a Windows administrator, the admin file's
 /// line is removed too (one elevated script); else no prompt.
@@ -1193,6 +1248,133 @@ fn a_broken_list_file_stops_pairing_and_is_not_saved_over() {
                 "{side}"
             );
         }
+    }
+}
+
+/// A machine added on the viewer while the two computers talk stays: the list is read again before it is saved.
+#[test]
+fn a_machine_added_while_a_pairing_runs_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let os = Arc::new(FakeOs::new(Platform::Windows));
+    let (release, hold) = channel();
+    *os.hold_add.lock().unwrap() = Some(hold);
+    let view_io = Arc::new(FakeIo::default());
+    let (v, host_events, ht) = host_thread(Arc::clone(&os), Arc::new(FakeIo::default()));
+    let (codes, view_events, vt) =
+        viewer_thread(v, Arc::clone(&view_io), PairFiles::new(dir.path()));
+    let HostEvent::Ask { code, .. } = next(&host_events) else {
+        panic!("ask");
+    };
+    next(&view_events);
+    codes.send(code).unwrap();
+    // The host holds the viewer's key now, so the viewer read its list and waits for the answer.
+    let end = Instant::now() + Duration::from_secs(10);
+    while os.user_keys.lock().unwrap().is_empty() {
+        assert!(Instant::now() < end, "the key never came");
+        std::thread::sleep(Duration::from_millis(5)); // sync-ok: a test waits for its threads and reads its own files
+    }
+    view_io.list.lock().unwrap().push(Machine {
+        id: "nas".into(),
+        name: "NAS".into(),
+        ssh: "nas".into(),
+        flare: "flare".into(),
+        ..Machine::default()
+    });
+    release.send(()).unwrap();
+    let ViewerEvent::Linked { list, id } = next(&view_events) else {
+        panic!("linked");
+    };
+    vt.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+    ht.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+    let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["nas", id.as_str()]);
+    assert_eq!(view_io.list(), list, "both are saved");
+}
+
+/// The viewer posts its list while it still holds the list's lock, so the list of a Remove that runs next arrives later.
+#[test]
+fn a_pairing_posts_its_list_before_the_next_change_can_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = PairFiles::new(dir.path());
+    let os = Arc::new(FakeOs::new(Platform::Windows));
+    let (mut v, host_events, ht) = host_thread(os, Arc::new(FakeIo::default()));
+    let (codes, codes_rx) = channel();
+    let (tx, held) = channel();
+    let vt = std::thread::spawn(move || {
+        let ctx = ViewerCtx {
+            me: mac(),
+            io: Arc::new(FakeIo::default()),
+            files,
+        };
+        viewer_session(
+            &mut v,
+            "192.0.2.139",
+            &pc_nearby(1),
+            &ctx,
+            &codes_rx,
+            &|e| {
+                if matches!(e, ViewerEvent::Linked { .. }) {
+                    let _ = tx.send(list_lock_held());
+                }
+            },
+        );
+    });
+    let HostEvent::Ask { code, .. } = next(&host_events) else {
+        panic!("ask");
+    };
+    codes.send(code).unwrap();
+    assert!(next(&held), "posted under the lock");
+    vt.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+    ht.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+}
+
+/// The host's list may change while a key goes in (a UAC prompt): the request reads it again before it saves, so a
+/// computer removed meanwhile is not written back and one added stays. A request that is undone takes out only its own
+/// entry.
+#[test]
+fn a_change_of_the_hosts_list_while_a_key_goes_in_is_not_lost() {
+    let computer = |id: &str| crate::machines::Incoming {
+        id: id.into(),
+        name: id.into(),
+        key: format!("key-of-{id}"),
+        admin: Some(false),
+        ..Default::default()
+    };
+    for undone in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Arc::new(FakeOs::new(Platform::Windows));
+        let (release, hold) = channel();
+        *os.hold_add.lock().unwrap() = Some(hold);
+        if undone {
+            // Sharing turns off as the key goes in.
+            *os.stop_on_add.lock().unwrap() = Some(Arc::default());
+        }
+        let host_io = Arc::new(FakeIo::default());
+        *host_io.incoming.lock().unwrap() = vec![computer("gone")];
+        let (v, host_events, ht) = host_thread(Arc::clone(&os), Arc::clone(&host_io));
+        let (codes, view_events, vt) =
+            viewer_thread(v, Arc::new(FakeIo::default()), PairFiles::new(dir.path()));
+        let HostEvent::Ask { code, .. } = next(&host_events) else {
+            panic!("ask");
+        };
+        next(&view_events);
+        codes.send(code).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while os.user_keys.lock().unwrap().is_empty() {
+            assert!(Instant::now() < end, "the key never came");
+            std::thread::sleep(Duration::from_millis(5)); // sync-ok: a test waits for its threads and reads its own files
+        }
+        *host_io.incoming.lock().unwrap() = vec![computer("new")];
+        release.send(()).unwrap();
+        vt.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+        ht.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+        let list = host_io.list_in();
+        assert_eq!(list[0], computer("new"), "undone: {undone}");
+        assert_eq!(list.len(), if undone { 1 } else { 2 }, "{list:?}");
+        let Some(HostEvent::Done { linked, .. }) = host_events.try_iter().last() else {
+            panic!("done");
+        };
+        assert_eq!(linked, (!undone).then_some(list), "the page's list");
     }
 }
 

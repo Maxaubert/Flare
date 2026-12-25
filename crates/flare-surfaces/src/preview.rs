@@ -122,7 +122,11 @@ impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Reason::Missing => f.write_str("The file is gone."),
-            Reason::Denied => f.write_str("Windows will not let Flare read this file."),
+            Reason::Denied => f.write_str(if cfg!(target_os = "macos") {
+                "Flare is not allowed to read this file."
+            } else {
+                "Windows will not let Flare read this file."
+            }),
             Reason::TooBig => f.write_str("The file is too big to show."),
             Reason::NotText => f.write_str("This file is not text."),
             Reason::NotAnImage => f.write_str("Flare cannot read this picture."),
@@ -701,6 +705,12 @@ mod tests {
             let s = r.to_string();
             assert!(!s.is_empty() && !s.contains('\u{2014}'), "{s}");
         }
+    }
+
+    #[test]
+    fn a_denied_file_blames_windows_only_on_windows() {
+        let s = Reason::Denied.to_string();
+        assert_eq!(s.contains("Windows"), !cfg!(target_os = "macos"), "{s}");
     }
 
     fn png_bytes(w: u32, h: u32, alpha: u8) -> Vec<u8> {
