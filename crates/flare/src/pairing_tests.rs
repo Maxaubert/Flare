@@ -1098,14 +1098,20 @@ fn a_computer_that_pairs_while_remove_waits_at_the_prompt_stays() {
     let mut host = page(&hub, "192.0.2.139", pc(), true);
     let os = Arc::clone(&host.os);
     *os.elevated.lock().unwrap() = Ok(crate::sharing::fake::ok_outcome(false, false, false));
-    let computer = |id: &str| crate::machines::Incoming {
+    let computer = |id: &str, key: String| crate::machines::Incoming {
         id: id.into(),
         name: id.into(),
-        key: parse_public_key(&host_key(), &[ED25519]).unwrap().key,
+        key,
         admin: Some(true),
         ..Default::default()
     };
-    *host.io.incoming.lock().unwrap() = vec![computer("mini")];
+    let mini = computer(
+        "mini",
+        parse_public_key(&host_key(), &[ED25519]).unwrap().key,
+    );
+    // Each computer has a key of its own.
+    let book = computer("book", "Ym9vaw==".into());
+    *host.io.incoming.lock().unwrap() = vec![mini];
     host.page.page_shown();
     until(&mut [&mut host], "read", |p| {
         !p[0].page.info().machines.is_empty()
@@ -1116,12 +1122,12 @@ fn a_computer_that_pairs_while_remove_waits_at_the_prompt_stays() {
     until(&mut [&mut host], "the prompt", |p| {
         !p[0].os.scripts.lock().unwrap().is_empty()
     });
-    host.io.incoming.lock().unwrap().push(computer("book"));
+    host.io.incoming.lock().unwrap().push(book.clone());
     drop(prompt);
     until(&mut [&mut host], "removed", |p| {
         p[0].page.info().machines.iter().all(|m| m.name != "mini")
     });
-    assert_eq!(host.io.list_in(), [computer("book")]);
+    assert_eq!(host.io.list_in(), [book]);
     let shown = host.page.info().machines;
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].name, "book");
