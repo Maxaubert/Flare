@@ -672,6 +672,20 @@ fn a_row_says_why_its_worktree_stays() {
     let sub = w.row().unwrap().sub;
     assert!(sub.ends_with("\u{b7} open in a tab"), "{sub}");
     assert!(!w.removable());
+    // Open there does not hide that there is work in it.
+    let w = wt();
+    w.git.ok("status", &format!("{CLEAN}? new\0? two\0"));
+    w.git.ok("rev-list", "3\n");
+    w.listed();
+    let mut c = w.f.ctl.borrow_mut();
+    c.model_mut()
+        .open_hidden(&text(&w.tree), "Mac", None, None, 0);
+    c.refresh();
+    drop(c);
+    let sub = w.row().unwrap().sub;
+    let want = "\u{b7} open in a tab \u{b7} 2 unsaved files \u{b7} 3 commits only here";
+    assert!(sub.ends_with(want), "{sub}");
+    assert!(!w.removable());
 }
 
 #[test]

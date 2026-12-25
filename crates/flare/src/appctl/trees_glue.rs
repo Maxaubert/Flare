@@ -28,8 +28,9 @@ use crate::git_watch::Runner;
 use crate::menus_ui::{MenuRowData, NEW_WORKTREE, worktree_rows};
 use crate::tabs_ui::RowData;
 use crate::trees::{
-    Checked, Facts, TreeRecord, Walk, age_words, branch_clash, clash_words, default_branch,
-    free_folder, is_inside, refusal, removal_words, short_ref, size_words, worktree_of,
+    Checked, Facts, Refusal, TreeRecord, Walk, age_words, branch_clash, clash_words,
+    default_branch, free_folder, is_inside, refusal, removal_words, short_ref, size_words,
+    worktree_of,
 };
 use crate::trees_work::{self, Cancel, Removed, RepoList, RowNews, TreesMsg};
 use crate::{SetOption, WorktreeLook};
@@ -337,7 +338,7 @@ impl List {
     }
 }
 
-/// A row's words and whether Remove can be pressed: the branch, the size, the last use and the first reason to keep it.
+/// A row's words and whether Remove can be pressed: the branch, the size, the last use and why it is kept.
 /// The size may still be on its way: the check before the question measures again.
 fn row_words(t: &TreeRecord, known: &Known, open: bool) -> (String, bool) {
     let mut words = vec![match &t.branch {
@@ -359,7 +360,16 @@ fn row_words(t: &TreeRecord, known: &Known, open: bool) -> (String, bool) {
             ..Checked::clone(checked)
         });
         removable = why.is_none();
-        words.extend(why.map(|w| w.short()));
+        words.extend(why.iter().map(Refusal::short));
+        // These two hide the reasons after them: what is not saved is said as well.
+        if let (Some(Refusal::Locked(_) | Refusal::Open), Some(s)) = (&why, &checked.state) {
+            let unsaved = s.changed + s.untracked;
+            let more = [
+                (unsaved > 0).then_some(Refusal::Unsaved(unsaved)),
+                s.only_here.filter(|n| *n > 0).map(Refusal::OnlyHere),
+            ];
+            words.extend(more.iter().flatten().map(Refusal::short));
+        }
     }
     (words.join(" \u{b7} "), removable)
 }
