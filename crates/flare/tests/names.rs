@@ -671,6 +671,9 @@ const E2E_SEAMS: &[&str] = &[
     // The panel launcher's "Open a file..." (2026-11-24, rule 1386): the Open dialog answers from this path with no
     // dialog, unset is a cancel (window.rs reads it as a concatenated name).
     "FLARE_E2E_PICK_FILE",
+    // The terminal menu's Attach rows (issue #66): the picker answers with these paths, a `|` between them, and no
+    // dialog; unset is a cancel (window.rs reads it as a concatenated name).
+    "FLARE_E2E_PICK_ATTACH",
     // M10 Appendix F: with a sandboxed HOME, the transcript store of that HOME is read for the Claude
     // session lookup (startup.rs, window.rs; the agentLaunch scenario sets it).
     "FLARE_E2E_SESSIONS",

@@ -1628,6 +1628,34 @@ fn run_window_with(
                     );
                 }));
         }
+        {
+            // The terminal menu's Attach rows (issue #66): the system's picker on this window (`native_view_of`: a
+            // sheet needs the view on a Mac, where `hwnd_of` is None), starting in the tab's folder, else in the
+            // user's home. Under --e2e an unset seam is a cancel: no real dialog shows.
+            let weak = app.as_weak();
+            rc.borrow_mut()
+                .set_pick_attach(Rc::new(move |what, folder, answer| {
+                    let parent = weak
+                        .upgrade()
+                        .and_then(|a| native_view_of(&a))
+                        .map(|hwnd| ParentWindow { hwnd });
+                    let seam = e2e::global().dialog_seam(
+                        &["FLARE_E2E", "_PICK_ATTACH"].concat(),
+                        "",
+                        |_| true,
+                    );
+                    flare_win::pick::pick_attach(
+                        PickOptions {
+                            parent,
+                            default_dir: folder,
+                            fallback_dir: Some(PathBuf::from(crate::app_facts::home())),
+                            seam,
+                        },
+                        what,
+                        move |paths| answer(paths),
+                    );
+                }));
+        }
         // The panels' file is read here, at start, before the restore gives the tabs their panels.
         let panels_store = Arc::new(flare_surfaces::store::PanelStore::new(
             inst.profile.panels_file(),
