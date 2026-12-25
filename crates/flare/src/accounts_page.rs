@@ -869,7 +869,7 @@ impl AccountsHub {
     }
 
     /// An answer about an account not in use: its pace and its reading, or why there is none. A failure keeps the last
-    /// reading.
+    /// reading for the popover alone: the automatic switch tries an unreadable account last (rule 1666).
     fn limits_answer(&mut self, a: UseAnswer) {
         let Some(listed) = self.store.of(a.ai).and_then(|x| x.find(&a.id)) else {
             return;
@@ -880,6 +880,9 @@ impl AccountsHub {
         let pacer = self.limits.pacers.entry(key.clone()).or_default();
         pacer.tried(now, a.result.as_ref().map(|_| ()).map_err(|u| u.failure));
         let retry = wall + (pacer.next_at() - now);
+        if key.0 == CLAUDE && (changed || a.result.is_err()) {
+            self.auto.readings.remove(&key.1);
+        }
         if changed {
             return;
         }
@@ -932,6 +935,9 @@ impl AccountsHub {
             pacer = Pacer::default();
             pacer.claim(now, None);
         } else if let Some(failure) = failed {
+            if ai == CLAUDE {
+                self.auto.readings.remove(&key.1);
+            }
             let why = Unread {
                 failure,
                 gone: false,
@@ -2079,9 +2085,6 @@ impl AccountsHub {
             AccountsMsg::Usages(got) => {
                 self.auto.reading = false;
                 for a in got {
-                    if a.result.is_err() {
-                        self.auto.readings.remove(&a.id);
-                    }
                     self.limits_answer(a);
                 }
                 Effect::Limits
@@ -3828,6 +3831,39 @@ mod tests {
         assert_eq!(kept_at(&h, SIDE), Some(T + 200));
         let why = h.limits.failed.get(&claude_key(WORK));
         assert_eq!(why.map(|(u, _)| u.failure), Some(Failure::Network));
+    }
+
+    /// Rule 1666: an account whose last try failed is tried last, whoever asked it: the popover, or the source of the
+    /// account in use before a switch.
+    #[test]
+    fn a_failed_try_takes_an_old_reading_from_the_automatic_switch() {
+        let (mut h, io, seen, now) = timed_hub(true);
+        open_round(&mut h, &seen);
+        assert!(h.auto.readings.contains_key(WORK));
+        fail(&io, WORK, Failure::Refused);
+        now.store(T + 200, Ordering::SeqCst);
+        open_round(&mut h, &seen);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (2, 2));
+        assert!(!h.auto.readings.contains_key(WORK));
+        assert_eq!(kept_at(&h, WORK), Some(T), "the popover still has it");
+        h.limit_seen();
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        assert_eq!(h.store().active_id(CLAUDE), SIDE);
+
+        let (mut h, _io, seen, _) = timed_hub(false);
+        open_round(&mut h, &seen);
+        let none = || Pacer::default().held(0);
+        h.switch(CLAUDE, WORK);
+        assert!(h.limits_moved(CLAUDE, none(), None).is_some());
+        assert!(h.auto.readings.contains_key(WORK));
+        h.switch(CLAUDE, SIDE);
+        assert!(
+            h.limits_moved(CLAUDE, none(), Some(Failure::Busy))
+                .is_some()
+        );
+        assert!(!h.auto.readings.contains_key(WORK));
+        crate::accounts::set_active_dir(CLAUDE, None);
     }
 
     /// Two rows with one login are one account to the endpoint: only the first is asked, and none when it is the one
