@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use flare_shells::cwd::is_remote;
@@ -185,7 +185,9 @@ struct TabFiles {
     scroll: [f32; 2],
     /// The file the panel shows, when it was opened from here.
     opened: Option<String>,
-    git_at: Option<Instant>,
+    /// An answer of git's was taken.
+    #[cfg(test)]
+    git_answered: bool,
     /// Words about the last click, for the header's second line.
     said: Option<&'static str>,
 }
@@ -206,7 +208,8 @@ impl TabFiles {
             version: 0,
             scroll: [0.0; 2],
             opened: None,
-            git_at: None,
+            #[cfg(test)]
+            git_answered: false,
             said: None,
         }
     }
@@ -297,6 +300,7 @@ pub struct FilesCtl {
     /// The window's list holds rows of ours.
     populated: bool,
     waits: Waits,
+    git: GitShared,
     /// A test's own git.
     #[cfg(test)]
     runner: Option<Arc<dyn Runner>>,
@@ -319,6 +323,7 @@ impl FilesCtl {
                 typed: TYPE_WAIT,
                 git: GIT_GAP,
             },
+            git: GitShared::default(),
             #[cfg(test)]
             runner: None,
         }
@@ -477,8 +482,7 @@ impl FilesCtl {
             post: Arc::clone(&self.post),
             git: Git {
                 due: true,
-                last: t.git_at,
-                running: Arc::default(),
+                shared: self.git.clone(),
             },
             read: BTreeMap::new(),
         };
@@ -563,7 +567,10 @@ impl FilesCtl {
         };
         match m {
             FilesMsg::Root { root, .. } => match root {
-                Ok(root) => t.root = Some(root),
+                Ok(root) => {
+                    t.root = Some(root);
+                    t.refused = None;
+                }
                 Err(why) => t.refused = Some(why),
             },
             FilesMsg::Level { rel, level, .. } => {
@@ -586,7 +593,10 @@ impl FilesCtl {
                 if t.root.as_ref() != Some(&root) {
                     return false;
                 }
-                t.git_at = Some(Instant::now());
+                #[cfg(test)]
+                {
+                    t.git_answered = true;
+                }
                 let ignored = ignored.unwrap_or_default();
                 if *t.tree.ignored() == ignored {
                     return false;
@@ -782,6 +792,12 @@ impl FilesCtl {
         self.runner = Some(runner);
     }
 
+    /// An answer of git's about the tab's folder was taken, a failed run's too.
+    #[cfg(test)]
+    pub(crate) fn git_answered(&self, tab: &str) -> bool {
+        self.tabs.get(tab).is_some_and(|t| t.git_answered)
+    }
+
     /// The worker's counter, held by its handle and its thread only: gone when both are.
     #[cfg(test)]
     pub(crate) fn worker_mark(&self) -> Option<std::sync::Weak<AtomicU64>> {
@@ -846,8 +862,31 @@ fn view_row(r: &Row, found: bool) -> FilesRow {
 struct Git {
     /// Something changed since the last run (or there was none).
     due: bool,
-    last: Option<Instant>,
+    shared: GitShared,
+}
+
+/// What all workers know of git's runs, so a new worker (the way back from a file, another tab) starts no second run
+/// beside one under way, and none too soon after it.
+#[derive(Clone, Default)]
+struct GitShared {
     running: Arc<AtomicBool>,
+    /// The newest run.
+    last: Arc<Mutex<Option<GitRun>>>,
+}
+
+struct GitRun {
+    tab: String,
+    root: PathBuf,
+    began: Instant,
+}
+
+/// A run of git is under way until this is dropped.
+struct Running(Arc<AtomicBool>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 struct Job {
@@ -873,15 +912,9 @@ impl Job {
     }
 
     fn work(mut self, rx: &Receiver<Cmd>) {
-        let root = match root_of(&self.folder) {
-            Ok(root) => root,
-            Err(why) => {
-                self.say(FilesMsg::Root {
-                    run: self.run,
-                    root: Err(why),
-                });
-                return;
-            }
+        let (mut shown, mut asked) = (None, None);
+        let Some(root) = self.wait_root(rx, &mut shown, &mut asked) else {
+            return;
         };
         self.say(FilesMsg::Root {
             run: self.run,
@@ -890,7 +923,10 @@ impl Job {
         // macOS asks the person before a program reads some folders of their home: only a click may bring that up, so
         // neither a search nor git goes into them.
         let home = guarded_home(&root);
-        let mut find: Option<(Find, Instant)> = None;
+        if let Some(rels) = shown {
+            self.show(&root, rels);
+        }
+        let mut find: Option<(Find, Instant)> = asked.map(|f| (f, Instant::now()));
         let mut look_at = Instant::now() + self.waits.look;
         loop {
             if home.is_none() {
@@ -915,6 +951,48 @@ impl Job {
             if look_at <= Instant::now() {
                 self.look(&root);
                 look_at = Instant::now() + self.waits.look;
+            }
+        }
+    }
+
+    /// The folder as the file system names it. One that is not there is looked for again at each look, and what is
+    /// asked for meanwhile is kept in `shown` and `asked`. None: the worker is not wanted any more, or the folder is on
+    /// the network, where it is asked for once.
+    fn wait_root(
+        &self,
+        rx: &Receiver<Cmd>,
+        shown: &mut Option<Vec<String>>,
+        asked: &mut Option<Find>,
+    ) -> Option<PathBuf> {
+        let mut said = None;
+        loop {
+            let why = match root_of(&self.folder) {
+                Ok(root) => return Some(root),
+                Err(why) => why,
+            };
+            let network = why == NETWORK;
+            if said.as_ref() != Some(&why) {
+                self.say(FilesMsg::Root {
+                    run: self.run,
+                    root: Err(why.clone()),
+                });
+                said = Some(why);
+            }
+            if network {
+                return None;
+            }
+            let look_at = Instant::now() + self.waits.look;
+            loop {
+                // sync-ok: the files worker waits for its next look
+                match rx.recv_timeout(look_at.saturating_duration_since(Instant::now())) {
+                    Ok(Cmd::Show(rels)) => *shown = Some(rels),
+                    Ok(Cmd::Find(f)) => *asked = Some(f),
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Err(RecvTimeoutError::Disconnected) => return None,
+                }
+            }
+            if self.ended() {
+                return None;
             }
         }
     }
@@ -992,35 +1070,42 @@ impl Job {
         }
     }
 
-    /// Runs git on a short thread of its own when it is due, so the tree never waits for it.
+    /// Runs git on a short thread of its own when it is due, so the tree never waits for it. One run at a time in the
+    /// whole app: `due` stays until it is this worker's turn.
     fn run_git(&mut self, root: &Path) {
-        if !self.git.due
-            || self
-                .git
-                .last
-                .is_some_and(|at| at.elapsed() < self.waits.git)
-            || self.git.running.swap(true, Ordering::SeqCst)
-        {
+        if !self.git.due {
             return;
         }
+        let shared = self.git.shared.clone();
+        let mut last = shared.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let too_soon = last.as_ref().is_some_and(|l| {
+            l.tab == self.tab && l.root.as_path() == root && l.began.elapsed() < self.waits.git
+        });
+        if too_soon || shared.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let running = Running(Arc::clone(&shared.running));
+        *last = Some(GitRun {
+            tab: self.tab.clone(),
+            root: root.to_path_buf(),
+            began: Instant::now(),
+        });
         self.git.due = false;
-        self.git.last = Some(Instant::now());
-        let (runner, post, running) = (
-            Arc::clone(&self.runner),
-            Arc::clone(&self.post),
-            Arc::clone(&self.git.running),
-        );
+        let (runner, post) = (Arc::clone(&self.runner), Arc::clone(&self.post));
         let (tab, root) = (self.tab.clone(), root.to_path_buf());
         let spawned = std::thread::Builder::new()
             .name("flare-files-git".into())
             .spawn(move || {
+                // Over only once the answer is posted, so no older answer comes after a newer one.
+                let _running = running;
                 let args = GIT_ARGS.map(str::to_string);
                 let dir = PathBuf::from(plain(&root));
                 let ignored = match runner.run("git", &args, Some(&dir), GIT_TIME) {
                     RunOut::Ok(out) => Some(files::parse_ignored(&out)),
-                    _ => None,
+                    // Too slow this time says nothing about the folder: the list that is there stays.
+                    RunOut::TimedOut => return,
+                    RunOut::Failed(_) | RunOut::Missing => None,
                 };
-                running.store(false, Ordering::SeqCst);
                 post(UiMsg::Files(FilesMsgBox(FilesMsg::Ignored {
                     tab,
                     root,
@@ -1029,7 +1114,6 @@ impl Job {
             });
         if let Err(e) = spawned {
             log::warn!("could not start git for the files: {e}");
-            self.git.running.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -1085,6 +1169,9 @@ fn is_guarded(home: &Path, dir: &Path) -> bool {
             .is_some_and(|n| GUARDED.iter().any(|g| g.eq_ignore_ascii_case(n)))
 }
 
+/// The most links followed on the way to one file.
+const LINKS_MAX: usize = 32;
+
 /// Some link on the way from `path` names a server: following it would call that server. Only the links' own words are
 /// read here, one part of the path at a time, so no link is read through a folder that has not been looked at.
 pub fn link_leaves_computer(path: &str) -> bool {
@@ -1115,6 +1202,11 @@ pub fn link_leaves_computer(path: &str) -> bool {
         let Ok(to) = std::fs::read_link(&at) else {
             continue;
         };
+        let words = to.to_string_lossy();
+        if is_mounted_disk(&words) {
+            continue;
+        }
+        links += 1;
         // A relative link may hold `..`, which is no server.
         if links > LINKS_MAX || (to.has_root() && is_remote(&words)) {
             return true;
@@ -1201,9 +1293,6 @@ mod tests {
         let all = [
             FilesMsg::Root {
                 run: 1,
-/// The most links followed on the way to one file.
-const LINKS_MAX: usize = 32;
-
                 root: Ok(PathBuf::from("/secret")),
             },
             FilesMsg::Level {
@@ -1213,11 +1302,6 @@ const LINKS_MAX: usize = 32;
             },
             FilesMsg::Found {
                 run: 1,
-        let words = to.to_string_lossy();
-        if is_mounted_disk(&words) {
-            continue;
-        }
-        links += 1;
                 ask: 1,
                 found: Found::default(),
             },
@@ -1282,27 +1366,6 @@ const LINKS_MAX: usize = 32;
     }
 
     #[test]
-    fn a_network_folder_is_never_read() {
-        let windows_only = [
-            r"\\evil\share",
-            r"\\?\UNC\evil\share",
-            r"\\.\UNC\evil\share",
-        ];
-        let named = if cfg!(windows) {
-            &windows_only[..]
-        } else {
-            &[]
-        };
-        for folder in named.iter().chain(&["//evil/share"]) {
-            assert_eq!(root_of(folder), Err(NETWORK.to_string()), "{folder}");
-        }
-        assert_eq!(
-            root_of("/no/such/folder/of/flare"),
-            Err("The folder is gone.".to_string())
-        );
-    }
-}
-    #[test]
     fn a_disk_mounted_as_a_folder_is_no_server() {
         let disk = r"\\?\Volume{0a1b2c3d-0000-1111-2222-333344445555}";
         assert!(is_mounted_disk(disk) && is_mounted_disk(&format!("{disk}\\")));
@@ -1357,3 +1420,24 @@ const LINKS_MAX: usize = 32;
         assert!(leaves("loop.py"));
     }
 
+    #[test]
+    fn a_network_folder_is_never_read() {
+        let windows_only = [
+            r"\\evil\share",
+            r"\\?\UNC\evil\share",
+            r"\\.\UNC\evil\share",
+        ];
+        let named = if cfg!(windows) {
+            &windows_only[..]
+        } else {
+            &[]
+        };
+        for folder in named.iter().chain(&["//evil/share"]) {
+            assert_eq!(root_of(folder), Err(NETWORK.to_string()), "{folder}");
+        }
+        assert_eq!(
+            root_of("/no/such/folder/of/flare"),
+            Err("The folder is gone.".to_string())
+        );
+    }
+}

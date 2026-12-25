@@ -2,7 +2,7 @@
 //! menu, and that nothing here ever starts a file. The real worker reads a real folder; git is a stand-in.
 
 use std::sync::Weak;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use flare_surfaces::PanelKind;
 use flare_surfaces::files::{Found, Row};
@@ -36,6 +36,12 @@ impl Runner for FakeGit {
             args.to_vec(),
             cwd.map(Path::to_path_buf),
         ));
+        while self.held.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if self.slow.load(Ordering::SeqCst) {
+            return RunOut::TimedOut;
+        }
         match self.out {
             Some(o) => RunOut::Ok(o.to_string()),
             None => RunOut::Failed("no repository here".into()),
@@ -468,12 +474,69 @@ fn without_git_nothing_is_dimmed_and_there_is_no_toggle() {
     let git = Arc::new(FakeGit::default());
     c.f.ctl.borrow_mut().files.set_runner(git.clone());
     c.open_on(&["a.log"]);
-    c.f.pump_until("git's run", |_| !git.calls.lock().unwrap().is_empty());
-    std::thread::sleep(Duration::from_millis(30));
-    c.f.pump();
+    c.f.pump_until("git's answer", |f| f.ctl.borrow().files.git_answered(&c.id));
+    assert!(!git.calls.lock().unwrap().is_empty());
     let w = &c.f.h.comp;
     assert!(!w.get_panel_files_can_hide());
     assert!(w.get_panel_files_rows().iter().all(|r| !r.dim));
+}
+
+#[test]
+fn a_new_worker_starts_no_second_git_beside_the_first() {
+    let c = case(&["a.log", "b.txt"]);
+    let git = Arc::new(FakeGit {
+        out: Some("a.log\0"),
+        held: AtomicBool::new(true),
+        ..FakeGit::default()
+    });
+    c.f.ctl.borrow_mut().files.set_runner(git.clone());
+    c.open_on(&["a.log", "b.txt"]);
+    let runs = || git.calls.lock().unwrap().len();
+    c.f.pump_until("git's run", |_| runs() == 1);
+    // A file and back, before git has answered: another worker, with some looks behind it.
+    c.click_through("b.txt");
+    c.back();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(runs(), 1);
+    git.held.store(false, Ordering::SeqCst);
+    c.f.pump_until("git's answer", |f| f.h.comp.get_panel_files_can_hide());
+}
+
+#[test]
+fn a_git_run_that_takes_too_long_keeps_the_list_there_was() {
+    let c = case(&["a.log"]);
+    let git = Arc::new(FakeGit {
+        out: Some("a.log\0"),
+        ..FakeGit::default()
+    });
+    c.f.ctl.borrow_mut().files.set_runner(git.clone());
+    c.open_on(&["a.log"]);
+    c.f.pump_until("git's answer", |f| f.h.comp.get_panel_files_can_hide());
+    git.slow.store(true, Ordering::SeqCst);
+    // Past the clock step of a disk that keeps coarse times.
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(c.dir.join("b.txt"), "x").unwrap();
+    c.wait_rows(&["a.log", "b.txt"]);
+    c.f.pump_until("the next run", |_| git.calls.lock().unwrap().len() > 1);
+    std::thread::sleep(Duration::from_millis(30));
+    c.f.pump();
+    let w = &c.f.h.comp;
+    assert!(w.get_panel_files_can_hide());
+    let dim: Vec<bool> = w.get_panel_files_rows().iter().map(|r| r.dim).collect();
+    assert_eq!(dim, [true, false]);
+}
+
+#[test]
+fn a_folder_that_comes_back_is_read_without_a_click() {
+    let c = case(&[]);
+    let later = c.f.dir.path().join("later");
+    cd(&c.f, &c.id, &later);
+    c.open();
+    c.f.pump_until("the words", |f| note(f) == "The folder is gone.");
+    let made = folder(&c.f, "made", &["a.txt"]);
+    std::fs::rename(made, &later).unwrap();
+    c.wait_rows(&["a.txt"]);
+    assert_eq!(note(&c.f), "");
 }
 
 #[test]
@@ -651,6 +714,22 @@ fn open_a_file_shows_a_picked_script_as_text() {
 }
 
 #[test]
+fn a_picked_script_on_a_network_drive_is_refused_in_words() {
+    let c = case(&[]);
+    // The real name of a file on a mapped drive.
+    c.f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::Files(FilesMsgBox(FilesMsg::OpenSource {
+            tab: c.id.clone(),
+            abs: r"\\server\share\a.py".into(),
+        })));
+    c.f.pump_until("the words", |f| {
+        f.h.comp.get_panel_open() && f.h.comp.get_panel_title().as_str() == "Cannot show this file"
+    });
+    assert!(c.f.openers.records().is_empty());
+}
+
+#[test]
 fn the_files_panel_comes_back_after_a_restart() {
     let store = |f: &Fx| {
         let s = Arc::new(flare_surfaces::store::PanelStore::new(
@@ -682,19 +761,3 @@ fn the_files_panel_comes_back_after_a_restart() {
         Some((PanelKind::Files, "files"))
     ));
 }
-#[test]
-fn a_picked_script_on_a_network_drive_is_refused_in_words() {
-    let c = case(&[]);
-    // The real name of a file on a mapped drive.
-    c.f.ctl
-        .borrow_mut()
-        .on_msg(UiMsg::Files(FilesMsgBox(FilesMsg::OpenSource {
-            tab: c.id.clone(),
-            abs: r"\\server\share\a.py".into(),
-        })));
-    c.f.pump_until("the words", |f| {
-        f.h.comp.get_panel_open() && f.h.comp.get_panel_title().as_str() == "Cannot show this file"
-    });
-    assert!(c.f.openers.records().is_empty());
-}
-
