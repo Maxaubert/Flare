@@ -193,12 +193,12 @@ impl Hub {
                 .map(|who| maker(&who.author, &who.homepage, &who.source));
             (old, approved)
         };
-        // The choices stay only for the maker they were made for. With no old copy to ask (its folder was deleted by
-        // hand) that is the maker the approval names; with no approval either, nobody can say, so they go.
-        let keep_choices = old_maker
-            .as_ref()
-            .or(approved_maker.as_ref())
-            .is_some_and(|old| *old == new_maker);
+        // With no old copy to ask (its folder was deleted by hand) the maker is the one the approval names. The choices
+        // stay only for the maker they were made for; with no approval either, nobody can say, so they go. The storage
+        // and the browser profile go only when the maker is known to be another.
+        let known_maker = old_maker.or(approved_maker);
+        let keep_choices = known_maker.as_ref().is_some_and(|old| *old == new_maker);
+        let another_maker = known_maker.is_some_and(|old| old != new_maker);
         let hash = s.staged.hash.clone();
         let recycle = Arc::clone(&self.recycle.lock().unwrap_or_else(|e| e.into_inner()));
         let committed = install::commit(s.staged, &self.cfg.dir, &*recycle);
@@ -238,7 +238,7 @@ impl Hub {
             *g.generations.entry(id.clone()).or_insert(0) += 1;
             g.paused.remove(&id);
         }
-        if old_maker.is_some_and(|old| old != new_maker) {
+        if another_maker {
             log::info!(
                 "plugin {id}: another maker or source; its storage and browser profile are wiped"
             );
@@ -681,6 +681,33 @@ mod tests {
         install_next(&w, "https://a.example/x.zip");
         assert!(w.hub.is_enabled("demo"));
         assert_eq!(w.hub.choices_of("demo").withheld, [Permission::Tabs]);
+    }
+
+    #[test]
+    fn a_plugin_whose_folder_was_deleted_by_hand_leaves_no_storage_for_another_maker() {
+        for (source, kept) in [
+            ("https://b.example/x.zip", false),
+            ("https://a.example/x.zip", true),
+        ] {
+            let w = world();
+            let json = plugin_json("1.0.0", "[]", "me");
+            install(&w, "a.zip", &json, Some("https://a.example/x.zip")).unwrap();
+            turn_on(&w);
+            let store = w.hub.storage();
+            store.set("demo", Some("k"), serde_json::json!(1)).unwrap();
+            store.flush_all();
+            assert!(store.file_of("demo").exists());
+            std::fs::remove_dir_all(w.dir.path().join("plugins").join("demo")).unwrap(); // sync-ok: test code only
+            w.hub.scan();
+            install(&w, "b.zip", &json, Some(source)).unwrap();
+            let want = if kept {
+                serde_json::json!({"k": 1})
+            } else {
+                serde_json::json!({})
+            };
+            assert_eq!(store.get("demo", None).unwrap(), want, "{source}");
+            assert_eq!(store.file_of("demo").exists(), kept, "{source}");
+        }
     }
 
     #[test]
