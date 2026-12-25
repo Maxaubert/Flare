@@ -4,8 +4,8 @@ use std::sync::Mutex;
 use crate::git_watch::ProcRunner;
 
 const ID: &str = "9711d5d7f10006fbb9c2c01dccb5f21eceb12628";
-const MAIN_REF: &str = "refs/heads/main";
-const TREE_REF: &str = "refs/heads/feat/x";
+pub(crate) const MAIN_REF: &str = "refs/heads/main";
+pub(crate) const TREE_REF: &str = "refs/heads/feat/x";
 const CLEAN: &str = "# branch.oid 9711d5d7\0# branch.head feat/x\0";
 
 type Act = Box<dyn Fn(&[String]) + Send + Sync>;
@@ -13,7 +13,7 @@ type Act = Box<dyn Fn(&[String]) + Send + Sync>;
 /// Answers git from a table and keeps every run. The answer set last wins; a run with no answer fails without a word,
 /// which is what git's quiet questions do for "no".
 #[derive(Default)]
-struct Table {
+pub(crate) struct Table {
     answers: Arc<Mutex<Vec<(String, RunOut)>>>,
     runs: Mutex<Vec<String>>,
     /// The folders the runs were in, one for each run.
@@ -55,19 +55,19 @@ impl Runner for Table {
 }
 
 impl Table {
-    fn set(&self, run: &str, out: RunOut) {
+    pub(crate) fn set(&self, run: &str, out: RunOut) {
         self.answers.lock().unwrap().push((run.into(), out));
     }
 
-    fn ok(&self, run: &str, out: &str) {
+    pub(crate) fn ok(&self, run: &str, out: &str) {
         self.set(run, RunOut::Ok(out.into()));
     }
 
-    fn act(&self, act: impl Fn(&[String]) + Send + Sync + 'static) {
+    pub(crate) fn act(&self, act: impl Fn(&[String]) + Send + Sync + 'static) {
         *self.act.lock().unwrap() = Some(Box::new(act));
     }
 
-    fn runs(&self) -> Vec<String> {
+    pub(crate) fn runs(&self) -> Vec<String> {
         self.runs.lock().unwrap().clone()
     }
 
@@ -76,7 +76,7 @@ impl Table {
     }
 }
 
-fn text(p: &Path) -> String {
+pub(crate) fn text(p: &Path) -> String {
     p.to_str().unwrap().to_string()
 }
 
@@ -86,15 +86,15 @@ fn git_text(p: &Path) -> String {
 }
 
 /// A repository on the disk with one linked worktree beside it, and a git that knows both.
-struct Lab {
-    dir: tempfile::TempDir,
-    main: PathBuf,
+pub(crate) struct Lab {
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) main: PathBuf,
     tree: PathBuf,
-    git: Table,
+    pub(crate) git: Table,
 }
 
 impl Lab {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let main = dir.path().join("app");
         std::fs::create_dir_all(main.join(".git")).unwrap();
@@ -152,7 +152,7 @@ impl Lab {
 }
 
 /// The files git makes for a linked worktree.
-fn add_tree(main: &Path, name: &str, tree: &Path) {
+pub(crate) fn add_tree(main: &Path, name: &str, tree: &Path) {
     let own = main.join(".git/worktrees").join(name);
     std::fs::create_dir_all(&own).unwrap();
     std::fs::create_dir_all(tree).unwrap();

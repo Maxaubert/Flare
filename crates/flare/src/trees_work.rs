@@ -18,8 +18,9 @@ use flare_ctl::text::clean_text;
 use crate::git_watch::{ON_LOCAL_VOLUME, RepoDirs, RunOut, Runner, find_repo, local_folder};
 use crate::remote_files::is_reparse;
 use crate::trees::{
-    Base, Checked, Facts, Place, Refusal, State, TreeRecord, Walk, branch_clash, free_folder,
-    is_inside, link_leads_out, parse_list, parse_state, refusal, segment_label, short_ref,
+    Base, Checked, Facts, Place, Refusal, State, TreeRecord, Walk, branch_clash, clash_words,
+    free_folder, is_inside, link_leads_out, parse_list, parse_state, refusal, segment_label,
+    short_ref,
 };
 
 /// The longest a small read may take.
@@ -476,10 +477,8 @@ pub fn create(
         out => return answer(out).map(|_| path.clone()),
     }
     let (branches, _) = read_branches(runner, main, common)?;
-    match branch_clash(branch, &branches) {
-        Some(b) if b == branch => return Err("A branch with this name exists already.".into()),
-        Some(b) => return Err(format!("The branch {} is in the way.", clean_text(b, 80))),
-        None => {}
+    if let Some(other) = branch_clash(branch, &branches) {
+        return Err(clash_words(branch, other));
     }
     let records = read_list(runner, main, common)?;
     if records.iter().any(|r| same_text(&r.path, target)) {
@@ -889,4 +888,4 @@ pub fn remove(
 
 #[cfg(test)]
 #[path = "trees_work_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -385,6 +385,15 @@ pub fn branch_clash<'a>(name: &str, branches: &'a [String]) -> Option<&'a str> {
     })
 }
 
+/// Why a new branch cannot have this name: what [`branch_clash`] found.
+pub fn clash_words(name: &str, other: &str) -> String {
+    if other == name {
+        "A branch with this name exists already.".into()
+    } else {
+        format!("The branch {} is in the way.", clean_text(other, NAME_MAX))
+    }
+}
+
 /// A branch's name as one safe folder name: letters, digits, `.`, `_` and `-` stay and all else is a `-`, with no dot
 /// or dash at either end, no Windows device name and at most [`FOLDER_MAX`] letters.
 pub fn folder_name(branch: &str) -> String {
