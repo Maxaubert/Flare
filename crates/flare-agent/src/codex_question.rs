@@ -19,8 +19,12 @@
 //! The notes field shows only while it is open. The question may hold blank rows and a numbered list of its own, two
 //! columns to the left of the options, so it is read from the bottom up: the hint, the notes, the options, then all rows
 //! up to the header. A long list of options scrolls ("option 3/61" in the hint). A short tab has no room for the blank
-//! rows, and one too short for the question shows it in pages: a page is not the whole question and reads as nothing.
-//! So does the page after the last question ("Submit with unanswered questions?"), an approval, the plan box, the rows
+//! rows, and one too short for the question shows it in pages ("· page 1/6" in the header).
+//!
+//! Sonara reads only the questions it is told of once it was told of one, and knows a question by its first 20 letters or
+//! more. So a question of which only the start is sure (page 1, or rows of its own that look like options) reads as that
+//! start, when it is long enough. A later page reads as nothing: its words are not the question's start.
+//! The same goes for the page after the last question ("Submit with unanswered questions?"), an approval, the plan box, the rows
 //! `request_user_input_async` leaves in the history, and anything else that does not fit: silence, never other words.
 
 use crate::question_widget::ShownQuestion;
@@ -34,13 +38,21 @@ static HEADER: LazyLock<Regex> =
 static ANY_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^  (?:Question [0-9]+/[0-9]+|page [0-9]+/[0-9]+ · Q)").expect("ANY_HEADER")
 });
+/// The header of page 1 of a question: "  Question 2/3 (2 unanswered) · page 1/6 (alt+pgup/alt+pgdn)".
+static FIRST_PAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(  Question .*?) · page 1/[0-9]+(?: \(.*)?$").expect("FIRST_PAGE")
+});
+/// The same in a narrow tab.
+static FIRST_PAGE_NARROW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^  page 1/[0-9]+ · Q([0-9]+/[0-9]+)$").expect("FIRST_PAGE_NARROW")
+});
 /// An option's first row, the mark on it or not.
 static OPTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^  [› ] ([0-9]+)\. ").expect("OPTION"));
 /// One part of the hint. The keys are the person's own to change, so only the words after them are known.
 static TIP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^(?:option [0-9]+/[0-9]+|\S.* to (?:add notes|clear notes|submit answer|submit all|navigate questions|change question|interrupt))$",
+        r"^(?:option [0-9]+/[0-9]+|\S.* to (?:page|add notes|clear notes|submit answer|submit all|navigate questions|change question|interrupt))$",
     )
     .expect("TIP")
 });
@@ -49,8 +61,12 @@ const MARK: &str = "  › ";
 /// The rows an option wraps onto start further in than its number.
 const OPTION_MORE: &str = "     ";
 
-/// The question Codex's form shows on these screen rows (top to bottom), or None when no form of it is the lowest thing
-/// on them.
+/// The fewest letters and digits of a question's start that Sonara knows it by (`match_text` in its rules.rs). Fewer
+/// could only be taken for another question that has just these words.
+const START_MIN: usize = 20;
+
+/// The question Codex's form shows on these screen rows (top to bottom), or its start when only that is sure. None when
+/// no form of it is the lowest thing on them.
 pub fn extract_codex_question(rows: &[String]) -> Option<ShownQuestion> {
     let last = rows.iter().rposition(|r| !r.trim().is_empty())?;
     let hint = last + 1
@@ -80,18 +96,32 @@ pub fn extract_codex_question(rows: &[String]) -> Option<ShownQuestion> {
     let first = first_option(&rows[..end], scrolled)?;
     let header = rows[..first].iter().rposition(|r| ANY_HEADER.is_match(r))?;
     let words = &rows[header + 1..first];
-    let whole = is_header(&rows[header])
+    let paged = is_first_page(&rows[header]);
+    let known = (paged || is_header(&rows[header]))
         && header.checked_sub(1).is_none_or(|a| rows[a].trim().is_empty())
         // Another header: the question's own words may be the lower one, or it is an older frame's.
         && !rows[..header].iter().any(|r| ANY_HEADER.is_match(r))
-        && words.iter().all(|r| {
-            r.trim().is_empty() || (r.starts_with("  ") && !OPTION.is_match(r) && !is_hint(r))
-        });
-    if !whole {
+        && words
+            .iter()
+            .all(|r| r.trim().is_empty() || r.starts_with("  "));
+    if !known {
         return None;
     }
-    let words: Vec<&str> = words.iter().flat_map(|r| r.split_whitespace()).collect();
-    ShownQuestion::checked_text(&words.join(" "))
+    // From a row like an option on, the question's words and the form's own cannot be told apart.
+    let sure = words
+        .iter()
+        .position(|r| OPTION.is_match(r) || is_hint(r))
+        .unwrap_or(words.len());
+    let text: Vec<&str> = words[..sure]
+        .iter()
+        .flat_map(|r| r.split_whitespace())
+        .collect();
+    let text = text.join(" ");
+    let whole = !paged && sure == words.len();
+    if !whole && text.chars().filter(|c| c.is_alphanumeric()).count() < START_MIN {
+        return None;
+    }
+    ShownQuestion::checked_text(&text)
 }
 
 /// The parts of a row of the hint.
@@ -112,6 +142,14 @@ fn is_header(row: &str) -> bool {
         return false;
     };
     at >= 1 && at <= of && c.get(3).is_none_or(|m| is_count(m.as_str(), of))
+}
+
+/// The header of the first page of a question.
+fn is_first_page(row: &str) -> bool {
+    FIRST_PAGE.captures(row).is_some_and(|c| is_header(&c[1]))
+        || FIRST_PAGE_NARROW
+            .captures(row)
+            .is_some_and(|c| is_header(&format!("  Question {}", &c[1])))
 }
 
 /// " (2 unanswered)" or the start of it, with a number up to `of`.

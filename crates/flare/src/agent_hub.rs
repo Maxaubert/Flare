@@ -20,7 +20,7 @@ use flare_agent::kinds::{AgentKind, DetectedAgent};
 use flare_agent::osc7501::parse_program_status;
 use flare_agent::poll::{AGENT_POLL_MIN, AgentSend, PollDeps, PollHandle, PollWorker};
 use flare_agent::question_watch::{QuestionWatch, Reader, RowSource};
-use flare_agent::question_widget::ShownQuestion;
+use flare_agent::question_widget::{ShownQuestion, same_but_blanks};
 use flare_agent::resume::valid_resume;
 use flare_agent::reveal::agent_of_resume;
 use flare_agent::signal::{HookState, is_session_id, parse_agent_signal, parse_bridge};
@@ -513,8 +513,8 @@ impl AgentHub {
     /// Keeps the pending questions' records in step with the question marks: a question that began now gets its start
     /// time, and a hook report older than [`crate::pending_question::HOOK_PAIR_MS`] is dropped then; a question that
     /// went takes its record and its report with it; a report no question followed in time expires. While a question
-    /// shows, its words on screen changing to other words is the next question: a new id, and a permission report that
-    /// came before the old words showed belonged to the old prompt and goes.
+    /// shows, its words on screen changing to other words (not just wrapping at another place) is the next question: a
+    /// new id, and a permission report that came before the old words showed belonged to the old prompt and goes.
     fn sync_questions(&mut self, now: u64) {
         use crate::pending_question::HOOK_PAIR_MS;
         let asking = self.ind.question_ids().clone();
@@ -573,7 +573,7 @@ impl AgentHub {
                 rec.words = Some(given);
             }
             match &rec.words {
-                Some((held, _)) if *held == words => {}
+                Some((held, _)) if same_but_blanks(held, &words) => {}
                 Some((_, seen_at)) => {
                     let seen_at = *seen_at;
                     self.question_count += 1;
@@ -2984,13 +2984,17 @@ mod tests {
     }
 
     fn form_page(agent: &str, name: &str) -> Vec<u8> {
+        paint(&form_rows(agent, name, 40))
+    }
+
+    fn form_rows(agent: &str, name: &str, rows: usize) -> Vec<String> {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
             "../flare-term/tests/fixtures/{agent}_box/question-{name}.raw"
         ));
-        let mut e = flare_term::emulator::Emulator::new(120, 40);
+        let mut e = flare_term::emulator::Emulator::new(120, rows);
         e.feed(&std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())));
         e.release_sync();
-        paint(&e.screen_rows())
+        e.screen_rows()
     }
 
     /// Rule 1823: each page of agy's form is told to Sonara once, and again after going back, and nothing else of the
@@ -3164,6 +3168,47 @@ mod tests {
         r.print("a", &codex_page("1"));
         r.hub.on_closed("a");
         assert!(r.hub.form_watches.is_empty());
+    }
+
+    /// Rule 1980: once Sonara follows a set it reads only the questions it is told of, so a question in pages after one
+    /// that fits must be told too, by its start. A later page is told as nothing.
+    #[test]
+    fn codexs_paged_question_after_a_whole_one_is_posted_by_its_start() {
+        let mut r = Rig::new();
+        r.open("a", None);
+        r.hub
+            .queue_poll_answer("a", true, Some(DetectedAgent::Codex));
+        r.hub.drain_poll();
+        let paged = |n: usize| {
+            let mut rows = form_rows("codex", "paged-rows6", 6);
+            let at = rows.iter().position(|r| r.starts_with("  Question 1/1"));
+            rows[at.expect("a header")] =
+                format!("  Question 2/3 (2 unanswered) · page {n}/2 (alt+pgup/alt+pgdn)");
+            if n == 2 {
+                let at = rows.iter().position(|r| r.starts_with("  When the"));
+                rows[at.expect("its words")] =
+                    "  take before it replaces the files on the disk?".into();
+            }
+            paint(&rows)
+        };
+        for page in [codex_page("1"), paged(1), paged(2), codex_page("3")] {
+            r.print("a", &page);
+            r.advance(150);
+        }
+        let said: Vec<_> = r
+            .posts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| p.1.clone())
+            .collect();
+        let want = [
+            "Pick a colour?",
+            "When the installer finds the search service already running from an earlier version, which of these steps \
+             should it",
+            "Two ways are open: 1. Rebuild it. 2. Patch it. Which one do you want?",
+        ];
+        assert_eq!(said, want.map(|q| ShownQuestion::Text(q.into())));
     }
 
     /// Rule 1980: the reader goes by the agent the tab runs, never by what the screen shows.
@@ -4269,6 +4314,32 @@ mod tests {
         // Seen once, it stays readable while the tab redraws: its answer is checked on the rows of that moment.
         r.print("a", &paint(&test4(90)));
         assert_eq!(r.hub.pending_question("a").unwrap()["text"], TEST4_TEXT);
+    }
+
+    /// Rules 1440 and 1980: a tab made wider draws a long word without its break. The question is given as it stands on
+    /// the screen, or `tabs.answer` would refuse it, and is still the same one: its id holds.
+    #[test]
+    fn a_question_that_wraps_at_another_place_gives_its_new_words_and_keeps_its_id() {
+        let form = |question: &[&str]| {
+            let mut rows = screens("run2-01-question-1");
+            let at = rows.iter().position(|r| r.starts_with("Pick a colour?"));
+            let at = at.expect("the question");
+            rows.splice(at..=at, question.iter().map(|r| (*r).to_string()));
+            paint(&rows)
+        };
+        let mut r = claude_rig();
+        r.print("a", &osc("working"));
+        r.print("a", &form(&["Delete C:\\demo\\docu", "ments\\cache?"]));
+        r.hub
+            .on_host_events(&[signal("a", "working"), signal("a", "question")]);
+        r.advance(QUESTION_SETTLE_MS);
+        let narrow = r.hub.pending_question("a").expect("asking");
+        assert_eq!(narrow["text"], "Delete C:\\demo\\docu ments\\cache?");
+        r.print("a", &form(&["Delete C:\\demo\\documents\\cache?"]));
+        r.advance(QUESTION_SETTLE_MS);
+        let wide = r.hub.pending_question("a").expect("asking");
+        assert_eq!(wide["text"], "Delete C:\\demo\\documents\\cache?");
+        assert_eq!(wide["id"], narrow["id"]);
     }
 
     /// Rules 1440 and 1796: words given to a plugin before the watch looked are the words seen: the next page, read by
