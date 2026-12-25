@@ -6073,7 +6073,7 @@ mod tests {
                     about,
                 } = op
                 {
-                    let seen = (tab.clone(), *report, *context, about.clone());
+                    let seen = (tab.clone(), report.clone(), *context, about.clone());
                     got.lock().unwrap().push(seen);
                 }
                 Ok(json!({}))

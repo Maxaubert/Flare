@@ -1371,6 +1371,54 @@ mod tests {
         assert!(temp.item.is_some() && !list[1].is_on("pc.cpu_temp"));
     }
 
+    /// Rule 1419: each of Claude's models draws its own row under the one tick, with no heading; the popover's one row
+    /// reads Fable's.
+    #[test]
+    fn two_claude_models_draw_two_rows_and_no_heading() {
+        use crate::usage_feed::{Limit, ModelLimit, Report, UsageState};
+        let l = |used: f32| Limit {
+            used,
+            resets_at: NOW + 3 * 86_400,
+        };
+        let m = |name: &str, used: f32| ModelLimit {
+            name: name.into(),
+            limit: Some(l(used)),
+        };
+        let mut s = UsageState::default();
+        s.account(
+            Report {
+                five_hour: Some(l(62.0)),
+                weekly: Some(l(84.0)),
+                models: Some(vec![m("Opus", 30.0), m("Fable", 16.0)]),
+            },
+            NOW,
+        );
+        let f = Facts {
+            usage: s.ai(AgentKind::Claude, NOW),
+            ..facts()
+        };
+        let mut list = in_force(&default_sections(), &all_caps());
+        list[0].on = ids(&["ai.weekly", "ai.models", "ai.five_hour"]);
+        list[1].on.clear();
+        let (rows, h) = card_layout(&list, &all_caps(), &f, &utc);
+        let got: Vec<(&str, &str, f32)> = rows
+            .iter()
+            .map(|r| (r.item.label.as_str(), r.item.value.as_str(), r.y))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("5-hour", "62%", 10.0),
+                ("Weekly", "84%", 38.0),
+                ("Fable", "16%", 66.0),
+                ("Opus", "30%", 94.0),
+            ]
+        );
+        assert_eq!(h, 94.0 + BAR_H + CARD_PAD);
+        let models = item(def("ai.models").unwrap(), &f, &utc);
+        assert!(models.detail.starts_with("16%"), "{}", models.detail);
+    }
+
     /// Rule 1414: each section draws in its own style, in the list's order; a section with nothing ticked takes no
     /// room; dials wrap three to a row, and a strip or words take a row of their own, after the dials.
     #[test]

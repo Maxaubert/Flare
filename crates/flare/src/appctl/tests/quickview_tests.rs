@@ -140,7 +140,7 @@ fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
         &f,
         &id,
         Report {
-            fable: None,
+            models: None,
             five_hour: Some(Limit {
                 used: 62.0,
                 resets_at: now + 7800,
@@ -209,7 +209,7 @@ fn a_limit_whose_reset_passed_shows_the_dash() {
         &f,
         &id,
         Report {
-            fable: None,
+            models: None,
             five_hour: Some(Limit {
                 used: 62.0,
                 resets_at: now - 10,
@@ -243,7 +243,7 @@ fn a_limit_whose_reset_passed_shows_the_dash() {
 fn the_tick_moves_an_open_popovers_countdown() {
     let f = live_side();
     let weekly = |left: i64| Report {
-        fable: None,
+        models: None,
         five_hour: None,
         weekly: Some(Limit {
             used: 50.0,
@@ -516,7 +516,7 @@ fn readings_mid_drag_keep_the_drag() {
         &f,
         &id,
         Report {
-            fable: None,
+            models: None,
             five_hour: None,
             weekly: Some(Limit {
                 used: 30.0,
@@ -812,7 +812,7 @@ fn an_answer_asked_before_an_account_switch_is_dropped() {
         }),
         ..Report::default()
     };
-    answer(&f, Ok(report), unix_now() + 600);
+    answer(&f, Ok(report.clone()), unix_now() + 600);
     assert!(f.ctl.borrow().quick.api_last.is_none());
     assert_eq!(f.ctl.borrow().usage.limits_at(), None);
     let account = f.ctl.borrow().quick.api.account();
@@ -873,7 +873,7 @@ fn an_account_reading_shows_on_the_card_and_the_foot_goes() {
     answer(
         &f,
         Ok(Report {
-            fable: None,
+            models: None,
             five_hour: None,
             weekly: Some(Limit {
                 used: 5.0,
@@ -891,7 +891,7 @@ fn an_account_reading_shows_on_the_card_and_the_foot_goes() {
         &f,
         &id,
         Report {
-            fable: None,
+            models: None,
             five_hour: Some(Limit {
                 used: 62.0,
                 resets_at: now + 7800,
@@ -933,7 +933,7 @@ fn a_failed_try_says_why_and_a_late_answer_is_dropped() {
     answer(
         &f,
         Ok(Report {
-            fable: None,
+            models: None,
             five_hour: None,
             weekly: Some(Limit {
                 used: 5.0,
@@ -1028,7 +1028,7 @@ fn an_agy_line_fills_agys_tab_only() {
         &f,
         &id,
         Report {
-            fable: None,
+            models: None,
             five_hour: Some(Limit {
                 used: 10.0,
                 resets_at: now + 3600,
