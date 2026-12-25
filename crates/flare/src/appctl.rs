@@ -1206,6 +1206,7 @@ impl AppCtl {
             let post = Arc::clone(&deps.post);
             AgentHub::new(HubDeps {
                 now: Rc::clone(&deps.clock),
+                wall: Rc::new(crate::agent_hub::epoch_ms),
                 handle: Rc::new(move |id| by_id.borrow().get(id).cloned()),
                 token: Rc::new(move |id| mgr.tab_token(id)),
                 // Under --e2e the post reads only a SONARA_HOME (the test's sandbox), never the owner's Sonara.
