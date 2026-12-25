@@ -371,7 +371,7 @@ fn main() {
             }
             Err(message) => {
                 attach_parent_console();
-                eprintln!("flare: {message}");
+                show_fatal("Flare cannot start", &message, !args.start_hidden);
                 std::process::exit(1);
             }
         }
@@ -382,7 +382,11 @@ fn main() {
         Ok(outcome) => outcome,
         Err(e) => {
             attach_parent_console();
-            eprintln!("flare: backend selection failed: {e}");
+            show_fatal(
+                "Flare cannot start",
+                &format!("backend selection failed: {e}"),
+                !args.start_hidden,
+            );
             std::process::exit(1);
         }
     };
@@ -409,7 +413,7 @@ fn main() {
     }
     if let Err(e) = window::run_window(outcome, start, &args, instance) {
         attach_parent_console();
-        eprintln!("flare: {e}");
+        show_fatal("Flare cannot start", &e.to_string(), !args.start_hidden);
         std::process::exit(1);
     }
     #[cfg(windows)]
@@ -492,8 +496,7 @@ fn attach_parent_console() {}
 
 /// Says why Flare cannot start: always on stderr, and in a message box when `dialog` is set and
 /// this run has no console (the release build, or a window started from Explorer). A test run
-/// never passes `dialog`, so no box can block it.
-#[cfg_attr(not(windows), allow(dead_code))] // only the ConPTY check calls it so far
+/// never passes `dialog`, and neither does a `--start-hidden` one (rule 301), so no box can block it.
 fn show_fatal(title: &str, message: &str, dialog: bool) {
     eprintln!("flare: {message}");
     if fatal_dialog_shows(
@@ -508,7 +511,6 @@ fn show_fatal(title: &str, message: &str, dialog: bool) {
 
 /// Whether a fatal error is also shown in a message box: never under --e2e (no window is ever
 /// shown to the owner), and not in a debug run that has a console to print to.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn fatal_dialog_shows(dialog: bool, debug: bool, console: bool, e2e: bool) -> bool {
     dialog && !e2e && (!debug || !console)
 }
@@ -522,7 +524,6 @@ fn console_attached() -> bool {
 }
 
 #[cfg(not(windows))]
-#[allow(dead_code)]
 fn console_attached() -> bool {
     true
 }
@@ -546,7 +547,6 @@ fn message_box(title: &str, message: &str) {
 }
 
 #[cfg(not(windows))]
-#[allow(dead_code)]
 fn message_box(_title: &str, _message: &str) {}
 
 #[cfg(test)]
@@ -616,6 +616,23 @@ mod serve_order_tests {
 #[cfg(test)]
 mod fatal_tests {
     use super::fatal_dialog_shows;
+
+    /// The Windows release build has no console, so a start that fails must not only print: every such arm goes
+    /// through `show_fatal`, and a hidden start (rule 301) shows no box.
+    #[test]
+    fn a_start_that_fails_says_so_in_the_fatal_message_box() {
+        let src = include_str!("main.rs");
+        for start in [
+            "match startup::launch(&profile",
+            "match backend::select_backend_with(",
+            "= window::run_window(",
+        ] {
+            let arm = &src[src.find(start).expect(start)..];
+            let arm = &arm[..arm.find("std::process::exit(1)").expect(start)];
+            assert!(arm.contains("show_fatal("), "{start}");
+            assert!(arm.contains("!args.start_hidden"), "{start}");
+        }
+    }
 
     #[test]
     fn an_e2e_run_never_shows_the_fatal_message_box() {
