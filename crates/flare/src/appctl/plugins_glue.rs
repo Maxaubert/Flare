@@ -5,7 +5,7 @@
 //! - What the plugins that are on declare is read from the hub when the plugins change ([`AppCtl::sync_plugin_surfaces`]),
 //!   never at each refresh; what they set comes through the channel (`CtlOp::SidebarSet`, `CtlOp::ActionsSet`),
 //!   checked on the worker, and applied here only for the plugin generation it was checked for.
-//! - Sections: drawn in the sidebar in the vertical layout and in the Plugins dropdown in the horizontal one, in the
+//! - Sections: drawn in the sidebar, and in the Plugins dropdown on the start screen (which has no sidebar), in the
 //!   person's order (the header menu moves one up or down; the order and the folded ones are preferences).
 //! - Actions: a flyout under the plugin's name in the tab's menu, a hover button on the tab, a button in the title
 //!   bar. A click is the event `action` `{key, tab}` for the plugin's background page (else its other pages that

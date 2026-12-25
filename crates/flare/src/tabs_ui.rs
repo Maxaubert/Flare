@@ -16,7 +16,7 @@ use flare_settings::tab_line::TabLine;
 use flare_tabs::decor::{Badge, Decors, MAX_DRAWN, Source, progress_code};
 use flare_tabs::model::TabModel;
 use flare_tabs::sidebar_rows::{PathRules, find_keeps, folder_line, folder_line_by};
-use flare_tabs::tab_drag::{Axis, Release, TabDrag};
+use flare_tabs::tab_drag::{Release, TabDrag};
 use flare_tabs::tab_drop::Lane;
 use flare_tabs::tabs::{Pending, TabKind};
 use slint::Model;
@@ -470,7 +470,7 @@ impl Default for SideDrag {
 impl SideDrag {
     pub fn new() -> Self {
         Self {
-            drag: TabDrag::new(Axis::Y),
+            drag: TabDrag::new(),
         }
     }
 

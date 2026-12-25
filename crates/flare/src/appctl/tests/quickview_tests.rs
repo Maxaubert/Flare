@@ -117,10 +117,7 @@ fn drag_to(f: &Fx) -> Option<usize> {
 #[test]
 fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
     let f = live_side();
-    assert!(
-        f.h.comp.get_quick_shown(),
-        "on by default with vertical tabs"
-    );
+    assert!(f.h.comp.get_quick_shown(), "on by default");
     // Before the probe: GPU is ticked but not known to be readable, so it is left out.
     assert_eq!(
         card(&f).iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(),
