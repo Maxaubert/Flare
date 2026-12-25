@@ -113,8 +113,10 @@ mod tests {
 
     #[test]
     fn a_read_is_the_visible_screen() {
+        fn shared<T: Clone + Send + Sync>(_: &T) {}
         let h = term(10, 3, "one\r\n中e\u{301}x");
         let reader = h.screen_reader();
+        shared(&reader);
         // A tool asks from its own thread.
         let s = std::thread::spawn(move || reader.read())
             .join()
