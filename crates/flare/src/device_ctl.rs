@@ -2168,10 +2168,11 @@ impl DeviceCtl {
         m.hello_of(SourceKind::Emu)?.facts.get(key).cloned()
     }
 
-    /// The source of `kind` answers lists (a real source of another kind that is not running says nothing).
+    /// The list just read holds the devices of `kind` (a real source that is not running, or whose half of the list
+    /// failed, says nothing about them).
     fn lists_kind(&self, kind: SourceKind) -> bool {
         match &self.src {
-            Some(Src::Real(m)) => m.has(kind),
+            Some(Src::Real(m)) => m.answered(kind),
             Some(_) => true,
             None => false,
         }
@@ -4546,6 +4547,53 @@ mod tests {
         // A row past the end does nothing.
         assert!(d.pick(n + 5).is_empty());
         assert_eq!(d.flow, Flow::Idle);
+    }
+
+    /// Rule 1319, audit 475-13: when only one kind's half of the list fails, the joined list still answers, but it says
+    /// nothing about that kind: a simulator Flare booted stays Flare's, to shut down at quit.
+    #[test]
+    fn a_kind_whose_list_failed_forgets_no_booted_device() {
+        // The simulator is gone from the iPhone source's list, whose first answer is a failure.
+        let mut sims = FakeSource::new(Vec::new());
+        sims.fail_next(flare_device::job::Fail::Retry, "the sim host restarted");
+        let mut iphone = Some(sims);
+        let mut android = Some(FakeSource::android());
+        let mut d = DeviceCtl::new(post(), Rc::new(|| 0), None);
+        d.install_real(
+            Box::new(move |s| match s {
+                SourceSetup::Xcode(_) => Some(Started {
+                    source: Box::new(iphone.take()?),
+                    #[cfg(target_os = "macos")]
+                    ring: None,
+                }),
+                SourceSetup::Android => Some(Started {
+                    source: Box::new(android.take()?),
+                    #[cfg(target_os = "macos")]
+                    ring: None,
+                }),
+            }),
+            None,
+            recorder().1,
+        );
+        d.set_ios(true);
+        d.install_android(Rc::new(|_: &[String]| {}));
+        let (sim, emu) = ("sim/00000000-0000-4000-8000-00000000000a", "emu/Gone_Pixel");
+        let mut booted = Booted::default();
+        booted.record(sim, 1);
+        booted.record(emu, 1);
+        d.on_xcode(XcodeAnswer {
+            xcode: Some(found_xcode()),
+            android: Some(AndroidSdk::Ready { avds: 1 }),
+            booted,
+        });
+        d.ensure_source();
+        d.list();
+        assert!(d.devices.is_some(), "the Android half shows");
+        assert!(d.booted.has(sim), "the failed half forgets nothing");
+        assert!(!d.booted.has(emu), "the half that answered does");
+        // The next list has both halves: the simulator is gone.
+        d.list();
+        assert!(!d.booted.has(sim));
     }
 
     /// Spec state 6 (Android PR A7): an emulator started without access for other apps shows its own line and no
