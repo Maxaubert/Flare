@@ -114,6 +114,7 @@ mod remote_wheel;
 mod scrollbar;
 mod serve_remote;
 mod session_list;
+mod session_search;
 mod sessions;
 mod settings_ctl;
 mod settings_models;
