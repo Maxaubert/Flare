@@ -549,7 +549,8 @@ impl<'a> Git<'a> {
             BytesOut::Done { out, cut: false } => parse_own(&out)?,
             BytesOut::Done { cut: true, .. } => return Err(Reason::Filters),
             // None of them anywhere: git says nothing and exits 1.
-            BytesOut::Failed(why) if why.trim().is_empty() => Own::default(),
+            BytesOut::Nothing => Own::default(),
+            // Any other failure: what the config names is not known, so nothing is read.
             other => return Err(reason_of(&other)),
         };
         Ok(git)
@@ -583,7 +584,7 @@ impl<'a> Git<'a> {
         let out = match self.run(&["merge-base", &main, head], LIST_MAX) {
             BytesOut::Done { out, .. } => out,
             // Nothing in common: git says nothing and exits 1.
-            BytesOut::Failed(why) if why.trim().is_empty() => return Err(Reason::NoShared),
+            BytesOut::Nothing => return Err(Reason::NoShared),
             other => return Err(reason_of(&other)),
         };
         let text = String::from_utf8_lossy(&out);
@@ -631,7 +632,7 @@ fn reason_of(out: &BytesOut) -> Reason {
     match out {
         BytesOut::Missing => Reason::NoGit,
         BytesOut::TimedOut => Reason::Slow,
-        BytesOut::Done { .. } | BytesOut::Failed(_) => Reason::Failed,
+        BytesOut::Done { .. } | BytesOut::Nothing | BytesOut::Failed(_) => Reason::Failed,
     }
 }
 
