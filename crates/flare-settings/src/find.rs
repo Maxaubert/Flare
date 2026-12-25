@@ -283,11 +283,10 @@ mod tests {
         // Rule 1470 added the two recent folder rows. Rule 1807 (2026-12-21) put the 17 Colours rows where the Theme
         // menu, four window colours and Edit all colours were. Rule 1819 added the second line, rule 296 the keep-awake
         // switch; the three ways an agent stops came with it. 2026-12-25 added Open web links in, Git worktrees
-        // and Add a word. The two
-        // automatic messages came the same day, and Tab position went with the tab bar (issue #355).
+        // and Add a word. The two automatic messages came the same day, and Tab position went with the tab bar (issue #355).
         assert_eq!(
             n,
-            75 + usize::from(crate::page::agents::device_section_drawn())
+            77 + usize::from(crate::page::agents::device_section_drawn())
                 + usize::from(cfg!(windows))
         );
         assert!(
