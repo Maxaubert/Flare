@@ -644,6 +644,21 @@ mod tests {
     }
 
     #[test]
+    fn the_automatic_messages_are_found_by_what_they_do() {
+        let index = index_all();
+        for (query, id) in [
+            ("continue", "agent-continue-limit"),
+            ("resume", "agent-continue-limit"),
+            ("pull request", "agent-tell-pr"),
+            ("conflict", "agent-tell-pr"),
+        ] {
+            let found = search_settings(&index, query, &page_names());
+            let hit = found.first().map(|r| (r.id.as_str(), r.section.as_str()));
+            assert_eq!(hit, Some((id, "Automatic messages")), "{query}");
+        }
+    }
+
+    #[test]
     fn page_names_are_the_rail_labels() {
         let pages = page_names();
         assert_eq!(pages.get("agents").map(String::as_str), Some("Agents"));

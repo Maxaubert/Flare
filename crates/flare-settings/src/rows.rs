@@ -392,7 +392,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 48] = [
+pub const APP_OPTIONS: [RowDef; 50] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -961,6 +961,33 @@ pub const APP_OPTIONS: [RowDef; 48] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // The automatic messages (owner, 2026-12-25): the only settings that let Flare type by itself, both off by default.
+    RowDef {
+        id: "agent-continue-limit",
+        label: "Continue after a usage limit",
+        sub: "Tells Claude to continue after the limit resets.",
+        section: "agent-messages",
+        page: "agents",
+        icon: "flag",
+        keywords: "automatic auto resume continue usage limit reset five hour weekly rate claude message type",
+        keys: &["flare.agents.continueAfterLimit"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "agent-tell-pr",
+        label: "Tell the agent about its pull request",
+        sub: "Tells Claude about problems and new reviews.",
+        section: "agent-messages",
+        page: "agents",
+        icon: "branch",
+        keywords: "automatic auto pr github git ci checks failed merge conflict review comment claude message type",
+        keys: &["flare.agents.tellPullRequest"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
     // Device panel PR 4b (rule 1319): the shutdown at quit, in the Agents page's last section, macOS only (the Agents
     // page and Find leave it out elsewhere).
     RowDef {
@@ -1053,7 +1080,7 @@ pub const APP_OPTIONS: [RowDef; 48] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 72] = [
+pub const ROW_ORDER: [&str; 74] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -1106,6 +1133,8 @@ pub const ROW_ORDER: [&str; 72] = [
     "quickview-ai-codex",
     "quickview-ai-agy",
     "notify-ask",
+    "agent-continue-limit",
+    "agent-tell-pr",
     "device-shutdown",
     "dictation-enabled",
     "dictation-mode",
@@ -1183,14 +1212,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 72);
+        assert_eq!(ids.len(), 74);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 72);
+        assert_eq!(distinct.len(), 74);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1338,6 +1367,8 @@ mod tests {
                 "quickview-ai-codex=flare.quickview.hidden_ais",
                 "quickview-ai-agy=flare.quickview.hidden_ais",
                 "notify-ask=flare.window.notifyAsk",
+                "agent-continue-limit=flare.agents.continueAfterLimit",
+                "agent-tell-pr=flare.agents.tellPullRequest",
                 "device-shutdown=flare.device.shutdown_on_quit",
                 "machines-sharing=flare.machines.sharing",
                 "machines-add=",
@@ -1346,7 +1377,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 48);
+        assert_eq!(app.len(), 50);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
@@ -1465,6 +1496,7 @@ mod tests {
                     "marks",
                     "tab-line",
                     "notify",
+                    "agent-messages",
                     "claude",
                     "quickview",
                     "device",
