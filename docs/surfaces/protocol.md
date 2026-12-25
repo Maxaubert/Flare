@@ -444,12 +444,13 @@ makes a path absolute against **its own** working folder (the agent's, where Cla
 before it sends it, and its tool text says so; a client that wants the tab's folder sends the path as it
 is, from its own connection.
 
-`PanelInfo` is `{"kind": "image"|"text"|"web"|"app"|"changes"|"mod:<id>", "title": string, "path"?: string, "url"?: string, "network"?: bool}`
-(`changes`, stage 6, has neither a `path` nor a `url`).
-A file or text panel has `path` (text handed over has neither); a web panel has `url` and no `path`, and its
-`title` is the page's title, else the address's host. A **mini-app or diagram** (`kind` `"app"`, stage 5) has
-neither `path` nor `url` (its address is Flare's own and means nothing to a client), its `title` is the one the
-caller gave (the page cannot rename the panel), and `network` says whether its page may load `https:` content.
+`PanelInfo` is `{"kind": "image"|"text"|"web"|"app"|"changes"|"files"|"mod:<id>", "title": string, "path"?: string, "url"?: string, "network"?: bool}`
+(`changes`, stage 6, and `files`, the Files view, have neither a `path` nor a `url`; `panel.open` does not
+take `files`). A file or text panel has `path` (text handed over has neither); a web panel has `url` and no
+`path`, and its `title` is the page's title, else the address's host. A **mini-app or diagram** (`kind`
+`"app"`, stage 5) has neither `path` nor `url` (its address is Flare's own and means nothing to a client), its
+`title` is the one the caller gave (the page cannot rename the panel), and `network` says whether its page may
+load `https:` content.
 
 ### hello
 

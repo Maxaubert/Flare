@@ -26,7 +26,7 @@ no `#`, `@`, `/` or `!`, which can open a menu or a mode in Claude's box. Only `
 9. **Typing is heard from keys, never from the terminal's own replies.** Focus reports and device attribute answers made untouched shells look typed-into. Native: mark "typed" only in the key-input path; bytes the terminal writes back never update typed, echo or activity state. Source: regression-rules.md typing-on-onkey (#99); core/renderer/lib/termActivity.ts.
 10. **The app answers a program only what it asked.** OSC 52 is write-only (cap 1 MB, "c" or empty only, reads never answered); colour and version replies only on request; theme reports stop when the agent leaves. Native: every reply the grid writes back answers a query; no unsolicited bytes to the pty. Source: regression-rules.md replies-only-when-asked (#168 to #176); core/renderer/lib/termOsc52.ts.
 11. **FORCE_HYPERLINK is never set.** It made supports-hyperlinks put raw OSC 8 into pipes. Native: the environment builder never sets it; a user's own value passes through. Source: core/main/terminal.ts ptyEnv (review 2026-10-11).
-12. **The environment is clean: no session markers, no colour silencing, TERM is 256-colour.** Native: one pure function `pty_env` with the test list; the per-tab variable is `FLARE_TAB_ID`. Surfaces stage 2 adds three variables to the same function and the same test list: `FLARE_TAB_TOKEN` (the tab's control channel secret, see S1), `FLARE_CTL_PIPE` (this Flare's pipe) and `FLARE_MCP_EXE` (the MCP server beside the exe). A user's own value under any of the three names is replaced, and none is inherited, so a Flare started from a Flare tab never hands its shells the outer tab's secret. Held by `the_control_channel_variables_reach_the_shell_and_replace_the_users_own`, `without_a_channel_an_inherited_token_never_passes` and `no_exe_means_no_exe_variable` (`crates/flare-shells/src/env.rs`). Source: core/main/terminal.ts SESSION_MARKERS, ptyEnv.
+12. **The environment is clean: no session markers, no colour silencing, TERM is 256-colour.** Native: one pure function `pty_env` with the test list; the per-tab variable is `FLARE_TAB_ID` (a tab's second shell gets none, rule 1891). Surfaces stage 2 adds three variables to the same function and the same test list: `FLARE_TAB_TOKEN` (the tab's control channel secret, see S1), `FLARE_CTL_PIPE` (this Flare's pipe) and `FLARE_MCP_EXE` (the MCP server beside the exe). A user's own value under any of the three names is replaced, and none is inherited, so a Flare started from a Flare tab never hands its shells the outer tab's secret. Held by `the_control_channel_variables_reach_the_shell_and_replace_the_users_own`, `without_a_channel_an_inherited_token_never_passes` and `no_exe_means_no_exe_variable` (`crates/flare-shells/src/env.rs`). Source: core/main/terminal.ts SESSION_MARKERS, ptyEnv.
 Amended 2026-12-25 (audit 475-2): The environment is read with `process_env` (flare-term session.rs), never
 `std::env::vars`, which panics on a name or value that is not valid Unicode. The bad part is replaced and the variable
 is kept. Held by `an_environment_that_is_not_unicode_is_read_and_kept`.
@@ -55,7 +55,7 @@ such as `TMUX_TMPDIR` stay. Held by `never_passes_on_the_pane_flare_was_started_
 ## Processes, lifetime, quit
 
 27. **Closing the window quits; closing the last tab does not.** Native: the window's close-request handler flushes tabs.json and window.json synchronously, kills every shell, waits, exits; no tray; the last tab removal shows the start screen. Source: regression-rules.md close-quits; src/main/index.ts; e2e lastTab.
-28. **The quit waits for every shell to be gone (3 s cap), on the child's exit code.** A native callback landing during teardown aborted the process (0xc0000409). Native: every kill goes through one function that waits for exit with reader threads joined and a 3 s timeout; no detached thread outlives main (two recorded exceptions. One: the control channel's accept thread, a timed-out call and a handler still running at the end of its 2 s stop wait may outlive the stop; they touch only `post`, which fails once the loop has ended, the stop flag and their own pipe, and a call arriving after the stop is never posted, rule 186. Two: the `flare-uia` event worker, since telling UI Automation of an event can wait for a slow tool; it holds only weak references to the terminal and its own mailbox, and main ends with `TerminateProcess` (`end_process_clean`), so no callback runs during a teardown, rule 1849); a test kills ten shells and asserts none remain. Since Surfaces stage 3 the web views are closed in the same place, before the window hides (`WebCtl::close_all`, held by `quitting_closes_every_web_view_before_the_window_goes` and the e2e `webPanel`, which watches the browser's own process end with the window). Source: regression-rules.md quit-waits-for-shells (#127); core/main/terminal.ts shellsGone.
+28. **The quit waits for every shell to be gone (3 s cap), on the child's exit code.** A native callback landing during teardown aborted the process (0xc0000409). Native: every kill goes through one function that waits for exit with reader threads joined and a 3 s timeout; no detached thread outlives main (two recorded exceptions. One: the control channel's accept thread, a timed-out call and a handler still running at the end of its 2 s stop wait may outlive the stop; they touch only `post`, which fails once the loop has ended, the stop flag and their own pipe, and a call arriving after the stop is never posted, rule 186. Two: the `flare-uia` event worker, since telling UI Automation of an event can wait for a slow tool; it holds only weak references to the terminal and its own mailbox, and main ends with `TerminateProcess` (`end_process_clean`), so no callback runs during a teardown, rule 1849); a test kills ten shells and asserts none remain. The tabs' second shells are killed first and waited for inside the same 3 s (rule 1892, `the_quit_waits_once_for_both_kinds_of_shell`). Since Surfaces stage 3 the web views are closed in the same place, before the window hides (`WebCtl::close_all`, held by `quitting_closes_every_web_view_before_the_window_goes` and the e2e `webPanel`, which watches the browser's own process end with the window). Source: regression-rules.md quit-waits-for-shells (#127); core/main/terminal.ts shellsGone.
 29. **Bundled ConPTY.** The inbox conhost fast-fails the process when a pty is killed mid-read. Native: ship `conpty.dll` and `OpenConsole.exe` beside the exe, load the bundled DLL first, a startup check fails loudly if missing. Source: regression-rules.md bundled-conpty; core/main/terminal.ts PTY_OPTS.
 30. **Warm shells never leak, and a spawn killed while pending starts nothing.** Native: a warm entry is removed only by identity (compare the handle), every eviction kills its process; a spawn state holds a cancel flag set by kill. Source: core/main/terminal.sessions.test.ts (#2, #12).
 31. **Output is coalesced every 8 ms and flushed before the exit event.** Native: batch per tab, flush before the exit message so the last words are painted. Source: core/main/terminal.ts OutputBatcher.
@@ -87,7 +87,7 @@ right after a `:` is a web address, not a comment. Held by `the_scan_flags_an_un
 
 ## Tabs, close, keys, UI
 
-48. **The close question is one rule, not a setting.** A plain shell closes unasked; a tab hosting an agent asks; the window close is held only while an agent is working. Native: pure `asks_before_closing_tab` and `holds_window_close` shared by the close and install paths, and a close-flow state object (`agent_busy`, `quit_wanted`, `close_agreed`) owned by the window, not loose booleans. Source: regression-rules.md close-question; core/renderer/lib/agentClose.ts; src/main/closeFlow.ts. M3 (amended): the pure rule lives in `flare-agent::close` (`a_plain_shell_closes_unasked_an_agent_asks`, `the_window_is_held_only_while_an_agent_works`) and the close-flow state in `flare-tabs::close_flow` (`holds_while_one_works_and_the_go_ahead_closes`, `an_install_answered_in_advance_goes_through_once`).
+48. **The close question is one rule, not a setting.** A plain shell closes unasked; a tab hosting an agent asks (judged from the tab's own terminal, never from its second shell, rule 1892); the window close is held only while an agent is working. Native: pure `asks_before_closing_tab` and `holds_window_close` shared by the close and install paths, and a close-flow state object (`agent_busy`, `quit_wanted`, `close_agreed`) owned by the window, not loose booleans. Source: regression-rules.md close-question; core/renderer/lib/agentClose.ts; src/main/closeFlow.ts. M3 (amended): the pure rule lives in `flare-agent::close` (`a_plain_shell_closes_unasked_an_agent_asks`, `the_window_is_held_only_while_an_agent_works`) and the close-flow state in `flare-tabs::close_flow` (`holds_while_one_works_and_the_go_ahead_closes`, `an_install_answered_in_advance_goes_through_once`).
 49. **One question at a time: tab chords swallow the key except close-tab.** An acting chord sent the Enter meant for the question into a shell. Native: a modal flag in the key handler; swallowed keys are consumed, not passed to the terminal. Source: two-apps.md ONE QUESTION AT A TIME; keymap.ts underModal.
 50. **Keep agent sessions open.** Native: Ctrl+D and Ctrl+C are consumed in the front tab when an agent runs there; Ctrl+C passes while the agent works or a selection exists; never in a plain shell. Source: keymap.ts agent-guard (owner, 2026-10-16).
 51. **Ctrl+Tab "Most recent" uses a snapshot and reorders only when the Ctrl hold ends.** Reordering each press made the second Tab flip back. Native: a `Walk` value (snapshot, index) created at the first press, committed on Ctrl release, focus loss or another Ctrl chord. Source: src/renderer/src/lib/tabMru.ts.
@@ -214,12 +214,13 @@ never refreshed or changed. "Accounts" names this exception. Held by `the_usage_
 125. **New tab is Ctrl+T and opens in the user's folder; Ctrl+W closes a tab.** An empty folder means the user's own, resolved by the backend; there is no ask mode since 2026-10-27 (a stored "ask" opens in the folder; the folder menu's "Choose a folder…" row asks). Ctrl+T and Ctrl+W are taken from the shell knowingly (Ctrl+Shift+W still closes; Ctrl+Backspace covers delete-word). Native: the keymap table owns both chords; `new_tab_folder` reads "" as home. Source: regression-rules.md new-tab-ctrl-t; src/renderer/src/lib/newTabPrefs.ts; keymap.ts. M3 (amended): the label reads Ctrl+W, held by `ctrl_w_and_ctrl_shift_w_both_close_and_ctrl_shift_t_reopens` (`flare-tabs` keymap).
 126. *(Superseded 2026-12-21 by rules 1806 and 1810: unset is Flare's own colour, as there is no theme. The test `the_working_colour_follows_the_theme_until_picked_and_can_be_given_back` is now `the_working_colour_follows_flare_until_picked_and_can_be_given_back`.)* **The accent and the background are settings; unset is the theme's.** Each row shows the theme's colour until a pick, then a plain Reset word forgets it. Applied once where the chrome is painted: a picked background replaces the theme's before the chrome tokens are measured, so mode, inks and the accent floor follow, and the terminal ground follows with text at 4.5:1 and the cursor and the sixteen colours at 3:1. A picked accent is kept where the ground can show it and moved only to the 3:1 floor where it cannot; an unpicked working indicator wears it. Native: `Option<Colour>` fields in settings, resolved in one `flare-theme` function feeding both chrome and grid. Source: regression-rules.md accent-and-background; backgroundPrefs.ts; accentPrefs.ts; colourPref.ts. M4 tests: `unset_overrides_wear_flare_exactly`, `follows_the_theme_when_nothing_is_chosen`, `a_picked_background_replaces_the_base_before_the_chrome_is_measured`, `keeps_the_picked_colour_where_the_ground_can_show_it`, `a_chosen_accent_the_ground_cannot_show_is_moved_to_the_floor_not_swapped`, `background_follows_the_theme_and_forgets_on_none`, `accent_follows_the_theme_until_chosen`, `the_working_colour_follows_the_theme_until_picked_and_can_be_given_back`.
 127. *(Superseded 2026-12-21 by rule 1810: Flare has no themes and no wall; a fresh profile wears Flare's look, held by `a_fresh_store_wears_flare_at_100_percent`, the renamed `a_fresh_store_wears_pt_default_at_100_percent`.)* **PT Default is the default theme and Custom comes before it in the wall.** A fresh profile wears PT Default; the wall is Custom (when saved), PT Default, then the rest. Native: the default theme id is one constant in `flare-theme`; the wall order is a tested pure function. Source: regression-rules.md pt-default-theme; src/renderer/src/termHost.ts defaults. M4 tests: `the_wall_is_custom_then_the_default_then_the_rest`, `holds_the_whole_order`, `pt_default_leads_the_list_and_prism_is_the_core_fallback`, `a_fresh_store_wears_pt_default_at_100_percent`.
-128. **A dropped file types its quoted path, never Enter, only over a shell; the terminal answers a right-click.** The menu is Paste, Attach files…, Attach folder…, Find in scrollback and Command help (the two Attach rows since issue #66, rule 1846), led by Copy link over a link and Copy over marked text, with no Close tab. Nothing in a feature list is true until a test has done it: the e2e performs a real OS drop (`WM_DROPFILES` or an OLE drop carrying a real path), not a synthetic event. Native: the drop goes through `quote_path` and the paste-safe write path. Source: regression-rules.md file-drop-and-menu (#16); two-apps.md menu-fits.
+128. **A dropped file types its quoted path, never Enter, only over a shell; the terminal answers a right-click.** The menu is Paste, Attach files…, Attach folder…, Find in scrollback and Command help (the two Attach rows since issue #66, rule 1846), led by Copy link over a link and Copy over marked text, with no Close tab. On a local tab the last row is Open second shell or Hide second shell, and a file dropped on the second shell is typed there (rule 1895). Nothing in a feature list is true until a test has done it: the e2e performs a real OS drop (`WM_DROPFILES` or an OLE drop carrying a real path), not a synthetic event. Native: the drop goes through `quote_path` and the paste-safe write path. Source: regression-rules.md file-drop-and-menu (#16); two-apps.md menu-fits.
 Amended 2026-12-25 (issue #355): a folder or file dropped on the title row, or on the open sidebar, opens a tab in
 that folder or the file's folder. The title row does this in every state: on the start screen, with the sidebar
 collapsed and beside an open one. Over the terminal the path is typed. Held by
 `a_drop_on_the_title_row_opens_a_tab_in_every_state` and
 `a_drop_over_the_terminal_types_and_over_the_title_row_opens_a_tab`.
+Amended 2026-12-25: after Command help every local tab also has the Changes row, in a group of its own (rule 1976).
 129. **The legacy opacity is read defensively; never-set reads as opaque.** A missing or non-numeric value is opaque, never 0. Native: the import parses with a fallback of 1.0, never `unwrap_or(0.0)`. Source: regression-rules.md legacy-opacity; legacyTermOpacity.
 
 133. **A cd line never carries a control character, and a UNC report never replaces the local folder.** `parse_osc9` and `cd_command` refuse any char below 0x20, 0x7F and 0x80-0x9F, cmd also refuses `!` and `^`, the emulator checks before emitting `TermEvent::Cwd`, and a UNC folder that arrived only through an OSC 9 report is never used to spawn, restore or stat: `folder_after_report` keeps the last local folder, `is_unc` also counts `\\?\UNC\`, `\\.\UNC\` and every other non-drive device form, and `resolve_term_path` never resolves a relative path against a folder that is not a drive path. M3 restore must go through `folder_after_report`. Native: `flare-shells` `cwd.rs` tests (`parse_osc9_refuses_control_characters`, `cd_command_refuses_control_characters_in_every_shell`, `cd_command_for_cmd_refuses_bang_and_caret`, `a_unc_report_never_replaces_the_local_folder`) and the emulator test `osc_9_9_with_a_control_character_never_emits_a_folder`. Source: security review of cwd.rs, 2026-10-17.
@@ -836,6 +837,8 @@ page's answer from an earlier document, a closed panel, or a tab no longer in fr
 `an_answer_from_before_a_navigation_is_dropped`, `a_question_box_on_screen_refuses_so_a_paste_cannot_answer_it`,
 `a_tab_with_no_agent_refuses_before_the_page_is_asked` and `a_line_of_the_page_cannot_pass_for_the_frame`. Source: issue #33 and
 `docs/superpowers/specs/2026-11-09-surfaces-later-design.md`.
+Amended 2026-12-25: notes on the changes use the same `deliver_ask` and `paste_unsent`, with a frame and caps of their
+own (rules 1979 and 1980).
 
 235. **"Ask agent" names the document its text came from, and a page's answer is bounded natively.** `t.url` and `t.doc` move at `NavigationStarting`,
 while the old page still shows and is what `ExecuteScript` runs in, so the frame's label must never come from the tab's address: `SELECTION_SCRIPT` returns
@@ -851,7 +854,7 @@ by `a_click_while_the_next_page_loads_names_the_page_the_text_came_from`, `an_an
 240. **A markdown file opens Compiled every time, its panel keeps its own view, and a page that cannot show falls back to Code.** Owner, 2026-11-10: "compiled by default", with no remembered global preference. `TabPanel.view` is None until the header's control picks a view; `TabPanels::show` (a click, `show_file`, a restore of another file) starts at None again. Only a picked view is written to `panels.json` (`"view"`), and a value this build does not know reads as None and is never written back (rule 40). When the render fails (a missing file, a write that failed, no worker) or the page's browser fails (no WebView2 runtime, a renderer that died), `PanelCtl::fallback` shows that file in Code until the person picks a view or another file shows: the panel is never left blank. A markdown page is not a web page: `web_target` stays None (the browser tools, fill and the address bar never see it), `page_target` is what the web controller shows, and a mini-app panel or a mod is never written to `panels.json` while a markdown panel is. Native: `PanelCtl::view_of`, `set_md_view`, `page_failed`, `AppCtl::md_page_fallback`. Held by `a_picked_view_stays_with_the_file_and_a_new_file_opens_at_the_default`, `a_markdown_panel_keeps_its_view_and_only_a_picked_one_is_written`, `an_unknown_view_reads_as_the_default_and_is_never_written_back`, `the_picked_view_is_written_and_comes_back_after_a_restart`, `a_file_shown_again_opens_compiled_again`, `a_page_that_cannot_be_shown_falls_back_to_code`, `a_page_whose_browser_fails_later_falls_back_to_code`, `a_render_that_fails_falls_back_to_code_and_says_why_there` and `the_header_control_switches_between_the_three_views`.
 241. **(CHANGED 2026-11-15 by rule 1268: the selection of a markdown page reaches the quiet context named by the file's path; nothing is typed and no path is sent with nothing selected.)** **"Ask agent" on a markdown page names the file, never the page's address.** The page is served from a `flare-app-<n>.local` address that means nothing to the agent: `AppSpec.source` carries the file, the web controller keeps it per tab, and `WebCtl::selection_answered` labels the frame with the file's name. With nothing selected, the file's path goes as it does from the Code view. Native: `web_ctl.rs`, `appctl/sessions_glue.rs`. Held by `ask_agent_on_a_markdown_page_names_the_file_and_sends_its_path_with_nothing_selected`.
 245. **A plugin fill's dialog has Deny and Fill and nothing under them.** The owner took out "Deny for this session" and the line "<Plugin> fills it into the page; the agent never sees it." (2026-11-10). Each Deny answers one fill, `browser.fill` never answers `for_session`, and the plugin's next fill asks again; Fill stays pointer-only and unarmed for its first 0.7 s, Enter and Space press Deny, and six asks a minute per plugin still holds. A secret's question keeps its Cancel link, with no line under it (Max took the line naming the plugin out, 2026-11-16, rule 1266). Native: `ui/plugin_ask.slint`, `plugin_ask::fill_view`, `AppCtl::answer_fill`, `flare_mods::fill::Asks`. Held by `deny_says_no_and_the_next_fill_asks_again`, `the_fill_question_names_the_login_the_site_the_tab_and_the_plugin` and the e2e `pluginFill`.
-242. **A selection in the Text panel is held in Rust as places in the file's own lines, never in Slint.** The panel draws only the rows in view and recycles them, so a read-only `TextInput` per row cannot hold a selection across rows. `panel_sel::TextSel` keeps two `Pos` (a line and a character of the shaped line) and `RowMap` says which rows a line was wrapped into (`wrap_line` made again at the same columns as `panel_ctl::wrap_lines`), so the selection survives scrolling, wrapping on and off and a splitter drag that wraps again. Slint reports the pointer in the content's coordinates and paints each row's share from five properties (`panel-sel-*`); the rows between the ends are drawn whole and a line's end as half a column. The text is the shaped text the panel shows (tabs as four spaces, a long line cut), soft-wrapped rows of one line join with no break and only real line ends become `\n`. Columns count a wide character or an emoji as two, as the wrap does. The selection goes when the generation moves on in `PanelCtl::sync` (another file, a reload, another tab, a markdown page view) and when nothing shows. Native: `crates/flare/src/panel_sel.rs`, `PanelCtl::text_down`, `push_sel`, `TextView` in `ui/panel.slint`. Held by `panel_sel::tests` (`wrapped_rows_map_back_to_the_line_and_character_they_show`, `the_selection_is_kept_in_lines_so_wrapping_on_and_off_keeps_it`, `a_wide_character_takes_two_columns_and_an_emoji_too`, `soft_wrapped_rows_of_one_line_join_without_a_break`), `turning_the_wrap_on_and_off_keeps_the_selection_on_the_same_text`, `wide_characters_and_emoji_are_selected_by_the_columns_they_take`, `the_selection_goes_with_a_reload_another_file_or_another_tab` and `the_selection_is_drawn_on_its_rows_and_only_there`. Source: `docs/superpowers/specs/2026-11-10-ask-agent-additions-design.md`, item 3.
+242. **A selection in the Text panel is held in Rust as places in the file's own lines, never in Slint.** The panel draws only the rows in view and recycles them, so a read-only `TextInput` per row cannot hold a selection across rows. `panel_sel::TextSel` keeps two `Pos` (a line and a character of the shaped line) and `RowMap` says which rows a line was wrapped into (`wrap_line` made again at the same columns as `panel_ctl::wrap_lines`), so the selection survives scrolling, wrapping on and off and a splitter drag that wraps again. Slint reports the pointer in the content's coordinates and paints each row's share from five properties (`panel-sel-*`); the rows between the ends are drawn whole and a line's end as half a column. The text is the shaped text the panel shows (tabs as four spaces, a hidden character as its mark, rule 1886, a long line cut), soft-wrapped rows of one line join with no break and only real line ends become `\n`. Columns count a wide character or an emoji as two, as the wrap does. The selection goes when the generation moves on in `PanelCtl::sync` (another file, a reload, another tab, a markdown page view) and when nothing shows. Native: `crates/flare/src/panel_sel.rs`, `PanelCtl::text_down`, `push_sel`, `TextView` in `ui/panel.slint`. Held by `panel_sel::tests` (`wrapped_rows_map_back_to_the_line_and_character_they_show`, `the_selection_is_kept_in_lines_so_wrapping_on_and_off_keeps_it`, `a_wide_character_takes_two_columns_and_an_emoji_too`, `soft_wrapped_rows_of_one_line_join_without_a_break`), `turning_the_wrap_on_and_off_keeps_the_selection_on_the_same_text`, `wide_characters_and_emoji_are_selected_by_the_columns_they_take`, `the_selection_goes_with_a_reload_another_file_or_another_tab` and `the_selection_is_drawn_on_its_rows_and_only_there`. Source: `docs/superpowers/specs/2026-11-10-ask-agent-additions-design.md`, item 3.
 243. **In the Text panel a mouse drag selects, the wheel still scrolls, and the panel's keys are its own.** The `Flickable` has `mouse-drag-pan-enabled: false` (a touch still pans); Slint 1.18's `Flickable::accepts_pan_event` takes a wheel whatever `interactive` and that property say, so the wheel, the keys and the scrollbar scroll as before. `panel.slint` holds no `Timer` (`the_panel_files_use_no_animation_and_no_timer`), so a drag held past an edge is scrolled from Rust: `panel_text_move` starts the `panel.sel-scroll` timer every `DRAG_SCROLL_MS`, `PanelCtl::drag_tick` scrolls by the terminal's `drag_scroll_amount` and extends to the text under the still pointer, and the release, a dropped selection or a pointer back inside stops it. Esc lets a selection go first and the panel keeps the keys; with nothing selected the keys go back to the terminal as before. While the panel has the keys the agent guard is off, so Ctrl+C there is a copy (on a worker, `COPY_MAX`, the "Copied" badge) and never the guard's; Shift with the arrows, Home and End, Ctrl+Shift+Home and End, and Ctrl+A are taken in `AppCtl::panel_text_key` before Slint, every other key still reaches the panel. Native: `appctl/text_sel_glue.rs`, `AppCtl::on_key`. Held by `a_drag_over_the_text_selects_and_never_scrolls_it_and_the_wheel_still_does`, `a_drag_held_below_the_view_scrolls_and_the_selection_follows`, `esc_lets_the_selection_go_first_and_gives_the_keys_back_only_with_nothing_selected`, `ctrl_c_in_the_panel_is_a_copy_even_where_the_agent_guard_would_take_it`, `shift_with_the_arrows_and_ctrl_a_select_from_the_keyboard` and `a_double_click_picks_a_word_a_triple_click_a_line_and_shift_click_extends`.
 244. **(REPLACED 2026-11-15 by rule 1268: a file's selection reaches the quiet context with the file's path and `lines A-B`, never typed.)** It said: **"Ask agent" with text selected in a file sends that text through `frame_selection` unchanged, labelled with the file and its lines.** `PanelCtl::selection_ask` gives `<name> lines A-B` (or `line A`, counted from 1; a triple click's span that ends at a line's start does not count that line) with the name the header shows, cut first with an ellipsis so the whole label fits the frame's 64 characters, and the shaped text. `AppCtl::panel_ask_agent` tries it before anything else, so the Code view of a markdown file works the same; a selection of blanks frames nothing and the path goes, as it does with nothing selected. The file's text is untrusted like a page's: `frame_selection` gates it and `deliver_ask` types it, never submitted. No ctl, MCP or plugin method reads or sends the selection. Native: `PanelCtl::selection_ask`, `panel_sel::label`, `appctl/sessions_glue.rs`. Held by `ask_agent_sends_the_selection_framed_with_the_file_and_its_lines_and_no_enter`, `hostile_file_text_cannot_end_the_paste_or_press_enter`, `the_code_view_of_a_markdown_file_selects_and_asks_like_any_text_file`, `the_label_names_the_lines_and_cuts_the_name_to_fit` and `a_file_panel_sends_its_path_quoted_for_the_shell_and_no_enter`.
 246. **An empty text file takes every click, drag and selection key without a crash.** `preview::read_text` makes an empty file (or empty text an agent shows) zero lines, yet the panel is still a ready Text panel the pointer and the keys reach, and `RowMap::pos_at` gives `Pos(0, 0)` with no lines. `panel_sel::word` and `line_span` indexed `lines[0]` on a double or triple click, and `step` did the same for Shift with Right or End, a panic on the UI thread. `word` and `line_span` now read the line with `get` and give an empty span, and `step` returns the start at once when there are no lines, so nothing is selected and nothing is drawn. Native: `crates/flare/src/panel_sel.rs`. Held by `an_empty_file_takes_every_click_drag_and_key_without_a_selection` and `an_empty_file_takes_clicks_and_shift_keys_without_a_crash_or_a_selection`. Source: review of "Select text in files", 2026-11-10.
@@ -1068,10 +1071,10 @@ bytes before its `seq`. Native: `crates/flare-term/src/tail.rs`, `session.rs` (`
 terminal has one size, the last typist's (owner decision). `remote.resize` (clamped, never refused) makes the remote
 viewer the tab's size owner (`TabHost::remote_resize`); `refit_all`, `set_dims` and `activate` pass that tab by. A key,
 text or paste typed on this machine (`Typist::Local`, read in `TabHost::drain_events`) gives the size back to the
-window; remote typing (`Typist::Remote`) keeps it. Native: `crates/flare/src/tab_host.rs` (`SizeOwner`,
-`remote_resize`, `take_size_back`), `crates/flare-term/src/handle.rs` (`last_typist`). Held by
-`a_remote_resize_owns_the_size_until_a_key_is_typed_here` and `remote_resize_is_clamped_on_the_worker`. Source:
-remote sessions PR 2 (2026-11-12).
+window; remote typing (`Typist::Remote`) keeps it. A tab with an open second shell takes back the size above it (rule
+1898). Native: `crates/flare/src/tab_host.rs` (`SizeOwner`, `remote_resize`, `take_size_back`),
+`crates/flare-term/src/handle.rs` (`last_typist`). Held by `a_remote_resize_owns_the_size_until_a_key_is_typed_here` and
+`remote_resize_is_clamped_on_the_worker`. Source: remote sessions PR 2 (2026-11-12).
 283. **Serve mode takes no single-instance lock and opens no window.** `flare --serve-remote` is started by ssh, often
 while the person's Flare runs: it must never hand its folders over, take the lock, park a window or set up the e2e.
 `main.rs` branches to `serve_remote::run` right after the arguments are parsed, before `e2e::init`, the instance code,
@@ -3164,11 +3167,11 @@ widths hold on both. Held by `native_test_text_is_an_absolute_path_of_the_same_l
 a pixel offset on the settings' size, held in `FontCtl` (`crates/flare/src/font_ctl.rs`) for the run and never saved
 (no tabs.json field, no pref). A zoom in any tab sizes every tab: `AppCtl::apply_font` (`crates/flare/src/appctl.rs`)
 refits every open tab through `TabHost::refit_all`, hidden ones included, so their PTYs are resized and the shells
-reflow; a new tab spawns at the shared size, and Cmd+0 resets the zoom for all. A settings size change keeps the zoom
-on top of the new base. The browser panel's page zoom is separate, and so is the zoom of the panel's picture: Ctrl+wheel
-(Cmd on the Mac) over it zooms the picture and never the terminal (rule 1858). Windows and the Mac share the code.
-Replaces rule 221; rule 26 keeps the range and the never-saved part. Held by
-`a_zoom_in_one_tab_sizes_every_tab_and_a_new_tab_opens_at_it`,
+reflow; a new tab spawns at the shared size, and Cmd+0 resets the zoom for all. A second shell has the same zoom, and an
+open one makes only its own tab lower (rule 1898). A settings size change keeps the zoom on top of the new base. The
+browser panel's page zoom is separate, and so is the zoom of the panel's picture: Ctrl+wheel (Cmd on the Mac) over it
+zooms the picture and never the terminal (rule 1858). Windows and the Mac share the code. Replaces rule 221; rule 26
+keeps the range and the never-saved part. Held by `a_zoom_in_one_tab_sizes_every_tab_and_a_new_tab_opens_at_it`,
 `a_zoom_resizes_every_shell_hidden_ones_included_and_a_reset_brings_all_back`,
 `on_the_mac_cmd_zoom_keys_size_every_tab_and_cmd_0_resets_them` and `the_zoom_is_one_offset_on_the_settings_size`.
 Source: Max (2026-11-11): "Flare sessions have independent zoom levels when I Cmd+scroll. Make it so they all share the
@@ -3558,10 +3561,11 @@ menu, side panel or panel page does (`live::terminal_has_keys`, read again when 
 below (AccessKit's Slint tree) answers, so a field keeps its own focus. The element's `AXSelectedTextRange` is the
 cursor (zero length) on its value, the cursor's line, and `AXBoundsForRange` (`accessibilityFrameForRange:`) is the
 cell `place_ime` gives the IME, in Cocoa screen space through the view and its window (every display and backing
-scale); its frame is the grid. A focus change posts `AXFocusedUIElementChanged`, a new cell `AXSelectedTextChanged`,
-once per change, never per frame. The value is the cursor's line only for now (whole-screen text and VoiceOver
-reading are follow-ups). Native: `crates/flare-win/src/macos/ax_terminal.rs`, `crates/flare-win/src/ax_caret.rs`,
-`crates/flare/src/window.rs` (`place_ime`, `handle_focus`). Held by
+scale); its frame is the grid. While the tab's second shell has the keyboard, the element shows that shell, or is away
+when that shell is out of sight (rule 1899). A focus change posts `AXFocusedUIElementChanged`, a new cell
+`AXSelectedTextChanged`, once per change, never per frame. The value is the cursor's line only for now (whole-screen
+text and VoiceOver reading are follow-ups). Native: `crates/flare-win/src/macos/ax_terminal.rs`,
+`crates/flare-win/src/ax_caret.rs`, `crates/flare/src/window.rs` (`place_ime`, `handle_focus`). Held by
 `the_focus_is_claimed_only_with_the_keyboard_and_a_cell`,
 `a_frame_that_leaves_the_cell_posts_nothing_and_a_move_posts_once`,
 `losing_the_keyboard_or_the_terminal_gives_the_focus_up_once`, `a_cell_becomes_points_in_a_plain_or_flipped_view`,
@@ -4137,31 +4141,34 @@ find_link, repo_roots}`, `TabInfo::link_bases`, `FrontTab::start_cwd`. Held by
 
 ## App keys (2026-11-14)
 
-1236. **Six app keys, always on: Ctrl+Shift+T reopens, N picks a folder, R picks a machine, L opens the browser, E shows
-the folder, H opens the session search.** They are Cmd+Shift+T, N, R, L, E and H on a Mac (Cmd+H still hides the app
-there). They do not need agent hotkeys or an agent: like
-Ctrl+Shift+P, O and K they are the app's in a plain shell and over a full-screen program too, because the same letter
-without Shift stays the shell's (Ctrl+E, Ctrl+L, Ctrl+R, Ctrl+N, Ctrl+H keep their meaning for readline and Claude
-Code). With Alt too (AltGr) the key is the shell's. Under a question or the search sheet they do nothing and the shell
-never hears them. Ctrl+T without Shift is still a new tab; Ctrl+Shift+T no longer is one. Ctrl+Shift+T opens the tab
-closed last again, in its old place in the list, in front: a list of the last 10 closed tabs is kept in memory for this
-run only (never saved), so more presses walk back. Settings and a placeholder are not kept. A Claude tab resumes the
-session the hooks named for it; when none was named while the hooks are on, nothing was sent in it and it comes back as
-a new blank Claude (rule 1286). When the hooks are off, or an open tab holds that session now (two Claudes never share
-one session), a worker reads the folder's sessions and takes the newest one no open tab holds (rule 4), else a new blank
-Claude. Codex resumes with `codex resume --last` and agy with `agy -c`, as the restore does. A remote tab comes back on
-its machine in its folder; the host owns its session. Ctrl+Shift+N is the folder menu's "Choose a folder..." row (the
-row shows the key). Ctrl+Shift+R shows the linked machines as a menu under the bar (the + menu's machine rows; "No
-linked machines yet" when there are none); a pick opens a shell tab on that machine in the host's home folder.
-Ctrl+Shift+L shows the browser panel beside the tab in front: a page the tab shows or hid comes back, otherwise
-about:blank opens; then the address field takes the keys with its text selected. Ctrl+Shift+E opens the front tab's
-folder in Explorer (Finder on a Mac) on a worker; a remote tab's folder is on another machine, so nothing opens.
-Ctrl+Shift+H opens the session search (rules 1867 to 1869; `ChordId::SearchSessions`, held by
-`ctrl_shift_h_opens_the_search_and_ctrl_h_stays_the_shells`). The Mac
-menu bar lists them: File > New Tab in Folder..., New Tab on Machine..., Reopen Closed Tab, Show Folder in Finder; View
-> Browser Panel; Sessions > Search Sessions... Native: `flare_tabs::keymap::{ChordId::ReopenTab, NewTabIn, RemoteTab,
-Browser, OpenFolder}`, `chords::ChordTarget::{reopen_tab, new_tab_in_folder, remote_tab, open_browser,
-open_tab_folder}`, `appctl::app_keys_glue`, `menus_ui::{MenuKind::Machines, machine_menu_rows}`. Held by
+1236. **Seven app keys, always on: Ctrl+Shift+T reopens, N picks a folder, R picks a machine, L opens the browser, E
+shows the folder, H opens the session search, J opens the second shell.** They are Cmd+Shift+T, N, R, L, E, H and J on a
+Mac (Cmd+H still hides the app there). They do not need agent hotkeys or an agent: like Ctrl+Shift+P, O and K they are
+the app's in a plain shell and over a full-screen program too, because the same letter without Shift stays the shell's
+(Ctrl+E, Ctrl+L, Ctrl+R, Ctrl+N, Ctrl+H, Ctrl+J keep their meaning for readline and Claude Code). With Alt too (AltGr)
+the key is the shell's. Under a question or the search sheet they do nothing and the shell never hears them. Ctrl+T
+without Shift is still a new tab; Ctrl+Shift+T no longer is one. Ctrl+Shift+T opens the tab closed last again, in its
+old place in the list, in front: a list of the last 10 closed tabs is kept in memory for this run only (never saved), so
+more presses walk back. Settings and a placeholder are not kept. A Claude tab resumes the session the hooks named for
+it; when none was named while the hooks are on, nothing was sent in it and it comes back as a new blank Claude (rule
+1286). When the hooks are off, or an open tab holds that session now (two Claudes never share one session), a worker
+reads the folder's sessions and takes the newest one no open tab holds (rule 4), else a new blank Claude. Codex resumes
+with `codex resume --last` and agy with `agy -c`, as the restore does. A remote tab comes back on its machine in its
+folder; the host owns its session. Ctrl+Shift+N is the folder menu's "Choose a folder..." row (the row shows the key).
+Ctrl+Shift+R shows the linked machines as a menu under the bar (the + menu's machine rows; "No linked machines yet" when
+there are none); a pick opens a shell tab on that machine in the host's home folder. Ctrl+Shift+L shows the browser
+panel beside the tab in front: a page the tab shows or hid comes back, otherwise about:blank opens; then the address
+field takes the keys with its text selected. Ctrl+Shift+E opens the front tab's folder in Explorer (Finder on a Mac) on
+a worker; a remote tab's folder is on another machine, so nothing opens. Ctrl+Shift+H opens the session search (rules
+1867 to 1869; `ChordId::SearchSessions`, held by `ctrl_shift_h_opens_the_search_and_ctrl_h_stays_the_shells`).
+Ctrl+Shift+J opens or hides the tab's second shell (rules 1891 to 1899; `ChordId::Drawer`, held by
+`the_second_shells_key_is_named_and_plain_j_is_no_chord` and
+`the_drawers_key_never_reaches_the_tabs_shell_and_plain_ctrl_j_does`). The Mac menu bar lists them: File > New Tab in
+Folder..., New Tab on Machine..., Reopen Closed Tab, Show Folder in Finder; View > Browser Panel, Second Shell;
+Sessions > Search Sessions... Native: `flare_tabs::keymap::{ChordId::ReopenTab, NewTabIn, RemoteTab, Browser,
+OpenFolder}`,
+`chords::ChordTarget::{reopen_tab, new_tab_in_folder, remote_tab, open_browser, open_tab_folder}`,
+`appctl::app_keys_glue`, `menus_ui::{MenuKind::Machines, machine_menu_rows}`. Held by
 `the_app_keys_take_ctrl_shift_letters_everywhere_and_leave_the_plain_letters_to_the_shell`,
 `on_the_mac_the_app_keys_are_cmd_shift_and_ctrl_shift_stays_the_shells`,
 `ctrl_w_and_ctrl_shift_w_both_close_and_ctrl_shift_t_reopens`,
@@ -4175,11 +4182,11 @@ open_tab_folder}`, `appctl::app_keys_glue`, `menus_ui::{MenuKind::Machines, mach
 `ctrl_shift_e_shows_the_folder_and_a_remote_tab_opens_nothing` and `the_shown_shortcut_is_the_keymaps_label`. Source:
 Max, 2026-11-14 (the approved hotkeys sheet, design 7).
 1854. **A held shortcut acts once.** The autorepeat of a one-shot chord (new, close and reopen tab, new tab in a folder,
-machine menu, browser, open folder, search sessions, settings, help, find, find a tab, sidebar, panel, panel focus,
-window menu, full screen) does nothing, and the shell never hears it, except F11's repeats, which still reach the shell.
-Next tab, Go to tab 1 to 9, the zoom keys and the agent guard go on with every repeat, and so does every key that is no
-chord. `chords::acts_once` decides with an exhaustive match, so a new chord has to choose. The flag is
-`KeyEvent.repeat`: from winit's event, from the page's `KeyPress.repeat`, and on macOS from the event AppKit is
+machine menu, browser, open folder, search sessions, second shell, settings, help, find, find a tab, sidebar, panel,
+panel focus, window menu, full screen) does nothing, and the shell never hears it, except F11's repeats, which still
+reach the shell. Next tab, Go to tab 1 to 9, the zoom keys and the agent guard go on with every repeat, and so does
+every key that is no chord. `chords::acts_once` decides with an exhaustive match, so a new chord has to choose. The flag
+is `KeyEvent.repeat`: from winit's event, from the page's `KeyPress.repeat`, and on macOS from the event AppKit is
 dispatching when a menu item's key fires (`menu_bar::is_key_repeat`, which reads the event's type first because AppKit
 raises otherwise). A held copy key copies once and never turns into the interrupt: the copy clears the selection, so
 `AppCtl::copy_held` keeps the key that copied and `term_key` swallows its repeats until a new press. Held by
@@ -4750,12 +4757,12 @@ with an agent key shows both, the agent key first), the prompt keys (`prompt_key
 (⌘, ⌥, ⇧). Every chord of the table is on the sheet except the agent guard, which is no action (its own switch row);
 a key the system lacks has no row (the Window menu on a Mac, the zoom keys on Windows). Beyond the mockup the sheet
 also lists "Go to start or end" (Home, End) and the rest of the chord table (New tab, Close tab, Go to tab 1 to 9,
-Find a tab, Search sessions, Show or hide the panel, Keys to the panel and back, Find, Settings, Command help, Full
-screen, Window menu, and on the Mac Zoom in, Zoom out and Actual size). The App group ends with "Copy the selection",
-with every copy key of the system (`flare_tabs::keymap::copy_labels`: Ctrl+C, Ctrl+Shift+C, Ctrl+Insert; ⌘C on a Mac),
-and "Scroll the history" (`flare_term::keys::history_labels`: Shift+PgUp, Shift+PgDn; ⇧PgUp, ⇧PgDn on a Mac). The sheet
-is an overlay (`Overlay::HotkeySheet`, `SettingsBridge.keys-open` in `overlay-open`), a modal declared after the plugin
-sheet. Native: `flare_tabs::hotkeys::{hotkey_rows, filter_rows, pair_text}`, `settings_ctl::keys_sheet_rows`,
+Find a tab, Search sessions, Second shell, Show or hide the panel, Keys to the panel and back, Find, Settings, Command
+help, Full screen, Window menu, and on the Mac Zoom in, Zoom out and Actual size). The App group ends with "Copy the
+selection", with every copy key of the system (`flare_tabs::keymap::copy_labels`: Ctrl+C, Ctrl+Shift+C, Ctrl+Insert; ⌘C
+on a Mac), and "Scroll the history" (`flare_term::keys::history_labels`: Shift+PgUp, Shift+PgDn; ⇧PgUp, ⇧PgDn on a Mac).
+The sheet is an overlay (`Overlay::HotkeySheet`, `SettingsBridge.keys-open` in `overlay-open`), a modal declared after
+the plugin sheet. Native: `flare_tabs::hotkeys::{hotkey_rows, filter_rows, pair_text}`, `settings_ctl::keys_sheet_rows`,
 `SettingsCtl::{open_keys, keys_query, close_keys}`, `ui/settings/hotkey_sheet.slint`. Held by
 `every_chord_of_the_table_is_on_the_sheet_by_its_label`, `every_prompt_key_paste_and_new_line_are_on_the_sheet`,
 `the_windows_sheet_reads_as_the_mockup`, `the_mac_sheet_names_cmd_and_option_in_their_glyphs`,
@@ -6686,22 +6693,29 @@ the pointer opened gives it the keys; a click on a keyed one closes it. Held by
 
 1386. **The rows reuse the panel's own ways in; a row with nothing to do is left out.** Browser is
 `browser_open(tab, "about:blank")` with the address field holding the keys (a new page, even when the tab hid one);
-Device is `device_open(tab, None)`, offered only where `DeviceCtl::offered()`; Open a file... is the system Open dialog
-(`flare_win::pick::pick_any_file`, parented, starting in the tab's folder; `FLARE_E2E_PICK_FILE` answers under
-`--e2e`, unset is a cancel), left out on a remote tab. The picked file is vetted again on a worker
-(`term_ui::previewable`, rules 13 and 14) and goes in as `TermMsg::Preview { asked: true }`, the path of a file link's
-"Show in side panel"; a file the panel cannot show is said in the panel, a cancel does nothing, nothing opens outside
-Flare. The menu's rows are laid out at the controller's `launcher::tops`, and a pointer's row comes from the same
-numbers (`row_at`: the padding, the rule and the bridge pick nothing). Held by `the_rows_follow_what_the_machine_and_the_tab_offer`,
+Device is `device_open(tab, None)`, offered only where `DeviceCtl::offered()`; Files is `files_open(tab)`, after Device,
+and its list takes the keys (on a remote tab the row stays and the panel says why it lists nothing, rule 1884); Open a
+file... is the system Open dialog (`flare_win::pick::pick_any_file`, parented, starting in the tab's folder;
+`FLARE_E2E_PICK_FILE` answers under `--e2e`, unset is a cancel), left out on a remote tab. The picked file is vetted
+again on a worker (`term_ui::previewable`, rules 13 and 14) and goes in as `TermMsg::Preview { asked: true }`, the path
+of a file link's "Show in side panel"; a script or code file goes in as `FilesMsg::OpenSource`, as text only (rule
+1885); a file the panel cannot show, a script on a network drive too, is said in the panel, a cancel does nothing,
+nothing opens outside Flare. The menu's rows are laid out at the controller's `launcher::tops`, and a pointer's row
+comes from the same numbers (`row_at`: the padding, the rule and the bridge pick nothing). Held by
+`the_rows_follow_what_the_machine_and_the_tab_offer`,
 `the_pointer_picks_the_row_it_is_over_never_the_padding_or_the_rule` (`launcher.rs`),
 `pick_any_file_with_a_seam_calls_done_at_once` (`flare-win` `pick.rs`), `browser_opens_the_web_panel_in_its_new_tab_state`
-`browser_after_a_hidden_page_goes_to_an_empty_page` and `open_a_file_shows_the_picked_file_and_says_so_when_it_cannot` (`launcher_tests.rs`). Source: Max, 2026-11-24.
+`browser_after_a_hidden_page_goes_to_an_empty_page`, `open_a_file_shows_the_picked_file_and_says_so_when_it_cannot` and
+`files_opens_the_files_panel_and_a_remote_tab_has_the_row_too` (`launcher_tests.rs`),
+`files_opens_from_the_launcher_menu_and_lists_the_tabs_folder`, `open_a_file_shows_a_picked_script_as_text` and
+`a_picked_script_on_a_network_drive_is_refused_in_words` (`files_tests.rs`). Amended 2026-12-25 (Files). Source: Max,
+2026-11-24.
 
 1387. **Last panel brings back what the tab's closed panel showed: a page, a device or a file.** It is
 `PanelCtl::reopen` (what Ctrl+Shift+P brings back), behind a rule as the menu's last row, and shown only when
 `launcher::last_ok` holds: the panel is closed and showed a page other than `about:blank`, a device, or a file. A note
-or text handed over and the Changes view are not brought back; a mini-app or a mod's page is forgotten when its panel
-closes. Held by `last_panel_brings_back_a_page_a_device_or_a_file_and_nothing_else` (`launcher.rs`) and
+or text handed over, the Changes view and the Files view are not brought back; a mini-app or a mod's page is forgotten
+when its panel closes. Held by `last_panel_brings_back_a_page_a_device_or_a_file_and_nothing_else` (`launcher.rs`) and
 `last_panel_brings_back_what_the_tab_showed_last` (`launcher_tests.rs`). Source: Max, 2026-11-24.
 
 1388. **"Open in" hands what the panel shows to the system, through the openers links use.** A labelled button with an
@@ -6709,12 +6723,14 @@ external-link icon (no tooltip) in the header, the leftmost of the controls on t
 "Open in browser" of the bar's More menu instead (rule 1389). A web page (http or https only, `is_web_url`) says "Open in browser" and goes to
 `open_url`. A file on the click allowlist says "Open in <app>" when the default app's name is known, else "Open in
 default app", and goes to `open_term_path` with `OpenMode::Open` on a worker; a file not on it (rule 14) says "Show in
-Explorer" (Finder on a Mac) and is revealed, never run. No button for the device panel, the Changes view, a mini-app or
-diagram, a mod's page, text handed over, or an empty page (`launcher::open_in`). The app's name is read by
-`flare_win::openers::default_app_name` (`AssocQueryStringW`, a plain extension only) on a worker once per extension,
-never under `--e2e`, and cleaned (`clean_app_name`: no control characters, at most 32 characters, a bare `.exe` is no
-name); a Mac says "Open in default app". The header gives it only the room the title can spare (the title keeps 80 px): the full words, else "Open" or "Show", else no button. (In the bar it was a button
-that said "Open" below 440 px and gave way under 280 px until rule 1389 made it a menu row, 2026-11-28.) Held by `open_in_sends_a_page_to_the_browser_and_a_file_to_its_app`,
+Explorer" (Finder on a Mac) and is revealed, never run. No button for the device panel, the Changes view, the Files
+view, a mini-app or diagram, a mod's page, text handed over, or an empty page (`launcher::open_in`). The app's name is
+read by `flare_win::openers::default_app_name` (`AssocQueryStringW`, a plain extension only) on a worker once per
+extension, never under `--e2e`, and cleaned (`clean_app_name`: no control characters, at most 32 characters, a bare
+`.exe` is no name); a Mac says "Open in default app". The header gives it only the room the title can spare (the title
+keeps 80 px): the full words, else "Open" or "Show", else no button. (In the bar it was a button that said "Open" below
+440 px and gave way under 280 px until rule 1389 made it a menu row, 2026-11-28.) Held by
+`open_in_sends_a_page_to_the_browser_and_a_file_to_its_app`,
 `open_in_has_no_button_where_nothing_outside_flare_shows_it`, `the_button_names_the_app_when_known_and_shortens_when_narrow`,
 `an_app_name_is_cleaned_and_capped_and_a_bare_exe_is_no_name` (`launcher.rs`), `the_app_name_is_asked_only_for_a_plain_extension`
 and `a_text_file_has_a_default_app_with_a_name` (`flare-win` `openers.rs`), `open_in_hands_a_file_to_its_default_app` and
@@ -7979,6 +7995,8 @@ push drops the branch's news until GitHub answers again. Held by the tests in `p
 `news_uses_the_same_call_and_back_off` and `a_new_commit_or_a_push_drops_the_old_news` (`git_watch.rs`),
 `off_asks_github_nothing_new_and_tells_nothing`, `the_switch_works_with_the_git_marks_off` and
 `the_marks_do_not_show_for_this_switch_alone` (`auto_msg_tests.rs`).
+Amended 2026-12-25: the Git info switch is about the marks only. The Changes view reads git by its own rules (1900 and
+1975), also with Git info off.
 ## Accounts (2026-12-13)
 
 1533. **Accounts live in `accounts.json` in the profile, one default per AI.** (The default one can be removed too: rule 1600.) Each of Claude,
@@ -10725,7 +10743,8 @@ macOS, never an app-modal loop). It starts in the tab's folder; for a remote tab
 is never looked up here. The answer takes the step a drop ends in (`TermUi::send_files`): quoted for the shell that
 runs, never Enter, and copied to the host first on a remote tab (rules 135, 155, 304, 1213). It goes to the tab that
 asked even when another is in front, moves neither the front tab nor the keys then, and is let go when that tab is
-gone. The picked paths never reach the log.
+gone. The picked paths never reach the log. Put path in the prompt, in the row menu of the Files view, takes the same
+step (rule 1890).
 **A question refuses it.** A path typed at a question box can pick an answer. So at the click, and again when the
 picker answers, `attach_held` refuses while a question is up in the tab, or, with an agent there, while the screen
 shows a question box or Claude's own account or Remote Control screen (rule 1798), while Flare itself types there
@@ -10797,7 +10816,8 @@ Held by `only_the_list_key_s_grant_lists_the_sessions`, `the_lister_grant_comes_
 ## Screen readers and magnifiers on Windows (2026-12-25)
 
 1849. **Windows: the terminal in front is a UI Automation text area that has the focus while it has the keyboard.**
-Each window has one such element beside Slint's controls. AccessKit answers `WM_GETOBJECT`; Flare's patch
+Each window has one such element beside Slint's controls. It shows the tab's second shell while that has the keyboard,
+and is taken away when that shell is out of sight (rule 1899). AccessKit answers `WM_GETOBJECT`; Flare's patch
 (`third_party/accesskit_windows/FLARE-PATCH.md`) adds the element as the root's last child, gives it the focus while
 the terminal holds the keyboard, and gives it the hit test where no control is. Without an element every answer is
 upstream's, and the patched version must be the one Slint uses. The grid's Image has `accessible-role: none` (on macOS
@@ -11088,6 +11108,9 @@ remove}`, `appctl/trees_glue.rs`. Held by `each_reason_alone_refuses`, `anything
 `remove_releases_the_folder_and_then_runs_git_once_without_force` (`trees_work_tests.rs`),
 `yes_checks_again_and_git_removes_the_worktree_once`, `an_open_tab_an_agent_or_a_hidden_session_keeps_the_worktree` and
 `what_changed_after_the_question_is_seen` (`appctl/tests/trees_tests.rs`). Source: the owner, 2026-12-25.
+Amended 2026-12-25: a tab's second shell (rule 1891) counts as open there too, shown or hidden, by the folder it
+reported last, else the one it started in. One that could not start does not count. Native: `DrawerCtl::folders`. Held
+by `a_second_shell_keeps_the_worktree_it_is_in` (`appctl/tests/trees_tests.rs`).
 1877. **A new worktree tab is an ordinary new tab in a new folder.** "New worktree tab" is in a local tab's menu after
 "New tab here", and last in the folder menu, where its flyout lists the front local tab's folder, then the menu's pins
 and recents, never a starter or a machine; with none there is no row. The menus read nothing (rule 34); the sheet does,
@@ -11190,3 +11213,408 @@ moves so that the caret stays in view. Held by `the_words_come_in_their_order_wi
 `tab_walks_every_page_in_row_order` (`ui_tests/settings_tab.rs`) and
 `the_word_dialogs_fields_and_buttons_are_named_and_hold_the_keys` (`tests/settings_access.rs`). Source: the owner,
 2026-12-25.
+
+## Files in the side panel, and coloured text previews (2026-12-25)
+
+1883. **The Files view lists only what lies in the tab's own folder, and every cap says so.** No link and no junction is
+opened as a folder. A folder is read only where the file system places it under the root and, on a Mac, on the root's
+disk. `.git` is never listed or searched. A folder shows 5 000 names. A search looks at 200 000 entries for at most 10 s
+and shows 500 files. One closing line says that something is left out. A search looks at ignored folders last, and not
+at all while they are hidden. On a Mac a search from the home folder or above it leaves out Desktop, Documents,
+Downloads, Library, Pictures, Movies and Music, so no letter typed brings up a permission question. Native:
+`flare_surfaces::files`. Held by `a_link_or_junction_is_a_row_that_never_opens`, `a_level_outside_the_root_is_refused`,
+`a_folder_over_the_cap_says_more`, `the_search_stops_at_each_cap_and_says_which`,
+`ignored_folders_are_searched_last_and_not_at_all_when_hidden` (`flare-surfaces` `files.rs`) and
+`the_home_search_leaves_out_the_guarded_folders` (`files_ctl.rs`). Not held by a test: another disk on a Mac. Source:
+Files in the side panel, 2026-12-25.
+1884. **The Files view reads only while it is on show, never a network folder, and runs one git at a time.** One worker
+(`flare-files`) lives while the view is in front and open. It ends when the panel closes, the tab goes behind, a file is
+shown or the tab's folder changes. A network folder is refused by its name, then by the links on its way before one is
+followed, then by its real name (on a Mac also a mounted server), and is not asked for again until the view opens again.
+A remote tab starts no worker and says so in one line. A missing folder is looked for every 3 s, and its files show when
+it is back. Open folders are looked at every 3 s and only a changed one is read again. A search waits 120 ms for the
+next letter, and a newer one stops it. Git (`ls-files`, no lock, no fsmonitor) says what is ignored: at most one run of
+this view at a time in the app, and at least 10 s between two starts for the same tab and folder, also when a file is
+opened and closed in between (a run for another tab in between ends that wait). A run over 10 s changes nothing. A
+failed run, or no git, takes the dimming and the switch away. At most 200 000 ignored names are kept; the rest are plain
+rows. On a Mac a folder at or above the home runs no git. No message prints a path. Native: `files_ctl` (`root_of`,
+`wait_root`, `run_git`). Held by `no_worker_runs_while_the_view_is_closed_behind_or_showing_a_file`,
+`a_remote_tab_says_it_in_one_line_and_starts_no_worker`, `a_new_file_appears_while_the_view_is_open`,
+`a_folder_that_comes_back_is_read_without_a_click`, `a_folder_change_of_the_tab_starts_a_new_tree`,
+`a_newer_filter_drops_the_older_answer`, `ignored_files_are_dimmed_and_the_toggle_hides_them`,
+`without_git_nothing_is_dimmed_and_there_is_no_toggle`, `a_new_worker_starts_no_second_git_beside_the_first`,
+`a_git_run_that_takes_too_long_keeps_the_list_there_was` (`files_tests.rs`), `a_network_folder_is_never_read` (there and
+in `files_ctl.rs`), `a_link_to_a_server_is_found_in_any_part_of_the_way` (`files_ctl.rs`, macOS: the tab's own folder
+too), `a_files_message_prints_no_path` (`files_ctl.rs`) and `a_very_long_list_of_git_stops_at_the_cap` (`flare-surfaces`
+`files.rs`). Not held by a test: a real mapped drive, a real mounted server, no git at the home folder of a Mac. Source:
+Files in the side panel, 2026-12-25.
+1885. **A script is shown as text only where the person picked the file itself, and is never started.** The two ways are
+a row of the Files view and Open a file... in the launcher's menu. The show-only list (`SOURCE_EXTS`, `SOURCE_NAMES`) is
+never on the click list, and `PanelCtl::show` refuses such a file. A worker checks the file's own name and its real name
+first, and the read checks both again. A click on a row never hands a file to the system. A file the panel cannot show
+says "Flare cannot show this file." Before a row's file is shown or revealed, every part of its path, and of each link's
+target, is looked at one at a time. A link that names a server is refused before that server is asked. A way with more
+than 32 links is refused as well. A local disk that Windows mounts as a folder is no server. A file outside the tab's
+folder is not shown. Open in shows a script in its folder. A panel that shows one is not stored. An `.env` file is not
+shown. A script link in the terminal, Show in side panel and `view.file` are unchanged (rules 14, 187, 215). Native:
+`preview::classify_source`, `path_open::resolve_file_by`, `files_ctl::link_leaves_computer`, `files_ctl::clear_to_show`,
+`PanelCtl::show_source`. Held by `a_script_is_source_and_never_a_click_kind`, `env_files_are_not_source` (`preview.rs`),
+`resolve_file_by_checks_both_names` (`path_open.rs`), `no_source_only_type_is_on_the_click_allowlist` (`appctl.rs`),
+`show_source_shows_a_script_as_text_and_opens_nothing`, `a_plain_show_of_a_script_is_still_refused`,
+`a_script_that_became_something_else_is_not_read`, `a_script_on_show_is_not_written_to_panels_json`,
+`open_in_on_a_script_shows_it_in_its_folder` (`source_tests.rs`),
+`a_click_on_a_script_shows_its_text_and_opens_nothing_in_windows`,
+`a_click_on_a_program_says_it_cannot_be_shown_and_opens_nothing`, `a_link_out_of_the_folder_is_not_opened`,
+`open_a_file_shows_a_picked_script_as_text` (`files_tests.rs`), `a_plain_file_leaves_no_computer`,
+`a_disk_mounted_as_a_folder_is_no_server` and `a_link_to_a_server_is_found_in_any_part_of_the_way` (`files_ctl.rs`, the
+last on macOS only). Not held by a test: a real link to a server on Windows. Source: Files in the side panel,
+2026-12-25.
+1886. **A hidden or direction-changing character is drawn as `[U+XXXX]` in the text preview.** The mark is made before
+wrap, colour and selection, so a copy gives the mark. It holds for a file and for text an agent hands over. One
+variation selector and one joiner after a picture stay (emoji), and icon font characters stay. A control character is
+still U+FFFD. Names in the Files view are drawn the same way, and every action uses the real name. The compiled markdown
+page is not touched. Native: `preview::shape_line`. Held by
+`direction_marks_and_zero_width_characters_are_shown_as_marks`, `an_emoji_with_its_joiners_is_left_alone`,
+`an_icon_font_character_is_left_alone` (`preview.rs`) and `a_row_says_what_it_is_and_draws_a_hidden_character_as_a_mark`
+(`files_ctl.rs`). Source: Files in the side panel, 2026-12-25.
+1887. **Colours never change the text of a preview.** A line's runs join to the line and a wrapped row's pieces join to
+the row. A file over 1 MB or 20 000 lines, and a row with over 200 pieces, is plain. Every ink reads at least 4.5 to 1
+on the panel's solid ground in every preset. A piece is placed by the measured width of a column (`step-w`), never by
+`char-w`, which is rounded up. Only rows in view are built, and a wrap colours nothing again. In a plain text file the
+row elements stay in the order of the lines, so a screen reader reads them in order after a scroll; only a coloured file
+reuses them in another order. Native: `flare_surfaces::code`, `code_rows`, `chrome_apply::code_inks`, `TextView`. Held
+by `the_runs_of_a_line_join_to_the_line`, `every_language_survives_every_prefix_of_its_sample`,
+`every_sample_has_its_own_language_and_every_language_a_sample`, `a_big_file_is_plain` (`code.rs`),
+`a_wrapped_rows_runs_join_to_the_row`, `only_the_rows_asked_for_are_made`, `a_row_with_too_many_pieces_is_drawn_plain`
+(`code_rows.rs`), `every_code_ink_reads_four_and_a_half_to_one_on_every_preset`, `applying_a_theme_sets_the_code_inks`
+(`chrome_apply.rs`), `a_coloured_row_draws_its_inks_and_no_plain_text_under_them`,
+`a_piece_far_into_a_row_stands_where_the_plain_text_has_it`, `coloured_rows_stay_virtual` (`ui_tests/panel_wrap.rs`) and
+`a_script_is_coloured_with_and_without_wrap_and_a_text_file_is_not` (`source_tests.rs`). Not held by a test: the order
+of the row elements. Source: Files in the side panel, 2026-12-25.
+1888. **The Files view is a list for the keys and a screen reader, and only its rows in view are built.** A click or a
+right click names the row under the pointer; a line of plain words cannot be picked. The arrows, Page Up, Page Down,
+Home, End and Enter go to the list; Shift+F10 or the menu key opens the row's menu; Tab goes to the filter, and Down,
+Enter or Tab goes back. While the filter has the keys it counts as the panel's focus and as a text field, so nothing
+typed there reaches the shell. Escape clears the filter first, then does what it does in every panel. The selection is a
+place, never a row number, so a folder that is read again keeps it. What git ignores and what Flare does not open is
+dimmer. The switch for ignored files shows only when git named something. Rows, bar and buttons sit on whole device
+pixels, and the view has no animation and no timer. For a screen reader each row says its name, whether it is picked and
+whether a folder is open, and has a default action. Native: `ui/files.slint`, `files_ctl::KIND_FILES`. Held by
+`ten_thousand_rows_build_only_the_ones_in_view`, `a_row_click_and_a_right_click_say_which_row`,
+`the_keys_reach_the_view_and_the_filter_keeps_its_letters`, `typing_in_the_filter_counts_as_panel_focus`,
+`a_dim_row_is_dimmer_than_a_plain_one`, `the_switch_shows_only_with_something_to_hide_and_gives_its_room_back`,
+`the_rows_and_the_bar_sit_on_whole_device_pixels`, `the_files_view_has_no_animation_and_no_timer` (`ui_tests/files.rs`),
+`the_selection_stays_on_its_file_when_a_level_is_read_again` (`flare-surfaces` `files.rs`),
+`tab_goes_to_the_filter_and_shift_f10_opens_the_rows_menu` (`files_tests.rs`),
+`the_window_draws_the_files_view_for_the_controllers_number` (`files_ctl.rs`),
+`the_files_views_glyphs_and_its_way_back_draw_at_full_size_at_every_scale` (`ui_tests/icons_misc.rs`) and
+`files_rows_and_the_filter_are_named` (`tests/chrome_access.rs`, reads the source). Not held by a test: the menu key.
+Source: Files in the side panel, 2026-12-25.
+1889. **Back from a file finds the list as it was left.** The Files button at the left of the header, and Backspace
+while the panel has the keys, work only while the panel shows the very file opened from the list. The open folders, the
+filter, the picked row and the scroll come back, and the list has the keys. The button takes its room from the title and
+never covers it. A file shown another way has no way back. This state is in memory only and goes with the tab or its
+folder. The panel is stored as kind `files` with the target `files`; it is no conversation, so it starts no transcript
+tracker. After a restart it comes back with a fresh list. Held by `back_returns_to_the_same_folders_row_and_scroll`,
+`backspace_goes_back_to_the_tree`, `a_file_shown_another_way_has_no_back_button`,
+`the_files_panel_comes_back_after_a_restart` (`files_tests.rs`), `the_back_button_takes_its_room_from_the_title`
+(`ui_tests/files.rs`) and `the_files_panel_has_its_own_name_as_target_and_comes_back` (`panel_ctl.rs`). Source: Files in
+the side panel, 2026-12-25.
+1890. **The row menu of Files copies, points at, or types a path, and never opens a file.** The rows are Copy path, Show
+in Explorer (Finder on a Mac) and, in a group of its own, Put path in the prompt. The last one takes the step of Attach
+(rule 1846): quoted for the shell, no Enter, held while a question is up. A pick acts only while that tab is in front.
+While the menu is open, plain keys never reach the shell. Escape, Copy path and Show in Explorer give the list its keys
+back; Put path in the prompt gives them to the terminal. Native: `appctl/files_glue.rs`, `menus_ui::files_menu_rows`.
+Held by `copy_path_copies_the_real_path`, `show_in_explorer_reveals_and_never_opens`,
+`put_path_in_the_prompt_quotes_and_sends_no_enter`, `put_path_is_held_while_a_question_is_up`,
+`a_row_menu_of_a_tab_that_went_behind_does_nothing` and `tab_goes_to_the_filter_and_shift_f10_opens_the_rows_menu`
+(`files_tests.rs`). Source: Files in the side panel, 2026-12-25.
+
+## The second shell under the terminal (2026-12-25)
+
+1891. **A tab's second shell is a plain shell that cannot pass for the tab.** It is not a tab: it has a session manager,
+handles, an input controller and a grid of its own, and it is never in the tab host, the hub, the session lists or
+`tabs.json`. It gets no `FLARE_TAB_ID`, token, pipe or MCP path, own or inherited. Flare adds no plugin folder and no
+account variable, and takes an inherited copy of its plugin out when it knows its own plugin folder, as for a tab; the
+person's own `CLAUDE_CONFIG_DIR` stays. Of what it reports, only its folder, a failed start, its exit, its output and an
+allowed copy (rule 1895) are read; a title, a bell or an agent's report changes nothing on the tab. An agent started in
+it by hand gets no mark, usage or notice. Native: `shell_drawer.rs` (`drawer_options`, `plain_plugin_env`),
+`appctl/drawer_glue.rs`, `SessionOptions::hide_tab_id`. Held by
+`the_second_shell_gets_nothing_that_names_or_speaks_for_the_tab`, `the_tab_id_is_left_out_only_when_asked`,
+`nothing_it_reports_reaches_the_tab` and `its_code_names_nothing_that_types_or_reports_for_the_agent`. Source: owner,
+2026-12-25.
+1892. **The second shell lives with its tab and is closed after a restart.** Ctrl+Shift+J (Cmd+Shift+J on a Mac) or the
+terminal's menu opens it under the tab's terminal, in the tab's folder, with the default shell and the keyboard. The key
+again hides it, and it runs on. Each tab has its own. It opens only on a local tab whose own shell runs; on a remote
+tab, in Settings or with no tab the key is taken and does nothing. Its exit closes only the drawer. A failed start stays
+readable until it is hidden, and the next open starts a new shell. Closing the tab, or the exit of the tab's own shell,
+ends it; what runs in it never makes the tab ask (rule 48). A new shell in the tab after an account switch leaves it
+alone. The quit ends it inside the one 3 s wait (rule 28). Only its height is saved. Held by
+`appctl/tests/drawer_tests.rs`, above all `a_second_shell_from_its_first_open_to_a_restart`,
+`a_second_press_hides_it_and_a_third_shows_the_same_shell`, `a_remote_tab_a_hidden_session_and_no_tab_have_none`,
+`closing_a_plain_tab_ends_both_unasked_whatever_runs_in_the_second`, `an_agent_tab_asks_as_before_and_then_ends_both`,
+`a_new_shell_in_the_tab_leaves_the_second_alone` and `nothing_of_it_is_saved_and_a_restore_opens_none`. Source: owner,
+2026-12-25.
+1893. **One of the tab's two terminals has the keyboard, and what is typed never falls back to the other.** Keys, a
+paste, an input method's text, the solid caret and the accessibility element ask one test (`shell_drawer::typing_in`,
+`window::typing_now`). A press in a terminal gives it the keyboard, and each tab keeps its choice. When the chosen
+terminal is gone, the text goes nowhere (`shell_drawer::typing_target`). A second shell that has the keyboard on a page
+too low to show its grid is not typed in, and neither is the tab: keys, a paste and a Paste picked in its menu go
+nowhere until the page has room again, the drawer is hidden or the tab's own terminal is pressed. A paste answered after
+the keyboard moved, or after the page got too low, lands in the terminal that asked. The second shell's keys are a plain
+shell's: no agent newline, word-delete or picture key and no agent guard, whatever runs in the tab's own terminal. Held
+by `a_typed_key_never_falls_through_to_the_other_terminal`,
+`typed_keys_an_input_methods_text_and_a_paste_reach_only_the_terminal_with_the_keys`,
+`with_no_second_shell_to_take_them_the_drawers_keys_go_nowhere`,
+`a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab`,
+`a_second_shell_out_of_sight_keeps_the_keys_and_gets_none` (`shell_drawer.rs`),
+`a_paste_answered_after_the_keys_moved_lands_where_it_was_asked_for`,
+`the_agents_own_keys_are_never_sent_to_the_second_shell`, `the_agent_guard_acts_only_in_the_tabs_own_terminal`,
+`a_click_gives_the_keys_to_the_terminal_it_lands_in` and `another_tab_and_back_keeps_which_terminal_had_the_keys`.
+Source: owner, 2026-12-25.
+1894. **What Flare types always goes to the tab's own terminal.** Dictation, quick items, text for the agent, Attach,
+session input and typing from another machine never reach the second shell, also while it has the keyboard. Text for the
+agent, Attach and dictated words that reach the running shell of the tab in front also give the tab's own terminal the
+keyboard, so the next Enter is the agent's. Words that were held and are delivered later do so too. The Enter that
+dictation sends on its own after its words moves nothing, and neither do words for a tab behind. Quick items, session
+input and typing from another machine leave the keyboard where it is. Native: `AppCtl::dictated_into`. Held by
+`what_types_for_the_agent_writes_to_the_tabs_own_shell_whatever_has_the_keys` (quick items, session input and remote
+typing through the handle they share, not each one end to end),
+`dictated_words_take_the_keyboard_to_the_terminal_they_went_to` and
+`its_code_names_nothing_that_types_or_reports_for_the_agent`. Source: owner, 2026-12-25.
+1895. **The pointer picks the terminal; find and the menu belong to one of the two.** The wheel scrolls the terminal
+under the pointer, whichever has the keyboard. A file dropped on the second shell is typed there, one dropped on the
+tab's terminal or on the plugin's bar under the drawer goes to the tab's own, and that terminal takes the keyboard.
+There is one find bar: it stands over the terminal it searches, opening it in one closes it in the other, and it counts
+again 200 ms after the last output or new size of its own terminal, never held off by the other's. A program in the
+second shell may copy (OSC 52) only while its drawer is open in the tab in front and has the keyboard. Its menu has the
+plain rows and Hide second shell: no Attach, agent or Command help row. A link in it opens in the same tab's panel. Held
+by `the_wheel_scrolls_the_terminal_under_the_pointer`,
+`a_dropped_file_goes_to_the_terminal_under_the_pointer_and_gives_it_the_keys`,
+`one_find_bar_stands_over_the_terminal_it_searches`, `a_find_over_the_second_shell_counts_while_the_agent_prints`,
+`a_find_over_the_tabs_terminal_counts_while_the_second_shell_prints`,
+`a_program_in_it_copies_only_while_it_has_the_keys_in_front`,
+`its_menu_has_the_plain_rows_and_the_tabs_menu_ends_with_the_row_that_opens_it` and
+`a_file_link_in_it_opens_in_this_tabs_panel`. Source: owner, 2026-12-25.
+1896. **The drawer has one height for every tab, and a low page never changes it.** It lies between the terminal and the
+plugin's bar, as wide as the terminal; closed it takes no pixel. The height is `flare.window.drawerHeight`: 240 px at
+first, at least 96. The terminal above keeps 160 px, and on a page too low for both the drawer gives way first. That
+clamp is only drawn: the saved height changes when the edge is dragged and let go, not at a press that never moved. Both
+grids keep their size during the drag and are fitted once at the release (rule 24). The left button going up anywhere or
+a cancelled grab ends the drag (rule 219); hiding the drawer or another tab in front ends it and keeps nothing. Native:
+`shell_drawer::clamp_height` and `drawer-fit` in `ui/app.slint`, the same sum twice. Held by `ui_tests/drawer.rs`
+(`a_lower_page_shrinks_it_by_the_same_maths_and_gives_the_height_back`,
+`the_edge_follows_the_pointer_inside_its_limits_and_both_grids_wait_for_the_release`,
+`a_press_that_never_moved_keeps_the_height_a_low_page_hides`, `every_lost_release_lets_go_of_the_edge`),
+`another_tab_coming_to_the_front_lets_go_of_the_edge_and_keeps_nothing` and
+`the_height_is_there_after_a_restart_and_the_drawer_is_closed`. Source: owner, 2026-12-25.
+1897. **The second shell's grid wears the tab grid's look, and at most one caret is solid.** `drawer_paint.rs` makes a
+second grid host for the first drawer shown and drops it when no tab has a second shell. Before each frame
+`GridHost::wear` copies the palette, face, zoom, caret setting, focus, painter and GPU device from the tab's grid; do
+not send a look change to it a second way. It is painted on every path the tab's grid is, and lets go of a lost GPU
+device with it (rule 1824). Hidden, or on a page too low to show it, it paints nothing and runs no timer. The terminal
+with the keyboard has the solid caret and the other an outline; both are outlines while a menu or a field has the
+keyboard, and while the second shell has it out of sight (rule 1893). A 2 px accent line on the drawer's top edge says
+the same, and its room is always kept. Held by `the_second_shells_text_is_drawn_in_the_drawer_and_only_there`,
+`it_takes_over_the_tab_grids_look_face_size_and_caret`, `one_caret_is_solid_and_it_is_the_one_with_the_keyboard`,
+`a_drawer_out_of_sight_paints_nothing_and_ticks_nothing`, `a_lost_gpu_is_let_go_of_and_the_new_one_taken`
+(`drawer_paint.rs`; the last needs a GPU adapter), `every_frame_path_paints_the_second_shells_drawer` (`window.rs`) and
+`the_accent_line_is_there_only_with_the_keys_and_moves_nothing` (`ui_tests/drawer.rs`). Source: owner, 2026-12-25.
+1898. **An open second shell takes its room from its own tab only.** After a zoom, a font change or a window resize
+every tab or spare shell that is sized or started then gets the columns and rows of the whole page; only the tab in
+front gets the size above its drawer, also when it takes its size back from a remote viewer (rule 282). Code that sizes
+one tab asks `TabHost::size_here`, not `dims`. A second shell is born at the size it is shown at, follows the zoom (rule
+1154), and is never squeezed while hidden. Known gap: a font change that leaves the front grid's columns and rows the
+same reports no change, so the other tabs can be a row off until they come to the front. Held by
+`an_open_drawer_makes_only_its_own_tab_lower`, `it_is_born_at_the_size_it_is_shown_at_on_every_scale`,
+`a_zoom_fits_the_second_shell_too_and_a_refresh_leaves_it` and `a_hidden_second_shell_is_never_squeezed`. Source: review
+of the second shell, 2026-12-25.
+1899. **A tab's two terminals share one accessibility element: the one with the keyboard.** Its text, caret and place
+are the tab's own terminal's or the second shell's. `window::place_caret` tells the input method, the system caret and
+accessibility together, for that terminal only, and output in the other never takes the element. Closing the drawer
+gives it back. While the second shell has the keyboard out of sight there is no element (rule 1893). Held by
+`a_screen_reader_is_given_the_terminal_with_the_keyboard` and
+`the_input_method_and_a_scrollbar_go_to_the_second_shell_with_the_keys` (`drawer_paint.rs`; the first on Windows) and
+`the_second_shell_is_any_shown_terminal_but_the_tabs_own` (`uia_glue.rs`). Not held by a test: the Mac's element (rule
+1187), told in the same function. Source: owner, 2026-12-25.
+
+## The Changes view: git, long lines and notes (2026-12-25)
+
+1900. **The Changes view's git reader never writes the index, fetches nothing, and runs no program that the repo's own
+config names.** Every call has `core.fsmonitor=false`, `core.hooksPath=/dev/null`, `core.bigFileThreshold=2m`,
+`diff.autoRefreshIndex=false`, `--no-optional-locks`, `--literal-pathspecs` and `--work-tree=.`. Every diff also has
+`--no-ext-diff`, `--no-textconv`, `--no-renames`, `--submodule=short` and `--ignore-submodules=dirty`. A path comes
+after `--`, and only a whole commit id is given as a revision. `diff.autoRefreshIndex=false` is needed: without it `git
+diff` writes the index even with `--no-optional-locks`, takes the lock an agent's `git add` needs, and runs a
+`post-index-change` hook of the config (`hook.<name>.command`), which `core.hooksPath` does not stop. Before the list,
+and again before a picked file's diff, one call reads the names of the config keys `filter.*`, `hook.*` and
+`lfs.extension.*` with their scope. In the later calls each filter of scope local or worktree is made empty (`clean`,
+`smudge`, `process`, `required=false`) and each such hook gets `hook.<name>.enabled=false`. The read is refused with
+"This repository has a filter that Flare cannot switch off." for a local or worktree name with `=`, a control or a byte
+that is not UTF-8, for more than 64 filters or 64 hooks, for any local or worktree `lfs.extension.*` key (the person's
+own git-lfs filter would run it), and for a config answer that was cut. Only git's silent exit code 1 means that no such
+key is there; after any other failure of this read no other git runs, and the view says "Git could not read this
+folder." or that git took too long. Global and system filters, git-lfs too, stay and can run. `GIT_ALLOW_PROTOCOL=none`
+and `GIT_NO_LAZY_FETCH=1` stop a fetch, an empty `GIT_ASKPASS` and `GIT_TERMINAL_PROMPT=0` stop a question for a
+password, and the variables that name another repo, an external diff or more config (`GIT_DIR`, `GIT_WORK_TREE`,
+`GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_EXTERNAL_DIFF`, `GIT_CONFIG_PARAMETERS`) are taken away
+(`review_env` and `ProcRunner::command`). A diff that may not write the index also names files with only a new time, so
+these are dropped: on Not committed an `M` file that `git status` does not name; on This branch such a file when it also
+has no counts, or when it is binary and `git diff --cached` does not name it. A cut answer drops nothing. The view never
+stages, reverts or commits. Held by `every_call_has_the_safety_options_and_a_path_is_never_an_option`,
+`a_filter_that_cannot_be_switched_off_is_refused`, `a_config_read_that_fails_without_a_word_stops_the_read`,
+`a_file_with_only_a_new_time_is_not_listed`, `this_branch_compares_with_the_merge_base_and_never_fetches`
+(`git_review_tests.rs`), `a_review_read_cannot_fetch_and_takes_no_repo_from_the_environment`,
+`no_run_is_sent_to_another_repository_or_to_the_network`, `only_a_silent_exit_1_says_that_there_is_nothing`
+(`git_watch.rs`) and, run by hand with a real git, `a_hostile_repo_runs_nothing`. Source: Changes view, 2026-12-25.
+1973. **A git read for the Changes view has limits and never runs on the UI thread.** 10 s a git call; 20 s for the list
+and the picked file together; 4 MB of list output, 2 MB of one file's diff, 2000 files, 5000 rows and 400 characters a
+line. Flare reads new files itself: plain files only (never through a link), at most 2 MB each and 16 MB a list, and
+only paths that stay under the repo's top. A new file whose content is only in the cloud (OneDrive, iCloud) is named and
+never opened, because that would download it. A binary or larger file, a link, a folder with its own repo and a name
+that is not UTF-8 are named and not drawn. A network path is not read (`local_folder`, and on a Mac rule 1915). What was
+cut is said: "first 2000 of 2500 files". Held by `a_file_with_no_time_left_says_so_and_starts_no_git`,
+`a_read_that_is_out_of_time_starts_no_git`, `a_new_file_that_is_no_small_text_is_only_named`,
+`a_file_that_is_only_in_the_cloud_is_never_opened`, `a_name_that_is_not_utf8_is_named_and_never_read`,
+`a_long_list_keeps_its_first_files_and_says_how_many_there_are`, `a_cut_diff_drops_the_half_line_and_says_so`,
+`rows_and_characters_have_a_cap` (`git_review_tests.rs`),
+`the_header_says_how_many_files_there_are_and_how_many_are_listed` (`convo_ctl.rs`) and
+`a_limited_run_stops_at_its_limit_and_a_plain_one_does_not` (`git_watch.rs`). Not held by a test: a real cloud file.
+Source: Changes view, 2026-12-25.
+1974. **Text from a file or a file name in the Changes view hides nothing.** `git_review::shown_text` makes a tab four
+spaces, a control its control picture, and a character that prints nothing, turns the direction of the text or breaks a
+line (C1, U+2028 and U+2029 too) a mark like `<U+202E>`. Then it cuts to 400 characters, never through a mark. All three
+sources, the spoken labels and the quotes of notes use it. A CR at the end of the lines of a git diff is dropped only
+when every line has one. Held by `hidden_characters_show_as_marks`, `a_cr_is_dropped_only_when_every_line_has_one`
+(`git_review_tests.rs`), `hidden_characters_are_marks_in_every_row_of_both_sources` (`convo_ctl.rs`) and
+`hidden_characters_are_marks_in_the_list_the_bar_and_the_lines` (`review_flows.rs`). Source: Changes view, 2026-12-25.
+1975. **The Changes view reads git only when it shows, when a turn ends, when a file is picked, or when its source is
+pressed again.** A read starts when "Not committed" or "This branch" begins to show in front (the panel opens, the tab
+comes to front, the source is picked), when the source on show is pressed again, and when a turn ends in the tab in
+front. There is no timer and no watch. A closed panel and a tab behind read nothing. Closing the panel lets go of what
+git said; the picked source stays until the tab closes, in memory only, but "Show files Claude changed" (rule 1976) goes
+back to This session. Each read is a thread of its own, one at a time per tab: what is asked meanwhile becomes one more
+read. An answer for a source since left or a panel since closed is dropped. A picked file is read alone, against the
+list's own commit; one that is no longer changed goes back to the list. The rows on show stay while a new read runs.
+Only a person picks a source, only on a local tab, and never through the control channel (rule 188); `convo.state`
+answers from the transcript only. Under `--e2e` no git runs. Held by
+`picking_a_source_reads_it_once_off_the_ui_thread_and_a_press_reads_again`,
+`a_closed_panel_and_a_tab_behind_read_nothing_until_they_show`,
+`a_turn_that_ends_in_front_reads_again_and_a_file_that_is_gone_goes_back_to_the_list`,
+`what_is_asked_during_a_read_is_one_more_read_and_a_source_since_left_never_shows`,
+`a_new_claude_session_does_not_change_the_source` (`review_flows.rs`) and
+`a_git_answer_for_a_source_since_left_or_a_closed_panel_is_dropped` (`convo_ctl.rs`). Source: Changes view, 2026-12-25.
+1976. **The terminal menu's Changes row says what it shows.** A tab that runs Claude has "Show files Claude changed"
+("Hide ..." while open), which shows This session. Every other local tab, a plain shell included, has "Show changes in
+this folder" ("Hide ..." while open), which starts at Not committed, or keeps This branch when that was picked. A remote
+tab without Claude has neither: its files are on the other machine. The row is a group of its own below Command help.
+The second shell's row can come after it, so a test finds a row by its words, never by its place. Held by
+`the_terminal_menu_names_claude_on_a_claude_tab_and_the_folder_on_any_other` (`convo_flows.rs`) and
+`a_remote_tab_has_no_source_switch_and_no_row_and_reads_nothing` (`review_flows.rs`). Source: Changes view, 2026-12-25.
+1977. **A path in the Changes view is an id, and its label is what a person sees or hears.** `ConvoFileRow.path` and
+`panel-convo-selected` hold the raw path and are never drawn or spoken; `name`, `dir`, `label` and
+`panel-convo-selected-label` went through `shown_text` (rule 1974). A git path opens only when it is in the list and
+stays under the repo's top (`GitList::real_path`), and then through the checks of rules 13 and 14. Held by
+`only_a_listed_path_inside_the_repo_has_a_file_on_disk` (`git_review_tests.rs`),
+`the_path_of_a_git_diff_opens_the_repos_file_and_a_program_shows_nothing` (`review_flows.rs`) and the hidden character
+tests of rule 1974. Source: Changes view, 2026-12-25.
+1978. **A diff wraps by the one setting, and a new width makes its rows again once.** "Wrap long lines in previews" and
+the header's wrap button work for a text file and for a diff, in all three sources. Unlike a text file (rule 217), a
+diff does not wrap live: its rows keep their columns while the width moves. They are made again 120 ms after the last
+step (timer `panel.diff-wrap`), never while the splitter is held or the sidebar slides. The line at the top of the view
+stays there. A row that goes on has the tint and `line` of its line, `cont` set, no number and no sign. A header is
+never cut; a note of Flare's is, or its end could not be read. Text is cleaned (rule 1974) before it is cut. Where the
+wrap button does not fit beside the source switch, it hides. Held by
+`a_long_line_becomes_rows_with_one_number_and_a_header_is_never_cut` (`convo_ctl.rs`),
+`a_long_line_of_a_diff_wraps_and_the_button_flips_the_one_setting`,
+`a_splitter_drag_makes_the_rows_of_a_diff_again_once_after_the_release`,
+`a_window_edge_that_moves_makes_the_rows_of_a_diff_again_once_when_it_holds_still`,
+`the_sidebars_slide_makes_the_rows_of_a_diff_again_once`, `a_new_wrap_keeps_the_readers_line_at_the_top`
+(`review_flows.rs`), `a_wrapped_diff_fits_the_view_builds_only_what_is_seen_and_has_no_side_scroll` and
+`the_wrap_button_is_there_for_a_diff_and_never_over_the_switch` (`ui_tests/convo.rs`). Source: Changes view, 2026-12-25.
+1979. **Notes on the changes are typed at an empty prompt and never submitted.** A sibling of rule 234. Only a person's
+gesture in the Changes panel adds, removes or sends a note, for the local tab in front: no control channel, MCP, plugin
+or remote way in (rule 188), and `convo.state` does not show them. "Send to agent" goes through `ask_refusal` and
+`deliver_ask` (`paste_unsent`: one bracketed paste, or one line with no CR when the program did not ask for it). It is
+refused, with the notes kept and the words over the terminal, when there is no agent, a question is up, or the prompt is
+not proven empty. `prompt_refusal` reads the box with that agent's own reader: a draft, rows out of sight and a mode
+mark (`!`, `#`, `&`) are "Empty the agent's prompt first"; a box that cannot be read, an agent without a reader, a
+dialog of Claude's and a tab Flare types in are "Flare cannot read this agent's prompt now". Held by
+`notes_arrive_as_one_paste_with_nothing_after_it_and_then_they_are_gone`,
+`without_bracketed_paste_the_notes_are_one_line_and_no_enter_is_written`,
+`a_prompt_that_is_not_empty_or_cannot_be_read_gets_nothing_and_the_notes_stay`,
+`a_question_or_no_agent_gets_nothing_and_the_notes_stay`, `only_an_empty_prompt_that_can_be_read_takes_notes`,
+`a_remote_tab_takes_no_notes` and `no_control_method_and_no_plugin_reaches_the_notes` (`appctl/tests/review_tests.rs`).
+Source: Changes view, 2026-12-25.
+1980. **A note's quote cannot pass for the frame.** The text starts with "Review notes on the changes:", so it is never
+a `/`, `!` or `#` command. Each note then has `1. <path>, lines 4 to 9:`, its quoted lines and `Note: <text>`. Path and
+quote go through `shown_text` and `ask_agent::one_line`, the note through `one_line`, and `note_from` is the only way to
+make one. A quoted line starts with `> ` and its sign (`+`, `-` or a space; a blank unchanged line is only `>`), so no
+line of a file can look like the frame, a next note or `> [cut]`. The rows are lines of one hunk and have the new
+numbers; lines that were all removed say "removed lines" with the old numbers, and notes on This session say "of the
+edit". Caps: 20 notes a tab, 20 lines and 1200 bytes a quote (then `> [cut]`), 500 characters a note, 300 a path (a
+longer one ends in an ellipsis), 8000 bytes in all. A note that is too long or does not fit is refused when it is added,
+so nothing is cut silently at send. Notes live in memory per tab until they are sent, removed or the tab closes; a
+closed panel, a new session and another source keep them. Held by the tests in `review_notes.rs`,
+`a_note_that_is_refused_says_why_and_is_not_kept` and `notes_outlive_the_panel_and_the_session_and_go_with_their_tab`
+(`review_tests.rs`). Source: Changes view, 2026-12-25.
+1981. **A selection in a diff is lines of one hunk, held in Rust, and only on a local tab.** The window tells
+`ConvoDiffRow.line` (never a model row) of a left press, of Shift and of a drag. `ConvoCtl` keeps where the selection
+began and where it ends, and `review_notes::reach` stops it at a header or at a note of Flare's. A drag selects and
+never pans; the wheel scrolls. A drag past the edge stops at the last line in view. A step of a drag writes only the
+range and its label, never a refresh. A press on a header or under the last line drops the selection, and so do another
+file, a way back to the list, a git source that is left and a closed panel. When new rows arrive the selection stays
+only if its rows are the same (`keep_selection`). The label comes from the same function as the note's own place, so
+both say the same lines. Held by `a_click_a_drag_and_a_shift_click_select_lines_of_one_part`,
+`new_rows_keep_the_lines_that_are_the_same_and_always_the_draft` (`review_flows.rs`),
+`a_selection_goes_with_its_rows_and_the_draft_stays`, `a_selection_in_the_sessions_diff_goes_with_its_rows_too`
+(`convo_ctl.rs`), `a_selection_stops_at_a_header_and_at_a_note_of_flares`,
+`the_words_of_a_selection_are_the_ones_its_note_gets` (`review_notes.rs`) and
+`a_drag_over_a_diff_names_its_lines_and_never_scrolls_it` (`ui_tests/convo.rs`). Source: Changes view, 2026-12-25.
+1982. **The note field owns its keys, and no draft is lost.** While the field has the keys, `find-input-focused` and
+`panel-has-focus` are both true, so nothing typed there reaches the shell or the agent guard. The two note strips are
+always in the tree and only hidden (never behind an `if`): the panel takes the keys when the strip hides, and the
+terminal takes them on a tab switch or when the panel closes. The draft is kept per tab in memory. It stays when the
+selection goes, the rows change, the panel closes or the note is refused, and it goes when the note is added or the tab
+closes. A full field (500 characters) takes no more, and a longer paste is cut. The field is written from Rust only when
+its text is different, so its caret and undo stay. A remote tab has no strips. Held by
+`a_note_is_typed_added_and_removed_and_the_shell_gets_nothing`, `each_tab_shows_its_own_lines_draft_and_notes`
+(`review_flows.rs`), `a_field_that_goes_with_the_keys_leaves_them_to_the_panel`,
+`the_note_strips_fit_the_panel_and_their_buttons_call_once` (`ui_tests/convo.rs`) and
+`a_full_note_field_takes_no_more_and_a_long_paste_is_cut` (`convo_ctl.rs`). Source: Changes view, 2026-12-25.
+1983. **The Changes panel works with the keys alone.** In the list, Up, Down, PageUp, PageDown, Home and End move a
+marked row that stays in view. With no mark, Up or Down marks the first whole row in view. Enter or Space opens the
+marked row. Left and Right pick the source beside the one on show and do nothing at the ends, because a pick of the
+source on show reads git again. The mark is drawn only while the panel has the keys. It follows its file when the list
+changes, and it goes with a mouse press, with another list and when its file is gone. In a diff the arrows scroll until
+lines are selected. Space selects the first line that starts in view. Up and Down then go to the next line, also over a
+header; with Shift they extend the selection and stop at the hunk's end. The line comes into view with all its wrapped
+rows. Enter goes to the note field; Enter there adds the note. Backspace in a diff goes back to the files. Escape goes
+back one step at a time: from the field to the diff, then the lines go, then the terminal has the keys. Ctrl+Enter
+(Cmd+Enter on a Mac, rule 1006) sends the notes from the list, the diff and the field. In the field it adds the written
+note first; if that note is refused, nothing is sent. Delete takes the newest note away, in the list and in a diff, and
+a held key takes no more than one; in the note field it edits the text. On a Mac it is the forward delete key
+(Fn+Delete), because Backspace goes back. These are no app chords and work only while the panel has the keys. On a
+remote tab Space and Enter in a diff, Delete and Ctrl+Enter do nothing. Held by
+`the_keys_mark_a_file_keep_it_in_view_and_open_it`, `left_and_right_pick_the_source_beside_and_never_the_one_on_show`,
+`the_keys_of_a_diff_scroll_until_a_line_is_selected_and_then_move_it`,
+`delete_takes_the_newest_note_away_and_never_while_the_field_has_the_keys` (`ui_tests/convo.rs`),
+`a_note_is_written_added_and_sent_with_the_keys_alone`, `the_line_the_keys_are_on_stays_in_view_with_all_its_rows`,
+`the_mark_stays_on_its_file_and_the_keys_pick_the_source` (`review_flows.rs`) and
+`the_keys_step_over_a_header_and_shift_stays_in_the_hunk` (`convo_ctl.rs`). Not held by a test: the held Delete key.
+Source: Changes view, 2026-12-25.
+1984. **A screen reader hears each row of the Changes panel once.** The files, the lines of a diff and the notes are
+lists with a name ("Changed files", "Changes in <path>", "Notes"). Each row is a list item with one label ("a.rs, src,
+12 added, 3 removed, staged"; in This session "a.rs, src, 2 edits, 1 failed"; "line 12, added, text"). The folder is
+said, so two files with one name do not sound the same. File rows and diff lines also have a selected state and a
+default action. The texts drawn inside a row have `accessible-role: none`, or they are said a second time. A wrapped
+line is one item with the whole line in `ConvoDiffRow.label`; a row that goes on (`cont`) has no item and no label.
+`accessible-role` must be a constant in Slint, so the item is a child behind an `if`. The scope that has the keys is no
+row, so a polite live region says the marked file or the line the selection ends on, only while the panel has the keys.
+The source switch is `ViewSwitch`, shared with the views of a markdown file: each part is a button that says whether it
+is the one on show. Labels are made of cleaned text (rule 1974). Held by
+`a_file_is_one_row_of_a_list_with_its_words_and_its_mark`,
+`a_line_of_a_diff_is_one_row_however_it_wraps_and_a_note_is_one_too`, `a_source_says_whether_it_is_the_one_on_show`
+(`ui_tests/convo.rs`, `mod spoken`, which reads the tree Slint gives the system),
+`a_line_is_said_once_and_whole_however_it_wraps` and `file_rows_say_how_many_edits_and_how_many_failed`
+(`convo_ctl.rs`). Not held by a test: a real screen reader. Source: Changes view, 2026-12-25.
