@@ -59,8 +59,8 @@ pub struct TabFacts {
     pub shell: Option<String>,
     /// The tab's last Claude session id, when known.
     pub session: Option<String>,
-    /// The session "Fork session" copies: the one Claude is in now, never one it left. Filled only when the tab's menu
-    /// opens or its row is picked.
+    /// The session "Fork session" copies: the last session its hooks or its resume named; after /clear or /resume that is
+    /// the old one until the next prompt. Filled only when the tab's menu opens or its row is picked.
     pub fork: Option<String>,
     /// How many prompt reports the shell has made.
     pub prompts: u64,

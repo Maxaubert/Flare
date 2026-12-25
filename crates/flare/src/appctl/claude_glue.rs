@@ -184,9 +184,10 @@ impl AppCtl {
             .collect()
     }
 
-    /// [`AppCtl::claude_facts`] with the session "Fork session" copies: the one the tab's Claude is in NOW, as its hooks or
-    /// its resume named it (never the one before it). None on a removed account whose folder is gone (rule 1602): the new
-    /// tab would run under another account, which cannot read that conversation.
+    /// [`AppCtl::claude_facts`] with the session "Fork session" copies: the last session its hooks or its resume named;
+    /// after /clear or /resume that is the old one until the next prompt. Never the session of a Claude that left the
+    /// tab. None on a removed account whose folder is gone (rule 1602): the new tab would run under another account,
+    /// which cannot read that conversation.
     fn fork_facts(&self, tab: &str) -> TabFacts {
         let gone = || {
             self.accounts
@@ -206,6 +207,7 @@ impl AppCtl {
 
     /// "Fork session": a new tab in front, in the folder the session started in (where Claude keeps its conversation),
     /// in the first tab's own kind of shell and under its own accounts, whose Claude starts as a copy of the session.
+    /// An account that was removed gives way to the account in use, as in a restored tab (rule 1609).
     /// Nothing is typed in the first tab. Read again now: Claude may have left, or changed its session, since the menu
     /// opened.
     fn fork_tab(&mut self, tab: &str) {
