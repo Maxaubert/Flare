@@ -371,7 +371,11 @@ fn the_quit_waits_once_for_both_kinds_of_shell() {
     w.sp.set_late_exit(true);
     let t = Instant::now();
     w.f.ctl.borrow_mut().end();
-    assert!(t.elapsed() < Duration::from_millis(4500), "one 3 s wait");
+    // Room for a busy machine: two waits cannot end before 6 s.
+    assert!(
+        t.elapsed() < Duration::from_millis(5800),
+        "one 3 s wait, not two"
+    );
     assert!(shell.killed());
     for m in w.f.sp.made().iter().chain(&w.sp.made()) {
         m.exit(0);
