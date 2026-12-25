@@ -382,7 +382,7 @@ pub fn plus_menu_rows(
 
 /// One folder however it was spelled, for rule 1269: no `\\?\` prefix, either slash, no trailing separator, and
 /// (on Windows) any case.
-fn open_folder_key(path: &str) -> String {
+pub(crate) fn open_folder_key(path: &str) -> String {
     let p = path.trim();
     let p = match p.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),
