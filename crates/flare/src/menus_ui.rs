@@ -347,7 +347,7 @@ fn starter_hint(path: &str, home: &str) -> String {
     }
 }
 
-/// The folder menu (the sidebar's arrow and its key), rule 1357 (Max, 2026-11-21: "1 this pc 2
+/// The folder menu (the sidebar's arrow), rule 1357 (Max, 2026-11-21: "1 this pc 2
 /// remote | recent folders"): "Choose a folder…" (this PC), then right under it one row per linked machine
 /// ([`machine_rows`]), then a rule and this PC's folders ([`folder_rows`]): the pins, then the newest unpinned recents.
 /// While fewer recents than the menu shows are known, `starters` (Documents, Downloads, Desktop, the user folder: those
