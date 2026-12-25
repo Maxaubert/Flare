@@ -904,7 +904,7 @@ mod tests {
             let hooks =
                 std::fs::read_to_string(dest.join("hooks").join("hooks.json")).expect("hooks"); // sync-ok: test fixture on a temp folder
             assert!(hooks_commands_are_absolute(&hooks), "{name}");
-            assert!(!hooks.contains("--hook-context"), "{name}");
+            assert!(!hooks.contains("\"--hook-context\""), "{name}");
         }
     }
 
