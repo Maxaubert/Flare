@@ -872,11 +872,6 @@ impl Dict {
         self.ctl.role()
     }
 
-    /// The widget's face now (Task 26 draws it).
-    pub fn widget_face(&self) -> Option<&OverlayState> {
-        self.widget.as_ref()
-    }
-
     // ---- preferences ----
 
     /// Reads the stored keys and brings the machinery up or down to match.
