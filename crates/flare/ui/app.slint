@@ -512,6 +512,7 @@ export component AppWindow inherits Window {
     out property <length> panel-convo-diff-content-w: panel-slot.convo-diff-content-w;
     out property <length> panel-convo-diff-scroll-x: panel-slot.convo-diff-scroll-x;
     public function panel-convo-diff-scroll-to-row(row: int) { panel-slot.convo-diff-scroll-to-row(row); }
+    public function panel-convo-diff-reveal(first: int, last: int) { panel-slot.convo-diff-reveal(first, last); }
     in property <string> panel-convo-selected;
     in property <string> panel-convo-selected-label;
     // Its source switch (`appctl/review_glue.rs`): offered at all, the one on show, and a pick.
@@ -542,6 +543,10 @@ export component AppWindow inherits Window {
     in property <[ConvoNoteRow]> panel-convo-notes;
     callback panel-convo-line-down(int, bool);
     callback panel-convo-line-move(int);
+    // The keys of the panel: a step of the selected line, that line in words, and the marked row of the list (-1: none).
+    callback panel-convo-line-step(int, bool);
+    in property <string> panel-convo-line-said;
+    in-out property <int> panel-convo-mark: -1;
     callback panel-convo-note-edited(string);
     callback panel-convo-note-add(string);
     callback panel-convo-note-remove(int);
@@ -2017,6 +2022,9 @@ export component AppWindow inherits Window {
                         convo-notes: root.panel-convo-notes;
                         convo-line-down(line, shift) => { root.panel-convo-line-down(line, shift); }
                         convo-line-move(line) => { root.panel-convo-line-move(line); }
+                        convo-line-step(by, shift) => { root.panel-convo-line-step(by, shift); }
+                        convo-line-said: root.panel-convo-line-said;
+                        convo-mark <=> root.panel-convo-mark;
                         convo-note-edited(t) => { root.panel-convo-note-edited(t); }
                         convo-note-add(t) => { root.panel-convo-note-add(t); }
                         convo-note-remove(i) => { root.panel-convo-note-remove(i); }

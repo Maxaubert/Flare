@@ -833,6 +833,7 @@ export component PanelSlot inherits Rectangle {
     out property <length> convo-diff-content-w: changes.diff-content-w;
     out property <length> convo-diff-scroll-x: changes.diff-scroll-x;
     public function convo-diff-scroll-to-row(row: int) { changes.diff-scroll-to-row(row); }
+    public function convo-diff-reveal(first: int, last: int) { changes.diff-reveal(first, last); }
     in property <string> convo-selected;
     in property <string> convo-selected-label;
     // Where the changes come from (this session 0, not committed 1, this branch 2), and a pick. No switch on a remote tab.
@@ -864,6 +865,10 @@ export component PanelSlot inherits Rectangle {
     in property <[ConvoNoteRow]> convo-notes;
     callback convo-line-down(int, bool);
     callback convo-line-move(int);
+    // The keys: 0 selects the first line in view, 1 and -1 go to the next line and the one before; with Shift or without.
+    callback convo-line-step(int, bool);
+    in property <string> convo-line-said;
+    in-out property <int> convo-mark: -1;
     callback convo-note-edited(string);
     callback convo-note-add(string);
     callback convo-note-remove(int);
@@ -1170,6 +1175,11 @@ export component PanelSlot inherits Rectangle {
                 return reject;
             }
             if (event.text == Key.Escape) {
+                // Selected lines of a diff go first.
+                if (root.kind == 4 && changes.note-shown) {
+                    root.convo-line-down(-1, false);
+                    return accept;
+                }
                 root.escape();
                 return accept;
             }
@@ -1184,15 +1194,53 @@ export component PanelSlot inherits Rectangle {
                 if (event.text == Key.RightArrow) { txt.scroll-by(-Px.snap(24px), 0px); return accept; }
             }
             if (root.kind == 4) {
+                // Ctrl+Enter, Cmd+Enter on a Mac (Slint calls both `control`, rule 1006).
+                if (event.text == Key.Return && event.modifiers.control) {
+                    if (changes.notes-shown && !event.modifiers.alt) {
+                        root.convo-notes-send();
+                        return accept;
+                    }
+                    return reject;
+                }
+                if (!changes.in-diff) {
+                    if (event.text == Key.UpArrow) { changes.list-step(-1); return accept; }
+                    if (event.text == Key.DownArrow) { changes.list-step(1); return accept; }
+                    if (event.text == Key.PageUp) { changes.list-page(-1); return accept; }
+                    if (event.text == Key.PageDown) { changes.list-page(1); return accept; }
+                    if (event.text == Key.Home) { changes.list-go(0); return accept; }
+                    if (event.text == Key.End) { changes.list-go(root.convo-files.length - 1); return accept; }
+                    if (event.text == Key.Return || event.text == " ") {
+                        if (changes.list-open()) { return accept; }
+                        return reject;
+                    }
+                    // Never the source on show: a pick of it reads again.
+                    if (event.text == Key.LeftArrow && root.sources-shown) {
+                        if (root.convo-source > 0) { root.convo-source-picked(root.convo-source - 1); }
+                        return accept;
+                    }
+                    if (event.text == Key.RightArrow && root.sources-shown) {
+                        if (root.convo-source < 2) { root.convo-source-picked(root.convo-source + 1); }
+                        return accept;
+                    }
+                    return reject;
+                }
+                if (changes.note-shown) {
+                    if (event.text == Key.UpArrow) { root.convo-line-step(-1, event.modifiers.shift); return accept; }
+                    if (event.text == Key.DownArrow) { root.convo-line-step(1, event.modifiers.shift); return accept; }
+                    if (event.text == Key.Return) { changes.focus-note(); return accept; }
+                } else if (event.text == " " && root.sources-shown) {
+                    root.convo-line-step(0, false);
+                    return accept;
+                }
                 if (event.text == Key.UpArrow) { changes.scroll-by(0px, changes.diff-row-h); return accept; }
                 if (event.text == Key.DownArrow) { changes.scroll-by(0px, -changes.diff-row-h); return accept; }
                 if (event.text == Key.PageUp) { changes.scroll-by(0px, changes.page()); return accept; }
                 if (event.text == Key.PageDown) { changes.scroll-by(0px, -changes.page()); return accept; }
                 if (event.text == Key.Home) { changes.scroll-to(true); return accept; }
                 if (event.text == Key.End) { changes.scroll-to(false); return accept; }
-                if (event.text == Key.LeftArrow && changes.in-diff) { changes.scroll-by(Px.snap(24px), 0px); return accept; }
-                if (event.text == Key.RightArrow && changes.in-diff) { changes.scroll-by(-Px.snap(24px), 0px); return accept; }
-                if (event.text == Key.Backspace && changes.in-diff) { changes.back(); return accept; }
+                if (event.text == Key.LeftArrow) { changes.scroll-by(Px.snap(24px), 0px); return accept; }
+                if (event.text == Key.RightArrow) { changes.scroll-by(-Px.snap(24px), 0px); return accept; }
+                if (event.text == Key.Backspace) { changes.back(); return accept; }
             }
             if (root.kind == 1) {
                 if (event.text == Key.UpArrow) { img.scroll-by(0px, Px.snap(24px)); return accept; }
@@ -1960,6 +2008,9 @@ export component PanelSlot inherits Rectangle {
                 selected-label: root.convo-selected-label;
                 select(p) => { root.convo-select(p); }
                 open(p) => { root.convo-open(p); }
+                keys-on: keys.has-focus;
+                mark <=> root.convo-mark;
+                line-said: root.convo-line-said;
                 notes-on: root.convo-sources;
                 sel-a: root.convo-sel-a;
                 sel-b: root.convo-sel-b;
@@ -1972,6 +2023,7 @@ export component PanelSlot inherits Rectangle {
                 note-add(t) => { root.convo-note-add(t); }
                 note-remove(i) => { root.convo-note-remove(i); }
                 notes-send => { root.convo-notes-send(); }
+                note-leave => { keys.focus(); }
                 tip(s, x, y, w, h, tk) => { root.convo-tip(s, x, y, w, h, tk); }
                 pressed => { root.pressed(); }
             }

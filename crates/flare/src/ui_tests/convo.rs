@@ -71,6 +71,7 @@ fn diff(n: usize) -> ModelRc<ConvoDiffRow> {
                 text: format!("let line_{i} = {i};").into(),
                 line: i as i32,
                 cont: false,
+                label: format!("line {i}").into(),
             })
             .collect(),
     )
@@ -833,6 +834,398 @@ fn the_line_just_pressed_is_not_left_behind_the_strip() {
         h.click(x, y);
         h.advance(0);
         assert_eq!(h.comp.get_panel_convo_diff_first(), first, "scale {s}");
+    }
+}
+
+// ---- the keys ----
+
+/// Presses `k` with Shift or without.
+fn press(h: &Harness<AppWindow>, shift: bool, k: Key) {
+    h.key_with(shift, false, &key(k));
+    h.advance(0);
+}
+
+fn ctrl_enter(h: &Harness<AppWindow>) {
+    h.key_with(false, true, &key(Key::Return));
+    h.advance(0);
+}
+
+/// The marked row, which must be whole in view.
+fn mark(h: &Harness<AppWindow>) -> i32 {
+    let c = &h.comp;
+    let (mark, first) = (c.get_panel_convo_mark(), c.get_panel_convo_list_first());
+    let row_h = c.get_panel_convo_list_row_h();
+    let foot = (mark - first + 1) as f32 * row_h;
+    // The first row may be part of a row, so the foot can be less than a row past the view.
+    assert!(
+        mark >= first && foot < c.get_panel_body_h() + row_h,
+        "row {mark} from {first}"
+    );
+    mark
+}
+
+#[test]
+fn the_keys_mark_a_file_keep_it_in_view_and_open_it() {
+    for s in SCALES2 {
+        let h = open_sources(s, 600.0);
+        h.activate();
+        h.comp.set_panel_convo_files(files(2_000));
+        let picks = Rc::new(RefCell::new(Vec::<String>::new()));
+        {
+            let picks = picks.clone();
+            h.comp
+                .on_panel_convo_select(move |p| picks.borrow_mut().push(p.to_string()));
+        }
+        h.comp.invoke_focus_panel();
+        h.advance(0);
+        press(&h, false, Key::Return);
+        assert!(picks.borrow().is_empty(), "scale {s}: no mark yet");
+        press(&h, false, Key::DownArrow);
+        assert_eq!(mark(&h), 0, "scale {s}: the first in view");
+        press(&h, false, Key::DownArrow);
+        assert_eq!(mark(&h), 1, "scale {s}");
+        press(&h, false, Key::UpArrow);
+        press(&h, false, Key::UpArrow);
+        assert_eq!(mark(&h), 0, "scale {s}: never above the first");
+        for _ in 0..40 {
+            press(&h, false, Key::DownArrow);
+            mark(&h);
+        }
+        assert!(h.comp.get_panel_convo_list_first() > 10, "scale {s}");
+        press(&h, false, Key::PageDown);
+        let paged = mark(&h);
+        assert!(paged > 45, "scale {s}: {paged}");
+        press(&h, false, Key::PageUp);
+        assert_eq!(mark(&h), 40, "scale {s}");
+        press(&h, false, Key::End);
+        assert_eq!(mark(&h), 1_999, "scale {s}");
+        press(&h, false, Key::DownArrow);
+        assert_eq!(mark(&h), 1_999, "scale {s}: never under the last");
+        press(&h, false, Key::Home);
+        assert_eq!(mark(&h), 0, "scale {s}");
+        press(&h, false, Key::DownArrow);
+        press(&h, false, Key::Return);
+        h.key_text(" ");
+        assert_eq!(
+            *picks.borrow(),
+            ["C:\\p\\file1.rs", "C:\\p\\file1.rs"],
+            "scale {s}"
+        );
+        // The mark is drawn while the panel has the keys.
+        let look = || {
+            let (x, y) = (h.comp.get_panel_body_x(), h.comp.get_panel_body_y());
+            let row_h = h.comp.get_panel_convo_list_row_h();
+            let f = h.render();
+            [0.5f32, 1.5].map(|n| at(&h, &f, x + 4.0, y + n * row_h))
+        };
+        let [other, marked] = look();
+        assert!(!near(other, marked, 4), "scale {s}: the mark is seen");
+        // A press takes over from the keys.
+        h.click(
+            h.comp.get_panel_body_x() + 100.0,
+            h.comp.get_panel_body_y() + 4.0,
+        );
+        assert_eq!(h.comp.get_panel_convo_mark(), -1, "scale {s}");
+        // An empty list has nothing to mark.
+        h.comp.set_panel_convo_files(files(0));
+        press(&h, false, Key::DownArrow);
+        assert_eq!(h.comp.get_panel_convo_mark(), -1, "scale {s}");
+    }
+}
+
+#[test]
+fn left_and_right_pick_the_source_beside_and_never_the_one_on_show() {
+    for s in SCALES2 {
+        let h = open_sources(s, 600.0);
+        h.activate();
+        let picks = Rc::new(RefCell::new(Vec::<i32>::new()));
+        {
+            let picks = picks.clone();
+            let weak = h.comp.as_weak();
+            h.comp.on_panel_convo_source_picked(move |i| {
+                picks.borrow_mut().push(i);
+                weak.unwrap().set_panel_convo_source(i);
+            });
+        }
+        h.comp.invoke_focus_panel();
+        h.advance(0);
+        for k in [Key::LeftArrow, Key::RightArrow, Key::RightArrow] {
+            press(&h, false, k);
+        }
+        press(&h, false, Key::RightArrow);
+        press(&h, false, Key::LeftArrow);
+        assert_eq!(*picks.borrow(), [1, 2, 1], "scale {s}: none past the ends");
+        // A remote tab has one source.
+        h.comp.set_panel_convo_sources(false);
+        press(&h, false, Key::RightArrow);
+        assert_eq!(picks.borrow().len(), 3, "scale {s}: a remote tab");
+    }
+}
+
+#[test]
+fn the_keys_of_a_diff_scroll_until_a_line_is_selected_and_then_move_it() {
+    for s in SCALES2 {
+        let h = open_picks(s, 600.0, 200);
+        let c = &h.comp;
+        let log = Rc::new(RefCell::new(Vec::<String>::new()));
+        {
+            let l = log.clone();
+            c.on_panel_convo_line_step(move |by, shift| {
+                l.borrow_mut().push(format!("step {by} {shift}"));
+            });
+            let l = log.clone();
+            c.on_panel_convo_line_down(move |line, _| l.borrow_mut().push(format!("down {line}")));
+            let l = log.clone();
+            c.on_panel_convo_note_add(move |t| l.borrow_mut().push(format!("add {t}")));
+            let l = log.clone();
+            c.on_panel_convo_notes_send(move || l.borrow_mut().push("send".into()));
+            let l = log.clone();
+            c.on_panel_escape(move || l.borrow_mut().push("escape".into()));
+        }
+        let took = || log.borrow_mut().split_off(0);
+        c.invoke_focus_panel();
+        h.advance(0);
+        press(&h, false, Key::DownArrow);
+        press(&h, true, Key::DownArrow);
+        assert_eq!(c.get_panel_convo_diff_first(), 2, "scale {s}: they scroll");
+        press(&h, false, Key::Return);
+        ctrl_enter(&h);
+        assert!(took().is_empty(), "scale {s}: nothing to write or to send");
+        h.key_text(" ");
+        assert_eq!(took(), ["step 0 false"], "scale {s}");
+        // As the controller does for that line.
+        c.set_panel_convo_sel_a(4);
+        c.set_panel_convo_sel_b(4);
+        h.advance(0);
+        press(&h, false, Key::DownArrow);
+        press(&h, true, Key::DownArrow);
+        press(&h, false, Key::UpArrow);
+        press(&h, true, Key::UpArrow);
+        let steps = [
+            "step 1 false",
+            "step 1 true",
+            "step -1 false",
+            "step -1 true",
+        ];
+        assert_eq!(took(), steps, "scale {s}");
+        assert_eq!(c.get_panel_convo_diff_first(), 2, "scale {s}: no scroll");
+        // Enter goes to the field, Enter there adds the note.
+        press(&h, false, Key::Return);
+        assert!(c.get_find_input_focused(), "scale {s}: the field");
+        h.key_text("why?");
+        press(&h, false, Key::Return);
+        assert_eq!(took(), ["add why?"], "scale {s}");
+        // Ctrl+Enter there takes the note along; one that is refused stays, and nothing is sent.
+        ctrl_enter(&h);
+        assert_eq!(took(), ["add why?"], "scale {s}");
+        c.set_panel_convo_note_draft("".into());
+        ctrl_enter(&h);
+        assert_eq!(took(), ["send"], "scale {s}");
+        // Escape: to the diff, then the lines go, then out of the panel.
+        press(&h, false, Key::Escape);
+        assert!(!c.get_find_input_focused(), "scale {s}");
+        assert!(c.get_panel_has_focus(), "scale {s}: the panel has the keys");
+        assert!(took().is_empty() && c.get_panel_convo_sel_a() == 4);
+        press(&h, false, Key::Escape);
+        assert_eq!(took(), ["down -1"], "scale {s}");
+        c.set_panel_convo_sel_a(-1);
+        c.set_panel_convo_sel_b(-1);
+        h.advance(0);
+        press(&h, false, Key::Escape);
+        assert_eq!(took(), ["escape"], "scale {s}");
+        // With notes, Ctrl+Enter in the diff and in the list.
+        c.set_panel_convo_notes(notes(1));
+        h.advance(0);
+        ctrl_enter(&h);
+        c.set_panel_convo_selected("".into());
+        h.advance(0);
+        ctrl_enter(&h);
+        assert_eq!(took(), ["send", "send"], "scale {s}");
+        // A remote tab: no line and no note, and the arrows scroll.
+        c.set_panel_convo_sources(false);
+        c.set_panel_convo_selected("b.rs".into());
+        h.advance(0);
+        h.key_text(" ");
+        ctrl_enter(&h);
+        press(&h, false, Key::DownArrow);
+        assert!(took().is_empty(), "scale {s}: a remote tab");
+        assert_eq!(c.get_panel_convo_diff_first(), 1, "scale {s}");
+    }
+}
+
+// ---- the screen reader ----
+
+/// What a screen reader finds in the window, in the tree Slint gives the system. Slint's own crate is there on the two
+/// systems Flare runs on.
+#[cfg(any(windows, target_os = "macos"))]
+mod spoken {
+    use i_slint_core::accessibility::{
+        AccessibilityAction, AccessibleStringProperty, accessible_descendents,
+    };
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::items::AccessibleRole;
+    use i_slint_core::window::WindowInner;
+
+    use super::*;
+
+    struct Said {
+        item: ItemRc,
+        role: AccessibleRole,
+        label: String,
+        selected: bool,
+    }
+
+    fn walk(item: &ItemRc, out: &mut Vec<Said>) {
+        for child in accessible_descendents(item) {
+            // A hidden one hides all in it.
+            if !child.is_visible() {
+                continue;
+            }
+            let text = |what| {
+                child
+                    .accessible_string_property(what)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let (label, selected) = (
+                text(AccessibleStringProperty::Label),
+                text(AccessibleStringProperty::ItemSelected) == "true",
+            );
+            let role = child.accessible_role();
+            walk(&child, out);
+            out.push(Said {
+                item: child,
+                role,
+                label,
+                selected,
+            });
+        }
+    }
+
+    /// All that is said with `word` in it.
+    fn with(h: &Harness<AppWindow>, word: &str) -> Vec<Said> {
+        h.render();
+        let mut all = Vec::new();
+        let window = WindowInner::from_pub(h.comp.window());
+        walk(&ItemRc::new_root(window.component()), &mut all);
+        all.retain(|s| s.label.contains(word));
+        all
+    }
+
+    fn one(h: &Harness<AppWindow>, word: &str) -> Said {
+        let mut all = with(h, word);
+        assert_eq!(all.len(), 1, "{word} is said {} times", all.len());
+        all.remove(0)
+    }
+
+    #[test]
+    fn a_file_is_one_row_of_a_list_with_its_words_and_its_mark() {
+        for s in SCALES2 {
+            let h = open_sources(s, 600.0);
+            h.activate();
+            let row = |name: &str| ConvoFileRow {
+                path: format!("src/{name}").into(),
+                name: name.into(),
+                added: "+12".into(),
+                state: "staged".into(),
+                label: format!("{name}, src, 12 added, staged").into(),
+                ..ConvoFileRow::default()
+            };
+            h.comp
+                .set_panel_convo_files(model(vec![row("a.rs"), row("b.rs")]));
+            let picks = Rc::new(RefCell::new(Vec::<String>::new()));
+            {
+                let picks = picks.clone();
+                h.comp
+                    .on_panel_convo_select(move |p| picks.borrow_mut().push(p.to_string()));
+            }
+            assert_eq!(one(&h, "Changed files").role, AccessibleRole::List);
+            // Its name and its counts are not said a second time.
+            let b = one(&h, "b.rs");
+            assert_eq!(b.role, AccessibleRole::ListItem, "scale {s}");
+            assert_eq!(b.label, "b.rs, src, 12 added, staged", "scale {s}");
+            assert!(!b.selected, "scale {s}");
+            assert!(with(&h, "+12").is_empty(), "scale {s}");
+            b.item.accessible_action(&AccessibilityAction::Default);
+            assert_eq!(*picks.borrow(), ["src/b.rs"], "scale {s}");
+            // The mark: the row is the selected one, and its words are said.
+            h.comp.invoke_focus_panel();
+            h.advance(0);
+            press(&h, false, Key::DownArrow);
+            press(&h, false, Key::DownArrow);
+            let b = with(&h, "b.rs, src");
+            let roles: Vec<_> = b.iter().map(|s| (s.role, s.selected)).collect();
+            assert_eq!(b.len(), 2, "scale {s}: {roles:?}");
+            assert!(roles.contains(&(AccessibleRole::ListItem, true)));
+            assert!(roles.contains(&(AccessibleRole::Text, false)));
+        }
+    }
+
+    #[test]
+    fn a_line_of_a_diff_is_one_row_however_it_wraps_and_a_note_is_one_too() {
+        for s in SCALES2 {
+            let h = open_sources(s, 600.0);
+            h.activate();
+            let lines = [
+                row(RowKind::Header, 0, 0, "Lines 4 to 5"),
+                row(RowKind::Added, 0, 4, "x".repeat(150)),
+                row(RowKind::Removed, 5, 0, "gone"),
+            ];
+            show_lines(&h, &lines, true);
+            assert!(h.comp.get_panel_convo_rows().row_count() > 4, "it wraps");
+            h.comp.set_panel_convo_selected_label("src/a.rs".into());
+            assert_eq!(one(&h, "Changes in src/a.rs").role, AccessibleRole::List);
+            let long = one(&h, "xxxx");
+            assert_eq!(long.role, AccessibleRole::ListItem, "scale {s}");
+            assert_eq!(long.label, format!("line 4, added, {}", "x".repeat(150)));
+            assert_eq!(one(&h, "gone").label, "line 5, removed, gone");
+            let downs = Rc::new(RefCell::new(Vec::<i32>::new()));
+            {
+                let downs = downs.clone();
+                h.comp
+                    .on_panel_convo_line_down(move |line, _| downs.borrow_mut().push(line));
+            }
+            one(&h, "gone")
+                .item
+                .accessible_action(&AccessibilityAction::Default);
+            one(&h, "Lines 4 to 5")
+                .item
+                .accessible_action(&AccessibilityAction::Default);
+            assert_eq!(*downs.borrow(), [2], "scale {s}: a header is no line");
+            h.comp.set_panel_convo_sel_a(1);
+            h.comp.set_panel_convo_sel_b(1);
+            h.advance(0);
+            assert!(one(&h, "xxxx").selected && !one(&h, "gone").selected);
+            // Where the keys are is said as it moves, and only while the panel has them.
+            h.comp.set_panel_convo_line_said("line 4 is where".into());
+            assert!(with(&h, "is where").is_empty(), "scale {s}");
+            h.comp.invoke_focus_panel();
+            h.advance(0);
+            assert_eq!(one(&h, "is where").role, AccessibleRole::Text);
+            // A note: its words, its file and its lines in one row, and its button in it.
+            h.comp.set_panel_convo_notes(notes(1));
+            h.advance(0);
+            let note = one(&h, "note 0 with");
+            assert_eq!(note.role, AccessibleRole::ListItem, "scale {s}");
+            assert!(note.label.ends_with(", lines 4 to 9 of the edit"));
+            assert_eq!(one(&h, "Remove note").role, AccessibleRole::Button);
+        }
+    }
+
+    #[test]
+    fn a_source_says_whether_it_is_the_one_on_show() {
+        let h = open_sources(1.0, 600.0);
+        h.comp.set_panel_convo_source(1);
+        for (label, on) in [
+            ("Show changes of this session", "false"),
+            ("Show changes not committed", "true"),
+            ("Show changes of this branch", "false"),
+        ] {
+            let checked = one(&h, label)
+                .item
+                .accessible_string_property(AccessibleStringProperty::Checked);
+            assert_eq!(checked.unwrap_or_default().as_str(), on, "{label}");
+        }
     }
 }
 

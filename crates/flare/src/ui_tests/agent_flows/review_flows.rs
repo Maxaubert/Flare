@@ -5,7 +5,7 @@
 //! and once when the source is pressed again; a closed panel and a tab behind read nothing; what is asked during a read
 //! is one more read; an answer for a source since left never shows. And a diff's long lines: wrapped to the panel's
 //! width by the one setting, made again once when a new width holds still, with the reader's line kept at the top. And
-//! lines selected inside one part of the diff, the note field, and each tab's own notes.
+//! lines selected inside one part of the diff, the note field, and each tab's own notes. And all of it with the keys alone.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -13,7 +13,7 @@ use std::thread::ThreadId;
 
 use flare_surfaces::PanelKind;
 use slint::ModelRc;
-use slint::platform::PointerEventButton;
+use slint::platform::{Key, PointerEventButton};
 
 use super::*;
 use crate::git_watch::{BytesOut, RunOut, Runner};
@@ -852,4 +852,184 @@ fn new_rows_keep_the_lines_that_are_the_same_and_always_the_draft() {
     click_line(&f, 1);
     add_note(&f);
     assert_eq!(notes(&f), ["src/a.rs, line 7: why?"]);
+}
+
+// ---- the keys ----
+
+/// Presses a key in the panel, with Shift or Ctrl (Cmd on a Mac) or neither.
+fn press(f: &Fx, shift: bool, ctrl: bool, k: Key) {
+    f.h.key_with(shift, ctrl, &String::from(char::from(k)));
+    f.pump();
+}
+
+fn arrow(f: &Fx, k: Key) {
+    press(f, false, false, k);
+}
+
+fn space(f: &Fx) {
+    f.h.key_text(" ");
+    f.pump();
+}
+
+fn focus(f: &Fx) {
+    f.h.comp.invoke_focus_panel();
+    f.pump();
+    assert!(f.h.comp.get_panel_has_focus());
+}
+
+fn spoken(f: &Fx) -> String {
+    f.h.comp.get_panel_convo_line_said().to_string()
+}
+
+#[test]
+fn a_note_is_written_added_and_sent_with_the_keys_alone() {
+    for scale in [1.0f32, 2.25] {
+        let (f, git, t) = in_diff(scale, TabLayout::Horizontal, &["x".into()]);
+        let shell = f.shell(&t.path().to_string_lossy());
+        let before = shell.written();
+        *git.diff.lock().unwrap() = "diff --git a/x b/x\n@@ -0,0 +7,3 @@\n+a\n+b\n+c\n\
+                                     @@ -20,1 +30,2 @@\n-old\n+new\n+x\n"
+            .into();
+        source(&f, UNCOMMITTED);
+        f.pump_until("both parts", |f| lines(f).len() == 8);
+        focus(&f);
+        // The header is no line, so the first one is the row under it.
+        space(&f);
+        assert_eq!(selected(&f), (1, 1), "scale {scale}");
+        assert_eq!(spoken(&f), "line 7, added, a");
+        for _ in 0..4 {
+            press(&f, true, false, Key::DownArrow);
+        }
+        assert_eq!(selected(&f), (1, 3), "scale {scale}: Shift stays in it");
+        assert_eq!(label(&f), "Note on lines 7 to 9");
+        assert_eq!(spoken(&f), "lines 7 to 9 selected, line 9, added, c");
+        arrow(&f, Key::DownArrow);
+        assert_eq!(selected(&f), (5, 5), "scale {scale}: over the header");
+        assert_eq!(spoken(&f), "line 20, removed, old");
+        arrow(&f, Key::UpArrow);
+        press(&f, true, false, Key::UpArrow);
+        assert_eq!(selected(&f), (2, 3), "scale {scale}: up");
+        // Written, and added.
+        arrow(&f, Key::Return);
+        assert!(f.h.comp.get_find_input_focused(), "scale {scale}: a field");
+        f.h.key_text("why?");
+        arrow(&f, Key::Return);
+        assert_eq!(notes(&f), ["src/a.rs, lines 8 to 9: why?"], "scale {scale}");
+        assert_eq!((selected(&f), spoken(&f)), ((-1, -1), String::new()));
+        assert!(f.h.comp.get_panel_has_focus(), "scale {scale}: the keys");
+        // Escape: from the field to the lines, then the lines go, then the panel gives the keys back.
+        space(&f);
+        arrow(&f, Key::Return);
+        f.h.key_text("more");
+        arrow(&f, Key::Escape);
+        assert!(!f.h.comp.get_find_input_focused(), "scale {scale}");
+        assert_eq!((selected(&f), draft(&f)), ((1, 1), "more".into()));
+        arrow(&f, Key::Escape);
+        assert_eq!(selected(&f), (-1, -1), "scale {scale}");
+        assert!(f.h.comp.get_panel_has_focus(), "scale {scale}: still here");
+        // Ctrl+Enter in the field takes the note in it along. No agent is here: it says so, and both stay.
+        space(&f);
+        arrow(&f, Key::Return);
+        press(&f, false, true, Key::Return);
+        assert_eq!(notes(&f).len(), 2, "scale {scale}");
+        assert_eq!(
+            f.h.comp.get_ask_note().as_str(),
+            crate::ask_agent::NOTE_NO_AGENT
+        );
+        // And from the list.
+        arrow(&f, Key::Backspace);
+        assert!(lines(&f).is_empty(), "scale {scale}: back in the list");
+        f.h.comp.set_ask_note("".into());
+        press(&f, false, true, Key::Return);
+        assert_eq!(
+            f.h.comp.get_ask_note().as_str(),
+            crate::ask_agent::NOTE_NO_AGENT
+        );
+        arrow(&f, Key::Escape);
+        assert!(!f.h.comp.get_panel_has_focus(), "scale {scale}: out");
+        assert_eq!(shell.written(), before, "scale {scale}: the shell");
+    }
+}
+
+#[test]
+fn the_line_the_keys_are_on_stays_in_view_with_all_its_rows() {
+    for scale in [1.0f32, 2.25] {
+        let added: Vec<String> = (0..120).map(long).collect();
+        let (f, _git, _t) = in_diff(scale, TabLayout::Horizontal, &added);
+        focus(&f);
+        space(&f);
+        let in_view = |what: &str| {
+            let c = &f.h.comp;
+            let line = c.get_panel_convo_sel_a();
+            let rows: Vec<i32> = diff_model(&f)
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.line == line)
+                .map(|(i, _)| i as i32)
+                .collect();
+            assert!(rows.len() > 1, "{what}: line {line} wraps");
+            let first = c.get_panel_convo_diff_first();
+            let bar = (30.0 * scale).round() / scale;
+            let room = (c.get_panel_convo_note_y() - c.get_panel_body_y() - bar)
+                / c.get_panel_convo_diff_row_h();
+            // `first` can be part of a row.
+            let foot = (rows[rows.len() - 1] + 1 - first) as f32;
+            assert!(
+                rows[0] >= first && foot < room + 1.0,
+                "scale {scale}, {what}: rows {rows:?}, {room} from {first}"
+            );
+        };
+        for n in 0..60 {
+            arrow(&f, Key::DownArrow);
+            in_view(&format!("{n} down"));
+        }
+        assert!(top(&f) > 20, "scale {scale}");
+        for n in 0..60 {
+            arrow(&f, Key::UpArrow);
+            in_view(&format!("{n} up"));
+        }
+        assert_eq!(selected(&f), (1, 1), "scale {scale}");
+        // A page away from it, the next step brings it back.
+        arrow(&f, Key::PageDown);
+        arrow(&f, Key::PageDown);
+        arrow(&f, Key::DownArrow);
+        in_view("after a page");
+    }
+}
+
+#[test]
+fn the_mark_stays_on_its_file_and_the_keys_pick_the_source() {
+    let (f, git) = with_git(1.0);
+    git.set_files(&["b.rs", "c.rs", "d.rs"]);
+    let (_t, dir) = repo();
+    let id = f.tabs(&[&dir]).remove(0);
+    open(&f, &id);
+    focus(&f);
+    arrow(&f, Key::RightArrow);
+    assert_eq!(f.h.comp.get_panel_convo_source(), UNCOMMITTED);
+    f.pump_until("the list", |f| files(f).len() == 3);
+    arrow(&f, Key::DownArrow);
+    arrow(&f, Key::DownArrow);
+    let mark = || f.h.comp.get_panel_convo_mark();
+    assert_eq!(mark(), 1);
+    // A file above it: the same file, a row lower.
+    git.set_files(&["a.rs", "b.rs", "c.rs", "d.rs"]);
+    source(&f, UNCOMMITTED);
+    f.pump_until("one more", |f| files(f).len() == 4);
+    assert_eq!(mark(), 2);
+    // Enter opens it, and the way back is on it.
+    arrow(&f, Key::Return);
+    f.pump_until("its diff", |f| !lines(f).is_empty());
+    assert_eq!(f.h.comp.get_panel_convo_selected().as_str(), "c.rs");
+    arrow(&f, Key::Backspace);
+    assert_eq!((mark(), lines(&f).len()), (2, 0));
+    git.set_files(&["a.rs", "b.rs"]);
+    source(&f, UNCOMMITTED);
+    f.pump_until("two gone", |f| files(f).len() == 2);
+    assert_eq!(mark(), -1, "its file is gone");
+    arrow(&f, Key::DownArrow);
+    assert_eq!(mark(), 0);
+    arrow(&f, Key::RightArrow);
+    assert_eq!(f.h.comp.get_panel_convo_source(), BRANCH);
+    assert_eq!(mark(), -1, "another list");
 }

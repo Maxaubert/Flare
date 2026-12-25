@@ -29,6 +29,7 @@ export struct ConvoDiffRow {
     text: string,
     line: int,         // its row in the diff
     cont: bool,        // the row goes on with the line above (wrapped): no number, no sign
+    label: string,     // the whole line in words, for a screen reader; "" on a row that goes on
 }
 
 // One of the tab's notes on the changes.
@@ -51,6 +52,7 @@ component ConvoThumb inherits ViewThumb {}
 // The changed files.
 component FileList inherits Rectangle {
     in property <[ConvoFileRow]> files;
+    in property <int> mark: -1;           // the row the keys are on, -1 for none
     callback picked(string);
     callback pressed();
 
@@ -59,7 +61,17 @@ component FileList inherits Rectangle {
     out property <int> built: min(root.files.length, ceil(root.height / root.row-h) + 2);
     out property <int> first: max(0, floor(-flick.content-y / root.row-h + 0.01));
     out property <length> content-h: root.count * root.row-h;
+    // The first row that is whole in view.
+    out property <int> top-row: max(0, ceil(-flick.content-y / root.row-h - 0.01));
 
+    // Brings a row into view, no further than it takes.
+    public function reveal(row: int) {
+        if (row * root.row-h < -flick.content-y) {
+            flick.content-y = -row * root.row-h;
+        } else if ((row + 1) * root.row-h > root.height - flick.content-y) {
+            flick.content-y = min(0px, root.height - (row + 1) * root.row-h);
+        }
+    }
     public function scroll-by(dy: length) {
         flick.content-y = min(0px, max(root.height - flick.content-height, flick.content-y + dy));
     }
@@ -71,6 +83,9 @@ component FileList inherits Rectangle {
         flick.content-y = 0px;
     }
 
+    accessible-role: list;
+    accessible-label: "Changed files";
+    accessible-item-count: root.count;
     clip: true;
     flick := Flickable {
         width: root.width;
@@ -84,9 +99,12 @@ component FileList inherits Rectangle {
             height: root.row-h;
             width: flick.content-width;
             visible: self.n < root.count;
-            background: row-ta.has-hover ? Theme.hover : transparent;
-            accessible-role: button;
+            background: self.n == root.mark ? Theme.hover-hi : (row-ta.has-hover ? Theme.hover : transparent);
+            accessible-role: list-item;
             accessible-label: self.f.label;
+            accessible-item-index: self.n;
+            accessible-item-selectable: true;
+            accessible-item-selected: self.n == root.mark;
             accessible-action-default => { root.picked(self.f.path); }
             Text {
                 x: Px.snap(14px);
@@ -95,6 +113,7 @@ component FileList inherits Rectangle {
                 height: Px.snap(16px);
                 vertical-alignment: center;
                 text: parent.f.name;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 12.5px;
                 font-weight: 600;
@@ -108,6 +127,7 @@ component FileList inherits Rectangle {
                 height: Px.snap(14px);
                 vertical-alignment: center;
                 text: parent.f.dir;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 11px;
                 color: Theme.dim;
@@ -119,6 +139,7 @@ component FileList inherits Rectangle {
                 height: Px.snap(16px);
                 vertical-alignment: center;
                 text: parent.f.meta;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 11.5px;
                 color: parent.f.failed ? ConvoInk.removed : Theme.dim;
@@ -130,6 +151,7 @@ component FileList inherits Rectangle {
                 height: Px.snap(16px);
                 vertical-alignment: center;
                 text: parent.f.removed;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 11.5px;
                 color: ConvoInk.removed;
@@ -140,6 +162,7 @@ component FileList inherits Rectangle {
                 height: Px.snap(16px);
                 vertical-alignment: center;
                 text: parent.f.added;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 11.5px;
                 color: ConvoInk.added;
@@ -150,6 +173,7 @@ component FileList inherits Rectangle {
                 height: Px.snap(14px);
                 vertical-alignment: center;
                 text: parent.f.state;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 11px;
                 color: Theme.dim;
@@ -181,6 +205,7 @@ component FileList inherits Rectangle {
 
 // One file's changes as diff rows: monospace, two line-number columns, added and removed rows tinted.
 component DiffView inherits Rectangle {
+    in property <string> label;           // the view's name for a screen reader
     in property <[ConvoDiffRow]> rows;
     in property <int> max-cols;
     in property <int> num-chars;          // the digits of the largest line number
@@ -237,6 +262,16 @@ component DiffView inherits Rectangle {
     public function scroll-to-row(row: int) {
         flick.content-y = min(0px, max(root.height - flick.content-height, -row * root.row-h));
     }
+    // Brings the rows `first` to `last` (one line) into view, no further than it takes; the first counts most.
+    public function reveal(first: int, last: int) {
+        root.pressed-row = -1;
+        if ((last + 1) * root.row-h > root.height - flick.content-y) {
+            flick.content-y = min(0px, root.height - (last + 1) * root.row-h);
+        }
+        if (first * root.row-h < -flick.content-y) {
+            flick.content-y = -first * root.row-h;
+        }
+    }
     public function reset-scroll() {
         root.pressed-row = -1;
         flick.content-x = 0px;
@@ -247,10 +282,13 @@ component DiffView inherits Rectangle {
         flick.content-x = min(0px, max(root.width - flick.content-width, flick.content-x));
     }
 
+    accessible-role: list;
+    accessible-label: root.label;
     clip: true;
     probe := Text {
         visible: false;
         text: "M";
+        accessible-role: none;
         font-family: SettingsFixed.font-mono;
         font-size: 12px;
     }
@@ -275,11 +313,26 @@ component DiffView inherits Rectangle {
                 visible: root.sel-a >= 0 && parent.r.line >= root.sel-a && parent.r.line <= root.sel-b;
                 background: SettingsInk.selection;
             }
+            // The line for a screen reader, once: not again for the rows it goes on in, nor for the texts below.
+            if self.n < root.count && !self.r.cont: Rectangle {
+                property <bool> pickable: root.pick-on && (parent.r.kind == 1 || parent.r.kind == 2 || parent.r.kind == 3);
+                accessible-role: list-item;
+                accessible-label: parent.r.label;
+                accessible-item-index: parent.r.line;
+                accessible-item-selectable: self.pickable;
+                accessible-item-selected: root.sel-a >= 0 && parent.r.line >= root.sel-a && parent.r.line <= root.sel-b;
+                accessible-action-default => {
+                    if (self.pickable) {
+                        root.line-down(parent.r.line, false);
+                    }
+                }
+            }
             if self.r.kind == 0 || self.r.kind == 4: Text {
                 x: Px.snap(10px);
                 height: parent.height;
                 vertical-alignment: center;
                 text: parent.r.text;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 11.5px;
                 font-weight: parent.r.kind == 0 ? 600 : 400;
@@ -293,6 +346,7 @@ component DiffView inherits Rectangle {
                 horizontal-alignment: right;
                 vertical-alignment: center;
                 text: parent.r.old-no;
+                accessible-role: none;
                 font-family: SettingsFixed.font-mono;
                 font-size: 11px;
                 color: Theme.dim2;
@@ -304,6 +358,7 @@ component DiffView inherits Rectangle {
                 horizontal-alignment: right;
                 vertical-alignment: center;
                 text: parent.r.new-no;
+                accessible-role: none;
                 font-family: SettingsFixed.font-mono;
                 font-size: 11px;
                 color: Theme.dim2;
@@ -313,6 +368,7 @@ component DiffView inherits Rectangle {
                 height: parent.height;
                 vertical-alignment: center;
                 text: parent.r.kind == 3 ? "+" : "-";
+                accessible-role: none;
                 font-family: SettingsFixed.font-mono;
                 font-size: 12px;
                 font-weight: 700;
@@ -323,6 +379,7 @@ component DiffView inherits Rectangle {
                 height: parent.height;
                 vertical-alignment: center;
                 text: parent.r.text;
+                accessible-role: none;
                 wrap: no-wrap;
                 font-family: SettingsFixed.font-mono;
                 font-size: 12px;
@@ -429,6 +486,9 @@ component NoteStrip inherits Rectangle {
     in-out property <string> draft;
     callback edited(string);
     callback add(string);
+    callback send();
+    callback leave();                     // Escape: the keys go back to the diff
+    public function focus-field() { input.focus(); }
     out property <length> strip-h: Px.snap(58px);
     out property <bool> input-has-focus: input.has-focus;
     out property <length> field-w: field.width;
@@ -461,19 +521,44 @@ component NoteStrip inherits Rectangle {
         border-width: Px.hair();
         border-color: input.has-focus ? Theme.dim : Theme.divider;
         clip: true;
-        input := TextInput {
+        FocusScope {
             x: Px.snap(8px);
             width: max(0px, parent.width - Px.snap(16px));
             height: parent.height;
-            text <=> root.draft;
-            font-family: Theme.font-ui;
-            font-size: 12px;
-            color: Theme.text;
-            vertical-alignment: center;
-            single-line: true;
-            accessible-role: text-input;
-            accessible-label: root.label;
-            edited => { root.edited(self.text); }
+            capture-key-pressed(event) => {
+                if (event.text == Key.Return) {
+                    if (event.modifiers.control && !event.modifiers.alt) {
+                        // What is in the field goes too. A note that is refused stays there, and nothing is sent.
+                        if (input.text != "") {
+                            root.add(input.text);
+                        }
+                        if (input.text == "") {
+                            root.send();
+                        }
+                    } else {
+                        root.add(input.text);
+                    }
+                    return accept;
+                }
+                if (event.text == Key.Escape) {
+                    root.leave();
+                    return accept;
+                }
+                reject
+            }
+            input := TextInput {
+                width: parent.width;
+                height: parent.height;
+                text <=> root.draft;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                color: Theme.text;
+                vertical-alignment: center;
+                single-line: true;
+                accessible-role: text-input;
+                accessible-label: root.label;
+                edited => { root.edited(self.text); }
+            }
         }
         if input.text == "": Text {
             x: Px.snap(8px);
@@ -521,10 +606,16 @@ component NotesStrip inherits Rectangle {
         height: root.rows-h;
         content-width: self.width;
         content-height: root.count * root.row-h;
+        accessible-role: list;
+        accessible-label: "Notes";
+        accessible-item-count: root.count;
         for n[i] in root.notes: Rectangle {
             y: i * root.row-h;
             width: flick.width;
             height: root.row-h;
+            accessible-role: list-item;
+            accessible-label: n.text + ", " + n.path + ", " + n.place;
+            accessible-item-index: i;
             Text {
                 x: Px.snap(10px);
                 y: Px.snap(4px);
@@ -532,6 +623,7 @@ component NotesStrip inherits Rectangle {
                 height: Px.snap(15px);
                 vertical-alignment: center;
                 text: n.text;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 12px;
                 color: Theme.text;
@@ -544,6 +636,7 @@ component NotesStrip inherits Rectangle {
                 height: Px.snap(14px);
                 vertical-alignment: center;
                 text: n.path;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 11px;
                 color: Theme.dim;
@@ -555,6 +648,7 @@ component NotesStrip inherits Rectangle {
                 height: Px.snap(14px);
                 vertical-alignment: center;
                 text: n.place;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 11px;
                 color: Theme.dim;
@@ -620,6 +714,11 @@ export component ChangesView inherits Rectangle {
     in property <int> wrapped-cols;       // the columns the diff's rows were wrapped to, 0 for none
     in property <string> selected;        // the path of the file shown, "" for the list
     in property <string> selected-label;  // that path as it is drawn and spoken
+    in property <bool> keys-on;           // the keys of the panel come here now
+    // The row of the list the keys are on, -1 for none. The controller moves it with its file when the list changes.
+    in-out property <int> mark: -1;
+    property <int> marked: root.mark < root.files.length ? root.mark : -1;
+    in property <string> line-said;       // the line the selection ends on, in words
     callback select(string);              // a file picked ("" goes back to the list)
     callback open(string);                // the path was clicked: show the file itself
     callback pressed();
@@ -637,6 +736,7 @@ export component ChangesView inherits Rectangle {
     callback note-add(string);
     callback note-remove(int);
     callback notes-send();
+    callback note-leave();                // Escape in the field
     callback tip(string, length, length, length, length, TipKind);
     out property <bool> note-shown: root.notes-on && root.in-diff && root.sel-a >= 0;
     out property <bool> notes-shown: root.notes-on && root.notes.length > 0;
@@ -666,6 +766,7 @@ export component ChangesView inherits Rectangle {
     public function diff-scroll-to-row(row: int) { diff.scroll-to-row(row); }
     // Another tab's list, or another file's diff, opens at its top and left, never at the offset the last one had.
     public function reset-scroll() {
+        root.mark = -1;
         list.reset-scroll();
         diff.reset-scroll();
     }
@@ -676,6 +777,29 @@ export component ChangesView inherits Rectangle {
     public function scroll-to(top: bool) {
         if (root.in-diff) { diff.scroll-to(top); } else { list.scroll-to(top); }
     }
+    // Moves the mark of the list by `by` rows. The first move puts it on the first row in view.
+    public function list-step(by: int) { root.list-go(root.marked < 0 ? list.top-row : root.marked + by); }
+    public function list-go(row: int) {
+        if (root.files.length > 0) {
+            root.mark = max(0, min(root.files.length - 1, row));
+            list.reveal(root.mark);
+        }
+    }
+    // A page up (-1) or down (1): the list as in the diff, and the mark with it.
+    public function list-page(dir: int) {
+        list.scroll-by(-dir * root.page());
+        root.list-step(dir * max(1, floor(root.page() / list.row-h)));
+    }
+    // Opens the marked file. False without one.
+    public function list-open() -> bool {
+        if (root.marked >= 0) {
+            root.select(root.files[root.marked].path);
+            return true;
+        }
+        return false;
+    }
+    public function focus-note() { note-strip.focus-field(); }
+    public function diff-reveal(first: int, last: int) { diff.reveal(first, last); }
     public function page() -> length { return root.height - root.bar-h - root.note-h - root.notes-h - diff.row-h; }
 
     clip: true;
@@ -685,8 +809,10 @@ export component ChangesView inherits Rectangle {
         width: parent.width;
         height: parent.height - root.notes-h;
         files: root.files;
+        mark: root.keys-on ? root.marked : -1;
         picked(p) => { root.select(p); }
-        pressed => { root.pressed(); }
+        // The pointer takes over from the keys.
+        pressed => { root.mark = -1; root.pressed(); }
     }
     if root.in-diff: Rectangle {
         x: 0px;
@@ -766,6 +892,7 @@ export component ChangesView inherits Rectangle {
     }
     diff := DiffView {
         visible: root.in-diff;
+        label: "Changes in " + root.selected-label;
         y: root.bar-h;
         width: parent.width;
         height: max(0px, parent.height - root.bar-h - root.note-h - root.notes-h);
@@ -790,6 +917,8 @@ export component ChangesView inherits Rectangle {
         draft <=> root.note-draft;
         edited(t) => { root.note-edited(t); }
         add(t) => { root.note-add(t); }
+        send => { root.notes-send(); }
+        leave => { root.note-leave(); }
     }
     notes-strip := NotesStrip {
         visible: root.notes-shown;
@@ -800,5 +929,15 @@ export component ChangesView inherits Rectangle {
         remove(i) => { root.note-remove(i); }
         send => { root.notes-send(); }
         tip(s, x, y, w, h, tk) => { root.tip(s, x, y, w, h, tk); }
+    }
+    // What the keys are on, said as they move: the scope that has the keys is no row of either list.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 1px;
+        height: 1px;
+        accessible-role: text;
+        accessible-live-region: polite;
+        accessible-label: !root.keys-on ? "" : (root.in-diff ? root.line-said : (root.marked >= 0 ? root.files[root.marked].label : ""));
     }
 }

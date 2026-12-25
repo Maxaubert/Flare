@@ -286,6 +286,21 @@ impl AppCtl {
         }
     }
 
+    /// The keys of the panel in a diff: 0 selects the first line in view, 1 goes to the next line and -1 to the one before,
+    /// with Shift or not. The line comes into view.
+    pub(super) fn review_line_step(&mut self, by: i32, shift: bool) {
+        let (Some(tab), Some(app)) = (self.review_tab(), self.app()) else {
+            return;
+        };
+        if by == 0 {
+            self.convo.mark_line(&app, &tab);
+        } else {
+            self.convo.step_line(&tab, by < 0, shift);
+        }
+        self.review_show_selection(&tab);
+        self.convo.reveal_selection(&app, &tab);
+    }
+
     /// Not a refresh: a drag comes here for every step of the pointer.
     fn review_show_selection(&self, tab: &str) {
         if let Some(app) = self.app() {

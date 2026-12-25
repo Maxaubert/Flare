@@ -472,10 +472,63 @@ impl ConvoCtl {
         }
     }
 
+    /// The keys begin a selection: the first line that starts in the view.
+    pub fn mark_line(&mut self, app: &AppWindow, tab: &str) {
+        let rows = app.get_panel_convo_rows();
+        let first = usize::try_from(app.get_panel_convo_diff_first()).unwrap_or(0);
+        let line = (first..rows.row_count())
+            .filter_map(|i| rows.row_data(i))
+            .find(|r| (1..=3).contains(&r.kind) && !r.cont)
+            .and_then(|r| usize::try_from(r.line).ok());
+        self.pick_line(tab, line, false);
+    }
+
+    /// The keys go a line on (`back`: a line up) from where the selection ends. With `extend` (Shift) the selection goes
+    /// that far, inside its hunk; else the next line is selected alone, also one past a header.
+    pub fn step_line(&mut self, tab: &str, back: bool, extend: bool) {
+        let Some((_, end)) = self.held(tab) else {
+            return;
+        };
+        let to = if extend {
+            // `reach` keeps it inside the hunk, and inside the diff.
+            if back { end.saturating_sub(1) } else { end + 1 }
+        } else {
+            let rows = self.diff_of(tab);
+            let is_line = |i: &usize| same_hunk(rows, *i, *i);
+            let next = if back {
+                (0..end).rev().find(is_line)
+            } else {
+                (end + 1..rows.len()).find(is_line)
+            };
+            next.unwrap_or(end)
+        };
+        self.pick_line(tab, Some(to), extend);
+    }
+
+    /// Scrolls the diff so the line the selection ends on is in view, with all its rows.
+    pub fn reveal_selection(&self, app: &AppWindow, tab: &str) {
+        let end = self.held(tab).and_then(|(_, end)| i32::try_from(end).ok());
+        if let Some((first, last)) = end.and_then(|line| rows_of_line(app, line)) {
+            app.invoke_panel_convo_diff_reveal(first, last);
+        }
+    }
+
+    /// What a screen reader says of the selection: the line it ends on, after its place when it has more than one.
+    fn said(&self, tab: &str, place: Option<&str>) -> Option<String> {
+        let (a, b) = self.selection(tab)?;
+        let row = self.diff_of(tab).get(self.held(tab)?.1)?;
+        let line = line_label(row, &shown_text(&row.text));
+        match place {
+            Some(place) if a != b => Some(format!("{place} selected, {line}")),
+            _ => Some(line),
+        }
+    }
+
     /// Writes the tab's selection into the window, with what a note on it would be on.
     pub fn show_selection(&self, app: &AppWindow, tab: &str) {
         let sel = self.selection(tab);
         let place = sel.and_then(|(a, b)| place_of(self.diff_of(tab), a, b, self.source(tab)));
+        app.set_panel_convo_line_said(self.said(tab, place.as_deref()).unwrap_or_default().into());
         let row = |r: Option<usize>| r.and_then(|r| i32::try_from(r).ok()).unwrap_or(-1);
         app.set_panel_convo_sel_a(row(sel.map(|s| s.0)));
         app.set_panel_convo_sel_b(row(sel.map(|s| s.1)));
@@ -805,10 +858,13 @@ impl ConvoCtl {
         app.set_panel_foot("".into());
         let list: &[FileSummary] = snap.map_or(&[], |s| s.files.as_slice());
         if files_new {
-            app.set_panel_convo_files(model(match git {
+            let rows = match git {
                 Some(g) => git_file_rows(g.listed().map_or(&[], |l| l.files.as_slice())),
                 None => file_rows(list),
-            }));
+            };
+            let mark = if all { None } else { marked_row(app, &rows) };
+            app.set_panel_convo_files(model(rows));
+            app.set_panel_convo_mark(mark.unwrap_or(-1));
         }
         let cols = if diff_new || flip {
             self.write_rows(app, self.diff_of(tab), !diff_new)
@@ -928,6 +984,8 @@ impl ConvoCtl {
         app.set_panel_convo_sel_a(-1);
         app.set_panel_convo_sel_b(-1);
         app.set_panel_convo_note_label("".into());
+        app.set_panel_convo_line_said("".into());
+        app.set_panel_convo_mark(-1);
         app.set_panel_convo_note_draft("".into());
         app.set_panel_convo_notes(ModelRc::default());
         if app.get_panel_kind() == KIND_CHANGES {
@@ -1077,6 +1135,51 @@ fn top_line(app: &AppWindow) -> Option<i32> {
     Some(row.line)
 }
 
+/// Where the file the keys are on is in `rows`, the next list; None when it is gone.
+fn marked_row(app: &AppWindow, rows: &[ConvoFileRow]) -> Option<i32> {
+    let at = usize::try_from(app.get_panel_convo_mark()).ok()?;
+    let path = app.get_panel_convo_files().row_data(at)?.path;
+    let row = rows.iter().position(|r| r.path == path)?;
+    i32::try_from(row).ok()
+}
+
+/// The first and the last row the window has of `line` (`ConvoDiffRow.line`, which only goes up from row to row).
+fn rows_of_line(app: &AppWindow, line: i32) -> Option<(i32, i32)> {
+    let rows = app.get_panel_convo_rows();
+    // The first row of a line from `line` on.
+    let from = |line: i32| {
+        let (mut lo, mut hi) = (0, rows.row_count());
+        while lo < hi {
+            let mid = usize::midpoint(lo, hi);
+            if rows.row_data(mid).is_some_and(|r| r.line < line) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    };
+    let (first, end) = (from(line), from(line.saturating_add(1)));
+    let last = end.checked_sub(1).filter(|last| *last >= first)?;
+    Some((i32::try_from(first).ok()?, i32::try_from(last).ok()?))
+}
+
+/// A row in words, for a screen reader: "line 12, added, let x = 1;". `text` is the row's own, cleaned.
+fn line_label(r: &DiffRow, text: &str) -> String {
+    let (no, what) = match r.kind {
+        RowKind::Header | RowKind::Note => return text.to_string(),
+        RowKind::Context => (r.new_no, ""),
+        RowKind::Removed => (r.old_no, "removed, "),
+        RowKind::Added => (r.new_no, "added, "),
+    };
+    let text = if text.trim().is_empty() {
+        "blank"
+    } else {
+        text
+    };
+    format!("line {no}, {what}{text}")
+}
+
 /// The digits of the largest line number.
 fn num_chars(rows: &[DiffRow]) -> i32 {
     let most = rows.iter().map(|r| r.old_no.max(r.new_no)).max();
@@ -1084,7 +1187,8 @@ fn num_chars(rows: &[DiffRow]) -> i32 {
 }
 
 /// The rows, their text cleaned of what is hidden ([`shown_text`]), and the widest line in characters. With `cols` above 0
-/// a longer line goes on in the rows below it, which have its kind and `line` and no numbers; a header is never cut.
+/// a longer line goes on in the rows below it, which have its kind and `line` and no numbers; a header is never cut. The
+/// first row of a line says all of it (`label`), the others nothing.
 pub fn diff_rows(rows: &[DiffRow], cols: usize) -> (Vec<ConvoDiffRow>, usize) {
     let mut widest = 0;
     let mut out = Vec::with_capacity(rows.len());
@@ -1119,6 +1223,11 @@ pub fn diff_rows(rows: &[DiffRow], cols: usize) -> (Vec<ConvoDiffRow>, usize) {
                 text: part.into(),
                 line: i32::try_from(i).unwrap_or(i32::MAX),
                 cont: !first,
+                label: if first {
+                    line_label(r, &text).into()
+                } else {
+                    SharedString::new()
+                },
             });
         }
     }
@@ -1248,6 +1357,33 @@ mod tests {
         assert_eq!(off[1].text.as_str(), line);
         assert_eq!(widest, line.chars().count());
         assert_eq!(diff_rows(&rows, 200).0, off);
+    }
+
+    #[test]
+    fn a_line_is_said_once_and_whole_however_it_wraps() {
+        let long = "word ".repeat(20);
+        let rows = [
+            view::row(RowKind::Header, 0, 0, "Lines 7 to 9"),
+            view::row(RowKind::Added, 0, 7, long.as_str()),
+            view::row(RowKind::Removed, 12, 0, "a\u{202e}b"),
+            view::row(RowKind::Context, 13, 8, " "),
+        ];
+        let want = [
+            "Lines 7 to 9".to_string(),
+            format!("line 7, added, {long}"),
+            "line 12, removed, a<U+202E>b".to_string(),
+            "line 8, blank".to_string(),
+        ];
+        for cols in [0, 12] {
+            let (out, _) = diff_rows(&rows, cols);
+            let said: Vec<&str> = out
+                .iter()
+                .filter(|r| !r.cont)
+                .map(|r| r.label.as_str())
+                .collect();
+            assert_eq!(said, want, "{cols} columns");
+            assert!(out.iter().filter(|r| r.cont).all(|r| r.label.is_empty()));
+        }
     }
 
     #[test]
@@ -1499,6 +1635,43 @@ mod tests {
         assert_eq!(c.drafts["t1"], "why?");
         c.forget("t1");
         assert!(c.drafts.is_empty());
+    }
+
+    #[test]
+    fn the_keys_step_over_a_header_and_shift_stays_in_the_hunk() {
+        let (mut c, _, generation) = on_git_source();
+        c.on_git("t1", generation, listed(&["a"]));
+        c.select("t1", Some("a".into()));
+        // A header, two lines, a header, one line, a note of Flare's.
+        let mut diff = added(&["one", "two"]);
+        diff.rows.extend(added(&["three"]).rows);
+        diff.rows.push(view::row(RowKind::Note, 0, 0, "cut"));
+        c.on_git(
+            "t1",
+            generation,
+            GitAnswer {
+                list: None,
+                file: Some(("a".into(), diff)),
+            },
+        );
+        c.step_line("t1", false, false);
+        assert_eq!(c.selection("t1"), None, "nothing to step from");
+        c.pick_line("t1", Some(1), false);
+        let mut step = |back: bool, extend: bool, want: (usize, usize)| {
+            c.step_line("t1", back, extend);
+            assert_eq!(c.selection("t1"), Some(want), "{back} {extend}");
+        };
+        step(true, false, (1, 1));
+        step(true, true, (1, 1));
+        step(false, true, (1, 2));
+        step(false, true, (1, 2));
+        step(false, false, (4, 4));
+        step(false, false, (4, 4));
+        step(false, true, (4, 4));
+        step(true, false, (2, 2));
+        step(true, true, (1, 2));
+        // From where it ends, which is the first line now.
+        step(true, false, (1, 1));
     }
 
     #[test]

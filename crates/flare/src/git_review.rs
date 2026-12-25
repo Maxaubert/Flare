@@ -10,8 +10,6 @@
 //! BLOCKING: [`read_list`] and [`read_file`] run on a worker, never on the UI thread (rule 34). The program runner is
 //! the git marks' own (`git_watch`, rules 1911 to 1915).
 
-#![allow(dead_code)] // the Changes view's controller (appctl/review_glue.rs) is the caller
-
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

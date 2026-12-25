@@ -342,6 +342,7 @@ fn an_edit_of_another_file_leaves_the_selected_diff_rows_alone() {
         text: "mark".into(),
         line: 0,
         cont: false,
+        label: "mark".into(),
     });
     let (files_v, diff_v) = f.ctl.borrow().convo().piece_versions(&id).unwrap();
     claude.append(

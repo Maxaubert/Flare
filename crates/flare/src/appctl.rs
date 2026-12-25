@@ -1945,6 +1945,12 @@ impl AppCtl {
         );
         bind!(app, rc, on_panel_convo_line_move, |c, line: i32| c
             .review_line_move(line));
+        bind!(
+            app,
+            rc,
+            on_panel_convo_line_step,
+            |c, by: i32, shift: bool| c.review_line_step(by, shift)
+        );
         bind!(app, rc, on_panel_convo_note_edited, |c, t: SharedString| c
             .review_draft_edited(t.as_str()));
         bind!(app, rc, on_panel_convo_note_add, |c, t: SharedString| c
