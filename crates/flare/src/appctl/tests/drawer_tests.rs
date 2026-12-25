@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::shell_drawer::{Drawer, DrawerParts, DrawerView, drawer_options};
+use flare_render::metrics::grid_dims;
+use flare_settings::drawer::{drawer_height, set_drawer_height};
 use flare_term::fake::FakeState;
 use flare_term::session::SessionManager;
 
@@ -443,4 +445,163 @@ fn it_wears_the_looks_colours_from_the_start_and_follows_them() {
     look.borrow_mut().apply_now();
     assert!(wears(&h));
     LookCtl::uninstall();
+}
+
+/// The columns and rows that fit the drawer on the screen, in the fixture's cells.
+fn drawer_cells(f: &Fx) -> (u16, u16) {
+    let c = &f.h.comp;
+    let m = cell_metrics(&FakeGlyphs::new(8, 16).font_units(), 1.0);
+    let (cols, rows) = grid_dims(
+        c.get_drawer_phys_width() as u32,
+        c.get_drawer_phys_height() as u32,
+        &m,
+    );
+    (cols as u16, rows as u16)
+}
+
+/// Takes the drawer's edge and moves it by `dy`; where the pointer is then.
+fn take_edge(f: &Fx, dy: f32) -> (f32, f32) {
+    let c = &f.h.comp;
+    let (x, y) = (c.get_drawer_left() + 200.0, c.get_drawer_edge_y());
+    f.h.move_to(x, y);
+    f.h.press(x, y, slint::platform::PointerEventButton::Left);
+    f.h.move_to(x, y + dy);
+    f.h.advance(0);
+    assert!(c.get_drawer_splitting(), "the edge is held");
+    (x, y + dy)
+}
+
+fn let_go(f: &Fx, at: (f32, f32)) {
+    f.h.release(at.0, at.1, slint::platform::PointerEventButton::Left);
+    f.h.advance(0);
+    f.h.advance(0);
+    assert!(!f.h.comp.get_drawer_splitting());
+}
+
+#[test]
+fn the_window_shows_the_drawer_and_its_shell_fits_it_once_after_a_drag() {
+    let w = world();
+    let c = &w.f.h.comp;
+    assert!(!c.get_drawer_open());
+    let whole = c.get_grid_phys_height();
+    let shell = w.open();
+    w.f.h.advance(0);
+    assert!(c.get_drawer_shown() && c.get_drawer_keys());
+    assert_eq!(c.get_drawer_slot_h(), 240.0);
+    assert_eq!(c.get_grid_phys_height(), whole - 240);
+    let fits = drawer_cells(&w.f);
+    w.f.pump_until("the shell to fit", |_| shell.size() == fits);
+    let calls = shell.resize_calls();
+    let at = take_edge(&w.f, -100.0);
+    w.f.ctl.borrow_mut().refresh();
+    w.f.h.advance(0);
+    assert_eq!(drawer_cells(&w.f), fits, "held during the drag");
+    assert_eq!(shell.resize_calls(), calls);
+    let_go(&w.f, at);
+    assert_eq!(drawer_height(&w.f.prefs), 340);
+    let higher = drawer_cells(&w.f);
+    assert!(higher.1 > fits.1);
+    w.f.pump_until("the shell to fit again", |_| shell.size() == higher);
+    assert_eq!(shell.resize_calls(), calls + 1, "one fit");
+    // The keys go back to the tab's own terminal: the line goes, the drawer stays.
+    w.f.ctl.borrow_mut().keys_to_main();
+    assert!(c.get_drawer_shown() && !c.get_drawer_keys());
+}
+
+#[test]
+fn a_hidden_second_shell_is_never_squeezed() {
+    let w = world();
+    let c = &w.f.h.comp;
+    let shell = w.open();
+    w.f.h.advance(0);
+    let fits = drawer_cells(&w.f);
+    w.f.pump_until("the shell to fit", |_| shell.size() == fits);
+    let calls = shell.resize_calls();
+    let handle = w.shown().unwrap();
+    press(&w.f);
+    w.f.h.advance(0);
+    assert!(!c.get_drawer_shown());
+    assert_eq!(c.get_drawer_phys_height(), 0);
+    let size = handle.with_emu_quiet(|e| (e.cols() as u16, e.rows() as u16));
+    assert_eq!(size, fits, "it keeps its size out of sight");
+    w.f.ctl.borrow_mut().toggle_settings();
+    w.f.h.advance(0);
+    w.f.ctl.borrow_mut().toggle_settings();
+    press(&w.f);
+    w.f.h.advance(0);
+    assert!(c.get_drawer_shown());
+    assert_eq!((shell.size(), shell.resize_calls()), (fits, calls));
+}
+
+#[test]
+fn the_height_is_every_tabs_and_a_tab_coming_back_fits_it() {
+    let w = world();
+    let first = w.open();
+    w.f.h.advance(0);
+    let low = drawer_cells(&w.f);
+    w.f.pump_until("the first to fit", |_| first.size() == low);
+    w.f.ctl.borrow_mut().open_folder("C:\\b");
+    let main_b = w.f.ctl.borrow().front_handle().expect("the new tab");
+    w.f.pump_until("its shell", |_| main_b.shell_id().is_some());
+    w.f.h.advance(0);
+    press(&w.f);
+    w.f.h.advance(0);
+    let at = take_edge(&w.f, -100.0);
+    let_go(&w.f, at);
+    assert_eq!(first.size(), low, "not on the screen");
+    {
+        let mut c = w.f.ctl.borrow_mut();
+        c.model.pick(&w.id);
+        c.refresh();
+    }
+    w.f.h.advance(0);
+    assert_eq!(w.f.h.comp.get_drawer_slot_h(), 340.0);
+    let high = drawer_cells(&w.f);
+    assert!(high.1 > low.1);
+    w.f.pump_until("the first to fit the new height", |_| first.size() == high);
+}
+
+#[test]
+fn the_height_is_there_after_a_restart_and_the_drawer_is_closed() {
+    let f = fx_with_prefs(
+        Opts {
+            saved: vec![("C:\\a", None)],
+            ..Opts::default()
+        },
+        |p| set_drawer_height(p, 300.0),
+    );
+    f.start_restore_and_wait();
+    f.pump_until("the restored shell", |f| {
+        let h = f.ctl.borrow().front_handle();
+        h.is_some_and(|h| h.shell_id().is_some())
+    });
+    let _parts = give_drawer(&f, vec![resume_pwsh()]);
+    f.h.advance(0);
+    assert!(!f.h.comp.get_drawer_shown());
+    press(&f);
+    f.h.advance(0);
+    assert_eq!(f.h.comp.get_drawer_slot_h(), 300.0);
+}
+
+#[test]
+fn another_tab_coming_to_the_front_lets_go_of_the_edge_and_keeps_nothing() {
+    let w = world();
+    w.open();
+    w.f.ctl.borrow_mut().open_folder("C:\\b");
+    let main_b = w.f.ctl.borrow().front_handle().expect("the new tab");
+    w.f.pump_until("its shell", |_| main_b.shell_id().is_some());
+    press(&w.f);
+    w.f.h.advance(0);
+    let at = take_edge(&w.f, -80.0);
+    // Its drawer is open too, so the drawer never leaves the screen.
+    {
+        let mut c = w.f.ctl.borrow_mut();
+        c.model.pick(&w.id);
+        c.refresh();
+    }
+    w.f.h.advance(0);
+    assert!(w.f.h.comp.get_drawer_shown());
+    let_go(&w.f, at);
+    assert_eq!(drawer_height(&w.f.prefs), 240);
+    assert_eq!(w.f.h.comp.get_drawer_visible_h(), 240.0);
 }
