@@ -3,7 +3,9 @@
 //! every few seconds (no process either) and runs `git --no-optional-locks status --porcelain=v2 --branch -uno` only when
 //! one changed, when asked (an agent's turn ended) or when a folder is new. Repos are read once however many sessions
 //! sit in them. With a pull request tick on, one `gh api graphql` call every [`GH_POLL`] asks GitHub about every branch
-//! of a github.com remote at once, and once more soon after a push is seen. Flare never holds the token: `gh` does.
+//! of a github.com remote at once, and once more soon after a push is seen. A branch not asked about yet does not wait
+//! for the poll: GitHub is asked in the same pass, at least [`NEW_BRANCH_GAP`] after the last call. Flare
+//! never holds the token: `gh` does.
 //! Every program runs with no window, below normal priority, with no input, and is killed when it hangs, with
 //! everything it started (rules 1911 and 1912). On macOS `git` and `gh` are looked for in the login shell's PATH and
 //! Homebrew, Apple's git shim is never run without the Command Line Tools, and network volumes are skipped
@@ -31,6 +33,8 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(20);
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
 /// After a push is seen, GitHub is asked this soon (its PR may have just been opened or merged).
 const AFTER_PUSH: Duration = Duration::from_secs(20);
+/// A branch not asked about yet waits at least this long after the last call, so a run of new branches shares one.
+const NEW_BRANCH_GAP: Duration = Duration::from_secs(20);
 
 /// What a program said.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -338,6 +342,8 @@ struct Worker {
     repos: HashMap<PathBuf, RepoState>,
     prs: HashMap<PrKey, Option<PrInfo>>,
     gh_next: Option<Instant>,
+    /// When `gh` was last run.
+    last_ask: Option<Instant>,
     backoff: Backoff,
     sent: Option<Snapshot>,
     dirty: bool,
@@ -361,6 +367,7 @@ impl Worker {
             repos: HashMap::new(),
             prs: HashMap::new(),
             gh_next: None,
+            last_ask: None,
             backoff: Backoff::default(),
             sent: None,
             dirty: false,
@@ -469,14 +476,29 @@ impl Worker {
             let soon = now + AFTER_PUSH;
             self.gh_next = Some(self.gh_next.map_or(soon, |n| n.min(soon)));
         }
-        if self.want.github && self.gh_next.is_none_or(|n| now >= n) {
-            self.ask_github();
-            self.gh_next = Some(now + self.backoff.delay());
+        let due = self.gh_next.is_none_or(|n| now >= n);
+        if self.want.github && (due || self.new_branch_due(now)) {
+            self.ask_github(now);
+            // An early call that worked leaves the planned one in place: it may be the one after a push.
+            if due || !self.backoff.is_clear() {
+                self.gh_next = Some(now + self.backoff.delay());
+            }
         }
         self.publish();
     }
 
-    fn ask_github(&mut self) {
+    /// A branch GitHub was not asked about yet may be asked about now: the last call worked and is long enough ago.
+    fn new_branch_due(&self, now: Instant) -> bool {
+        self.backoff.is_clear()
+            && self.last_ask.is_none_or(|l| now >= l + NEW_BRANCH_GAP)
+            && self
+                .repos
+                .values()
+                .filter_map(|r| r.pr_key.as_ref())
+                .any(|k| !self.prs.contains_key(k))
+    }
+
+    fn ask_github(&mut self, now: Instant) {
         let keys: Vec<PrKey> = self
             .repos
             .values()
@@ -498,6 +520,7 @@ impl Worker {
             args.push("-f".to_string());
             args.push(format!("{k}={v}"));
         }
+        self.last_ask = Some(now);
         let text = match self.runner.run("gh", &args, None, GH_TIMEOUT) {
             RunOut::Ok(t) => t,
             // A GraphQL error (a repo not found among others) still answers for the rest.
@@ -904,6 +927,164 @@ mod tests {
         w.dirty = true;
         w.pass(now);
         assert!(w.gh_next.unwrap() <= now + AFTER_PUSH);
+    }
+
+    /// An answer with no pull request for any number of branches.
+    const NO_PRS: &str = r#"{"data":{}}"#;
+
+    impl Fake {
+        fn set_git(&self, out: &str) {
+            *self.git.lock().unwrap() = out.to_string();
+        }
+
+        fn gh_calls(&self) -> usize {
+            let calls = self.calls.lock().unwrap();
+            calls.iter().filter(|c| *c == "gh").count()
+        }
+    }
+
+    /// A worker that wants pull requests for one repo on `feat/x`, not run yet.
+    fn asking(dir: &Path, gh: Option<RunOut>) -> (Worker, Arc<Fake>) {
+        let main = repo(dir, false);
+        let fake = Arc::new(Fake::default());
+        fake.set_git(STATUS);
+        *fake.gh.lock().unwrap() = gh;
+        let (mut w, _got) = worker(&fake);
+        w.set_want(Want {
+            folders: [main.display().to_string()].into(),
+            github: true,
+        });
+        (w, fake)
+    }
+
+    #[test]
+    fn a_new_branch_is_asked_about_at_once() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut w, fake) = asking(t.path(), Some(RunOut::Ok(NO_PRS.into())));
+        let now = Instant::now();
+        // A detached HEAD has nothing to ask about: `gh` does not run, so it starts no gap.
+        fake.set_git("# branch.oid abc\n# branch.head (detached)\n");
+        w.pass(now);
+        assert_eq!(fake.gh_calls(), 0);
+        fake.set_git(STATUS);
+        w.dirty = true;
+        w.pass(now + Duration::from_secs(3));
+        assert_eq!(fake.gh_calls(), 1);
+        fake.set_git(&STATUS.replace("feat/x", "feat/y"));
+        w.dirty = true;
+        w.pass(now + Duration::from_secs(33));
+        assert_eq!(fake.gh_calls(), 2);
+        let asked: Vec<&str> = w.prs.keys().map(|k| k.branch.as_str()).collect();
+        assert_eq!(asked, ["feat/y"]);
+    }
+
+    #[test]
+    fn a_new_branch_keeps_the_call_after_a_push_unless_it_fails() {
+        for (answer, works) in [
+            (RunOut::Ok(NO_PRS.into()), true),
+            (RunOut::Failed("HTTP 502".into()), false),
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut w, fake) = asking(t.path(), Some(RunOut::Ok(NO_PRS.into())));
+            let now = Instant::now();
+            w.pass(now);
+            let pushed = now + Duration::from_secs(25);
+            let even = STATUS.replace("+2", "+0");
+            fake.set_git(&even);
+            w.dirty = true;
+            w.pass(pushed);
+            assert_eq!(fake.gh_calls(), 1);
+            fake.set_git(&even.replace("feat/x", "feat/y"));
+            *fake.gh.lock().unwrap() = Some(answer);
+            let moved = pushed + Duration::from_secs(5);
+            w.dirty = true;
+            w.pass(moved);
+            assert_eq!(fake.gh_calls(), 2);
+            let next = if works {
+                pushed + AFTER_PUSH
+            } else {
+                moved + w.backoff.delay()
+            };
+            assert_eq!(w.gh_next, Some(next));
+        }
+    }
+
+    #[test]
+    fn new_branches_inside_the_gap_share_one_call() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut w, fake) = asking(t.path(), Some(RunOut::Ok(NO_PRS.into())));
+        let now = Instant::now();
+        w.pass(now);
+        assert_eq!(fake.gh_calls(), 1);
+        let mut want = w.want.clone();
+        for name in ["two", "three"] {
+            let main = repo(&t.path().join(name), false);
+            std::fs::write(
+                main.join(".git/config"),
+                format!("[remote \"origin\"]\n\turl = git@github.com:o/{name}.git\n"),
+            )
+            .unwrap();
+            want.folders.insert(main.display().to_string());
+        }
+        w.set_want(want);
+        w.pass(now + Duration::from_secs(5));
+        w.pass(now + NEW_BRANCH_GAP - Duration::from_secs(1));
+        assert_eq!(fake.gh_calls(), 1);
+        w.pass(now + NEW_BRANCH_GAP);
+        assert_eq!(fake.gh_calls(), 2);
+        assert_eq!(w.prs.len(), 3);
+        w.pass(now + NEW_BRANCH_GAP * 2);
+        assert_eq!(fake.gh_calls(), 2);
+    }
+
+    #[test]
+    fn a_known_branch_is_not_asked_early() {
+        // With a pull request, and answered with none.
+        let with_pr = r#"{"data":{"p0":{"pullRequests":{"nodes":[{"number":7,"title":"","state":"OPEN","isDraft":false,"isCrossRepository":false,"commits":{"nodes":[]}}]}}}}"#;
+        for answer in [with_pr, NO_PRS] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut w, fake) = asking(t.path(), Some(RunOut::Ok(answer.into())));
+            let now = Instant::now();
+            w.pass(now);
+            assert_eq!(fake.gh_calls(), 1);
+            // Away to a new branch and back inside the gap: nothing new is left to ask about.
+            for (secs, status) in [
+                (5, STATUS.replace("feat/x", "feat/y")),
+                (10, STATUS.to_string()),
+                (30, STATUS.replace("+2", "+3")),
+            ] {
+                fake.set_git(&status);
+                w.dirty = true;
+                w.pass(now + Duration::from_secs(secs));
+                assert_eq!(fake.gh_calls(), 1, "{answer} at {secs} s");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_branch_waits_while_a_failure_backs_off() {
+        let limited = r#"{"errors":[{"type":"RATE_LIMITED"}]}"#;
+        for answer in [
+            RunOut::Failed("HTTP 502".into()),
+            RunOut::Ok(limited.into()),
+            RunOut::TimedOut,
+            RunOut::Missing,
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut w, fake) = asking(t.path(), Some(answer.clone()));
+            let now = Instant::now();
+            w.pass(now);
+            assert_eq!(fake.gh_calls(), 1, "{answer:?}");
+            fake.set_git(&STATUS.replace("feat/x", "feat/y"));
+            w.dirty = true;
+            w.pass(now + Duration::from_secs(60));
+            assert_eq!(fake.gh_calls(), 1, "{answer:?}");
+            // It is asked about when the back-off is over.
+            let next = w.gh_next.unwrap();
+            assert_eq!(next, now + w.backoff.delay());
+            w.pass(next);
+            assert_eq!(fake.gh_calls(), 2, "{answer:?}");
+        }
     }
 
     #[test]

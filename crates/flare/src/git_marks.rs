@@ -435,6 +435,11 @@ impl Backoff {
         self.fails = u32::MAX;
     }
 
+    /// The last call worked, or there was none yet.
+    pub fn is_clear(&self) -> bool {
+        self.fails == 0
+    }
+
     pub fn delay(&self) -> Duration {
         if self.fails == 0 {
             return GH_POLL;
@@ -903,7 +908,9 @@ mod tests {
     fn backoff_doubles_to_the_cap_and_resets() {
         let mut b = Backoff::default();
         assert_eq!(b.delay(), GH_POLL);
+        assert!(b.is_clear());
         b.failed();
+        assert!(!b.is_clear());
         assert_eq!(b.delay(), GH_POLL * 2);
         b.failed();
         assert_eq!(b.delay(), GH_POLL * 4);
@@ -913,7 +920,9 @@ mod tests {
         assert_eq!(b.delay(), GH_MAX_WAIT);
         b.ok();
         assert_eq!(b.delay(), GH_POLL);
+        assert!(b.is_clear());
         b.unavailable();
+        assert!(!b.is_clear());
         assert_eq!(b.delay(), GH_MAX_WAIT);
     }
 }
