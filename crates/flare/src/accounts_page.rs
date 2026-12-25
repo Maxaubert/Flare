@@ -7,9 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use flare_settings::page::accounts::{AccountRow, AccountsInfo, checked_text};
+use flare_settings::page::accounts::{AccountRow, AccountsInfo, NEW_ACCOUNT, checked_text};
 
-use crate::account_limits::{AccountUse, Unread};
+use crate::account_limits::{AccountUse, MAIN, Unread, Who};
 use crate::account_moves::Why;
 use crate::accounts::{
     AccountRead, Accounts, AccountsIo, DEFAULT_ID, Email, Io, Login, Status, initial, multi,
@@ -18,6 +18,7 @@ use crate::appctl::{Post, UiMsg};
 use crate::auto_switch::{Decision, Facts, Reading};
 use crate::live_switch::{Done, Fail, Watch, Watched};
 use crate::usage_api::{EVERY_S, FRESH_S, Failure, Held, Pacer};
+use crate::usage_feed::{AgentKind, AiUsage};
 
 /// How often the live login is looked at for a refresh of another account's (rule 1665), in seconds.
 pub const WATCH_S: i64 = 15;
@@ -301,6 +302,16 @@ pub struct Moved {
 /// The two emails are of two logins. An email that is not known says nothing.
 fn other_login(a: Option<&Email>, b: Option<&Email>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if !a.same(b))
+}
+
+/// The account at `i` has the login of the account in use or of an earlier row (rule 1606): one account to its AI. Never
+/// so for the account in use itself.
+fn same_login(a: &flare_settings::accounts::AiAccounts, i: usize) -> bool {
+    a.list[i].id != a.active
+        && a.list.iter().enumerate().any(|(j, b)| {
+            (b.id == a.active || j < i)
+                && matches!((&a.list[i].email, &b.email), (Some(x), Some(y)) if x.same(y))
+        })
 }
 
 /// Seconds on a clock that never steps, for the pace of the usage calls.
@@ -759,17 +770,11 @@ impl AccountsHub {
     /// The first listed account of `ai` that is due: never the one in use (the quick view's own source asks it), nor
     /// one with the login of the account in use or of an earlier row.
     fn limits_next(&self, ai: &str, now: i64) -> Option<(String, Option<Email>)> {
-        let live = self.store.active_id(ai);
-        let list = &self.store.of(ai)?.list;
-        list.iter()
+        let of = self.store.of(ai)?;
+        of.list
+            .iter()
             .enumerate()
-            .filter(|(_, a)| a.id != live)
-            .filter(|(i, a)| {
-                !list.iter().enumerate().any(|(j, b)| {
-                    (b.id == live || j < *i)
-                        && matches!((&a.email, &b.email), (Some(a), Some(b)) if a.same(b))
-                })
-            })
+            .filter(|(i, a)| a.id != of.active && !same_login(of, *i))
             .find(|(_, a)| {
                 self.limits
                     .pacers
@@ -777,6 +782,74 @@ impl AccountsHub {
                     .is_none_or(|p| p.due(now, None))
             })
             .map(|(_, a)| (a.id.clone(), a.email.clone()))
+    }
+
+    /// Every listed account of `ai` with what is known of its limits, in the list's order, for the popover's block.
+    /// `active` is what the quick view's own source read of the account in use and `active_failed` why its last try gave
+    /// nothing; with no reading there, the last one kept of that account stands in. Empty with fewer than two accounts,
+    /// and where the others cannot be read.
+    pub fn limits_of_all(
+        &self,
+        ai: &str,
+        active: &AiUsage,
+        active_failed: Option<Unread>,
+    ) -> Vec<Who> {
+        let kind = AgentKind::parse(ai).filter(|_| multi(ai));
+        let of = self.store.of(ai).filter(|a| a.list.len() >= 2);
+        let (Some(kind), Some(of)) = (kind, of) else {
+            return Vec::new();
+        };
+        if !self.loaded || !self.io.reads_others(ai) {
+            return Vec::new();
+        }
+        let now = (self.clock)();
+        let one = |(i, a): (usize, &flare_settings::accounts::Account)| {
+            let key = (ai.to_string(), a.id.clone());
+            let in_use = a.id == of.active;
+            let kept = self
+                .limits
+                .kept
+                .get(&key)
+                .filter(|k| !other_login(a.email.as_ref(), k.email.as_ref()));
+            let own = in_use.then_some(active).filter(|u| u.at.is_some());
+            let used = MAIN.into_iter().filter_map(|w| {
+                let last = kept.and_then(|k| k.used.main(w, k.at));
+                match own {
+                    // The source leaves out a limit whose reset has passed: its row stays, with the dash.
+                    Some(u) => u
+                        .main(w)
+                        .cloned()
+                        .or(last.filter(|l| l.resets_at.is_some_and(|t| t <= now))),
+                    None => last,
+                }
+            });
+            let at = own.map_or(kept.map(|k| k.at), |u| u.at);
+            let failed = if in_use {
+                active_failed
+            } else {
+                self.limits.failed.get(&key).map(|(why, _)| *why)
+            };
+            // The Accounts page's own check said so, and nothing was read of the account since.
+            let checked_out = self.status.get(&key).is_some_and(|(s, t)| {
+                *s == Status::SignedOut && at.is_none_or(|at| t.is_some_and(|t| at < t))
+            });
+            Who {
+                name: a
+                    .email
+                    .as_ref()
+                    .map_or(NEW_ACCOUNT, |e| e.as_str())
+                    .to_string(),
+                in_use,
+                same_login: same_login(of, i),
+                signed_out: checked_out
+                    || failed.is_some_and(|u| u.gone && u.failure == Failure::NoLogin),
+                used: used.collect(),
+                at,
+                failed,
+                ai: kind,
+            }
+        };
+        of.list.iter().enumerate().map(one).collect()
     }
 
     /// Forgets what is kept of `ai`'s accounts that are not listed any more, and a reading of a login that another one
@@ -2309,7 +2382,7 @@ impl AccountsHub {
 mod tests {
     use super::*;
     use crate::accounts::FakeIo;
-    use crate::usage_feed::Report;
+    use crate::usage_feed::{NamedLimit, Report, Window};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -3804,6 +3877,123 @@ mod tests {
         open_round(&mut h, &seen);
         assert_eq!(asked(&io, DEFAULT_ID), 1);
         crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// What each account's limits are drawn from: the source's own reading for the account in use, the last one kept
+    /// for the others, with why there is none.
+    #[test]
+    fn every_account_gives_its_own_limits_and_state() {
+        let (mut h, io, seen, now) = timed_hub(false);
+        let active = AiUsage {
+            limits: vec![NamedLimit::pct(
+                None,
+                Window::FiveHour,
+                "5-hour",
+                55.0,
+                Some(T + 60),
+            )],
+            at: Some(T),
+            ..AiUsage::default()
+        };
+        let all = h.limits_of_all(CLAUDE, &active, None);
+        let names: Vec<&str> = all.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "name@example.com",
+                "work@company.com",
+                "side.project@example.com"
+            ]
+        );
+        assert_eq!(all.iter().position(|w| w.in_use), Some(0));
+        assert_eq!((all[0].at, all[0].used[0].used), (Some(T), Some(55.0)));
+        assert!(all[1].at.is_none() && all[1].used.is_empty() && !all[1].signed_out);
+        assert!(h.limits_of_all("codex", &active, None).is_empty(), "one");
+        assert!(h.limits_of_all("agy", &active, None).is_empty());
+
+        io.use_fails.lock().unwrap().push((
+            (CLAUDE.into(), SIDE.into()),
+            Unread {
+                failure: Failure::NoLogin,
+                gone: true,
+            },
+        ));
+        open_round(&mut h, &seen);
+        let all = h.limits_of_all(CLAUDE, &active, None);
+        assert_eq!((all[1].at, all[1].used[0].used), (Some(T), Some(10.0)));
+        assert_eq!(all[1].used.len(), 2);
+        assert!(all[2].signed_out && all[2].used.is_empty());
+
+        // A check of the Accounts page counts until a later reading says otherwise.
+        let out = |t| (Status::SignedOut, Some(t));
+        h.status.insert(claude_key(WORK), out(T));
+        assert!(!h.limits_of_all(CLAUDE, &active, None)[1].signed_out);
+        h.status.insert(claude_key(WORK), out(T + 1));
+        assert!(h.limits_of_all(CLAUDE, &active, None)[1].signed_out);
+
+        // The source has nothing of the account in use: its last kept reading, with the failure.
+        let kept = |five| {
+            AccountUse::Claude(Report {
+                five_hour: Some(crate::usage_feed::Limit {
+                    used: five,
+                    resets_at: T + 600,
+                }),
+                ..Report::default()
+            })
+        };
+        h.limits_seen(CLAUDE, kept(33.0), T);
+        let why = Unread {
+            failure: Failure::Busy,
+            gone: false,
+        };
+        let first = |h: &AccountsHub, u: &AiUsage| h.limits_of_all(CLAUDE, u, Some(why)).remove(0);
+        let w = first(&h, &AiUsage::default());
+        assert_eq!((w.at, w.used[0].used), (Some(T), Some(33.0)));
+        assert_eq!(w.failed, Some(why));
+        // It has a reading and leaves out a limit that has reset: the row stays; one it never gave is not made up.
+        let bare = AiUsage {
+            at: Some(T),
+            ..AiUsage::default()
+        };
+        assert!(first(&h, &bare).used.is_empty());
+        now.store(T + 600, Ordering::SeqCst);
+        assert_eq!(first(&h, &bare).used.len(), 1);
+    }
+
+    /// The rows with a login already shown say so, and a reading of another login is not this account's.
+    #[test]
+    fn a_twin_is_named_and_a_reading_of_another_login_is_left_out() {
+        let (mut h, _io, seen, _) = timed_hub(false);
+        open_round(&mut h, &seen);
+        let read = |id: &str, email: &str| AccountsMsg::Read {
+            ai: CLAUDE,
+            id: id.into(),
+            read: AccountRead {
+                email: Email::new(email),
+                plan: None,
+                login: true,
+            },
+        };
+        h.on_msg(read(WORK, "other@example.com"));
+        h.on_msg(read(SIDE, "Name@example.com"));
+        let all = h.limits_of_all(CLAUDE, &AiUsage::default(), None);
+        assert_eq!((all[1].at, all[1].used.len()), (None, 0));
+        let same: Vec<bool> = all.iter().map(|w| w.same_login).collect();
+        assert_eq!(same, [false, false, true]);
+    }
+
+    /// On a Mac another Claude account's login may be in the keychain: no block, rather than a false "Signed out".
+    #[test]
+    fn a_mac_claude_draws_no_block() {
+        let (mut h, io, seen, _) = timed_hub(false);
+        assert_eq!(h.limits_of_all(CLAUDE, &AiUsage::default(), None).len(), 3);
+        io.hides_others.lock().unwrap().push(CLAUDE);
+        assert!(
+            h.limits_of_all(CLAUDE, &AiUsage::default(), None)
+                .is_empty()
+        );
+        open_round(&mut h, &seen);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (0, 0));
     }
 
     /// Another login took an account's place: the old one's reading goes, also one still under way.

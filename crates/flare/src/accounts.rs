@@ -1991,6 +1991,8 @@ pub struct FakeIo {
     pub usages: Mutex<Vec<(String, crate::auto_switch::Reading)>>,
     /// Why an account's usage call fails, by AI and id; looked at before `usages`.
     pub use_fails: Mutex<Vec<((String, String), Unread)>>,
+    /// The AIs whose accounts not in use cannot be read here (Claude on a Mac).
+    pub hides_others: Mutex<Vec<&'static str>>,
 }
 
 impl FakeIo {
@@ -2007,6 +2009,7 @@ impl FakeIo {
             live_fails: Mutex::new(None),
             usages: Mutex::new(Vec::new()),
             use_fails: Mutex::new(Vec::new()),
+            hides_others: Mutex::new(Vec::new()),
         }
     }
 
@@ -2205,6 +2208,15 @@ impl AccountsIo for FakeIo {
 
     fn folder(&self, ai: &str, id: &str) -> Option<PathBuf> {
         account_dir(&self.profile, ai, id).or_else(|| Some(self.profile.join(ai)))
+    }
+
+    fn reads_others(&self, ai: &str) -> bool {
+        !self
+            .hides_others
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|a| *a == ai)
     }
 
     fn agy_here(&self) -> bool {
