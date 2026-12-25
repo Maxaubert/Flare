@@ -237,15 +237,34 @@ fn free_on(p: &Path) -> Option<u64> {
     (r == 0).then(|| (s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
 }
 
-/// Makes the lock file of a setup's temporary folder and locks it; the lock holds until the file is dropped.
+/// Makes the lock file of a setup's temporary folder and locks it; the lock holds until the file is dropped. Waits for
+/// a lock held by another: the folder's name holds this process's id, so only another host's short look ([`live`]) can
+/// hold it. A volume with no locks (some network mounts) gives an error that is left out: [`live`] counts that as a
+/// running setup too, so the folder is still not swept there.
 fn hold(tmp: &Path) -> std::io::Result<std::fs::File> {
     let f = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(tmp.join(TMP_LOCK))?;
-    f.try_lock().map_err(std::io::Error::other)?;
+    let _ = f.lock();
     Ok(f)
+}
+
+/// Makes a setup's temporary folder and holds it. Another host's sweep can take the folder before its lock is held, so
+/// it is made again then, up to three times. Nothing is left on an error.
+fn make_held(tmp: &Path) -> std::io::Result<std::fs::File> {
+    let mut err = std::io::Error::other("the folder was removed while it was made");
+    for _ in 0..3 {
+        match std::fs::create_dir_all(tmp).and_then(|()| hold(tmp)) {
+            // The sweep can also remove the open lock file: then the lock says nothing to anyone.
+            Ok(f) if tmp.join(TMP_LOCK).exists() => return Ok(f),
+            Ok(_) => {}
+            Err(e) => err = e,
+        }
+    }
+    let _ = std::fs::remove_dir_all(tmp);
+    Err(err)
 }
 
 /// Whether the setup that made `tmp` still runs: its lock file is locked. No lock file is a leftover; one that cannot
@@ -312,8 +331,7 @@ pub fn install(
     std::fs::create_dir_all(sdk_root).map_err(|e| format!("{}: {e}", sdk_root.display()))?;
     sweep(sdk_root);
     let tmp = sdk_root.join(format!("{TMP_PREFIX}{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let held = hold(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let held = make_held(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let r = install_in(f, plan, sdk_root, avd_home, &tmp, cancel, event);
     drop(held);
     let _ = std::fs::remove_dir_all(&tmp);
@@ -885,6 +903,36 @@ mod tests {
         drop(held);
         sweep(d.path());
         assert!(!live.exists(), "its setup ended");
+    }
+
+    /// Another host's short look at the lock does not fail the setup that takes it: the setup waits.
+    #[test]
+    fn a_setup_waits_for_another_hosts_look_at_its_lock() {
+        let d = tempfile::tempdir().unwrap();
+        let tmp = d.path().join(format!("{TMP_PREFIX}1"));
+        std::fs::create_dir_all(&tmp).unwrap();
+        // Locked before the thread starts, so `make_held` always finds it taken.
+        let look = hold(&tmp).unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(look);
+        });
+        let held = make_held(&tmp).unwrap();
+        t.join().unwrap();
+        assert!(live(&tmp), "the setup holds it now");
+        drop(held);
+        assert!(!live(&tmp));
+    }
+
+    /// A temporary folder that cannot be held is not left behind.
+    #[test]
+    fn a_folder_that_cannot_be_held_is_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let tmp = d.path().join(format!("{TMP_PREFIX}1"));
+        // A folder where the lock file goes: it cannot be opened as a file.
+        std::fs::create_dir_all(tmp.join(TMP_LOCK)).unwrap();
+        assert!(make_held(&tmp).is_err());
+        assert!(!tmp.exists());
     }
 
     /// Another emu host that starts (and sweeps) in the middle of each download.
