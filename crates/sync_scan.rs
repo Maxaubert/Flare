@@ -145,9 +145,15 @@ pub fn read(p: &Path) -> String {
     std::fs::read_to_string(p).expect("a source file can be read")
 }
 
-/// The line without its `//` comment.
+/// The line without its `//` comment. A `//` right after a `:` is a web address in a string, not a comment: cutting
+/// there would lose the `;` that ends the item or the statement, and hide what follows.
 fn code(line: &str) -> &str {
-    line.split("//").next().unwrap_or("").trim_end()
+    let end = line
+        .match_indices("//")
+        .map(|(i, _)| i)
+        .find(|&i| !line[..i].ends_with(':'))
+        .unwrap_or(line.len());
+    line[..end].trim_end()
 }
 
 /// True when the marker sits on the call's line, on the comment line right above it, or within
@@ -330,6 +336,14 @@ fn the_scan_goes_on_after_a_test_only_item() {
         "}",
     ];
     assert_eq!(hits(&field), [3]);
+    let address = [
+        "#[cfg(test)]",
+        "const U: &str = \"https://x.test\";",
+        "fn f() {",
+        "    std::fs::read(p);",
+        "}",
+    ];
+    assert_eq!(hits(&address), [3]);
     // The test module itself is left out to its last line, whatever its raw strings hold.
     let module = [
         "#[cfg(test)]",
@@ -355,6 +369,11 @@ fn the_scan_goes_on_after_a_test_only_item() {
 fn a_marker_counts_for_its_own_statement_only() {
     let next = ["a.join();", "b.join(); // sync-ok: the thread has ended"];
     assert_eq!(hits(&next), [0]);
+    let address = [
+        "std::fs::write(p, \"https://x.test\");",
+        "b.join(); // sync-ok: the thread has ended",
+    ];
+    assert_eq!(hits(&address), [0]);
     let chain = [
         "let r = a",
         "    .join()",
