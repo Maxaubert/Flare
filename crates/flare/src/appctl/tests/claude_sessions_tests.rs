@@ -8,8 +8,8 @@ use slint::Model;
 use super::*;
 use crate::claude_sessions::{
     AFTER_TURN, CANCEL_COMPACT, COMPACT_ALL, COMPACT_TAB, END_ALL, END_TAB, ENTER_AFTER_MS,
-    FORK_TAB, INTERRUPT_SETTLE_MS, MANAGE, NO_SESSION, NONE_RUNNING, RC_ALL, RC_HEAD, SETTINGS,
-    START_ALL, START_TAB,
+    FORK_TAB, INTERRUPT_SETTLE_MS, MANAGE, NO_SESSION, NONE_RUNNING, RC_ALL, RC_HEAD, SEARCH,
+    SETTINGS, START_ALL, START_TAB,
 };
 
 pub(super) const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
@@ -217,6 +217,7 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
             r(RC_HEAD, "0 of 1", false),
             r(RC_ALL, "0 of 1 on", true),
             r("a", "Tab too narrow", true),
+            r(SEARCH, "Ctrl+Shift+H", false),
             r(SETTINGS, "Ctrl+,", false),
         ]
     );

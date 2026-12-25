@@ -6,7 +6,7 @@ use flare_agent::remote_control::RcState;
 use slint::Model;
 
 use super::*;
-use crate::claude_sessions::{COMPACT_TAB, END_ALL, MANAGE, RC_ALL, RC_HEAD, SETTINGS};
+use crate::claude_sessions::{COMPACT_TAB, END_ALL, MANAGE, RC_ALL, RC_HEAD, SEARCH, SETTINGS};
 use crate::remote_control::ENTER_AFTER_MS;
 
 const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
@@ -186,7 +186,7 @@ fn the_flyout_lists_each_claude_tab_with_its_box() {
     let head = labels.iter().position(|l| *l == RC_HEAD).expect("the row");
     assert_eq!(
         &labels[head..],
-        [RC_HEAD, RC_ALL, "a", "b", SETTINGS],
+        [RC_HEAD, RC_ALL, "a", "b", SEARCH, SETTINGS],
         "{labels:?}"
     );
     assert!(labels.contains(&END_ALL));

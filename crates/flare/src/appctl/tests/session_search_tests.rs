@@ -11,6 +11,7 @@ use super::key_release_tests::{key_path, letter, named, tap, type_text};
 use super::popup_keys_tests::typed;
 use super::*;
 use crate::accounts::{CLAUDE_VAR, FakeIo, account_dir};
+use crate::claude_sessions::SEARCH;
 use crate::session_search::{SearchMsg, Why};
 use crate::window::KeyPath;
 
@@ -151,6 +152,54 @@ fn with_profile(f: &Fx, prep: impl FnOnce(&FakeIo)) -> (Arc<FakeIo>, PathBuf) {
 fn relinks(io: &FakeIo) -> usize {
     let wanted = format!("relink claude {LISTED}");
     io.calls().iter().filter(|c| **c == wanted).count()
+}
+
+/// The sheet is up with the keys, takes a letter, and Escape closes it.
+fn holds_a_letter_and_closes(f: &Fx, kp: &KeyPath) {
+    assert!(f.h.comp.get_ssearch_open());
+    assert!(f.h.comp.get_ssearch_field_focused());
+    type_text(f, kp, "n");
+    assert_eq!(f.h.comp.get_ssearch_query(), "n");
+    tap(f, kp, named("Escape", true));
+    assert!(!f.h.comp.get_ssearch_open());
+    assert_eq!(typed(f, FRONT), "", "nothing was the shell's");
+}
+
+/// Rule 1721: the row in the Flare mark's menu shows the key and opens the sheet.
+#[test]
+fn the_marks_search_row_opens_the_sheet() {
+    let (f, kp) = started(opts(&[]));
+    f.ctl.borrow_mut().mark_clicked();
+    f.h.advance(0);
+    let rows = f.h.comp.get_menu_rows();
+    let i = (0..rows.row_count())
+        .find(|&i| rows.row_data(i).unwrap().label == SEARCH)
+        .expect("the row");
+    let key = f.ctl.borrow().key_label_of(ChordId::SearchSessions);
+    assert_eq!(rows.row_data(i).unwrap().hint, key);
+    f.h.comp.invoke_menu_picked(i32::try_from(i).unwrap());
+    f.h.advance(0);
+    assert!(!f.h.comp.get_menu_open());
+    holds_a_letter_and_closes(&f, &kp);
+}
+
+#[test]
+fn the_chord_opens_the_sheet_also_over_settings() {
+    let (f, kp) = started(opts(&[]));
+    let chord = shift_ctrl("H", "KeyH");
+    tap(&f, &kp, chord.clone());
+    holds_a_letter_and_closes(&f, &kp);
+    // With the mark's menu up it takes the menu's place.
+    f.ctl.borrow_mut().mark_clicked();
+    tap(&f, &kp, chord.clone());
+    assert!(!f.h.comp.get_menu_open());
+    holds_a_letter_and_closes(&f, &kp);
+    f.ctl.borrow_mut().toggle_settings();
+    f.h.advance(0);
+    let settings = f.ctl.borrow().front_id();
+    tap(&f, &kp, chord);
+    holds_a_letter_and_closes(&f, &kp);
+    assert_eq!(f.ctl.borrow().front_id(), settings, "Settings stays");
 }
 
 #[test]
