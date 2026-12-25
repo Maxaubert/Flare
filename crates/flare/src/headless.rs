@@ -1505,6 +1505,7 @@ impl Scene {
             shift: false,
             alt: false,
             meta: false,
+            repeat: false,
         };
         self.ctl.borrow_mut().on_key(&ev);
     }

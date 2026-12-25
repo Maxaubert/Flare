@@ -816,6 +816,7 @@ pub fn key_event_of(k: &KeyPress) -> Option<KeyEvent> {
         shift: k.shift,
         alt: k.alt,
         meta: false,
+        repeat: k.repeat,
     })
 }
 
@@ -4301,6 +4302,18 @@ mod tests {
             key_event_of(&press(0x22, true, false, false)).unwrap().key,
             "PageDown"
         );
+        // A key the page's host repeats is a repeat for the chord table too, on both systems.
+        let held = KeyPress {
+            repeat: true,
+            ..press(0x57, true, false, false)
+        };
+        assert!(key_event_of(&held).unwrap().repeat);
+        assert!(!k.repeat, "a fresh press is none");
+        let mac = KeyContext {
+            os: flare_tabs::keymap::KeyOs::Mac,
+            ..ctx()
+        };
+        assert!(key_event_for(&held, &mac).unwrap().repeat);
         // A key the table has no name for is never a chord.
         assert!(key_event_of(&press(0x0D, false, false, false)).is_none());
         assert!(key_event_of(&press(0x25, false, false, false)).is_none());

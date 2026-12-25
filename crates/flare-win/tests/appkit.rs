@@ -317,7 +317,7 @@ mod mac {
         let sink = got.clone();
         assert!(menu_bar::install(
             &spec(),
-            Rc::new(move |t| sink.borrow_mut().push(t))
+            Rc::new(move |t, held| sink.borrow_mut().push((t, held)))
         ));
         let main = app.mainMenu().expect("the main menu is ours");
         assert_eq!(main.numberOfItems(), 5);
@@ -327,7 +327,7 @@ mod mac {
         // Choosing New Tab.
         let file = main.itemAtIndex(1).and_then(|i| i.submenu()).expect("file");
         file.performActionForItemAtIndex(0);
-        assert_eq!(*got.borrow(), vec![3]);
+        assert_eq!(*got.borrow(), vec![(3, false)]);
         // Cmd+Q as a key event: the menu takes it and the handler hears Quit.
         let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             NSEventType::KeyDown,
@@ -343,7 +343,7 @@ mod mac {
         )
         .expect("a key event");
         assert!(main.performKeyEquivalent(&ev), "the menu takes Cmd+Q");
-        assert_eq!(*got.borrow(), vec![3, 2]);
+        assert_eq!(*got.borrow(), vec![(3, false), (2, false)]);
         // A key no item has is left to the window.
         let other = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             NSEventType::KeyDown,
@@ -360,6 +360,46 @@ mod mac {
         .expect("a key event");
         assert!(!main.performKeyEquivalent(&other));
         assert_eq!(got.borrow().len(), 2);
+    }
+
+    /// What the handler's second argument is read from: only a key down that AppKit repeats counts. Asking a mouse
+    /// event for its repeat flag raises, so the type is read first.
+    fn only_a_repeating_key_down_is_a_held_key() {
+        use flare_win::menu_bar::is_key_repeat;
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags as F, NSEventType};
+        let _ = NSApplication::sharedApplication(mtm());
+        let key = |kind: NSEventType, repeat: bool| {
+            NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                kind,
+                NSPoint::new(0.0, 0.0),
+                F::Command,
+                0.0,
+                0,
+                None,
+                &NSString::from_str("w"),
+                &NSString::from_str("w"),
+                repeat,
+                13,
+            )
+            .expect("a key event")
+        };
+        assert!(is_key_repeat(Some(&key(NSEventType::KeyDown, true))));
+        assert!(!is_key_repeat(Some(&key(NSEventType::KeyDown, false))));
+        assert!(!is_key_repeat(Some(&key(NSEventType::KeyUp, false))));
+        let click = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            NSEventType::LeftMouseUp,
+            NSPoint::new(0.0, 0.0),
+            F::empty(),
+            0.0,
+            0,
+            None,
+            0,
+            1,
+            0.0,
+        )
+        .expect("a mouse event");
+        assert!(!is_key_repeat(Some(&click)));
+        assert!(!is_key_repeat(None));
     }
 
     /// The Dock calls on the main thread, in an app whose policy is "prohibited": it has no Dock tile to
@@ -1061,6 +1101,10 @@ mod mac {
         (
             "a_menu_item_and_its_key_equivalent_reach_the_handler_with_the_tag",
             a_menu_item_and_its_key_equivalent_reach_the_handler_with_the_tag,
+        ),
+        (
+            "only_a_repeating_key_down_is_a_held_key",
+            only_a_repeating_key_down_is_a_held_key,
         ),
         (
             "top_row_reaches_flare_everywhere_but_on_the_lights",

@@ -3120,6 +3120,7 @@ fn key_event_of(k: flare_ctl::remote::KeyIntent) -> flare_term::keys::KeyEvent {
         shift: k.shift,
         alt: k.alt,
         meta: k.meta,
+        repeat: false,
     }
 }
 

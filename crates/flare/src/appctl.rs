@@ -7841,6 +7841,48 @@ mod tests {
     }
 
     #[test]
+    fn a_held_ctrl_w_closes_one_tab_and_a_held_ctrl_t_opens_one() {
+        let f = fx();
+        for dir in ["C:\\a", "C:\\b", "C:\\c"] {
+            f.ctl.borrow_mut().open_folder(dir);
+            f.wait_made(dir);
+        }
+        assert_eq!(f.key(ctrl("w", "KeyW")), KeyOutcome::Consumed);
+        for _ in 0..5 {
+            assert_eq!(f.key(ctrl("w", "KeyW").held()), KeyOutcome::Consumed);
+        }
+        assert_eq!(f.cwds(), ["C:\\a", "C:\\b"]);
+        // A new press closes the next one.
+        assert_eq!(f.key(ctrl("w", "KeyW")), KeyOutcome::Consumed);
+        assert_eq!(f.cwds(), ["C:\\a"]);
+        assert_eq!(f.key(ctrl("t", "KeyT")), KeyOutcome::Consumed);
+        for _ in 0..5 {
+            assert_eq!(f.key(ctrl("t", "KeyT").held()), KeyOutcome::Consumed);
+        }
+        assert_eq!(f.cwds(), ["C:\\a", "C:\\home"]);
+    }
+
+    #[test]
+    fn a_held_ctrl_tab_keeps_walking() {
+        let f = fx();
+        for dir in ["C:\\a", "C:\\b", "C:\\c"] {
+            f.ctl.borrow_mut().open_folder(dir);
+        }
+        let start = f.ctl.borrow().front_id().unwrap();
+        let mut seen = vec![start.clone()];
+        f.key(ctrl("Tab", "Tab"));
+        seen.push(f.ctl.borrow().front_id().unwrap());
+        f.key(ctrl("Tab", "Tab").held());
+        seen.push(f.ctl.borrow().front_id().unwrap());
+        assert!(
+            seen[1] != seen[0] && seen[2] != seen[0] && seen[2] != seen[1],
+            "each repeat is one more tab: {seen:?}"
+        );
+        f.key(ctrl("Tab", "Tab").held());
+        assert_eq!(f.ctl.borrow().front_id().unwrap(), start, "and around");
+    }
+
+    #[test]
     fn a_stored_ask_mode_opens_in_the_folder_at_once() {
         // There is no ask mode any more (2026-10-27): a profile that still says "ask" opens like folder mode.
         let f = fx_with_prefs(Opts::default(), |p| {

@@ -14,6 +14,9 @@ pub struct KeyEvent {
     pub shift: bool,
     pub alt: bool,
     pub meta: bool,
+    /// The system's autorepeat of a key already held, not a new press. A chord that acts once does nothing on it; the
+    /// bytes a key sends are the same either way.
+    pub repeat: bool,
 }
 
 impl KeyEvent {
@@ -28,6 +31,7 @@ impl KeyEvent {
             shift: false,
             alt: false,
             meta: false,
+            repeat: false,
         }
     }
     pub fn ctrl(mut self) -> Self {
@@ -48,6 +52,11 @@ impl KeyEvent {
     }
     pub fn text(mut self, t: &str) -> Self {
         self.text = Some(t.to_string());
+        self
+    }
+    /// The same key as the system repeats it while it is held.
+    pub fn held(mut self) -> Self {
+        self.repeat = true;
         self
     }
     pub fn released(mut self) -> Self {
