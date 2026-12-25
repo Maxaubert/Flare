@@ -4,7 +4,8 @@
 //! What is done to Whisper's text before it is pasted. Deterministic only (owner's decision: no second
 //! model), and deliberately timid: text typed into a prompt cannot be taken back, so every rule here
 //! removes something that is certainly not speech, and anything that MIGHT be what the user said is kept.
-//! Whisper's own punctuation and capitalisation are never rewritten.
+//! Whisper's own punctuation and capitalisation are never rewritten here. The person's own words are put right in
+//! the step after this one (`words.rs`), which rewrites nothing while the list is empty.
 //!
 //! ONE RULE IS NOT ABOUT TIDINESS: the result never carries a line break or any other control character.
 //! The text travels as a bracketed paste, which an ESC in the text could close early, so control characters
