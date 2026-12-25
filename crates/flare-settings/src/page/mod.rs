@@ -12,6 +12,7 @@ pub mod misc;
 pub mod mods;
 pub mod tabs;
 pub mod terminal;
+pub mod worktrees;
 
 use crate::kv::PrefStore;
 use crate::look::LookStore;
@@ -253,6 +254,8 @@ pub struct PageEnv<'a> {
     pub temp_helper: Option<agents::TempHelperRow>,
     /// What the Accounts page shows (rule 1533); `None` builds it with no account.
     pub accounts: Option<&'a accounts::AccountsInfo>,
+    /// The git worktrees at the end of the Tabs page; `None` (not looked for yet) draws their first row alone.
+    pub worktrees: Option<&'a worktrees::WorktreesInfo>,
 }
 
 /// The Dictation page's content. The app's provider (`flare`'s `dictation_page`, M8 Task 24) fills it.
@@ -448,6 +451,7 @@ pub(crate) mod test_env {
             machines: None,
             temp_helper: None,
             accounts: None,
+            worktrees: None,
         };
         f(&env)
     }
@@ -478,6 +482,7 @@ pub(crate) mod test_env {
             temp_helper: None,
             machines: None,
             accounts: None,
+            worktrees: None,
         };
         f(&env)
     }
@@ -511,6 +516,7 @@ pub(crate) mod test_env {
             mods: None,
             machines: Some(&info),
             accounts: None,
+            worktrees: None,
         };
         f(&env)
     }
@@ -544,6 +550,7 @@ pub(crate) mod test_env {
             machines: None,
             temp_helper: None,
             accounts: Some(&info),
+            worktrees: None,
         };
         f(&env)
     }
@@ -721,6 +728,8 @@ mod sub_text_rule {
                 mods::NEEDS_APPROVAL,
                 mods::NONE_FOUND,
                 mods::LOOKING,
+                worktrees::LOOKING,
+                worktrees::NONE_FOUND,
             ]
             .map(str::to_string),
         );

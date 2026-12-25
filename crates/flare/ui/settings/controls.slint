@@ -487,11 +487,21 @@ export component SetTextField inherits Rectangle {
     in property <string> label;
     in property <string> sub;
     in property <bool> off;
+    out property <bool> field-focused: input.has-focus;
     callback edited(string);
     callback accepted();
 
     public function focus-me() {
         input.focus();
+    }
+
+    // Selects the text Rust gave last, so typing replaces it. A field that was typed in follows that text only at the
+    // next `changed`, which can be after this call: it is taken over first.
+    public function select-all() {
+        if input.text != root.text {
+            input.text = root.text;
+        }
+        input.select-all();
     }
 
     // Rust set a new text (the page was drawn again): the field follows it, once typing broke the binding.

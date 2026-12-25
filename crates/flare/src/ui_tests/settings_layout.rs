@@ -80,6 +80,7 @@ pub(super) fn build(page: &str, prefs: &PrefStore, look: &LookStore) -> PageMode
         machines: None,
         temp_helper: None,
         accounts: None,
+        worktrees: None,
     };
     build_page(page, &env, &crate::dictation_page::DictationPageProvider)
 }

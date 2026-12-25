@@ -220,6 +220,10 @@ pub struct SettingsCtl {
     machines: Option<crate::machines_page::MachinesPage>,
     /// The CPU temperature helper (rule 1485), shared with the window; none until the window hands it over.
     temp: Option<Rc<RefCell<crate::temp_helper::TempHelper>>>,
+    /// The git worktrees at the end of the Tabs page, as the window last said; none before it looked.
+    worktrees: Option<flare_settings::page::worktrees::WorktreesInfo>,
+    /// The window was told that the Tabs page shows: it looks for worktrees only then.
+    worktrees_on: bool,
     /// Settings > Accounts (rules 1533 to 1541): shared with the quick view, which switches the account in use.
     accounts: Option<crate::accounts_page::Hub>,
     /// The App icon row's shell restart (rule 1263): one runs on a worker now (the button is off).
@@ -1005,6 +1009,8 @@ impl SettingsCtl {
             mods: None,
             machines: None,
             temp: None,
+            worktrees: None,
+            worktrees_on: false,
             accounts: None,
             restarting: false,
             gh_trouble: None,
@@ -1255,6 +1261,7 @@ impl SettingsCtl {
             crate::dictation_ctl::page_shown();
         }
         self.mods_page_shown();
+        self.tell_worktrees();
         self.temp_helper_look();
         self.rebuild();
         self.picker_do(|p, ctx| p.recall(ctx));
@@ -1263,6 +1270,7 @@ impl SettingsCtl {
     /// Another tab came to the front: keep the page, close the overlays.
     pub fn hide(&mut self) {
         self.visible = false;
+        self.tell_worktrees();
         // A key field that waits, a microphone test and an open question end with the page.
         crate::dictation_ctl::page_left();
         self.close_select();
@@ -1289,6 +1297,7 @@ impl SettingsCtl {
         }
         crate::dictation_ctl::page_left();
         self.page = DEFAULT_PAGE;
+        self.tell_worktrees();
         // The Add a machine dialog ends with the tab (a check that runs keeps its form until it answers), and so does
         // the sharing dialog (Cancel, Keep it, OK).
         if let Some(m) = self.machines.as_mut() {
@@ -1476,6 +1485,27 @@ impl SettingsCtl {
     pub fn temp_helper_changed(&mut self) {
         if self.page == "agents" {
             self.refresh_if_visible();
+        }
+    }
+
+    /// What the window knows of the git worktrees: the Tabs page draws them again when that changed.
+    pub fn set_worktrees(&mut self, info: flare_settings::page::worktrees::WorktreesInfo) {
+        if self.worktrees.as_ref() == Some(&info) {
+            return;
+        }
+        self.worktrees = Some(info);
+        if self.page == "tabs" {
+            self.refresh_if_visible();
+        }
+    }
+
+    /// Tells the window when the Tabs page comes to the front and when it goes: git is asked for the worktrees only
+    /// while their list shows.
+    fn tell_worktrees(&mut self) {
+        let on = self.visible && self.page == "tabs";
+        if on != self.worktrees_on {
+            self.worktrees_on = on;
+            (self.deps.post)(UiMsg::Trees(crate::trees_work::TreesMsg::Page(on)));
         }
     }
 
@@ -1914,6 +1944,7 @@ impl SettingsCtl {
                     warn: r.warn,
                 }),
             accounts: accounts_info.as_ref(),
+            worktrees: self.worktrees.as_ref().filter(|_| self.page == "tabs"),
         };
         let mut model = build_page(self.page, &env, &*self.deps.dictation);
         self.mark_restart(&mut model);
@@ -2200,6 +2231,7 @@ impl SettingsCtl {
             crate::dictation_ctl::page_left();
         }
         self.mods_page_shown();
+        self.tell_worktrees();
         self.temp_helper_look();
         crate::diag_ctl::crumb(
             "settings-page",
@@ -2420,6 +2452,15 @@ impl SettingsCtl {
             (self.deps.post)(crate::appctl::UiMsg::TempHelper(
                 crate::temp_helper::TempMsg::Button(button.to_string()),
             ));
+            return;
+        }
+        // A worktree's Remove: the window checks it and asks first.
+        if let Some(path) = row.strip_prefix(flare_settings::page::worktrees::ROW_PREFIX) {
+            if button == flare_settings::page::worktrees::REMOVE_BUTTON {
+                (self.deps.post)(UiMsg::Trees(crate::trees_work::TreesMsg::Press(
+                    path.to_string(),
+                )));
+            }
             return;
         }
         if row == flare_settings::page::mods::FOLDER_ROW && button == "open" {
@@ -3007,6 +3048,7 @@ impl SettingsCtl {
             return;
         };
         self.page = page_static(&chosen.page);
+        self.tell_worktrees();
         if let Some(app) = self.weak.upgrade() {
             let b = app.global::<SettingsBridge>();
             b.set_find_text("".into());
@@ -4509,6 +4551,92 @@ mod tests {
             id,
             "a pick hands the keys back too"
         );
+    }
+
+    /// The window hears once that the Tabs page came to the front and once that it went, on every way there.
+    #[test]
+    fn the_worktrees_are_asked_for_only_while_the_tabs_page_shows() {
+        use crate::trees_work::TreesMsg;
+        let f = fx();
+        let told = || -> Vec<bool> {
+            let mut q = f.q.lock().unwrap();
+            let all: Vec<UiMsg> = q.drain(..).collect();
+            all.iter()
+                .filter_map(|m| match m {
+                    UiMsg::Trees(TreesMsg::Page(on)) => Some(*on),
+                    _ => None,
+                })
+                .collect()
+        };
+        f.page("terminal");
+        assert!(told().is_empty(), "another page");
+        f.page("tabs");
+        f.page("tabs");
+        assert_eq!(told(), [true]);
+        f.page("agents");
+        assert_eq!(told(), [false]);
+        // From a result of Find a setting.
+        assert_eq!(first_hit_row(&f, "git worktrees"), "worktrees-list");
+        f.b().invoke_hit_chosen(0);
+        assert_eq!(f.ctl.borrow().current_page(), "tabs");
+        assert_eq!(told(), [true]);
+        // Another tab in front, and back.
+        f.ctl.borrow_mut().hide();
+        f.ctl.borrow_mut().show();
+        assert_eq!(told(), [false, true]);
+        f.ctl.borrow_mut().on_settings_tab(false);
+        assert_eq!(told(), [false]);
+    }
+
+    #[test]
+    fn the_worktrees_are_drawn_on_the_tabs_page_and_remove_names_its_row() {
+        use crate::trees_work::TreesMsg;
+        use flare_settings::page::worktrees::{RepoTrees, TreeRow, WorktreesInfo};
+        let f = fx();
+        f.page("tabs");
+        let tree = |name: &str, removable: bool| TreeRow {
+            path: format!("C:/r/{name}"),
+            name: name.into(),
+            sub: "feat/x".into(),
+            removable,
+        };
+        let info = WorktreesInfo {
+            repos: vec![RepoTrees {
+                key: "C:/r/app".into(),
+                name: "app".into(),
+                rows: vec![tree("a", true), tree("b", false)],
+            }],
+            ..WorktreesInfo::default()
+        };
+        let before = f.ctl.borrow().rebuilds;
+        f.ctl.borrow_mut().set_worktrees(info.clone());
+        f.ctl.borrow_mut().set_worktrees(info);
+        assert_eq!(f.ctl.borrow().rebuilds, before + 1, "drawn once a change");
+        let card = f.sections().into_iter().next_back().expect("a section");
+        assert_eq!(card.title, "Worktrees of app");
+        let row = f.row("wtree:C:/r/a").expect("the row");
+        assert_eq!((row.label.as_str(), row.sub.as_str()), ("a", "feat/x"));
+        let remove = row.buttons.row_data(0).expect("a button");
+        assert!(remove.label == "Remove" && !remove.off);
+        let other = f.row("wtree:C:/r/b").expect("the row");
+        assert!(other.buttons.row_data(0).expect("a button").off);
+        f.q.lock().unwrap().clear();
+        f.b().invoke_row_button(row.id.clone(), remove.id.clone());
+        let asked: Vec<String> =
+            f.q.lock()
+                .unwrap()
+                .iter()
+                .filter_map(|m| match m {
+                    UiMsg::Trees(TreesMsg::Press(path)) => Some(path.clone()),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(asked, ["C:/r/a"]);
+        // On another page a change draws nothing.
+        f.page("terminal");
+        let before = f.ctl.borrow().rebuilds;
+        f.ctl.borrow_mut().set_worktrees(WorktreesInfo::default());
+        assert_eq!(f.ctl.borrow().rebuilds, before);
     }
 
     #[test]

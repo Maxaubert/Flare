@@ -26,8 +26,9 @@ const APP: &str = include_str!("../../ui/app.slint");
 /// a pop with the staged toast they stack under. The sidebar quick view's popover (`QuickViewPopover`, rule 1405) is a
 /// pop like the Plugins dropdown, under the menus. The CPU temperature helper's sheet (TempHelperSheet, rule 1485) is a
 /// modal declared after the hotkeys sheet. Session search (`SessionSearch`) is a modal declared after the remote folder
-/// browser.
-const RANKS: [(&str, u8, &str); 27] = [
+/// browser. The worktree sheet (`WorktreeSheet`, Git worktree tabs) is a modal declared after it, under a plugin's
+/// question and the close question.
+const RANKS: [(&str, u8, &str); 28] = [
     ("ThumbBubble", 1, "pop"),
     ("UpdateNotice", 1, "pop"),
     ("StagedToast", 1, "pop"),
@@ -49,6 +50,7 @@ const RANKS: [(&str, u8, &str); 27] = [
     ("TempHelperSheet", 4, "modal"),
     ("RemoteFolder", 4, "modal"),
     ("SessionSearch", 4, "modal"),
+    ("WorktreeSheet", 4, "modal"),
     ("PluginAsk", 4, "modal"),
     ("Dialog", 4, "modal"),
     ("CopiedBadge", 5, "toast"),

@@ -374,6 +374,19 @@ pub const CHOOSE_FOLDER: &str = "Choose a folder\u{2026}";
 /// id. A NUL starts it, so no folder's path is ever read as one.
 pub const MACHINE_ROW: &str = "\u{0}machine:";
 
+/// The words of the row that makes a new git worktree and opens a tab in it: a row of a tab's menu, a flyout of folders
+/// in the folder menu.
+pub const NEW_WORKTREE: &str = "New worktree tab";
+
+/// What a folder in the "New worktree tab" flyout carries: this mark, then the folder. A NUL starts it, as in
+/// [`MACHINE_ROW`], so its pick is never read as "open a tab there".
+pub const WORKTREE_ROW: &str = "\u{0}worktree:";
+
+/// The folder whose repository gets the new worktree, for a row of the "New worktree tab" flyout.
+pub fn worktree_of_row(path: &str) -> Option<&str> {
+    path.strip_prefix(WORKTREE_ROW)
+}
+
 /// The machine a + menu row opens a shell on, for a machine's row.
 pub fn machine_of_row(path: &str) -> Option<&str> {
     path.strip_prefix(MACHINE_ROW)
@@ -460,7 +473,7 @@ pub fn plus_menu_rows(
 
 /// One folder however it was spelled, for rule 1269: no `\\?\` prefix, either slash, no trailing separator, and
 /// (on Windows) any case.
-fn open_folder_key(path: &str) -> String {
+pub(crate) fn open_folder_key(path: &str) -> String {
     let p = path.trim();
     let p = match p.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),
@@ -557,6 +570,44 @@ fn folder_rows(
     rows
 }
 
+/// The folder menu's last row, "New worktree tab", with its flyout: the front tab's folder (`front`), then the pins and
+/// recents among `listed`, the rows before it, each folder once. The starters are left out, as they are no projects. A
+/// menu reads nothing (rule 34), so a folder outside git is listed too and the sheet says it. Nothing to offer: no row.
+pub fn worktree_rows(
+    prefs: &PrefStore,
+    front: Option<&str>,
+    listed: &[(MenuRowData, String)],
+) -> Vec<(MenuRowData, String)> {
+    let mut known = pinned_roots(prefs);
+    known.extend(recent_roots(prefs));
+    let menu = listed.iter().map(|(_, path)| path);
+    let menu = menu.filter(|p| known.contains(p)).map(String::as_str);
+    let mut seen = std::collections::HashSet::new();
+    let folders: Vec<String> = front
+        .into_iter()
+        .chain(menu)
+        .filter(|f| seen.insert(open_folder_key(f)))
+        .map(str::to_string)
+        .collect();
+    if folders.is_empty() {
+        return Vec::new();
+    }
+    let mut head = MenuRowData::plain(NEW_WORKTREE);
+    head.icon = GLYPH_BADGE_PLUS;
+    head.group = true;
+    head.flyout = true;
+    let mut rows = vec![(head, String::new())];
+    let parent = i32::try_from(listed.len()).unwrap_or(-1);
+    for l in recent_labels(&folders) {
+        let mut row = MenuRowData::plain(&l.label);
+        row.icon = GLYPH_FOLDER_FILL;
+        row.filled_icon = true;
+        row.parent = parent;
+        rows.push((row, format!("{WORKTREE_ROW}{}", l.path)));
+    }
+    rows
+}
+
 /// Toggles the pin of the row at `index`, then re-reads the list: the row climbs to the top while
 /// the menu stands.
 pub fn toggle_pin_in_menu(
@@ -571,7 +622,7 @@ pub fn toggle_pin_in_menu(
     let Some((_, path)) = rows.get(index) else {
         return;
     };
-    if path.is_empty() || machine_of_row(path).is_some() {
+    if path.is_empty() || machine_of_row(path).is_some() || worktree_of_row(path).is_some() {
         return;
     }
     toggle_pin(prefs, &path.clone());
@@ -613,6 +664,7 @@ pub struct TabOwn {
 /// The paths of [`tab_own_rows`], so a pick never goes by a row's words.
 pub const TAB_SHOW: &str = "tab-own\u{1f}show";
 pub const TAB_NEW: &str = "tab-own\u{1f}new";
+pub const TAB_WORKTREE: &str = "tab-own\u{1f}worktree";
 pub const TAB_PR: &str = "tab-own\u{1f}pr";
 pub const TAB_BRANCH: &str = "tab-own\u{1f}branch";
 pub const TAB_SESSION: &str = "tab-own\u{1f}session";
@@ -634,6 +686,7 @@ pub fn tab_own_rows(own: &TabOwn) -> Vec<(MenuRowData, String)> {
         show.0.hint = own.show_hint.clone();
         rows.push(show);
         rows.push(row("New tab here", GLYPH_BADGE_PLUS, TAB_NEW));
+        rows.push(row(NEW_WORKTREE, GLYPH_BADGE_PLUS, TAB_WORKTREE));
     }
     if let Some(pr) = own.pr.as_ref().filter(|p| p.url().is_some()) {
         let label = format!("Open pull request #{}", pr.number);
@@ -864,6 +917,7 @@ mod tests {
             [
                 REVEAL_LABEL,
                 "New tab here",
+                NEW_WORKTREE,
                 "Open pull request #77",
                 "Copy branch name",
                 "Copy session ID"
@@ -883,7 +937,7 @@ mod tests {
         };
         assert_eq!(
             labels(&tab_own_rows(&folder)),
-            [REVEAL_LABEL, "New tab here"]
+            [REVEAL_LABEL, "New tab here", NEW_WORKTREE]
         );
         let no_folder = TabOwn {
             cwd: String::new(),
@@ -916,7 +970,14 @@ mod tests {
             .collect();
         assert_eq!(
             paths,
-            [TAB_SHOW, TAB_NEW, TAB_PR, TAB_BRANCH, TAB_SESSION],
+            [
+                TAB_SHOW,
+                TAB_NEW,
+                TAB_WORKTREE,
+                TAB_PR,
+                TAB_BRANCH,
+                TAB_SESSION
+            ],
             "each row has its own path"
         );
         let distinct: std::collections::HashSet<&String> = paths.iter().collect();
@@ -1149,6 +1210,57 @@ mod tests {
         // And back: unpinning drops it to the recents' place.
         toggle_pin_in_menu(&prefs, &mut rows, 1, &[], "", &[], &[]);
         assert!(pinned_roots(&prefs).is_empty());
+    }
+
+    /// The "New worktree tab" flyout: the front folder first however it is written, then the menu's own pins and
+    /// recents, no starter (also one with no hint) and no machine; nothing to offer, no row.
+    #[test]
+    fn the_worktree_flyout_lists_the_front_folder_then_the_menus_pins_and_recents() {
+        let prefs = PrefStore::memory();
+        for p in ["C:/x/c", "C:/x/b", "C:/y/a"] {
+            remember_root(&prefs, p);
+        }
+        toggle_pin(&prefs, "C:/x/c");
+        let starters = ["D:/Desktop".to_string()];
+        let rows = plus_menu_rows(&prefs, &starters, "", &[office_mac()], &[]);
+        assert_eq!(rows.last().unwrap().1, "D:/Desktop");
+        let more = worktree_rows(&prefs, Some(r"C:\x\b\"), &rows);
+        assert_eq!(labels(&more), [NEW_WORKTREE, "b", "c", "a"]);
+        let folders: Vec<Option<&str>> = more.iter().map(|(_, p)| worktree_of_row(p)).collect();
+        assert_eq!(
+            folders,
+            [None, Some(r"C:\x\b\"), Some("C:/x/c"), Some("C:/y/a")]
+        );
+        let (head, path) = &more[0];
+        assert!(head.flyout && head.group && head.parent == -1 && path.is_empty());
+        for (r, p) in &more[1..] {
+            assert_eq!(r.parent, i32::try_from(rows.len()).unwrap());
+            assert!(!r.flyout && r.trailing_icon.is_none() && machine_of_row(p).is_none());
+        }
+        // Two folders of one name take their parent along, as in the menu.
+        let twins = worktree_rows(&prefs, Some("C:/z/a"), &rows);
+        assert_eq!(twins[1].0.label, "a  \u{b7}  z");
+        // No tab: the menu's folders alone. No folder known: no row.
+        assert_eq!(worktree_rows(&prefs, None, &rows).len(), 4);
+        let bare = PrefStore::memory();
+        let rows = plus_menu_rows(&bare, &starters, "", &[office_mac()], &[]);
+        assert!(worktree_rows(&bare, None, &rows).is_empty());
+    }
+
+    /// A row of the flyout has no pin.
+    #[test]
+    fn a_worktree_row_toggles_no_pin() {
+        let prefs = PrefStore::memory();
+        remember_root(&prefs, "C:/x/a");
+        let mut rows = plus_menu_rows(&prefs, &[], "", &[], &[]);
+        let more = worktree_rows(&prefs, None, &rows);
+        rows.extend(more);
+        let before = rows.clone();
+        for i in 2..rows.len() {
+            toggle_pin_in_menu(&prefs, &mut rows, i, &[], "", &[], &[]);
+        }
+        assert!(pinned_roots(&prefs).is_empty());
+        assert_eq!(rows, before);
     }
 
     fn paths(rows: &[(MenuRowData, String)]) -> Vec<&str> {

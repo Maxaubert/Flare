@@ -4208,6 +4208,7 @@ mod flow {
         for label in [
             flare_win::openers::REVEAL_LABEL,
             "New tab here",
+            crate::menus_ui::NEW_WORKTREE,
             "Copy branch name",
             "Copy session ID",
         ] {

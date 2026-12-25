@@ -5,7 +5,7 @@
 //! (rule 1819) and the mark colours (three colour rows;
 //! a pick saves at once, rule 1807). The mark colours are drawn only while the indicator is Bar: the Ring marks are mono,
 //! in the tab name's ink, so the three colours change nothing on them (Max, 2026-11-11: "these should be hidden if you
-//! use the ring style"; regression rule 1140). A pick made under Bar is kept for the next time Bar is chosen.
+//! use the ring style"; regression rule 1140). A pick made under Bar is kept for the next time Bar is chosen. Last come the git worktrees (`worktrees`).
 
 use super::{
     BlockModel, Control, PageEnv, PageModel, RowModel, SectionModel, opts, plain_row, section,
@@ -27,12 +27,13 @@ const OWN_COLOUR: &str = "Your own colour.";
 /// The Tabs page id.
 const PAGE_ID: &str = "tabs";
 
-/// The Tabs page: the marks, the second line and, with Bar only, the marks' colours.
+/// The Tabs page: the marks, the second line, with Bar only the marks' colours, and the git worktrees.
 pub fn build(env: &PageEnv<'_>) -> PageModel {
     let mut sections = vec![marks_section(env), line_section(env)];
     if mark_colours_drawn(env.look.agent_indicator()) {
         sections.push(colours_section(env));
     }
+    sections.extend(super::worktrees::sections(env.worktrees));
     PageModel {
         id: PAGE_ID,
         label: "Tabs",
@@ -152,7 +153,7 @@ mod tests {
         with_env(&prefs, &look, ["#ff0000", "#00ff00", "#0000ff"], |env| {
             let page = build(env);
             let ids: Vec<&str> = page.sections.iter().map(|s| s.id).collect();
-            assert_eq!(ids, ["marks", "tab-line", "colours"]);
+            assert_eq!(ids, ["marks", "tab-line", "colours", "worktrees"]);
             assert_eq!(
                 all_row_ids(&page),
                 [
@@ -163,6 +164,7 @@ mod tests {
                     "agent-color",
                     "agent-done-color",
                     "agent-question-color",
+                    "worktrees-list",
                 ]
             );
         });
@@ -426,7 +428,7 @@ mod tests {
         fresh(|env| {
             let page = build(env);
             let ids: Vec<&str> = page.sections.iter().map(|s| s.id).collect();
-            assert_eq!(ids, ["marks", "tab-line"]);
+            assert_eq!(ids, ["marks", "tab-line", "worktrees"]);
             for id in ["agent-color", "agent-done-color", "agent-question-color"] {
                 assert!(row_of(&page, id).is_none(), "{id} is not drawn with Ring");
             }

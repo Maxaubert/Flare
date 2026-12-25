@@ -23,6 +23,8 @@ pub enum Overlay {
     RemoteFolder,
     /// Session search: the sheet that finds a session by the words said in it.
     SessionSearch,
+    /// The worktree sheet: a new worktree tab, or a worktree to remove (Git worktree tabs).
+    WorktreeSheet,
     /// The update window.
     UpdateWindow,
     /// The notice hung under the update chip.
@@ -75,13 +77,14 @@ pub enum Overlay {
 
 impl Overlay {
     /// All of them.
-    pub const ALL: [Overlay; 30] = [
+    pub const ALL: [Overlay; 31] = [
         Overlay::Menu,
         Overlay::PluginsDropdown,
         Overlay::Dialog,
         Overlay::PluginAsk,
         Overlay::RemoteFolder,
         Overlay::SessionSearch,
+        Overlay::WorktreeSheet,
         Overlay::UpdateWindow,
         Overlay::UpdateNotice,
         Overlay::StagedToast,

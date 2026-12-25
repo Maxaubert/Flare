@@ -1,4 +1,5 @@
 // Shared structs of the M3 components (final: change them only through the orchestrator).
+import { SetOption } from "settings/types.slint";
 
 export struct TabRow {
     id: string,
@@ -104,6 +105,13 @@ export struct NoteSection { heading: string, entries: [string] }
 // there; `last`: the folder shown, in bold).
 export struct RemoteFolderRow { name: string, dir: bool }
 export struct RemoteCrumb { label: string, live: bool, last: bool }
+
+// The worktree sheet (Git worktree tabs): a new worktree tab, or a worktree to remove (`removing`). `branch` is the name
+// in the field, `bases` the one or two choices with `base` the picked id, `path` the whole folder, `body` what goes and
+// what stays (a removal), `error` the red line ("" for none), `loading` while git is read, `busy` while git works,
+// `can-go` whether the button named `primary` can be pressed.
+export struct WorktreeLook { removing: bool, title: string, body: string, branch: string, bases: [SetOption], base: string,
+                             path: string, error: string, loading: bool, busy: bool, can-go: bool, primary: string }
 
 // One thing the sidebar quick view's card draws (issue #354, quick view v2): its label, the value (the dial's value
 // for Dials), the ticks lit (0 to 20), the tone (0 neutral, 1 warn, 2 danger), the dial's arc path in the 54 by 30 box
