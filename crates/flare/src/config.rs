@@ -627,7 +627,7 @@ mod tests {
             &["open", "proj", "--claude", "--start-hidden"],
             &["open", "proj", "--claude", "--serve-remote"],
             &["open", "proj", "--claude", "--install-staged"],
-            &["open", "proj", "--claude", "--scene", "strip"],
+            &["open", "proj", "--claude", "--scene", "sidebar-open"],
         ] {
             assert!(parse_args(&a(bad), None).is_err(), "{bad:?}");
         }
@@ -672,7 +672,7 @@ mod tests {
             &["--on", "mac", "open", "/p", "--resume", "x; rm"],
             &["--resume", "3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f"],
             &["--on", "mac", "open", "/p", "--start-hidden"],
-            &["--on", "mac", "open", "/p", "--scene", "strip"],
+            &["--on", "mac", "open", "/p", "--scene", "sidebar-open"],
             &["--on", "mac"],
         ] {
             assert!(parse_args(&a(bad), None).is_err(), "{bad:?}");
@@ -686,7 +686,7 @@ mod tests {
         let args = parse_args(&a(&["--start-hidden", "--user-data-dir=C:\\p"]), None).unwrap();
         assert!(args.start_hidden && !args.e2e);
         assert!(args.positional.is_empty());
-        assert!(parse_args(&a(&["--start-hidden", "--scene", "strip"]), None).is_err());
+        assert!(parse_args(&a(&["--start-hidden", "--scene", "sidebar-open"]), None).is_err());
         assert!(parse_args(&a(&["--serve-remote", "--start-hidden"]), None).is_err());
         assert!(
             parse_args(&a(&["--serve-remote", "--no-start"]), None)
@@ -705,7 +705,7 @@ mod tests {
         for extra in ["C:\\work", "--instance-probe", "--scene"] {
             let mut v = vec!["--serve-remote", extra];
             if extra == "--scene" {
-                v.push("strip");
+                v.push("sidebar-open");
             }
             assert!(parse_args(&a(&v), None).is_err(), "{extra}");
         }
@@ -847,11 +847,17 @@ mod tests {
     #[test]
     fn scene_live_tabs_and_probe_flags() {
         let args = parse_args(
-            &a(&["--scene", "strip-3", "--live-tabs", "3", "--instance-probe"]),
+            &a(&[
+                "--scene",
+                "sidebar-open",
+                "--live-tabs",
+                "3",
+                "--instance-probe",
+            ]),
             None,
         )
         .unwrap();
-        assert_eq!(args.scene.as_deref(), Some("strip-3"));
+        assert_eq!(args.scene.as_deref(), Some("sidebar-open"));
         assert_eq!(args.live_tabs, Some(3));
         assert!(args.instance_probe);
         assert!(parse_args(&a(&["--live-tabs"]), None).is_err());
