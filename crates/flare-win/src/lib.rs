@@ -105,6 +105,8 @@ pub mod thread_stack;
 #[cfg(target_os = "macos")]
 #[path = "macos/thread_stack.rs"]
 pub mod thread_stack;
+#[cfg(windows)]
+pub mod uia_terminal;
 pub mod uia_text;
 pub mod verb;
 pub mod verb_keys;
