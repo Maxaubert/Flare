@@ -4,7 +4,11 @@
 //! opener; `remote.close` ends it at once; the quit ask names it for its opener; its agent cannot put anything on this
 //! screen. The keep-awake is a counter, the opener a call on the window's own channel.
 
-use flare_settings::agent_prefs::{set_keep_awake_on, set_notify_ask_on};
+use flare_settings::agent_prefs::{
+    set_keep_awake_on, set_notify_ask_on, set_notify_done_on, set_notify_failed_on,
+    set_notify_limit_on,
+};
+use flare_surfaces::ended::{RUN_GAP_MS, SETTLE_MS};
 use flare_surfaces::notify::Toast;
 use flare_win::keep_awake::FakeAwake;
 use serde_json::Value;
@@ -370,6 +374,112 @@ fn a_hidden_sessions_question_never_rings_on_the_host_followed_or_not() {
         !got.borrow().is_empty()
     });
     assert_eq!(got.borrow()[0].tab, strip[0]);
+}
+
+/// The notifications shown, with the three switches for an agent that stopped on.
+fn end_alerts(f: &Fx) -> Rc<RefCell<Vec<Toast>>> {
+    set_notify_done_on(&f.prefs, true);
+    set_notify_failed_on(&f.prefs, true);
+    set_notify_limit_on(&f.prefs, true);
+    let got: Rc<RefCell<Vec<Toast>>> = Rc::default();
+    let sink = Rc::clone(&got);
+    f.ctl
+        .borrow_mut()
+        .set_toast_sink(Rc::new(move |t: &Toast| sink.borrow_mut().push(t.clone())));
+    got
+}
+
+/// A hidden session's end is told by its opener's window (rules 295 and 1304): this one says nothing, followed or not,
+/// while a strip tab's end is told here.
+#[test]
+fn a_hidden_sessions_end_never_notifies_on_its_host() {
+    let f = Fx::new();
+    let got = end_alerts(&f);
+    let strip = f.tabs(&["C:\\work", "C:\\other"]);
+    f.visit(1);
+    serving(&f);
+    let id = hidden(&f, "C:\\there");
+    claude_in(&f, &id, "C:\\there");
+    let turn = |end: &str| {
+        f.say("C:\\there", W);
+        until(&f, "the hidden work", |f| working(f, &id));
+        f.say("C:\\there", end);
+        until(&f, "its end", |f| !working(f, &id));
+        f.step(SETTLE_MS);
+        f.step(RUN_GAP_MS);
+    };
+    turn(D);
+    turn(F);
+    attach(&f, &id, 4, None);
+    turn(D);
+    assert!(got.borrow().is_empty(), "{:?}", got.borrow());
+    claude(&f, "C:\\work");
+    f.say("C:\\work", W);
+    until(&f, "the strip tab's work", |f| f.working(0));
+    f.say("C:\\work", D);
+    until(&f, "its end", |f| f.in_set("done", 0));
+    f.step(SETTLE_MS);
+    assert_eq!(got.borrow().len(), 1);
+    assert_eq!(got.borrow()[0].tab, strip[0]);
+}
+
+/// The viewer tells the end of a remote tab's work from its own mark, once: the same word again, after a silence of the
+/// machine too, tells nothing.
+#[test]
+fn a_remote_tabs_finish_and_limit_notify_on_the_viewer_once() {
+    use flare_term::remote_pty::HostStatus;
+    let f = Fx::new();
+    let got = end_alerts(&f);
+    f.tabs(&["C:\\work"]);
+    let id = f.ctl.borrow_mut().open_remote("mac", "/srv/p", None, false);
+    f.visit(0);
+    f.pump_until("the remote tab", |f| f.remote.made().len() == 1);
+    let live = f
+        .ctl
+        .borrow()
+        .model()
+        .remote_live(&id)
+        .expect("remote")
+        .clone();
+    let says = |state: &str, failed: Option<&str>| {
+        live.set_status(HostStatus {
+            state: state.into(),
+            agent: Some("claude".into()),
+            failed: failed.map(str::to_string),
+            ..HostStatus::default()
+        });
+        f.ctl.borrow_mut().host_wake();
+    };
+    let again = |state: &str, failed: Option<&str>| {
+        says(state, failed);
+        f.step(SETTLE_MS);
+        live.set_silent(true);
+        f.ctl.borrow_mut().host_wake();
+        live.set_silent(false);
+        says(state, failed);
+        f.step(SETTLE_MS);
+        f.step(RUN_GAP_MS);
+    };
+    says("working", None);
+    assert!(working(&f, &id));
+    says("done", None);
+    f.step(SETTLE_MS);
+    {
+        let all = got.borrow();
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(all[0].tab, id);
+        assert_eq!(all[0].title, f.row(1).label.as_str());
+        assert_eq!(all[0].body, "Claude finished.");
+    }
+    again("done", None);
+    assert_eq!(got.borrow().len(), 1, "{:?}", got.borrow());
+    says("working", None);
+    says("failed", Some("rate_limit"));
+    f.step(SETTLE_MS);
+    assert_eq!(got.borrow().len(), 2);
+    assert_eq!(got.borrow()[1].body, "Claude stopped at its usage limit.");
+    again("failed", Some("rate_limit"));
+    assert_eq!(got.borrow().len(), 2, "{:?}", got.borrow());
 }
 
 /// Rule 294 with 1303: `remote.status` says each hidden session's state word from this window's own marks, with the
