@@ -173,6 +173,8 @@ pub struct StartOptions {
     pub root: String,
     pub shell_id: Option<String>,
     pub resume: Option<String>,
+    /// The new Claude is a fork of the session `resume` names. With no session id there, no shell starts.
+    pub fork: bool,
     /// A new Claude with its first message (rule 1827), in place of a resume.
     pub first: Option<flare_shells::first::FirstStart>,
     pub plugin: Option<PluginEnv>,
@@ -505,6 +507,15 @@ impl TermHandle {
                             opts.shell_id.as_deref(),
                             sink,
                             &first,
+                            opts.plugin.as_ref(),
+                        ),
+                        // A missing id is refused as a bad one is, by the manager, which gives the tab's id back.
+                        (None, None) if opts.fork => sh.mgr.spawn_fork_reserved(
+                            &sh.id,
+                            &opts.root,
+                            opts.shell_id.as_deref(),
+                            sink,
+                            opts.resume.as_deref().unwrap_or_default(),
                             opts.plugin.as_ref(),
                         ),
                         (None, None) => sh.mgr.spawn_reserved(
@@ -1711,6 +1722,22 @@ mod tests {
         assert!(r.t.text().contains("shell text"));
         r.tick(12_000);
         assert!(!r.t.h.resuming());
+    }
+
+    /// A fork whose id is missing or bad ends as a failed start: no shell, and never a plain resume of that session.
+    #[test]
+    fn a_fork_with_a_bad_id_starts_no_shell() {
+        for bad in [None, Some("codex:last"), Some("abcdef01"), Some("x; calc")] {
+            let t = T::new();
+            t.h.start(StartOptions {
+                resume: bad.map(str::to_string),
+                fork: true,
+                ..start_opts()
+            });
+            wait_until("StartFailed", || t.has(&TermEvent::StartFailed));
+            assert!(t.sp.made().is_empty(), "{bad:?}");
+            assert!(!t.h.resuming(), "{bad:?}");
+        }
     }
 
     #[test]

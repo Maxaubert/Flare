@@ -364,6 +364,7 @@ impl TabHost {
             root: cwd.to_string(),
             shell_id: shell_id.clone(),
             resume: valid.map(str::to_string),
+            fork: false,
             first,
             plugin,
             remote: None,
