@@ -1500,11 +1500,12 @@ impl DeviceCtl {
             self.list();
         }
         let mut effects = Vec::new();
-        // A panel whose device no longer exists goes, once the list says so.
+        // A panel whose device no longer exists goes, once the list says so (a half that failed says nothing).
         if let Some(devices) = &self.devices {
             for (tab, target, _) in &list {
                 if let Some(t) = target::parse(target)
                     && !devices.iter().any(|d| d.target == t)
+                    && !self.half_failed(t.source())
                 {
                     effects.push(Effect::Drop(tab.clone()));
                 }
@@ -2060,6 +2061,12 @@ impl DeviceCtl {
         }
         let target = target?;
         let Some(d) = devices.iter().find(|d| d.target == target) else {
+            // Its half of the list failed: the panel stays, and [Try again] reads the list again.
+            if self.half_failed(target.source()) && !self.listing {
+                return Some(Setup::Failed {
+                    why: "The device list could not be read.".into(),
+                });
+            }
             // Gone: the panel is dropped at the next update.
             return Some(Setup::Reading);
         };
@@ -2178,6 +2185,12 @@ impl DeviceCtl {
             Some(_) => true,
             None => false,
         }
+    }
+
+    /// The source of `kind` runs, but the list just read lacks its half: a device missing from it may still be there.
+    /// Not `!lists_kind`: a kind with no source on this computer has no such devices.
+    fn half_failed(&self, kind: SourceKind) -> bool {
+        matches!(&self.src, Some(Src::Real(m)) if m.has(kind) && !m.answered(kind))
     }
 
     /// Why `t`'s source gives no live frames (rule 1312), if it does not.
@@ -4577,7 +4590,8 @@ mod tests {
     }
 
     /// Rule 1319: when only one kind's half of the list fails, the joined list still answers, but it says
-    /// nothing about that kind: a simulator Flare booted stays Flare's, to shut down at quit.
+    /// nothing about that kind: a simulator Flare booted stays Flare's, to shut down at quit, and its panel stays with
+    /// [Try again].
     #[test]
     fn a_kind_whose_list_failed_forgets_no_booted_device() {
         // The simulator is gone from the iPhone source's list, whose first answer is a failure.
@@ -4618,9 +4632,19 @@ mod tests {
         assert!(d.devices.is_some(), "the Android half shows");
         assert!(d.booted.has(sim), "the failed half forgets nothing");
         assert!(!d.booted.has(emu), "the half that answered does");
-        // The next list has both halves: the simulator is gone.
-        d.list();
+        let mut panels = crate::panel_ctl::PanelCtl::new(post());
+        panels.set_device_offered(true);
+        assert!(panels.show("t1", flare_surfaces::PanelKind::Device, sim));
+        let gone = Effect::Drop("t1".into());
+        let effects = d.update(&panels, Some("t1"), false, HashMap::new());
+        assert!(!effects.contains(&gone), "the panel stays");
+        assert_eq!(d.setup_of("t1").map(|s| s.name()), Some("failed"));
+        // The next list has both halves: the simulator is gone, and its panel with it.
+        d.setup_clicked(); // Try again
         assert!(!d.booted.has(sim));
+        assert_eq!(d.setup_of("t1"), Some(Setup::Reading));
+        let effects = d.update(&panels, Some("t1"), false, HashMap::new());
+        assert!(effects.contains(&gone));
     }
 
     /// Spec state 6 (Android PR A7): an emulator started without access for other apps shows its own line and no
