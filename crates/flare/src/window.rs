@@ -63,7 +63,7 @@ use crate::live::{
 };
 use crate::look_ctl::LookCtl;
 use crate::memory::process_memory;
-use crate::shell_drawer::{DrawerParts, DrawerView, drawer_options};
+use crate::shell_drawer::{DrawerParts, DrawerView, drawer_options, typing_target};
 use crate::startup::{Profile, RaiseStep, raise_plan};
 use crate::tab_host::TabHost;
 use crate::{AppWindow, HelpBridge};
@@ -946,6 +946,7 @@ fn run_window_with(
         let caret = caret.clone();
         let ime_dims = ime_dims.clone();
         let blink_timer = blink_timer.clone();
+        let drawer_view = drawer_view.clone();
         let drawer_paint = drawer_paint.clone();
         move || {
             crate::e2e_glue::on_render(crate::e2e_glue::RenderPhase::Before);
@@ -961,7 +962,8 @@ fn run_window_with(
                 note_cell_for_e2e(&host.borrow());
                 crate::e2e_glue::on_render(crate::e2e_glue::RenderPhase::After);
                 FrameTrace::global().end_frame();
-                place_ime(&app, &front, &caret, &host.borrow(), &ime_dims);
+                let ime_here = !drawer_view.keys.get();
+                place_ime(&app, &front, &caret, &host.borrow(), &ime_dims, ime_here);
                 crate::scrollbar::place(&app, &front);
                 // No notifier means no AfterRendering: log the first frame from here.
                 if no_notifier.get() && first_software_frame.borrow_mut().fire() {
@@ -986,6 +988,7 @@ fn run_window_with(
         let caret = caret.clone();
         let ime_dims = ime_dims.clone();
         let blink_timer = blink_timer.clone();
+        let drawer_view = drawer_view.clone();
         let drawer_paint = drawer_paint.clone();
         let mut first_frame = true;
         // The frame trace (FLARE_TRACE_FRAME=1): when the render began and when the last one ended.
@@ -1062,7 +1065,8 @@ fn run_window_with(
                         if let Some(image) = image {
                             trace.time(TracePhase::SetImage, || app.set_grid_image(image));
                             note_cell_for_e2e(&host.borrow());
-                            place_ime(&app, &front, &caret, &host.borrow(), &ime_dims);
+                            let ime_here = !drawer_view.keys.get();
+                            place_ime(&app, &front, &caret, &host.borrow(), &ime_dims, ime_here);
                             crate::scrollbar::place(&app, &front);
                             app.window().request_redraw();
                         }
@@ -2137,6 +2141,7 @@ fn run_window_with(
                 initial: initial.clone(),
                 window_frame: window_frame.clone(),
                 caret: caret.clone(),
+                drawer: drawer_view.clone(),
                 e2e: parked,
                 background_parked: background_parked.clone(),
                 software: no_notifier.clone(),
@@ -2530,6 +2535,8 @@ struct FilterState {
     window_frame: Rc<RefCell<Option<WindowFrame>>>,
     /// The IME caret hold (Task 24b): a typed key opens its window.
     caret: Rc<RefCell<CaretFollower>>,
+    /// The second shell of the tab in front, and whether it has the keyboard.
+    drawer: Rc<DrawerView>,
     /// `--e2e` or `--start-hidden`: the saved position is never applied (the window stays parked).
     e2e: bool,
     /// A `--start-hidden` window not raised yet: its parked place is never saved as the person's (rule 301).
@@ -2545,6 +2552,8 @@ pub(crate) struct KeyPath {
     pub front: FrontCell,
     /// The IME caret hold (Task 24b): a typed key opens its window.
     pub caret: Rc<RefCell<CaretFollower>>,
+    /// The second shell of the tab in front, and whether it has the keyboard. `front` never is a second shell.
+    pub drawer: Rc<DrawerView>,
     /// Codes whose press the app consumed: their release must not reach the shell either.
     pub consumed: RefCell<HashSet<String>>,
     /// Codes whose press went on to Slint: their release goes there too, or Slint keeps the key held (a modifier
@@ -2566,6 +2575,7 @@ impl KeyPath {
         ctl: std::rc::Weak<RefCell<AppCtl>>,
         front: FrontCell,
         caret: Rc<RefCell<CaretFollower>>,
+        drawer: Rc<DrawerView>,
         app: slint::Weak<AppWindow>,
         host: Rc<RefCell<GridHost>>,
     ) -> Self {
@@ -2573,6 +2583,7 @@ impl KeyPath {
             ctl,
             front,
             caret,
+            drawer,
             consumed: RefCell::new(HashSet::new()),
             slint_down: RefCell::new(HashSet::new()),
             app,
@@ -2581,10 +2592,49 @@ impl KeyPath {
         }
     }
 
+    /// The terminal a typed key and an input method's text go to: the tab's own, or its second shell.
+    fn typing_to(&self) -> Option<Arc<TermHandle>> {
+        typing_target(
+            self.front.borrow().as_ref(),
+            self.drawer.front.borrow().as_ref(),
+            self.drawer.keys.get(),
+        )
+    }
+
     /// Whether a point (css px) is the terminal's to scroll: the one gate the real wheel and the e2e
     /// wheel share. Over the strip, the sidebar's tab list, the help sheet, a menu or any popup the
     /// wheel stays with Slint (audit 2026-10-20: M5).
     pub(crate) fn wheel_is_terminals_at(&self, app: &AppWindow, p_css: (f32, f32)) -> bool {
+        let k = app.get_scale().max(0.01);
+        let grid = (
+            app.get_grid_left(),
+            app.get_grid_top(),
+            app.get_grid_phys_width() as f32 / k,
+            app.get_grid_phys_height() as f32 / k,
+        );
+        self.wheel_is_grids_at(app, p_css, grid)
+    }
+
+    /// The second shell, when a wheel turn at a point (css px) is its to scroll: the same gate over the drawer's grid.
+    fn second_shell_at(&self, app: &AppWindow, p_css: (f32, f32)) -> Option<Arc<TermHandle>> {
+        let k = app.get_scale().max(0.01);
+        let grid = (
+            app.get_drawer_left(),
+            app.get_drawer_top(),
+            app.get_drawer_phys_width() as f32 / k,
+            app.get_drawer_phys_height() as f32 / k,
+        );
+        let over = app.get_drawer_shown() && self.wheel_is_grids_at(app, p_css, grid);
+        self.drawer.front.borrow().clone().filter(|_| over)
+    }
+
+    /// `grid`: left, top, width and height in css px.
+    fn wheel_is_grids_at(
+        &self,
+        app: &AppWindow,
+        p_css: (f32, f32),
+        grid: (f32, f32, f32, f32),
+    ) -> bool {
         let k = app.get_scale().max(0.01);
         let help_open = app.global::<HelpBridge>().get_open();
         let window_w = app.window().size().width as f32 / k;
@@ -2592,12 +2642,7 @@ impl KeyPath {
             front_is_grid: app.get_front_kind() == 0,
             chrome_focus: app.get_chrome_has_focus(),
             menu_open: app.get_menu_open(),
-            grid: (
-                app.get_grid_left(),
-                app.get_grid_top(),
-                app.get_grid_phys_width() as f32 / k,
-                app.get_grid_phys_height() as f32 / k,
-            ),
+            grid,
             help_from: help_open.then(|| window_w - app.get_help_sheet_w()),
         };
         wheel_is_terminals(p_css, &gate)
@@ -2605,8 +2650,8 @@ impl KeyPath {
 
     /// One wheel turn at `cursor_phys` (window pixels), through the path the real window takes and
     /// the e2e glue shares: the gate, the notches (whole ones, the remainder kept), Ctrl zooms, else
-    /// the front shell scrolls at the cell under the pointer (the grid's own origin, not a repeated
-    /// layout) and the GPU path is woken.
+    /// the shell under the pointer, the front tab's or its second one, scrolls at the cell there (the
+    /// grid's own origin, not a repeated layout) and the GPU path is woken.
     ///
     /// On macOS `phase` filters it first (rule 1129): momentum moves nothing, and a trackpad drag
     /// moves one line per cell height, as in Terminal.app. Off macOS the phase is never read.
@@ -2630,12 +2675,22 @@ impl KeyPath {
         let Some(handle) = self.front.borrow().clone() else {
             return EventResult::Propagate;
         };
-        if !self.wheel_is_terminals_at(&app, ((x / k) as f32, (y / k) as f32)) {
+        let at = ((x / k) as f32, (y / k) as f32);
+        let second = self.second_shell_at(&app, at);
+        if second.is_none() && !self.wheel_is_terminals_at(&app, at) {
             return EventResult::Propagate;
         }
-        let (m, (cols, rows)) = {
+        // Both grids have the same cells.
+        let (m, dims) = {
             let h = self.host.borrow();
             (h.metrics(), h.dims())
+        };
+        let (handle, (cols, rows), corner) = match second {
+            Some(shell) => {
+                let dims = shell.size();
+                (shell, dims, (app.get_drawer_left(), app.get_drawer_top()))
+            }
+            None => (handle, dims, (app.get_grid_left(), app.get_grid_top())),
         };
         let step = if cfg!(target_os = "macos") {
             self.wheel_accum
@@ -2661,10 +2716,7 @@ impl KeyPath {
             return EventResult::PreventDefault;
         }
         if notches != 0 {
-            let origin = (
-                f64::from(app.get_grid_left()) * k,
-                f64::from(app.get_grid_top()) * k,
-            );
+            let origin = (f64::from(corner.0) * k, f64::from(corner.1) * k);
             let (col, row) = cell_at(x, y, origin, &m, cols, rows);
             let moved = match step {
                 WheelStep::Notches(n) => handle.wheel(n, col, row, shift),
@@ -2792,9 +2844,13 @@ pub(crate) fn handle_key(kp: &KeyPath, ev: &KeyEvent) -> EventResult {
         return EventResult::Propagate;
     }
     if ev.pressed {
-        // A typed key opens the IME caret hold (Task 24b).
-        kp.caret
-            .borrow_mut()
+        // A typed key opens the IME caret hold (Task 24b) of the terminal it goes to.
+        let hold = if kp.drawer.keys.get() {
+            &kp.drawer.caret
+        } else {
+            &*kp.caret
+        };
+        hold.borrow_mut()
             .on_key(crate::ui_clock::monotonic_ms() as i64);
     }
     let mut chrome_focus = kp
@@ -2832,7 +2888,7 @@ pub(crate) fn handle_key(kp: &KeyPath, ev: &KeyEvent) -> EventResult {
     if !to_pty {
         return to_event_result(action);
     }
-    let Some(handle) = kp.front.borrow().clone() else {
+    let Some(handle) = kp.typing_to() else {
         // Nothing to type into (Settings, the start screen): swallow the key, never a modifier's release.
         return if modifier_up {
             EventResult::Propagate
@@ -2852,21 +2908,37 @@ pub(crate) fn handle_key(kp: &KeyPath, ev: &KeyEvent) -> EventResult {
         PtyKey::Text(t) => handle.send_text(&t),
         PtyKey::Nothing => {}
     }
-    // A key lights the caret at once, even when nothing echoes (rule 1233).
-    if ev.pressed
-        && kp
-            .host
-            .try_borrow_mut()
-            .is_ok_and(|mut h| h.caret_activity(Instant::now()))
-        && let Some(app) = kp.app.upgrade()
-    {
-        app.window().request_redraw();
+    // A key lights the caret at once, even when nothing echoes (rule 1233): the caret of the terminal that got it.
+    if ev.pressed {
+        let relit = if kp.drawer.keys.get() {
+            // The second grid is its painter's: it lights the caret at the frame asked for here.
+            kp.drawer.lit.set(true);
+            true
+        } else {
+            kp.host
+                .try_borrow_mut()
+                .is_ok_and(|mut h| h.caret_activity(Instant::now()))
+        };
+        if relit && let Some(app) = kp.app.upgrade() {
+            app.window().request_redraw();
+        }
     }
     if modifier_up {
         // The shell had the release; Slint lets go of the modifier too.
         return EventResult::Propagate;
     }
     EventResult::PreventDefault
+}
+
+/// Text an input method made, for the terminal with the keyboard.
+pub(crate) fn ime_text(kp: &KeyPath, text: &str) -> EventResult {
+    match kp.typing_to() {
+        Some(handle) => {
+            handle.send_text(text);
+            EventResult::PreventDefault
+        }
+        None => EventResult::Propagate,
+    }
 }
 
 /// Pure (rule 1238): where a key's release goes. A key whose press Slint had is let go there, whatever has the keys
@@ -2999,13 +3071,15 @@ pub(crate) fn caret_hollow(app: &AppWindow, second: bool) -> bool {
 
 /// Each rendered frame: the IME rectangle goes to the cell the caret holds (Task 24b). The hold is
 /// released on the alternate screen, after a resize and on a scrolled-back view. Nothing to place
-/// without a tab in front.
+/// without a tab in front. `ime_here` is false while the tab's second shell has the keyboard: the input method and the
+/// system caret are its (`place_drawer_ime`).
 fn place_ime(
     app: &AppWindow,
     front: &FrontCell,
     caret: &RefCell<CaretFollower>,
     host: &GridHost,
     last_dims: &Cell<(usize, usize)>,
+    ime_here: bool,
 ) {
     let Some(handle) = front.borrow().clone() else {
         // No terminal in front (Settings, the start screen): accessibility has no text cursor to follow.
@@ -3017,28 +3091,7 @@ fn place_ime(
     };
     let dims = host.dims();
     let resized = last_dims.replace(dims) != dims;
-    // The selection is read for the UI Automation element only (Windows).
-    #[cfg_attr(not(windows), allow(unused_variables))]
-    let (cursor, offset, alt, selection) = handle.with_emu_quiet(|e| {
-        let (line, col) = e.cursor();
-        (
-            CaretPos {
-                line: i64::from(line),
-                x: col as i64,
-            },
-            e.display_offset(),
-            e.mode().alt_screen,
-            e.sel_generation(),
-        )
-    });
-    let scrolled = offset > 0;
-    let stops = crate::ime::hold_stops(&handle.take_cursor_stops());
-    caret.borrow_mut().on_stops(&stops);
-    let held = caret.borrow_mut().on_frame(
-        cursor,
-        resized || scrolled || alt,
-        crate::ui_clock::monotonic_ms() as i64,
-    );
+    let held = held_caret(&handle, caret, resized);
     let scale = app.get_scale();
     let origin = (
         (app.get_grid_left() * scale).round() as i32,
@@ -3050,24 +3103,15 @@ fn place_ime(
         &host.metrics(),
         origin,
     );
-    crate::ime::record_area(area);
-    // The focus is read here too, from Windows: a window that had it before the filter was installed never saw the
-    // event.
-    let focused = hwnd_of(app).is_some_and(flare_win::system_caret::has_focus);
-    system_caret(app, |p| {
-        let mut ops = p.focus(focused);
-        ops.extend(p.place(area.x, area.y, area.h as i32));
-        ops
-    });
+    if ime_here {
+        give_ime(app, area);
+    }
     // Windows: the same cell is the cursor of the terminal's UI Automation element (issue #70, part 2).
     #[cfg(windows)]
-    crate::uia_glue::place(app, &handle, held, (offset, selection), host, origin);
-    let _ = app.window().with_winit_window(|w| {
-        w.set_ime_cursor_area(
-            PhysicalPosition::new(area.x, area.y),
-            PhysicalSize::new(area.w, area.h),
-        );
-    });
+    {
+        let view = handle.with_emu_quiet(|e| (e.display_offset(), e.sel_generation()));
+        crate::uia_glue::place(app, &handle, held, view, host, origin);
+    }
     // macOS: the same cell is the accessibility text cursor (issue #201, rule 1187), so Zoom, VoiceOver and Wind
     // follow typing. The cursor's line is its text.
     #[cfg(target_os = "macos")]
@@ -3104,6 +3148,67 @@ fn place_ime(
             }),
         );
     }
+}
+
+/// `place_ime` for the second shell while it has the keyboard, after each drawn grid of the drawer. `resized`: its grid
+/// got other columns or rows, which lets the hold go.
+pub(crate) fn place_drawer_ime(
+    app: &AppWindow,
+    shell: &TermHandle,
+    caret: &RefCell<CaretFollower>,
+    host: &GridHost,
+    resized: bool,
+) {
+    let held = held_caret(shell, caret, resized);
+    let scale = app.get_scale();
+    let origin = (
+        (app.get_drawer_left() * scale).round() as i32,
+        (app.get_drawer_top() * scale).round() as i32,
+    );
+    let (row, col) = (held.line.max(0) as usize, held.x.max(0) as usize);
+    give_ime(app, ime_area(row, col, &host.metrics(), origin));
+}
+
+/// The cell the caret of `handle` holds this frame (Task 24b).
+fn held_caret(handle: &TermHandle, caret: &RefCell<CaretFollower>, resized: bool) -> CaretPos {
+    let (cursor, scrolled, alt) = handle.with_emu_quiet(|e| {
+        let (line, col) = e.cursor();
+        (
+            CaretPos {
+                line: i64::from(line),
+                x: col as i64,
+            },
+            e.display_offset() > 0,
+            e.mode().alt_screen,
+        )
+    });
+    let stops = crate::ime::hold_stops(&handle.take_cursor_stops());
+    let mut caret = caret.borrow_mut();
+    caret.on_stops(&stops);
+    caret.on_frame(
+        cursor,
+        resized || scrolled || alt,
+        crate::ui_clock::monotonic_ms() as i64,
+    )
+}
+
+/// Puts the input method and the system caret at a cell of the window.
+fn give_ime(app: &AppWindow, area: crate::ime::ImeArea) {
+    crate::ime::record_area(area);
+    // The focus is read here too, from Windows: a window that had it before the filter was installed never saw the
+    // event.
+    let focused = hwnd_of(app).is_some_and(flare_win::system_caret::has_focus);
+    system_caret(app, |p| {
+        let mut ops = p.focus(focused);
+        ops.extend(p.place(area.x, area.y, area.h as i32));
+        ops
+    });
+    let _ = app.window().with_winit_window(|w| {
+        w.set_ime_cursor_area(
+            PhysicalPosition::new(area.x, area.y),
+            PhysicalSize::new(area.w, area.h),
+        );
+    });
 }
 
 /// For accessibility: whether the terminal holds the keyboard inside the window (no field, dialog, menu, panel or page
@@ -3155,6 +3260,7 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
         initial,
         window_frame,
         caret,
+        drawer,
         e2e,
         background_parked,
         software,
@@ -3164,8 +3270,9 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
     // The key path (and the codes whose press the app consumed) is shared with the e2e glue.
     let kp = Rc::new(KeyPath::new(
         ctl.clone(),
-        front.clone(),
+        front,
         caret,
+        drawer,
         app.as_weak(),
         host.clone(),
     ));
@@ -3486,13 +3593,7 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
                 {
                     return EventResult::Propagate;
                 }
-                match front.borrow().as_ref() {
-                    Some(handle) => {
-                        handle.send_text(s);
-                        EventResult::PreventDefault
-                    }
-                    None => EventResult::Propagate,
-                }
+                ime_text(&kp, s)
             }
             WindowEvent::MouseWheel { delta, phase, .. } => {
                 let shift = mods.get().shift_key();
