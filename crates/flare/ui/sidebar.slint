@@ -44,6 +44,8 @@ component SideRow inherits Rectangle {
     in property <bool> carrying;
     // The sidebar is collapsed (it slides over the terminal): no git marks (rule 1532).
     in property <bool> collapsed;
+    // The find box's mark is on this row: the card wears its hover ground, and nothing slides in as on a real hover.
+    in property <bool> marked;
     callback press(length /*pointer y, window*/);
     callback drag-moved(length);
     callback drag-released();
@@ -103,8 +105,9 @@ component SideRow inherits Rectangle {
         height: 46px;
         border-radius: 8px;
         clip: true;
-        background: root.tab.active ? Theme.accent-hi.with-alpha(0.14)
-            : (root.hov ? SurfaceInk.card-hover : SurfaceInk.card);
+        // The chosen card has no hover look, so the mark deepens its tint.
+        background: root.tab.active ? Theme.accent-hi.with-alpha(root.marked ? 0.24 : 0.14)
+            : (root.hov || root.marked ? SurfaceInk.card-hover : SurfaceInk.card);
 
         ta := TouchArea {
             mouse-cursor: root.carrying ? MouseCursor.grabbing : MouseCursor.default;
@@ -397,6 +400,8 @@ export component TabSidebar inherits Rectangle {
     in property <bool> sliding;                 // a pin/unpin slide is running (the glue moves the slot too)
     in property <bool> carrying;
     in-out property <string> find-text <=> find-input.text;
+    // The id of the row Enter opens, "" for none. It shows only while the find box has the keys.
+    in property <string> find-mark;
     in property <string> find-key;
     in property <string> new-tab-title;
     // The New tab arrow's tooltip and accessible name.
@@ -452,6 +457,8 @@ export component TabSidebar inherits Rectangle {
     callback find-edited(string);
     callback find-accepted();
     callback find-escape();
+    // Up (false) or Down (true) in the find box.
+    callback find-step(bool);
     callback grip-moved(length);
     callback grip-released(length);
     callback tip(string, length, length, length, length, TipKind);
@@ -460,6 +467,14 @@ export component TabSidebar inherits Rectangle {
     callback plugin-header-menu(string, length, length);
     callback plugin-item(string, string, bool);
     public function focus-find() { find-input.focus(); }
+    // Scrolls the rows just enough to show the one at `top`.
+    function reveal(top: length, h: length) {
+        if top + flick.content-y < 0px {
+            flick.content-y = -top;
+        } else if top + h + flick.content-y > flick.height {
+            flick.content-y = flick.height - top - h;
+        }
+    }
 
     // The slide (audit V3): the glue eases both values frame by frame (side_slide.rs, 240 ms of
     // cubic-bezier(0.16, 1, 0.3, 1) started at the first frame that draws it, as CSS does). Left unset,
@@ -547,7 +562,20 @@ export component TabSidebar inherits Rectangle {
                                     single-line: true;
                                     accessible-role: text-input;
                                     accessible-label: "Find a tab";
-                                    edited => { root.find-edited(self.text); }
+                                    // The matches start at the top, and the mark goes to the first of them.
+                                    edited => {
+                                        flick.content-y = 0px;
+                                        root.find-edited(self.text);
+                                    }
+                                    // Here, not in the FocusScope: the field takes Up and Down for its caret first.
+                                    key-pressed(e) => {
+                                        if (e.text == Key.UpArrow || e.text == Key.DownArrow)
+                                                && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
+                                            root.find-step(e.text == Key.DownArrow);
+                                            return accept;
+                                        }
+                                        return reject;
+                                    }
                                     accepted => { root.find-accepted(); }
                                 }
                             }
@@ -594,6 +622,10 @@ export component TabSidebar inherits Rectangle {
                             : 1;
                         carrying: root.carrying;
                         collapsed: root.collapsed;
+                        marked: find-input.has-focus && row.id == root.find-mark;
+                        changed marked => {
+                            if self.marked { root.reveal(self.y, self.height); }
+                        }
                         press(y) => {
                             root.press(row.id, i, y, rows-col.absolute-position.y,
                                 flick.absolute-position.y, flick.absolute-position.y + flick.height);
@@ -876,6 +908,7 @@ export component TabSidebarPreview inherits Window {
     in property <length> slot-now: root.collapsed ? 0px : root.side-width;
     in property <length> slide-now: (root.collapsed && !root.revealed) ? -(root.side-width + 10px) : 0px;
     in-out property <string> find-text <=> sb.find-text;
+    in property <string> find-mark;
     // The label comes from the chord table (the tests set it); never typed by hand here.
     in property <string> find-key;
     in property <string> new-tab-title: "New tab (Ctrl+T)";
@@ -925,6 +958,8 @@ export component TabSidebarPreview inherits Window {
     callback find-edited(string);
     callback find-accepted();
     callback find-escape();
+    // Up (false) or Down (true) in the find box.
+    callback find-step(bool);
     callback grip-moved(length);
     callback grip-released(length);
     callback tip(string, length, length, length, length, TipKind);
@@ -950,6 +985,7 @@ export component TabSidebarPreview inherits Window {
         slide-now: root.slide-now;
         carrying: root.carrying;
         find-key: root.find-key;
+        find-mark: root.find-mark;
         new-tab-title: root.new-tab-title;
         folder-open: root.folder-open;
         plugin-rows: root.plugin-rows;
@@ -982,6 +1018,7 @@ export component TabSidebarPreview inherits Window {
         find-edited(t) => { root.find-edited(t); }
         find-accepted => { root.find-accepted(); }
         find-escape => { root.find-escape(); }
+        find-step(down) => { root.find-step(down); }
         grip-moved(w) => { root.grip-moved(w); }
         grip-released(w) => { root.grip-released(w); }
         tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }

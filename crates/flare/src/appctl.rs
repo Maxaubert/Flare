@@ -60,6 +60,7 @@ use flare_tabs::restore::{
     with_launch_folders,
 };
 use flare_tabs::reveal::Point;
+use flare_tabs::sidebar_rows::{find_mark, find_step};
 use flare_tabs::tab_drag::Release;
 use flare_tabs::tabs::{Pending, TabKind};
 use flare_tabs::tabs_store::TabsStore;
@@ -377,6 +378,8 @@ struct MenuState {
 struct OverflowState {
     all: bool,
     query: String,
+    /// The row the arrows reached, until the query is edited.
+    at: Option<String>,
 }
 
 /// The window's height of the bar in css pixels (`Theme.bar-height`).
@@ -606,6 +609,8 @@ pub struct AppCtl {
     view: View,
     last_geom: Option<GeomData>,
     query: String,
+    /// The row the arrows reached in the sidebar's find box, until its text is edited.
+    find_at: Option<String>,
     boot_saved: SavedTabs,
     restore_started: bool,
     /// The folder menu's starter folders, once a worker has found them (empty until then).
@@ -1168,6 +1173,10 @@ fn overflow_row(r: &OverflowRowData, rows: &[RowData]) -> OverflowRow {
     }
 }
 
+fn str_refs(ids: &[String]) -> Vec<&str> {
+    ids.iter().map(String::as_str).collect()
+}
+
 fn detected(kind: Option<AgentKind>) -> DetectedAgent {
     kind.map_or(DetectedAgent::Other, DetectedAgent::from)
 }
@@ -1335,6 +1344,7 @@ impl AppCtl {
             },
             last_geom: None,
             query: String::new(),
+            find_at: None,
             boot_saved,
             restore_started: false,
             starters: Vec::new(),
@@ -1757,6 +1767,8 @@ impl AppCtl {
             .find_edited(&q));
         bind!(app, rc, on_side_find_accepted, |c| c.find_accepted());
         bind!(app, rc, on_side_find_escape, |c| c.find_escape());
+        bind!(app, rc, on_side_find_step, |c, down: bool| c
+            .find_step(down));
         bind!(app, rc, on_grip_moved, |c, w: f32| c
             .grip_moved(f64::from(w)));
         bind!(app, rc, on_grip_released, |c, w: f32| c
@@ -1798,6 +1810,8 @@ impl AppCtl {
         bind!(app, rc, on_overflow_accepted, |c| c.overflow_accepted());
         bind!(app, rc, on_overflow_query_edited, |c, q: SharedString| c
             .overflow_query(&q));
+        bind!(app, rc, on_overflow_step, |c, down: bool| c
+            .overflow_step(down));
         bind!(app, rc, on_dialog_cancel, |c| c.dialog_cancel());
         bind!(app, rc, on_dialog_confirm, |c| c.dialog_confirm());
         bind!(app, rc, on_dialog_alt, |c| c.dialog_alt());
@@ -2379,6 +2393,7 @@ impl AppCtl {
         }
 
         self.view = view;
+        self.push_find_mark();
         if self.overflow.is_some() {
             self.push_overflow();
         }
@@ -3708,16 +3723,44 @@ impl AppCtl {
 
     fn find_edited(&mut self, q: &str) {
         self.query = q.to_string();
+        self.find_at = None;
         self.refresh();
     }
 
-    /// Enter in the find box fronts the first tab that matches.
+    /// The sidebar rows the query keeps, as they are drawn. Only the refreshed view knows (the git marks keep rows too).
+    fn kept_rows(&self) -> Vec<&str> {
+        let kept = self.view.rows.iter().filter(|r| r.kept);
+        kept.map(|r| r.id.as_str()).collect()
+    }
+
+    /// The row the find box marks: the one Enter opens.
+    fn side_find_mark(&self) -> Option<&str> {
+        let typed = !self.query.trim().is_empty();
+        find_mark(&self.kept_rows(), self.find_at.as_deref(), typed)
+    }
+
+    fn push_find_mark(&self) {
+        if let Some(app) = self.app() {
+            app.set_side_find_mark(self.side_find_mark().unwrap_or_default().into());
+        }
+    }
+
+    /// Up or Down in the find box: the mark goes on through the kept rows.
+    fn find_step(&mut self, down: bool) {
+        let to = find_step(&self.kept_rows(), self.side_find_mark(), down).map(str::to_string);
+        self.find_at = to;
+        self.push_find_mark();
+    }
+
+    /// Enter in the find box fronts the marked tab, else the first that matches.
     fn find_accepted(&mut self) {
-        let first = self.view.rows.iter().find(|r| r.kept).map(|r| r.id.clone());
-        if let Some(id) = first {
+        let marked = self.side_find_mark();
+        let to = marked.or_else(|| self.kept_rows().first().copied());
+        if let Some(id) = to.map(str::to_string) {
             self.model.pick(&id);
             // PT TabSidebar.tsx clears the query on Enter, like Escape does.
             self.query.clear();
+            self.find_at = None;
             if let Some(app) = self.app() {
                 app.set_sidebar_find("".into());
             }
@@ -3729,6 +3772,7 @@ impl AppCtl {
     /// Escape in the find box clears it and gives the keys back to the terminal.
     fn find_escape(&mut self) {
         self.query.clear();
+        self.find_at = None;
         if let Some(app) = self.app() {
             app.set_sidebar_find("".into());
         }
@@ -4071,6 +4115,7 @@ impl AppCtl {
         self.overflow = Some(OverflowState {
             all,
             query: String::new(),
+            at: None,
         });
         if let Some(app) = self.app() {
             app.set_overflow_right(right);
@@ -4090,10 +4135,41 @@ impl AppCtl {
                     .map(|r| overflow_row(r, &self.view.rows))
                     .collect();
                 app.set_overflow_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+                self.push_overflow_mark();
                 app.set_overflow_open(true);
             }
             None => app.set_overflow_open(false),
         }
+    }
+
+    /// The rows the +N list shows, in its order, and the one it marks: the one Enter opens.
+    fn overflow_marked(&self) -> (Vec<String>, Option<String>) {
+        let Some(o) = &self.overflow else {
+            return (Vec::new(), None);
+        };
+        let rows = overflow_rows(&self.view, o.all, &o.query);
+        let ids: Vec<String> = rows.into_iter().map(|r| r.id).collect();
+        let typed = !o.query.trim().is_empty();
+        let mark = find_mark(&str_refs(&ids), o.at.as_deref(), typed).map(str::to_string);
+        (ids, mark)
+    }
+
+    fn push_overflow_mark(&self) {
+        if let Some(app) = self.app() {
+            let (ids, mark) = self.overflow_marked();
+            let at = ids.iter().position(|id| Some(id) == mark.as_ref());
+            app.set_overflow_mark(at.map_or(-1, |i| i as i32));
+        }
+    }
+
+    /// Up or Down in the +N list's field: the mark goes on through its rows.
+    fn overflow_step(&mut self, down: bool) {
+        let (ids, mark) = self.overflow_marked();
+        let to = find_step(&str_refs(&ids), mark.as_deref(), down).map(str::to_string);
+        if let Some(o) = self.overflow.as_mut() {
+            o.at = to;
+        }
+        self.push_overflow_mark();
     }
 
     fn close_overflow_quietly(&mut self) {
@@ -4111,6 +4187,7 @@ impl AppCtl {
     fn overflow_query(&mut self, q: &str) {
         if let Some(o) = self.overflow.as_mut() {
             o.query = q.to_string();
+            o.at = None;
         }
         self.push_overflow();
     }
@@ -4123,15 +4200,10 @@ impl AppCtl {
         self.focus_terminal();
     }
 
-    /// Enter in the +N list fronts the first row.
+    /// Enter in the +N list fronts the marked row, else the first.
     fn overflow_accepted(&mut self) {
-        let first = self.overflow.as_ref().and_then(|o| {
-            overflow_rows(&self.view, o.all, &o.query)
-                .into_iter()
-                .next()
-                .map(|r| r.id)
-        });
-        match first {
+        let (ids, mark) = self.overflow_marked();
+        match mark.or_else(|| ids.into_iter().next()) {
             Some(id) => self.overflow_picked(&id),
             None => self.close_overflow(),
         }

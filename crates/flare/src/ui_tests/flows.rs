@@ -25,7 +25,7 @@ use flare_term::fake::{FakeShells, FakeSpawner};
 use flare_term::keys::KeyEvent;
 use flare_win::single_instance::Handoff;
 use flare_win::window_state::WindowStateStore;
-use slint::platform::PointerEventButton;
+use slint::platform::{Key, PointerEventButton};
 use slint::{Image, Model, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::appctl::{AppCtl, Deps, KeyOutcome, Post, UiMsg};
@@ -1226,6 +1226,113 @@ fn enter_in_the_find_box_fronts_the_first_kept_and_clears() {
         "Enter clears the find box"
     );
     assert!(f.all_rows().iter().all(|r| r.kept), "every row is back");
+}
+
+/// Vertical tabs with one row the query "proj" hides and three it keeps, the find box with the keys.
+fn finding() -> Fx {
+    let f = Fx::with_prefs(
+        Opts::default().saved(&[
+            "C:\\w\\docs",
+            "C:\\w\\proj-a",
+            "C:\\w\\proj-b",
+            "C:\\w\\proj-c",
+        ]),
+        vertical,
+    );
+    f.restore();
+    f.key(KeyEvent::new("K", "KeyK").ctrl().shift());
+    f
+}
+
+/// The text of the Down arrow, or of Up.
+fn arrow(down: bool) -> String {
+    let key = if down { Key::DownArrow } else { Key::UpArrow };
+    char::from(key).to_string()
+}
+
+/// The row of the sidebar the find box marks.
+fn marked_row(f: &Fx) -> Option<usize> {
+    let id = f.h.comp.get_side_find_mark();
+    f.all_rows().iter().position(|r| r.id == id)
+}
+
+#[test]
+fn down_then_enter_opens_the_second_match() {
+    let f = finding();
+    assert_eq!(marked_row(&f), None, "an empty box marks nothing");
+    f.type_text("proj");
+    assert_eq!(marked_row(&f), Some(1), "what Enter would open");
+    f.type_text(&arrow(true));
+    assert_eq!(marked_row(&f), Some(2));
+    f.type_text("\n");
+    assert_eq!(f.front_cwd(), "C:\\w\\proj-b");
+    assert!(f.h.comp.get_sidebar_find().is_empty());
+    assert_eq!(marked_row(&f), None, "the next find starts anew");
+    // An empty box walks every row.
+    f.key(KeyEvent::new("K", "KeyK").ctrl().shift());
+    f.type_text(&arrow(false));
+    assert_eq!(marked_row(&f), Some(3));
+    f.type_text(&arrow(true));
+    assert_eq!(marked_row(&f), Some(0));
+    f.type_text("\u{1b}");
+    assert_eq!(marked_row(&f), None, "Escape clears it");
+    assert_eq!(f.front_cwd(), "C:\\w\\proj-b");
+}
+
+#[test]
+fn a_new_letter_puts_the_mark_back_on_the_first() {
+    let f = finding();
+    f.type_text("proj");
+    f.type_text(&arrow(true));
+    f.type_text(&arrow(true));
+    assert_eq!(marked_row(&f), Some(3));
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(marked_row(&f), Some(3), "a refresh keeps it");
+    f.type_text("-");
+    assert_eq!(marked_row(&f), Some(1));
+    f.type_text("\n");
+    assert_eq!(f.front_cwd(), "C:\\w\\proj-a");
+}
+
+#[test]
+fn up_from_the_first_wraps_to_the_last() {
+    let f = finding();
+    f.type_text("proj");
+    f.type_text(&arrow(false));
+    assert_eq!(marked_row(&f), Some(3));
+    f.type_text(&arrow(true));
+    assert_eq!(marked_row(&f), Some(1), "past the hidden row");
+    f.type_text(&arrow(false));
+    f.type_text("\n");
+    assert_eq!(f.front_cwd(), "C:\\w\\proj-c");
+}
+
+#[test]
+fn the_arrows_walk_the_plus_n_list_and_enter_opens_the_marked_row() {
+    let all = names(16);
+    let refs: Vec<&str> = all.iter().map(String::as_str).collect();
+    let f = Fx::new(Opts::default().size(700, 600).saved(&refs));
+    f.restore();
+    f.key(KeyEvent::new("K", "KeyK").ctrl().shift());
+    let mark = || f.h.comp.get_overflow_mark();
+    assert_eq!(mark(), -1, "an empty field marks nothing");
+    f.type_text(&arrow(false));
+    assert_eq!(mark(), 15);
+    f.type_text(&arrow(true));
+    assert_eq!(mark(), 0);
+    f.type_text(&arrow(true));
+    f.type_text("proj1");
+    assert!(f.h.comp.get_overflow_rows().row_count() > 2);
+    assert_eq!(mark(), 0, "a new letter goes back to the first");
+    f.type_text(&arrow(true));
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(mark(), 1);
+    let rows = f.h.comp.get_overflow_rows();
+    let second = rows.row_data(1).unwrap().id;
+    f.type_text("\n");
+    assert!(!f.h.comp.get_overflow_open());
+    let front = f.ctl.borrow().model().state.active_id.clone();
+    assert_eq!(front.as_deref(), Some(second.as_str()));
 }
 
 #[test]
