@@ -787,6 +787,7 @@ fn answer(f: &Fx, result: Result<Report, crate::usage_api::Failure>, retry_unix:
     f.ctl
         .borrow_mut()
         .on_msg(UiMsg::UsageApi(crate::usage_api::ApiAnswer {
+            account: 0,
             at_unix: unix_now(),
             result: result.map(|report| crate::usage_api::ClaudeReading {
                 report,
@@ -794,6 +795,52 @@ fn answer(f: &Fx, result: Result<Report, crate::usage_api::Failure>, retry_unix:
             }),
             retry_unix,
         }));
+}
+
+/// Rule 1536: an answer asked before the account in use changed is the old account's: it is dropped, for Claude and
+/// for Codex, and the new account's is heard.
+#[test]
+fn an_answer_asked_before_an_account_switch_is_dropped() {
+    use crate::usage_api::{ApiAnswer, ClaudeReading, Failure};
+    let f = live_side();
+    assert!(api_running(&f));
+    f.ctl.borrow_mut().quick.api.fresh_account();
+    let report = Report {
+        weekly: Some(Limit {
+            used: 90.0,
+            resets_at: unix_now() + 3_600,
+        }),
+        ..Report::default()
+    };
+    answer(&f, Ok(report), unix_now() + 600);
+    assert!(f.ctl.borrow().quick.api_last.is_none());
+    assert_eq!(f.ctl.borrow().usage.limits_at(), None);
+    let account = f.ctl.borrow().quick.api.account();
+    f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(ApiAnswer {
+        account,
+        at_unix: unix_now(),
+        result: Ok(ClaudeReading {
+            report,
+            ..ClaudeReading::default()
+        }),
+        retry_unix: unix_now() + 600,
+    }));
+    assert!(f.ctl.borrow().usage.limits_at().is_some());
+
+    let codex = |account: u64| {
+        let mut c = f.ctl.borrow_mut();
+        c.quick.codex.set_running(true);
+        c.quick_codex(ApiAnswer {
+            account,
+            at_unix: unix_now(),
+            result: Err(Failure::Busy),
+            retry_unix: unix_now() + 600,
+        });
+        c.quick.codex_note
+    };
+    f.ctl.borrow_mut().quick.codex.fresh_account();
+    assert_eq!(codex(0), None);
+    assert_eq!(codex(1), Some(Failure::Busy));
 }
 
 /// Rule 1408: the account is always read (no switch since 2026-12-04), but only while the card shows.
@@ -1125,6 +1172,7 @@ fn the_account_row_shows_the_usage_plan_when_the_accounts_have_none() {
     });
     assert_eq!(f.h.comp.get_quick_account().plan.as_str(), "");
     f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(ApiAnswer {
+        account: 0,
         at_unix: unix_now(),
         result: Ok(ClaudeReading {
             plan: Some("Max 20x".into()),
@@ -1157,6 +1205,7 @@ fn the_plan_shows_when_the_limits_fail_and_is_kept() {
     assert_ne!(plan_row(&f).as_deref(), Some("Max 20x"));
     let retry = unix_now() + 600;
     f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(ApiAnswer {
+        account: 0,
         at_unix: unix_now(),
         result: Ok(ClaudeReading {
             plan: Some("Max 20x".into()),
@@ -1200,6 +1249,7 @@ fn the_plan_shows_when_the_limits_fail_and_is_kept() {
     // agy not found (it can be a brief spawn failure): the kept plan stays.
     assert!(g.ctl.borrow().quick.agy.running(), "agy's source is on");
     g.ctl.borrow_mut().on_msg(UiMsg::AgyApi(ApiAnswer {
+        account: 0,
         at_unix: unix_now(),
         result: Err(Failure::NoLogin),
         retry_unix: retry,
@@ -1212,6 +1262,7 @@ fn the_plan_shows_when_the_limits_fail_and_is_kept() {
     // A Claude login read badly (locked or half-written): the plan stays, the foot says why.
     let claude_answer = |f: &Fx, result| {
         f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(ApiAnswer {
+            account: 0,
             at_unix: unix_now(),
             result,
             retry_unix: retry,

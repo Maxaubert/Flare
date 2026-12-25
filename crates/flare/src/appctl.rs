@@ -1205,7 +1205,6 @@ impl AppCtl {
             let by_id = Rc::clone(&handles);
             let post = Arc::clone(&deps.post);
             AgentHub::new(HubDeps {
-                prefs: prefs.clone(),
                 now: Rc::clone(&deps.clock),
                 handle: Rc::new(move |id| by_id.borrow().get(id).cloned()),
                 token: Rc::new(move |id| mgr.tab_token(id)),

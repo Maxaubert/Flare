@@ -129,10 +129,11 @@ impl MediaPause {
         }
     }
 
-    /// Starts the worker if none runs (nothing starts until the first request).
-    fn ensure_worker(&self, inner: &mut Inner) -> Sender<Req> {
+    /// Starts the worker if none runs (nothing starts until the first request). Also hands back the worker's stop
+    /// flag, which says later which worker this was (`forget`).
+    fn ensure_worker(&self, inner: &mut Inner) -> (Sender<Req>, Arc<AtomicBool>) {
         if let Some(w) = &inner.worker {
-            return w.tx.clone();
+            return (w.tx.clone(), Arc::clone(&w.stopped));
         }
         let (tx, rx) = channel::<Req>();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -147,16 +148,31 @@ impl MediaPause {
         }
         inner.worker = Some(Worker {
             tx: tx.clone(),
-            stopped,
+            stopped: Arc::clone(&stopped),
         });
-        tx
+        (tx, stopped)
+    }
+
+    /// Drops the worker with this stop flag. Another thread may have put a fresh one in its place already: that one
+    /// is left alone.
+    fn forget(&self, failed: &Arc<AtomicBool>) {
+        let mut inner = lock(&self.inner);
+        if inner
+            .worker
+            .as_ref()
+            .is_some_and(|w| Arc::ptr_eq(&w.stopped, failed))
+        {
+            if let Some(w) = inner.worker.take() {
+                w.stop();
+            }
+        }
     }
 
     /// Sends a request, starting (or restarting a dead) worker; false when no worker could take it.
     fn send(&self, req: Req) -> bool {
         let mut req = req;
         for _ in 0..2 {
-            let tx = {
+            let (tx, stopped) = {
                 let mut inner = lock(&self.inner);
                 self.ensure_worker(&mut inner)
             };
@@ -165,10 +181,7 @@ impl MediaPause {
                 Err(e) => {
                     req = e.0;
                     // The worker is gone (its start failed or it crashed): forget it, try a fresh one.
-                    let mut inner = lock(&self.inner);
-                    if let Some(w) = inner.worker.take() {
-                        w.stop();
-                    }
+                    self.forget(&stopped);
                 }
             }
         }
@@ -483,12 +496,12 @@ fn is_status(s: &Session, want: Status) -> bool {
         .is_ok_and(|st| st == want)
 }
 
+/// The session's AppUserModelId, empty when it has none: a label only, `PausedSet` holds the session itself.
 #[cfg(windows)]
-fn session_id(s: &Session) -> Option<String> {
+fn session_id(s: &Session) -> String {
     s.SourceAppUserModelId()
-        .ok()
         .map(|h| h.to_string())
-        .filter(|id| !id.is_empty())
+        .unwrap_or_default()
 }
 
 #[cfg(windows)]
@@ -507,9 +520,8 @@ impl MediaPort for RealPort {
                 .and_then(|op| bounded!(op))
                 .unwrap_or(false);
             if paused {
-                if let Some(aumid) = session_id(&s) {
-                    found.push(lock_any(&self.paused).add(&aumid, s));
-                }
+                let aumid = session_id(&s);
+                found.push(lock_any(&self.paused).add(&aumid, s));
             }
         }
         found
@@ -727,6 +739,14 @@ mod tests {
         assert_eq!(set.take(&[a]), vec![1]);
     }
 
+    /// A paused session with no AUMID must be in the token too, or nothing would ever start it again.
+    #[test]
+    fn a_session_with_no_aumid_keeps_an_id_that_resumes_it() {
+        let mut set = PausedSet::new();
+        let ids = clean(vec![set.add("", "nameless")]);
+        assert_eq!(set.take(&ids), vec!["nameless"]);
+    }
+
     #[test]
     fn the_held_sessions_are_capped() {
         let mut set = PausedSet::new();
@@ -919,6 +939,26 @@ mod tests {
         assert!(began.elapsed() < Duration::from_millis(2500));
         assert_eq!(get(&r.media.pause()), tok(&["spotify"]));
         assert_eq!(r.workers.load(Ordering::SeqCst), 2);
+    }
+
+    /// Two threads find the same dead worker: the slower one must not stop the worker the faster one started.
+    #[test]
+    fn forgetting_a_dead_worker_leaves_the_one_that_replaced_it() {
+        let worker = || Worker {
+            tx: channel().0,
+            stopped: Arc::new(AtomicBool::new(false)),
+        };
+        let m = MediaPause::with_factory(Box::new(|| None), Duration::from_millis(500));
+        let (dead, fresh) = (worker(), worker());
+        let (dead_flag, fresh_flag) = (Arc::clone(&dead.stopped), Arc::clone(&fresh.stopped));
+        lock(&m.inner).worker = Some(dead);
+        lock(&m.inner).worker = Some(fresh);
+        m.forget(&dead_flag);
+        assert!(lock(&m.inner).worker.is_some());
+        assert!(!fresh_flag.load(Ordering::SeqCst));
+        m.forget(&fresh_flag);
+        assert!(lock(&m.inner).worker.is_none());
+        assert!(fresh_flag.load(Ordering::SeqCst));
     }
 
     #[test]

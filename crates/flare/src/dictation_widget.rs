@@ -30,10 +30,6 @@
 //! "Visible on every virtual desktop" (PT `setVisibleOnAllWorkspaces`) is a no-op in Electron on Windows too, and
 //! Windows offers no documented way to pin a window to all desktops, so it is not done here (listed in the report).
 
-// Task 27's probe reads `snapshot`; the card's words live in the .slint file and are held here for the test that keeps
-// them the same (ui_tests/dictation_widget.rs).
-#![allow(dead_code)]
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -380,16 +376,13 @@ pub struct Bounds {
 
 /// The widget's rectangle on a monitor: `work` is the monitor's work area, `scale` its scaling, `size` the face's
 /// window. Every face shares one anchor on the monitor, in whole device pixels (rule 1395): the chip's centre on
-/// `work.x + work.w / 2` and its bottom edge `round(ANCHOR * scale)` above the work area's foot. The window is an even
+/// `work.x + work.w / 2` and its bottom edge `round(anchor * scale)` above the work area's foot. The window is an even
 /// number of device pixels wide, so its centre (where the card centres the chip, the toast and the picker) is a whole
 /// pixel, and its foot sits `round(foot * scale)` under the anchor ([`foot_css`] hands the card the same rounding). A
 /// window taller than the work area is capped to it and its top kept on the monitor (the pick list then scrolls, rule
 /// 1344).
-pub fn bounds_for(work: Bounds, scale: f64, size: WidgetSize) -> Bounds {
-    bounds_at(work, scale, size, ANCHOR)
-}
-
-/// [`bounds_for`] with the look's own anchor (`anchor_of`): the slot's foot `anchor` css px above the work area's.
+///
+/// `anchor` is the look's own (`anchor_of`): the slot's foot in css px above the work area's.
 pub fn bounds_at(work: Bounds, scale: f64, size: WidgetSize, anchor: u32) -> Bounds {
     let w = (f64::from(size.w) * scale).round() as i32;
     let w = w + (w & 1);
@@ -402,7 +395,7 @@ pub fn bounds_at(work: Bounds, scale: f64, size: WidgetSize, anchor: u32) -> Bou
 }
 
 /// The face's foot as the card draws it, in css px: `size.foot` rounded to whole device pixels the way
-/// [`bounds_for`] rounds it, so the chip's bottom edge lands on the anchor's pixel at every scale.
+/// [`bounds_at`] rounds it, so the chip's bottom edge lands on the anchor's pixel at every scale.
 pub fn foot_css(scale: f64, size: WidgetSize) -> f32 {
     if scale <= 0.0 {
         return size.foot as f32;
@@ -705,7 +698,7 @@ pub mod win {
 
 /// The window half on macOS (rule 1139): a floating panel that never activates Flare, through
 /// `flare_win::float_panel`. The handle is the window's content `NSView`. Bounds are top-left points (the display
-/// it reads has scale 1), so `bounds_for` works unchanged.
+/// it reads has scale 1), so `bounds_at` works unchanged.
 ///
 /// Under test a stand-in plays the window (`stand_in`): every call on its handle is recorded instead of reaching
 /// AppKit, so the widget's rules are checked with no window shown and no focus taken.
@@ -1106,19 +1099,25 @@ thread_local! {
     static WIDGET: RefCell<Option<Widget>> = const { RefCell::new(None) };
 }
 
+/// [`bounds_at`] with the blob's anchor.
+#[cfg(test)]
+pub fn bounds_for(work: Bounds, scale: f64, size: WidgetSize) -> Bounds {
+    bounds_at(work, scale, size, ANCHOR)
+}
+
 /// Where the widget gets its window handle and its monitor from. Production reads winit and Windows; the tests put
 /// their own in (a window that appears only after a few polls, a pointer that moves between monitors).
 #[cfg(test)]
 type HandleSource = Rc<dyn Fn(&slint::Window) -> Option<isize>>;
 
+#[cfg(test)]
 #[derive(Default)]
 struct Sources {
-    #[cfg(test)]
     handle: Option<HandleSource>,
-    #[cfg(test)]
     display: Option<Rc<dyn Fn() -> Option<Display>>>,
 }
 
+#[cfg(test)]
 thread_local! {
     static SOURCES: RefCell<Sources> = RefCell::new(Sources::default());
 }
@@ -2057,7 +2056,7 @@ pub fn snapshot() -> Snapshot {
 
 /// Where the card draws its parts, in css px inside the window (tests only): the chip's box, the picker's box and
 /// the toast, with the window's bounds and the face it shows.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[derive(Clone, Copy, Debug)]
 pub struct Geometry {
     pub bounds: Bounds,
@@ -2073,7 +2072,7 @@ pub struct Geometry {
     pub blob_side: f32,
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn geometry() -> Option<Geometry> {
     WIDGET.with(|cell| {
         let slot = cell.borrow();
@@ -2106,7 +2105,7 @@ pub fn geometry() -> Option<Geometry> {
 }
 
 /// Holds the card still whatever the system says (tests only).
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn force_reduced() {
     WIDGET.with(|cell| {
         if let Some(w) = cell.borrow().as_ref() {
@@ -2116,7 +2115,7 @@ pub fn force_reduced() {
 }
 
 /// Turns the card's motion on whatever the system says, so a test sees every animation (tests only).
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn force_motion() {
     WIDGET.with(|cell| {
         if let Some(w) = cell.borrow().as_ref() {

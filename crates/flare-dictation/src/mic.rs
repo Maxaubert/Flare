@@ -485,7 +485,6 @@ mod wasapi {
 
     const E_ACCESSDENIED: i32 = 0x8007_0005_u32 as i32;
     const AUDCLNT_E_DEVICE_INVALIDATED: i32 = 0x8889_0004_u32 as i32;
-    const AUDCLNT_E_DEVICE_IN_USE: i32 = 0x8889_000A_u32 as i32;
     const E_NOTFOUND: i32 = 0x8007_0490_u32 as i32;
     const AUDCLNT_E_ENDPOINT_CREATE_FAILED: i32 = 0x8889_0008_u32 as i32;
 
@@ -499,8 +498,6 @@ mod wasapi {
             _ => OpenError::Other,
         }
     }
-    #[allow(dead_code)]
-    const _KEEP: i32 = AUDCLNT_E_DEVICE_IN_USE;
 
     fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
         // SAFETY: plain COM activation of the system's device enumerator on a COM-initialised thread.

@@ -385,7 +385,8 @@ impl Dict {
         }
     }
 
-    /// The words held now, for the tests and the probes: (tab, text).
+    /// The words held now, for the tests: (tab, text).
+    #[cfg_attr(not(test), allow(dead_code))] // only the tests read it
     pub fn held_now(&self) -> Vec<(String, String)> {
         self.holds
             .iter()
