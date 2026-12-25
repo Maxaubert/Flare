@@ -436,7 +436,10 @@ pub fn sign_out_with(
         return Ok(());
     }
     let Some(program) = program else {
-        return not("its program was not found on this PC");
+        return not(&format!(
+            "its program was not found on {}",
+            flare_settings::accounts::THIS_COMPUTER
+        ));
     };
     match crate::agy_usage::run_with(program, args, &sign_out_opts(ai), max) {
         // Its files went with the login (for Claude they always tell: what is left then is a key the user set up).
@@ -2280,7 +2283,13 @@ mod tests {
         assert_eq!(ask(None, 1), Ok(()), "signed out already: nothing runs");
         std::fs::write(&login, "x").unwrap(); // sync-ok: test fixture
         let err = |r: Result<(), String>| r.unwrap_err();
-        assert!(err(ask(None, 1)).contains("not found"));
+        assert_eq!(
+            err(ask(None, 1)),
+            format!(
+                "Claude was not signed out: its program was not found on {}.",
+                flare_settings::accounts::THIS_COMPUTER
+            )
+        );
         let fails = script("fails", "exit /b 3", "exit 3");
         assert_eq!(
             err(ask(Some(&fails), 20_000)),
