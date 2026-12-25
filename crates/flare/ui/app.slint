@@ -11,9 +11,10 @@ import { ThumbBubble } from "thumb.slint";
 import { Dialog, DialogPreview } from "dialog.slint";
 import { PluginAsk } from "plugin_ask.slint";
 import { RemoteFolder } from "remote_folder.slint";
+import { WorktreeSheet } from "worktree_sheet.slint";
 import { PluginLook } from "plugin_look.slint";
 import { PluginNotices, PluginNoticeRow } from "plugin_notice.slint";
-import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount } from "types.slint";
+import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount, WorktreeLook } from "types.slint";
 import { PluginChip, DecorGlyph } from "decor.slint";
 import { PluginsDropdown } from "plugin_sections.slint";
 import { QuickViewPopover, TempHelperSheet, QuickAccountMenu } from "quick_view.slint";
@@ -61,7 +62,8 @@ export { StartScreenPreview } from "start.slint";
 export { MenusPreview, LogoPreview } from "menus.slint";
 export { DialogPreview } from "dialog.slint";
 export { RemoteFolderPreview } from "remote_folder.slint";
-export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook } from "types.slint";
+export { WorktreeSheetPreview } from "worktree_sheet.slint";
+export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, WorktreeLook } from "types.slint";
 export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
 export { DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
@@ -821,7 +823,7 @@ export component AppWindow inherits Window {
     // The collapsed sidebar, out on a hover (or sliding), reaches over the panel's slot (a wide sidebar beside a
     // wide panel): it is drawn over the page, so a web panel hides under it like under any overlay.
     property <bool> sidebar-over-slot: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding) && root.panel-slot-w > 0px && root.sidebar-width > page.width - root.panel-slot-w;
-    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
+    out property <bool> overlay-open: root.menu-open || root.overflow-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.wtree-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
     changed overlay-open => { root.overlay-changed(); }
 
     // ---- tabs ----
@@ -1139,6 +1141,9 @@ export component AppWindow inherits Window {
     out property <length> rfolder-list-y: rfolder.list-y;
     out property <length> rfolder-list-w: rfolder.list-w;
     out property <length> rfolder-scrolled: rfolder.scrolled;
+    // The worktree sheet (Git worktree tabs): a new worktree tab, or a worktree to remove.
+    in property <bool> wtree-open;
+    in property <WorktreeLook> wtree-look;
     // A secret ask with `verify` (rule 1274): 0 the field, 1 checking, 2 right (a green check), 3 ended by the plugin;
     // the checking line, and a result's heading and line.
     in property <int> pask-stage;
@@ -1171,16 +1176,19 @@ export component AppWindow inherits Window {
     out property <length> thumb-h: thumbbox.bubble-h;
     // ---- focus ----
     // The overflow list focuses its field when it opens, so "open" stands for "its field has the keys".
-    out property <bool> chrome-has-focus: sb.find-has-focus || root.overflow-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.popup-shown;
+    out property <bool> chrome-has-focus: sb.find-has-focus || root.overflow-open || root.dialog-open || root.pask-open || root.rfolder-open || root.wtree-open || root.update-open || root.popup-shown;
     // The popups that hold the keys over a terminal (rule 1825), each only while it is drawn: a flag left on with
     // nothing on screen would keep every key from the shell.
     property <bool> quick-account-shown: root.quick-account-open && root.quick-visible;
     property <bool> plugins-shown: root.plugins-open && !root.side-mode;
     out property <bool> popup-shown: root.quick-pop-open || root.quick-account-shown || root.temp-sheet-open || root.plugins-shown;
     // The keys go back to the terminal, or to the popup that is open over it (a new tab by its chord, a question
-    // closed): with the keys nowhere, neither would hear them.
+    // closed): with the keys nowhere, neither would hear them. The worktree sheet keeps them the same way: what is typed
+    // at it must not reach the shell under it.
     public function focus-terminal() {
-        if root.temp-sheet-open {
+        if root.wtree-open {
+            wtree.focus-me();
+        } else if root.temp-sheet-open {
             temp-sheet.focus-me();
         } else if root.quick-account-shown {
             qaccount.focus-me();
@@ -1406,6 +1414,11 @@ export component AppWindow inherits Window {
     callback rfolder-open-here();
     callback rfolder-cancel();
     callback rfolder-retry();
+    // The worktree sheet: the name was typed in, a base was picked, Create or Remove, Cancel.
+    callback wtree-branch(string);
+    callback wtree-base(string);
+    callback wtree-go();
+    callback wtree-cancel();
     callback tip-request(string, length, length, length, length, TipKind);
     callback bar-double-clicked();
     callback title-pressed();
@@ -2672,6 +2685,19 @@ export component AppWindow inherits Window {
             cancel => { root.rfolder-cancel(); }
             retry => { root.rfolder-retry(); }
             tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
+        }
+        // The worktree sheet: a modal like the folder browser, under a plugin's question and the close question.
+        wtree := WorktreeSheet {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: root.wtree-open;
+            look: root.wtree-look;
+            branch-edited(t) => { root.wtree-branch(t); }
+            base-chosen(id) => { root.wtree-base(id); }
+            go => { root.wtree-go(); }
+            cancel => { root.wtree-cancel(); }
         }
         // A plugin's question sits under the close question: that one is answered first.
         pask := PluginAsk {

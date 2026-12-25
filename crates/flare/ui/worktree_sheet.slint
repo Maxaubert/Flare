@@ -1,0 +1,417 @@
+// The worktree sheet (Git worktree tabs), in the Dialog look like the Add a machine dialog. One sheet with two uses:
+// a new worktree tab (the branch's name, its base, the folder it gets, Cancel and Create) and a worktree to remove
+// (its folder, what goes and what stays, Cancel and Remove). It draws a WorktreeLook (types.slint) and decides nothing.
+//
+// It opens at once while a worker reads git (`loading`): the button is off until the answer is in. The keys: Tab goes
+// field, base, Cancel, button. A new tab starts in the field with its text selected, and Enter creates. A removal starts
+// on Cancel, so Enter there cancels, and Space never confirms one. A held Enter or Space does nothing: the one that
+// opened the sheet must not answer it. Escape and a press outside cancel, also while git works (the sheet hides, git
+// goes on). Labelled controls have no tooltip.
+
+import { Theme, Px, SettingsFixed, SettingsShape } from "theme.slint";
+import { WorktreeLook } from "types.slint";
+import { SetTextField, SetSegmented } from "settings/controls.slint";
+import { DialogButton } from "dialog.slint";
+
+// A field's name over it: 12 px, dim (as in the Add a machine dialog).
+component WorktreeFieldLabel inherits Text {
+    font-family: Theme.font-ui;
+    font-size: 12px;
+    color: Theme.dim;
+    overflow: elide;
+}
+
+export component WorktreeSheet inherits Rectangle {
+    in property <bool> open;
+    in property <WorktreeLook> look;
+    callback branch-edited(string);
+    callback base-chosen(string);
+    callback go();
+    callback cancel();
+
+    // Where things are, for the tests and the e2e's pointer.
+    out property <length> box-x: box.x;
+    out property <length> box-y: box.y;
+    out property <length> box-w: box.width;
+    out property <length> box-h: box.height;
+    out property <length> field-x: field.absolute-position.x;
+    out property <length> field-y: field.absolute-position.y;
+    out property <length> field-w: field.width;
+    out property <length> base-x: segs.absolute-position.x;
+    out property <length> base-y: segs.absolute-position.y;
+    out property <length> base-w: segs.width;
+    out property <length> cancel-x: cancel-btn.absolute-position.x;
+    out property <length> cancel-y: cancel-btn.absolute-position.y;
+    out property <length> cancel-w: cancel-btn.width;
+    out property <length> go-x: go-btn.absolute-position.x;
+    out property <length> go-y: go-btn.absolute-position.y;
+    out property <length> go-w: go-btn.width;
+    // Where the keys reach: -1 nowhere, 0 the field, 1 the base, 2 Cancel, 3 the button.
+    out property <int> focused-part: fs.has-focus || field.field-focused ? root.part : -1;
+
+    // The answer is in and nothing runs. A new tab with no base to choose from got no answer (no repository).
+    property <bool> still: !root.look.loading && !root.look.busy;
+    property <bool> editable: root.still && !root.look.removing && root.look.bases.length > 0;
+    property <bool> choosable: root.editable && root.look.bases.length > 1;
+    property <bool> ready: root.still && root.look.can-go;
+    property <int> stop;
+    property <int> part: field.field-focused ? 0 : root.stop;
+    property <bool> by-key;
+    property <bool> loading: root.look.loading;
+    property <bool> busy: root.look.busy;
+    property <bool> removing: root.look.removing;
+
+    function stop-at(i: int) {
+        root.stop = i;
+        if i == 0 {
+            field.focus-me();
+            field.select-all();
+        } else {
+            fs.focus();
+        }
+    }
+    function land() {
+        if root.editable {
+            root.stop-at(0);
+        } else if root.look.removing || root.still {
+            root.stop-at(2);
+        } else {
+            // Waiting for git: the sheet has the keys, and none of its buttons does.
+            root.stop = 0;
+            fs.focus();
+        }
+    }
+    // Tab stays inside the sheet and skips what is off.
+    function step(forward: bool) {
+        if forward {
+            if root.part < 1 && root.choosable {
+                root.stop-at(1);
+            } else if root.part < 2 {
+                root.stop-at(2);
+            } else if root.part < 3 && root.ready {
+                root.stop-at(3);
+            } else if root.editable {
+                root.stop-at(0);
+            } else {
+                root.stop-at(2);
+            }
+        } else {
+            if root.part == 1 {
+                root.stop-at(0);
+            } else if root.part == 3 {
+                root.stop-at(2);
+            } else if root.part == 2 && root.choosable {
+                root.stop-at(1);
+            } else if root.part == 2 && root.editable {
+                root.stop-at(0);
+            } else if root.ready {
+                root.stop-at(3);
+            } else {
+                root.stop-at(2);
+            }
+        }
+    }
+    // The keys come back to the sheet (a question over it was answered): what is typed stays as it is.
+    public function focus-me() {
+        if !field.field-focused {
+            root.land();
+        }
+    }
+
+    visible: root.open;
+    width: 100%;
+    height: 100%;
+    changed open => {
+        root.by-key = false;
+        if root.open {
+            root.land();
+        }
+    }
+    changed loading => {
+        if root.open {
+            root.land();
+        }
+    }
+    changed removing => {
+        if root.open {
+            root.land();
+        }
+    }
+    // Git failed: a name being edited keeps its caret, a removal is back on Cancel.
+    changed busy => {
+        if root.open && !root.busy {
+            root.focus-me();
+        }
+    }
+
+    fs := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        // Before the field, so Enter, Escape and Tab mean the same wherever the keys are.
+        capture-key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            if (e.text == Key.Tab || e.text == Key.Backtab) && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
+                root.by-key = true;
+                root.step(e.text == Key.Tab && !e.modifiers.shift);
+                return accept;
+            }
+            if e.text == Key.Return {
+                if !e.repeat {
+                    root.by-key = true;
+                    if root.part == 2 {
+                        root.cancel();
+                    } else if root.ready && (root.part == 3 || !root.look.removing) {
+                        root.go();
+                    }
+                }
+                return accept;
+            }
+            if field.field-focused {
+                return reject;
+            }
+            if e.text == Key.Space {
+                if !e.repeat {
+                    root.by-key = true;
+                    if root.part == 1 && root.choosable {
+                        // Two choices at most: the other one.
+                        root.base-chosen(root.look.bases[0].id == root.look.base ? root.look.bases[1].id : root.look.bases[0].id);
+                    } else if root.part == 2 || root.look.removing {
+                        root.cancel();
+                    } else if root.part == 3 && root.ready {
+                        root.go();
+                    }
+                }
+                return accept;
+            }
+            if root.part == 1 && root.choosable && (e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                root.by-key = true;
+                root.base-chosen(e.text == Key.LeftArrow ? root.look.bases[0].id : root.look.bases[1].id);
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: Theme.scrim;
+        }
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    root.cancel();
+                }
+            }
+        }
+        box := Rectangle {
+            width: min(380px, root.width - 48px);
+            height: col.preferred-height;
+            x: Px.snap((root.width - self.width) / 2);
+            y: Px.snap((root.height - self.height) / 2);
+            background: Theme.side-flat;
+            border-radius: 2px;
+            border-width: Px.hair();
+            border-color: Theme.divider;
+            drop-shadow-offset-y: 24px;
+            drop-shadow-blur: 70px;
+            drop-shadow-color: SettingsFixed.modal-shadow;
+            accessible-role: groupbox;
+            accessible-label: root.look.title;
+            // Presses inside the box never reach the scrim.
+            TouchArea {
+                width: parent.width;
+                height: parent.height;
+            }
+            col := VerticalLayout {
+                padding: 20px;
+                alignment: start;
+                Text {
+                    text: root.look.title;
+                    font-family: Theme.font-ui;
+                    font-size: 14.5px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+
+                // ---- a worktree to remove: its whole folder, wrapped and never cut, then what goes and what stays ----
+                if root.look.removing: Rectangle { height: 10px; }
+                if root.look.removing: Text {
+                    text: root.look.path;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    color: Theme.text-soft;
+                    wrap: word-wrap;
+                }
+                if root.look.removing && (root.look.loading || root.look.body != ""): Rectangle { height: 8px; }
+                if root.look.removing && (root.look.loading || root.look.body != ""): Text {
+                    text: root.look.loading ? "Checking\u{2026}" : root.look.body;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    color: Theme.dim;
+                    wrap: word-wrap;
+                }
+
+                // ---- a new worktree tab: the branch, its base, the folder ----
+                if !root.look.removing: Rectangle { height: 16px; }
+                if !root.look.removing: WorktreeFieldLabel { text: "Branch"; }
+                if !root.look.removing: Rectangle { height: 6px; }
+                Rectangle {
+                    visible: !root.look.removing;
+                    height: root.look.removing ? 0px : SettingsShape.control-h;
+                    field := SetTextField {
+                        x: 0px;
+                        y: 0px;
+                        width: box.width - 40px;
+                        text: root.look.branch;
+                        placeholder: "";
+                        label: "Branch";
+                        sub: "";
+                        off: !root.editable;
+                        edited(t) => { root.branch-edited(t); }
+                    }
+                }
+                // The row keeps its place while git is read, so the box does not jump when the answer comes.
+                if !root.look.removing && (root.look.loading || root.look.bases.length > 0): VerticalLayout {
+                    Rectangle { height: 14px; }
+                    WorktreeFieldLabel { text: "Base"; }
+                    Rectangle { height: 6px; }
+                }
+                Rectangle {
+                    visible: !root.look.removing && root.look.bases.length > 0;
+                    height: !root.look.removing && (root.look.loading || root.look.bases.length > 0) ? SettingsShape.control-h : 0px;
+                    segs := SetSegmented {
+                        x: 0px;
+                        y: 0px;
+                        opacity: root.editable ? 1 : 0.5;
+                        options: root.look.bases;
+                        value: root.look.base;
+                        label: "Base";
+                        sub: "";
+                        chosen(id) => {
+                            if root.editable {
+                                root.base-chosen(id);
+                            }
+                        }
+                    }
+                    // The keyboard focus ring, as a dialog button wears it.
+                    Rectangle {
+                        x: -2px;
+                        y: -2px;
+                        width: segs.width + 4px;
+                        height: segs.height + 4px;
+                        border-radius: self.height / 2;
+                        border-width: 2px;
+                        border-color: root.by-key && root.part == 1 && root.choosable ? Theme.accent-hi : transparent;
+                    }
+                }
+                if !root.look.removing && (root.look.loading || root.look.path != ""): Rectangle { height: 12px; }
+                if !root.look.removing && (root.look.loading || root.look.path != ""): Text {
+                    text: root.look.loading ? "Reading the repository\u{2026}" : root.look.path;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    color: Theme.dim;
+                    wrap: word-wrap;
+                }
+
+                // Why it cannot be done, or why git failed: a red dot and the words (the Add a machine dialog's line).
+                if root.look.error != "": VerticalLayout {
+                    Rectangle { height: 10px; }
+                    HorizontalLayout {
+                        spacing: 7px;
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 5px;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: Theme.danger-fill;
+                            }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.look.error;
+                            font-family: Theme.font-ui;
+                            font-size: 12.5px;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                Rectangle { height: 20px; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    cancel-btn := DialogButton {
+                        label: "Cancel";
+                        ringed: root.by-key && root.part == 2;
+                        clicked => { root.cancel(); }
+                    }
+                    go-btn := DialogButton {
+                        label: root.look.primary;
+                        is-primary: true;
+                        danger: root.look.removing;
+                        enabled: root.ready;
+                        ringed: root.by-key && root.part == 3;
+                        clicked => { root.go(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The preview for the UI tests: a stand-in behind the sheet that must never be reached, and what the sheet reported.
+export component WorktreeSheetPreview inherits Window {
+    preferred-width: 900px;
+    preferred-height: 600px;
+    background: Theme.ground;
+    out property <float> win-scale: 1px / 1phx;
+    changed win-scale => { Px.scale = self.win-scale; }
+    init => { Px.scale = self.win-scale; }
+
+    in-out property <bool> open;
+    in-out property <WorktreeLook> look;
+    in-out property <string> branch-typed;
+    in-out property <string> base-picked;
+    in-out property <int> gos;
+    in-out property <int> cancels;
+    in-out property <int> behind-clicks;
+    out property <length> box-x: sheet.box-x;
+    out property <length> box-y: sheet.box-y;
+    out property <length> box-w: sheet.box-w;
+    out property <length> box-h: sheet.box-h;
+    out property <length> field-x: sheet.field-x;
+    out property <length> field-y: sheet.field-y;
+    out property <length> field-w: sheet.field-w;
+    out property <length> base-x: sheet.base-x;
+    out property <length> base-y: sheet.base-y;
+    out property <length> base-w: sheet.base-w;
+    out property <length> cancel-x: sheet.cancel-x;
+    out property <length> cancel-y: sheet.cancel-y;
+    out property <length> cancel-w: sheet.cancel-w;
+    out property <length> go-x: sheet.go-x;
+    out property <length> go-y: sheet.go-y;
+    out property <length> go-w: sheet.go-w;
+    out property <int> focused-part: sheet.focused-part;
+
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.behind-clicks += 1; }
+    }
+    sheet := WorktreeSheet {
+        open: root.open;
+        look: root.look;
+        branch-edited(t) => { root.branch-typed = t; }
+        base-chosen(id) => { root.base-picked = id; }
+        go => { root.gos += 1; }
+        cancel => { root.cancels += 1; }
+    }
+}
