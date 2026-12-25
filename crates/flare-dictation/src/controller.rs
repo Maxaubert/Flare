@@ -1707,11 +1707,11 @@ mod tests {
         h.speak(1.5);
         let id = partial_id(&h.tick()).unwrap();
         h.heard(id, "um open git up");
-        assert_eq!(h.c.view().live_text, "open git up");
+        assert_eq!(h.c.view().live_text, "Open git up");
         let id = final_id(&h.ev(Event::Key(KeyAction::Stop))).unwrap();
         assert_eq!(
             pastes(&h.heard(id, "um open git up")),
-            vec![(TAB.into(), "open GitHub ".into())]
+            vec![(TAB.into(), "Open GitHub ".into())]
         );
     }
 
