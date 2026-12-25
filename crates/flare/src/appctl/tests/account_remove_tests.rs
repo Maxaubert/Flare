@@ -734,6 +734,36 @@ fn a_claude_on_a_deleted_account_has_no_fork_row() {
     assert!(!forks(&a));
 }
 
+/// Rules 1602 and 1609: a fork of a Claude on a removed account whose folder is still there starts on the account in
+/// use, as a restored tab does: no new shell names the removed account.
+#[test]
+fn a_fork_from_a_removed_account_starts_on_the_account_in_use() {
+    let f = pwsh_fx();
+    let io = with_accounts(&f);
+    let a = tab_under_work(&f);
+    idle_claude(&f, "C:\\a");
+    // At work, so the account move does not end this Claude first.
+    working(&f, "C:\\a");
+    remove_account(&f, WORK);
+    assert!(!removed(&io), "its folder is still there");
+    assert!(env_var(&f.made_with("C:\\a")[0], VAR).is_some_and(|v| v.ends_with(WORK)));
+    let rows = tab_menu(&f, &a);
+    assert!(rows.iter().any(|r| r.0 == crate::claude_sessions::FORK_TAB));
+    f.ctl
+        .borrow_mut()
+        .session_pick(&a, crate::claude_sessions::Pick::ForkTab);
+    f.pump_until("the fork's shell", |f| f.made_with("C:\\a").len() == 2);
+    let new = &f.made_with("C:\\a")[1];
+    assert_eq!(env_var(new, VAR), None);
+    assert_eq!(env_var(new, "FLARE_RESUME_ID").as_deref(), Some(SID));
+    let line = new.spec().args.join(" ");
+    assert!(
+        line.contains("--fork-session --allow-account-switch"),
+        "{line}"
+    );
+    assert_eq!(written(&f, "C:\\a"), "", "the first goes on");
+}
+
 /// Rule 1609: a Claude the person ended leaves no session behind, as before.
 #[test]
 fn a_claude_the_person_ended_keeps_nothing() {
