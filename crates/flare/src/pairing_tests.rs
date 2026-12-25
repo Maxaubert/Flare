@@ -249,7 +249,7 @@ fn an_admin_account_adds_the_key_with_one_elevated_script() {
     // The folder and an existing file are checked before Flare writes there as an administrator (rule 1253's check).
     let at = |want: &str| s.find(want).unwrap_or_else(|| panic!("{want}\n{s}"));
     assert!(at("Assert-AdminOnly $dir") < at("$step = 'addkey'"));
-    assert!(at("Assert-AdminOnly $f") < at("Set-Content -LiteralPath $f"));
+    assert!(at("Assert-AdminOnly $f") < at("Write-KeyLines $f"));
     assert!(
         s.contains("flare-pair:Max''s-Mac-mini"),
         "the name's quote is doubled"

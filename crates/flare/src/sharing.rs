@@ -283,6 +283,22 @@ fn assert_admin_only() -> String {
     )
 }
 
+/// The PowerShell functions the elevated scripts read and write `administrators_authorized_keys` with (rule 1255): its
+/// lines, each with its own line ending, and the lines written back in place, so the file keeps its access. Every byte is
+/// one letter (Latin-1, code page 28591), so another key's comment in any encoding stays as it was. Only a UTF-16 file
+/// (an older PowerShell's `>`), which sshd cannot read, becomes UTF-8.
+const KEY_LINES_FUNCTIONS: &str = r#"function Read-KeyLines([string]$path) {
+    $bytes = [System.IO.File]::ReadAllBytes($path)
+    if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+        $bytes = [System.Text.Encoding]::Convert([System.Text.Encoding]::Unicode, [System.Text.Encoding]::UTF8, $bytes, 2, $bytes.Length - 2)
+    }
+    [System.Text.Encoding]::GetEncoding(28591).GetString($bytes) -split '(?<=\n)'
+}
+function Write-KeyLines([string]$path, $lines) {
+    [System.IO.File]::WriteAllBytes($path, [System.Text.Encoding]::GetEncoding(28591).GetBytes($lines -join ''))
+}
+"#;
+
 /// The end of every elevated script: it reports through its exit code only, so it writes no file anywhere
 /// ([`parse_code`] reads it). A step the list does not know is [`STEP_UNKNOWN`], never `ok`.
 fn exit_tail() -> String {
@@ -427,8 +443,8 @@ pub fn windows_off_script(stop_server: bool, admin_keys: bool) -> String {
         Assert-AdminOnly $dir
         Assert-AdminOnly $f
         $step = 'keys'
-        $keep = @(Get-Content -LiteralPath $f | Where-Object {{ $_ -notmatch '\s{KEY_TAG}' }})
-        Set-Content -LiteralPath $f -Value $keep -Encoding ascii
+        $keep = @(Read-KeyLines $f | Where-Object {{ $_ -notmatch '\s{KEY_TAG}' }})
+        Write-KeyLines $f $keep
     }}
 "#
         )
@@ -441,7 +457,7 @@ pub fn windows_off_script(stop_server: bool, admin_keys: bool) -> String {
         ""
     };
     let check = if admin_keys {
-        assert_admin_only()
+        assert_admin_only() + KEY_LINES_FUNCTIONS
     } else {
         String::new()
     };
@@ -719,7 +735,7 @@ pub fn windows_add_key_script(line: &str, key: &str) -> String {
     format!(
         r#"# Flare: let a paired computer in (rule 1258). Runs elevated.
 $ErrorActionPreference = 'Stop'
-{check}$step = 'config'
+{check}{KEY_LINES_FUNCTIONS}$step = 'config'
 $fail = 0
 $installed = $false
 $started = $false
@@ -728,14 +744,15 @@ try {{
     $dir = Join-Path $env:ProgramData 'ssh'
     Assert-AdminOnly $dir
     $f = Join-Path $dir 'administrators_authorized_keys'
-    $keep = New-Object System.Collections.Generic.List[string]
+    $keep = @()
     if (Test-Path -LiteralPath $f) {{
         Assert-AdminOnly $f
-        foreach ($l in @(Get-Content -LiteralPath $f)) {{ if ((-split $l)[1] -cne {key}) {{ $keep.Add($l) }} }}
+        $keep = @(Read-KeyLines $f | Where-Object {{ $_ -ne '' -and (-split $_)[1] -cne {key} }})
     }}
     $step = 'addkey'
-    $keep.Add({line})
-    Set-Content -LiteralPath $f -Value $keep -Encoding ascii
+    if ($keep.Count -gt 0 -and $keep[-1] -notmatch '\n') {{ $keep += "`r`n" }}
+    $keep += {line} + "`r`n"
+    Write-KeyLines $f $keep
     & icacls.exe $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
     if ($LASTEXITCODE -ne 0) {{ throw "icacls ended with $LASTEXITCODE" }}
 }} catch {{
@@ -754,7 +771,7 @@ pub fn windows_remove_key_script(key: &str) -> String {
     format!(
         r#"# Flare: remove a paired computer's key (rule 1260). Runs elevated.
 $ErrorActionPreference = 'Stop'
-{check}$step = 'keys'
+{check}{KEY_LINES_FUNCTIONS}$step = 'keys'
 $fail = 0
 $installed = $false
 $started = $false
@@ -767,8 +784,8 @@ try {{
         Assert-AdminOnly $dir
         Assert-AdminOnly $f
         $step = 'keys'
-        $keep = @(Get-Content -LiteralPath $f | Where-Object {{ (-split $_)[1] -cne {key} }})
-        Set-Content -LiteralPath $f -Value $keep -Encoding ascii
+        $keep = @(Read-KeyLines $f | Where-Object {{ (-split $_)[1] -cne {key} }})
+        Write-KeyLines $f $keep
     }}
 }} catch {{
     $fail = 1
