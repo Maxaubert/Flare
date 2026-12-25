@@ -26,7 +26,6 @@ use flare_agent::sonara::post_question_shown;
 use flare_agent::tab_look::Switches;
 use flare_diag::agent_diag::{AgentDiag, DiagSink, DiagValue, MarkSets};
 use flare_dictation::route::SendTab;
-use flare_settings::kv::PrefStore;
 use flare_term::handle::TermHandle;
 use flare_term::session::SessionManager;
 use std::cell::RefCell;
@@ -56,7 +55,6 @@ pub type EnvOf = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 /// What the hub needs from the outside. Every closure is the window's own.
 pub struct HubDeps {
-    pub prefs: PrefStore,
     /// Milliseconds, monotonic.
     pub now: Rc<dyn Fn() -> u64>,
     /// `TabHost::handle`.
@@ -1902,6 +1900,7 @@ mod tests {
     use flare_agent::keys::AgentView;
     use flare_agent::tab_mark::Indicator as MarkWord;
     use flare_diag::agent_diag::{DiagValue, MemorySink};
+    use flare_settings::kv::PrefStore;
     use flare_term::fake::{FakeShells, FakeSpawner};
     use serde_json::Value;
     use std::cell::{Cell, RefCell};
@@ -2013,7 +2012,6 @@ mod tests {
             let off2 = Rc::clone(&off);
             let clock2 = Rc::clone(&clock);
             let deps = HubDeps {
-                prefs,
                 now: Rc::new(move || clock2.get()),
                 handle: Rc::new(move |id| {
                     c2.set(c2.get() + 1);
