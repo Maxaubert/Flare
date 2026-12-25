@@ -1202,6 +1202,11 @@ export component PanelSlot inherits Rectangle {
                     }
                     return reject;
                 }
+                // The newest note, which is the one in view. A held key takes no more than one.
+                if (event.text == Key.Delete && changes.notes-shown) {
+                    if (!event.repeat) { root.convo-note-remove(root.convo-notes.length - 1); }
+                    return accept;
+                }
                 if (!changes.in-diff) {
                     if (event.text == Key.UpArrow) { changes.list-step(-1); return accept; }
                     if (event.text == Key.DownArrow) { changes.list-step(1); return accept; }

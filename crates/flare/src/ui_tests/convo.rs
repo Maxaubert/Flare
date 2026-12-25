@@ -1053,6 +1053,47 @@ fn the_keys_of_a_diff_scroll_until_a_line_is_selected_and_then_move_it() {
     }
 }
 
+#[test]
+fn delete_takes_the_newest_note_away_and_never_while_the_field_has_the_keys() {
+    for s in SCALES2 {
+        let h = open_picks(s, 600.0, 20);
+        let c = &h.comp;
+        let gone = Rc::new(RefCell::new(Vec::<i32>::new()));
+        {
+            let gone = gone.clone();
+            c.on_panel_convo_note_remove(move |i| gone.borrow_mut().push(i));
+        }
+        let took = || gone.borrow_mut().split_off(0);
+        c.invoke_focus_panel();
+        h.advance(0);
+        press(&h, false, Key::Delete);
+        assert!(took().is_empty(), "scale {s}: no notes");
+        c.set_panel_convo_notes(notes(3));
+        h.advance(0);
+        press(&h, false, Key::Delete);
+        assert_eq!(took(), [2], "scale {s}: in the diff");
+        // In the field it edits the text.
+        c.set_panel_convo_sel_a(4);
+        c.set_panel_convo_sel_b(4);
+        h.advance(0);
+        press(&h, false, Key::Return);
+        assert!(c.get_find_input_focused(), "scale {s}: the field");
+        press(&h, false, Key::Delete);
+        assert!(took().is_empty(), "scale {s}: in the field");
+        press(&h, false, Key::Escape);
+        c.set_panel_convo_sel_a(-1);
+        c.set_panel_convo_sel_b(-1);
+        c.set_panel_convo_selected("".into());
+        h.advance(0);
+        press(&h, false, Key::Delete);
+        assert_eq!(took(), [2], "scale {s}: in the list");
+        c.set_panel_convo_sources(false);
+        h.advance(0);
+        press(&h, false, Key::Delete);
+        assert!(took().is_empty(), "scale {s}: a remote tab");
+    }
+}
+
 // ---- the screen reader ----
 
 /// What a screen reader finds in the window, in the tree Slint gives the system. Slint's own crate is there on the two
