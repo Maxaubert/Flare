@@ -143,8 +143,8 @@ fn attach_seam(env: Option<&str>) -> Option<Vec<PathBuf>> {
 
 /// The picker of the terminal's Attach rows (issue #66), without blocking the caller: `done` gets the chosen paths once,
 /// none on a cancel or a failure. A seam answers at once with no dialog. On Windows a worker runs the dialog, modal to
-/// the parent only, and calls `done`. On macOS it is a sheet on the parent's window, never an app-modal loop, and
-/// `done` runs on the main thread; without a parent there is nothing to put a sheet on, so the answer is none.
+/// the parent only, and calls `done`. On macOS it is a sheet on the parent's window, never an app-modal loop, and the
+/// sheet calls `done` on the main thread; without a parent there is no window to put it on, so the worker answers none.
 pub fn pick_attach(
     opts: PickOptions,
     what: PickWhat,
