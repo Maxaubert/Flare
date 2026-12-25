@@ -30,6 +30,7 @@ use windows::{
 
 use crate::{
     context::Context,
+    embed,
     filters::{filter, filter_with_root_exception},
     text::PlatformRange as PlatformTextRange,
     util::*,
@@ -823,6 +824,22 @@ impl PlatformNode {
         .into_object()
     }
 
+    /// Flare: the window's root now. A placeholder tree has no node ID that lasts.
+    pub(crate) fn current_root(context: &Arc<Context>) -> ComObject<Self> {
+        if context.is_placeholder.load(Ordering::SeqCst) {
+            return Self::unspecified_root(context);
+        }
+        let root_id = context.read_tree().state().root_id();
+        context.get_or_create_platform_node(root_id)
+    }
+
+    /// Flare: the root's last child without the embedded element (embed.rs).
+    pub(crate) fn own_last_child_of_root(context: &Arc<Context>) -> Option<ComObject<Self>> {
+        let tree = context.read_tree();
+        let child = tree.state().root().filtered_children(&filter).next_back()?;
+        Some(context.get_or_create_platform_node(child.id()))
+    }
+
     fn upgrade_context(&self) -> Result<Arc<Context>> {
         upgrade(&self.context)
     }
@@ -1071,7 +1088,8 @@ impl IRawElementProviderSimple_Impl for PlatformNode_Impl {
 #[allow(non_snake_case)]
 impl IRawElementProviderFragment_Impl for PlatformNode_Impl {
     fn Navigate(&self, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
-        self.resolve_with_context(|node, context| {
+        // Flare: AccessKit's own answer first, then the embedded element with the tree lock free (embed.rs).
+        let (own, embedded_in) = self.resolve_with_context(|node, context| {
             let result = match direction {
                 NavigateDirection_Parent => node.filtered_parent(&filter_with_root_exception),
                 NavigateDirection_NextSibling => node.following_filtered_siblings(&filter).next(),
@@ -1082,13 +1100,26 @@ impl IRawElementProviderFragment_Impl for PlatformNode_Impl {
                 NavigateDirection_LastChild => node.filtered_children(&filter).next_back(),
                 _ => None,
             };
-            match result {
-                Some(result) => Ok(context
-                    .get_or_create_platform_node(result.id())
-                    .into_interface()),
-                None => Err(Error::empty()),
-            }
-        })
+            let embedded_is_next = match direction {
+                NavigateDirection_FirstChild => result.is_none() && node.is_root(),
+                NavigateDirection_LastChild => node.is_root(),
+                NavigateDirection_NextSibling => {
+                    result.is_none()
+                        && node
+                            .filtered_parent(&filter_with_root_exception)
+                            .is_some_and(|parent| parent.is_root())
+                }
+                _ => false,
+            };
+            Ok((
+                result.map(|result| context.get_or_create_platform_node(result.id())),
+                embedded_is_next.then_some(context.hwnd),
+            ))
+        })?;
+        if let Some(embedded) = embedded_in.and_then(|hwnd| embed::child(hwnd.0)) {
+            return Ok(embedded);
+        }
+        own.map(|own| own.into_interface()).ok_or_else(Error::empty)
     }
 
     fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
@@ -1146,36 +1177,45 @@ impl IRawElementProviderFragment_Impl for PlatformNode_Impl {
 #[allow(non_snake_case)]
 impl IRawElementProviderFragmentRoot_Impl for PlatformNode_Impl {
     fn ElementProviderFromPoint(&self, x: f64, y: f64) -> Result<IRawElementProviderFragment> {
-        self.resolve_with_context(|node, context| {
+        // Flare: a control of AccessKit's wins over the embedded element, the root's own area does not (embed.rs).
+        let (own, embedded_in) = self.resolve_with_context(|node, context| {
             let client_top_left = context.client_top_left();
             let point = Point::new(x - client_top_left.x, y - client_top_left.y);
             let point = node.transform().inverse() * point;
-            node.node_at_point(point, &filter).map_or_else(
-                || Err(Error::empty()),
-                |node| {
-                    Ok(context
-                        .get_or_create_platform_node(node.id())
-                        .into_interface())
-                },
-            )
-        })
+            let hit = node.node_at_point(point, &filter);
+            let only_the_root = node.is_root() && hit.is_none_or(|hit| hit.is_root());
+            Ok((
+                hit.map(|hit| context.get_or_create_platform_node(hit.id())),
+                only_the_root.then_some(context.hwnd),
+            ))
+        })?;
+        if let Some(embedded) = embedded_in.and_then(|hwnd| embed::at_point(hwnd.0, x, y)) {
+            return Ok(embedded);
+        }
+        own.map(|own| own.into_interface()).ok_or_else(Error::empty)
     }
 
     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
-        self.with_tree_state_and_context(|state, context| {
-            if let Some(node) = state.focus() {
-                let id = node.id();
-                let self_id = if let Some(id) = self.node_id {
-                    id
-                } else {
-                    state.root_id()
-                };
-                if id != self_id {
-                    return Ok(context.get_or_create_platform_node(id).into_interface());
-                }
-            }
-            Err(Error::empty())
-        })
+        // Flare: the embedded element has the focus while it has the keyboard (embed.rs).
+        let (own, embedded_in) = self.with_tree_state_and_context(|state, context| {
+            let self_id = if let Some(id) = self.node_id {
+                id
+            } else {
+                state.root_id()
+            };
+            let focus = state
+                .focus()
+                .map(|node| node.id())
+                .filter(|id| *id != self_id);
+            Ok((
+                focus.map(|id| context.get_or_create_platform_node(id)),
+                (self_id == state.root_id()).then_some(context.hwnd),
+            ))
+        })?;
+        if let Some(embedded) = embedded_in.and_then(|hwnd| embed::focused(hwnd.0)) {
+            return Ok(embedded);
+        }
+        own.map(|own| own.into_interface()).ok_or_else(Error::empty)
     }
 }
 

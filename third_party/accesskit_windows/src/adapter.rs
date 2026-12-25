@@ -18,6 +18,7 @@ use windows::Win32::{
 
 use crate::{
     context::{ActionHandlerNoMut, ActionHandlerWrapper, Context},
+    embed,
     filters::filter,
     node::{NodeWrapper, PlatformNode},
     util::{QueuedEvent, StringBuffer},
@@ -584,6 +585,10 @@ impl Adapter {
                 (context.hwnd, context.get_or_create_platform_node(node_id))
             }
         };
+        // Flare: a tool has asked for this window's root (embed.rs).
+        if let State::Placeholder(context) | State::Active(context) = &self.state {
+            embed::note_root(hwnd.0, context);
+        }
         let el: IRawElementProviderSimple = platform_node.into_interface();
         Some(WmGetObjectResult {
             hwnd,

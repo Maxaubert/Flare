@@ -4,6 +4,7 @@
 // the LICENSE-MIT file), at your option.
 
 mod context;
+mod embed;
 mod filters;
 mod node;
 mod text;
@@ -12,6 +13,9 @@ mod window_handle;
 
 mod adapter;
 pub use adapter::{Adapter, QueuedEvents};
+
+// Flare: one element of the application's own under the root (FLARE-PATCH.md).
+pub use embed::{Embedded, last_child_of_root, root_of, set_embedded};
 
 mod subclass;
 pub use subclass::SubclassingAdapter;

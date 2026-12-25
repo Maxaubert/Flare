@@ -14,7 +14,7 @@ use windows::{
     core::*,
 };
 
-use crate::{Adapter, QueuedEvents};
+use crate::{Adapter, QueuedEvents, embed};
 
 fn win32_error() -> ! {
     panic!("{}", Error::from_thread())
@@ -67,6 +67,8 @@ extern "system" fn wnd_proc(window: HWND, message: u32, wparam: WPARAM, lparam: 
         }
         WM_NCDESTROY => {
             r#impl.window_destroyed.set(true);
+            // Flare: the window's entry goes with it.
+            embed::forget(window);
         }
         _ => (),
     }
@@ -127,6 +129,8 @@ impl SubclassImpl {
         if self.window_destroyed.get() {
             return;
         }
+        // Flare: from here on this procedure does not see WM_NCDESTROY, so the entry goes now.
+        embed::forget(self.hwnd);
         let result = unsafe {
             SetWindowLongPtrW(
                 self.hwnd,
