@@ -869,7 +869,6 @@ mod tests {
         assert!(h.platform_tools && h.avd);
     }
 
-    /// A checksum that does not match unpacks nothing and leaves nothing.
     /// Audit 475-82: the SDK folder is shared by every profile, so a sweep keeps the folder of a setup that runs and
     /// takes the leftovers, with a lock file or without.
     #[test]
@@ -925,6 +924,7 @@ mod tests {
         assert!(leftovers(&sdk_root).is_empty());
     }
 
+    /// A checksum that does not match unpacks nothing and leaves nothing.
     #[test]
     fn a_bad_checksum_unpacks_nothing() {
         let d = tempfile::tempdir().unwrap();
