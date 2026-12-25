@@ -15,11 +15,18 @@ use crate::files_ctl::{
 use crate::git_watch::{RunOut, Runner};
 use crate::openers::OpenedRecord;
 
+/// One run: the program, its arguments and the folder.
+type GitCall = (String, Vec<String>, Option<PathBuf>);
+
 /// Answers with a fixed list, or fails; keeps what it was asked and where.
 #[derive(Default)]
 struct FakeGit {
     out: Option<&'static str>,
-    calls: Mutex<Vec<(String, Vec<String>, Option<PathBuf>)>>,
+    calls: Mutex<Vec<GitCall>>,
+    /// A run does not end while this is set.
+    held: AtomicBool,
+    /// A run takes too long.
+    slow: AtomicBool,
 }
 
 impl Runner for FakeGit {
