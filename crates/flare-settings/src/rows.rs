@@ -392,7 +392,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 53] = [
+pub const APP_OPTIONS: [RowDef; 55] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -1015,6 +1015,33 @@ pub const APP_OPTIONS: [RowDef; 53] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // The automatic messages (owner, 2026-12-25): the only settings that let Flare type by itself, both off by default.
+    RowDef {
+        id: "agent-continue-limit",
+        label: "Continue after a usage limit",
+        sub: "Tells Claude to continue after the limit resets.",
+        section: "agent-messages",
+        page: "agents",
+        icon: "flag",
+        keywords: "automatic auto resume continue usage limit reset five hour weekly rate claude message type",
+        keys: &["flare.agents.continueAfterLimit"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "agent-tell-pr",
+        label: "Tell the agent about its pull request",
+        sub: "Tells Claude about problems and new reviews.",
+        section: "agent-messages",
+        page: "agents",
+        icon: "branch",
+        keywords: "automatic auto pr github git ci checks failed merge conflict review comment claude message type",
+        keys: &["flare.agents.tellPullRequest"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
     // Rule 296 (owner, 2026-12-25): the hold on the system's sleep while an agent works here.
     RowDef {
         id: "keep-awake",
@@ -1125,7 +1152,7 @@ pub const APP_OPTIONS: [RowDef; 53] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 77] = [
+pub const ROW_ORDER: [&str; 79] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -1182,6 +1209,8 @@ pub const ROW_ORDER: [&str; 77] = [
     "notify-done",
     "notify-failed",
     "notify-limit",
+    "agent-continue-limit",
+    "agent-tell-pr",
     "keep-awake",
     "device-shutdown",
     "dictation-enabled",
@@ -1260,14 +1289,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 77);
+        assert_eq!(ids.len(), 79);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 77);
+        assert_eq!(distinct.len(), 79);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1419,6 +1448,8 @@ mod tests {
                 "notify-done=flare.window.notifyDone",
                 "notify-failed=flare.window.notifyFailed",
                 "notify-limit=flare.window.notifyLimit",
+                "agent-continue-limit=flare.agents.continueAfterLimit",
+                "agent-tell-pr=flare.agents.tellPullRequest",
                 "keep-awake=flare.window.keepAwake",
                 "device-shutdown=flare.device.shutdown_on_quit",
                 "machines-sharing=flare.machines.sharing",
@@ -1428,7 +1459,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 53);
+        assert_eq!(app.len(), 55);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
@@ -1547,6 +1578,7 @@ mod tests {
                     "marks",
                     "tab-line",
                     "notify",
+                    "agent-messages",
                     "sleep",
                     "claude",
                     "quickview",

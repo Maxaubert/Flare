@@ -243,6 +243,7 @@ mod answer_glue;
 mod app_keys_glue;
 mod ask_glue;
 mod attach_glue;
+mod auto_msg_glue;
 mod bar_glue;
 mod claude_glue;
 mod device_glue;
@@ -794,6 +795,8 @@ pub struct AppCtl {
     limit_tabs: std::collections::HashSet<String>,
     /// The usage call runs for switching by itself while the quick view does not show Claude (rule 1733).
     auto_poll: bool,
+    /// The messages Flare types by itself into an idle Claude: the waits, their cap and their timer.
+    auto_msg: auto_msg_glue::AutoMsg,
     /// The tabs to leave a removed account: their checks, and the resumes that failed (rules 1608 and 1609).
     leaving: accounts_glue::Leaving,
     /// The Remote Control rows' ticks and unticks under way (rules 1522 to 1524).
@@ -1263,6 +1266,7 @@ impl AppCtl {
                 on_agent_look_change(&prefs, on_change),
             ]
         };
+        let auto_msg = auto_msg_glue::AutoMsg::new(&prefs);
         let prefs_dirty = Arc::new(AtomicBool::new(false));
         let prefs_subs = Self::listen_to_rows(&prefs, &deps.post, &prefs_dirty);
         let mut panels = PanelCtl::new(Arc::clone(&deps.post));
@@ -1439,6 +1443,7 @@ impl AppCtl {
             account_undo: None,
             limit_tabs: std::collections::HashSet::new(),
             auto_poll: false,
+            auto_msg,
             leaving: accounts_glue::Leaving::default(),
             rc_run: crate::remote_control::RcRunner::default(),
             rc_menu_at: None,
@@ -2327,6 +2332,7 @@ impl AppCtl {
         let working = self.hub.indicator().working_ids().clone();
         self.wear_git(&mut view.rows, &working);
         self.wear_line(&mut view.rows);
+        self.auto_tips(&mut view.rows);
 
         sync_rows(&self.rows_model, &view.rows);
         self.push_plugins(&app);
@@ -2794,6 +2800,8 @@ impl AppCtl {
         for id in gone {
             self.hub.on_closed(&id);
             self.rc_tab_gone(&id);
+            self.auto_msg.tally.forget(&id);
+            self.auto_msg.pulls.forget(&id);
             // Whatever was put on the tab goes with it.
             self.decor.remove_tab(&id);
             self.plugin_tab_gone(&id);
@@ -2829,6 +2837,7 @@ impl AppCtl {
         self.prefs_dirty.store(false, Ordering::SeqCst);
         self.dev_settings_changed();
         self.motions.set_builtin(agent_moves_on(&self.prefs));
+        self.auto_msg_step();
         self.refresh();
     }
 
@@ -7421,6 +7430,7 @@ mod tests {
     mod app_keys_tests;
     mod arrow_tests;
     mod ask_tests;
+    mod auto_msg_tests;
     mod claude_sessions_tests;
     mod open_claude_tests;
     mod remote_control_tests;
@@ -11801,7 +11811,7 @@ two",
                         draft: false,
                         ci_failed: true,
                     }),
-                    link: None,
+                    ..Default::default()
                 },
             );
             s
@@ -12008,7 +12018,7 @@ two",
                 draft: false,
                 ci_failed: true,
             }),
-            link: None,
+            ..Default::default()
         };
         let snap = || {
             crate::git_watch::Snapshot::from([

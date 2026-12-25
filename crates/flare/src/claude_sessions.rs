@@ -10,10 +10,14 @@
 //! into the agent's prompt box and press Enter only once the box shows exactly that word (rule 1381); all three take
 //! `/exit` and `/compact`. Any other agent (Gemini too) has no box Flare can read, so its rows are greyed with "Not for
 //! this agent".
+//!
+//! The runner also types a line of Flare's own ([`Runner::say`], the automatic messages): Claude only, never queued, and
+//! with more checks than a picked row has, since no person asked for it at that moment.
 
 use std::collections::BTreeMap;
 
 use flare_agent::kinds::{AgentKind, DetectedAgent};
+use flare_term::handle::FixedLine;
 use flare_term::prompt_keys::{BoxScreen, agent_prompt, agy_note, read_prompt};
 
 use crate::menus_ui::MenuRowData;
@@ -70,6 +74,22 @@ pub struct TabFacts {
     /// A remote tab whose host runs Claude there and answers `remote.compact` (rule 1581): it gets the Compact row, and
     /// a pick asks the host. `busy` and `context` are then the host's. Every other field is unset.
     pub remote_compact: bool,
+    /// The Claude session the tab's agent is in now. Unlike `session` it goes when the agent leaves: a line of Flare's
+    /// own is only for this one.
+    pub session_now: Option<String>,
+    /// How many times something was typed in the tab, Flare's own typing included, and how long ago the last was (ms;
+    /// None: never).
+    pub typed: u64,
+    pub typed_ago: Option<u64>,
+    /// How many prompts the agent's hooks have reported.
+    pub prompt_hooks: u64,
+    /// How many answers the process poll gave for the tab, and whether the last one says Claude runs there.
+    pub looks: u64,
+    pub look_claude: bool,
+    /// The whole screen was read and asks nothing (no question, permission box, account dialog or Remote Control
+    /// screen). Read only for a line of Flare's own; false everywhere else, so a line is never typed on facts that did
+    /// not look.
+    pub asks_nothing: bool,
 }
 
 impl TabFacts {
@@ -100,6 +120,29 @@ impl TabFacts {
     /// "Fork session" acts here: a local Claude in a session Flare knows, in a shell a start line is made for.
     pub fn can_fork(&self) -> bool {
         self.claude_here() && self.can_start() && self.fork.is_some()
+    }
+
+    /// Claude itself rests here, in a session that is known, with nothing on its screen that waits for an answer, and
+    /// the last look at the processes found it under this shell.
+    fn claude_rests(&self) -> bool {
+        self.claude_here()
+            && !self.remote
+            && !self.other_agent
+            && !self.busy
+            && !self.rc_job
+            && !self.at_prompt
+            && self.look_claude
+            && self.asks_nothing
+            && self.session_now.is_some()
+    }
+
+    /// A line of Flare's own may be typed here: Claude rests with an empty prompt box, no account move has the tab, and
+    /// no key was typed for [`QUIET_MS`]. A WSL tab never passes: no look at the processes sees Claude there.
+    pub fn takes_line(&self) -> bool {
+        self.claude_rests()
+            && !self.held
+            && self.prompt_box.as_deref() == Some("")
+            && self.typed_ago.is_none_or(|ago| ago >= QUIET_MS)
     }
 
     /// "End now" may press Escape here (rule 1382). In Codex and agy it is measured to stop a turn at work, not what it
@@ -168,6 +211,8 @@ pub fn busy_among(ids: &[String], tabs: &[TabFacts]) -> Vec<String> {
 pub enum Pick {
     CompactTab,
     CancelCompact,
+    CancelContinue,
+    PrMessages,
     EndTab,
     StartTab,
     ForkTab,
@@ -180,9 +225,11 @@ pub enum Pick {
 /// The mark a session row's path starts with: a NUL first, so no folder or plugin action reads as one.
 pub const ROW: &str = "\u{0}session:";
 
-const PICKS: [Pick; 9] = [
+const PICKS: [Pick; 11] = [
     Pick::CompactTab,
     Pick::CancelCompact,
+    Pick::CancelContinue,
+    Pick::PrMessages,
     Pick::EndTab,
     Pick::StartTab,
     Pick::ForkTab,
@@ -197,6 +244,8 @@ impl Pick {
         match self {
             Pick::CompactTab => "compact-tab",
             Pick::CancelCompact => "cancel-compact",
+            Pick::CancelContinue => "cancel-continue",
+            Pick::PrMessages => "pr-messages",
             Pick::EndTab => "end-tab",
             Pick::StartTab => "start-tab",
             Pick::ForkTab => "fork-tab",
@@ -223,6 +272,10 @@ pub const MANAGE: &str = "Manage session";
 pub const COMPACT_TAB: &str = "Compact session";
 /// A compact waits for the turn to end: picking the row again takes it back.
 pub const CANCEL_COMPACT: &str = "Cancel queued compact";
+/// The tab goes on by itself after a usage limit: picking the row takes that back.
+pub const CANCEL_CONTINUE: &str = "Cancel continue";
+/// The tick that lets Flare tell this tab's agent about its pull request.
+pub const PR_MESSAGES: &str = "Pull request messages";
 pub const END_TAB: &str = "End session";
 pub const START_TAB: &str = "Start session";
 /// A new tab with a copy of the session; this one goes on untouched.
@@ -251,6 +304,23 @@ fn row(label: &str, hint: &str, disabled: bool, pick: Pick) -> (MenuRowData, Str
     r.hint = hint.to_string();
     r.disabled = disabled;
     (r, pick.path())
+}
+
+/// The row that takes back a "Continue after a usage limit" that waits in the tab: the last of the flyout [`tab_rows`]
+/// made, whose head is row `head` of the menu. `hint`: when it goes on, or nothing.
+pub fn cancel_continue_row(hint: &str, head: usize) -> (MenuRowData, String) {
+    let (mut r, path) = row(CANCEL_CONTINUE, hint, false, Pick::CancelContinue);
+    r.parent = i32::try_from(head).unwrap_or(i32::MAX);
+    (r, path)
+}
+
+/// The tick row of the messages about the tab's pull request, in the flyout whose head is row `head`. A pick flips it and
+/// closes the menu: only the Remote Control rows stay open (rule 1527).
+pub fn pr_messages_row(ticked: bool, head: usize) -> (MenuRowData, String) {
+    let (mut r, path) = row(PR_MESSAGES, "", false, Pick::PrMessages);
+    r.check = if ticked { Check::Ticked } else { Check::Empty };
+    r.parent = i32::try_from(head).unwrap_or(i32::MAX);
+    (r, path)
 }
 
 /// The tab menu's "Manage session" row and its flyout (rule 1720; Max, 2026-12-17: "on each tab have one item in the
@@ -578,6 +648,8 @@ pub enum Press {
     AccountExit,
     Enter,
     Interrupt,
+    /// A sentence of Flare's own, with no Enter.
+    Line(FixedLine),
 }
 
 /// What the window does for the runner.
@@ -595,6 +667,10 @@ pub enum Act {
     },
     /// Asks the process poll to look soon.
     LookSoon,
+    /// Asks the process poll for a new answer about this tab, changed or not.
+    Look {
+        tab: String,
+    },
 }
 
 /// "/exit" and its Enter this far apart, as every other typed send (`SEND_ENTER_MS`).
@@ -609,6 +685,10 @@ pub const LEAVE_WAIT_MS: u64 = 15_000;
 pub const ECHO_WAIT_MS: u64 = 2_000;
 /// A queued compact held by a draft waits this long after the last step that saw the draft (rule 1722).
 pub const DRAFT_SETTLE_MS: u64 = 1_500;
+/// A line of Flare's own is typed only where no key was typed for this long.
+pub const QUIET_MS: u64 = 10_000;
+/// Each of its two looks at the processes has this long to be answered, the echo of the line included.
+pub const LINE_LOOK_MS: u64 = 5_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Phase {
@@ -661,6 +741,49 @@ impl Job {
     }
 }
 
+/// Where a line of Flare's own is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinePhase {
+    /// Nothing is typed: waits for an answer of the process poll newer than `after`, given up at `until`.
+    Look { after: u64, until: u64 },
+    /// The words are typed: the Enter is due at `at`, once the box shows exactly them and an answer newer than `after`
+    /// says Claude is still there, given up at `until`.
+    Enter { at: u64, after: u64, until: u64 },
+}
+
+/// A line of Flare's own under way in a tab, with the tab as it was when it started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LineJob {
+    line: FixedLine,
+    phase: LinePhase,
+    session: String,
+    typed: u64,
+    prompt_hooks: u64,
+}
+
+impl LineJob {
+    /// The same Claude session, and no prompt went into it since.
+    fn same_turn(&self, f: &TabFacts) -> bool {
+        f.session_now.as_deref() == Some(self.session.as_str())
+            && f.prompt_hooks == self.prompt_hooks
+    }
+
+    fn typed_in(&self) -> bool {
+        matches!(self.phase, LinePhase::Enter { .. })
+    }
+}
+
+/// What became of a line of Flare's own: [`Outcome::Sent`], [`Outcome::NotTyped`], [`Outcome::GaveUp`] (the words are in
+/// the box, with no Enter: they are left there for the person) or [`Outcome::Gone`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineDone {
+    pub tab: String,
+    pub line: FixedLine,
+    /// [`TabFacts::typed`] when it started. A line that was sent adds two (its words and its Enter).
+    pub typed: u64,
+    pub why: Outcome,
+}
+
 /// What became of a tab the runner let go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -681,6 +804,25 @@ pub enum Outcome {
     Sent,
     /// A queued compact was taken back, or its agent left the tab first (rule 1722).
     Dropped,
+    /// A line of Flare's own was not typed: the tab was not, or no longer, safe for it. Nothing was written.
+    NotTyped,
+}
+
+impl Outcome {
+    /// Its word in the log.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Outcome::Done => "done",
+            Outcome::KeptDraft => "kept-draft",
+            Outcome::NoPrompt => "no-prompt",
+            Outcome::GaveUp => "gave-up",
+            Outcome::NotBack => "not-back",
+            Outcome::Gone => "gone",
+            Outcome::Sent => "sent",
+            Outcome::Dropped => "dropped",
+            Outcome::NotTyped => "not-typed",
+        }
+    }
 }
 
 /// The ends under way, one job a tab.
@@ -691,6 +833,10 @@ pub struct Runner {
     done: Vec<(String, Outcome)>,
     /// The same for the "Compact" jobs (rule 1531).
     compacts_done: Vec<(String, Outcome)>,
+    /// The lines of Flare's own under way ([`Runner::say`]). None starts where a job is; a job picked while a line is
+    /// typed waits for it.
+    lines: BTreeMap<String, LineJob>,
+    lines_done: Vec<LineDone>,
 }
 
 impl Runner {
@@ -709,6 +855,7 @@ impl Runner {
             {
                 continue;
             }
+            self.drop_untyped_line(&t.id);
             fresh.push(t.id.clone());
             let phase = if interrupt && t.busy {
                 if t.interruptible() {
@@ -751,6 +898,7 @@ impl Runner {
             if self.jobs.contains_key(&t.id) {
                 continue;
             }
+            self.drop_untyped_line(&t.id);
             fresh.push(t.id.clone());
             self.jobs.insert(
                 t.id.clone(),
@@ -791,6 +939,143 @@ impl Runner {
         }
     }
 
+    /// Types `line` into the idle Claude of this tab by itself (rule 2's exception for the automatic messages). Nothing
+    /// happens where [`TabFacts::takes_line`] says no or a job is under way: it is never queued. The words go in only
+    /// after a new look at the processes finds Claude there, and the Enter only after another one; the session, the
+    /// typed count and the prompt count must not move between. Never an Escape. [`Runner::take_lines_done`] says how it
+    /// ended.
+    pub fn say(&mut self, f: &TabFacts, line: FixedLine, now: u64) -> Vec<Act> {
+        if line.text().is_empty() || self.holds(&f.id) || !f.takes_line() {
+            return Vec::new();
+        }
+        let Some(session) = f.session_now.clone() else {
+            return Vec::new();
+        };
+        self.lines.insert(
+            f.id.clone(),
+            LineJob {
+                line,
+                phase: LinePhase::Look {
+                    after: f.looks,
+                    until: now + LINE_LOOK_MS,
+                },
+                session,
+                typed: f.typed,
+                prompt_hooks: f.prompt_hooks,
+            },
+        );
+        vec![Act::Look { tab: f.id.clone() }]
+    }
+
+    /// Moves the lines of Flare's own on.
+    fn step_lines(
+        &mut self,
+        now: u64,
+        facts: &dyn Fn(&str) -> Option<TabFacts>,
+        acts: &mut Vec<Act>,
+    ) {
+        for (id, job) in self.lines.clone() {
+            let Some(f) = facts(&id).filter(|f| f.local) else {
+                self.finish_line(&id, Outcome::Gone);
+                continue;
+            };
+            match job.phase {
+                LinePhase::Look { after, until } => {
+                    // Any change since the start ends it with nothing written: a key, a prompt, another session, a
+                    // question, a look that finds no Claude.
+                    if !f.takes_line() || !job.same_turn(&f) || f.typed != job.typed {
+                        self.finish_line(&id, Outcome::NotTyped);
+                    } else if f.looks > after {
+                        acts.push(Act::Press {
+                            tab: id.clone(),
+                            key: Press::Line(job.line),
+                        });
+                        acts.push(Act::Look { tab: id.clone() });
+                        self.set_line_phase(
+                            &id,
+                            LinePhase::Enter {
+                                at: now + ENTER_AFTER_MS,
+                                after: f.looks,
+                                until: now + LINE_LOOK_MS,
+                            },
+                        );
+                    } else if now >= until {
+                        self.finish_line(&id, Outcome::NotTyped);
+                    }
+                }
+                LinePhase::Enter { at, after, until } => {
+                    // The words count as one typed event; one more is somebody else's.
+                    let own = job.typed + 1;
+                    if !f.claude_rests() || !job.same_turn(&f) || f.typed > own {
+                        self.finish_line(&id, Outcome::GaveUp);
+                    } else if now >= at
+                        && f.looks > after
+                        && f.typed == own
+                        && f.prompt_box.as_deref() == Some(job.line.text().as_str())
+                    {
+                        acts.push(Act::Press {
+                            tab: id.clone(),
+                            key: Press::Enter,
+                        });
+                        self.finish_line(&id, Outcome::Sent);
+                    } else if now >= until {
+                        self.finish_line(&id, Outcome::GaveUp);
+                    }
+                }
+            }
+        }
+    }
+
+    fn set_line_phase(&mut self, id: &str, phase: LinePhase) {
+        if let Some(j) = self.lines.get_mut(id) {
+            j.phase = phase;
+        }
+    }
+
+    fn finish_line(&mut self, id: &str, why: Outcome) {
+        if let Some(j) = self.lines.remove(id) {
+            self.lines_done.push(LineDone {
+                tab: id.to_string(),
+                line: j.line,
+                typed: j.typed,
+                why,
+            });
+        }
+    }
+
+    /// What the person picks goes before a line that is not typed yet.
+    fn drop_untyped_line(&mut self, id: &str) {
+        if !self.line_typed(id) {
+            self.finish_line(id, Outcome::NotTyped);
+        }
+    }
+
+    /// Takes back the line of Flare's own that waits in this tab; one whose words are typed goes on.
+    pub fn cancel_line(&mut self, id: &str) {
+        self.drop_untyped_line(id);
+    }
+
+    /// The line of Flare's own under way in this tab.
+    pub fn line_of(&self, id: &str) -> Option<FixedLine> {
+        self.lines.get(id).map(|j| j.line)
+    }
+
+    /// The words of a line of Flare's own are in this tab's box, or on their way there.
+    fn line_typed(&self, id: &str) -> bool {
+        self.lines.get(id).is_some_and(LineJob::typed_in)
+    }
+
+    /// The tabs with a line of Flare's own under way.
+    pub fn line_tabs(&self) -> Vec<String> {
+        self.lines.keys().cloned().collect()
+    }
+
+    /// The lines of Flare's own let go since the last take. Never among [`Runner::take_done`]'s ends, which the account
+    /// moves read.
+    pub fn take_lines_done(&mut self) -> Vec<LineDone> {
+        std::mem::take(&mut self.lines_done)
+    }
+
     /// Starts Claude in `tabs` that can take it now (no job: nothing waits after the line).
     pub fn start(tabs: &[TabFacts]) -> Vec<Act> {
         let mut acts: Vec<Act> = tabs
@@ -813,7 +1098,9 @@ impl Runner {
     /// Moves every job on, with each tab's facts as they are now.
     pub fn step(&mut self, now: u64, facts: &dyn Fn(&str) -> Option<TabFacts>) -> Vec<Act> {
         let ids: Vec<String> = self.jobs.keys().cloned().collect();
-        self.step_ids(now, ids, facts)
+        let mut acts = self.step_ids(now, ids, facts);
+        self.step_lines(now, facts, &mut acts);
+        acts
     }
 
     /// Moves the jobs of `ids` on.
@@ -834,6 +1121,19 @@ impl Runner {
                 self.finish(&id, Outcome::Gone);
                 continue;
             };
+            // A line of Flare's own has the box: the pick waits until it is done, and until the box has settled.
+            if let Phase::Idle { until, .. } = job.phase
+                && self.line_typed(&id)
+            {
+                self.set_phase(
+                    &id,
+                    Phase::Idle {
+                        not_before: now + DRAFT_SETTLE_MS,
+                        until,
+                    },
+                );
+                continue;
+            }
             match job.phase {
                 Phase::Idle { not_before, until } => {
                     if now < not_before {
@@ -986,19 +1286,22 @@ impl Runner {
 
     /// Jobs under way.
     pub fn active(&self) -> bool {
-        !self.jobs.is_empty()
+        !self.jobs.is_empty() || !self.lines.is_empty()
     }
 
-    /// A job is under way for tab `id` (an End the person asked for or a move's, or a Compact).
+    /// A job is under way for tab `id` (an End the person asked for or a move's, a Compact, or a line of Flare's own).
     pub fn holds(&self, id: &str) -> bool {
-        self.jobs.contains_key(id)
+        self.jobs.contains_key(id) || self.lines.contains_key(id)
     }
 
-    /// A job of tab `id` has typed its command: its Enter is due, or Claude is leaving after it (rule 1800).
+    /// A job of tab `id` has typed its command: its Enter is due, or Claude is leaving after it (rule 1800). A line of
+    /// Flare's own that only waits for its look does not count: what somebody else types then ends it.
     pub fn typed(&self, id: &str) -> bool {
-        self.jobs
-            .get(id)
-            .is_some_and(|j| !matches!(j.phase, Phase::Idle { .. }))
+        self.line_typed(id)
+            || self
+                .jobs
+                .get(id)
+                .is_some_and(|j| !matches!(j.phase, Phase::Idle { .. }))
     }
 
     /// The tabs with a "Compact" job under way (rule 1581: a hidden session's is stepped with its own facts).
@@ -1013,7 +1316,11 @@ impl Runner {
     /// The tabs under way.
     #[cfg(test)]
     pub fn tabs(&self) -> Vec<String> {
-        self.jobs.keys().cloned().collect()
+        let mut ids = self.line_tabs();
+        ids.extend(self.jobs.keys().cloned());
+        ids.sort();
+        ids.dedup();
+        ids
     }
 
     /// The next time a job is due on its own (an Enter, a settle, a deadline), never one already past; a job that only
@@ -1021,6 +1328,11 @@ impl Runner {
     /// it on every drained batch of terminal events.
     pub fn next_due(&self, now: u64) -> Option<u64> {
         let next = |a: u64, b: u64| if now < a { a } else { b };
+        // A look's answer wakes the window by itself: only the limits are the clock's.
+        let lines = self.lines.values().map(|j| match j.phase {
+            LinePhase::Look { until, .. } => until,
+            LinePhase::Enter { at, until, .. } => next(at, until),
+        });
         self.jobs
             .values()
             .filter_map(|j| match j.phase {
@@ -1032,6 +1344,7 @@ impl Runner {
                 Phase::Enter { at, until } => Some(next(at, until)),
                 Phase::Leaving { until, .. } => Some(until),
             })
+            .chain(lines)
             .min()
     }
 
@@ -1146,6 +1459,29 @@ mod tests {
 
     fn h(label: &str, hint: &str, off: bool) -> (String, String, bool) {
         (label.into(), hint.into(), off)
+    }
+
+    /// The row that takes a waiting "Continue" back hangs in the same flyout and names its own pick.
+    #[test]
+    fn the_cancel_continue_row_hangs_from_the_flyout() {
+        let (r, path) = cancel_continue_row("14:01", 2);
+        assert_eq!(
+            (r.label.as_str(), r.hint.as_str()),
+            (CANCEL_CONTINUE, "14:01")
+        );
+        assert!(!r.disabled && r.parent == 2);
+        assert_eq!(Pick::of_path(&path), Some(Pick::CancelContinue));
+    }
+
+    /// The tick of the pull request messages hangs there too. It is no keep-open row: those go to Remote Control.
+    #[test]
+    fn the_pull_request_tick_hangs_from_the_flyout() {
+        for (ticked, check) in [(true, Check::Ticked), (false, Check::Empty)] {
+            let (r, path) = pr_messages_row(ticked, 2);
+            assert_eq!((r.label.as_str(), r.check), (PR_MESSAGES, check));
+            assert!(!r.disabled && !r.keep_open && r.parent == 2);
+            assert_eq!(Pick::of_path(&path), Some(Pick::PrMessages));
+        }
     }
 
     /// Rule 1720: one "Manage session" flyout row, its children by the tab's state, greyed with a reason where they do
@@ -1651,7 +1987,15 @@ mod tests {
                         Press::Compact => {
                             self.set(tab, |t| t.prompt_box = Some("/compact".into()));
                         }
-                        Press::Enter => self.set(tab, |t| t.prompt_box = Some(String::new())),
+                        Press::Enter => self.set(tab, |t| {
+                            t.prompt_box = Some(String::new());
+                            t.typed += 1;
+                        }),
+                        Press::Line(l) => self.set(tab, |t| {
+                            t.prompt_box = Some(l.text());
+                            t.typed += 1;
+                            t.typed_ago = Some(0);
+                        }),
                         Press::AccountExit | Press::Interrupt => {}
                     }
                 }
@@ -2258,5 +2602,340 @@ mod tests {
         });
         assert_eq!(w.step(&mut r, 200), [Act::LookSoon]);
         assert_eq!(r.take_done(), [("a".to_string(), Outcome::Done)]);
+    }
+
+    /// An idle Claude a line of Flare's own may go into.
+    fn free(id: &str) -> TabFacts {
+        TabFacts {
+            session_now: Some(SID.into()),
+            typed: 3,
+            typed_ago: Some(QUIET_MS),
+            prompt_hooks: 2,
+            looks: 5,
+            look_claude: true,
+            asks_nothing: true,
+            ..claude(id)
+        }
+    }
+
+    const LINE: FixedLine = FixedLine::Continue;
+
+    fn look(tab: &str) -> Act {
+        Act::Look { tab: tab.into() }
+    }
+
+    impl World {
+        fn say(&self, r: &mut Runner, id: &str, now: u64) -> Vec<Act> {
+            let all = self.all();
+            let f = all.iter().find(|t| t.id == id).expect("a tab");
+            r.say(f, LINE, now)
+        }
+        /// The process poll answered about the tab.
+        fn looked(&self, id: &str, claude: bool) {
+            self.set(id, |t| {
+                t.looks += 1;
+                t.look_claude = claude;
+            });
+        }
+        /// A runner whose line is typed in "a" at 0 ms, its Enter not yet pressed.
+        fn typed_line(&self) -> Runner {
+            let mut r = Runner::default();
+            assert_eq!(self.say(&mut r, "a", 0), [look("a")]);
+            self.looked("a", true);
+            assert_eq!(
+                self.step(&mut r, 0),
+                [press("a", Press::Line(LINE)), look("a")]
+            );
+            r
+        }
+    }
+
+    fn ends(r: &mut Runner) -> Vec<Outcome> {
+        assert!(r.take_done().is_empty() && r.take_compacts_done().is_empty());
+        r.take_lines_done().into_iter().map(|d| d.why).collect()
+    }
+
+    /// Nothing is typed on the old answer of the process poll: a new one must say Claude, and one that says anything
+    /// else ends it.
+    #[test]
+    fn a_line_is_typed_only_after_a_fresh_look_that_says_claude() {
+        let w = World::new(vec![free("a")]);
+        let mut r = Runner::default();
+        assert_eq!(w.say(&mut r, "a", 0), [look("a")]);
+        assert!(r.holds("a") && !r.typed("a"), "nothing typed yet");
+        assert!(w.step(&mut r, 100).is_empty(), "the old answer");
+        assert!(w.say(&mut r, "a", 100).is_empty(), "one line a tab");
+        w.looked("a", true);
+        assert_eq!(
+            w.step(&mut r, 200),
+            [press("a", Press::Line(LINE)), look("a")]
+        );
+        assert!(r.typed("a"), "every other typer waits");
+        for left in [false, true] {
+            let w = World::new(vec![free("a")]);
+            let mut r = Runner::default();
+            w.say(&mut r, "a", 0);
+            w.looked("a", false);
+            w.set("a", |t| t.claude = !left);
+            assert!(w.step(&mut r, 100).is_empty());
+            assert_eq!(ends(&mut r), [Outcome::NotTyped]);
+        }
+    }
+
+    /// Every fact that must hold, one at a time: with it wrong a line neither starts nor, when it changes during the
+    /// look, is typed.
+    #[test]
+    fn a_line_goes_nowhere_while_claude_works_asks_or_has_no_box() {
+        let wrong: [fn(&mut TabFacts); 14] = [
+            |t| t.busy = true,
+            |t| t.asks_nothing = false,
+            |t| t.prompt_box = None,
+            |t| {
+                t.prompt_box = None;
+                t.account_dialog = true;
+            },
+            |t| t.rc_job = true,
+            |t| t.held = true,
+            |t| t.at_prompt = true,
+            |t| t.look_claude = false,
+            |t| t.session_now = None,
+            |t| t.claude = false,
+            |t| t.remote = true,
+            |t| t.typed_ago = Some(0),
+            |t| {
+                t.claude = false;
+                t.other_agent = true;
+                t.agent = Some(DetectedAgent::Codex);
+            },
+            |t| t.prompt_box = Some("half a thought".into()),
+        ];
+        for (i, f) in wrong.into_iter().enumerate() {
+            let w = World::new(vec![free("a")]);
+            w.set("a", f);
+            let mut r = Runner::default();
+            assert!(w.say(&mut r, "a", 0).is_empty(), "{i}");
+            assert!(!r.active() && r.take_lines_done().is_empty(), "{i}");
+            let w = World::new(vec![free("a")]);
+            w.say(&mut r, "a", 0);
+            w.looked("a", true);
+            w.set("a", f);
+            assert!(w.step(&mut r, 100).is_empty(), "{i}");
+            assert_eq!(ends(&mut r), [Outcome::NotTyped], "{i}");
+        }
+        // Facts that never read the whole screen take no line.
+        assert!(
+            !TabFacts {
+                asks_nothing: false,
+                ..free("a")
+            }
+            .takes_line()
+        );
+        // A pull request with nothing to tell.
+        let none = FixedLine::PullRequest {
+            number: std::num::NonZeroU32::MIN,
+            checks: false,
+            conflict: false,
+            review: false,
+        };
+        assert!(Runner::default().say(&free("a"), none, 0).is_empty());
+    }
+
+    /// Words the person put in the box after the line went in: no Enter, and they stay.
+    #[test]
+    fn a_line_never_joins_a_draft() {
+        for text in ["Continue where you left off. Not", "x", ""] {
+            let w = World::new(vec![free("a")]);
+            let mut r = w.typed_line();
+            w.looked("a", true);
+            w.set("a", |t| t.prompt_box = Some(text.into()));
+            assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty(), "{text}");
+            assert!(w.step(&mut r, LINE_LOOK_MS).is_empty(), "{text}");
+            assert_eq!(ends(&mut r), [Outcome::GaveUp], "{text}");
+        }
+        // The box reads right again, but a key of somebody else came between.
+        let w = World::new(vec![free("a")]);
+        let mut r = w.typed_line();
+        w.looked("a", true);
+        w.set("a", |t| t.typed += 1);
+        assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
+        assert_eq!(ends(&mut r), [Outcome::GaveUp]);
+    }
+
+    #[test]
+    fn a_key_in_the_last_ten_seconds_holds_a_line_back() {
+        let mut f = free("a");
+        f.typed_ago = Some(QUIET_MS - 1);
+        assert!(!f.takes_line());
+        f.typed_ago = Some(QUIET_MS);
+        assert!(f.takes_line());
+        f.typed_ago = None;
+        assert!(f.takes_line(), "never typed in");
+    }
+
+    #[test]
+    fn a_key_typed_during_the_look_ends_the_job_with_nothing_written() {
+        let w = World::new(vec![free("a")]);
+        let mut r = Runner::default();
+        w.say(&mut r, "a", 0);
+        w.looked("a", true);
+        // The count alone says it, whatever the time of the last key reads.
+        w.set("a", |t| t.typed += 1);
+        assert!(w.step(&mut r, 100).is_empty());
+        assert_eq!(
+            r.take_lines_done(),
+            [LineDone {
+                tab: "a".into(),
+                line: LINE,
+                typed: 3,
+                why: Outcome::NotTyped
+            }]
+        );
+    }
+
+    /// Another session, a new prompt or another agent: no text before it is typed, no Enter after.
+    #[test]
+    fn another_session_or_agent_gets_no_text_and_no_enter() {
+        let changes: [fn(&mut TabFacts); 4] = [
+            |t| t.session_now = Some("b44e954e-a9cf-4ba9-a3c0-99ec6795d1d9".into()),
+            |t| t.prompt_hooks += 1,
+            |t| t.look_claude = false,
+            |t| {
+                t.claude = false;
+                t.other_agent = true;
+                t.agent = Some(DetectedAgent::Codex);
+            },
+        ];
+        for change in changes {
+            let w = World::new(vec![free("a")]);
+            let mut r = Runner::default();
+            w.say(&mut r, "a", 0);
+            w.looked("a", true);
+            w.set("a", change);
+            assert!(w.step(&mut r, 100).is_empty());
+            assert_eq!(ends(&mut r), [Outcome::NotTyped]);
+            let w = World::new(vec![free("a")]);
+            let mut r = w.typed_line();
+            w.looked("a", true);
+            w.set("a", change);
+            assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
+            assert_eq!(ends(&mut r), [Outcome::GaveUp]);
+        }
+    }
+
+    #[test]
+    fn the_enter_waits_for_the_exact_line_and_a_second_look() {
+        let w = World::new(vec![free("a")]);
+        let mut r = w.typed_line();
+        assert_eq!(r.next_due(0), Some(ENTER_AFTER_MS));
+        assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty(), "no second look");
+        w.set("a", |t| t.prompt_box = Some("Continue where".into()));
+        w.looked("a", true);
+        assert!(w.step(&mut r, ENTER_AFTER_MS + 50).is_empty(), "half drawn");
+        w.set("a", |t| t.prompt_box = Some(LINE.text()));
+        assert_eq!(
+            w.step(&mut r, ENTER_AFTER_MS + 100),
+            [press("a", Press::Enter)]
+        );
+        assert!(!r.active());
+        let done = r.take_lines_done();
+        assert_eq!((done[0].typed, &done[0].why), (3, &Outcome::Sent));
+        assert_eq!(w.all()[0].typed, 5, "the words and the Enter");
+        // A question that comes up over the typed line gets no Enter.
+        let w = World::new(vec![free("a")]);
+        let mut r = w.typed_line();
+        w.looked("a", true);
+        w.set("a", |t| t.asks_nothing = false);
+        assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
+        assert_eq!(ends(&mut r), [Outcome::GaveUp]);
+    }
+
+    /// The longest line in a narrow box: the reader joins its rows to the same words.
+    #[test]
+    fn a_line_that_wrapped_in_a_narrow_box_still_reads_the_same() {
+        let line = FixedLine::PullRequest {
+            number: std::num::NonZeroU32::new(12).unwrap(),
+            checks: true,
+            conflict: true,
+            review: true,
+        };
+        let rule = "\u{2500}".repeat(32);
+        let rows: Vec<String> = [
+            rule.as_str(),
+            "\u{276f} Pull request 12: checks failed,",
+            "  merge conflict, new review or",
+            "  comment from a member or",
+            "  collaborator. Please look into",
+            "  it.",
+            rule.as_str(),
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(flare_agent::question::prompt_text(&rows), Some(line.text()));
+    }
+
+    #[test]
+    fn a_look_that_never_answers_types_nothing() {
+        let w = World::new(vec![free("a")]);
+        let mut r = Runner::default();
+        w.say(&mut r, "a", 0);
+        assert_eq!(r.next_due(0), Some(LINE_LOOK_MS));
+        assert!(w.step(&mut r, LINE_LOOK_MS - 1).is_empty());
+        assert!(w.step(&mut r, LINE_LOOK_MS).is_empty());
+        assert_eq!(ends(&mut r), [Outcome::NotTyped]);
+        // The second look has a limit too: the words stay, with no Enter.
+        let mut r = w.typed_line();
+        assert!(w.step(&mut r, LINE_LOOK_MS).is_empty());
+        assert_eq!(ends(&mut r), [Outcome::GaveUp]);
+        assert_eq!(w.all()[0].prompt_box, Some(LINE.text()));
+    }
+
+    /// A hidden session and a remote tab are no local tab here: no line starts, and one under way goes with its tab.
+    #[test]
+    fn a_hidden_or_remote_tab_gets_no_line() {
+        let w = World::new(vec![free("a")]);
+        w.set("a", |t| t.local = false);
+        let mut r = Runner::default();
+        assert!(w.say(&mut r, "a", 0).is_empty());
+        w.set("a", |t| t.local = true);
+        w.say(&mut r, "a", 0);
+        w.set("a", |t| t.local = false);
+        w.looked("a", true);
+        assert!(w.step(&mut r, 10).is_empty());
+        assert_eq!(ends(&mut r), [Outcome::Gone]);
+    }
+
+    /// What the person picks goes first: before the words are typed it takes the line's place, after them it waits until
+    /// the line is done and is not lost.
+    #[test]
+    fn a_pick_goes_before_an_untyped_line_and_after_a_typed_one() {
+        let w = World::new(vec![free("a")]);
+        let mut r = Runner::default();
+        w.say(&mut r, "a", 0);
+        assert_eq!(w.compact(&mut r, &["a"], 10), [press("a", Press::Compact)]);
+        assert_eq!(r.take_lines_done()[0].why, Outcome::NotTyped);
+        assert!(w.say(&mut r, "a", 20).is_empty(), "a job is there");
+
+        for end in [false, true] {
+            let w = World::new(vec![free("a")]);
+            let mut r = w.typed_line();
+            // The echo is late: the box still reads empty, and the pick must not type into it.
+            w.set("a", |t| t.prompt_box = Some(String::new()));
+            let acts = if end {
+                w.end(&mut r, false, 10)
+            } else {
+                w.compact(&mut r, &["a"], 10)
+            };
+            assert!(acts.is_empty(), "{acts:?}");
+            w.set("a", |t| t.prompt_box = Some(LINE.text()));
+            w.looked("a", true);
+            assert_eq!(w.step(&mut r, ENTER_AFTER_MS), [press("a", Press::Enter)]);
+            assert_eq!(r.take_lines_done()[0].why, Outcome::Sent);
+            assert!(w.step(&mut r, ENTER_AFTER_MS + 1).is_empty(), "settles");
+            let word = if end { Press::Exit } else { Press::Compact };
+            assert_eq!(
+                w.step(&mut r, ENTER_AFTER_MS + DRAFT_SETTLE_MS),
+                [press("a", word)]
+            );
+        }
     }
 }

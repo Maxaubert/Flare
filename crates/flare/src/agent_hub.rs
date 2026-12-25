@@ -264,6 +264,20 @@ struct FreshRead {
     permission: Option<String>,
 }
 
+/// What the hub counted in one tab for the automatic messages: each count only goes up, so a change since an earlier
+/// read shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TabCounts {
+    /// Every key, paste or line typed in the tab, Flare's own included.
+    typed: u64,
+    /// The prompts the agent's hooks reported (a working signal that names the session).
+    prompt_hooks: u64,
+    /// The answers of the process poll.
+    looks: u64,
+    /// The last of them says Claude runs there.
+    look_claude: bool,
+}
+
 pub struct AgentHub {
     deps: HubDeps,
     ind: Indicator,
@@ -338,6 +352,8 @@ pub struct AgentHub {
     /// Each tab's count of turn edges its hooks said (UserPromptSubmit, Stop, StopFailure): the panels' glow resets on
     /// each one (Max, 2026-12-09), even when the stop and the next prompt land in one batch.
     turn_counts: HashMap<String, u64>,
+    /// What was counted in each tab for the automatic messages.
+    counts: HashMap<String, TabCounts>,
     /// Each tab's state word for the session list ([`AgentHub::list_word`]) and the wall time it last changed (issue
     /// #61). From the moment the hub first hears of the tab; gone with it.
     states: HashMap<String, (&'static str, u64)>,
@@ -383,6 +399,7 @@ impl AgentHub {
             question_count: 0,
             hook_questions: HashMap::new(),
             turn_counts: HashMap::new(),
+            counts: HashMap::new(),
             states: HashMap::new(),
             diag,
             poll: None,
@@ -1024,6 +1041,9 @@ impl AgentHub {
                             *self.turn_counts.entry(id.clone()).or_default() += 1;
                             self.changed = true;
                         }
+                        if signal.state == HookState::Working && signal.session.is_some() {
+                            self.counts.entry(id.clone()).or_default().prompt_hooks += 1;
+                        }
                         if let Some(session) = &signal.session {
                             self.last_sessions.insert(id.clone(), session.clone());
                             let old = self.sessions.insert(id.clone(), session.clone());
@@ -1097,6 +1117,7 @@ impl AgentHub {
                 HostEvent::Typed { id } => {
                     self.prompt_fresh.remove(id);
                     self.typed_since_start.insert(id.clone());
+                    self.counts.entry(id.clone()).or_default().typed += 1;
                     self.ind.activity.mark_touched(id, now);
                 }
                 HostEvent::AnswerKey { id, key } => {
@@ -1359,6 +1380,7 @@ impl AgentHub {
         self.question_recs.remove(tab);
         self.hook_questions.remove(tab);
         self.turn_counts.remove(tab);
+        self.counts.remove(tab);
         self.states.remove(tab);
         self.ind.forget(tab);
         self.arms.remove(tab);
@@ -1456,6 +1478,9 @@ impl AgentHub {
                 continue;
             }
             self.polled.insert(msg.id.clone());
+            let c = self.counts.entry(msg.id.clone()).or_default();
+            c.looks += 1;
+            c.look_claude = msg.present && msg.kind == Some(DetectedAgent::Claude);
             // The poll sends changes only, so this is rare: the trail behind what `tabs.json` says about the
             // tab's agent (2026-10-25: two Claude tabs came back as plain shells and the log could not say why).
             let kind = msg
@@ -1672,6 +1697,44 @@ impl AgentHub {
     /// Asks the poll to look again soon (an agent was asked to end, or started).
     pub fn look_soon(&self) {
         if let Some(p) = &self.poll {
+            p.soon(START_LOOK_MS);
+        }
+    }
+
+    fn counts_of(&self, tab: &str) -> TabCounts {
+        self.counts.get(tab).copied().unwrap_or_default()
+    }
+
+    /// How many times something was typed in the tab, Flare's own typing included.
+    pub fn typed_count(&self, tab: &str) -> u64 {
+        self.counts_of(tab).typed
+    }
+
+    /// How long ago something was last typed in the tab (ms); None: never.
+    pub fn typed_ago(&self, tab: &str) -> Option<u64> {
+        let at = self.ind.activity.last_input(tab)?;
+        Some(self.now().saturating_sub(at))
+    }
+
+    /// How many prompts the tab's agent hooks have reported.
+    pub fn prompt_hooks(&self, tab: &str) -> u64 {
+        self.counts_of(tab).prompt_hooks
+    }
+
+    /// How many answers the process poll gave for the tab, and whether the last one says Claude runs there.
+    pub fn looks(&self, tab: &str) -> (u64, bool) {
+        let c = self.counts_of(tab);
+        (c.looks, c.look_claude)
+    }
+
+    /// Asks the poll for a new answer about this tab, changed or not ([`AgentHub::looks`] counts it). Not where the
+    /// poll is blind (WSL, a remote tab): its "no agent" there would undo a real claim.
+    pub fn ask_look(&self, tab: &str) {
+        if self.poll_blind(tab) {
+            return;
+        }
+        if let Some(p) = &self.poll {
+            p.again(tab);
             p.soon(START_LOOK_MS);
         }
     }
@@ -2450,6 +2513,59 @@ mod tests {
         r.hub.on_closed("a");
         assert!(!r.hub.at_prompt("a"));
         assert_eq!(r.hub.prompts_seen("a"), 0);
+    }
+
+    /// The automatic messages' counts: every typed event, every prompt hook (not a tool's), every poll answer with its
+    /// word, and all of them gone with the tab.
+    #[test]
+    fn typing_prompts_and_looks_are_counted_and_go_with_the_tab() {
+        let mut r = Rig::new();
+        r.open("a", None);
+        assert_eq!((r.hub.typed_count("a"), r.hub.typed_ago("a")), (0, None));
+        let typed = || HostEvent::Typed { id: "a".into() };
+        r.hub.on_host_events(&[typed(), typed()]);
+        r.advance(4_000);
+        assert_eq!(
+            (r.hub.typed_count("a"), r.hub.typed_ago("a")),
+            (2, Some(4_000))
+        );
+        r.print("a", &osc_session("working", SID));
+        r.print("a", &osc("working"));
+        r.print("a", &osc_session("done", SID));
+        assert_eq!(r.hub.prompt_hooks("a"), 1, "the prompt only");
+        let first = r.hub.looks("a").0;
+        r.hub
+            .queue_poll_answer("a", true, Some(DetectedAgent::Claude));
+        r.hub.drain_poll();
+        assert_eq!(r.hub.looks("a"), (first + 1, true));
+        r.hub
+            .queue_poll_answer("a", true, Some(DetectedAgent::Codex));
+        r.hub.drain_poll();
+        assert_eq!(r.hub.looks("a"), (first + 2, false));
+        r.rec.agains.borrow_mut().clear();
+        r.hub.ask_look("a");
+        assert_eq!(*r.rec.agains.borrow(), ["a"]);
+        assert_eq!(r.rec.soons.borrow().last(), Some(&START_LOOK_MS));
+        r.hub.on_closed("a");
+        assert_eq!((r.hub.typed_count("a"), r.hub.typed_ago("a")), (0, None));
+        assert_eq!((r.hub.prompt_hooks("a"), r.hub.looks("a")), (0, (0, false)));
+    }
+
+    /// The poll cannot see an agent inside WSL: no look is asked for there.
+    #[test]
+    fn no_look_is_asked_for_in_a_wsl_tab() {
+        let mut r = Rig::new_with_wsl();
+        r.open("a", None);
+        wait("the shell id", || {
+            r.host
+                .borrow()
+                .handle("a")
+                .and_then(|h| h.shell_id())
+                .is_some()
+        });
+        r.rec.agains.borrow_mut().clear();
+        r.hub.ask_look("a");
+        assert!(r.rec.agains.borrow().is_empty());
     }
 
     /// N25: the turn's own two hooks name the Claude session; the hub keeps it per tab and

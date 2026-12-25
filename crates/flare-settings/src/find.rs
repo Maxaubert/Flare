@@ -282,10 +282,11 @@ mod tests {
         // The device panel's row is drawn on macOS only, the Explorer menu's on Windows only.
         // Rule 1470 added the two recent folder rows. Rule 1807 (2026-12-21) put the 17 Colours rows where the Theme
         // menu, four window colours and Edit all colours were. Rule 1819 added the second line, rule 296 the keep-awake
-        // switch; the three ways an agent stops came with it. 2026-12-25 added Open web links in.
+        // switch; the three ways an agent stops came with it. 2026-12-25 added Open web links in. The two
+        // automatic messages came the same day.
         assert_eq!(
             n,
-            74 + usize::from(crate::page::agents::device_section_drawn())
+            76 + usize::from(crate::page::agents::device_section_drawn())
                 + usize::from(cfg!(windows))
         );
         assert!(
@@ -682,6 +683,21 @@ mod tests {
             let found = search_settings(&index, word, &page_names());
             let hit = found.iter().find(|r| r.id == "tab-line");
             assert_eq!(hit.map(|r| r.page.as_str()), Some("tabs"), "{word}");
+        }
+    }
+
+    #[test]
+    fn the_automatic_messages_are_found_by_what_they_do() {
+        let index = index_all();
+        for (query, id) in [
+            ("continue", "agent-continue-limit"),
+            ("resume", "agent-continue-limit"),
+            ("pull request", "agent-tell-pr"),
+            ("conflict", "agent-tell-pr"),
+        ] {
+            let found = search_settings(&index, query, &page_names());
+            let hit = found.first().map(|r| (r.id.as_str(), r.section.as_str()));
+            assert_eq!(hit, Some((id, "Automatic messages")), "{query}");
         }
     }
 

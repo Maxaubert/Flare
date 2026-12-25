@@ -24,6 +24,9 @@ const KEEP_AWAKE: &str = "flare.window.keepAwake";
 const DEVICE_SHUTDOWN: &str = "flare.device.shutdown_on_quit";
 /// Switching the Claude account by itself at the limit (rule 1666): off unless stored on.
 const AUTO_SWITCH: &str = "flare.accounts.autoSwitch";
+/// The two automatic messages (owner, 2026-12-25): each off unless stored on.
+const CONTINUE_LIMIT: &str = "flare.agents.continueAfterLimit";
+const TELL_PR: &str = "flare.agents.tellPullRequest";
 /// The Claude relay as the live switch's fallback (rule 1731): off unless stored on. Hidden: no Settings row, read once
 /// at start.
 const LIVE_RELAY: &str = "flare.accounts.liveRelay";
@@ -160,6 +163,26 @@ pub fn auto_switch_on(s: &PrefStore) -> bool {
 
 pub fn set_auto_switch_on(s: &PrefStore, on: bool) {
     bool_pref_set(s, AUTO_SWITCH, on);
+}
+
+/// "Continue after a usage limit" (owner, 2026-12-25): Flare types a fixed line into a Claude that stopped on a usage
+/// limit, after the reset. Off by default: only a stored "1" lets Flare type by itself.
+pub fn limit_continue_on(s: &PrefStore) -> bool {
+    bool_pref_get(s, CONTINUE_LIMIT, false)
+}
+
+pub fn set_limit_continue_on(s: &PrefStore, on: bool) {
+    bool_pref_set(s, CONTINUE_LIMIT, on);
+}
+
+/// "Tell the agent about its pull request" (owner, 2026-12-25): Flare types a fixed line into the idle Claude of a tab
+/// whose pull request got failed checks, a conflict or a review. Off by default, as above.
+pub fn pr_tell_on(s: &PrefStore) -> bool {
+    bool_pref_get(s, TELL_PR, false)
+}
+
+pub fn set_pr_tell_on(s: &PrefStore, on: bool) {
+    bool_pref_set(s, TELL_PR, on);
 }
 
 /// Route new Claude tabs through the relay (rules 1660 to 1664) instead of the plain live file (rule 1730). Off by
@@ -306,6 +329,30 @@ mod tests {
             assert!(!get(&s));
             s.set(key, "junk");
             assert!(!get(&s), "an unknown {key} reads as the default");
+        }
+    }
+
+    /// Flare types by itself only after a clear yes: anything but a stored "1" is off, and each switch is its own.
+    #[test]
+    fn both_automatic_messages_are_off_until_a_stored_one() {
+        type Get = fn(&PrefStore) -> bool;
+        type Set = fn(&PrefStore, bool);
+        let switches: [(&str, Get, Set); 2] = [
+            (CONTINUE_LIMIT, limit_continue_on, set_limit_continue_on),
+            (TELL_PR, pr_tell_on, set_pr_tell_on),
+        ];
+        for (i, (key, get, set)) in switches.into_iter().enumerate() {
+            let other = switches[1 - i].1;
+            let s = PrefStore::memory();
+            assert!(!get(&s), "{key} is off by default");
+            set(&s, true);
+            assert!(get(&s), "{key}");
+            assert_eq!(s.get(key).as_deref(), Some("1"));
+            assert!(!other(&s), "{key} leaves the other switch off");
+            set(&s, false);
+            assert!(!get(&s), "{key}");
+            s.set(key, "junk");
+            assert!(!get(&s), "{key}: an unknown value reads as off");
         }
     }
 

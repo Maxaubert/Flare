@@ -145,7 +145,7 @@ fn picks_row(f: &Fx, label: &str) {
 }
 
 /// Opens `tab`'s menu and picks the row that starts with `label` (a row of the "Manage session" flyout too).
-fn pick(f: &Fx, tab: &str, label: &str) {
+pub(super) fn pick(f: &Fx, tab: &str, label: &str) {
     f.ctl.borrow_mut().open_tab_menu(tab, 10.0, 10.0);
     picks_row(f, label);
 }
@@ -1877,6 +1877,100 @@ fn dictation_waits_while_flare_types_into_codex() {
     assert!(!asks(&f), "at rest");
     pick(&f, &x, END_TAB);
     assert!(asks(&f), "the word is typed");
+}
+
+/// The process poll answers about `tab`: Claude runs there, or nothing does.
+pub(super) fn poll_says(f: &Fx, tab: &str, claude: bool) {
+    let kind = claude.then_some(DetectedAgent::Claude);
+    f.ctl.borrow().hub.queue_poll_answer(tab, claude, kind);
+    f.ctl.borrow_mut().host_wake();
+}
+
+/// The ends of the lines of Flare's own since the last ask, as the window took them.
+pub(super) fn lines_done(f: &Fx) -> Vec<crate::claude_sessions::Outcome> {
+    std::mem::take(&mut f.ctl.borrow_mut().auto_msg.ended)
+}
+
+/// Rule 1800 with a line of Flare's own: nothing is typed before a new answer of the process poll; from the words to the
+/// Enter dictation and a plugin see a tab that is taken; the Enter waits for the box and for a second answer.
+#[test]
+fn a_line_of_flares_own_is_typed_between_two_looks_and_holds_the_others_off() {
+    use crate::claude_sessions::Outcome;
+    let line = flare_term::handle::FixedLine::Continue;
+    let words = line.text();
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    assert!(
+        !f.ctl.borrow_mut().claude_say(&a, line),
+        "the title alone is no proof that Claude runs there"
+    );
+    poll_says(&f, &a, true);
+    boxed(&f, "C:\\a", "half a thought");
+    assert!(!f.ctl.borrow_mut().claude_say(&a, line), "a draft");
+    boxed(&f, "C:\\a", "");
+    assert!(f.ctl.borrow_mut().claude_say(&a, line));
+    later(&f, 100);
+    assert_eq!(written(&f, "C:\\a"), "", "no new answer yet");
+    let taken = |f: &Fx| {
+        let c = f.ctl.borrow();
+        let asks = c.dictation_tabs()[0].state.as_deref() == Some("question");
+        assert_eq!(asks, c.flare_types_in(&a));
+        assert_eq!(asks, c.claude_asks_on_screen(&a));
+        asks
+    };
+    assert!(!taken(&f));
+    poll_says(&f, &a, true);
+    f.pump_until("the words", |f| written(f, "C:\\a") == words);
+    assert!(taken(&f), "dictation and plugins wait");
+    boxed(&f, "C:\\a", &words);
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), words, "no second answer yet");
+    poll_says(&f, &a, true);
+    f.pump_until("the Enter", |f| written(f, "C:\\a") == format!("{words}\r"));
+    assert_eq!(lines_done(&f), [Outcome::Sent]);
+    assert!(!taken(&f));
+}
+
+/// The person's key is on its way to Claude but not drawn yet, so nothing woke the window for it: it still ends the line,
+/// and Flare never sends the box with it in there.
+#[test]
+fn a_key_that_is_not_drawn_yet_stops_the_enter_of_flares_own_line() {
+    use crate::claude_sessions::Outcome;
+    let line = flare_term::handle::FixedLine::Continue;
+    let words = line.text();
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    assert!(f.ctl.borrow_mut().claude_say(&a, line));
+    poll_says(&f, &a, true);
+    f.pump_until("the words", |f| written(f, "C:\\a") == words);
+    boxed(&f, "C:\\a", &words);
+    // All is there for the Enter but its time.
+    poll_says(&f, &a, true);
+    assert!(lines_done(&f).is_empty());
+    f.ctl.borrow().handle_of(&a).unwrap().send_text("x");
+    f.clock.set(f.clock.get() + ENTER_AFTER_MS);
+    f.ctl.borrow_mut().tick();
+    assert_eq!(lines_done(&f), [Outcome::GaveUp]);
+    assert_eq!(written(&f, "C:\\a"), format!("{words}x"));
+}
+
+/// The screen and the mark still say Claude, but it has left the shell: the look finds none and nothing is typed.
+#[test]
+fn a_line_of_flares_own_never_reaches_the_shell_claude_left() {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    let line = flare_term::handle::FixedLine::Continue;
+    assert!(f.ctl.borrow_mut().claude_say(&a, line));
+    poll_says(&f, &a, false);
+    later(&f, crate::claude_sessions::LINE_LOOK_MS);
+    assert_eq!(written(&f, "C:\\a"), "");
+    assert_eq!(lines_done(&f), [crate::claude_sessions::Outcome::NotTyped]);
+    assert!(!f.ctl.borrow_mut().claude_say(&a, line), "nor again");
 }
 
 /// Rule 1813: a switch of the Claude account moves Claude tabs only (rule 1544): Codex and agy, now ones the rows can end,

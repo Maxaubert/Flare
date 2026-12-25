@@ -164,6 +164,8 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
         "notify-done" => agent_prefs::set_notify_done_on(p, on),
         "notify-failed" => agent_prefs::set_notify_failed_on(p, on),
         "notify-limit" => agent_prefs::set_notify_limit_on(p, on),
+        "agent-continue-limit" => agent_prefs::set_limit_continue_on(p, on),
+        "agent-tell-pr" => agent_prefs::set_pr_tell_on(p, on),
         "keep-awake" => agent_prefs::set_keep_awake_on(p, on),
         "device-shutdown" => agent_prefs::set_device_shutdown_on_quit(p, on),
         "git-info" => crate::sidebar::set_git_on(p, on),
@@ -679,6 +681,33 @@ mod tests {
             }),
             vec![Effect::SetVerb(false)]
         );
+    }
+
+    /// The two automatic messages: a press turns on only the message of its own row.
+    #[test]
+    fn each_automatic_message_switch_turns_on_only_its_own_message() {
+        let r = Rig::new();
+        let both = || {
+            (
+                agent_prefs::limit_continue_on(&r.prefs),
+                agent_prefs::pr_tell_on(&r.prefs),
+            )
+        };
+        let flip = |row: &str, on: bool| {
+            let fx = r.go(Event::Switch {
+                row: row.into(),
+                on,
+            });
+            assert!(fx.is_empty(), "{row}");
+        };
+        assert_eq!(both(), (false, false));
+        flip("agent-continue-limit", true);
+        assert_eq!(both(), (true, false));
+        flip("agent-continue-limit", false);
+        flip("agent-tell-pr", true);
+        assert_eq!(both(), (false, true));
+        flip("agent-tell-pr", false);
+        assert_eq!(both(), (false, false));
     }
 
     #[test]

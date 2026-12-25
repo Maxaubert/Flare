@@ -1,15 +1,15 @@
 //! The Agents page model (M7 Task 22).
 //!
 //! Sections in order: Quick view (Usage in the sidebar, the CPU temperature helper and one switch per AI; Claude Code
-//! had only Exact status, always on since 2026-12-04, so it is no longer drawn), Notifications, Sleep and, on macOS, the
-//! Device panel. The tab marks and their colours are on the Tabs page (`page::tabs`, issue #442).
+//! had only Exact status, always on since 2026-12-04, so it is no longer drawn), Notifications, Automatic messages, Sleep
+//! and, on macOS, the Device panel. The tab marks and their colours are on the Tabs page (`page::tabs`, issue #442).
 
 use super::{
     BlockModel, Button, Control, PageEnv, PageModel, RowModel, SectionModel, section, switch_row,
 };
 use crate::agent_prefs::{
-    device_shutdown_on_quit, keep_awake_on, notify_ask_on, notify_done_on, notify_failed_on,
-    notify_limit_on,
+    device_shutdown_on_quit, keep_awake_on, limit_continue_on, notify_ask_on, notify_done_on,
+    notify_failed_on, notify_limit_on, pr_tell_on,
 };
 use crate::quick_view::{
     AIS, found_ais, hidden_ais, quickview_on, quickview_switch_open, shown_ais,
@@ -19,13 +19,14 @@ use crate::rows::{RowDef, row};
 /// The Agents page id.
 const PAGE_ID: &str = "agents";
 
-/// The Agents page: the quick view, Notifications, Sleep and the Device panel (macOS only).
+/// The Agents page: the quick view, Notifications, Automatic messages, Sleep and the Device panel (macOS only).
 pub fn build(env: &PageEnv<'_>) -> PageModel {
     // Claude Code has no rows left (Exact status is always on since 2026-12-04, and Usage in the sidebar moved to
     // its own Quick view section with the provider tabs), so it is not drawn.
     let mut sections = vec![
         quickview_section(env),
         notify_section(env),
+        messages_section(env),
         sleep_section(env),
     ];
     if device_section_drawn() {
@@ -182,6 +183,21 @@ fn sleep_section(env: &PageEnv<'_>) -> SectionModel {
     )
 }
 
+/// The Automatic messages section (owner, 2026-12-25): one switch for each message Flare may type into an agent by
+/// itself.
+fn messages_section(env: &PageEnv<'_>) -> SectionModel {
+    section(
+        "agent-messages",
+        vec![
+            BlockModel::Row(switch_row(
+                def("agent-continue-limit"),
+                limit_continue_on(env.prefs),
+            )),
+            BlockModel::Row(switch_row(def("agent-tell-pr"), pr_tell_on(env.prefs))),
+        ],
+    )
+}
+
 /// The Device panel section (device panel PR 4b, rule 1319): drawn only on macOS, where the simulator runs (open
 /// check 13: a row can be macOS only; Find leaves it out elsewhere too).
 pub const fn device_section_drawn() -> bool {
@@ -289,7 +305,7 @@ pub(super) mod tests {
         with_env(&prefs, &look, ["#ff0000", "#00ff00", "#0000ff"], |env| {
             let page = build(env);
             let ids: Vec<&str> = page.sections.iter().map(|s| s.id).collect();
-            let mut want = vec!["quickview", "notify", "sleep"];
+            let mut want = vec!["quickview", "notify", "agent-messages", "sleep"];
             if device_section_drawn() {
                 want.push("device");
             }
@@ -303,6 +319,8 @@ pub(super) mod tests {
                 "notify-done",
                 "notify-failed",
                 "notify-limit",
+                "agent-continue-limit",
+                "agent-tell-pr",
                 "keep-awake",
             ];
             if device_section_drawn() {
@@ -423,6 +441,38 @@ pub(super) mod tests {
                 assert_eq!(row.control, Control::Switch { on }, "stored {stored:?}");
                 assert!(row.tap && !row.off);
             });
+        }
+    }
+
+    /// Each automatic message's switch reads its own key and is drawn off unless "1" is stored.
+    #[test]
+    fn the_automatic_message_switches_read_off_unless_stored_one() {
+        let ids = ["agent-continue-limit", "agent-tell-pr"];
+        let look = LookStore::new(PrefStore::memory());
+        for id in ids {
+            let prefs = PrefStore::memory();
+            for (stored, on) in [
+                (None, false),
+                (Some("1"), true),
+                (Some("0"), false),
+                (Some("x"), false),
+            ] {
+                if let Some(v) = stored {
+                    prefs.set(def(id).keys[0], v);
+                }
+                with_env(&prefs, &look, ["", "", ""], |env| {
+                    let page = build(env);
+                    for row in ids {
+                        assert_eq!(
+                            the_row(&page, row).control,
+                            Control::Switch {
+                                on: on && row == id
+                            },
+                            "{row} with {id} stored {stored:?}"
+                        );
+                    }
+                });
+            }
         }
     }
 

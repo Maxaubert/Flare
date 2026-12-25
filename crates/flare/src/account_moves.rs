@@ -332,6 +332,7 @@ impl Moves {
             | Outcome::NoPrompt
             | Outcome::GaveUp
             | Outcome::Sent
+            | Outcome::NotTyped
             | Outcome::Dropped => {
                 self.moves.insert(
                     tab.to_string(),

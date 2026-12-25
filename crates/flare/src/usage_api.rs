@@ -307,6 +307,21 @@ fn model_limit(v: &Value, now_unix: i64) -> Option<ModelLimit> {
     Some(ModelLimit { name, limit })
 }
 
+/// Whether a 200 answer proves that the 5-hour and the weekly limit both have room: each is there, and null (not started
+/// again) or under 100%, whatever its reset time. [`parse_usage`] drops a limit it cannot read, so a limit missing from
+/// its report proves nothing.
+pub fn shows_room(body: &str) -> bool {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    ["five_hour", "seven_day"].iter().all(|key| {
+        v.get(key).is_some_and(|l| {
+            l.is_null()
+                || l.get("utilization")
+                    .and_then(pct)
+                    .is_some_and(|used| used.round() < f32::from(crate::auto_switch::LIMIT_PCT))
+        })
+    })
+}
+
 fn account_limit(v: &Value, now_unix: i64) -> Option<Limit> {
     limit_at(v, "utilization", now_unix)
 }
@@ -424,6 +439,8 @@ pub fn fetch_live(now_unix: i64) -> Result<Report, Failure> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClaudeReading {
     pub report: Report,
+    /// The answer proves room in both limits ([`shows_room`]).
+    pub room: bool,
     pub plan: Option<String>,
     pub credits: Option<String>,
     pub failed: Option<Failure>,
@@ -446,16 +463,19 @@ pub fn fetch_full_with(
 ) -> Result<ClaudeReading, Failure> {
     let plan = creds.as_deref().and_then(plan_from);
     let mut credits = None;
+    let mut room = false;
     let got = fetch_with(creds, now_unix, |t| {
         let got = get(t)?;
         if got.0 == 200 {
             credits = parse_credits(&got.1);
+            room = shows_room(&got.1);
         }
         Ok(got)
     });
     match got {
         Ok(report) => Ok(ClaudeReading {
             report,
+            room,
             plan,
             credits,
             failed: None,
@@ -1512,6 +1532,7 @@ mod tests {
         .unwrap();
         assert_eq!(r.plan.as_deref(), Some("Max 20x"));
         assert_eq!(r.credits.as_deref(), Some("Off"));
+        assert!(r.room);
         assert_eq!(r.failed, None);
         assert!(!format!("{r:?}").contains("SECRET"));
     }
@@ -1617,6 +1638,41 @@ mod tests {
             r#"{"extra_usage":5}"#,
         ] {
             assert_eq!(parse_credits(junk), None, "{junk}");
+        }
+    }
+
+    /// The continued limit: only an answer that shows both limits under 100% is room; one that cannot be read is not.
+    #[test]
+    fn only_two_readable_limits_under_100_are_room() {
+        let body = |five: &str| format!(r#"{{"five_hour":{five},"seven_day":null}}"#);
+        for five in [
+            "null",
+            r#"{"utilization":0,"resets_at":null}"#,
+            r#"{"utilization":99.4,"resets_at":"2026-12-06T01:00:00Z"}"#,
+        ] {
+            assert!(shows_room(&body(five)), "{five}");
+        }
+        for five in [
+            "{}",
+            "7",
+            r#"{"resets_at":"2026-12-06T01:00:00Z"}"#,
+            r#"{"utilization":null}"#,
+            r#"{"utilization":"5"}"#,
+            r#"{"utilization":99.5}"#,
+            r#"{"utilization":100,"resets_at":null}"#,
+            r#"{"utilization":100,"resets_at":"2020-01-01T00:00:00Z"}"#,
+            r#"{"utilization":100,"resets_at":"tomorrow"}"#,
+        ] {
+            assert!(!shows_room(&body(five)), "{five}");
+        }
+        for junk in [
+            "",
+            "[]",
+            "{}",
+            r#"{"five_hour":null}"#,
+            r#"{"seven_day":null}"#,
+        ] {
+            assert!(!shows_room(junk), "{junk}");
         }
     }
 

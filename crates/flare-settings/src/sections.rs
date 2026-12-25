@@ -36,6 +36,8 @@ pub const APP_SECTIONS: &[(&str, &str)] = &[
     // Provider tabs (issue #354): the quick view's switch and its AIs, first on the Agents page.
     ("quickview", "Quick view"),
     ("notify", "Notifications"),
+    // The automatic messages (owner, 2026-12-25): what Flare may type into an agent by itself, after Notifications.
+    ("agent-messages", "Automatic messages"),
     // Rule 296: the keep-awake switch, last on the Agents page but for the macOS Device panel.
     ("sleep", "Sleep"),
     // Device panel PR 4b (rule 1319): the shutdown at quit, last on the Agents page, macOS only.
