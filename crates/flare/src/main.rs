@@ -25,6 +25,7 @@ mod cli_install;
 mod cli_open;
 mod cli_sessions;
 mod clip_flow;
+mod code_rows;
 mod codex_usage;
 mod config;
 mod convo_ctl;

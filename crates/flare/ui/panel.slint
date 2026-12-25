@@ -9,6 +9,7 @@ import { Theme, Px, SettingsFixed, SettingsInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { ViewThumb } from "scrollbar.slint";
 import { ChangesView, ConvoFileRow, ConvoDiffRow } from "convo.slint";
+import { CodeRun, CodeInk } from "code_ink.slint";
 import { FindBar } from "find.slint";
 import { TipKind } from "tip.slint";
 
@@ -202,6 +203,8 @@ component TextView inherits Rectangle {
     // keep these columns, so the view stays as wide as they need (a temporary sideways scroll) instead of cutting them.
     in property <int> wrapped-cols;
     in property <int> number-count;
+    // The coloured pieces of each row of a code file; empty (or a row with none) draws the row's plain text.
+    in property <[[CodeRun]]> code;
     // The selection the controller holds, as rows and columns: from column `sel-a-col` of row `sel-a-row` to column
     // `sel-b-col` of row `sel-b-row` (not included); the rows between are drawn whole.
     in property <bool> sel-on;
@@ -229,7 +232,11 @@ component TextView inherits Rectangle {
     // kept clear so a full row never runs under the scrollbar.
     out property <int> wrap-cols: root.char-w <= 0px ? 0 : max(8, floor((root.width - root.gutter-w - Px.snap(16px)) / root.char-w));
     property <int> first: max(0, floor(-flick.content-y / root.row-h + 0.01));
-    property <int> count: ceil(root.view-h / root.row-h) + 2;
+    property <int> count: max(1, ceil(root.view-h / root.row-h) + 2);
+    // The width of one column as the text itself draws it. `char-w` is rounded up to a whole pixel (every preferred
+    // width is), which over a long row is several characters: a coloured piece placed by it would stand away from the
+    // one before it.
+    property <length> step-w: ruler.preferred-width / 100;
     out property <int> first-line: root.first;
     out property <length> content-w: flick.content-width;
     out property <length> scroll-x: flick.content-x;
@@ -271,7 +278,18 @@ component TextView inherits Rectangle {
         flick.content-y = min(0px, max(root.view-h - flick.content-height, flick.content-y));
     }
 
+    pure function ink-of(ink: int) -> color {
+        return ink == 1 ? CodeInk.keyword : ink == 2 ? CodeInk.string : ink == 3 ? CodeInk.number : ink == 4 ? CodeInk.comment : ink == 5 ? CodeInk.name : Theme.text;
+    }
+
     clip: true;
+    // A hundred characters, to measure one to a hundredth of a pixel; never drawn.
+    ruler := Text {
+        visible: false;
+        text: "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";
+        font-family: SettingsFixed.font-mono;
+        font-size: 12px;
+    }
     // Measures one character; never drawn.
     probe := Text {
         visible: false;
@@ -288,7 +306,10 @@ component TextView inherits Rectangle {
         content-width: root.wrapped ? max(root.width, root.gutter-w + root.wrapped-cols * root.char-w + Px.snap(16px)) : max(root.width, root.gutter-w + (root.max-cols + 2) * root.char-w);
         content-height: max(root.content-h, root.view-h);
         for k in root.count: Rectangle {
-            property <int> n: root.first + k;
+            // An element keeps its row while the view scrolls (only the one that left the view takes a new row), so
+            // the coloured pieces of the other rows are not made again.
+            property <int> n: root.first + mod(k + root.count - mod(root.first, root.count), root.count);
+            property <[CodeRun]> runs: root.code[self.n];
             // The row's share of the selection, and whether a line ends on it (its break is drawn as half a column).
             property <bool> in-sel: root.sel-on && self.n >= root.sel-a-row && self.n <= root.sel-b-row;
             property <bool> ends-line: root.nums.length == 0 || self.n + 1 >= root.nums.length || root.nums[self.n + 1] > 0;
@@ -316,6 +337,7 @@ component TextView inherits Rectangle {
                 font-size: 12px;
                 color: Theme.dim2;
             }
+            // Under a coloured row it draws nothing: it stays the measure and what a screen reader reads.
             row-text := Text {
                 x: root.gutter-w;
                 height: parent.height;
@@ -324,7 +346,18 @@ component TextView inherits Rectangle {
                 wrap: no-wrap;
                 font-family: SettingsFixed.font-mono;
                 font-size: 12px;
-                color: Theme.text;
+                color: parent.runs.length == 0 ? Theme.text : transparent;
+            }
+            for run in self.runs: Text {
+                accessible-role: none;
+                x: root.gutter-w + run.col * root.step-w;
+                height: parent.height;
+                vertical-alignment: center;
+                text: run.text;
+                wrap: no-wrap;
+                font-family: SettingsFixed.font-mono;
+                font-size: 12px;
+                color: root.ink-of(run.ink);
             }
         }
         TouchArea {
@@ -1041,6 +1074,8 @@ export component PanelSlot inherits Rectangle {
     in property <int> wrapped-cols;
     in property <[int]> line-nums;
     in property <int> number-count;
+    // A code file's coloured pieces by row (`TextView`).
+    in property <[[CodeRun]]> code-rows;
     // "Draw arrow" (rule 256): a web page or a mini-app of a tab with an agent (the window says), gone when the panel is
     // too narrow for it. There is no "Ask agent" button (rule 1267): what the person marks reaches a Claude agent
     // quietly (rule 1268).
@@ -1864,6 +1899,7 @@ export component PanelSlot inherits Rectangle {
                 max-cols: root.max-cols;
                 foot: root.foot;
                 nums: root.line-nums;
+                code: root.code-rows;
                 wrapped: root.wrapped;
                 wrapped-cols: root.wrapped-cols;
                 number-count: root.number-count;

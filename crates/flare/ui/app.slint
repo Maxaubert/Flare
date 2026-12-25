@@ -38,6 +38,7 @@ import { HotkeySheet } from "settings/hotkey_sheet.slint";
 import { HelpPanel, HelpBridge } from "settings/help_panel.slint";
 import { PanelSlot, DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 import { ConvoFileRow, ConvoDiffRow } from "convo.slint";
+import { CodeRun } from "code_ink.slint";
 import { RemoteConvoLine, RemoteConvoView } from "remote_convo.slint";
 import { PreviewChip } from "devchip.slint";
 import { PanelLauncher, LauncherRow } from "launcher.slint";
@@ -63,6 +64,7 @@ export { DialogPreview } from "dialog.slint";
 export { RemoteFolderPreview } from "remote_folder.slint";
 export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook } from "types.slint";
 export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
+export { CodeRun, CodeInk } from "code_ink.slint";
 export { DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
 
@@ -597,6 +599,8 @@ export component AppWindow inherits Window {
     // line count for the gutter's width.
     out property <int> panel-wrap-cols: panel-slot.text-wrap-cols;
     in property <[int]> panel-line-nums;
+    // The coloured pieces of each row of a code file; empty for any other text.
+    in property <[[CodeRun]]> panel-code-rows;
     in property <bool> panel-wrapped;
     in property <int> panel-wrapped-cols;
     out property <length> panel-text-content-w: panel-slot.text-content-w;
@@ -1930,6 +1934,7 @@ export component AppWindow inherits Window {
                         max-cols: root.panel-max-cols;
                         foot: root.panel-foot;
                         line-nums: root.panel-line-nums;
+                        code-rows: root.panel-code-rows;
                         wrapped: root.panel-wrapped;
                         wrapped-cols: root.panel-wrapped-cols;
                         wrap-on: root.panel-wrap-on;

@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use flare_surfaces::PanelKind;
 use flare_surfaces::app::{self, AppSpec};
+use flare_surfaces::code::{self, Inks};
 use flare_surfaces::mdview::{self, MdView};
 use flare_surfaces::preview::{self, Cut, Decoded, LINES_MAX, Reason, TEXT_CAP};
 use flare_surfaces::state::{TabPanel, TabPanels};
@@ -75,6 +76,8 @@ pub struct TextRows {
     pub bytes: u64,
     /// The foot's words when a cap cut the file short, else empty.
     pub foot: String,
+    /// A code file's colours (`coloured`); None shows it plain.
+    pub inks: Option<Arc<Inks>>,
 }
 
 impl TextRows {
@@ -97,7 +100,17 @@ impl TextRows {
             cols,
             bytes: doc.bytes,
             foot,
+            inks: None,
         }
+    }
+
+    /// The same rows with the colours of the language `path` names; plain for any other file and for one over a cap
+    /// (`flare_surfaces::code`). On the load worker, as a big file takes a while: `stale` stops it.
+    pub fn coloured(mut self, path: &str, stale: &dyn Fn() -> bool) -> Self {
+        self.inks = code::lang_of(path)
+            .and_then(|lang| code::colour(self.lines.as_slice(), lang, stale))
+            .map(Arc::new);
+        self
     }
 }
 
@@ -153,8 +166,10 @@ enum Content {
         shaped: usize,
         /// The columns the shown rows are wrapped to; 0 while they are the lines.
         wrapped_cols: usize,
-        /// Which rows each line is drawn in, for the selection.
-        map: RowMap,
+        /// Which rows each line is drawn in, for the selection and the colours.
+        map: Rc<RowMap>,
+        /// A code file's colours, by line: a wrap leaves them as they are.
+        inks: Option<Arc<Inks>>,
         /// False while a big file waits for its first wrap (the panel says "Opening").
         ready: bool,
     },
@@ -1230,7 +1245,7 @@ impl PanelCtl {
                     ..
                 }) = self.shown.as_mut()
                 {
-                    *map = RowMap::wrapped(cols, &nums);
+                    *map = Rc::new(RowMap::wrapped(cols, &nums));
                     *shown = ModelRc::from(Rc::new(VecModel::from(rows)));
                     *n = ModelRc::from(Rc::new(VecModel::from(nums)));
                     *wrapped_cols = cols;
@@ -1452,7 +1467,8 @@ impl PanelCtl {
             bytes: t.bytes,
             shaped,
             wrapped_cols,
-            map,
+            map: Rc::new(map),
+            inks: t.inks,
             ready,
         }
     }
@@ -1609,7 +1625,7 @@ impl PanelCtl {
                     *shown = line_model(lines);
                     *nums = no_nums();
                     *wrapped_cols = 0;
-                    *map = RowMap::lines(lines.len());
+                    *map = Rc::new(RowMap::lines(lines.len()));
                 }
                 self.push(app);
                 self.restore_top(app, top);
@@ -1636,7 +1652,7 @@ impl PanelCtl {
                     ..
                 }) = self.shown.as_mut()
                 {
-                    *map = RowMap::wrapped(want, &new_nums);
+                    *map = Rc::new(RowMap::wrapped(want, &new_nums));
                     *shown = ModelRc::from(Rc::new(VecModel::from(rows)));
                     *nums = ModelRc::from(Rc::new(VecModel::from(new_nums)));
                     *wrapped_cols = want;
@@ -1699,6 +1715,7 @@ impl PanelCtl {
                 app.set_panel_alpha(*alpha);
             }
             Content::Text {
+                lines,
                 shown,
                 nums,
                 count,
@@ -1706,6 +1723,8 @@ impl PanelCtl {
                 foot,
                 bytes,
                 wrapped_cols,
+                map,
+                inks,
                 ..
             } => {
                 app.set_panel_kind(2);
@@ -1732,6 +1751,11 @@ impl PanelCtl {
                 app.set_panel_picture(Image::default());
                 app.set_panel_alpha(false);
                 app.set_panel_lines(shown.clone());
+                app.set_panel_code_rows(
+                    inks.as_ref()
+                        .map(|inks| crate::code_rows::model(lines, inks, map))
+                        .unwrap_or_default(),
+                );
                 app.set_panel_line_nums(nums.clone());
                 app.set_panel_wrapped(*wrapped_cols > 0);
                 app.set_panel_wrapped_cols(i32::try_from(*wrapped_cols).unwrap_or(0));
@@ -1762,7 +1786,7 @@ impl PanelCtl {
                 map,
                 ready: true,
                 ..
-            } => Some((lines, map)),
+            } => Some((lines, map.as_ref())),
             _ => None,
         }
     }
@@ -2081,7 +2105,7 @@ impl PanelCtl {
                         .map(|d| Loaded::Image(into_loaded(d)))
                 }
                 _ => preview::read_text(Path::new(&real), TEXT_CAP)
-                    .map(|d| Loaded::Text(TextRows::from_doc(d))),
+                    .map(|d| Loaded::Text(TextRows::from_doc(d).coloured(&real, &stale))),
             });
             if stale() {
                 return;
@@ -2145,6 +2169,7 @@ fn blank_body(app: &AppWindow) {
     app.set_panel_picture(Image::default());
     app.set_panel_alpha(false);
     app.set_panel_lines(ModelRc::default());
+    app.set_panel_code_rows(ModelRc::default());
     app.set_panel_max_cols(0);
     app.set_panel_foot("".into());
     reset_wrap_props(app);

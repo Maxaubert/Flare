@@ -11120,6 +11120,7 @@ two",
             cols: 5,
             bytes: 12,
             foot: String::new(),
+            inks: None,
         };
         f.ctl
             .borrow_mut()
