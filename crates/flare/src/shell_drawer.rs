@@ -4,7 +4,6 @@
 //! or reports for the agent can name it. This file holds what needs no window: the tabs' second shells and their life,
 //! the clean environment they start with, the drawer's height on a page, and which of the two terminals a typed key goes
 //! to. `appctl::drawer_glue` drives it.
-#![allow(dead_code)] // the window asks for the typing target once the second shell takes keys
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -20,9 +19,12 @@ use flare_term::emulator::TermEvent;
 use flare_term::handle::{StartOptions, TermHandle};
 use flare_term::session::{SessionManager, SessionOptions};
 
+use crate::ime::CaretFollower;
+use crate::term_ui::DecorInputs;
 use crate::window::FrontCell;
 
 /// The drawer's height until it is dragged (css px).
+#[cfg(test)]
 pub const DRAWER_INITIAL: f32 = DRAWER_HEIGHT.initial as f32;
 /// The least height a drag gives it.
 pub const DRAWER_MIN: f32 = DRAWER_HEIGHT.min as f32;
@@ -89,6 +91,23 @@ pub struct DrawerView {
     pub keys: Cell<bool>,
     /// Some tab has a second shell, shown or hidden: its grid is kept for the next open.
     pub any: Cell<bool>,
+    /// The selection, find and link marks its grid draws.
+    pub inputs: RefCell<Option<Rc<RefCell<DecorInputs>>>>,
+    /// Its grid needs a frame although its shell printed nothing (a selection, a hovered link).
+    pub dirty: Cell<bool>,
+    /// A key was typed into it: its caret is lit at the next frame.
+    pub lit: Cell<bool>,
+    /// The input method's hold on its caret. Its own, so a move of the keyboard never carries one over.
+    pub caret: RefCell<CaretFollower>,
+}
+
+/// What the second shells reported since the last look.
+pub struct Drained {
+    /// A drawer went.
+    pub gone: bool,
+    /// The last text a program copied (OSC 52) in the drawer that may: the open one of the tab in front, while it has
+    /// the keyboard.
+    pub copied: Option<String>,
 }
 
 /// One tab's second shell.
@@ -144,6 +163,11 @@ impl DrawerCtl {
     /// Reads tab `tab`'s drawer; None when it has no second shell.
     pub fn read<R>(&self, tab: &str, f: impl FnOnce(&Drawer) -> R) -> Option<R> {
         self.drawers.borrow().get(tab).map(f)
+    }
+
+    /// The shell of the drawer on the screen, as the window was told last.
+    pub fn shown(&self) -> Option<Arc<TermHandle>> {
+        self.parts.as_ref()?.view.front.borrow().clone()
     }
 
     pub fn is_open(&self, tab: &str) -> bool {
@@ -237,15 +261,22 @@ impl DrawerCtl {
     }
 
     /// Takes in what the shells reported: their folder, a start that failed, an exit (its drawer goes). The rest is
-    /// dropped: a title, a bell or an agent's report from here is nothing of the tab's. True when a drawer went.
-    pub fn drain(&mut self) -> bool {
+    /// dropped: a title, a bell or an agent's report from here is nothing of the tab's. `front` is the tab in front,
+    /// whose drawer alone may copy.
+    pub fn drain(&mut self, front: Option<&str>) -> Drained {
         let mut gone = Vec::new();
+        let mut copied = None;
         for (tab, d) in self.drawers.borrow_mut().iter_mut() {
             for ev in d.handle.drain_events() {
                 match ev {
                     TermEvent::Cwd(path) if !is_unsafe_restore_folder(&path) => d.cwd = path,
                     TermEvent::StartFailed if d.open => d.failed = true,
                     TermEvent::StartFailed | TermEvent::Exited(_) => gone.push(tab.clone()),
+                    TermEvent::ClipboardWrite(text)
+                        if d.open && d.keys && front == Some(tab.as_str()) =>
+                    {
+                        copied = Some(text);
+                    }
                     _ => {}
                 }
             }
@@ -253,7 +284,10 @@ impl DrawerCtl {
         for tab in &gone {
             self.drop_tab(tab);
         }
-        !gone.is_empty()
+        Drained {
+            gone: !gone.is_empty(),
+            copied,
+        }
     }
 
     /// Tab `tab`'s second shell ends, whatever runs in it.

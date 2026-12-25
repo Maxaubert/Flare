@@ -3,9 +3,10 @@
 //! and GPU device (`GridHost::wear`), so the two always draw alike and a change has one owner. While no drawer shows it
 //! paints nothing and runs no timer.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use flare_render::glyph::GlyphSource;
 use flare_render::stats::{FrameTrace, TracePhase};
@@ -14,9 +15,10 @@ use slint::ComponentHandle;
 
 use crate::AppWindow;
 use crate::host::{GridHost, GridPainter, SampleSource};
+use crate::ime::CaretFollower;
 use crate::live::LiveSource;
 use crate::shell_drawer::DrawerView;
-use crate::window::{arm_blink, caret_hollow};
+use crate::window::{arm_blink, caret_hollow, place_drawer_ime};
 
 /// Makes the face the second grid draws with.
 pub type MakeGlyphs = Box<dyn Fn() -> Box<dyn GlyphSource>>;
@@ -29,6 +31,8 @@ pub struct DrawerPaint {
     host: RefCell<Option<Rc<RefCell<GridHost>>>>,
     /// The shell the grid shows now; None while no drawer is on the screen.
     shown: RefCell<Option<Arc<TermHandle>>>,
+    /// Its corner in the window (css px) and its columns and rows, as the input method was told last.
+    placed: Cell<((f32, f32), (usize, usize))>,
     /// The caret's tick (rule 1233).
     blink: Rc<slint::Timer>,
 }
@@ -41,6 +45,7 @@ impl DrawerPaint {
             make_glyphs,
             host: RefCell::default(),
             shown: RefCell::default(),
+            placed: Cell::default(),
             blink: Rc::default(),
         }
     }
@@ -52,14 +57,35 @@ impl DrawerPaint {
 
     /// Paints the drawer when something in it changed. True when the window has a new picture.
     pub fn draw(&self, app: &AppWindow) -> bool {
-        let Some(host) = self.ready(app).filter(|h| h.borrow().is_dirty()) else {
+        let Some(host) = self.ready(app) else {
             return false;
         };
+        if !host.borrow().is_dirty() {
+            // The window grew or its edge moves: the same picture at another place.
+            if self.placed.get().0 != corner(app) {
+                self.place(app, &host.borrow());
+            }
+            return false;
+        }
         let image = host.borrow_mut().render();
         arm_blink(&host, &self.blink, &app.as_weak());
         let Some(image) = image else { return false };
         FrameTrace::global().time(TracePhase::SetImage, || app.set_drawer_image(image));
+        self.place(app, &host.borrow());
         true
+    }
+
+    /// After a drawn grid, as the tab's own: its scrollbar, and the input method while it has the keyboard.
+    fn place(&self, app: &AppWindow, host: &GridHost) {
+        let Some(shell) = self.shown.borrow().clone() else {
+            return;
+        };
+        crate::scrollbar::place_drawer(app, Some(&shell));
+        let now = (corner(app), host.dims());
+        let resized = self.placed.replace(now).1 != now.1;
+        if self.view.keys.get() {
+            place_drawer_ime(app, &shell, &self.view.caret, host, resized);
+        }
     }
 
     /// The GPU device goes away: nothing here may hold on to it. The next frame takes the tab grid's new one.
@@ -104,8 +130,21 @@ impl DrawerPaint {
             h.resize(size.0, size.1, app.get_scale());
             let mut shown = self.shown.borrow_mut();
             if shown.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &front)) {
-                h.set_source(Box::new(LiveSource::new(Arc::clone(&front)).fitted()));
+                let shell = Arc::clone(&front);
+                let source = match &*self.view.inputs.borrow() {
+                    Some(inputs) => LiveSource::with_inputs(shell, Rc::clone(inputs)),
+                    None => LiveSource::new(shell),
+                };
+                h.set_source(Box::new(source.fitted()));
                 *shown = Some(front);
+                *self.view.caret.borrow_mut() = CaretFollower::new();
+            }
+            if self.view.dirty.take() {
+                h.mark_dirty();
+            }
+            // A key lights the caret at once, even when nothing echoes (rule 1233).
+            if self.view.lit.take() {
+                h.caret_activity(Instant::now());
             }
         }
         Some(host)
@@ -115,6 +154,7 @@ impl DrawerPaint {
         if self.shown.take().is_some() {
             self.blink.stop();
             app.set_drawer_image(slint::Image::default());
+            crate::scrollbar::place_drawer(app, None);
             if let Some(host) = &*self.host.borrow() {
                 host.borrow_mut().set_source(Box::new(SampleSource::new()));
             }
@@ -123,6 +163,11 @@ impl DrawerPaint {
             self.host.take();
         }
     }
+}
+
+/// The drawer's grid in the window, css px.
+fn corner(app: &AppWindow) -> (f32, f32) {
+    (app.get_drawer_left(), app.get_drawer_top())
 }
 
 #[cfg(test)]
@@ -138,8 +183,7 @@ mod tests {
     use flare_render::metrics::grid_dims;
     use flare_term::fake::{FakeShells, FakeSpawner};
     use flare_term::session::{SessionManager, SessionOptions};
-    use std::cell::Cell;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     /// The caret's ink in the default palette.
     const CARET: [u8; 3] = [0xbb, 0xbb, 0xbb];
@@ -419,6 +463,76 @@ mod tests {
         let gone = Arc::downgrade(&t);
         drop(t);
         assert!(gone.upgrade().is_none());
+    }
+
+    #[test]
+    fn the_input_method_and_a_scrollbar_go_to_the_second_shell_with_the_keys() {
+        use crate::ime::{ImeArea, ime_area, last_area, record_area};
+        for scale in [1.0f32, 1.5] {
+            let r = rig(scale, GridPainter::Cpu);
+            let t = terminal("t+shell");
+            r.open(&t, true);
+            r.frame();
+            let c = &r.h.comp;
+            assert!(!c.get_drawer_scroll_on(), "no history yet");
+            for _ in 0..200 {
+                says(&t, "line\r\n");
+            }
+            says(&t, "$ ");
+            r.frame();
+            assert!(c.get_drawer_scroll_on());
+            let origin = (
+                (c.get_drawer_left() * scale).round() as i32,
+                (c.get_drawer_top() * scale).round() as i32,
+            );
+            let (line, col) = t.with_emu_quiet(|e| e.cursor());
+            let cell = ime_area(line as usize, col, &r.main.borrow().metrics(), origin);
+            assert_eq!(last_area(), Some(cell), "scale {scale}");
+            // Without the keys it leaves the input method alone.
+            r.keys(false);
+            let elsewhere = ImeArea {
+                x: 1,
+                y: 2,
+                w: 3,
+                h: 4,
+            };
+            record_area(elsewhere);
+            says(&t, "more");
+            assert!(r.frame().1);
+            assert_eq!(last_area(), Some(elsewhere));
+            r.hide(true);
+            r.frame();
+            assert!(!c.get_drawer_scroll_on());
+        }
+    }
+
+    #[test]
+    fn a_mark_or_a_typed_key_gets_a_frame_although_the_shell_said_nothing() {
+        let r = rig(1.0, GridPainter::Cpu);
+        let t = terminal("t+shell");
+        r.main.borrow_mut().set_window_focus(true, Instant::now());
+        r.open(&t, true);
+        r.frame();
+        r.view.dirty.set(true);
+        assert!(r.paint.is_due(&r.h.comp));
+        assert_eq!(r.frame(), (false, true));
+        assert_eq!(r.frame(), (false, false));
+        // The caret has gone dark; a key lights it.
+        let now = Rc::new(Cell::new(Instant::now()));
+        let clock = Rc::clone(&now);
+        let second = r.second();
+        second
+            .borrow_mut()
+            .set_clock(move || clock.get(), Duration::from_millis(530));
+        says(&t, "$ ");
+        r.frame();
+        now.set(now.get() + Duration::from_millis(600));
+        assert!(second.borrow_mut().blink_tick(now.get()));
+        assert!(r.frame().1, "drawn dark");
+        assert!(!r.frame().1);
+        r.view.lit.set(true);
+        assert!(r.frame().1);
+        assert!(!r.frame().1, "once");
     }
 
     #[test]
