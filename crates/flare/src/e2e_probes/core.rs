@@ -38,6 +38,37 @@ pub fn register(r: &mut ProbeRegistry) {
     r.add("sidebar.anim", sidebar_anim);
     r.add("pty.written", pty_written);
     r.add("gpu.state", gpu_state);
+    r.add("drawer.state", drawer_state);
+}
+
+/// `drawer.state`: the second shell's drawer as it is drawn: whether it has the keyboard, its place (the top edge
+/// included), its grid's place, columns and rows, and the text in it. Closed, only `open` and `keys` say something.
+fn drawer_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
+    let a = ctx.app;
+    let shell = ctx
+        .ctl
+        .try_borrow()
+        .map_err(|_| "the controller is busy")?
+        .drawer_on_screen()
+        .filter(|_| a.get_drawer_shown());
+    let Some(shell) = shell else {
+        return Ok(json!({ "open": false, "keys": false }));
+    };
+    let k = scale_of(ctx);
+    let (x, w) = (a.get_drawer_left(), a.get_drawer_phys_width() as f32 / k);
+    let (cols, rows, text) = shell.with_emu_quiet(|e| {
+        let text: Vec<String> = (0..e.rows() as i32).map(|l| e.row_text(l)).collect();
+        (e.cols(), e.rows(), text)
+    });
+    Ok(json!({
+        "open": true,
+        "keys": a.get_drawer_keys(),
+        "rect": rect_json(x, a.get_drawer_edge_y(), w, a.get_drawer_visible_h(), k),
+        "grid": rect_json(x, a.get_drawer_top(), w, a.get_drawer_phys_height() as f32 / k, k),
+        "cols": cols,
+        "rows_n": rows,
+        "rows": text,
+    }))
 }
 
 /// `gpu.state`: the GPU device's generation and whether a new one is on its way (issue #380; Windows only).
@@ -941,6 +972,7 @@ mod tests {
             "probe.names",
             "frames.series",
             "sidebar.anim",
+            "drawer.state",
         ] {
             assert!(names.contains(&want), "{want} is missing");
         }
@@ -970,6 +1002,65 @@ mod tests {
         assert_eq!(kind_name(&row(2, false)), "codex");
         assert_eq!(kind_name(&row(3, false)), "agy");
         assert_eq!(kind_name(&row(0, true)), "settings");
+    }
+
+    #[test]
+    fn drawer_state_tells_where_the_second_shell_is_and_whether_it_has_the_keys() {
+        use crate::shell_drawer::{DrawerParts, drawer_options};
+        use flare_term::session::SessionManager;
+        let closed = json!({ "open": false, "keys": false });
+        for scale in [1.0, 1.5] {
+            let f = Fx::new(scale, 1);
+            assert_eq!(f.probe("drawer.state", Value::Null).unwrap(), closed);
+            f.ctl.borrow_mut().set_drawer(DrawerParts {
+                make_mgr: Box::new(|| {
+                    SessionManager::new(
+                        FakeSpawner::new(),
+                        FakeShells::new(),
+                        drawer_options(Vec::new()),
+                    )
+                }),
+                view: Rc::default(),
+                waker: Arc::new(|| {}),
+            });
+            let alive = |f: &Fx| {
+                let c = f.ctl.borrow();
+                let id = c.model().state.active_id.clone();
+                id.and_then(|id| c.handle_of(&id))
+                    .is_some_and(|h| h.shell_id().is_some())
+            };
+            let t = std::time::Instant::now();
+            while !alive(&f) {
+                assert!(t.elapsed() < Duration::from_secs(5), "no shell in the tab");
+                f.pump();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            f.ctl.borrow_mut().toggle_drawer();
+            f.h.advance(0);
+            let shell = f.ctl.borrow().drawer_on_screen().expect("a second shell");
+            shell.with_emu(|e| {
+                e.feed(b"second");
+            });
+            let s = f.probe("drawer.state", Value::Null).unwrap();
+            assert_eq!((&s["open"], &s["keys"]), (&json!(true), &json!(true)));
+            assert_eq!(s["rows"][0].as_str().map(str::trim_end), Some("second"));
+            assert_eq!(s["cols"], shell.size().0);
+            assert_eq!(s["rows_n"], shell.size().1);
+            // Under the tab's own grid, as wide, with nothing between.
+            let main = f.probe("ui.rect", json!({ "name": "grid" })).unwrap();
+            assert_eq!(s["rect"]["dx"], main["dx"]);
+            assert_eq!(s["rect"]["dw"], main["dw"]);
+            let n = |v: &Value| v.as_i64().unwrap();
+            assert_eq!(n(&s["rect"]["dy"]), n(&main["dy"]) + n(&main["dh"]));
+            assert_eq!(
+                n(&s["grid"]["dy"]) + n(&s["grid"]["dh"]),
+                n(&s["rect"]["dy"]) + n(&s["rect"]["dh"]),
+                "the grid ends where the drawer does"
+            );
+            f.ctl.borrow_mut().toggle_drawer();
+            f.h.advance(0);
+            assert_eq!(f.probe("drawer.state", Value::Null).unwrap(), closed);
+        }
     }
 
     #[test]

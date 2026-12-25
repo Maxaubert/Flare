@@ -133,6 +133,11 @@ impl AppCtl {
             .is_some_and(|t| self.drawer.is_open(&t.id))
     }
 
+    /// The second shell on the screen, for a probe or a scene that looks at it.
+    pub(crate) fn drawer_on_screen(&self) -> Option<Arc<TermHandle>> {
+        self.drawer.shown()
+    }
+
     /// Hides the front tab's second shell, which runs on, and gives the keyboard to the tab's own terminal.
     pub(crate) fn drawer_hide(&mut self) {
         if let Some(id) = self.front_id() {
