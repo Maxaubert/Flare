@@ -89,6 +89,8 @@ fn shell_ids_read_as_the_language_they_speak() {
         HelpShellChoice::Bash
     );
     assert_eq!(shell_of_shell_id(Some("git-bash")), HelpShellChoice::Bash);
+    assert_eq!(shell_of_shell_id(Some("zsh")), HelpShellChoice::Bash);
+    assert_eq!(shell_of_shell_id(Some("fish")), HelpShellChoice::Bash);
     assert_eq!(shell_of_shell_id(Some("")), HelpShellChoice::Powershell);
     assert_eq!(shell_of_shell_id(None), HelpShellChoice::Powershell);
     assert_eq!(shell_of_shell_id(Some("CMD")), HelpShellChoice::Cmd);
