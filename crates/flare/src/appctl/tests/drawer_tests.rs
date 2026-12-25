@@ -407,7 +407,7 @@ fn nothing_it_reports_reaches_the_tab() {
         let c = w.f.ctl.borrow();
         assert_eq!(c.model().active().unwrap().cwd, "C:\\a");
         // Nothing that types, reads or reports for the tabs can find it.
-        assert_eq!(c.deps.host.live_ids(), [w.id.clone()]);
+        assert_eq!(c.deps.host.live_ids(), std::slice::from_ref(&w.id));
         assert_eq!(c.deps.host.manager().live_pids().len(), 1);
         assert_eq!(c.handles.borrow().len(), 1);
         assert_eq!(c.dictation_front().as_deref(), Some(w.id.as_str()));

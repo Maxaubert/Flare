@@ -525,7 +525,6 @@ impl AppCtl {
 
     /// The second shell's right-click menu, where the pointer is.
     fn open_drawer_menu(&mut self, at: TermMenuAt) {
-        self.close_overflow_quietly();
         let find = self.key_label_of(ChordId::Find);
         let Some(t) = &self.drawer_term else { return };
         let mut rows = menu_rows_of(&t.plain_menu_rows(find), self.key_os);

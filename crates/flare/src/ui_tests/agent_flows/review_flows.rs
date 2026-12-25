@@ -441,14 +441,8 @@ fn what_is_missing_is_said_in_plain_words() {
 // ---- long lines ----
 
 /// A window with the diff of one file on show: these lines, all added, the first one line 7.
-fn in_diff(
-    scale: f32,
-    layout: TabLayout,
-    added: &[String],
-) -> (Fx, Arc<FakeGit>, tempfile::TempDir) {
+fn in_diff(scale: f32, added: &[String]) -> (Fx, Arc<FakeGit>, tempfile::TempDir) {
     let (f, git) = with_git(scale);
-    set_tab_layout(&f.prefs, layout);
-    f.pump();
     git.set_diff(&added.iter().map(|l| format!("+{l}\n")).collect::<String>());
     let (t, dir) = repo();
     let id = f.tabs(&[&dir]).remove(0);
@@ -487,7 +481,7 @@ fn fits(f: &Fx) -> bool {
 fn a_long_line_of_a_diff_wraps_and_the_button_flips_the_one_setting() {
     for scale in [1.0f32, 2.25] {
         let line = long(1);
-        let (f, git, _t) = in_diff(scale, TabLayout::Horizontal, &[line.clone(), "end".into()]);
+        let (f, git, _t) = in_diff(scale, &[line.clone(), "end".into()]);
         assert!(f.h.comp.get_panel_wrap_button_visible());
         assert!(f.h.comp.get_panel_wrap_on() && fits(&f));
         let rows: Vec<ConvoDiffRow> = diff_model(&f).iter().collect();
@@ -525,7 +519,7 @@ fn a_long_line_of_a_diff_wraps_and_the_button_flips_the_one_setting() {
 fn a_splitter_drag_makes_the_rows_of_a_diff_again_once_after_the_release() {
     for scale in [1.0f32, 2.25] {
         let added: Vec<String> = (0..40).map(long).collect();
-        let (f, _git, _t) = in_diff(scale, TabLayout::Horizontal, &added);
+        let (f, _git, _t) = in_diff(scale, &added);
         let c = &f.h.comp;
         let (before, cols) = (diff_model(&f), c.get_panel_convo_wrap_cols());
         let x = c.get_panel_splitter_x() + c.get_panel_splitter_w() / 2.0;
@@ -560,7 +554,7 @@ fn a_splitter_drag_makes_the_rows_of_a_diff_again_once_after_the_release() {
 #[test]
 fn a_window_edge_that_moves_makes_the_rows_of_a_diff_again_once_when_it_holds_still() {
     let added: Vec<String> = (0..40).map(long).collect();
-    let (f, _git, _t) = in_diff(1.0, TabLayout::Horizontal, &added);
+    let (f, _git, _t) = in_diff(1.0, &added);
     let before = diff_model(&f);
     // Steps closer together than the wait: the width moves as under a window edge.
     for share in [0.44f32, 0.48, 0.52, 0.56] {
@@ -576,7 +570,7 @@ fn a_window_edge_that_moves_makes_the_rows_of_a_diff_again_once_when_it_holds_st
 #[test]
 fn the_sidebars_slide_makes_the_rows_of_a_diff_again_once() {
     let added: Vec<String> = (0..40).map(long).collect();
-    let (f, _git, _t) = in_diff(1.0, TabLayout::Vertical, &added);
+    let (f, _git, _t) = in_diff(1.0, &added);
     f.step(400);
     let mut seen = diff_model(&f);
     let cols = f.h.comp.get_panel_convo_wrap_cols();
@@ -605,7 +599,7 @@ fn the_sidebars_slide_makes_the_rows_of_a_diff_again_once() {
 fn a_new_wrap_keeps_the_readers_line_at_the_top() {
     for scale in [1.0f32, 2.25] {
         let added: Vec<String> = (0..200).map(long).collect();
-        let (f, _git, _t) = in_diff(scale, TabLayout::Horizontal, &added);
+        let (f, _git, _t) = in_diff(scale, &added);
         let at = diff_model(&f)
             .iter()
             .position(|r| r.line == 90)
@@ -705,7 +699,7 @@ fn show_diff(f: &Fx, id: &str) {
 #[test]
 fn a_click_a_drag_and_a_shift_click_select_lines_of_one_part() {
     for scale in [1.0f32, 2.25] {
-        let (f, git, _t) = in_diff(scale, TabLayout::Horizontal, &["x".into()]);
+        let (f, git, _t) = in_diff(scale, &["x".into()]);
         *git.diff.lock().unwrap() = "diff --git a/x b/x\n@@ -0,0 +7,3 @@\n+a\n+b\n+c\n\
                                      @@ -20,1 +30,2 @@\n-old\n+new\n+x\n"
             .into();
@@ -748,7 +742,7 @@ fn a_click_a_drag_and_a_shift_click_select_lines_of_one_part() {
 #[test]
 fn a_note_is_typed_added_and_removed_and_the_shell_gets_nothing() {
     for scale in [1.0f32, 2.25] {
-        let (f, _git, t) = in_diff(scale, TabLayout::Horizontal, &["one".into(), "two".into()]);
+        let (f, _git, t) = in_diff(scale, &["one".into(), "two".into()]);
         let shell = f.shell(&t.path().to_string_lossy());
         let before = shell.written();
         click_line(&f, 1);
@@ -835,7 +829,7 @@ fn each_tab_shows_its_own_lines_draft_and_notes() {
 
 #[test]
 fn new_rows_keep_the_lines_that_are_the_same_and_always_the_draft() {
-    let (f, git, _t) = in_diff(1.0, TabLayout::Horizontal, &["one".into()]);
+    let (f, git, _t) = in_diff(1.0, &["one".into()]);
     click_line(&f, 1);
     type_note(&f, "why?");
     let again = |what: &str, diff: &str, last: &str| {
@@ -884,7 +878,7 @@ fn spoken(f: &Fx) -> String {
 #[test]
 fn a_note_is_written_added_and_sent_with_the_keys_alone() {
     for scale in [1.0f32, 2.25] {
-        let (f, git, t) = in_diff(scale, TabLayout::Horizontal, &["x".into()]);
+        let (f, git, t) = in_diff(scale, &["x".into()]);
         let shell = f.shell(&t.path().to_string_lossy());
         let before = shell.written();
         *git.diff.lock().unwrap() = "diff --git a/x b/x\n@@ -0,0 +7,3 @@\n+a\n+b\n+c\n\
@@ -955,7 +949,7 @@ fn a_note_is_written_added_and_sent_with_the_keys_alone() {
 fn the_line_the_keys_are_on_stays_in_view_with_all_its_rows() {
     for scale in [1.0f32, 2.25] {
         let added: Vec<String> = (0..120).map(long).collect();
-        let (f, _git, _t) = in_diff(scale, TabLayout::Horizontal, &added);
+        let (f, _git, _t) = in_diff(scale, &added);
         focus(&f);
         space(&f);
         let in_view = |what: &str| {

@@ -43,8 +43,8 @@ use slint::{
 use crate::appctl::{AppCtl, Deps, Post, TermPorts, UiMsg};
 use crate::chrome_apply::{apply_chrome, apply_to_host};
 use crate::config::{Args, LookOverrides, RendererChoice, SettingsOpen};
-use crate::e2e_probes::vertical;
 use crate::drawer_paint::DrawerPaint;
+use crate::e2e_probes::vertical;
 use crate::host::{GridHost, GridPainter, GridSource, SampleSource};
 use crate::live::{Live, LiveSource, shutdown};
 use crate::memory::process_memory;
