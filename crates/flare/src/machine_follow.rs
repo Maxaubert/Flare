@@ -13,7 +13,7 @@
 //!    paired (`hostname`), `<name>.local` for a machine paired before that, and the name its own Flare answers while
 //!    Computer sharing is on (`pairing::mdns_host`).
 //! 3. **An address is followed only when the machine proves its key there.** ssh runs at the new address with
-//!    `HostKeyAlias` set to the saved address's pin and strict checking, so ssh itself checks that the computer there
+//!    `HostKeyAlias` still the saved address's pin and strict checking, so ssh itself checks that the computer there
 //!    holds the private half of the key pinned at pairing. A name, an announcement or an address is never proof. A
 //!    computer with another key is never followed: the link fails with "Its identity changed. Pair again".
 //! 4. **Proven: the new address is saved.** The key is pinned for the new address too, then `machines.json` takes the
@@ -197,21 +197,16 @@ pub fn pin_alias(m: &Machine) -> String {
 }
 
 /// Pure: ssh's argv for the machine at a new address, made to prove the pinned key there: the usual argv
-/// (`ssh_argv`: Flare's key only, Flare's known-hosts file only, strict checking) plus `HostKeyAlias=<the saved
-/// address's pin>`, so ssh checks the key it meets against that pin and nothing else, and `CheckHostIP=no`, so the new
-/// address is never looked up or learned on its own.
+/// (`ssh_argv`: Flare's key only, Flare's known-hosts file only, strict checking) with its `HostKeyAlias` put back to
+/// the saved address's pin, so ssh checks the key it meets against that pin and nothing else, and `CheckHostIP=no`, so
+/// the new address is never looked up or learned on its own. None for a machine with no pin.
 pub fn trial_argv(ssh: &str, m: &Machine, addr: &str) -> Option<Vec<String>> {
     let mut argv = ssh_argv(ssh, &moved(m, addr))?;
+    // `ssh_argv` names the new address's pin, which does not exist yet: the old one is the proof.
+    let alias = argv.iter().position(|a| a.starts_with("HostKeyAlias="))?;
+    argv[alias] = format!("HostKeyAlias={}", pin_alias(m));
     let at = argv.iter().position(|a| a == "BatchMode=yes")? + 1;
-    argv.splice(
-        at..at,
-        [
-            "-o".to_string(),
-            format!("HostKeyAlias={}", pin_alias(m)),
-            "-o".to_string(),
-            "CheckHostIP=no".to_string(),
-        ],
-    );
+    argv.splice(at..at, ["-o".to_string(), "CheckHostIP=no".to_string()]);
     Some(argv)
 }
 
@@ -581,17 +576,19 @@ mod tests {
         assert_eq!(pin_alias(&m), "[192.0.2.242]:2222");
         let argv = trial_argv("ssh", &m, "192.0.2.76").unwrap();
         assert_eq!(
-            &argv[..7],
-            [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "HostKeyAlias=[192.0.2.242]:2222",
-                "-o",
-                "CheckHostIP=no"
-            ]
+            &argv[..5],
+            ["ssh", "-o", "BatchMode=yes", "-o", "CheckHostIP=no"]
         );
+        // One alias only, and it is the old address's pin: ssh keeps the first it reads.
+        let aliases: Vec<&String> = argv
+            .iter()
+            .filter(|a| a.starts_with("HostKeyAlias="))
+            .collect();
+        assert_eq!(aliases, ["HostKeyAlias=[192.0.2.242]:2222"]);
+        // No pin, no proof: such a machine is never tried elsewhere.
+        let mut unpinned = m.clone();
+        unpinned.host_key = None;
+        assert_eq!(trial_argv("ssh", &unpinned, "192.0.2.76"), None);
         assert_eq!(argv[argv.len() - 2], "192.0.2.76");
         // The alias is kept when it is a name of its own.
         let mut named = mac("/p/kh");

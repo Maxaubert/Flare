@@ -1131,7 +1131,11 @@ fn the_ssh_command_is_argv_items_quoted_for_the_hosts_shell() {
             "-o",
             "BatchMode=yes",
             "-o",
-            "ConnectTimeout=5",
+            "ConnectTimeout=15",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
             "-T",
             "-l",
             "max",
@@ -1201,7 +1205,11 @@ fn a_paired_machines_ssh_uses_its_address_port_key_and_known_hosts_as_argv_items
             "-o",
             "BatchMode=yes",
             "-o",
-            "ConnectTimeout=5",
+            "ConnectTimeout=15",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
             "-o",
             "IdentitiesOnly=yes",
             "-i",
@@ -1227,7 +1235,17 @@ fn a_paired_machines_ssh_uses_its_address_port_key_and_known_hosts_as_argv_items
         ..Machine::default()
     };
     let argv = machine_opts(&typed).unwrap();
-    assert_eq!(argv, ["-o", "ConnectTimeout=5"]);
+    assert_eq!(
+        argv,
+        [
+            "-o",
+            "ConnectTimeout=15",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
+        ]
+    );
     assert_eq!(
         machine_dest(&typed),
         ["--".to_string(), "studio.local".to_string()]
@@ -1247,6 +1265,92 @@ fn a_paired_machines_ssh_uses_its_address_port_key_and_known_hosts_as_argv_items
     );
     assert_eq!(with(|m| m.known_hosts = Some("a\"b".into())), None);
     assert_eq!(with(|m| m.known_hosts = Some("a\nb".into())), None);
+}
+
+/// Rule 1249: a paired machine's key is checked under the name it was pinned with, so a `HostName` or `Port` the user's
+/// ssh config gives its address never reads as "Its identity changed". Only with both a pinned key and Flare's own
+/// known-hosts file: any other machine keeps the user's own known hosts and names.
+#[test]
+fn a_pinned_machines_key_is_checked_under_its_pin_whatever_the_ssh_config_says() {
+    let pinned = Machine {
+        id: "studio".into(),
+        name: "Studio".into(),
+        kind: Some(Os::Mac),
+        ssh: "192.0.2.10".into(),
+        flare: "flare".into(),
+        host: Some("192.0.2.10".into()),
+        known_hosts: Some("/p/flare_known_hosts".into()),
+        host_key: Some("AAAApinned".into()),
+        ..Machine::default()
+    };
+    let aliases = |m: &Machine| -> Vec<String> {
+        ssh_argv("ssh", m)
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.starts_with("HostKeyAlias="))
+            .collect()
+    };
+    assert_eq!(aliases(&pinned), ["HostKeyAlias=192.0.2.10"]);
+    let ported = Machine {
+        port: Some(2222),
+        ..pinned.clone()
+    };
+    assert_eq!(aliases(&ported), ["HostKeyAlias=[192.0.2.10]:2222"]);
+    // Nothing looser: still that file only, and strict.
+    let argv = ssh_argv("ssh", &ported).unwrap();
+    for want in [
+        "StrictHostKeyChecking=yes",
+        "UserKnownHostsFile=/p/flare_known_hosts",
+    ] {
+        assert!(argv.iter().any(|a| a == want), "{want}: {argv:?}");
+    }
+    let no_key = Machine {
+        host_key: None,
+        ..pinned.clone()
+    };
+    let no_file = Machine {
+        known_hosts: None,
+        ..pinned
+    };
+    assert!(aliases(&no_key).is_empty());
+    assert!(aliases(&no_file).is_empty());
+}
+
+/// Rule 1249: a machine added by its ssh config alias is reached the way the user's config says, at home and away: the
+/// link and the Preview tunnel name the alias and nothing that would win over its `HostName`, `Port` or `ProxyJump`.
+#[test]
+fn an_ssh_config_alias_keeps_its_own_route() {
+    let alias = Machine {
+        id: "studio".into(),
+        name: "studio".into(),
+        kind: Some(Os::Mac),
+        ssh: "studio".into(),
+        flare: "flare".into(),
+        ..Machine::default()
+    };
+    let link = ssh_argv("ssh", &alias).unwrap();
+    let tunnel = crate::remote_tunnel::tunnel_argv("ssh", &alias, 50123, 5173).unwrap();
+    // The link's last item is the remote command; the tunnel runs none.
+    assert_eq!(link[link.len() - 3..link.len() - 1], ["--", "studio"]);
+    assert_eq!(tunnel[tunnel.len() - 2..], ["--", "studio"]);
+    for argv in [&link, &tunnel] {
+        for a in argv {
+            assert!(
+                !["-p", "-F", "-J", "-l", "-i"].contains(&a.as_str()),
+                "{a}: {argv:?}"
+            );
+            for option in [
+                "HostName=",
+                "Port=",
+                "ProxyJump=",
+                "ProxyCommand=",
+                "HostKeyAlias=",
+                "UserKnownHostsFile=",
+            ] {
+                assert!(!a.starts_with(option), "{a}: {argv:?}");
+            }
+        }
+    }
 }
 
 /// Rule 1277: before ssh reads Flare's key, the key is made private again when others may read it (Windows' OpenSSH
