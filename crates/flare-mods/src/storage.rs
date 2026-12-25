@@ -9,7 +9,8 @@
 //! - A set is answered at once and written on a worker of its own: the first write right away, later ones at most
 //!   every [`WRITE_EVERY`] (2 a second, design 13), each the newest state (sets in between are coalesced). A write
 //!   goes to a `.tmp` file that is renamed over the old one, so the file is always a whole object (rule 36). A quit
-//!   or a session end writes what still waits at once ([`Storage::flush_all`], rule 1328).
+//!   or a session end writes what still waits at once ([`Storage::flush_all`], rule 1328). A write that failed still
+//!   waits: the next set and that flush write it again.
 //! - A file that is not a JSON object (damaged, or edited by hand) reads as empty and is replaced by the next write.
 //!   One the disk would not give (a lock, a device error) is neither: the call is refused and the next one reads again,
 //!   so a set never replaces saved data nobody has read.
@@ -309,11 +310,12 @@ impl Storage {
         s.error.clone()
     }
 
-    /// The plugin's store is let go from memory (the next call reads its file again).
+    /// The plugin's store is let go from memory (the next call reads its file again), unless it holds a change that is
+    /// not on the disk.
     pub fn forget(&self, id: &str) {
         let slot = self.slot(id);
         let mut s = lock(&slot.state);
-        if !s.writing {
+        if !s.writing && !s.dirty {
             *s = Slot::default();
         }
     }
@@ -391,9 +393,11 @@ impl Storage {
     }
 }
 
-/// Writes the store's newest state to `file` when it holds a change not on the disk yet; false when it holds none.
-/// The state is taken and written under the store's io lock. For its `writer`, finding nothing to write ends its
-/// turn (`writing` turns false under the same lock a set checks, so no change is left without a writer).
+/// Writes the store's newest state to `file` when it holds a change not on the disk yet; false when it holds none or
+/// the write failed. The state is taken and written under the store's io lock. For its `writer`, finding nothing to
+/// write ends its turn (`writing` turns false under the same lock a set checks, so no change is left without a writer).
+/// So does a failed write: the change stays `dirty`, for the writer the next set starts or the quit's flush, and no
+/// thread tries a full or blocked disk for ever.
 fn write_dirty(store: &Store, file: &Path, dir: &Path, writer: bool) -> bool {
     let _io = lock(&store.io);
     let data = {
@@ -411,10 +415,16 @@ fn write_dirty(store: &Store, file: &Path, dir: &Path, writer: bool) -> bool {
     let result = write_atomic(file, &data);
     let mut s = lock(&store.state);
     s.last_write = Some(Instant::now());
-    s.error = result.err().map(|e| {
+    if let Err(e) = result {
         log::warn!("a plugin's storage was not written: {e}");
-        e.to_string()
-    });
+        s.error = Some(e.to_string());
+        s.dirty = true;
+        if writer {
+            s.writing = false;
+        }
+        return false;
+    }
+    s.error = None;
     true
 }
 
@@ -630,5 +640,29 @@ mod tests {
         wait_idle(&s, "p");
         assert!(s.last_error("p").is_some());
         assert_eq!(s.get("p", Some("a")).unwrap(), json!(1));
+    }
+
+    #[test]
+    fn a_failed_write_is_written_by_the_flush_or_the_next_set_once_the_disk_allows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, "x").unwrap();
+        let s = Storage::new(&blocked).with_write_every(Duration::from_millis(20));
+        for id in ["p", "q"] {
+            s.set(id, Some("a"), json!(1)).unwrap();
+            wait_idle(&s, id);
+            // Letting it go would lose the change.
+            s.forget(id);
+            assert_eq!(s.get(id, Some("a")).unwrap(), json!(1));
+        }
+        std::fs::remove_file(&blocked).unwrap();
+        // The next set starts a writer again.
+        s.set("q", Some("b"), json!(2)).unwrap();
+        wait_idle(&s, "q");
+        assert_eq!(on_disk(&s, "q"), json!({"a": 1, "b": 2}));
+        // The quit writes what no set followed.
+        s.flush_all();
+        assert_eq!(on_disk(&s, "p"), json!({"a": 1}));
+        assert!(s.last_error("p").is_none());
     }
 }
