@@ -511,6 +511,12 @@ pub enum CtlOp {
         /// counts, so an ask that timed out opens no tab later and can be asked again.
         claim: Arc<AtomicBool>,
     },
+    /// `sessions.list` (issue #61, `flare sessions`): every shell tab with its folder, machine, agent, session and state.
+    /// `caller` is the tab the command ran in, when it showed that tab's secret: with an agent in it the list is that
+    /// tab only. `busy` until the saved tabs are back.
+    SessionsList {
+        caller: Option<String>,
+    },
     /// `install.staged` (rule 1326): the call's worker read the stage (`sig`, `Manifest::signature`) and checked who
     /// signed it; the window arms its flow for that stage (or with `check` only says where it stands). Answered at once
     /// with `{state, why?}`; the install itself waits for every agent to be idle.
@@ -621,6 +627,7 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::RemoteFind { .. } => "CtlOp::RemoteFind",
             CtlOp::OpenRemote { .. } => "CtlOp::OpenRemote",
             CtlOp::OpenClaude { .. } => "CtlOp::OpenClaude",
+            CtlOp::SessionsList { .. } => "CtlOp::SessionsList",
             CtlOp::InstallStaged { .. } => "CtlOp::InstallStaged",
             CtlOp::UsageReport { .. } => "CtlOp::UsageReport",
             CtlOp::AccountLogin { .. } => "CtlOp::AccountLogin",
@@ -728,6 +735,9 @@ pub struct AppDispatcher {
     machines: Option<Arc<dyn crate::machines::MachinesPort>>,
     /// The shell a new Claude tab opens in (rule 1827). Without it `open.claude` is neither listed nor answered.
     first_shell: Option<FirstShell>,
+    /// This run's session list key (issue #61, `session_list`): the one token that is the lister grant. Without it no
+    /// token is, and `sessions.list` is not listed.
+    list_key: Option<String>,
     /// Device panel PR 5: the agent's `device.*` tools work in this run (kept by the window: the panel is offered with
     /// an Xcode, and the window shows). False lists none and answers each `unavailable`.
     device: Arc<AtomicBool>,
@@ -782,6 +792,7 @@ impl AppDispatcher {
             remote: None,
             machines: None,
             first_shell: None,
+            list_key: None,
             device: Arc::new(AtomicBool::new(false)),
             staged: None,
             staged_mac: cfg!(target_os = "macos"),
@@ -877,6 +888,27 @@ impl AppDispatcher {
     pub fn with_first_shell(mut self, pick: FirstShell) -> Self {
         self.first_shell = Some(pick);
         self
+    }
+
+    /// Lists the sessions for the person's own tools (issue #61): `key` is the lister grant.
+    pub fn with_list_key(mut self, key: String) -> Self {
+        self.list_key = Some(key);
+        self
+    }
+
+    /// `sessions.list` (issue #61): `flare sessions`, for the list key only. The ui grant passes the channel's own
+    /// check, so every other grant is refused here again.
+    fn sessions_list(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        if ctx.grant != Grant::Lister {
+            return Err(CtlError::new(
+                code::FORBIDDEN,
+                "sessions.list is for the flare sessions command only",
+            ));
+        }
+        only_fields(params, &[], "sessions.list")?;
+        self.ask(CtlOp::SessionsList {
+            caller: ctx.tab.clone(),
+        })
     }
 
     /// `open.claude` (rule 1827): `flare open <folder> --claude`. Everything the command checked is checked again here,
@@ -1099,11 +1131,12 @@ impl AppDispatcher {
                     "Flare's own interface draws its own marks",
                 ));
             }
-            // The grant check keeps a remote link and the bridge out of the decor methods already (rules 276, 284).
-            Grant::Remote | Grant::Bridge => {
+            // The grant check keeps a remote link, the bridge (rules 276, 284) and `flare sessions` out of the decor
+            // methods already.
+            Grant::Remote | Grant::Bridge | Grant::Lister => {
                 return Err(CtlError::new(
                     code::FORBIDDEN,
-                    "a remote link draws no marks",
+                    "a remote link and the session list draw no marks",
                 ));
             }
         };
@@ -3607,6 +3640,14 @@ impl Dispatcher for AppDispatcher {
         if self.remote.as_ref().is_some_and(|r| r.is_bridge_key(token)) {
             return Some(Grant::Bridge);
         }
+        // The session list's key (issue #61): the person's own `flare sessions`.
+        if self
+            .list_key
+            .as_deref()
+            .is_some_and(|k| !token.is_empty() && crate::remote_host::same_secret(k, token))
+        {
+            return Some(Grant::Lister);
+        }
         self.mods.as_ref()?.grant_of_token(token)
     }
 
@@ -3695,6 +3736,9 @@ impl Dispatcher for AppDispatcher {
         }
         if self.first_shell.is_some() {
             all.push(Method::OpenClaudeHere);
+        }
+        if self.list_key.is_some() {
+            all.push(Method::SessionsList);
         }
         // Installing the staged build (rule 1326) only in an installed copy.
         if self.staged.is_some() {
@@ -4101,6 +4145,7 @@ impl AppDispatcher {
             | Method::RemoteCompact => self.remote_call(ctx, method, &params),
             Method::OpenRemoteSession => self.open_remote(ctx, &params),
             Method::OpenClaudeHere => self.open_claude(ctx, &params),
+            Method::SessionsList => self.sessions_list(ctx, &params),
             Method::InstallStaged => self.install_staged(&params),
             Method::DeviceList
             | Method::DeviceBoot
@@ -4185,6 +4230,7 @@ impl CtlServer {
         remote: Option<Arc<crate::remote_host::RemoteHost>>,
         machines: Arc<dyn crate::machines::MachinesPort>,
         first_shell: FirstShell,
+        list_key: Option<String>,
     ) -> std::io::Result<Self> {
         let stopping = Arc::new(AtomicBool::new(false));
         let mut d = AppDispatcher::new(post, tab_of, real_resolve(), home, Arc::clone(&stopping))
@@ -4197,6 +4243,9 @@ impl CtlServer {
         }
         if let Some(r) = remote {
             d = d.with_remote(r);
+        }
+        if let Some(key) = list_key {
+            d = d.with_list_key(key);
         }
         // An installed copy (rule 1326): the agent may install the staged build.
         if let Some((layout, _)) = crate::appctl::staged_glue::started() {
@@ -7565,6 +7614,68 @@ mod tests {
             )),
             code::UNAVAILABLE
         );
+    }
+
+    /// Issue #61: this run's list key, and only it, is the lister grant, and only that grant lists the sessions. The
+    /// window hears which tab the command ran in from the tab's secret alone.
+    #[test]
+    fn the_list_key_is_the_lister_grant_and_nothing_else_lists() {
+        const LIST_KEY: &str = "list-key-of-this-run";
+        let r = rig(
+            |op| match op {
+                CtlOp::SessionsList { caller } => Ok(json!({"caller": caller})),
+                _ => Ok(json!({})),
+            },
+            false,
+            &[],
+        );
+        let host = crate::remote_host::RemoteHost::with_key(BRIDGE_KEY.into());
+        let (d, ops) = (r.d.with_remote(host).with_list_key(LIST_KEY.into()), r.ops);
+        assert_eq!(d.resolve_token(LIST_KEY), Some(Grant::Lister));
+        assert_eq!(d.resolve_token("list-key-of-other-run"), None);
+        assert_eq!(d.resolve_token("list-key-of-that-run"), None);
+        assert_eq!(d.resolve_token(""), None);
+        assert_eq!(d.resolve_token(BRIDGE_KEY), Some(Grant::Bridge));
+        assert!(d.capabilities().contains(&Method::SessionsList));
+
+        for grant in [
+            Grant::Agent { eval: false },
+            Grant::Agent { eval: true },
+            plugin(None, &Permission::ALL).grant,
+            Grant::Remote,
+            Grant::Bridge,
+            Grant::Ui,
+        ] {
+            for tab in [None, Some("tab-1")] {
+                let c = ctx(tab, grant.clone());
+                assert_eq!(
+                    code_of(d.call(&c, Method::SessionsList, json!({}))),
+                    code::FORBIDDEN,
+                    "{grant:?}"
+                );
+            }
+        }
+        let outside = ctx(None, Grant::Lister);
+        assert_eq!(
+            code_of(d.call(&outside, Method::SessionsList, json!({"tab": "tab-2"}))),
+            code::BAD_PARAMS
+        );
+        assert!(ops.lock().unwrap().is_empty(), "the window heard nothing");
+
+        let list = |c: &CallContext| d.call(c, Method::SessionsList, json!({})).unwrap();
+        assert_eq!(list(&outside), json!({"caller": null}));
+        assert_eq!(
+            list(&ctx(Some("tab-1"), Grant::Lister)),
+            json!({"caller": "tab-1"})
+        );
+        assert_eq!(
+            ops.lock().unwrap().as_slice(),
+            ["CtlOp::SessionsList", "CtlOp::SessionsList"]
+        );
+
+        let bare = rig(ok_all, false, &[]);
+        assert_eq!(bare.d.resolve_token(LIST_KEY), None);
+        assert!(!bare.d.capabilities().contains(&Method::SessionsList));
     }
 
     /// Rule 1827: `open.claude` (`flare open <folder> --claude`) checks its values again, opens only a folder that is

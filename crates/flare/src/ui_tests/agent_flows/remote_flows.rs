@@ -572,6 +572,110 @@ fn the_wide_list_carries_the_pending_question_only_for_a_caller_that_may_read_it
     );
 }
 
+/// The saved tabs (none) are back: `sessions.list` answers from here on.
+fn restored(f: &Fx) {
+    AppCtl::start_restore(&f.ctl);
+    f.pump_until("the restore", |f| f.ctl.borrow().model().restore_done());
+}
+
+/// The row of `sessions.list` for the tab in `folder`, null when there is none.
+fn listed(f: &Fx, folder: &str) -> Value {
+    let v = ask(f, CtlOp::SessionsList { caller: None }).expect("the session list");
+    v["tabs"]
+        .as_array()
+        .expect("tabs")
+        .iter()
+        .find(|t| t["folder"] == folder)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// Issue #61: the session list says that a tab asks, never what: no question, panel, tab id or tab secret is in it.
+#[test]
+fn the_session_list_holds_no_question_no_panel_and_no_secret() {
+    let f = Fx::new();
+    restored(&f);
+    let id = f.tabs(&["C:\\work"])[0].clone();
+    claude(&f, "C:\\work");
+    f.say("C:\\work", Q);
+    f.say("C:\\work", &paint_owned(&screens("run2-01-question-1")));
+    until(&f, "the question's words", |f| {
+        f.ctl.borrow().hub().question_text(&id).as_deref() == Some("Pick a colour?")
+    });
+    let row = listed(&f, "C:\\work");
+    assert_eq!(row["state"], "question");
+    let mut fields: Vec<&str> = row
+        .as_object()
+        .expect("a row")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(
+        fields,
+        [
+            "agent",
+            "changed_at",
+            "folder",
+            "machine",
+            "name",
+            "session",
+            "state"
+        ]
+    );
+    let all = ask(&f, CtlOp::SessionsList { caller: None })
+        .expect("the session list")
+        .to_string();
+    let secret = env_of(&f.shell("C:\\work"), "FLARE_TAB_TOKEN").expect("the tab's secret");
+    for private in ["Pick a colour?", id.as_str(), secret.as_str()] {
+        assert!(!all.contains(private), "{private} is in {all}");
+    }
+}
+
+/// Issue #61: a remote tab is listed with its machine and what its host says; a hidden session is another computer's
+/// tab, so it is not listed, and the command run inside it is refused.
+#[test]
+fn the_session_list_names_a_remote_tab_s_machine_and_leaves_hidden_sessions_out() {
+    use flare_term::remote_pty::HostStatus;
+    let f = Fx::new();
+    restored(&f);
+    f.tabs(&["C:\\work"]);
+    serving(&f);
+    let viewer = f.ctl.borrow_mut().open_remote("mac", "/srv/p", None, false);
+    f.pump_until("the remote tab", |f| f.remote.made().len() == 1);
+    let live = f
+        .ctl
+        .borrow()
+        .model()
+        .remote_live(&viewer)
+        .expect("remote")
+        .clone();
+    live.set_status(HostStatus {
+        state: "working".into(),
+        agent: Some("claude".into()),
+        session: Some(SESSION_A.into()),
+        ..HostStatus::default()
+    });
+    f.ctl.borrow_mut().host_wake();
+    let row = listed(&f, "/srv/p");
+    assert_eq!(row["machine"], "mac");
+    assert_eq!(row["agent"], "claude");
+    assert_eq!(row["session"], SESSION_A);
+    assert_eq!(row["state"], "working");
+    assert_eq!(listed(&f, "C:\\work")["machine"], Value::Null);
+
+    let id = hidden(&f, "C:\\there");
+    claude_in(&f, &id, "C:\\there");
+    assert_eq!(listed(&f, "C:\\there"), Value::Null);
+    let e = ask(&f, CtlOp::SessionsList { caller: Some(id) }).expect_err("a hidden session");
+    assert_eq!(e.code, flare_ctl::code::UNAVAILABLE);
+    assert!(
+        e.message.contains("shows on Mac Mini") && e.message.contains("cannot list"),
+        "{}",
+        e.message
+    );
+}
+
 /// Rules 1302 and 280: a hidden session is born remote-sized; the opener's resize sizes it and is saved; its last
 /// follower going leaves the size as it is (never this window's), and the session runs on.
 #[test]

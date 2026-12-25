@@ -247,6 +247,7 @@ fn prewarm_plan(
         || args.open_claude.is_some()
         || args.open_help
         || args.install_staged.is_some()
+        || args.sessions.is_some()
         || args.live_tabs.is_some());
     if args.renderer != RendererChoice::Gpu || !opens_window {
         return None;
@@ -653,6 +654,8 @@ mod tests {
             &["--install-staged"][..],
             &["--install-staged", "--check"],
             &["open", "--on", "pc", "proj"],
+            &["sessions"],
+            &["sessions", "--json"],
         ] {
             assert!(
                 crate::config::parse_args(&argv(args), None).is_ok(),

@@ -121,8 +121,18 @@ pub struct Args {
     /// `flare --install-staged [--check]` (rule 1326): ask the running Flare to install its staged build once every
     /// agent is idle (or with `--check` only say where the stage stands), print the answer and exit. `Some(check)`.
     pub install_staged: Option<bool>,
+    /// `flare sessions [--json]` (issue #61): print the running Flare's tabs and exit.
+    pub sessions: Option<SessionsCmd>,
     /// Bare arguments (folders or files), in order.
     pub positional: Vec<String>,
+}
+
+/// What `flare sessions` prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionsCmd {
+    Table,
+    Json,
+    Help,
 }
 
 /// What `flare open --on` asks for: the machine's id in `machines.json`, a folder on it, a session to resume there.
@@ -188,9 +198,11 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
         open_claude: None,
         open_help: false,
         install_staged: None,
+        sessions: None,
         positional: Vec::new(),
     };
     let mut install_check = false;
+    let mut sessions_json = false;
     // `--on` and `--resume` take values: read here, so a value never reaches the positional list or the hand-off's
     // path parsing (rule 300).
     let mut on: Option<String> = None;
@@ -246,8 +258,16 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
             "--claude" => claude.on = true,
             "--message" => claude.message = Some(value(args, &mut i, flag)?.to_string()),
             "--no-remote-control" => claude.no_remote_control = true,
-            // Only `flare open --help`: any other `--help` is an unknown argument, as ever.
-            "--help" if out.positional.first().is_some_and(|w| w == "open") => help = true,
+            "--json" => sessions_json = true,
+            // Only `flare open --help` and `flare sessions --help`: any other `--help` is an unknown argument, as ever.
+            "--help"
+                if out
+                    .positional
+                    .first()
+                    .is_some_and(|w| w == "open" || w == "sessions") =>
+            {
+                help = true;
+            }
             "--preview-update" => out.preview_update = true,
             "--scene" => out.scene = Some(value(args, &mut i, flag)?.to_string()),
             "--live-tabs" => {
@@ -350,7 +370,11 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
         return Err("--start-hidden is a launch of the app; it takes no other mode".to_string());
     }
     if help {
-        out.open_help = true;
+        if out.positional.first().is_some_and(|w| w == "sessions") {
+            out.sessions = Some(SessionsCmd::Help);
+        } else {
+            out.open_help = true;
+        }
         out.positional.clear();
         return Ok(out);
     }
@@ -368,6 +392,12 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
     out.open_on = open_on(on, resume, &mut out.positional)?;
     if out.open_on.is_some() && (other_mode || out.start_hidden) {
         return Err("flare open --on takes no other mode; only --user-data-dir".to_string());
+    }
+    out.sessions = sessions(sessions_json, &mut out.positional)?;
+    if out.sessions.is_some()
+        && (other_mode || out.start_hidden || out.serve_remote || out.install_staged.is_some())
+    {
+        return Err("flare sessions takes no other mode; only --user-data-dir".to_string());
     }
     if install_check && out.install_staged.is_none() {
         return Err("--check goes with --install-staged".to_string());
@@ -438,6 +468,24 @@ fn open_claude(
         folder,
         message: flags.message,
         remote_control: !flags.no_remote_control,
+    }))
+}
+
+/// `flare sessions [--json]`: only as the one bare word, which is taken out of `positional` so no launch opens it. A
+/// folder of that name opens as `./sessions`, and with another word beside it `sessions` is a folder like any other.
+fn sessions(json: bool, positional: &mut Vec<String>) -> Result<Option<SessionsCmd>, String> {
+    if !matches!(positional.as_slice(), [word] if word == "sessions") {
+        return if json {
+            Err("use: flare sessions [--json]".to_string())
+        } else {
+            Ok(None)
+        };
+    }
+    positional.clear();
+    Ok(Some(if json {
+        SessionsCmd::Json
+    } else {
+        SessionsCmd::Table
     }))
 }
 
@@ -659,6 +707,62 @@ mod tests {
         ] {
             assert!(parse_args(&a(bad), None).is_err(), "{bad:?}");
         }
+    }
+
+    /// Issue #61: the one bare word `sessions` is the command; every other spelling is a folder, as before.
+    #[test]
+    fn sessions_is_a_command_only_as_the_one_bare_word() {
+        let commands: [(&[&str], SessionsCmd); 6] = [
+            (&["sessions"], SessionsCmd::Table),
+            (&["sessions", "--json"], SessionsCmd::Json),
+            (&["--json", "sessions"], SessionsCmd::Json),
+            (&["sessions", "--help"], SessionsCmd::Help),
+            (&["--e2e", "sessions"], SessionsCmd::Table),
+            (&["sessions", "--user-data-dir=/tmp/p"], SessionsCmd::Table),
+        ];
+        for (line, want) in commands {
+            let args = parse_args(&a(line), None).unwrap();
+            assert_eq!(args.sessions, Some(want), "{line:?}");
+            assert!(args.positional.is_empty() && !args.open_help, "{line:?}");
+        }
+        for folders in [
+            &["./sessions"][..],
+            &[".\\sessions"],
+            &["sessions", "other"],
+            &["open", "sessions"],
+            &[],
+        ] {
+            let args = parse_args(&a(folders), None).unwrap();
+            assert_eq!(args.sessions, None, "{folders:?}");
+            assert_eq!(args.positional, folders, "{folders:?}");
+        }
+        let help = parse_args(&a(&["open", "--help"]), None).unwrap();
+        assert!(help.open_help && help.sessions.is_none());
+    }
+
+    #[test]
+    fn sessions_refuses_other_modes_and_a_stray_json() {
+        for bad in [
+            &["--json"][..],
+            &["proj", "--json"],
+            &["./sessions", "--json"],
+            &["sessions", "other", "--json"],
+            &["open", "proj", "--claude", "--json"],
+            &["--on", "mac", "open", "/p", "--json"],
+            &["--install-staged", "--json"],
+            &["sessions", "--start-hidden"],
+            &["sessions", "--serve-remote"],
+            &["sessions", "--install-staged"],
+            &["sessions", "--check"],
+            &["sessions", "--scene", "strip"],
+            &["sessions", "--instance-probe"],
+            &["sessions", "--claude"],
+            &["sessions", "--on", "mac"],
+        ] {
+            assert!(parse_args(&a(bad), None).is_err(), "{bad:?}");
+        }
+        let e = parse_args(&a(&["proj", "--json"]), None).unwrap_err();
+        assert_eq!(e, "use: flare sessions [--json]");
     }
 
     #[test]

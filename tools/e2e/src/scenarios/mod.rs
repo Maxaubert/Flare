@@ -79,6 +79,7 @@ pub mod panel;
 pub mod panel_split;
 pub mod quit_stress;
 pub mod remote;
+pub mod sessions_list;
 pub mod settings_a;
 pub mod settings_b;
 pub mod settings_c;
@@ -683,6 +684,12 @@ pub const ALL: &[Scenario] = &[
         group: "ctl",
         run: open_claude::open_claude,
         limit_secs: 240,
+    },
+    Scenario {
+        name: "sessionsList",
+        group: "ctl",
+        run: sessions_list::sessions_list,
+        limit_secs: 120,
     },
     Scenario {
         name: "remoteFiles",

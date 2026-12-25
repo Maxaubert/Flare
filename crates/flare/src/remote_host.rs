@@ -30,7 +30,12 @@ pub fn bridge_key_path(profile: &Path) -> PathBuf {
 /// Writes the bridge key into the profile: whole or not at all (a temporary file renamed over it, rule 36), readable by
 /// this user only (macOS mode 0600; on Windows the profile folder's own ACL, which is the user's). Startup only.
 pub fn write_bridge_key(profile: &Path, key: &str) -> std::io::Result<()> {
-    let path = bridge_key_path(profile);
+    write_key_file(&bridge_key_path(profile), key)
+}
+
+/// Writes a key of this run to `path` (a `.key` file of the profile), as [`write_bridge_key`] says. The session list's
+/// key (`session_list`) is written so too.
+pub(crate) fn write_key_file(path: &Path, key: &str) -> std::io::Result<()> {
     let tmp = path.with_extension("key.tmp");
     {
         let mut o = std::fs::OpenOptions::new(); // sync-ok: startup, before any window
@@ -44,18 +49,23 @@ pub fn write_bridge_key(profile: &Path, key: &str) -> std::io::Result<()> {
         std::io::Write::write_all(&mut f, key.as_bytes())?;
         f.sync_all()?;
     }
-    std::fs::rename(&tmp, &path) // sync-ok: startup, before any window
+    std::fs::rename(&tmp, path) // sync-ok: startup, before any window
 }
 
 /// Reads the profile's bridge key (the serve process, before it connects). None when no Flare wrote one.
 pub fn read_bridge_key(profile: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(bridge_key_path(profile)).ok()?; // sync-ok: the headless serve process
+    read_key_file(&bridge_key_path(profile))
+}
+
+/// Reads a key [`write_key_file`] wrote. None when there is none.
+pub(crate) fn read_key_file(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?; // sync-ok: a headless process (serve, a command), never the window
     let key = text.trim();
     (!key.is_empty() && key.len() <= 256).then(|| key.to_string())
 }
 
 /// Compares two secrets in a time that does not say how much of them matched.
-fn same_secret(a: &str, b: &str) -> bool {
+pub(crate) fn same_secret(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;

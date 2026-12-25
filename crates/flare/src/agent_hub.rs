@@ -57,6 +57,8 @@ pub type EnvOf = dyn Fn(&str) -> Option<String> + Send + Sync;
 pub struct HubDeps {
     /// Milliseconds, monotonic.
     pub now: Rc<dyn Fn() -> u64>,
+    /// Milliseconds since the Unix epoch (production: [`epoch_ms`]): when a tab's listed state changed.
+    pub wall: Rc<dyn Fn() -> u64>,
     /// `TabHost::handle`.
     pub handle: Rc<HandleOf>,
     /// `SessionManager::tab_token`: the tab's `FLARE_TAB_ID`.
@@ -335,6 +337,9 @@ pub struct AgentHub {
     /// Each tab's count of turn edges its hooks said (UserPromptSubmit, Stop, StopFailure): the panels' glow resets on
     /// each one (Max, 2026-12-09), even when the stop and the next prompt land in one batch.
     turn_counts: HashMap<String, u64>,
+    /// Each tab's state word for the session list ([`AgentHub::list_word`]) and the wall time it last changed (issue
+    /// #61). From the moment the hub first hears of the tab; gone with it.
+    states: HashMap<String, (&'static str, u64)>,
     diag: AgentDiag,
     poll: Option<Box<dyn PollCtl>>,
     tx: Sender<PollMsg>,
@@ -377,6 +382,7 @@ impl AgentHub {
             question_count: 0,
             hook_questions: HashMap::new(),
             turn_counts: HashMap::new(),
+            states: HashMap::new(),
             diag,
             poll: None,
             tx,
@@ -496,6 +502,15 @@ impl AgentHub {
     }
 
     fn ind_handle(&mut self, now: u64, ev: Event) {
+        let tab = match &ev {
+            Event::Title { tab, .. }
+            | Event::Signal { tab, .. }
+            | Event::Status { tab, .. }
+            | Event::Output { tab }
+            | Event::Key { tab, .. }
+            | Event::Poll { tab, .. }
+            | Event::Prompt { tab } => tab.clone(),
+        };
         let screen = HandleScreen {
             handle: &*self.deps.handle,
             blind: &self.remote,
@@ -505,6 +520,34 @@ impl AgentHub {
         self.run_effects(effects);
         // The question state may begin or end at any event of a batch: kept in step here, not only at `settle`.
         self.sync_questions(now);
+        // So may the listed state: a turn that ends and a new one in one batch is a new time.
+        self.stamp_state(&tab);
+    }
+
+    /// The tab's state in the session list (issue #61): the mark's word in [`tab_state`]'s order with `done` given as
+    /// `finished`, `idle` for an agent with no mark, `none` with no agent.
+    fn list_word(&self, tab: &str) -> &'static str {
+        match tab_state(&self.ind, tab) {
+            Some("done") => "finished",
+            Some(word) => word,
+            None if self.agent_here(tab) => "idle",
+            None => "none",
+        }
+    }
+
+    /// Keeps the tab's listed state: another word takes the wall time of now, the same word keeps its time.
+    fn stamp_state(&mut self, tab: &str) {
+        let word = self.list_word(tab);
+        if self.states.get(tab).is_none_or(|(held, _)| *held != word) {
+            let at = (self.deps.wall)();
+            self.states.insert(tab.to_string(), (word, at));
+        }
+    }
+
+    /// The tab's state word (`question`, `failed`, `working`, `finished`, `idle` or `none`) and when it last changed, in
+    /// milliseconds since the Unix epoch. None for a tab the hub does not know.
+    pub fn listed_state(&self, tab: &str) -> Option<(&'static str, u64)> {
+        self.states.get(tab).copied()
     }
 
     /// Keeps the pending questions' records in step with the question marks: a question that began now gets its start
@@ -876,6 +919,10 @@ impl AgentHub {
             let ind = &self.ind;
             self.diag
                 .log_marks(&sets, &|id| ind.agent_kind(id).map(kind_word), now);
+            // A look, a deadline and a host's status move marks with no event of the tab.
+            for tab in self.order.clone() {
+                self.stamp_state(&tab);
+            }
             self.changed = true;
         }
     }
@@ -1292,6 +1339,7 @@ impl AgentHub {
         self.question_recs.remove(tab);
         self.hook_questions.remove(tab);
         self.turn_counts.remove(tab);
+        self.states.remove(tab);
         self.ind.forget(tab);
         self.arms.remove(tab);
         if let Some(mut w) = self.watches.remove(tab) {
@@ -1318,6 +1366,7 @@ impl AgentHub {
     fn note_tab(&mut self, tab: &str) {
         if self.tabs.insert(tab.to_string()) {
             self.order.push(tab.to_string());
+            self.stamp_state(tab);
         }
     }
 
@@ -1803,8 +1852,8 @@ fn event_tab(ev: &HostEvent) -> Option<&str> {
     }
 }
 
-/// Milliseconds since the Unix epoch: the stamp a diag record carries.
-fn epoch_ms() -> u64 {
+/// Milliseconds since the Unix epoch: the stamp a diag record carries, and the hub's wall clock.
+pub(crate) fn epoch_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -1907,6 +1956,8 @@ mod tests {
     use std::sync::Mutex;
 
     const CLAUDE_TITLE: &str = "✳ Claude Code";
+    /// The rig's wall clock at the start (ms since the Unix epoch).
+    const WALL: u64 = 1_766_000_000_000;
 
     #[derive(Default)]
     struct Rec {
@@ -1934,6 +1985,7 @@ mod tests {
         sp: Arc<FakeSpawner>,
         hub: AgentHub,
         clock: Rc<Cell<u64>>,
+        wall: Rc<Cell<u64>>,
         sink: Arc<MemorySink>,
         posts: Arc<Mutex<Vec<(String, ShownQuestion)>>>,
         off: Rc<RefCell<Vec<String>>>,
@@ -1998,6 +2050,7 @@ mod tests {
             let mgr = host.manager();
             let host = Rc::new(RefCell::new(host));
             let clock = Rc::new(Cell::new(1_000_000u64));
+            let wall = Rc::new(Cell::new(WALL));
             let sink = Arc::new(MemorySink::default());
             let posts: Arc<Mutex<Vec<(String, ShownQuestion)>>> = Arc::new(Mutex::new(Vec::new()));
             let off = Rc::new(RefCell::new(Vec::new()));
@@ -2011,8 +2064,10 @@ mod tests {
             let posts2 = Arc::clone(&posts);
             let off2 = Rc::clone(&off);
             let clock2 = Rc::clone(&clock);
+            let wall2 = Rc::clone(&wall);
             let deps = HubDeps {
                 now: Rc::new(move || clock2.get()),
+                wall: Rc::new(move || wall2.get()),
                 handle: Rc::new(move |id| {
                     c2.set(c2.get() + 1);
                     h2.borrow().handle(id)
@@ -2037,6 +2092,7 @@ mod tests {
                 sp,
                 hub,
                 clock,
+                wall,
                 sink,
                 posts,
                 off,
@@ -3641,6 +3697,110 @@ mod tests {
             &serde_json::json!({"kind": "permission", "tool": "Bash", "detail": cmd}),
         )
         .expect("report")
+    }
+
+    /// Issue #61: a tab's listed state takes the wall time of its change, and the same word again keeps it.
+    #[test]
+    fn the_listed_state_keeps_the_time_it_last_changed() {
+        let mut r = Rig::new();
+        r.open("front", None);
+        r.open("a", None);
+        r.hub.set_looking(Some("front"), true);
+        assert_eq!(r.hub.listed_state("a"), Some(("none", WALL)));
+        r.wall.set(WALL + 1);
+        r.ev(signal("a", "working"));
+        assert_eq!(r.hub.listed_state("a"), Some(("working", WALL + 1)));
+        r.wall.set(WALL + 2);
+        r.ev(signal("a", "working"));
+        assert_eq!(r.hub.listed_state("a"), Some(("working", WALL + 1)));
+        r.wall.set(WALL + 3);
+        r.ev(signal("a", "question"));
+        assert_eq!(r.hub.listed_state("a"), Some(("question", WALL + 3)));
+        r.wall.set(WALL + 4);
+        r.ev(signal("a", "done"));
+        assert_eq!(r.hub.listed_state("a"), Some(("finished", WALL + 4)));
+        // Looked at: the mark goes, and that is a change too.
+        r.wall.set(WALL + 5);
+        r.hub.set_looking(Some("a"), true);
+        assert_eq!(r.hub.listed_state("a"), Some(("idle", WALL + 5)));
+        r.wall.set(WALL + 6);
+        r.hub.set_looking(Some("front"), true);
+        assert_eq!(r.hub.listed_state("a"), Some(("idle", WALL + 5)));
+        assert_eq!(r.hub.listed_state("front"), Some(("none", WALL)));
+    }
+
+    #[test]
+    fn a_failed_turn_and_a_plain_shell_have_their_own_words() {
+        let mut r = Rig::new();
+        r.open("front", None);
+        r.open("a", None);
+        r.hub.set_looking(Some("front"), true);
+        r.wall.set(WALL + 1);
+        r.print("front", b"just a shell\r\n");
+        assert_eq!(r.hub.listed_state("front"), Some(("none", WALL)));
+        r.hub
+            .queue_poll_answer("a", true, Some(DetectedAgent::Codex));
+        r.hub.drain_poll();
+        assert_eq!(r.hub.listed_state("a"), Some(("idle", WALL + 1)));
+        r.wall.set(WALL + 2);
+        r.hub.queue_poll_answer("a", false, None);
+        r.hub.drain_poll();
+        assert_eq!(r.hub.listed_state("a"), Some(("none", WALL + 2)));
+        r.wall.set(WALL + 3);
+        r.ev(signal("a", "working"));
+        r.wall.set(WALL + 4);
+        r.ev(signal("a", "failed"));
+        assert_eq!(r.hub.listed_state("a"), Some(("failed", WALL + 4)));
+    }
+
+    /// The word is the same before and after the batch, but it is another turn.
+    #[test]
+    fn a_new_turn_inside_one_batch_takes_a_new_time() {
+        let mut r = Rig::new();
+        r.open("front", None);
+        r.open("a", None);
+        r.hub.set_looking(Some("front"), true);
+        r.wall.set(WALL + 1);
+        r.ev(signal("a", "working"));
+        r.wall.set(WALL + 2);
+        r.hub
+            .on_host_events(&[signal("a", "done"), signal("a", "working")]);
+        assert_eq!(r.hub.listed_state("a"), Some(("working", WALL + 2)));
+    }
+
+    #[test]
+    fn a_remote_tab_s_listed_state_is_its_host_s() {
+        let mut r = Rig::new();
+        r.open("b", None);
+        r.open_remote("r");
+        r.hub.set_looking(Some("b"), true);
+        assert_eq!(r.hub.listed_state("r"), Some(("none", WALL)));
+        r.wall.set(WALL + 1);
+        r.hub.on_remote_status("r", &host_status("working", None));
+        assert_eq!(r.hub.listed_state("r"), Some(("working", WALL + 1)));
+        r.wall.set(WALL + 2);
+        let asks = host_status("question", Some("Overwrite main.rs?"));
+        r.hub.on_remote_status("r", &asks);
+        assert_eq!(r.hub.listed_state("r"), Some(("question", WALL + 2)));
+        r.wall.set(WALL + 3);
+        r.hub.on_remote_status("r", &asks);
+        assert_eq!(r.hub.listed_state("r"), Some(("question", WALL + 2)));
+    }
+
+    #[test]
+    fn a_closed_tab_has_no_listed_state() {
+        let mut r = Rig::new();
+        r.open("front", None);
+        r.open("a", None);
+        r.hub.set_looking(Some("front"), true);
+        r.ev(signal("a", "working"));
+        r.hub.on_closed("a");
+        assert_eq!(r.hub.listed_state("a"), None);
+        assert_eq!(r.hub.listed_state("front"), Some(("none", WALL)));
+        // The same id again is a new tab with a new time.
+        r.wall.set(WALL + 1);
+        r.hub.on_spawned("a", "C:\\proj", None);
+        assert_eq!(r.hub.listed_state("a"), Some(("none", WALL + 1)));
     }
 
     /// A Claude tab beside a front tab, so its marks show.

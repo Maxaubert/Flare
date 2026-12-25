@@ -225,7 +225,7 @@ release build went from about 9 minutes from scratch to about 5. Batch several f
 
 ### Which scenarios run on a Mac
 
-73 of the table's scenarios run on the macOS runner: spawn, hookSmoke, cwdLabel, indicator, attention, agentHooks,
+74 of the table's scenarios run on the macOS runner: spawn, hookSmoke, cwdLabel, indicator, attention, agentHooks,
 agentDiag, theme, newTabFolder, caretHold, mouseReport, clickCaret, selectionEdit, findKey, scrollbar, paste,
 tabDragFirst, tabWidth, tabLooks, tabSwitch, indicatorStyles, verticalTabs, tooltips, manyTabs,
 backgroundWork, agentKeys, cogToggle, titleBar, settingsPage, restore, handoff, quitManyShells, lastTab,
@@ -233,7 +233,7 @@ powerlineGlyphs, markerLinks, linkPaintStall, termReplies, termClipboard, bell, 
 reviewKeys, dropAndMenu, attachFiles, helpPanel, options, diagLog, settingsLook, settingsSearch, settingsKeys,
 reviewSettings, colourPicker, pickedGround, opacityAlpha, edges, accent,
 exitClosesTab, promptLayout, settingsLive, verticalStart, panelImage, panelSplitter, devicePanel, devicePanelAndroid, deviceAgent, mcpDevice, deviceAgentAndroid, mcpDeviceAndroid,
-ctlChannel,
+ctlChannel, sessionsList,
 mcpRoundTrip, convoPanels, questionToast.
 
 Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
@@ -438,6 +438,13 @@ full of shell characters (`--e2e` passed on, so the Flare it starts is parked: `
 the new one in front, the exact arguments and that no variable is left; runs the command again with a tab's own variables
 (it opens behind); waits for both sessions in `tabs.json`, restarts, and checks that both resume and no message is sent
 again. `FLARE_E2E_SESSIONS=1` with a `CLAUDE_CONFIG_DIR` in the world lets the restore read the stand-in's transcripts.
+
+`sessionsList` (`tools/e2e/src/scenarios/sessions_list.rs`, issue #61, Windows and macOS) runs `flare sessions` with no
+Flare running (exit 3, one line on stderr, none started), then with two saved tabs open: `--json` gives one line with both
+tabs in the strip's order, the plain form a header and two rows, and the front tab's own variables still give both, since
+no agent is in it. Over the channel `sessions.list` is `forbidden` to a caller with no secret and to one with a tab's
+secret only. Neither the list key nor a tab's secret is in anything printed. The case of an agent's tab (that tab only) is
+held by the app's `session_list_tests`.
 
 `remoteFiles` (`tools/e2e/src/scenarios/remote.rs`, remote sessions PR 6, Windows only for now) runs the two Flares of
 `remoteViewer`. B's folder holds `remote-note.txt`; A's remote tab prints its name between the file-link marks (a line

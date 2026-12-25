@@ -119,6 +119,7 @@ fn serve(f: &Fx, tab: &str, apps_root: &Path) -> (CtlServer, String) {
         None,
         Arc::new(crate::machines::FileMachines::new(f.dir.path())),
         Arc::new(|| Err("no shell in this test".into())),
+        None,
     )
     .expect("the app's server starts on the socket");
     f.ctl.borrow_mut().set_ctl(
