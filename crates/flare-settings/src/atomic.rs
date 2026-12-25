@@ -290,7 +290,7 @@ fn fs_write(path: &Path, data: &str) -> io::Result<()> {
 fn write_synced(
     path: &Path,
     data: &str,
-    sync: impl FnOnce(&std::fs::File, &Path) -> io::Result<()>,
+    sync: impl FnOnce(&std::fs::File, &Path) -> io::Result<()>, // sync-ok: a type, not a call
 ) -> io::Result<()> {
     use std::io::Write;
     let mut f = std::fs::File::create(path)?; // sync-ok: worker thread, or the close, quit and startup paths

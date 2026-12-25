@@ -143,15 +143,21 @@ fn code(line: &str) -> &str {
 }
 
 /// True when the marker sits on the call's line, on the comment line right above it, or within
-/// the next three lines (rustfmt splits a method chain, so the trailing marker can land there).
+/// the next three lines of the same statement (rustfmt splits a method chain, so the trailing
+/// marker can land there). A `;` ends the statement: the next one's marker is not this call's.
 fn marked(lines: &[&str], i: usize) -> bool {
-    if lines[i].contains(MARK) {
-        return true;
-    }
     if i > 0 && lines[i - 1].trim_start().starts_with("//") && lines[i - 1].contains(MARK) {
         return true;
     }
-    lines.iter().skip(i + 1).take(3).any(|l| l.contains(MARK))
+    for line in lines.iter().skip(i).take(4) {
+        if line.contains(MARK) {
+            return true;
+        }
+        if code(line).ends_with(';') {
+            return false;
+        }
+    }
+    false
 }
 
 /// A signature line (`fn sleep(&self, ms: u64) -> bool;`) is a declaration, not a call, so it is not scanned. A
@@ -222,4 +228,17 @@ fn the_scan_flags_an_unmarked_call_and_passes_a_marked_one() {
     // A trait method's signature is a declaration, not a call; a body on the same line is scanned.
     assert!(hits(&["    fn wait(&self, f: &std::fs::File) -> bool;"]).is_empty());
     assert_eq!(hits(&["fn g() { std::fs::read(p); }"]), [0]);
+}
+
+/// Audit 475-38: the marker of the next call passed the call above it.
+#[test]
+fn a_marker_counts_for_its_own_statement_only() {
+    let next = ["a.join();", "b.join(); // sync-ok: the thread has ended"];
+    assert_eq!(hits(&next), [0]);
+    let chain = [
+        "let r = a",
+        "    .join()",
+        "    .unwrap_or(0); // sync-ok: the thread has ended",
+    ];
+    assert!(hits(&chain).is_empty());
 }

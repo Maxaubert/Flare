@@ -341,6 +341,7 @@ pub fn append(file: &Path, line: &str, max: u64) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?; // sync-ok: one small append per answer
     }
+    // sync-ok: as above
     if std::fs::metadata(file).is_ok_and(|m| m.len() > max) {
         let old = file.with_extension("log.1");
         let _ = std::fs::remove_file(&old); // sync-ok: as above
