@@ -22,8 +22,11 @@ fn done(out: impl AsRef<[u8]>) -> BytesOut {
     }
 }
 
-/// The command in a call; the list's diff is "list", a file's is "diff".
+/// The command in a call; the list's diff is "list", the one of the index "cached", a file's is "diff".
 fn verb(args: &[String]) -> &'static str {
+    if args.iter().any(|a| a == "--cached") {
+        return "cached";
+    }
     if args.iter().any(|a| a == "--raw") {
         return "list";
     }
@@ -34,7 +37,7 @@ fn verb(args: &[String]) -> &'static str {
 }
 
 impl Fake {
-    /// A git with no filters that answers `status` and the list's diff, and what `more` says.
+    /// A git with no filters and hooks that answers `status` and the list's diff, and what `more` says.
     fn new(status: &str, diff: &str, more: Vec<(&'static str, BytesOut)>) -> Self {
         let mut answers = more;
         answers.extend([
@@ -311,6 +314,59 @@ fn this_branch_compares_with_the_merge_base_and_never_fetches() {
     assert!(fake.call("list").ends_with(&[BASE.into(), "--".into()]));
 }
 
+/// A diff that may not write the index also names each file whose time alone is new.
+#[test]
+fn a_file_with_only_a_new_time_is_not_listed() {
+    let t = repo();
+    let raw = |letter: &str, path: &str| format!(":100644 100644 {HEAD} {ZERO} {letter}\0{path}\0");
+    let df = [
+        raw("M", "bin-same"),
+        raw("M", "bin-real"),
+        raw("M", "edited"),
+        raw("M", "mode"),
+        raw("M", "same"),
+        "-\t-\tbin-same\0-\t-\tbin-real\0".to_string(),
+        "1\t0\tedited\0".to_string(),
+        "0\t0\tmode\0".to_string(),
+    ]
+    .concat();
+    let names = |fake: &Fake, source| -> Vec<String> {
+        let l = list(fake, &t, source).unwrap();
+        l.files.into_iter().map(|f| f.path).collect()
+    };
+    let index = || ("cached", done(raw("M", "bin-real")));
+
+    // Against the last commit git's status is the authority.
+    let st = status(&[&one(".M", "edited"), &one(".M", "bin-real")]);
+    let fake = Fake::new(&st, &df, vec![]);
+    assert_eq!(names(&fake, GitSource::Uncommitted), ["bin-real", "edited"]);
+    // All of it is committed: the counts tell, and the index for a binary file.
+    let fake = Fake::new(&status(&[]), &df, vec![index()]);
+    assert_eq!(
+        names(&fake, GitSource::Branch),
+        ["bin-real", "edited", "mode"]
+    );
+    let call = fake.call("cached");
+    assert!(call.ends_with(&[BASE.into(), "--".into()]), "{call:?}");
+    // One that status names is changed, whatever the counts say.
+    let fake = Fake::new(&status(&[&one(".M", "same")]), &df, vec![index()]);
+    assert!(names(&fake, GitSource::Branch).contains(&"same".to_string()));
+
+    // An answer that is not whole drops nothing.
+    let all = ["bin-real", "bin-same", "edited", "mode", "same"];
+    let cut = BytesOut::Done {
+        out: df.clone().into_bytes(),
+        cut: true,
+    };
+    for source in [GitSource::Uncommitted, GitSource::Branch] {
+        let fake = Fake::new(&status(&[]), "", vec![("list", cut.clone())]);
+        assert_eq!(names(&fake, source), all);
+    }
+    let failed = ("cached", BytesOut::Failed("bad".into()));
+    let fake = Fake::new(&status(&[]), &df, vec![failed]);
+    assert_eq!(names(&fake, GitSource::Branch), all[..4]);
+}
+
 #[test]
 fn a_repo_with_no_commit_lists_every_file_as_new() {
     let t = repo();
@@ -373,7 +429,7 @@ fn every_call_has_the_safety_options_and_a_path_is_never_an_option() {
     let recs: Vec<String> = names.iter().map(|n| one(".M", n)).collect();
     let recs: Vec<&str> = recs.iter().map(String::as_str).collect();
     let df = diff(&names.map(|n| ("M", "1", "1", n)));
-    let filters = "system\0filter.lfs.clean\0global\0filter.mine.process\0local\0filter.a.b.clean\0local\0filter.a.b.process\0worktree\0filter.wt.smudge\0";
+    let filters = "system\0filter.lfs.clean\0global\0filter.mine.process\0local\0filter.a.b.clean\0local\0filter.a.b.process\0worktree\0filter.wt.smudge\0global\0hook.mine.command\0local\0hook.a.b.command\0local\0hook.a.b.event\0worktree\0hook.wt.event\0";
     let more = vec![("config", done(filters)), ("diff", done(""))];
     let fake = Fake::new(&status(&recs), &df, more);
     let l = list(&fake, &t, GitSource::Branch).unwrap();
@@ -392,6 +448,7 @@ fn every_call_has_the_safety_options_and_a_path_is_never_an_option() {
             "core.fsmonitor=false",
             "core.hooksPath=/dev/null",
             "core.bigFileThreshold=2m",
+            "diff.autoRefreshIndex=false",
             "--no-optional-locks",
             "--literal-pathspecs",
             "--work-tree=.",
@@ -406,12 +463,14 @@ fn every_call_has_the_safety_options_and_a_path_is_never_an_option() {
                 "filter.a.b.process=",
                 "filter.a.b.required=false",
                 "filter.wt.clean=",
+                "hook.a.b.enabled=false",
+                "hook.wt.enabled=false",
             ] {
                 assert!(has(off), "{off} in {call:?}");
             }
             assert!(
                 !call.iter().any(|a| a.contains("lfs") || a.contains("mine")),
-                "the person's own filters stay: {call:?}"
+                "the person's own filters and hooks stay: {call:?}"
             );
         }
         if v == "list" || v == "diff" {
@@ -424,16 +483,37 @@ fn every_call_has_the_safety_options_and_a_path_is_never_an_option() {
 
 #[test]
 fn a_filter_that_cannot_be_switched_off_is_refused() {
-    let names = |s: &str| parse_filter_names(s.as_bytes());
+    let own = |s: &str| parse_own(s.as_bytes());
+    let names = |s: &str| own(s).map(|o| o.filters);
     assert_eq!(names("local\0filter.x=y.clean\0"), Err(Reason::Filters));
     assert_eq!(names("global\0filter.x=y.clean\0"), Ok(vec![]));
     assert_eq!(names("local\0filter.clean\0"), Ok(vec![]));
     assert_eq!(names("local\0filter..clean\0"), Ok(vec![String::new()]));
     assert_eq!(
-        parse_filter_names(b"local\0filter.\xFF.clean\0"),
+        parse_own(b"local\0filter.\xFF.clean\0"),
         Err(Reason::Filters)
     );
-    let many: String = (0..=MAX_FILTERS)
+    // Hooks of the config go by the same rules.
+    let hooks = |s: &str| own(s).map(|o| o.hooks);
+    assert_eq!(hooks("local\0hook.x=y.command\0"), Err(Reason::Filters));
+    assert_eq!(hooks("global\0hook.x=y.command\0"), Ok(vec![]));
+    assert_eq!(hooks("local\0hook.jobs\0"), Ok(vec![]));
+    let twice = "local\0hook.x.command\0local\0hook.x.event\0";
+    assert_eq!(hooks(twice), Ok(vec!["x".to_string()]));
+    let many: String = (0..=MAX_OWN)
+        .map(|i| format!("local\0hook.h{i}.event\0"))
+        .collect();
+    assert_eq!(hooks(&many), Err(Reason::Filters));
+    // The person's own lfs filter would run an extension that the repo names.
+    for scope in ["local", "worktree"] {
+        let key = format!("{scope}\0lfs.extension.x.clean\0");
+        assert_eq!(own(&key), Err(Reason::Filters), "{scope}");
+    }
+    for scope in ["global", "system"] {
+        let key = format!("{scope}\0lfs.extension.x.clean\0");
+        assert_eq!(own(&key), Ok(Own::default()), "{scope}");
+    }
+    let many: String = (0..=MAX_OWN)
         .map(|i| format!("local\0filter.f{i}.clean\0"))
         .collect();
     assert_eq!(names(&many), Err(Reason::Filters));
@@ -453,7 +533,7 @@ fn a_read_that_is_out_of_time_starts_no_git() {
     let git = Git {
         runner: &fake,
         top: t.path(),
-        filters: Vec::new(),
+        own: Own::default(),
         end: Instant::now(),
     };
     assert_eq!(git.ask(&["status"], 10), Err(Reason::Slow));
@@ -667,8 +747,9 @@ fn hidden_characters_show_as_marks() {
     assert_eq!(plain.chars().count(), LINE_CHARS);
 }
 
-/// The real git in a repo whose own config names a program everywhere it can: none may start, and the list must still be
-/// right. The plain commands at the end prove that each trap works. Run by hand on a computer with git:
+/// The real git in a repo whose own config names a program everywhere it can: none may start, the index must stay as it
+/// is, and the list must still be right. The plain commands at the end prove that each trap works (but the one of git-lfs,
+/// which is refused). Run by hand on a computer with a git that knows hooks in the config (2.54 or later):
 /// `cargo nextest run -p flare --run-ignored only -E 'test(a_hostile_repo_runs_nothing)'`.
 #[test]
 #[ignore]
@@ -712,6 +793,8 @@ fn a_hostile_repo_runs_nothing() {
     for name in ["f.txt", "t.txt", "c.txt", "e.txt"] {
         put(name, "one\n");
     }
+    put("same.txt", "one\n");
+    put("same.bin", "a\0b");
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "one"]);
 
@@ -725,6 +808,8 @@ fn a_hostile_repo_runs_nothing() {
         ("diff.cmd.command", trap("command", "true")),
         ("diff.external", trap("external", "true")),
         ("core.fsmonitor", trap("fsmonitor", "true")),
+        ("hook.evil.command", trap("confighook", "true")),
+        ("hook.evil.event", "post-index-change".to_string()),
         ("core.hooksPath", shell_path(&top.join(".git/hooks"))),
     ] {
         git(&["config", k, &v]);
@@ -741,6 +826,17 @@ fn a_hostile_repo_runs_nothing() {
         put(name, "one\ntwo\n");
     }
     put("new.txt", "n\n");
+    // The same content with another time: git's index is out of date for these two.
+    let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    for name in ["same.txt", "same.bin"] {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(top.join(name))
+            .unwrap();
+        file.set_modified(hour_ago).unwrap();
+    }
+    let index = || std::fs::read(top.join(".git/index")).unwrap();
+    let before = index();
     assert_eq!(marked(), [""; 0], "setting the traps sprang one");
 
     let runner = crate::git_watch::ProcRunner;
@@ -763,6 +859,18 @@ fn a_hostile_repo_runs_nothing() {
         }
     }
     assert_eq!(marked(), [""; 0], "the reader ran a program of the repo");
+    assert!(index() == before, "the reader wrote the index");
+
+    git(&["config", "lfs.extension.evil.clean", &trap("lfs", "cat")]);
+    let got = read_list(
+        &runner,
+        top.to_str().unwrap(),
+        GitSource::Uncommitted,
+        soon(),
+    );
+    assert_eq!(got, Err(Reason::Filters));
+    assert_eq!(marked(), [""; 0], "an extension of git-lfs ran");
+    git(&["config", "--remove-section", "lfs.extension.evil"]);
 
     // The same repo with plain git: every trap springs.
     let mut said = git(&["status"]);
@@ -777,6 +885,7 @@ fn a_hostile_repo_runs_nothing() {
         [
             "clean",
             "command",
+            "confighook",
             "external",
             "fsmonitor",
             "hook",

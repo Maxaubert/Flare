@@ -3,15 +3,16 @@
 //! known here (Flare never fetches). A read gives the list of files with their counts, or one file's diff as rows.
 //!
 //! Read only, and git runs nothing for the repo it reads: no hook, no file watcher, no external diff or text conversion,
-//! and no filter that the repo's own config names ([`base_args`]). A path comes after `--` and is never a pattern. New
-//! files are read by Flare itself. Every call has a time and a size limit, and a binary or very large file is only named.
-//! What comes back is the file's own text: [`shown_text`] makes it safe to draw.
+//! and no filter that the repo's own config names ([`base_args`]). The index is never written: that would run a hook and
+//! take the lock an agent's `git add` needs. A path comes after `--` and is never a pattern. New files are read by Flare
+//! itself. Every call has a time and a size limit, and a binary or very large file is only named. What comes back is the
+//! file's own text: [`shown_text`] makes it safe to draw.
 //!
 //! BLOCKING: [`read_list`] and [`read_file`] run on a worker, never on the UI thread (rule 34). The program runner is
 //! the git marks' own (`git_watch`, rules 1911 to 1915).
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -34,8 +35,9 @@ const NEW_MAX: u64 = 16 * 1024 * 1024;
 pub const MAX_FILES: usize = 2000;
 /// A NUL in this many first bytes makes a file binary, as git has it.
 const BINARY_LOOK: usize = 8000;
-/// The most filters of a repo's own config that are switched off; more are refused (each is on the command line).
-const MAX_FILTERS: usize = 64;
+/// The most filters, and the most hooks, of a repo's own config that are switched off; more are refused (each is on the
+/// command line).
+const MAX_OWN: usize = 64;
 
 /// What the list says when nothing changed.
 pub const NO_CHANGES: &str = "No changes.";
@@ -85,7 +87,7 @@ pub enum Reason {
     Slow,
     NoMain,
     NoShared,
-    /// The repo's config names a filter in a way that cannot be switched off.
+    /// The repo's config names a program in a way that cannot be switched off.
     Filters,
     Failed,
 }
@@ -201,8 +203,15 @@ impl GitList {
     }
 }
 
-/// The options before every git command. `filters` are the ones of the repo's own config, each made empty.
-fn base_args(filters: &[String]) -> Vec<String> {
+/// What a repo's own config names that would run a program.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Own {
+    filters: Vec<String>,
+    hooks: Vec<String>,
+}
+
+/// The options before every git command. The repo's own filters are each made empty, and its own hooks switched off.
+fn base_args(own: &Own) -> Vec<String> {
     let mut v: Vec<String> = [
         "-c",
         "core.fsmonitor=false",
@@ -210,14 +219,21 @@ fn base_args(filters: &[String]) -> Vec<String> {
         "core.hooksPath=/dev/null",
         "-c",
         "core.bigFileThreshold=2m",
+        // A diff would write the index anew, also with `--no-optional-locks`, and a hook of the config runs then.
+        "-c",
+        "diff.autoRefreshIndex=false",
     ]
     .map(str::to_string)
     .to_vec();
-    for f in filters {
+    for f in &own.filters {
         for off in ["clean=", "smudge=", "process=", "required=false"] {
             v.push("-c".to_string());
             v.push(format!("filter.{f}.{off}"));
         }
+    }
+    for h in &own.hooks {
+        v.push("-c".to_string());
+        v.push(format!("hook.{h}.enabled=false"));
     }
     // The work tree is the folder git runs in, whatever `core.worktree` says.
     v.extend(
@@ -239,18 +255,30 @@ fn records(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
         .flatten()
 }
 
-/// The filters that the repo's own config names, from `config --show-scope --name-only -z` (a scope, then a key). The
-/// person's own and the system's (git-lfs) are left alone. A name that `-c` would read as another key is refused.
-fn parse_filter_names(bytes: &[u8]) -> Result<Vec<String>, Reason> {
-    let mut names: Vec<String> = Vec::new();
+/// The filters and hooks that the repo's own config names, from `config --show-scope --name-only -z` (a scope, then a
+/// key). The person's own and the system's (git-lfs) are left alone. A name that `-c` would read as another key is
+/// refused, and so is an extension of git-lfs: the person's own lfs filter would run it, and with that filter off every
+/// LFS file would show as changed.
+fn parse_own(bytes: &[u8]) -> Result<Own, Reason> {
+    let mut own = Own::default();
     let mut it = records(bytes);
     while let (Some(scope), Some(key)) = (it.next(), it.next()) {
         if scope != b"local" && scope != b"worktree" {
             continue;
         }
+        let names = if key.starts_with(b"filter.") {
+            &mut own.filters
+        } else if key.starts_with(b"hook.") {
+            &mut own.hooks
+        } else if key.starts_with(b"lfs.extension.") {
+            return Err(Reason::Filters);
+        } else {
+            continue;
+        };
         let key = std::str::from_utf8(key).map_err(|_| Reason::Filters)?;
-        let Some((name, _)) = key.strip_prefix("filter.").and_then(|k| k.rsplit_once('.')) else {
-            continue; // `filter.clean`: no filter has that name
+        let rest = key.split_once('.').map_or("", |(_, rest)| rest);
+        let Some((name, _)) = rest.rsplit_once('.') else {
+            continue; // `filter.clean`, `hook.jobs`: no filter or hook has that name
         };
         if name.contains('=') || name.contains(char::is_control) {
             return Err(Reason::Filters);
@@ -258,11 +286,11 @@ fn parse_filter_names(bytes: &[u8]) -> Result<Vec<String>, Reason> {
         if !names.iter().any(|n| n == name) {
             names.push(name.to_string());
         }
-        if names.len() > MAX_FILTERS {
+        if names.len() > MAX_OWN {
             return Err(Reason::Filters);
         }
     }
-    Ok(names)
+    Ok(own)
 }
 
 /// A path as git gave it: its text, and whether that is the whole truth.
@@ -368,6 +396,12 @@ fn parse_raw_numstat(bytes: &[u8]) -> BTreeMap<&[u8], Changed> {
         c.binary = add == b"-";
     }
     out
+}
+
+/// Whether the diff may name this file for its new time only: a diff that may not write the index looks no further. Git's
+/// status, which does look, says that the file is as it is in the last commit.
+fn may_be_same(tracked: &BTreeSet<&[u8]>, path: &[u8], c: &Changed) -> bool {
+    c.letter == b'M' && !tracked.contains(path)
 }
 
 /// The commit of the default branch, from `for-each-ref` (`refname NUL objectname` a line, in git's own order).
@@ -485,21 +519,21 @@ fn count_lines(bytes: &[u8]) -> usize {
     bytes.iter().filter(|b| **b == b'\n').count() + usize::from(open)
 }
 
-/// One git at work: the repo, its filters, and when the whole read must be over.
+/// One git at work: the repo, what its config names, and when the whole read must be over.
 struct Git<'a> {
     runner: &'a dyn Runner,
     top: &'a Path,
-    filters: Vec<String>,
+    own: Own,
     end: Instant,
 }
 
 impl<'a> Git<'a> {
-    /// Reads the repo's own filters first, so that every later call has them off.
+    /// Reads the repo's own filters and hooks first, so that every later call has them off.
     fn open(runner: &'a dyn Runner, top: &'a Path, end: Instant) -> Result<Self, Reason> {
         let mut git = Self {
             runner,
             top,
-            filters: Vec::new(),
+            own: Own::default(),
             end,
         };
         let ask = [
@@ -508,13 +542,13 @@ impl<'a> Git<'a> {
             "--name-only",
             "-z",
             "--get-regexp",
-            "^filter\\.",
+            "^(filter|hook|lfs\\.extension)\\.",
         ];
-        git.filters = match git.run(&ask, LIST_MAX) {
-            BytesOut::Done { out, cut: false } => parse_filter_names(&out)?,
+        git.own = match git.run(&ask, LIST_MAX) {
+            BytesOut::Done { out, cut: false } => parse_own(&out)?,
             BytesOut::Done { cut: true, .. } => return Err(Reason::Filters),
-            // No filter anywhere: git says nothing and exits 1.
-            BytesOut::Failed(why) if why.trim().is_empty() => Vec::new(),
+            // None of them anywhere: git says nothing and exits 1.
+            BytesOut::Failed(why) if why.trim().is_empty() => Own::default(),
             other => return Err(reason_of(&other)),
         };
         Ok(git)
@@ -525,7 +559,7 @@ impl<'a> Git<'a> {
         if left.is_zero() {
             return BytesOut::TimedOut;
         }
-        let mut all = base_args(&self.filters);
+        let mut all = base_args(&self.own);
         all.extend(args.iter().map(|a| (*a).to_string()));
         self.runner
             .run_bytes("git", &all, Some(self.top), left.min(CALL_TIMEOUT), max)
@@ -556,6 +590,39 @@ impl<'a> Git<'a> {
         valid_oid(oid)
             .then(|| oid.to_string())
             .ok_or(Reason::Failed)
+    }
+
+    /// Takes the files out of `changed` whose content is as in `base` and whose time alone is new.
+    fn drop_same(
+        &self,
+        changed: &mut BTreeMap<&[u8], Changed>,
+        status: &Status<'_>,
+        source: GitSource,
+        base: &str,
+    ) {
+        let tracked: BTreeSet<&[u8]> = status.tracked.iter().map(|(path, _)| *path).collect();
+        if source == GitSource::Uncommitted {
+            changed.retain(|path, c| !may_be_same(&tracked, path, c));
+            return;
+        }
+        // A file that differs from the branch's start has counts, `0 0` for a new mode alone.
+        changed.retain(|path, c| c.binary || c.added.is_some() || !may_be_same(&tracked, path, c));
+        // A binary file never has counts. The index holds its content, as status said, so the index can tell.
+        if !changed
+            .iter()
+            .any(|(path, c)| c.binary && may_be_same(&tracked, path, c))
+        {
+            return;
+        }
+        let mut args = DIFF.to_vec();
+        args.extend(["--cached", "--raw", "-z", base, "--"]);
+        // With no whole answer they stay: one file too many is better than one too few.
+        if let Ok((out, false)) = self.ask(&args, LIST_MAX) {
+            let real = parse_raw_numstat(&out);
+            changed.retain(|path, c| {
+                !c.binary || real.contains_key(path) || !may_be_same(&tracked, path, c)
+            });
+        }
     }
 }
 
@@ -612,7 +679,11 @@ pub fn read_list(
         cut |= more;
         base = Some(oid);
     }
-    let changed = parse_raw_numstat(&diff);
+    let mut changed = parse_raw_numstat(&diff);
+    // A cut answer cannot say that a file is not in it.
+    if let (false, Some(base)) = (cut, &base) {
+        git.drop_same(&mut changed, &status, source, base);
+    }
     let mut files = gather(&status, &changed, source, base.is_some());
     let total = files.len();
     files.truncate(MAX_FILES);
