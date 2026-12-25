@@ -95,6 +95,9 @@ pub struct SessionOptions {
     /// told about the channel only while this reads true, so a server that failed to start (the name is
     /// taken by another process) leaves no tab holding a secret that anyone else could be listening for.
     pub ctl_up: Option<Arc<AtomicBool>>,
+    /// Leaves the public tab id (`FLARE_TAB_ID`) out of every shell's environment. False for the tabs' own shells; true
+    /// for a tab's second shell, which must not pass for the tab.
+    pub hide_tab_id: bool,
 }
 
 /// What every shell of one Flare instance shares about the control channel.
@@ -160,6 +163,7 @@ impl Default for SessionOptions {
             base_env: None,
             ctl: None,
             ctl_up: None,
+            hide_tab_id: false,
         }
     }
 }
@@ -894,7 +898,7 @@ impl SessionManager {
             Some(def.id.as_str()),
             plugin,
             Some(&*self.sh.opts.is_ours.0),
-            Some(&tokens.tab_id),
+            (!self.sh.opts.hide_tab_id).then_some(tokens.tab_id.as_str()),
             ctl.as_ref(),
         );
         env.extend(vars);
@@ -2499,6 +2503,25 @@ mod tests {
         let warm_token = tab_id_of(&sp.made()[2]);
         assert!(m.spawn("tab", "C:\\home", Some("pwsh"), null(), None, None));
         assert_eq!(m.tab_token("tab"), Some(warm_token));
+    }
+
+    /// A tab's shell is always told its id; only a manager asked to hide it leaves it out, an inherited one too.
+    #[test]
+    fn the_tab_id_is_left_out_only_when_asked() {
+        assert!(!SessionOptions::default().hide_tab_id);
+        for hide in [false, true] {
+            let sp = FakeSpawner::new();
+            let opts = SessionOptions {
+                hide_tab_id: hide,
+                base_env: Some(vec![("FLARE_TAB_ID".into(), "outer".into())]),
+                ..fast()
+            };
+            let m = mgr_with(&sp, FakeShells::new(), opts);
+            assert!(m.spawn("a", "C:\\x", Some("pwsh"), null(), None, None));
+            let told = env_value(&sp.made()[0], "FLARE_TAB_ID");
+            assert_ne!(told.as_deref(), Some("outer"));
+            assert_eq!(told.is_none(), hide);
+        }
     }
 
     fn ctl_opts() -> SessionOptions {
