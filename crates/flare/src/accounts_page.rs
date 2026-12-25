@@ -558,6 +558,9 @@ impl AccountsHub {
     /// only a changed file is asked about (rule 1670).
     pub fn live_tick(&mut self) {
         let now = (self.clock)();
+        // The clock can step back: see auto_step.
+        self.watched_at = self.watched_at.min(now);
+        self.watch_fast_until = self.watch_fast_until.min(now + WATCH_AFTER_SWITCH_S);
         let every = if now < self.watch_fast_until {
             WATCH_FAST_S
         } else {
@@ -3265,6 +3268,43 @@ mod tests {
                 .last_switch
                 .is_some_and(|t| now.load(Ordering::SeqCst) - t >= crate::auto_switch::COOL_DOWN_S)
         );
+    }
+
+    /// Rules 1665 and 1732: a clock that steps back never holds the live-login watch for longer than its interval, nor
+    /// keeps it fast for longer than its time after a switch.
+    #[test]
+    fn a_clock_that_steps_back_never_holds_the_watch() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let now = Arc::new(AtomicI64::new(1_000_000));
+        let n = Arc::clone(&now);
+        let (h, io, seen) = hub();
+        let mut h = h.with_clock(Arc::new(move || n.load(Ordering::SeqCst)));
+        h.set_live(true);
+        h.start();
+        settle(&mut h, &seen);
+        let looks = |io: &FakeIo| {
+            io.calls()
+                .iter()
+                .filter(|c| c.starts_with("watch claude"))
+                .count()
+        };
+        h.watch_fast_until = 1_000_000 + WATCH_AFTER_SWITCH_S;
+        h.live_tick();
+        settle(&mut h, &seen);
+        assert_eq!(looks(&io), 1);
+        now.fetch_sub(3_600, Ordering::SeqCst);
+        h.live_tick();
+        assert!(!h.watching, "a step back looks at nothing by itself");
+        assert_eq!(
+            h.watch_fast_until,
+            now.load(Ordering::SeqCst) + WATCH_AFTER_SWITCH_S
+        );
+        now.fetch_add(WATCH_S, Ordering::SeqCst);
+        h.live_tick();
+        assert!(h.watching, "one interval later it looks again");
+        settle(&mut h, &seen);
+        assert_eq!(looks(&io), 2);
+        crate::accounts::set_active_dir("claude", None);
     }
 
     /// Rule 1666: right after a switch, the old login's calls still under way say it is at its limit. That is not the
