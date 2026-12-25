@@ -234,7 +234,11 @@ fn a_limit_whose_reset_passed_shows_the_dash() {
     // Rule 1815: the popover counts down to the reset that is still ahead, and only to that one.
     f.ctl.borrow_mut().quick_clicked();
     let weekly = pick(&f, "ai.weekly").value;
-    assert!(weekly.ends_with(" \u{b7} in 10 m"), "{weekly}");
+    // Half used with the week nearly over: its pace is said last.
+    assert!(
+        weekly.ends_with(" \u{b7} in 10 m \u{b7} will last"),
+        "{weekly}"
+    );
     assert_eq!(pick(&f, "ai.five_hour").value, "\u{2013}");
 }
 
@@ -256,13 +260,16 @@ fn the_tick_moves_an_open_popovers_countdown() {
     // What the start still had to redraw is through.
     f.h.advance(1000);
     let ends = |w: &str| pick(&f, "ai.weekly").value.ends_with(w);
-    assert!(ends(" \u{b7} in 20 m"));
+    assert!(ends(" \u{b7} in 20 m \u{b7} will last"));
     // Ten minutes less, with nothing told to redraw (the test's clock does not move the wall's).
     f.ctl.borrow_mut().usage.report(weekly(600), unix_now());
     f.h.advance(20_000);
-    assert!(ends(" \u{b7} in 20 m"), "nothing else redraws it");
+    assert!(
+        ends(" \u{b7} in 20 m \u{b7} will last"),
+        "nothing else redraws it"
+    );
     f.h.advance(10_000);
-    assert!(ends(" \u{b7} in 10 m"));
+    assert!(ends(" \u{b7} in 10 m \u{b7} will last"));
 }
 
 #[test]
