@@ -7,6 +7,7 @@ use flare_web::fake::FakeWeb;
 
 use super::*;
 use crate::menus_ui::NO_MACHINES;
+use flare_win::openers::REVEAL_LABEL;
 
 fn shift_ctrl_key(key: &str) -> KeyEvent {
     KeyEvent::new(key, &format!("Key{key}")).ctrl().shift()
@@ -360,6 +361,65 @@ fn ctrl_shift_e_shows_the_folder_and_a_remote_tab_opens_nothing() {
     f.key(shift_ctrl_key("E"));
     std::thread::sleep(Duration::from_millis(50)); // sync-ok: test code gives a wrong opener time to show
     assert_eq!(f.openers.records().len(), 1, "a remote folder is not here");
+}
+
+/// Opens `tab`'s menu and gives the place of its row `label`.
+fn tab_menu_row(f: &Fx, tab: &str, label: &str) -> usize {
+    f.ctl.borrow_mut().open_tab_menu(tab, 10.0, 10.0);
+    let labels = menu_labels_now(f);
+    labels
+        .iter()
+        .position(|l| l == label)
+        .unwrap_or_else(|| panic!("no row {label} in {labels:?}"))
+}
+
+fn hint_of(f: &Fx, row: usize) -> String {
+    let r = f.h.comp.get_menu_rows().row_data(row).expect("the row");
+    r.hint.to_string()
+}
+
+#[test]
+fn show_in_explorer_opens_the_clicked_tabs_folder_not_the_front_ones() {
+    let f = three_tabs();
+    let front = f.ctl.borrow().front_id().unwrap();
+    let c = id_in(&f, "C:\\c");
+    assert_ne!(front, c);
+    // The key acts on the tab in front, so only that tab's row names it.
+    let key = f.ctl.borrow().key_label_of(ChordId::OpenFolder);
+    let row = tab_menu_row(&f, &front, REVEAL_LABEL);
+    assert_eq!(hint_of(&f, row), key);
+    let row = tab_menu_row(&f, &c, REVEAL_LABEL);
+    assert_eq!(hint_of(&f, row), "");
+    f.h.comp.invoke_menu_picked(i32::try_from(row).unwrap());
+    f.pump_until("the opener worker", |f| !f.openers.records().is_empty());
+    assert_eq!(
+        f.openers.records(),
+        [OpenedRecord::Folder("C:\\c".to_string())]
+    );
+    assert_eq!(f.ctl.borrow().front_id(), Some(front), "no tab was picked");
+}
+
+#[test]
+fn new_tab_here_opens_a_tab_in_the_clicked_tabs_folder() {
+    let f = three_tabs();
+    let c = id_in(&f, "C:\\c");
+    let row = tab_menu_row(&f, &c, "New tab here");
+    f.h.comp.invoke_menu_picked(i32::try_from(row).unwrap());
+    assert!(!f.h.comp.get_menu_open());
+    let new = f.ctl.borrow().front_id().unwrap();
+    assert_ne!(new, c, "a new tab, in front");
+    assert_eq!(f.cwds().iter().filter(|d| *d == "C:\\c").count(), 2);
+    assert_eq!(f.cwds().len(), 4);
+    f.pump_until("its shell", |f| f.made_with("C:\\c").len() == 2);
+}
+
+#[test]
+fn settings_has_no_own_rows() {
+    let f = three_tabs();
+    f.ctl.borrow_mut().toggle_settings();
+    let settings = f.ctl.borrow().front_id().unwrap();
+    f.ctl.borrow_mut().open_tab_menu(&settings, 10.0, 10.0);
+    assert_eq!(menu_labels_now(&f), ["Close tab"]);
 }
 
 #[test]

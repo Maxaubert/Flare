@@ -14,6 +14,8 @@ use crate::claude_sessions::{
 
 pub(super) const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
 
+const COPY_SESSION: &str = "Copy session ID";
+
 pub(super) fn written(f: &Fx, cwd: &str) -> String {
     f.drain_writes();
     String::from_utf8_lossy(&f.made_with(cwd)[0].written()).into_owned()
@@ -117,6 +119,14 @@ fn tab_menu(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
     rows
 }
 
+/// `tab`'s "Manage session" row and the rows after it, its flyout first. How many of the tab's own rows stand before
+/// them depends on what is known of the tab.
+fn manage_rows(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
+    let mut rows = tab_menu(f, tab);
+    let at = rows.iter().position(|r| r.0 == MANAGE).expect(MANAGE);
+    rows.split_off(at)
+}
+
 /// The Flare mark's menu rows (label, hint, greyed).
 fn mark_menu(f: &Fx) -> Vec<(String, String, bool)> {
     f.ctl.borrow_mut().mark_clicked();
@@ -169,7 +179,7 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
     assert_eq!(rows[0].0, "Close tab", "the tab's own rows stay first");
     assert_eq!(rows[1].0, "Copy folder path");
     assert_eq!(
-        rows[2..5],
+        manage_rows(&f, &a)[..3],
         [
             r(MANAGE, "", false),
             r(COMPACT_TAB, "", false),
@@ -182,9 +192,8 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
             .any(|(l, _, _)| l.contains("Claude") || l.contains(" all ")),
         "{rows:?}"
     );
-    let rows = tab_menu(&f, &c);
     assert_eq!(
-        rows[2..6],
+        manage_rows(&f, &c)[..4],
         [
             r(MANAGE, "", false),
             r(COMPACT_TAB, NO_SESSION, true),
@@ -194,9 +203,8 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
     );
     // b has no prompt report yet and the poll never looked: Start is greyed.
     let b = id_of(&f, "C:\\b");
-    let rows = tab_menu(&f, &b);
     assert_eq!(
-        rows[5],
+        manage_rows(&f, &b)[3],
         r(START_TAB, crate::claude_sessions::NOT_READY, true)
     );
     assert_eq!(
@@ -211,6 +219,28 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
             r(SETTINGS, "Ctrl+,", false),
         ]
     );
+}
+
+/// A tab's menu copies the Claude session it is in, or was in before Claude left; a plain shell and a Codex tab have no
+/// such row.
+#[test]
+fn copy_session_id_copies_the_tabs_own_session() {
+    let f = fx();
+    f.open_tabs(&["C:\\a", "C:\\c", "C:\\x"]);
+    let c = plain_shell(&f, "C:\\c");
+    let x = polled_agent(&f, "C:\\x", DetectedAgent::Codex);
+    let a = idle_claude(&f, "C:\\a");
+    let has = |tab: &str| tab_menu(&f, tab).iter().any(|r| r.0 == COPY_SESSION);
+    assert!(!has(&c), "a plain shell");
+    assert!(!has(&x), "Codex");
+    pick(&f, &a, COPY_SESSION);
+    assert_eq!(f.log.borrow().clipboard, [SID]);
+    assert!(!f.h.comp.get_menu_open());
+    f.agent_exits(&a);
+    f.say("C:\\a", "\x1b]0;\x07");
+    prompt(&f, "C:\\a");
+    f.pump_until("a free", |f| !f.ctl.borrow().hub.agent_here(&a));
+    assert!(has(&a), "the last session stays known");
 }
 
 /// Rule 1721: with no session and no free shell, the mark's session rows are greyed with their reasons.
@@ -347,9 +377,8 @@ fn start_types_the_resume_line_of_the_last_session() {
     });
     // Typed once: the prompt is no longer fresh, so a second pick finds nothing to start.
     f.ctl.borrow_mut().host_wake();
-    let rows = tab_menu(&f, &b);
     assert_eq!(
-        rows[5],
+        manage_rows(&f, &b)[3],
         r(START_TAB, crate::claude_sessions::SHELL_BUSY, true)
     );
 }
@@ -1413,10 +1442,10 @@ fn a_busy_compact_waits_for_the_turn_and_fires_once() {
     f.open_tabs(&["C:\\a"]);
     let a = idle_claude(&f, "C:\\a");
     working(&f, "C:\\a");
-    assert_eq!(tab_menu(&f, &a)[3], r(COMPACT_TAB, AFTER_TURN, false));
+    assert_eq!(manage_rows(&f, &a)[1], r(COMPACT_TAB, AFTER_TURN, false));
     pick(&f, &a, COMPACT_TAB);
     assert!(!f.h.comp.get_dialog_open(), "no question: it waits");
-    assert_eq!(tab_menu(&f, &a)[3], r(CANCEL_COMPACT, AFTER_TURN, false));
+    assert_eq!(manage_rows(&f, &a)[1], r(CANCEL_COMPACT, AFTER_TURN, false));
     assert_eq!(mark_menu(&f)[0], r(COMPACT_ALL, "1 later", false));
     later(&f, 600_000);
     assert_eq!(written(&f, "C:\\a"), "", "nothing while it works");
@@ -1432,7 +1461,7 @@ fn a_busy_compact_waits_for_the_turn_and_fires_once() {
     boxed(&f, "C:\\a", "");
     later(&f, 1000);
     assert_eq!(written(&f, "C:\\a"), "/compact\r");
-    assert_eq!(tab_menu(&f, &a)[3], r(COMPACT_TAB, "", false));
+    assert_eq!(manage_rows(&f, &a)[1], r(COMPACT_TAB, "", false));
 }
 
 /// Rule 1722: a draft holds the compact; once the person clears the box it waits for the box to settle, then the
@@ -1560,11 +1589,11 @@ fn compact_all_and_end_all_reach_codex_and_agy() {
         [r(COMPACT_ALL, "3", false), r(END_ALL, "3", false)]
     );
     assert_eq!(
-        tab_menu(&f, &ids[0])[3..5],
+        manage_rows(&f, &ids[0])[1..3],
         [r(COMPACT_TAB, "", false), r(END_TAB, "", false)]
     );
     assert_eq!(
-        tab_menu(&f, &o)[3..5],
+        manage_rows(&f, &o)[1..3],
         [
             r(COMPACT_TAB, "Not for this agent", true),
             r(END_TAB, "Not for this agent", true)
@@ -1616,7 +1645,7 @@ fn a_working_codex_or_agy_waits_or_is_stopped_first() {
         let x = polled_agent(&f, cwd, kind);
         agent_draws(&f, cwd, name, "session-working");
         assert_eq!(
-            tab_menu(&f, &x)[3],
+            manage_rows(&f, &x)[1],
             r(COMPACT_TAB, AFTER_TURN, false),
             "{name}"
         );
@@ -1815,16 +1844,23 @@ fn both_menus_are_drawn_where_they_belong() {
     f.h.advance(0);
     let _ = f.h.render();
     let (mx, my) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
-    let hr = 1.0;
-    f.h.move_to(mx + 30.0, my + hr + 2.0 * (28.0 + hr) + 14.0);
+    let hr = 1.0_f32;
+    // The "Manage session" row's top in the open menu: rows of 28 px, a hairline between them.
+    let manage_top = || {
+        let rows = shown_rows()(&f);
+        let at = rows.iter().position(|r| r.0 == MANAGE).expect(MANAGE);
+        at as f32 * (28.0 + hr)
+    };
+    f.h.move_to(mx + 30.0, my + hr + manage_top() + 14.0);
     f.h.advance(0);
     let _ = f.h.render();
     f.h.advance(0);
     let shot = f.h.render();
     save(&shot, "tab-menu-manage-session.png");
     let mw = f.h.comp.get_menu_w();
-    let flyout = shot.px(f.h.phys(mx + mw + 60.0), f.h.phys(my + 2.0 * 29.0 + 14.0));
-    let beside = shot.px(f.h.phys(mx + mw + 60.0), f.h.phys(my + 8.0 * 29.0));
+    let row = manage_top();
+    let flyout = shot.px(f.h.phys(mx + mw + 60.0), f.h.phys(my + row + 14.0));
+    let beside = shot.px(f.h.phys(mx + mw + 60.0), f.h.phys(my + row + 6.0 * 29.0));
     assert_ne!(flyout, beside, "the flyout is drawn beside its row");
     f.ctl.borrow_mut().close_menu();
     // A busy tab's flyout, for the record.
@@ -1833,7 +1869,7 @@ fn both_menus_are_drawn_where_they_belong() {
     f.h.advance(0);
     let _ = f.h.render();
     let (mx, my) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
-    f.h.move_to(mx + 30.0, my + hr + 2.0 * (28.0 + hr) + 14.0);
+    f.h.move_to(mx + 30.0, my + hr + manage_top() + 14.0);
     f.h.advance(0);
     let _ = f.h.render();
     f.h.advance(0);
@@ -1845,7 +1881,7 @@ fn both_menus_are_drawn_where_they_belong() {
     f.h.advance(0);
     let _ = f.h.render();
     let (mx, my) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
-    f.h.move_to(mx + 30.0, my + hr + 2.0 * (28.0 + hr) + 14.0);
+    f.h.move_to(mx + 30.0, my + hr + manage_top() + 14.0);
     f.h.advance(0);
     let _ = f.h.render();
     f.h.advance(0);

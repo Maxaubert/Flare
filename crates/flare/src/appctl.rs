@@ -89,8 +89,8 @@ use crate::font_ctl::FontCtl;
 use crate::help_ctl::{HelpCtl, next_open_seq};
 use crate::mark_colours::{UiMarks, current_palette, indicator_of, picks_from, ui_marks};
 use crate::menus_ui::{
-    MenuKind, MenuRowData, OverflowRowData, TipHost, glyph_path, overflow_rows, plus_menu_rows,
-    tab_menu_rows, toggle_pin_in_menu,
+    MenuKind, MenuRowData, OverflowRowData, TAB_NEW, TAB_SESSION, TAB_SHOW, TabOwn, TipHost,
+    glyph_path, overflow_rows, plus_menu_rows, tab_menu_rows, tab_own_rows, toggle_pin_in_menu,
 };
 use crate::panel_ctl::{PanelCtl, PanelMsgBox};
 use crate::settings_ctl::{SettingsCtl, SettingsMsg};
@@ -3825,13 +3825,31 @@ impl AppCtl {
             tab.cwd.clone()
         };
         let shell = tab.kind == TabKind::Shell;
+        let local = shell && tab.remote.is_none();
+        let in_front = self.model.active_shell().is_some_and(|t| t.id == id);
+        let own = TabOwn {
+            cwd,
+            local,
+            show_hint: if in_front {
+                self.key_label_of(ChordId::OpenFolder).to_string()
+            } else {
+                String::new()
+            },
+            session: self
+                .hub
+                .last_claude_session(id)
+                .filter(|s| flare_agent::signal::is_session_id(s))
+                .map(str::to_string),
+            ..TabOwn::default()
+        };
         // A remote tab's Close ends its session (rule 1192); "Hide here only" is gone (Max 2026-11-19): it left a
         // hidden session nobody sees.
         let mut rows: Vec<(MenuRowData, String)> =
-            tab_menu_rows(&cwd, self.key_label_of(ChordId::CloseTab))
+            tab_menu_rows(&own.cwd, self.key_label_of(ChordId::CloseTab))
                 .into_iter()
                 .map(|r| (r, String::new()))
                 .collect();
+        rows.extend(tab_own_rows(&own));
         // This tab's Claude row and the "Claude sessions" flyout (rule 1380).
         self.claude_menu_rows(id, &mut rows);
         // The plugins' actions for a shell tab, one flyout under each plugin's name (plugins phase 4).
@@ -3841,7 +3859,7 @@ impl AppCtl {
         self.show_menu(
             MenuKind::Tab {
                 id: id.to_string(),
-                cwd,
+                own,
             },
             rows,
             x,
@@ -3991,9 +4009,16 @@ impl AppCtl {
                 let (tab, action) = (tab.clone(), path.clone());
                 self.web_more_picked(&tab, &action);
             }
-            MenuKind::Tab { id, cwd } => match row.label.as_str() {
-                "Close tab" => self.request_close(id),
-                "Copy folder path" => (self.deps.clipboard)(cwd),
+            MenuKind::Tab { id, own } => match (path.as_str(), row.label.as_str()) {
+                (TAB_SHOW, _) => self.open_folder_of(own.cwd.clone()),
+                (TAB_NEW, _) => self.open_recent(&own.cwd),
+                (TAB_SESSION, _) => {
+                    if let Some(session) = &own.session {
+                        (self.deps.clipboard)(session);
+                    }
+                }
+                (_, "Close tab") => self.request_close(id),
+                (_, "Copy folder path") => (self.deps.clipboard)(&own.cwd),
                 _ => {}
             },
             MenuKind::Term { tab } if row.label == ASK_AGENT_ROW => {
