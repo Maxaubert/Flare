@@ -5,7 +5,8 @@
 //! Held: a local address in a tab's output offers a chip once something listens on its port, opens the web panel at that
 //! address on a click, and goes when the listener is gone or the screen was cleared; only a local address ever
 //! qualifies; one chip per tab (the newest); the chip belongs to the tab in front; the setting turns it off. A question out of sight notifies once with the tab's name and its text; none
-//! while the tab is in view in a window with the keyboard; the setting turns it off; a click brings the tab up.
+//! while the tab is in view in a window with the keyboard; the setting turns it off; a click brings the tab up. A
+//! notification is taken back when its question is answered, its tab is looked at or its tab closes.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -73,6 +74,38 @@ fn toasts(f: &Fx) -> Rc<RefCell<Vec<Toast>>> {
         .borrow_mut()
         .set_toast_sink(Rc::new(move |t: &Toast| sink.borrow_mut().push(t.clone())));
     got
+}
+
+/// What a sink was handed, in order.
+type Got<T> = Rc<RefCell<Vec<T>>>;
+
+/// The tabs whose notification was taken back, in order.
+fn withdraws(f: &Fx) -> Got<String> {
+    let got: Got<String> = Rc::default();
+    let sink = Rc::clone(&got);
+    f.ctl
+        .borrow_mut()
+        .set_withdraw_sink(Rc::new(move |t: &str| {
+            sink.borrow_mut().push(t.to_string());
+        }));
+    got
+}
+
+/// A Claude in the first of two tabs asked while the second was in front: the tab ids, the notifications shown (one) and
+/// the ones taken back (none).
+fn notified(f: &Fx) -> (Vec<String>, Got<Toast>, Got<String>) {
+    let shown = toasts(f);
+    let back = withdraws(f);
+    let ids = f.tabs(&["C:\\work", "C:\\other"]);
+    f.visit(1);
+    claude(f, "C:\\work");
+    f.say("C:\\work", Q);
+    f.step(700);
+    assert_eq!(shown.borrow().len(), 1);
+    assert_eq!(shown.borrow()[0].tab, ids[0]);
+    f.step(1_000);
+    assert!(back.borrow().is_empty(), "the question is still open");
+    (ids, shown, back)
 }
 
 /// A Claude tab in `cwd`: the agent is known and idle.
@@ -564,6 +597,95 @@ fn a_click_on_the_notification_brings_the_tab_to_the_front() {
         .on_msg(UiMsg::ToastClicked("t-gone".into()));
     f.pump();
     assert_eq!(f.front(), ids[0]);
+}
+
+#[test]
+fn an_answered_question_takes_its_notification_back_once() {
+    let f = Fx::new();
+    let (ids, shown, back) = notified(&f);
+    f.say("C:\\work", W);
+    f.step(300);
+    f.step(1_000);
+    assert_eq!(*back.borrow(), [ids[0].clone()]);
+    // The next question is announced again, and nothing takes that one back yet.
+    f.say("C:\\work", Q);
+    f.step(700);
+    assert_eq!(shown.borrow().len(), 2);
+    assert_eq!(back.borrow().len(), 1);
+}
+
+#[test]
+fn looking_at_the_tab_takes_its_notification_back_once() {
+    let f = Fx::new();
+    let (ids, shown, back) = notified(&f);
+    f.visit(0);
+    assert_eq!(*back.borrow(), [ids[0].clone()]);
+    // Left again with the question open, then answered: nothing new either way.
+    f.visit(1);
+    f.step(1_000);
+    f.say("C:\\work", W);
+    f.step(300);
+    assert_eq!(back.borrow().len(), 1);
+    assert_eq!(shown.borrow().len(), 1);
+}
+
+#[test]
+fn the_tab_in_front_of_a_window_without_the_keyboard_keeps_its_notification() {
+    let f = Fx::new();
+    let (ids, _, back) = notified(&f);
+    f.ctl.borrow_mut().on_focus(false);
+    f.visit(0);
+    f.step(300);
+    assert!(back.borrow().is_empty(), "nobody looks yet");
+    f.ctl.borrow_mut().on_focus(true);
+    assert_eq!(*back.borrow(), [ids[0].clone()]);
+}
+
+#[test]
+fn a_closed_tab_takes_its_notification_back() {
+    let f = Fx::new();
+    let (ids, _, back) = notified(&f);
+    f.ctl.borrow_mut().close_now(&ids[0]);
+    f.step(1_000);
+    assert_eq!(*back.borrow(), [ids[0].clone()]);
+}
+
+#[test]
+fn a_shell_that_ends_takes_its_tabs_notification_back() {
+    let f = Fx::new();
+    let (ids, _, back) = notified(&f);
+    f.shell("C:\\work").exit(0);
+    f.pump_until("the tab to go", |f| !f.ids().contains(&ids[0]));
+    f.step(1_000);
+    assert_eq!(*back.borrow(), [ids[0].clone()]);
+}
+
+#[test]
+fn a_question_seen_from_the_start_takes_nothing_back() {
+    let f = Fx::new();
+    let shown = toasts(&f);
+    let back = withdraws(&f);
+    f.tabs(&["C:\\work"]);
+    f.visit(0);
+    claude(&f, "C:\\work");
+    f.say("C:\\work", Q);
+    f.step(1_000);
+    f.say("C:\\work", W);
+    f.step(300);
+    assert!(shown.borrow().is_empty());
+    assert!(back.borrow().is_empty(), "{:?}", back.borrow());
+}
+
+#[test]
+fn a_click_on_the_notification_takes_it_back() {
+    let f = Fx::new();
+    let (ids, _, back) = notified(&f);
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::ToastClicked(ids[0].clone()));
+    f.pump();
+    assert_eq!(f.front(), ids[0]);
+    assert_eq!(*back.borrow(), [ids[0].clone()]);
 }
 
 #[test]
