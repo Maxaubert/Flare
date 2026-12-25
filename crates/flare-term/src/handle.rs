@@ -7,6 +7,7 @@
 use crate::emulator::{DecorReq, Emulator, ModeSnapshot, TermEvent};
 use crate::keys::KeyEvent;
 use crate::replies::bell_gate;
+use crate::screen_reader::ScreenReader;
 use crate::session::{SessionManager, SessionSink};
 use crate::wheel::{WheelAction, WheelContext, wheel_action};
 use alacritty_terminal::sync::FairMutex;
@@ -1071,6 +1072,11 @@ impl TermHandle {
     /// Read only: no dirty flag, no wake.
     pub fn with_emu_quiet<R>(&self, f: impl FnOnce(&Emulator) -> R) -> R {
         f(&self.emu.lock())
+    }
+
+    /// Reads the visible screen from any thread (a screen reader's questions), and keeps no closed tab alive.
+    pub fn screen_reader(&self) -> ScreenReader {
+        ScreenReader::new(&self.emu)
     }
 
     /// Reads the selection on a worker, `CHUNK_ROWS` rows per hold of the emulator lock, so the UI's

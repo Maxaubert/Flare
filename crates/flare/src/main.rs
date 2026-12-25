@@ -136,6 +136,8 @@ mod thumbs;
 mod timer_registry;
 mod ui_clock;
 mod ui_font;
+#[cfg(windows)]
+mod uia_glue;
 mod update_ctl;
 mod usage_api;
 mod usage_feed;

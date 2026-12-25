@@ -1770,6 +1770,8 @@ export component AppWindow inherits Window {
                             source: root.grid-image;
                             image-fit: fill;
                             image-rendering: pixelated;
+                            // Not an "image" to a screen reader: the terminal's own accessibility element lies here.
+                            accessible-role: none;
                         }
                         if root.skeleton-shown: ResumeSkeleton {
                             x: 0px;

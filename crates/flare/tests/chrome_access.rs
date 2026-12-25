@@ -31,6 +31,18 @@ fn every_tab_is_a_named_tab_and_the_plus_buttons_are_named_buttons() {
     assert!(t.matches("accessible-action-default").count() >= 3);
 }
 
+/// Slint calls every Image an "image". The grid's would lie over the whole terminal and win the hit test, so a
+/// magnifier or a screen reader under the pointer would never reach the terminal's own element (issue #70).
+#[test]
+fn the_grid_picture_is_no_element_of_its_own() {
+    let app = squash(&ui("app.slint"));
+    let (_, after) = app
+        .split_once("source: root.grid-image;")
+        .expect("the grid");
+    let (image, _) = after.split_once('}').expect("the end of the Image");
+    assert!(image.contains("accessible-role: none;"));
+}
+
 #[test]
 fn the_close_questions_buttons_are_named_and_space_presses_them() {
     let d = squash(&ui("dialog.slint"));

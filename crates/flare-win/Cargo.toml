@@ -21,6 +21,9 @@ base64.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 windows.workspace = true
+# One UI Automation element beside Slint's controls (issue #70). windows-core: the `implement` macro names it.
+accesskit_windows.workspace = true
+windows-core.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
 flare-proc = { path = "../flare-proc" }
@@ -37,6 +40,10 @@ dispatch2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# The tree of controls beside the embedded element (tests/uia_embed.rs).
+[target.'cfg(windows)'.dev-dependencies]
+accesskit.workspace = true
 
 # AppKit checks that need the main thread (a window that is never shown): a small harness of its own
 # speaks the libtest list protocol nextest uses. Empty off macOS.

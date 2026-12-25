@@ -934,6 +934,8 @@ fn run_window_with(
             crate::e2e_glue::on_render(crate::e2e_glue::RenderPhase::Before);
             let Some(app) = weak.upgrade() else { return };
             sync_caret_shape(&app, &host);
+            #[cfg(windows)]
+            crate::uia_glue::keys(&app, &front);
             let image = host.borrow_mut().render();
             arm_blink(&host, &blink_timer, &weak);
             if let Some(image) = image {
@@ -1030,6 +1032,8 @@ fn run_window_with(
                         }
                     }
                     sync_caret_shape(&app, &host);
+                    #[cfg(windows)]
+                    crate::uia_glue::keys(&app, &front);
                     if host.borrow().is_dirty() {
                         let image = host.borrow_mut().render();
                         arm_blink(&host, &blink_timer, &weak);
@@ -2131,9 +2135,13 @@ fn run_window_with(
             let render_now = render_now.clone();
             let last_paint = last_paint.clone();
             let caret_weak = caret_weak.clone();
+            #[cfg(windows)]
+            let front = front.clone();
             move || {
                 if let Some(app) = caret_weak.upgrade() {
                     sync_caret_shape(&app, &host);
+                    #[cfg(windows)]
+                    crate::uia_glue::keys(&app, &front);
                 }
                 if repaint_due(host.borrow().is_dirty()) {
                     last_paint.set(std::time::Instant::now());
@@ -2145,9 +2153,13 @@ fn run_window_with(
             let host = host.clone();
             let render_now = render_now.clone();
             let caret_weak = caret_weak.clone();
+            #[cfg(windows)]
+            let front = front.clone();
             Rc::new(move || {
                 if let Some(app) = caret_weak.upgrade() {
                     sync_caret_shape(&app, &host);
+                    #[cfg(windows)]
+                    crate::uia_glue::keys(&app, &front);
                 }
                 if paint_on_wake(last_paint.get().elapsed(), host.borrow().is_dirty()) {
                     last_paint.set(std::time::Instant::now());
@@ -2811,6 +2823,10 @@ pub(crate) fn handle_focus(kp: &KeyPath, on: bool) {
     if let Some(app) = kp.app.upgrade() {
         app.window().request_redraw();
         system_caret(&app, |p| p.focus(on));
+        #[cfg(windows)]
+        if !on {
+            crate::uia_glue::lose_keys();
+        }
         #[cfg(target_os = "macos")]
         if let Some(view) = native_view_of(&app) {
             flare_win::ax_terminal::focus(view, on && terminal_has_keys(&app));
@@ -2897,21 +2913,27 @@ fn place_ime(
         // No terminal in front (Settings, the start screen): accessibility has no text cursor to follow.
         #[cfg(target_os = "macos")]
         ax_terminal_sync(app, None);
+        #[cfg(windows)]
+        crate::uia_glue::clear();
         return;
     };
     let dims = host.dims();
     let resized = last_dims.replace(dims) != dims;
-    let (cursor, scrolled, alt) = handle.with_emu_quiet(|e| {
+    // The selection is read for the UI Automation element only (Windows).
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    let (cursor, offset, alt, selection) = handle.with_emu_quiet(|e| {
         let (line, col) = e.cursor();
         (
             CaretPos {
                 line: i64::from(line),
                 x: col as i64,
             },
-            e.display_offset() > 0,
+            e.display_offset(),
             e.mode().alt_screen,
+            e.sel_generation(),
         )
     });
+    let scrolled = offset > 0;
     let stops = crate::ime::hold_stops(&handle.take_cursor_stops());
     caret.borrow_mut().on_stops(&stops);
     let held = caret.borrow_mut().on_frame(
@@ -2939,6 +2961,9 @@ fn place_ime(
         ops.extend(p.place(area.x, area.y, area.h as i32));
         ops
     });
+    // Windows: the same cell is the cursor of the terminal's UI Automation element (issue #70, part 2).
+    #[cfg(windows)]
+    crate::uia_glue::place(app, &handle, held, (offset, selection), host, origin);
     let _ = app.window().with_winit_window(|w| {
         w.set_ime_cursor_area(
             PhysicalPosition::new(area.x, area.y),
@@ -2983,9 +3008,10 @@ fn place_ime(
     }
 }
 
-/// macOS: whether the terminal holds the keyboard inside the window (no field, dialog, menu, panel or page does).
-#[cfg(target_os = "macos")]
-fn terminal_has_keys(app: &AppWindow) -> bool {
+/// For accessibility: whether the terminal holds the keyboard inside the window (no field, dialog, menu, panel or page
+/// does).
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn terminal_has_keys(app: &AppWindow) -> bool {
     let hollow = crate::live::caret_is_hollow(
         app.get_chrome_has_focus(),
         app.get_find_input_focused(),
@@ -3654,6 +3680,35 @@ mod tests {
         assert!(
             body.contains(".wheel(") && !body.contains("handle.wheel("),
             "the e2e wheel uses the shared wheel, not its own copy"
+        );
+    }
+
+    /// Issue #70, part 2: a menu or a field takes the keyboard without a new grid, so every path that reads the caret's
+    /// shape for a frame tells the terminal's UI Automation element too.
+    #[test]
+    fn every_frame_path_tells_the_uia_element_who_has_the_keys() {
+        let src = include_str!("window.rs").replace("\r\n", "\n");
+        let code = src.split("#[cfg(test)]\nmod tests {").next().expect("code");
+        let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        for path in [
+            "let render_now = {",
+            "RenderingState::BeforeRendering => {",
+            "frame_timer.start(",
+            "let hook: Rc<dyn Fn()> = {",
+        ] {
+            let body = &code[code.find(path).unwrap_or_else(|| panic!("no {path}"))..];
+            let (_, after) = body
+                .split_once("sync_caret_shape(&app, &host);")
+                .expect("the caret's shape is read");
+            assert!(
+                squash(after).starts_with("#[cfg(windows)] crate::uia_glue::keys(&app, &front);"),
+                "{path} does not tell the element"
+            );
+        }
+        assert_eq!(
+            code.matches("sync_caret_shape(&app, &host);").count(),
+            4,
+            "a new frame path belongs in the list above"
         );
     }
 
