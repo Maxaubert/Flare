@@ -200,6 +200,21 @@ impl EnabledStore {
         self.put(id, entry)
     }
 
+    /// Forgets the person's choices of the plugin (another maker took its id), and saves. The rest of its entry stays.
+    /// An entry with no choices is not written.
+    pub fn clear_choices(&mut self, id: &str) -> Result<(), String> {
+        let Some(mut entry) = self
+            .mods
+            .get(id)
+            .filter(|e| !e.choices.is_default())
+            .cloned()
+        else {
+            return Ok(());
+        };
+        entry.choices = Choices::default();
+        self.put(id, entry)
+    }
+
     /// Forgets the plugin entirely (removed): its switch, its approval and its install record, and saves.
     pub fn forget(&mut self, id: &str) -> Result<(), String> {
         if !self.mods.contains_key(id) {
