@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use flare_agent::kinds::{AgentKind, DetectedAgent};
 use flare_term::prompt_keys::{BoxScreen, agent_prompt, read_prompt};
@@ -20,7 +21,7 @@ use super::{AppCtl, UiMsg, WRAP_SETTLE_MS, link_folder};
 use crate::AppWindow;
 use crate::ask_agent::{NOTE_PROMPT_NOT_EMPTY, NOTE_PROMPT_UNREAD};
 use crate::convo_ctl::{ConvoMsg, ConvoMsgBox, GitAnswer, GitAsk, Source};
-use crate::git_review::{read_file, read_list};
+use crate::git_review::{READ_TIMEOUT, read_file, read_list};
 use crate::git_watch::Runner;
 
 /// The timer that waits for the panel's width to hold still (`timer_registry`).
@@ -50,19 +51,21 @@ pub struct Review {
     runner: Option<Arc<dyn Runner>>,
 }
 
-/// BLOCKING. Runs on the read's own thread.
+/// BLOCKING. Runs on the read's own thread. The list and the picked file share one time limit: the tab reads nothing else
+/// meanwhile.
 fn answer(runner: &dyn Runner, folder: &str, ask: GitAsk, what: Read) -> GitAnswer {
+    let end = Instant::now() + READ_TIMEOUT;
     let (list, fresh) = match (what, ask.list) {
         (Read::File, Some(list)) => (Some(list), None),
         _ => {
-            let read = read_list(runner, folder, ask.source).map(Arc::new);
+            let read = read_list(runner, folder, ask.source, end).map(Arc::new);
             (read.as_ref().ok().cloned(), Some(read))
         }
     };
     let file = list.zip(ask.picked).and_then(|(list, path)| {
         let there = list.files.iter().any(|f| f.path == path);
         there.then(|| {
-            let diff = read_file(runner, &list, &path);
+            let diff = read_file(runner, &list, &path, end);
             (path, diff)
         })
     });

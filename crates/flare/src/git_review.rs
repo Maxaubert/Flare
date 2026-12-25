@@ -20,9 +20,9 @@ use flare_ctl::text::invisible;
 
 use crate::git_watch::{BytesOut, ON_LOCAL_VOLUME, Runner, find_repo, local_folder};
 
-/// The longest one git call may take, and the longest a whole read may take.
+/// The longest one git call may take, and the longest a whole read (the list and the picked file) may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
-const READ_TIMEOUT: Duration = Duration::from_secs(20);
+pub const READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// The most a list call may print, and one file's diff (bytes).
 const LIST_MAX: usize = 4 * 1024 * 1024;
 const DIFF_MAX: usize = 2 * 1024 * 1024;
@@ -495,12 +495,12 @@ struct Git<'a> {
 
 impl<'a> Git<'a> {
     /// Reads the repo's own filters first, so that every later call has them off.
-    fn open(runner: &'a dyn Runner, top: &'a Path) -> Result<Self, Reason> {
+    fn open(runner: &'a dyn Runner, top: &'a Path, end: Instant) -> Result<Self, Reason> {
         let mut git = Self {
             runner,
             top,
             filters: Vec::new(),
-            end: Instant::now() + READ_TIMEOUT,
+            end,
         };
         let ask = [
             "config",
@@ -567,8 +567,13 @@ fn reason_of(out: &BytesOut) -> Reason {
     }
 }
 
-/// BLOCKING. What changed in the repo that `folder` is in, against `source`'s commit.
-pub fn read_list(runner: &dyn Runner, folder: &str, source: GitSource) -> Result<GitList, Reason> {
+/// BLOCKING. What changed in the repo that `folder` is in, against `source`'s commit. `end` is when git must be done.
+pub fn read_list(
+    runner: &dyn Runner,
+    folder: &str,
+    source: GitSource,
+    end: Instant,
+) -> Result<GitList, Reason> {
     if folder.is_empty() {
         return Err(Reason::NotRepo);
     }
@@ -576,7 +581,7 @@ pub fn read_list(runner: &dyn Runner, folder: &str, source: GitSource) -> Result
         return Err(Reason::Network);
     }
     let top = find_repo(Path::new(folder)).ok_or(Reason::NotRepo)?.top;
-    let git = Git::open(runner, &top)?;
+    let git = Git::open(runner, &top, end)?;
     let ask = [
         "status",
         "--porcelain=v2",
@@ -683,8 +688,9 @@ fn gather(
     by_path.into_values().collect()
 }
 
-/// BLOCKING. The diff of one file of `list`. What cannot be shown is one row that says why.
-pub fn read_file(runner: &dyn Runner, list: &GitList, path: &str) -> FileDiff {
+/// BLOCKING. The diff of one file of `list`. What cannot be shown is one row that says why. `end` is when git must be
+/// done.
+pub fn read_file(runner: &dyn Runner, list: &GitList, path: &str, end: Instant) -> FileDiff {
     let Some(f) = list.files.iter().find(|f| f.path == path) else {
         return note(NOT_LISTED);
     };
@@ -703,7 +709,7 @@ pub fn read_file(runner: &dyn Runner, list: &GitList, path: &str) -> FileDiff {
     };
     let mut args = DIFF.to_vec();
     args.extend(["-U3", base, "--", path]);
-    match Git::open(runner, &list.top).and_then(|git| git.ask(&args, DIFF_MAX)) {
+    match Git::open(runner, &list.top, end).and_then(|git| git.ask(&args, DIFF_MAX)) {
         Ok((out, cut)) => parse_file_diff(&out, cut),
         Err(why) => note(why.words()),
     }

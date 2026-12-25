@@ -104,8 +104,13 @@ fn repo() -> tempfile::TempDir {
     t
 }
 
+/// The end of a read that starts now.
+fn soon() -> Instant {
+    Instant::now() + READ_TIMEOUT
+}
+
 fn list(fake: &Fake, t: &tempfile::TempDir, source: GitSource) -> Result<GitList, Reason> {
-    read_list(fake, t.path().to_str().unwrap(), source)
+    read_list(fake, t.path().to_str().unwrap(), source, soon())
 }
 
 /// A status answer: the head, then these records.
@@ -322,7 +327,7 @@ fn a_repo_with_no_commit_lists_every_file_as_new() {
         assert_eq!(l.base, None);
         assert_eq!(fake.verbs(), ["config", "status"]);
         assert_eq!(
-            texts(&read_file(&fake, &l, "a.txt")),
+            texts(&read_file(&fake, &l, "a.txt", soon())),
             ["Lines 1 to 2", "1", "2"]
         );
     }
@@ -352,7 +357,7 @@ fn every_way_to_fail_has_its_reason() {
         assert!(!want.words().is_empty());
     }
     let fake = Fake::new(&ok, "", vec![]);
-    let ask = |folder: &str| read_list(&fake, folder, GitSource::Uncommitted).unwrap_err();
+    let ask = |folder: &str| read_list(&fake, folder, GitSource::Uncommitted, soon()).unwrap_err();
     assert_eq!(ask(""), Reason::NotRepo);
     assert_eq!(ask("//server/share/x"), Reason::Network);
     // A folder in a repo that has no HEAD is in none, whatever the temp folder sits in.
@@ -374,7 +379,7 @@ fn every_call_has_the_safety_options_and_a_path_is_never_an_option() {
     let l = list(&fake, &t, GitSource::Branch).unwrap();
     for name in names {
         fake.calls.lock().unwrap().retain(|c| verb(c) != "diff");
-        assert_eq!(texts(&read_file(&fake, &l, name)), [NO_LINES]);
+        assert_eq!(texts(&read_file(&fake, &l, name, soon())), [NO_LINES]);
         let call = fake.call("diff");
         assert!(
             call.ends_with(&[BASE.into(), "--".into(), name.into()]),
@@ -455,6 +460,19 @@ fn a_read_that_is_out_of_time_starts_no_git() {
     assert!(fake.verbs().is_empty());
 }
 
+/// The list and the picked file share one end: a file whose list took all the time says so and asks git nothing.
+#[test]
+fn a_file_with_no_time_left_says_so_and_starts_no_git() {
+    let t = repo();
+    let st = status(&[&one(".M", "a.txt")]);
+    let fake = Fake::new(&st, &diff(&[("M", "1", "1", "a.txt")]), vec![]);
+    let l = list(&fake, &t, GitSource::Uncommitted).unwrap();
+    fake.calls.lock().unwrap().clear();
+    let d = read_file(&fake, &l, "a.txt", Instant::now());
+    assert_eq!(texts(&d), [Reason::Slow.words()]);
+    assert!(fake.verbs().is_empty());
+}
+
 #[test]
 fn a_new_file_that_is_no_small_text_is_only_named() {
     let t = repo();
@@ -503,10 +521,10 @@ fn a_name_that_is_not_utf8_is_named_and_never_read() {
     let l = list(&fake, &t, GitSource::Uncommitted).unwrap();
     assert_eq!(l.files[0].path, "n\u{FFFD}.txt");
     assert_eq!(l.files[0].skip, Some(Skip::Name));
-    let d = read_file(&fake, &l, "n\u{FFFD}.txt");
+    let d = read_file(&fake, &l, "n\u{FFFD}.txt", soon());
     assert_eq!(texts(&d), [Skip::Name.words()]);
     assert_eq!(d.rows[0].kind, RowKind::Note);
-    assert_eq!(texts(&read_file(&fake, &l, "other")), [NOT_LISTED]);
+    assert_eq!(texts(&read_file(&fake, &l, "other", soon())), [NOT_LISTED]);
 }
 
 #[test]
@@ -727,7 +745,7 @@ fn a_hostile_repo_runs_nothing() {
 
     let runner = crate::git_watch::ProcRunner;
     for source in [GitSource::Uncommitted, GitSource::Branch] {
-        let l = read_list(&runner, top.to_str().unwrap(), source).unwrap();
+        let l = read_list(&runner, top.to_str().unwrap(), source, soon()).unwrap();
         let rows: Vec<_> = l
             .files
             .iter()
@@ -739,7 +757,7 @@ fn a_hostile_repo_runs_nothing() {
             ["c.txt", "e.txt", "f.txt", "new.txt", "t.txt"].map(|p| (p, one, Some(0)))
         );
         for f in &l.files {
-            let d = read_file(&runner, &l, &f.path);
+            let d = read_file(&runner, &l, &f.path, soon());
             let added = d.rows.iter().filter(|r| r.kind == RowKind::Added).count();
             assert_eq!(added, 1, "{}: {:?}", f.path, texts(&d));
         }
