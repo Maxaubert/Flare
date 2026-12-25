@@ -23,7 +23,7 @@ use flare_settings::quick_view::{
 use slint::{Model, ModelRc, VecModel};
 
 use super::AppCtl;
-use crate::account_limits::AccountUse;
+use crate::account_limits::{self, AccountUse, Line, Unread};
 use crate::agy_usage::AgyReading;
 use crate::codex_usage::CodexReading;
 use crate::pc_stats::{Caps, PcReading, PcSampler, bit};
@@ -31,7 +31,7 @@ use crate::quick_drag::{Drag, GLIDE_MS, Slot};
 use crate::quick_items::{self as qi, AccountNote, CardRow, Facts, Foot, Pick};
 use crate::usage_api::{ApiAnswer, ApiPoller, ClaudeReading, FRESH_S, Failure};
 use crate::usage_feed::{AgentKind, AiUsage};
-use crate::{AppWindow, QuickAi, QuickPick, QuickRow};
+use crate::{AppWindow, QuickAi, QuickLimitLine, QuickPick, QuickRow};
 
 /// Where "How to set it up" leads: the feed's setup page, in the tab's browser panel.
 pub(crate) const SETUP_URL: &str =
@@ -79,6 +79,10 @@ pub(crate) struct QuickState {
     pub(crate) api: ApiPoller<ClaudeReading>,
     /// How the account's last try ended since its switch went on (none: no try has ended yet).
     pub(crate) api_last: Option<Result<(), (Failure, i64)>>,
+    /// When that try ended (Unix seconds): a status line reading after it is newer than its failure.
+    pub(crate) api_at: i64,
+    /// That try found no login at all, for the account in use now.
+    pub(crate) api_gone: bool,
     /// Codex's source (`wham/usage`, else its session files): running only while the card shows Codex (rule 1464).
     pub(crate) codex: ApiPoller<CodexReading>,
     /// Why Codex's last try gave no live reading (an expired login read from the files counts); none: fine.
@@ -109,10 +113,13 @@ pub(crate) struct QuickState {
     pub(crate) drag: Option<DragRun>,
     rows_model: Rc<VecModel<QuickRow>>,
     picks_model: Rc<VecModel<QuickPick>>,
+    /// Every account's limits, over the popover's list. A model of its own: the drag, the keys and the ticks go by the
+    /// list's.
+    accounts_model: Rc<VecModel<QuickLimitLine>>,
     /// The AI strip's logos, changed in place: a new model rebuilt the cells, and the one under the pointer lost its
     /// hover each time the card was given again (a tooltip, a reading, the PC sampler), rule 1547.
     ais_model: Rc<VecModel<QuickAi>>,
-    /// The two models were handed to the window.
+    /// The models were handed to the window.
     bound: bool,
     /// The CPU temperature helper (rule 1485): the popover's offer and the sheet; shared with Settings' row.
     pub(crate) temp: Rc<RefCell<crate::temp_helper::TempHelper>>,
@@ -209,6 +216,8 @@ impl QuickState {
                 post(super::UiMsg::UsageApi(a))
             })),
             api_last: None,
+            api_at: 0,
+            api_gone: false,
             codex,
             codex_note: None,
             agy,
@@ -226,6 +235,7 @@ impl QuickState {
             drag: None,
             rows_model: Rc::new(VecModel::default()),
             picks_model: Rc::new(VecModel::default()),
+            accounts_model: Rc::new(VecModel::default()),
             ais_model: Rc::new(VecModel::default()),
             bound: false,
             temp: Rc::new(RefCell::new(temp)),
@@ -398,6 +408,19 @@ pub(crate) fn pick_model(p: &Pick, shift: f32, lifted: bool) -> QuickPick {
         shift,
         lifted,
         na: p.item.as_ref().is_some_and(|i| i.na),
+    }
+}
+
+/// A line of the block of every account's limits, as the window draws it.
+pub(crate) fn limit_line(l: &Line) -> QuickLimitLine {
+    QuickLimitLine {
+        head: l.head,
+        name: l.name.as_str().into(),
+        value: l.value.as_str().into(),
+        tone: l.tone,
+        dim: l.dim,
+        y: l.y,
+        h: l.h,
     }
 }
 
@@ -768,6 +791,7 @@ impl AppCtl {
         if !self.quick.bound {
             app.set_quick_rows(ModelRc::from(Rc::clone(&self.quick.rows_model)));
             app.set_quick_picks(ModelRc::from(Rc::clone(&self.quick.picks_model)));
+            app.set_quick_accounts(ModelRc::from(Rc::clone(&self.quick.accounts_model)));
             app.set_quick_ais(ModelRc::from(Rc::clone(&self.quick.ais_model)));
             self.quick.bound = true;
         }
@@ -869,6 +893,7 @@ impl AppCtl {
             .find(|r| r.item.kind == qi::Kind::Account)
             .map(|r| r.y);
         self.push_quick_account(app, ai, account_y, facts.usage.plan.as_deref());
+        self.push_quick_accounts(app, &facts);
         // The other accounts are asked only while the popover is open, one at a time (rule 1410).
         if let Some(h) = &self.accounts
             && let Ok(mut h) = h.try_borrow_mut()
@@ -929,6 +954,53 @@ impl AppCtl {
         self.quick.pushed = Some(view);
     }
 
+    /// Every account's limits over the open popover's list. They change without the rows changing, so they are given
+    /// every time; while a drag runs they stay as they are, so the list does not move under the pointer.
+    fn push_quick_accounts(&self, app: &AppWindow, facts: &Facts) {
+        if self.quick.open && self.quick.drag.is_some() {
+            return;
+        }
+        let all = match &self.accounts {
+            Some(h) if self.quick.open => {
+                let Ok(h) = h.try_borrow() else {
+                    return;
+                };
+                let none = AiUsage::default();
+                let (active, failed) = match facts.ai {
+                    AgentKind::Claude => (&facts.usage, self.claude_unread(facts.limits_at)),
+                    // The usage kept here may be from the session files, which all Codex accounts share: the hub's own
+                    // copy holds only what the account's login gave.
+                    _ => {
+                        let why = |failure| Unread {
+                            failure,
+                            gone: false,
+                        };
+                        (&none, self.quick.codex_note.map(why))
+                    }
+                };
+                h.limits_of_all(facts.ai.as_str(), active, failed)
+            }
+            _ => Vec::new(),
+        };
+        let (lines, height) = account_limits::lines(&all, facts.now_unix, &qi::local_fields);
+        sync_model(
+            &self.quick.accounts_model,
+            lines.iter().map(limit_line).collect(),
+            |a, b| a == b,
+        );
+        app.set_quick_accounts_h(height);
+    }
+
+    /// Why the last try for the Claude account in use gave nothing; none once a status line reported after it.
+    fn claude_unread(&self, limits_at: Option<i64>) -> Option<Unread> {
+        let (failure, _) = self.quick.api_last.and_then(Result::err)?;
+        let newer = limits_at.is_some_and(|at| at > self.quick.api_at);
+        (!newer).then_some(Unread {
+            failure,
+            gone: self.quick.api_gone,
+        })
+    }
+
     /// The 30 s tick runs only while the card shows: a reset time that passes turns its value to "–".
     fn quick_timer(&mut self, shown: bool) {
         if !shown {
@@ -985,6 +1057,8 @@ impl AppCtl {
         if !self.quick.api.running() || a.account != self.quick.api.account() {
             return;
         }
+        self.quick.api_at = a.at_unix;
+        self.quick.api_gone = matches!(a.result, Err(Failure::NoLogin));
         self.quick.api_last = Some(match a.result {
             // Rule 1529: a failed try still brings the plan from the login, and only the plan.
             Ok(ClaudeReading {

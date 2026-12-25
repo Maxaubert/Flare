@@ -407,6 +407,9 @@ impl AppCtl {
             match kind {
                 AgentKind::Claude => {
                     self.quick.api_last = failed.map(Err);
+                    self.quick.api_at = crate::usage_feed::unix_now();
+                    // What was known of the other source's failure does not prove this login gone.
+                    self.quick.api_gone = false;
                     self.quick.api.fresh_account_held(held);
                 }
                 AgentKind::Codex => {

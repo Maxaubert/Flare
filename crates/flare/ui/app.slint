@@ -13,7 +13,7 @@ import { PluginAsk } from "plugin_ask.slint";
 import { RemoteFolder } from "remote_folder.slint";
 import { PluginLook } from "plugin_look.slint";
 import { PluginNotices, PluginNoticeRow } from "plugin_notice.slint";
-import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount } from "types.slint";
+import { TabRow, StripGeom, Place, MenuRow, OverflowRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount, QuickLimitLine } from "types.slint";
 import { PluginChip, DecorGlyph } from "decor.slint";
 import { PluginsDropdown } from "plugin_sections.slint";
 import { QuickViewPopover, TempHelperSheet, QuickAccountMenu } from "quick_view.slint";
@@ -61,7 +61,7 @@ export { StartScreenPreview } from "start.slint";
 export { MenusPreview, LogoPreview } from "menus.slint";
 export { DialogPreview } from "dialog.slint";
 export { RemoteFolderPreview } from "remote_folder.slint";
-export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook } from "types.slint";
+export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickLimitLine } from "types.slint";
 export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
 export { DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
@@ -897,6 +897,9 @@ export component AppWindow inherits Window {
     in property <bool> quick-open;
     in property <[QuickPick]> quick-picks;
     in property <length> quick-list-h;
+    // Every account's limits over the popover's list, and the block's height (0: no block).
+    in property <[QuickLimitLine]> quick-accounts;
+    in property <length> quick-accounts-h;
     in property <int> quick-phase;
     in property <length> quick-drag-dy;
     in property <length> quick-lift-y;
@@ -2360,6 +2363,8 @@ export component AppWindow inherits Window {
             open: root.quick-pop-open;
             picks: root.quick-picks;
             list-h: root.quick-list-h;
+            accounts: root.quick-accounts;
+            accounts-h: root.quick-accounts-h;
             phase: root.quick-phase;
             drag-dy: root.quick-drag-dy;
             lift-y: root.quick-lift-y;
