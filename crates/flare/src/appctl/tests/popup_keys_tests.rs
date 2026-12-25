@@ -6,8 +6,6 @@
 //! The keys go through `window::handle_key` as winit reports them, and reach Slint only when the window lets them
 //! through, with a live shell in front that writes down what it was sent.
 
-use flare_settings::tab_layout::{TabLayout, set_tab_layout};
-
 use super::claude_sessions_tests::with_accounts;
 use super::key_release_tests::{key_path, letter, named, tap};
 use super::*;
@@ -16,14 +14,14 @@ use crate::window::KeyPath;
 
 const CWD: &str = "C:\\a";
 
-/// A live shell in front of vertical tabs (the quick view's layout).
+/// A live shell in front, with the sidebar open (the quick view is in it).
 fn live_side() -> (Fx, KeyPath) {
     let f = fx_with_prefs(
         Opts {
             saved: vec![(CWD, None)],
             ..Opts::default()
         },
-        |p| set_tab_layout(p, TabLayout::Vertical),
+        |p| set_sidebar_mode_stored(p, SidebarMode::Open),
     );
     f.start_restore_and_wait();
     f.wait_made(CWD);

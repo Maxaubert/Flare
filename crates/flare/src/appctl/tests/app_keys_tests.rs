@@ -272,7 +272,7 @@ fn ctrl_shift_n_asks_for_a_folder_and_opens_a_tab_there() {
 fn the_folder_menu_shows_ctrl_shift_n_on_choose_a_folder() {
     let f = fx();
     f.start_restore_and_wait();
-    f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
+    f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
     let first = f.h.comp.get_menu_rows().row_data(0).unwrap();
     assert_eq!(first.label.as_str(), CHOOSE_FOLDER);
     assert_eq!(first.hint.as_str(), "Ctrl+Shift+N");

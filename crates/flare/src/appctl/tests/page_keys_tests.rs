@@ -237,7 +237,7 @@ fn the_focus_chord_moves_the_keys_both_ways_and_a_press_off_the_page_takes_them_
     assert!(!f.ctl.borrow().page_has_keys());
     assert_eq!(f.key(KeyEvent::new("a", "KeyA")), KeyOutcome::Pty);
     focus_page(&f, &slot, &id);
-    // A press with the pointer off the page (the terminal, the tab strip) is a press away from it.
+    // A press with the pointer off the page (the terminal, the title row) is a press away from it.
     assert!(!f.h.comp.get_panel_web_hovered());
     f.ctl.borrow_mut().on_pointer_down();
     assert!(!f.ctl.borrow().web.has_focus());

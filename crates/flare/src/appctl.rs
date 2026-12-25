@@ -7253,6 +7253,7 @@ mod tests {
     use flare_render::glyph::{FakeGlyphs, GlyphSource};
     use flare_render::metrics::cell_metrics;
     use flare_settings::new_tab::set_new_tab_folder;
+    use flare_settings::sidebar::set_sidebar_mode_stored;
     use flare_settings::tab_layout::set_tab_layout;
     use flare_settings::term_prefs::set_agent_keys;
     use flare_shells::list::ShellDef;
@@ -7360,9 +7361,9 @@ mod tests {
             std::fs::write(dir.path().join("tabs.json"), tabs_json(&saved)).unwrap(); // sync-ok: test code only, never the app
         }
         let prefs = PrefStore::memory();
-        // The strip along the top: these tests were written for it. Vertical is the default
-        // since 2026-11-11; a test of the default clears the key in its `prep`.
-        set_tab_layout(&prefs, TabLayout::Horizontal);
+        // The sidebar is collapsed: it takes no room, so the terminal has the window's full width. A test of the open
+        // sidebar stores `Open` in its `prep`.
+        set_sidebar_mode_stored(&prefs, SidebarMode::Collapsed);
         prep(&prefs);
         let q: Queue = Arc::default();
         let post: Post = {
@@ -7591,7 +7592,7 @@ mod tests {
     }
 
     #[test]
-    fn boot_draws_the_saved_strip_before_the_restore_answers() {
+    fn boot_draws_the_saved_tabs_before_the_restore_answers() {
         let f = fx_with(Opts {
             saved: vec![("C:\\a", None), ("C:\\b", Some(AgentKind::Claude))],
             ..Opts::default()
@@ -7872,13 +7873,10 @@ mod tests {
                 .map(String::as_str),
             Some("D:\\w")
         );
-        // The strip's right-click menu opens at the pointer, not as a dropdown.
-        f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
-        assert!(!f.h.comp.get_menu_drop());
 
         // A cancel opens nothing.
         let g = fx();
-        g.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
+        g.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         g.h.comp.invoke_menu_picked(0);
         g.pump();
         assert_eq!(g.log.borrow().picks, vec![Some(PathBuf::from("C:\\home"))]);
@@ -7892,7 +7890,7 @@ mod tests {
             "C:\\home\\Documents".to_string(),
             "C:\\home".to_string(),
         ]));
-        f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
+        f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         let rows = f.h.comp.get_menu_rows();
         let labels: Vec<String> = (0..rows.row_count())
             .map(|i| rows.row_data(i).unwrap().label.to_string())
@@ -7911,7 +7909,7 @@ mod tests {
         f.ctl
             .borrow_mut()
             .on_msg(UiMsg::StarterFolders(vec![named.clone()]));
-        f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
+        f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         let rows = f.h.comp.get_menu_rows();
         assert_eq!(rows.row_data(1).unwrap().label.as_str(), CHOOSE_FOLDER);
         f.h.comp.invoke_menu_picked(1);
@@ -7922,10 +7920,14 @@ mod tests {
 
     #[test]
     fn a_dropped_folder_on_the_tab_row_opens_a_tab_and_a_file_opens_its_folder() {
-        let f = fx_with(Opts {
-            real_fs: true,
-            ..Opts::default()
-        });
+        // Only the tab row along the top takes these drops; the title row beside the sidebar takes none yet.
+        let f = fx_with_prefs(
+            Opts {
+                real_fs: true,
+                ..Opts::default()
+            },
+            |p| set_tab_layout(p, TabLayout::Horizontal),
+        );
         let folder = f.dir.path().join("proj");
         std::fs::create_dir(&folder).unwrap(); // sync-ok: test code only, never the app
         let file = folder.join("a.txt");
@@ -7958,7 +7960,7 @@ mod tests {
         assert_eq!(f.ctl.borrow().model().active().unwrap().cwd, "C:\\a");
     }
 
-    /// Three shells open and saved; the tab count both in the strip and in tabs.json.
+    /// Three shells open and saved; the tab count both in the sidebar and in tabs.json.
     fn three_saved_shells(f: &Fx) -> usize {
         f.start_restore_and_wait();
         f.open_tabs(&["C:\\a", "C:\\b", "C:\\c"]);
@@ -8024,16 +8026,13 @@ mod tests {
         f.h.comp.set_find_open(true);
         f.h.comp.invoke_focus_find();
         assert!(f.h.comp.get_find_input_focused());
-        let x = {
-            let c = f.ctl.borrow();
-            let r = &c.view().rows[0];
-            (f64::from(r.x) + f64::from(r.w) / 2.0) / c.scale
-        };
+        // From the middle of the first card (86 to 132) one card down.
         f.h.comp
-            .invoke_strip_press(a.as_str().into(), 0, x as f32, 0.0);
-        f.h.comp.invoke_strip_moved((x + 80.0) as f32);
-        f.h.comp.invoke_strip_released();
+            .invoke_side_press(a.as_str().into(), 0, 109.0, 86.0, 86.0, 500.0);
+        f.h.comp.invoke_side_moved(169.0);
+        f.h.comp.invoke_side_released();
         f.pump();
+        assert_eq!(f.cwds(), ["C:\\b", "C:\\a"], "it was a drag");
         assert!(
             !f.h.comp.get_find_input_focused(),
             "the keys went back to the terminal when the drag ended"
@@ -8169,7 +8168,7 @@ mod tests {
                 saved: vec![("C:\\a", None), ("C:\\b", None)],
                 ..Opts::default()
             },
-            |p| p.remove("flare.window.tabLayout"),
+            |p| p.remove("flare.window.sidebar"),
         );
         assert!(
             f.h.comp.get_layout_vertical(),
@@ -8246,7 +8245,7 @@ mod tests {
     #[test]
     fn the_key_context_reads_the_prefs() {
         // A fresh store: vertical is the default (2026-11-11), horizontal only when chosen.
-        let f = fx_with_prefs(Opts::default(), |p| p.remove("flare.window.tabLayout"));
+        let f = fx();
         let c = f.ctl.borrow().key_context();
         assert!(c.agent_keys);
         assert!(c.vertical);
@@ -8344,17 +8343,9 @@ mod tests {
         }
         let sources = f.log.borrow().sources.len();
         // A click (press and release, no travel) on tab A.
-        let (x, origin) = {
-            let c = f.ctl.borrow();
-            let r = &c.view().rows[0];
-            (
-                (f64::from(r.x) + f64::from(r.w) / 2.0) / c.scale,
-                f64::from(0u8),
-            )
-        };
         f.h.comp
-            .invoke_strip_press(a.as_str().into(), 0, x as f32, origin as f32);
-        f.h.comp.invoke_strip_released();
+            .invoke_side_press(a.as_str().into(), 0, 109.0, 86.0, 86.0, 500.0);
+        f.h.comp.invoke_side_released();
         assert_eq!(f.ctl.borrow().model().active().unwrap().id, a);
         assert_eq!(f.log.borrow().sources.len(), sources + 1);
         assert_eq!(
@@ -8531,8 +8522,9 @@ mod tests {
 
     #[test]
     fn tick_stops_its_timer_when_nothing_is_pending() {
-        let f = fx();
-        set_tab_layout(&f.prefs, TabLayout::Vertical);
+        let f = fx_with_prefs(Opts::default(), |p| {
+            set_sidebar_mode_stored(p, SidebarMode::Open);
+        });
         assert!(!f.ctl.borrow().timer_running());
         f.ctl.borrow_mut().toggle_sidebar();
         assert!(f.ctl.borrow().timer_running());
@@ -8580,7 +8572,7 @@ mod tests {
         flare_settings::new_tab::set_hide_open_folders(&f.prefs, true);
         flare_settings::recent_roots::remember_root(&f.prefs, "C:\\b");
         flare_settings::recent_roots::remember_root(&f.prefs, "C:\\a");
-        f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
+        f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         assert!(f.h.comp.get_menu_open());
         let listed: Vec<String> = f
             .ctl
@@ -8630,7 +8622,7 @@ mod tests {
         // With no menu, Escape is the shell's again.
         assert_eq!(f.key(KeyEvent::new("Escape", "Escape")), KeyOutcome::Pty);
         // The window losing the keyboard shuts a menu too.
-        f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
+        f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         assert!(f.h.comp.get_menu_open());
         f.ctl.borrow_mut().on_focus_lost();
         assert!(!f.h.comp.get_menu_open());
@@ -8880,13 +8872,23 @@ mod tests {
     }
 
     #[test]
-    fn a_right_click_on_the_strip_calls_no_system_menu() {
-        let f = fx_with(Opts::default());
-        let before = system_menu_requests();
-        for x in [300.0, 500.0, 700.0] {
-            f.h.right_click(x, BAR_H / 2.0);
+    fn a_right_click_on_the_title_row_calls_no_system_menu() {
+        // Over the start screen (no tabs), then beside the open sidebar.
+        for tabs in [0, 1] {
+            let f = fx_with_prefs(Opts::default(), |p| {
+                set_sidebar_mode_stored(p, SidebarMode::Open);
+            });
+            if tabs == 1 {
+                f.open_tabs(&["C:\\a"]);
+            }
+            assert_eq!(f.h.comp.get_has_tabs(), tabs == 1);
+            let before = system_menu_requests();
+            for x in [300.0, 500.0, 700.0] {
+                f.h.right_click(x, BAR_H / 2.0);
+            }
+            assert_eq!(system_menu_requests(), before, "{tabs} tabs");
+            assert!(!f.h.comp.get_menu_open(), "{tabs} tabs: and no menu");
         }
-        assert_eq!(system_menu_requests(), before);
     }
 
     #[test]
@@ -8954,7 +8956,8 @@ mod tests {
         let typed = String::from_utf8(fake.written()).unwrap();
         assert!(typed.contains("C:\\My Dir\\a b.txt"), "{typed:?}");
         assert!(!typed.contains('\r') && !typed.contains('\n'), "{typed:?}");
-        // Over the tab row: a tab opens in that folder.
+        // Over the tab row: a tab opens in that folder. (The title row beside the sidebar takes no drop yet.)
+        set_tab_layout(&f.prefs, TabLayout::Horizontal);
         let rows = f.rows();
         f.ctl.borrow_mut().on_dropped_path(folder, (100.0, 10.0));
         f.pump_until("the new tab", |f| f.rows() == rows + 1);
@@ -9969,8 +9972,13 @@ two",
     #[test]
     fn the_sidebar_sliding_wraps_the_text_once_not_at_every_frame() {
         let (f, _h, _) = live(Opts::default());
-        set_tab_layout(&f.prefs, TabLayout::Vertical);
-        f.pump();
+        // The sidebar out first, and its slide over: what is measured is the one that puts it away.
+        f.ctl.borrow_mut().toggle_sidebar();
+        for _ in 0..80 {
+            f.clock.set(f.clock.get() + 16);
+            f.h.advance(16);
+            f.pump();
+        }
         show_text(&f, "long.txt", &long_body());
         f.pump_until("the text", |f| f.h.comp.get_panel_kind() == 2);
         f.h.advance(300);
@@ -10644,7 +10652,7 @@ two",
         ));
         f.ctl.borrow_mut().set_panel_store(store.clone());
         f.start_restore_and_wait();
-        // The strip restores with the first tab in front: its panel is open at its width.
+        // The tabs restore with the first tab in front: its panel is open at its width.
         f.pump_until("the restored panel", |f| f.h.comp.get_panel_kind() == 2);
         assert_eq!(f.h.comp.get_panel_title().as_str(), "note.txt");
         assert!((f.h.comp.get_panel_share() - 0.3).abs() < 1e-6);
@@ -11249,8 +11257,9 @@ two",
     fn the_git_marks_reach_the_row_only_while_on_and_vertical() {
         use crate::git_marks::{LocalGit, PrInfo, PrState};
         use crate::git_watch::FolderGit;
-        // The sidebar: the fixture's default is the strip along the top.
-        let f = fx_with_prefs(Opts::default(), |p| set_tab_layout(p, TabLayout::Vertical));
+        let f = fx_with_prefs(Opts::default(), |p| {
+            set_sidebar_mode_stored(p, SidebarMode::Open);
+        });
         f.open_tabs(&["C:\\a", "C:\\b"]);
         let snap = || {
             let mut s = crate::git_watch::Snapshot::new();
@@ -11315,7 +11324,7 @@ two",
         use crate::git_watch::FolderGit;
         use flare_settings::tab_line::{TabLine, set_tab_line};
         let f = fx_with_prefs(Opts::default(), |p| {
-            set_tab_layout(p, TabLayout::Vertical);
+            set_sidebar_mode_stored(p, SidebarMode::Open);
             set_tab_line(p, TabLine::Branch);
         });
         f.open_tabs(&["C:\\a", "C:\\b", "C:\\c"]);
@@ -12792,12 +12801,20 @@ two",
             .contains(&id.to_string())
     }
 
+    /// A press and a release on the card of tab `i` in the sidebar.
+    fn side_click(f: &Fx, ids: &[String], i: usize) {
+        let y = 109.0 + 50.0 * i as f64;
+        let mut c = f.ctl.borrow_mut();
+        c.side_press(&ids[i], i as i32, [y, 86.0, 86.0, 500.0]);
+        c.side_released();
+    }
+
     #[test]
     fn a_pick_of_another_tab_takes_a_held_mark_down_on_the_tab_left() {
         let (f, ids) = finished_away();
         f.ctl.borrow_mut().on_focus(true);
         assert!(held(&f, &ids[0]), "coming back keeps it");
-        f.ctl.borrow_mut().overflow_picked(&ids[1]);
+        side_click(&f, &ids, 1);
         assert!(!held(&f, &ids[0]), "no background mark lingers");
     }
 
@@ -12805,7 +12822,7 @@ two",
     fn a_pick_of_the_same_tab_keeps_a_held_mark() {
         let (f, ids) = finished_away();
         f.ctl.borrow_mut().on_focus(true);
-        f.ctl.borrow_mut().overflow_picked(&ids[0]);
+        side_click(&f, &ids, 0);
         f.ctl.borrow_mut().refresh();
         assert!(held(&f, &ids[0]));
     }

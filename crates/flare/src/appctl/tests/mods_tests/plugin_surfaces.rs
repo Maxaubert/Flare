@@ -777,6 +777,9 @@ fn sections_and_buttons_are_capped_and_the_persons_order_and_folds_are_kept() {
 #[test]
 fn the_plugins_dropdown_opens_from_the_top_bar_only_while_a_section_is_drawn() {
     let (f, _a, _b) = two_tabs();
+    // The dropdown is the tab row's: beside the sidebar, whose sections these are, it does not open.
+    set_tab_layout(&f.prefs, TabLayout::Horizontal);
+    f.ctl.borrow_mut().refresh();
     let _slot = with_fake(&f);
     let _w = world(&f, |r| {
         surface_plugin(
@@ -810,6 +813,9 @@ fn the_plugins_dropdown_has_the_keys_over_a_terminal() {
     use super::super::key_release_tests::key_path;
     use super::super::popup_keys_tests::{holds_the_keys, keys};
     let (f, _a, _b) = two_tabs();
+    // The dropdown is the tab row's: beside the sidebar, whose sections these are, it does not open.
+    set_tab_layout(&f.prefs, TabLayout::Horizontal);
+    f.ctl.borrow_mut().refresh();
     let _slot = with_fake(&f);
     let _w = world(&f, |r| {
         surface_plugin(
