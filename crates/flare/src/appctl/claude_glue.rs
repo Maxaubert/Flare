@@ -223,7 +223,11 @@ impl AppCtl {
         let rc = self.rc_sessions(std::slice::from_ref(&this));
         let head = rows.len();
         rows.extend(tab_rows(Some(&this), queued, rc.first(), head));
-        if this.claude_here() && flare_settings::agent_prefs::pr_tell_on(&self.prefs) {
+        // Not in WSL: a Claude there is never told.
+        if this.claude_here()
+            && self.tab_runs_here(tab)
+            && flare_settings::agent_prefs::pr_tell_on(&self.prefs)
+        {
             rows.push(pr_messages_row(!self.auto_msg.pulls.muted(tab), head));
         }
         if let Some(hint) = self.auto_continue_hint(tab) {
