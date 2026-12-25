@@ -122,6 +122,26 @@ from the top of the file. An edit in the middle of a file shows line 1 here. The
 reads the file. Fold and diff are not cheap: run them on the tail worker or a background thread, never the UI thread
 (rule 34; the table can be 16 MB).
 
+## Session search
+
+`search.rs` finds sessions by the words said in them. It only reads, keeps no index and logs no path and no text.
+
+- **Which files.** `<projects>/<slug>/<session id>.jsonl` with a lower-case UUID as its name; a regular file, no link
+  followed. Subagent files are left out, and so is a session a tool started (`flare_agent::resume::is_interactive_head`).
+- **Which lines.** What `said::entries_of_max` gives as the person's or the assistant's words, whole: no tool call, tool
+  result, thinking, `isMeta` or `isSidechain` line. All typed words must be in one message. The newest such message is
+  shown.
+- **Titles.** `{"type":"custom-title","customTitle":...}` (the person's) and `{"type":"ai-title","aiTitle":...}`
+  (Claude's), the last of each in the last 512 KB; the person's wins. **Known** from a look at the keys only of local
+  files on 2026-12-25 (no content copied). A title that holds every word is a match too.
+- **Folder.** The first `cwd` in the first 1 MB whose `encode_cwd` is the project folder's name (any case on Windows),
+  else unknown.
+- **How.** Windows of 4 MB from the end to the start. A pattern on the raw bytes, which knows a character both as itself
+  and escaped, picks candidate lines; only those are parsed. A last line with no newline yet waits, as in
+  the tail.
+- **Caps.** The 20,000 newest files, 100 sessions, the last 512 MB of a file, 8 MB for a line, 4 threads. A word with an
+  invisible character inside it in the file is not found.
+
 ## What is not known
 
 - Whether Claude Code writes a tool result's `is_error` as `true` only, or sometimes as a string. Flare takes only a boolean.
