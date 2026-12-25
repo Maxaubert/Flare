@@ -1,4 +1,4 @@
-//! The vertical tabs probes (Task 23): `sidebar.state` answers where the sidebar, its rows, its
+//! The sidebar's probes (Task 23): `sidebar.state` answers where the sidebar, its rows, its
 //! find box, its grip and its New tab button are, and `corner.state` answers the numbers of the cut
 //! corner where the bar meets the sidebar. Both are read-only.
 //!
@@ -115,12 +115,11 @@ fn sidebar_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let k = a.window().scale_factor();
     let size = a.window().size();
     let (win_w, win_h) = (size.width as f32 / k, size.height as f32 / k);
-    let vertical = a.get_layout_vertical();
     let collapsed = a.get_sidebar_collapsed();
     let revealed = a.get_sidebar_revealed();
     let w = a.get_sidebar_width();
-    let open = vertical && !collapsed;
-    let shown = vertical && (open || revealed);
+    let open = !collapsed;
+    let shown = open || revealed;
     let right = nav_right(w, open, revealed);
     let rows: Vec<crate::TabRow> = a.get_tab_rows().iter().collect();
     let kept: Vec<bool> = rows.iter().map(|r| r.kept).collect();
@@ -157,10 +156,8 @@ fn sidebar_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         a.get_overflow_open() || a.get_dialog_open() || a.get_update_open() || a.get_popup_shown();
     let t = a.global::<Theme>();
     Ok(json!({
-        "vertical": vertical,
-        "strip": !vertical && !rows.is_empty(),
         "open": open,
-        "collapsed": vertical && collapsed,
+        "collapsed": collapsed,
         "shown": shown,
         "sliding": a.get_sidebar_sliding(),
         // Where the slide has the panel and the slot now (the values drawn), and how many OS frames came:
@@ -204,15 +201,13 @@ fn sidebar_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
 fn corner_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let a = ctx.app;
     let k = a.window().scale_factor();
-    let vertical = a.get_layout_vertical();
-    let open = vertical && !a.get_sidebar_collapsed();
-    let revealed = vertical && a.get_sidebar_revealed();
+    let open = !a.get_sidebar_collapsed();
+    let revealed = a.get_sidebar_revealed();
     let w = a.get_sidebar_width();
     let right = nav_right(w, open, revealed);
     // The hairline is max(1, floor(scale)) device pixels.
     let hair = k.floor().max(1.0) / k;
     Ok(json!({
-        "vertical": vertical,
         "cut": open,
         "slid": !open && revealed,
         "r": CORNER_R,
@@ -268,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn the_motion_names_are_the_strips() {
+    fn the_motion_names_are_the_marks() {
         assert_eq!(mark_motion(1), "ring");
         assert_eq!(mark_motion(2), "line");
         assert_eq!(mark_motion(3), "run");
