@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 use std::fs::{DirEntry, File}; // sync-ok: the imports of the transcript search (no call here)
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -34,7 +34,8 @@ pub const CHUNK: usize = 4 * 1024 * 1024;
 pub const LINE_MAX: usize = 8 * 1024 * 1024;
 /// The most bytes of one transcript that are searched (its end).
 pub const FILE_MAX: u64 = 512 * 1024 * 1024;
-/// The bytes at the start of a transcript that give a match its first message and its folder.
+/// The bytes at the start of a transcript that give a match its first message and its folder. The line that crosses
+/// this is read whole (a pasted image makes a long one), and up to two [`LINE_MAX`] more while the folder is not known.
 pub const HEAD: u64 = 1024 * 1024;
 /// The bytes at the end of a transcript that give a session its title.
 pub const TITLE_TAIL: u64 = 512 * 1024;
@@ -321,7 +322,10 @@ fn look(found: &Found, query: &Query, stop: &AtomicBool, caps: &Caps) -> std::io
             Outcome::Nothing
         });
     }
-    let (first, folder) = start_of(&mut file, &found.slug)?;
+    let (first, folder) = start_of(&mut file, &found.slug, stop)?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(Outcome::Stopped);
+    }
     let line = said.as_deref().or(first.as_deref()).unwrap_or_default();
     let title = title.as_deref().or(first.as_deref()).unwrap_or(line);
     Ok(Outcome::Match(Box::new(Match {
@@ -479,16 +483,43 @@ fn title_of(file: &mut File, len: u64) -> std::io::Result<Option<String>> {
 }
 
 /// The first message a person typed and the session's folder, from the start of the transcript. The folder is the first
-/// one whose project folder this is: a session that moved elsewhere later still resumes from there.
-fn start_of(file: &mut File, slug: &str) -> std::io::Result<(Option<String>, Option<String>)> {
-    let bytes = read_at(file, 0, HEAD)?;
+/// one whose project folder this is: a session that moved elsewhere later still resumes from there. A set `stop` ends it
+/// with what it has.
+fn start_of(
+    file: &mut File,
+    slug: &str,
+    stop: &AtomicBool,
+) -> std::io::Result<(Option<String>, Option<String>)> {
+    file.seek(SeekFrom::Start(0))?; // sync-ok: runs on a thread of the session search
+    let mut file = BufReader::new(file);
     let (mut first, mut folder) = (None, None);
-    // A line cut at the end is no JSON, so it gives nothing.
-    for line in bytes.split(|&b| b == b'\n') {
-        if first.is_some() && folder.is_some() {
+    let mut read: u64 = 0;
+    let mut buf: Vec<u8> = Vec::new();
+    // What comes next is the rest of a line over the cap.
+    let mut skipping = false;
+    while first.is_none() || folder.is_none() {
+        let far = if folder.is_none() {
+            HEAD + 2 * LINE_MAX as u64
+        } else {
+            HEAD
+        };
+        if read >= far || stop.load(Ordering::Relaxed) {
             break;
         }
-        let line = String::from_utf8_lossy(line);
+        buf.clear();
+        let mut piece = file.by_ref().take(LINE_MAX as u64 + 1);
+        let n = piece.read_until(b'\n', &mut buf)?; // sync-ok: runs on a thread of the session search
+        if n == 0 {
+            break;
+        }
+        read += n as u64;
+        let rest = skipping;
+        skipping = buf.last() != Some(&b'\n') && (rest || n > LINE_MAX);
+        if rest || skipping {
+            continue;
+        }
+        // A last line still being written is no JSON, so it gives nothing.
+        let line = String::from_utf8_lossy(&buf);
         if first.is_none() {
             // Claude Code writes its own commands and their output as messages that start with a tag.
             first = entries_of_max(&line, MESSAGE_MAX)

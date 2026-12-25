@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use flare_agent::resume::encode_cwd;
 use flare_convo::search::{
-    Caps, Event, Found, Match, Outcome, Part, Query, RESULTS_MAX, SNIPPET_MAX, Store, THREADS_MAX,
-    newest_match, newest_match_with, run, snippet, transcripts,
+    Caps, Event, Found, HEAD, LINE_MAX, Match, Outcome, Part, Query, RESULTS_MAX, SNIPPET_MAX,
+    Store, THREADS_MAX, newest_match, newest_match_with, run, snippet, transcripts,
 };
 use serde_json::{Value, json};
 
@@ -391,6 +391,35 @@ fn the_folder_is_the_cwd_that_names_the_project_folder_else_unknown() {
     let m = home.look("needle").unwrap();
     assert_eq!(m.folder.as_deref(), Some(hidden));
     assert_eq!(m.folder_shown, "/workalpha");
+}
+
+/// A message with a pasted image makes the first line longer than the part of the file that is read for the folder.
+#[test]
+fn a_long_first_line_keeps_its_message_and_its_folder() {
+    let home = Home::new();
+    let image = "A".repeat(HEAD as usize + 1);
+    let long = json!({"type": "user", "entrypoint": "cli", "cwd": CWD, "message": {"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": image}},
+        {"type": "text", "text": "look at this"}
+    ]}});
+    home.session(1, &[long.to_string(), reply("a needle")]);
+    let m = home.look("needle").expect("a match");
+    assert_eq!(m.folder.as_deref(), Some(CWD));
+    assert_eq!(text(&m.title), "look at this");
+}
+
+#[test]
+fn a_folder_named_only_after_a_long_first_line_is_found() {
+    let home = Home::new();
+    // The second one is over the cap of a line: it is passed over, and so is its rest.
+    for size in [HEAD as usize + 1, LINE_MAX + 1] {
+        let long = raw(&"x".repeat(size));
+        home.session(1, &[long, user("hello"), reply("a needle")]);
+        let m = home.look("needle").expect("a match");
+        assert_eq!(m.folder.as_deref(), Some(CWD), "{size}");
+    }
+    // The person's first message is the one after a line that is not read.
+    assert_eq!(text(&home.look("needle").unwrap().title), "hello");
 }
 
 #[cfg(windows)]

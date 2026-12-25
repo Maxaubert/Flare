@@ -134,8 +134,9 @@ reads the file. Fold and diff are not cheap: run them on the tail worker or a ba
 - **Titles.** `{"type":"custom-title","customTitle":...}` (the person's) and `{"type":"ai-title","aiTitle":...}`
   (Claude's), the last of each in the last 512 KB; the person's wins. **Known** from a look at the keys only of local
   files on 2026-12-25 (no content copied). A title that holds every word is a match too.
-- **Folder.** The first `cwd` in the first 1 MB whose `encode_cwd` is the project folder's name (any case on Windows),
-  else unknown.
+- **Folder.** The first `cwd` whose `encode_cwd` is the project folder's name (any case on Windows), else unknown. The
+  first 1 MB is read in whole lines, so a first message with a pasted image counts, and up to 16 MB more while no
+  folder is found. A line over 8 MB is passed over.
 - **How.** Windows of 4 MB from the end to the start. A pattern on the raw bytes, which knows a character both as itself
   and escaped, picks candidate lines; only those are parsed. A last line with no newline yet waits, as in
   the tail.
