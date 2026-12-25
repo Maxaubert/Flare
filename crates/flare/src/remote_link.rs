@@ -1839,8 +1839,13 @@ impl Worker {
     /// number fell out of the host's ring. Asked in pieces of [`OUTPUT_DEFAULT`], as large as a live poll's: 1 MB in one
     /// call needs about 750 kbit/s to fit `Timing::call`, so a slower relayed line timed out, dropped the link and asked
     /// for the same piece again. Every piece that came moves the number, so a link that breaks midway goes on from it.
+    ///
+    /// It ends on a piece that is not full, or after as many full pieces as the host's ring holds (`TAIL_CAP`): those
+    /// reach everything printed before the catch-up began, so what is left is new output and the live polls take it
+    /// (rule 289). A host that prints faster than the line carries would otherwise hold the tab here with no typing
+    /// sent. A tab let go meanwhile ends it too, so the polls tell the host at once.
     fn catch_up(&mut self, link: &mut dyn Link, tab: &str) -> Result<(), LinkError> {
-        loop {
+        for _ in 0..flare_term::tail::TAIL_CAP.div_ceil(OUTPUT_DEFAULT) {
             let since = self.spec.live.seq();
             let v = link.call(
                 Method::RemoteOutput,
@@ -1853,10 +1858,11 @@ impl Worker {
             let data = b64(&v);
             self.io.push_output(&self.strip.feed(&data, true));
             self.spec.live.set_seq(v["to"].as_u64().unwrap_or(since));
-            if data.len() < OUTPUT_DEFAULT {
+            if data.len() < OUTPUT_DEFAULT || self.io.leaving().is_some() {
                 return Ok(());
             }
         }
+        Ok(())
     }
 
     /// The host's status of the tab, every `status_every` (remote sessions PR 4, rule 294): a change is handed to the

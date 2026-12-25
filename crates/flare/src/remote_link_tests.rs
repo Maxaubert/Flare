@@ -85,6 +85,8 @@ struct HostState {
     /// `remote.output` that named one.
     line_speed: Option<u32>,
     output_maxes: Vec<u64>,
+    /// Issue #233: the next this many `remote.output` calls each find a full piece (`OUTPUT_DEFAULT`) newly printed.
+    full_pieces: u32,
     /// Rule 1581: the word `remote.compact` answers, or None for an older host that does not know it.
     compact_says: Option<&'static str>,
     /// Rule 1613: the host's Flare is paused: its serve process answers every call `unavailable`.
@@ -143,6 +145,12 @@ impl FakeHost {
         for (t, b) in due {
             if let Some(ht) = st.tabs.get_mut(&t) {
                 ht.out.extend_from_slice(&b);
+            }
+        }
+        if m == Method::RemoteOutput && st.full_pieces > 0 {
+            st.full_pieces -= 1;
+            if let Some(t) = st.tabs.get_mut(&tab) {
+                t.out.resize(t.out.len() + OUTPUT_DEFAULT, b'x');
             }
         }
         match m {
@@ -1046,6 +1054,71 @@ fn a_catch_up_asks_for_no_more_than_a_live_poll() {
         maxes.iter().all(|m| *m <= OUTPUT_DEFAULT as u64),
         "{maxes:?}"
     );
+}
+
+/// Issue #233: a host that prints a full piece or more during every call never holds the tab in its catch-up: after as
+/// many pieces as the host's ring holds, the typing kept meanwhile is sent and the tab is live.
+#[test]
+fn a_host_that_never_stops_printing_ends_the_catch_up_after_the_ring() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).refuse = true;
+    r.host.cut();
+    wait_for("the link down", || r.live.link() != LinkState::Live);
+    r.writer.write_all(b"kept").unwrap();
+    {
+        let mut st = lk(&r.host);
+        st.events.clear();
+        // More than the 16 pieces of the ring, and an end, so the test's output stays small.
+        st.full_pieces = 20;
+        st.refuse = false;
+    }
+    let typed = |r: &Rig| -> String {
+        r.host
+            .typed("h1")
+            .into_iter()
+            .filter_map(|i| match i {
+                Intent::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    };
+    wait_for("the kept typing", || typed(&r) == "kept");
+    let pieces = lk(&r.host)
+        .events
+        .iter()
+        .take_while(|e| **e != "input")
+        .filter(|e| **e == "echo")
+        .count();
+    assert_eq!(pieces, 16, "4 MB in pieces of 256 KB, then the typing");
+    r.live_on();
+    r.writer.write_all(b" live").unwrap();
+    wait_for("the live typing", || typed(&r) == "kept live");
+    assert_eq!(r.host.calls("remote.snapshot"), 1, "no new snapshot");
+}
+
+/// Issue #233: a tab closed during a long catch-up tells the host after the piece on the line, not after all of them.
+#[test]
+fn a_close_during_a_slow_catch_up_reaches_the_host_before_the_rest() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).refuse = true;
+    r.host.cut();
+    wait_for("the link down", || r.live.link() != LinkState::Live);
+    let before = r.host.calls("remote.output");
+    {
+        let mut st = lk(&r.host);
+        let t = st.tabs.get_mut("h1").unwrap();
+        t.out.resize(t.out.len() + 10 * OUTPUT_DEFAULT, b'x');
+        st.latency = Duration::from_millis(100);
+        st.refuse = false;
+    }
+    wait_for("the first piece", || r.host.calls("remote.output") > before);
+    r.pty.kill();
+    wait_for("the close", || r.host.calls("remote.close") == 1);
+    assert_eq!(lk(&r.host).closed, vec!["h1".to_string()]);
+    let pieces = r.host.calls("remote.output") - before;
+    assert!(pieces < 10, "{pieces} pieces were read before the close");
 }
 
 /// Issue #233: a round trip of 300 ms (a relay, a jump host) keeps the typing in order and the link up.

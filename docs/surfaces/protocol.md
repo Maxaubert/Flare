@@ -181,7 +181,8 @@ Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control c
     catch-up; what is older or over the cap (and, once over it, the rest of that outage's typing) is dropped, and the
     tab shows one line saying so. A `no_tab` end drops the kept typing: it is never typed into another host tab. A tab that has shown nothing yet starts from `remote.snapshot`;
     after a reconnect it calls `remote.output {since: <the number read>, max: 262144}` until a piece is shorter than
-    that (`gap: true`: a snapshot instead), with the agent's signals taken out of what it catches up on (rule
+    that or 16 pieces were read (4 MB, all the ring holds; what is left is new output for the live polls), or the tab
+    is let go (`gap: true`: a snapshot instead), with the agent's signals taken out of what it catches up on (rule
     289). Then, one call at a time:
     the typing as `remote.input` calls (each within 1024 intents and 64 KB, a long paste cut on character boundaries;
     a mouse motion right after a motion takes its place, a call of motion alone waits 40 ms after the last one, and a
