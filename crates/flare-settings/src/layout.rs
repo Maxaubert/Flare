@@ -837,10 +837,10 @@ mod tests {
             let rw = row_w_of(l.content_w);
             let lines = icon_lines(rw, 12);
             assert!(lines >= 2, "{scale}: {rw} css px holds {lines} lines");
-            let icons = &l.sections[0].rows[3];
+            let icons = &l.sections[0].rows[2];
             assert_eq!(icons.id, "app-icon");
             assert_eq!(icons.cols, icon_cols(rw, 12), "{scale}");
-            assert_eq!(l.sections[0].rows[2].cols, 0);
+            assert_eq!(l.sections[0].rows[1].cols, 0);
             assert!(
                 (icons.h - icon_row_h(rw, 12)).abs() < 1.0,
                 "{scale}: {} vs {}",

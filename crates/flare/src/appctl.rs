@@ -12167,6 +12167,7 @@ two",
                     ..Opts::default()
                 },
                 |p| {
+                    set_sidebar_mode_stored(p, SidebarMode::Open);
                     flare_settings::look::LookStore::new(p.clone())
                         .set_agent_indicator(flare_settings::look::AgentIndicator::Minimal);
                 },
@@ -12185,9 +12186,15 @@ two",
                 let row = f.row(i);
                 let c = row.mark_color;
                 let target = [c.red(), c.green(), c.blue(), 255];
-                let top = (40.0 * scale) as u32;
+                // The foot of the tab's card, under its icon and its name.
+                let tops = crate::e2e_probes::vertical::row_tops(&[true; 4]);
+                let (x, y, w, h) =
+                    crate::e2e_probes::vertical::card_rect(tops[i], f.h.comp.get_sidebar_width());
+                let dev = |css: f32| (css * scale).round() as u32;
                 let bb = frame
-                    .bbox_where(0, 0, frame.w, top, |p| Frame::near(p, target, 2))
+                    .bbox_where(dev(x), dev(y + h * 0.75), dev(x + w), dev(y + h), |p| {
+                        Frame::near(p, target, 2)
+                    })
                     .unwrap_or_else(|| panic!("no band for tab {i} at {scale}"));
                 assert_eq!(
                     bb.3 - bb.1 + 1,

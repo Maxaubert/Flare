@@ -2106,7 +2106,8 @@ mod tests {
     }
 
     /// Where the ink at the end of tab `i`'s card starts and stops, in device px counted back from the card's right
-    /// edge: its last 46 css px (the padding, the end box and the room a ring and an X take together, never its name).
+    /// edge: its last 34 css px. That is short of the name and folder, which end 36 px from the edge beside a ring
+    /// alone, and holds the start of a ring that an X has pushed left (28 px from the edge).
     fn end_ink(scene: &Scene, pixels: &[u8], i: usize) -> (usize, usize) {
         let s = scene.scale;
         let (cx, cy, cw, ch) = scene.card(i).expect("a card");
@@ -2118,7 +2119,7 @@ mod tests {
             right - (4.0 * s) as usize,
             ((cy + ch / 2.0) * s) as usize,
         );
-        let inked: Vec<usize> = (0..(46.0 * s) as usize)
+        let inked: Vec<usize> = (0..(34.0 * s) as usize)
             .filter(|back| {
                 (((cy + 10.0) * s) as usize..((cy + ch - 10.0) * s) as usize).any(|y| {
                     let c = rgb(scene, pixels, right - back, y);
