@@ -291,7 +291,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 59] = [
+pub const SCENES: [&str; 60] = [
     "strip-3",
     "strip-hover",
     "strip-many",
@@ -352,6 +352,7 @@ pub const SCENES: [&str; 59] = [
     "dictation-widget-pick",
     "dictation-widget-sent",
     "dictation-widget-warning",
+    "dictation-widget-failed",
 ];
 
 /// The folder the scenes' tabs sit in. Inert: nothing is spawned in it and nothing is read from it.
