@@ -300,7 +300,7 @@ fn decor_tools() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "set_tab_badge",
-            description: "Put a small badge on this terminal tab in Flare (beside the tab's name in the tab strip and the sidebar), so the user sees a state at a glance: for example a phone while call-me is on, or a globe while you use a web page. The tip shows in the tab's tooltip. Setting the same key replaces the badge; clear_tab_badge removes it. At most 4 badges; they go when this session ends, the agent leaves the tab or the tab closes.",
+            description: "Put a small badge on this terminal tab in Flare (beside the tab's name in the sidebar), so the user sees a state at a glance: for example a phone while call-me is on, or a globe while you use a web page. The tip shows in the tab's tooltip. Setting the same key replaces the badge; clear_tab_badge removes it. At most 4 badges; they go when this session ends, the agent leaves the tab or the tab closes.",
             schema: json!({
                 "type": "object",
                 "properties": {

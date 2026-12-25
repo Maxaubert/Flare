@@ -1,5 +1,6 @@
 //! Every Settings row takes effect on the live window while Settings stays open (owner, 2026-10-21:
-//! "if i go from vertical to horizontal tabs it doesnt change before i click out of settings").
+//! "if i go from vertical to horizontal tabs it doesnt change before i click out of settings"; that row went with the
+//! tab bar on 2026-12-25, issue #355, and the rule holds for every row left).
 //! Prism Terminal applies each setting at once; so does Flare. Headless only.
 //!
 //! One `AppCtl` with the real `SettingsCtl`, the real look controller and the real font controller
@@ -8,7 +9,7 @@
 //! read before Settings is closed. The queue is pumped as the event loop would; the look's one
 //! coalesced turn is run by the pump too (the harness has no event loop). One test per row class:
 //!
-//! - the window's own rows, which the tab view reads on each refresh (tab position, the keys);
+//! - the window's own rows, which the tab view reads on each refresh (the keys);
 //! - the look rows (theme, colours, panel edges), worn by the look controller;
 //! - the terminal font rows, worn by the font controller;
 //! - command help;
@@ -30,7 +31,6 @@ use std::time::Duration;
 
 use flare_settings::kv::PrefStore;
 use flare_settings::look::LookStore;
-use flare_settings::tab_layout::{TabLayout, tab_layout};
 use flare_settings::verb::{DiagControlApi, FakeDiag};
 use flare_tabs::restore::NoSessions;
 use flare_tabs::tabs_store::TabsStore;
@@ -226,31 +226,6 @@ impl Fx {
 
     fn theme(&self) -> Theme<'_> {
         Theme::get(&self.h.comp)
-    }
-}
-
-/// The root of the owner's bug: the tab view read the tab position only on a refresh, and nothing
-/// refreshed it while Settings stayed open.
-#[test]
-fn the_tab_position_moves_the_tabs_while_settings_is_open() {
-    for s in SCALES {
-        let f = Fx::new(s);
-        f.page("appearance");
-        assert!(!f.h.comp.get_layout_vertical(), "scale {s}: along the top");
-        f.choose("tab-layout", "vertical");
-        assert_eq!(tab_layout(&f.prefs), TabLayout::Vertical);
-        assert!(
-            f.h.comp.get_layout_vertical(),
-            "scale {s}: the tabs went down the side with Settings open"
-        );
-        assert!(f.h.comp.get_sidebar_width() > 0.0, "scale {s}: a sidebar");
-        f.still_open("vertical");
-        f.choose("tab-layout", "horizontal");
-        assert!(
-            !f.h.comp.get_layout_vertical(),
-            "scale {s}: back along the top with Settings open"
-        );
-        f.still_open("horizontal");
     }
 }
 
@@ -502,40 +477,32 @@ fn drawn_row(f: &Fx, id: &str) -> Option<crate::SetRow> {
         .find(|r| r.id.as_str() == id)
 }
 
-/// Rule 1819: Settings > Tabs > Second line is picked on the page and kept, and the page follows a change of Tab
-/// position: greyed with horizontal tabs, where a pick changes nothing. `FLARE_SAVE_SECOND_LINE_PNG=<dir>` saves the
-/// page both ways.
+/// Rule 1819: Settings > Tabs > Second line is picked on the page and kept, and the row stays open when the profile
+/// still stores horizontal tabs, which are gone (issue #355). `FLARE_SAVE_SECOND_LINE_PNG=<dir>` saves the page.
 #[test]
-fn the_second_line_is_picked_in_settings_and_greyed_with_horizontal_tabs() {
-    use flare_settings::tab_layout::{TabLayout, set_tab_layout};
+fn the_second_line_is_picked_in_settings() {
     let key = "flare.window.tabLine";
     for s in [1.0_f32, 1.5] {
         let f = Fx::new(s);
-        let save = |tag: &str| {
-            if let Ok(dir) = std::env::var("FLARE_SAVE_SECOND_LINE_PNG") {
-                let name = format!("settings-tabs-{tag}-{}.png", (s * 100.0) as u32);
-                f.h.render()
-                    .save_png(&std::path::Path::new(&dir).join(name))
-                    .unwrap();
-            }
-        };
-        set_tab_layout(&f.prefs, TabLayout::Vertical);
+        f.prefs.set("flare.window.tabLayout", "horizontal");
         f.page("tabs");
         f.pump();
-        assert!(!drawn_row(&f, "tab-line").expect("the row").off);
-        f.b().invoke_row_choose("tab-line".into(), "context".into());
-        f.pump();
-        assert_eq!(f.prefs.get(key).as_deref(), Some("context"));
-        save("vertical");
-        set_tab_layout(&f.prefs, TabLayout::Horizontal);
-        f.pump();
-        let row = drawn_row(&f, "tab-line").expect("the row");
-        assert!(row.off);
-        assert_eq!(row.sub.as_str(), "Only with vertical tabs.");
-        f.b().invoke_row_choose("tab-line".into(), "hidden".into());
-        f.pump();
-        assert_eq!(f.prefs.get(key).as_deref(), Some("context"), "kept");
-        save("horizontal");
+        for word in ["context", "hidden"] {
+            let row = drawn_row(&f, "tab-line").expect("the row");
+            assert!(!row.off, "scale {s}");
+            assert_eq!(row.sub.as_str(), "Shown under each tab name.");
+            f.choose("tab-line", word);
+            assert_eq!(f.prefs.get(key).as_deref(), Some(word), "scale {s}");
+            let row = drawn_row(&f, "tab-line").expect("the row");
+            assert_eq!(row.value.as_str(), word, "scale {s}");
+        }
+        if let Ok(dir) = std::env::var("FLARE_SAVE_SECOND_LINE_PNG") {
+            let name = format!("settings-tabs-{}.png", (s * 100.0) as u32);
+            f.h.render()
+                .save_png(&std::path::Path::new(&dir).join(name))
+                .unwrap();
+        }
+        f.still_open("the second line");
     }
 }
 
@@ -682,7 +649,10 @@ fn every_other_row_key_reaches_the_main_window() {
         .flat_map(|r| r.keys.iter().copied())
         .filter(|k| !owned.contains(k))
         .collect();
-    assert!(keys.contains("flare.window.tabLayout"));
+    // The sidebar has no row of its own: the tab switch order row names its keys (issue #355).
+    for key in ["flare.window.sidebar", "flare.window.sidebarWidth"] {
+        assert!(keys.contains(key), "{key}");
+    }
     let heard = |f: &Fx, want: fn(&UiMsg) -> bool| f.q.lock().unwrap().iter().any(want);
     for key in keys {
         f.pump();

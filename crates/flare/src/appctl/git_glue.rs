@@ -140,8 +140,6 @@ impl AppCtl {
         let marks = flare_settings::sidebar::git_on(&self.prefs);
         let branch = tab_line(&self.prefs) == TabLine::Branch;
         let tell = pr_tell_on(&self.prefs);
-        // Tabs along the top: no sidebar to show them.
-        let (marks, branch) = (marks && self.vertical(), branch && self.vertical());
         // Nobody wants it: no worker, nothing read, nothing kept.
         if !(marks || branch || tell) {
             if self.git.watch.is_some() || !self.git.snap.is_empty() {
@@ -214,7 +212,7 @@ impl AppCtl {
     }
 
     /// Find a tab also keeps a row by its branch and, with `pr`, its pull request's number: only what the worker has
-    /// read already, so finding starts no read. Tabs along the top read no git (rule 1532) and never come here.
+    /// read already, so finding starts no read.
     fn find_in_git(&self, rows: &mut [RowData], pr: bool) {
         if self.query.trim().is_empty() {
             return;
@@ -233,7 +231,7 @@ impl AppCtl {
 
     /// Whether the rows show each tab's context (rule 1819): only then does a new percent redraw them.
     pub(super) fn context_on_rows(&self) -> bool {
-        self.vertical() && tab_line(&self.prefs) == TabLine::Context
+        tab_line(&self.prefs) == TabLine::Context
     }
 
     /// Takes what is said of `tab`'s context (rule 1531); its row follows when it shows it.
@@ -247,8 +245,7 @@ impl AppCtl {
 
     /// Takes what is said of `tab`'s model and effort (rule 1820); its row follows when it shows one of them.
     pub(super) fn set_about(&mut self, tab: &str, news: crate::usage_feed::AboutNews) {
-        let shown =
-            self.vertical() && matches!(tab_line(&self.prefs), TabLine::Model | TabLine::Effort);
+        let shown = matches!(tab_line(&self.prefs), TabLine::Model | TabLine::Effort);
         if self.usage.about(tab, news) && shown {
             self.refresh();
         }
@@ -268,8 +265,7 @@ impl AppCtl {
                     .or_else(|| self.remote_compact.get(id).copied().flatten())
             },
             &|id| self.usage.about_of(id),
-            // Tabs along the top have no second line, whoever runs the worker.
-            &|id| self.git.branch_of(id).filter(|_| self.vertical()),
+            &|id| self.git.branch_of(id),
         );
         if choice != TabLine::Branch {
             return;
@@ -385,7 +381,7 @@ mod tests {
                 draft: true,
                 ci_failed: false,
             }),
-            link: None,
+            ..Default::default()
         };
         let m = marks_for(g.local.as_ref(), g.pr.as_ref(), Ticks::ALL);
         assert_eq!(m.tip, "feat/x: 2 to push, PR #386 draft: Fix the sidebar");

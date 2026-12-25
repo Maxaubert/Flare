@@ -1191,6 +1191,7 @@ mod tests {
         w.set_want(Want {
             folders: [main.display().to_string()].into(),
             github: true,
+            ..Default::default()
         });
         (w, fake)
     }

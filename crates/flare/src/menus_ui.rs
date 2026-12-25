@@ -1,18 +1,16 @@
-//! places and tab menus, the +N list rows, TipHost (Task 26).
+//! places and tab menus, TipHost (Task 26).
 //!
-//! Sources: `tabMenus.tsx`, `TabOverflowList.tsx`, `Tooltips.tsx`. Pure data; the controller
+//! Sources: `tabMenus.tsx`, `Tooltips.tsx`. Pure data; the controller
 //! (Task 30) turns the rows into Slint structs and shows the panels.
 #![allow(dead_code)] // the controller (Task 30) is the caller
 
 use crate::git_marks::PrLink;
-use crate::tabs_ui::View;
 use flare_settings::kv::PrefStore;
 use flare_settings::new_tab::{RECENT_SHOWN_DEFAULT, hide_open_folders, recent_shown};
 use flare_settings::recent_roots::{
     pinned_roots, recent_labels, recent_roots, starter_fill, toggle_pin,
 };
 use flare_tabs::places::place_rows;
-use flare_tabs::sidebar_rows::find_keeps;
 use flare_tabs::tip_place::{BoxF, TIP_SHOW_MS, TIP_WARM_MS, TipKind, TipSide, TipSpot, place_tip};
 use flare_win::openers::REVEAL_LABEL;
 
@@ -354,7 +352,7 @@ fn starter_hint(path: &str, home: &str) -> String {
     }
 }
 
-/// The folder menu (the sidebar's arrow and the strip's right-click), rule 1357 (Max, 2026-11-21: "1 this pc 2
+/// The folder menu (the sidebar's arrow), rule 1357 (Max, 2026-11-21: "1 this pc 2
 /// remote | recent folders"): "Choose a folder…" (this PC), then right under it one row per linked machine
 /// ([`machine_rows`]), then a rule and this PC's folders ([`folder_rows`]): the pins, then the newest unpinned recents.
 /// While fewer recents than the menu shows are known, `starters` (Documents, Downloads, Desktop, the user folder: those
@@ -570,37 +568,6 @@ pub fn tab_own_rows(own: &TabOwn) -> Vec<(MenuRowData, String)> {
     rows
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OverflowRowData {
-    pub id: String,
-    pub label: String,
-    pub folder: String,
-    pub needs: bool,
-    pub loading: bool,
-    pub settings: bool,
-}
-
-/// The +N list: the hidden tabs, or EVERY tab (Ctrl+Shift+K); tabs that need you first, each
-/// group in strip order; `query` narrows by label or path.
-pub fn overflow_rows(view: &View, all: bool, query: &str) -> Vec<OverflowRowData> {
-    let listed = view
-        .rows
-        .iter()
-        .filter(|r| all || r.mode == 2)
-        .filter(|r| find_keeps(query, &r.label, &r.tip));
-    let make = |r: &crate::tabs_ui::RowData| OverflowRowData {
-        id: r.id.clone(),
-        label: r.label.clone(),
-        folder: r.folder.clone(),
-        needs: r.need.is_some(),
-        loading: r.loading,
-        settings: r.settings,
-    };
-    let rows: Vec<OverflowRowData> = listed.map(make).collect();
-    let (needy, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.needs);
-    needy.into_iter().chain(rest).collect()
-}
-
 struct Pending {
     text: String,
     item: BoxF,
@@ -774,11 +741,8 @@ impl TipHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tabs_ui::{MarkRole, ViewInput, build_view};
     use flare_settings::new_tab::{set_hide_open_folders, set_recent_shown};
     use flare_settings::recent_roots::remember_root;
-    use flare_tabs::model::TabModel;
-    use std::collections::HashMap;
 
     fn labels(rows: &[(MenuRowData, String)]) -> Vec<&str> {
         rows.iter().map(|(r, _)| r.label.as_str()).collect()
@@ -1507,89 +1471,6 @@ mod tests {
         for icon in ["check", "dot", "", "close", "menu-copy"] {
             assert_eq!(badge_glyph(icon), None, "{icon:?}");
         }
-    }
-
-    fn forty_view(needs: &HashMap<String, MarkRole>) -> View {
-        let mut m = TabModel::empty(0);
-        for i in 0..40 {
-            m.open_tab(&format!(r"C:\w\p{i}"));
-        }
-        let offsets = HashMap::new();
-        let none = std::collections::HashSet::new();
-        let black = slint::Color::from_rgb_u8(0, 0, 0);
-        let marks = crate::mark_colours::UiMarks {
-            working: black,
-            finished: black,
-            question: black,
-            failed: black,
-            rainbow: Vec::new(),
-            ink: black,
-        };
-        let agent = crate::tabs_ui::AgentRows {
-            sets: flare_agent::tab_look::TabSets {
-                agents: &none,
-                working: &none,
-                question: &none,
-                failed: &none,
-                done: &none,
-            },
-            sw: flare_agent::tab_look::Switches {
-                indicator: flare_agent::tab_mark::Indicator::Ring,
-                done_on: true,
-                question_on: true,
-                failed_on: true,
-                rainbow: true,
-            },
-            marks: &marks,
-            kinds: HashMap::new(),
-            failed_kinds: HashMap::new(),
-            loading: std::collections::HashSet::new(),
-        };
-        build_view(&ViewInput {
-            model: &m,
-            home: r"C:\Users\Admin",
-            query: "",
-            strip_phys: 1000,
-            scale: 1.0,
-            needs,
-            offsets: &offsets,
-            carried: None,
-            agent: &agent,
-        })
-    }
-
-    #[test]
-    fn the_overflow_rows_list_hidden_tabs_or_all_and_need_first() {
-        let plain = forty_view(&HashMap::new());
-        let hidden: Vec<&str> = plain
-            .rows
-            .iter()
-            .filter(|r| r.mode == 2)
-            .map(|r| r.id.as_str())
-            .collect();
-        let listed = overflow_rows(&plain, false, "");
-        assert_eq!(
-            listed.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-            hidden
-        );
-        assert_eq!(overflow_rows(&plain, true, "").len(), 40);
-
-        // Two tabs need you: they come first, flagged.
-        let a = plain.rows[5].id.clone();
-        let b = plain.rows[3].id.clone();
-        let needs = HashMap::from([(a.clone(), MarkRole::Done), (b.clone(), MarkRole::Failed)]);
-        let with = forty_view(&needs);
-        let all = overflow_rows(&with, true, "");
-        assert_eq!(all.len(), 40);
-        assert_eq!(all[0].id, b);
-        assert_eq!(all[1].id, a);
-        assert!(all[0].needs && all[1].needs && all[2..].iter().all(|r| !r.needs));
-        // The query narrows by label or path.
-        let found = overflow_rows(&with, true, "p17");
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].label, "p17");
-        let by_path = overflow_rows(&with, true, r"c:\w\p3");
-        assert!(by_path.len() >= 10);
     }
 
     fn bx(l: f64, t: f64, w: f64, h: f64) -> BoxF {

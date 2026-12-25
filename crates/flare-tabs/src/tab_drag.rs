@@ -7,12 +7,6 @@ pub const DRAG_SLOP: f64 = 4.0;
 /// How long the other tabs take to slide into the gap, in milliseconds.
 pub const CARRY_SLIDE_MS: u32 = 170;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Axis {
-    X,
-    Y,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Carry {
     pub id: String,
@@ -29,8 +23,9 @@ pub enum Release {
     Drop { id: String, slot: usize },
 }
 
+/// The drag of a tab along its list; every length is along the way the list runs (down the sidebar).
+#[derive(Default)]
 pub struct TabDrag {
-    axis: Axis,
     lanes: Vec<Lane>,
     start: f64,
     container: (f64, f64),
@@ -39,23 +34,12 @@ pub struct TabDrag {
 }
 
 impl TabDrag {
-    pub fn new(axis: Axis) -> Self {
-        Self {
-            axis,
-            lanes: Vec::new(),
-            start: 0.0,
-            container: (0.0, 0.0),
-            carry: None,
-            drop_at: None,
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    pub fn axis(&self) -> Axis {
-        self.axis
-    }
-
-    /// Starts a carry. `lanes` are frozen now; `container` is the row's (low, high) along the
-    /// axis. `refuse` (the sidebar while Find a tab filters) starts nothing and returns false.
+    /// Starts a carry. `lanes` are frozen now; `container` is the list's (low, high) ends.
+    /// `refuse` (the sidebar while Find a tab filters) starts nothing and returns false.
     pub fn press(
         &mut self,
         id: &str,
@@ -166,7 +150,7 @@ mod tests {
 
     #[test]
     fn a_press_that_does_not_travel_is_a_pick() {
-        let mut d = TabDrag::new(Axis::X);
+        let mut d = TabDrag::new();
         d.press("b", 1, 150.0, l3(), (0.0, 300.0), false);
         d.moved(152.0);
         assert!(!d.carry().unwrap().live);
@@ -175,7 +159,7 @@ mod tests {
 
     #[test]
     fn the_slop_is_four_pixels_exactly() {
-        let mut d = TabDrag::new(Axis::X);
+        let mut d = TabDrag::new();
         d.press("b", 1, 150.0, l3(), (0.0, 300.0), false);
         d.moved(153.9);
         assert!(!d.carry().unwrap().live);
@@ -187,7 +171,7 @@ mod tests {
 
     #[test]
     fn the_carried_tab_is_clamped_to_its_row() {
-        let mut d = TabDrag::new(Axis::X);
+        let mut d = TabDrag::new();
         d.press("a", 0, 50.0, l3(), (0.0, 300.0), false);
         d.moved(-500.0);
         assert_eq!(d.carry().unwrap().d, 0.0);
@@ -197,7 +181,7 @@ mod tests {
 
     #[test]
     fn the_drop_slot_is_the_leading_edge() {
-        let mut d = TabDrag::new(Axis::X);
+        let mut d = TabDrag::new();
         d.press(
             "b",
             1,
@@ -219,7 +203,7 @@ mod tests {
 
     #[test]
     fn neighbours_slide_to_open_the_gap() {
-        let mut d = TabDrag::new(Axis::X);
+        let mut d = TabDrag::new();
         d.press("a", 0, 50.0, l3(), (0.0, 300.0), false);
         d.moved(110.0);
         assert_eq!(d.drop_at(), Some(2));
@@ -236,7 +220,7 @@ mod tests {
 
     #[test]
     fn a_refused_press_starts_nothing() {
-        let mut d = TabDrag::new(Axis::Y);
+        let mut d = TabDrag::new();
         assert!(!d.press("a", 0, 10.0, l3(), (0.0, 300.0), true));
         assert!(d.carry().is_none());
         assert_eq!(d.release(), Release::Nothing);
@@ -244,13 +228,13 @@ mod tests {
 
     #[test]
     fn release_without_a_carry_is_nothing() {
-        let mut d = TabDrag::new(Axis::X);
+        let mut d = TabDrag::new();
         assert_eq!(d.release(), Release::Nothing);
     }
 
     #[test]
     fn cancel_drops_everything() {
-        let mut d = TabDrag::new(Axis::X);
+        let mut d = TabDrag::new();
         d.press("a", 0, 50.0, l3(), (0.0, 300.0), false);
         d.moved(300.0);
         d.cancel();
@@ -260,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_second_drag_starts_clean() {
-        let mut d = TabDrag::new(Axis::X);
+        let mut d = TabDrag::new();
         d.press("a", 0, 50.0, l3(), (0.0, 300.0), false);
         d.moved(200.0);
         d.release();

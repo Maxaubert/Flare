@@ -128,7 +128,7 @@ fn listed(
                 .iter()
                 .zip(folders)
                 .all(|(t, want)| same_folder(&t["folder"], want)),
-        format!("the two saved tabs are listed in the strip's order ({tabs:?})"),
+        format!("the two saved tabs are listed in the sidebar's order ({tabs:?})"),
     );
     ctx.ok(
         !tabs.is_empty()

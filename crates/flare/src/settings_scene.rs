@@ -17,7 +17,7 @@ use std::sync::Arc;
 use flare_settings::kv::PrefStore;
 use flare_settings::layout::{Metrics, is_narrow, rail_width};
 use flare_settings::look::LookStore;
-use flare_settings::tab_layout::{TabLayout, set_tab_layout};
+use flare_settings::sidebar::{SidebarMode, set_sidebar_mode_stored};
 use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
 use flare_settings::window_colours::set_window_edges;
 use flare_theme::edges::WindowEdges;
@@ -53,13 +53,14 @@ const CONTROL_H: f64 = 32.0;
 const SWATCH_W: f64 = 36.0;
 const SWATCH_H: f64 = 24.0;
 
-/// The fixed store: the values the Prism Terminal capture script sets, everything else default.
+/// The fixed store: the values the Prism Terminal capture script sets, the sidebar collapsed so the page has the whole
+/// width as in those captures, everything else default.
 pub fn prep(prefs: &PrefStore) {
     let look = LookStore::new(prefs.clone());
     look.set_font_id("cascadia");
     look.set_font_pct(100);
     set_window_edges(prefs, WindowEdges::Hairline);
-    set_tab_layout(prefs, TabLayout::Horizontal);
+    set_sidebar_mode_stored(prefs, SidebarMode::Collapsed);
 }
 
 /// The fixed store of the Dictation page scenes (M8, Task 35): `prep`, with dictation switched on and the Base model
@@ -140,7 +141,7 @@ pub fn control_anchor(
         m.pad_x
     };
     let content_w = (m.column_max.min(pane_w) - 2.0 * pad_x).max(0.0);
-    // The view fills the window right of the sidebar and below the strip.
+    // The view fills the window right of the sidebar and below the title row.
     let origin = (window_css.0 - frame_w, window_css.1 - pane_h);
     let hair = 1.0_f64.max(scale.floor()) / scale;
     let right = origin.0 + rail + pad_x + content_w - hair - ROW_PAD_RIGHT;

@@ -44,12 +44,10 @@ use flare_settings::look::LookStore;
 use flare_settings::new_tab::new_tab_folder;
 use flare_settings::recent_roots::{pinned_roots, recent_roots};
 use flare_settings::sidebar::{SidebarMode, sidebar_mode};
-use flare_settings::tab_layout::{TabLayout, tab_layout};
 use flare_settings::tab_switch::tab_switch;
 use flare_settings::term_prefs::agent_keys;
 use flare_tabs::close_flow::{CloseFlow, CloseVerdict, Confirmed};
 use flare_tabs::decor::{Decors, Refused, Source as DecorSource};
-use flare_tabs::drag_flight::DragInFlight;
 use flare_tabs::keymap::{
     ChordId, KeyContext, KeyOs, app_owns_key, copy_paste_labels, key_label_on,
 };
@@ -61,7 +59,7 @@ use flare_tabs::restore::{
 };
 use flare_tabs::reveal::Point;
 use flare_tabs::sidebar_rows::{find_mark, find_step};
-use flare_tabs::tab_drag::Release;
+use flare_tabs::tab_drag::{DRAG_SLOP, Release};
 use flare_tabs::tabs::{Pending, TabKind};
 use flare_tabs::tabs_store::TabsStore;
 use flare_tabs::tip_place::{BoxF, TipKind, TipSide};
@@ -90,9 +88,8 @@ use crate::font_ctl::FontCtl;
 use crate::help_ctl::{HelpCtl, next_open_seq};
 use crate::mark_colours::{UiMarks, current_palette, indicator_of, picks_from, ui_marks};
 use crate::menus_ui::{
-    MenuKind, MenuRowData, OverflowRowData, TAB_BRANCH, TAB_NEW, TAB_PR, TAB_SESSION, TAB_SHOW,
-    TabOwn, TipHost, glyph_path, overflow_rows, plus_menu_rows, tab_menu_rows, tab_own_rows,
-    toggle_pin_in_menu,
+    MenuKind, MenuRowData, TAB_BRANCH, TAB_NEW, TAB_PR, TAB_SESSION, TAB_SHOW, TabOwn, TipHost,
+    glyph_path, plus_menu_rows, tab_menu_rows, tab_own_rows, toggle_pin_in_menu,
 };
 use crate::panel_ctl::{PanelCtl, PanelMsgBox};
 use crate::settings_ctl::{SettingsCtl, SettingsMsg};
@@ -100,10 +97,7 @@ use crate::side_slide::{SideSlide, SlideAim};
 use crate::sidebar_ui::{SidebarCtl, SidebarEvent};
 use crate::startup::{Ask, PendingFolders, ask_view, end_of_life, tab_ask, window_ask};
 use crate::tab_host::{HostEvent, TabHost};
-use crate::tabs_ui::{
-    AgentRows, GeomData, RowData, SideDrag, StripDrag, View, ViewInput, build_view, needs_of,
-    slot_to_model, sync_rows,
-};
+use crate::tabs_ui::{AgentRows, SideDrag, View, ViewInput, build_view, sync_rows};
 use crate::term_menu::{ATTACH_FILES, ATTACH_FOLDER, to_menu_row};
 use crate::term_ui::{
     CursorKind, GridGeom, KeyDone, PointerIn, SetThumb, TabInfo, TermDeps, TermMsg, TermUi,
@@ -111,10 +105,7 @@ use crate::term_ui::{
 use crate::thumbs::{ThumbView, fit_pic, thumb_spot};
 use crate::update_ctl::{AskInstall, Spawn, UpdateCtl, UpdateDeps, UpdateMsg};
 use crate::web_ctl::{WebCtl, WebMsgBox};
-use crate::{
-    AppWindow, HelpBridge, MarkMotion, MenuRow, OverflowRow, Place, SettingsBridge, StripGeom,
-    TabRow,
-};
+use crate::{AppWindow, HelpBridge, MarkMotion, MenuRow, Place, SettingsBridge, TabRow};
 
 /// Everything a worker thread can say to the UI thread. WHY a message and not
 /// `slint::invoke_from_event_loop` closures: the headless platform has no event loop proxy, and an
@@ -144,7 +135,7 @@ pub enum UiMsg {
     Term(TermMsgBox),
     /// The theme, the indicator, a colour pick or an attention switch changed.
     LookChanged,
-    /// A setting the tab view reads changed (the tab position, the keys, the taskbar count...): the
+    /// A setting the tab view reads changed (the sidebar, the keys, the taskbar count...): the
     /// view refreshes at once, Settings open or not (owner bug 2026-10-21). One per turn.
     PrefsChanged,
     /// A worker's answer or a setting change for the Settings controller (Task 41).
@@ -381,17 +372,8 @@ struct MenuState {
     rows: Vec<(MenuRowData, String)>,
 }
 
-struct OverflowState {
-    all: bool,
-    query: String,
-    /// The row the arrows reached, until the query is edited.
-    at: Option<String>,
-}
-
 /// The window's height of the bar in css pixels (`Theme.bar-height`).
 const BAR_H: f32 = 36.0;
-/// Where the +N list hangs when a chord opened it: from the right, clear of the window buttons.
-const CHORD_LIST_RIGHT_GAP: f32 = 170.0;
 /// The timer period while anything is pending.
 const TICK_MS: u64 = 50;
 /// The slide's fallback step when no frame comes.
@@ -573,16 +555,15 @@ pub struct AppCtl {
     /// Ends a round of tooltip hover changes (rule 1770): a zero timer, so it runs after every change handler of the
     /// round and before the next round's.
     tip_round: slint::Timer,
-    strip_drag: StripDrag,
     side_drag: SideDrag,
     /// The tab a press landed on (a click that never travels picks it).
     pressed: Option<String>,
-    flight: DragInFlight,
+    /// Where a press started that may not carry, as the find box filters the list: a click there still picks.
+    refused_at: Option<f64>,
     close_flow: CloseFlow,
     ask: Option<Ask>,
     pending: PendingFolders,
     menu: Option<MenuState>,
-    overflow: Option<OverflowState>,
     bounds: NormalBounds,
     maximised: bool,
     grid_dims: (usize, usize),
@@ -613,7 +594,6 @@ pub struct AppCtl {
     /// The transcripts followed for the plugins that listen to `session`, and each plugin's share (plugins phase 5).
     sessions: crate::plugin_sessions::PluginSessions,
     view: View,
-    last_geom: Option<GeomData>,
     query: String,
     /// The row the arrows reached in the sidebar's find box, until its text is edited.
     find_at: Option<String>,
@@ -1168,25 +1148,6 @@ pub(crate) fn menu_row(r: &MenuRowData) -> MenuRow {
     }
 }
 
-fn overflow_row(r: &OverflowRowData, rows: &[RowData]) -> OverflowRow {
-    let row = rows.iter().find(|x| x.id == r.id);
-    OverflowRow {
-        id: r.id.as_str().into(),
-        label: r.label.as_str().into(),
-        folder: r.folder.as_str().into(),
-        needs: r.needs,
-        loading: r.loading,
-        settings: r.settings,
-        mark_state: row.map_or(0, |x| x.mark_state),
-        mark_color: row.map_or(slint::Color::from_argb_u8(0, 0, 0, 0), |x| x.mark_color),
-        agent: row.map_or(0, |x| x.agent),
-    }
-}
-
-fn str_refs(ids: &[String]) -> Vec<&str> {
-    ids.iter().map(String::as_str).collect()
-}
-
 fn detected(kind: Option<AgentKind>) -> DetectedAgent {
     kind.map_or(DetectedAgent::Other, DetectedAgent::from)
 }
@@ -1313,15 +1274,13 @@ impl AppCtl {
             model,
             tips: TipHost::new(),
             tip_round: slint::Timer::default(),
-            strip_drag: StripDrag::new(),
             side_drag: SideDrag::new(),
             pressed: None,
-            flight: DragInFlight::new(),
+            refused_at: None,
             close_flow: CloseFlow::new(),
             ask: None,
             pending: PendingFolders::new(),
             menu: None,
-            overflow: None,
             bounds: NormalBounds::new(),
             maximised: false,
             grid_dims: (80, 24),
@@ -1343,18 +1302,9 @@ impl AppCtl {
             sessions: crate::plugin_sessions::PluginSessions::default(),
             view: View {
                 rows: Vec::new(),
-                geom: GeomData {
-                    more_x: 0,
-                    more_w: 0,
-                    plus_x: 0,
-                    plus_w: 0,
-                    more_count: 0,
-                    dots: Vec::new(),
-                },
                 has_tabs: false,
                 front_kind: 3,
             },
-            last_geom: None,
             query: String::new(),
             find_at: None,
             boot_saved,
@@ -1484,10 +1434,10 @@ impl AppCtl {
     }
 
     /// Every key a Settings row stores that the look, the help panel and dictation do not listen to
-    /// themselves (the tab position, the sidebar, the keys, the taskbar count, the shell, the folder
+    /// themselves (the sidebar, the keys, the taskbar count, the shell, the folder
     /// for new tabs...): a change posts one `PrefsChanged` per turn, and the view refreshes at once.
-    /// Before this the view read them only on its next refresh, so the tab position waited for
-    /// Settings to close (owner bug 2026-10-21). Prism Terminal applies every row at once.
+    /// Before this the view read them only on its next refresh, so a change waited for Settings to
+    /// close (owner bug 2026-10-21). Prism Terminal applies every row at once.
     fn listen_to_rows(
         prefs: &PrefStore,
         post: &Post,
@@ -1672,17 +1622,6 @@ impl AppCtl {
         bind!(
             app,
             rc,
-            on_strip_press,
-            |c, id: SharedString, i: i32, x: f32, origin: f32| {
-                c.strip_press(&id, i, f64::from(x), f64::from(origin))
-            }
-        );
-        bind!(app, rc, on_strip_moved, |c, x: f32| c
-            .strip_moved(f64::from(x)));
-        bind!(app, rc, on_strip_released, |c| c.strip_released());
-        bind!(
-            app,
-            rc,
             on_side_press,
             |c, id: SharedString, i: i32, y: f32, first: f32, top: f32, bottom: f32| {
                 c.side_press(&id, i, [y, first, top, bottom].map(f64::from))
@@ -1764,19 +1703,15 @@ impl AppCtl {
                 c.plugin_item(&sid, &id, on_box)
             }
         );
-        bind!(app, rc, on_plus_menu, |c, x: f32, y: f32| c
-            .open_plus_menu(x, y));
         bind!(
             app,
             rc,
             on_folder_menu,
             |c, right: f32, top: f32, foot: f32| c.open_folder_menu(right, top, foot)
         );
-        bind!(app, rc, on_more_clicked, |c, x: f32, y: f32| c
-            .open_overflow(false, x, y));
         bind!(app, rc, on_settings_clicked, |c| c.toggle_settings());
         bind!(app, rc, on_help_clicked, |c| c.help_toggle());
-        bind!(app, rc, on_strip_resized, |c, _w: i32| c.refresh());
+        bind!(app, rc, on_window_resized, |c| c.refresh());
         bind!(app, rc, on_side_find_edited, |c, q: SharedString| c
             .find_edited(&q));
         bind!(app, rc, on_side_find_accepted, |c| c.find_accepted());
@@ -1810,22 +1745,6 @@ impl AppCtl {
         bind!(app, rc, on_menu_dismissed, |c| c.close_menu());
         bind!(app, rc, on_menu_outside_right, |c, x: f32, y: f32| c
             .outside_right_click(x, y));
-        bind!(app, rc, on_overflow_outside_right, |c, x: f32, y: f32| c
-            .outside_right_click(x, y));
-        bind!(app, rc, on_overflow_picked, |c, id: SharedString| c
-            .overflow_picked(&id));
-        bind!(
-            app,
-            rc,
-            on_overflow_row_menu,
-            |c, id: SharedString, x: f32, y: f32| { c.overflow_row_menu(&id, x, y) }
-        );
-        bind!(app, rc, on_overflow_dismissed, |c| c.close_overflow());
-        bind!(app, rc, on_overflow_accepted, |c| c.overflow_accepted());
-        bind!(app, rc, on_overflow_query_edited, |c, q: SharedString| c
-            .overflow_query(&q));
-        bind!(app, rc, on_overflow_step, |c, down: bool| c
-            .overflow_step(down));
         bind!(app, rc, on_dialog_cancel, |c| c.dialog_cancel());
         bind!(app, rc, on_dialog_confirm, |c| c.dialog_confirm());
         bind!(app, rc, on_dialog_alt, |c| c.dialog_alt());
@@ -2130,10 +2049,6 @@ impl AppCtl {
         self.timer_on
     }
 
-    fn vertical(&self) -> bool {
-        tab_layout(&self.prefs) == TabLayout::Vertical
-    }
-
     pub(crate) fn front_id(&self) -> Option<String> {
         self.model.state.active_id.clone()
     }
@@ -2232,7 +2147,6 @@ impl AppCtl {
         } else {
             1.0
         };
-        let strip_phys = app.get_strip_phys_width();
         if let Some(u) = self.update.clone()
             && let Ok(mut u) = u.try_borrow_mut()
         {
@@ -2288,30 +2202,21 @@ impl AppCtl {
                 failed_kinds,
                 loading,
             };
-            let needs = needs_of(self.model.state.tabs.iter().map(|t| t.id.as_str()), &agent);
             build_view(&ViewInput {
                 model: &self.model,
                 home: &self.deps.home,
                 query: &self.query,
-                strip_phys,
-                scale: self.scale,
-                needs: &needs,
                 offsets: &none,
                 carried: None,
                 agent: &agent,
             })
         };
         let mut offsets = HashMap::new();
-        if self.strip_drag.carrying() {
-            offsets = self.strip_drag.offsets(&base);
-        } else if self.side_drag.carrying() {
+        if self.side_drag.carrying() {
             let ids: Vec<String> = base.rows.iter().map(|r| r.id.clone()).collect();
             offsets = self.side_drag.offsets(&ids);
         }
-        let carried = self
-            .strip_drag
-            .carried()
-            .or_else(|| self.side_drag.carried());
+        let carried = self.side_drag.carried();
         let mut view = base;
         for r in &mut view.rows {
             r.offset_css = offsets.get(&r.id).copied().unwrap_or(0.0);
@@ -2321,11 +2226,10 @@ impl AppCtl {
             Some(hub) => crate::tabs_ui::decorate_with(
                 &mut view.rows,
                 &self.decor,
-                self.scale,
                 &|id, icon| hub.icon_of(id, icon),
                 &|id| hub.name_of(id),
             ),
-            None => crate::tabs_ui::decorate(&mut view.rows, &self.decor, self.scale),
+            None => crate::tabs_ui::decorate(&mut view.rows, &self.decor),
         }
         self.plugin_hover_rows(&mut view.rows);
         crate::tabs_ui::wear_motions(&mut view.rows, &self.motions);
@@ -2336,23 +2240,9 @@ impl AppCtl {
 
         sync_rows(&self.rows_model, &view.rows);
         self.push_plugins(&app);
-        if self.last_geom.as_ref() != Some(&view.geom) {
-            let dots: Vec<slint::Color> = view.geom.dots.iter().map(|d| d.colour).collect();
-            app.set_strip_geom(StripGeom {
-                more_x: view.geom.more_x,
-                more_w: view.geom.more_w,
-                plus_x: view.geom.plus_x,
-                plus_w: view.geom.plus_w,
-                more_count: view.geom.more_count,
-                dots: ModelRc::from(Rc::new(VecModel::from(dots))),
-            });
-            self.last_geom = Some(view.geom.clone());
-        }
         app.set_has_tabs(view.has_tabs);
         app.set_front_kind(view.front_kind);
-        app.set_layout_vertical(self.vertical());
-        app.set_carrying(self.strip_drag.carrying() || self.side_drag.carrying());
-        app.set_drag_in_flight(self.flight.on());
+        app.set_carrying(self.side_drag.carrying());
 
         // The static texts, from the chord table (they follow the agent-keys preference).
         let new_key = self.key_label_of(ChordId::NewTab);
@@ -2360,10 +2250,6 @@ impl AppCtl {
         app.set_settings_key(self.key_label_of(ChordId::Settings).into());
         app.set_help_key(self.key_label_of(ChordId::Help).into());
         app.set_find_tab_key(self.key_label_of(ChordId::FindTab).into());
-        app.set_new_tab_title(
-            format!("New tab ({new_key}). Right-click for recent folders").into(),
-        );
-        // The sidebar's button has an arrow for the folders instead of a right-click (2026-10-27).
         app.set_new_tab_side_title(format!("New tab ({new_key})").into());
         app.set_version_text(format!("Version {}", crate::app_facts::version()).into());
 
@@ -2409,9 +2295,6 @@ impl AppCtl {
 
         self.view = view;
         self.push_find_mark();
-        if self.overflow.is_some() {
-            self.push_overflow();
-        }
         self.sync_settings();
 
         // The grid draws whichever shell is in front; Settings, a placeholder and no tab draw none.
@@ -3653,48 +3536,7 @@ impl AppCtl {
         self.focus_terminal();
     }
 
-    // ---- strip and sidebar drags -------------------------------------------------------------------
-
-    fn strip_press(&mut self, id: &str, row_index: i32, x: f64, origin: f64) {
-        self.clear_tip();
-        let strip_phys = self.app().map_or(0, |a| a.get_strip_phys_width());
-        let took = self.strip_drag.press(
-            id,
-            usize::try_from(row_index).unwrap_or(usize::MAX),
-            x,
-            origin,
-            &self.view,
-            strip_phys,
-            self.scale,
-        );
-        self.pressed = took.then(|| id.to_string());
-    }
-
-    fn strip_moved(&mut self, x: f64) {
-        self.strip_drag.moved(x);
-        self.refresh();
-    }
-
-    fn strip_released(&mut self) {
-        let release = self.strip_drag.release();
-        let pressed = self.pressed.take();
-        match release {
-            Release::Pick => {
-                if let Some(id) = pressed {
-                    self.model.pick(&id);
-                    self.tab_picked();
-                }
-            }
-            Release::Drop { id, slot } => {
-                if let Some(to) = slot_to_model(&self.model, &self.view, slot) {
-                    self.model.reorder(&id, to);
-                }
-            }
-            Release::Nothing => {}
-        }
-        self.refresh();
-        self.focus_terminal();
-    }
+    // ---- the sidebar's drag -------------------------------------------------------------------
 
     fn side_press(&mut self, id: &str, row_index: i32, p: [f64; 4]) {
         self.clear_tip();
@@ -3710,10 +3552,19 @@ impl AppCtl {
             self.view.rows.len(),
             refuse,
         );
-        self.pressed = took.then(|| id.to_string());
+        self.refused_at = refuse.then_some(y);
+        self.pressed = (took || refuse).then(|| id.to_string());
     }
 
     fn side_moved(&mut self, y: f64) {
+        // A refused press that travels is a drag that may not happen, so its release picks nothing.
+        if self
+            .refused_at
+            .is_some_and(|start| (y - start).abs() >= DRAG_SLOP)
+        {
+            self.refused_at = None;
+            self.pressed = None;
+        }
         self.side_drag.moved(y);
         self.refresh();
     }
@@ -3721,6 +3572,7 @@ impl AppCtl {
     fn side_released(&mut self) {
         let release = self.side_drag.release();
         let pressed = self.pressed.take();
+        let refused = self.refused_at.take().is_some();
         match release {
             Release::Pick => {
                 if let Some(id) = pressed {
@@ -3729,7 +3581,17 @@ impl AppCtl {
                 }
             }
             Release::Drop { id, slot } => self.model.reorder(&id, slot),
-            Release::Nothing => {}
+            // A click on a tab the find box found: it comes to the front and the box empties, as with Enter.
+            Release::Nothing => {
+                if let Some(id) = pressed.filter(|_| refused) {
+                    self.model.pick(&id);
+                    self.tab_picked();
+                    self.query.clear();
+                    if let Some(app) = self.app() {
+                        app.set_sidebar_find("".into());
+                    }
+                }
+            }
         }
         self.refresh();
         self.focus_terminal();
@@ -3842,19 +3704,11 @@ impl AppCtl {
     fn title_pressed(&mut self) {
         self.clear_tip();
         self.close_menu_quietly();
-        self.close_overflow_quietly();
         self.plugins.open = false;
         self.refresh();
     }
 
-    // ---- menus, the +N list and the start screen -------------------------------------------------------
-
-    /// The strip's + right-clicked: the folder menu at the pointer.
-    fn open_plus_menu(&mut self, x: f32, y: f32) {
-        self.close_overflow_quietly();
-        let rows = self.plus_rows();
-        self.show_menu(MenuKind::Plus, rows, x, y);
-    }
+    // ---- menus and the start screen -------------------------------------------------------
 
     /// The folder menu's rows, "Choose a folder…" wearing its key (rule 1236).
     fn plus_rows(&self) -> Vec<(MenuRowData, String)> {
@@ -3890,13 +3744,11 @@ impl AppCtl {
     /// The sidebar New tab button's arrow: the same menu as a dropdown from the button (`right` is its right edge,
     /// `top` and `foot` its top and foot). It opens upward, right-aligned to the arrow, and never covers the button.
     fn open_folder_menu(&mut self, right: f32, top: f32, foot: f32) {
-        self.close_overflow_quietly();
         let rows = self.plus_rows();
         self.show_menu_at(MenuKind::Plus, rows, right, top, Some(foot));
     }
 
     fn open_tab_menu(&mut self, id: &str, x: f32, y: f32) {
-        self.close_overflow_quietly();
         let Some(tab) = self.model.state.tabs.iter().find(|t| t.id == id) else {
             return;
         };
@@ -4027,7 +3879,7 @@ impl AppCtl {
         self.refresh();
     }
 
-    /// A right-click released outside an open menu, the +N list or a Settings dropdown: all close, and
+    /// A right-click released outside an open menu or a Settings dropdown: both close, and
     /// the same right-click is handed to whatever is under the point, so one click closes this menu and
     /// opens the next (a scrim swallows the press, so the surface beneath never saw it). The
     /// hand-over is Slint's own event path (`Window::dispatch_event`), no OS input, so every
@@ -4037,14 +3889,7 @@ impl AppCtl {
     fn outside_right_click(&mut self, x: f32, y: f32) {
         self.close_menu_quietly();
         self.plugins.open = false;
-        let overflow_was_open = self.overflow.is_some();
-        self.close_overflow_quietly();
         self.refresh();
-        // The hidden +N query field must not keep the keys; a surface that takes focus (a menu, the
-        // terminal) still takes it in the dispatched press.
-        if overflow_was_open {
-            self.focus_terminal();
-        }
         hand_on_right_click(self.weak.clone(), x, y);
     }
 
@@ -4179,112 +4024,6 @@ impl AppCtl {
         self.push_menu();
     }
 
-    fn open_overflow(&mut self, all: bool, right: f32, bottom: f32) {
-        self.close_menu_quietly();
-        self.clear_tip();
-        self.term.hide_thumb();
-        self.overflow = Some(OverflowState {
-            all,
-            query: String::new(),
-            at: None,
-        });
-        if let Some(app) = self.app() {
-            app.set_overflow_right(right);
-            app.set_overflow_bottom(bottom);
-            app.set_overflow_query("".into());
-        }
-        self.push_overflow();
-        self.refresh();
-    }
-
-    fn push_overflow(&self) {
-        let Some(app) = self.app() else { return };
-        match &self.overflow {
-            Some(o) => {
-                let rows: Vec<OverflowRow> = overflow_rows(&self.view, o.all, &o.query)
-                    .iter()
-                    .map(|r| overflow_row(r, &self.view.rows))
-                    .collect();
-                app.set_overflow_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
-                self.push_overflow_mark();
-                app.set_overflow_open(true);
-            }
-            None => app.set_overflow_open(false),
-        }
-    }
-
-    /// The rows the +N list shows, in its order, and the one it marks: the one Enter opens.
-    fn overflow_marked(&self) -> (Vec<String>, Option<String>) {
-        let Some(o) = &self.overflow else {
-            return (Vec::new(), None);
-        };
-        let rows = overflow_rows(&self.view, o.all, &o.query);
-        let ids: Vec<String> = rows.into_iter().map(|r| r.id).collect();
-        let typed = !o.query.trim().is_empty();
-        let mark = find_mark(&str_refs(&ids), o.at.as_deref(), typed).map(str::to_string);
-        (ids, mark)
-    }
-
-    fn push_overflow_mark(&self) {
-        if let Some(app) = self.app() {
-            let (ids, mark) = self.overflow_marked();
-            let at = ids.iter().position(|id| Some(id) == mark.as_ref());
-            app.set_overflow_mark(at.map_or(-1, |i| i as i32));
-        }
-    }
-
-    /// Up or Down in the +N list's field: the mark goes on through its rows.
-    fn overflow_step(&mut self, down: bool) {
-        let (ids, mark) = self.overflow_marked();
-        let to = find_step(&str_refs(&ids), mark.as_deref(), down).map(str::to_string);
-        if let Some(o) = self.overflow.as_mut() {
-            o.at = to;
-        }
-        self.push_overflow_mark();
-    }
-
-    fn close_overflow_quietly(&mut self) {
-        if self.overflow.take().is_some() {
-            self.push_overflow();
-        }
-    }
-
-    fn close_overflow(&mut self) {
-        self.close_overflow_quietly();
-        self.refresh();
-        self.focus_terminal();
-    }
-
-    fn overflow_query(&mut self, q: &str) {
-        if let Some(o) = self.overflow.as_mut() {
-            o.query = q.to_string();
-            o.at = None;
-        }
-        self.push_overflow();
-    }
-
-    fn overflow_picked(&mut self, id: &str) {
-        self.close_overflow_quietly();
-        self.model.pick(id);
-        self.tab_picked();
-        self.refresh();
-        self.focus_terminal();
-    }
-
-    /// Enter in the +N list fronts the marked row, else the first.
-    fn overflow_accepted(&mut self) {
-        let (ids, mark) = self.overflow_marked();
-        match mark.or_else(|| ids.into_iter().next()) {
-            Some(id) => self.overflow_picked(&id),
-            None => self.close_overflow(),
-        }
-    }
-
-    fn overflow_row_menu(&mut self, id: &str, x: f32, y: f32) {
-        self.close_overflow_quietly();
-        self.open_tab_menu(id, x, y);
-    }
-
     fn open_github(&mut self) {
         let url = "https://github.com/Maxaubert/Flare";
         if flare_term::web_url::is_web_url(url) {
@@ -4294,7 +4033,7 @@ impl AppCtl {
 
     // ---- tooltips ---------------------------------------------------------------------------------------
 
-    /// A tooltip where tips usually go: right of a vertical sidebar's items, else below.
+    /// A tooltip where tips usually go: right of the sidebar's items, else below.
     fn tip_request(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32, kind: TipKind) {
         self.tip_request_toward(text, x, y, w, h, kind, None);
     }
@@ -4332,7 +4071,7 @@ impl AppCtl {
         let side_width = self.sidebar.view(self.scale, now).width_css as f32;
         let prefer = match side {
             Some(s) => s,
-            None if self.vertical() && x < side_width => TipSide::Right,
+            None if self.view.has_tabs && x < side_width => TipSide::Right,
             None => TipSide::Below,
         };
         let item = BoxF {
@@ -4562,7 +4301,6 @@ impl AppCtl {
 
     /// The terminal's right-click menu, hung where the pointer is (the grid's corner is added).
     fn open_term_menu(&mut self, at: crate::term_menu::TermMenuAt) {
-        self.close_overflow_quietly();
         let find_label = self.key_label_of(ChordId::Find);
         let help_label = self.key_label_of(ChordId::Help);
         let help_on = flare_settings::help_prefs::help_enabled(&self.prefs);
@@ -6115,7 +5853,6 @@ impl AppCtl {
         KeyContext {
             os: self.key_os,
             help: flare_settings::help_prefs::help_enabled(&self.prefs),
-            vertical: self.vertical(),
             // A full-screen program owns Ctrl+F: the alternate screen or the mouse (PT focusedTermFullScreen).
             full_screen: self.front_handle().is_some_and(|h| {
                 let m = h.mode();
@@ -6293,7 +6030,7 @@ impl AppCtl {
 
     // ---- pointer and files ------------------------------------------------------------------------------------------
 
-    /// A tab was picked (strip, sidebar row or overflow list): the front tab is read at once, so a
+    /// A tab was picked (its sidebar row): the front tab is read at once, so a
     /// Finished/Failed mark held since the window was away comes down if the pick CHANGED the tab in
     /// front (the tab left loses it), and stays if it was the tab already in front (owner, 2026-10-23).
     fn tab_picked(&mut self) {
@@ -6325,10 +6062,6 @@ impl AppCtl {
             }),
             now,
         );
-        if self.flight.on() {
-            self.flight.pointer_moved();
-            self.refresh();
-        }
         self.kick();
     }
 
@@ -6353,45 +6086,23 @@ impl AppCtl {
         }
         self.clear_tip();
         self.term.hide_thumb();
-        if self.flight.on() {
-            self.flight.pointer_down();
-            self.refresh();
-        }
     }
 
-    /// Whether a file drag hovers the window (the strip is off window-drag meanwhile).
-    pub fn drag_in_flight(&self) -> bool {
-        self.flight.on()
-    }
-
-    pub fn on_hovered_file(&mut self) {
-        self.flight.hovered_file();
-        self.refresh();
-    }
-
-    pub fn on_hovered_file_cancelled(&mut self) {
-        self.flight.cancelled();
-        self.refresh();
-    }
-
-    /// Over the tab row or the sidebar a worker stats the path (a file means the folder that holds
-    /// it) and a tab opens there; elsewhere the drop is M5's.
+    /// Over the title row or the open sidebar a worker stats the path (a file means the folder that
+    /// holds it) and a tab opens there; elsewhere the drop is M5's.
     pub fn on_dropped_path(&mut self, path: PathBuf, cursor_css: (f32, f32)) {
-        self.flight.dropped();
-        self.refresh();
         let side_width = self.sidebar.view(self.scale, self.now()).width_css as f32;
-        let on_strip = !self.vertical() && cursor_css.1 < BAR_H;
-        let on_side = self.vertical()
-            && self.view.has_tabs
+        let on_title = cursor_css.1 < BAR_H;
+        let on_side = self.view.has_tabs
             && sidebar_mode(&self.prefs) == SidebarMode::Open
             && cursor_css.0 < side_width;
-        if !(on_strip || on_side) {
+        if !(on_title || on_side) {
             // Below the title row and right of the sidebar: the terminal's (a typed, quoted path), unless the pointer
             // is over the side panel: a file dropped there is not meant for the shell on the left.
             let over_panel = self.app().is_some_and(|a| {
                 a.get_panel_shown() && cursor_css.0 >= a.get_grid_left() + a.get_panel_slot_x()
             });
-            if cursor_css.1 >= BAR_H && !over_panel {
+            if !over_panel {
                 let front = self.front_tab();
                 {
                     let info = front.as_ref().map(FrontTab::info);
@@ -6761,7 +6472,6 @@ impl AppCtl {
         self.clear_tip();
         self.term.hide_thumb();
         self.close_menu_quietly();
-        self.close_overflow_quietly();
         // A question is asked over nothing: the Command help popup is put away first, so it is never
         // underneath it and its field does not hold the keys the question needs.
         if self.ask.is_some()
@@ -7316,18 +7026,10 @@ impl ChordTarget for Target<'_> {
     }
 
     fn find_tab(&mut self) {
-        if self.0.vertical() {
-            if let Some(app) = self.0.app() {
-                app.invoke_focus_sidebar_find();
-            }
-            self.0.refresh();
-        } else {
-            let width = self.0.app().map_or(0.0, |a| {
-                a.window().size().width as f32 / self.0.scale as f32
-            });
-            self.0
-                .open_overflow(true, width - CHORD_LIST_RIGHT_GAP, BAR_H);
+        if let Some(app) = self.0.app() {
+            app.invoke_focus_sidebar_find();
         }
+        self.0.refresh();
     }
 
     fn toggle_sidebar(&mut self) {
@@ -7470,7 +7172,7 @@ mod tests {
     use flare_render::glyph::{FakeGlyphs, GlyphSource};
     use flare_render::metrics::cell_metrics;
     use flare_settings::new_tab::set_new_tab_folder;
-    use flare_settings::tab_layout::set_tab_layout;
+    use flare_settings::sidebar::set_sidebar_mode_stored;
     use flare_settings::term_prefs::set_agent_keys;
     use flare_shells::list::ShellDef;
     use flare_tabs::restore::{NoSessions, SavedTab, tabs_json};
@@ -7577,9 +7279,9 @@ mod tests {
             std::fs::write(dir.path().join("tabs.json"), tabs_json(&saved)).unwrap(); // sync-ok: test code only, never the app
         }
         let prefs = PrefStore::memory();
-        // The strip along the top: these tests were written for it. Vertical is the default
-        // since 2026-11-11; a test of the default clears the key in its `prep`.
-        set_tab_layout(&prefs, TabLayout::Horizontal);
+        // The sidebar is collapsed: it takes no room, so the terminal has the window's full width. A test of the open
+        // sidebar stores `Open` in its `prep`.
+        set_sidebar_mode_stored(&prefs, SidebarMode::Collapsed);
         prep(&prefs);
         let q: Queue = Arc::default();
         let post: Post = {
@@ -7808,7 +7510,7 @@ mod tests {
     }
 
     #[test]
-    fn boot_draws_the_saved_strip_before_the_restore_answers() {
+    fn boot_draws_the_saved_tabs_before_the_restore_answers() {
         let f = fx_with(Opts {
             saved: vec![("C:\\a", None), ("C:\\b", Some(AgentKind::Claude))],
             ..Opts::default()
@@ -8131,13 +7833,10 @@ mod tests {
                 .map(String::as_str),
             Some("D:\\w")
         );
-        // The strip's right-click menu opens at the pointer, not as a dropdown.
-        f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
-        assert!(!f.h.comp.get_menu_drop());
 
         // A cancel opens nothing.
         let g = fx();
-        g.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
+        g.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         g.h.comp.invoke_menu_picked(0);
         g.pump();
         assert_eq!(g.log.borrow().picks, vec![Some(PathBuf::from("C:\\home"))]);
@@ -8151,7 +7850,7 @@ mod tests {
             "C:\\home\\Documents".to_string(),
             "C:\\home".to_string(),
         ]));
-        f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
+        f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         let rows = f.h.comp.get_menu_rows();
         let labels: Vec<String> = (0..rows.row_count())
             .map(|i| rows.row_data(i).unwrap().label.to_string())
@@ -8170,7 +7869,7 @@ mod tests {
         f.ctl
             .borrow_mut()
             .on_msg(UiMsg::StarterFolders(vec![named.clone()]));
-        f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
+        f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         let rows = f.h.comp.get_menu_rows();
         assert_eq!(rows.row_data(1).unwrap().label.as_str(), CHOOSE_FOLDER);
         f.h.comp.invoke_menu_picked(1);
@@ -8179,8 +7878,10 @@ mod tests {
         assert!(f.log.borrow().picks.is_empty(), "no picker");
     }
 
+    /// Issue #355: the title row takes a dropped folder with no tab, with the sidebar collapsed and beside an open one
+    /// (past its width), and so does the open sidebar; a file means its folder. Over the terminal no tab opens.
     #[test]
-    fn a_dropped_folder_on_the_tab_row_opens_a_tab_and_a_file_opens_its_folder() {
+    fn a_drop_on_the_title_row_opens_a_tab_in_every_state() {
         let f = fx_with(Opts {
             real_fs: true,
             ..Opts::default()
@@ -8189,19 +7890,29 @@ mod tests {
         std::fs::create_dir(&folder).unwrap(); // sync-ok: test code only, never the app
         let file = folder.join("a.txt");
         std::fs::write(&file, "x").unwrap(); // sync-ok: test code only, never the app
-        f.ctl
-            .borrow_mut()
-            .on_dropped_path(folder.clone(), (100.0, 10.0));
-        f.pump_until("the first tab", |f| f.rows() == 1);
-        f.ctl.borrow_mut().on_dropped_path(file, (100.0, 10.0));
-        f.pump_until("the second tab", |f| f.rows() == 2);
+        let drop = |path: &Path, at: (f32, f32)| {
+            f.ctl.borrow_mut().on_dropped_path(path.to_path_buf(), at);
+        };
+        assert!(!f.h.comp.get_has_tabs(), "the start screen");
+        drop(&folder, (500.0, 10.0));
+        f.pump_until("a tab from the start screen's row", |f| f.rows() == 1);
+        assert_eq!(sidebar_mode(&f.prefs), SidebarMode::Collapsed);
+        drop(&file, (500.0, 10.0));
+        f.pump_until("a tab with the sidebar collapsed", |f| f.rows() == 2);
+        set_sidebar_mode_stored(&f.prefs, SidebarMode::Open);
+        f.pump();
+        f.ctl.borrow_mut().refresh();
+        drop(&folder, (500.0, 10.0));
+        f.pump_until("a tab beside the open sidebar", |f| f.rows() == 3);
+        drop(&folder, (100.0, 300.0));
+        f.pump_until("a tab from the open sidebar", |f| f.rows() == 4);
         let want = folder.to_string_lossy().into_owned();
-        assert_eq!(f.cwds(), [want.clone(), want]);
-        // Over the terminal area the drop is M5's.
-        f.ctl.borrow_mut().on_dropped_path(folder, (500.0, 300.0));
+        assert_eq!(f.cwds(), vec![want; 4]);
+        // Over the terminal the path is typed and no tab opens.
+        drop(&folder, (500.0, 300.0));
         std::thread::sleep(Duration::from_millis(100));
         f.pump();
-        assert_eq!(f.rows(), 2);
+        assert_eq!(f.rows(), 4);
     }
 
     #[test]
@@ -8217,7 +7928,7 @@ mod tests {
         assert_eq!(f.ctl.borrow().model().active().unwrap().cwd, "C:\\a");
     }
 
-    /// Three shells open and saved; the tab count both in the strip and in tabs.json.
+    /// Three shells open and saved; the tab count both in the sidebar and in tabs.json.
     fn three_saved_shells(f: &Fx) -> usize {
         f.start_restore_and_wait();
         f.open_tabs(&["C:\\a", "C:\\b", "C:\\c"]);
@@ -8283,16 +7994,13 @@ mod tests {
         f.h.comp.set_find_open(true);
         f.h.comp.invoke_focus_find();
         assert!(f.h.comp.get_find_input_focused());
-        let x = {
-            let c = f.ctl.borrow();
-            let r = &c.view().rows[0];
-            (f64::from(r.x) + f64::from(r.w) / 2.0) / c.scale
-        };
+        // From the middle of the first card (86 to 132) one card down.
         f.h.comp
-            .invoke_strip_press(a.as_str().into(), 0, x as f32, 0.0);
-        f.h.comp.invoke_strip_moved((x + 80.0) as f32);
-        f.h.comp.invoke_strip_released();
+            .invoke_side_press(a.as_str().into(), 0, 109.0, 86.0, 86.0, 500.0);
+        f.h.comp.invoke_side_moved(169.0);
+        f.h.comp.invoke_side_released();
         f.pump();
+        assert_eq!(f.cwds(), ["C:\\b", "C:\\a"], "it was a drag");
         assert!(
             !f.h.comp.get_find_input_focused(),
             "the keys went back to the terminal when the drag ended"
@@ -8420,99 +8128,69 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_profile_starts_vertical_with_the_sidebar_open_at_220() {
-        // Max, 2026-11-11: tabs down the side until somebody chooses. Nothing is stored for the
-        // layout or the sidebar, and nothing is written by starting.
+    fn a_fresh_profile_starts_with_the_sidebar_open_at_220() {
+        // Nothing is stored for the sidebar, and nothing is written by starting.
         let f = fx_with_prefs(
             Opts {
                 saved: vec![("C:\\a", None), ("C:\\b", None)],
                 ..Opts::default()
             },
-            |p| p.remove("flare.window.tabLayout"),
+            |p| p.remove("flare.window.sidebar"),
         );
-        assert!(
-            f.h.comp.get_layout_vertical(),
-            "a fresh profile built horizontal"
-        );
+        assert!(f.h.comp.get_has_tabs(), "the placeholders show the sidebar");
         f.start_restore_and_wait();
         f.pump();
         f.ctl.borrow_mut().refresh();
-        assert!(
-            f.h.comp.get_layout_vertical(),
-            "horizontal after the restore"
-        );
+        assert!(f.h.comp.get_has_tabs());
         assert!(!f.h.comp.get_sidebar_collapsed(), "the sidebar starts open");
         assert_eq!(f.h.comp.get_sidebar_width(), 220.0);
         assert_eq!(f.prefs.get("flare.window.tabLayout"), None);
         assert_eq!(f.prefs.get("flare.window.sidebar"), None);
     }
 
+    /// Issue #355: a profile that chose tabs along the top gets the sidebar, and the terminal starts right of it. The
+    /// stored word is not touched.
     #[test]
-    fn a_profile_stored_as_horizontal_keeps_the_strip() {
+    fn a_profile_stored_as_horizontal_shows_the_sidebar() {
         let f = fx_with_prefs(
             Opts {
                 saved: vec![("C:\\a", None)],
                 ..Opts::default()
             },
-            |p| set_tab_layout(p, TabLayout::Horizontal),
+            |p| {
+                p.remove("flare.window.sidebar");
+                p.set("flare.window.tabLayout", "horizontal");
+            },
         );
         f.start_restore_and_wait();
         f.pump();
         f.ctl.borrow_mut().refresh();
-        assert!(!f.h.comp.get_layout_vertical());
+        f.h.advance(0);
+        assert!(f.h.comp.get_has_tabs());
+        assert!(!f.h.comp.get_sidebar_collapsed());
+        let left = f.h.comp.get_grid_left();
+        assert!(left >= 220.0, "the terminal starts at {left}");
+        assert_eq!(
+            f.prefs.get("flare.window.tabLayout").as_deref(),
+            Some("horizontal")
+        );
     }
 
     #[test]
-    fn a_profile_stored_as_vertical_starts_vertical_on_the_first_frame() {
-        let f = fx_with_prefs(
-            Opts {
-                saved: vec![("C:\\a", None), ("C:\\b", None)],
-                ..Opts::default()
-            },
-            |p| set_tab_layout(p, TabLayout::Vertical),
-        );
-        assert!(f.h.comp.get_layout_vertical(), "built horizontal");
-        assert!(f.h.comp.get_has_tabs(), "the placeholders show the sidebar");
-        f.start_restore_and_wait();
-        assert!(
-            f.h.comp.get_layout_vertical(),
-            "horizontal after the restore"
-        );
-        f.pump();
-        f.ctl.borrow_mut().refresh();
-        assert!(f.h.comp.get_layout_vertical());
-    }
-
-    #[test]
-    fn a_vertical_profile_with_no_tabs_keeps_vertical_but_has_no_tabs_for_the_sidebar() {
-        // `side-mode` in app.slint is `layout-vertical && has-tabs`, so the zero-tab start screen
-        // shows the top bar by design until the owner decides otherwise (features.md, "Vertical
-        // tabs at start"). This pins both inputs: the layout is vertical, there are no tabs.
-        let f = fx_with_prefs(
-            Opts {
-                saved: vec![],
-                ..Opts::default()
-            },
-            |p| set_tab_layout(p, TabLayout::Vertical),
-        );
+    fn a_profile_with_no_tabs_has_none_for_the_sidebar() {
+        // `side-mode` in app.slint is `has-tabs`: the start screen shows its own top row and no sidebar.
+        let f = fx();
         f.start_restore_and_wait();
         f.pump();
         f.ctl.borrow_mut().refresh();
-        assert!(f.h.comp.get_layout_vertical());
         assert!(!f.h.comp.get_has_tabs(), "a start screen has no tabs");
     }
 
     #[test]
     fn the_key_context_reads_the_prefs() {
-        // A fresh store: vertical is the default (2026-11-11), horizontal only when chosen.
-        let f = fx_with_prefs(Opts::default(), |p| p.remove("flare.window.tabLayout"));
+        let f = fx();
         let c = f.ctl.borrow().key_context();
         assert!(c.agent_keys);
-        assert!(c.vertical);
-        set_tab_layout(&f.prefs, TabLayout::Horizontal);
-        assert!(!f.ctl.borrow().key_context().vertical);
-        set_tab_layout(&f.prefs, TabLayout::Vertical);
-        assert!(f.ctl.borrow().key_context().vertical);
         // Ctrl+S is the agent key of the sidebar toggle.
         let before = sidebar_mode(&f.prefs);
         assert_eq!(f.key(ctrl("s", "KeyS")), KeyOutcome::Consumed);
@@ -8603,17 +8281,9 @@ mod tests {
         }
         let sources = f.log.borrow().sources.len();
         // A click (press and release, no travel) on tab A.
-        let (x, origin) = {
-            let c = f.ctl.borrow();
-            let r = &c.view().rows[0];
-            (
-                (f64::from(r.x) + f64::from(r.w) / 2.0) / c.scale,
-                f64::from(0u8),
-            )
-        };
         f.h.comp
-            .invoke_strip_press(a.as_str().into(), 0, x as f32, origin as f32);
-        f.h.comp.invoke_strip_released();
+            .invoke_side_press(a.as_str().into(), 0, 109.0, 86.0, 86.0, 500.0);
+        f.h.comp.invoke_side_released();
         assert_eq!(f.ctl.borrow().model().active().unwrap().id, a);
         assert_eq!(f.log.borrow().sources.len(), sources + 1);
         assert_eq!(
@@ -8790,8 +8460,9 @@ mod tests {
 
     #[test]
     fn tick_stops_its_timer_when_nothing_is_pending() {
-        let f = fx();
-        set_tab_layout(&f.prefs, TabLayout::Vertical);
+        let f = fx_with_prefs(Opts::default(), |p| {
+            set_sidebar_mode_stored(p, SidebarMode::Open);
+        });
         assert!(!f.ctl.borrow().timer_running());
         f.ctl.borrow_mut().toggle_sidebar();
         assert!(f.ctl.borrow().timer_running());
@@ -8839,7 +8510,7 @@ mod tests {
         flare_settings::new_tab::set_hide_open_folders(&f.prefs, true);
         flare_settings::recent_roots::remember_root(&f.prefs, "C:\\b");
         flare_settings::recent_roots::remember_root(&f.prefs, "C:\\a");
-        f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
+        f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         assert!(f.h.comp.get_menu_open());
         let listed: Vec<String> = f
             .ctl
@@ -8889,7 +8560,7 @@ mod tests {
         // With no menu, Escape is the shell's again.
         assert_eq!(f.key(KeyEvent::new("Escape", "Escape")), KeyOutcome::Pty);
         // The window losing the keyboard shuts a menu too.
-        f.ctl.borrow_mut().open_plus_menu(10.0, 10.0);
+        f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         assert!(f.h.comp.get_menu_open());
         f.ctl.borrow_mut().on_focus_lost();
         assert!(!f.h.comp.get_menu_open());
@@ -9370,13 +9041,23 @@ mod tests {
     }
 
     #[test]
-    fn a_right_click_on_the_strip_calls_no_system_menu() {
-        let f = fx_with(Opts::default());
-        let before = system_menu_requests();
-        for x in [300.0, 500.0, 700.0] {
-            f.h.right_click(x, BAR_H / 2.0);
+    fn a_right_click_on_the_title_row_calls_no_system_menu() {
+        // Over the start screen (no tabs), then beside the open sidebar.
+        for tabs in [0, 1] {
+            let f = fx_with_prefs(Opts::default(), |p| {
+                set_sidebar_mode_stored(p, SidebarMode::Open);
+            });
+            if tabs == 1 {
+                f.open_tabs(&["C:\\a"]);
+            }
+            assert_eq!(f.h.comp.get_has_tabs(), tabs == 1);
+            let before = system_menu_requests();
+            for x in [300.0, 500.0, 700.0] {
+                f.h.right_click(x, BAR_H / 2.0);
+            }
+            assert_eq!(system_menu_requests(), before, "{tabs} tabs");
+            assert!(!f.h.comp.get_menu_open(), "{tabs} tabs: and no menu");
         }
-        assert_eq!(system_menu_requests(), before);
     }
 
     #[test]
@@ -9430,7 +9111,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_over_the_terminal_types_and_over_the_strip_opens_a_tab() {
+    fn a_drop_over_the_terminal_types_and_over_the_title_row_opens_a_tab() {
         let (f, _h, fake) = live(Opts::default());
         let folder = f.dir.path().join("proj");
         std::fs::create_dir(&folder).unwrap(); // sync-ok: test code only, never the app
@@ -9444,9 +9125,9 @@ mod tests {
         let typed = String::from_utf8(fake.written()).unwrap();
         assert!(typed.contains("C:\\My Dir\\a b.txt"), "{typed:?}");
         assert!(!typed.contains('\r') && !typed.contains('\n'), "{typed:?}");
-        // Over the tab row: a tab opens in that folder.
+        // Over the title row: a tab opens in that folder.
         let rows = f.rows();
-        f.ctl.borrow_mut().on_dropped_path(folder, (100.0, 10.0));
+        f.ctl.borrow_mut().on_dropped_path(folder, (500.0, 10.0));
         f.pump_until("the new tab", |f| f.rows() == rows + 1);
     }
 
@@ -10459,8 +10140,13 @@ two",
     #[test]
     fn the_sidebar_sliding_wraps_the_text_once_not_at_every_frame() {
         let (f, _h, _) = live(Opts::default());
-        set_tab_layout(&f.prefs, TabLayout::Vertical);
-        f.pump();
+        // The sidebar out first, and its slide over: what is measured is the one that puts it away.
+        f.ctl.borrow_mut().toggle_sidebar();
+        for _ in 0..80 {
+            f.clock.set(f.clock.get() + 16);
+            f.h.advance(16);
+            f.pump();
+        }
         show_text(&f, "long.txt", &long_body());
         f.pump_until("the text", |f| f.h.comp.get_panel_kind() == 2);
         f.h.advance(300);
@@ -10916,7 +10602,7 @@ two",
         let abs = f.dir.path().join("narrow.txt");
         std::fs::write(&abs, "x").unwrap(); // sync-ok: test code only
         let abs = abs.to_string_lossy().into_owned();
-        // No room for a slot (the same as a half-screen window with vertical tabs).
+        // No room for a slot (the same as a half-screen window with the sidebar open).
         f.h.comp.set_panel_usable_min(10_000.0);
         f.h.advance(0);
         assert!(!f.h.comp.get_panel_fits());
@@ -11184,7 +10870,7 @@ two",
         ));
         f.ctl.borrow_mut().set_panel_store(store.clone());
         f.start_restore_and_wait();
-        // The strip restores with the first tab in front: its panel is open at its width.
+        // The tabs restore with the first tab in front: its panel is open at its width.
         f.pump_until("the restored panel", |f| f.h.comp.get_panel_kind() == 2);
         assert_eq!(f.h.comp.get_panel_title().as_str(), "note.txt");
         assert!((f.h.comp.get_panel_share() - 0.3).abs() < 1e-6);
@@ -11784,13 +11470,14 @@ two",
     }
 
     /// Rule 1532: what the git worker read reaches the row of the tab in that folder (marks and one tooltip line), only
-    /// while the switch is on and the tabs run down the side.
+    /// while the switch is on.
     #[test]
-    fn the_git_marks_reach_the_row_only_while_on_and_vertical() {
+    fn the_git_marks_reach_the_row_only_while_on() {
         use crate::git_marks::{LocalGit, PrInfo, PrState};
         use crate::git_watch::FolderGit;
-        // The sidebar: the fixture's default is the strip along the top.
-        let f = fx_with_prefs(Opts::default(), |p| set_tab_layout(p, TabLayout::Vertical));
+        let f = fx_with_prefs(Opts::default(), |p| {
+            set_sidebar_mode_stored(p, SidebarMode::Open);
+        });
         f.open_tabs(&["C:\\a", "C:\\b"]);
         let snap = || {
             let mut s = crate::git_watch::Snapshot::new();
@@ -11843,8 +11530,8 @@ two",
         f.ctl.borrow_mut().refresh();
         assert_eq!(f.row(0).git_push.as_str(), "");
         assert_eq!(f.row(0).git_pr.as_str(), "#77");
-        // Tabs along the top: everything goes.
-        set_tab_layout(&f.prefs, TabLayout::Horizontal);
+        // The switch off again: everything goes.
+        flare_settings::sidebar::set_git_on(&f.prefs, false);
         f.ctl.borrow_mut().refresh();
         assert_eq!(f.row(0).git_pr.as_str(), "");
     }
@@ -11855,7 +11542,6 @@ two",
     fn settings_says_why_pull_request_marks_are_missing_and_looks_again_when_shown() {
         use flare_settings::sidebar::GhTrouble;
         let f = fx_with_prefs(Opts::default(), |p| {
-            set_tab_layout(p, TabLayout::Vertical);
             flare_settings::sidebar::set_git_on(p, true);
         });
         f.open_tabs(&["C:\\a"]);
@@ -11899,9 +11585,9 @@ two",
         assert_eq!(note(), line(GhTrouble::SignedOut));
         say(None);
         assert_eq!(note(), None);
-        // Tabs along the top: no worker, so nothing to explain, and a late word of it is dropped.
+        // Git info off: no worker, so nothing to explain, and a late word of it is dropped.
         say(Some(GhTrouble::NotFound));
-        set_tab_layout(&f.prefs, TabLayout::Horizontal);
+        flare_settings::sidebar::set_git_on(&f.prefs, false);
         f.pump();
         f.ctl.borrow_mut().refresh();
         assert_eq!(note(), None);
@@ -11917,7 +11603,6 @@ two",
         use crate::git_watch::FolderGit;
         use flare_settings::tab_line::{TabLine, set_tab_line};
         let f = fx_with_prefs(Opts::default(), |p| {
-            set_tab_layout(p, TabLayout::Vertical);
             flare_settings::sidebar::set_git_on(p, true);
         });
         let ids = f.open_tabs(&["C:\\web", "C:\\docs"]);
@@ -11936,7 +11621,7 @@ two",
                 draft: false,
                 ci_failed: false,
             }),
-            link: None,
+            ..Default::default()
         };
         let read = || {
             f.ctl.borrow_mut().refresh();
@@ -11999,7 +11684,7 @@ two",
         use crate::git_watch::FolderGit;
         use flare_settings::tab_line::{TabLine, set_tab_line};
         let f = fx_with_prefs(Opts::default(), |p| {
-            set_tab_layout(p, TabLayout::Vertical);
+            set_sidebar_mode_stored(p, SidebarMode::Open);
             set_tab_line(p, TabLine::Branch);
         });
         f.open_tabs(&["C:\\a", "C:\\b", "C:\\c"]);
@@ -12076,11 +11761,6 @@ two",
         assert_eq!(f.ctl.borrow().git_asked(), None);
         assert_eq!(line(0), path);
         assert_eq!(labels().0, tip);
-        // Tabs along the top: no worker for the branch either.
-        set_tab_line(&f.prefs, TabLine::Branch);
-        set_tab_layout(&f.prefs, TabLayout::Horizontal);
-        f.pump();
-        assert_eq!(f.ctl.borrow().git_asked(), None);
     }
 
     /// Rule 1819: a branch name comes from a repo anyone may have made, so the second line and the tooltip draw it without
@@ -12091,7 +11771,6 @@ two",
         use crate::git_watch::FolderGit;
         use flare_settings::tab_line::{TabLine, set_tab_line};
         let f = fx_with_prefs(Opts::default(), |p| {
-            set_tab_layout(p, TabLayout::Vertical);
             set_tab_line(p, TabLine::Branch);
         });
         f.open_tabs(&["C:\\a", "C:\\b"]);
@@ -12101,8 +11780,7 @@ two",
                 branch: Some(branch.to_string()),
                 ..LocalGit::default()
             }),
-            pr: None,
-            link: None,
+            ..Default::default()
         };
         f.ctl
             .borrow_mut()
@@ -13554,12 +13232,20 @@ two",
             .contains(&id.to_string())
     }
 
+    /// A press and a release on the card of tab `i` in the sidebar.
+    fn side_click(f: &Fx, ids: &[String], i: usize) {
+        let y = 109.0 + 50.0 * i as f64;
+        let mut c = f.ctl.borrow_mut();
+        c.side_press(&ids[i], i as i32, [y, 86.0, 86.0, 500.0]);
+        c.side_released();
+    }
+
     #[test]
     fn a_pick_of_another_tab_takes_a_held_mark_down_on_the_tab_left() {
         let (f, ids) = finished_away();
         f.ctl.borrow_mut().on_focus(true);
         assert!(held(&f, &ids[0]), "coming back keeps it");
-        f.ctl.borrow_mut().overflow_picked(&ids[1]);
+        side_click(&f, &ids, 1);
         assert!(!held(&f, &ids[0]), "no background mark lingers");
     }
 
@@ -13567,7 +13253,7 @@ two",
     fn a_pick_of_the_same_tab_keeps_a_held_mark() {
         let (f, ids) = finished_away();
         f.ctl.borrow_mut().on_focus(true);
-        f.ctl.borrow_mut().overflow_picked(&ids[0]);
+        side_click(&f, &ids, 0);
         f.ctl.borrow_mut().refresh();
         assert!(held(&f, &ids[0]));
     }

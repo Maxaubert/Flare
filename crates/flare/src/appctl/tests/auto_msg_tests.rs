@@ -563,7 +563,7 @@ fn nothing_goes_in(f: &Fx, wall: &Rc<Cell<i64>>, cwd: &str) {
 
 #[test]
 fn off_asks_github_nothing_new_and_tells_nothing() {
-    let f = fx_with_prefs(Opts::default(), |p| set_tab_layout(p, TabLayout::Vertical));
+    let f = fx();
     let at = wall(&f);
     f.open_tabs(&["C:\\a"]);
     let a = idle_claude(&f, "C:\\a");
@@ -846,11 +846,10 @@ fn three_messages_in_a_row_then_a_pause_shared_with_the_limit() {
     goes_in(&f, &a, FAILED);
 }
 
-/// The fixture has its tabs along the top and Git info off: the worker runs for this switch alone, and stops with it.
+/// The fixture has Git info off: the worker runs for this switch alone, and stops with it.
 #[test]
-fn the_switch_works_with_the_git_marks_off_and_with_tabs_on_top() {
+fn the_switch_works_with_the_git_marks_off() {
     let (f, a, _) = on_a_branch();
-    assert!(!f.ctl.borrow().vertical());
     assert_eq!(f.ctl.borrow().git_asked(), Some(true));
     assert_eq!(f.ctl.borrow().git_news_asked(), Some(true));
     github(&f, &["C:\\a"], &failed('1'));
@@ -862,7 +861,7 @@ fn the_switch_works_with_the_git_marks_off_and_with_tabs_on_top() {
 #[test]
 fn the_marks_do_not_show_for_this_switch_alone() {
     use crate::git_marks::{LocalGit, PrInfo, PrState};
-    let f = fx_with_prefs(Opts::default(), |p| set_tab_layout(p, TabLayout::Vertical));
+    let f = fx();
     wall(&f);
     tell(&f, true);
     f.open_tabs(&["C:\\a"]);

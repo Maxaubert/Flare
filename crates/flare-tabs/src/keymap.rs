@@ -84,8 +84,6 @@ pub struct KeyContext {
     pub os: KeyOs,
     /// Command help is switched on (Settings).
     pub help: bool,
-    /// The tabs are a sidebar.
-    pub vertical: bool,
     /// The terminal in front runs a full-screen program (vim, less).
     pub full_screen: bool,
     /// Agent hotkeys are on: a chord's agent key is the app's too.
@@ -216,11 +214,11 @@ fn find_tab_matches(e: &KeyEvent, c: &KeyContext) -> bool {
 }
 
 fn sidebar_matches(e: &KeyEvent, c: &KeyContext) -> bool {
-    primary(e, c) && e.shift && letter(e, 'b') && c.vertical
+    primary(e, c) && e.shift && letter(e, 'b')
 }
 
 fn sidebar_agent_matches(e: &KeyEvent, c: &KeyContext) -> bool {
-    primary(e, c) && !e.shift && letter(e, 's') && c.vertical
+    primary(e, c) && !e.shift && letter(e, 's')
 }
 
 /// Without Shift: Ctrl+Shift+T reopens the tab closed last (rule 1236).
@@ -611,7 +609,6 @@ mod tests {
         KeyContext {
             os: KeyOs::Windows,
             help: true,
-            vertical: true,
             full_screen: false,
             agent_keys: false,
             agent_guard: true,
@@ -826,11 +823,6 @@ mod tests {
         let ctrl_s = ev("s").ctrl();
         assert_eq!(chord_of(&ctrl_s, &agent), Some(ChordId::Sidebar));
         assert!(app_owns_key(&ctrl_s, &agent));
-        let no_vertical = KeyContext {
-            vertical: false,
-            ..agent
-        };
-        assert_eq!(chord_of(&ctrl_s, &no_vertical), None);
         assert_eq!(
             chord_of(&KeyEvent::new("PageDown", "").ctrl(), &agent),
             Some(ChordId::NextTab)
@@ -881,21 +873,25 @@ mod tests {
         assert_eq!(chord_of(&KeyEvent::new("F1", "").shift(), &plain), None);
     }
 
+    /// Issue #355: the sidebar is the only tab layout, so its key and Find a tab's ask nothing of the window, not even
+    /// in a context that says nothing at all.
     #[test]
-    fn sidebar_key_only_while_vertical_find_a_tab_in_both() {
-        let top = KeyContext {
-            vertical: false,
-            ..on()
+    fn the_sidebar_and_find_a_tab_keys_work_in_any_window() {
+        for c in [KeyContext::default(), on()] {
+            assert_eq!(
+                chord_of(&KeyEvent::new("B", "").ctrl().shift(), &c),
+                Some(ChordId::Sidebar)
+            );
+            assert_eq!(
+                chord_of(&KeyEvent::new("K", "").ctrl().shift(), &c),
+                Some(ChordId::FindTab)
+            );
+        }
+        let agent = KeyContext {
+            agent_keys: true,
+            ..KeyContext::default()
         };
-        assert_eq!(chord_of(&KeyEvent::new("B", "").ctrl().shift(), &top), None);
-        assert_eq!(
-            chord_of(&KeyEvent::new("K", "").ctrl().shift(), &top),
-            Some(ChordId::FindTab)
-        );
-        assert_eq!(
-            chord_of(&KeyEvent::new("b", "").ctrl().shift(), &on()),
-            Some(ChordId::Sidebar)
-        );
+        assert_eq!(chord_of(&ev("s").ctrl(), &agent), Some(ChordId::Sidebar));
     }
 
     #[test]

@@ -746,10 +746,9 @@ impl AppCtl {
         qi::in_force(&quickview_sections(&self.prefs), &self.quick.caps)
     }
 
-    /// The card shows: the switch is on, tabs are vertical, the sidebar is open and an item is ticked (rule 1404).
+    /// The card shows: the switch is on, the sidebar is open and an item is ticked (rule 1404).
     pub(crate) fn quick_shown(&self, collapsed: bool) -> bool {
         quickview_on(&self.prefs)
-            && self.vertical()
             && !collapsed
             && !qi::shown_ids(&self.quick_sections(), &self.quick.caps).is_empty()
     }
@@ -1022,7 +1021,6 @@ impl AppCtl {
     /// reading over 30 s old asks the account again (the 60 s floor and any backoff still hold, rule 1410).
     pub(super) fn quick_clicked(&mut self) {
         self.close_menu_quietly();
-        self.close_overflow_quietly();
         self.clear_tip();
         self.quick_finish_glide();
         self.quick.open = !self.quick.open;

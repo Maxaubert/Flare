@@ -1,5 +1,5 @@
 //! The pixel maths of the indicator scenarios (M10 D21): where a mark sits on a tab, what colour its
-//! pixels are, and how far a tab's rule or line runs. Pure functions over colours, so each rule is
+//! pixels are, and how far a tab's line runs. Pure functions over colours, so each rule is
 //! held by a unit test; the scenarios feed them the snapshot's pixels.
 
 use crate::pixels::Rgb;
@@ -55,14 +55,6 @@ pub fn best_ink(
         .filter(|(_, off)| *off <= tol)
         .map(|(t, _)| t)
         .max_by(f32::total_cmp)
-}
-
-/// How many pixels from the start of `run` are within `tol` of `colour`: a rule's thickness when
-/// `run` is the column of pixels down from a tab's top edge.
-pub fn leading_run(run: impl IntoIterator<Item = Rgb>, colour: Rgb, tol: i32) -> usize {
-    run.into_iter()
-        .take_while(|p| dist(*p, colour) <= tol)
-        .count()
 }
 
 /// The share of `row` (0..1) that differs from `ground` by more than `tol`: how much of a tab's
@@ -134,13 +126,6 @@ mod tests {
     fn an_ink_the_colour_of_the_ground_has_no_line_to_wear() {
         assert_eq!(along(GROUND, GROUND, INK), None);
         assert_eq!(best_ink([INK], GROUND, GROUND, 99.0), None);
-    }
-
-    #[test]
-    fn a_rule_is_the_run_of_its_colour_from_the_top() {
-        let col = [ACCENT, ACCENT, GROUND, ACCENT];
-        assert_eq!(leading_run(col, ACCENT, 6), 2);
-        assert_eq!(leading_run([GROUND, ACCENT], ACCENT, 6), 0);
     }
 
     #[test]

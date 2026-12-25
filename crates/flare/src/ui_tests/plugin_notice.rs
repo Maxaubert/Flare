@@ -1,8 +1,8 @@
 //! A plugin's notice under the title bar (`notice.show`, rule 1275, Max's approved mockup A), headless, at every display
-//! scale, in both plugin looks (Flare's chip and a brand's logo) and both layouts: it sits where the "Build ready"
-//! toast sits and is as tall, under that toast and the update notice when they show (never over them), draws the
-//! plugin's logo, its one line and an icon-only close button, and a 3 px red left edge for an error only. The close
-//! button has a tooltip and closes it; the pointer on it holds it (the glue's clock stops).
+//! scale, in both plugin looks (Flare's chip and a brand's logo), with tabs in the sidebar and on the start screen: it
+//! sits where the "Build ready" toast sits and is as tall, under that toast and the update notice when they show (never
+//! over them), draws the plugin's logo, its one line and an icon-only close button, and a 3 px red left edge for an
+//! error only. The close button has a tooltip and closes it; the pointer on it holds it (the glue's clock stops).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -40,12 +40,11 @@ fn row(id: &str, text: &str, error: bool, look: PluginLook) -> PluginNoticeRow {
     }
 }
 
-fn window(s: f32, vertical: bool) -> Harness<AppWindow> {
+fn window(s: f32, has_tabs: bool) -> Harness<AppWindow> {
     let h = Harness::new(s, 1000, 640, || {
         AppWindow::new().expect("the window builds")
     });
-    if vertical {
-        h.comp.set_layout_vertical(true);
+    if has_tabs {
         h.comp.set_has_tabs(true);
         h.comp.set_sidebar_width(220.0);
     }
@@ -79,10 +78,10 @@ fn ink(f: &Frame, s: f32, (x0, y0, x1, y1): (f32, f32, f32, f32), bg: [u8; 4]) -
 #[test]
 fn the_notice_sits_where_the_staged_toast_does_and_draws_its_logo_line_and_close() {
     for s in SCALES {
-        for vertical in [false, true] {
+        for has_tabs in [false, true] {
             for look in looks() {
-                let at = format!("scale {s}, vertical {vertical}, branded {}", look.branded);
-                let h = window(s, vertical);
+                let at = format!("scale {s}, tabs {has_tabs}, branded {}", look.branded);
+                let h = window(s, has_tabs);
                 // Where the staged toast would be, alone.
                 h.comp.set_staged_toast("Installed abc1234".into());
                 h.advance(0);
@@ -161,9 +160,9 @@ fn the_notice_sits_where_the_staged_toast_does_and_draws_its_logo_line_and_close
 #[test]
 fn notices_stack_under_the_staged_toast_and_the_update_notice_and_never_cover_them() {
     for s in SCALES {
-        for vertical in [false, true] {
-            let at = format!("scale {s}, vertical {vertical}");
-            let h = window(s, vertical);
+        for has_tabs in [false, true] {
+            let at = format!("scale {s}, tabs {has_tabs}");
+            let h = window(s, has_tabs);
             h.comp.set_staged_chip_shown(true);
             h.comp.set_staged_chip_label("Build ready".into());
             h.comp

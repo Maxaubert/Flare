@@ -10,7 +10,7 @@ use super::AppCtl;
 use crate::session_list::{Row, to_json};
 
 impl AppCtl {
-    /// Every shell tab of the strip, or only `caller`'s (the tab the command ran in) when an agent is in it: an agent
+    /// Every shell tab of the sidebar, or only `caller`'s (the tab the command ran in) when an agent is in it: an agent
     /// reads no other tab here either (S3). A hidden session is no tab of this window and is never listed.
     pub(super) fn session_list(&self, caller: Option<&str>) -> Result<Value, CtlError> {
         if !self.model.restore_done() {

@@ -17,10 +17,7 @@ const COPY_BRANCH: &str = "Copy branch name";
 
 /// The sidebar with Git info on.
 fn sidebar() -> Fx {
-    fx_with_prefs(Opts::default(), |p| {
-        set_tab_layout(p, TabLayout::Vertical);
-        set_git_on(p, true);
-    })
+    fx_with_prefs(Opts::default(), |p| set_git_on(p, true))
 }
 
 /// A folder on `branch` (none: a detached HEAD), with an open pull request of `o/r` when `pr` names one.
@@ -42,6 +39,7 @@ fn git(branch: Option<&str>, pr: Option<u32>) -> FolderGit {
             repo: "r".into(),
             number,
         }),
+        ..Default::default()
     }
 }
 
@@ -132,11 +130,10 @@ fn the_pull_request_row_is_there_only_when_one_is_known() {
     assert_eq!(git_rows(&f, a), (true, true));
     set_git_on(&f.prefs, false);
     assert_eq!(git_rows(&f, a), (false, true), "Git info off");
-    // Tabs along the top: nothing is read.
-    set_git_on(&f.prefs, true);
-    set_tab_layout(&f.prefs, TabLayout::Horizontal);
+    // No branch line either: nothing is read.
+    set_tab_line(&f.prefs, TabLine::Path);
     f.ctl.borrow_mut().refresh();
-    assert_eq!(git_rows(&f, a), (false, false), "tabs along the top");
+    assert_eq!(git_rows(&f, a), (false, false), "both off");
 }
 
 #[test]

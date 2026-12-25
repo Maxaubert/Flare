@@ -312,26 +312,13 @@ fn app_icon_row(env: &PageEnv) -> RowModel {
 /// The Appearance page: the window section, the sidebar, then the Colours: the Window colours card and the Terminal
 /// colours card with the terminal preview under its rows (rule 1807).
 pub fn build(env: &PageEnv) -> PageModel {
-    use crate::tab_layout::{TabLayout, tab_layout};
     use crate::tab_switch::{TabSwitch, tab_switch};
     use crate::window_colours::window_edges;
     use flare_theme::edges::WINDOW_EDGES;
 
-    let layout_word = match tab_layout(env.prefs) {
-        TabLayout::Horizontal => "horizontal",
-        TabLayout::Vertical => "vertical",
-    };
-    let layout = row_with(
-        "tab-layout",
-        segmented(
-            layout_word,
-            super::opts(&[("horizontal", "Horizontal"), ("vertical", "Vertical")]),
-        ),
-    );
-
     let switching = tab_switch(env.prefs);
     let (switch_word, switch_sub) = match switching {
-        TabSwitch::Order => ("order", "The next tab along the strip."),
+        TabSwitch::Order => ("order", "The next tab in the list."),
         TabSwitch::Recent => ("recent", "Back to the tab you used last."),
     };
     let switch = RowModel {
@@ -361,7 +348,6 @@ pub fn build(env: &PageEnv) -> PageModel {
     let window = super::section(
         "window",
         vec![
-            BlockModel::Row(layout),
             BlockModel::Row(switch),
             BlockModel::Row(edges),
             BlockModel::Row(app_icon_row(env)),
@@ -500,10 +486,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            window,
-            vec!["tab-layout", "tab-switch", "window-edges", "app-icon"]
-        );
+        assert_eq!(window, vec!["tab-switch", "window-edges", "app-icon"]);
     }
 
     /// Rule 1230: the app icon row offers every icon, the original first and named as the default, and shows the
@@ -578,24 +561,11 @@ mod tests {
     }
 
     #[test]
-    fn tab_position_shows_vertical_on_a_fresh_profile_and_a_stored_horizontal() {
-        use crate::tab_layout::{TabLayout, set_tab_layout};
-        let (prefs, look) = fresh();
-        let value = |p: &PageModel| match &row(p, "tab-layout").control {
-            Control::Segmented { value, .. } => value.clone(),
-            other => panic!("tab-layout is segmented, not {other:?}"),
-        };
-        assert_eq!(value(&page(&prefs, &look)), "vertical");
-        set_tab_layout(&prefs, TabLayout::Horizontal);
-        assert_eq!(value(&page(&prefs, &look)), "horizontal");
-    }
-
-    #[test]
     fn tab_switching_says_what_the_choice_in_force_does() {
         let (prefs, look) = fresh();
         set_tab_switch(&prefs, TabSwitch::Order);
         let p = page(&prefs, &look);
-        assert_eq!(row(&p, "tab-switch").sub, "The next tab along the strip.");
+        assert_eq!(row(&p, "tab-switch").sub, "The next tab in the list.");
         set_tab_switch(&prefs, TabSwitch::Recent);
         let p = page(&prefs, &look);
         assert_eq!(row(&p, "tab-switch").sub, "Back to the tab you used last.");

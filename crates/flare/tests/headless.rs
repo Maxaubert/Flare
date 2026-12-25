@@ -273,11 +273,7 @@ fn a_missing_bundle_fails_loudly_and_exits_three() {
 }
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-const SCENE_NAMES: [&str; 12] = [
-    "strip-3",
-    "strip-hover",
-    "strip-many",
-    "strip-list",
+const SCENE_NAMES: [&str; 8] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
@@ -469,12 +465,12 @@ fn an_unknown_scene_names_the_m5_scenes() {
 
 #[test]
 fn scenes_differ_from_each_other() {
-    let (_a, strip) = scene_png("strip-3", "1");
+    let (_a, start) = scene_png("start", "1");
     let (_b, sidebar) = scene_png("sidebar-open", "1");
     let mut differ = 0;
-    for y in 0..strip.1 {
-        for x in 0..strip.0 {
-            if pixel(&strip, x, y) != pixel(&sidebar, x, y) {
+    for y in 0..start.1 {
+        for x in 0..start.0 {
+            if pixel(&start, x, y) != pixel(&sidebar, x, y) {
                 differ += 1;
             }
         }
@@ -482,44 +478,46 @@ fn scenes_differ_from_each_other() {
     assert!(differ > 5000, "only {differ} pixels differ");
 }
 
-#[test]
-fn the_strip_scene_has_crisp_dividers_at_every_scale() {
-    // The strip's divider colour (Theme.divider in the default theme).
+/// The runs of the divider's colour (Theme.divider over the ground) among `pixels`, as (first, length).
+fn divider_runs(pixels: &[[u8; 3]]) -> Vec<(usize, usize)> {
     const DIVIDER: [u8; 3] = [39, 39, 39];
-    for scale in ["1", "1.5", "2.25"] {
-        let s: f32 = scale.parse().expect("scale");
-        let hair = s.floor().max(1.0) as u32;
-        let (_dir, img) = scene_png("strip-3", scale);
-        // Below the tab labels, inside the strip; the mark's own line sits left of the strip.
-        let y = (28.0 * s).round() as u32;
-        let is_divider = |x: u32| {
-            let p = pixel(&img, x, y);
-            p.iter().zip(DIVIDER).all(|(a, b)| a.abs_diff(b) <= 2)
-        };
-        let mut runs = Vec::new();
-        let mut x = (44.0 * s).round() as u32;
-        while x < img.0 {
-            if is_divider(x) {
-                let start = x;
-                while x < img.0 && is_divider(x) {
-                    x += 1;
-                }
-                runs.push(x - start);
-            } else {
-                x += 1;
-            }
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (i, p) in pixels.iter().enumerate() {
+        if p.iter().zip(DIVIDER).any(|(a, b)| a.abs_diff(b) > 2) {
+            continue;
         }
-        assert!(
-            runs.len() >= 2,
-            "scale {scale}: only {} dividers",
-            runs.len()
+        match runs.last_mut() {
+            Some((from, len)) if *from + *len == i => *len += 1,
+            _ => runs.push((i, 1)),
+        }
+    }
+    runs
+}
+
+/// The line under the title row and the line beside the open sidebar: one run each of `max(1, floor(scale))` device
+/// pixels in the divider's own colour, right where the row (36 css px) and the sidebar (220 css px) end.
+#[test]
+fn the_title_row_and_sidebar_lines_are_crisp_at_every_scale() {
+    for s in MATRIX {
+        let hair = s.floor().max(1.0) as usize;
+        let (_dir, img) = scene_png("sidebar-open", &format!("{s}"));
+        let at = |css: f32| (css * s).round() as u32;
+        // Down through the row's empty middle into the terminal, above its first line of text.
+        let (y0, x) = (at(30.0), at(600.0));
+        let down: Vec<[u8; 3]> = (y0..at(42.0)).map(|y| pixel(&img, x, y)).collect();
+        assert_eq!(
+            divider_runs(&down),
+            vec![((at(36.0) - y0) as usize, hair)],
+            "the line under the title row at {s}"
         );
-        for run in runs {
-            assert_eq!(
-                run, hair,
-                "scale {scale}: a divider is {run} px, want {hair}"
-            );
-        }
+        // Across the sidebar's edge near the foot, right of the New tab button and below the terminal's text.
+        let (x0, y) = (at(214.0), at(620.0));
+        let across: Vec<[u8; 3]> = (x0..at(240.0)).map(|x| pixel(&img, x, y)).collect();
+        assert_eq!(
+            divider_runs(&across),
+            vec![((at(220.0) - x0) as usize, hair)],
+            "the line beside the sidebar at {s}"
+        );
     }
 }
 
@@ -559,9 +557,9 @@ fn every_terminal_menu_row_has_its_glyph() {
             let s: f32 = scale.parse().expect("scale");
             let hair = s.floor().max(1.0) as u32;
             let (_dir, img) = scene_png(name, scale);
-            // Below the tab strip, which wears the same colour.
-            let below_strip = (40.0 * s).round() as u32;
-            let (x0, y0) = panel_corner(&img, PANEL, below_strip, (100.0 * s) as u32)
+            // Below the title row.
+            let below_row = (40.0 * s).round() as u32;
+            let (x0, y0) = panel_corner(&img, PANEL, below_row, (100.0 * s) as u32)
                 .expect("the menu is shown");
             let row_h = (28.0 * s).round() as u32;
             // The icon column: 11 css px in from the inner edge, 13 css px wide, then the 8 px
@@ -592,16 +590,13 @@ fn every_terminal_menu_row_has_its_glyph() {
     }
 }
 
-/// The M6 scenes (Task 33): the marks on the strip, the sidebar, the +N list, the tooltip, the
-/// resume skeleton and the close question. `badge` is the taskbar disc sheet, not a window.
-const MARK_SCENES: [&str; 10] = [
+/// The M6 scenes (Task 33): the marks on the sidebar's cards, the tooltip, the resume skeleton and
+/// the close question. `badge` is the taskbar disc sheet, not a window.
+const MARK_SCENES: [&str; 7] = [
     "marks-ring",
-    "marks-bar",
     "marks-bar-flow",
     "marks-sidebar",
     "marks-sidebar-bar",
-    "marks-icons",
-    "marks-overflow",
     "marks-tip",
     "marks-skeleton",
     "marks-close",
@@ -623,12 +618,7 @@ fn every_mark_scene_renders_at_the_eight_scales() {
         for scale in EIGHT_SCALES {
             let (_dir, img) = scene_png(name, scale);
             let s: f32 = scale.parse().expect("scale");
-            let width = if name == "marks-overflow" {
-                700.0
-            } else {
-                1000.0
-            };
-            let want = ((width * s).round() as u32, (640.0 * s).round() as u32);
+            let want = ((1000.0 * s).round() as u32, (640.0 * s).round() as u32);
             assert_eq!((img.0, img.1), want, "{name} at {scale}");
             let corner = pixel(&img, 0, 0);
             let differ = differing_from(&img, corner);
@@ -659,13 +649,12 @@ fn differing(a: &Decoded, b: &Decoded) -> Vec<(u32, u32)> {
 
 #[test]
 fn the_marks_scenes_differ_from_each_other() {
-    let (_a, ring) = scene_png("marks-ring", "1");
-    let (_b, bar) = scene_png("marks-bar", "1");
+    // The same tabs in the same states: Ring, Bar, and Bar with the rainbow slid on.
+    let (_a, ring) = scene_png("marks-sidebar", "1");
+    let (_b, bar) = scene_png("marks-sidebar-bar", "1");
     let (_c, flow) = scene_png("marks-bar-flow", "1");
-    // Measured 1614 pixels on the seven-tab strip (four 3 px lines, the run bars, the four rings)
-    // since Task 34 lets the marks settle 200 ms before the shot (the 2380 of Task 33 counted
-    // frames still mid-animation): the plan's 3000 was a guess, so the bar is the measured count
-    // with margin.
+    // A card is 204 px wide and a line stops where its corner curves, so three full lines are about 1700 pixels and
+    // the run bar (42 percent) 240 more; the four rings add their own. The bar leaves a margin under that.
     let marks = differing(&ring, &bar).len();
     assert!(
         marks > 1200,
@@ -675,8 +664,9 @@ fn the_marks_scenes_differ_from_each_other() {
     let moved = differing(&bar, &flow);
     assert!(!moved.is_empty(), "the rainbow line moved");
     let rows: std::collections::BTreeSet<u32> = moved.iter().map(|&(_, y)| y).collect();
+    // Sonara is the third card: its top is 36 + 50 + 2 * 50 = 186, so its 3 px line ends at 232.
     assert!(
-        rows.len() <= 4 && rows.iter().all(|&y| y < 40),
+        rows.iter().all(|y| (229..232).contains(y)),
         "only the finished tab's foot band differs: rows {rows:?}"
     );
 }
@@ -762,11 +752,11 @@ fn scene_list_prints_every_scene_and_exits_0() {
     );
     let text = String::from_utf8_lossy(&out.stdout);
     let names: Vec<&str> = text.lines().collect();
-    // SCENES holds 59 names (36 non-update scenes, the 8 update scenes and the 15 dictation scenes; theme-sample went
-    // with the themes on 2026-12-21); the list prints all of them.
-    assert_eq!(names.len(), 59, "listed: {names:?}");
+    // SCENES holds 51 names (29 scenes of the window, the 8 update scenes and the 14 dictation scenes; the tab bar's
+    // scenes went with it on 2026-12-25, issue #355); the list prints all of them.
+    assert_eq!(names.len(), 51, "listed: {names:?}");
     for want in [
-        "strip-3",
+        "sidebar-open",
         "term-copied",
         "marks-close",
         "settings",

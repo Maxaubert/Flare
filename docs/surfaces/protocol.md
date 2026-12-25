@@ -563,8 +563,7 @@ background page ends. The words: `flare_ctl::decor`; the model: `flare_tabs::dec
 
 Setting the same `(caller, key)` replaces; a caller keeps at most 4 badge keys on a tab and 200 in all (a fifth is
 `bad_params`). A tab has one progress, the last set; clearing takes it only for the key that set it. A tab draws at most
-2 chips: the progress first, then one badge per caller (the agent's newest before any plugin's), 2 on a named tab of
-150 css px or more, 1 from 110 px, none below or on an icon tab; every piece is listed in the tab's tooltip, each line
+2 chips: the progress first, then one badge per caller (the agent's newest before any plugin's); every piece is listed in the tab's tooltip, each line
 starting with who set it (`Claude: Call-me is on`; `Codex` on a Codex tab, `Antigravity` on an agy tab, `Agent` for any other agent). The agent's pieces go when the tab's Claude session changes from
 one id to another (a first id after none does not), when the agent leaves the tab (its kind is none; Codex too) and
 when the tab closes. They are not stored. Errors: `no_tab`, `forbidden` (another tab; or, for the agent's set, no agent in

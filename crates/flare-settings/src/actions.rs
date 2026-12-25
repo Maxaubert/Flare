@@ -16,7 +16,6 @@ use crate::look::{AgentColourState, AgentIndicator, LookStore};
 use crate::new_tab;
 use crate::page::appearance;
 use crate::quick_view;
-use crate::tab_layout;
 use crate::tab_line;
 use crate::tab_switch;
 use crate::term_prefs;
@@ -140,11 +139,7 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
             ctx.diag.set_verbose(on);
             return vec![Effect::Rebuild];
         }
-        // Greyed with horizontal tabs (rule 1404): the stored choice stays as it was.
-        "quickview-on" if quick_view::quickview_switch_open(p) => {
-            quick_view::set_quickview_on(p, on)
-        }
-        "quickview-on" => {}
+        "quickview-on" => quick_view::set_quickview_on(p, on),
         // The AIs in the quick view (provider tabs, rule 1469): the last tab shown cannot be hidden.
         "quickview-ai-claude" | "quickview-ai-codex" | "quickview-ai-agy" => {
             quick_view::set_ai_shown(p, &row["quickview-ai-".len()..], on);
@@ -210,12 +205,8 @@ fn choose(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
         return colour_menu_pick(ctx, row, option);
     }
     match row {
-        "tab-layout" => tab_layout::set_tab_layout_word(p, option),
         "tab-switch" => tab_switch::set_tab_switch_word(p, option),
-        // Greyed with horizontal tabs (rule 1819): the stored choice stays as it was.
-        "tab-line" if tab_layout::tab_layout(p) == tab_layout::TabLayout::Vertical => {
-            tab_line::set_tab_line_word(p, option);
-        }
+        "tab-line" => tab_line::set_tab_line_word(p, option),
         "window-edges" => set_window_edges_word(p, option),
         "app-icon" => crate::app_icon::set_app_icon_word(p, option),
         "term-shell" => term_prefs::save_shell_id(p, option),
@@ -365,44 +356,33 @@ mod tests {
         }
     }
 
-    /// Rule 1404: the quick view's switch is refused with horizontal tabs, so a press that slips past the greyed row
-    /// never changes the stored choice.
+    /// A profile from before issue #355 that stored horizontal tabs: nothing reads the word, so the quick view's switch
+    /// (rule 1404) works both ways and the stored word stays as it was.
     #[test]
-    fn the_quick_view_switch_changes_only_with_vertical_tabs() {
-        use crate::tab_layout::{TabLayout, set_tab_layout};
+    fn the_quick_view_switch_changes_with_an_old_horizontal_choice() {
         let r = Rig::new();
-        let flip = |on: bool| {
+        r.prefs.set("flare.window.tabLayout", "horizontal");
+        for on in [false, true] {
             r.go(Event::Switch {
                 row: "quickview-on".into(),
                 on,
             });
-        };
-        flip(false);
-        assert!(!quick_view::quickview_on(&r.prefs));
-        set_tab_layout(&r.prefs, TabLayout::Horizontal);
-        flip(true);
-        assert!(
-            !quick_view::quickview_on(&r.prefs),
-            "refused while horizontal"
+            assert_eq!(quick_view::quickview_on(&r.prefs), on);
+        }
+        assert_eq!(
+            r.prefs.get("flare.window.tabLayout").as_deref(),
+            Some("horizontal")
         );
-        set_tab_layout(&r.prefs, TabLayout::Vertical);
-        flip(true);
-        assert!(quick_view::quickview_on(&r.prefs));
     }
 
-    /// Rule 1819: the second line is chosen only with vertical tabs, so a pick that slips past the greyed row never
-    /// changes the stored choice.
+    /// The same old profile picks its second line (rule 1819).
     #[test]
-    fn the_second_line_changes_only_with_vertical_tabs() {
-        use crate::tab_layout::{TabLayout, set_tab_layout};
+    fn the_second_line_changes_with_an_old_horizontal_choice() {
         use crate::tab_line::{TabLine, tab_line};
         let r = Rig::new();
+        r.prefs.set("flare.window.tabLayout", "horizontal");
         r.choose("tab-line", "context");
         assert_eq!(tab_line(&r.prefs), TabLine::Context);
-        set_tab_layout(&r.prefs, TabLayout::Horizontal);
-        r.choose("tab-line", "hidden");
-        assert_eq!(tab_line(&r.prefs), TabLine::Context, "refused");
-        set_tab_layout(&r.prefs, TabLayout::Vertical);
         r.choose("tab-line", "hidden");
         assert_eq!(tab_line(&r.prefs), TabLine::Hidden);
     }

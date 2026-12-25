@@ -97,9 +97,9 @@ pub struct TabState {
     pub front: bool,
     #[serde(default)]
     pub kind: String,
-    /// The tab's box in the strip. Down the side (the default since 2026-11-11) the probe answers
-    /// `null`, which reads as an empty box: before, one `null` failed the whole `app.state`, so a
-    /// vertical window seemed to have no tabs at all.
+    /// The tab's card in the sidebar. While it is not on the screen (the sidebar is collapsed, or the find
+    /// box hides the row) the probe answers `null`, which reads as an empty box: before, one `null` failed the
+    /// whole `app.state`, so the window seemed to have no tabs at all.
     #[serde(default, deserialize_with = "null_is_empty")]
     pub rect: Rect,
 }

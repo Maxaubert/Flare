@@ -56,18 +56,13 @@ seconds. The exit code is 1 when any assertion failed.
   110 to 260 ms; the software leg and every other scenario are unaffected). It is the machine, not the app:
   the same build passes once the display is awake (found 2026-10-19 by running the gate at the older commit
   `39d8483`, which failed the same way). Wake the screen before a full run.
-- **Tab position.** The app's default is vertical since 2026-11-11 (rule 1130). A scenario written for the strip
-  sets `Launch { tabs_along_the_top: true, .. }`, which stores Horizontal in the profile just before the start
-  (`flare_e2e::world::tabs_along_the_top`). The ported scenarios that click tabs by their strip box, read the strip's
-  pixels or measure the window as Prism Terminal's horizontal layout drew it do: the strip and indicator groups,
-  spawn, agentHooks, agentDiag, backgroundWork, agentKeys, theme, titleBar, systemMenu, settingsPage, scrollbar,
-  selectionEdit and the other `input_b` link scenarios, termReplies, linkPaintStall, reviewKeys, the `settings_a`
-  and `settings_c` launches (options, settingsLook, colourPicker and their neighbours), closeAsk, the
-  agent launch scenarios, dpiMatrix and monitorMove, and verticalTabs before it picks Vertical (found by a full Mac
-  run with the new default, 2026-11-11: 61 scenarios failed, most of them on the `app.state` parse below). The
-  visual tour's `seed` writes Horizontal unless a cell names a layout. `verticalStart` checks that a fresh profile opens down the
-  side, and `settingsLive` starts there. `app.state` reads a vertical window's tabs with an empty box (their `rect`
-  is `null`), so a scenario that clicks tabs by their strip box needs the strip.
+- **The sidebar.** The tabs are always in the sidebar (rule 1130), open at 220 px in a fresh profile. A scenario that
+  measures the terminal at the window's full width, or clicks at places worked out for it, sets
+  `Launch { sidebar_collapsed: true, .. }`, which stores the sidebar collapsed in the profile just before the start
+  (`flare_e2e::world::sidebar_collapsed`). `app.state` gives a tab an empty box (its `rect` is `null`) while the sidebar
+  is collapsed, so a scenario that clicks tabs leaves it open. The visual tour's `seed` stores it collapsed unless a
+  cell opens it. `verticalStart` checks that a fresh profile, and one that still stores the old Horizontal, open with the
+  sidebar.
 - **Close races a timer.** `closeApp` waits up to 15 s for the app to exit, then kills it
   (`close_races_a_15_s_timer_then_kills`).
 - **One wait primitive.** `until(what, timeout, condition)` is the only wait with a timeout; there are no
@@ -225,9 +220,9 @@ release build went from about 9 minutes from scratch to about 5. Batch several f
 
 ### Which scenarios run on a Mac
 
-74 of the table's scenarios run on the macOS runner: spawn, hookSmoke, cwdLabel, indicator, attention, agentHooks,
+71 of the table's scenarios run on the macOS runner: spawn, hookSmoke, cwdLabel, indicator, attention, agentHooks,
 agentDiag, theme, newTabFolder, caretHold, mouseReport, clickCaret, selectionEdit, findKey, scrollbar, paste,
-tabDragFirst, tabWidth, tabLooks, tabSwitch, indicatorStyles, verticalTabs, tooltips, manyTabs,
+tabDragFirst, tabSwitch, indicatorStyles, verticalTabs, tooltips,
 backgroundWork, agentKeys, cogToggle, titleBar, settingsPage, restore, handoff, quitManyShells, lastTab,
 powerlineGlyphs, markerLinks, linkPaintStall, termReplies, termClipboard, bell, hiddenResize, links, osc8Links,
 reviewKeys, dropAndMenu, attachFiles, helpPanel, options, diagLog, settingsLook, settingsSearch, settingsKeys,
@@ -402,7 +397,7 @@ intents (the only text it ever sends), reads the output, resizes, detaches, atta
 offscreen: B, the host, in the scenario's world, and A, the viewer, in a second world. A is launched with
 `FLARE_E2E_REMOTE_COMMAND` (a loopback `flare --serve-remote --user-data-dir=<B's profile>` in place of ssh) and
 `FLARE_E2E_REMOTE_OPEN` (a remote tab in B's folder at start). It waits for B's prompt in A's grid, checks B gained one
-hidden session and no strip tab (`app.state`'s `hidden`, rule 1302), types `echo remote-view-7` into A (the only text it ever sends there, plus `echo remote-view-8` later) and reads the
+hidden session and no tab (`app.state`'s `hidden`, rule 1302), types `echo remote-view-7` into A (the only text it ever sends there, plus `echo remote-view-8` later) and reads the
 output in A's grid, once each. A quits (B's session goes on) and starts again without the open: the restored tab
 attaches to the same host session (B opens none), shows B's lines once each, and takes typing again.
 
@@ -456,9 +451,9 @@ are the same both ways round; the Mac to PC direction is on the by-hand list
 (`docs/remote-sessions-manual-checks.md`).
 
 `remoteUi` (`tools/e2e/src/scenarios/remote.rs`, remote sessions PR 7, Windows only for now) runs B as `remoteViewer`
-does, and A with tabs along the top, a folder of its own and `machines.json` naming one machine (`loop`, "Loopback",
-kind `pc`) that `FLARE_E2E_REMOTE_COMMAND` joins to B. A right-click on A's + lists "Loopback" as the menu's last row
-with the Windows logo; a click on it opens a hidden session on B (one more in `app.state`'s `hidden`, the same strip tab
+does, and A with a folder of its own and `machines.json` naming one machine (`loop`, "Loopback",
+kind `pc`) that `FLARE_E2E_REMOTE_COMMAND` joins to B. A click on the arrow beside A's New tab lists "Loopback" as the menu's last row
+with the Windows logo; a click on it opens a hidden session on B (one more in `app.state`'s `hidden`, the same tab
 count, rule 1302) whose prompt shows in A, and A's new tab wears the PC logo (`app.state`'s `machine`) and a tooltip
 that starts with "Loopback: ". A right-click on that tab has no "Hide here only"; its Close tab takes it from A and
 ends B's session with no ask on B (rules 1192, 1305). Nothing is typed into either shell.

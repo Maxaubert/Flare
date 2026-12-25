@@ -27,7 +27,6 @@ pub mod recent_roots;
 pub mod rows;
 pub mod sections;
 pub mod sidebar;
-pub mod tab_layout;
 pub mod tab_line;
 pub mod tab_switch;
 pub mod term_prefs;

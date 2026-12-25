@@ -146,8 +146,8 @@ this was written (2026-12-25, issue #233).
   logo, the Mac's Flare version and "Linked". The same on the Mac adding the PC (the Windows logo).
 - [ ] With an older Flare on the other machine, Add shows one red line that says which side to update, and saves
   nothing; Test on a linked machine whose ssh is down shows "Not linked" and the reason as one grey line under its row (no tooltip on the status).
-- [ ] The + menu (right-click on +, or the New tab arrow) lists the machine; its pick opens a shell tab in the other
-  machine's home folder, with the logo on the tab (vertical: before the folder; horizontal: before the ×).
+- [ ] The folder menu (the arrow beside New tab) lists the machine; its pick opens a shell tab in the other
+  machine's home folder, with the logo on the tab, before the folder.
 - [ ] That tab's menu has no "Hide here only" (removed 2026-11-19); Close on it ends it on both, and the other machine never asks.
 - [ ] A Claude session in a remote tab: type on the host's own Flare, and the viewer shows the conversation fitted to
   its window with "Live on <machine>"; a click or a key there brings the terminal back at the viewer's size, and the

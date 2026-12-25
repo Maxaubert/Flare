@@ -4,8 +4,7 @@
 import { Theme, Px, Motion, GitInk, SurfaceInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { TabRow, PluginRow, QuickRow, QuickAi, QuickAccount } from "types.slint";
-import { MarkRing, MarkBar, AgentIcon } from "tabmark.slint";
-import { LoadingRing } from "tabs.slint";
+import { MarkRing, MarkBar, AgentIcon, LoadingRing } from "tabmark.slint";
 import { DecorPill, PluginChip } from "decor.slint";
 import { PluginSections } from "plugin_sections.slint";
 import { QuickViewCard } from "quick_view.slint";
@@ -108,6 +107,15 @@ component SideRow inherits Rectangle {
         // The chosen card has no hover look, so the mark deepens its tint.
         background: root.tab.active ? Theme.accent-hi.with-alpha(root.marked ? 0.24 : 0.14)
             : (root.hov || root.marked ? SurfaceInk.card-hover : SurfaceInk.card);
+        // A screen reader's tab: its name, whether it is in front, and a press that brings it there.
+        accessible-role: AccessibleRole.tab;
+        accessible-label: root.tab.label != "" ? root.tab.label : root.tab.tip;
+        accessible-checkable: true;
+        accessible-checked: root.tab.active;
+        accessible-action-default => {
+            root.press(card.absolute-position.y + card.height / 2);
+            root.drag-released();
+        }
 
         ta := TouchArea {
             mouse-cursor: root.carrying ? MouseCursor.grabbing : MouseCursor.default;
@@ -413,7 +421,7 @@ export component TabSidebar inherits Rectangle {
     out property <length> sections-y: sec-box.absolute-position.y;
     out property <length> sections-h: sec-box.height;
     // The quick view (issue #354, rules 1403 to 1405): its rows and their height (from the glue), whether the glue
-    // shows it (the switch, the vertical layout and a ticked item), its accessible name and whether its popover is
+    // shows it (the switch and a ticked item), its accessible name and whether its popover is
     // open. Collapsed, it never shows. Its place in the window anchors the popover.
     in property <[QuickRow]> quick-rows;
     in property <length> quick-content-h;
@@ -698,7 +706,7 @@ export component TabSidebar inherits Rectangle {
 
             // The foot: a hairline on top, then the New tab button. It is split (2026-10-27, mock N1): the main
             // part opens a tab in the default folder; the 40 px arrow behind a full-height hairline opens the
-            // folder menu just above the button. A right-click does nothing here (the strip's + keeps its own).
+            // folder menu just above the button. A right-click does nothing here.
             Rectangle {
                 height: Px.hair() + 8px + 34px + 8px;
                 Rectangle {
@@ -785,7 +793,7 @@ export component TabSidebar inherits Rectangle {
                         accessible-label: root.folder-title;
                         accessible-expanded: root.folder-open;
                         accessible-action-default => { root.folder-menu(foot.absolute-position.x + foot.width, foot.absolute-position.y, foot.absolute-position.y + foot.height); }
-                        // The 11 px slot, as the strip's +N chevron; the path is grown by one stroke and moved back by half.
+                        // The 11 px slot; the path is grown by one stroke and moved back by half.
                         Path {
                             x: (parent.width - 11px) / 2 - (2.2 * 11px / 24) / 2;
                             y: Px.snap((parent.height - 11px) / 2) - (2.2 * 11px / 24) / 2;

@@ -11,9 +11,7 @@ use crate::agent_prefs::{
     device_shutdown_on_quit, keep_awake_on, limit_continue_on, notify_ask_on, notify_done_on,
     notify_failed_on, notify_limit_on, pr_tell_on,
 };
-use crate::quick_view::{
-    AIS, found_ais, hidden_ais, quickview_on, quickview_switch_open, shown_ais,
-};
+use crate::quick_view::{AIS, found_ais, hidden_ais, quickview_on, shown_ais};
 use crate::rows::{RowDef, row};
 
 /// The Agents page id.
@@ -135,25 +133,15 @@ fn ai_note(ai: &str) -> &'static str {
 /// An AI not found on this computer.
 pub const AI_NOT_FOUND: &str = "Not found on this computer.";
 
-/// The quick view's words with vertical tabs (the sidebar holds the card).
+/// The quick view's words: where the card is and how to pick what it shows.
 pub const QUICKVIEW_SUB: &str = "Limits plus CPU and RAM at the sidebar foot. Click it to pick.";
-/// ...and with horizontal tabs, where there is no sidebar to hold it.
-pub const QUICKVIEW_SUB_HORIZONTAL: &str =
-    "Only with vertical tabs. Set Tab position to Vertical under Appearance.";
 
-/// "Usage in the sidebar" (rule 1404): greyed and drawn off with horizontal tabs, the stored choice kept.
+/// "Usage in the sidebar" (rule 1404).
 fn quickview_row(prefs: &crate::kv::PrefStore) -> RowModel {
-    let open = quickview_switch_open(prefs);
-    let mut row = switch_row(def("quickview-on"), open && quickview_on(prefs));
-    row.sub = (if open {
-        QUICKVIEW_SUB
-    } else {
-        QUICKVIEW_SUB_HORIZONTAL
-    })
-    .to_string();
-    row.off = !open;
-    row.tap &= open;
-    row
+    RowModel {
+        sub: QUICKVIEW_SUB.to_string(),
+        ..switch_row(def("quickview-on"), quickview_on(prefs))
+    }
 }
 
 /// The Notifications section: the switch for the notification of a question (Surfaces stage 7), then one for each way an
@@ -493,11 +481,10 @@ pub(super) mod tests {
         assert!(row("agent-hooks").is_none());
     }
 
-    /// Rule 1404: "Usage in the sidebar" opens the Quick view section (provider tabs), on by default; with horizontal
-    /// tabs it is greyed, drawn off, cannot be pressed and says why, and the stored choice is kept.
+    /// Rule 1404: "Usage in the sidebar" opens the Quick view section (provider tabs), on by default. A
+    /// profile that stored horizontal tabs, which are gone (issue #355), has the same row, never a greyed one.
     #[test]
-    fn usage_in_the_sidebar_is_greyed_with_horizontal_tabs() {
-        use crate::tab_layout::{TabLayout, set_tab_layout};
+    fn usage_in_the_sidebar_can_always_be_changed() {
         let prefs = PrefStore::memory();
         let look = LookStore::new(PrefStore::memory());
         with_env(&prefs, &look, ["", "", ""], |env| {
@@ -525,17 +512,13 @@ pub(super) mod tests {
             assert_eq!(row.control, Control::Switch { on: true });
             assert!(row.tap && !row.off);
         });
-        set_tab_layout(&prefs, TabLayout::Horizontal);
+        prefs.set("flare.window.tabLayout", "horizontal");
         with_env(&prefs, &look, ["", "", ""], |env| {
-            let row = the_row(&build(env), "quickview-on").clone();
-            assert_eq!(row.sub, QUICKVIEW_SUB_HORIZONTAL);
-            assert_eq!(row.control, Control::Switch { on: false });
-            assert!(row.off && !row.tap);
+            let row = the_row(&build(env), "quickview-on");
+            assert_eq!(row.sub, QUICKVIEW_SUB);
+            assert_eq!(row.control, Control::Switch { on: true });
+            assert!(row.tap && !row.off);
         });
-        assert!(
-            crate::quick_view::quickview_on(&prefs),
-            "the stored choice is kept"
-        );
     }
 
     /// Rule 1485: the helper's row is drawn only when the app says the PC is one it reads, under Usage in the

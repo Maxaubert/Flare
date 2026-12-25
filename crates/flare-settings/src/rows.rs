@@ -392,24 +392,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 55] = [
-    RowDef {
-        id: "tab-layout",
-        label: "Tab position",
-        sub: "Tabs along the top or down the side.",
-        section: "window",
-        page: "appearance",
-        icon: "sidebar",
-        keywords: "vertical horizontal sidebar side left strip top",
-        keys: &[
-            "flare.window.tabLayout",
-            "flare.window.sidebar",
-            "flare.window.sidebarWidth",
-        ],
-        kind: RowKind::Choice,
-        source: Source::App,
-        only_nvidia: false,
-    },
+pub const APP_OPTIONS: [RowDef; 54] = [
     RowDef {
         id: "tab-switch",
         label: "Tab switch order",
@@ -418,7 +401,13 @@ pub const APP_OPTIONS: [RowDef; 55] = [
         page: "appearance",
         icon: "key",
         keywords: "ctrl tab mru recent order cycle switch next previous last used",
-        keys: &["flare.window.tabSwitch"],
+        // The sidebar's mode and width have no row: the window and the page listen to the keys the rows name
+        // (`AppCtl::listen_to_rows`), so they are named here.
+        keys: &[
+            "flare.window.tabSwitch",
+            "flare.window.sidebar",
+            "flare.window.sidebarWidth",
+        ],
         kind: RowKind::Choice,
         source: Source::App,
         only_nvidia: false,
@@ -1152,8 +1141,7 @@ pub const APP_OPTIONS: [RowDef; 55] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 79] = [
-    "tab-layout",
+pub const ROW_ORDER: [&str; 78] = [
     "tab-switch",
     "window-edges",
     "app-icon",
@@ -1289,14 +1277,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 79);
+        assert_eq!(ids.len(), 78);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 79);
+        assert_eq!(distinct.len(), 78);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1324,6 +1312,16 @@ mod tests {
         }
         for r in all_rows() {
             assert!(!r.keys.contains(&"flare.term.opacity"), "{}", r.id);
+        }
+    }
+
+    /// Issue #355: the tabs are always in the sidebar, so no row picks their place and no row names the old key.
+    #[test]
+    fn there_is_no_tab_position_row() {
+        assert!(row("tab-layout").is_none());
+        for r in all_rows() {
+            assert!(!r.keys.contains(&"flare.window.tabLayout"), "{}", r.id);
+            assert_ne!(r.label, "Tab position");
         }
     }
 
@@ -1402,8 +1400,7 @@ mod tests {
         assert_eq!(
             app,
             vec![
-                "tab-layout=flare.window.tabLayout+flare.window.sidebar+flare.window.sidebarWidth",
-                "tab-switch=flare.window.tabSwitch",
+                "tab-switch=flare.window.tabSwitch+flare.window.sidebar+flare.window.sidebarWidth",
                 "window-edges=flare.window.edges",
                 "app-icon=flare.window.appIcon",
                 "git-info=flare.sidebar.git+flare.sidebar.git.push+flare.sidebar.git.pull+flare.sidebar.git.pr+flare.sidebar.git.fail+flare.sidebar.git.merged",
@@ -1459,7 +1456,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 55);
+        assert_eq!(app.len(), 54);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
@@ -1603,7 +1600,6 @@ mod tests {
             include_str!("../../flare-dictation/src/prefs.rs"),
             include_str!("help_prefs.rs"),
             include_str!("term_prefs.rs"),
-            include_str!("tab_layout.rs"),
             include_str!("tab_line.rs"),
             include_str!("tab_switch.rs"),
             include_str!("app_icon.rs"),

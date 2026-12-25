@@ -8,7 +8,7 @@ use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 use crate::side_slide::{SideSlide, SlideAim};
 use crate::ui_harness::{Frame, Harness, SCALES};
-use crate::{AppWindow, Place, StripGeom, TabRow};
+use crate::{AppWindow, Place, TabRow};
 
 const GROUND: [u8; 4] = [23, 23, 23, 255];
 const DIVIDER: [u8; 4] = [39, 39, 39, 255];
@@ -23,16 +23,13 @@ fn bright(p: [u8; 4]) -> bool {
     (u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])) / 3 > 90
 }
 
-fn tab_rows(scale: f32, n: usize) -> Vec<TabRow> {
+fn tab_rows(n: usize) -> Vec<TabRow> {
     (0..n)
         .map(|i| TabRow {
             id: format!("t{i}").into(),
             label: format!("tab {i}").into(),
             active: i == 0,
             kept: true,
-            mode: 0,
-            x: (i as f32 * 150.0 * scale).round() as i32,
-            w: (150.0 * scale).round() as i32,
             prog: -1.0,
             ..TabRow::default()
         })
@@ -89,19 +86,25 @@ impl Glide {
     }
 }
 
-/// A 1000 x 640 window with three tabs and a red grid image.
+/// A 1000 x 640 window with three tabs in the open sidebar and a red grid image.
 fn harness(scale: f32) -> Harness<AppWindow> {
+    window(scale, true)
+}
+
+/// The same window with no tab: the start screen's top row, over the whole width.
+fn start_screen(scale: f32) -> Harness<AppWindow> {
+    window(scale, false)
+}
+
+fn window(scale: f32, tabs: bool) -> Harness<AppWindow> {
     let h = Harness::new(scale, 1000, 640, || {
         AppWindow::new().expect("the window builds")
     });
-    h.comp
-        .set_tab_rows(ModelRc::new(VecModel::from(tab_rows(scale, 3))));
-    h.comp.set_has_tabs(true);
-    h.comp.set_strip_geom(StripGeom {
-        plus_x: (450.0 * scale).round() as i32,
-        plus_w: (32.0 * scale).round() as i32,
-        ..StripGeom::default()
-    });
+    if tabs {
+        h.comp
+            .set_tab_rows(ModelRc::new(VecModel::from(tab_rows(3))));
+        h.comp.set_has_tabs(true);
+    }
     h.comp.set_grid_image(red_image());
     h.advance(0);
     h
@@ -114,7 +117,7 @@ fn hair(scale: f32) -> u32 {
 #[test]
 fn the_window_lays_out_at_every_scale_without_a_stray_pixel_row() {
     for s in SCALES {
-        let h = harness(s);
+        let h = start_screen(s);
         let f = h.render();
         assert!(
             h.comp.get_grid_phys_width() * h.comp.get_grid_phys_height() > 0,
@@ -141,17 +144,20 @@ fn the_window_lays_out_at_every_scale_without_a_stray_pixel_row() {
 #[test]
 fn the_top_row_is_36_css_px_and_the_page_starts_under_it() {
     for s in [1.0, 1.5, 2.25] {
-        let h = harness(s);
-        let f = h.render();
-        let first = f.bbox_where(0, 0, f.w, f.h, is_red).expect("page pixels");
-        assert_eq!(first.1, (36.0 * s).round() as u32, "scale {s}");
+        let first = |h: Harness<AppWindow>| {
+            let f = h.render();
+            f.bbox_where(0, 0, f.w, f.h, is_red).expect("page pixels").1
+        };
+        let foot = (36.0 * s).round() as u32;
+        // The start screen's row has its line inside it; beside the sidebar the page's own top line comes first.
+        assert_eq!(first(start_screen(s)), foot, "scale {s}");
+        assert_eq!(first(harness(s)), foot + hair(s), "scale {s}: with tabs");
     }
 }
 
 #[test]
-fn vertical_layout_has_a_bar_beside_the_sidebar_and_no_strip() {
+fn the_bar_beside_the_sidebar_shows_no_tab() {
     let h = harness(1.0);
-    h.comp.set_layout_vertical(true);
     h.comp.set_sidebar_width(220.0);
     h.advance(0);
     let f = h.render();
@@ -161,7 +167,7 @@ fn vertical_layout_has_a_bar_beside_the_sidebar_and_no_strip() {
         f.px(500, 5)
     );
     assert!(Frame::near(f.px(300, 30), SECONDARY, 2));
-    // No strip: no tab label ink in the bar between the mark and the buttons.
+    // No tab label ink in the bar between the mark and the buttons.
     assert_eq!(f.count_where(60, 0, 800, 36, bright), 0);
     // The sidebar's rows start under the bar and are there.
     assert_eq!(f.count_where(40, 0, 220, 36, bright), 0);
@@ -172,7 +178,6 @@ fn vertical_layout_has_a_bar_beside_the_sidebar_and_no_strip() {
 fn the_open_sidebar_cuts_the_terminals_corner_and_draws_its_edge() {
     for s in SCALES {
         let h = harness(s);
-        h.comp.set_layout_vertical(true);
         h.comp.set_sidebar_width(220.0);
         h.advance(0);
         let f = h.render();
@@ -219,7 +224,6 @@ fn the_terminals_top_edge_is_drawn_once_along_the_page_at_every_scale() {
     // PT TermEdge.tsx: a border-top in the divider ink under the bar, one draw (not two layers).
     for s in SCALES {
         let h = harness(s);
-        h.comp.set_layout_vertical(true);
         h.comp.set_sidebar_width(220.0);
         h.advance(0);
         let f = h.render();
@@ -247,7 +251,6 @@ fn the_cut_corner_is_one_curve_with_no_seam_at_every_scale() {
     // as a pixel of the window's ground (black here), which this test refuses.
     for s in SCALES {
         let h = harness(s);
-        h.comp.set_layout_vertical(true);
         h.comp.set_sidebar_width(220.0);
         h.advance(0);
         let f = h.render();
@@ -273,7 +276,6 @@ fn the_cut_corner_is_one_curve_with_no_seam_at_every_scale() {
 #[test]
 fn a_collapsed_sidebar_takes_no_room_and_slides_over_the_page() {
     let h = harness(1.0);
-    h.comp.set_layout_vertical(true);
     h.comp.set_sidebar_width(220.0);
     h.comp.set_sidebar_collapsed(true);
     let g = Glide::new(&h);
@@ -301,7 +303,6 @@ fn a_collapsed_sidebar_takes_no_room_and_slides_over_the_page() {
 #[test]
 fn the_grid_keeps_its_width_while_frozen() {
     let h = harness(1.0);
-    h.comp.set_layout_vertical(true);
     h.comp.set_sidebar_width(220.0);
     h.comp.set_sidebar_collapsed(true);
     h.comp.set_grid_frozen_width(500.0);
@@ -356,15 +357,16 @@ fn the_grid_keeps_its_width_while_frozen() {
 #[test]
 fn front_kind_selects_the_page() {
     let h = harness(1.0);
-    let page = |f: &Frame| (0, 40, f.w, f.h);
+    // The page beside the 220 px sidebar, clear of its edge and its cut corner.
+    let page = |f: &Frame| (231, 47, f.w, f.h);
     // 0: the grid.
     let f = h.render();
-    assert!(f.count_where(0, 40, f.w, f.h, is_red) > 0);
+    let (a, b, c, d) = page(&f);
+    assert!(f.count_where(a, b, c, d, is_red) > 0);
     // 1: the word Settings and no grid.
     h.comp.set_front_kind(1);
     h.advance(0);
     let f = h.render();
-    let (a, b, c, d) = page(&f);
     assert_eq!(f.count_where(a, b, c, d, is_red), 0);
     assert!(f.count_where(a, b, c, d, bright) > 0, "the word Settings");
     // 2: the start screen's mark, the icon's own orange flame.
@@ -372,21 +374,21 @@ fn front_kind_selects_the_page() {
     h.advance(0);
     h.advance(450);
     let f = h.render();
-    assert_eq!(f.count_where(0, 40, f.w, f.h, is_red), 0);
+    assert_eq!(f.count_where(a, b, c, d, is_red), 0);
     let orange = |p: [u8; 4]| Frame::near(p, [0xff, 0x48, 0x00, 255], 12);
-    assert!(f.count_where(0, 40, f.w, f.h, orange) > 0, "the mark");
+    assert!(f.count_where(a, b, c, d, orange) > 0, "the mark");
     // 3: bare ground.
     h.comp.set_front_kind(3);
     h.advance(0);
     let f = h.render();
     let ground = |p: [u8; 4]| Frame::near(p, GROUND, 1);
-    let n = f.count_where(0, 40, f.w, f.h, ground);
-    assert_eq!(n, ((f.h - 40) * f.w) as usize);
+    let n = f.count_where(a, b, c, d, ground);
+    assert_eq!(n, ((c - a) * (d - b)) as usize);
 }
 
 #[test]
 fn popups_are_pointer_transparent_while_closed() {
-    let h = harness(1.0);
+    let h = start_screen(1.0);
     h.comp.set_front_kind(2);
     h.comp
         .set_places(ModelRc::new(VecModel::from(Vec::<Place>::new())));
@@ -406,7 +408,6 @@ fn popups_are_pointer_transparent_while_closed() {
 #[test]
 fn chrome_has_focus_follows_the_find_box_and_the_dialog() {
     let h = harness(1.0);
-    h.comp.set_layout_vertical(true);
     h.advance(0);
     assert!(!h.comp.get_chrome_has_focus());
     h.comp.invoke_focus_sidebar_find();
@@ -447,22 +448,23 @@ fn the_title_buttons_are_unchanged() {
     assert_eq!(n.get(), [1, 1, 1]);
     h.move_to(978.0, 18.0);
     let f = h.render();
-    // Tailwind red-500 at 80% over the ground.
+    // Tailwind red-500 (251, 44, 54) at 80% over the bar beside the sidebar (13, 13, 13).
     let p = f.px(966, 8);
-    assert!(Frame::near(p, [205, 40, 48, 255], 3), "close hover {p:?}");
+    assert!(Frame::near(p, [203, 38, 46, 255], 3), "close hover {p:?}");
 }
 
 #[test]
-fn double_click_on_the_empty_strip_maximises() {
-    let h = harness(1.0);
-    let n = Rc::new(Cell::new(0));
-    {
-        let c = n.clone();
-        h.comp.on_bar_double_clicked(move || c.set(c.get() + 1));
+fn double_click_on_the_title_row_maximises() {
+    for h in [harness(1.0), start_screen(1.0)] {
+        let n = Rc::new(Cell::new(0));
+        {
+            let c = n.clone();
+            h.comp.on_bar_double_clicked(move || c.set(c.get() + 1));
+        }
+        h.click(800.0, 18.0);
+        h.click(800.0, 18.0);
+        assert_eq!(n.get(), 1, "with tabs: {}", h.comp.get_has_tabs());
     }
-    h.click(800.0, 18.0);
-    h.click(800.0, 18.0);
-    assert_eq!(n.get(), 1);
 }
 
 /// A TouchArea declared after an empty WindowMoveArea sits above it and takes the press, so the
@@ -470,25 +472,68 @@ fn double_click_on_the_empty_strip_maximises() {
 /// TouchArea goes inside it: the move area filters before its children and still starts the move.
 #[test]
 fn no_touch_area_sits_on_top_of_a_window_move_area() {
-    for (name, src) in [
-        ("app.slint", include_str!("../../ui/app.slint")),
-        ("tabs.slint", include_str!("../../ui/tabs.slint")),
-    ] {
-        let lines: Vec<&str> = src
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
-        for (i, l) in lines.iter().enumerate() {
-            if l.ends_with("WindowMoveArea { }") {
-                let next = lines.get(i + 1).copied().unwrap_or("");
-                assert!(
-                    !next.starts_with("TouchArea"),
-                    "{name}: a TouchArea is declared over an empty WindowMoveArea"
-                );
-            }
+    let lines: Vec<&str> = include_str!("../../ui/app.slint")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    for (i, l) in lines.iter().enumerate() {
+        if l.ends_with("WindowMoveArea { }") {
+            let next = lines.get(i + 1).copied().unwrap_or("");
+            assert!(
+                !next.starts_with("TouchArea"),
+                "a TouchArea is declared over an empty WindowMoveArea"
+            );
         }
     }
+}
+
+/// Issue #355: with no tab the start screen's row is a handle from the mark to the buttons: a press puts open menus
+/// away and a double click maximises. With the system's own buttons (macOS) the traffic lights' corner is one too.
+#[test]
+fn the_start_screens_row_is_a_handle_from_the_mark_to_the_buttons() {
+    for (x, native) in [
+        (60.0, false),
+        (500.0, false),
+        (800.0, false),
+        (20.0, true),
+        (500.0, true),
+    ] {
+        let h = start_screen(1.0);
+        h.comp.set_native_caption(native);
+        h.advance(0);
+        let n = Rc::new(Cell::new((0, 0)));
+        {
+            let c = n.clone();
+            h.comp
+                .on_bar_double_clicked(move || c.set((c.get().0 + 1, c.get().1)));
+            let c = n.clone();
+            h.comp
+                .on_title_pressed(move || c.set((c.get().0, c.get().1 + 1)));
+        }
+        h.click(x, 18.0);
+        h.click(x, 18.0);
+        assert_eq!(n.get().0, 1, "a double click at {x}, native {native}");
+        if x > 43.0 {
+            assert!(n.get().1 >= 1, "a press at {x}, native {native}");
+        }
+    }
+}
+
+/// The controller hears that the window's width changed (the update window's height limit follows its refresh).
+#[test]
+fn a_new_window_width_is_told_to_the_controller() {
+    let mut h = harness(1.0);
+    let n = Rc::new(Cell::new(0));
+    {
+        let c = n.clone();
+        h.comp.on_window_resized(move || c.set(c.get() + 1));
+    }
+    h.advance(0);
+    n.set(0);
+    h.set_scale(1.5);
+    h.advance(0);
+    assert!(n.get() >= 1);
 }
 
 /// Parity line 26: the buttons at the right end of the top row run Command help, Settings,
@@ -527,17 +572,18 @@ const TITLE_CENTRES: [f32; 4] = [978.0, 942.0, 906.0, 870.0];
 /// `Theme.accent-hi`, the focus ring's colour.
 const ACCENT_HI: [u8; 4] = [0xf6, 0xa2, 0x5b, 255];
 
-fn lit(p: [u8; 4]) -> bool {
-    !Frame::near(p, GROUND, 6)
-}
-
 /// Parity line 27: every caption button is 32 px wide and 28 px tall, and its hover fill covers exactly that box,
 /// at all eight display scalings (PT TitleBar.tsx BTN: h-7 w-8, hover:bg-hover-hi).
 #[test]
 fn the_title_buttons_are_32_by_28_and_the_hover_fills_that_box_at_every_scale() {
     for s in SCALES {
-        for cx in TITLE_CENTRES {
-            let h = harness(s);
+        for (cx, tabs) in TITLE_CENTRES
+            .iter()
+            .flat_map(|cx| [(*cx, true), (*cx, false)])
+        {
+            let h = window(s, tabs);
+            let bar = if tabs { SECONDARY } else { GROUND };
+            let lit = |p: [u8; 4]| !Frame::near(p, bar, 6);
             h.advance(0);
             h.move_to(cx, 18.0);
             let f = h.render();
@@ -553,14 +599,14 @@ fn the_title_buttons_are_32_by_28_and_the_hover_fills_that_box_at_every_scale() 
             let (w, ht) = ((x1 + 1 - x0) as f32, (y1 + 1 - y0) as f32);
             assert!(
                 (w - 32.0 * s).abs() <= 1.5 && (ht - 28.0 * s).abs() <= 1.5,
-                "button at {cx}, scale {s}: fill {w} x {ht} px, want {} x {}",
+                "button at {cx}, scale {s}, tabs {tabs}: fill {w} x {ht} px, want {} x {}",
                 32.0 * s,
                 28.0 * s
             );
             assert!(
                 ((x0 + x1 + 1) as f32 / 2.0 - cx * s).abs() <= 1.5
                     && ((y0 + y1 + 1) as f32 / 2.0 - 18.0 * s).abs() <= 1.5,
-                "button at {cx}, scale {s}: the fill is centred on the button"
+                "button at {cx}, scale {s}, tabs {tabs}: the fill is centred on the button"
             );
         }
     }
@@ -573,7 +619,7 @@ fn a_caption_button_reached_by_tab_has_a_2px_accent_ring_and_a_click_has_none() 
     let tab: String = char::from(slint::platform::Key::Tab).into();
     let ring = |p: [u8; 4]| Frame::near(p, ACCENT_HI, 4);
     for s in SCALES {
-        let h = harness(s);
+        let h = start_screen(s);
         h.advance(0);
         h.click(870.0, 18.0);
         h.move_to(500.0, 300.0);
@@ -610,7 +656,6 @@ fn a_caption_button_reached_by_tab_has_a_2px_accent_ring_and_a_click_has_none() 
 #[test]
 fn the_pulse_watch_reads_the_grid_box_where_the_image_is_drawn() {
     let h = harness(1.0);
-    h.comp.set_layout_vertical(true);
     h.comp.set_sidebar_width(220.0);
     h.comp.set_sidebar_collapsed(false);
     h.advance(0);

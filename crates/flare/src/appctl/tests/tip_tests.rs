@@ -13,7 +13,7 @@ const INK: [u8; 4] = [0xf0, 0xed, 0xe8, 0xff];
 /// Half of the step from the default ground (`Theme.ground`) up to the fill: nearer than this is the bubble, not the window.
 const HALF_STEP: u8 = 11;
 
-/// A window with one live tab and the strip along the top.
+/// A window with one live tab and the sidebar collapsed (a full-width terminal).
 fn window(scale: f32) -> Fx {
     let f = fx_with(Opts {
         saved: vec![("C:\\a", None)],
@@ -267,7 +267,6 @@ fn screenshots_of_the_tips() {
         shot(&f, (100.0, 112.0), 2, &format!("{pre}right-sidebar-row"));
         let f = window(2.0);
         wear(&f, theme);
-        shot(&f, (120.0, 18.0), 0, &format!("{pre}below-tab"));
         let vw = f.h.comp.window().size().width as f32 / 2.0;
         shot(&f, (vw - 130.0, 18.0), 0, &format!("{pre}below-cog"));
         // The cog's place again, with words too long for the room the edge leaves.

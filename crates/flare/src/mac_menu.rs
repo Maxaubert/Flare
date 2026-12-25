@@ -301,7 +301,6 @@ mod tests {
         KeyContext {
             os: KeyOs::Mac,
             help: true,
-            vertical: true,
             ..KeyContext::default()
         }
     }
@@ -467,7 +466,6 @@ mod tests {
         // The menu is Mac only; its Cmd keys mean nothing to the Windows table.
         let w = KeyContext {
             help: true,
-            vertical: true,
             ..KeyContext::default()
         };
         for cmd in ALL {

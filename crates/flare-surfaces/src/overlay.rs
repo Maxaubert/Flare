@@ -13,9 +13,7 @@
 pub enum Overlay {
     /// A right-click menu.
     Menu,
-    /// The tab list (overflow) popup.
-    Overflow,
-    /// The Plugins dropdown of the horizontal layout (plugins phase 4).
+    /// The Plugins dropdown of the start screen (plugins phase 4).
     PluginsDropdown,
     /// The close question and the other dialogs.
     Dialog,
@@ -75,9 +73,8 @@ pub enum Overlay {
 
 impl Overlay {
     /// All of them.
-    pub const ALL: [Overlay; 30] = [
+    pub const ALL: [Overlay; 29] = [
         Overlay::Menu,
-        Overlay::Overflow,
         Overlay::PluginsDropdown,
         Overlay::Dialog,
         Overlay::PluginAsk,

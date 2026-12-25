@@ -754,7 +754,7 @@ fn compact_forgets_the_context_when_claude_leaves() {
 fn the_context_bar_follows_the_tabs_own_context_at_once() {
     use flare_settings::tab_line::{TabLine, set_tab_line};
     let f = fx_with_prefs(Opts::default(), |p| {
-        set_tab_layout(p, TabLayout::Vertical);
+        set_sidebar_mode_stored(p, SidebarMode::Open);
         set_tab_line(p, TabLine::Context);
     });
     f.open_tabs(&["C:\\a", "C:\\b"]);
@@ -807,7 +807,7 @@ fn the_context_bar_follows_the_tabs_own_context_at_once() {
 fn the_model_and_effort_follow_the_tabs_own_claude_at_once() {
     use flare_settings::tab_line::{TabLine, set_tab_line};
     let f = fx_with_prefs(Opts::default(), |p| {
-        set_tab_layout(p, TabLayout::Vertical);
+        set_sidebar_mode_stored(p, SidebarMode::Open);
         set_tab_line(p, TabLine::Model);
     });
     f.open_tabs(&["C:\\a", "C:\\b"]);
@@ -963,7 +963,7 @@ fn a_switch_moves_each_claude_tab_once_it_rests() {
     let at = |id: &String| ids.iter().position(|x| x == id);
     assert!(
         at(&a) < at(&b) && at(&b) < at(&c) && at(&a).is_some(),
-        "no tab closed or moved in the strip: {ids:?}"
+        "no tab closed or moved in the sidebar: {ids:?}"
     );
 }
 
@@ -1351,7 +1351,7 @@ fn removing_the_last_account_leaves_a_working_window() {
             shells: Some(vec![resume_pwsh()]),
             ..Opts::default()
         },
-        |p| set_tab_layout(p, TabLayout::Vertical),
+        |p| set_sidebar_mode_stored(p, SidebarMode::Open),
     );
     f.start_restore_and_wait();
     let io = with_accounts(&f);
@@ -2052,7 +2052,7 @@ fn a_click_on_the_mark_opens_its_menu_and_a_drag_does_not() {
     f.h.advance(0);
     assert!(!f.h.comp.get_menu_open());
     assert!(!f.h.comp.get_mark_menu_open());
-    // Tabs in the sidebar: the mark sits in the bar above it and does the same.
+    // The sidebar open: the mark sits in the bar above it and does the same.
     f.ctl.borrow_mut().toggle_sidebar();
     f.h.advance(0);
     f.h.drag((24.0, 18.0), (70.0, 30.0), 6);

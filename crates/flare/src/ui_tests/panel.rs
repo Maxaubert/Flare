@@ -203,7 +203,6 @@ fn a_settings_page_or_the_start_screen_in_front_hides_the_slot() {
 fn the_slot_stays_inside_the_page_beside_a_sidebar() {
     let h = window(1.0);
     h.comp.set_has_tabs(true);
-    h.comp.set_layout_vertical(true);
     open_note(&h);
     h.advance(0);
     let left = h.comp.get_page_left();
@@ -927,7 +926,6 @@ fn set_overlay(c: &AppWindow, which: Overlay, on: bool) {
     // No catch-all arm: a new overlay in flare-surfaces fails to compile here until it is counted.
     match which {
         Overlay::Menu => c.set_menu_open(on),
-        Overlay::Overflow => c.set_overflow_open(on),
         Overlay::PluginsDropdown => c.set_plugins_open(on),
         Overlay::Dialog => c.set_dialog_open(on),
         Overlay::PluginAsk => c.set_pask_open(on),
@@ -968,16 +966,14 @@ fn set_overlay(c: &AppWindow, which: Overlay, on: bool) {
         Overlay::Diagnostics => c.set_overlay_visible(on),
         Overlay::TabDrag => c.set_carrying(on),
         Overlay::SidebarOverSlot => {
-            // Vertical tabs, collapsed, out on a hover, and wider than the terminal beside the panel.
-            c.set_layout_vertical(true);
+            // The sidebar, collapsed, out on a hover, and wider than the terminal beside the panel.
             c.set_has_tabs(true);
             c.set_sidebar_collapsed(true);
             c.set_sidebar_width(2000.0);
             c.set_sidebar_revealed(on);
         }
         Overlay::QuickView => {
-            // Vertical tabs, the card shown with one row, and its popover open.
-            c.set_layout_vertical(true);
+            // The sidebar, the card shown with one row, and its popover open.
             c.set_has_tabs(true);
             c.set_quick_shown(true);
             c.set_quick_rows(slint::ModelRc::new(slint::VecModel::from(vec![
@@ -992,8 +988,7 @@ fn set_overlay(c: &AppWindow, which: Overlay, on: bool) {
             c.set_quick_open(on);
         }
         Overlay::QuickAccount => {
-            // Vertical tabs, the card shown with one row, and its account menu open.
-            c.set_layout_vertical(true);
+            // The sidebar, the card shown with one row, and its account menu open.
             c.set_has_tabs(true);
             c.set_quick_shown(true);
             c.set_quick_rows(slint::ModelRc::new(slint::VecModel::from(vec![
@@ -1054,7 +1049,6 @@ fn overlay_open_is_read_only_for_rust_and_computed_in_the_window_file() {
     assert!(line.trim_start().starts_with("out property"), "{line}");
     for term in [
         "root.menu-open",
-        "root.overflow-open",
         "root.plugins-open",
         "root.dialog-open",
         "root.pask-open",

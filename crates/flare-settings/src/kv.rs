@@ -351,7 +351,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const LAYOUT: &str = "flare.window.tabLayout";
+    const SWITCH: &str = "flare.window.tabSwitch";
 
     #[test]
     fn a_set_value_is_read_back_and_removed() {
@@ -370,17 +370,17 @@ mod tests {
             &file,
             Duration::from_millis(20),
         )));
-        s.set(LAYOUT, "vertical");
+        s.set(SWITCH, "recent");
         s.flush();
         let text = std::fs::read_to_string(&file).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v, serde_json::json!({ LAYOUT: "vertical" }));
-        assert_eq!(text, r#"{"flare.window.tabLayout":"vertical"}"#);
+        assert_eq!(v, serde_json::json!({ SWITCH: "recent" }));
+        assert_eq!(text, r#"{"flare.window.tabSwitch":"recent"}"#);
         let again = PrefStore::new(Arc::new(FileBackend::open(
             &file,
             Duration::from_millis(20),
         )));
-        assert_eq!(again.get(LAYOUT), Some("vertical".to_string()));
+        assert_eq!(again.get(SWITCH), Some("recent".to_string()));
     }
 
     #[test]
@@ -388,13 +388,13 @@ mod tests {
         let s = PrefStore::new(Arc::new(BlockedBackend));
         let hits = Arc::new(AtomicUsize::new(0));
         let h = Arc::clone(&hits);
-        let _sub = s.on_change(LAYOUT, move || {
+        let _sub = s.on_change(SWITCH, move || {
             h.fetch_add(1, Ordering::SeqCst);
         });
-        crate::tab_layout::set_tab_layout(&s, crate::tab_layout::TabLayout::Horizontal);
+        crate::tab_switch::set_tab_switch(&s, crate::tab_switch::TabSwitch::Recent);
         assert_eq!(
-            crate::tab_layout::tab_layout(&s),
-            crate::tab_layout::TabLayout::Vertical
+            crate::tab_switch::tab_switch(&s),
+            crate::tab_switch::TabSwitch::Order
         );
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
@@ -469,8 +469,8 @@ mod tests {
     #[test]
     fn an_enum_pref_reads_unknown_as_the_fallback_and_never_stores_junk() {
         let s = PrefStore::memory();
-        crate::tab_layout::set_tab_layout_word(&s, "left");
-        assert_eq!(s.get(LAYOUT), Some("vertical".to_string()));
+        crate::tab_switch::set_tab_switch_word(&s, "left");
+        assert_eq!(s.get(SWITCH), Some("order".to_string()));
     }
 
     #[test]

@@ -115,9 +115,8 @@ fn theme_tokens_are_the_pt_default_values() {
 fn glyph_paths_match_prism_terminal() {
     let glyphs = read("glyphs.slint");
     let cog = cog_commands();
-    let rows: [(&str, &str); 15] = [
+    let rows: [(&str, &str); 13] = [
         ("close", "M6 6l12 12M18 6L6 18"),
-        ("plus", "M12 6v12m6-6H6"),
         ("plus-sidebar", "M12 5v14m7-7H5"),
         ("plus-start", "M12 5.5v13M5.5 12h13"),
         ("chevron-down", "M6 9l6 6 6-6"),
@@ -125,10 +124,6 @@ fn glyph_paths_match_prism_terminal() {
         (
             "search",
             "M17.5 11a6.5 6.5 0 1 0-13 0a6.5 6.5 0 1 0 13 0zM16 16l4 4",
-        ),
-        (
-            "search-small",
-            "M17 11a6 6 0 1 0-12 0a6 6 0 1 0 12 0zM20 20l-4.5-4.5",
         ),
         ("prompt", "M5 7l5 5-5 5M12 17h7"),
         ("cog", cog.as_str()),

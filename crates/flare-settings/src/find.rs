@@ -283,10 +283,10 @@ mod tests {
         // Rule 1470 added the two recent folder rows. Rule 1807 (2026-12-21) put the 17 Colours rows where the Theme
         // menu, four window colours and Edit all colours were. Rule 1819 added the second line, rule 296 the keep-awake
         // switch; the three ways an agent stops came with it. 2026-12-25 added Open web links in. The two
-        // automatic messages came the same day.
+        // automatic messages came the same day, and Tab position went with the tab bar (issue #355).
         assert_eq!(
             n,
-            76 + usize::from(crate::page::agents::device_section_drawn())
+            75 + usize::from(crate::page::agents::device_section_drawn())
                 + usize::from(cfg!(windows))
         );
         assert!(
@@ -632,25 +632,28 @@ mod tests {
     }
 
     #[test]
-    fn tab_switching_and_tab_position_are_found_by_what_they_do() {
+    fn tab_switching_is_found_by_what_it_does() {
         let index = index_all();
-        let pos = |id: &str| index.iter().position(|e| e.id == id).expect("indexed");
-        assert_eq!(pos("tab-switch"), pos("tab-layout") + 1);
-        let row = &index[pos("tab-switch")];
+        assert_eq!(index[0].id, "tab-switch", "the Window section's first row");
+        let row = &index[0];
         assert_eq!(format!("{}/{}", row.page, row.section), "appearance/Window");
         let kw = row.keywords.clone().unwrap_or_default();
         for word in ["recent", "ctrl", "mru", "order"] {
             assert!(kw.contains(word), "tab-switch keywords lack {word}");
         }
-        let layout = &index[pos("tab-layout")];
-        assert_eq!(
-            format!("{}/{}", layout.page, layout.section),
-            "appearance/Window"
-        );
-        assert_eq!(pos("tab-layout"), 0);
-        let kw = layout.keywords.clone().unwrap_or_default();
-        for word in ["vertical", "sidebar"] {
-            assert!(kw.contains(word), "tab-layout keywords lack {word}");
+    }
+
+    /// Issue #355: the tab bar along the top is gone, so Find never offers its row.
+    #[test]
+    fn no_search_finds_a_tab_position_row() {
+        let index = index_all();
+        for query in ["tab position", "vertical", "horizontal", "sidebar", "tabs"] {
+            let hits = search_settings(&index, query, &page_names());
+            assert!(
+                hits.iter()
+                    .all(|r| r.id != "tab-layout" && r.label != "Tab position"),
+                "{query}"
+            );
         }
     }
 
