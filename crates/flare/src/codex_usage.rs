@@ -7,6 +7,9 @@
 //! (no network): the newest `token_count` record in `<home>/sessions/**/*.jsonl`, used when the token has expired, is
 //! missing, or is refused. Flare never refreshes, writes or logs Codex's login.
 //!
+//! That is the account in use. Another account is read by source A alone, with the login in its own folder
+//! ([`fetch_account`]): every Codex account shares the session files, so source B could give another account's numbers.
+//!
 //! The endpoint is undocumented. The shape comes from Codex's own OpenAPI models (read 2026-12-10); the fixture
 //! `tests/fixtures/codex_wham_usage.json` is synthetic (assumption A1 is unverified, see the spec).
 

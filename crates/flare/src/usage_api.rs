@@ -18,7 +18,12 @@
 //! Pace (rule 1410): every 2 minutes while the card shows; at once when the switch goes on or the card appears; when
 //! the popover opens on a reading over 30 s old. 429 or 5xx: 10 minutes. 401, 403, no login or an expired one: the
 //! next credentials change or 5 minutes. A network error: the next normal tick. Never twice within 60 s, whatever
-//! happens, also across a stop and a start (the pace is kept by the owner, not by the thread).
+//! happens, also across a stop and a start (the pace is kept by the owner, not by the thread). The floor and the waits
+//! are the account's: a switch of the account in use hands them over ([`Held`]).
+//!
+//! The accounts not in use are read by the same call ([`fetch_once`]), each with its own saved login, through
+//! `accounts::AccountsIo::usage_of`: while the popover is open, and for the automatic switch (rule 1666). One
+//! [`Pacer`] per account in `accounts_page` paces both.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};

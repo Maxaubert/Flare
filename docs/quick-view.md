@@ -21,7 +21,10 @@ drawn as bars or as half dials. Click the card (or focus it with Tab and press E
   item, Alt+Shift+Up and Alt+Shift+Down move its section.
 - The popover has the same strip of logos under its title. It switches the card's AI too. Left and Right pick
   the AI beside the selected one, on the strip and in the popover.
-- In the popover each limit also shows when it resets and how long that is from now: "62% · 14:40 · in 2 h 10 m".
+- In the popover each limit also shows when it resets, how long that is from now, and its pace:
+  "62% · 14:40 · in 2 h 10 m · runs out early".
+- With more than one Claude or Codex account, the popover starts with the limits of each one (see
+  [The limits of all your accounts](#the-limits-of-all-your-accounts)). The card itself shows the account in use only.
 
 **Usage** has the same items, in the same order, for every AI, with one set of ticks: a tick you make on one AI's tab
 is the tick on every tab.
@@ -89,6 +92,53 @@ By default the card shows Weekly and Model limits as bars, and CPU, RAM and GPU 
 80 % and red at 95 %; a temperature at 80 °C and 95 °C; a battery when it runs low. It shows only with vertical tabs and
 an open sidebar.
 
+### Pace: will it last until it resets?
+
+Flare compares the share of the limit you have used with the share of the window that had passed when it was read. More
+used than passed: **runs out early**. Otherwise: **will last**. It looks only at your use so far, so it changes when your
+use changes. It is a word in the popover and nothing else: it changes no color and nothing on the card.
+
+No word means that Flare cannot tell:
+
+- the limit has no reset time, or Codex did not say how long its window is;
+- the window has just started: the first 5 percent, which is 15 minutes of 5 hours and about 8 hours of a week;
+- the reading is more than 5 minutes old;
+- the limit is at 100 %, so it has run out already.
+
+### The limits of all your accounts
+
+When you have two or more accounts of an AI in Settings > Accounts, the popover for that AI starts with **ACCOUNTS**:
+each account's 5-hour and weekly limit, with the reset time and the pace. The account in use is first and says "In use".
+The others follow in the order of your list. You can only read these rows. To change the account, click the account row
+on the card. Colors are those of the other limits: amber at 80 %, red at 95 %.
+
+A number that is not fresh never looks fresh. A reading is fresh for 5 minutes, and only when the last try worked. An
+older one is dim, has no pace, and the account's row says how old it is ("2 h 10 m ago"). A limit whose reset time has
+passed reads "–". The account's row also says what is wrong, if anything:
+
+| Words | What they mean |
+|---|---|
+| At its limit | the 5-hour or the weekly limit is at 100 % |
+| Asking | no reading yet; Flare asks when the account's turn comes |
+| No limits yet | the AI answered, but gave no 5-hour or weekly limit |
+| Signed out | the account has no login on this computer |
+| No login to read | Flare found no login it can read, but that does not prove you are signed out (a Codex login can be in your system's keyring) |
+| Login expired, renews when used | a saved Claude login ends after some hours; Claude Code renews it when you use that account again |
+| Login expired | the same for Codex: open Codex with that account to renew it |
+| Login refused | the AI did not accept the login |
+| Busy, asked again later | the AI asked for fewer calls; Flare waits 10 minutes |
+| No connection | the call did not get through |
+| Unexpected answer | the answer was not one Flare knows |
+| Same login | the row has the same email as the account in use or a row above it, so it is not asked twice |
+
+- **Not refreshed.** Flare never renews the login of an account that is not in use, because that could sign out its
+  sessions. So it is normal that a Claude account you have not used today has an expired login here.
+- **On a Mac** there is no such list for Claude: a login that is not in use can be in the keychain, where Flare does not
+  look for it. Codex has the list on a Mac too.
+- **Antigravity** keeps one login on this computer, so it has no list.
+
+How and when the other accounts are asked is under [Claude](#claude) and [Codex](#codex).
+
 ## Settings
 
 Settings > Agents > **Quick view**:
@@ -112,6 +162,13 @@ Two sources. The newest reading wins, whichever source it came from.
   file; no extra request is made for it, and it shows even when the request fails (rule 1529).
 - **The status line feed** (optional): Claude Code gives its numbers to a status line command. Pipe them on to Flare
   with one line (below). It is live only while a Claude Code session runs in a Flare tab.
+
+**Your other Claude accounts** (Windows): Flare sends the same request for each of them, with that account's own saved
+login, to show [the limits of all your accounts](#the-limits-of-all-your-accounts). It does so only while the popover is
+open and shows Claude, one account at a time, every 2 minutes for each account. Opening the popover on a reading over 30
+seconds old asks sooner. With **Switch account at the limit** on (Settings > Accounts), it also asks them every 10
+minutes when the popover is closed. Both share one pace for each account: never twice in 60 seconds, 10 minutes after
+"busy", 5 minutes after a problem with the login. That pace stays with the account when you switch.
 
 Sent: the token, in that one header, to `api.anthropic.com` only. No redirect is followed. Flare never refreshes the
 token, never writes your credentials, and never logs, prints or stores the token. If it has expired, Flare does not
@@ -162,6 +219,10 @@ or effort on the tab's own sidebar row when Settings > Tabs > Second line says s
 - **Without a request:** when the token has expired (or the login is kept in your system's keyring), Flare reads the
   newest limits Codex itself wrote in its session files (`<home>/sessions/**/*.jsonl`, the last 2 MiB of each). These
   can be old; a window whose reset time has passed reads "–". The popover says "Open Codex to refresh its login."
+- **Your other Codex accounts:** the same request, each with the `auth.json` in that account's own folder, only while
+  the popover is open and shows Codex. The pace is the same as for Claude's other accounts: one at a time, every 2
+  minutes, never twice in 60 seconds. All Codex accounts share the session files, so Flare never takes the numbers in the
+  list of accounts from there: they could be another account's.
 - **The tab shows** when `auth.json` holds a ChatGPT login, or a session file holds limits. An API-key login has no
   plan limits, so it gets no tab.
 - **The endpoint is undocumented.** Its shape comes from Codex's own source (read 2026-12-10).
@@ -229,8 +290,8 @@ stay as you set them) and deletes Flare's state file:
 
 | AI | Where to | What |
 |---|---|---|
-| Claude | `api.anthropic.com` | Claude Code's token, in one header |
-| Codex | `chatgpt.com` | Codex's token and account id, in two headers |
+| Claude | `api.anthropic.com` | Claude Code's token, in one header; for your other accounts, each one's own token in a request of its own |
+| Codex | `chatgpt.com` | Codex's token and account id, in two headers; for your other accounts, each one's own in a request of its own |
 | Antigravity | nothing from Flare | Flare runs your own `agy`; what agy sends is agy's doing |
 
 Flare keeps the numbers in memory only. No token is ever logged, saved by Flare, or sent anywhere but to the service it
