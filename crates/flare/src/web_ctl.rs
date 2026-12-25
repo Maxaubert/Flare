@@ -647,6 +647,8 @@ struct TabWeb {
 
 /// What the agent's input calls answer while a pop-up is open over the page (rule 250).
 pub const POPUP_OPEN: &str = "a pop-up is open, the person must finish it";
+/// What an agent's call hears while another one runs on the same page.
+pub const AGENT_RUNS: &str = "another browser call is still running on this page; wait for it";
 
 /// What the bar says when its buttons or address are used while a pop-up is open over the page (rule 251).
 pub const POPUP_FIRST: &str = "Close the pop-up first";
@@ -2637,7 +2639,7 @@ impl WebCtl {
         self.tabs.values().any(|t| t.agent.is_some())
     }
 
-    /// The operation of the agent call on the tab's page, if one runs (for the e2e).
+    /// The operation of the agent call on the tab's page, if one runs.
     pub fn agent_op(&self, tab: &str) -> Option<&'static str> {
         self.tabs.get(tab)?.agent.as_ref().map(|a| a.job.op())
     }
@@ -2718,7 +2720,7 @@ impl WebCtl {
             return;
         };
         if t.agent.is_some() {
-            say("another browser call is still running on this page; wait for it");
+            say(AGENT_RUNS);
             return;
         }
         // A pop-up (a card's check, a sign-in) is the person's: the agent cannot reach it, and acting on the page

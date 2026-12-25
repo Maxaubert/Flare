@@ -5334,6 +5334,9 @@ impl AppCtl {
                         if self.web.popup_open(&tab) {
                             v["popup"] = json!(true);
                         }
+                        if let Some(size) = self.page_size_info(&tab) {
+                            v["page_size"] = size;
+                        }
                         v
                     }
                     None => json!({"open": false}),

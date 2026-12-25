@@ -32,6 +32,7 @@ use flare_surfaces::PanelKind;
 use flare_surfaces::agent_job::{Op as AgentOp, Target};
 use flare_surfaces::agent_web::{self as agent_web, Button, WaitFor};
 use flare_surfaces::app::{self, AppSpec};
+use flare_surfaces::page_look::PageSize;
 use flare_surfaces::preview;
 use flare_tabs::decor::{Source as DecorSource, Tone};
 use serde_json::{Value, json};
@@ -157,7 +158,7 @@ pub enum CtlOp {
         /// plugin's open never does.
         agent: bool,
     },
-    /// `browser.navigate`. Answered when the page has loaded. `agent` as for `BrowserOpen`.
+    /// `browser.navigate`. Answered when the page has loaded, and at once for a size. `agent` as for `BrowserOpen`.
     BrowserNavigate {
         tab: String,
         to: NavTo,
@@ -546,13 +547,18 @@ pub enum CtlOp {
     },
 }
 
-/// Where `browser.navigate` sends the page.
+/// Where `browser.navigate` sends the page, or the size it lays the page out at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavTo {
     Url(String),
     Back,
     Forward,
     Reload,
+    /// The page stays where it is and is laid out at this size (`flare_surfaces::page_look`).
+    Size {
+        size: PageSize,
+        rotated: bool,
+    },
 }
 
 /// A request for the UI thread with the channel its answer goes back on.
@@ -2873,6 +2879,29 @@ fn bool_param(params: &Value, key: &str) -> Result<Option<bool>, CtlError> {
     }
 }
 
+/// The `size` and `rotated` params of `browser.navigate`: the page's size, or None when the call gives neither.
+fn size_param(params: &Value) -> Result<Option<NavTo>, CtlError> {
+    let bad = |m: String| Err(CtlError::new(code::BAD_PARAMS, m));
+    let (word, rotated) = (str_param(params, "size")?, bool_param(params, "rotated")?);
+    let Some(word) = word else {
+        return match rotated {
+            Some(_) => bad("rotated goes with size".into()),
+            None => Ok(None),
+        };
+    };
+    let Some(size) = PageSize::parse(word) else {
+        return bad(format!(
+            "size is one of {}",
+            PageSize::ALL.map(PageSize::name).join(", ")
+        ));
+    };
+    let rotated = rotated.unwrap_or(false);
+    if rotated && size == PageSize::Fit {
+        return bad("rotated does not go with size fit".into());
+    }
+    Ok(Some(NavTo::Size { size, rotated }))
+}
+
 /// The `ref` param: the short name a look gave an element (`e12`).
 fn ref_param(params: &Value) -> Result<Option<String>, CtlError> {
     match str_param(params, "ref")? {
@@ -4021,12 +4050,13 @@ impl AppDispatcher {
                 let tab = Self::tab_of_call(ctx)?;
                 let url = str_param(&params, "url")?;
                 let action = str_param(&params, "action")?;
-                let to = match (url, action) {
-                    (Some(u), None) => NavTo::Url(web_url(u)?),
-                    (None, Some("back")) => NavTo::Back,
-                    (None, Some("forward")) => NavTo::Forward,
-                    (None, Some("reload")) => NavTo::Reload,
-                    (None, Some(_)) => {
+                let to = match (url, action, size_param(&params)?) {
+                    (Some(u), None, None) => NavTo::Url(web_url(u)?),
+                    (None, Some("back"), None) => NavTo::Back,
+                    (None, Some("forward"), None) => NavTo::Forward,
+                    (None, Some("reload"), None) => NavTo::Reload,
+                    (None, None, Some(size)) => size,
+                    (None, Some(_), None) => {
                         return Err(CtlError::new(
                             code::BAD_PARAMS,
                             "action is back, forward or reload",
@@ -4035,7 +4065,7 @@ impl AppDispatcher {
                     _ => {
                         return Err(CtlError::new(
                             code::BAD_PARAMS,
-                            "give either url or action, not both and not neither",
+                            "give exactly one of url, action or size",
                         ));
                     }
                 };
@@ -4559,6 +4589,54 @@ mod tests {
             assert_eq!(e.code, code::BAD_PARAMS, "{p}");
         }
         assert_eq!(asked.lock().unwrap().len(), before, "none reached the UI");
+    }
+
+    #[test]
+    fn browser_navigate_takes_a_size_alone() {
+        let (r, asked) = browser_rig();
+        let nav = |p: &Value| {
+            r.d.call(&agent_in_tab(), Method::BrowserNavigate, p.clone())
+        };
+        for (p, want) in [
+            (json!({"size": "phone"}), "Phone, rotated: false"),
+            (
+                json!({"size": "tablet-large", "rotated": true}),
+                "TabletLarge, rotated: true",
+            ),
+            (
+                json!({"size": "fit", "rotated": false}),
+                "Fit, rotated: false",
+            ),
+        ] {
+            nav(&p).unwrap();
+            assert_eq!(
+                asked.lock().unwrap().pop().unwrap(),
+                format!("navigate tab-1 Size {{ size: {want} }}")
+            );
+        }
+        for p in [
+            json!({"size": "phone", "url": "a.example"}),
+            json!({"size": "phone", "action": "reload"}),
+            json!({"size": "watch"}),
+            json!({"size": "Phone"}),
+            json!({"size": ""}),
+            json!({"size": 390}),
+            json!({"size": "phone", "rotated": "yes"}),
+            json!({"size": "phone", "rotated": 1}),
+            json!({"size": "fit", "rotated": true}),
+            json!({"rotated": true}),
+            json!({"rotated": true, "url": "a.example"}),
+            json!({"rotated": false, "action": "back"}),
+        ] {
+            let e = nav(&p).expect_err("refused");
+            assert_eq!(e.code, code::BAD_PARAMS, "{p}");
+        }
+        assert!(asked.lock().unwrap().is_empty(), "none reached the UI");
+        let e = nav(&json!({"size": "watch"})).unwrap_err();
+        assert_eq!(
+            e.message,
+            "size is one of fit, phone, phone-large, tablet, tablet-large, desktop, desktop-large"
+        );
     }
 
     #[test]

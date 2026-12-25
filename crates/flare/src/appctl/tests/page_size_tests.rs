@@ -10,13 +10,13 @@ use flare_surfaces::agent_web::Button;
 use flare_surfaces::app;
 use flare_surfaces::page_look::{self, PageAsk, PageLook, PageSize, Scheme};
 use flare_surfaces::web::{PhysRect, phys_rect};
-use flare_web::WebEvent;
 use flare_web::fake::{Call, FakeWeb};
+use flare_web::{DialogKind, WebEvent};
 use serde_json::{Value, json};
 
 use super::launcher_tests::{open_more, pick_more, pick_more_under};
 use super::*;
-use crate::ctl_app::{CtlOp, CtlRequest, CtlRequestBox};
+use crate::ctl_app::{CtlOp, CtlRequest, CtlRequestBox, NavTo};
 
 const PAGE: &str = "https://flare-test.local/index.html";
 const TWO: &str = "https://flare-test.local/two.html";
@@ -602,28 +602,33 @@ fn a_page_opened_again_after_its_browser_died_has_its_size_from_the_start() {
     assert_eq!(last_open(&slot), (rect, vec![ask]));
 }
 
+/// The tab shows a mini-app, loaded.
+fn show_app(f: &Fx, slot: &Slot, tab: &str) {
+    let root = f.dir.path().join("apps");
+    f.ctl.borrow_mut().set_apps_root(root.clone());
+    let page = app::wrap_html("<p>hello</p>", false);
+    let spec = app::write_app(&root, 1, &[(app::PAGE, page.as_bytes())], false).unwrap();
+    let rx = ask(
+        f,
+        CtlOp::ShowApp {
+            tab: tab.into(),
+            spec: spec.clone(),
+            title: "Chart".into(),
+            diagram: false,
+        },
+    );
+    finish(&fake(slot), tab, &spec.url);
+    settle(f);
+    assert!(rx.try_recv().unwrap().is_ok());
+}
+
 #[test]
 fn a_mini_app_is_never_sized_and_the_page_after_it_has_its_size_back() {
     let (f, slot, id) = at_scale(1.0);
     let phone = look(PageSize::Phone);
     choose(&f, &id, phone);
     let told = asks(&slot).len();
-    let root = f.dir.path().join("apps");
-    f.ctl.borrow_mut().set_apps_root(root.clone());
-    let page = app::wrap_html("<p>hello</p>", false);
-    let spec = app::write_app(&root, 1, &[(app::PAGE, page.as_bytes())], false).unwrap();
-    let rx = ask(
-        &f,
-        CtlOp::ShowApp {
-            tab: id.clone(),
-            spec: spec.clone(),
-            title: "Chart".into(),
-            diagram: false,
-        },
-    );
-    finish(&fake(&slot), &id, &spec.url);
-    settle(&f);
-    assert!(rx.try_recv().unwrap().is_ok());
+    show_app(&f, &slot, &id);
     assert_eq!(asks(&slot).len(), told, "the app is told nothing");
     assert_eq!(last_bounds(&slot, &id), Some(drawn(&f)));
     assert!(!f.h.comp.get_panel_web_sized());
@@ -868,4 +873,179 @@ fn a_new_size_ends_the_agents_call_and_new_colours_do_not() {
     let ended = call.try_recv().expect("the call ended");
     assert_eq!(ended.unwrap_err().code, "interrupted");
     assert!(asks(&slot).last().unwrap().size.is_some());
+}
+
+// ---- the agent's `browser.navigate` with a size ----
+
+/// The answer of the agent's call for a size. No load is played, so one that waited for a load has none.
+fn agent_size(
+    f: &Fx,
+    tab: &str,
+    size: PageSize,
+    rotated: bool,
+) -> Result<Value, flare_ctl::CtlError> {
+    let rx = ask(
+        f,
+        CtlOp::BrowserNavigate {
+            agent: true,
+            tab: tab.into(),
+            to: NavTo::Size { size, rotated },
+        },
+    );
+    let answer = rx.try_recv().expect("answered at once");
+    settle(f);
+    answer
+}
+
+fn refused(answer: Result<Value, flare_ctl::CtlError>) -> String {
+    let e = answer.expect_err("refused");
+    assert_eq!(e.code, flare_ctl::code::UNAVAILABLE);
+    e.message
+}
+
+/// `browser_state`'s `page_size`.
+fn state_size(f: &Fx, tab: &str) -> Value {
+    let rx = ask(
+        f,
+        CtlOp::PanelState {
+            tab: tab.into(),
+            cwd: None,
+            tool: true,
+        },
+    );
+    rx.try_recv().unwrap().unwrap()["page_size"].clone()
+}
+
+#[test]
+fn the_agent_sets_the_pages_size_and_reads_it_in_front_and_behind() {
+    let (f, slot, id) = at_scale(1.0);
+    assert_eq!(
+        state_size(&f, &id),
+        json!({"name": "fit", "rotated": false, "chosen_by": "default"})
+    );
+    // The person's colours alone leave the size to the agent, and stay.
+    open_more(&f);
+    pick_more_under(&f, "Colours", "Dark");
+    settle(&f);
+    let v = agent_size(&f, &id, PageSize::Phone, true).unwrap();
+    let phone = json!({"name": "phone", "width": 844, "height": 390, "rotated": true, "chosen_by": "agent"});
+    assert_eq!(v["page_size"], phone);
+    assert_eq!(v["url"], PAGE, "the page stays where it is");
+    assert_eq!(state_size(&f, &id), phone);
+    let want = PageLook {
+        size: PageSize::Phone,
+        rotated: true,
+        scheme: Scheme::Dark,
+        person: false,
+    };
+    assert_eq!(chosen(&f, &id), want);
+    let box_ = drawn(&f);
+    let (rect, told) = fitted(want, box_, 1.0);
+    assert_eq!(last_bounds(&slot, &id), Some(rect));
+    assert_eq!(asks(&slot).last(), Some(&told));
+    assert!(
+        !fake(&slot)
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::Navigate(..) | Call::Go(..))),
+        "nothing is loaded again"
+    );
+    // Its tab behind another one: the same, and no tab is switched.
+    f.ctl.borrow_mut().open_folder("C:\\b");
+    f.ctl.borrow_mut().refresh();
+    settle(&f);
+    let front = f.ctl.borrow().front_id();
+    let v = agent_size(&f, &id, PageSize::Desktop, false).unwrap();
+    assert_eq!(v["page_size"]["width"], 1280);
+    assert_eq!(state_size(&f, &id)["name"], "desktop");
+    assert_eq!(f.ctl.borrow().front_id(), front);
+    let (rect, told) = fitted(chosen(&f, &id), box_, 1.0);
+    assert_eq!(last_bounds(&slot, &id), Some(rect));
+    assert_eq!(asks(&slot).last(), Some(&told));
+    // The panel's own size again is as it was at first.
+    agent_size(&f, &id, PageSize::Fit, false).unwrap();
+    assert_eq!(state_size(&f, &id)["chosen_by"], "default");
+}
+
+#[test]
+fn the_persons_size_wins_over_the_agents() {
+    let (f, slot, id) = at_scale(1.0);
+    agent_size(&f, &id, PageSize::Phone, false).unwrap();
+    // The agent chose first; the person's pick takes its place.
+    open_more(&f);
+    pick_more_under(&f, "Page size", PageSize::Tablet.label());
+    settle(&f);
+    let refused_with = |words: &str| {
+        let (look, told) = (chosen(&f, &id), asks(&slot).len());
+        for size in PageSize::ALL {
+            assert_eq!(
+                refused(agent_size(&f, &id, size, false)),
+                format!("the person chose the page size ({words}); leave it")
+            );
+        }
+        assert_eq!(chosen(&f, &id), look, "nothing changed");
+        assert_eq!(asks(&slot).len(), told);
+        assert_eq!(state_size(&f, &id)["chosen_by"], "person");
+    };
+    refused_with("Tablet 820 x 1180");
+    open_more(&f);
+    pick_more(&f, "Rotate");
+    settle(&f);
+    refused_with("Tablet 1180 x 820");
+    // The panel's own size is a choice too.
+    open_more(&f);
+    pick_more_under(&f, "Page size", "Fits the panel");
+    settle(&f);
+    refused_with("Fits the panel");
+}
+
+#[test]
+fn the_agents_size_is_refused_where_the_page_is_not_its_to_lay_out() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = f.ctl.borrow().front_id().unwrap();
+    let phone = |f: &Fx| refused(agent_size(f, &id, PageSize::Phone, false));
+    // The words flare-mcp knows this case by.
+    assert!(phone(&f).starts_with("no web page is open"));
+    up(&f, &slot);
+    // A pop-up is the person's (rule 250).
+    fake(&slot).open_popup(&id, "bank.example");
+    settle(&f);
+    assert_eq!(phone(&f), crate::web_ctl::POPUP_OPEN);
+    f.h.comp.invoke_panel_web_popup_close();
+    settle(&f);
+    // Another call runs, and goes on.
+    let call = agent(&f, &id, AgentOp::Look { picture: false });
+    assert_eq!(phone(&f), crate::web_ctl::AGENT_RUNS);
+    assert!(call.try_recv().is_err(), "the call goes on");
+    // A dialog on the page is told, never answered.
+    fake(&slot).say(WebEvent::Dialog {
+        tab: id.clone(),
+        id: 9,
+        kind: DialogKind::Confirm,
+        message: "Discard?".into(),
+        default: String::new(),
+        site: "flare-test.local".into(),
+    });
+    settle(&f);
+    assert!(call.try_recv().unwrap().is_err(), "the dialog ended it");
+    assert!(phone(&f).starts_with("the page is showing a confirm dialog"));
+    assert_eq!(f.ctl.borrow().web.dialogs_of(&id).len(), 1);
+    assert!(
+        !fake(&slot)
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::Dialog(..)))
+    );
+    assert!(chosen(&f, &id).is_default());
+    assert!(asks(&slot).is_empty());
+}
+
+#[test]
+fn a_mini_app_has_no_size_for_the_agent() {
+    let (f, slot, id) = at_scale(1.0);
+    show_app(&f, &slot, &id);
+    assert_eq!(state_size(&f, &id), Value::Null);
+    assert!(refused(agent_size(&f, &id, PageSize::Phone, false)).contains("mini-app"));
+    assert!(asks(&slot).is_empty());
 }

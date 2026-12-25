@@ -189,6 +189,20 @@ impl PageLook {
         }
     }
 
+    /// The size in the words an agent is told: `Phone 390 x 844`, the sides swapped when it is turned.
+    pub fn words(self) -> String {
+        let device = match self.size {
+            PageSize::Fit => "",
+            PageSize::Phone | PageSize::PhoneLarge => "Phone",
+            PageSize::Tablet | PageSize::TabletLarge => "Tablet",
+            PageSize::Desktop | PageSize::DesktopLarge => "Desktop",
+        };
+        match self.size.css(self.rotated) {
+            Some((w, h)) => format!("{device} {w} x {h}"),
+            None => PageSize::Fit.label().to_string(),
+        }
+    }
+
     /// The person picked `size`. The turn stays only while the kind of device does. The size it has already changes
     /// nothing, so it stays the agent's when the agent chose it.
     pub fn picked(self, size: PageSize) -> PageLook {
@@ -427,6 +441,22 @@ mod tests {
             look(PageSize::Phone, true).tidy(),
             look(PageSize::Phone, true)
         );
+    }
+
+    #[test]
+    fn an_agent_is_told_the_size_in_plain_words() {
+        let words = |size, rotated| {
+            PageLook {
+                size,
+                rotated,
+                ..PageLook::default()
+            }
+            .words()
+        };
+        assert_eq!(words(PageSize::Phone, false), "Phone 390 x 844");
+        assert_eq!(words(PageSize::TabletLarge, true), "Tablet 1366 x 1024");
+        assert_eq!(words(PageSize::Desktop, false), "Desktop 1280 x 800");
+        assert_eq!(words(PageSize::Fit, false), "Fits the panel");
     }
 
     #[test]
