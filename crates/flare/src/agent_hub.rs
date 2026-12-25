@@ -8,8 +8,6 @@
 //! Source: Prism Terminal's `useAgentIndicator.ts` (the wiring), the OSC handler and `moveArm` of
 //! `TerminalPanel.tsx`, and `pollAgentsSoon` of `ipc.ts`.
 
-#![allow(dead_code)] // wired by AppCtl (Tasks 29 and 30); remove this line then
-
 use crate::tab_host::HostEvent;
 use flare_agent::activity::SUPPRESS_MS;
 use flare_agent::arm::{AgentArm, ArmStep, arm_at_start, arm_on_poll, arm_on_prompt, arm_on_title};
@@ -28,7 +26,6 @@ use flare_agent::sonara::post_question_shown;
 use flare_agent::tab_look::Switches;
 use flare_diag::agent_diag::{AgentDiag, DiagSink, DiagValue, MarkSets};
 use flare_dictation::route::SendTab;
-use flare_settings::kv::PrefStore;
 use flare_term::handle::TermHandle;
 use flare_term::session::SessionManager;
 use std::cell::RefCell;
@@ -58,7 +55,6 @@ pub type EnvOf = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 /// What the hub needs from the outside. Every closure is the window's own.
 pub struct HubDeps {
-    pub prefs: PrefStore,
     /// Milliseconds, monotonic.
     pub now: Rc<dyn Fn() -> u64>,
     /// `TabHost::handle`.
@@ -97,6 +93,7 @@ pub type PollWorkerFactory = Box<dyn FnOnce() -> PollDeps + Send>;
 
 pub enum PollSource {
     Real(Arc<SessionManager>),
+    #[cfg_attr(not(test), allow(dead_code))] // only the tests build one
     Fake(PollWorkerFactory),
 }
 
@@ -1646,7 +1643,7 @@ impl AgentHub {
 
     /// The tabs whose agent is in a turn: from the prompt to the stop (its hooks), working or asking the person. The
     /// browser and device panels' glow follows it.
-    /// Each tab carries its hooks' turn count when its agent has hooks ([`AgentHub::turn_count`]), so a stop and the
+    /// Each tab carries its hooks' turn count when its agent has hooks (`turn_counts`), so a stop and the
     /// next prompt in one batch still read as a new turn. A hooked tab out of a turn is listed too (`on` false), so
     /// its stop's new count is seen as it leaves.
     pub fn turn_ids(&self) -> flare_surfaces::agent_glow::Turns {
@@ -1693,6 +1690,7 @@ impl AgentHub {
     }
 
     /// How many turn edges (a prompt hook, a stop or failure hook) the tab's hooks have said.
+    #[cfg(test)]
     pub fn turn_count(&self, tab: &str) -> u64 {
         self.turn_counts.get(tab).copied().unwrap_or(0)
     }
@@ -1902,6 +1900,7 @@ mod tests {
     use flare_agent::keys::AgentView;
     use flare_agent::tab_mark::Indicator as MarkWord;
     use flare_diag::agent_diag::{DiagValue, MemorySink};
+    use flare_settings::kv::PrefStore;
     use flare_term::fake::{FakeShells, FakeSpawner};
     use serde_json::Value;
     use std::cell::{Cell, RefCell};
@@ -2013,7 +2012,6 @@ mod tests {
             let off2 = Rc::clone(&off);
             let clock2 = Rc::clone(&clock);
             let deps = HubDeps {
-                prefs,
                 now: Rc::new(move || clock2.get()),
                 handle: Rc::new(move |id| {
                     c2.set(c2.get() + 1);

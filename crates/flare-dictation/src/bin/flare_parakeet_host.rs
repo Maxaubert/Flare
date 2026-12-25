@@ -232,6 +232,7 @@ extern "system" {
 /// page, so the same bytes go in here. A path the code page cannot spell is handed over as UTF-8.
 #[cfg(windows)]
 fn model_c_string(model: &str) -> Option<CString> {
+    use flare_dictation::ansi_path::WC_NO_BEST_FIT_CHARS;
     // A path the code page cannot spell goes in as its 8.3 short form (audit L32/L63).
     let safe = flare_dictation::ansi_path::engine_safe_path(Path::new(model));
     let model = safe.to_string_lossy();
@@ -245,7 +246,7 @@ fn model_c_string(model: &str) -> Option<CString> {
     let ansi = unsafe {
         let size = WideCharToMultiByte(
             0,
-            0,
+            WC_NO_BEST_FIT_CHARS,
             w.as_ptr(),
             len,
             std::ptr::null_mut(),
@@ -259,7 +260,7 @@ fn model_c_string(model: &str) -> Option<CString> {
             let mut out = vec![0u8; usize::try_from(size).ok()?];
             let wrote = WideCharToMultiByte(
                 0,
-                0,
+                WC_NO_BEST_FIT_CHARS,
                 w.as_ptr(),
                 len,
                 out.as_mut_ptr(),

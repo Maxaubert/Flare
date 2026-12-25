@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 
 use flare_tabs::modal::escape_markdown;
 
+use crate::plugin_ask::hidden;
+
 /// One download waiting for an answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadAsk {
@@ -28,7 +30,7 @@ pub struct DownloadView {
 const SHOWN_MAX: usize = 80;
 
 fn shown(s: &str) -> String {
-    let clean: String = s.chars().filter(|c| !c.is_control()).collect();
+    let clean: String = s.chars().filter(|c| !hidden(*c)).collect();
     let cut: String = clean.chars().take(SHOWN_MAX).collect();
     let text = if clean.chars().count() > SHOWN_MAX {
         format!("{cut}...")
@@ -119,6 +121,9 @@ mod tests {
         let v = download_view(&ask(1, "<b>x</b>\nevil\u{7}.exe"), "#fff");
         assert!(!v.body.contains("<b>"), "{}", v.body);
         assert!(!v.body.contains('\u{7}'));
+        // A name that turns itself around could show another file type than it has.
+        let v = download_view(&ask(1, "evil\u{202e}gpj\u{200b}.exe"), "#fff");
+        assert!(v.body.contains(r"evilgpj\.exe"), "{}", v.body);
         let long = "a".repeat(500);
         let v = download_view(&ask(1, &long), "#fff");
         assert!(v.body.len() < 300, "{}", v.body.len());

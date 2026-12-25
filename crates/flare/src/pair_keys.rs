@@ -316,9 +316,18 @@ pub fn keep_key_private(key: &Path) {
     }
 }
 
+/// Held while the user's own `authorized_keys` is read, changed and written in place (rule 1255): a pairing, a Remove and
+/// turning sharing off each do so on a worker of their own, so two at once would lose a line. BLOCKING, a worker's call.
+pub(crate) fn user_keys_lock() -> std::sync::MutexGuard<'static, ()> {
+    static KEYS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    KEYS.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// BLOCKING: adds `line` to the user's own `authorized_keys` under `home` (rule 1258): `~/.ssh` made with mode 700 and
 /// the file with mode 600 off Windows (sshd's StrictModes), the same key's older line replaced.
 pub fn add_user_key(home: &Path, line: &str) -> Result<(), String> {
+    let _one = user_keys_lock();
     let dir = home.join(".ssh");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?; // sync-ok: a pairing worker
     let file = dir.join("authorized_keys");
@@ -342,6 +351,7 @@ pub fn add_user_key(home: &Path, line: &str) -> Result<(), String> {
 
 /// BLOCKING: removes the line holding `key` from the user's own `authorized_keys` under `home`; whether one went.
 pub fn remove_user_key(home: &Path, key: &str) -> Result<bool, String> {
+    let _one = user_keys_lock();
     let file = home.join(".ssh").join("authorized_keys");
     let old = match std::fs::read_to_string(&file) {
         // sync-ok: a pairing worker
@@ -464,6 +474,29 @@ pub(crate) mod tests {
         {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+    }
+
+    /// Rule 1255: keys added at the same time all stay, with the person's own line.
+    #[test]
+    fn keys_added_at_the_same_time_all_stay() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(".ssh").join("authorized_keys");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "ssh-rsa AAAAmine me\n").unwrap();
+        let lines: Vec<String> = (0..16u8)
+            .map(|i| openssh_key_files(&[i; 32], "x", 1).1)
+            .collect();
+        std::thread::scope(|s| {
+            for line in &lines {
+                let home = home.path();
+                s.spawn(move || add_user_key(home, line).unwrap());
+            }
+        });
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("ssh-rsa AAAAmine me\n"), "{text}");
+        for line in &lines {
+            assert!(text.contains(line.as_str()), "{line}\n{text}");
         }
     }
 

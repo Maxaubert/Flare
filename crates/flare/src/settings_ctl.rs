@@ -3194,6 +3194,33 @@ pub fn agent_colours_in_force(prefs: &PrefStore) -> [String; 3] {
     ]
 }
 
+/// The ports of a Settings controller under test: fixed answers over the given store, nothing outside the test is
+/// read or opened. A test names the fields it cares about and takes the rest from here.
+#[cfg(test)]
+pub(crate) fn test_deps(prefs: &PrefStore, post: Post) -> SettingsDeps {
+    use flare_settings::verb::{FakeDiag, FakeVerb};
+    SettingsDeps {
+        prefs: prefs.clone(),
+        look: LookStore::new(prefs.clone()),
+        diag: Rc::new(FakeDiag::new("C:/logs", false)),
+        verb: Arc::new(FakeVerb::new(VerbState::Off)),
+        shell_restart: Arc::new(flare_settings::app_icon::FakeShellRestart::new()),
+        dictation: Rc::new(crate::dictation_page::DictationPageProvider),
+        pick_folder: Rc::new(|_, done| done(None)),
+        open_path: Rc::new(|_: &Path| {}),
+        clipboard: Rc::new(|_: &str| {}),
+        shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
+        face_of: Rc::new(|_: &str| String::new()),
+        agent_colours: Rc::new(|| [String::new(), String::new(), String::new()]),
+        post,
+        version: "1.2.3".to_string(),
+        copyright: "Copyright 2026".to_string(),
+        e2e: true,
+        clock: Rc::new(|| 1_000),
+        still: Rc::new(|| false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3285,11 +3312,8 @@ mod tests {
         h.comp.set_front_kind(1);
         h.advance(0);
         let deps = SettingsDeps {
-            prefs: prefs.clone(),
-            look: LookStore::new(prefs.clone()),
             diag: diag.clone(),
             verb,
-            shell_restart: Arc::new(flare_settings::app_icon::FakeShellRestart::new()),
             dictation,
             pick_folder: {
                 let answer = Rc::clone(&pick_answer);
@@ -3299,19 +3323,12 @@ mod tests {
                 let opened = Rc::clone(&opened);
                 Rc::new(move |p: &Path| opened.borrow_mut().push(p.to_path_buf()))
             },
-            clipboard: Rc::new(|_: &str| {}),
-            shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
-            face_of: Rc::new(|_: &str| String::new()),
             agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
-            post,
-            version: "1.2.3".to_string(),
-            copyright: "Copyright 2026".to_string(),
-            e2e: true,
             clock: {
                 let c = Rc::clone(&clock);
                 Rc::new(move || c.get())
             },
-            still: Rc::new(|| false),
+            ..test_deps(&prefs, post)
         };
         let ctl = SettingsCtl::new(&h.comp, deps);
         ctl.borrow_mut().show();
@@ -3652,6 +3669,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "the Explorer row is drawn on Windows only")]
     fn the_verb_row_is_checking_with_windows_with_the_pending_backend() {
         let f = fx_with(1.0, Arc::new(PendingVerb));
         f.page("terminal");
@@ -3662,6 +3680,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "the Explorer row is drawn on Windows only")]
     fn the_verb_switch_asks_a_worker_and_the_answer_redraws_the_row() {
         let f = fx_with(1.0, Arc::new(FakeVerb::new(VerbState::Off)));
         f.page("terminal");
@@ -3692,6 +3711,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "the Explorer row is drawn on Windows only")]
     fn two_quick_verb_toggles_run_in_order_so_the_last_request_wins() {
         let verb = Arc::new(SlowOnVerb {
             state: Mutex::new(VerbState::Off),
@@ -4253,7 +4273,12 @@ mod tests {
         assert_eq!(row.badge, "Active");
         assert_eq!(row.buttons.row_count(), 1);
         assert_eq!(row.buttons.row_data(0).unwrap().id, "uninstall");
-        assert_eq!(row.button_title, "Delete Parakeet v3 from this PC.");
+        let want = if cfg!(target_os = "macos") {
+            "Delete Parakeet v3 from this Mac."
+        } else {
+            "Delete Parakeet v3 from this PC."
+        };
+        assert_eq!(row.button_title, want);
         // A Whisper model asks nothing.
         f.b().invoke_row_button("base".into(), "download".into());
         assert!(!f.b().get_dict_ask_open());

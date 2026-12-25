@@ -323,6 +323,8 @@ pub fn save_moved(machines: &Path, was: &Machine, now: &Machine) -> Result<(), S
     let (Some(key), Some(known), Some(addr)) = (&was.host_key, &was.known_hosts, &now.host) else {
         return Err("only a paired machine is followed".into());
     };
+    // Both files are read, changed and saved whole: a Remove or a pairing at the same time waits.
+    let _one = crate::machines::list_lock();
     let known = Path::new(known);
     let text = std::fs::read_to_string(known).map_err(|e| e.to_string())?; // sync-ok: a link worker
     let pattern = host_pattern(addr, now.port.unwrap_or(22));

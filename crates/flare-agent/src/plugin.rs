@@ -387,6 +387,7 @@ pub fn install_plugin(src: &Path, dest: &Path, system_dir: &Path) -> std::io::Re
 /// [`install_plugin`] that also writes `plugin.json` with `mcp_exe` (the absolute `flare-mcp.exe`) as
 /// the MCP server's program, and `hooks.json` with it as the prompt hook's. None: the manifest has no
 /// MCP server and that hook is left out, so a build without the file gives Claude Code nothing to fail on.
+/// A `mcp_exe` no hook may name (a Flare run from a network path) counts as none: the status hooks still go in.
 pub fn install_plugin_with(
     src: &Path,
     dest: &Path,
@@ -397,7 +398,12 @@ pub fn install_plugin_with(
     let cmd = system_cmd_path(system_dir).ok_or_else(|| bad("not an absolute System32 folder"))?;
     // sync-ok: install on the spawn worker
     let template = std::fs::read_to_string(src.join("hooks").join("hooks.json"))?;
-    let mcp_text = mcp_exe.map(|p| p.to_string_lossy().into_owned());
+    let mcp_text = mcp_exe
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|text| is_absolute_program(text));
+    if mcp_exe.is_some() && mcp_text.is_none() {
+        log::warn!("claude plugin: flare-mcp is not on a local path, so its server is left out");
+    }
     let hooks = render_hooks_with(&template, &cmd, mcp_text.as_deref())
         .ok_or_else(|| bad("hooks.json cannot be rendered"))?;
     let manifest_rel = Path::new(".claude-plugin").join("plugin.json");
@@ -879,6 +885,27 @@ mod tests {
             install_plugin_with(&plugin_root(), &without, &system, Some(&exe)).expect("again"),
             2
         );
+    }
+
+    #[test]
+    fn a_program_path_that_cannot_be_named_leaves_out_the_server_and_keeps_the_hooks() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let system = fake_system32(tmp.path());
+        for (name, exe) in [
+            ("bare", "flare-mcp"),
+            ("unc", r"\\server\share\Flare\flare-mcp.exe"),
+        ] {
+            let dest = tmp.path().join(name);
+            install_plugin_with(&plugin_root(), &dest, &system, Some(Path::new(exe)))
+                .expect("install");
+            let manifest = std::fs::read_to_string(dest.join(".claude-plugin").join("plugin.json"))
+                .expect("manifest"); // sync-ok: test fixture on a temp folder
+            assert!(!manifest.contains("mcpServers"), "{name}");
+            let hooks =
+                std::fs::read_to_string(dest.join("hooks").join("hooks.json")).expect("hooks"); // sync-ok: test fixture on a temp folder
+            assert!(hooks_commands_are_absolute(&hooks), "{name}");
+            assert!(!hooks.contains("\"--hook-context\""), "{name}");
+        }
     }
 
     #[test]

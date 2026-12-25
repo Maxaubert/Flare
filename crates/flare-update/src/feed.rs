@@ -137,6 +137,7 @@ enum Check {
 struct Script {
     check: Option<Check>,
     slow_check: Option<Duration>,
+    hold_check: Option<Latch>,
     progress: Option<Vec<u8>>,
     fail_download_at: Option<u8>,
     hold: Option<Latch>,
@@ -228,6 +229,11 @@ impl FakeFeed {
         self
     }
 
+    /// Every later check waits on `latch` (a stalled connection). Usable on a shared clone mid-test.
+    pub fn hold_checks(&self, latch: &Latch) {
+        self.with(|s| s.hold_check = Some(latch.clone()));
+    }
+
     pub fn checks(&self) -> usize {
         self.with(|s| s.checks)
     }
@@ -266,12 +272,15 @@ impl FakeFeed {
 
 impl Feed for FakeFeed {
     fn check(&self) -> Result<Option<Found>, FeedError> {
-        let (slow, step) = self.with(|s| {
+        let (slow, hold, step) = self.with(|s| {
             s.checks += 1;
-            (s.slow_check, s.check.clone())
+            (s.slow_check, s.hold_check.clone(), s.check.clone())
         });
         if let Some(d) = slow {
             std::thread::sleep(d); // sync-ok: test double, runs on the engine's worker
+        }
+        if let Some(latch) = &hold {
+            latch.wait(); // sync-ok: test double hold, runs on the engine's worker
         }
         match step {
             None => Ok(None),

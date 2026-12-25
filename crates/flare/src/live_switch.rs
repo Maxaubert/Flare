@@ -210,6 +210,14 @@ fn set_identity(path: &Path, identity: Option<&Value>) -> std::io::Result<()> {
 
 /// Writes `bytes` to `path` through a temp file beside it and a rename.
 fn write_renamed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_renamed_with(path, |tmp| write_owner_only(tmp, bytes))
+}
+
+/// [`write_renamed`] with the temp file's write given (a test seam).
+fn write_renamed_with(
+    path: &Path,
+    write: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         // sync-ok: the accounts worker
         std::fs::create_dir_all(dir)?;
@@ -218,14 +226,14 @@ fn write_renamed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_os_string();
     tmp.push(format!(".flare-{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    write_owner_only(&tmp, bytes)?;
     // sync-ok: the accounts worker
-    let renamed = std::fs::rename(&tmp, path);
-    if renamed.is_err() {
+    let done = write(&tmp).and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        // A write that failed half-way leaves login bytes in it.
         // sync-ok: the accounts worker; Flare's own temp file
         let _ = std::fs::remove_file(&tmp);
     }
-    renamed
+    done
 }
 
 /// Puts `before` back at `path` (removes the file when there was none).
@@ -445,3 +453,27 @@ impl Watch {
 #[cfg(test)]
 #[path = "live_switch_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+
+    /// Rule 1660: a temp file whose write failed half-way holds login bytes, so it never stays.
+    #[test]
+    fn a_failed_write_leaves_no_temp_file_with_login_bytes() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join(CREDS);
+        std::fs::write(&path, "old").unwrap();
+        let r = write_renamed_with(&path, |tmp| {
+            std::fs::write(tmp, "half a login")?;
+            Err(std::io::Error::other("the disk is full"))
+        });
+        assert!(r.is_err());
+        let names: Vec<_> = std::fs::read_dir(t.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [CREDS]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+    }
+}

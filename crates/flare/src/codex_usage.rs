@@ -197,7 +197,7 @@ fn window_name(w: Window, secs: Option<i64>) -> String {
             if s % 86_400 == 0 {
                 format!("{} d", s / 86_400)
             } else {
-                format!("{} h", (s + 1799) / 3600)
+                format!("{} h", s.saturating_add(1799) / 3600)
             }
         }),
     }
@@ -223,7 +223,7 @@ fn one_window(
         .or_else(|| {
             v.get("window_minutes")
                 .and_then(Value::as_i64)
-                .map(|m| m * 60)
+                .and_then(|m| m.checked_mul(60))
         });
     let resets_at = v
         .get("reset_at")
@@ -650,6 +650,20 @@ mod tests {
                 ("GPT-5.3 Codex Spark", "Weekly", Some(2.0))
             ]
         );
+    }
+
+    /// A window length no plan has never overflows: minutes that do not fit read as no length, seconds as hours.
+    #[test]
+    fn an_absurd_window_length_never_overflows() {
+        let read = |key: &str| {
+            let v = serde_json::json!({"used_percent": 5, key: i64::MAX});
+            one_window(&v, None, Window::Weekly, "", None).unwrap()
+        };
+        let l = read("window_minutes");
+        assert_eq!((l.window, l.name.as_str()), (Window::Weekly, "Weekly"));
+        let l = read("limit_window_seconds");
+        assert_eq!(l.window, Window::Other);
+        assert_eq!(l.name, format!("{} h", i64::MAX / 3600));
     }
 
     #[test]

@@ -677,6 +677,8 @@ impl Reading for Report {}
 /// One try's result for the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ApiAnswer<R = Report> {
+    /// The poller's account number when its worker started ([`ApiPoller::account`]): another one is an old account's.
+    pub account: u64,
     /// When it came (Unix seconds).
     pub at_unix: i64,
     pub result: Result<R, Failure>,
@@ -702,6 +704,8 @@ pub struct ApiPoller<R: Reading = Report> {
     fetch: Fetch<R>,
     stamp: Stamp,
     pacer: Arc<Mutex<Pacer>>,
+    /// Counts the changes of the account in use, so an answer that was under way at one is told from the new account's.
+    account: u64,
     epoch: Instant,
     wake: Option<mpsc::Sender<()>>,
     running: bool,
@@ -739,6 +743,7 @@ impl<R: Reading> ApiPoller<R> {
             fetch,
             stamp,
             pacer: Arc::new(Mutex::new(Pacer::every(every))),
+            account: 0,
             epoch: Instant::now(),
             wake: None,
             running: false,
@@ -749,6 +754,11 @@ impl<R: Reading> ApiPoller<R> {
     /// Whether the window wants readings now.
     pub fn running(&self) -> bool {
         self.running
+    }
+
+    /// The number answers for the account in use carry (rule 1536).
+    pub fn account(&self) -> u64 {
+        self.account
     }
 
     fn now(&self) -> i64 {
@@ -785,10 +795,10 @@ impl<R: Reading> ApiPoller<R> {
         let fetch = Arc::clone(&self.fetch);
         let stamp = Arc::clone(&self.stamp);
         let post = Arc::clone(&self.post);
-        let epoch = self.epoch;
+        let (epoch, account) = (self.epoch, self.account);
         let spawned = std::thread::Builder::new()
             .name("flare-usage-api".into())
-            .spawn(move || work(&rx, &pacer, epoch, &fetch, &stamp, &post));
+            .spawn(move || work(&rx, &pacer, epoch, &fetch, &stamp, &post, account));
         if let Err(e) = spawned {
             log::warn!("the quick view's account source did not start: {e}");
             self.wake = None;
@@ -796,13 +806,12 @@ impl<R: Reading> ApiPoller<R> {
     }
 
     /// The account in use changed (rule 1536): the backoff and the floor of the old account are forgotten, and a
-    /// running worker tries the new one at once.
+    /// running worker tries the new one at once. A try still under way keeps the old pacer and answers under the old
+    /// number.
     pub fn fresh_account(&mut self) {
-        {
-            let mut p = lock(&self.pacer);
-            let every = p.every;
-            *p = Pacer::every(every);
-        }
+        self.account += 1;
+        let every = lock(&self.pacer).every;
+        self.pacer = Arc::new(Mutex::new(Pacer::every(every)));
         if self.running {
             self.set_running(false);
             self.set_running(true);
@@ -834,6 +843,7 @@ fn work<R: Reading>(
     fetch: &Fetch<R>,
     stamp: &Stamp,
     post: &PostAnswer<R>,
+    account: u64,
 ) {
     let secs = || epoch.elapsed().as_secs() as i64;
     loop {
@@ -861,6 +871,7 @@ fn work<R: Reading>(
             };
             let at = unix_now();
             post(ApiAnswer {
+                account,
                 at_unix: at,
                 result,
                 retry_unix: at + after,
@@ -1097,6 +1108,7 @@ mod tests {
             seen.push(format!(
                 "{:?}",
                 ApiAnswer {
+                    account: 0,
                     at_unix: NOW,
                     result: r,
                     retry_unix: NOW
@@ -1351,6 +1363,45 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert!(q.running());
+    }
+
+    /// Rule 1536: a try under way when the account in use changes answers under the old number, and how it ended never
+    /// holds the new account's tries back.
+    #[test]
+    fn a_try_under_way_at_a_switch_answers_for_the_old_account() {
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let go_rx = Mutex::new(go_rx);
+        let (tx, rx) = mpsc::channel::<ApiAnswer>();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = Arc::clone(&calls);
+        let mut p: ApiPoller = ApiPoller::with(
+            Arc::new(move |a: ApiAnswer| {
+                let _ = tx.send(a);
+            }),
+            Arc::new(move |_| {
+                if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                    // The old account's try, held until the new account has answered.
+                    let _ = go_rx.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                    return Err(Failure::Busy);
+                }
+                Ok(Report::default())
+            }),
+            Arc::new(|| None),
+            true,
+        );
+        p.set_running(true);
+        wait_for(&calls, 1);
+        p.fresh_account();
+        let new = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((new.account, new.result), (1, Ok(Report::default())));
+        assert_eq!(new.account, p.account());
+        go_tx.send(()).unwrap();
+        let old = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((old.account, old.result), (0, Err(Failure::Busy)));
+        assert!(
+            lock(&p.pacer).wait == Wait::Normal,
+            "the old account's backoff"
+        );
     }
 
     /// Provider tabs: Claude's plan from its login, never the token.

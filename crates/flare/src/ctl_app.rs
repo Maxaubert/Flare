@@ -1114,21 +1114,28 @@ impl AppDispatcher {
     /// second), or `rate_limited`.
     fn spend_decor(&self, tab: &str, source: &DecorSource) -> Result<(), CtlError> {
         let now = (self.clock)();
+        let rate = flare_ctl::decor::RATE_PER_TAB;
+        let limited = || {
+            CtlError::new(
+                code::RATE_LIMITED,
+                format!("at most {rate} badge or progress changes a second on one tab"),
+            )
+        };
         let mut map = self.decor_rate.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() >= DECOR_BUCKETS_MAX && !map.contains_key(&(tab.to_string(), source.clone())) {
-            map.clear();
+            // Only buckets that have refilled go, as in `spend_bucket`.
+            map.retain(|_, b| !b.idle(now));
+            if map.len() >= DECOR_BUCKETS_MAX {
+                return Err(limited());
+            }
         }
-        let rate = flare_ctl::decor::RATE_PER_TAB;
         let ok = map
             .entry((tab.to_string(), source.clone()))
             .or_insert_with(|| flare_ctl::session::Bucket::new(rate, rate, now))
             .take(now);
         drop(map);
         if !ok {
-            return Err(CtlError::new(
-                code::RATE_LIMITED,
-                format!("at most {rate} badge or progress changes a second on one tab"),
-            ));
+            return Err(limited());
         }
         // A plugin also has a second for all its tabs together, so naming many tabs is no way round the first.
         if let DecorSource::Plugin(id) = source {
@@ -2343,6 +2350,21 @@ impl AppDispatcher {
         })
     }
 
+    /// The folder a `path` param is resolved against: the folder of `tab`. An absolute path needs none, so the UI
+    /// thread is not asked for one.
+    fn base_for(&self, tab: &str, path: &str, deadline: Instant) -> Result<String, CtlError> {
+        if std::path::Path::new(path).is_absolute() {
+            return Ok(String::new());
+        }
+        let cwd = self.ask_by(
+            CtlOp::TabCwd {
+                tab: tab.to_string(),
+            },
+            deadline,
+        )?;
+        Ok(cwd["cwd"].as_str().unwrap_or_default().to_string())
+    }
+
     /// `view.image` and `view.file`: the path is resolved again here (rule 13), must be on the click
     /// allowlist as named and as the file system names it (rule 14) and be of the kind asked for, and
     /// only then does the UI thread get it.
@@ -2356,9 +2378,7 @@ impl AppDispatcher {
         let path = str_param(params, "path")?
             .filter(|p| !p.trim().is_empty())
             .ok_or_else(|| CtlError::new(code::BAD_PARAMS, "path is required"))?;
-        if path.len() > 4096 || path.contains('\0') {
-            return Err(CtlError::new(code::BAD_PARAMS, "that is not a usable path"));
-        }
+        usable_path(path)?;
         let title = title_param(params)?;
         let line = match params.get("line").filter(|l| !l.is_null()) {
             Some(l) if want == PanelKind::Text => Some(
@@ -2373,13 +2393,7 @@ impl AppDispatcher {
         };
         // One deadline for the whole call: the folder question, the disk read and the show.
         let deadline = Instant::now() + UI_WAIT;
-        // An absolute path needs no folder, so the UI thread is not asked for one.
-        let base = if std::path::Path::new(path).is_absolute() {
-            String::new()
-        } else {
-            let cwd = self.ask_by(CtlOp::TabCwd { tab: tab.clone() }, deadline)?;
-            cwd["cwd"].as_str().unwrap_or_default().to_string()
-        };
+        let base = self.base_for(&tab, path, deadline)?;
         // A path nobody may open (missing, a share, a program, outside the allowlist) answers the same
         // way, so a probe learns nothing about the disk.
         let (abs, real) = (self.resolve)(&base, path, &self.home)
@@ -2492,15 +2506,8 @@ impl AppDispatcher {
                 h.to_string()
             }
             (None, Some(p)) => {
-                if p.trim().is_empty() || p.len() > 4096 || p.contains('\0') {
-                    return Err(bad("that is not a usable path"));
-                }
-                let base = if std::path::Path::new(p).is_absolute() {
-                    String::new()
-                } else {
-                    let cwd = self.ask_by(CtlOp::TabCwd { tab: tab.clone() }, deadline)?;
-                    cwd["cwd"].as_str().unwrap_or_default().to_string()
-                };
+                usable_path(p)?;
+                let base = self.base_for(&tab, p, deadline)?;
                 // A page nobody may show (missing, a share, not html, a link that changes kind) answers
                 // the same way, so a probe learns nothing about the disk.
                 let (_, real) = (apps.resolve_html)(&base, p, &self.home).ok_or_else(|| {
@@ -2550,15 +2557,8 @@ impl AppDispatcher {
         let deadline = Instant::now() + BROWSER_WAIT;
         match (str_param(params, "path")?, str_param(params, "url")?) {
             (Some(p), None) => {
-                if p.trim().is_empty() || p.len() > 4096 || p.contains('\0') {
-                    return Err(bad("that is not a usable path"));
-                }
-                let base = if std::path::Path::new(p).is_absolute() {
-                    String::new()
-                } else {
-                    let cwd = self.ask_by(CtlOp::TabCwd { tab: tab.clone() }, deadline)?;
-                    cwd["cwd"].as_str().unwrap_or_default().to_string()
-                };
+                usable_path(p)?;
+                let base = self.base_for(&tab, p, deadline)?;
                 // A file nobody may open answers the same way as a missing one, so a probe learns nothing.
                 let (abs, real) = (self.resolve)(&base, p, &self.home).ok_or_else(|| {
                     CtlError::new(code::NOT_FOUND, "no such file that Flare may play")
@@ -2626,16 +2626,9 @@ impl AppDispatcher {
         let bad = |m: &str| CtlError::new(code::BAD_PARAMS, m.to_string());
         let title = title_param(params)?.unwrap_or_else(|| model::DEFAULT_TITLE.to_string());
         let p = str_param(params, "path")?.ok_or_else(|| bad("path is required"))?;
-        if p.trim().is_empty() || p.len() > 4096 || p.contains('\0') {
-            return Err(bad("that is not a usable path"));
-        }
+        usable_path(p)?;
         let deadline = Instant::now() + BROWSER_WAIT;
-        let base = if std::path::Path::new(p).is_absolute() {
-            String::new()
-        } else {
-            let cwd = self.ask_by(CtlOp::TabCwd { tab: tab.clone() }, deadline)?;
-            cwd["cwd"].as_str().unwrap_or_default().to_string()
-        };
+        let base = self.base_for(&tab, p, deadline)?;
         // A file nobody may open answers the same way as a missing one, so a probe learns nothing.
         let not_found = || CtlError::new(code::NOT_FOUND, "no such file that Flare may show");
         let (abs, real) = (apps.resolve_model)(&base, p, &self.home).ok_or_else(not_found)?;
@@ -2785,6 +2778,14 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>, CtlErr
             format!("{key} must be a string"),
         )),
     }
+}
+
+/// Refuses a `path` param no `view.*` call may resolve: blank, over 4096 bytes or with a NUL.
+fn usable_path(path: &str) -> Result<(), CtlError> {
+    if path.trim().is_empty() || path.len() > 4096 || path.contains('\0') {
+        return Err(CtlError::new(code::BAD_PARAMS, "that is not a usable path"));
+    }
+    Ok(())
 }
 
 /// A `url` param, vetted: http, https or about:blank, no login, no spaces (`normalize_url`).
@@ -4753,6 +4754,24 @@ mod tests {
         assert!(
             d.spend_bucket("tabs.answer:real".into(), 2.0, 1.0, one)
                 .is_err(),
+            "the real tab's bucket was not reset"
+        );
+    }
+
+    /// Audit 475-54: the same holds for the badge and progress buckets, one for each tab and source.
+    #[test]
+    fn a_full_decor_map_never_resets_a_live_bucket() {
+        let (d, _, _) = decor_rig();
+        let agent = DecorSource::Agent;
+        // The clock stands still, so the bucket stays empty once it is spent.
+        while d.spend_decor("real", &agent).is_ok() {}
+        for i in 0..DECOR_BUCKETS_MAX {
+            let _ = d.spend_decor(&format!("fake{i}"), &agent);
+        }
+        let e = d.spend_decor("another", &agent).unwrap_err();
+        assert_eq!(e.code, code::RATE_LIMITED);
+        assert!(
+            d.spend_decor("real", &agent).is_err(),
             "the real tab's bucket was not reset"
         );
     }

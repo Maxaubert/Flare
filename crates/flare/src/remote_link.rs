@@ -393,12 +393,14 @@ fn start_link(argv: &[String]) -> Result<(ClientLink<StdioWire>, RemoteHelloInfo
         .map(crate::ssh_problem::StderrTail::read);
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
+        let _ = child.wait(); // sync-ok: the link's worker, after a kill: the child is gone at once
         return Err(LinkError::Down("the link has no stdio".into()));
     };
     let wire = match StdioWire::from_child(stdin, stdout) {
         Ok(w) => w,
         Err(e) => {
             let _ = child.kill();
+            let _ = child.wait(); // sync-ok: the link's worker, after a kill: the child is gone at once
             return Err(LinkError::Down(format!("a wire over the link: {e}")));
         }
     };

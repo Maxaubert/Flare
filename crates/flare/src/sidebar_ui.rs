@@ -177,18 +177,6 @@ impl SidebarCtl {
     }
 }
 
-/// The cursor (physical, screen) in the window's css coordinates, for the edge watch.
-pub fn cursor_to_window_css(
-    cursor_phys: (i32, i32),
-    origin_phys: (i32, i32),
-    scale: f64,
-) -> (f64, f64) {
-    (
-        f64::from(cursor_phys.0 - origin_phys.0) / scale,
-        f64::from(cursor_phys.1 - origin_phys.1) / scale,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,12 +338,5 @@ mod tests {
             let d = c.view(s, 0).width_css * s;
             assert!((d - d.round()).abs() < 1e-9, "scale {s}: {d}");
         }
-    }
-
-    #[test]
-    fn the_cursor_is_converted_to_window_css() {
-        let (x, y) = cursor_to_window_css((1130, 700), (100, 100), 2.25);
-        assert!((x - 457.77).abs() < 0.01, "{x}");
-        assert!((y - 266.66).abs() < 0.01, "{y}");
     }
 }

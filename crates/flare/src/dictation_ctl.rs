@@ -22,7 +22,6 @@
 //! **[seam]** `DictationKeys::feed_key` takes the front tab as a closure (`appctl.rs` holds the borrow of
 //! itself while it dispatches a key, so dictation cannot ask it), and the plan's `names` stay in
 //! `flare_win::names`.
-#![allow(dead_code)] // the widget (Task 26) and the page (Tasks 24, 25) read what is not read yet
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -112,7 +111,6 @@ pub struct DictView {
 thread_local! {
     static DICT: RefCell<Option<Dict>> = const { RefCell::new(None) };
     static VIEW: RefCell<DictView> = RefCell::new(DictView::default());
-    static VIEW_EPOCH: Cell<u64> = const { Cell::new(0) };
     static ARMED: Cell<bool> = const { Cell::new(false) };
     static SUBS: RefCell<Vec<flare_settings::kv::Subscription>> = const { RefCell::new(Vec::new()) };
 }
@@ -185,11 +183,6 @@ fn push_chip(app: &AppWindow, v: &DictView) {
     }
 }
 
-/// Counts every change of the view, so a drawing loop redraws only when it moved.
-pub fn view_epoch() -> u64 {
-    VIEW_EPOCH.with(Cell::get)
-}
-
 /// Whether dictation is switched on and this window reads the key (the cheap answer the key path asks).
 pub fn armed() -> bool {
     ARMED.with(Cell::get)
@@ -241,8 +234,6 @@ pub enum DictMsg {
     Paste { session: String, text: String },
     /// A row clicked in the widget (Task 26).
     Pick(String),
-    /// The widget dismissed (Task 26).
-    Dismiss,
     /// A click in another app while the picker is open (macOS, rule 1139).
     Away,
     /// Words kept on the clipboard: whether the copy took. A failure puts `fallback` back on the widget while
@@ -865,22 +856,14 @@ impl Dict {
 
     // ---- state the page and the probes read ----
 
-    pub fn prefs(&self) -> &DictPrefs {
-        &self.prefs
-    }
-
     /// Whether any machinery exists (false while dictation is off).
+    #[cfg_attr(not(test), allow(dead_code))] // only the tests read it
     pub fn has_parts(&self) -> bool {
         self.parts.is_some()
     }
 
     pub fn role(&self) -> Role {
         self.ctl.role()
-    }
-
-    /// The widget's face now (Task 26 draws it).
-    pub fn widget_face(&self) -> Option<&OverlayState> {
-        self.widget.as_ref()
     }
 
     // ---- preferences ----
@@ -1297,7 +1280,6 @@ impl Dict {
             }
             DictMsg::Paste { session, text } => self.paste(&session, &text),
             DictMsg::Pick(id) => self.svc_on(SvcEvent::Pick(id)),
-            DictMsg::Dismiss => self.svc_on(SvcEvent::Dismiss),
             DictMsg::Away => self.svc_on(SvcEvent::Away),
             DictMsg::Copied {
                 ok,
@@ -1542,7 +1524,7 @@ impl Dict {
         let level = if self.view.listening { self.level } else { 0.0 };
         self.blob.frame(level, now);
         self.view.blob = self.look(self.view.face, self.view.starting, now);
-        self.publish_frame();
+        self.publish_view();
     }
 
     fn set_level(&mut self, l: f32) {
@@ -1578,14 +1560,6 @@ impl Dict {
     }
 
     fn publish_view(&self) {
-        let v = self.view.clone();
-        VIEW.with(|c| *c.borrow_mut() = v);
-        VIEW_EPOCH.with(|e| e.set(e.get() + 1));
-        self.host.view_changed();
-    }
-
-    /// A frame of the chip only: the view's blob moves, the epoch (which the marks read) does not.
-    fn publish_frame(&self) {
         let v = self.view.clone();
         VIEW.with(|c| *c.borrow_mut() = v);
         self.host.view_changed();
@@ -2316,6 +2290,7 @@ pub fn widget_pick(id: String) {
 
 /// A click in another app while the picker is open (macOS, rule 1139): the same as Esc, on the next turn of the
 /// event loop.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS picker watches other apps
 pub fn widget_away() {
     make_post()(DictMsg::Away);
 }

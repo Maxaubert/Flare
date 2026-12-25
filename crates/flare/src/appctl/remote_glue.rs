@@ -201,6 +201,17 @@ impl HostConvoView {
         false
     }
 
+    /// [`HostConvoView::take`] for a read whose tab may have closed while the worker read (`open`: it is still there): a
+    /// closed tab's words are dropped, and the feed the late read made again goes too.
+    pub(crate) fn take_if_open(&mut self, r: &HostConvoRead, open: bool) -> bool {
+        if !open {
+            self.reading = false;
+            self.forget(&r.tab);
+            return false;
+        }
+        self.take(r)
+    }
+
     /// The tab closed: its viewer, its words and its feed go.
     pub(crate) fn forget(&mut self, tab: &str) {
         self.viewers.remove(tab);
@@ -881,6 +892,8 @@ impl AppCtl {
         if self.hconvo.reading || self.hconvo.due.is_some_and(|d| now < d) {
             return;
         }
+        // Set before the returns below, so a turn that reads nothing does not come due again at once.
+        self.hconvo.due = Some(now + HOST_CONVO_EVERY_MS);
         let Some(dir) = self.convo.claude_dir() else {
             return;
         };
@@ -892,7 +905,6 @@ impl AppCtl {
         else {
             return;
         };
-        self.hconvo.due = Some(now + HOST_CONVO_EVERY_MS);
         self.hconvo.reading = true;
         let since = self.hconvo.since(&tab, &session);
         let feeds = Arc::clone(&self.hconvo.feeds);
@@ -917,7 +929,8 @@ impl AppCtl {
 
     /// A worker's read for the host's own fitted view (rule 1211): taken, and the window shows it while it stands.
     pub(crate) fn on_host_convo(&mut self, read: HostConvoRead) {
-        if self.hconvo.take(&read) {
+        let open = self.is_shell_tab(&read.tab);
+        if self.hconvo.take_if_open(&read, open) {
             self.push_remote_convo();
         }
         self.kick();
@@ -1035,6 +1048,25 @@ mod tests {
         v.forget("t1");
         assert_eq!(v.viewer("t1"), "");
         assert_eq!(v.shown_for("t1", "s2"), None);
+    }
+
+    /// Rule 1211: a read that comes back after its tab closed is dropped, and the next read can start.
+    #[test]
+    fn a_read_for_a_closed_tab_is_dropped() {
+        let mut v = HostConvoView {
+            reading: true,
+            ..HostConvoView::default()
+        };
+        let late = read(
+            "gone",
+            "s",
+            json!({"entries": [said(1, "late")], "reset": false}),
+        );
+        assert!(!v.take_if_open(&late, false));
+        assert!(v.read.is_none(), "nothing of the closed tab is held");
+        assert!(!v.reading, "the next read can start");
+        assert!(v.take_if_open(&late, true), "an open tab's read is taken");
+        assert_eq!(texts(&v, "gone", "s"), ["late"]);
     }
 
     /// The viewer's machine as its resize named it; a bridge that named none leaves the line without a machine.

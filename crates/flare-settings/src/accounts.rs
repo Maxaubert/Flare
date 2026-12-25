@@ -25,6 +25,13 @@ pub const EMAIL_MAX: usize = 254;
 /// The longest plan name kept (as the quick view's plans).
 pub const PLAN_MAX: usize = 40;
 
+/// This computer as the settings name it: "this Mac" on macOS, "this PC" elsewhere.
+pub const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
+    "this Mac"
+} else {
+    "this PC"
+};
+
 /// Whether `ai` can have more than its default account. agy keeps one login on this PC (its token is one Credential
 /// Manager entry that no folder variable moves), so it cannot, for now.
 pub fn multi(ai: &str) -> bool {

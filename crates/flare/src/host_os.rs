@@ -227,11 +227,16 @@ pub fn read_cache(path: &Path) -> HashMap<HostKey, (MachineOs, u64)> {
 }
 
 /// BLOCKING (a file read and write): the cache with what was just found added, at `now`; what was not found again
-/// keeps its entry. Written whole at once.
+/// keeps its entry. Written whole at once, one caller at a time: the page's workers may call it together, and each
+/// reads, adds and writes the whole file.
 pub fn remember(path: &Path, found: &[(HostKey, MachineOs)], now: u64) -> Result<(), String> {
     if found.is_empty() {
         return Ok(());
     }
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut map = read_cache(path);
     for (key, os) in found {
         map.insert(key.clone(), (*os, now));
@@ -393,5 +398,22 @@ mod tests {
             got.get(&("c".to_string(), "c".to_string())),
             Some(&(MachineOs::Mac, 0))
         );
+    }
+
+    /// Workers that remember at the same time lose nothing of each other.
+    #[test]
+    fn finds_kept_at_the_same_time_all_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = cache_file(dir.path());
+        std::thread::scope(|s| {
+            for i in 0..16u64 {
+                let path = &path;
+                s.spawn(move || {
+                    let key: HostKey = (format!("host-{i}"), format!("host-{i}"));
+                    remember(path, &[(key, MachineOs::Linux)], i).unwrap();
+                });
+            }
+        });
+        assert_eq!(read_cache(&path).len(), 16);
     }
 }

@@ -639,9 +639,10 @@ impl AppCtl {
         }
     }
 
-    /// One try's answer from Codex's source; one that comes after it stopped is dropped.
+    /// One try's answer from Codex's source; one that comes after it stopped, or that was asked before the account in
+    /// use changed (rule 1536), is dropped.
     pub(super) fn quick_codex(&mut self, a: ApiAnswer<CodexReading>) {
-        if !self.quick.codex.running() {
+        if !self.quick.codex.running() || a.account != self.quick.codex.account() {
             return;
         }
         self.quick.codex_note = match a.result {
@@ -963,10 +964,10 @@ impl AppCtl {
         self.quick_redraw();
     }
 
-    /// One try's answer from the account source; one that comes after it stopped is dropped. A reading goes into the
-    /// limits like a status line's (rule 1411).
+    /// One try's answer from the account source; one that comes after it stopped, or that was asked before the account
+    /// in use changed (rule 1536), is dropped. A reading goes into the limits like a status line's (rule 1411).
     pub(super) fn quick_api(&mut self, a: ApiAnswer<ClaudeReading>) {
-        if !self.quick.api.running() {
+        if !self.quick.api.running() || a.account != self.quick.api.account() {
             return;
         }
         self.quick.api_last = Some(match a.result {
