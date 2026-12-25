@@ -58,7 +58,7 @@ use flare_tabs::restore::{
     with_launch_folders,
 };
 use flare_tabs::reveal::Point;
-use flare_tabs::tab_drag::Release;
+use flare_tabs::tab_drag::{DRAG_SLOP, Release};
 use flare_tabs::tabs::{Pending, TabKind};
 use flare_tabs::tabs_store::TabsStore;
 use flare_tabs::tip_place::{BoxF, TipKind, TipSide};
@@ -544,6 +544,8 @@ pub struct AppCtl {
     side_drag: SideDrag,
     /// The tab a press landed on (a click that never travels picks it).
     pressed: Option<String>,
+    /// Where a press started that may not carry, as the find box filters the list: a click there still picks.
+    refused_at: Option<f64>,
     close_flow: CloseFlow,
     ask: Option<Ask>,
     pending: PendingFolders,
@@ -1247,6 +1249,7 @@ impl AppCtl {
             tip_round: slint::Timer::default(),
             side_drag: SideDrag::new(),
             pressed: None,
+            refused_at: None,
             close_flow: CloseFlow::new(),
             ask: None,
             pending: PendingFolders::new(),
@@ -3493,10 +3496,19 @@ impl AppCtl {
             self.view.rows.len(),
             refuse,
         );
-        self.pressed = took.then(|| id.to_string());
+        self.refused_at = refuse.then_some(y);
+        self.pressed = (took || refuse).then(|| id.to_string());
     }
 
     fn side_moved(&mut self, y: f64) {
+        // A refused press that travels is a drag that may not happen, so its release picks nothing.
+        if self
+            .refused_at
+            .is_some_and(|start| (y - start).abs() >= DRAG_SLOP)
+        {
+            self.refused_at = None;
+            self.pressed = None;
+        }
         self.side_drag.moved(y);
         self.refresh();
     }
@@ -3504,6 +3516,7 @@ impl AppCtl {
     fn side_released(&mut self) {
         let release = self.side_drag.release();
         let pressed = self.pressed.take();
+        let refused = self.refused_at.take().is_some();
         match release {
             Release::Pick => {
                 if let Some(id) = pressed {
@@ -3512,7 +3525,17 @@ impl AppCtl {
                 }
             }
             Release::Drop { id, slot } => self.model.reorder(&id, slot),
-            Release::Nothing => {}
+            // A click on a tab the find box found: it comes to the front and the box empties, as with Enter.
+            Release::Nothing => {
+                if let Some(id) = pressed.filter(|_| refused) {
+                    self.model.pick(&id);
+                    self.tab_picked();
+                    self.query.clear();
+                    if let Some(app) = self.app() {
+                        app.set_sidebar_find("".into());
+                    }
+                }
+            }
         }
         self.refresh();
         self.focus_terminal();

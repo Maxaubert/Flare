@@ -1072,6 +1072,8 @@ fn a_row_dragged_over_the_next_swaps_and_a_filtered_list_refuses() {
     f.key(KeyEvent::new("K", "KeyK").ctrl().shift());
     f.type_text("a");
     let before = f.cwds();
+    let front = f.front_cwd();
+    assert_ne!(front, before[1], "the dragged row is not in front");
     let (x, y) = f.tab_center(1);
     f.h.move_to(x, y);
     f.h.press(x, y, PointerEventButton::Left);
@@ -1083,6 +1085,29 @@ fn a_row_dragged_over_the_next_swaps_and_a_filtered_list_refuses() {
     f.h.release(x, y + 60.0, PointerEventButton::Left);
     f.h.advance(0);
     assert_eq!(f.cwds(), before);
+    assert_eq!(f.front_cwd(), front, "a refused drag picks nothing");
+    assert_eq!(f.h.comp.get_sidebar_find().as_str(), "a");
+}
+
+/// With a query typed, a click on any row that is left fronts that tab and empties the box, as Enter does for the first.
+#[test]
+fn a_click_on_a_found_row_fronts_it_and_clears_the_find_box() {
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\web1", "C:\\w\\web2", "C:\\w\\docs"]));
+    f.restore();
+    assert_eq!(f.front_cwd(), "C:\\w\\web1");
+    f.key(KeyEvent::new("K", "KeyK").ctrl().shift());
+    f.type_text("web");
+    let kept = |f: &Fx| f.all_rows().iter().filter(|r| r.kept).count();
+    assert_eq!(kept(&f), 2);
+    let (x, y) = f.tab_center(1);
+    f.h.click(x, y);
+    f.h.advance(0);
+    assert_eq!(f.front_cwd(), "C:\\w\\web2");
+    assert!(
+        f.h.comp.get_sidebar_find().is_empty(),
+        "the pick clears the find box"
+    );
+    assert_eq!(kept(&f), 3, "every row is back");
 }
 
 #[test]
