@@ -682,3 +682,19 @@ fn the_files_panel_comes_back_after_a_restart() {
         Some((PanelKind::Files, "files"))
     ));
 }
+#[test]
+fn a_picked_script_on_a_network_drive_is_refused_in_words() {
+    let c = case(&[]);
+    // The real name of a file on a mapped drive.
+    c.f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::Files(FilesMsgBox(FilesMsg::OpenSource {
+            tab: c.id.clone(),
+            abs: r"\\server\share\a.py".into(),
+        })));
+    c.f.pump_until("the words", |f| {
+        f.h.comp.get_panel_open() && f.h.comp.get_panel_title().as_str() == "Cannot show this file"
+    });
+    assert!(c.f.openers.records().is_empty());
+}
+

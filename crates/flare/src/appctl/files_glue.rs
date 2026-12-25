@@ -14,6 +14,7 @@ use flare_term::path_open::{OpenMode, open_term_path};
 use flare_win::clipboard_port::COPY_MAX;
 use slint::ComponentHandle;
 
+use super::launcher_glue::LauncherMsg;
 use super::{AppCtl, TermMsgBox, UiMsg};
 use crate::AppWindow;
 use crate::clip_flow::copy_async;
@@ -124,9 +125,15 @@ impl AppCtl {
                 self.push_files();
             }
             FilesMsg::OpenSource { tab, abs } => {
-                if self.is_shell_tab(&tab) && self.panels.show_source(&tab, &abs) {
+                if !self.is_shell_tab(&tab) {
+                    return;
+                }
+                if self.panels.show_source(&tab, &abs) {
                     self.refresh();
                     self.panel_changed(&tab);
+                } else {
+                    // A script on a mapped network drive: its real name is the server's.
+                    self.launcher_msg(LauncherMsg::Refused { tab });
                 }
             }
             m => {
