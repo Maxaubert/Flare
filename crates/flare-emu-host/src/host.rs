@@ -1063,7 +1063,12 @@ async fn attach(host: &Arc<Host>, target: &Target) -> Result<(), Failed> {
         fell_back: Mutex::new(String::new()),
     });
     open_input(host, &d);
-    lock(&host.devices).insert(target.clone(), Arc::clone(&d));
+    // A second attach that ran beside this one put its device here first: end that one, or its input stream and its
+    // helper would stay for ever.
+    let old = lock(&host.devices).insert(target.clone(), Arc::clone(&d));
+    if let Some(old) = old {
+        detach_device(&old);
+    }
     keep_alive(host, target, client);
     host.log.line(&format!(
         "{target}: attached (pid {}, emulator {}, {}x{} px at {dpi} dpi{})",
