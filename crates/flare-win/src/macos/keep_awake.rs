@@ -1,7 +1,7 @@
 //! macOS keep-awake (remote sessions PR 4, rule 296): one IOKit power assertion of the kind
-//! `PreventUserIdleSystemSleep` while an agent works that holds the Mac awake. The system ends the assertion with the process too, so a
-//! crash never leaves the Mac awake. Only idle system sleep is held off: the display still sleeps and the screen still
-//! locks.
+//! `PreventUserIdleSystemSleep` while an agent works that holds the Mac awake. The system ends the assertion with the
+//! process too, so a crash never leaves the Mac awake. Only idle system sleep is held off: the display still sleeps and
+//! the screen still locks.
 
 use std::ffi::c_void;
 
