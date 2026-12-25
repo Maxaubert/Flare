@@ -291,6 +291,25 @@ export component TapeChip inherits Rectangle {
     }
 }
 
+// A button's touch area that tells when the pointer came over it without pressing. A click into a window that is behind
+// brings the pointer and the press in one go, and Slint runs `changed` between the two: so it waits a moment for the
+// press before it tells.
+component ToldTouch inherits TouchArea {
+    callback came-over();
+    changed has-hover => { wait.running = self.has-hover; }
+    changed pressed => { wait.running = false; }
+    wait := Timer {
+        interval: 10ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.has-hover && !root.pressed) {
+                root.came-over();
+            }
+        }
+    }
+}
+
 // A toast in the StagedToast look (update.slint): side-flat, a hairline divider, 11.5 px text, padding 10 x 6.
 // `closable` adds one icon-only close button (an x, 16 px), named by `close-label`: "Cancel and copy" for "Wait, then
 // send". `action` adds one labelled button before it ("Try again" for a recording that could not be transcribed). It
@@ -382,9 +401,9 @@ export component DictToast inherits Rectangle {
             color: root.ink;
             accessible-role: none;
         }
-        action-touch := TouchArea {
+        action-touch := ToldTouch {
             clicked => { root.action-clicked(); }
-            changed has-hover => { if (self.has-hover && !self.pressed) { root.hovered(); } }
+            came-over => { root.hovered(); }
         }
     }
 
@@ -406,9 +425,9 @@ export component DictToast inherits Rectangle {
             ink: close-touch.has-hover ? root.ink : root.dim;
             commands: "M5 5L19 19 M19 5L5 19";
         }
-        close-touch := TouchArea {
+        close-touch := ToldTouch {
             clicked => { root.close(); }
-            changed has-hover => { if (self.has-hover && !self.pressed) { root.hovered(); } }
+            came-over => { root.hovered(); }
         }
     }
 
