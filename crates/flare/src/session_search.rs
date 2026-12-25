@@ -5,9 +5,10 @@
 //! word, a folder or a title of it, or hands it on, and the types that hold it have no `Debug`. The file system is read
 //! on the search's own threads, never on the UI thread (rule 34).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use flare_convo::search::{self, Event, Match, Part, Query, RESULTS_MAX, Store};
@@ -308,11 +309,24 @@ fn rested(stop: &AtomicBool) -> bool {
 fn look(ask: &Ask, places: &Places, post: &(dyn Fn(SearchMsg) + Send + Sync)) {
     let seq = ask.seq;
     let stores = stores_of(places.claude_dir.as_deref(), places.profile.as_deref());
+    // Many sessions share a folder, and one on a drive that is gone answers slowly: its answer is kept for this search.
+    let asked: Mutex<HashMap<String, bool>> = Mutex::new(HashMap::new());
+    let is_dir = |folder: &str| {
+        let answers = || asked.lock().unwrap_or_else(PoisonError::into_inner);
+        // The lock is let go before the folder is looked at: the other threads go on meanwhile.
+        let kept = answers().get(folder).copied();
+        if let Some(there) = kept {
+            return there;
+        }
+        let there = (places.is_dir)(folder);
+        answers().insert(folder.to_string(), there);
+        there
+    };
     search::run(&stores, &ask.query, &ask.stop, &|event| {
         post(match event {
             Event::Hit(m) => {
                 let mut hit = Hit::new(*m, &stores);
-                hit.why = why_not(&hit, &places.accounts, &*places.is_dir);
+                hit.why = why_not(&hit, &places.accounts, &is_dir);
                 SearchMsg::Hit {
                     seq,
                     hit: Box::new(hit),
@@ -567,6 +581,7 @@ impl Sheet {
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
     use flare_agent::resume::encode_cwd;
@@ -635,12 +650,21 @@ mod tests {
     }
 
     fn begin(ask: Ask, claude: &Path, profile: &Path) -> Receiver<SearchMsg> {
+        begin_with(ask, claude, profile, Arc::new(|_: &str| true))
+    }
+
+    fn begin_with(
+        ask: Ask,
+        claude: &Path,
+        profile: &Path,
+        is_dir: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    ) -> Receiver<SearchMsg> {
         let (tx, rx) = channel();
         let places = Places {
             claude_dir: Some(claude.to_path_buf()),
             profile: Some(profile.to_path_buf()),
             accounts: listed(true),
-            is_dir: Arc::new(|_: &str| true),
+            is_dir,
         };
         start(
             ask,
@@ -712,6 +736,29 @@ mod tests {
             assert_eq!(row.why, None);
         }
         assert_eq!(sheet.note(), "");
+    }
+
+    #[test]
+    fn a_folder_many_sessions_share_is_not_looked_at_for_each() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        for n in 0..10 {
+            transcript(&tmp.path().join("projects"), n, CWD, "a needle");
+        }
+        let looks = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&looks);
+        let is_dir = Arc::new(move |_: &str| {
+            count.fetch_add(1, Ordering::SeqCst);
+            false
+        });
+        let mut sheet = Sheet::default();
+        let ask = sheet.edit("needle").expect("enough typed");
+        let rx = begin_with(ask, tmp.path(), &tmp.path().join("profile"), is_dir);
+        take_all(&mut sheet, &rx);
+        assert_eq!(sheet.rows().len(), 10);
+        assert!(sheet.rows().iter().all(|r| r.why == Some(Why::FolderGone)));
+        // Each thread can ask once before the first answer is kept.
+        let looks = looks.load(Ordering::SeqCst);
+        assert!((1..=search::THREADS_MAX).contains(&looks), "{looks}");
     }
 
     #[test]
