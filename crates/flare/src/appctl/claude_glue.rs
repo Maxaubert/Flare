@@ -6,7 +6,7 @@
 use flare_agent::kinds::DetectedAgent;
 use flare_tabs::keymap::ChordId;
 use flare_tabs::tabs::TabKind;
-use flare_term::handle::SessionKey;
+use flare_term::handle::{FixedLine, SessionKey};
 
 use super::{AppCtl, BAR_H};
 use crate::claude_sessions::{
@@ -42,16 +42,43 @@ impl AppCtl {
         if self.hub.is_remote(id) {
             return false;
         }
-        if self.hub.question_up(id) || self.flare_types_in(id) {
-            return true;
+        self.flare_types_in(id) || self.claude_screen_asks(id)
+    }
+
+    /// The part of [`AppCtl::claude_asks_on_screen`] that is on the screen or in the mark, whatever Flare types there.
+    fn claude_screen_asks(&self, id: &str) -> bool {
+        self.hub.question_up(id)
+            || self.handle_of(id).is_some_and(|h| {
+                flare_agent::remote_control::screen_up(&h.screen_rows())
+                    || flare_agent::question::account_mismatch_dialog(
+                        &h.screen_tail(ACCOUNT_DIALOG_ROWS),
+                    )
+                    || flare_agent::question::looks_like_question(&h.question_rows())
+            })
+    }
+
+    /// [`AppCtl::claude_facts`] with what only a line of Flare's own needs: the whole screen asks nothing, and no
+    /// account move has the tab. Read only for such a line, since it reads the screen again.
+    fn line_facts(&self, id: &str) -> TabFacts {
+        let mut f = self.claude_facts(id);
+        if f.claude_here() {
+            f.held = self.account_moves.has(id);
+            f.asks_nothing = !self.claude_screen_asks(id);
         }
-        self.handle_of(id).is_some_and(|h| {
-            flare_agent::remote_control::screen_up(&h.screen_rows())
-                || flare_agent::question::account_mismatch_dialog(
-                    &h.screen_tail(ACCOUNT_DIALOG_ROWS),
-                )
-                || flare_agent::question::looks_like_question(&h.question_rows())
-        })
+        f
+    }
+
+    /// Flare types `line` into the idle Claude of this tab by itself (rule 2's exception for the automatic messages):
+    /// true when the job started. Nothing is typed yet then; `Runner::take_lines_done` says what became of it.
+    #[cfg_attr(not(test), allow(dead_code))] // the automatic messages of the same branch call it
+    pub(super) fn claude_say(&mut self, tab: &str, line: FixedLine) -> bool {
+        let f = self.line_facts(tab);
+        let now = self.now();
+        let acts = self.claude_run.say(&f, line, now);
+        let started = !acts.is_empty();
+        self.claude_acts(acts);
+        self.kick();
+        started
     }
 
     /// What the rows know of one tab, read now.
@@ -120,6 +147,7 @@ impl AppCtl {
             let kind = read.filter(|_| !busy)?;
             box_text(kind, &h.with_emu_quiet(|e| e.prompt_screen()))
         });
+        let (looks, look_claude) = self.hub.looks(id);
         TabFacts {
             id: id.to_string(),
             local: true,
@@ -138,6 +166,13 @@ impl AppCtl {
             at_prompt: self.hub.at_prompt(id),
             shell: h.shell_id(),
             session: self.hub.last_claude_session(id).map(str::to_string),
+            session_now: self.hub.claude_session(id).map(str::to_string),
+            typed: self.hub.typed_count(id),
+            typed_ago: self.hub.typed_ago(id),
+            prompt_hooks: self.hub.prompt_hooks(id),
+            looks,
+            look_claude,
+            asks_nothing: false,
             prompts: self.hub.prompts_seen(id),
             context: claude.then(|| self.usage.context_of(id)).flatten(),
             remote_compact: false,
@@ -441,8 +476,11 @@ impl AppCtl {
         let mut run = std::mem::take(&mut self.claude_run);
         // A hidden session's Compact (rule 1581) is stepped with its own facts; every other job with a strip tab's.
         let compacting = run.compact_tabs();
+        let lines = run.line_tabs();
         let acts = run.step(now, &|id| {
-            Some(if compacting.iter().any(|c| c == id) {
+            Some(if lines.iter().any(|l| l == id) {
+                self.line_facts(id)
+            } else if compacting.iter().any(|c| c == id) {
                 self.claude_facts_of(id)
             } else {
                 self.claude_facts(id)
@@ -487,6 +525,7 @@ impl AppCtl {
                 Outcome::Gone => "gone",
                 Outcome::Sent => "sent",
                 Outcome::Dropped => "dropped",
+                Outcome::NotTyped => "not-typed",
             };
             crate::diag_ctl::crumb(
                 name,
@@ -510,6 +549,7 @@ impl AppCtl {
                             Press::AccountExit => SessionKey::AccountExit,
                             Press::Enter => SessionKey::Enter,
                             Press::Interrupt => SessionKey::Interrupt,
+                            Press::Line(l) => SessionKey::Line(l),
                         });
                     }
                 }
@@ -523,6 +563,7 @@ impl AppCtl {
                     }
                 }
                 Act::LookSoon => self.hub.look_soon(),
+                Act::Look { tab } => self.hub.ask_look(&tab),
             }
         }
     }
