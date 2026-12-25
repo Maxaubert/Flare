@@ -111,9 +111,14 @@ pub const MAC_BLOCK_ALL_LINE: &str = "The Mac firewall blocks all incoming conne
 /// The one line when the person pressed Cancel at macOS' administrator prompt while turning off (rule 1255).
 pub const MAC_OFF_DECLINED_LINE: &str = "macOS did not allow the change, so Remote Login stays on.";
 
+/// What [`mac_on_command`] prints once macOS says Remote Login is on: the server is Flare's then, however long port 22
+/// takes to answer.
+pub const MAC_ON_MARK: &str = "flare-remote-login-on";
+
 /// The command osascript runs as root to turn Remote Login on (rule 1254): Flare's keys-only file first, so the server
 /// never takes a password, then systemsetup. When Remote Login is still off after it (macOS refused), the file goes
-/// again, so a Remote Login the person turns on by hand keeps macOS' own setting. Every value is a fixed word of Flare's.
+/// again, so a Remote Login the person turns on by hand keeps macOS' own setting; when it is on, the command prints
+/// [`MAC_ON_MARK`]. Every value is a fixed word of Flare's.
 pub fn mac_on_command() -> String {
     let lines = std::iter::once(SSHD_MARK)
         .chain(MAC_KEYS_ONLY)
@@ -123,7 +128,7 @@ pub fn mac_on_command() -> String {
     format!(
         "/bin/mkdir -p /etc/ssh/sshd_config.d && /usr/bin/printf '%s\\n' {lines} > {MAC_KEYS_FILE} \
          && /usr/sbin/systemsetup -setremotelogin on; /usr/sbin/systemsetup -getremotelogin \
-         | /usr/bin/grep -q 'Remote Login: On' || /bin/rm -f {MAC_KEYS_FILE}"
+         | /usr/bin/grep -q 'Remote Login: On' && /bin/echo {MAC_ON_MARK} || /bin/rm -f {MAC_KEYS_FILE}"
     )
 }
 
@@ -950,15 +955,18 @@ pub fn turn_on(os: &dyn SharingOs, flare_exe: &Path) -> OnResult {
                     None => note = Some(MAC_APP_FIREWALL_LINE.to_string()),
                 }
             }
-            match os.run_as_admin(&command) {
+            let said = match os.run_as_admin(&command) {
                 Err(out) if mac_declined(&out) => return OnResult::Declined,
-                Err(out) | Ok(out) if !out.trim().is_empty() => {
-                    log::info!("computer sharing: systemsetup said: {}", out.trim());
-                }
-                _ => {}
+                Err(out) | Ok(out) => out,
+            };
+            if !said.trim().is_empty() {
+                log::info!("computer sharing: systemsetup said: {}", said.trim());
             }
-            // systemsetup may say nothing and do nothing (no Full Disk Access): the port says whether it worked.
-            for _ in 0..6 {
+            // systemsetup may say nothing and do nothing (no Full Disk Access): the port says whether it worked. Once
+            // macOS says Remote Login is on, a slow start is waited for longer: the server and its keys-only file are
+            // Flare's, so turning sharing off can take them away again.
+            let looks = if said.contains(MAC_ON_MARK) { 60 } else { 6 };
+            for _ in 0..looks {
                 if os.port_open(SSH_PORT) {
                     return OnResult::On {
                         by_flare: true,

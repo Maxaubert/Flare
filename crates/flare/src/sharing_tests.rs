@@ -615,7 +615,8 @@ fn the_mac_runs_systemsetup_through_the_administrator_prompt() {
         "/bin/mkdir -p /etc/ssh/sshd_config.d && /usr/bin/printf '%s\\n' '# Flare Computer sharing: keys only' \
          'PasswordAuthentication no' 'KbdInteractiveAuthentication no' > /etc/ssh/sshd_config.d/000-flare.conf \
          && /usr/sbin/systemsetup -setremotelogin on; /usr/sbin/systemsetup -getremotelogin \
-         | /usr/bin/grep -q 'Remote Login: On' || /bin/rm -f /etc/ssh/sshd_config.d/000-flare.conf"
+         | /usr/bin/grep -q 'Remote Login: On' && /bin/echo flare-remote-login-on \
+         || /bin/rm -f /etc/ssh/sshd_config.d/000-flare.conf"
     );
     let file = on.find(&format!("> {MAC_KEYS_FILE}")).unwrap();
     assert!(
@@ -945,6 +946,27 @@ fn a_mac_asks_for_the_password_and_cancel_puts_the_switch_back() {
     r.sharing.switch(true);
     r.settle(|s| s.phase() == Phase::Off);
     assert_eq!(r.sharing.ask(), None);
+}
+
+/// Rule 1254: when macOS says Remote Login is on, a server that is slow to answer on port 22 is waited for and is
+/// Flare's, so turning sharing off offers to stop it; with no such word the wait stays short.
+#[test]
+fn a_remote_login_that_starts_slowly_is_still_flares() {
+    let exe = Path::new("/Applications/Flare.app/Contents/MacOS/flare");
+    let mut slow = [false; 12];
+    slow[11] = true;
+    let os = FakeOs::new(Platform::Mac).ports(&slow);
+    *os.admin.lock().unwrap() = Ok(format!("{MAC_ON_MARK}\n"));
+    assert_eq!(
+        turn_on(&os, exe),
+        OnResult::On {
+            by_flare: true,
+            firewall: false,
+            note: None,
+        }
+    );
+    let os = FakeOs::new(Platform::Mac).ports(&slow);
+    assert_eq!(turn_on(&os, exe), OnResult::NeedsSettings);
 }
 
 /// Rule 1254: when macOS refuses (no Full Disk Access), the "Turn on Remote Login" dialog is up with its spinner line;
