@@ -2215,8 +2215,7 @@ impl AccountsIo for FakeIo {
             .hides_others
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .any(|a| *a == ai)
+            .contains(&ai)
     }
 
     fn agy_here(&self) -> bool {

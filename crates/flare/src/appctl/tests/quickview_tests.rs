@@ -865,7 +865,7 @@ fn a_switch_shows_the_new_accounts_last_reading_at_once() {
     ));
     let asked = |id: &str| {
         let want = format!("usage claude {id}");
-        io.calls().iter().any(|c| *c == want)
+        io.calls().contains(&want)
     };
     f.pump();
     assert!(!asked("3fa9c2d1"), "the popover is closed");
@@ -1027,7 +1027,7 @@ fn the_accounts_block_goes_when_the_popover_closes_and_nothing_more_is_asked() {
     let io = with_limits(&f);
     let asked = |id: &str| {
         let want = format!("usage claude {id}");
-        io.calls().iter().any(|c| *c == want)
+        io.calls().contains(&want)
     };
     f.ctl.borrow_mut().quick_clicked();
     assert!(!account_lines(&f).is_empty());
