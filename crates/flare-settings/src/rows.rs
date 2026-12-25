@@ -392,7 +392,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 53] = [
+pub const APP_OPTIONS: [RowDef; 54] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -906,6 +906,20 @@ pub const APP_OPTIONS: [RowDef; 53] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Git worktree tabs: the row over the list of worktrees, last on the Tabs page.
+    RowDef {
+        id: "worktrees-list",
+        label: "Git worktrees",
+        sub: "Extra folders of your repositories.",
+        section: "worktrees",
+        page: "tabs",
+        icon: "branch",
+        keywords: "worktree git branch folder remove clean disk size",
+        keys: &[],
+        kind: RowKind::Action,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "quickview-on",
         label: "Usage in the sidebar",
@@ -1125,7 +1139,7 @@ pub const APP_OPTIONS: [RowDef; 53] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 77] = [
+pub const ROW_ORDER: [&str; 78] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -1174,6 +1188,7 @@ pub const ROW_ORDER: [&str; 77] = [
     "agent-color",
     "agent-done-color",
     "agent-question-color",
+    "worktrees-list",
     "quickview-on",
     "quickview-ai-claude",
     "quickview-ai-codex",
@@ -1260,14 +1275,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 77);
+        assert_eq!(ids.len(), 78);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 77);
+        assert_eq!(distinct.len(), 78);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1411,6 +1426,7 @@ mod tests {
                 "agent-moves=flare.window.agentMoves",
                 "taskbar-badge=flare.window.taskbarBadge",
                 "tab-line=flare.window.tabLine",
+                "worktrees-list=",
                 "quickview-on=flare.quickview.on+flare.quickview.items+flare.quickview.look",
                 "quickview-ai-claude=flare.quickview.hidden_ais",
                 "quickview-ai-codex=flare.quickview.hidden_ais",
@@ -1428,7 +1444,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 53);
+        assert_eq!(app.len(), 54);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
@@ -1546,6 +1562,7 @@ mod tests {
                     "term-colours",
                     "marks",
                     "tab-line",
+                    "worktrees",
                     "notify",
                     "sleep",
                     "claude",

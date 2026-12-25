@@ -282,10 +282,10 @@ mod tests {
         // The device panel's row is drawn on macOS only, the Explorer menu's on Windows only.
         // Rule 1470 added the two recent folder rows. Rule 1807 (2026-12-21) put the 17 Colours rows where the Theme
         // menu, four window colours and Edit all colours were. Rule 1819 added the second line, rule 296 the keep-awake
-        // switch; the three ways an agent stops came with it. 2026-12-25 added Open web links in.
+        // switch; the three ways an agent stops came with it. 2026-12-25 added Open web links in and Git worktrees.
         assert_eq!(
             n,
-            74 + usize::from(crate::page::agents::device_section_drawn())
+            75 + usize::from(crate::page::agents::device_section_drawn())
                 + usize::from(cfg!(windows))
         );
         assert!(
@@ -682,6 +682,19 @@ mod tests {
             let found = search_settings(&index, word, &page_names());
             let hit = found.iter().find(|r| r.id == "tab-line");
             assert_eq!(hit.map(|r| r.page.as_str()), Some("tabs"), "{word}");
+        }
+    }
+
+    #[test]
+    fn the_worktrees_are_found_by_their_name_and_what_can_be_done() {
+        let index = index_all();
+        let names = page_names();
+        for q in ["worktree", "git worktrees", "remove worktree"] {
+            let found = search_settings(&index, q, &names);
+            let first = found.first().unwrap_or_else(|| panic!("{q} found nothing"));
+            assert_eq!(first.id, "worktrees-list", "{q}");
+            assert_eq!(first.page, "tabs", "{q}");
+            assert_eq!(first.section, "Worktrees", "{q}");
         }
     }
 
