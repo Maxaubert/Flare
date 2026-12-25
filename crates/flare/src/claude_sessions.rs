@@ -204,6 +204,7 @@ pub enum Pick {
     CompactTab,
     CancelCompact,
     CancelContinue,
+    PrMessages,
     EndTab,
     StartTab,
     CompactAll,
@@ -215,10 +216,11 @@ pub enum Pick {
 /// The mark a session row's path starts with: a NUL first, so no folder or plugin action reads as one.
 pub const ROW: &str = "\u{0}session:";
 
-const PICKS: [Pick; 9] = [
+const PICKS: [Pick; 10] = [
     Pick::CompactTab,
     Pick::CancelCompact,
     Pick::CancelContinue,
+    Pick::PrMessages,
     Pick::EndTab,
     Pick::StartTab,
     Pick::CompactAll,
@@ -233,6 +235,7 @@ impl Pick {
             Pick::CompactTab => "compact-tab",
             Pick::CancelCompact => "cancel-compact",
             Pick::CancelContinue => "cancel-continue",
+            Pick::PrMessages => "pr-messages",
             Pick::EndTab => "end-tab",
             Pick::StartTab => "start-tab",
             Pick::CompactAll => "compact-all",
@@ -260,6 +263,8 @@ pub const COMPACT_TAB: &str = "Compact session";
 pub const CANCEL_COMPACT: &str = "Cancel queued compact";
 /// The tab goes on by itself after a usage limit: picking the row takes that back.
 pub const CANCEL_CONTINUE: &str = "Cancel continue";
+/// The tick that lets Flare tell this tab's agent about its pull request.
+pub const PR_MESSAGES: &str = "Pull request messages";
 pub const END_TAB: &str = "End session";
 pub const START_TAB: &str = "Start session";
 /// The hints: why a row waits, asks or does nothing.
@@ -292,6 +297,15 @@ fn row(label: &str, hint: &str, disabled: bool, pick: Pick) -> (MenuRowData, Str
 /// made, whose head is row `head` of the menu. `hint`: when it goes on, or nothing.
 pub fn cancel_continue_row(hint: &str, head: usize) -> (MenuRowData, String) {
     let (mut r, path) = row(CANCEL_CONTINUE, hint, false, Pick::CancelContinue);
+    r.parent = i32::try_from(head).unwrap_or(i32::MAX);
+    (r, path)
+}
+
+/// The tick row of the messages about the tab's pull request, in the flyout whose head is row `head`. A pick flips it and
+/// closes the menu: only the Remote Control rows stay open (rule 1527).
+pub fn pr_messages_row(ticked: bool, head: usize) -> (MenuRowData, String) {
+    let (mut r, path) = row(PR_MESSAGES, "", false, Pick::PrMessages);
+    r.check = if ticked { Check::Ticked } else { Check::Empty };
     r.parent = i32::try_from(head).unwrap_or(i32::MAX);
     (r, path)
 }
@@ -1441,6 +1455,17 @@ mod tests {
         );
         assert!(!r.disabled && r.parent == 2);
         assert_eq!(Pick::of_path(&path), Some(Pick::CancelContinue));
+    }
+
+    /// The tick of the pull request messages hangs there too. It is no keep-open row: those go to Remote Control.
+    #[test]
+    fn the_pull_request_tick_hangs_from_the_flyout() {
+        for (ticked, check) in [(true, Check::Ticked), (false, Check::Empty)] {
+            let (r, path) = pr_messages_row(ticked, 2);
+            assert_eq!((r.label.as_str(), r.check), (PR_MESSAGES, check));
+            assert!(!r.disabled && !r.keep_open && r.parent == 2);
+            assert_eq!(Pick::of_path(&path), Some(Pick::PrMessages));
+        }
     }
 
     /// Rule 1720: one "Manage session" flyout row, its children by the tab's state, greyed with a reason where they do
