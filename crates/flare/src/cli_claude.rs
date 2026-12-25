@@ -61,13 +61,13 @@ flare open: open a tab from a command line
 /// Where the command runs: the secret of its own tab, when that tab is the asked Flare's, and whether it is in a Flare
 /// tab at all.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Here {
-    tab_token: Option<String>,
-    in_tab: bool,
+pub(crate) struct Here {
+    pub(crate) tab_token: Option<String>,
+    pub(crate) in_tab: bool,
 }
 
 /// Pure over the environment. The token goes to the Flare that made it only.
-fn here(var: impl Fn(&str) -> Option<String>, pipe: &str) -> Here {
+pub(crate) fn here(var: impl Fn(&str) -> Option<String>, pipe: &str) -> Here {
     use flare_shells::env::{CTL_PIPE_VAR, TAB_ID_VAR, TAB_TOKEN_VAR};
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     let token = var(TAB_TOKEN_VAR);
