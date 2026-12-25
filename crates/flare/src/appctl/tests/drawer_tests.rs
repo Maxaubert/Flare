@@ -949,6 +949,50 @@ fn a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab() {
     assert_eq!(sent(&shell), "ab");
 }
 
+/// The key opens no second shell on a page too low to show it, a new one or a hidden one, and the keyboard stays. One
+/// that was open before the page shrank still goes with the key.
+#[test]
+fn on_a_page_too_low_to_show_it_the_key_opens_none_and_still_hides_one() {
+    let w = world();
+    let c = &w.f.h.comp;
+    w.f.h.advance(0);
+    let page = c.get_drawer_page_h();
+    // The plugin's bar takes the page away, down to this.
+    let left = |height: f32| {
+        c.set_bar_h(page - height);
+        w.f.h.advance(0);
+        assert!((c.get_drawer_page_h() - height).abs() < 0.1);
+    };
+    // No room at all, and room for a part of the drawer's edge alone.
+    let low = [MAIN_MIN, MAIN_MIN + 1.0];
+    let opens_none = || {
+        for height in low {
+            left(height);
+            press(&w.f);
+            assert!(w.shown().is_none() && !w.view.keys.get(), "{height}");
+            assert_eq!(typing_now(c), Typing::Main);
+        }
+    };
+    opens_none();
+    assert!(w.read(|_| ()).is_none(), "no shell was started");
+    left(page);
+    let shell = w.open();
+    press(&w.f);
+    assert!(w.shown().is_none());
+    opens_none();
+    assert_eq!(w.read(|d| d.open), Some(false));
+
+    left(page);
+    press(&w.f);
+    assert!(w.shown().is_some());
+    left(MAIN_MIN);
+    assert_eq!(typing_now(c), Typing::Nobody);
+    press(&w.f);
+    assert!(w.shown().is_none() && !w.view.keys.get());
+    assert_eq!(typing_now(c), Typing::Main);
+    assert!(!shell.killed(), "it runs on");
+}
+
 /// Shift+Enter, Ctrl+Backspace and a picture's paste; what `to` got, once it has `last`.
 fn special_keys(w: &World, to: &FakeState, last: &str) -> String {
     let kp = keys_of(w);
