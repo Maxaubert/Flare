@@ -1652,7 +1652,8 @@ impl WebCtl {
     }
 
     /// Lays out again the pages that are not in front (or not on screen) whose size or colours were changed, or whose
-    /// size of their own was fitted at another window scale: an agent looks at them where they are.
+    /// size of their own was fitted at another window scale or was off for a full screen that has ended since: an agent
+    /// looks at them where they are.
     fn refit_behind(&mut self) {
         let scale = self.scale;
         let changed: Vec<(String, PageSize, bool)> = self
@@ -1661,7 +1662,12 @@ impl WebCtl {
             .filter(|(_, t)| t.app_host.is_none() && t.popups.is_empty())
             .filter(|(tab, t)| {
                 let look = self.looks.get(*tab).copied().unwrap_or_default();
-                t.look != look || (look.size != PageSize::Fit && t.look_scale != scale)
+                let whole = self.full.as_deref() == Some(tab.as_str())
+                    || self.hold.as_ref().is_some_and(|(t, _)| t == *tab);
+                let sized = look.size != PageSize::Fit && !whole;
+                t.look != look
+                    || t.asked.size.is_some() != sized
+                    || (look.size != PageSize::Fit && t.look_scale != scale)
             })
             .map(|(tab, t)| (tab.clone(), t.look.size, t.parked))
             .collect();

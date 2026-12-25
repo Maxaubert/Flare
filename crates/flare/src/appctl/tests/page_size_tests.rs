@@ -628,6 +628,55 @@ fn full_screen_takes_the_size_off_and_gives_it_back() {
 }
 
 #[test]
+fn a_page_that_leaves_full_screen_behind_another_tab_has_its_size_back() {
+    use crate::web_ctl::PARK_AT;
+    for parked in [false, true] {
+        let (f, slot, id) = at_scale(1.0);
+        fake(&slot).state.borrow_mut().cdp = Some(Box::new(shop));
+        let phone = look(PageSize::Phone);
+        choose(&f, &id, phone);
+        let full = |on: bool| {
+            fake(&slot).say(WebEvent::FullScreen {
+                tab: id.clone(),
+                on,
+            });
+            settle(&f);
+        };
+        full(true);
+        assert_eq!(asks(&slot).last(), Some(&PageAsk::default()));
+        // Another tab with a page of its own (the panel's box is on screen again).
+        f.ctl.borrow_mut().open_folder("C:\\b");
+        f.ctl.borrow_mut().refresh();
+        settle(&f);
+        assert_ne!(up(&f, &slot), id);
+        if parked {
+            let looked = agent(&f, &id, AgentOp::Look { picture: false });
+            assert!(looked.try_recv().unwrap().is_ok());
+            assert_eq!(last_bounds(&slot, &id).unwrap().x, PARK_AT);
+        }
+        assert_eq!(asks(&slot).last(), Some(&PageAsk::default()));
+        full(false);
+        let (rect, ask) = fitted(phone, drawn(&f), 1.0);
+        let want = if parked {
+            PhysRect {
+                x: PARK_AT,
+                y: PARK_AT,
+                ..rect
+            }
+        } else {
+            rect
+        };
+        assert_eq!(asks(&slot).last(), Some(&ask), "{parked}");
+        assert_eq!(last_bounds(&slot, &id), Some(want), "{parked}");
+        // Once: nothing is sent again at the next sync.
+        let (told, sent) = (asks(&slot).len(), bounds_sent(&slot));
+        f.ctl.borrow_mut().refresh();
+        settle(&f);
+        assert_eq!((asks(&slot).len(), bounds_sent(&slot)), (told, sent));
+    }
+}
+
+#[test]
 fn a_page_behind_is_laid_out_by_its_own_size_at_rest_and_while_the_agent_uses_it() {
     use crate::web_ctl::PARK_AT;
     let (f, slot, id) = at_scale(1.0);
