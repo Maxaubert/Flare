@@ -288,10 +288,7 @@ fn a_remote_tab_takes_no_notes() {
     f.ctl
         .borrow_mut()
         .on_msg(UiMsg::Machines(vec![super::app_keys_tests::mini()]));
-    let tab = f
-        .ctl
-        .borrow_mut()
-        .open_remote("mac", "/srv/p", None, true);
+    let tab = f.ctl.borrow_mut().open_remote("mac", "/srv/p", None, true);
     assert_eq!(f.ctl.borrow().front_id().as_ref(), Some(&tab));
     show_diff(&f, &tab);
     assert!(!f.ctl.borrow_mut().review_note_add(1, 1, "why?"));
