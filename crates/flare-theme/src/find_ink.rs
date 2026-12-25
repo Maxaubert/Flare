@@ -21,17 +21,20 @@ pub struct FindInk {
     pub active_border: String,
 }
 
-/// `fill` moved toward the ground until the foreground clears the floor on it. The ground clears it by the
-/// theme's own rule, so the walk always ends; the ground itself is the last resort.
-fn held(fill: &str, fg: &str, bg: &str) -> String {
+/// The share of its contrast on the ground a dim foreground keeps on a fill, when the ground itself is under the floor.
+const DIM_SHARE: f64 = 0.8;
+
+/// `fill` moved toward the ground until the foreground clears `floor` on it. The ground clears it by how the floor
+/// is picked, so the walk always ends; the ground itself is the last resort.
+fn held(fill: &str, fg: &str, bg: &str, floor: f64) -> String {
     let mut c = fill.to_string();
     for _ in 0..30 {
-        if contrast_ratio(fg, &c) >= FLOOR {
+        if contrast_ratio(fg, &c) >= floor {
             return c;
         }
         c = mix_hex(&c, bg, STEP);
     }
-    if contrast_ratio(fg, &c) >= FLOOR {
+    if contrast_ratio(fg, &c) >= floor {
         c
     } else {
         bg.to_string()
@@ -43,10 +46,14 @@ pub fn find_ink(background: &str, foreground: &str, accent: &str) -> FindInk {
     let bg = normalize_color(background, "#000000");
     let fg = normalize_color(foreground, "#ffffff");
     let accent = normalize_color(accent, "#5b5bd6");
+    // A picked text colour can be under the floor on the ground itself: no fill would ever clear it, and the match
+    // would be the ground.
+    let own = contrast_ratio(&fg, &bg);
+    let floor = if own < FLOOR { own * DIM_SHARE } else { FLOOR };
     FindInk {
-        bg: held(&mix_hex(&bg, &fg, MATCH_MIX), &fg, &bg),
+        bg: held(&mix_hex(&bg, &fg, MATCH_MIX), &fg, &bg, floor),
         border: mix_hex(&bg, &fg, BORDER_MIX),
-        active_bg: held(&accent, &fg, &bg),
+        active_bg: held(&accent, &fg, &bg, floor),
         active_border: accent,
     }
 }
@@ -82,6 +89,13 @@ mod tests {
                 ink.active_bg
             );
         }
+    }
+
+    #[test]
+    fn a_dim_picked_foreground_still_gets_fills_that_show() {
+        let ink = find_ink("#000000", "#444444", "#5b5bd6");
+        assert_ne!(ink.bg, "#000000");
+        assert_ne!(ink.active_bg, "#000000");
     }
 
     #[test]

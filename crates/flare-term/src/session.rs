@@ -17,6 +17,7 @@ use flare_shells::first::{FirstStart, with_first};
 use flare_shells::list::{ShellDef, shell_by_id};
 use flare_shells::resume::{Launch, with_resume_switch};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -34,6 +35,18 @@ pub trait SessionSink: Send + Sync {
 /// The shells a tab can start. May block (a cold detection): only ever called from a spawn worker.
 pub trait ShellSource: Send + Sync {
     fn shells(&self) -> Vec<ShellDef>;
+}
+
+/// This process's environment as text. `std::env::vars` panics on a name or value that is not valid Unicode, which one
+/// odd variable of the user's is enough for: here only its bad part is replaced, and the variable (PATH may be the
+/// one) stays.
+pub fn process_env() -> Vec<(String, String)> {
+    text_env(std::env::vars_os())
+}
+
+fn text_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(String, String)> {
+    let text = |s: OsString| s.to_string_lossy().into_owned();
+    vars.into_iter().map(|(k, v)| (text(k), text(v))).collect()
 }
 
 pub struct RealShells;
@@ -855,7 +868,7 @@ impl SessionManager {
         };
         let from: Vec<(String, String)> = match &self.sh.opts.base_env {
             Some(b) => b.clone(),
-            None => std::env::vars().collect(),
+            None => process_env(),
         };
         let up = self
             .sh
@@ -1040,6 +1053,12 @@ impl SessionManager {
                 return false;
             }
         };
+        self.register_launched(id, s, size)
+    }
+
+    /// The end of a start: the launched session is the tab's, at the size asked for meanwhile, unless the tab was ended
+    /// while it started. Returns whether the tab now has a session.
+    fn register_launched(&self, id: &str, s: Arc<Session>, size: (usize, usize)) -> bool {
         let mut st = lk(&self.sh.st);
         if let Some(&leave) = st.killed_pending.get(id) {
             // Ended while it started: the quit (or "Hide here only") lets a remote tab go and leaves its host session
@@ -1108,24 +1127,7 @@ impl SessionManager {
                 return false;
             }
         };
-        let mut st = lk(&self.sh.st);
-        if let Some(&leave) = st.killed_pending.get(id) {
-            // Ended while it started: the quit (or "Hide here only") lets a remote tab go and leaves its host session
-            // running (rule 288); only a close closes it.
-            drop(st);
-            end_pty(&self.sh, s, leave);
-            return false;
-        }
-        if s.reported.load(Ordering::SeqCst) {
-            return true;
-        }
-        st.sessions.insert(id.to_string(), Arc::clone(&s));
-        let want = st.desired.get(id).copied().filter(|w| *w != size);
-        drop(st);
-        if let Some((c, r)) = want {
-            self.apply_resize(&s, id, c, r);
-        }
-        true
+        self.register_launched(id, s, size)
     }
 
     /// Hands a warm spare to a tab: its banner first, then the live output.
@@ -1590,6 +1592,32 @@ mod tests {
 
     fn mgr(spawner: &Arc<FakeSpawner>) -> Arc<SessionManager> {
         mgr_with(spawner, FakeShells::new(), fast())
+    }
+
+    /// Audit 475-2: a variable that is not valid Unicode neither panics nor goes missing.
+    #[test]
+    fn an_environment_that_is_not_unicode_is_read_and_kept() {
+        #[cfg(windows)]
+        let bad = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[0x61, 0xD800, 0x62])
+        };
+        #[cfg(not(windows))]
+        let bad = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![b'a', 0xff, b'b'])
+        };
+        assert!(bad.to_str().is_none(), "the value is not text");
+        let env = text_env([
+            (OsString::from("PATH"), bad.clone()),
+            (bad, OsString::from("x")),
+            (OsString::from("HOME"), OsString::from("h")),
+        ]);
+        assert_eq!(env.len(), 3);
+        assert_eq!(env[0].0, "PATH");
+        assert!(env[0].1.starts_with('a') && env[0].1.ends_with('b'));
+        assert_eq!(env[1].1, "x");
+        assert_eq!(env[2], ("HOME".to_string(), "h".to_string()));
     }
 
     struct NullSink;

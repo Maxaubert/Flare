@@ -30,6 +30,14 @@ pub struct Args {
     pub emulator_log: Option<std::path::PathBuf>,
 }
 
+/// The `<seconds>` argument, 1 to 600; None when it is not a finite number (`NaN` reads as an f64).
+pub fn seconds(s: &str) -> Option<f64> {
+    s.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(1.0, 600.0))
+}
+
 fn pct(v: &mut [f64], p: f64) -> f64 {
     if v.is_empty() {
         return 0.0;
@@ -339,5 +347,16 @@ mod tests {
         assert_eq!(pct(&mut v, 0.5), 3.0);
         assert_eq!(pct(&mut v, 0.99), 5.0);
         assert_eq!(pct(&mut [], 0.5), 0.0);
+    }
+
+    /// A NaN went through the clamp and `Duration::from_secs_f64` panicked.
+    #[test]
+    fn the_seconds_are_a_finite_number_in_range() {
+        assert_eq!(seconds("NaN"), None);
+        assert_eq!(seconds("inf"), None);
+        assert_eq!(seconds("x"), None);
+        assert_eq!(seconds("5"), Some(5.0));
+        assert_eq!(seconds("0"), Some(1.0));
+        assert_eq!(seconds("9000"), Some(600.0));
     }
 }

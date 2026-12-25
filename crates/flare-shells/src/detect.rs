@@ -11,9 +11,12 @@ use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+/// The least time the output of a probe that ended gets to arrive.
+const OUTPUT_GRACE: Duration = Duration::from_millis(500);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -80,12 +83,14 @@ impl Probe for RealProbe {
         else {
             return failed;
         };
-        let reader = child.stdout.take().map(|mut out| {
+        let output = child.stdout.take().map(|mut out| {
+            let (tx, rx) = channel();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let _ = out.read_to_end(&mut buf);
-                buf
-            })
+                let _ = tx.send(buf);
+            });
+            rx
         });
         let start = Instant::now();
         let status = loop {
@@ -123,9 +128,17 @@ impl Probe for RealProbe {
             // finish on its own thread rather than joined.
             return failed;
         };
-        let stdout = reader
-            .map(|r| r.join().unwrap_or_default()) // sync-ok: child exited, the pipe is closed
-            .unwrap_or_default();
+        // The probe ended, but a program it left behind may still hold the pipe: the wait is bounded, and the reader is
+        // then left to finish on its own thread.
+        let left = self.timeout.saturating_sub(start.elapsed());
+        let stdout = match output {
+            // sync-ok: runs on a worker, at most what is left of the probe's timeout
+            Some(rx) => match rx.recv_timeout(left.max(OUTPUT_GRACE)) {
+                Ok(buf) => buf,
+                Err(_) => return failed,
+            },
+            None => Vec::new(),
+        };
         ProbeResult {
             ok: status.success(),
             stdout,
@@ -455,6 +468,21 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert!(gone, "the probe's child outlived the timeout");
+    }
+
+    /// Audit 474-14: a probe that ended while a program it started still holds its output does not wait for that one.
+    #[test]
+    fn real_probe_does_not_wait_for_a_leftover_that_holds_the_pipe() {
+        let p = RealProbe {
+            timeout: Duration::from_secs(2),
+        };
+        let t = Instant::now();
+        #[cfg(windows)]
+        let r = p.run(&sys_tools().cmd, &["/c", "start /b ping -n 11 127.0.0.1"]);
+        #[cfg(not(windows))]
+        let r = p.run("/bin/sh", &["-c", "/bin/sleep 10 &"]);
+        assert!(!r.ok);
+        assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
     }
 
     #[cfg(not(windows))]

@@ -1833,8 +1833,8 @@ impl TermUi {
     /// A file dropped on the terminal area. Buffered only while the front tab is live. On a remote tab the batch is
     /// copied to the host first (rule 304): a path of this machine means nothing to its shell.
     pub fn on_dropped(&mut self, tab: Option<&TabInfo>, path: &Path) {
-        if tab.is_some_and(|t| t.alive) {
-            self.drops.push(path, self.now());
+        if let Some(t) = tab.filter(|t| t.alive) {
+            self.drops.push(t.id, path, self.now());
         }
     }
 
@@ -2028,8 +2028,9 @@ impl TermUi {
             due.push(now + PROMPT_SEL_RECHECK_MS);
         }
 
-        if let Some(paths) = self.drops.take_ready(now) {
-            if let Some(t) = tab.filter(|t| t.alive) {
+        if let Some((id, paths)) = self.drops.take_ready(now) {
+            // Only for the tab the files were dropped on: one that came to the front since gets nothing.
+            if let Some(t) = tab.filter(|t| t.alive && t.id == id) {
                 if t.remote {
                     // Never this machine's paths typed into the host's shell: the files go over first (rule 304).
                     (self.deps.post)(TermMsg::RemoteUpload {
@@ -4202,6 +4203,39 @@ mod tests {
         r.tick(100);
         thread::sleep(Duration::from_millis(30));
         assert!(r.written().is_empty());
+    }
+
+    /// Audit 475-64: a tab that came to the front within the quiet time gets nothing of the drop: no path typed, no
+    /// file copied to its host, no focus.
+    #[test]
+    fn a_drop_never_reaches_another_tab_that_came_to_the_front() {
+        for remote in [false, true] {
+            let mut r = Rig::new(1.0);
+            r.with_tab(|ui, t| ui.on_dropped(Some(t), Path::new("a.txt")));
+            r.clock.set(r.clock.get() + DROP_QUIET_MS + 10);
+            let h = r.handle.clone();
+            let other = TabInfo {
+                id: "b",
+                handle: &h,
+                cwd: None,
+                shell_cwd: None,
+                start_cwd: None,
+                alive: true,
+                remote,
+            };
+            let t = r.ui.tick(Some(&other), &r.g);
+            assert!(!t.focus_terminal);
+            assert!(
+                !r.msgs
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|m| matches!(m, TermMsg::RemoteUpload { .. }))
+            );
+            r.tick(100);
+            thread::sleep(Duration::from_millis(30));
+            assert!(r.written().is_empty(), "the batch is gone");
+        }
     }
 
     /// Rule 304: a drop on a remote tab is never typed (this machine's paths mean nothing to the host's shell): the

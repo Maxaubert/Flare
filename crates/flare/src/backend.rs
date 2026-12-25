@@ -243,8 +243,10 @@ fn prewarm_plan(
         || args.scene.is_some()
         || args.instance_probe
         || args.serve_remote
+        || args.open_on.is_some()
         || args.open_claude.is_some()
         || args.open_help
+        || args.install_staged.is_some()
         || args.live_tabs.is_some());
     if args.renderer != RendererChoice::Gpu || !opens_window {
         return None;
@@ -643,6 +645,24 @@ mod tests {
         assert!(prewarm_plan(&argv(&["--renderer", "vulkan"]), None, None, None, os).is_none());
         assert!(prewarm_plan(&argv(&["--probe-backend"]), None, None, None, os).is_none());
         assert!(prewarm_plan(&argv(&["--screenshot", "a.png"]), None, None, None, os).is_none());
+    }
+
+    #[test]
+    fn a_command_that_opens_no_window_never_starts_a_prewarm() {
+        for args in [
+            &["--install-staged"][..],
+            &["--install-staged", "--check"],
+            &["open", "--on", "pc", "proj"],
+        ] {
+            assert!(
+                crate::config::parse_args(&argv(args), None).is_ok(),
+                "{args:?} is a command line Flare takes"
+            );
+            assert!(
+                prewarm_plan(&argv(args), None, None, None, v(26300)).is_none(),
+                "{args:?}"
+            );
+        }
     }
 
     #[test]

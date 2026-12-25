@@ -395,6 +395,8 @@ struct PopupAsk {
     deferral: ICoreWebView2Deferral,
     /// The site the strip names first: the address's, or the opener's for a blank pop-up the page writes into.
     site: String,
+    /// When the page asked: past `engines::START_LIMIT` with no view the request is let go.
+    asked: Instant,
 }
 
 impl Drop for PopupAsk {
@@ -1081,7 +1083,7 @@ impl WebHost {
     }
 
     /// What has run out of time: a browser start past `START_LIMIT` fails its views, so does a view whose controller
-    /// never came; a folder that waited is tried now.
+    /// never came, and a pop-up's request whose view never came is let go; a folder that waited is tried now.
     fn check_times(&mut self) {
         remember_sink(&self.sink);
         let now = Instant::now();
@@ -1140,6 +1142,16 @@ impl WebHost {
                 false,
             );
         }
+        // A pop-up whose view never came: its request is completed (nothing opens) and counts no more (rule 249). A
+        // view that still comes is closed by `adopt_popup`.
+        let late = self
+            .popups
+            .borrow_mut()
+            .take_where(|ask| start_overdue(ask.asked, now));
+        if !late.is_empty() {
+            log::info!("{} pop-up view(s) were not made in time", late.len());
+        }
+        drop(late);
         let _ = sweep_engines();
     }
 
@@ -2657,6 +2669,7 @@ fn take_new_windows(webview: &ICoreWebView2, cx: PopupCtx, links: AppLinks) {
                 } else {
                     site_of(&uri)
                 },
+                asked: Instant::now(),
             });
             let id = held.and_then(|ask| {
                 cx.book
@@ -3082,7 +3095,9 @@ impl WebHost {
         // sync-ok: WebView2 objects are thread-affine to the UI STA; one call per pop-up
         if unsafe { env.CreateCoreWebView2Controller(self.parent, &handler) }.is_err() {
             self.let_go_popup(id);
+            return;
         }
+        wake_after(&self.sink, START_LIMIT);
     }
 
     /// A pop-up's controller arrived: it is set up, handed to the browser for the page's window, and shown over the

@@ -69,6 +69,8 @@ pub struct Tail {
     skipping: bool,
     /// The line being dropped is the tail of one cut by `skip_to_end`, not a long one: it is not counted.
     resync: bool,
+    /// A `skip_to_end` failed: `poll` does it again before it reads, so nothing old comes out as new.
+    need_skip: bool,
     skipped_long: u64,
 }
 
@@ -82,20 +84,24 @@ impl Tail {
             partial: Vec::new(),
             skipping: false,
             resync: false,
+            need_skip: false,
             skipped_long: 0,
         }
     }
 
     /// Moves the offset to the end of the file as it is now, so only what is written from here on is read. A last
     /// line that has no newline yet is dropped up to its newline (it began before the offset). A missing file leaves
-    /// the offset at 0: everything written to it once it exists is new. Runs on a worker.
+    /// the offset at 0: everything written to it once it exists is new. After an error the next `poll` tries again
+    /// before it reads. Runs on a worker.
     pub fn skip_to_end(&mut self) -> std::io::Result<()> {
         self.restart();
+        self.need_skip = true;
         let opened = File::open(&self.path); // sync-ok: runs on the reader's worker
         let mut file = match opened {
             Ok(f) => f,
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 self.file_key = None;
+                self.need_skip = false;
                 return Ok(());
             }
             Err(e) => return Err(e),
@@ -103,6 +109,7 @@ impl Tail {
         let len = file.metadata()?.len(); // sync-ok: runs on the reader's worker
         self.file_key = file_key(&file);
         if len == 0 {
+            self.need_skip = false;
             return Ok(());
         }
         let start = len.saturating_sub(GUARD as u64);
@@ -115,6 +122,7 @@ impl Tail {
             self.resync = true;
         }
         self.guard = last;
+        self.need_skip = false;
         Ok(())
     }
 
@@ -132,6 +140,9 @@ impl Tail {
 
     /// Reads the next bounded chunk. A missing file is an empty batch (the transcript may not exist yet).
     pub fn poll(&mut self) -> std::io::Result<Batch> {
+        if self.need_skip {
+            self.skip_to_end()?;
+        }
         let mut batch = Batch {
             skipped_long: self.skipped_long,
             ..Batch::default()
