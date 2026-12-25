@@ -67,10 +67,15 @@ fn words_of(hit: &Hit) -> String {
 }
 
 impl AppCtl {
-    /// Opens the sheet, empty, its field holding the keys. Nothing is read before something is typed.
+    /// Opens the sheet, empty, its field holding the keys. Nothing is read before something is typed. Not under a
+    /// question, a plugin's question or the remote folder browser: the hidden field would take their keys.
     pub(crate) fn open_session_search(&mut self) {
-        // The menu bar of a Mac reaches this while the sheet, a question or the update window is up.
-        if self.ssearch.is_some() || self.ask.is_some() || self.update_up() {
+        // The menu bar of a Mac reaches this while the sheet, a question or the update window is up, and the key while
+        // any of the dialogs that `blocked` does not know is.
+        let dialog_up = self
+            .app()
+            .is_some_and(|a| a.get_dialog_open() || a.get_pask_open() || a.get_rfolder_open());
+        if self.ssearch.is_some() || self.ask.is_some() || self.update_up() || dialog_up {
             return;
         }
         self.close_menu_quietly();

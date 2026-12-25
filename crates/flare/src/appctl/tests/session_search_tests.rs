@@ -202,6 +202,32 @@ fn the_chord_opens_the_sheet_also_over_settings() {
     assert_eq!(f.ctl.borrow().front_id(), settings, "Settings stays");
 }
 
+/// The sheet would lie under these with the keys: what is typed for them, a password too, would go to its field.
+#[test]
+fn the_chord_does_nothing_under_a_question_or_the_remote_folder_browser() {
+    let (f, kp) = started(opts(&[]));
+    let chord = shift_ctrl("H", "KeyH");
+    let dialogs: [(&str, fn(&AppWindow, bool)); 3] = [
+        ("a question", |w, up| w.set_dialog_open(up)),
+        ("a plugin's question", |w, up| w.set_pask_open(up)),
+        ("the browser", |w, up| w.set_rfolder_open(up)),
+    ];
+    for (name, show) in dialogs {
+        show(&f.h.comp, true);
+        f.h.advance(0);
+        tap(&f, &kp, chord.clone());
+        // The menu bar of a Mac.
+        f.ctl.borrow_mut().open_session_search();
+        f.h.advance(0);
+        assert!(!f.h.comp.get_ssearch_open(), "{name}");
+        assert!(!f.h.comp.get_ssearch_field_focused(), "{name}");
+        show(&f.h.comp, false);
+        f.h.advance(0);
+    }
+    tap(&f, &kp, chord);
+    holds_a_letter_and_closes(&f, &kp);
+}
+
 #[test]
 fn opening_reads_nothing_until_two_characters_are_typed() {
     let (f, kp) = started(opts(&[]));
