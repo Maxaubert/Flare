@@ -301,9 +301,8 @@ worker, and every limit spent there, before the window hears of it.
 **Decor.** A badge is a bare glyph (no ring) Flare draws before the tab's end (left of the ring on a sidebar row),
 in the tone `ink` (default), `accent` or `muted` (`mic` never `accent`, Flare's dictation mark). A progress is a static
 pill (`value` 0 to 1; no `value` draws a dotted pill for an unknown amount), never at the tab's foot, where the agent's
-mark lives; nothing animates. A tab draws at most 2 chips (progress first, then one badge per source; 2 on a named tab
-of 150 px or more, 1 from 110 px, none below or on an icon tab), and every piece is a line in the tab's tooltip that
-starts with the plugin's name. Setting the same key replaces; a tab has one progress, the last set.
+mark lives; nothing animates. A tab draws at most 2 chips (progress first, then one badge per source), and every
+piece is a line in the tab's tooltip that starts with the plugin's name. Setting the same key replaces; a tab has one progress, the last set.
 
 ## Limits
 
@@ -361,11 +360,11 @@ nothing checked before is applied after (`unauthorized`, even once it is on agai
 
 Sample: `../../sample-plugins/todo/`.
 
-- **Sections.** Each `contributes.sidebar` entry is a section Flare draws under the tab list in the vertical tab layout,
-  in the sidebar's look, under a header with the plugin's name (and the section's title when it differs). The plugin
-  cannot style it. You order and fold them (the header's menu: Move up, Move down, Fold); the order and folds are
+- **Sections.** Each `contributes.sidebar` entry is a section Flare draws under the tab list, in the sidebar's
+  look, under a header with the plugin's name (and the section's title when it differs). The plugin cannot style it. You order and fold them (the header's menu: Move up, Move down, Fold); the order and folds are
   preferences (`plugins.sidebar.order`, `plugins.sidebar.folded`). They take at most 45 percent of the sidebar's height
-  and scroll inside. In the horizontal layout a "Plugins" button in the title bar opens the same sections as a dropdown.
+  and scroll inside. The start screen has no sidebar: a "Plugins" button in its title bar opens the same sections as a
+  dropdown.
 - **`sidebar.set {key, items}`** replaces a section's items: at most 50 `{id, text, sub?, icon?, checked?, tab?}`.
   `id` 1 to 64 characters and unique; `text` and `sub` clean lines of at most 120; `icon` a built-in badge or the
   plugin's own; `checked` draws a checkbox; `tab` (a tab the plugin may see) makes a click bring that tab to the front.
@@ -377,8 +376,8 @@ Sample: `../../sample-plugins/todo/`.
   its title beside the plugin's logo (Flare's chip without a brand, never the action's own icon, so it cannot pass for
   one of Flare's items) and the plugin's name as its hint when the title does not name it; one with more has a flyout
   under its name whose entry wears the logo (Flare's chip without a brand). A plugin titles its item by state with `actions.set`. `tab-hover`: a
-  small button in Flare's outlined chip on a hovered tab (named tabs of 110 px or more, and sidebar rows), never over
-  the agent's ring. `top-bar`: a button left of the window buttons; with `"label": true` (2026-12-16, rule 1681) it shows
+  small button in Flare's outlined chip on a hovered tab, as many as fit between the name's start and its badges
+  (rule 1332), never over the agent's ring. `top-bar`: a button left of the window buttons; with `"label": true` (2026-12-16, rule 1681) it shows
   its title beside its icon (Max's pick "icon + word") and has no tooltip, since it has words; checked on a tinted bar
   it is a pill filled with the bar's ink. `session-bar`: a chip at the right end of the
   plugin's own bar (at most 4). An action without an icon shows its title's first letter.
@@ -472,10 +471,9 @@ be clearly able to see in the terminal that i'm in game mode since it's bad if i
 came from it; `../../sample-plugins/game-mode/` uses both. Spec: `../superpowers/specs/2026-12-16-game-mode-design.md`.
 
 - **`chrome.tint {color}` and `chrome.tint {off: true}` (`chrome`, rule 1680).** `color` is a name of Flare's, never a
-  hex: `accent` (the theme's accent), `warn` (amber) or `danger` (red). The whole top bar takes the colour in both
-  layouts (the horizontal bar, and the sidebar layout's title row), with the mark's corner, the tabs, the window
-  buttons, the plugins' buttons and the update chip on it. Flare picks the inks on it so each reads (4.5:1 for words,
-  the active tab's line and a checked button), and paints them again on a theme change. The body under the bar keeps
+  hex: `accent` (the theme's accent), `warn` (amber) or `danger` (red). The whole title row takes the colour (the start
+  screen's, and the one beside the sidebar), with the mark's corner, the window buttons, the plugins' buttons and the update chip on it. Flare picks the inks on it so each reads (4.5:1 for words
+  and a checked button), and paints them again on a theme change. The body under the bar keeps
   the theme's colours. One tint per plugin; the newest wins; a plugin that clears its tint, is turned off or removed, or
   whose background page ends takes it with it, and an older one shows again. Answers `{color}` (the tint in force
   now), or `{cleared, color}` for `off`; a colour not on the list is `bad_params` and the message lists the names.

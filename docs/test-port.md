@@ -22,11 +22,11 @@ re-expressed natively and listed in `docs/regression-rules.md`.
 | flare | `src/renderer/src/components/tabParts.test.ts` | dropped | reads TabStrip.tsx and TabSidebar.tsx source text; Slint has one tab component set, the rule is kept as a design rule |
 | flare | `src/renderer/src/components/termMenu.test.ts` | port | terminal menu rows fit what was clicked, Command help last, no Close tab |
 | flare-tabs | `src/renderer/src/lib/hoverReveal.test.ts` | port | open delay 60 ms, close grace 100 ms, hold |
-| flare-tabs | `src/renderer/src/lib/keymap.test.ts` | port | chord table, labels, agent hotkeys, vertical-only sidebar key, F1 and Ctrl+F rules, agent guard keys |
+| flare-tabs | `src/renderer/src/lib/keymap.test.ts` | port | chord table, labels, agent hotkeys, the sidebar key (it asked for vertical tabs until 2026-12-25, issue #355), F1 and Ctrl+F rules, agent guard keys |
 | flare-tabs | `src/renderer/src/lib/restorePlan.test.ts` | port | peek placeholders and settleRestore |
 | flare-tabs | `src/renderer/src/lib/revealZones.test.ts` | port | sidebar reveal zone |
 | flare-tabs | `src/renderer/src/lib/sidebarRows.test.ts` | port | folder line and find-a-tab word matching |
-| flare-tabs | `src/renderer/src/lib/stripPlan.test.ts` | port | three-step overflow, front tab never hidden |
+| flare-tabs | `src/renderer/src/lib/stripPlan.test.ts` | dropped 2026-12-25 | the tab bar is gone (issue #355), so there is no strip to plan; it was ported before |
 | flare-tabs | `src/renderer/src/lib/tabDrop.test.ts` | port | drop slot from the carried tab's leading edge |
 | flare-tabs | `src/renderer/src/lib/tabMru.test.ts` | port | most-recent list and the Ctrl hold walk |
 | flare-tabs | `src/renderer/src/lib/tabs.test.ts` | port | tab list model: add, close handover, step wrap, setCwd, labels, settings toggle, reorder |
@@ -219,7 +219,7 @@ Tests for `tabMark.test.ts` and `TabMark.test.ts` in flare cover the mark spec; 
 | PT test file | n | Flare crate and task | Flare tests / note |
 |---|---|---|---|
 | `src/renderer/src/lib/tabs.test.ts` | 13 | flare-tabs, T5 | `adds_at_the_end_and_activates` ... `reorders_correcting_for_the_removed_slot` (13) + 4 new |
-| `.../lib/stripPlan.test.ts` | 7 | flare-tabs, T6 | the seven of the table + layout tests |
+| `.../lib/stripPlan.test.ts` | 7 | flare-tabs, T6 | dropped 2026-12-25 with the tab bar (issue #355); all 7 were ported |
 | `.../lib/tabDrop.test.ts` | 7 + 2 | flare-tabs, T7 | 7 ported; the 2 "Prompt segments overlapping" dropped (Prompt tab style removed; one tab style, parity.md) |
 | `.../components/useTabReorder.ts` (no test) | 0 | flare-tabs, T7 | `TabDrag`: 9 new tests from its behaviour |
 | `.../lib/tabMru.test.ts` | 12 | flare-tabs, T8 | all 12 (the identity case as `touching_the_front_tab_changes_nothing`: equality in Rust) |
@@ -256,7 +256,7 @@ Tests for `tabMark.test.ts` and `TabMark.test.ts` in flare cover the mark spec; 
 | `src/main/e2eOnly.test.ts` | 1 | flare, T29 | `e2e_env_reads_none_unless_the_flag_is_on`, `no_source_file_reads_an_e2e_variable_directly` (the registration scan is re-expressed: there are no `ipcMain` handlers) |
 | `src/renderer/src/components/termMenu.test.ts` | | M5 | terminal menu (not tab menus) |
 | `core/renderer/components/TabMark.test.ts`, `core/renderer/lib/tabMark.test.ts`, `styles/marks.test.ts` | | M6 | marks; the mark slot exists (`mark-kind`, `mark-color`) |
-| `src/renderer/src/components/tabParts.test.ts` | dropped | | reads TSX text; Slint has one component set per layout; the rule (one close X and ring for both layouts) is kept by Task 20 and 21 sharing the specs |
+| `src/renderer/src/components/tabParts.test.ts` | dropped | | reads TSX text; Slint has one component set (two until the tab bar went, issue #355); the rule (one close X and ring for both layouts) is kept by Task 20 and 21 sharing the specs |
 | `src/renderer/src/components/modals.test.ts` | dropped | | React source scan; replaced by `only_dialog_slint_declares_a_scrim` |
 
 Total M3 PT test files: 33 touched (31 ported in whole or part, 2 dropped), plus 3 deferred by group to M5, M6, M7.

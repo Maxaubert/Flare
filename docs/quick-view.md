@@ -86,8 +86,8 @@ The card shows only numbers that are the same in every tab. A session's own numb
 offered (rule 1418). A Claude tab's context shows in that tab's right-click menu instead, beside **Compact** (rule 1531).
 
 By default the card shows Weekly and Model limits as bars, and CPU, RAM and GPU as dials. Percent values turn amber at
-80 % and red at 95 %; a temperature at 80 °C and 95 °C; a battery when it runs low. It shows only with vertical tabs and
-an open sidebar.
+80 % and red at 95 %; a temperature at 80 °C and 95 °C; a battery when it runs low. It shows only with an open
+sidebar.
 
 ## Settings
 
