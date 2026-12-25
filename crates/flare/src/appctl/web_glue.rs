@@ -874,9 +874,8 @@ impl AppCtl {
     /// browser.
     fn link_in_panel(&mut self, tab: &str, address: &str) -> bool {
         // The person's step, as an address in the bar (rule 1781): the page is theirs from now on, and a dialog up on
-        // it is answered first.
+        // it is answered first. A mini-app's dialogs are held for the person too.
         if self.panels.web_target(tab).is_some()
-            && !self.panels.is_app(tab)
             && !self.web.popup_open(tab)
             && self.web.person_steps(tab)
         {
