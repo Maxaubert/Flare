@@ -10789,6 +10789,56 @@ two",
         );
     }
 
+    fn show_picture(f: &Fx, name: &str) {
+        let path = f.dir.path().join(name);
+        write_png(&path, 640, 480);
+        let id = f.ctl.borrow().front_id().unwrap();
+        f.ctl.borrow_mut().show_preview(
+            &id,
+            flare_surfaces::PanelKind::Image,
+            &path.to_string_lossy(),
+            None,
+        );
+        picture_is_up(f, name);
+    }
+
+    fn picture_is_up(f: &Fx, name: &str) {
+        f.pump_until("the picture", |f| {
+            f.h.comp.get_panel_kind() == 1 && f.h.comp.get_panel_title().as_str() == name
+        });
+        f.h.advance(0);
+    }
+
+    #[test]
+    fn a_new_picture_starts_at_fit_after_a_zoom() {
+        let (f, _h, _) = live(Opts::default());
+        show_picture(&f, "p.png");
+        f.h.comp.set_panel_zoom(3.0);
+        f.h.advance(0);
+        assert!(f.h.comp.get_panel_image_zoomed());
+        show_picture(&f, "q.png");
+        assert!(f.h.comp.get_panel_zoom().abs() < 0.001);
+        assert!(!f.h.comp.get_panel_image_zoomed());
+    }
+
+    #[test]
+    fn a_tab_that_comes_back_keeps_its_picture_zoom() {
+        let (f, _h, _) = live(Opts::default());
+        let a = f.ctl.borrow().front_id().unwrap();
+        show_picture(&f, "p.png");
+        f.h.comp.set_panel_zoom(3.0);
+        f.h.advance(0);
+        let _b = f.ctl.borrow_mut().open_folder(r"C:\b");
+        f.ctl.borrow_mut().refresh();
+        show_picture(&f, "q.png");
+        assert!(f.h.comp.get_panel_zoom().abs() < 0.001);
+        f.ctl.borrow_mut().model_mut().pick(&a);
+        f.ctl.borrow_mut().refresh();
+        picture_is_up(&f, "p.png");
+        let back = f.h.comp.get_panel_zoom();
+        assert!((back - 3.0).abs() < 0.001, "{back}");
+    }
+
     #[test]
     fn a_refused_show_in_side_panel_leaves_the_panel_that_is_open_as_it_was() {
         let (f, _h, _) = live(Opts::default());

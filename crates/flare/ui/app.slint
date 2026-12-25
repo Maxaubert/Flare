@@ -491,6 +491,10 @@ export component AppWindow inherits Window {
     in property <image> panel-checker;
     in property <bool> panel-alpha;
     in-out property <bool> panel-actual;
+    // The share of its own size the wheel or a pinch gave the picture (0 for neither), and that the turn of the wheel
+    // on its way zooms it: `KeyPath::wheel` says so before Slint gets the turn.
+    in-out property <float> panel-zoom;
+    in-out property <bool> wheel-zoom;
     in property <[string]> panel-lines;
     in property <int> panel-max-cols;
     in property <string> panel-foot;
@@ -1918,6 +1922,8 @@ export component AppWindow inherits Window {
                         checker: root.panel-checker;
                         has-alpha: root.panel-alpha;
                         actual <=> root.panel-actual;
+                        zoom <=> root.panel-zoom;
+                        wheel-zoom <=> root.wheel-zoom;
                         lines: root.panel-lines;
                         max-cols: root.panel-max-cols;
                         foot: root.panel-foot;

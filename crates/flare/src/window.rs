@@ -2525,6 +2525,7 @@ impl KeyPath {
     /// On macOS `phase` filters it first (rule 1129): momentum moves nothing, and a trackpad drag
     /// moves one line per cell height, as in Terminal.app. Off macOS the phase is never read.
     /// `shift` moves the main screen's view even when a program owns the mouse (rule 1710).
+    /// Over the panel's picture Ctrl zooms the picture: Slint gets that turn, told by `wheel-zoom`.
     pub(crate) fn wheel(
         &self,
         delta: WheelDelta,
@@ -2536,11 +2537,13 @@ impl KeyPath {
         let Some(app) = self.app.upgrade() else {
             return EventResult::Propagate;
         };
+        let k = f64::from(app.get_scale()).max(0.01);
+        let (x, y) = cursor_phys;
+        // Slint does not hear Ctrl while the terminal has the keys, so its own event would not say it.
+        app.set_wheel_zoom(ctrl && picture_at(&app, ((x / k) as f32, (y / k) as f32)));
         let Some(handle) = self.front.borrow().clone() else {
             return EventResult::Propagate;
         };
-        let k = f64::from(app.get_scale()).max(0.01);
-        let (x, y) = cursor_phys;
         if !self.wheel_is_terminals_at(&app, ((x / k) as f32, (y / k) as f32)) {
             return EventResult::Propagate;
         }
@@ -2595,6 +2598,16 @@ impl KeyPath {
             f(&mut c);
         }
     }
+}
+
+/// Whether the panel shows a picture at `p_css` (css px), the space beside the picture included. What lies over it is
+/// Slint's to find.
+pub(crate) fn picture_at(app: &AppWindow, p_css: (f32, f32)) -> bool {
+    let (l, t) = (app.get_panel_body_x(), app.get_panel_body_y());
+    app.get_panel_shown()
+        && app.get_panel_kind() == 1
+        && (l..=l + app.get_panel_body_w()).contains(&p_css.0)
+        && (t..=t + app.get_panel_body_h()).contains(&p_css.1)
 }
 
 /// Makes Flare's menu the Mac menu bar (`mac_menu`), after winit's launch has set its default one.
@@ -3617,6 +3630,25 @@ mod tests {
             .find("handle.wheel(n, col, row, shift)")
             .expect("Shift is passed");
         assert!(zoom < term, "Ctrl+Shift+wheel still zooms");
+    }
+
+    /// Slint does not know about Ctrl while the terminal has the keys, so every turn says whether it zooms the picture,
+    /// also with no shell in front, and before anything can end the turn.
+    #[test]
+    fn every_wheel_turn_says_first_whether_it_zooms_the_picture() {
+        let src = include_str!("window.rs").replace("\r\n", "\n");
+        let from = src.find("pub(crate) fn wheel(").expect("the shared wheel");
+        let body = &src[from..from + src[from..].find("\n    }\n").expect("end")];
+        let said = body
+            .find("app.set_wheel_zoom(ctrl && picture_at(")
+            .expect("the turn says it");
+        let front = body.find("self.front.borrow()").expect("the front shell");
+        assert!(said < front, "said before the first way out");
+        assert_eq!(
+            body[..said].matches("return ").count(),
+            1,
+            "only a window that is gone ends the turn before"
+        );
     }
 
     #[test]
