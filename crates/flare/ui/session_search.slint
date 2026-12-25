@@ -1,0 +1,361 @@
+// Session search (the owner, 2026-12-25): a sheet over the window that finds a session by the words said in it. The look
+// is the Flare hotkeys sheet's (rule 1262): the scrim, the side-flat box, the pill field, a divider, then the list. A row
+// is three lines: the title and when it was last used, one line of what was said with the typed words in bold, and the
+// agent with the folder, or why the session cannot open. The field has the keys the whole time: Up and Down move the
+// pick, Enter opens it, Escape or a press outside the box closes. Rust holds the state (`session_search.rs`) and hands
+// over clean text; every piece of it is drawn as plain text, never as markup.
+import { Theme, Px, SettingsInk, SettingsFixed } from "theme.slint";
+import { SessionPart, SessionSearchRow } from "types.slint";
+
+// One line in pieces, the marked ones in bold. The last piece ends in "..." when the line is too long; a line with so many
+// marks that an earlier piece reaches the edge is cut there.
+component MarkedLine inherits Rectangle {
+    in property <[SessionPart]> parts;
+    in property <length> size;
+    in property <color> ink;
+    clip: true;
+    HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        alignment: start;
+        for p[i] in root.parts: Text {
+            text: p.text;
+            vertical-alignment: center;
+            font-family: Theme.font-ui;
+            font-size: root.size;
+            font-weight: p.hit ? 600 : 400;
+            color: p.hit ? Theme.text : root.ink;
+            wrap: no-wrap;
+            overflow: i == root.parts.length - 1 ? TextOverflow.elide : TextOverflow.clip;
+        }
+    }
+}
+
+component SessionItem inherits Rectangle {
+    in property <SessionSearchRow> item;
+    in property <bool> picked;
+    callback clicked();
+    property <length> pad: 16px;
+    property <bool> open-now: root.item.open && root.item.why == "";
+
+    background: root.picked ? Theme.accent.with-alpha(0.15) : (ta.has-hover ? Theme.hover : transparent);
+    accessible-role: list-item;
+    accessible-label: root.item.name + ", " + root.item.folder + ", " + root.item.when + (root.item.why != "" ? ", " + root.item.why : (root.open-now ? ", Open now" : ""));
+    accessible-item-selectable: true;
+    accessible-item-selected: root.picked;
+    accessible-action-default => { root.clicked(); }
+
+    MarkedLine {
+        x: root.pad;
+        y: 6px;
+        width: max(0px, root.width - 2 * root.pad - time.preferred-width - 12px);
+        height: 17px;
+        parts: root.item.title;
+        size: 13px;
+        ink: root.picked ? Theme.text : Theme.text-soft;
+    }
+    time := Text {
+        x: root.width - root.pad - self.width;
+        y: 6px;
+        width: self.preferred-width;
+        height: 17px;
+        text: root.item.when;
+        vertical-alignment: center;
+        font-family: Theme.font-ui;
+        font-size: 11px;
+        color: Theme.dim;
+        wrap: no-wrap;
+    }
+    MarkedLine {
+        x: root.pad;
+        y: 23px;
+        width: max(0px, root.width - 2 * root.pad);
+        height: 16px;
+        parts: root.item.line;
+        size: 12px;
+        ink: Theme.dim;
+    }
+    // Who and where; or, in its place, why the session cannot open.
+    Text {
+        x: root.pad;
+        y: 39px;
+        width: max(0px, root.width - 2 * root.pad - (root.open-now ? tag.preferred-width + 12px : 0px));
+        height: 14px;
+        text: root.item.why != "" ? root.item.why : (root.item.agent + "  \u{b7}  " + root.item.folder);
+        vertical-alignment: center;
+        font-family: Theme.font-ui;
+        font-size: 11px;
+        color: root.item.why != "" ? SettingsInk.warn : Theme.dim2;
+        wrap: no-wrap;
+        overflow: elide;
+    }
+    tag := Text {
+        visible: root.open-now;
+        x: root.width - root.pad - self.width;
+        y: 39px;
+        width: self.preferred-width;
+        height: 14px;
+        text: "Open now";
+        vertical-alignment: center;
+        font-family: Theme.font-ui;
+        font-size: 11px;
+        color: Theme.accent-ink;
+        wrap: no-wrap;
+    }
+    ta := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SessionSearch inherits Rectangle {
+    in property <bool> open;
+    in property <[SessionSearchRow]> rows;
+    // The picked row, -1 for none.
+    in property <int> at: -1;
+    // The line at the foot, or "".
+    in property <string> note;
+    in-out property <string> query;
+    callback edited(string);
+    // Up (false) or Down (true).
+    callback step(bool);
+    callback accepted();
+    callback picked(int);
+    callback close();
+
+    // Where things are, for the tests.
+    out property <length> box-x: box.x;
+    out property <length> box-y: box.y;
+    out property <length> box-w: box.width;
+    out property <length> box-h: box.height;
+    out property <length> list-y: box.y + flick.y;
+    out property <length> list-h: flick.height;
+    out property <length> row-h: 58px;
+    out property <length> scrolled: flick.content-y;
+    out property <bool> field-focused: input.has-focus;
+
+    property <length> head-h: 56px;
+    property <length> foot-h: root.note != "" ? 28px : 0px;
+    property <length> rows-h: root.rows.length * root.row-h;
+    property <length> max-h: max(0px, min(640px, root.height * 0.7, root.height - 48px));
+
+    public function focus-me() { input.focus(); }
+
+    visible: root.open;
+    width: 100%;
+    height: 100%;
+    changed open => {
+        flick.content-y = 0px;
+        if root.open {
+            input.focus();
+        }
+    }
+    // The picked row is kept in sight. Counted from its place, not read from the items: rows come in while it is open.
+    changed at => {
+        if root.at >= 0 && root.at < root.rows.length {
+            let top = root.at * root.row-h;
+            if top + flick.content-y < 0px {
+                flick.content-y = -top;
+            } else if top + root.row-h + flick.content-y > flick.height {
+                flick.content-y = flick.height - top - root.row-h;
+            }
+        }
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.scrim;
+    }
+    // A press outside the box closes the sheet; one inside it goes no further.
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        pointer-event(e) => {
+            let inside = self.mouse-x >= box.x && self.mouse-x < box.x + box.width && self.mouse-y >= box.y && self.mouse-y < box.y + box.height;
+            if e.kind == PointerEventKind.down && !inside {
+                root.close();
+            }
+        }
+    }
+
+    // The box is as tall as its rows need, up to 70 percent of the window. Its top stands still, where a full list would
+    // have it, so the field does not move while rows come in.
+    box := Rectangle {
+        width: max(0px, min(640px, root.width - 32px));
+        height: min(root.max-h, root.head-h + Px.hair() + root.rows-h + root.foot-h);
+        x: Px.snap((root.width - self.width) / 2);
+        y: Px.snap((root.height - root.max-h) / 2);
+        background: Theme.side-flat;
+        border-radius: 6px;
+        border-width: Px.hair();
+        border-color: Theme.divider;
+        drop-shadow-offset-y: 24px;
+        drop-shadow-blur: 70px;
+        drop-shadow-color: SettingsFixed.modal-shadow;
+        clip: true;
+        accessible-role: groupbox;
+        accessible-label: "Search sessions";
+
+        Rectangle {
+            x: 16px;
+            y: 14px;
+            width: parent.width - 32px;
+            height: 28px;
+            border-radius: 14px;
+            border-width: Px.hair();
+            border-color: input.has-focus ? Theme.line : Theme.divider;
+            background: SettingsInk.help-field;
+            input := TextInput {
+                x: 11px;
+                width: parent.width - 22px;
+                height: parent.height;
+                text <=> root.query;
+                single-line: true;
+                vertical-alignment: center;
+                font-family: Theme.font-ui;
+                font-size: 12.5px;
+                color: Theme.text;
+                selection-background-color: SettingsInk.selection;
+                accessible-role: text-input;
+                accessible-label: "Search sessions";
+                // The rows of new words start at the top.
+                edited => {
+                    flick.content-y = 0px;
+                    root.edited(self.text);
+                }
+                accepted => { root.accepted(); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape {
+                        root.close();
+                        return accept;
+                    }
+                    if (e.text == Key.UpArrow || e.text == Key.DownArrow)
+                            && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
+                        root.step(e.text == Key.DownArrow);
+                        return accept;
+                    }
+                    // Tab stays inside: the sheet has the keys until it closes.
+                    if e.text == Key.Tab || e.text == Key.Backtab {
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            if input.text == "": Text {
+                x: input.x;
+                width: input.width;
+                height: parent.height;
+                text: "Search the words said in your sessions";
+                vertical-alignment: center;
+                font-family: Theme.font-ui;
+                font-size: 12.5px;
+                color: Theme.dim;
+                overflow: elide;
+            }
+        }
+        // The divider under the field.
+        Rectangle {
+            y: root.head-h;
+            width: parent.width;
+            height: Px.hair();
+            background: Theme.line;
+        }
+        flick := Flickable {
+            y: root.head-h + Px.hair();
+            width: parent.width;
+            height: max(0px, parent.height - self.y - root.foot-h);
+            content-width: self.width;
+            content-height: root.rows-h;
+            Rectangle {
+                width: parent.width;
+                height: root.rows-h;
+                accessible-role: AccessibleRole.list;
+                accessible-label: "Sessions";
+                for r[i] in root.rows: SessionItem {
+                    y: i * root.row-h;
+                    width: parent.width;
+                    height: root.row-h;
+                    item: r;
+                    picked: i == root.at;
+                    clicked => { root.picked(i); }
+                }
+            }
+        }
+        if root.note != "": Rectangle {
+            y: parent.height - root.foot-h;
+            width: parent.width;
+            height: root.foot-h;
+            Rectangle {
+                y: 0px;
+                width: parent.width;
+                // With no rows the divider under the field is enough.
+                height: root.rows.length > 0 ? Px.hair() : 0px;
+                background: Theme.divider;
+            }
+            Text {
+                x: 16px;
+                width: parent.width - 32px;
+                height: parent.height;
+                text: root.note;
+                vertical-alignment: center;
+                font-family: Theme.font-ui;
+                font-size: 11.5px;
+                color: Theme.dim;
+                overflow: elide;
+                accessible-role: AccessibleRole.text;
+            }
+        }
+    }
+}
+
+// The preview for the UI tests: a stand-in behind the sheet that must never be reached, and what the sheet reported.
+export component SessionSearchPreview inherits Window {
+    preferred-width: 1000px;
+    preferred-height: 640px;
+    background: Theme.ground;
+
+    in-out property <bool> open;
+    in-out property <[SessionSearchRow]> rows;
+    in-out property <int> at: -1;
+    in-out property <string> note;
+    in-out property <string> query;
+    in-out property <string> edits;
+    in-out property <string> steps;
+    in-out property <int> accepts;
+    in-out property <int> picked: -1;
+    in-out property <int> closes;
+    in-out property <int> behind-clicks;
+    out property <length> box-x: sheet.box-x;
+    out property <length> box-y: sheet.box-y;
+    out property <length> box-w: sheet.box-w;
+    out property <length> box-h: sheet.box-h;
+    out property <length> list-y: sheet.list-y;
+    out property <length> list-h: sheet.list-h;
+    out property <length> row-h: sheet.row-h;
+    out property <length> scrolled: sheet.scrolled;
+    out property <bool> field-focused: sheet.field-focused;
+
+    out property <float> win-scale: 1px / 1phx;
+    changed win-scale => { Px.scale = self.win-scale; }
+    init => { Px.scale = self.win-scale; }
+
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.behind-clicks += 1; }
+    }
+    sheet := SessionSearch {
+        open: root.open;
+        rows: root.rows;
+        at: root.at;
+        note: root.note;
+        query <=> root.query;
+        edited(t) => { root.edits += t + ","; }
+        step(down) => { root.steps += down ? "down," : "up,"; }
+        accepted => { root.accepts += 1; }
+        picked(i) => { root.picked = i; }
+        close => { root.closes += 1; }
+    }
+}

@@ -23,6 +23,8 @@ pub enum Overlay {
     PluginAsk,
     /// The remote folder browser: a machine's folders, from its row in the + menu (rule 1282).
     RemoteFolder,
+    /// Session search: the sheet that finds a session by the words said in it.
+    SessionSearch,
     /// The update window.
     UpdateWindow,
     /// The notice hung under the update chip.
@@ -75,13 +77,14 @@ pub enum Overlay {
 
 impl Overlay {
     /// All of them.
-    pub const ALL: [Overlay; 30] = [
+    pub const ALL: [Overlay; 31] = [
         Overlay::Menu,
         Overlay::Overflow,
         Overlay::PluginsDropdown,
         Overlay::Dialog,
         Overlay::PluginAsk,
         Overlay::RemoteFolder,
+        Overlay::SessionSearch,
         Overlay::UpdateWindow,
         Overlay::UpdateNotice,
         Overlay::StagedToast,
