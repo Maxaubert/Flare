@@ -909,6 +909,10 @@ impl AccountsHub {
         if ai == CLAUDE && self.readings_stale() {
             return;
         }
+        // A removal in Settings changes the account in use before the source hears of it: the answer is the old one's.
+        if self.limits.in_use.get(ai).map(String::as_str) != Some(self.store.active_id(ai)) {
+            return;
+        }
         let Some(a) = self.store.of(ai).and_then(|x| x.active()) else {
             return;
         };
@@ -3912,6 +3916,29 @@ mod tests {
         now.store(T + 610, Ordering::SeqCst);
         open_round(&mut h, &seen);
         assert_eq!(asked(&io, DEFAULT_ID), 1);
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// Rule 1536: an answer that comes between the removal of the account in use and the source's own switch is the
+    /// removed account's, never kept as the new one's.
+    #[test]
+    fn an_answer_after_a_removal_is_not_the_new_accounts() {
+        let (mut h, _io, seen, _) = timed_hub(false);
+        let none = || Pacer::default().held(0);
+        let used = || AccountUse::Claude(Report::default());
+        h.switch(CLAUDE, WORK);
+        settle(&mut h, &seen);
+        assert!(h.limits_moved(CLAUDE, none(), None).is_some());
+        h.limits_seen(CLAUDE, used(), T);
+        assert_eq!(kept_at(&h, WORK), Some(T));
+        assert_eq!(h.remove(CLAUDE, WORK), Effect::Removed(CLAUDE, true));
+        assert_eq!(h.store().active_id(CLAUDE), DEFAULT_ID);
+        h.limits_seen(CLAUDE, used(), T);
+        assert_eq!(kept_at(&h, DEFAULT_ID), None);
+        assert!(!h.auto.readings.contains_key(DEFAULT_ID));
+        assert!(h.limits_moved(CLAUDE, none(), None).is_some());
+        h.limits_seen(CLAUDE, used(), T);
+        assert_eq!(kept_at(&h, DEFAULT_ID), Some(T));
         crate::accounts::set_active_dir(CLAUDE, None);
     }
 
