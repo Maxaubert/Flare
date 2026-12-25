@@ -108,6 +108,7 @@ impl AppCtl {
         let texts = paths.iter().filter_map(|p| path_text(p)).collect();
         self.term.send_files(tab, &handle, remote, texts);
         if self.model.active_shell().is_some_and(|t| t.id == tab) {
+            self.keys_to_main();
             self.focus_terminal();
         }
     }

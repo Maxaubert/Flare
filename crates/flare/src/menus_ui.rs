@@ -208,6 +208,10 @@ pub enum MenuKind {
     Term {
         tab: String,
     },
+    /// The menu of this tab's second shell; its rows and picks belong to the drawer's own `TermUi`.
+    Drawer {
+        tab: String,
+    },
     /// The menu of a plugin's sidebar section (plugins phase 4): move it up or down, fold it.
     Section {
         sid: String,

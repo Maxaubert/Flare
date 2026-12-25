@@ -1257,6 +1257,8 @@ export component AppWindow inherits Window {
     // The pointer is no longer over the grid (a plain leave sends no pointer-event).
     callback grid-pointer-left();
     in property <bool> find-open;
+    // The bar searches the second shell: it stands at the drawer's top.
+    in property <bool> find-in-drawer;
     in-out property <string> find-query;
     in property <string> find-readout;
     in property <bool> find-can-step;
@@ -2184,9 +2186,9 @@ export component AppWindow inherits Window {
                     }
                     find := FindBar {
                         x: 0px;
-                        y: 0px;
+                        y: root.find-in-drawer && root.drawer-shown ? root.drawer-top - root.grid-top : 0px;
                         width: root.grid-w;
-                        height: parent.height;
+                        height: parent.height - self.y;
                         z: 2;
                         visible: root.front-kind == 0;
                         open: root.find-open;
