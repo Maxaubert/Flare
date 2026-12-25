@@ -349,9 +349,9 @@ mod tests {
 
     #[test]
     fn plain_row_takes_label_sub_and_icon_from_the_table() {
-        let def = crate::rows::row("tab-layout").expect("tab-layout is a row");
+        let def = crate::rows::row("tab-switch").expect("tab-switch is a row");
         let r = plain_row(def, Control::None);
-        assert_eq!(r.id, "tab-layout");
+        assert_eq!(r.id, "tab-switch");
         assert_eq!(r.label, def.label);
         assert_eq!(r.sub, def.sub);
         assert_eq!(r.icon, def.icon);

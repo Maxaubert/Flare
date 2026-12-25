@@ -1,5 +1,6 @@
 //! Every Settings row takes effect on the live window while Settings stays open (owner, 2026-10-21:
-//! "if i go from vertical to horizontal tabs it doesnt change before i click out of settings").
+//! "if i go from vertical to horizontal tabs it doesnt change before i click out of settings"; that row went with the
+//! tab bar on 2026-12-25, issue #355, and the rule holds for every row left).
 //! Prism Terminal applies each setting at once; so does Flare. Headless only.
 //!
 //! One `AppCtl` with the real `SettingsCtl`, the real look controller and the real font controller
@@ -648,7 +649,10 @@ fn every_other_row_key_reaches_the_main_window() {
         .flat_map(|r| r.keys.iter().copied())
         .filter(|k| !owned.contains(k))
         .collect();
-    assert!(keys.contains("flare.window.tabLayout"));
+    // The sidebar has no row of its own: the tab switch order row names its keys (issue #355).
+    for key in ["flare.window.sidebar", "flare.window.sidebarWidth"] {
+        assert!(keys.contains(key), "{key}");
+    }
     let heard = |f: &Fx, want: fn(&UiMsg) -> bool| f.q.lock().unwrap().iter().any(want);
     for key in keys {
         f.pump();

@@ -132,7 +132,7 @@ pub enum UiMsg {
     Term(TermMsgBox),
     /// The theme, the indicator, a colour pick or an attention switch changed.
     LookChanged,
-    /// A setting the tab view reads changed (the tab position, the keys, the taskbar count...): the
+    /// A setting the tab view reads changed (the sidebar, the keys, the taskbar count...): the
     /// view refreshes at once, Settings open or not (owner bug 2026-10-21). One per turn.
     PrefsChanged,
     /// A worker's answer or a setting change for the Settings controller (Task 41).

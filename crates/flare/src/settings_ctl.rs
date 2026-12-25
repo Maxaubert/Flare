@@ -3407,7 +3407,7 @@ mod tests {
 
     fn model_row(control: Control) -> RowModel {
         RowModel {
-            id: "tab-layout",
+            id: "tab-switch",
             icon: "layout",
             label: "Label".to_string(),
             sub: "Sub".to_string(),
@@ -3495,7 +3495,7 @@ mod tests {
             let row = to_slint_row(&model_row(control.clone()), 58.0, 58.0, &ctx);
             assert_eq!(row.kind, kind, "{control:?}");
             assert_eq!(control_kind(&control), kind);
-            assert_eq!(row.id, "tab-layout");
+            assert_eq!(row.id, "tab-switch");
             assert_eq!(row.label, "Label");
             assert_eq!(row.sub_tip, "Sub");
             assert_eq!(row.row_tip, "Tip");
