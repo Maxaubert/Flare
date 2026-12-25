@@ -28,6 +28,7 @@ use slint::{Model, ModelRc, SharedString, VecModel};
 
 use crate::appctl::{Post, UiMsg};
 use crate::git_review::{GitFile, GitList, GitSource, NO_CHANGES, Reason, shown_text};
+use crate::review_notes::{Note, Notes, note_from};
 use crate::{AppWindow, ConvoDiffRow, ConvoFileRow};
 
 /// The window's `panel-kind` of the Changes panel.
@@ -225,6 +226,9 @@ pub struct ConvoCtl {
     tracked: HashMap<String, Tracked>,
     views: HashMap<String, TabView>,
     git: HashMap<String, GitTab>,
+    /// The person's notes on the changes, in memory until they are sent, removed or the tab closes: a closed panel, a new
+    /// session and another source keep them.
+    notes: HashMap<String, Notes>,
     pushed: Option<Pushed>,
     /// The window's models hold rows of ours.
     populated: bool,
@@ -241,6 +245,7 @@ impl ConvoCtl {
             tracked: HashMap::new(),
             views: HashMap::new(),
             git: HashMap::new(),
+            notes: HashMap::new(),
             pushed: None,
             populated: false,
             wrap: false,
@@ -341,6 +346,43 @@ impl ConvoCtl {
         self.tracked.remove(tab);
         self.views.remove(tab);
         self.git.remove(tab);
+        self.notes.remove(tab);
+    }
+
+    /// The tab's notes, oldest first.
+    #[allow(dead_code)] // the panel's strip of notes is the caller
+    pub fn notes(&self, tab: &str) -> &[Note] {
+        self.notes.get(tab).map_or(&[], Notes::all)
+    }
+
+    /// Keeps a note on the rows `a` to `b` of the diff the tab shows (`ConvoDiffRow.line`, in either order). The error is
+    /// the words that say why not.
+    pub fn add_note(
+        &mut self,
+        tab: &str,
+        a: usize,
+        b: usize,
+        text: &str,
+    ) -> Result<(), &'static str> {
+        let path = self.selected(tab).unwrap_or_default();
+        let source = self.source(tab);
+        let note = note_from(self.diff_of(tab), a, b, &path, source, text)?;
+        self.notes.entry(tab.to_string()).or_default().add(note)
+    }
+
+    /// Lets go of the tab's note at place `i`. False when there is none.
+    pub fn remove_note(&mut self, tab: &str, i: usize) -> bool {
+        self.notes.get_mut(tab).is_some_and(|n| n.remove(i))
+    }
+
+    /// All the tab's notes as the one text the agent gets; None without notes.
+    pub fn notes_text(&self, tab: &str) -> Option<String> {
+        self.notes.get(tab)?.frame()
+    }
+
+    /// The tab's notes were sent.
+    pub fn clear_notes(&mut self, tab: &str) {
+        self.notes.remove(tab);
     }
 
     /// The tab's git state while git is its source.
