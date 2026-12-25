@@ -20,8 +20,9 @@ pub fn shown_branch(raw: &str) -> Option<String> {
 }
 
 /// A branch name to copy: the exact name, and only when it is drawn as it is, so what is copied is what was shown.
+/// A name git gave in bytes that are not UTF-8 (read as U+FFFD) is not the exact name, so it is not offered.
 pub fn copy_branch(raw: &str) -> Option<String> {
-    shown_branch(raw).filter(|b| b == raw)
+    shown_branch(raw).filter(|b| b == raw && !b.contains('\u{FFFD}'))
 }
 
 /// What `git status --porcelain=v2 --branch` says about the branch.
@@ -677,6 +678,10 @@ mod tests {
         assert_eq!(shown_branch("\u{200B}"), None);
         assert_eq!(copy_branch("\u{200B}"), None);
         assert_eq!(copy_branch(""), None);
+        // Bytes that are not UTF-8 were lost in reading: drawn, but not the exact name.
+        let lossy = "feat/caf\u{FFFD}";
+        assert_eq!(shown_branch(lossy).as_deref(), Some(lossy));
+        assert_eq!(copy_branch(lossy), None);
         // Too long to show whole: not copied either.
         let long = "b".repeat(BRANCH_MAX);
         assert_eq!(copy_branch(&long), Some(long.clone()));
