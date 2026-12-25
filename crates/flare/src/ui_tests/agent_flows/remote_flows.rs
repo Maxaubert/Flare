@@ -1385,3 +1385,72 @@ fn a_silent_machines_tab_shows_no_old_work_and_is_told_once() {
     f.ctl.borrow_mut().host_wake();
     assert_eq!(got.borrow().len(), 1);
 }
+
+/// Rules 206 and 1614: a tab has one notification. "<machine> is not responding" on a tab whose question had one takes
+/// that one's place, and stays when the silence takes the question down. A question that ends in another way still takes
+/// its own back.
+#[test]
+fn a_machines_silence_notification_is_not_taken_back_with_the_question_it_replaced() {
+    use flare_term::remote_pty::HostStatus;
+    let f = Fx::new();
+    set_notify_ask_on(&f.prefs, true);
+    let got: Rc<RefCell<Vec<Toast>>> = Rc::default();
+    let back: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let mut c = f.ctl.borrow_mut();
+        let sink = Rc::clone(&got);
+        c.set_toast_sink(Rc::new(move |t: &Toast| sink.borrow_mut().push(t.clone())));
+        let sink = Rc::clone(&back);
+        c.set_withdraw_sink(Rc::new(move |t: &str| {
+            sink.borrow_mut().push(t.to_string());
+        }));
+    }
+    f.tabs(&["C:\\work"]);
+    let id = f.ctl.borrow_mut().open_remote("mac", "/srv/p", None, false);
+    f.visit(0);
+    f.pump_until("the remote tab", |f| f.remote.made().len() == 1);
+    let live = f
+        .ctl
+        .borrow()
+        .model()
+        .remote_live(&id)
+        .expect("remote")
+        .clone();
+    let says = |state: &str, question: Option<&str>| {
+        live.set_status(HostStatus {
+            state: state.into(),
+            agent: Some("claude".into()),
+            question: question.map(str::to_string),
+            ..HostStatus::default()
+        });
+        f.ctl.borrow_mut().host_wake();
+    };
+    let asks = || f.ctl.borrow_mut().hub_mut().question_tabs() == [id.as_str()];
+    says("working", None);
+    says("question", Some("Which one?"));
+    until(&f, "the first question", |_| got.borrow().len() == 1);
+    says("working", None);
+    until(&f, "the first one taken back", |_| {
+        !back.borrow().is_empty()
+    });
+    assert_eq!(*back.borrow(), [id.clone()]);
+    says("question", Some("And now?"));
+    until(&f, "the second question", |_| got.borrow().len() == 2);
+    assert!(asks());
+
+    // Both at one wake: the message comes before the window has read that the question is gone.
+    live.set_silent(true);
+    live.tell_silence();
+    f.ctl.borrow_mut().host_wake();
+    until(&f, "the question down", |_| !asks());
+    for _ in 0..10 {
+        f.step(100);
+    }
+    let all = got.borrow().clone();
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert_eq!(
+        (&all[2].tab, all[2].title.as_str()),
+        (&id, "mac is not responding")
+    );
+    assert_eq!(back.borrow().len(), 1, "the machine's message stays");
+}

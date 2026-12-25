@@ -1,5 +1,5 @@
 //! The numbers a Claude Code status line passes on (`usage.report`, sidebar quick view, issue #354, rules 1400 to
-//! 1402): the account's 5-hour and weekly limits (and, from the account only, the Fable limit, rule 1419). Vetted on the call thread ([`Report::from_params`]); kept by the
+//! 1402): the account's 5-hour and weekly limits (and, from the account only, the model limits, rule 1419). Vetted on the call thread ([`Report::from_params`]); kept by the
 //! window ([`UsageState`]) in memory only.
 //!
 //! The limits are the account's, so the newest reading from any tab, or from the account itself (`usage_api`, rules
@@ -22,14 +22,33 @@ pub struct Limit {
     pub resets_at: i64,
 }
 
+/// The [`ModelLimit::id`] of Fable, whose row is always there and always first (rule 1419).
+pub const FABLE: &str = "fable";
+
+/// The weekly limit on one model alone, as the account names it (rule 1419).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelLimit {
+    pub name: String,
+    /// `None`: the account names the model but gives no usable numbers for it.
+    pub limit: Option<Limit>,
+}
+
+impl ModelLimit {
+    /// What tells one model from another: its name in lower case (the account gives no id).
+    pub fn id(&self) -> String {
+        self.name.to_lowercase()
+    }
+}
+
 /// One `usage.report`, vetted. A field the status line did not give (or gave as null or nonsense) is `None` and
 /// leaves the kept value as it is.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
     pub five_hour: Option<Limit>,
     pub weekly: Option<Limit>,
-    /// The weekly limit on Fable alone (rule 1419). Only the account gives it; a status line never does.
-    pub fable: Option<Limit>,
+    /// The weekly limits on one model alone (rule 1419), in the answer's order. Only the account gives them; `None`
+    /// (always so for a status line) means the source did not say.
+    pub models: Option<Vec<ModelLimit>>,
 }
 
 impl Report {
@@ -40,13 +59,15 @@ impl Report {
         Report {
             five_hour: params.get("five_hour").and_then(|v| limit(v, now_unix)),
             weekly: params.get("weekly").and_then(|v| limit(v, now_unix)),
-            fable: None,
+            models: None,
         }
     }
 
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.five_hour.is_none() && self.weekly.is_none() && self.fable.is_none()
+        self.five_hour.is_none()
+            && self.weekly.is_none()
+            && self.models.iter().flatten().all(|m| m.limit.is_none())
     }
 }
 
@@ -173,7 +194,8 @@ pub enum Window {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NamedLimit {
     /// `None`: the AI's main limits (the 5-hour and Weekly items). `Some(key)`: a Model limits group, keyed by the
-    /// AI's own id (Claude "fable", a Codex `limit_name`, an agy bucket prefix such as `3p`), never by a name.
+    /// AI's own id (a Codex `limit_name`, an agy bucket prefix such as `3p`), or for Claude, which gives none, by the
+    /// model's name in lower case ("fable").
     pub group: Option<String>,
     /// The group's name as the AI gives it ("Claude and GPT models"); empty for the main limits.
     pub group_name: String,
@@ -306,7 +328,7 @@ impl AiUsage {
 pub struct UsageState {
     five_hour: Option<Limit>,
     weekly: Option<Limit>,
-    fable: Option<Limit>,
+    models: Vec<ModelLimit>,
     limits_at: Option<i64>,
     limits_from: LimitsFrom,
     claude_plan: Option<String>,
@@ -404,10 +426,28 @@ impl UsageState {
         if let Some(l) = r.weekly {
             changed |= self.weekly.replace(l) != Some(l);
         }
-        if let Some(l) = r.fable {
-            changed |= self.fable.replace(l) != Some(l);
+        // The new list replaces the kept one (rule 1419), but a model with no usable numbers keeps its last ones (as a
+        // null does, rule 1411), and so does a Fable the answer leaves out.
+        if let Some(mut new) = r.models {
+            for m in &mut new {
+                if m.limit.is_none() {
+                    m.limit = self.kept_model(&m.id());
+                }
+            }
+            if let Some(old) = self.models.iter().find(|m| m.id() == FABLE)
+                && !new.iter().any(|m| m.id() == FABLE)
+            {
+                new.push(old.clone());
+            }
+            changed |= self.models != new;
+            self.models = new;
         }
         changed
+    }
+
+    /// The kept limit of the model `id`, its reset passed or not.
+    fn kept_model(&self, id: &str) -> Option<Limit> {
+        self.models.iter().find(|m| m.id() == id)?.limit
     }
 
     /// The 5-hour limit as of `now_unix`: `None` before any reading and once its reset time has passed.
@@ -422,11 +462,17 @@ impl UsageState {
         live(self.weekly, now_unix)
     }
 
-    /// The Fable weekly limit as of `now_unix`, like [`UsageState::five_hour`]; only the account sets it, and a status
-    /// line reading leaves it as it is.
+    /// The weekly limit of the model `id` as of `now_unix`, like [`UsageState::five_hour`]; only the account sets it,
+    /// and a status line reading leaves it as it is.
+    #[cfg(test)]
+    pub fn model(&self, id: &str, now_unix: i64) -> Option<Limit> {
+        live(self.kept_model(id), now_unix)
+    }
+
+    /// [`UsageState::model`] of Fable.
     #[cfg(test)]
     pub fn fable(&self, now_unix: i64) -> Option<Limit> {
-        live(self.fable, now_unix)
+        self.model(FABLE, now_unix)
     }
 
     /// When the newest limits reading came (Unix seconds), for the popover's "3 m ago".
@@ -503,8 +549,8 @@ impl UsageState {
         *kept != before
     }
 
-    /// One AI's numbers as of `now_unix`, in the shared shape: Claude's from its own fields (Fable as a Model limit),
-    /// the others' as kept. Never another AI's (rule 1463).
+    /// One AI's numbers as of `now_unix`, in the shared shape: Claude's from its own fields (each model as a Model
+    /// limit, Fable first), the others' as kept. Never another AI's (rule 1463).
     pub fn ai(&self, ai: AgentKind, now_unix: i64) -> AiUsage {
         match ai {
             AgentKind::Claude => {
@@ -523,12 +569,23 @@ impl UsageState {
                 push(None, Window::FiveHour, "5-hour", self.five_hour);
                 push(None, Window::Weekly, "Weekly", self.weekly);
                 // Claude's Fable row is always there, "–" before the account's first answer (as before the tabs).
-                let fable = live(self.fable, now_unix);
-                limits.push(NamedLimit {
-                    used: fable.map(|l| l.used),
-                    resets_at: fable.map(|l| l.resets_at),
-                    ..NamedLimit::pct(Some("fable"), Window::Weekly, "Fable", 0.0, None)
-                });
+                // Every other model the account names follows, in the answer's order (rule 1419).
+                let row = |id: &str, name: &str, l: Option<Limit>| {
+                    let l = live(l, now_unix);
+                    NamedLimit {
+                        used: l.map(|l| l.used),
+                        resets_at: l.map(|l| l.resets_at),
+                        ..NamedLimit::pct(Some(id), Window::Weekly, name, 0.0, None)
+                    }
+                };
+                limits.push(row(FABLE, "Fable", self.kept_model(FABLE)));
+                limits.extend(
+                    self.models
+                        .iter()
+                        .map(|m| (m.id(), m))
+                        .filter(|(id, _)| id != FABLE)
+                        .map(|(id, m)| row(&id, &m.name, m.limit)),
+                );
                 AiUsage {
                     limits,
                     plan: self.claude_plan.clone(),
@@ -710,7 +767,7 @@ mod tests {
         let a = Report::from_params(&json!({"weekly": {"used": 40, "resets_at": NOW + 99}}), NOW);
         let b = Report::from_params(&json!({"weekly": {"used": 41, "resets_at": NOW + 99}}), NOW);
         assert!(s.report(a, NOW));
-        assert!(s.report(b, NOW + 5));
+        assert!(s.report(b.clone(), NOW + 5));
         assert_eq!(s.weekly(NOW + 6).map(|l| l.used), Some(41.0));
         assert_eq!(s.limits_at(), Some(NOW + 5));
         // The same reading again changes nothing the card shows.
@@ -754,10 +811,7 @@ mod tests {
                 used: 41.0,
                 resets_at: NOW + 999,
             }),
-            fable: Some(Limit {
-                used: 16.0,
-                resets_at: NOW + 999,
-            }),
+            models: Some(vec![model("Fable", Some(16.0))]),
         };
         assert!(s.account(account, NOW + 10));
         assert_eq!(s.limits_from(), LimitsFrom::Account);
@@ -785,6 +839,78 @@ mod tests {
         s.account(Report::default(), NOW + 30);
         assert_eq!(s.limits_from(), LimitsFrom::Account);
         assert_eq!(s.weekly(NOW + 31).map(|l| l.used), Some(42.0));
+    }
+
+    fn model(name: &str, used: Option<f32>) -> ModelLimit {
+        ModelLimit {
+            name: name.into(),
+            limit: used.map(|used| Limit {
+                used,
+                resets_at: NOW + 999,
+            }),
+        }
+    }
+
+    /// Rule 1419: every model the account names is a row, Fable first and always there; the rest in the answer's order.
+    /// A null number keeps the last, a model no longer named goes (Fable stays), a passed reset reads as unknown, a
+    /// status line changes none and another account clears all.
+    #[test]
+    fn every_model_limit_is_a_row_with_fable_first() {
+        let rows = |s: &UsageState, now: i64| -> Vec<(String, String, Option<f32>)> {
+            s.ai(AgentKind::Claude, now)
+                .models()
+                .map(|l| {
+                    assert_eq!((l.window, l.group_name.as_str()), (Window::Weekly, ""));
+                    (l.group.clone().unwrap(), l.name.clone(), l.used)
+                })
+                .collect()
+        };
+        let row =
+            |id: &str, name: &str, used: Option<f32>| (id.to_string(), name.to_string(), used);
+        let says = |models: Vec<ModelLimit>| Report {
+            models: Some(models),
+            ..Report::default()
+        };
+        let mut s = UsageState::default();
+        assert_eq!(rows(&s, NOW), [row("fable", "Fable", None)]);
+        s.account(
+            says(vec![
+                model("Sonnet", Some(7.0)),
+                model("Opus", Some(30.0)),
+                model("fable", Some(16.0)),
+                model("Haiku", None),
+            ]),
+            NOW,
+        );
+        let all = [
+            row("fable", "Fable", Some(16.0)),
+            row("sonnet", "Sonnet", Some(7.0)),
+            row("opus", "Opus", Some(30.0)),
+            row("haiku", "Haiku", None),
+        ];
+        assert_eq!(rows(&s, NOW), all);
+        // A status line, and an answer that says nothing of the models, change none.
+        let line = json!({"weekly": {"used": 42, "resets_at": NOW + 999}});
+        s.report(Report::from_params(&line, NOW), NOW);
+        s.account(Report::default(), NOW);
+        assert_eq!(rows(&s, NOW), all);
+        // Opus has no number now: its last one stays. Sonnet and Haiku are gone, Fable never goes.
+        s.account(says(vec![model("Opus", None)]), NOW + 1);
+        assert_eq!(
+            rows(&s, NOW + 1),
+            [
+                row("fable", "Fable", Some(16.0)),
+                row("opus", "Opus", Some(30.0))
+            ]
+        );
+        assert_eq!(s.model("opus", NOW + 1).map(|l| l.used), Some(30.0));
+        assert_eq!(
+            rows(&s, NOW + 999),
+            [row("fable", "Fable", None), row("opus", "Opus", None)],
+            "their resets passed"
+        );
+        s.forget(AgentKind::Claude);
+        assert_eq!(rows(&s, NOW), [row("fable", "Fable", None)]);
     }
 
     fn codex(used: f32) -> AiUsage {

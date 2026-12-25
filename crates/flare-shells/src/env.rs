@@ -42,6 +42,16 @@ pub const SESSION_MARKERS: [&str; 13] = [
     "CODEX_COMPANION_SESSION_ID",
     "CODEX_COMPANION_TRANSCRIPT_PATH",
 ];
+/// Variables that name the tmux, screen or Zellij pane Flare was started from. A tab is not in that pane, so
+/// a shell never inherits them; one of these programs started inside a tab sets its own.
+pub const MULTIPLEXER_MARKERS: [&str; 6] = [
+    "TMUX",
+    "TMUX_PANE",
+    "STY",
+    "ZELLIJ",
+    "ZELLIJ_SESSION_NAME",
+    "ZELLIJ_PANE_ID",
+];
 
 /// What a shell learns about the control channel (rule S1: the token is per tab and unguessable, the
 /// pipe is per Flare instance). Variables the user already had under these names are replaced.
@@ -135,7 +145,10 @@ pub fn pty_env(
         let silences_colour = up == "NO_COLOR"
             || (up == "FORCE_COLOR"
                 && matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "none"));
-        let is_session = SESSION_MARKERS.iter().any(|m| *m == up);
+        let is_session = SESSION_MARKERS
+            .iter()
+            .chain(&MULTIPLEXER_MARKERS)
+            .any(|m| *m == up);
         // The variables Flare sets itself are never inherited: a Flare started from a Flare tab must not
         // hand its shells the outer tab's secret.
         let ours = up == TAB_ID_VAR
@@ -455,6 +468,51 @@ mod tests {
             assert!(!env_has(&r, k), "{k} must not pass");
         }
         assert_eq!(get(&r, "PATH"), Some("C:\\bin"));
+    }
+
+    #[test]
+    fn never_passes_on_the_pane_flare_was_started_from() {
+        let r = pty_env(
+            &e(&[
+                ("TMUX", "/tmp/tmux-501/default,4242,0"),
+                ("TMUX_PANE", "%3"),
+                ("STY", "4242.pts-0.host"),
+                ("zellij", "0"),
+                ("ZELLIJ_SESSION_NAME", "outer"),
+                ("ZELLIJ_PANE_ID", "1"),
+                ("PATH", "C:\\bin"),
+            ]),
+            Some("pwsh"),
+            None,
+            None,
+            None,
+            None,
+        );
+        for k in [
+            "TMUX",
+            "TMUX_PANE",
+            "STY",
+            "ZELLIJ",
+            "ZELLIJ_SESSION_NAME",
+            "ZELLIJ_PANE_ID",
+        ] {
+            assert!(!env_has(&r, k), "{k} must not pass");
+        }
+        assert_eq!(get(&r, "PATH"), Some("C:\\bin"));
+    }
+
+    #[test]
+    fn keeps_the_users_own_multiplexer_settings() {
+        let own = [
+            ("TMUX_TMPDIR", "/tmp/mine"),
+            ("ZELLIJ_CONFIG_DIR", "/home/me/zellij"),
+            ("SCREENDIR", "/home/me/screen"),
+            ("PORT", "3000"),
+        ];
+        let r = pty_env(&e(&own), Some("pwsh"), None, None, None, None);
+        for (k, v) in own {
+            assert_eq!(get(&r, k), Some(v), "{k}");
+        }
     }
 
     #[test]
