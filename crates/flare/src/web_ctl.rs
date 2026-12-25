@@ -3501,208 +3501,17 @@ impl WebCtl {
                 tab,
                 why,
                 missing_runtime,
-            } => {
-                self.fail_view(&tab);
-                self.end_agent(&tab, "the web view could not be made");
-                self.end_probe(&tab, "the web view could not be made");
-                if let Some(t) = self.tabs.get_mut(&tab) {
-                    t.failed = Some((why.clone(), missing_runtime));
-                    t.lost = false;
-                    if let Some(p) = t.pending.take() {
-                        let msg = if missing_runtime {
-                            format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
-                        } else {
-                            format!("the web view could not be made: {why}")
-                        };
-                        out.push(WebOut::Settle {
-                            reply: p.reply,
-                            tab: tab.clone(),
-                            result: Err(CtlError::new(code::UNAVAILABLE, msg)),
-                        });
-                    }
-                }
-                out.push(WebOut::Changed);
-            }
-            WebEvent::Loading { tab, url, nav } => {
-                if let Some(t) = self.tabs.get_mut(&tab) {
-                    t.started_nav = Some(nav);
-                    t.loading = true;
-                    // The page moved on while a diagram's question was out.
-                    if let Some(p) = t.probe.take() {
-                        let _ = p.reply.send(Err(CtlError::new(
-                            code::UNAVAILABLE,
-                            "the page changed before the diagram was drawn",
-                        )));
-                    }
-                    // A new page: the names of the last look point at nothing now.
-                    t.refs = RefMap::default();
-                    t.doc += 1;
-                    t.notice.clear();
-                    // The call's own navigation is the first for the address it sent the page to (an
-                    // earlier one still on its way is not it); a redirect after that rebinds it.
-                    if let Some(p) = t.pending.as_mut()
-                        && (p.nav.is_some() || p.url.is_empty() || url_matches(&p.url, &url, false))
-                    {
-                        p.nav = Some(nav);
-                    }
-                    // Not committed yet: the old document still shows until the new one's address changes.
-                    t.going = Some(url.clone());
-                    t.url = url;
-                }
-                // A new document: the arrows on the old one point at nothing now.
-                self.arrows_new_doc(&tab);
-            }
+            } => self.on_failed(&mut out, tab, why, missing_runtime),
+            WebEvent::Loading { tab, url, nav } => self.on_loading(tab, url, nav),
             WebEvent::Loaded {
                 tab,
                 url,
                 ok,
                 status,
                 nav,
-            } => {
-                if let Some(t) = self.tabs.get_mut(&tab) {
-                    // Only the latest navigation ends the loading; an older one finishing late does not.
-                    let latest = t
-                        .pending
-                        .as_ref()
-                        .is_none_or(|p| p.nav.is_none_or(|n| n == nav));
-                    if latest {
-                        t.loading = false;
-                    }
-                    // Only the end of the newest navigation ends where the page is going: the browser says an older
-                    // one was cancelled after the newer one began, and a call's own may not have begun yet.
-                    if t.started_nav.is_none_or(|n| n == nav)
-                        && t.pending
-                            .as_ref()
-                            .is_none_or(|p| p.url.is_empty() || p.nav == Some(nav))
-                    {
-                        t.going = None;
-                    }
-                    if !url.is_empty() {
-                        t.url = url.clone();
-                        t.committed = url.clone();
-                    }
-                    // The page's own latest navigation could not reach its site (`youtube` typed as an address):
-                    // the address field says so, as a refused navigation does. The next load clears it.
-                    if !ok
-                        && t.started_nav == Some(nav)
-                        && t.notice.is_empty()
-                        && let Some(note) = web::failed_load_notice(&t.url, &status)
-                    {
-                        t.notice = note;
-                        out.push(WebOut::Changed);
-                    }
-                    let settled = Settled {
-                        url: t.url.clone(),
-                        title: t.title.clone(),
-                        loaded: ok,
-                        status,
-                    };
-                    t.last = Some(settled.clone());
-                    // A cancelled sign-in ends its navigation twice: the site's "sign in" first, then the one the
-                    // browser gave up. Only then can the agent's next navigation start without being cut off.
-                    let between = settled.status == dialogs::AUTH_REQUIRED;
-                    if t.pending
-                        .as_ref()
-                        .is_some_and(|p| p.nav == Some(nav) && !(between && p.told.is_some()))
-                    {
-                        let p = t.pending.take().expect("checked just above");
-                        // A call whose caller has given up (past its deadline) is let go.
-                        if Instant::now() <= p.deadline {
-                            if p.diagram && ok {
-                                // Loaded is not drawn: the page is asked, and its answer is the call's.
-                                diagram_ask = Some((tab.clone(), p.reply, settled));
-                            } else if let Some((words, _)) = p.told {
-                                out.push(WebOut::Settle {
-                                    reply: p.reply,
-                                    tab: tab.clone(),
-                                    result: Err(CtlError::new(code::UNAVAILABLE, words)),
-                                });
-                            } else if p.diagram {
-                                out.push(WebOut::Settle {
-                                    reply: p.reply,
-                                    tab: tab.clone(),
-                                    result: Err(CtlError::new(
-                                        code::UNAVAILABLE,
-                                        "the diagram page could not be loaded",
-                                    )),
-                                });
-                            } else {
-                                out.push(WebOut::Settle {
-                                    reply: p.reply,
-                                    tab: tab.clone(),
-                                    result: Ok(settled),
-                                });
-                            }
-                        }
-                    }
-                    if ok && !t.url.is_empty() {
-                        out.push(WebOut::Address {
-                            tab,
-                            url: t.url.clone(),
-                        });
-                    }
-                }
-            }
-            WebEvent::Url { tab, url } => {
-                if let Some(t) = self.tabs.get_mut(&tab)
-                    && !url.is_empty()
-                {
-                    t.url = url.clone();
-                    t.committed = url.clone();
-                    t.going = None;
-                    // A new document: the last page's title is not its title (a page with none, a sound file,
-                    // would wear it). Its own title follows as a title change, or when its load ends.
-                    if !t.title.is_empty() {
-                        t.title.clear();
-                        out.push(WebOut::Title {
-                            tab: tab.clone(),
-                            title: String::new(),
-                        });
-                    }
-                    out.push(WebOut::Address { tab, url });
-                }
-            }
-            WebEvent::SameDocument { tab, url } => {
-                if let Some(t) = self.tabs.get_mut(&tab)
-                    && !url.is_empty()
-                {
-                    t.url.clone_from(&url);
-                    t.committed.clone_from(&url);
-                    if t.going.as_deref() == Some(url.as_str()) {
-                        t.going = None;
-                    }
-                    // No navigation is raised for it: a call that sent the page to exactly this address
-                    // (a `#fragment` of the page it is on) is answered here, and so is a back, forward or reload
-                    // (no address) that stepped through the history inside one document.
-                    let wanted = t.pending.as_ref().is_some_and(|p| {
-                        p.nav.is_none()
-                            && if p.url.is_empty() {
-                                !url_matches(&p.from, &url, true)
-                            } else {
-                                url_matches(&p.url, &url, true)
-                            }
-                    });
-                    if wanted {
-                        let p = t.pending.take().expect("checked just above");
-                        let settled = Settled {
-                            url: url.clone(),
-                            title: t.title.clone(),
-                            loaded: true,
-                            status: String::new(),
-                        };
-                        t.last = Some(settled.clone());
-                        t.loading = false;
-                        if Instant::now() <= p.deadline {
-                            out.push(WebOut::Settle {
-                                reply: p.reply,
-                                tab: tab.clone(),
-                                result: Ok(settled),
-                            });
-                        }
-                    }
-                    out.push(WebOut::Address { tab, url });
-                }
-            }
+            } => diagram_ask = self.on_loaded(&mut out, tab, url, ok, status, nav),
+            WebEvent::Url { tab, url } => self.on_url(&mut out, tab, url),
+            WebEvent::SameDocument { tab, url } => self.on_same_document(&mut out, tab, url),
             WebEvent::Download {
                 tab,
                 id,
@@ -3777,48 +3586,11 @@ impl WebCtl {
                 site,
                 popup,
             } => out.extend(self.withheld(&tab, kind, &site, popup)),
-            WebEvent::Still { tab, token, png } => {
-                if self.shown_tab.as_deref() == Some(tab.as_str())
-                    && let Some((phase, acts)) = web::captured(self.phase, token)
-                {
-                    crate::timer_registry::clear(CAPTURE_TIMER);
-                    self.phase = phase;
-                    self.still_token = token;
-                    for a in acts {
-                        self.act(app, &tab, a);
-                    }
-                    match png {
-                        Some(bytes) => self.decode_still(tab, token, bytes),
-                        None => self.ended_capture = Some(token),
-                    }
-                } else if self.shown_tab.as_deref() == Some(tab.as_str())
-                    && self.phase == Phase::Still
-                    && self.ended_capture == Some(token)
-                    && let Some(bytes) = png
-                {
-                    // Slow, not lost: the picture of the capture the timeout ended, for the overlay still open.
-                    self.ended_capture = None;
-                    self.still_token = token;
-                    self.decode_still(tab, token, bytes);
-                }
-            }
+            WebEvent::Still { tab, token, png } => self.on_still(app, tab, token, png),
             WebEvent::Key { tab: _, key } => out.push(WebOut::Key(key)),
             WebEvent::Status { tab, text } => self.page_status(app, &tab, text),
             WebEvent::Found { tab, count, active } => self.page_found(app, &tab, count, active),
-            WebEvent::Focus { tab, has } => {
-                self.has_focus = has;
-                out.push(WebOut::PageFocus(has));
-                // The person's click on a page that had no focus gives it the keyboard: that is a
-                // takeover too, whatever the mouse poll saw (the agent's own events never move the
-                // window's focus).
-                if has && self.tabs.get(&tab).is_some_and(|t| t.agent.is_some()) {
-                    self.finish_agent(&tab, Err(Job::interrupted()));
-                }
-                // The person's page: a dialog of it is theirs from now on (rule 1781).
-                if has {
-                    self.person_takes_dialogs(&tab);
-                }
-            }
+            WebEvent::Focus { tab, has } => self.on_focus(&mut out, tab, has),
             WebEvent::Gone { tab, why } => out.extend(self.page_gone(&tab, why)),
             WebEvent::Script { id, result } => {
                 if self.fills.remove(&id) {
@@ -3898,23 +3670,292 @@ impl WebCtl {
             // Logged above; any other note changes nothing on screen, whichever view said it.
             WebEvent::Note { .. } => {}
             WebEvent::View { event, .. } if matches!(*event, WebEvent::Note { .. }) => {}
-            WebEvent::View { slot, event } => {
-                // A plugin's background page is routed to the window; a bar (made by no one yet) is not a tab's panel,
-                // so nothing here acts on it.
-                if slot.kind == flare_web::ViewKind::Background {
-                    out.extend(self.on_background_event(&slot.owner, *event));
-                } else if slot.kind == flare_web::ViewKind::Bar {
-                    out.extend(self.on_bar_event(&slot.owner, *event));
-                } else {
-                    log::debug!("a {} view said {}", slot.kind.name(), event.kind());
-                }
-            }
+            WebEvent::View { slot, event } => self.on_view(&mut out, slot, *event),
         }
         out.extend(mod_note);
         if let Some((tab, reply, settled)) = diagram_ask {
             self.ask_diagram(&tab, reply, settled);
         }
         out
+    }
+
+    /// The web view could not be made: the reason is kept for the panel, and a waiting call is told.
+    fn on_failed(
+        &mut self,
+        out: &mut Vec<WebOut>,
+        tab: String,
+        why: String,
+        missing_runtime: bool,
+    ) {
+        self.fail_view(&tab);
+        self.end_agent(&tab, "the web view could not be made");
+        self.end_probe(&tab, "the web view could not be made");
+        if let Some(t) = self.tabs.get_mut(&tab) {
+            t.failed = Some((why.clone(), missing_runtime));
+            t.lost = false;
+            if let Some(p) = t.pending.take() {
+                let msg = if missing_runtime {
+                    format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
+                } else {
+                    format!("the web view could not be made: {why}")
+                };
+                out.push(WebOut::Settle {
+                    reply: p.reply,
+                    tab: tab.clone(),
+                    result: Err(CtlError::new(code::UNAVAILABLE, msg)),
+                });
+            }
+        }
+        out.push(WebOut::Changed);
+    }
+
+    /// A navigation began: the tab is loading, and what belonged to the old page is let go.
+    fn on_loading(&mut self, tab: String, url: String, nav: u64) {
+        if let Some(t) = self.tabs.get_mut(&tab) {
+            t.started_nav = Some(nav);
+            t.loading = true;
+            // The page moved on while a diagram's question was out.
+            if let Some(p) = t.probe.take() {
+                let _ = p.reply.send(Err(CtlError::new(
+                    code::UNAVAILABLE,
+                    "the page changed before the diagram was drawn",
+                )));
+            }
+            // A new page: the names of the last look point at nothing now.
+            t.refs = RefMap::default();
+            t.doc += 1;
+            t.notice.clear();
+            // The call's own navigation is the first for the address it sent the page to (an
+            // earlier one still on its way is not it); a redirect after that rebinds it.
+            if let Some(p) = t.pending.as_mut()
+                && (p.nav.is_some() || p.url.is_empty() || url_matches(&p.url, &url, false))
+            {
+                p.nav = Some(nav);
+            }
+            // Not committed yet: the old document still shows until the new one's address changes.
+            t.going = Some(url.clone());
+            t.url = url;
+        }
+        // A new document: the arrows on the old one point at nothing now.
+        self.arrows_new_doc(&tab);
+    }
+
+    /// A navigation ended: a call that waited for it is answered. Gives the question for a diagram page that has
+    /// loaded, for the caller to put once the event is handled.
+    fn on_loaded(
+        &mut self,
+        out: &mut Vec<WebOut>,
+        tab: String,
+        url: String,
+        ok: bool,
+        status: String,
+        nav: u64,
+    ) -> Option<DiagramAsk> {
+        let mut diagram_ask: Option<DiagramAsk> = None;
+        if let Some(t) = self.tabs.get_mut(&tab) {
+            // Only the latest navigation ends the loading; an older one finishing late does not.
+            let latest = t
+                .pending
+                .as_ref()
+                .is_none_or(|p| p.nav.is_none_or(|n| n == nav));
+            if latest {
+                t.loading = false;
+            }
+            // Only the end of the newest navigation ends where the page is going: the browser says an older
+            // one was cancelled after the newer one began, and a call's own may not have begun yet.
+            if t.started_nav.is_none_or(|n| n == nav)
+                && t.pending
+                    .as_ref()
+                    .is_none_or(|p| p.url.is_empty() || p.nav == Some(nav))
+            {
+                t.going = None;
+            }
+            if !url.is_empty() {
+                t.url = url.clone();
+                t.committed = url.clone();
+            }
+            // The page's own latest navigation could not reach its site (`youtube` typed as an address):
+            // the address field says so, as a refused navigation does. The next load clears it.
+            if !ok
+                && t.started_nav == Some(nav)
+                && t.notice.is_empty()
+                && let Some(note) = web::failed_load_notice(&t.url, &status)
+            {
+                t.notice = note;
+                out.push(WebOut::Changed);
+            }
+            let settled = Settled {
+                url: t.url.clone(),
+                title: t.title.clone(),
+                loaded: ok,
+                status,
+            };
+            t.last = Some(settled.clone());
+            // A cancelled sign-in ends its navigation twice: the site's "sign in" first, then the one the
+            // browser gave up. Only then can the agent's next navigation start without being cut off.
+            let between = settled.status == dialogs::AUTH_REQUIRED;
+            if t.pending
+                .as_ref()
+                .is_some_and(|p| p.nav == Some(nav) && !(between && p.told.is_some()))
+            {
+                let p = t.pending.take().expect("checked just above");
+                // A call whose caller has given up (past its deadline) is let go.
+                if Instant::now() <= p.deadline {
+                    if p.diagram && ok {
+                        // Loaded is not drawn: the page is asked, and its answer is the call's.
+                        diagram_ask = Some((tab.clone(), p.reply, settled));
+                    } else if let Some((words, _)) = p.told {
+                        out.push(WebOut::Settle {
+                            reply: p.reply,
+                            tab: tab.clone(),
+                            result: Err(CtlError::new(code::UNAVAILABLE, words)),
+                        });
+                    } else if p.diagram {
+                        out.push(WebOut::Settle {
+                            reply: p.reply,
+                            tab: tab.clone(),
+                            result: Err(CtlError::new(
+                                code::UNAVAILABLE,
+                                "the diagram page could not be loaded",
+                            )),
+                        });
+                    } else {
+                        out.push(WebOut::Settle {
+                            reply: p.reply,
+                            tab: tab.clone(),
+                            result: Ok(settled),
+                        });
+                    }
+                }
+            }
+            if ok && !t.url.is_empty() {
+                out.push(WebOut::Address {
+                    tab,
+                    url: t.url.clone(),
+                });
+            }
+        }
+        diagram_ask
+    }
+
+    /// The page's address changed with a new document.
+    fn on_url(&mut self, out: &mut Vec<WebOut>, tab: String, url: String) {
+        if let Some(t) = self.tabs.get_mut(&tab)
+            && !url.is_empty()
+        {
+            t.url = url.clone();
+            t.committed = url.clone();
+            t.going = None;
+            // A new document: the last page's title is not its title (a page with none, a sound file,
+            // would wear it). Its own title follows as a title change, or when its load ends.
+            if !t.title.is_empty() {
+                t.title.clear();
+                out.push(WebOut::Title {
+                    tab: tab.clone(),
+                    title: String::new(),
+                });
+            }
+            out.push(WebOut::Address { tab, url });
+        }
+    }
+
+    /// The page's address changed inside the same document.
+    fn on_same_document(&mut self, out: &mut Vec<WebOut>, tab: String, url: String) {
+        if let Some(t) = self.tabs.get_mut(&tab)
+            && !url.is_empty()
+        {
+            t.url.clone_from(&url);
+            t.committed.clone_from(&url);
+            if t.going.as_deref() == Some(url.as_str()) {
+                t.going = None;
+            }
+            // No navigation is raised for it: a call that sent the page to exactly this address
+            // (a `#fragment` of the page it is on) is answered here, and so is a back, forward or reload
+            // (no address) that stepped through the history inside one document.
+            let wanted = t.pending.as_ref().is_some_and(|p| {
+                p.nav.is_none()
+                    && if p.url.is_empty() {
+                        !url_matches(&p.from, &url, true)
+                    } else {
+                        url_matches(&p.url, &url, true)
+                    }
+            });
+            if wanted {
+                let p = t.pending.take().expect("checked just above");
+                let settled = Settled {
+                    url: url.clone(),
+                    title: t.title.clone(),
+                    loaded: true,
+                    status: String::new(),
+                };
+                t.last = Some(settled.clone());
+                t.loading = false;
+                if Instant::now() <= p.deadline {
+                    out.push(WebOut::Settle {
+                        reply: p.reply,
+                        tab: tab.clone(),
+                        result: Ok(settled),
+                    });
+                }
+            }
+            out.push(WebOut::Address { tab, url });
+        }
+    }
+
+    /// The picture of the page arrived, or could not be taken.
+    fn on_still(&mut self, app: &AppWindow, tab: String, token: u64, png: Option<Vec<u8>>) {
+        if self.shown_tab.as_deref() == Some(tab.as_str())
+            && let Some((phase, acts)) = web::captured(self.phase, token)
+        {
+            crate::timer_registry::clear(CAPTURE_TIMER);
+            self.phase = phase;
+            self.still_token = token;
+            for a in acts {
+                self.act(app, &tab, a);
+            }
+            match png {
+                Some(bytes) => self.decode_still(tab, token, bytes),
+                None => self.ended_capture = Some(token),
+            }
+        } else if self.shown_tab.as_deref() == Some(tab.as_str())
+            && self.phase == Phase::Still
+            && self.ended_capture == Some(token)
+            && let Some(bytes) = png
+        {
+            // Slow, not lost: the picture of the capture the timeout ended, for the overlay still open.
+            self.ended_capture = None;
+            self.still_token = token;
+            self.decode_still(tab, token, bytes);
+        }
+    }
+
+    /// The page took or lost the keyboard.
+    fn on_focus(&mut self, out: &mut Vec<WebOut>, tab: String, has: bool) {
+        self.has_focus = has;
+        out.push(WebOut::PageFocus(has));
+        // The person's click on a page that had no focus gives it the keyboard: that is a
+        // takeover too, whatever the mouse poll saw (the agent's own events never move the
+        // window's focus).
+        if has && self.tabs.get(&tab).is_some_and(|t| t.agent.is_some()) {
+            self.finish_agent(&tab, Err(Job::interrupted()));
+        }
+        // The person's page: a dialog of it is theirs from now on (rule 1781).
+        if has {
+            self.person_takes_dialogs(&tab);
+        }
+    }
+
+    /// An event of a plugin's bar or background page.
+    fn on_view(&mut self, out: &mut Vec<WebOut>, slot: flare_web::Slot, event: WebEvent) {
+        // A plugin's background page is routed to the window; a bar (made by no one yet) is not a tab's panel,
+        // so nothing here acts on it.
+        if slot.kind == flare_web::ViewKind::Background {
+            out.extend(self.on_background_event(&slot.owner, event));
+        } else if slot.kind == flare_web::ViewKind::Bar {
+            out.extend(self.on_bar_event(&slot.owner, event));
+        } else {
+            log::debug!("a {} view said {}", slot.kind.name(), event.kind());
+        }
     }
 
     /// Asks a diagram page whether it drew (its `window.__flareDiagram` promise). The answer is read
