@@ -1,12 +1,12 @@
 //! The Flare hotkeys sheet (rule 1262): every key Flare answers, in three groups, as Settings > Terminal > Keys shows
 //! them behind the info button of the "Flare hotkeys" row. Built from the key tables (the chord table's `key_label_on`,
-//! the prompt keys' `prompt_key_label`, the terminal's paste and new-line labels), per system, never typed here: a new
+//! the prompt keys' `prompt_key_label`, the terminal's copy, paste and new-line labels), per system, never typed here: a new
 //! chord needs a row here, and a test checks every chord of the table is on the sheet.
 
 use flare_term::keys::newline_label;
 use flare_term::prompt_keys::{MAC_DELETE_LINE_LABEL, PromptKey as P, prompt_key_label};
 
-use crate::keymap::{ChordId, KeyOs, chord, copy_paste_labels, key_label_on};
+use crate::keymap::{ChordId, KeyOs, chord, copy_labels, copy_paste_labels, key_label_on};
 
 /// The sheet's groups, in order.
 pub const TYPING: &str = "Typing to an agent";
@@ -32,6 +32,8 @@ enum Src {
     Chord(ChordId),
     /// A chord with an agent key too: the agent key first, then its own.
     Both(ChordId),
+    /// Every key that copies the terminal's selection.
+    Copy,
     Paste,
     Newline,
     /// The Mac's Cmd+Backspace (no row on Windows).
@@ -99,6 +101,7 @@ const ROWS: &[(&str, &str, Src)] = &[
     (APP, "Zoom in", Src::Chord(ChordId::ZoomIn)),
     (APP, "Zoom out", Src::Chord(ChordId::ZoomOut)),
     (APP, "Actual size", Src::Chord(ChordId::ZoomReset)),
+    (APP, "Copy the selection", Src::Copy),
 ];
 
 /// A label split into its modifiers and an arrow: "Shift+Left" is ("Shift+", '←'), "⇧←" is ("⇧", '←').
@@ -143,6 +146,7 @@ fn labels(os: KeyOs, src: &Src) -> Vec<&'static str> {
             v.push(c(*id));
             v
         }
+        Src::Copy => copy_labels(os),
         Src::Paste => vec![copy_paste_labels(os).1],
         Src::Newline => vec![newline_label(os)],
         Src::MacDeleteLine => {
@@ -234,6 +238,9 @@ mod tests {
                 assert!(labels.contains(&prompt_key_label(os, k)), "{os:?} {k:?}");
             }
             assert!(labels.contains(&copy_paste_labels(os).1));
+            for l in copy_labels(os) {
+                assert!(labels.contains(&l), "{os:?} {l}");
+            }
             assert!(labels.contains(&newline_label(os)));
             assert_eq!(
                 labels.contains(&MAC_DELETE_LINE_LABEL),
@@ -276,6 +283,11 @@ mod tests {
             ("Tab on a machine", "Ctrl+Shift+R", APP),
             ("Browser panel", "Ctrl+Shift+L", APP),
             ("Open the folder", "Ctrl+Shift+E", APP),
+            (
+                "Copy the selection",
+                "Ctrl+C, Ctrl+Shift+C, Ctrl+Insert",
+                APP,
+            ),
         ];
         for (action, keys, group) in want {
             let r = find(action);
@@ -313,6 +325,7 @@ mod tests {
         assert_eq!(keys("Paste a screenshot"), "\u{2318}V");
         assert_eq!(keys("Delete to the line's start"), "\u{2318}\u{232b}");
         assert_eq!(keys("Zoom in"), "\u{2318}+");
+        assert_eq!(keys("Copy the selection"), "\u{2318}C");
     }
 
     #[test]
