@@ -8,6 +8,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// The most names read of one folder.
@@ -18,6 +19,8 @@ pub const WALK_MAX: usize = 200_000;
 pub const WALK_TIME: Duration = Duration::from_secs(10);
 /// The most files one search shows.
 pub const FOUND_MAX: usize = 500;
+/// The most names kept of what git ignores. The ones past it are drawn as plain rows.
+pub const IGNORED_MAX: usize = 200_000;
 
 /// The closing row of a folder over [`LEVEL_MAX`].
 pub const MORE_FILES: &str = "More files are in this folder but not shown.";
@@ -200,9 +203,9 @@ fn list_capped(root: &Path, rel: &str, max: usize) -> Result<Level, Reason> {
     })
 }
 
-/// What git ignores under the root ([`parse_ignored`]).
+/// What git ignores under the root ([`parse_ignored`]). A clone is cheap: each search takes one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Ignored(HashSet<String>);
+pub struct Ignored(Arc<HashSet<String>>);
 
 impl Ignored {
     /// This place, or a folder above it, is ignored.
@@ -230,13 +233,14 @@ impl Ignored {
 /// Reads `git ls-files -z --others --ignored --exclude-standard --directory`, run in the root: places from the root with
 /// a NUL after each, a folder with a `/` at its end. `./` says the root itself is ignored: that dims nothing.
 pub fn parse_ignored(out: &str) -> Ignored {
-    Ignored(
-        out.split('\0')
-            .map(|p| p.strip_suffix('/').unwrap_or(p))
-            .filter(|p| !p.is_empty() && *p != ".")
-            .map(str::to_string)
-            .collect(),
-    )
+    let names = out
+        .split('\0')
+        .map(|p| p.strip_suffix('/').unwrap_or(p))
+        .filter(|p| !p.is_empty() && *p != ".")
+        .take(IGNORED_MAX)
+        .map(str::to_string)
+        .collect();
+    Ignored(Arc::new(names))
 }
 
 /// One row of the list: a file, a folder, or a line of plain words.
@@ -1056,6 +1060,14 @@ mod tests {
         assert!(i.has("src/\u{e9} \"x\"\n.log"));
         assert!(!i.has("src") && !i.has("my") && !i.has("a") && !i.has(""));
         assert!(parse_ignored("").is_empty());
+    }
+
+    #[test]
+    fn a_very_long_list_of_git_stops_at_the_cap() {
+        let names: Vec<String> = (0..IGNORED_MAX + 5).map(|n| n.to_string()).collect();
+        let i = parse_ignored(&names.join("\0"));
+        assert_eq!(i.0.len(), IGNORED_MAX);
+        assert!(i.has("0") && !i.has(&IGNORED_MAX.to_string()));
     }
 
     #[test]
