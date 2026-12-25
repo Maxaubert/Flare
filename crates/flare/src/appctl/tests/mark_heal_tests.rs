@@ -247,7 +247,7 @@ fn output_behind_the_front_tab_asks_for_no_window_frame() {
         let before = f.ctl.borrow().wake_redraws();
         for i in 0..40 {
             f.say(cwd, &format!("line {i}\r\n"));
-            std::thread::sleep(std::time::Duration::from_millis(12));
+            std::thread::sleep(std::time::Duration::from_millis(12)); // sync-ok: test code only
             f.pump();
         }
         f.ctl.borrow().wake_redraws() - before
@@ -267,7 +267,7 @@ fn two_tabs_drawn() -> Fx {
     let f = fx();
     f.open_tabs(&["C:\\a", "C:\\b"]);
     for _ in 0..20 {
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(10)); // sync-ok: test code only
         f.pump();
     }
     if let Some(h) = f.ctl.borrow().front_handle() {
@@ -292,7 +292,7 @@ fn a_front_grid_change_merged_with_background_output_is_drawn() {
     let front = f.ctl.borrow().front_handle().expect("a front shell");
     front.with_emu(|_| ());
     f.say("C:\\a", "line\r\n");
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    std::thread::sleep(std::time::Duration::from_millis(50)); // sync-ok: test code only
     merge_wakes(&f);
     f.pump();
     assert!(
@@ -316,7 +316,7 @@ fn background_output_starts_the_timer_for_the_question_watch() {
     }
     assert!(!f.ctl.borrow().timer_running(), "the tick went idle");
     f.say("C:\\a", "line\r\n");
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    std::thread::sleep(std::time::Duration::from_millis(50)); // sync-ok: test code only
     merge_wakes(&f);
     f.pump();
     let c = f.ctl.borrow();
