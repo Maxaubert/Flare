@@ -749,7 +749,7 @@ fn hidden_characters_show_as_marks() {
 
 /// The real git in a repo whose own config names a program everywhere it can: none may start, the index must stay as it
 /// is, and the list must still be right. The plain commands at the end prove that each trap works (but the one of git-lfs,
-/// which is refused). Run by hand on a computer with a git that knows hooks in the config (2.54 or later):
+/// which is refused). Run by hand on a computer with a git that knows hooks in the config (seen with 2.55):
 /// `cargo nextest run -p flare --run-ignored only -E 'test(a_hostile_repo_runs_nothing)'`.
 #[test]
 #[ignore]

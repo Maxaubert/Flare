@@ -457,6 +457,7 @@ fn away(marks: u32) -> bool {
 }
 
 /// The marks of a file as its system keeps them.
+// sync-ok: a type, not a call
 fn file_marks(meta: &std::fs::Metadata) -> u32 {
     #[cfg(windows)]
     let marks = std::os::windows::fs::MetadataExt::file_attributes(meta);
