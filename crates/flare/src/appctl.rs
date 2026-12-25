@@ -687,6 +687,8 @@ pub struct AppCtl {
     plugin_seen: Option<Vec<crate::appctl::mods_glue::TabFact>>,
     /// The hub's view of the host's handles, refreshed before every hub call.
     handles: Rc<RefCell<HashMap<String, Arc<TermHandle>>>>,
+    /// The tabs' second shells. Never in `handles` nor in the host: nothing of the agent's may name one.
+    drawer: crate::shell_drawer::DrawerCtl,
     /// The colours the marks wear, from the look and the picks.
     marks: UiMarks,
     _look_subs: Vec<Subscription>,
@@ -1219,13 +1221,17 @@ impl AppCtl {
         let bar_chips_model: Rc<VecModel<crate::PluginButton>> = Rc::new(VecModel::default());
         app.set_bar_chips(ModelRc::from(bar_chips_model.clone()));
         let handles: Rc<RefCell<HashMap<String, Arc<TermHandle>>>> = Rc::default();
+        let drawer = crate::shell_drawer::DrawerCtl::default();
         {
-            // The look controller reaches every live tab (front and background) through this.
+            // The look controller reaches every live tab (front and background) through this, and the second shells.
             let live = Rc::clone(&handles);
+            let seconds = drawer.handles();
             crate::look_ctl::LookCtl::set_tab_source(Rc::new(move || {
                 live.borrow()
                     .values()
-                    .map(|h| Rc::new(Arc::clone(h)) as Rc<dyn crate::look_ctl::ThemePushTarget>)
+                    .cloned()
+                    .chain(seconds())
+                    .map(|h| Rc::new(h) as Rc<dyn crate::look_ctl::ThemePushTarget>)
                     .collect()
             }));
         }
@@ -1388,6 +1394,7 @@ impl AppCtl {
             limiter: None,
             plugin_seen: None,
             handles,
+            drawer,
             marks,
             _look_subs: look_subs,
             _prefs_subs: prefs_subs,
@@ -2473,6 +2480,7 @@ impl AppCtl {
         self.update_badge();
         // What changed on the tabs since the last refresh goes to the plugins that listen (one round a refresh).
         self.plugin_events();
+        self.sync_drawer();
         app.window().request_redraw();
         self.kick();
     }
@@ -3625,6 +3633,7 @@ impl AppCtl {
         self.withdraw_toasts();
         self.s7.ends.forget(id);
         self.web.close_tab(id);
+        self.drawer.drop_tab(id);
         // Its fitted conversation view, if any (remote sessions PR 7), and the host's own (rule 1211).
         self.rconvo.forget(id);
         self.hconvo.forget(id);
@@ -6738,11 +6747,16 @@ impl AppCtl {
         self.downloads.drain();
         self.app_asks.drain();
         (self.deps.hide)();
+        // The second shells end with the tabs', inside the one wait the quit has.
+        let quit = std::time::Instant::now();
+        self.drawer.kill_all();
         end_of_life(
             &self.deps.tabs_store,
             &self.deps.window_store,
             &mut self.deps.host,
         );
+        self.drawer
+            .shells_gone(crate::tab_host::QUIT_WAIT.saturating_sub(quit.elapsed()));
         // The shells are gone: the `quit` line is the last line of the log.
         crate::diag_ctl::quit();
     }
@@ -7138,6 +7152,9 @@ impl AppCtl {
         let events = self.deps.host.drain_events();
         let mut changed = false;
         let mut terminal_news = false;
+        if self.drawer.drain() {
+            changed = true;
+        }
         self.sync_hub();
         // A remote machine stopped answering (rule 1613): its tabs' old marks go before the line they show is heard.
         self.sync_remote_silence();

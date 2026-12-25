@@ -39,7 +39,7 @@ pub(crate) fn shell_id_of(prefs: &PrefStore) -> Option<String> {
 }
 
 /// How long the quit waits for the shells (rule 28).
-const QUIT_WAIT: Duration = Duration::from_secs(3);
+pub(crate) const QUIT_WAIT: Duration = Duration::from_secs(3);
 
 /// What a tab's shell reported, tagged with the tab.
 #[derive(Clone, Debug, PartialEq, Eq)]

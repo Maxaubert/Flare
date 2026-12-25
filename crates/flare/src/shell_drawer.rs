@@ -1,16 +1,25 @@
 //! The second shell of a tab: a plain shell in a drawer under the tab's terminal.
 //!
 //! It is no tab and is never kept where tabs are: it gets a session manager of its own, so nothing that types, reads
-//! or reports for the agent can name it. This file holds what needs no window: the clean environment it starts with,
-//! the drawer's height on a page, and which of the two terminals a typed key goes to.
-#![allow(dead_code)] // the controller and the window call it once the drawer opens
+//! or reports for the agent can name it. This file holds what needs no window: the tabs' second shells and their life,
+//! the clean environment they start with, the drawer's height on a page, and which of the two terminals a typed key goes
+//! to. `appctl::drawer_glue` drives it.
+#![allow(dead_code)] // the window calls the height and the typing target once the drawer is drawn
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use flare_settings::drawer::DRAWER_HEIGHT;
 use flare_shells::env::PluginEnv;
-use flare_term::handle::TermHandle;
-use flare_term::session::SessionOptions;
+use flare_tabs::restore::is_unsafe_restore_folder;
+use flare_term::emulator::TermEvent;
+use flare_term::handle::{StartOptions, TermHandle};
+use flare_term::session::{SessionManager, SessionOptions};
+
+use crate::window::FrontCell;
 
 /// The drawer's height until it is dragged (css px).
 pub const DRAWER_INITIAL: f32 = DRAWER_HEIGHT.initial as f32;
@@ -61,6 +70,210 @@ pub fn typing_target(
     target.cloned()
 }
 
+/// What the window hands the controller. Without it no drawer ever opens.
+pub struct DrawerParts {
+    /// Makes the second shells' own session manager, at the first open.
+    pub make_mgr: Box<dyn Fn() -> Arc<SessionManager>>,
+    pub view: Rc<DrawerView>,
+    /// Called from a shell's own thread after it printed or ended.
+    pub waker: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// All the window reads of the drawer: the tab in front's open one.
+#[derive(Default)]
+pub struct DrawerView {
+    pub front: FrontCell,
+    /// The drawer has the keyboard. Never true without a shell in `front`.
+    pub keys: Cell<bool>,
+}
+
+/// One tab's second shell.
+pub struct Drawer {
+    pub handle: Arc<TermHandle>,
+    /// The folder the shell reported last, else the one it started in.
+    pub cwd: String,
+    pub open: bool,
+    /// It has the keyboard while it is open and its tab is in front.
+    pub keys: bool,
+    /// The shell could not start: the drawer shows why until it is hidden.
+    pub failed: bool,
+}
+
+/// How a new second shell starts. It has no place for a resume, a first message or an account: the shell is plain.
+pub struct Birth {
+    pub root: String,
+    /// The shell kind (None: the first one found).
+    pub shell_id: Option<String>,
+    /// The tabs' plugin folder, only ever taken out of the shell's list.
+    pub plugin_dir: Option<String>,
+    /// Columns and rows.
+    pub size: (usize, usize),
+}
+
+/// The tabs' second shells, by tab id.
+#[derive(Default)]
+pub struct DrawerCtl {
+    parts: Option<DrawerParts>,
+    mgr: Option<Arc<SessionManager>>,
+    drawers: Rc<RefCell<HashMap<String, Drawer>>>,
+}
+
+impl DrawerCtl {
+    pub fn set_parts(&mut self, parts: DrawerParts) {
+        self.parts = Some(parts);
+    }
+
+    /// Reads every second shell there is when it is called (the look's colours reach them through this).
+    pub fn handles(&self) -> Rc<dyn Fn() -> Vec<Arc<TermHandle>>> {
+        let drawers = Rc::clone(&self.drawers);
+        Rc::new(move || {
+            drawers
+                .borrow()
+                .values()
+                .map(|d| Arc::clone(&d.handle))
+                .collect()
+        })
+    }
+
+    /// Reads tab `tab`'s drawer; None when it has no second shell.
+    pub fn read<R>(&self, tab: &str, f: impl FnOnce(&Drawer) -> R) -> Option<R> {
+        self.drawers.borrow().get(tab).map(f)
+    }
+
+    pub fn is_open(&self, tab: &str) -> bool {
+        self.read(tab, |d| d.open).unwrap_or(false)
+    }
+
+    /// Shows tab `tab`'s drawer and gives it the keyboard. With no second shell yet, one is started from `birth`;
+    /// `dress` gives it the look's colours before its first byte.
+    pub fn open(&mut self, tab: &str, birth: Birth, dress: impl FnOnce(&TermHandle)) {
+        if let Some(d) = self.drawers.borrow_mut().get_mut(tab) {
+            d.open = true;
+            d.keys = true;
+            return;
+        }
+        let Some(parts) = &self.parts else { return };
+        let mgr = Arc::clone(self.mgr.get_or_insert_with(|| (parts.make_mgr)()));
+        let session = format!("{tab}+shell");
+        let (cols, rows) = birth.size;
+        let handle = TermHandle::new(&session, Arc::clone(&mgr), cols, rows);
+        handle.set_waker(Arc::clone(&parts.waker));
+        dress(&handle);
+        // Known before the start, so the shell is born at this size.
+        mgr.resize(&session, cols, rows);
+        handle.start(StartOptions {
+            root: birth.root.clone(),
+            shell_id: birth.shell_id,
+            plugin: Some(plain_plugin_env(birth.plugin_dir)),
+            ..StartOptions::default()
+        });
+        self.drawers.borrow_mut().insert(
+            tab.to_string(),
+            Drawer {
+                handle,
+                cwd: birth.root,
+                open: true,
+                keys: true,
+                failed: false,
+            },
+        );
+    }
+
+    /// Hides tab `tab`'s drawer. Its shell runs on; one that never started goes, so the next open starts a new one.
+    pub fn hide(&mut self, tab: &str) {
+        let failed = {
+            let mut drawers = self.drawers.borrow_mut();
+            let Some(d) = drawers.get_mut(tab) else {
+                return;
+            };
+            d.open = false;
+            d.keys = false;
+            d.failed
+        };
+        if failed {
+            self.drop_tab(tab);
+        }
+    }
+
+    /// Gives the keyboard to tab `tab`'s open drawer, or takes it away.
+    pub fn set_keys(&mut self, tab: &str, on: bool) {
+        if let Some(d) = self.drawers.borrow_mut().get_mut(tab) {
+            d.keys = on && d.open;
+        }
+    }
+
+    /// Puts tab `front`'s open drawer, or none, where the window reads it.
+    pub fn show(&self, front: Option<&str>) {
+        let Some(parts) = &self.parts else { return };
+        let open = front.and_then(|tab| {
+            self.read(tab, |d| d.open.then(|| (Arc::clone(&d.handle), d.keys)))
+                .flatten()
+        });
+        parts.view.keys.set(open.as_ref().is_some_and(|o| o.1));
+        *parts.view.front.borrow_mut() = open.map(|o| o.0);
+    }
+
+    /// Takes in what the shells reported: their folder, a start that failed, an exit (its drawer goes). The rest is
+    /// dropped: a title, a bell or an agent's report from here is nothing of the tab's. True when a drawer went.
+    pub fn drain(&mut self) -> bool {
+        let mut gone = Vec::new();
+        for (tab, d) in self.drawers.borrow_mut().iter_mut() {
+            for ev in d.handle.drain_events() {
+                match ev {
+                    TermEvent::Cwd(path) if !is_unsafe_restore_folder(&path) => d.cwd = path,
+                    TermEvent::StartFailed if d.open => d.failed = true,
+                    TermEvent::StartFailed | TermEvent::Exited(_) => gone.push(tab.clone()),
+                    _ => {}
+                }
+            }
+        }
+        for tab in &gone {
+            self.drop_tab(tab);
+        }
+        !gone.is_empty()
+    }
+
+    /// Tab `tab`'s second shell ends, whatever runs in it.
+    pub fn drop_tab(&mut self, tab: &str) {
+        let gone = self.drawers.borrow_mut().remove(tab);
+        if let Some(d) = gone {
+            d.handle.kill();
+        }
+    }
+
+    /// Ends the second shell of every tab `keep` refuses.
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        let gone: Vec<String> = self
+            .drawers
+            .borrow()
+            .keys()
+            .filter(|tab| !keep(tab))
+            .cloned()
+            .collect();
+        for tab in gone {
+            self.drop_tab(&tab);
+        }
+    }
+
+    /// The quit: every second shell is told to end, one still starting too.
+    pub fn kill_all(&mut self) {
+        self.drawers.borrow_mut().clear();
+        self.show(None);
+        if let Some(mgr) = &self.mgr {
+            mgr.kill_all();
+        }
+    }
+
+    /// Waits, `left` at most, until the shells `kill_all` ended are gone.
+    pub fn shells_gone(&self, left: Duration) -> bool {
+        let ok = self.mgr.as_ref().is_none_or(|m| m.shells_gone(left));
+        if !ok {
+            log::warn!("the quit gave up waiting for the second shells");
+        }
+        ok
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,7 +282,7 @@ mod tests {
         env_get, env_has,
     };
     use flare_term::fake::{FakeShells, FakeSpawner};
-    use flare_term::session::{CtlInstance, IsOurs, SessionManager, SessionSink};
+    use flare_term::session::{CtlInstance, IsOurs, SessionSink};
 
     struct NullSink;
     impl SessionSink for NullSink {
