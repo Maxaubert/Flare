@@ -225,12 +225,12 @@ release build went from about 9 minutes from scratch to about 5. Batch several f
 
 ### Which scenarios run on a Mac
 
-70 of the table's scenarios run on the macOS runner: spawn, hookSmoke, cwdLabel, indicator, attention, agentHooks,
+73 of the table's scenarios run on the macOS runner: spawn, hookSmoke, cwdLabel, indicator, attention, agentHooks,
 agentDiag, theme, newTabFolder, caretHold, mouseReport, clickCaret, selectionEdit, findKey, scrollbar, paste,
 tabDragFirst, tabWidth, tabLooks, tabSwitch, indicatorStyles, verticalTabs, tooltips, manyTabs,
 backgroundWork, agentKeys, cogToggle, titleBar, settingsPage, restore, handoff, quitManyShells, lastTab,
 powerlineGlyphs, markerLinks, linkPaintStall, termReplies, termClipboard, bell, hiddenResize, links, osc8Links,
-reviewKeys, dropAndMenu, helpPanel, options, diagLog, settingsLook, settingsSearch, settingsKeys,
+reviewKeys, dropAndMenu, attachFiles, helpPanel, options, diagLog, settingsLook, settingsSearch, settingsKeys,
 reviewSettings, colourPicker, pickedGround, opacityAlpha, edges, accent,
 exitClosesTab, promptLayout, settingsLive, verticalStart, panelImage, panelSplitter, devicePanel, devicePanelAndroid, deviceAgent, mcpDevice, deviceAgentAndroid, mcpDeviceAndroid,
 ctlChannel,
@@ -366,6 +366,13 @@ the scenario waits for.
 
 What it cannot see: the pixels of the page (the snapshot probe sees what Slint drew, not the browser's child window) and real
 input. The hand list is at the end of `docs/surfaces/lessons.md`.
+
+## Attach scenario (issue #66)
+
+`attachFiles` (`tools/e2e/src/scenarios/input_d.rs`) right-clicks the terminal, checks both Attach rows, clicks "Attach
+files…" and reads two quoted paths at the prompt, with nothing run after them. `FLARE_E2E_PICK_ATTACH` answers for the
+picker (several paths with a `|` between them; unset or empty is a cancel), so no system dialog opens. The real dialogs
+are checked by hand.
 
 ## Panel scenario (Surfaces stage 1)
 

@@ -397,6 +397,12 @@ pub const ALL: &[Scenario] = &[
         limit_secs: 180,
     },
     Scenario {
+        name: "attachFiles",
+        group: "input_d",
+        run: input_d::attach_files,
+        limit_secs: 180,
+    },
+    Scenario {
         name: "helpPanel",
         group: "help",
         run: help::help_panel,
