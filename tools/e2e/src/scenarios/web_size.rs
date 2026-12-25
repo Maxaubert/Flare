@@ -27,11 +27,11 @@ use crate::pixels::Rgb;
 
 /// A square of its own colour in each corner of what is seen, a button that counts the browser's own (trusted)
 /// clicks, and room to scroll (with no scroll bar, whose width would be left out of the agent's picture). The button stands far enough from the page's corner that a click placed without the
-/// page's scale misses it.
+/// page's scale misses it, and stays there when the page scrolls.
 const SIZED: &str = r##"<!doctype html><html><head><meta charset="utf-8"><title>Sized page</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>html{scrollbar-width:none}body{margin:0;height:3000px;background:#808080}i{position:fixed;width:40px;height:40px}
-button{position:absolute;left:190px;top:240px;width:160px;height:48px}</style></head>
+button{position:fixed;left:190px;top:240px;width:160px;height:48px}</style></head>
 <body><i style="left:0;top:0;background:#f00"></i><i style="right:0;top:0;background:#0f0"></i>
 <i style="left:0;bottom:0;background:#00f"></i><i style="right:0;bottom:0;background:#ff0"></i>
 <button onclick="if(event.isTrusted)hits++">Press me</button><script>var hits=0;</script></body></html>"##;
@@ -531,7 +531,7 @@ fn pick(ctx: &mut Ctx, app: &mut App, at: &str, head: &str, row: usize) -> Resul
             .position(|r| r["label"] == json!(head))
             .filter(|_| menu["open"] == json!(true))
             .map(|i| {
-                let own = |r: &&Value| r["parent"].as_i64() == Some(-1);
+                let own = |r: &&Value| r["parent"].as_i64().is_some_and(|p| p < 0);
                 (i, rows[..=i].iter().filter(own).count())
             });
         found.is_some()
