@@ -49,7 +49,7 @@ use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGe
 
 use super::sd::{Ace, admin_only, dacl_aces, sid_text};
 use super::wide;
-use crate::install_plan::{PawnIoFail, Record, Sys};
+use crate::install_plan::{PawnIoFail, Record, Sys, record_from};
 use crate::pins;
 use crate::{
     APPS_KEY, APPS_NAME, EXE_NAME, INSTALL_DIR, PAWNIO_KEY, RECORD_KEY, SERVICE_DISPLAY,
@@ -404,14 +404,11 @@ pub fn read_dword(path: &str, name: &str) -> Option<u32> {
 
 /// The record, as Flare and the installer read it (users may read it; only admins write it).
 pub fn read_record() -> Option<Record> {
-    let version = read_str(RECORD_KEY, "Version")?;
-    let (major, minor) = version.split_once('.')?;
-    let version = major.parse::<u16>().ok()? * 100 + minor.parse::<u16>().ok()?;
-    Some(Record {
-        version,
-        installed_pawnio: read_dword(RECORD_KEY, "InstalledPawnIO") == Some(1),
-        restart_pending: read_dword(RECORD_KEY, "RestartPending") == Some(1),
-    })
+    record_from(
+        read_str(RECORD_KEY, "Version").as_deref(),
+        read_dword(RECORD_KEY, "InstalledPawnIO"),
+        read_dword(RECORD_KEY, "RestartPending"),
+    )
 }
 
 /// PawnIO's installed version, from its own Apps entry.

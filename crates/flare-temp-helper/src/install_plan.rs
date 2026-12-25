@@ -20,6 +20,27 @@ pub struct Record {
     pub restart_pending: bool,
 }
 
+/// The record from its registry values. No `Version` is no record. One that cannot be read is version 0 and keeps the
+/// flags, so the next install never turns `InstalledPawnIO` 1 into 0 (rule 1483).
+pub fn record_from(
+    version: Option<&str>,
+    pawnio: Option<u32>,
+    restart: Option<u32>,
+) -> Option<Record> {
+    Some(Record {
+        version: parse_version(version?).unwrap_or(0),
+        installed_pawnio: pawnio == Some(1),
+        restart_pending: restart == Some(1),
+    })
+}
+
+/// `1.0` as 100 (the other way: [`crate::version_text`]); `None` when it is no version or too large for one.
+fn parse_version(text: &str) -> Option<u16> {
+    let (major, minor) = text.split_once('.')?;
+    let major = major.parse::<u16>().ok()?;
+    major.checked_mul(100)?.checked_add(minor.parse().ok()?)
+}
+
 /// Why PawnIO's installer was not run, or did not finish.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PawnIoFail {
@@ -418,6 +439,39 @@ mod tests {
                 ..Fake::default()
             };
             assert_eq!(uninstall(&mut f, false), code, "{what}");
+        }
+    }
+
+    /// Rule 1483: a damaged version (no number, or one too large) never loses that PawnIO is Flare's.
+    #[test]
+    fn a_damaged_version_keeps_the_flags() {
+        assert_eq!(
+            record_from(Some("1.5"), Some(0), Some(1)),
+            Some(Record {
+                version: 105,
+                installed_pawnio: false,
+                restart_pending: true,
+            })
+        );
+        assert_eq!(record_from(None, Some(1), Some(1)), None);
+        for bad in ["junk", "", "1", "1.x", "700.0", "655.36"] {
+            let rec = record_from(Some(bad), Some(1), None);
+            assert_eq!(
+                rec,
+                Some(Record {
+                    version: 0,
+                    installed_pawnio: true,
+                    restart_pending: false,
+                }),
+                "{bad}"
+            );
+            let mut f = Fake {
+                pawnio: Some("2.2.0.0".into()),
+                record: rec,
+                ..Fake::default()
+            };
+            assert_eq!(install(&mut f, None), 0);
+            assert!(f.record.unwrap().installed_pawnio, "{bad}");
         }
     }
 
