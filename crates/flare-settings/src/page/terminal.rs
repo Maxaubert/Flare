@@ -6,8 +6,8 @@
 
 use super::agents::row_drawn_on_this_os;
 use super::{
-    BlockModel, Button, Control, Opt, PageEnv, PageModel, RowModel, SectionModel, opts,
-    plain_row, section, switch_row,
+    BlockModel, Button, Control, Opt, PageEnv, PageModel, RowModel, SectionModel, opts, plain_row,
+    section, switch_row,
 };
 use crate::agent_prefs::agent_guard;
 use crate::help_prefs::help_enabled;
@@ -162,7 +162,8 @@ fn keys_section(env: &PageEnv<'_>) -> SectionModel {
     )
 }
 
-/// The Links section: where a clicked web link opens (a list), the previews switch, on by default (Surfaces stage 1), and the switch that lets an
+/// The Links section: where a clicked web link opens (a list), then the previews switch, on by default
+/// (Surfaces stage 1), and the switch that lets an
 /// agent run scripts in its web panel, off by default (stage 4), and the one that lets a mini-app load from
 /// the web, off by default (stage 5).
 fn links_section(env: &PageEnv<'_>) -> SectionModel {
