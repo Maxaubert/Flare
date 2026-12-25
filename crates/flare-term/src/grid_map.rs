@@ -73,8 +73,10 @@ fn map_cell(src: &TCell) -> FCell {
     }
     FCell {
         ch,
+        // A concealed cell's marks are concealed with it.
         combining: src
             .zerowidth()
+            .filter(|_| !src.flags.contains(Flags::HIDDEN))
             .map(|m| m[..m.len().min(MAX_MARKS)].to_vec().into_boxed_slice()),
         fg,
         bg,
@@ -289,6 +291,13 @@ mod tests {
         let t = term(4, 1, b"\x1b[8mX");
         let g = snapshot_grid(&t);
         assert_eq!(g.cell(0, 0).ch, ' ');
+    }
+
+    #[test]
+    fn a_hidden_cell_shows_no_combining_mark() {
+        let t = term(4, 1, "\x1b[8me\u{301}".as_bytes());
+        let g = snapshot_grid(&t);
+        assert_eq!(g.cell(0, 0).cluster(), " ");
     }
 
     #[test]
