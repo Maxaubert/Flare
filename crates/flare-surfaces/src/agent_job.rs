@@ -213,7 +213,6 @@ enum Stage {
         layout: Slot,
         ax: Slot,
         dpr: Slot,
-        enable: u64,
         picture: bool,
     },
     /// The screenshot and the boxes of the chosen elements.
@@ -256,10 +255,7 @@ enum Stage {
         first: Call,
     },
     /// A click by ref, the glide over: the element as the page's scripts know it, for the hit test.
-    HitNode {
-        id: u64,
-        click: HeldClick,
-    },
+    HitNode { id: u64, click: HeldClick },
     /// What is at the click's point, asked right before the press.
     HitCheck {
         id: u64,
@@ -295,10 +291,61 @@ enum Stage {
         /// At least one check has been made (a wait of zero still looks once).
         checked: bool,
     },
-    One {
-        id: u64,
-        eval: bool,
-    },
+    /// The one call of an eval.
+    One { id: u64 },
+}
+
+impl Stage {
+    /// Takes in the answer `r` of call `id`. True when the stage has all it waited for and moves on; an
+    /// answer it does not wait for changes nothing. An answer that belongs in a slot is moved there; the
+    /// answer of a stage with one call in flight stays in `r`.
+    fn take_reply(&mut self, id: u64, r: &mut Result<Value, String>) -> bool {
+        match self {
+            Stage::LookA {
+                layout, ax, dpr, ..
+            } => join([layout, ax, dpr], id, r),
+            Stage::LookB { shot, boxes, .. } => join(std::iter::once(shot).chain(boxes), id, r),
+            // The answers of DOM.enable and of the scroll do not matter (a text node cannot be scrolled
+            // to, and that is no reason to stop); both must be in before the position is asked.
+            Stage::PrepA {
+                enable,
+                scroll,
+                got,
+                ..
+            } => {
+                if id == *enable || id == *scroll {
+                    *got += 1;
+                }
+                *got >= 2
+            }
+            Stage::PrepB { layout, quads, .. } | Stage::TypeAt { layout, quads, .. } => {
+                join([layout, quads], id, r)
+            }
+            Stage::Metrics { layout, .. } => join([layout], id, r),
+            // Only the window's tick ends a glide.
+            Stage::Glide { .. } => false,
+            Stage::HitNode { id: want, .. }
+            | Stage::HitCheck { id: want, .. }
+            | Stage::Seq { cur: want, .. }
+            | Stage::One { id: want } => id == *want,
+            // A refused focus ends the call at once, whether or not DOM.enable is in.
+            Stage::Focus {
+                enable, focus, got, ..
+            } => {
+                if id == *enable || id == *focus {
+                    *got += 1;
+                }
+                *got >= 2 || (id == *focus && r.is_err())
+            }
+            Stage::Wait { in_flight, .. } => {
+                let ours = *in_flight == Some(id);
+                if ours {
+                    *in_flight = None;
+                }
+                ours
+            }
+        }
+    }
 }
 
 pub struct Job {
@@ -328,6 +375,27 @@ fn call(ids: &mut Ids<'_>, method: &str, params: Value) -> Call {
 
 fn slot(c: &Call) -> Slot {
     (c.id, None)
+}
+
+/// Moves the answer `r` into the slot that waits for call `id`, if one does. True once every slot has its answer.
+fn join<'a>(
+    slots: impl IntoIterator<Item = &'a mut Slot>,
+    id: u64,
+    r: &mut Result<Value, String>,
+) -> bool {
+    let mut all = true;
+    for s in slots {
+        if s.0 == id {
+            s.1 = Some(std::mem::replace(r, Ok(Value::Null)));
+        }
+        all &= s.1.is_some();
+    }
+    all
+}
+
+/// The answer in a slot of a stage that is over (so there is one).
+fn answer(s: Slot) -> Result<Value, String> {
+    s.1.unwrap_or_else(|| Err("no answer came".to_string()))
 }
 
 fn parse(reply: Result<String, String>) -> Result<Value, String> {
@@ -455,7 +523,6 @@ impl Job {
                         layout: slot(&layout),
                         ax: slot(&ax),
                         dpr: slot(&dpr),
-                        enable: enable.id,
                         picture,
                     },
                     LOOK_BUDGET_MS,
@@ -584,14 +651,7 @@ impl Job {
                         "timeout": EVAL_TIMEOUT_MS,
                     }),
                 );
-                job(
-                    Stage::One {
-                        id: c.id,
-                        eval: true,
-                    },
-                    EVAL_TIMEOUT_MS + 5_000,
-                    vec![c],
-                )
+                job(Stage::One { id: c.id }, EVAL_TIMEOUT_MS + 5_000, vec![c])
             }
         }
     }
@@ -738,478 +798,102 @@ impl Job {
         out
     }
 
+    /// One answer: a stage that still waits stays as it is, one that has all it waited for moves on.
     fn step(
         &mut self,
-        stage: Stage,
+        mut stage: Stage,
         id: u64,
-        r: Result<Value, String>,
+        mut r: Result<Value, String>,
         page: Page<'_>,
         now_ms: u64,
         ids: &mut Ids<'_>,
     ) -> (Option<Stage>, Out) {
+        if !stage.take_reply(id, &mut r) {
+            return (Some(stage), Out::Idle);
+        }
         match stage {
             Stage::LookA {
-                mut layout,
-                mut ax,
-                mut dpr,
-                enable,
+                layout,
+                ax,
+                dpr,
                 picture,
-            } => {
-                if id == layout.0 {
-                    layout.1 = Some(r);
-                } else if id == ax.0 {
-                    ax.1 = Some(r);
-                } else if id == dpr.0 {
-                    dpr.1 = Some(r);
-                } else if id != enable {
-                    return (
-                        Some(Stage::LookA {
-                            layout,
-                            ax,
-                            dpr,
-                            enable,
-                            picture,
-                        }),
-                        Out::Idle,
-                    );
-                }
-                let (Some(l), Some(a), Some(d)) = (layout.1.clone(), ax.1.clone(), dpr.1.clone())
-                else {
-                    return (
-                        Some(Stage::LookA {
-                            layout,
-                            ax,
-                            dpr,
-                            enable,
-                            picture,
-                        }),
-                        Out::Idle,
-                    );
-                };
-                let dpr = web::clean_dpr(
-                    d.ok()
-                        .and_then(|v| v.pointer("/result/value").and_then(Value::as_f64)),
-                );
-                let vp = match l {
-                    Ok(v) => viewport_of(&v),
-                    Err(_) => None,
-                };
-                let Some(vp) = vp else {
-                    return done(err(
-                        Fail::Unavailable,
-                        "the page's size could not be read; is a page open and loaded?",
-                    ));
-                };
-                let tree = match a {
-                    Ok(v) => v,
-                    Err(e) => {
-                        return done(err(
-                            Fail::Unavailable,
-                            format!("the page could not be read: {e}"),
-                        ));
-                    }
-                };
-                let (cands, truncated) = web::candidates(&tree);
-                let mut calls = Vec::new();
-                let shot: Slot = if picture {
-                    let c = call(ids, "Page.captureScreenshot", shot_params(&vp, dpr));
-                    let sl = slot(&c);
-                    calls.push(c);
-                    sl
-                } else {
-                    (0, Some(Err(HIDDEN_NOTE.to_string())))
-                };
-                let mut boxes = Vec::with_capacity(cands.len());
-                for c in &cands {
-                    let q = call(
-                        ids,
-                        "DOM.getContentQuads",
-                        json!({"backendNodeId": c.backend_id}),
-                    );
-                    boxes.push(slot(&q));
-                    calls.push(q);
-                }
-                (
-                    Some(Stage::LookB {
-                        vp,
-                        dpr,
-                        cands,
-                        truncated,
-                        shot,
-                        boxes,
-                        shot_by_ms: now_ms + SHOT_BUDGET_MS,
-                    }),
-                    Out::Calls(calls),
-                )
-            }
+            } => ask_picture_and_boxes(layout, ax, dpr, picture, now_ms, ids),
             Stage::LookB {
                 vp,
                 dpr,
                 cands,
                 truncated,
-                mut shot,
-                mut boxes,
-                shot_by_ms,
+                shot,
+                boxes,
+                ..
             } => {
-                if id == shot.0 {
-                    shot.1 = Some(r);
-                } else if let Some(b) = boxes.iter_mut().find(|b| b.0 == id) {
-                    b.1 = Some(r);
-                }
-                if shot.1.is_none() || boxes.iter().any(|b| b.1.is_none()) {
-                    return (
-                        Some(Stage::LookB {
-                            vp,
-                            dpr,
-                            cands,
-                            truncated,
-                            shot,
-                            boxes,
-                            shot_by_ms,
-                        }),
-                        Out::Idle,
-                    );
-                }
                 let result = self.finish_look(&vp, dpr, cands, truncated, &shot, &boxes, page);
                 (None, Out::Done(Ok(result)))
             }
-            Stage::PrepA {
-                backend,
-                then,
-                enable,
-                scroll,
-                mut got,
-            } => {
-                // The answers of DOM.enable and of the scroll do not matter (a text node cannot be scrolled
-                // to, and that is no reason to stop); both must be in before the position is asked.
-                if id == enable || id == scroll {
-                    got += 1;
-                }
-                if got < 2 {
-                    return (
-                        Some(Stage::PrepA {
-                            backend,
-                            then,
-                            enable,
-                            scroll,
-                            got,
-                        }),
-                        Out::Idle,
-                    );
-                }
-                let layout = call(ids, "Page.getLayoutMetrics", json!({}));
-                let quads = call(
-                    ids,
-                    "DOM.getContentQuads",
-                    json!({"backendNodeId": backend}),
-                );
+            Stage::PrepA { backend, then, .. } => {
+                let (layout, quads, calls) = ask_place(backend, ids);
                 (
                     Some(Stage::PrepB {
                         backend,
                         then,
-                        layout: slot(&layout),
-                        quads: slot(&quads),
+                        layout,
+                        quads,
                     }),
-                    Out::Calls(vec![layout, quads]),
+                    Out::Calls(calls),
                 )
             }
             Stage::PrepB {
                 backend,
                 then,
-                mut layout,
-                mut quads,
-            } => {
-                if id == layout.0 {
-                    layout.1 = Some(r);
-                } else if id == quads.0 {
-                    quads.1 = Some(r);
-                }
-                let (Some(l), Some(q)) = (layout.1.clone(), quads.1.clone()) else {
-                    return (
-                        Some(Stage::PrepB {
-                            backend,
-                            then,
-                            layout,
-                            quads,
-                        }),
-                        Out::Idle,
-                    );
-                };
-                let gone = || {
-                    err(
-                        Fail::NotFound,
-                        "that element is gone or has no place on the page; look again",
-                    )
-                };
-                let Some(vp) = l.ok().and_then(|v| viewport_of(&v)) else {
-                    return done(err(Fail::Unavailable, "the page's size could not be read"));
-                };
-                let Some((x, y)) = q.ok().and_then(|q| click_point(&q, &vp)) else {
-                    return done(gone());
-                };
-                let at = point_of(x, y, &vp);
-                match then {
-                    // A click by ref says what it means to hit, so the page is asked first.
-                    Then::Click { button, double } => {
-                        let resolve =
-                            call(ids, "DOM.resolveNode", json!({"backendNodeId": backend}));
-                        self.point = Some(at);
-                        let next = Stage::HitNode {
-                            id: resolve.id,
-                            click: HeldClick {
-                                button,
-                                double,
-                                x,
-                                y,
-                            },
-                        };
-                        self.glide_then(next, resolve, now_ms)
-                    }
-                    then => self.pointer_then(then, x, y, Some(at), now_ms, ids),
-                }
+                layout,
+                quads,
+            } => self.aim(backend, then, layout, quads, now_ms, ids),
+            Stage::HitNode { click, .. } => self.ask_hit_test(click, r, now_ms, ids),
+            Stage::HitCheck { object, click, .. } => {
+                self.press_if_hit(&object, click, r, now_ms, ids)
             }
-            Stage::HitNode { id: want, click } => {
-                if id != want {
-                    return (Some(Stage::HitNode { id: want, click }), Out::Idle);
-                }
-                let object = r.ok().and_then(|v| {
-                    v.pointer("/object/objectId")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                });
-                // A page that cannot say is clicked as it always was.
-                let Some(object) = object else {
-                    return self.press(click, None, now_ms, ids);
-                };
-                let c = call(
-                    ids,
-                    "Runtime.callFunctionOn",
-                    web::hit_test_params(&object, click.x, click.y),
-                );
-                (
-                    Some(Stage::HitCheck {
-                        id: c.id,
-                        object,
-                        click,
-                    }),
-                    Out::Calls(vec![c]),
-                )
-            }
-            Stage::HitCheck {
-                id: want,
-                object,
-                click,
-            } => {
-                if id != want {
-                    return (
-                        Some(Stage::HitCheck {
-                            id: want,
-                            object,
-                            click,
-                        }),
-                        Out::Idle,
-                    );
-                }
-                let release = release_object(&object, ids);
-                if let Some(what) = r.ok().as_ref().and_then(web::covered_by) {
-                    self.release.push(release);
-                    return done(err(Fail::Covered, format!("covered by {what}")));
-                }
-                self.press(click, Some(release), now_ms, ids)
-            }
-            Stage::Metrics {
-                then,
-                mut layout,
-                at,
-            } => {
-                if id == layout.0 {
-                    layout.1 = Some(r);
-                }
-                let Some(res) = layout.1.clone() else {
-                    return (Some(Stage::Metrics { then, layout, at }), Out::Idle);
-                };
-                let vp = res.ok().and_then(|v| viewport_of(&v));
-                match at {
-                    // A click by point goes where it was told; a page whose size cannot be read is still
-                    // clicked, only with no cursor.
-                    Some((x, y)) => {
-                        let p = vp.map(|vp| point_of(x, y, &vp));
-                        self.pointer_then(then, x, y, p, now_ms, ids)
-                    }
-                    // A wheel with nothing named turns in the middle and moves no cursor.
-                    None => {
-                        let Some(vp) = vp else {
-                            return done(err(
-                                Fail::Unavailable,
-                                "the page's size could not be read",
-                            ));
-                        };
-                        self.pointer_then(then, vp.w / 2.0, vp.h / 2.0, None, now_ms, ids)
-                    }
-                }
-            }
+            Stage::Metrics { then, layout, at } => self.aim_at_point(then, layout, at, now_ms, ids),
             // Only the window's tick ends a glide.
-            Stage::Glide {
-                until_ms,
-                next,
-                first,
-            } => (
-                Some(Stage::Glide {
-                    until_ms,
-                    next,
-                    first,
-                }),
-                Out::Idle,
-            ),
+            stage @ Stage::Glide { .. } => (Some(stage), Out::Idle),
             Stage::Seq {
-                mut queue,
-                cur,
+                queue,
                 cur_call,
                 result,
-            } => {
-                if id != cur {
-                    return (
-                        Some(Stage::Seq {
-                            queue,
-                            cur,
-                            cur_call,
-                            result,
-                        }),
-                        Out::Idle,
-                    );
-                }
-                if let Err(e) = r {
-                    // What the sequence pressed is let go of all the same: the releases still queued, and the
-                    // one that just failed (a press went out, its release did not).
-                    self.release = releases_of(&queue, ids);
-                    if is_release(&cur_call.params) {
-                        self.release
-                            .insert(0, call(ids, &cur_call.method, cur_call.params.clone()));
-                    }
-                    return done(err(
-                        Fail::Internal,
-                        format!("the page refused the input: {e}"),
-                    ));
-                }
-                match queue.pop_front() {
-                    Some((method, params)) => {
-                        let c = call(ids, method, params);
-                        (
-                            Some(Stage::Seq {
-                                queue,
-                                cur: c.id,
-                                cur_call: c.clone(),
-                                result,
-                            }),
-                            Out::Calls(vec![c]),
-                        )
-                    }
-                    None => (None, Out::Done(Ok(result))),
-                }
-            }
+                ..
+            } => self.next_event(queue, &cur_call, result, r, ids),
             Stage::Focus {
                 text,
                 backend,
-                enable,
                 focus,
-                mut got,
+                ..
             } => {
-                if id == focus {
-                    if let Err(e) = &r {
-                        return done(err(
-                            Fail::NotFound,
-                            format!(
-                                "that element could not be given the keyboard ({e}); click it first or look again"
-                            ),
-                        ));
-                    }
-                    got += 1;
-                } else if id == enable {
-                    got += 1;
-                }
-                if got < 2 {
-                    return (
-                        Some(Stage::Focus {
-                            text,
-                            backend,
-                            enable,
-                            focus,
-                            got,
-                        }),
-                        Out::Idle,
-                    );
+                if id == focus
+                    && let Err(e) = r
+                {
+                    return done(err(
+                        Fail::NotFound,
+                        format!(
+                            "that element could not be given the keyboard ({e}); click it first or look again"
+                        ),
+                    ));
                 }
                 // Where the element is, for the cursor; the text goes in whatever the answer.
-                let layout = call(ids, "Page.getLayoutMetrics", json!({}));
-                let quads = call(
-                    ids,
-                    "DOM.getContentQuads",
-                    json!({"backendNodeId": backend}),
-                );
+                let (layout, quads, calls) = ask_place(backend, ids);
                 (
                     Some(Stage::TypeAt {
                         text,
-                        layout: slot(&layout),
-                        quads: slot(&quads),
+                        layout,
+                        quads,
                     }),
-                    Out::Calls(vec![layout, quads]),
+                    Out::Calls(calls),
                 )
             }
             Stage::TypeAt {
                 text,
-                mut layout,
-                mut quads,
-            } => {
-                if id == layout.0 {
-                    layout.1 = Some(r);
-                } else if id == quads.0 {
-                    quads.1 = Some(r);
-                }
-                let (Some(l), Some(q)) = (layout.1.clone(), quads.1.clone()) else {
-                    return (
-                        Some(Stage::TypeAt {
-                            text,
-                            layout,
-                            quads,
-                        }),
-                        Out::Idle,
-                    );
-                };
-                let at = l.ok().and_then(|v| viewport_of(&v)).and_then(|vp| {
-                    q.ok()
-                        .and_then(|q| click_point(&q, &vp))
-                        .map(|(x, y)| point_of(x, y, &vp))
-                });
-                let name = self.op;
-                let (job, out) = insert_text(text, now_ms, name, ids);
-                match (at, job.and_then(|j| j.stage), out) {
-                    (Some(p), Some(stage), Out::Calls(mut calls)) if calls.len() == 1 => {
-                        self.point = Some(p);
-                        let first = calls.remove(0);
-                        self.glide_then(stage, first, now_ms)
-                    }
-                    (_, stage, out) => (stage, out),
-                }
-            }
-            Stage::Wait {
-                what,
-                end_ms,
-                next_ms,
-                in_flight,
-                checked,
-            } => {
-                if in_flight != Some(id) {
-                    return (
-                        Some(Stage::Wait {
-                            what,
-                            end_ms,
-                            next_ms,
-                            in_flight,
-                            checked,
-                        }),
-                        Out::Idle,
-                    );
-                }
+                layout,
+                quads,
+            } => self.type_at(text, layout, quads, now_ms, ids),
+            stage @ Stage::Wait { .. } => {
                 let met = r
                     .ok()
                     .and_then(|v| v.pointer("/result/value").and_then(Value::as_bool))
@@ -1217,41 +901,194 @@ impl Job {
                 if met {
                     return (None, Out::Done(Ok(json!({"met": true}))));
                 }
+                (Some(stage), Out::Idle)
+            }
+            Stage::One { .. } => (None, Out::Done(eval_result(r))),
+        }
+    }
+
+    /// [`Stage::PrepB`] is in: the element's place is where a click or a wheel goes.
+    fn aim(
+        &mut self,
+        backend: i64,
+        then: Then,
+        layout: Slot,
+        quads: Slot,
+        now_ms: u64,
+        ids: &mut Ids<'_>,
+    ) -> (Option<Stage>, Out) {
+        let Some(vp) = answer(layout).ok().and_then(|v| viewport_of(&v)) else {
+            return done(err(Fail::Unavailable, "the page's size could not be read"));
+        };
+        let Some((x, y)) = answer(quads).ok().and_then(|q| click_point(&q, &vp)) else {
+            return done(err(
+                Fail::NotFound,
+                "that element is gone or has no place on the page; look again",
+            ));
+        };
+        let at = point_of(x, y, &vp);
+        match then {
+            // A click by ref says what it means to hit, so the page is asked first.
+            Then::Click { button, double } => {
+                let resolve = call(ids, "DOM.resolveNode", json!({"backendNodeId": backend}));
+                self.point = Some(at);
+                let next = Stage::HitNode {
+                    id: resolve.id,
+                    click: HeldClick {
+                        button,
+                        double,
+                        x,
+                        y,
+                    },
+                };
+                self.glide_then(next, resolve, now_ms)
+            }
+            then => self.pointer_then(then, x, y, Some(at), now_ms, ids),
+        }
+    }
+
+    /// [`Stage::HitNode`] is in: the element is asked what is at the click's point.
+    fn ask_hit_test(
+        &mut self,
+        click: HeldClick,
+        r: Result<Value, String>,
+        now_ms: u64,
+        ids: &mut Ids<'_>,
+    ) -> (Option<Stage>, Out) {
+        let object = r.ok().and_then(|v| {
+            v.pointer("/object/objectId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+        // A page that cannot say is clicked as it always was.
+        let Some(object) = object else {
+            return self.press(click, None, now_ms, ids);
+        };
+        let c = call(
+            ids,
+            "Runtime.callFunctionOn",
+            web::hit_test_params(&object, click.x, click.y),
+        );
+        (
+            Some(Stage::HitCheck {
+                id: c.id,
+                object,
+                click,
+            }),
+            Out::Calls(vec![c]),
+        )
+    }
+
+    /// [`Stage::HitCheck`] is in: the click is pressed unless something else is on top.
+    fn press_if_hit(
+        &mut self,
+        object: &str,
+        click: HeldClick,
+        r: Result<Value, String>,
+        now_ms: u64,
+        ids: &mut Ids<'_>,
+    ) -> (Option<Stage>, Out) {
+        let release = release_object(object, ids);
+        if let Some(what) = r.ok().as_ref().and_then(web::covered_by) {
+            self.release.push(release);
+            return done(err(Fail::Covered, format!("covered by {what}")));
+        }
+        self.press(click, Some(release), now_ms, ids)
+    }
+
+    /// [`Stage::Metrics`] is in: a click by point, or a wheel with nothing named.
+    fn aim_at_point(
+        &mut self,
+        then: Then,
+        layout: Slot,
+        at: Option<(f64, f64)>,
+        now_ms: u64,
+        ids: &mut Ids<'_>,
+    ) -> (Option<Stage>, Out) {
+        let vp = answer(layout).ok().and_then(|v| viewport_of(&v));
+        match at {
+            // A click by point goes where it was told; a page whose size cannot be read is still
+            // clicked, only with no cursor.
+            Some((x, y)) => {
+                let p = vp.map(|vp| point_of(x, y, &vp));
+                self.pointer_then(then, x, y, p, now_ms, ids)
+            }
+            // A wheel with nothing named turns in the middle and moves no cursor.
+            None => {
+                let Some(vp) = vp else {
+                    return done(err(Fail::Unavailable, "the page's size could not be read"));
+                };
+                self.pointer_then(then, vp.w / 2.0, vp.h / 2.0, None, now_ms, ids)
+            }
+        }
+    }
+
+    /// The event in flight of a [`Stage::Seq`] is answered: the next one goes, or the sequence is done.
+    fn next_event(
+        &mut self,
+        mut queue: VecDeque<(&'static str, Value)>,
+        cur_call: &Call,
+        result: Value,
+        r: Result<Value, String>,
+        ids: &mut Ids<'_>,
+    ) -> (Option<Stage>, Out) {
+        if let Err(e) = r {
+            // What the sequence pressed is let go of all the same: the releases still queued, and the
+            // one that just failed (a press went out, its release did not).
+            self.release = releases_of(&queue, ids);
+            if is_release(&cur_call.params) {
+                self.release
+                    .insert(0, call(ids, &cur_call.method, cur_call.params.clone()));
+            }
+            return done(err(
+                Fail::Internal,
+                format!("the page refused the input: {e}"),
+            ));
+        }
+        match queue.pop_front() {
+            Some((method, params)) => {
+                let c = call(ids, method, params);
                 (
-                    Some(Stage::Wait {
-                        what,
-                        end_ms,
-                        next_ms,
-                        in_flight: None,
-                        checked,
+                    Some(Stage::Seq {
+                        queue,
+                        cur: c.id,
+                        cur_call: c.clone(),
+                        result,
                     }),
-                    Out::Idle,
+                    Out::Calls(vec![c]),
                 )
             }
-            Stage::One { id: want, eval } => {
-                if id != want {
-                    return (Some(Stage::One { id: want, eval }), Out::Idle);
-                }
-                let v = match r {
-                    Ok(v) => v,
-                    Err(e) => {
-                        return done(err(Fail::Internal, format!("the page did not run it: {e}")));
-                    }
-                };
-                if let Some(ex) = v.get("exceptionDetails") {
-                    let text = ex
-                        .pointer("/exception/description")
-                        .and_then(Value::as_str)
-                        .or_else(|| ex.get("text").and_then(Value::as_str))
-                        .unwrap_or("the script threw");
-                    return done(err(
-                        Fail::BadParams,
-                        format!("the script threw: {}", web::clean_text(text, 400)),
-                    ));
-                }
-                let value = v.pointer("/result/value").cloned().unwrap_or(Value::Null);
-                (None, Out::Done(Ok(eval_answer(value))))
+            None => (None, Out::Done(Ok(result))),
+        }
+    }
+
+    /// [`Stage::TypeAt`] is in: the text goes to the focused element, after a glide when it has a place.
+    fn type_at(
+        &mut self,
+        text: String,
+        layout: Slot,
+        quads: Slot,
+        now_ms: u64,
+        ids: &mut Ids<'_>,
+    ) -> (Option<Stage>, Out) {
+        let at = answer(layout)
+            .ok()
+            .and_then(|v| viewport_of(&v))
+            .and_then(|vp| {
+                answer(quads)
+                    .ok()
+                    .and_then(|q| click_point(&q, &vp))
+                    .map(|(x, y)| point_of(x, y, &vp))
+            });
+        let name = self.op;
+        let (job, out) = insert_text(text, now_ms, name, ids);
+        match (at, job.and_then(|j| j.stage), out) {
+            (Some(p), Some(stage), Out::Calls(mut calls)) if calls.len() == 1 => {
+                self.point = Some(p);
+                let first = calls.remove(0);
+                self.glide_then(stage, first, now_ms)
             }
+            (_, stage, out) => (stage, out),
         }
     }
 
@@ -1443,6 +1280,80 @@ fn done<T>(r: Result<Value, JobError>) -> (Option<T>, Out) {
     (None, Out::Done(r))
 }
 
+/// [`Stage::LookA`] is in: the screenshot and the boxes of the chosen elements are asked for.
+fn ask_picture_and_boxes(
+    layout: Slot,
+    ax: Slot,
+    dpr: Slot,
+    picture: bool,
+    now_ms: u64,
+    ids: &mut Ids<'_>,
+) -> (Option<Stage>, Out) {
+    let dpr = web::clean_dpr(
+        answer(dpr)
+            .ok()
+            .and_then(|v| v.pointer("/result/value").and_then(Value::as_f64)),
+    );
+    let Some(vp) = answer(layout).ok().and_then(|v| viewport_of(&v)) else {
+        return done(err(
+            Fail::Unavailable,
+            "the page's size could not be read; is a page open and loaded?",
+        ));
+    };
+    let tree = match answer(ax) {
+        Ok(v) => v,
+        Err(e) => {
+            return done(err(
+                Fail::Unavailable,
+                format!("the page could not be read: {e}"),
+            ));
+        }
+    };
+    let (cands, truncated) = web::candidates(&tree);
+    let mut calls = Vec::new();
+    let shot: Slot = if picture {
+        let c = call(ids, "Page.captureScreenshot", shot_params(&vp, dpr));
+        let sl = slot(&c);
+        calls.push(c);
+        sl
+    } else {
+        (0, Some(Err(HIDDEN_NOTE.to_string())))
+    };
+    let mut boxes = Vec::with_capacity(cands.len());
+    for c in &cands {
+        let q = call(
+            ids,
+            "DOM.getContentQuads",
+            json!({"backendNodeId": c.backend_id}),
+        );
+        boxes.push(slot(&q));
+        calls.push(q);
+    }
+    (
+        Some(Stage::LookB {
+            vp,
+            dpr,
+            cands,
+            truncated,
+            shot,
+            boxes,
+            shot_by_ms: now_ms + SHOT_BUDGET_MS,
+        }),
+        Out::Calls(calls),
+    )
+}
+
+/// Asks where an element is: the slots of the page's size and of the element's quads, and the two calls.
+fn ask_place(backend: i64, ids: &mut Ids<'_>) -> (Slot, Slot, Vec<Call>) {
+    let layout = call(ids, "Page.getLayoutMetrics", json!({}));
+    let quads = call(
+        ids,
+        "DOM.getContentQuads",
+        json!({"backendNodeId": backend}),
+    );
+    (slot(&layout), slot(&quads), vec![layout, quads])
+}
+
 /// `Input.insertText` for the focused thing.
 fn insert_text(
     text: String,
@@ -1548,6 +1459,27 @@ fn held_by(stage: &Stage, ids: &mut Ids<'_>) -> Vec<Call> {
 /// Lets go of an element the page's scripts were asked about.
 fn release_object(object: &str, ids: &mut Ids<'_>) -> Call {
     call(ids, "Runtime.releaseObject", json!({"objectId": object}))
+}
+
+/// The answer of a [`Stage::One`]: the value of the script, or why there is none.
+fn eval_result(r: Result<Value, String>) -> Result<Value, JobError> {
+    let v = match r {
+        Ok(v) => v,
+        Err(e) => return err(Fail::Internal, format!("the page did not run it: {e}")),
+    };
+    if let Some(ex) = v.get("exceptionDetails") {
+        let text = ex
+            .pointer("/exception/description")
+            .and_then(Value::as_str)
+            .or_else(|| ex.get("text").and_then(Value::as_str))
+            .unwrap_or("the script threw");
+        return err(
+            Fail::BadParams,
+            format!("the script threw: {}", web::clean_text(text, 400)),
+        );
+    }
+    let value = v.pointer("/result/value").cloned().unwrap_or(Value::Null);
+    Ok(eval_answer(value))
 }
 
 /// What `browser.eval` answers: the value, cut when it is huge.
@@ -2388,6 +2320,35 @@ mod tests {
         assert_eq!(e.fail, Fail::NotFound);
         assert!(e.message.contains("focus") || e.message.contains("keyboard"));
         assert!(!rig.methods().contains(&"Input.insertText"));
+    }
+
+    #[test]
+    fn typing_goes_on_when_only_dom_enable_is_refused_after_the_focus() {
+        let mut ids = 0;
+        let mut refs = RefMap::default();
+        let r = refs.ref_for(12);
+        let (job, out) = Job::start(
+            Op::Type {
+                text: "x".into(),
+                target: Some(r),
+            },
+            &refs,
+            0,
+            &mut Ids(&mut ids),
+        );
+        let mut job = job.unwrap();
+        let Out::Calls(c) = out else {
+            panic!("{out:?}")
+        };
+        assert_eq!(
+            [c[0].method.as_str(), c[1].method.as_str()],
+            ["DOM.enable", "DOM.focus"]
+        );
+        let page = Page { url: "", title: "" };
+        let out = job.on_reply(c[1].id, Ok("{}".into()), page, 1, &mut Ids(&mut ids));
+        assert_eq!(out, Out::Idle);
+        let out = job.on_reply(c[0].id, Err("no".into()), page, 1, &mut Ids(&mut ids));
+        assert!(matches!(out, Out::Calls(_)), "{out:?}");
     }
 
     #[test]
