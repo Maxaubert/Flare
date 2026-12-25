@@ -21,7 +21,8 @@ use crate::cli_claude::{Here, here};
 use crate::config::SessionsCmd;
 
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
-/// How long a Flare that is still opening its saved tabs is asked again, and how often.
+/// How long a Flare that is still starting (its saved tabs are opening, or its window does not answer yet) is asked again,
+/// and how often.
 const RESTORE_WAIT: Duration = Duration::from_secs(60);
 const RESTORE_POLL: Duration = Duration::from_millis(250);
 
@@ -77,7 +78,8 @@ fn connect_failure(e: &ClientError) -> (i32, String) {
     }
 }
 
-/// Says `hello` with the key and asks for the list, again while the saved tabs are still opening (up to `wait`).
+/// Says `hello` with the key and asks for the list, again (up to `wait`) while the saved tabs are still opening or the
+/// window did not take the question in time. The call only reads, so asking again is safe.
 fn list_with<W: Wire>(
     c: &mut Client<W>,
     key: &str,
@@ -104,7 +106,9 @@ fn list_with<W: Wire>(
     loop {
         match c.call(m, json!({}), m.timeout() + Duration::from_secs(5)) {
             Ok(v) => return Ok(v),
-            Err(ClientError::Remote(e)) if e.code == code::BUSY && Instant::now() < end => {
+            Err(ClientError::Remote(e))
+                if (e.code == code::BUSY || e.code == code::TIMEOUT) && Instant::now() < end =>
+            {
                 std::thread::sleep(poll); // sync-ok: the command waits for the saved tabs
             }
             Err(ClientError::Remote(e))
@@ -224,10 +228,11 @@ mod tests {
     /// One call as the running Flare saw it: the method, its params, the grant and the tab.
     type Seen = (Method, Value, String, Option<String>);
 
-    /// The running Flare as the command meets it: `busy` for the first `busy` asks, then `answer`. An older one does not
-    /// know the key.
+    /// The running Flare as the command meets it: `busy_code` for the first `busy` asks, then `answer`. An older one does
+    /// not know the key.
     struct Running {
         busy: Mutex<u32>,
+        busy_code: &'static str,
         answer: Result<Value, CtlError>,
         knows_key: bool,
         seen: Mutex<Vec<Seen>>,
@@ -248,7 +253,7 @@ mod tests {
             let mut busy = self.busy.lock().unwrap();
             if *busy > 0 {
                 *busy -= 1;
-                return Err(CtlError::new(code::BUSY, "restoring"));
+                return Err(CtlError::new(self.busy_code, "restoring"));
             }
             self.answer.clone()
         }
@@ -259,8 +264,18 @@ mod tests {
         knows_key: bool,
         answer: Result<Value, CtlError>,
     ) -> (Arc<Running>, Client<MemWire>) {
+        running_with(code::BUSY, busy, knows_key, answer)
+    }
+
+    fn running_with(
+        busy_code: &'static str,
+        busy: u32,
+        knows_key: bool,
+        answer: Result<Value, CtlError>,
+    ) -> (Arc<Running>, Client<MemWire>) {
         let d = Arc::new(Running {
             busy: Mutex::new(busy),
+            busy_code,
             answer,
             knows_key,
             seen: Mutex::default(),
@@ -342,6 +357,19 @@ mod tests {
         assert_eq!(seen.len(), 3);
         assert_eq!(seen[2].3, None);
         let (_, mut c) = running(u32::MAX, true, Ok(answer()));
+        let why = list_with(&mut c, KEY, &Here::default(), MS * 20, MS).unwrap_err();
+        assert_eq!(why, "Flare refused: restoring");
+    }
+
+    /// A slow cold start: the channel is up before the window takes a question.
+    #[test]
+    fn the_command_asks_again_when_the_window_did_not_answer_in_time() {
+        let (d, mut c) = running_with(code::TIMEOUT, 2, true, Ok(answer()));
+        let wait = Duration::from_secs(10);
+        let got = list_with(&mut c, KEY, &Here::default(), wait, MS).unwrap();
+        assert_eq!(got, answer());
+        assert_eq!(d.seen.lock().unwrap().len(), 3);
+        let (_, mut c) = running_with(code::TIMEOUT, u32::MAX, true, Ok(answer()));
         let why = list_with(&mut c, KEY, &Here::default(), MS * 20, MS).unwrap_err();
         assert_eq!(why, "Flare refused: restoring");
     }

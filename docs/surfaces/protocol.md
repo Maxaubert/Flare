@@ -1468,8 +1468,9 @@ Params: none (any field is `bad_params`). Result:
 Never in it: a transcript, a prompt, a question's words, a panel, a tab's id or its secret. A hidden session (one another
 computer opened, rule 1302) is no tab of this window and is not listed. Nothing is logged about what the list holds.
 
-Errors: `busy` while the saved tabs are still opening (the command asks again for up to 60 s), `no_tab` when the caller's tab
-is closed, `unavailable` from a hidden session's tab, `timeout` when the window did not answer. Timeout: the default.
+Errors: `busy` while the saved tabs are still opening, `timeout` when the window did not answer in time (the command asks
+again on both, for up to 60 s), `no_tab` when the caller's tab is closed, `unavailable` from a hidden session's tab.
+Timeout: the default.
 
 The command never starts a Flare. Its exit codes: 0 the list was printed, 3 nothing listens on the profile's channel, 1
 anything else, a Flare too busy to connect included. In a tab of another Flare (another profile) it stops with one line and
