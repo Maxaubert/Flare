@@ -149,8 +149,9 @@ fn listed(
         code == Some(0)
             && lines.len() == 3
             && lines[0].starts_with("STATE")
-            && lines[1..].iter().zip(&tabs).all(|(line, t)| {
-                line.starts_with("none") && t["folder"].as_str().is_some_and(|f| line.contains(f))
+            && lines[1..].iter().zip(folders).all(|(line, folder)| {
+                let name = folder.file_name().unwrap_or_default().to_string_lossy();
+                line.starts_with("none") && line.contains(&*name)
             }),
         format!(
             "without --json it is a table of a header and two rows ({code:?} {table:?} {err:?})"
