@@ -16,11 +16,18 @@ use regex::Regex;
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-/// What the question widget shows: a question's text, or the review of the answers.
+/// What the question widget shows: a question's text, or the review of the answers. Codex's form has a number too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShownQuestion {
     /// The question's text, trimmed.
     Text(String),
+    /// Question `index` (0-based) of the `size` of its form. `text` is its words, the start of them, or empty when none on
+    /// the screen are sure to be its start (rule 1980).
+    Numbered {
+        index: usize,
+        size: usize,
+        text: String,
+    },
     /// The review of the answers after the last question.
     Review,
 }
@@ -473,19 +480,37 @@ fn strip_frame(row: &str) -> String {
     inner.trim().to_string()
 }
 
+fn letters(s: &str) -> String {
+    s.split_whitespace().collect()
+}
+
 /// The same words, wherever a long one was broken.
 pub fn same_but_blanks(a: &str, b: &str) -> bool {
-    let letters = |s: &str| s.split_whitespace().collect::<String>();
     letters(a) == letters(b)
 }
 
-/// Two extracts are the same question, or both the review. Both absent counts as the same. Blanks do not count: an agent
-/// breaks a long word where the row ends, so a tab of another width reads with a blank at another place (rule 1980).
+/// Two extracts, `a` read after `b`, are the same question, or both the review. Both absent counts as the same. Blanks do not count: an agent
+/// breaks a long word where the row ends, so a tab of another width reads with a blank at another place (rule 1980). Of a
+/// numbered one a part is the same question: no words (a later page), or one the start of the other.
 pub fn same_question(a: Option<&ShownQuestion>, b: Option<&ShownQuestion>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(ShownQuestion::Review), Some(ShownQuestion::Review)) => true,
         (Some(ShownQuestion::Text(x)), Some(ShownQuestion::Text(y))) => same_but_blanks(x, y),
+        (
+            Some(ShownQuestion::Numbered { index, size, text }),
+            Some(ShownQuestion::Numbered {
+                index: i,
+                size: n,
+                text: before,
+            }),
+        ) => {
+            let (now, before) = (letters(text), letters(before));
+            (index, size) == (i, n)
+                && (now.is_empty()
+                    || (!before.is_empty()
+                        && (now.starts_with(&before) || before.starts_with(&now))))
+        }
         _ => false,
     }
 }
@@ -656,5 +681,26 @@ mod tests {
             Some(&ShownQuestion::Review)
         ));
         assert!(!same_question(Some(&ShownQuestion::Review), Some(&a)));
+    }
+
+    /// Rule 1980: a page of a question, or its start, is the same question; the number alone does not make it one.
+    #[test]
+    fn a_numbered_question_is_the_same_by_its_number_and_the_start_of_its_words() {
+        let same = |now: (usize, &str), before: (usize, &str)| {
+            let q = |(index, text): (usize, &str)| ShownQuestion::Numbered {
+                index,
+                size: 3,
+                text: text.into(),
+            };
+            same_question(Some(&q(now)), Some(&q(before)))
+        };
+        assert!(same((0, "Which soup, and why?"), (0, "Which so up,")));
+        assert!(same((0, "Which soup,"), (0, "Which soup, and why?")));
+        assert!(same((0, ""), (0, "Which soup?")), "a later page");
+        assert!(same((0, ""), (0, "")));
+        assert!(!same((0, "Which soup?"), (0, "")), "its words are news");
+        assert!(!same((1, "Which soup?"), (0, "Which soup?")));
+        assert!(!same((1, ""), (0, "")));
+        assert!(!same((0, "Which bowl?"), (0, "Which soup?")), "a new form");
     }
 }

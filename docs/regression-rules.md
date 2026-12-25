@@ -9801,10 +9801,14 @@ person's own to change), the notes field when it is open (typed notes may look l
 the question up to its "Question 2/3 (2 unanswered)" header, whose count is gone once all are answered and cut in a narrow tab. A
 list that scrolled may start at a higher number, only with "option 3/61" in the hint. The form must be the lowest thing on
 the screen, with one header on it. Once told of one question, Sonara reads only the ones it is told of,
-so a question that is not whole on the screen is posted by its start (2026-12-25): page 1 of one too long for a short tab
-("page 1/2"), or the words above the first row that looks like an option or the hint. Sonara knows a question by its first 20
-letters and digits or more, so a shorter start is not posted. What does not fit reads as nothing: no post, and Sonara stays silent
-on that question. That holds for a later page, a start that is too short, a question with a row like the header,
+so every question is posted with its number from the header (2026-12-25): `set_index` (0-based) and `set_size` beside
+`text`, by which Sonara 0.40.0 finds it whatever the text says. The text is the whole question, or its start when only that is sure:
+page 1 of one too long for a short tab ("page 1/2"), or the words above the first row that looks like the header, an option or the hint.
+It is empty on a later page and for a start under 20 letters and digits: a Sonara before 0.40.0 ignores the number, knows a
+question by its first 20 or by all of it, and matches nothing with an empty text (so it stays silent on that one, as before).
+A later page is not another question: it posts nothing, and page 1 again after it neither. What does not fit reads as nothing: no
+post, and Sonara stays silent on that question. That holds for a question with a row like the header after a blank row (right
+under the header it is the question's own),
 the "Submit with unanswered questions?" page, an approval, the plan box, and the plain rows of
 `request_user_input_async`. The rest is as rule 1823: the reader goes by the agent the tab runs, never by the screen; the watch is in
 `form_watches`, so the words do not reach notifications, remote status or the plugins' question bridge; one post per
@@ -9817,13 +9821,17 @@ again. Measured on 2026-12-24 on codex-cli 0.180.0 at 120, 50 and 30 columns, 6 
 `a_half_drawn_page_never_reads_as_other_words`, `a_resize_leaves_no_other_words`,
 `a_form_that_is_not_the_lowest_thing_or_not_whole_reads_as_nothing`,
 `a_scrolled_list_counts_only_with_its_place_in_the_hint`, `an_option_is_never_taken_for_the_notes`,
-`the_first_page_of_a_long_question_reads_as_its_visible_start`, `a_later_page_of_a_long_question_reads_as_nothing`,
+`the_first_page_of_a_long_question_reads_as_its_visible_start`, `a_later_page_of_a_long_question_reads_as_its_number_only`,
+`a_question_too_long_to_send_reads_as_its_number_only`, `a_row_like_the_header_leaves_the_number_only_when_it_is_sure_which_one_counts`,
 `a_question_with_rows_like_the_options_reads_as_its_words_above_them`
 (`flare-term/tests/codex_question.rs`), `a_question_that_wraps_at_another_place_is_not_reported_again` and
 `a_question_that_wraps_at_another_place_is_kept_as_the_screen_shows_it_now` (`question_watch.rs`),
+`a_numbered_question_is_the_same_by_its_number_and_the_start_of_its_words` (`question_widget.rs`),
+`posts_the_tab_and_the_question_to_the_sonara_in_runtime_json` (`sonara.rs`),
 `a_question_that_wraps_at_another_place_gives_its_new_words_and_keeps_its_id`,
-`codexs_paged_question_after_a_whole_one_is_posted_by_its_start`, `codexs_question_is_posted_once_per_change_and_goes_to_sonara_only` and
+`codexs_paged_questions_are_each_posted_once_with_their_number`, `codexs_question_is_posted_once_per_change_and_goes_to_sonara_only` and
 `codexs_form_counts_in_a_codex_tab_only_and_no_other_form_there` (`agent_hub.rs`).
-Two questions of one form with the same start cannot be told apart by it. Not checked: a recorded later page (the tests
+Codex's hooks cannot tell their tab, so with an empty text Sonara takes the only session whose form has as many questions, and
+stays silent when two have. Not checked: a recorded later page (the tests
 change the header of page 1), the spoken result with a real Sonara, Codex on a Mac, a tab under 28 columns, and a header with a countdown ("auto-resolves in", in the program's
 strings but never seen; it reads as nothing). Codex refuses a question without options, so there is no such form.

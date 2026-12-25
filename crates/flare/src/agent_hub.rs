@@ -616,7 +616,9 @@ impl AgentHub {
             .get(tab)
             .filter(|w| w.looked_at().is_some_and(|at| at >= since));
         match watch.and_then(QuestionWatch::current) {
-            Some(ShownQuestion::Text(t)) => Shown::Choice(t),
+            Some(ShownQuestion::Text(t) | ShownQuestion::Numbered { text: t, .. }) => {
+                Shown::Choice(t)
+            }
             Some(ShownQuestion::Review) => Shown::Review,
             None => watch
                 .and_then(QuestionWatch::permission)
@@ -722,7 +724,7 @@ impl AgentHub {
         };
         let screen = match &fresh {
             Some(FreshRead {
-                question: Some(ShownQuestion::Text(t)),
+                question: Some(ShownQuestion::Text(t) | ShownQuestion::Numbered { text: t, .. }),
                 ..
             }) => Shown::Choice(t),
             Some(FreshRead {
@@ -890,7 +892,7 @@ impl AgentHub {
             return self.remote_question.get(tab).cloned();
         }
         match self.watches.get(tab)?.current()? {
-            ShownQuestion::Text(t) => Some(t.clone()),
+            ShownQuestion::Text(t) | ShownQuestion::Numbered { text: t, .. } => Some(t.clone()),
             ShownQuestion::Review => None,
         }
     }
@@ -2978,6 +2980,15 @@ mod tests {
         form_page("agy", name)
     }
 
+    /// Question `n` of a form of three of Codex's.
+    fn of_three(n: usize, text: &str) -> ShownQuestion {
+        ShownQuestion::Numbered {
+            index: n - 1,
+            size: 3,
+            text: text.into(),
+        }
+    }
+
     /// The same of Codex's (rule 1980).
     fn codex_page(name: &str) -> Vec<u8> {
         form_page("codex", name)
@@ -3141,15 +3152,15 @@ mod tests {
                        these steps should it take before it replaces the files on the disk?";
         let list = "Two ways are open: 1. Rebuild it. 2. Patch it. Which one do you want?";
         let want: Vec<_> = [
-            "Pick a colour?",
-            service,
-            "Pick a colour?",
-            list,
-            service,
-            list,
+            (1, "Pick a colour?"),
+            (2, service),
+            (1, "Pick a colour?"),
+            (3, list),
+            (2, service),
+            (3, list),
         ]
         .iter()
-        .map(|q| (token.clone(), ShownQuestion::Text((*q).into())))
+        .map(|(n, q)| (token.clone(), of_three(*n, q)))
         .collect();
         assert_eq!(r.posts.lock().unwrap().clone(), want);
         // With Codex's own report the tab asks, and still no words of the screen are given.
@@ -3171,27 +3182,38 @@ mod tests {
     }
 
     /// Rule 1980: once Sonara follows a set it reads only the questions it is told of, so a question in pages after one
-    /// that fits must be told too, by its start. A later page is told as nothing.
+    /// that fits must be told too, by its number. A later page of it is no other question.
     #[test]
-    fn codexs_paged_question_after_a_whole_one_is_posted_by_its_start() {
+    fn codexs_paged_questions_are_each_posted_once_with_their_number() {
         let mut r = Rig::new();
         r.open("a", None);
         r.hub
             .queue_poll_answer("a", true, Some(DetectedAgent::Codex));
         r.hub.drain_poll();
-        let paged = |n: usize| {
+        let paged = |q: usize, page: usize, words: &str| {
             let mut rows = form_rows("codex", "paged-rows6", 6);
             let at = rows.iter().position(|r| r.starts_with("  Question 1/1"));
             rows[at.expect("a header")] =
-                format!("  Question 2/3 (2 unanswered) · page {n}/2 (alt+pgup/alt+pgdn)");
-            if n == 2 {
-                let at = rows.iter().position(|r| r.starts_with("  When the"));
-                rows[at.expect("its words")] =
-                    "  take before it replaces the files on the disk?".into();
-            }
+                format!("  Question {q}/3 (2 unanswered) · page {page}/2 (alt+pgup/alt+pgdn)");
+            let at = rows.iter().position(|r| r.starts_with("  When the"));
+            rows[at.expect("its words")] = format!("  {words}");
             paint(&rows)
         };
-        for page in [codex_page("1"), paged(1), paged(2), codex_page("3")] {
+        let start = "When the installer finds the search service already running,";
+        let end = "which of these steps should it take?";
+        for page in [
+            codex_page("1"),
+            paged(2, 1, start),
+            paged(2, 2, end),
+            paged(2, 1, start),
+            // Too few words on page 1 to know it by.
+            paged(3, 1, "Two ways are open:"),
+            paged(3, 2, end),
+            // The tab is taller now: its words are told too.
+            codex_page("3"),
+            paged(3, 2, end),
+            codex_page("3"),
+        ] {
             r.print("a", &page);
             r.advance(150);
         }
@@ -3202,13 +3224,9 @@ mod tests {
             .iter()
             .map(|p| p.1.clone())
             .collect();
-        let want = [
-            "Pick a colour?",
-            "When the installer finds the search service already running from an earlier version, which of these steps \
-             should it",
-            "Two ways are open: 1. Rebuild it. 2. Patch it. Which one do you want?",
-        ];
-        assert_eq!(said, want.map(|q| ShownQuestion::Text(q.into())));
+        let list = "Two ways are open: 1. Rebuild it. 2. Patch it. Which one do you want?";
+        let want = [(1, "Pick a colour?"), (2, start), (3, ""), (3, list)];
+        assert_eq!(said, want.map(|(n, q)| of_three(n, q)));
     }
 
     /// Rule 1980: the reader goes by the agent the tab runs, never by what the screen shows.
@@ -3257,7 +3275,7 @@ mod tests {
         let said = r.posts.lock().unwrap().split_off(0);
         let words = "Two ways are open: 1. Rebuild it. 2. Patch it. Which one do you want?";
         assert_eq!(said.len(), 1, "{said:?}");
-        assert_eq!(said[0].1, ShownQuestion::Text(words.into()));
+        assert_eq!(said[0].1, of_three(3, words));
         // A hidden session's question is its opener's (rule 1304).
         r.open("h", None);
         r.hub.on_hidden_tab("h");

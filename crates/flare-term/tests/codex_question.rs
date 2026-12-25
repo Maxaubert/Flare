@@ -31,8 +31,13 @@ fn page(name: &str, cols: usize, rows: usize) -> Vec<String> {
     rows_of(&raw(name), cols, rows)
 }
 
-fn text(s: &str) -> Option<ShownQuestion> {
-    Some(ShownQuestion::Text(s.into()))
+/// Question `n` of `size`, with the words `s`.
+fn asked(n: usize, size: usize, s: &str) -> Option<ShownQuestion> {
+    Some(ShownQuestion::Numbered {
+        index: n - 1,
+        size,
+        text: s.into(),
+    })
 }
 
 const COLOUR: &str = "Pick a colour?";
@@ -43,58 +48,70 @@ const SERVICE_START: &str = "When the installer finds the search service already
                              of these steps should it";
 const LISTED: &str = "Two ways are open: 1. Rebuild it. 2. Patch it. Which one do you want?";
 
-/// Each recorded page: its name, the tab's size and the question on it (None: it must read as nothing).
-const PAGES: [(&str, usize, usize, Option<&str>); 35] = [
-    ("question-1", 120, 40, Some(COLOUR)),
+/// Each recorded page: its name, the tab's size and the question on it: its number, how many there are, and its words (None:
+/// it must read as nothing).
+type Page = (
+    &'static str,
+    usize,
+    usize,
+    Option<(usize, usize, &'static str)>,
+);
+const PAGES: [Page; 35] = [
+    ("question-1", 120, 40, Some((1, 3, COLOUR))),
     // The option taken away with Backspace: no mark, and no notes in the hint.
-    ("question-1-none", 120, 40, Some(COLOUR)),
+    ("question-1-none", 120, 40, Some((1, 3, COLOUR))),
     // "1. foo" typed as notes: it looks like an option.
-    ("question-1-notes", 120, 40, Some(COLOUR)),
-    ("question-1-noted", 120, 40, Some(COLOUR)),
-    ("question-2", 120, 40, Some(SERVICE)),
-    ("question-2-down", 120, 40, Some(SERVICE)),
-    ("question-2-own", 120, 40, Some(SERVICE)),
-    ("question-3", 120, 40, Some(LISTED)),
+    ("question-1-notes", 120, 40, Some((1, 3, COLOUR))),
+    ("question-1-noted", 120, 40, Some((1, 3, COLOUR))),
+    ("question-2", 120, 40, Some((2, 3, SERVICE))),
+    ("question-2-down", 120, 40, Some((2, 3, SERVICE))),
+    ("question-2-own", 120, 40, Some((2, 3, SERVICE))),
+    ("question-3", 120, 40, Some((3, 3, LISTED))),
     // Every question has an answer: the header has no count.
-    ("question-3-none-left", 120, 40, Some(LISTED)),
-    ("question-1-notes-cols50", 50, 40, Some(COLOUR)),
-    ("question-2-cols50", 50, 40, Some(SERVICE)),
-    ("question-2-own-cols50", 50, 40, Some(SERVICE)),
-    ("question-3-cols50", 50, 40, Some(LISTED)),
+    ("question-3-none-left", 120, 40, Some((3, 3, LISTED))),
+    ("question-1-notes-cols50", 50, 40, Some((1, 3, COLOUR))),
+    ("question-2-cols50", 50, 40, Some((2, 3, SERVICE))),
+    ("question-2-own-cols50", 50, 40, Some((2, 3, SERVICE))),
+    ("question-3-cols50", 50, 40, Some((3, 3, LISTED))),
     // The header is cut, "(3 unanswered", and a long list scrolls.
-    ("question-1-cols30", 30, 40, Some(COLOUR)),
-    ("question-2-cols30", 30, 40, Some(SERVICE)),
-    ("question-2-down-cols30", 30, 40, Some(SERVICE)),
-    ("question-2-own-cols30", 30, 40, Some(SERVICE)),
-    ("question-3-cols30", 30, 40, Some(LISTED)),
-    ("question-one-notes-rows", 120, 40, Some(COLOUR)),
+    ("question-1-cols30", 30, 40, Some((1, 3, COLOUR))),
+    ("question-2-cols30", 30, 40, Some((2, 3, SERVICE))),
+    ("question-2-down-cols30", 30, 40, Some((2, 3, SERVICE))),
+    ("question-2-own-cols30", 30, 40, Some((2, 3, SERVICE))),
+    ("question-3-cols30", 30, 40, Some((3, 3, LISTED))),
+    ("question-one-notes-rows", 120, 40, Some((1, 1, COLOUR))),
     // So short that no blank row stands around the options; with notes open their field is not drawn at all.
-    ("question-one-rows6", 120, 6, Some(COLOUR)),
-    ("question-one-rows6-notes", 120, 6, Some(COLOUR)),
+    ("question-one-rows6", 120, 6, Some((1, 1, COLOUR))),
+    ("question-one-rows6-notes", 120, 6, Some((1, 1, COLOUR))),
     // The same with the list scrolled to the second option.
-    ("question-one-rows6-down", 120, 6, Some(COLOUR)),
-    ("question-one-rows8-notes", 120, 8, Some(COLOUR)),
+    ("question-one-rows6-down", 120, 6, Some((1, 1, COLOUR))),
+    ("question-one-rows8-notes", 120, 8, Some((1, 1, COLOUR))),
     (
         "question-tall",
         120,
         40,
-        Some("Which of these files should go?"),
+        Some((1, 2, "Which of these files should go?")),
     ),
     (
         "question-tall-end",
         120,
         40,
-        Some("Which of these files should go?"),
+        Some((1, 2, "Which of these files should go?")),
     ),
     // An option of two paragraphs.
-    ("question-gap", 120, 40, Some("Which way do you want?")),
-    // Words that look like the form's own rows: which are which cannot be told.
-    ("question-odd", 120, 40, None),
+    (
+        "question-gap",
+        120,
+        40,
+        Some((1, 1, "Which way do you want?")),
+    ),
+    // Words that look like the form's own rows: which are which cannot be told, only its number.
+    ("question-odd", 120, 40, Some((1, 1, ""))),
     // Page 1 with too few words to tell the question by ("Two ways are open:").
-    ("question-paged", 120, 10, None),
-    ("question-paged-cols50", 50, 12, None),
+    ("question-paged", 120, 10, Some((1, 1, ""))),
+    ("question-paged-cols50", 50, 12, Some((1, 1, ""))),
     // Page 1 with enough of them.
-    ("question-paged-rows6", 120, 6, Some(SERVICE_START)),
+    ("question-paged-rows6", 120, 6, Some((1, 1, SERVICE_START))),
     // No page of a question.
     ("question-unanswered", 120, 40, None),
     ("question-unanswered-cols50", 50, 40, None),
@@ -109,7 +126,7 @@ fn every_recorded_page_of_codexs_form_reads_its_question() {
         let rows = page(name, cols, rows);
         assert_eq!(
             extract_codex_question(&rows),
-            want.and_then(text),
+            want.and_then(|(n, size, words)| asked(n, size, words)),
             "{name}: {rows:#?}"
         );
         assert_eq!(extract_question(&rows), None, "{name}: no form of Claude's");
@@ -161,16 +178,22 @@ fn a_half_drawn_page_never_reads_as_other_words() {
         ("question-done-cols50", 50, 40, 5),
         ("question-3-cols30", 30, 40, 5),
         ("question-paged-rows6", 120, 6, 1),
-        ("question-paged", 120, 10, 0),
-        ("question-paged-cols50", 50, 12, 0),
+        ("question-paged", 120, 10, 1),
+        ("question-paged-cols50", 50, 12, 1),
+        ("question-odd", 120, 40, 1),
     ] {
         let mut got = Vec::new();
         read_on_the_way(&mut Emulator::new(cols, rows), &raw(name), &mut got);
         for q in &got {
             assert!(
-                [COLOUR, SERVICE, SERVICE_START, LISTED]
-                    .iter()
-                    .any(|k| text(k).as_ref() == Some(q)),
+                [
+                    asked(1, 3, COLOUR),
+                    asked(2, 3, SERVICE),
+                    asked(3, 3, LISTED),
+                    asked(1, 1, SERVICE_START),
+                    asked(1, 1, ""),
+                ]
+                .contains(&Some(q.clone())),
                 "{name}: {q:?}"
             );
         }
@@ -194,11 +217,15 @@ fn a_resize_leaves_no_other_words() {
         let now = extract_codex_question(&e.screen_rows());
         assert_eq!(
             now,
-            text(if e.rows() == 12 {
-                SERVICE_START
-            } else {
-                SERVICE
-            }),
+            asked(
+                1,
+                1,
+                if e.rows() == 12 {
+                    SERVICE_START
+                } else {
+                    SERVICE
+                }
+            ),
             "{end}"
         );
         e.resize(cols, rows);
@@ -208,10 +235,13 @@ fn a_resize_leaves_no_other_words() {
         at = end;
     }
     read_on_the_way(&mut e, &bytes[at..], &mut got);
-    assert_eq!(extract_codex_question(&e.screen_rows()), text(SERVICE));
+    assert_eq!(
+        extract_codex_question(&e.screen_rows()),
+        asked(1, 1, SERVICE)
+    );
     assert!(
         got.iter()
-            .all(|q| [text(SERVICE), text(SERVICE_START)].contains(&Some(q.clone()))),
+            .all(|q| [asked(1, 1, SERVICE), asked(1, 1, SERVICE_START)].contains(&Some(q.clone()))),
         "{got:?}"
     );
 }
@@ -219,7 +249,7 @@ fn a_resize_leaves_no_other_words() {
 #[test]
 fn a_form_that_is_not_the_lowest_thing_or_not_whole_reads_as_nothing() {
     let form = page("question-2", 120, 40);
-    assert_eq!(extract_codex_question(&form), text(SERVICE));
+    assert_eq!(extract_codex_question(&form), asked(2, 3, SERVICE));
     let last = form.iter().rposition(|r| !r.trim().is_empty()).unwrap();
     let under = |more: &[&str]| {
         let mut rows = form[..=last].to_vec();
@@ -228,7 +258,11 @@ fn a_form_that_is_not_the_lowest_thing_or_not_whole_reads_as_nothing() {
     };
     assert_eq!(under(&["› Ask Codex to do anything"]), None, "a prompt");
     assert_eq!(under(&["", "PS C:\\>"]), None, "a shell");
-    assert_eq!(under(&["", "", ""]), text(SERVICE), "blank rows only");
+    assert_eq!(
+        under(&["", "", ""]),
+        asked(2, 3, SERVICE),
+        "blank rows only"
+    );
     // Another header above, of an older frame or in words the agent wrote.
     let mut two = form.clone();
     two[12] = "  Question 1/3 (3 unanswered)".into();
@@ -251,13 +285,14 @@ fn a_form_that_is_not_the_lowest_thing_or_not_whole_reads_as_nothing() {
         rows[at] = "x".into();
         assert_eq!(extract_codex_question(&rows), None, "without {what}");
     }
-    // A header that says something not known: a later page, a countdown, numbers that do not fit.
+    // A header that says something not known: a countdown, numbers that do not fit.
     let at = form
         .iter()
         .rposition(|r| r.starts_with("  Question 2/3"))
         .unwrap();
     for header in [
-        "  Question 2/3 (2 unanswered) · page 2/2 (alt+pgup/alt+pgdn)",
+        "  Question 2/3 (2 unanswered) · page 3/2 (alt+pgup/alt+pgdn)",
+        "  Question 2/3 (2 unanswered) · page 0/2 (alt+pgup/alt+pgdn)",
         "  Question 2/3 (2 unanswered) · auto-resolves in 1m 00s",
         "  Question 4/3 (2 unanswered)",
         "  Question 0/3 (2 unanswered)",
@@ -290,7 +325,7 @@ fn the_first_page_of_a_long_question_reads_as_its_visible_start() {
         let rows = with_row("question-paged-rows6", 120, 6, "  Question 1/1", &[header]);
         assert_eq!(
             extract_codex_question(&rows),
-            text(SERVICE_START),
+            asked(2, 3, SERVICE_START),
             "{header}"
         );
     }
@@ -303,24 +338,55 @@ fn the_first_page_of_a_long_question_reads_as_its_visible_start() {
     );
     assert_eq!(
         extract_codex_question(&narrow),
-        text("When the installer finds the search service")
+        asked(1, 1, "When the installer finds the search service")
     );
 }
 
-/// Its words are from the middle or the end, by which the question cannot be told.
+/// Its words are from the middle or the end, by which the question cannot be told: only the number is given.
 #[test]
-fn a_later_page_of_a_long_question_reads_as_nothing() {
+fn a_later_page_of_a_long_question_reads_as_its_number_only() {
+    let read = |header: &str| {
+        let rows = with_row("question-paged-rows6", 120, 6, "  Question 1/1", &[header]);
+        extract_codex_question(&rows)
+    };
     for header in [
-        "  Question 1/1 (1 unanswered) · page 2/2 (alt+pgup/alt+pgdn)",
-        "  Question 1/1 (1 unanswered) · page 10/12 (alt+pgup/alt+pgdn)",
+        "  Question 2/3 (1 unanswered) · page 2/2 (alt+pgup/alt+pgdn)",
+        "  Question 2/3 · page 10/12 (alt+pgup/alt+pgdn)",
+        "  page 2/2 · Q2/3",
+    ] {
+        assert_eq!(read(header), asked(2, 3, ""), "{header}");
+    }
+    for header in [
         "  Question 1/1 (1 unanswered) · page 1",
         "  Question 2/1 (1 unanswered) · page 1/2 (alt+pgup/alt+pgdn)",
-        "  page 2/2 · Q1/1",
+        "  Question 1/1 (1 unanswered) · page 3/2 (alt+pgup/alt+pgdn)",
         "  page 1/2 · Q2/1",
+        "  page 0/2 · Q1/1",
     ] {
-        let rows = with_row("question-paged-rows6", 120, 6, "  Question 1/1", &[header]);
-        assert_eq!(extract_codex_question(&rows), None, "{header}");
+        assert_eq!(read(header), None, "{header}");
     }
+}
+
+#[test]
+fn a_question_too_long_to_send_reads_as_its_number_only() {
+    let long = format!("  {}", "word ".repeat(500));
+    let rows = with_row("question-1", 120, 40, "  Pick a colour?", &[&long]);
+    assert_eq!(extract_codex_question(&rows), asked(1, 3, ""));
+    // Not drawn yet.
+    let rows = with_row("question-1", 120, 40, "  Pick a colour?", &[""]);
+    assert_eq!(extract_codex_question(&rows), None);
+}
+
+/// A row like the header is the question's own when it stands right under the header; after a blank row it could be
+/// either.
+#[test]
+fn a_row_like_the_header_leaves_the_number_only_when_it_is_sure_which_one_counts() {
+    let find = "  take before it replaces";
+    let like = "  Question 1/2 (2 unanswered)";
+    let rows = with_row("question-2", 120, 40, find, &[like, "  Which one?"]);
+    assert_eq!(extract_codex_question(&rows), asked(2, 3, SERVICE_START));
+    let rows = with_row("question-2", 120, 40, find, &["", like, "  Which one?"]);
+    assert_eq!(extract_codex_question(&rows), None);
 }
 
 #[test]
@@ -332,7 +398,11 @@ fn a_question_with_rows_like_the_options_reads_as_its_words_above_them() {
         "  tab to add notes | enter to submit answer",
     ] {
         let rows = with_row("question-2", 120, 40, find, &[like, "", "  Which one?"]);
-        assert_eq!(extract_codex_question(&rows), text(SERVICE_START), "{like}");
+        assert_eq!(
+            extract_codex_question(&rows),
+            asked(2, 3, SERVICE_START),
+            "{like}"
+        );
     }
     // Too few words above them.
     let rows = with_row(
@@ -342,7 +412,7 @@ fn a_question_with_rows_like_the_options_reads_as_its_words_above_them() {
         "  Pick a colour?",
         &["  Pick one:", "    1. Red"],
     );
-    assert_eq!(extract_codex_question(&rows), None);
+    assert_eq!(extract_codex_question(&rows), asked(1, 3, ""));
 }
 
 /// Notes open with no room for their field: the chosen option's mark is not the notes' one, also with a list of the
@@ -365,7 +435,7 @@ fn an_option_is_never_taken_for_the_notes() {
         .map(|r| (*r).to_string())
         .collect()
     };
-    let start = text("Which way is right for this?");
+    let start = asked(1, 1, "Which way is right for this?");
     assert_eq!(extract_codex_question(&rows(&[])), start, "no field");
     let field = rows(&["", "  › 1. foo"]);
     assert_eq!(extract_codex_question(&field), start, "a field");

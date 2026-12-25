@@ -95,8 +95,13 @@ impl QuestionWatch {
         let current = (self.read)(&rows);
         self.permission = permission_line(&rows);
         let same = same_question(current.as_ref(), self.last.as_ref());
-        // Kept when it is the same one too: a plugin's answer needs the words as they wrap now.
-        self.last.clone_from(&current);
+        // Kept when it is the same one too: a plugin's answer needs the words as they wrap now. Not a later page, which
+        // has no words: the ones known tell the next form's question from this one.
+        if !(same
+            && matches!(&current, Some(ShownQuestion::Numbered { text, .. }) if text.is_empty()))
+        {
+            self.last.clone_from(&current);
+        }
         if same { None } else { current }
     }
 
@@ -282,7 +287,11 @@ mod tests {
         h.advance(150);
         assert_eq!(
             h.got,
-            vec![text("Is https://example.com/a/very/long/path right?")]
+            vec![ShownQuestion::Numbered {
+                index: 0,
+                size: 1,
+                text: "Is https://example.com/a/very/long/path right?".into()
+            }]
         );
     }
 
