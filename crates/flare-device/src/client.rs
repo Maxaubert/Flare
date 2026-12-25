@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 
 use crate::geom::Size;
 use crate::keymap::{self, Typing, usage};
-use crate::source::Key;
+use crate::source::{Key, ReqId};
 use crate::versions::{self, Support};
-use crate::wire::{FrameRecord, Hello, PROTOCOL};
+use crate::wire::{Control, FrameRecord, Hello, PROTOCOL, from_line};
 
 /// The sim host is started again at most this many times in [`RESTART_WINDOW`]; the next end is for good (still
 /// mode for the session). The pattern of `flare-mods`' helpers.
@@ -292,6 +292,14 @@ impl Outbox {
     /// The sim host ended: lines are kept from now on.
     pub(crate) fn close(&self) {
         self.lock().writer = None;
+    }
+
+    /// These requests were answered `retry`: their kept lines go, so the next sim host does not run them too. Flare's
+    /// own lines stay.
+    pub(crate) fn forget(&self, ids: &[ReqId]) {
+        self.lock()
+            .queued
+            .retain(|l| from_line::<Control>(l).is_none_or(|c| !ids.contains(&c.id)));
     }
 
     /// Still mode: the kept lines go.
@@ -884,7 +892,13 @@ pub(crate) mod mac {
             lock(&sh.rings).clear();
             *lock(&sh.mailbox) = Mailbox::default();
             lock(&sh.retry).clear();
-            let pending: Vec<ReqId> = lock(&sh.state).pending.drain().map(|(id, _)| id).collect();
+            // With the state still locked, as `send` takes them: the state, then the queue.
+            let pending: Vec<ReqId> = {
+                let mut st = lock(&sh.state);
+                let ids: Vec<ReqId> = st.pending.drain().map(|(id, _)| id).collect();
+                sh.out.forget(&ids);
+                ids
+            };
             if sh.stop.load(Ordering::Relaxed) || sh.broken().is_some() {
                 for id in pending {
                     sh.fail(id, Fail::Unavailable, "the sim host ended");
@@ -1378,6 +1392,25 @@ mod tests {
             );
         }
     }
+
+    /// Rule 1312: the kept line of a request answered `retry` goes; Flare's own lines stay for the next sim host.
+    #[test]
+    fn a_request_answered_retry_is_not_kept_for_the_next_host() {
+        use crate::wire::{Request, to_line};
+        let out = Outbox::default();
+        for (id, req) in [(7, Request::List), (8, Request::Quit)] {
+            out.send(to_line(&Control { id, req }));
+        }
+        out.forget(&[7]);
+        let (w, r) = std::sync::mpsc::channel::<String>();
+        out.open(w);
+        let left: Vec<u64> = r
+            .try_iter()
+            .filter_map(|l| Some(from_line::<Control>(&l)?.id))
+            .collect();
+        assert_eq!(left, [8]);
+    }
+
     use crate::wire::FrameRecord;
 
     fn rec(device: u32, slot: u32, seq: u64) -> FrameRecord {

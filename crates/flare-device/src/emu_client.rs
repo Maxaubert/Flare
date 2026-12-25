@@ -277,6 +277,17 @@ impl Shared {
         *lock(&self.writer) = Some(w);
     }
 
+    /// The emu host ended: takes the requests that wait for an answer, and their lines that wait for the next emu host
+    /// (sent after the old one ended). Each is answered `retry`, so the next emu host must not run it too. Flare's own
+    /// lines (`attach`, `keep`, `quit`) wait for no answer and stay queued.
+    fn take_pending(&self) -> Vec<ReqId> {
+        let mut st = lock(&self.state);
+        let ids: Vec<ReqId> = st.pending.drain().map(|(id, _)| id).collect();
+        st.queued
+            .retain(|l| from_line::<Control>(l).is_none_or(|c| !ids.contains(&c.id)));
+        ids
+    }
+
     /// Broken for the session: say why once; every request from now answers `unavailable`.
     fn go_broken(&self, why: String) {
         {
@@ -617,7 +628,7 @@ fn supervise(sh: Arc<Shared>) {
         if let Some(mut g) = lock(&sh.guard).take() {
             release(&mut g);
         }
-        let pending: Vec<ReqId> = lock(&sh.state).pending.drain().map(|(id, _)| id).collect();
+        let pending = sh.take_pending();
         if sh.stop.load(Ordering::Relaxed) || sh.broken().is_some() {
             for id in pending {
                 sh.fail(id, Fail::Unavailable, "the emu host ended");
@@ -1316,6 +1327,24 @@ mod tests {
             let got = r.try_iter().count();
             assert_eq!(got, 200, "round {round}: {} lines left", 200 - got);
         }
+    }
+
+    /// Rule 1312: a request sent after the emu host ended is answered `retry`, so the next emu host does not run its
+    /// line as well (a text typed twice). Flare's own lines stay for it.
+    #[test]
+    fn a_request_answered_retry_is_not_run_by_the_next_host() {
+        let sh = no_host(Path::new(""));
+        sh.send(Request::List, 7, Some(Kind::List));
+        sh.send(Request::Quit, sh.internal(), None);
+        assert_eq!(sh.take_pending(), [7]);
+        let st = lock(&sh.state);
+        assert!(st.pending.is_empty());
+        let left: Vec<Request> = st
+            .queued
+            .iter()
+            .filter_map(|l| Some(from_line::<Control>(l)?.req))
+            .collect();
+        assert_eq!(left, [Request::Quit]);
     }
 
     /// Rule 1363: `frames` lines that come close together share one region, so every URL the emu host
