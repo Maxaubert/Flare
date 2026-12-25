@@ -472,25 +472,68 @@ fn double_click_on_the_title_row_maximises() {
 /// TouchArea goes inside it: the move area filters before its children and still starts the move.
 #[test]
 fn no_touch_area_sits_on_top_of_a_window_move_area() {
-    for (name, src) in [
-        ("app.slint", include_str!("../../ui/app.slint")),
-        ("tabs.slint", include_str!("../../ui/tabs.slint")),
-    ] {
-        let lines: Vec<&str> = src
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
-        for (i, l) in lines.iter().enumerate() {
-            if l.ends_with("WindowMoveArea { }") {
-                let next = lines.get(i + 1).copied().unwrap_or("");
-                assert!(
-                    !next.starts_with("TouchArea"),
-                    "{name}: a TouchArea is declared over an empty WindowMoveArea"
-                );
-            }
+    let lines: Vec<&str> = include_str!("../../ui/app.slint")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    for (i, l) in lines.iter().enumerate() {
+        if l.ends_with("WindowMoveArea { }") {
+            let next = lines.get(i + 1).copied().unwrap_or("");
+            assert!(
+                !next.starts_with("TouchArea"),
+                "a TouchArea is declared over an empty WindowMoveArea"
+            );
         }
     }
+}
+
+/// Issue #355: with no tab the start screen's row is a handle from the mark to the buttons: a press puts open menus
+/// away and a double click maximises. With the system's own buttons (macOS) the traffic lights' corner is one too.
+#[test]
+fn the_start_screens_row_is_a_handle_from_the_mark_to_the_buttons() {
+    for (x, native) in [
+        (60.0, false),
+        (500.0, false),
+        (800.0, false),
+        (20.0, true),
+        (500.0, true),
+    ] {
+        let h = start_screen(1.0);
+        h.comp.set_native_caption(native);
+        h.advance(0);
+        let n = Rc::new(Cell::new((0, 0)));
+        {
+            let c = n.clone();
+            h.comp
+                .on_bar_double_clicked(move || c.set((c.get().0 + 1, c.get().1)));
+            let c = n.clone();
+            h.comp
+                .on_title_pressed(move || c.set((c.get().0, c.get().1 + 1)));
+        }
+        h.click(x, 18.0);
+        h.click(x, 18.0);
+        assert_eq!(n.get().0, 1, "a double click at {x}, native {native}");
+        if x > 43.0 {
+            assert!(n.get().1 >= 1, "a press at {x}, native {native}");
+        }
+    }
+}
+
+/// The controller hears that the window's width changed (the update window's height limit follows its refresh).
+#[test]
+fn a_new_window_width_is_told_to_the_controller() {
+    let mut h = harness(1.0);
+    let n = Rc::new(Cell::new(0));
+    {
+        let c = n.clone();
+        h.comp.on_window_resized(move || c.set(c.get() + 1));
+    }
+    h.advance(0);
+    n.set(0);
+    h.set_scale(1.5);
+    h.advance(0);
+    assert!(n.get() >= 1);
 }
 
 /// Parity line 26: the buttons at the right end of the top row run Command help, Settings,

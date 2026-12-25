@@ -3211,14 +3211,6 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
                 }
                 EventResult::Propagate
             }
-            WindowEvent::HoveredFile(_) => {
-                with_ctl(&mut |c| c.on_hovered_file());
-                EventResult::Propagate
-            }
-            WindowEvent::HoveredFileCancelled => {
-                with_ctl(&mut |c| c.on_hovered_file_cancelled());
-                EventResult::Propagate
-            }
             WindowEvent::DroppedFile(path) => {
                 // File drags send no CursorMoved: read where the pointer is now.
                 let at = real_cursor_phys()

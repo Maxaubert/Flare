@@ -1225,30 +1225,23 @@ pub fn drag_events(from: (f32, f32), to: (f32, f32), steps: u32, b: Button) -> V
 
 // ---- drops ---------------------------------------------------------------------------------
 
-/// What a file drop calls: winit's `HoveredFile` and `DroppedFile` end in these two.
+/// What a file drop calls: winit's `HoveredFile` and `DroppedFile`.
 pub trait DropTarget {
     fn hovered(&mut self);
     fn dropped(&mut self, path: PathBuf, at: (f32, f32));
 }
 
 impl DropTarget for AppCtl {
-    fn hovered(&mut self) {
-        self.on_hovered_file();
-    }
+    /// The window does nothing while a file hovers it: only the drop counts.
+    fn hovered(&mut self) {}
     fn dropped(&mut self, path: PathBuf, at: (f32, f32)) {
         self.on_dropped_path(path, at);
     }
 }
 
-/// A file hovers the window and nothing is dropped (winit's `HoveredFile` alone): a drag in flight.
+/// A file hovers the window and nothing is dropped (winit's `HoveredFile` alone).
 pub fn hover_files(target: &mut dyn DropTarget) {
     target.hovered();
-}
-
-/// Whether the controller hears the injected cursor: a collapsed sidebar is revealed by it, and a
-/// file drag in flight ends on the next move (the real window tells it with every `CursorMoved`).
-pub fn cursor_listening(sidebar_collapsed: bool, drag_in_flight: bool) -> bool {
-    sidebar_collapsed || drag_in_flight
 }
 
 /// Hovered, then each path dropped at `at`.
@@ -1364,13 +1357,7 @@ impl GlueCtx {
     fn dispatch(&self, events: Vec<WindowEvent>) -> Result<(), String> {
         let app = self.app.upgrade().ok_or("the window is gone")?;
         for e in events {
-            let in_flight = self
-                .ctl
-                .upgrade()
-                .and_then(|rc| rc.try_borrow().ok().map(|c| c.drag_in_flight()))
-                .unwrap_or(false);
-            if let Some(told) =
-                cursor_forward(&e, cursor_listening(app.get_sidebar_collapsed(), in_flight))
+            if let Some(told) = cursor_forward(&e, app.get_sidebar_collapsed())
                 && let Some(rc) = self.ctl.upgrade()
                 && let Ok(mut c) = rc.try_borrow_mut()
             {

@@ -774,12 +774,11 @@ fn sections_and_buttons_are_capped_and_the_persons_order_and_folds_are_kept() {
     assert!(!f.ctl.borrow().plugin_rows()[0].folded);
 }
 
+/// The dropdown is the start screen's: with a tab open the sections are in the sidebar.
 #[test]
 fn the_plugins_dropdown_opens_from_the_top_bar_only_while_a_section_is_drawn() {
-    let (f, _a, _b) = two_tabs();
-    // The dropdown is the tab row's: beside the sidebar, whose sections these are, it does not open.
-    set_tab_layout(&f.prefs, TabLayout::Horizontal);
-    f.ctl.borrow_mut().refresh();
+    let f = fx();
+    f.start_restore_and_wait();
     let _slot = with_fake(&f);
     let _w = world(&f, |r| {
         surface_plugin(
@@ -805,17 +804,24 @@ fn the_plugins_dropdown_opens_from_the_top_bar_only_while_a_section_is_drawn() {
     f.ctl.borrow_mut().plugins_clicked();
     turn(&f, "lister", false);
     assert!(!f.h.comp.get_plugins_open());
+    // Open, and a tab opens: it closes, and its button does nothing beside the sidebar.
+    turn(&f, "lister", true);
+    f.ctl.borrow_mut().plugins_clicked();
+    assert!(f.h.comp.get_plugins_open());
+    f.ctl.borrow_mut().open_folder("C:\\a");
+    assert!(!f.h.comp.get_plugins_open(), "a tab closes it");
+    f.ctl.borrow_mut().plugins_clicked();
+    assert!(!f.h.comp.get_plugins_open());
 }
 
-/// Rule 1825: Escape closes the dropdown over a terminal, and no key pressed meanwhile is the shell's.
+/// Rule 1825: the open dropdown has the keys on the start screen: a letter, an arrow and Tab leave it open, and Escape
+/// closes it.
 #[test]
-fn the_plugins_dropdown_has_the_keys_over_a_terminal() {
-    use super::super::key_release_tests::key_path;
-    use super::super::popup_keys_tests::{holds_the_keys, keys};
-    let (f, _a, _b) = two_tabs();
-    // The dropdown is the tab row's: beside the sidebar, whose sections these are, it does not open.
-    set_tab_layout(&f.prefs, TabLayout::Horizontal);
-    f.ctl.borrow_mut().refresh();
+fn the_plugins_dropdown_has_the_keys_on_the_start_screen() {
+    use super::super::key_release_tests::{key_path, named, tap};
+    use super::super::popup_keys_tests::keys;
+    let f = fx();
+    f.start_restore_and_wait();
     let _slot = with_fake(&f);
     let _w = world(&f, |r| {
         surface_plugin(
@@ -827,11 +833,14 @@ fn the_plugins_dropdown_has_the_keys_over_a_terminal() {
     });
     turn(&f, "lister", true);
     f.h.activate();
-    let front = f.ctl.borrow().front_handle();
-    let kp = key_path(&f, front);
-    let id = f.ctl.borrow().front_id().expect("a tab in front");
-    let at = f.ids().iter().position(|t| *t == id).expect("its place");
-    let cwd = f.cwds()[at].clone();
+    let kp = key_path(&f, None);
     f.ctl.borrow_mut().plugins_clicked();
-    holds_the_keys(&f, &kp, &cwd, &keys(), |f| f.h.comp.get_plugins_open());
+    f.h.advance(0);
+    assert!(f.h.comp.get_plugins_open());
+    for k in keys() {
+        tap(&f, &kp, k.clone());
+        assert!(f.h.comp.get_plugins_open(), "{} keeps it open", k.key);
+    }
+    tap(&f, &kp, named("Escape", true));
+    assert!(!f.h.comp.get_plugins_open(), "Escape closes it");
 }

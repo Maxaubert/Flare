@@ -723,7 +723,6 @@ fn set_overlay(c: &AppWindow, which: Overlay, on: bool) {
     // No catch-all arm: a new overlay in flare-surfaces fails to compile here until it is counted.
     match which {
         Overlay::Menu => c.set_menu_open(on),
-        Overlay::Overflow => c.set_overflow_open(on),
         Overlay::PluginsDropdown => c.set_plugins_open(on),
         Overlay::Dialog => c.set_dialog_open(on),
         Overlay::PluginAsk => c.set_pask_open(on),
@@ -847,7 +846,6 @@ fn overlay_open_is_read_only_for_rust_and_computed_in_the_window_file() {
     assert!(line.trim_start().starts_with("out property"), "{line}");
     for term in [
         "root.menu-open",
-        "root.overflow-open",
         "root.plugins-open",
         "root.dialog-open",
         "root.pask-open",

@@ -200,7 +200,6 @@ impl AppCtl {
             self.close_menu();
             return;
         }
-        self.close_overflow_quietly();
         let all = self.claude_all_facts();
         let rows = mark_rows(
             &all,
@@ -379,7 +378,6 @@ impl AppCtl {
         let Some(app) = self.app() else { return };
         self.clear_tip();
         self.close_menu_quietly();
-        self.close_overflow_quietly();
         app.set_dialog_title(w.title.as_str().into());
         app.set_dialog_body(slint::StyledText::from_plain_text(w.body));
         app.set_dialog_primary(w.primary.into());

@@ -2813,7 +2813,7 @@ mod flow {
         );
         // Over the title row it is a tab that opens (M3), not typing.
         let rows = w.h.comp.get_tab_rows().row_count();
-        w.ctl.borrow_mut().on_dropped_path(proj, (100.0, 10.0));
+        w.ctl.borrow_mut().on_dropped_path(proj, (500.0, 10.0));
         w.pump_until("the new tab", |w| {
             w.h.comp.get_tab_rows().row_count() == rows + 1
         });

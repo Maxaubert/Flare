@@ -1,7 +1,7 @@
-//! Rule 1825: a popup drawn over a terminal has the keys while it is open. The quick view's popover, its account menu,
-//! the CPU temperature helper's sheet and the Plugins dropdown (in `mods_tests/plugin_surfaces.rs`) take their keys in
-//! Slint, but the window sent a key there only for the popups that `chrome-has-focus` named: Escape went to the shell
-//! and cleared what was typed.
+//! Rule 1825: a popup drawn over a terminal has the keys while it is open. The quick view's popover, its account menu
+//! and the CPU temperature helper's sheet (and the start screen's Plugins dropdown, in `mods_tests/plugin_surfaces.rs`)
+//! take their keys in Slint, but the window sent a key there only for the popups that `chrome-has-focus` named: Escape
+//! went to the shell and cleared what was typed.
 //!
 //! The keys go through `window::handle_key` as winit reports them, and reach Slint only when the window lets them
 //! through, with a live shell in front that writes down what it was sent.
@@ -33,7 +33,7 @@ fn live_side() -> (Fx, KeyPath) {
 }
 
 /// The keys the shell of `cwd` was sent, without the emulator's own answers to a starting shell's questions.
-pub(super) fn typed(f: &Fx, cwd: &str) -> String {
+fn typed(f: &Fx, cwd: &str) -> String {
     f.drain_writes();
     let mut w = String::from_utf8_lossy(&f.made_with(cwd)[0].written()).into_owned();
     for reply in ["\x1b[1;1R", "\x1b[?1;2c"] {
@@ -44,13 +44,7 @@ pub(super) fn typed(f: &Fx, cwd: &str) -> String {
 
 /// Presses `keys`, then Escape, on an open popup: it closes, the shell of `cwd` was sent nothing, and the next letter
 /// is the shell's again.
-pub(super) fn holds_the_keys(
-    f: &Fx,
-    kp: &KeyPath,
-    cwd: &str,
-    keys: &[KeyEvent],
-    open: impl Fn(&Fx) -> bool,
-) {
+fn holds_the_keys(f: &Fx, kp: &KeyPath, cwd: &str, keys: &[KeyEvent], open: impl Fn(&Fx) -> bool) {
     f.h.advance(0);
     assert!(open(f), "it is open");
     let before = typed(f, cwd);

@@ -1,17 +1,15 @@
-//! places and tab menus, the +N list rows, TipHost (Task 26).
+//! places and tab menus, TipHost (Task 26).
 //!
-//! Sources: `tabMenus.tsx`, `TabOverflowList.tsx`, `Tooltips.tsx`. Pure data; the controller
+//! Sources: `tabMenus.tsx`, `Tooltips.tsx`. Pure data; the controller
 //! (Task 30) turns the rows into Slint structs and shows the panels.
 #![allow(dead_code)] // the controller (Task 30) is the caller
 
-use crate::tabs_ui::View;
 use flare_settings::kv::PrefStore;
 use flare_settings::new_tab::{RECENT_SHOWN_DEFAULT, hide_open_folders, recent_shown};
 use flare_settings::recent_roots::{
     pinned_roots, recent_labels, recent_roots, starter_fill, toggle_pin,
 };
 use flare_tabs::places::place_rows;
-use flare_tabs::sidebar_rows::find_keeps;
 use flare_tabs::tip_place::{BoxF, TIP_SHOW_MS, TIP_WARM_MS, TipKind, TipSide, TipSpot, place_tip};
 
 /// The glyph names a menu row may name, and the path each is drawn with (`ui/glyphs.slint`).
@@ -349,7 +347,7 @@ fn starter_hint(path: &str, home: &str) -> String {
     }
 }
 
-/// The folder menu (the sidebar's arrow and the strip's right-click), rule 1357 (Max, 2026-11-21: "1 this pc 2
+/// The folder menu (the sidebar's arrow and its key), rule 1357 (Max, 2026-11-21: "1 this pc 2
 /// remote | recent folders"): "Choose a folder…" (this PC), then right under it one row per linked machine
 /// ([`machine_rows`]), then a rule and this PC's folders ([`folder_rows`]): the pins, then the newest unpinned recents.
 /// While fewer recents than the menu shows are known, `starters` (Documents, Downloads, Desktop, the user folder: those
@@ -508,37 +506,6 @@ pub fn tab_menu_rows(cwd: &str, close_hint: &str) -> Vec<MenuRowData> {
         rows.push(copy);
     }
     rows
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OverflowRowData {
-    pub id: String,
-    pub label: String,
-    pub folder: String,
-    pub needs: bool,
-    pub loading: bool,
-    pub settings: bool,
-}
-
-/// The +N list: the hidden tabs, or EVERY tab (Ctrl+Shift+K); tabs that need you first, each
-/// group in strip order; `query` narrows by label or path.
-pub fn overflow_rows(view: &View, all: bool, query: &str) -> Vec<OverflowRowData> {
-    let listed = view
-        .rows
-        .iter()
-        .filter(|r| all || r.mode == 2)
-        .filter(|r| find_keeps(query, &r.label, &r.tip));
-    let make = |r: &crate::tabs_ui::RowData| OverflowRowData {
-        id: r.id.clone(),
-        label: r.label.clone(),
-        folder: r.folder.clone(),
-        needs: r.need.is_some(),
-        loading: r.loading,
-        settings: r.settings,
-    };
-    let rows: Vec<OverflowRowData> = listed.map(make).collect();
-    let (needy, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.needs);
-    needy.into_iter().chain(rest).collect()
 }
 
 struct Pending {

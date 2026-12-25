@@ -56,7 +56,7 @@ pub struct PluginSurfaces {
     /// The person's order of the sections and the folded ones, read from the preferences once.
     pub order: Option<Vec<String>>,
     pub folded: HashSet<String>,
-    /// The Plugins dropdown is open (horizontal tabs).
+    /// The Plugins dropdown is open (the start screen).
     pub open: bool,
     /// The section ids drawn last, in order, and the top bar's buttons.
     pub drawn: Vec<String>,
@@ -321,9 +321,9 @@ impl AppCtl {
             plugin_ui::buttons(&p.actions, &p.ui, Place::TopBar, None, TOP_BAR_MAX, &glyph)
         };
         p.top = top;
-        // Nothing to list, or the sections are in the sidebar now: the dropdown is not open (it would hide a web
-        // panel for nothing).
-        if p.drawn.is_empty() || self.vertical() {
+        // Nothing to list, or a tab is open and the sections are in the sidebar: the dropdown is not open (it would hide
+        // a web panel for nothing). The model says so: `self.view` is still the last refresh's here.
+        if p.drawn.is_empty() || !self.model.state.tabs.is_empty() {
             self.plugins.open = false;
         }
         let rows: Vec<PluginRow> = rows
@@ -609,7 +609,6 @@ impl AppCtl {
     /// The top bar's Plugins button: the dropdown opens, or closes.
     pub(super) fn plugins_clicked(&mut self) {
         self.close_menu_quietly();
-        self.close_overflow_quietly();
         self.clear_tip();
         self.plugins.open = !self.plugins.open && !self.plugins.drawn.is_empty();
         self.refresh();

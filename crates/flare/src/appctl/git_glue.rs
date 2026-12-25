@@ -65,8 +65,8 @@ impl AppCtl {
     pub(super) fn wear_git(&mut self, rows: &mut [RowData], working: &HashSet<String>) {
         let marks = flare_settings::sidebar::git_on(&self.prefs);
         let branch = tab_line(&self.prefs) == TabLine::Branch;
-        // Off, or tabs along the top (no sidebar to show them): no worker, nothing read, nothing kept.
-        if !(marks || branch) || !self.vertical() {
+        // Off: no worker, nothing read, nothing kept.
+        if !(marks || branch) {
             if self.git.watch.is_some() || !self.git.snap.is_empty() {
                 self.git = GitMarks::default();
             }
@@ -140,7 +140,7 @@ impl AppCtl {
 
     /// Whether the rows show each tab's context (rule 1819): only then does a new percent redraw them.
     pub(super) fn context_on_rows(&self) -> bool {
-        self.vertical() && tab_line(&self.prefs) == TabLine::Context
+        tab_line(&self.prefs) == TabLine::Context
     }
 
     /// Takes what is said of `tab`'s context (rule 1531); its row follows when it shows it.
@@ -154,8 +154,7 @@ impl AppCtl {
 
     /// Takes what is said of `tab`'s model and effort (rule 1820); its row follows when it shows one of them.
     pub(super) fn set_about(&mut self, tab: &str, news: crate::usage_feed::AboutNews) {
-        let shown =
-            self.vertical() && matches!(tab_line(&self.prefs), TabLine::Model | TabLine::Effort);
+        let shown = matches!(tab_line(&self.prefs), TabLine::Model | TabLine::Effort);
         if self.usage.about(tab, news) && shown {
             self.refresh();
         }

@@ -761,9 +761,9 @@ fn the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale() {
 // --- The scan: every stroked path in the top-level ui files is either a hairline rule or a glyph with a size test. ---
 
 /// Stroked paths per top-level `ui/*.slint` file that are glyphs with a size test (the test files named in each
-/// file's comment). `tabs.slint`, `tabmark.slint`, `sidebar.slint` and `menus.slint` are covered by `icons_tabs.rs`
+/// file's comment). `tabmark.slint`, `sidebar.slint` and `menus.slint` are covered by `icons_tabs.rs`
 /// and `icons_side.rs`; the rest by this file.
-const SIZED: [(&str, usize); 18] = [
+const SIZED: [(&str, usize); 17] = [
     // `the_folder_browsers_back_home_and_file_glyphs_draw_at_full_size_at_every_scale`: Back and Home share one.
     ("remote_folder.slint", 2),
     // `the_secret_fields_eye_and_the_chip_logo_draw_at_full_size_at_every_scale`, and the check and the spinner:
@@ -771,12 +771,12 @@ const SIZED: [(&str, usize); 18] = [
     ("plugin_ask.slint", 3),
     ("plugin_look.slint", 1),
     ("convo.slint", 1),
-    ("tabs.slint", 5),
-    ("tabmark.slint", 7),
+    // The loading ring of a row and the mark ring are both here.
+    ("tabmark.slint", 9),
     // The fourth is the New tab arrow: `sidebar_new_tab_arrow_draws_at_full_size_at_every_scale`.
     ("sidebar.slint", 4),
-    // The fifth is the tick of a menu row's tick box (rule 1520): `menu_tick_draws_at_full_size_at_every_scale`.
-    ("menus.slint", 5),
+    // One is the tick of a menu row's tick box (rule 1520): `menu_tick_draws_at_full_size_at_every_scale`.
+    ("menus.slint", 4),
     ("start.slint", 1),
     ("find.slint", 1),
     ("app.slint", 1),

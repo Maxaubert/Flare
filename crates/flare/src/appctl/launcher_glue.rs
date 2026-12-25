@@ -519,7 +519,6 @@ impl AppCtl {
         if rows.is_empty() {
             return;
         }
-        self.close_overflow_quietly();
         self.show_menu_from(
             crate::menus_ui::MenuKind::WebMore { tab },
             rows,

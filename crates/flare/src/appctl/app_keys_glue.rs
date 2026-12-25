@@ -216,7 +216,6 @@ impl AppCtl {
     /// Ctrl+Shift+R: the linked machines as a menu under the bar; a pick opens the folder browser there. With none
     /// linked the menu says so.
     pub(crate) fn open_machine_menu(&mut self) {
-        self.close_overflow_quietly();
         let rows = machine_menu_rows(&self.machines);
         self.show_menu(MenuKind::Machines, rows, MACHINE_MENU_X, BAR_H);
     }

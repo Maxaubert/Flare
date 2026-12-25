@@ -20,7 +20,7 @@ pub const CHECK: &str = "M3.2 8.6l3 3 6.6-7.2";
 pub const CROSS: &str = "M4 4l8 8M12 4l-8 8";
 pub const PROMPT: &str = "M5 7l5 5-5 5M12 17h7";
 pub const COG: &str = "M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
-/// The loading ring of `tabs.slint` (LoadingRing) and the mark ring of `tabmark.slint` (MarkRing).
+/// The loading ring (LoadingRing) and the mark ring (MarkRing) of `tabmark.slint`.
 pub const RING_TAB: &str = "M4.5 0.75A3.75 3.75 0 1 1 4.499 0.75Z";
 pub const RING_MARK: &str = "M11 6a5 5 0 1 1-10 0a5 5 0 1 1 10 0z";
 

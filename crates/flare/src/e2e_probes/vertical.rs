@@ -152,8 +152,7 @@ fn sidebar_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         })
         .collect();
     let seen = rows.iter().filter(|r| r.kept).count();
-    let overlay =
-        a.get_overflow_open() || a.get_dialog_open() || a.get_update_open() || a.get_popup_shown();
+    let overlay = a.get_dialog_open() || a.get_update_open() || a.get_popup_shown();
     let t = a.global::<Theme>();
     Ok(json!({
         "open": open,
