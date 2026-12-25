@@ -200,6 +200,8 @@ struct Shared {
     state: Mutex<State>,
     writer: Mutex<Option<Sender<String>>>,
     guard: Mutex<Option<HostGuard>>,
+    /// One region worker at a time ([`Shared::give_region`]). Taken before `state` and `writer`, never after.
+    region_gate: Mutex<()>,
     stop: AtomicBool,
     internal_id: AtomicU64,
 }
@@ -216,6 +218,7 @@ impl Shared {
             state: Mutex::new(State::default()),
             writer: Mutex::new(None),
             guard: Mutex::new(None),
+            region_gate: Mutex::new(()),
             stop: AtomicBool::new(false),
             internal_id: AtomicU64::new(0),
         }
@@ -303,6 +306,9 @@ impl Shared {
     fn give_region(self: &Arc<Self>, target: Target, w: u32, h: u32) {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
+            // Two workers that both found no region each made one: the second took the first's place and deleted its
+            // file, whose URL could still reach the emu host last. Held until the URL is sent.
+            let _one = lock(&me.region_gate);
             let need = region::bytes_for(w, h);
             let have = lock(&me.state)
                 .regions
@@ -1306,6 +1312,40 @@ mod tests {
             }
             let got = r.try_iter().count();
             assert_eq!(got, 200, "round {round}: {} lines left", 200 - got);
+        }
+    }
+
+    /// Rule 1363 (audit 475-73): `frames` lines that come close together share one region, so every URL the emu host
+    /// gets names a file that is there.
+    #[test]
+    fn overlapping_frames_lines_share_one_region() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = target();
+        for round in 0..50 {
+            let sh = no_host(&dir.path().join(round.to_string()));
+            lock(&sh.state).attached.push(Att {
+                target: t.clone(),
+                paused: false,
+            });
+            for _ in 0..8 {
+                sh.give_region(t.clone(), 8, 8);
+            }
+            let end = Instant::now() + Duration::from_secs(30);
+            while lock(&sh.state).queued.len() < 8 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let st = lock(&sh.state);
+            let path = st.regions[&t].path();
+            assert!(path.exists(), "round {round}");
+            let urls: Vec<String> = st
+                .queued
+                .iter()
+                .filter_map(|l| match from_line::<Control>(l)?.req {
+                    Request::Region { url, .. } => Some(url),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(urls, vec![region::url(path); 8], "round {round}");
         }
     }
 
