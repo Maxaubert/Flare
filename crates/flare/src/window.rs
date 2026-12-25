@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use flare_render::glyph::GlyphSource as _;
@@ -22,7 +22,7 @@ use flare_term::caret_hold::CaretPos;
 use flare_term::handle::TermHandle;
 use flare_term::keys::KeyEvent;
 use flare_term::pty::PortableSpawner;
-use flare_term::session::RealShells;
+use flare_term::session::{RealShells, SessionManager};
 use flare_win::argv::{folders_from_argv, own_files};
 use flare_win::clipboard_port::CLIPBOARD_WRITE_MAX;
 use flare_win::dblclick::system_double_click;
@@ -62,6 +62,7 @@ use crate::live::{
 };
 use crate::look_ctl::LookCtl;
 use crate::memory::process_memory;
+use crate::shell_drawer::{DrawerParts, DrawerView, drawer_options};
 use crate::startup::{Profile, RaiseStep, raise_plan};
 use crate::tab_host::TabHost;
 use crate::{AppWindow, HelpBridge};
@@ -1217,6 +1218,9 @@ fn run_window_with(
         )
         // A remote tab's status from its host wakes the window (remote sessions PR 4).
         .with_wake(Arc::clone(&waker));
+        // The environment as the person started Flare with: a mini-app's browser takes some WEBVIEW2_* variables out of
+        // this process for good (its walls), and a shell must still get them.
+        let base_env = flare_term::session::process_env();
         let tab_host = TabHost::with_options(
             Arc::new(flare_term::pty::RoutingSpawner {
                 local: Arc::new(PortableSpawner),
@@ -1224,25 +1228,44 @@ fn run_window_with(
             }),
             Arc::new(RealShells),
             prefs.clone(),
-            waker,
+            Arc::clone(&waker),
             crate::startup::production_plugin_dir(e2e_on),
             flare_term::session::SessionOptions {
                 ctl: ctl_instance.clone(),
                 ctl_up: Some(Arc::clone(&ctl_up)),
-                // The environment as the person started Flare with: a mini-app's browser takes some WEBVIEW2_*
-                // variables out of this process for good (its walls), and a shell must still get them.
-                base_env: Some(flare_term::session::process_env()),
+                base_env: Some(base_env.clone()),
                 ..flare_term::session::SessionOptions::default()
             },
         );
         let ctl_mgr = tab_host.manager();
-        // The memory watch sums the shells' memory through the tab host's live pids.
+        // The second shells' own session manager, made when the first one opens.
+        let drawer_mgr: Arc<OnceLock<Arc<SessionManager>>> = Arc::default();
+        // The memory watch sums the shells' memory through the live pids of the tabs and of the second shells.
         {
             let mgr = tab_host.manager();
+            let second = Arc::clone(&drawer_mgr);
             crate::diag_ctl::set_shell_pids(Arc::new(move || {
-                mgr.live_pids().into_iter().map(|(_, pid)| pid).collect()
+                let mut pids = mgr.live_pids();
+                if let Some(m) = second.get() {
+                    pids.extend(m.live_pids());
+                }
+                pids.into_iter().map(|(_, pid)| pid).collect()
             }));
         }
+        let drawer_parts = DrawerParts {
+            // A plain local spawner: a second shell is never a remote one.
+            make_mgr: Box::new(move || {
+                Arc::clone(drawer_mgr.get_or_init(|| {
+                    SessionManager::new(
+                        Arc::new(PortableSpawner),
+                        Arc::new(RealShells),
+                        drawer_options(base_env.clone()),
+                    )
+                }))
+            }),
+            view: Rc::new(DrawerView::default()),
+            waker,
+        };
         let argv: Vec<String> = crate::startup::args();
         let cwd = std::env::current_dir().unwrap_or_default(); // sync-ok: startup, before any window
         let launch_folders = folders_from_argv(&argv, &own_files(), &cwd); // sync-ok: startup, before any window
@@ -1415,6 +1438,7 @@ fn run_window_with(
             },
         };
         let rc = AppCtl::new(&app, deps);
+        rc.borrow_mut().set_drawer(drawer_parts);
         // Rule 296: the system stays awake while a remote session works, or any agent here with the switch on (so a run
         // without the control channel has it too). Under --e2e a counter stands in, so no test run holds this machine's
         // sleep.
