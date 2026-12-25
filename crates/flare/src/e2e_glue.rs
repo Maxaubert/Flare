@@ -962,6 +962,7 @@ pub fn event_from_chord(chord: &str, down: bool) -> Result<KeyEvent, String> {
         shift,
         alt,
         meta,
+        repeat: false,
     })
 }
 
@@ -984,6 +985,7 @@ pub fn event_from_char(c: char, down: bool) -> KeyEvent {
             shift,
             alt: false,
             meta: false,
+            repeat: false,
         },
         None => KeyEvent {
             pressed: down,
@@ -994,6 +996,7 @@ pub fn event_from_char(c: char, down: bool) -> KeyEvent {
             shift: false,
             alt: false,
             meta: false,
+            repeat: false,
         },
     }
 }

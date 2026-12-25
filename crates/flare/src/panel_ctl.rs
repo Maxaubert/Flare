@@ -183,11 +183,12 @@ fn look_of(app: &AppWindow) -> mdview::Look {
 }
 
 /// Where the reader was in a tab's file when the tab left the front: the line at the top of a text view, and whether a
-/// picture was at its real size. Kept for the tabs that left (a few), and used once, when the same file comes back.
+/// picture was at its real size or zoomed (`zoom`, 0 when not). Kept for the tabs that left (a few), and used once, when the same file comes back.
 struct ViewMemory {
     target: String,
     line: usize,
     actual: bool,
+    zoom: f32,
 }
 
 /// How many tabs' places are kept.
@@ -1276,13 +1277,13 @@ impl PanelCtl {
         self.push_sel(app);
     }
 
-    /// Keeps the reader's place in the file on show (a text view's top line, a picture's real-size state) for the
+    /// Keeps the reader's place in the file on show (a text view's top line, a picture's size) for the
     /// tab that is leaving the front. Only a file that was read and shown counts.
     fn remember(&mut self, app: &AppWindow) {
         let Some(s) = self.shown.as_ref() else { return };
-        let (line, actual) = match &s.content {
-            Content::Text { ready: true, .. } => (self.top_line(app).unwrap_or(1), false),
-            Content::Image { .. } => (1, app.get_panel_actual()),
+        let (line, actual, zoom) = match &s.content {
+            Content::Text { ready: true, .. } => (self.top_line(app).unwrap_or(1), false, 0.0),
+            Content::Image { .. } => (1, app.get_panel_actual(), app.get_panel_zoom()),
             _ => return,
         };
         let (tab, target) = (s.tab.clone(), s.target.clone());
@@ -1298,6 +1299,7 @@ impl PanelCtl {
                 target,
                 line,
                 actual,
+                zoom,
             },
         );
     }
@@ -1321,7 +1323,10 @@ impl PanelCtl {
         }
         match &s.content {
             Content::Text { .. } => self.restore_top(app, Some(mem.line)),
-            _ => app.set_panel_actual(mem.actual),
+            _ => {
+                app.set_panel_actual(mem.actual);
+                app.set_panel_zoom(mem.zoom);
+            }
         }
     }
 
@@ -1653,6 +1658,7 @@ impl PanelCtl {
             .map_or_else(|| file_name(&s.target), String::as_str);
         app.set_panel_title(title.into());
         app.set_panel_actual(false);
+        app.set_panel_zoom(0.0);
         match &s.content {
             // The page's browser draws the panel and the web controller pushes its properties: the native views let
             // go of what they held.
@@ -1952,6 +1958,7 @@ impl PanelCtl {
         app.set_panel_sub("".into());
         app.set_panel_note("".into());
         app.set_panel_actual(false);
+        app.set_panel_zoom(0.0);
         app.set_panel_sel_on(false);
         blank_body(app);
     }

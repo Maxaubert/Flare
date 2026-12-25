@@ -2236,6 +2236,7 @@ dependencies = [
  "flare-win",
  "serde_json",
  "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]

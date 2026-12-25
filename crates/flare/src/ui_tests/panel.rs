@@ -684,6 +684,209 @@ fn a_small_picture_is_shown_as_it_is_and_a_click_changes_nothing() {
     }
 }
 
+/// Turns of the wheel over (`x`, `y`) with Ctrl held, as the window hands them on (`KeyPath::wheel`): 60 px a notch.
+fn zoom_turn(h: &Harness<AppWindow>, x: f32, y: f32, notches: f32) {
+    assert!(crate::window::picture_at(&h.comp, (x, y)));
+    h.comp.set_wheel_zoom(true);
+    h.wheel(x, y, 0.0, 60.0 * notches);
+    h.advance(0);
+}
+
+/// A point of the panel's body, as shares of its width and height.
+fn body_at(h: &Harness<AppWindow>, fx: f32, fy: f32) -> (f32, f32) {
+    let c = &h.comp;
+    (
+        c.get_panel_body_x() + c.get_panel_body_w() * fx,
+        c.get_panel_body_y() + c.get_panel_body_h() * fy,
+    )
+}
+
+/// The picture's drawn width in device pixels.
+fn drawn_w(h: &Harness<AppWindow>, s: f32) -> f32 {
+    h.comp.get_panel_image_w() * s
+}
+
+#[test]
+fn ctrl_wheel_zooms_the_picture_and_the_point_under_the_pointer_stays() {
+    for s in [1.0f32, 2.25] {
+        let h = window(s);
+        open_picture(&h, 2400, 2400, [200, 30, 40, 255], false);
+        // Larger than the view on both sides, so no edge of the picture holds it.
+        h.comp.set_panel_zoom(1.0);
+        h.advance(0);
+        let (x, y) = body_at(&h, 0.3, 0.7);
+        let share = || {
+            let c = &h.comp;
+            (
+                (x - c.get_panel_image_x()) / c.get_panel_image_w(),
+                (y - c.get_panel_image_y()) / c.get_panel_image_h(),
+            )
+        };
+        for (notches, want) in [(1.0f32, 2880.0f32), (1.0, 3456.0), (-1.0, 2880.0)] {
+            let (fx, fy) = share();
+            zoom_turn(&h, x, y, notches);
+            assert!(
+                (drawn_w(&h, s) - want).abs() <= 2.0,
+                "scale {s}: {} not {want}",
+                drawn_w(&h, s)
+            );
+            let c = &h.comp;
+            let off = (
+                (c.get_panel_image_x() + fx * c.get_panel_image_w() - x) * s,
+                (c.get_panel_image_y() + fy * c.get_panel_image_h() - y) * s,
+            );
+            assert!(
+                off.0.abs() <= 1.6 && off.1.abs() <= 1.6,
+                "scale {s}: the point moved by {off:?} device pixels"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_zoom_out_of_the_fitted_picture_keeps_the_pointers_place_too() {
+    let h = window(1.0);
+    open_picture(&h, 2400, 2400, [200, 30, 40, 255], false);
+    let c = &h.comp;
+    // Near the picture's right edge: a zoom from the middle would show another part.
+    let x = c.get_panel_image_x() + c.get_panel_image_w() * 0.9;
+    let y = c.get_panel_image_y() + c.get_panel_image_h() * 0.5;
+    zoom_turn(&h, x, y, 5.0);
+    assert!(c.get_panel_image_zoomed());
+    let share = (x - c.get_panel_image_x()) / c.get_panel_image_w();
+    assert!((share - 0.9).abs() < 0.01, "{share}");
+}
+
+#[test]
+fn the_zoom_stops_at_5_and_800_percent() {
+    for s in [1.0f32, 2.25] {
+        let h = window(s);
+        open_picture(&h, 2400, 1200, [200, 30, 40, 255], false);
+        let (x, y) = body_at(&h, 0.5, 0.5);
+        zoom_turn(&h, x, y, 60.0);
+        assert!(
+            (drawn_w(&h, s) - 19200.0).abs() <= 2.0,
+            "scale {s}: {}",
+            drawn_w(&h, s)
+        );
+        zoom_turn(&h, x, y, -100.0);
+        assert!(
+            (drawn_w(&h, s) - 120.0).abs() <= 1.0,
+            "scale {s}: {}",
+            drawn_w(&h, s)
+        );
+    }
+    // A picture that fits at less than 5 percent stops there.
+    let h = window(1.0);
+    open_picture(&h, 16000, 16, [200, 30, 40, 255], false);
+    let fit = h.comp.get_panel_image_w();
+    assert!(fit < 16000.0 * 0.05, "{fit}");
+    let (x, y) = body_at(&h, 0.5, 0.5);
+    zoom_turn(&h, x, y, -5.0);
+    assert!((h.comp.get_panel_image_w() - fit).abs() <= 1.0);
+}
+
+#[test]
+fn a_plain_wheel_never_zooms() {
+    let h = window(1.0);
+    open_picture(&h, 2400, 2400, [200, 30, 40, 255], false);
+    let (x, y) = body_at(&h, 0.5, 0.5);
+    let fit = h.comp.get_panel_image_w();
+    h.wheel(x, y, 0.0, 60.0);
+    h.advance(300);
+    assert!(!h.comp.get_panel_image_zoomed());
+    assert_eq!(h.comp.get_panel_image_w(), fit);
+    // One turn with Ctrl zooms, and the next one without it does not.
+    zoom_turn(&h, x, y, 8.0);
+    assert!(!h.comp.get_wheel_zoom(), "the turn that zoomed ends it");
+    let zoomed = h.comp.get_panel_image_w();
+    assert!(zoomed > fit);
+    let top = h.comp.get_panel_image_y();
+    h.wheel(x, y, 0.0, -60.0);
+    h.advance(300);
+    assert_eq!(h.comp.get_panel_image_w(), zoomed);
+    assert!(h.comp.get_panel_image_y() < top, "it scrolls");
+}
+
+/// A Flickable keeps the wheel for most of a second after a scroll; a zoom then must not turn into a scroll.
+#[test]
+fn a_zoom_right_after_a_scroll_still_zooms() {
+    let h = window(1.0);
+    open_picture(&h, 2400, 2400, [200, 30, 40, 255], false);
+    h.comp.set_panel_zoom(1.0);
+    h.advance(0);
+    let (x, y) = body_at(&h, 0.5, 0.5);
+    h.wheel(x, y, 0.0, -60.0);
+    h.advance(50);
+    zoom_turn(&h, x, y, 1.0);
+    assert!((drawn_w(&h, 1.0) - 2880.0).abs() <= 2.0);
+}
+
+#[test]
+fn a_click_after_a_wheel_zoom_goes_back_to_fit_and_the_next_shows_one_to_one() {
+    for s in [1.0f32, 2.25] {
+        let h = window(s);
+        open_picture(&h, 2400, 1200, [200, 30, 40, 255], false);
+        let fit = drawn_w(&h, s);
+        let (x, y) = body_at(&h, 0.5, 0.5);
+        zoom_turn(&h, x, y, 3.0);
+        assert!(h.comp.get_panel_image_zoomed());
+        h.click(x, y);
+        h.advance(0);
+        assert!(!h.comp.get_panel_image_zoomed(), "scale {s}");
+        assert!((drawn_w(&h, s) - fit).abs() <= 1.0, "scale {s}");
+        h.click(x, y);
+        h.advance(0);
+        assert!(h.comp.get_panel_image_zoomed(), "scale {s}");
+        assert!((drawn_w(&h, s) - 2400.0).abs() <= 1.0, "scale {s}");
+    }
+}
+
+#[test]
+fn a_small_picture_zooms_with_the_wheel_too() {
+    for s in [1.0f32, 2.25] {
+        let h = window(s);
+        open_picture(&h, 64, 48, [10, 200, 10, 255], false);
+        // Beside the picture works as on it.
+        let (x, y) = body_at(&h, 0.8, 0.9);
+        zoom_turn(&h, x, y, 2.0);
+        assert!((drawn_w(&h, s) - 92.0).abs() <= 1.0, "{}", drawn_w(&h, s));
+        let (cx, cy) = image_centre(&h);
+        h.click(cx, cy);
+        h.advance(0);
+        assert!((drawn_w(&h, s) - 64.0).abs() <= 1.0, "a click fits it");
+    }
+}
+
+/// A turn that something above the picture took leaves `wheel-zoom` on: the next click is still the picture's.
+#[test]
+fn a_zoom_turn_that_never_came_takes_no_click() {
+    let h = window(1.0);
+    open_picture(&h, 2400, 1200, [200, 30, 40, 255], false);
+    h.comp.set_wheel_zoom(true);
+    let (cx, cy) = image_centre(&h);
+    h.click(cx, cy);
+    h.advance(0);
+    assert!(h.comp.get_panel_image_zoomed());
+    assert!((drawn_w(&h, 1.0) - 2400.0).abs() <= 1.0);
+    assert!(!h.comp.get_wheel_zoom());
+}
+
+#[test]
+fn only_a_point_over_the_panels_picture_is_the_pictures() {
+    let h = window(2.25);
+    let at = |fx, fy| crate::window::picture_at(&h.comp, body_at(&h, fx, fy));
+    open_text(&h, 5);
+    assert!(!at(0.5, 0.5), "a text file");
+    open_picture(&h, 64, 48, [10, 200, 10, 255], false);
+    assert!(at(0.5, 0.5) && at(0.9, 0.9));
+    assert!(!at(-0.2, 0.5), "the terminal");
+    assert!(!at(0.5, -0.05), "the panel's header");
+    h.comp.set_panel_open(false);
+    h.advance(0);
+    assert!(!at(0.5, 0.5), "a closed panel");
+}
+
 #[test]
 fn a_picture_with_alpha_sits_on_a_checkerboard_and_an_opaque_one_does_not() {
     let sample = |alpha: bool, px: [u8; 4]| -> Vec<[u8; 4]> {

@@ -552,6 +552,90 @@ fn enter_accepts_and_a_row_click_picks() {
     assert_eq!(h.comp.get_ov_picked().as_str(), "t3");
 }
 
+/// Up and Down in the +N list's field ask for a step and leave the text and its caret alone.
+#[test]
+fn up_and_down_in_the_plus_n_field_ask_for_a_step_and_type_nothing() {
+    use slint::platform::Key;
+    let h = harness(1.0);
+    open_list(&h, vec![orow("t1", false), orow("t2", false)]);
+    h.key_text("ap");
+    key(&h, Key::DownArrow);
+    key(&h, Key::UpArrow);
+    assert_eq!(h.comp.get_ov_steps(), "down,up,");
+    h.key_text("i");
+    assert_eq!(h.comp.get_ov_query(), "api", "the caret stayed at the end");
+    h.key_with(true, false, &slint::SharedString::from(Key::UpArrow));
+    assert_eq!(h.comp.get_ov_steps(), "down,up,", "bare arrows only");
+}
+
+/// The marked row of the +N list is lit as under the pointer and scrolls into view, the first one with its heading.
+#[test]
+fn the_marked_row_of_the_plus_n_list_is_lit_and_scrolls_into_view() {
+    let h = harness(1.0);
+    let rows = |needs: i32| -> Vec<OverflowRow> {
+        (0..30).map(|i| orow(&format!("t{i}"), i < needs)).collect()
+    };
+    open_list(&h, rows(0));
+    let _ = h.render();
+    let mark = |i: i32| {
+        h.comp.set_ov_mark(i);
+        h.advance(0);
+    };
+    let scroll = || h.comp.get_ov_list_scroll();
+    // Row i is 26 (the heading) and 34 i down the list, under 4 px of padding.
+    let top =
+        |i: f32| h.comp.get_ov_box_y() + h.comp.get_ov_head_h() + 4.0 + 26.0 + 34.0 * i + scroll();
+    // 8 px into the panel: past the row's edge, before its icon.
+    let x = h.comp.get_ov_box_x() + 8.0;
+    let ground = |i: f32| h.render().px(h.phys(x), h.phys(top(i) + 17.0));
+    let rest = ground(1.0);
+    mark(1);
+    let lit = ground(1.0);
+    assert_ne!(lit, rest);
+    assert_eq!(ground(2.0), rest);
+    assert_eq!(scroll(), 0.0, "in view already");
+    h.move_to(x, top(2.0) + 17.0);
+    h.advance(0);
+    assert_eq!(ground(2.0), lit, "the hover look");
+    h.leave();
+
+    mark(10);
+    let foot = 4.0 + 26.0 + 34.0 * 11.0 + 4.0;
+    assert!((foot + scroll() - h.comp.get_ov_list_h()).abs() < 0.6);
+    assert_eq!(ground(10.0), lit);
+    mark(0);
+    assert_eq!(scroll(), 0.0, "the first row shows its heading");
+    // The marked tab closed: new rows come with the mark on the first. Here two of them need you, so "Other tabs" is a
+    // second heading, over row 2.
+    mark(10);
+    assert!(scroll() < 0.0);
+    h.comp.set_ov_rows(ModelRc::new(VecModel::from(rows(2))));
+    mark(0);
+    assert_eq!(scroll(), 0.0);
+    let _ = h.render();
+    mark(10);
+    assert!((foot + 26.0 + scroll() - h.comp.get_ov_list_h()).abs() < 0.6);
+    mark(2);
+    let heading = 26.0 + 34.0 * 2.0;
+    assert!((heading + scroll()).abs() < 0.6, "row 2 with its heading");
+    mark(1);
+    assert!((heading - 34.0 + scroll()).abs() < 0.6);
+    // Typing goes back to the top.
+    mark(10);
+    assert!(scroll() < 0.0);
+    h.key_text("t");
+    assert_eq!(scroll(), 0.0);
+    // A list opened again starts at its top.
+    mark(1);
+    mark(10);
+    assert!(scroll() < 0.0);
+    h.comp.set_ov_open(false);
+    mark(-1);
+    h.comp.set_ov_open(true);
+    h.advance(0);
+    assert_eq!(scroll(), 0.0);
+}
+
 #[test]
 fn an_empty_list_says_so() {
     let h = harness(1.0);

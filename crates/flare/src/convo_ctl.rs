@@ -385,6 +385,7 @@ impl ConvoCtl {
         app.set_panel_picture(slint::Image::default());
         app.set_panel_alpha(false);
         app.set_panel_actual(false);
+        app.set_panel_zoom(0.0);
         app.set_panel_lines(ModelRc::default());
         app.set_panel_max_cols(0);
         app.set_panel_foot("".into());

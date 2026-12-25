@@ -181,6 +181,36 @@ fn a_page_with_the_keys_gets_every_key_and_its_filter_hands_the_apps_chords_back
     assert_eq!(f.ctl.borrow().model().state.tabs.len(), before + 1);
 }
 
+/// The page's own key carries its repeat flag to the chord table: Cmd+T and Cmd+W held in the page act once, and the zoom
+/// keys go on.
+#[test]
+fn a_chord_held_in_the_page_acts_once() {
+    let (f, slot, id) = mac_page();
+    focus_page(&f, &slot, &id);
+    let held = |vk: u32| KeyPress {
+        repeat: true,
+        ..press(vk, true, false)
+    };
+    let tabs = || f.ctl.borrow().model().state.tabs.len();
+    assert!(
+        filter(&slot, held(0x57)),
+        "a repeat is not the page's either"
+    );
+    let before = tabs();
+    handed_back(&slot, &id, held(0x57));
+    f.pump();
+    assert_eq!(tabs(), before, "a held Cmd+W closes nothing more");
+    handed_back(&slot, &id, press(0xBB, true, false));
+    handed_back(&slot, &id, held(0xBB));
+    f.pump();
+    assert_eq!(zooms(&slot, &id), vec![1.1, 1.25]);
+    handed_back(&slot, &id, press(0x54, true, false));
+    handed_back(&slot, &id, held(0x54));
+    handed_back(&slot, &id, held(0x54));
+    f.pump();
+    assert_eq!(tabs(), before + 1, "a held Cmd+T opens one");
+}
+
 #[test]
 fn on_windows_ctrl_f_stays_the_pages_and_on_a_mac_cmd_f_is_flares() {
     let k = press(0x46, true, false);

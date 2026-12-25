@@ -12,6 +12,7 @@ flare-win = { path = "../flare-win" }
 flare-term = { path = "../flare-term" }
 flare-shells = { path = "../flare-shells" }
 serde_json.workspace = true
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

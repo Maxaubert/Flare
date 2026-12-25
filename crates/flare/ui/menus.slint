@@ -671,6 +671,9 @@ export component ContextMenu inherits Rectangle {
 component OverflowItem inherits Rectangle {
     in property <OverflowRow> item;
     in property <string> heading;
+    // The keys are on this row: lit as under the pointer.
+    in property <bool> marked;
+    property <bool> lit: ta.has-hover || root.marked;
     callback picked(string);
     callback row-menu(string, length, length);
     height: (root.heading != "" ? 26px : 0px) + 34px;
@@ -688,7 +691,7 @@ component OverflowItem inherits Rectangle {
         y: root.heading != "" ? 26px : 0px;
         height: 34px;
         border-radius: 3px;
-        background: ta.has-hover ? Theme.hover : transparent;
+        background: root.lit ? Theme.hover : transparent;
         accessible-role: button;
         accessible-label: root.item.label + " " + root.item.folder;
         accessible-action-default => { root.picked(root.item.id); }
@@ -709,7 +712,7 @@ component OverflowItem inherits Rectangle {
                 AgentIcon {
                     y: (parent.height - 18px) / 2;
                     kind: root.item.settings ? 4 : root.item.agent;
-                    ink: ta.has-hover ? Theme.text : Theme.text-soft;
+                    ink: root.lit ? Theme.text : Theme.text-soft;
                 }
             }
             HorizontalLayout {
@@ -719,7 +722,7 @@ component OverflowItem inherits Rectangle {
                     vertical-alignment: center;
                     font-family: Theme.font-ui;
                     font-size: 12.5px;
-                    color: ta.has-hover ? Theme.text : Theme.text-soft;
+                    color: root.lit ? Theme.text : Theme.text-soft;
                     overflow: elide;
                 }
                 Text {
@@ -742,7 +745,7 @@ component OverflowItem inherits Rectangle {
                     x: Px.snap((parent.width - self.width) / 2);
                     y: Px.snap((parent.height - self.height) / 2);
                     state: root.item.mark-state;
-                    ink: ta.has-hover ? Theme.text : Theme.text-soft;
+                    ink: root.lit ? Theme.text : Theme.text-soft;
                 }
             }
         }
@@ -755,6 +758,8 @@ export component OverflowList inherits Rectangle {
     in property <length> anchor-right;
     in property <length> anchor-bottom;
     in-out property <string> query;
+    // The place of the row Enter opens, -1 for none.
+    in property <int> mark: -1;
     callback picked(string);
     callback row-menu(string, length, length);
     callback dismissed();
@@ -762,6 +767,10 @@ export component OverflowList inherits Rectangle {
     callback outside-right(length, length);
     callback accepted();
     callback query-edited(string);
+    // Up (false) or Down (true) in the field.
+    callback step(bool);
+    out property <length> list-h: flick.height;
+    out property <length> list-scroll: flick.content-y;
     out property <length> box-x: box.x;
     out property <length> box-y: box.y;
     out property <length> box-w: box.width;
@@ -806,7 +815,27 @@ export component OverflowList inherits Rectangle {
             return reject;
         }
     }
-    changed open => { if root.open { input.focus(); } }
+    changed open => {
+        if root.open {
+            flick.content-y = 0px;
+            input.focus();
+        }
+    }
+    // Scrolls just enough to show the marked row with its heading and the padding, so the first and the last row show
+    // the list's ends. Counted from the rows, not read from the items: a push of new rows leaves the old items in place
+    // for a while.
+    changed mark => {
+        if root.mark >= 0 && root.mark < root.rows.length {
+            let second = root.rows[0].needs && !root.rows[root.mark].needs;
+            let foot = root.heading-h * (second ? 2 : 1) + root.row-h * (root.mark + 1);
+            let top = foot - root.row-h - (root.heading-for(root.mark) != "" ? root.heading-h : 0px);
+            if top + flick.content-y < 0px {
+                flick.content-y = -top;
+            } else if foot + 2 * root.body-pad + flick.content-y > flick.height {
+                flick.content-y = flick.height - foot - 2 * root.body-pad;
+            }
+        }
+    }
 
     box := Rectangle {
         property <length> max-h: min(440px, root.height * 0.7);
@@ -865,11 +894,20 @@ export component OverflowList inherits Rectangle {
                         color: Theme.text;
                         vertical-alignment: center;
                         single-line: true;
-                        edited => { root.query-edited(self.text); }
+                        // The matches start at the top, and the mark goes to the first of them.
+                        edited => {
+                            flick.content-y = 0px;
+                            root.query-edited(self.text);
+                        }
                         accepted => { root.accepted(); }
                         key-pressed(e) => {
                             if e.text == Key.Escape {
                                 root.dismissed();
+                                return accept;
+                            }
+                            if (e.text == Key.UpArrow || e.text == Key.DownArrow)
+                                    && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
+                                root.step(e.text == Key.DownArrow);
                                 return accept;
                             }
                             return reject;
@@ -886,7 +924,7 @@ export component OverflowList inherits Rectangle {
             }
         }
 
-        Flickable {
+        flick := Flickable {
             y: root.head-h;
             height: parent.height - root.head-h - 2 * Px.hair();
             content-height: body-col.preferred-height + 2 * root.body-pad;
@@ -906,6 +944,7 @@ export component OverflowList inherits Rectangle {
                 for r[i] in root.rows: OverflowItem {
                     item: r;
                     heading: root.heading-for(i);
+                    marked: i == root.mark;
                     picked(id) => { root.picked(id); }
                     row-menu(id, x, y) => { root.row-menu(id, x, y); }
                 }
@@ -959,6 +998,8 @@ export component MenusPreview inherits Window {
     in-out property <string> ov-query;
     in-out property <string> ov-picked;
     in-out property <string> ov-edited;
+    in-out property <int> ov-mark: -1;
+    in-out property <string> ov-steps;
     in-out property <int> ov-accepted;
     in-out property <int> ov-dismissed;
     in-out property <int> ov-outside-rights;
@@ -971,6 +1012,8 @@ export component MenusPreview inherits Window {
     out property <length> ov-head-h: ov.head-h;
     out property <length> ov-heading-h: ov.heading-h;
     out property <length> ov-row-h: ov.row-h;
+    out property <length> ov-list-h: ov.list-h;
+    out property <length> ov-list-scroll: ov.list-scroll;
     out property <length> ov-body-pad: ov.body-pad;
     pure public function ov-heading-for(i: int) -> string { return ov.heading-for(i); }
 
@@ -1012,6 +1055,8 @@ export component MenusPreview inherits Window {
         anchor-right: root.ov-right;
         anchor-bottom: root.ov-bottom;
         query <=> root.ov-query;
+        mark: root.ov-mark;
+        step(down) => { root.ov-steps += down ? "down," : "up,"; }
         picked(id) => { root.ov-picked = id; }
         accepted => { root.ov-accepted += 1; }
         dismissed => { root.ov-dismissed += 1; root.ov-open = false; }

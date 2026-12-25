@@ -586,6 +586,15 @@ pub fn copy_paste_labels(os: KeyOs) -> (&'static str, &'static str) {
     }
 }
 
+/// Every key that copies the terminal's selection, for the hotkeys sheet: the menu's key first.
+pub fn copy_labels(os: KeyOs) -> Vec<&'static str> {
+    let mut v = vec![copy_paste_labels(os).0];
+    if !os.is_mac() {
+        v.extend(["Ctrl+Shift+C", "Ctrl+Insert"]);
+    }
+    v
+}
+
 /// The chords that agent hotkeys add (Next tab and Sidebar).
 pub fn agent_chords() -> Vec<ChordId> {
     ORDER
@@ -1372,6 +1381,11 @@ mod tests {
     fn copy_and_paste_labels_follow_the_system() {
         assert_eq!(copy_paste_labels(KeyOs::Windows), ("Ctrl+C", "Ctrl+V"));
         assert_eq!(copy_paste_labels(KeyOs::Mac), ("\u{2318}C", "\u{2318}V"));
+        assert_eq!(
+            copy_labels(KeyOs::Windows),
+            ["Ctrl+C", "Ctrl+Shift+C", "Ctrl+Insert"]
+        );
+        assert_eq!(copy_labels(KeyOs::Mac), ["\u{2318}C"]);
         assert_eq!(
             key_label_on(KeyOs::Mac, ChordId::NewTab, false),
             "\u{2318}T"

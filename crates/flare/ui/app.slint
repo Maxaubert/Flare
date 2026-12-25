@@ -491,6 +491,10 @@ export component AppWindow inherits Window {
     in property <image> panel-checker;
     in property <bool> panel-alpha;
     in-out property <bool> panel-actual;
+    // The share of its own size the wheel or a pinch gave the picture (0 for neither), and that the turn of the wheel
+    // on its way zooms it: `KeyPath::wheel` says so before Slint gets the turn.
+    in-out property <float> panel-zoom;
+    in-out property <bool> wheel-zoom;
     in property <[string]> panel-lines;
     in property <int> panel-max-cols;
     in property <string> panel-foot;
@@ -962,6 +966,8 @@ export component AppWindow inherits Window {
     out property <length> sidebar-slot-visual: sb.slot-visual;
     out property <length> sidebar-panel-left: sb.panel-left;
     in-out property <string> sidebar-find <=> sb.find-text;
+    // The id of the row Enter opens in the sidebar's find box, "" for none.
+    in property <string> side-find-mark;
     // ---- start screen ----
     in property <[Place]> places;
     in property <string> version-text;
@@ -982,6 +988,8 @@ export component AppWindow inherits Window {
     in property <length> overflow-right;
     in property <length> overflow-bottom;
     in-out property <string> overflow-query <=> ov.query;
+    // The place of the row Enter opens in the +N list, -1 for none.
+    in property <int> overflow-mark: -1;
     // The update chip, its notice and the update window (M9 Task 30). UpdateCtl pushes all of it.
     in property <bool> update-chip-shown;
     in property <string> update-chip-label;
@@ -1364,6 +1372,7 @@ export component AppWindow inherits Window {
     callback side-find-edited(string);
     callback side-find-accepted();
     callback side-find-escape();
+    callback side-find-step(bool);
     callback grip-moved(length);
     callback grip-released(length);
     callback place-picked(string);
@@ -1380,6 +1389,7 @@ export component AppWindow inherits Window {
     callback overflow-outside-right(length, length);
     callback overflow-accepted();
     callback overflow-query-edited(string);
+    callback overflow-step(bool);
     callback dialog-cancel();
     callback dialog-confirm();
     // The dialog's third button (the busy Claude sessions question's Wait, rule 1382).
@@ -1914,6 +1924,8 @@ export component AppWindow inherits Window {
                         checker: root.panel-checker;
                         has-alpha: root.panel-alpha;
                         actual <=> root.panel-actual;
+                        zoom <=> root.panel-zoom;
+                        wheel-zoom <=> root.wheel-zoom;
                         lines: root.panel-lines;
                         max-cols: root.panel-max-cols;
                         foot: root.panel-foot;
@@ -2191,6 +2203,7 @@ export component AppWindow inherits Window {
                     slide-now: root.sidebar-slide-now;
                     carrying: root.carrying;
                     find-key: root.find-tab-key;
+                    find-mark: root.side-find-mark;
                     new-tab-title: root.new-tab-side-title;
                     plugin-rows: root.plugin-rows;
                     quick-rows: root.quick-rows;
@@ -2232,6 +2245,7 @@ export component AppWindow inherits Window {
                     find-edited(a) => { root.side-find-edited(a); }
                     find-accepted() => { root.side-find-accepted(); }
                     find-escape() => { root.side-find-escape(); }
+                    find-step(a) => { root.side-find-step(a); }
                     grip-moved(a) => { root.grip-moved(a); }
                     grip-released(a) => { root.grip-released(a); }
                     tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
@@ -2439,6 +2453,8 @@ export component AppWindow inherits Window {
             outside-right(x, y) => { root.overflow-outside-right(x, y); }
             accepted => { root.overflow-accepted(); }
             query-edited(q) => { root.overflow-query-edited(q); }
+            mark: root.overflow-mark;
+            step(down) => { root.overflow-step(down); }
         }
         // The Settings overlays (M7 Task 41), above the page and below the dialog. Each is
         // pointer-transparent while closed. The Command help panel joins them in Task 43.

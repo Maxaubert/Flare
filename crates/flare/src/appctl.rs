@@ -60,6 +60,7 @@ use flare_tabs::restore::{
     with_launch_folders,
 };
 use flare_tabs::reveal::Point;
+use flare_tabs::sidebar_rows::{find_mark, find_step};
 use flare_tabs::tab_drag::Release;
 use flare_tabs::tabs::{Pending, TabKind};
 use flare_tabs::tabs_store::TabsStore;
@@ -67,7 +68,7 @@ use flare_tabs::tip_place::{BoxF, TipKind, TipSide};
 use flare_term::click_caret::MouseTracking;
 use flare_term::emulator::TermEvent;
 use flare_term::handle::TermHandle;
-use flare_term::keys::{KeyEvent, KeyState, term_key_action_on};
+use flare_term::keys::{KeyEvent, KeyState, TermKeyAction, term_key_action_on};
 use flare_term::path_open::PathOpeners;
 use flare_theme::agent_colours::theme_agent_colours;
 use flare_theme::look::apply_look;
@@ -382,6 +383,8 @@ struct MenuState {
 struct OverflowState {
     all: bool,
     query: String,
+    /// The row the arrows reached, until the query is edited.
+    at: Option<String>,
 }
 
 /// The window's height of the bar in css pixels (`Theme.bar-height`).
@@ -611,6 +614,8 @@ pub struct AppCtl {
     view: View,
     last_geom: Option<GeomData>,
     query: String,
+    /// The row the arrows reached in the sidebar's find box, until its text is edited.
+    find_at: Option<String>,
     boot_saved: SavedTabs,
     restore_started: bool,
     /// The folder menu's starter folders, once a worker has found them (empty until then).
@@ -824,6 +829,9 @@ pub struct AppCtl {
     panel_focus_seen: bool,
     /// The key being handled is one the page's key filter handed back (macOS): it never goes to the page again.
     key_from_page: bool,
+    /// The key (its code) whose press copied the terminal's selection: its repeats go nowhere until a new press, for
+    /// the copy clears the selection and the next Ctrl+C would be the interrupt.
+    copy_held: Option<String>,
     /// The tab that was in front at the last panel sync: another one letting go of a splitter drag.
     panel_front_seen: Option<String>,
     /// Where control channel events go (None: no channel, in tests and headless runs).
@@ -1172,6 +1180,10 @@ fn overflow_row(r: &OverflowRowData, rows: &[RowData]) -> OverflowRow {
     }
 }
 
+fn str_refs(ids: &[String]) -> Vec<&str> {
+    ids.iter().map(String::as_str).collect()
+}
+
 fn detected(kind: Option<AgentKind>) -> DetectedAgent {
     kind.map_or(DetectedAgent::Other, DetectedAgent::from)
 }
@@ -1340,6 +1352,7 @@ impl AppCtl {
             },
             last_geom: None,
             query: String::new(),
+            find_at: None,
             boot_saved,
             restore_started: false,
             starters: Vec::new(),
@@ -1442,6 +1455,7 @@ impl AppCtl {
             pick_attach: None,
             panel_focus_seen: false,
             key_from_page: false,
+            copy_held: None,
             panel_front_seen: None,
             ctl_events: None,
             ctl_info: None,
@@ -1762,6 +1776,8 @@ impl AppCtl {
             .find_edited(&q));
         bind!(app, rc, on_side_find_accepted, |c| c.find_accepted());
         bind!(app, rc, on_side_find_escape, |c| c.find_escape());
+        bind!(app, rc, on_side_find_step, |c, down: bool| c
+            .find_step(down));
         bind!(app, rc, on_grip_moved, |c, w: f32| c
             .grip_moved(f64::from(w)));
         bind!(app, rc, on_grip_released, |c, w: f32| c
@@ -1803,6 +1819,8 @@ impl AppCtl {
         bind!(app, rc, on_overflow_accepted, |c| c.overflow_accepted());
         bind!(app, rc, on_overflow_query_edited, |c, q: SharedString| c
             .overflow_query(&q));
+        bind!(app, rc, on_overflow_step, |c, down: bool| c
+            .overflow_step(down));
         bind!(app, rc, on_dialog_cancel, |c| c.dialog_cancel());
         bind!(app, rc, on_dialog_confirm, |c| c.dialog_confirm());
         bind!(app, rc, on_dialog_alt, |c| c.dialog_alt());
@@ -2384,6 +2402,7 @@ impl AppCtl {
         }
 
         self.view = view;
+        self.push_find_mark();
         if self.overflow.is_some() {
             self.push_overflow();
         }
@@ -3730,16 +3749,44 @@ impl AppCtl {
 
     fn find_edited(&mut self, q: &str) {
         self.query = q.to_string();
+        self.find_at = None;
         self.refresh();
     }
 
-    /// Enter in the find box fronts the first tab that matches.
+    /// The sidebar rows the query keeps, as they are drawn. Only the refreshed view knows (the git marks keep rows too).
+    fn kept_rows(&self) -> Vec<&str> {
+        let kept = self.view.rows.iter().filter(|r| r.kept);
+        kept.map(|r| r.id.as_str()).collect()
+    }
+
+    /// The row the find box marks: the one Enter opens.
+    fn side_find_mark(&self) -> Option<&str> {
+        let typed = !self.query.trim().is_empty();
+        find_mark(&self.kept_rows(), self.find_at.as_deref(), typed)
+    }
+
+    fn push_find_mark(&self) {
+        if let Some(app) = self.app() {
+            app.set_side_find_mark(self.side_find_mark().unwrap_or_default().into());
+        }
+    }
+
+    /// Up or Down in the find box: the mark goes on through the kept rows.
+    fn find_step(&mut self, down: bool) {
+        let to = find_step(&self.kept_rows(), self.side_find_mark(), down).map(str::to_string);
+        self.find_at = to;
+        self.push_find_mark();
+    }
+
+    /// Enter in the find box fronts the marked tab, else the first that matches.
     fn find_accepted(&mut self) {
-        let first = self.view.rows.iter().find(|r| r.kept).map(|r| r.id.clone());
-        if let Some(id) = first {
+        let marked = self.side_find_mark();
+        let to = marked.or_else(|| self.kept_rows().first().copied());
+        if let Some(id) = to.map(str::to_string) {
             self.model.pick(&id);
             // PT TabSidebar.tsx clears the query on Enter, like Escape does.
             self.query.clear();
+            self.find_at = None;
             if let Some(app) = self.app() {
                 app.set_sidebar_find("".into());
             }
@@ -3751,6 +3798,7 @@ impl AppCtl {
     /// Escape in the find box clears it and gives the keys back to the terminal.
     fn find_escape(&mut self) {
         self.query.clear();
+        self.find_at = None;
         if let Some(app) = self.app() {
             app.set_sidebar_find("".into());
         }
@@ -4129,6 +4177,7 @@ impl AppCtl {
         self.overflow = Some(OverflowState {
             all,
             query: String::new(),
+            at: None,
         });
         if let Some(app) = self.app() {
             app.set_overflow_right(right);
@@ -4148,10 +4197,41 @@ impl AppCtl {
                     .map(|r| overflow_row(r, &self.view.rows))
                     .collect();
                 app.set_overflow_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+                self.push_overflow_mark();
                 app.set_overflow_open(true);
             }
             None => app.set_overflow_open(false),
         }
+    }
+
+    /// The rows the +N list shows, in its order, and the one it marks: the one Enter opens.
+    fn overflow_marked(&self) -> (Vec<String>, Option<String>) {
+        let Some(o) = &self.overflow else {
+            return (Vec::new(), None);
+        };
+        let rows = overflow_rows(&self.view, o.all, &o.query);
+        let ids: Vec<String> = rows.into_iter().map(|r| r.id).collect();
+        let typed = !o.query.trim().is_empty();
+        let mark = find_mark(&str_refs(&ids), o.at.as_deref(), typed).map(str::to_string);
+        (ids, mark)
+    }
+
+    fn push_overflow_mark(&self) {
+        if let Some(app) = self.app() {
+            let (ids, mark) = self.overflow_marked();
+            let at = ids.iter().position(|id| Some(id) == mark.as_ref());
+            app.set_overflow_mark(at.map_or(-1, |i| i as i32));
+        }
+    }
+
+    /// Up or Down in the +N list's field: the mark goes on through its rows.
+    fn overflow_step(&mut self, down: bool) {
+        let (ids, mark) = self.overflow_marked();
+        let to = find_step(&str_refs(&ids), mark.as_deref(), down).map(str::to_string);
+        if let Some(o) = self.overflow.as_mut() {
+            o.at = to;
+        }
+        self.push_overflow_mark();
     }
 
     fn close_overflow_quietly(&mut self) {
@@ -4169,6 +4249,7 @@ impl AppCtl {
     fn overflow_query(&mut self, q: &str) {
         if let Some(o) = self.overflow.as_mut() {
             o.query = q.to_string();
+            o.at = None;
         }
         self.push_overflow();
     }
@@ -4181,15 +4262,10 @@ impl AppCtl {
         self.focus_terminal();
     }
 
-    /// Enter in the +N list fronts the first row.
+    /// Enter in the +N list fronts the marked row, else the first.
     fn overflow_accepted(&mut self) {
-        let first = self.overflow.as_ref().and_then(|o| {
-            overflow_rows(&self.view, o.all, &o.query)
-                .into_iter()
-                .next()
-                .map(|r| r.id)
-        });
-        match first {
+        let (ids, mark) = self.overflow_marked();
+        match mark.or_else(|| ids.into_iter().next()) {
             Some(id) => self.overflow_picked(&id),
             None => self.close_overflow(),
         }
@@ -4548,10 +4624,23 @@ impl AppCtl {
     /// A key no chord took, for the shell in front: the terminal's rules decide (copy, delete over
     /// a selection, paste, the agent's newline), else the shell gets it.
     fn term_key(&mut self, ev: &KeyEvent, ctx: &KeyContext) -> KeyOutcome {
+        if ev.pressed {
+            if !ev.repeat {
+                self.copy_held = None;
+            } else if self.copy_held.as_ref() == Some(&ev.code) {
+                return KeyOutcome::Consumed;
+            }
+        }
         let Some(front) = self.front_tab() else {
             return KeyOutcome::Consumed;
         };
         let info = front.info();
+        // Before the agent's prompt keys, which would let the prompt's selection go.
+        if self.term.history_key(&info, ev) {
+            self.push_term();
+            self.wake_term();
+            return KeyOutcome::Consumed;
+        }
         let armed = self.agent_view.armed(&front.id);
         // A plain Enter the person pressed in the terminal of the tab in front, with an agent there, sends a prompt:
         // that prompt's hook may have the panel's quiet context once (rule 1268).
@@ -4580,6 +4669,7 @@ impl AppCtl {
         }
         let has_selection = self.term.has_selection(&info);
         let agent_here = armed.is_some();
+        let program_selecting = self.program_selecting();
         let action = {
             let term = &mut self.term;
             let mut delete = || term.selection_delete(&info);
@@ -4589,9 +4679,13 @@ impl AppCtl {
                 delete_selection: &mut delete,
                 host_owns: &host,
                 agent_here,
+                program_selecting,
             };
             term_key_action_on(self.key_os, ev, &mut state)
         };
+        if action == TermKeyAction::Copy {
+            self.copy_held = Some(ev.code.clone());
+        }
         let done = self.term.on_key(&info, ev, action);
         self.push_term();
         self.wake_term();
@@ -5998,6 +6092,14 @@ impl AppCtl {
 
     // ---- keys -----------------------------------------------------------------------------------------------------
 
+    /// The program in front has a selection of its own: one it made with the mouse, which it still has.
+    fn program_selecting(&self) -> bool {
+        self.term.program_selecting()
+            && self
+                .front_handle()
+                .is_some_and(|h| h.mode().mouse != MouseTracking::None)
+    }
+
     /// The chord context (PT App.tsx onKey): command help is M7's, the agent fields are M6's.
     pub fn key_context(&self) -> KeyContext {
         let front = self.model.active_shell().map(|t| t.id.as_str());
@@ -6016,7 +6118,7 @@ impl AppCtl {
             agent_working: front.is_some_and(|f| self.hub.working(f)),
             // A selection the program made itself, or Flare's own selection in the grid: Ctrl+C
             // copies it (rule 50), the guard leaves the key alone.
-            agent_selecting: self.term.program_selecting()
+            agent_selecting: self.program_selecting()
                 || self
                     .front_tab()
                     .is_some_and(|f| self.term.has_selection(&f.info())),
@@ -7924,6 +8026,48 @@ mod tests {
     }
 
     #[test]
+    fn a_held_ctrl_w_closes_one_tab_and_a_held_ctrl_t_opens_one() {
+        let f = fx();
+        for dir in ["C:\\a", "C:\\b", "C:\\c"] {
+            f.ctl.borrow_mut().open_folder(dir);
+            f.wait_made(dir);
+        }
+        assert_eq!(f.key(ctrl("w", "KeyW")), KeyOutcome::Consumed);
+        for _ in 0..5 {
+            assert_eq!(f.key(ctrl("w", "KeyW").held()), KeyOutcome::Consumed);
+        }
+        assert_eq!(f.cwds(), ["C:\\a", "C:\\b"]);
+        // A new press closes the next one.
+        assert_eq!(f.key(ctrl("w", "KeyW")), KeyOutcome::Consumed);
+        assert_eq!(f.cwds(), ["C:\\a"]);
+        assert_eq!(f.key(ctrl("t", "KeyT")), KeyOutcome::Consumed);
+        for _ in 0..5 {
+            assert_eq!(f.key(ctrl("t", "KeyT").held()), KeyOutcome::Consumed);
+        }
+        assert_eq!(f.cwds(), ["C:\\a", "C:\\home"]);
+    }
+
+    #[test]
+    fn a_held_ctrl_tab_keeps_walking() {
+        let f = fx();
+        for dir in ["C:\\a", "C:\\b", "C:\\c"] {
+            f.ctl.borrow_mut().open_folder(dir);
+        }
+        let start = f.ctl.borrow().front_id().unwrap();
+        let mut seen = vec![start.clone()];
+        f.key(ctrl("Tab", "Tab"));
+        seen.push(f.ctl.borrow().front_id().unwrap());
+        f.key(ctrl("Tab", "Tab").held());
+        seen.push(f.ctl.borrow().front_id().unwrap());
+        assert!(
+            seen[1] != seen[0] && seen[2] != seen[0] && seen[2] != seen[1],
+            "each repeat is one more tab: {seen:?}"
+        );
+        f.key(ctrl("Tab", "Tab").held());
+        assert_eq!(f.ctl.borrow().front_id().unwrap(), start, "and around");
+    }
+
+    #[test]
     fn a_stored_ask_mode_opens_in_the_folder_at_once() {
         // There is no ask mode any more (2026-10-27): a profile that still says "ask" opens like folder mode.
         let f = fx_with_prefs(Opts::default(), |p| {
@@ -8857,6 +9001,237 @@ mod tests {
         assert_eq!(f.key(ev.clone()), KeyOutcome::Pty);
         assert!(h.send_key(&ev));
         until_written(&fake, |w| w.contains(&3));
+    }
+
+    #[test]
+    fn ctrl_shift_c_copies_and_with_nothing_selected_writes_no_interrupt() {
+        let (f, h, fake) = live(Opts::default());
+        let ev = || KeyEvent::new("C", "KeyC").ctrl().shift();
+        feed(&h, "hello world again");
+        f.drag_cols(0, 0, 5);
+        assert_eq!(f.key(ev()), KeyOutcome::Consumed);
+        f.pump_until("the copy", |f| f.clip_text().as_deref() == Some("hello"));
+        assert!(!h.with_emu_quiet(|e| e.has_selection()));
+        // Nothing is selected now: the key does nothing, and the shell never hears it.
+        assert_eq!(f.key(ev()), KeyOutcome::Consumed);
+        assert_eq!(f.clip_text().as_deref(), Some("hello"));
+        // Ctrl+Insert copies too; with nothing selected it is the shell's.
+        f.drag_cols(0, 6, 11);
+        assert_eq!(f.key(ctrl("Insert", "Insert")), KeyOutcome::Consumed);
+        f.pump_until("the second copy", |f| {
+            f.clip_text().as_deref() == Some("world")
+        });
+        assert_eq!(f.key(ctrl("Insert", "Insert")), KeyOutcome::Pty);
+        assert!(!fake.written().contains(&3));
+    }
+
+    #[test]
+    fn ctrl_shift_c_is_the_programs_while_it_has_a_selection_of_its_own() {
+        let (f, h, _) = live(Opts::default());
+        feed(&h, "\x1b[?1002h\x1b[?1006h");
+        f.drag_cols(0, 0, 5);
+        // The modifiers go down first, as on a real keyboard: they do not end the program's selection.
+        f.key(ctrl("Control", "ControlLeft"));
+        f.key(ctrl("Shift", "ShiftLeft").shift());
+        assert!(f.ctl.borrow().term.program_selecting());
+        let ev = || KeyEvent::new("C", "KeyC").ctrl().shift();
+        assert_eq!(f.key(ev()), KeyOutcome::Pty);
+        // The key ended the program's selection, so the next one is no copy: nothing, never the interrupt.
+        assert_eq!(f.key(ev()), KeyOutcome::Consumed);
+    }
+
+    const MOUSE_ON: &str = "\x1b[?1002h\x1b[?1006h";
+
+    /// Neither Ctrl+C nor Ctrl+Shift+C reaches the idle agent in front.
+    fn no_copy_key_reaches_the_agent(f: &Fx) {
+        assert_eq!(f.key(ctrl("c", "KeyC")), KeyOutcome::Consumed);
+        assert_eq!(
+            f.key(KeyEvent::new("C", "KeyC").ctrl().shift()),
+            KeyOutcome::Consumed
+        );
+    }
+
+    #[test]
+    fn a_program_selection_ends_when_another_tab_comes_to_the_front() {
+        let f = fx();
+        f.open_tabs(&["C:\\a", "C:\\b"]);
+        let h = f.ctl.borrow().front_handle().expect("a live tab in front");
+        f.pump_until("the shell", |_| h.shell_id().is_some());
+        feed(&h, MOUSE_ON);
+        f.drag_cols(0, 0, 5);
+        assert!(f.ctl.borrow().program_selecting());
+        f.key(ctrl("Control", "ControlLeft"));
+        assert_eq!(f.key(ctrl("Tab", "Tab")), KeyOutcome::Consumed);
+        assert_eq!(f.ctl.borrow().model().active().unwrap().cwd, "C:\\a");
+        // The new tab's program has the mouse too, so only the change of tab can have ended the selection.
+        let h = f.ctl.borrow().front_handle().expect("a live tab in front");
+        feed(&h, MOUSE_ON);
+        f.claude_in("C:\\a");
+        assert!(!f.ctl.borrow().program_selecting());
+        no_copy_key_reaches_the_agent(&f);
+    }
+
+    #[test]
+    fn a_program_selection_ends_when_the_program_lets_go_of_the_mouse() {
+        let (f, h, _) = live(Opts::default());
+        f.claude_in("C:\\a");
+        feed(&h, MOUSE_ON);
+        f.drag_cols(0, 0, 5);
+        assert!(f.ctl.borrow().program_selecting());
+        feed(&h, "\x1b[?1002l");
+        no_copy_key_reaches_the_agent(&f);
+    }
+
+    /// Rule 50: an idle agent with a selection of its own gets the one Ctrl+C that copies it.
+    #[test]
+    fn an_idle_agent_with_its_own_selection_gets_one_ctrl_c() {
+        let (f, h, _) = live(Opts::default());
+        f.claude_in("C:\\a");
+        feed(&h, MOUSE_ON);
+        f.drag_cols(0, 0, 5);
+        f.key(ctrl("Control", "ControlLeft"));
+        assert_eq!(f.key(ctrl("c", "KeyC")), KeyOutcome::Pty);
+        assert_eq!(f.key(ctrl("c", "KeyC")), KeyOutcome::Consumed);
+    }
+
+    #[test]
+    fn a_paste_and_a_newline_end_a_program_selection() {
+        let (f, h, _) = live(Opts::default());
+        let a = f.claude_in("C:\\a");
+        f.pump_until("claude armed", |f| {
+            f.ctl.borrow().agent_view.armed(&a) == Some(AgentKind::Claude)
+        });
+        feed(&h, MOUSE_ON);
+        for ev in [
+            ctrl("v", "KeyV"),
+            ctrl("V", "KeyV").shift(),
+            KeyEvent::new("Enter", "Enter").shift(),
+        ] {
+            f.drag_cols(0, 0, 5);
+            assert!(f.ctl.borrow().program_selecting(), "{ev:?}");
+            assert_eq!(f.key(ev.clone()), KeyOutcome::Consumed, "{ev:?}");
+            assert!(!f.ctl.borrow().program_selecting(), "{ev:?}");
+        }
+    }
+
+    #[test]
+    fn a_held_ctrl_c_copies_once_and_never_interrupts() {
+        let (f, h, fake) = live(Opts::default());
+        feed(&h, "hello world");
+        f.drag_cols(0, 0, 5);
+        let c = || ctrl("c", "KeyC");
+        assert_eq!(f.key(c()), KeyOutcome::Consumed);
+        f.pump_until("the copy", |f| f.clip_text().as_deref() == Some("hello"));
+        assert!(!h.with_emu_quiet(|e| e.has_selection()));
+        for _ in 0..5 {
+            assert_eq!(f.key(c().held()), KeyOutcome::Consumed);
+        }
+        assert!(!fake.written().contains(&3));
+        // A new press is the interrupt again, and that one repeats as it always did.
+        assert_eq!(f.key(c()), KeyOutcome::Pty);
+        assert_eq!(f.key(c().held()), KeyOutcome::Pty);
+    }
+
+    /// Lines that fill the screen and a little more than two screens of history. The screen's rows and the history's.
+    fn feed_history(h: &TermHandle) -> (usize, usize) {
+        let rows = h.size().1;
+        for n in 0..rows * 3 {
+            feed(h, &format!("hello {n}\r\n"));
+        }
+        let history = h.with_emu_quiet(|e| e.history_size());
+        assert!(
+            history > rows * 2 && history < rows * 3,
+            "{history} of {rows}"
+        );
+        (rows, history)
+    }
+
+    fn view_top(h: &TermHandle) -> usize {
+        h.with_emu_quiet(|e| e.viewport_top())
+    }
+
+    fn shift_page(up: bool) -> KeyEvent {
+        let k = if up { "PageUp" } else { "PageDown" };
+        KeyEvent::new(k, k).shift()
+    }
+
+    #[test]
+    fn shift_page_keys_scroll_one_screen_each_way_and_write_nothing() {
+        let (f, h, fake) = live(Opts::default());
+        let (rows, bottom) = feed_history(&h);
+        assert_eq!(view_top(&h), bottom);
+        assert_eq!(f.key(shift_page(true)), KeyOutcome::Consumed);
+        assert_eq!(view_top(&h), bottom - rows);
+        // A held key goes on.
+        assert_eq!(f.key(shift_page(true).held()), KeyOutcome::Consumed);
+        assert_eq!(view_top(&h), bottom - rows * 2);
+        assert_eq!(f.key(shift_page(false)), KeyOutcome::Consumed);
+        assert_eq!(view_top(&h), bottom - rows);
+        // Past either end the key is still taken and nothing moves.
+        for _ in 0..4 {
+            assert_eq!(f.key(shift_page(true)), KeyOutcome::Consumed);
+        }
+        assert_eq!(view_top(&h), 0);
+        for _ in 0..4 {
+            assert_eq!(f.key(shift_page(false)), KeyOutcome::Consumed);
+        }
+        assert_eq!(view_top(&h), bottom);
+        // The page key alone is still the shell's.
+        assert_eq!(f.key(KeyEvent::new("PageUp", "PageUp")), KeyOutcome::Pty);
+        assert_eq!(view_top(&h), bottom);
+        f.drain_writes();
+        assert!(fake.written().is_empty(), "{:?}", fake.written());
+    }
+
+    #[test]
+    fn shift_page_keys_reach_a_full_screen_program() {
+        let (f, h, _) = live(Opts::default());
+        feed_history(&h);
+        feed(&h, "\x1b[?1049h");
+        assert_eq!(f.key(shift_page(true)), KeyOutcome::Pty);
+        assert_eq!(f.key(shift_page(false)), KeyOutcome::Pty);
+        // Back on the main screen they are Flare's again.
+        feed(&h, "\x1b[?1049l");
+        assert_eq!(f.key(shift_page(true)), KeyOutcome::Consumed);
+    }
+
+    #[test]
+    fn shift_page_up_scrolls_under_a_mouse_program_on_the_main_screen() {
+        let (f, h, _) = live(Opts::default());
+        let (rows, bottom) = feed_history(&h);
+        feed(&h, "\x1b[?1002h\x1b[?1006h");
+        assert_eq!(f.key(shift_page(true)), KeyOutcome::Consumed);
+        assert_eq!(view_top(&h), bottom - rows);
+    }
+
+    #[test]
+    fn a_selection_stays_while_the_page_keys_scroll() {
+        let (f, h, _) = live(Opts::default());
+        feed_history(&h);
+        f.drag_cols(0, 0, 5);
+        assert!(h.with_emu_quiet(|e| e.has_selection()));
+        f.key(shift_page(true));
+        f.key(shift_page(true));
+        assert!(h.with_emu_quiet(|e| e.has_selection()));
+        // It is out of view and still what a copy takes.
+        assert_eq!(f.key(ctrl("c", "KeyC")), KeyOutcome::Consumed);
+        f.pump_until("the copy", |f| f.clip_text().as_deref() == Some("hello"));
+    }
+
+    #[test]
+    fn a_typed_key_after_shift_page_up_goes_back_to_the_bottom() {
+        let (f, h, _) = live(Opts::default());
+        let (rows, bottom) = feed_history(&h);
+        f.key(shift_page(true));
+        // Shift going down for the next page sends nothing, so the view stays.
+        let shift = KeyEvent::new("Shift", "ShiftLeft").shift();
+        assert_eq!(f.key(shift.clone()), KeyOutcome::Pty);
+        assert!(!h.send_key(&shift));
+        assert_eq!(view_top(&h), bottom - rows);
+        let a = KeyEvent::new("a", "KeyA").text("a");
+        assert_eq!(f.key(a.clone()), KeyOutcome::Pty);
+        assert!(h.send_key(&a));
+        assert_eq!(view_top(&h), bottom);
     }
 
     fn until_written(fake: &flare_term::fake::FakeState, ok: impl Fn(&[u8]) -> bool) {
@@ -10579,6 +10954,56 @@ two",
         );
     }
 
+    fn show_picture(f: &Fx, name: &str) {
+        let path = f.dir.path().join(name);
+        write_png(&path, 640, 480);
+        let id = f.ctl.borrow().front_id().unwrap();
+        f.ctl.borrow_mut().show_preview(
+            &id,
+            flare_surfaces::PanelKind::Image,
+            &path.to_string_lossy(),
+            None,
+        );
+        picture_is_up(f, name);
+    }
+
+    fn picture_is_up(f: &Fx, name: &str) {
+        f.pump_until("the picture", |f| {
+            f.h.comp.get_panel_kind() == 1 && f.h.comp.get_panel_title().as_str() == name
+        });
+        f.h.advance(0);
+    }
+
+    #[test]
+    fn a_new_picture_starts_at_fit_after_a_zoom() {
+        let (f, _h, _) = live(Opts::default());
+        show_picture(&f, "p.png");
+        f.h.comp.set_panel_zoom(3.0);
+        f.h.advance(0);
+        assert!(f.h.comp.get_panel_image_zoomed());
+        show_picture(&f, "q.png");
+        assert!(f.h.comp.get_panel_zoom().abs() < 0.001);
+        assert!(!f.h.comp.get_panel_image_zoomed());
+    }
+
+    #[test]
+    fn a_tab_that_comes_back_keeps_its_picture_zoom() {
+        let (f, _h, _) = live(Opts::default());
+        let a = f.ctl.borrow().front_id().unwrap();
+        show_picture(&f, "p.png");
+        f.h.comp.set_panel_zoom(3.0);
+        f.h.advance(0);
+        let _b = f.ctl.borrow_mut().open_folder(r"C:\b");
+        f.ctl.borrow_mut().refresh();
+        show_picture(&f, "q.png");
+        assert!(f.h.comp.get_panel_zoom().abs() < 0.001);
+        f.ctl.borrow_mut().model_mut().pick(&a);
+        f.ctl.borrow_mut().refresh();
+        picture_is_up(&f, "p.png");
+        let back = f.h.comp.get_panel_zoom();
+        assert!((back - 3.0).abs() < 0.001, "{back}");
+    }
+
     #[test]
     fn a_refused_show_in_side_panel_leaves_the_panel_that_is_open_as_it_was() {
         let (f, _h, _) = live(Opts::default());
@@ -11472,6 +11897,87 @@ two",
         assert_eq!(note(), None);
         say(Some(GhTrouble::NotFound));
         assert_eq!(note(), None);
+    }
+
+    /// Find a tab also matches the branch and the pull request number the git worker has read: the number only while Git
+    /// info is on with a pull request tick, the branch also when only the second line shows it.
+    #[test]
+    fn find_a_tab_matches_the_branch_and_the_pull_request_number() {
+        use crate::git_marks::{LocalGit, PrInfo, PrState};
+        use crate::git_watch::FolderGit;
+        use flare_settings::tab_line::{TabLine, set_tab_line};
+        let f = fx_with_prefs(Opts::default(), |p| {
+            set_tab_layout(p, TabLayout::Vertical);
+            flare_settings::sidebar::set_git_on(p, true);
+        });
+        let ids = f.open_tabs(&["C:\\web", "C:\\docs"]);
+        let git = |branch: &str, number: u32| FolderGit {
+            local: Some(LocalGit {
+                branch: Some(branch.into()),
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                counted: false,
+            }),
+            pr: Some(PrInfo {
+                number,
+                title: String::new(),
+                state: PrState::Open,
+                draft: false,
+                ci_failed: false,
+            }),
+            link: None,
+        };
+        let read = || {
+            f.ctl.borrow_mut().refresh();
+            f.ctl
+                .borrow_mut()
+                .on_msg(UiMsg::Git(crate::git_watch::Snapshot::from([
+                    ("C:\\web".to_string(), git("feat/login", 77)),
+                    ("C:\\docs".to_string(), git("main", 12)),
+                ])));
+        };
+        let find = |q: &str| {
+            f.h.comp.invoke_side_find_edited(q.into());
+            (f.row(0).kept, f.row(1).kept)
+        };
+        let (web, docs, both, none) = ((true, false), (false, true), (true, true), (false, false));
+
+        // Typed before the read comes: the row comes back with it.
+        assert_eq!(find("#77"), none);
+        read();
+        assert_eq!((f.row(0).kept, f.row(1).kept), web);
+        for q in ["77", "#77", "feat", "LOGIN", "web login", "77 web"] {
+            assert_eq!(find(q), web, "{q}");
+        }
+        assert_eq!(find("#12"), docs);
+        assert_eq!(find("docs login"), none, "every word in one tab");
+        assert_eq!(find("  "), both);
+        // Enter opens the match (the last tab opened is in front).
+        assert_eq!(f.ctl.borrow().front_id().as_ref(), Some(&ids[1]));
+        assert_eq!(find("#77"), web);
+        f.h.comp.invoke_side_find_accepted();
+        assert_eq!(f.ctl.borrow().front_id().as_ref(), Some(&ids[0]));
+
+        // No pull request tick: no number, still the branch.
+        for id in ["git-pr", "git-fail", "git-merged"] {
+            flare_settings::sidebar::set_git_tick(&f.prefs, id, false);
+        }
+        read();
+        assert_eq!((find("77"), find("feat")), (none, web));
+        for id in ["git-pr", "git-fail", "git-merged"] {
+            flare_settings::sidebar::set_git_tick(&f.prefs, id, true);
+        }
+        // Only the second line shows the branch: the same.
+        set_tab_line(&f.prefs, TabLine::Branch);
+        flare_settings::sidebar::set_git_on(&f.prefs, false);
+        read();
+        assert_eq!((find("77"), find("feat")), (none, web));
+        // Neither: nothing is read, so only the name and the folder match.
+        set_tab_line(&f.prefs, TabLine::Path);
+        read();
+        assert_eq!((find("77"), find("feat")), (none, none));
+        assert_eq!(find("web"), web);
     }
 
     /// Rule 1819: with Branch as the second line the git worker runs with Git info off too: the row names the branch, GitHub
@@ -12775,6 +13281,28 @@ two",
             .join(format!("../flare-term/tests/fixtures/{agent}_box"))
             .join(format!("{name}.raw"));
         std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())) // sync-ok: test code only
+    }
+
+    /// A key the agent's prompt takes is handled before the terminal's own keys: it ends a program's selection too.
+    #[test]
+    fn a_prompt_key_ends_a_program_selection() {
+        let f = fx();
+        set_agent_keys(&f.prefs, true);
+        let a = f.open_tabs(&["C:\\a"])[0].clone();
+        let h = f.ctl.borrow().deps.host.handle(&a).unwrap();
+        h.resize(120, 40);
+        f.made_with("C:\\a")[0].feed(&recorded("plain-120-typed"));
+        f.pump_until("claude armed", |f| {
+            f.ctl.borrow().agent_view.armed(&a) == Some(AgentKind::Claude)
+        });
+        f.pump_until("the recorded box", |_| {
+            h.screen_tail(40).join("\n").contains("hello world")
+        });
+        feed(&h, MOUSE_ON);
+        f.drag_cols(0, 0, 5);
+        assert!(f.ctl.borrow().program_selecting());
+        assert_eq!(f.key(ctrl("a", "KeyA")), KeyOutcome::Consumed);
+        assert!(!f.ctl.borrow().program_selecting());
     }
 
     /// The recording less its title sequences (`ESC ] 0 ; ... ESC \`): only the poll can arm the tab then.

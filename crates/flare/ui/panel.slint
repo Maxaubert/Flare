@@ -46,12 +46,18 @@ component PanelClose inherits Rectangle {
 component PanelThumb inherits ViewThumb {}
 
 // An image: fitted to the slot (never enlarged), or at one image pixel to one device pixel with
-// scrollbars of its own after a click. A picture with transparency sits on a checkerboard.
+// scrollbars of its own after a click, or at any share of its own size after Ctrl+wheel or a pinch.
+// A picture with transparency sits on a checkerboard.
 component ImageView inherits Rectangle {
     in property <image> picture;
     in property <image> checker;
     in property <bool> has-alpha;
     in-out property <bool> actual;
+    // The share of its own size the wheel or a pinch chose; 0 while neither did.
+    in-out property <float> zoom;
+    // The turn of the wheel that is on its way zooms (`KeyPath::wheel`): Slint's own event does not know about Ctrl
+    // while the terminal has the keys. The turn that zoomed puts it back.
+    in-out property <bool> wheel-zoom;
     callback pressed();
 
     // The picture's own size in device pixels, as logical lengths.
@@ -60,10 +66,16 @@ component ImageView inherits Rectangle {
     // The share of its own size the picture is drawn at when it is fitted.
     out property <float> fit: (root.nat-w <= 0px || root.nat-h <= 0px) ? 1.0 : min(1.0, min(root.width / root.nat-w, root.height / root.nat-h));
     out property <bool> can-zoom: root.fit < 0.9999;
-    out property <bool> zoomed: root.actual && root.can-zoom;
+    out property <bool> zoomed: root.zoom > 0 || (root.actual && root.can-zoom);
+    // The share it is drawn at now.
+    property <float> scale-now: root.zoom > 0 ? root.zoom : (root.zoomed ? 1.0 : root.fit);
     // What is drawn now.
-    out property <length> shown-w: root.zoomed ? root.nat-w : Px.snap(root.nat-w * root.fit);
-    out property <length> shown-h: root.zoomed ? root.nat-h : Px.snap(root.nat-h * root.fit);
+    out property <length> shown-w: root.scale-now == 1.0 ? root.nat-w : Px.snap(root.nat-w * root.scale-now);
+    out property <length> shown-h: root.scale-now == 1.0 ? root.nat-h : Px.snap(root.nat-h * root.scale-now);
+    // A zoom out of the fitted picture chose its own place, so `changed zoomed` leaves it.
+    property <bool> placed;
+    // The share a pinch began at.
+    property <float> pinch-from: 1.0;
     out property <length> image-x: img-box.absolute-position.x;
     out property <length> image-y: img-box.absolute-position.y;
 
@@ -71,52 +83,102 @@ component ImageView inherits Rectangle {
         flick.content-x = min(0px, max(root.width - flick.content-width, flick.content-x + dx));
         flick.content-y = min(0px, max(root.height - flick.content-height, flick.content-y + dy));
     }
+    // Draws the picture at a share of its own size, 5 to 800 percent. The point of it under (px, py) of the view stays
+    // there, as far as the picture's edges let it.
+    function zoom-to(share: float, px: length, py: length) {
+        if (root.nat-w > 0px && root.nat-h > 0px) {
+            let at-x = (px - flick.content-x - img-box.x) / max(root.shown-w, 1phx);
+            let at-y = (py - flick.content-y - img-box.y) / max(root.shown-h, 1phx);
+            if (!root.zoomed) {
+                root.placed = true;
+            }
+            root.zoom = clamp(share, min(0.05, root.fit), 8.0);
+            flick.content-x = min(0px, max(root.width - flick.content-width, Px.snap(px - img-box.x - at-x * root.shown-w)));
+            flick.content-y = min(0px, max(root.height - flick.content-height, Px.snap(py - img-box.y - at-y * root.shown-h)));
+        }
+    }
+    // A click, Space or Enter: from the wheel's zoom back to the fitted picture, else fitted and real size in turn.
     public function toggle() {
-        if (root.can-zoom) {
+        if (root.zoom > 0) {
+            root.actual = false;
+            root.zoom = 0;
+        } else if (root.can-zoom) {
             root.actual = !root.actual;
         }
     }
     changed zoomed => {
-        // Zooming in starts on the middle of the picture.
-        flick.content-x = root.zoomed ? min(0px, (root.width - flick.content-width) / 2) : 0px;
-        flick.content-y = root.zoomed ? min(0px, (root.height - flick.content-height) / 2) : 0px;
+        if (root.placed) {
+            root.placed = false;
+        } else {
+            // Zooming in starts on the middle of the picture.
+            flick.content-x = root.zoomed ? min(0px, (root.width - flick.content-width) / 2) : 0px;
+            flick.content-y = root.zoomed ? min(0px, (root.height - flick.content-height) / 2) : 0px;
+        }
     }
 
     clip: true;
-    flick := Flickable {
-        width: root.width;
-        height: root.height;
-        interactive: root.zoomed;
-        content-width: max(root.shown-w, root.width);
-        content-height: max(root.shown-h, root.height);
-        img-box := Rectangle {
-            x: Px.snap((flick.content-width - self.width) / 2);
-            y: Px.snap((flick.content-height - self.height) / 2);
-            width: root.shown-w;
-            height: root.shown-h;
-            if root.has-alpha: Image {
-                width: parent.width;
-                height: parent.height;
-                source: root.checker;
-                horizontal-tiling: repeat;
-                vertical-tiling: repeat;
-            }
-            Image {
-                width: parent.width;
-                height: parent.height;
-                source: root.picture;
-                image-fit: fill;
-            }
-            TouchArea {
-                mouse-cursor: root.can-zoom ? MouseCursor.pointer : MouseCursor.default;
-                pointer-event(e) => {
-                    if (e.kind == PointerEventKind.down) {
-                        root.pressed();
-                    }
+    // A pinch, on a touchscreen or a Mac's trackpad.
+    ScaleRotateGestureHandler {
+        started => { root.pinch-from = root.scale-now; }
+        updated => { root.zoom-to(root.pinch-from * self.scale, self.center.x, self.center.y); }
+        flick := Flickable {
+            width: root.width;
+            height: root.height;
+            interactive: root.zoomed;
+            content-width: max(root.shown-w, root.width);
+            content-height: max(root.shown-h, root.height);
+            img-box := Rectangle {
+                x: Px.snap((flick.content-width - self.width) / 2);
+                y: Px.snap((flick.content-height - self.height) / 2);
+                width: root.shown-w;
+                height: root.shown-h;
+                if root.has-alpha: Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.checker;
+                    horizontal-tiling: repeat;
+                    vertical-tiling: repeat;
                 }
-                clicked => { root.toggle(); }
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.picture;
+                    image-fit: fill;
+                }
+                TouchArea {
+                    mouse-cursor: root.can-zoom || root.zoom > 0 ? MouseCursor.pointer : MouseCursor.default;
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.down) {
+                            root.pressed();
+                        }
+                    }
+                    clicked => { root.toggle(); }
+                }
             }
         }
+    }
+    // Over the picture for the one turn that zooms, or the Flickable would take that turn for a while after a scroll.
+    // A turn over something above the picture leaves it here: a click then does what the picture's own click does.
+    TouchArea {
+        enabled: root.wheel-zoom;
+        mouse-cursor: root.can-zoom || root.zoom > 0 ? MouseCursor.pointer : MouseCursor.default;
+        scroll-event(e) => {
+            root.wheel-zoom = false;
+            if (e.delta-y == 0px) {
+                return reject;
+            }
+            // One notch is 60 px.
+            root.zoom-to(root.scale-now * Math.pow(1.2, e.delta-y / 60px), self.mouse-x, self.mouse-y);
+            return accept;
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.pressed();
+            } else if (e.kind != PointerEventKind.move) {
+                root.wheel-zoom = false;
+            }
+        }
+        clicked => { root.toggle(); }
     }
     PanelThumb {
         x: root.width - self.width;
@@ -752,6 +814,9 @@ export component PanelSlot inherits Rectangle {
     in property <image> checker;
     in property <bool> has-alpha;
     in-out property <bool> actual;
+    // The picture's zoom by the wheel or a pinch, and that the turn on its way zooms (see `ImageView`).
+    in-out property <float> zoom;
+    in-out property <bool> wheel-zoom;
     in property <[string]> lines;
     in property <int> max-cols;
     in property <string> foot;
@@ -1787,6 +1852,8 @@ export component PanelSlot inherits Rectangle {
                 checker: root.checker;
                 has-alpha: root.has-alpha;
                 actual <=> root.actual;
+                zoom <=> root.zoom;
+                wheel-zoom <=> root.wheel-zoom;
                 pressed => { root.pressed(); }
             }
             txt := TextView {

@@ -29,7 +29,7 @@ use flare_term::click_caret::MouseTracking;
 use flare_term::emulator::{DecorReq, TermEvent};
 use flare_term::find;
 use flare_term::handle::TermHandle;
-use flare_term::keys::{KeyEvent, KeyOs, TermKeyAction, is_key};
+use flare_term::keys::{KeyEvent, KeyOs, TermKeyAction, history_page, is_key};
 use flare_term::link_scan::{LinkMark, LinkTarget};
 use flare_term::link_target::{LinkAction, TermPathAt, click_action};
 use flare_term::mouse_report::{MouseButton, MouseEvt, MouseKind, MouseMods, encode_mouse};
@@ -1435,27 +1435,33 @@ impl TermUi {
                 self.copy_selection(tab);
                 KeyDone::Handled
             }
-            TermKeyAction::Deleted => KeyDone::Handled,
+            TermKeyAction::Deleted | TermKeyAction::Nothing => KeyDone::Handled,
             TermKeyAction::Paste => {
+                self.watch.other_key();
                 self.read_clipboard(tab.id, PasteMode::Normal);
                 KeyDone::Handled
             }
             TermKeyAction::PastePlain => {
+                self.watch.other_key();
                 self.read_clipboard(tab.id, PasteMode::Plain);
                 KeyDone::Handled
             }
             TermKeyAction::SelectAll => {
+                self.watch.other_key();
                 // macOS Cmd+A: the whole buffer, history and screen.
                 tab.handle.with_emu(|em| em.sel_all());
                 KeyDone::Handled
             }
             TermKeyAction::Newline => {
+                self.watch.other_key();
                 let agent = self.deps.agent.armed(tab.id);
                 tab.handle.send_text(newline_key(agent));
                 KeyDone::Handled
             }
             TermKeyAction::Host | TermKeyAction::Pty => {
-                if ev.pressed {
+                // Ctrl or Shift going down is the start of a key, not another key: the program's selection stands, or
+                // its copy key would never find one.
+                if ev.pressed && !crate::keymap::is_modifier_code(&ev.code) {
                     let now = self.now();
                     if is_key(ev, 'c') && ev.ctrl && !ev.shift && !ev.alt && !ev.meta {
                         self.watch.copy_key(now);
@@ -1562,6 +1568,10 @@ impl TermUi {
             self.copy(cut, COPY_MAX);
         }
         self.prompt_sel = plan.sel.map(|s| (tab.id.to_string(), s));
+        if !plan.pass {
+            // Handled here, so `on_key` never hears it: it ends the program's selection as any other key does.
+            self.watch.other_key();
+        }
         self.redraw();
         (!plan.pass).then_some(KeyDone::Handled)
     }
@@ -1599,6 +1609,19 @@ impl TermUi {
                 ("cols", serde_json::Value::from(cols)),
             ],
         );
+    }
+
+    /// Shift+PageUp and Shift+PageDown: the view one screen up or down the history, also under a program that owns the
+    /// mouse, as Shift and the wheel do (rule 1710). True when the key is taken: the selection stays, nothing is
+    /// written, and a page past either end moves nothing.
+    pub fn history_key(&mut self, tab: &TabInfo, ev: &KeyEvent) -> bool {
+        let Some(up) = history_page(ev, tab.handle.mode().alt_screen) else {
+            return false;
+        };
+        let rows = i32::try_from(tab.handle.size().1).unwrap_or(1).max(1);
+        tab.handle.scroll_view(if up { rows } else { -rows });
+        self.redraw();
+        true
     }
 
     /// Ctrl+Shift+Up and Down: the view to your previous or next message (`❯` in the first column, the box's own
@@ -1679,8 +1702,8 @@ impl TermUi {
         true
     }
 
-    /// A program in the front tab owns a selection it made itself (the agent guard leaves Ctrl+C
-    /// to it).
+    /// A program in the front tab made a selection of its own and no press, key or tab change ended it. Whether the
+    /// program still has the mouse is `AppCtl::program_selecting`'s to ask.
     pub fn program_selecting(&self) -> bool {
         self.watch.selecting()
     }
@@ -1975,8 +1998,10 @@ impl TermUi {
 
     // ---- tabs ----
 
-    /// The front tab changed: the menu and the find bar close (D17), a drag ends.
+    /// The front tab changed: the menu and the find bar close (D17), a drag ends, and the program's selection in the
+    /// old tab is no reason to let a copy key through in the new one.
     pub fn tab_changed(&mut self, _front: Option<&str>) {
+        self.watch.other_key();
         self.menu = None;
         self.last_rows.borrow_mut().clear();
         self.find_close();
@@ -2523,6 +2548,7 @@ mod tests {
             };
             let has = self.ui.has_selection(&tab);
             let agent_here = self.agent.armed("a").is_some();
+            let program_selecting = self.ui.program_selecting();
             let action = {
                 let ui = &mut self.ui;
                 let mut del = || ui.selection_delete(&tab);
@@ -2532,6 +2558,7 @@ mod tests {
                     delete_selection: &mut del,
                     host_owns: &host,
                     agent_here,
+                    program_selecting,
                 };
                 term_key_action(&ev, &mut st)
             };

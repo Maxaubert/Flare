@@ -2550,6 +2550,7 @@ impl KeyPath {
     /// On macOS `phase` filters it first (rule 1129): momentum moves nothing, and a trackpad drag
     /// moves one line per cell height, as in Terminal.app. Off macOS the phase is never read.
     /// `shift` moves the main screen's view even when a program owns the mouse (rule 1710).
+    /// Over the panel's picture Ctrl zooms the picture: Slint gets that turn, told by `wheel-zoom`.
     pub(crate) fn wheel(
         &self,
         delta: WheelDelta,
@@ -2561,11 +2562,13 @@ impl KeyPath {
         let Some(app) = self.app.upgrade() else {
             return EventResult::Propagate;
         };
+        let k = f64::from(app.get_scale()).max(0.01);
+        let (x, y) = cursor_phys;
+        // Slint does not hear Ctrl while the terminal has the keys, so its own event would not say it.
+        app.set_wheel_zoom(ctrl && picture_at(&app, ((x / k) as f32, (y / k) as f32)));
         let Some(handle) = self.front.borrow().clone() else {
             return EventResult::Propagate;
         };
-        let k = f64::from(app.get_scale()).max(0.01);
-        let (x, y) = cursor_phys;
         if !self.wheel_is_terminals_at(&app, ((x / k) as f32, (y / k) as f32)) {
             return EventResult::Propagate;
         }
@@ -2622,6 +2625,16 @@ impl KeyPath {
     }
 }
 
+/// Whether the panel shows a picture at `p_css` (css px), the space beside the picture included. What lies over it is
+/// Slint's to find.
+pub(crate) fn picture_at(app: &AppWindow, p_css: (f32, f32)) -> bool {
+    let (l, t) = (app.get_panel_body_x(), app.get_panel_body_y());
+    app.get_panel_shown()
+        && app.get_panel_kind() == 1
+        && (l..=l + app.get_panel_body_w()).contains(&p_css.0)
+        && (t..=t + app.get_panel_body_h()).contains(&p_css.1)
+}
+
 /// Makes Flare's menu the Mac menu bar (`mac_menu`), after winit's launch has set its default one.
 /// Each item runs on the next turn of the loop, never inside AppKit's menu tracking.
 #[cfg(target_os = "macos")]
@@ -2630,13 +2643,13 @@ fn install_mac_menu(app: &AppWindow, kp: Rc<KeyPath>) {
     slint::Timer::single_shot(Duration::ZERO, move || {
         let kp = kp.clone();
         let weak = weak.clone();
-        let handler: flare_win::menu_bar::MenuHandler = Rc::new(move |tag| {
+        let handler: flare_win::menu_bar::MenuHandler = Rc::new(move |tag, held| {
             let Some(cmd) = crate::mac_menu::from_tag(tag) else {
                 return;
             };
             let kp = kp.clone();
             let weak = weak.clone();
-            slint::Timer::single_shot(Duration::ZERO, move || run_menu_cmd(&kp, &weak, cmd));
+            slint::Timer::single_shot(Duration::ZERO, move || run_menu_cmd(&kp, &weak, cmd, held));
         });
         if !flare_win::menu_bar::install(&crate::mac_menu::main_menu(), handler) {
             log::warn!("the menu bar could not be installed");
@@ -2646,9 +2659,14 @@ fn install_mac_menu(app: &AppWindow, kp: Rc<KeyPath>) {
 
 /// A menu item: a key item is its key press, through the same path a typed key takes (a key a
 /// Slint field has goes on to Slint, as Cmd, which Slint calls Control on macOS); Quit is the
-/// window's close route; Command help is the title button's.
+/// window's close route; Command help is the title button's. `held`: the item's key is repeating.
 #[cfg(target_os = "macos")]
-fn run_menu_cmd(kp: &KeyPath, app: &slint::Weak<AppWindow>, cmd: crate::mac_menu::MenuCmd) {
+fn run_menu_cmd(
+    kp: &KeyPath,
+    app: &slint::Weak<AppWindow>,
+    cmd: crate::mac_menu::MenuCmd,
+    held: bool,
+) {
     use crate::mac_menu::MenuCmd;
     match cmd {
         MenuCmd::Quit => {
@@ -2663,12 +2681,14 @@ fn run_menu_cmd(kp: &KeyPath, app: &slint::Weak<AppWindow>, cmd: crate::mac_menu
             }
         }
         _ => {
-            let Some(ev) = crate::mac_menu::key_event(cmd) else {
+            let Some(mut ev) = crate::mac_menu::key_event(cmd) else {
                 return;
             };
+            ev.repeat = held;
             let down = handle_key(kp, &ev);
             let mut up = ev.clone();
             up.pressed = false;
+            up.repeat = false;
             let _ = handle_key(kp, &up);
             if matches!(down, EventResult::Propagate)
                 && let Some(a) = app.upgrade()
@@ -3355,13 +3375,14 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
                 ..
             } => {
                 reapply.borrow_mut().user_acted();
-                let ev = key_event_from_parts(
+                let mut ev = key_event_from_parts(
                     event.state == ElementState::Pressed,
                     &event.physical_key,
                     &event.logical_key,
                     event.text.as_deref(),
                     mods.get(),
                 );
+                ev.repeat = event.repeat;
                 handle_key(&kp, &ev)
             }
             // macOS: the page drawn in the panel has the keys: the input method's text being composed and chosen is
@@ -3650,6 +3671,25 @@ mod tests {
         assert!(zoom < term, "Ctrl+Shift+wheel still zooms");
     }
 
+    /// Slint does not know about Ctrl while the terminal has the keys, so every turn says whether it zooms the picture,
+    /// also with no shell in front, and before anything can end the turn.
+    #[test]
+    fn every_wheel_turn_says_first_whether_it_zooms_the_picture() {
+        let src = include_str!("window.rs").replace("\r\n", "\n");
+        let from = src.find("pub(crate) fn wheel(").expect("the shared wheel");
+        let body = &src[from..from + src[from..].find("\n    }\n").expect("end")];
+        let said = body
+            .find("app.set_wheel_zoom(ctrl && picture_at(")
+            .expect("the turn says it");
+        let front = body.find("self.front.borrow()").expect("the front shell");
+        assert!(said < front, "said before the first way out");
+        assert_eq!(
+            body[..said].matches("return ").count(),
+            1,
+            "only a window that is gone ends the turn before"
+        );
+    }
+
     #[test]
     fn a_wheel_that_moves_the_view_asks_for_a_redraw() {
         let src = include_str!("window.rs").replace("\r\n", "\n");
@@ -3722,7 +3762,12 @@ mod tests {
         let rest = &src[from..];
         let to = rest.find("WindowEvent::Ime(").expect("the Ime arm follows");
         let arm = &rest[..to];
-        for needed in ["user_acted", "key_event_from_parts", "handle_key"] {
+        for needed in [
+            "user_acted",
+            "key_event_from_parts",
+            "ev.repeat = event.repeat",
+            "handle_key",
+        ] {
             assert!(arm.contains(needed), "the arm lacks {needed}");
         }
         for banned in [".on_key(", ".on_key_up(", ".send_key(", "consumed"] {
