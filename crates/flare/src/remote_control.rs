@@ -186,6 +186,9 @@ pub enum Check {
     Half,
     Working,
     Failed,
+    /// One of several where another is ticked (the web bar's sizes and colours, rule 1389): the slot stays empty, so
+    /// the labels line up.
+    Unpicked,
 }
 
 impl Check {
@@ -197,6 +200,7 @@ impl Check {
             Check::Half => 3,
             Check::Working => 4,
             Check::Failed => 5,
+            Check::Unpicked => 6,
         }
     }
 }

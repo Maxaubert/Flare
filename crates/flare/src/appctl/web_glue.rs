@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use flare_ctl::{CtlError, code};
 use flare_surfaces::PanelKind;
+use flare_surfaces::page_look::{PageLook, PageSize};
 use flare_web::Nav;
 use serde_json::{Value, json};
 
@@ -650,7 +651,32 @@ impl AppCtl {
         }
     }
 
-    /// `{panel, url, title, loaded, status}`: what a call that waited for a page answers.
+    /// `{name, width, height, rotated, chosen_by}`: the size the tab's plain web page is laid out at, for the agent. A
+    /// page that fits the panel has no width and height of its own. None for a mini-app, a mod's page or no page: they
+    /// are never sized.
+    pub(super) fn page_size_info(&self, tab: &str) -> Option<Value> {
+        if self.panels.web_target(tab).is_none() || self.panels.is_app(tab) {
+            return None;
+        }
+        let look = self.panels.page_look(tab);
+        let by = match (look.person, look.size) {
+            (true, _) => "person",
+            (false, PageSize::Fit) => "default",
+            (false, _) => "agent",
+        };
+        let mut v = json!({
+            "name": look.size.name(),
+            "rotated": look.rotated,
+            "chosen_by": by,
+        });
+        if let Some((w, h)) = look.size.css(look.rotated) {
+            v["width"] = json!(w);
+            v["height"] = json!(h);
+        }
+        Some(v)
+    }
+
+    /// `{panel, url, title, loaded, status, page_size}`: what a call that waited for a page answers.
     fn web_answer(&self, tab: &str, s: &Settled) -> Value {
         let mut v = json!({
             "url": s.url,
@@ -662,6 +688,9 @@ impl AppCtl {
         }
         if let Some(snap) = self.panels.snap(tab) {
             v["panel"] = Self::panel_info(&snap);
+        }
+        if let Some(size) = self.page_size_info(tab) {
+            v["page_size"] = size;
         }
         v
     }
@@ -951,6 +980,10 @@ impl AppCtl {
         if self.web.popup_open(tab) {
             return Err(CtlError::new(code::UNAVAILABLE, crate::web_ctl::POPUP_OPEN));
         }
+        // A new size sends the page nowhere: it answers no dialog and waits for no load.
+        if let NavTo::Size { size, rotated } = to {
+            return self.browser_size(tab, size, rotated);
+        }
         // The agent sends the page somewhere: a dialog up on it is answered for that (rule 1781).
         self.web.leave_dialogs(tab);
         // A page whose renderer died: an address starts it again, a step through its history cannot.
@@ -1014,11 +1047,57 @@ impl AppCtl {
                 }
                 self.web.nav(tab, nav);
             }
+            // Answered above.
+            NavTo::Size { .. } => {}
         }
         if let Some((why, _)) = self.web.failure(tab) {
             return Err(CtlError::new(code::UNAVAILABLE, why));
         }
         Ok((tab.to_string(), self.web.has_tab(tab)))
+    }
+
+    /// The agent lays its tab's page out at a size (`browser.navigate` with `size`; the tab, its page and the pop-up are
+    /// checked). Once the person has picked a size it is theirs, the panel's own size too, and the agent is told so. The
+    /// page's colours stay as they are.
+    fn browser_size(
+        &mut self,
+        tab: &str,
+        size: PageSize,
+        rotated: bool,
+    ) -> Result<(String, bool), CtlError> {
+        let no = |why: String| Err(CtlError::new(code::UNAVAILABLE, why));
+        if self.panels.is_app(tab) {
+            return no(
+                "only a web page has a size; the panel in this tab shows a mini-app or a mod"
+                    .into(),
+            );
+        }
+        if let Some((why, _)) = self.web.failure(tab) {
+            return no(format!("{why}; browser.open opens the page again"));
+        }
+        if let Some(why) = self.web.dialog_refusal(tab) {
+            return no(why);
+        }
+        if self.web.agent_op(tab).is_some() {
+            return no(crate::web_ctl::AGENT_RUNS.into());
+        }
+        let old = self.panels.page_look(tab);
+        if old.person {
+            return no(format!(
+                "the person chose the page size ({}); leave it",
+                old.words()
+            ));
+        }
+        let look = PageLook {
+            size,
+            rotated,
+            ..old
+        };
+        if self.panels.set_page_look(tab, look) {
+            self.refresh();
+            self.panel_changed(tab);
+        }
+        Ok((tab.to_string(), false))
     }
 
     // ---- the e2e's reads ---------------------------------------------------------------------------
@@ -1116,6 +1195,17 @@ impl AppCtl {
                     "x": r.x, "y": r.y, "w": r.w, "h": r.h,
                 })).collect::<Vec<_>>(),
             })),
+            // The size and the colours chosen for the page, and how far it is scaled down to fit.
+            "page": tab.map(|t| {
+                let look = self.panels.page_look(t);
+                json!({
+                    "size": look.size.name(),
+                    "rotated": look.rotated,
+                    "scheme": look.scheme.name(),
+                    "person": look.person,
+                    "k": self.web.page_scale(t),
+                })
+            }),
         })
     }
 }

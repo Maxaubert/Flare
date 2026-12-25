@@ -859,10 +859,13 @@ moved the keys into the panel they go back to the terminal. Stage 2.
 
 ### panel.state
 
-Params: none. Result: `{"open": bool, "panel"?: PanelInfo, "width"?: number, "popup"?: true}` where `width` is the
+Params: none. Result: `{"open": bool, "panel"?: PanelInfo, "width"?: number, "popup"?: true, "page_size"?: PageSize}` where `width` is the
 slot's fraction of the page (the user's splitter position, else the default 0.4). Both are absent when
 `open` is false (a closed panel is not reported). `popup` is there while a pop-up the page opened is shown over a web
-page (regression rule 250): the agent's input calls wait for the person until it closes. Errors: `no_tab`. Stage 2.
+page (regression rule 250): the agent's input calls wait for the person until it closes. `page_size` is there for a plain
+web page only (never a mini-app or a mod's page): `{"name", "rotated": bool, "chosen_by": "person" | "agent" | "default",
+"width"?, "height"?}`, where `name` is one of the sizes of `browser.navigate` and the width and height are CSS pixels, left
+out for `fit`. Errors: `no_tab`. Stage 2.
 
 ### view.image
 
@@ -1008,7 +1011,7 @@ question Leave by itself. When it is the person's, calls answer `unavailable` sa
 | Method | Params | Result |
 |---|---|---|
 | `browser.open` | `url` | `{"panel": PanelInfo, "url": string, "title": string, "loaded": bool, "status"?: string}` |
-| `browser.navigate` | `url`, or `action`: `back`, `forward`, `reload` | `{"panel", "url", "title", "loaded", "status"?}` |
+| `browser.navigate` | `url`, or `action`: `back`, `forward`, `reload`; or `size`: `fit`, `phone`, `phone-large`, `tablet`, `tablet-large`, `desktop`, `desktop-large`, with `rotated` (bool, not with `fit`) | `{"panel", "url", "title", "loaded", "status"?, "page_size"?}` (`page_size` as in `panel.state`) |
 | `browser.look` | none | `{"url", "title", "viewport": {"width", "height", "device_scale", "scroll": [x, y]}, "image"?: {"mime": "image/png", "data": base64, "width", "height", "scale"}, "image_error"?: string, "elements": [Element], "truncated": bool}` |
 | `browser.click` | `ref`, or `x` and `y` (CSS pixels); `button` (`left` default, `right`, `middle`); `double` (bool) | `{"clicked": {"x", "y"}}` |
 | `browser.type` | `text` (at most 20000 characters), `ref` (optional; focuses it first) | `{"typed": number}`; with a prompt dialog up, `{"typed", "dialog": "prompt"}` (the text is kept for the Enter that answers it) |
@@ -1099,8 +1102,11 @@ answered (`loaded` true) when the page's address becomes exactly that. The wait 
 page later. A second call on the same tab while one waits replaces it: the first is answered `unavailable`
 ("another call sent the page somewhere else"). `browser.navigate` with `back` or `forward` answers
 `unavailable` ("there is no earlier page" / "no later page") when the page has no such history, and
-`unavailable` when the tab has no web panel open ("`browser.open` opens one"); exactly one of `url` and
-`action` is allowed (`bad_params` otherwise, also for an action other than the three). For a tab that is
+`unavailable` when the tab has no web panel open ("`browser.open` opens one"); exactly one of `url`,
+`action` and `size` is allowed (`bad_params` otherwise, also for an action or a size not in the list, and for `rotated`
+without a size). A `size` sends the page nowhere: it lays the open page out at that size, answers at once and is kept with
+the panel. It is `unavailable` for a mini-app or a mod's page, while a pop-up, a dialog or another agent call is on the page,
+and once the person has picked a size in the More menu ("the person chose the page size (Phone 390 x 844); leave it"). For a tab that is
 **behind**, the panel is stored and the call answers at once with `loaded` false and the stored address; the
 browser is made when the tab comes to the front, and nothing switches tabs. No WebView2 Runtime: `unavailable`
 with the download link in the message (the panel shows it too). `panel.changed` follows every address the
@@ -1685,10 +1691,10 @@ already read is still answered, and whatever is still running 5 s later is cance
 | `browser_press` | `key`, `modifiers` | `browser.press` |
 | `browser_scroll` | `dx`, `dy`, `ref` | `browser.scroll` |
 | `browser_wait` | one of `text`, `selector`, `ms`; `timeout_ms` | `browser.wait` |
-| `browser_navigate` | `url`, or `action` (`back`, `forward`, `reload`) | `browser.navigate` (opens the panel with `browser.open` when none is open and a `url` was given) |
+| `browser_navigate` | `url`, or `action` (`back`, `forward`, `reload`), or `size` with an optional `rotated` | `browser.navigate` (opens the panel with `browser.open` when none is open and a `url` was given) |
 | `browser_eval` | `expression` | `browser.eval` |
 | `browser_point` | `ref`, or `x` and `y`; `label`; or `clear` | `browser.point` (the tool text says it is for steps the person must do themselves and that it never clicks) |
-| `browser_state` | none | `panel.state` (says whether a panel is open and what kind; for a web page its title and address, cleaned, quoted and between the page-content markers like a look's) |
+| `browser_state` | none | `panel.state` (says whether a panel is open and what kind; for a web page its title and address, cleaned, quoted and between the page-content markers like a look's, and a line for its size when that is not `fit`) |
 | `set_tab_badge` | `key`, `icon` (an enum of the built-in badges), `tip` | `tabs.badge.set` |
 | `clear_tab_badge` | `key` | `tabs.badge.clear` |
 | `set_tab_progress` | `value` (0 to 1, optional), `label` | `tabs.progress.set` with `key` `progress` |

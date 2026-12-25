@@ -93,7 +93,7 @@ export struct MenuRow { label: string, hint: string, icon: string, filled-icon: 
                         // greyed (wrapping), and a flyout row's first child that is not greyed. Set by `link_menu_rows`.
                         nav-down: int, nav-up: int, nav-in: int,
                         // A tick box in the icon slot (rule 1520): 0 none, 1 empty, 2 ticked, 3 half, 4 working (a
-                        // spinner), 5 failed (an error border).
+                        // spinner), 5 failed (an error border), 6 not the picked one of several (an empty slot).
                         check: int,
                         // The hint's ink: 0 plain (dim), 1 progress (accent), 2 error.
                         hint-tone: int }

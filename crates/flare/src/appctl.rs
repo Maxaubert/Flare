@@ -5111,6 +5111,9 @@ impl AppCtl {
                         if self.web.popup_open(&tab) {
                             v["popup"] = json!(true);
                         }
+                        if let Some(size) = self.page_size_info(&tab) {
+                            v["page_size"] = size;
+                        }
                         v
                     }
                     None => json!({"open": false}),
@@ -7194,6 +7197,7 @@ mod tests {
     mod mods_tests;
     mod page_dialog_tests;
     mod page_keys_tests;
+    mod page_size_tests;
     mod popup_keys_tests;
     mod quickview_tests;
     mod splitter_tests;
@@ -10887,6 +10891,7 @@ two",
             width,
             by_agent: false,
             view: None,
+            page: Default::default(),
         };
         let file = f.dir.path().join("panels.json");
         let saved = [

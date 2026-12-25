@@ -235,7 +235,7 @@ Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
 
 | Scenarios | Why |
 |---|---|
-| webPanel, webVideo, webNoRuntime, webEngineRestart, agentBrowser, agentCoveredClick, mcpBrowser, miniApp, diagram, mcpDiagram, pluginBrand, modsSample, pluginFill, devPreview, model, webLogins, webBotChecks (opt-in) | Mac port not written (phase 8): they drive the WebView2 controller; the Mac web panel is CEF, which runs only from the `Flare.app` bundle, and its scenarios are still to write |
+| webPanel, webVideo, webNoRuntime, webEngineRestart, agentBrowser, agentCoveredClick, mcpBrowser, miniApp, diagram, mcpDiagram, pluginBrand, modsSample, pluginFill, devPreview, model, webLogins, webPageSize, webBotChecks (opt-in) | Mac port not written (phase 8): they drive the WebView2 controller; the Mac web panel is CEF, which runs only from the `Flare.app` bundle, and its scenarios are still to write |
 | updateWindow, updateGuard, updateNotes, clickInstall | Mac port not written (phase 8): they drive Velopack's Windows install and swap; the Mac update is a whole-bundle swap |
 | dictation, dictationPage, dictationParakeet, dictateAnywhere, dictateTwoCopies | Mac port not written (phase 7): they drive the speech host processes, WASAPI and the Right Alt hook; Mac dictation is still to write |
 | dpiMatrix, monitorMove | Windows only: cmd.exe tabs through WM_DPICHANGED at the eight Windows scale steps and per-monitor moves; a Mac's backing scale is 1 or 2, per screen, and the runner has one 1x display |
@@ -358,6 +358,17 @@ the scenario waits for.
 - `webLogins` (`web_logins.rs`, rule 261) serves a site of its own on `127.0.0.1` that sets a cookie for a year, a session cookie
   and `localStorage`, then closes and opens the panel, quits and starts again, and installs a staged build from a temp install (as
   `clickInstall` does). The page reads `document.cookie` itself each time; the persistent cookies and the storage must be back.
+
+- `webPageSize` (`web_size.rs`) runs at 100 and 225 percent: `browser.navigate` with a size lays the page out as a phone, a
+  phone on its side and a desktop larger than the panel. The page itself is asked each time (its size, device scale, touch
+  points, its own zoom at 1 and the same user agent as before), and the controller's rectangle must be inside the box Slint
+  drew, centred and with the page's shape within a pixel. The agent's picture must have the page's shape and its four corner
+  colours at the four corners, and must leave the page and its rectangle as they were; a click by ref and a click by place
+  each land once; a scroll moves the page; the still under a menu has the page's shape. The size must hold on a page of
+  another site and after the panel is closed and opened. Last, the keys pick "Fits the panel" in the web bar's More menu:
+  the first numbers must come back and the agent's next size is refused; the picked colours reach the page. Written
+  2026-12-25 and not run yet (that PC could not start `flare-e2e`). The person's own mouse, wheel, text selection and
+  select lists on a scaled page, a video in full screen from it and the splitter are checked by hand.
 
 What it cannot see: the pixels of the page (the snapshot probe sees what Slint drew, not the browser's child window) and real
 input. The hand list is at the end of `docs/surfaces/lessons.md`.

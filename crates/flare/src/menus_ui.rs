@@ -5,11 +5,13 @@
 #![allow(dead_code)] // the controller (Task 30) is the caller
 
 use crate::git_marks::PrLink;
+use crate::remote_control::Check;
 use flare_settings::kv::PrefStore;
 use flare_settings::new_tab::{RECENT_SHOWN_DEFAULT, hide_open_folders, recent_shown};
 use flare_settings::recent_roots::{
     pinned_roots, recent_labels, recent_roots, starter_fill, toggle_pin,
 };
+use flare_surfaces::page_look::{PageLook, PageSize, Scheme};
 use flare_tabs::places::place_rows;
 use flare_tabs::tip_place::{BoxF, TIP_SHOW_MS, TIP_WARM_MS, TipKind, TipSide, TipSpot, place_tip};
 use flare_win::openers::REVEAL_LABEL;
@@ -225,20 +227,34 @@ pub enum MenuKind {
 pub const WEB_MORE_OPEN: &str = "open-in-browser";
 pub const WEB_MORE_DRAW: &str = "draw-arrow";
 pub const WEB_MORE_STOP_DRAW: &str = "stop-drawing";
+/// Before the size's name (`PageSize::name`) and the colours' (`Scheme::name`).
+pub const WEB_MORE_SIZE_PREFIX: &str = "page-size:";
+pub const WEB_MORE_SCHEME_PREFIX: &str = "page-colours:";
+pub const WEB_MORE_ROTATE: &str = "rotate-page";
 /// The rows' words. "Open in browser" is `launcher::open_in_label`'s for a page.
 pub const WEB_MORE_OPEN_LABEL: &str = "Open in browser";
 pub const WEB_MORE_DRAW_LABEL: &str = "Draw arrow";
 pub const WEB_MORE_STOP_LABEL: &str = "Stop drawing the arrow";
+pub const WEB_MORE_SIZE_LABEL: &str = "Page size";
+pub const WEB_MORE_ROTATE_LABEL: &str = "Rotate";
+pub const WEB_MORE_SCHEME_LABEL: &str = "Colours";
 
 /// The web bar's More menu (rule 1389), in order: "Open in browser" when the page is a web address to hand on
 /// (`open_in`, rule 1388), then "Draw arrow" when the draw mode is offered (`draw`: Some, rule 256), which says "Stop
-/// drawing the arrow" while it is on. A row with nothing to do is left out; a new row is one more push here.
-pub fn web_more_rows(open_in: bool, draw: Option<bool>) -> Vec<(MenuRowData, &'static str)> {
+/// drawing the arrow" while it is on, then the page's size, "Rotate" (left out on the panel's own size) and its colours
+/// (`look`). `locked`: a pop-up is open, so the page behind it must not move (rule 251) and those three are greyed. A row
+/// with nothing to do is left out; a new row is one more push here.
+pub fn web_more_rows(
+    open_in: bool,
+    draw: Option<bool>,
+    look: PageLook,
+    locked: bool,
+) -> Vec<(MenuRowData, String)> {
     let mut rows = Vec::new();
     if open_in {
         let mut row = MenuRowData::plain(WEB_MORE_OPEN_LABEL);
         row.icon = GLYPH_OPEN;
-        rows.push((row, WEB_MORE_OPEN));
+        rows.push((row, WEB_MORE_OPEN.to_string()));
     }
     if let Some(active) = draw {
         let (label, action) = if active {
@@ -248,9 +264,73 @@ pub fn web_more_rows(open_in: bool, draw: Option<bool>) -> Vec<(MenuRowData, &'s
         };
         let mut row = MenuRowData::plain(label);
         row.icon = GLYPH_POINT_ARROW;
-        rows.push((row, action));
+        rows.push((row, action.to_string()));
     }
+    let mut size = MenuRowData::plain(WEB_MORE_SIZE_LABEL);
+    size.icon = GLYPH_PANEL;
+    size.group = !rows.is_empty();
+    let sizes = PageSize::ALL.map(|s| {
+        let action = format!("{WEB_MORE_SIZE_PREFIX}{}", s.name());
+        (s.label(), s == look.size, action)
+    });
+    push_choice(&mut rows, size, &sizes, locked);
+    if look.size != PageSize::Fit {
+        let mut row = MenuRowData::plain(WEB_MORE_ROTATE_LABEL);
+        row.check = if look.rotated {
+            Check::Ticked
+        } else {
+            Check::Empty
+        };
+        row.disabled = locked;
+        rows.push((row, WEB_MORE_ROTATE.to_string()));
+    }
+    let mut colours = MenuRowData::plain(WEB_MORE_SCHEME_LABEL);
+    colours.icon = GLYPH_BADGE_MOON;
+    let schemes = Scheme::ALL.map(|s| {
+        let action = format!("{WEB_MORE_SCHEME_PREFIX}{}", s.name());
+        (s.label(), s == look.scheme, action)
+    });
+    push_choice(&mut rows, colours, &schemes, locked);
     rows
+}
+
+/// `head` and its flyout of `choices` (the words, whether it is the one in use, the action), the one in use ticked.
+/// `locked`: `head` alone, greyed.
+fn push_choice(
+    rows: &mut Vec<(MenuRowData, String)>,
+    mut head: MenuRowData,
+    choices: &[(&str, bool, String)],
+    locked: bool,
+) {
+    let parent = i32::try_from(rows.len()).unwrap_or(i32::MAX);
+    head.flyout = !locked;
+    head.disabled = locked;
+    rows.push((head, String::new()));
+    if locked {
+        return;
+    }
+    for (label, on, action) in choices {
+        let mut row = MenuRowData::plain(label);
+        row.parent = parent;
+        row.check = if *on { Check::Ticked } else { Check::Unpicked };
+        rows.push((row, action.clone()));
+    }
+}
+
+/// The page's size and colours after a pick of `action` in the web bar's More menu. None: the action is another one, or
+/// the page has that already.
+pub fn web_more_look(old: PageLook, action: &str) -> Option<PageLook> {
+    let new = if action == WEB_MORE_ROTATE {
+        old.turned()
+    } else if let Some(name) = action.strip_prefix(WEB_MORE_SIZE_PREFIX) {
+        old.picked(PageSize::parse(name)?)
+    } else {
+        PageLook {
+            scheme: Scheme::parse(action.strip_prefix(WEB_MORE_SCHEME_PREFIX)?)?,
+            ..old
+        }
+    };
+    (new != old).then_some(new)
 }
 
 /// The machine menu's note when no machine is linked yet (rule 1236).
@@ -1377,40 +1457,166 @@ mod tests {
     }
 
     /// Rule 1389: the web bar's More menu lists only rows with something to do, "Open in browser" first, and "Draw
-    /// arrow" turns into "Stop drawing the arrow" while the mode is on; each row carries its action, not its words.
+    /// arrow" turns into "Stop drawing the arrow" while the mode is on, then the page's size and colours; each row
+    /// carries its action, not its words.
     #[test]
     fn the_web_more_menu_lists_only_what_it_can_do() {
-        let labels = |rows: &[(MenuRowData, &str)]| -> Vec<(String, String)> {
+        let fit = PageLook::default();
+        // The menu's own rows, without the flyouts'.
+        let own = |rows: &[(MenuRowData, String)]| -> Vec<(String, String)> {
             rows.iter()
-                .map(|(r, a)| (r.label.clone(), (*a).to_string()))
+                .filter(|(r, _)| r.parent < 0)
+                .map(|(r, a)| (r.label.clone(), a.clone()))
                 .collect()
         };
-        assert!(web_more_rows(false, None).is_empty());
+        let page = [("Page size", ""), ("Colours", "")];
+        let want = |first: &[(&str, &str)]| -> Vec<(String, String)> {
+            first
+                .iter()
+                .chain(&page)
+                .map(|(l, a)| ((*l).to_string(), (*a).to_string()))
+                .collect()
+        };
+        assert_eq!(own(&web_more_rows(false, None, fit, false)), want(&[]));
         assert_eq!(
-            labels(&web_more_rows(true, None)),
-            [("Open in browser".into(), WEB_MORE_OPEN.into())]
+            own(&web_more_rows(true, None, fit, false)),
+            want(&[("Open in browser", WEB_MORE_OPEN)])
         );
         assert_eq!(
-            labels(&web_more_rows(true, Some(false))),
-            [
-                ("Open in browser".to_string(), WEB_MORE_OPEN.to_string()),
-                ("Draw arrow".into(), WEB_MORE_DRAW.into())
-            ]
+            own(&web_more_rows(true, Some(false), fit, false)),
+            want(&[
+                ("Open in browser", WEB_MORE_OPEN),
+                ("Draw arrow", WEB_MORE_DRAW)
+            ])
         );
         assert_eq!(
-            labels(&web_more_rows(false, Some(true))),
-            [("Stop drawing the arrow".into(), WEB_MORE_STOP_DRAW.into())]
+            own(&web_more_rows(false, Some(true), fit, false)),
+            want(&[("Stop drawing the arrow", WEB_MORE_STOP_DRAW)])
         );
-        let rows = web_more_rows(true, Some(false));
+        let rows = web_more_rows(true, Some(false), fit, false);
         assert_eq!(rows[0].0.icon, GLYPH_OPEN);
         assert_eq!(rows[1].0.icon, GLYPH_POINT_ARROW);
-        assert!(rows.iter().all(|(r, _)| !r.disabled && !r.flyout));
+        assert!(rows.iter().all(|(r, _)| !r.disabled));
+        assert!(rows[..2].iter().all(|(r, _)| !r.flyout));
         // The row's words are the page's "Open in" words (rule 1388).
         let url = crate::launcher::OpenIn::Url("https://a.example/".into());
         assert_eq!(
             crate::launcher::open_in_label(&url, None, false, false),
             WEB_MORE_OPEN_LABEL
         );
+    }
+
+    /// The labels and actions of the flyout under `head`, and the one that is ticked.
+    fn choices(rows: &[(MenuRowData, String)], head: &str) -> (Vec<(String, String)>, String) {
+        let at = rows.iter().position(|(r, _)| r.label == head).unwrap();
+        assert!(rows[at].0.flyout, "{head}");
+        let at = i32::try_from(at).unwrap();
+        let kids: Vec<_> = rows.iter().filter(|(r, _)| r.parent == at).collect();
+        let ticked: Vec<_> = kids
+            .iter()
+            .filter(|(r, _)| r.check == Check::Ticked)
+            .collect();
+        assert_eq!(ticked.len(), 1, "{head}");
+        assert!(
+            kids.iter()
+                .all(|(r, _)| matches!(r.check, Check::Ticked | Check::Unpicked)),
+            "{head}: every label starts at the same place"
+        );
+        (
+            kids.iter()
+                .map(|(r, a)| (r.label.clone(), a.clone()))
+                .collect(),
+            ticked[0].0.label.clone(),
+        )
+    }
+
+    /// The page's sizes and colours are two flyouts under their own rows wherever those stand, the one in use is
+    /// ticked, and "Rotate" is there only for a size that can lie on its side.
+    #[test]
+    fn the_web_more_menu_ticks_the_pages_size_and_colours() {
+        for (open_in, draw) in [(false, None), (true, Some(false))] {
+            let rows = web_more_rows(open_in, draw, PageLook::default(), false);
+            let (sizes, on) = choices(&rows, "Page size");
+            assert_eq!(on, "Fits the panel");
+            assert_eq!(
+                sizes.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(),
+                PageSize::ALL.map(PageSize::label)
+            );
+            assert_eq!(sizes[1].1, "page-size:phone");
+            let (colours, on) = choices(&rows, "Colours");
+            assert_eq!(on, "As the app");
+            assert_eq!(
+                colours.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+                ["As the app", "Light", "Dark"]
+            );
+            assert!(!labels(&rows).contains(&"Rotate"));
+        }
+        let look = PageLook {
+            size: PageSize::Tablet,
+            rotated: true,
+            scheme: Scheme::Dark,
+            person: false,
+        };
+        let rows = web_more_rows(true, None, look, false);
+        assert_eq!(choices(&rows, "Page size").1, PageSize::Tablet.label());
+        assert_eq!(choices(&rows, "Colours").1, "Dark");
+        let rotate = |look| {
+            let rows = web_more_rows(true, None, look, false);
+            let (r, a) = rows.into_iter().find(|(r, _)| r.label == "Rotate").unwrap();
+            (r.check, r.parent, a)
+        };
+        assert_eq!(rotate(look), (Check::Ticked, -1, WEB_MORE_ROTATE.into()));
+        let upright = PageLook {
+            rotated: false,
+            ..look
+        };
+        assert_eq!(rotate(upright).0, Check::Empty);
+        assert!(rows.iter().all(|(r, _)| !r.label.contains('\u{2014}')));
+    }
+
+    /// Rule 251: under a pop-up the page's rows are greyed and open nothing; "Open in browser" still works.
+    #[test]
+    fn a_popup_greys_the_pages_size_and_colours() {
+        let look = PageLook {
+            size: PageSize::Phone,
+            ..PageLook::default()
+        };
+        let rows = web_more_rows(true, None, look, true);
+        assert_eq!(
+            labels(&rows),
+            ["Open in browser", "Page size", "Rotate", "Colours"]
+        );
+        assert!(!rows[0].0.disabled);
+        assert!(rows[1..].iter().all(|(r, _)| r.disabled && !r.flyout));
+    }
+
+    /// Every action a row carries is read back as that choice, and what the page has already is no pick.
+    #[test]
+    fn a_pick_in_the_web_more_menu_gives_the_pages_new_look() {
+        let old = PageLook {
+            size: PageSize::Phone,
+            ..PageLook::default()
+        };
+        for (_, action) in web_more_rows(true, Some(false), old, false) {
+            let new = web_more_look(old, &action);
+            if let Some(name) = action.strip_prefix(WEB_MORE_SIZE_PREFIX) {
+                let size = PageSize::parse(name).unwrap();
+                let want = (size != old.size).then_some((size, true));
+                assert_eq!(new.map(|l| (l.size, l.person)), want);
+            } else if let Some(name) = action.strip_prefix(WEB_MORE_SCHEME_PREFIX) {
+                let scheme = Scheme::parse(name).unwrap();
+                // New colours leave the size to the agent.
+                let want = (scheme != old.scheme).then_some((scheme, false));
+                assert_eq!(new.map(|l| (l.scheme, l.person)), want);
+            } else if action == WEB_MORE_ROTATE {
+                assert_eq!(new, Some(old.turned()));
+            } else {
+                assert_eq!(new, None, "{action}");
+            }
+        }
+        for bad in ["", "page-size:", "page-size:watch", "page-colours:Dark"] {
+            assert_eq!(web_more_look(old, bad), None, "{bad}");
+        }
     }
 
     /// Rule 1281: Remove draws the Plugins page's trash, the very path its button uses.
