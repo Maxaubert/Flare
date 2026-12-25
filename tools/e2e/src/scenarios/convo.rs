@@ -7,8 +7,8 @@
 //! `changes`, `convo.state`) and the person (a click on a file row), and reads what the window shows through the
 //! `convo.state` probe. At 100 and 225 percent.
 //!
-//! Held: nothing is read while no panel is open (no tracker); Changes shows the edited file and, after a click, its
-//! diff as removed and added rows (and builds only the rows in view); a line appended to the transcript updates it;
+//! Held: nothing is read while no panel is open (no tracker); Changes shows the edited file under the source switch (on
+//! This session) and, after a click, its diff as removed and added rows (and builds only the rows in view); a line appended to the transcript updates it;
 //! `panel.open` kind `tasks` is refused (the Tasks panel was removed 2026-10-26); a new session switches the file;
 //! closing the panel stops the tracker.
 //!
@@ -256,6 +256,11 @@ fn convo_on(
     ctx.ok(
         s["trackers"] == json!(1) && s["sub"] == json!("1 file") && s["title"] == json!("Changes"),
         format!("{at}: one tracker, the header says 1 file"),
+    );
+    // No git runs under --e2e, so only the switch and the first source are looked at.
+    ctx.ok(
+        s["source_switch"] == json!(true) && s["source"] == json!(0),
+        format!("{at}: the header has the source switch, on This session"),
     );
     ctx.shot(app, &format!("convo-changes-{dpi}"));
 

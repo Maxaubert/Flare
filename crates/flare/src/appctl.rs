@@ -249,8 +249,8 @@ mod auto_msg_glue;
 mod bar_glue;
 mod claude_glue;
 mod device_glue;
-mod files_glue;
 mod drawer_glue;
+mod files_glue;
 mod git_glue;
 mod install_glue;
 mod launcher_glue;
@@ -263,6 +263,7 @@ mod rc_glue;
 mod remote_files_glue;
 mod remote_folder_glue;
 mod remote_glue;
+mod review_glue;
 mod session_list_glue;
 mod session_search_glue;
 mod sessions_glue;
@@ -775,6 +776,8 @@ pub struct AppCtl {
     convo: ConvoCtl,
     /// The Files view of the side panel (its worker runs only while it is on show).
     files: crate::files_ctl::FilesCtl,
+    /// The Changes panel's git reads: what is on show, what runs, what waits.
+    review: review_glue::Review,
     /// The web panel's browser (made by the first web panel; nothing exists while none is open).
     web: WebCtl,
     /// The device panel (issue #248): offered only where a device source exists (the fake under `--e2e`).
@@ -868,9 +871,11 @@ pub struct AppCtl {
 /// The row the terminal's menu gains on a tab that runs Claude (Surfaces stage 6; reworded 2026-10-22 so the
 /// owner needs no explanation; the task list row was removed 2026-10-26). The row shows only on a tab that is
 /// Claude (a session or the detection), so it always names Claude. "Hide ..." is the same words while the panel
-/// is open.
+/// is open. Every other local tab gets the two about its folder (2026-12-25).
 const CONVO_SHOW_CHANGES: &str = "Show files Claude changed";
 const CONVO_HIDE_CHANGES: &str = "Hide files Claude changed";
+const FOLDER_SHOW_CHANGES: &str = "Show changes in this folder";
+const FOLDER_HIDE_CHANGES: &str = "Hide changes in this folder";
 /// The terminal menu's row that sends the grid selection to the tab's agent (#33).
 const ASK_AGENT_ROW: &str = "Ask agent about this selection";
 
@@ -1445,6 +1450,7 @@ impl AppCtl {
             quick,
             convo,
             files,
+            review: review_glue::Review::default(),
             web,
             device,
             device_gate: None,
@@ -1962,6 +1968,34 @@ impl AppCtl {
         bind!(app, rc, on_panel_files_key, |c, k: SharedString| c
             .files_key(&k));
         bind!(app, rc, on_panel_files_back_clicked, |c| c.files_back());
+        bind!(app, rc, on_panel_convo_source_picked, |c, i: i32| c
+            .review_source_picked(i));
+        bind!(app, rc, on_panel_convo_wrap_cols_changed, |c| c
+            .diff_wrap_moved());
+        bind!(
+            app,
+            rc,
+            on_panel_convo_line_down,
+            |c, line: i32, shift: bool| c.review_line_down(line, shift)
+        );
+        bind!(app, rc, on_panel_convo_line_move, |c, line: i32| c
+            .review_line_move(line));
+        bind!(
+            app,
+            rc,
+            on_panel_convo_line_step,
+            |c, by: i32, shift: bool| c.review_line_step(by, shift)
+        );
+        bind!(app, rc, on_panel_convo_note_edited, |c, t: SharedString| c
+            .review_draft_edited(t.as_str()));
+        bind!(app, rc, on_panel_convo_note_add, |c, t: SharedString| c
+            .review_note_written(t.as_str()));
+        bind!(app, rc, on_panel_convo_note_remove, |c, i: i32| {
+            if let Ok(i) = usize::try_from(i) {
+                c.review_note_remove(i);
+            }
+        });
+        bind!(app, rc, on_panel_convo_notes_send, |c| c.review_send());
         bind!(app, rc, on_panel_wrap_toggled, |c| c.panel_wrap_toggled());
         bind!(app, rc, on_panel_md_view_picked, |c, i: i32| c
             .panel_md_view_picked(i));
@@ -2352,6 +2386,7 @@ impl AppCtl {
         crate::tabs_ui::wear_motions(&mut view.rows, &self.motions);
         let working = self.hub.indicator().working_ids().clone();
         self.wear_git(&mut view.rows, &working);
+        self.review_turns(&working);
         self.wear_line(&mut view.rows);
         self.auto_tips(&mut view.rows);
         self.wear_worktrees(&mut view.rows);
@@ -4703,8 +4738,12 @@ impl AppCtl {
         let kind = front
             .as_deref()
             .and_then(|t| self.panels.open_convo_kind(t).map(|k| (t, k)));
+        self.review_shown(app, kind.as_ref().map(|(t, _)| *t));
+        self.convo
+            .set_wrap(flare_settings::term_prefs::wrap_previews(&self.prefs));
         self.convo.push(app, kind.as_ref().map(|(t, k)| (*t, k)));
         self.sync_files(app, front.as_deref());
+        self.diff_wrap_follow(app);
         self.sync_chip();
         self.sync_mods();
         self.prune_downloads();
@@ -4781,6 +4820,11 @@ impl AppCtl {
                     self.panel_changed(&tab);
                 }
             }
+            ConvoMsg::Git {
+                tab,
+                generation,
+                answer,
+            } => self.review_answer(&tab, generation, answer),
         }
     }
 
@@ -4790,6 +4834,7 @@ impl AppCtl {
         let pick = (!path.is_empty()).then(|| path.to_string());
         if self.convo.select(&id, pick) {
             self.refresh();
+            self.review_picked(&id);
         }
     }
 
@@ -4808,7 +4853,9 @@ impl AppCtl {
             .unwrap_or_default();
         let post = Arc::clone(&self.deps.post);
         let home = self.deps.home.clone();
-        let path = path.to_string();
+        let Some(path) = self.convo.open_path(&id, path) else {
+            return;
+        };
         let picked = self.convo.selected(&id);
         let spawned = std::thread::Builder::new()
             .name("flare-convo-open".into())
@@ -4831,24 +4878,25 @@ impl AppCtl {
         }
     }
 
-    /// The row the terminal's menu gains on a tab that runs Claude: one to show or hide the Changes panel. A tab
-    /// without Claude gets none, so the plain shell's menu does not change.
+    /// The row of the terminal's menu that shows or hides the Changes panel. It names Claude on a tab that runs Claude
+    /// and the folder on every other local tab, whatever runs there. A remote tab without Claude gets none: its files
+    /// are not here.
     pub(crate) fn convo_menu_rows(&self, tab: &str) -> Vec<(MenuRowData, String)> {
         let claude = self.hub.agent_here(tab)
             && (self.hub.claude_session(tab).is_some()
                 || self.hub.agent_kind(tab) == Some(flare_agent::kinds::DetectedAgent::Claude));
-        if !claude {
+        if !claude && !self.review_local(tab) {
             return Vec::new();
         }
         let open = self.panels.open_convo_kind(tab);
         let changes_open = open == Some(flare_surfaces::PanelKind::Changes);
-        // The gate above proves it is Claude (a session, or the detection), so the row always names Claude.
-        let changes = if changes_open {
-            CONVO_HIDE_CHANGES
-        } else {
-            CONVO_SHOW_CHANGES
+        let changes = match (claude, changes_open) {
+            (true, true) => CONVO_HIDE_CHANGES,
+            (true, false) => CONVO_SHOW_CHANGES,
+            (false, true) => FOLDER_HIDE_CHANGES,
+            (false, false) => FOLDER_SHOW_CHANGES,
         };
-        // Its own group, after a rule: it is about the agent, not the terminal.
+        // Its own group, after a rule: it is about what was done here, not the terminal.
         vec![agent_menu_row(changes, crate::menus_ui::GLYPH_CHANGES)]
     }
 
@@ -4861,16 +4909,26 @@ impl AppCtl {
         }
     }
 
-    /// A row of the convo part of the terminal's menu was picked. False for any other row.
+    /// A row of the convo part of the terminal's menu was picked. False for any other row. Each "Show" row shows what it
+    /// says: Claude's own edits, or what git says changed.
     pub(crate) fn convo_menu_picked(&mut self, tab: &str, label: &str) -> bool {
-        use flare_surfaces::PanelKind;
-        let (kind, show) = match label {
-            CONVO_SHOW_CHANGES => (PanelKind::Changes, true),
-            CONVO_HIDE_CHANGES => (PanelKind::Changes, false),
+        use crate::convo_ctl::Source;
+        let show = match label {
+            CONVO_SHOW_CHANGES => {
+                self.convo.set_source(tab, Source::Session);
+                true
+            }
+            FOLDER_SHOW_CHANGES => {
+                if self.review_local(tab) && self.convo.source(tab) == Source::Session {
+                    self.convo.set_source(tab, Source::Uncommitted);
+                }
+                true
+            }
+            CONVO_HIDE_CHANGES | FOLDER_HIDE_CHANGES => false,
             _ => return false,
         };
         if show {
-            self.open_convo_panel(tab, kind);
+            self.open_convo_panel(tab, flare_surfaces::PanelKind::Changes);
         } else if self.panels.close(tab) {
             self.refresh();
             self.panel_changed(tab);
@@ -7379,6 +7437,7 @@ mod tests {
     mod claude_sessions_tests;
     mod open_claude_tests;
     mod remote_control_tests;
+    mod review_tests;
     mod session_list_tests;
     mod session_search_tests;
     // Rule 1118: a timer steps the slide without an OS window and on a Mac under --e2e only.
@@ -7394,8 +7453,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     mod ctl_socket_tests;
     mod device_input_tests;
-    mod files_tests;
     mod drawer_tests;
+    mod files_tests;
     mod key_release_tests;
     mod launcher_tests;
     mod live_switch_tests;
@@ -13635,9 +13694,8 @@ two",
         f.ptr(1, 2, cell_css(2, 1, false));
         assert!(f.h.comp.get_menu_open());
         let rows = f.h.comp.get_menu_rows();
-        let last = rows.row_count() - 1;
-        assert_eq!(rows.row_data(last).unwrap().label, "Command help");
-        f.h.comp.invoke_menu_picked(last as i32);
+        let help = rows.iter().position(|r| r.label == "Command help").unwrap();
+        f.h.comp.invoke_menu_picked(help as i32);
         assert!(!f.h.comp.get_menu_open());
         assert!(help_open(&f));
     }

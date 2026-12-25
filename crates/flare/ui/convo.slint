@@ -1,19 +1,24 @@
-// The conversation panel (Surfaces stage 6): Changes (the files the agent edited, then one file's diff). It is drawn
+// The conversation panel (Surfaces stage 6): Changes (the files that changed, then one file's diff). It is drawn
 // from rows the controller made on a worker, so the window only wraps them. Only the rows in view are instantiated (a diff can hold thousands), and a closed panel holds no rows at all.
 //
 // Whole device pixels everywhere (`Px.snap`), as the rest of the chrome. Nothing here moves on its own.
 
-import { Theme, Px, SettingsFixed } from "theme.slint";
+import { Theme, Px, SettingsFixed, SettingsInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { ViewThumb } from "scrollbar.slint";
+import { TipKind } from "tip.slint";
 
 // One changed file in the list.
 export struct ConvoFileRow {
-    path: string,
+    path: string,      // the row's id, never drawn: it may hold hidden characters
     name: string,
     dir: string,
-    meta: string,      // "3 edits", "1 edit, 1 failed"
+    meta: string,      // "3 edits", "1 edit, 1 failed" (this session)
     failed: bool,
+    added: string,     // "+12", "" for none (git)
+    removed: string,   // "-3"
+    state: string,     // "staged", "new" (git)
+    label: string,     // the whole row in words, for a screen reader
 }
 
 // One row of a diff. kind: 0 header, 1 context, 2 removed, 3 added, 4 note.
@@ -21,6 +26,16 @@ export struct ConvoDiffRow {
     kind: int,
     old-no: string,
     new-no: string,
+    text: string,
+    line: int,         // its row in the diff
+    cont: bool,        // the row goes on with the line above (wrapped): no number, no sign
+    label: string,     // the whole line in words, for a screen reader; "" on a row that goes on
+}
+
+// One of the tab's notes on the changes.
+export struct ConvoNoteRow {
+    path: string,
+    place: string,     // "lines 4 to 9"
     text: string,
 }
 
@@ -34,9 +49,10 @@ export global ConvoInk {
 // The side panel's fading scroll thumb (scrollbar.slint).
 component ConvoThumb inherits ViewThumb {}
 
-// The files the agent changed, newest first.
+// The changed files.
 component FileList inherits Rectangle {
     in property <[ConvoFileRow]> files;
+    in property <int> mark: -1;           // the row the keys are on, -1 for none
     callback picked(string);
     callback pressed();
 
@@ -45,7 +61,17 @@ component FileList inherits Rectangle {
     out property <int> built: min(root.files.length, ceil(root.height / root.row-h) + 2);
     out property <int> first: max(0, floor(-flick.content-y / root.row-h + 0.01));
     out property <length> content-h: root.count * root.row-h;
+    // The first row that is whole in view.
+    out property <int> top-row: max(0, ceil(-flick.content-y / root.row-h - 0.01));
 
+    // Brings a row into view, no further than it takes.
+    public function reveal(row: int) {
+        if (row * root.row-h < -flick.content-y) {
+            flick.content-y = -row * root.row-h;
+        } else if ((row + 1) * root.row-h > root.height - flick.content-y) {
+            flick.content-y = min(0px, root.height - (row + 1) * root.row-h);
+        }
+    }
     public function scroll-by(dy: length) {
         flick.content-y = min(0px, max(root.height - flick.content-height, flick.content-y + dy));
     }
@@ -57,6 +83,9 @@ component FileList inherits Rectangle {
         flick.content-y = 0px;
     }
 
+    accessible-role: list;
+    accessible-label: "Changed files";
+    accessible-item-count: root.count;
     clip: true;
     flick := Flickable {
         width: root.width;
@@ -70,17 +99,21 @@ component FileList inherits Rectangle {
             height: root.row-h;
             width: flick.content-width;
             visible: self.n < root.count;
-            background: row-ta.has-hover ? Theme.hover : transparent;
-            accessible-role: button;
-            accessible-label: self.f.name + ", " + self.f.meta;
+            background: self.n == root.mark ? Theme.hover-hi : (row-ta.has-hover ? Theme.hover : transparent);
+            accessible-role: list-item;
+            accessible-label: self.f.label;
+            accessible-item-index: self.n;
+            accessible-item-selectable: true;
+            accessible-item-selected: self.n == root.mark;
             accessible-action-default => { root.picked(self.f.path); }
             Text {
                 x: Px.snap(14px);
                 y: Px.snap(6px);
-                width: parent.width - Px.snap(28px) - meta-text.preferred-width - Px.snap(8px);
+                width: max(0px, parent.width - Px.snap(28px) - meta-text.preferred-width - removed-text.taken - added-text.preferred-width - Px.snap(8px));
                 height: Px.snap(16px);
                 vertical-alignment: center;
                 text: parent.f.name;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 12.5px;
                 font-weight: 600;
@@ -90,10 +123,11 @@ component FileList inherits Rectangle {
             Text {
                 x: Px.snap(14px);
                 y: Px.snap(24px);
-                width: parent.width - Px.snap(28px);
+                width: max(0px, parent.width - Px.snap(28px) - (parent.f.state == "" ? 0px : state-text.preferred-width + Px.snap(8px)));
                 height: Px.snap(14px);
                 vertical-alignment: center;
                 text: parent.f.dir;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 11px;
                 color: Theme.dim;
@@ -105,9 +139,44 @@ component FileList inherits Rectangle {
                 height: Px.snap(16px);
                 vertical-alignment: center;
                 text: parent.f.meta;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 11.5px;
                 color: parent.f.failed ? ConvoInk.removed : Theme.dim;
+            }
+            removed-text := Text {
+                property <length> taken: parent.f.removed == "" ? 0px : self.preferred-width + Px.snap(6px);
+                x: parent.width - Px.snap(14px) - self.preferred-width;
+                y: Px.snap(6px);
+                height: Px.snap(16px);
+                vertical-alignment: center;
+                text: parent.f.removed;
+                accessible-role: none;
+                font-family: Theme.font-ui;
+                font-size: 11.5px;
+                color: ConvoInk.removed;
+            }
+            added-text := Text {
+                x: parent.width - Px.snap(14px) - removed-text.taken - self.preferred-width;
+                y: Px.snap(6px);
+                height: Px.snap(16px);
+                vertical-alignment: center;
+                text: parent.f.added;
+                accessible-role: none;
+                font-family: Theme.font-ui;
+                font-size: 11.5px;
+                color: ConvoInk.added;
+            }
+            state-text := Text {
+                x: parent.width - Px.snap(14px) - self.preferred-width;
+                y: Px.snap(24px);
+                height: Px.snap(14px);
+                vertical-alignment: center;
+                text: parent.f.state;
+                accessible-role: none;
+                font-family: Theme.font-ui;
+                font-size: 11px;
+                color: Theme.dim;
             }
             Rectangle {
                 y: parent.height - Px.hair();
@@ -134,22 +203,53 @@ component FileList inherits Rectangle {
     }
 }
 
-// One file's edits as diff rows: monospace, two line-number columns, added and removed rows tinted.
+// One file's changes as diff rows: monospace, two line-number columns, added and removed rows tinted.
 component DiffView inherits Rectangle {
+    in property <string> label;           // the view's name for a screen reader
     in property <[ConvoDiffRow]> rows;
     in property <int> max-cols;
+    in property <int> num-chars;          // the digits of the largest line number
+    // The columns the rows were wrapped to, 0 for one row a line. While the panel's width moves the rows keep these
+    // columns, so the view stays as wide as they need instead of cutting them.
+    in property <int> wrapped-cols;
+    // Lines can be selected (a drag then selects and the wheel scrolls), and the selected ones as `ConvoDiffRow.line`,
+    // -1 for none. The controller holds the selection and keeps it inside one hunk.
+    in property <bool> pick-on;
+    in property <int> sel-a: -1;
+    in property <int> sel-b: -1;
     callback pressed();
+    // The left button went down on a line (-1: under the last one) with Shift or without, or moved to one while held.
+    callback line-down(int, bool);
+    callback line-move(int);
 
     out property <length> row-h: Px.snap(18px);
     out property <int> count: root.rows.length;
     out property <length> content-h: root.count * root.row-h;
     out property <length> char-w: probe.preferred-width;
-    out property <length> num-w: Px.snap(4 * root.char-w + 8px);
+    out property <length> num-w: Px.snap(max(4, root.num-chars) * root.char-w + 8px);
     out property <length> text-x: Px.snap(2 * root.num-w + 22px);
+    // The columns that fit beside the numbers, for the controller to wrap to. The thumb's strip and a little air are kept
+    // clear so a full row never runs under the scrollbar.
+    out property <int> wrap-cols: root.char-w <= 0px ? 0 : max(8, floor((root.width - root.text-x - Px.snap(16px)) / root.char-w));
+    out property <length> content-w: flick.content-width;
+    out property <length> scroll-x: flick.content-x;
     // The rows instantiated: the ones in view and two spare, never the whole diff.
     out property <int> built: min(root.rows.length, ceil(root.height / root.row-h) + 2);
     property <int> first: max(0, floor(-flick.content-y / root.row-h + 0.01));
     out property <int> first-row: root.first;
+    // The row just pressed, until the view has shown it.
+    property <int> pressed-row: -1;
+    // The row under a held button, never one that is out of view.
+    function held-row(y: length) -> int {
+        return max(root.first, min(min(root.count - 1, floor((root.height - flick.content-y) / root.row-h - 0.01)), floor(y / root.row-h)));
+    }
+    // A strip opened under the view: the row just pressed is not left behind it.
+    public function reveal-pressed() {
+        if (root.pressed-row >= 0 && (root.pressed-row + 1) * root.row-h > root.height - flick.content-y) {
+            flick.content-y = min(0px, max(root.height - flick.content-height, root.height - (root.pressed-row + 1) * root.row-h));
+        }
+        root.pressed-row = -1;
+    }
 
     public function scroll-by(dx: length, dy: length) {
         flick.content-x = min(0px, max(root.width - flick.content-width, flick.content-x + dx));
@@ -158,22 +258,45 @@ component DiffView inherits Rectangle {
     public function scroll-to(top: bool) {
         flick.content-y = top ? 0px : min(0px, root.height - flick.content-height);
     }
+    // Puts `row` at the top (kept inside the content), for a new wrap that keeps the reader's line.
+    public function scroll-to-row(row: int) {
+        flick.content-y = min(0px, max(root.height - flick.content-height, -row * root.row-h));
+    }
+    // Brings the rows `first` to `last` (one line) into view, no further than it takes; the first counts most.
+    public function reveal(first: int, last: int) {
+        root.pressed-row = -1;
+        if ((last + 1) * root.row-h > root.height - flick.content-y) {
+            flick.content-y = min(0px, root.height - (last + 1) * root.row-h);
+        }
+        if (first * root.row-h < -flick.content-y) {
+            flick.content-y = -first * root.row-h;
+        }
+    }
     public function reset-scroll() {
+        root.pressed-row = -1;
         flick.content-x = 0px;
         flick.content-y = 0px;
     }
+    // The rows were made again at another width: the view stays inside them, and wrapped rows start at the left edge.
+    changed wrapped-cols => {
+        flick.content-x = min(0px, max(root.width - flick.content-width, flick.content-x));
+    }
 
+    accessible-role: list;
+    accessible-label: root.label;
     clip: true;
     probe := Text {
         visible: false;
         text: "M";
+        accessible-role: none;
         font-family: SettingsFixed.font-mono;
         font-size: 12px;
     }
     flick := Flickable {
         width: root.width;
         height: root.height;
-        content-width: max(root.width, root.text-x + (root.max-cols + 2) * root.char-w);
+        mouse-drag-pan-enabled: !root.pick-on;
+        content-width: max(root.width, root.wrapped-cols > 0 ? root.text-x + root.wrapped-cols * root.char-w + Px.snap(16px) : root.text-x + (root.max-cols + 2) * root.char-w);
         content-height: max(root.content-h, root.height);
         for k in root.built: Rectangle {
             property <int> n: root.first + k;
@@ -183,11 +306,33 @@ component DiffView inherits Rectangle {
             width: flick.content-width;
             visible: self.n < root.count;
             background: self.r.kind == 3 ? ConvoInk.added.with-alpha(0.16) : (self.r.kind == 2 ? ConvoInk.removed.with-alpha(0.16) : (self.r.kind == 0 ? Theme.hover : transparent));
+            // A selected line, on every row it has: over its tint, under its text.
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                visible: root.sel-a >= 0 && parent.r.line >= root.sel-a && parent.r.line <= root.sel-b;
+                background: SettingsInk.selection;
+            }
+            // The line for a screen reader, once: not again for the rows it goes on in, nor for the texts below.
+            if self.n < root.count && !self.r.cont: Rectangle {
+                property <bool> pickable: root.pick-on && (parent.r.kind == 1 || parent.r.kind == 2 || parent.r.kind == 3);
+                accessible-role: list-item;
+                accessible-label: parent.r.label;
+                accessible-item-index: parent.r.line;
+                accessible-item-selectable: self.pickable;
+                accessible-item-selected: root.sel-a >= 0 && parent.r.line >= root.sel-a && parent.r.line <= root.sel-b;
+                accessible-action-default => {
+                    if (self.pickable) {
+                        root.line-down(parent.r.line, false);
+                    }
+                }
+            }
             if self.r.kind == 0 || self.r.kind == 4: Text {
                 x: Px.snap(10px);
                 height: parent.height;
                 vertical-alignment: center;
                 text: parent.r.text;
+                accessible-role: none;
                 font-family: Theme.font-ui;
                 font-size: 11.5px;
                 font-weight: parent.r.kind == 0 ? 600 : 400;
@@ -201,6 +346,7 @@ component DiffView inherits Rectangle {
                 horizontal-alignment: right;
                 vertical-alignment: center;
                 text: parent.r.old-no;
+                accessible-role: none;
                 font-family: SettingsFixed.font-mono;
                 font-size: 11px;
                 color: Theme.dim2;
@@ -212,15 +358,17 @@ component DiffView inherits Rectangle {
                 horizontal-alignment: right;
                 vertical-alignment: center;
                 text: parent.r.new-no;
+                accessible-role: none;
                 font-family: SettingsFixed.font-mono;
                 font-size: 11px;
                 color: Theme.dim2;
             }
-            if self.r.kind == 2 || self.r.kind == 3: Text {
+            if (self.r.kind == 2 || self.r.kind == 3) && !self.r.cont: Text {
                 x: 2 * root.num-w + Px.snap(4px);
                 height: parent.height;
                 vertical-alignment: center;
                 text: parent.r.kind == 3 ? "+" : "-";
+                accessible-role: none;
                 font-family: SettingsFixed.font-mono;
                 font-size: 12px;
                 font-weight: 700;
@@ -231,6 +379,7 @@ component DiffView inherits Rectangle {
                 height: parent.height;
                 vertical-alignment: center;
                 text: parent.r.text;
+                accessible-role: none;
                 wrap: no-wrap;
                 font-family: SettingsFixed.font-mono;
                 font-size: 12px;
@@ -243,6 +392,20 @@ component DiffView inherits Rectangle {
             pointer-event(e) => {
                 if (e.kind == PointerEventKind.down) {
                     root.pressed();
+                    if (root.pick-on && e.button == PointerEventButton.left) {
+                        root.pressed-row = floor(self.mouse-y / root.row-h);
+                        if (root.pressed-row < root.count) {
+                            root.line-down(root.rows[root.pressed-row].line, e.modifiers.shift);
+                        } else {
+                            root.pressed-row = -1;
+                            root.line-down(-1, false);
+                        }
+                    }
+                }
+            }
+            moved => {
+                if (self.pressed && root.pick-on && root.count > 0) {
+                    root.line-move(root.rows[root.held-row(self.mouse-y)].line);
                 }
             }
         }
@@ -256,15 +419,334 @@ component DiffView inherits Rectangle {
     }
 }
 
+// A button with a word, in the note strips.
+component NoteButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    width: Px.snap(label.preferred-width + 20px);
+    height: Px.snap(24px);
+    border-radius: Theme.radius-button;
+    border-width: Px.hair();
+    border-color: Theme.divider;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        width: parent.width;
+        height: parent.height;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        text: root.text;
+        font-family: Theme.font-ui;
+        font-size: 12px;
+        color: Theme.text;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// The remove button of a note: 20 px, the glyph 10 px, as the panel's close.
+component NoteRemove inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    callback hovered(bool);
+    property <bool> over: ta.has-hover;
+    changed over => { root.hovered(root.over); }
+    width: Px.snap(20px);
+    height: Px.snap(20px);
+    border-radius: Theme.radius-button;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Path {
+        x: (parent.width - 10px) / 2 - self.stroke-width / 2;
+        y: (parent.height - 10px) / 2 - self.stroke-width / 2;
+        width: 10px + self.stroke-width;
+        height: 10px + self.stroke-width;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: Glyphs.close;
+        fill: transparent;
+        stroke: ta.has-hover ? Theme.text : Theme.icon;
+        stroke-width: 2.2 * 10px / 24;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// The strip under a diff with selected lines: what the note is on, the field and its button.
+component NoteStrip inherits Rectangle {
+    in property <string> label;           // "Note on lines 4 to 9"
+    in-out property <string> draft;
+    callback edited(string);
+    callback add(string);
+    callback send();
+    callback leave();                     // Escape: the keys go back to the diff
+    public function focus-field() { input.focus(); }
+    out property <length> strip-h: Px.snap(58px);
+    out property <bool> input-has-focus: input.has-focus;
+    out property <length> field-w: field.width;
+
+    background: Theme.side-flat;
+    Rectangle {
+        y: 0px;
+        height: Px.hair();
+        background: Theme.divider;
+    }
+    Text {
+        x: Px.snap(10px);
+        y: Px.snap(6px);
+        width: max(0px, parent.width - Px.snap(20px));
+        height: Px.snap(16px);
+        vertical-alignment: center;
+        text: root.label;
+        font-family: Theme.font-ui;
+        font-size: 11.5px;
+        color: Theme.dim;
+        overflow: elide;
+    }
+    field := Rectangle {
+        x: Px.snap(10px);
+        y: Px.snap(26px);
+        width: max(0px, add-btn.x - self.x - Px.snap(6px));
+        height: Px.snap(24px);
+        background: Theme.ground;
+        border-radius: Theme.radius-sm;
+        border-width: Px.hair();
+        border-color: input.has-focus ? Theme.dim : Theme.divider;
+        clip: true;
+        FocusScope {
+            x: Px.snap(8px);
+            width: max(0px, parent.width - Px.snap(16px));
+            height: parent.height;
+            capture-key-pressed(event) => {
+                if (event.text == Key.Return) {
+                    if (event.modifiers.control && !event.modifiers.alt) {
+                        // What is in the field goes too. A note that is refused stays there, and nothing is sent.
+                        if (input.text != "") {
+                            root.add(input.text);
+                        }
+                        if (input.text == "") {
+                            root.send();
+                        }
+                    } else {
+                        root.add(input.text);
+                    }
+                    return accept;
+                }
+                if (event.text == Key.Escape) {
+                    root.leave();
+                    return accept;
+                }
+                reject
+            }
+            input := TextInput {
+                width: parent.width;
+                height: parent.height;
+                text <=> root.draft;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                color: Theme.text;
+                vertical-alignment: center;
+                single-line: true;
+                accessible-role: text-input;
+                accessible-label: root.label;
+                edited => { root.edited(self.text); }
+            }
+        }
+        if input.text == "": Text {
+            x: Px.snap(8px);
+            width: max(0px, parent.width - Px.snap(16px));
+            height: parent.height;
+            text: "Write a note";
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            color: Theme.dim2;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    add-btn := NoteButton {
+        x: parent.width - self.width - Px.snap(10px);
+        y: Px.snap(26px);
+        text: "Add note";
+        clicked => { root.add(input.text); }
+    }
+}
+
+// The tab's notes, three in view, and the button that types them at the agent's prompt.
+component NotesStrip inherits Rectangle {
+    in property <[ConvoNoteRow]> notes;
+    callback remove(int);
+    callback send();
+    callback tip(string, length, length, length, length, TipKind);
+    property <int> count: root.notes.length;
+    property <length> row-h: Px.snap(36px);
+    property <length> rows-h: min(3, root.count) * root.row-h;
+    out property <length> strip-h: root.rows-h + Px.snap(36px);
+    // A new note comes into view.
+    property <int> seen: 0;
+    changed count => {
+        if (root.count > root.seen) {
+            flick.content-y = min(0px, root.rows-h - root.count * root.row-h);
+        }
+        root.seen = root.count;
+    }
+
+    background: Theme.side-flat;
+    flick := Flickable {
+        y: 0px;
+        width: root.width;
+        height: root.rows-h;
+        content-width: self.width;
+        content-height: root.count * root.row-h;
+        accessible-role: list;
+        accessible-label: "Notes";
+        accessible-item-count: root.count;
+        for n[i] in root.notes: Rectangle {
+            y: i * root.row-h;
+            width: flick.width;
+            height: root.row-h;
+            accessible-role: list-item;
+            accessible-label: n.text + ", " + n.path + ", " + n.place;
+            accessible-item-index: i;
+            Text {
+                x: Px.snap(10px);
+                y: Px.snap(4px);
+                width: max(0px, remove-btn.x - self.x - Px.snap(6px));
+                height: Px.snap(15px);
+                vertical-alignment: center;
+                text: n.text;
+                accessible-role: none;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                color: Theme.text;
+                overflow: elide;
+            }
+            Text {
+                x: Px.snap(10px);
+                y: Px.snap(19px);
+                width: max(0px, place-text.x - self.x - Px.snap(8px));
+                height: Px.snap(14px);
+                vertical-alignment: center;
+                text: n.path;
+                accessible-role: none;
+                font-family: Theme.font-ui;
+                font-size: 11px;
+                color: Theme.dim;
+                overflow: elide;
+            }
+            place-text := Text {
+                x: remove-btn.x - Px.snap(6px) - self.preferred-width;
+                y: Px.snap(19px);
+                height: Px.snap(14px);
+                vertical-alignment: center;
+                text: n.place;
+                accessible-role: none;
+                font-family: Theme.font-ui;
+                font-size: 11px;
+                color: Theme.dim;
+            }
+            remove-btn := NoteRemove {
+                x: parent.width - self.width - Px.snap(10px);
+                y: Px.snap((parent.height - self.height) / 2);
+                label: "Remove note";
+                clicked => {
+                    // The row goes from under the pointer, so nothing else would take its tip away.
+                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
+                    root.remove(i);
+                }
+                hovered(on) => {
+                    root.tip(on ? self.label : "", self.absolute-position.x, self.absolute-position.y, self.width, self.height, TipKind.icon);
+                }
+            }
+            Rectangle {
+                y: parent.height - Px.hair();
+                height: Px.hair();
+                background: Theme.divider;
+            }
+        }
+    }
+    ConvoThumb {
+        x: root.width - self.width;
+        y: 0px;
+        view-h: root.rows-h;
+        content-h: flick.content-height;
+        scrolled: flick.content-y;
+    }
+    Rectangle {
+        y: 0px;
+        height: Px.hair();
+        background: Theme.divider;
+    }
+    Text {
+        x: Px.snap(10px);
+        y: root.rows-h;
+        width: max(0px, send-btn.x - self.x - Px.snap(6px));
+        height: Px.snap(36px);
+        vertical-alignment: center;
+        text: root.count == 1 ? "1 note" : "" + root.count + " notes";
+        font-family: Theme.font-ui;
+        font-size: 11.5px;
+        color: Theme.dim;
+        overflow: elide;
+    }
+    send-btn := NoteButton {
+        x: parent.width - self.width - Px.snap(10px);
+        y: root.rows-h + Px.snap(6px);
+        text: "Send to agent";
+        clicked => { root.send(); }
+    }
+}
+
 // The Changes panel: the list, or (after a pick) one file's diff under a bar with a way back and the file's path.
 export component ChangesView inherits Rectangle {
     in property <[ConvoFileRow]> files;
     in property <[ConvoDiffRow]> rows;
     in property <int> max-cols;
+    in property <int> num-chars;
+    in property <int> wrapped-cols;       // the columns the diff's rows were wrapped to, 0 for none
     in property <string> selected;        // the path of the file shown, "" for the list
+    in property <string> selected-label;  // that path as it is drawn and spoken
+    in property <bool> keys-on;           // the keys of the panel come here now
+    // The row of the list the keys are on, -1 for none. The controller moves it with its file when the list changes.
+    in-out property <int> mark: -1;
+    property <int> marked: root.mark < root.files.length ? root.mark : -1;
+    in property <string> line-said;       // the line the selection ends on, in words
     callback select(string);              // a file picked ("" goes back to the list)
     callback open(string);                // the path was clicked: show the file itself
     callback pressed();
+    // Notes on lines of a diff (a local tab): the selected lines, what the note is on, the note being written, and the
+    // tab's notes.
+    in property <bool> notes-on;
+    in property <int> sel-a: -1;
+    in property <int> sel-b: -1;
+    in property <string> note-label;
+    in-out property <string> note-draft;
+    in property <[ConvoNoteRow]> notes;
+    callback line-down(int, bool);
+    callback line-move(int);
+    callback note-edited(string);
+    callback note-add(string);
+    callback note-remove(int);
+    callback notes-send();
+    callback note-leave();                // Escape in the field
+    callback tip(string, length, length, length, length, TipKind);
+    out property <bool> note-shown: root.notes-on && root.in-diff && root.sel-a >= 0;
+    out property <bool> notes-shown: root.notes-on && root.notes.length > 0;
+    out property <bool> note-has-focus: note-strip.input-has-focus;
+    out property <length> note-h: root.note-shown ? note-strip.strip-h : 0px;
+    out property <length> notes-h: root.notes-shown ? notes-strip.strip-h : 0px;
+    out property <length> note-y: note-strip.absolute-position.y;
+    out property <length> notes-y: notes-strip.absolute-position.y;
+    out property <length> note-field-w: note-strip.field-w;
+    changed note-shown => { if (root.note-shown) { diff.reveal-pressed(); } }
 
     out property <length> bar-h: root.selected == "" ? 0px : Px.snap(30px);
     out property <bool> in-diff: root.selected != "";
@@ -274,12 +756,17 @@ export component ChangesView inherits Rectangle {
     out property <int> diff-first: diff.first-row;
     out property <length> diff-num-w: diff.num-w;
     out property <length> diff-text-x: diff.text-x;
+    out property <int> diff-wrap-cols: diff.wrap-cols;
+    out property <length> diff-content-w: diff.content-w;
+    out property <length> diff-scroll-x: diff.scroll-x;
     out property <length> list-row-h: list.row-h;
     out property <length> diff-row-h: diff.row-h;
 
     public function back() { root.select(""); }
+    public function diff-scroll-to-row(row: int) { diff.scroll-to-row(row); }
     // Another tab's list, or another file's diff, opens at its top and left, never at the offset the last one had.
     public function reset-scroll() {
+        root.mark = -1;
         list.reset-scroll();
         diff.reset-scroll();
     }
@@ -290,16 +777,42 @@ export component ChangesView inherits Rectangle {
     public function scroll-to(top: bool) {
         if (root.in-diff) { diff.scroll-to(top); } else { list.scroll-to(top); }
     }
-    public function page() -> length { return root.height - root.bar-h - diff.row-h; }
+    // Moves the mark of the list by `by` rows. The first move puts it on the first row in view.
+    public function list-step(by: int) { root.list-go(root.marked < 0 ? list.top-row : root.marked + by); }
+    public function list-go(row: int) {
+        if (root.files.length > 0) {
+            root.mark = max(0, min(root.files.length - 1, row));
+            list.reveal(root.mark);
+        }
+    }
+    // A page up (-1) or down (1): the list as in the diff, and the mark with it.
+    public function list-page(dir: int) {
+        list.scroll-by(-dir * root.page());
+        root.list-step(dir * max(1, floor(root.page() / list.row-h)));
+    }
+    // Opens the marked file. False without one.
+    public function list-open() -> bool {
+        if (root.marked >= 0) {
+            root.select(root.files[root.marked].path);
+            return true;
+        }
+        return false;
+    }
+    public function focus-note() { note-strip.focus-field(); }
+    public function diff-reveal(first: int, last: int) { diff.reveal(first, last); }
+    public function page() -> length { return root.height - root.bar-h - root.note-h - root.notes-h - diff.row-h; }
 
     clip: true;
     list := FileList {
         visible: !root.in-diff;
+        y: 0px;
         width: parent.width;
-        height: parent.height;
+        height: parent.height - root.notes-h;
         files: root.files;
+        mark: root.keys-on ? root.marked : -1;
         picked(p) => { root.select(p); }
-        pressed => { root.pressed(); }
+        // The pointer takes over from the keys.
+        pressed => { root.mark = -1; root.pressed(); }
     }
     if root.in-diff: Rectangle {
         x: 0px;
@@ -353,14 +866,14 @@ export component ChangesView inherits Rectangle {
             border-radius: Theme.radius-button;
             background: path-ta.has-hover ? Theme.hover : transparent;
             accessible-role: button;
-            accessible-label: "Open " + root.selected;
+            accessible-label: "Open " + root.selected-label;
             accessible-action-default => { root.open(root.selected); }
             Text {
                 x: Px.snap(8px);
                 width: parent.width - Px.snap(16px);
                 height: parent.height;
                 vertical-alignment: center;
-                text: root.selected;
+                text: root.selected-label;
                 font-family: SettingsFixed.font-mono;
                 font-size: 11px;
                 color: path-ta.has-hover ? Theme.accent-hi : Theme.dim;
@@ -379,11 +892,52 @@ export component ChangesView inherits Rectangle {
     }
     diff := DiffView {
         visible: root.in-diff;
+        label: "Changes in " + root.selected-label;
         y: root.bar-h;
         width: parent.width;
-        height: parent.height - root.bar-h;
+        height: max(0px, parent.height - root.bar-h - root.note-h - root.notes-h);
         rows: root.rows;
         max-cols: root.max-cols;
+        num-chars: root.num-chars;
+        wrapped-cols: root.wrapped-cols;
+        pick-on: root.notes-on;
+        sel-a: root.sel-a;
+        sel-b: root.sel-b;
+        line-down(line, shift) => { root.line-down(line, shift); }
+        line-move(line) => { root.line-move(line); }
         pressed => { root.pressed(); }
+    }
+    // Always in the tree, only out of sight: a field that went with the keys in it would leave them nowhere.
+    note-strip := NoteStrip {
+        visible: root.note-shown;
+        y: parent.height - root.notes-h - self.height;
+        width: parent.width;
+        height: self.strip-h;
+        label: root.note-label;
+        draft <=> root.note-draft;
+        edited(t) => { root.note-edited(t); }
+        add(t) => { root.note-add(t); }
+        send => { root.notes-send(); }
+        leave => { root.note-leave(); }
+    }
+    notes-strip := NotesStrip {
+        visible: root.notes-shown;
+        y: parent.height - self.height;
+        width: parent.width;
+        height: self.strip-h;
+        notes: root.notes;
+        remove(i) => { root.note-remove(i); }
+        send => { root.notes-send(); }
+        tip(s, x, y, w, h, tk) => { root.tip(s, x, y, w, h, tk); }
+    }
+    // What the keys are on, said as they move: the scope that has the keys is no row of either list.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 1px;
+        height: 1px;
+        accessible-role: text;
+        accessible-live-region: polite;
+        accessible-label: !root.keys-on ? "" : (root.in-diff ? root.line-said : (root.marked >= 0 ? root.files[root.marked].label : ""));
     }
 }

@@ -373,7 +373,7 @@ fn the_web_bars_more_glyph_draws_at_full_size_at_every_scale() {
     }
 }
 
-// --- The conversation panel (convo.slint): the way back in a diff (10 px). ---
+// --- The conversation panel (convo.slint): the way back in a diff, and the remove button of a note (10 px). ---
 
 fn convo_window(s: f32) -> Harness<AppWindow> {
     let h = Harness::new(s, 1000, 640, || {
@@ -401,10 +401,33 @@ fn draw_diff_back(s: f32) -> Drawn {
     )
 }
 
+/// The remove button of a note: 20 px, 10 px in from the right, in the middle of its 36 px row.
+fn draw_note_remove(s: f32) -> Drawn {
+    let h = convo_window(s);
+    h.comp.set_panel_kind(4);
+    h.comp.set_panel_convo_sources(true);
+    h.comp
+        .set_panel_convo_notes(ModelRc::new(VecModel::from(vec![crate::ConvoNoteRow {
+            path: "a.rs".into(),
+            place: "line 4".into(),
+            text: "why?".into(),
+        }])));
+    h.advance(0);
+    let f = h.render();
+    let cx = h.comp.get_panel_body_x() + h.comp.get_panel_body_w() - 20.0;
+    let cy = h.comp.get_panel_convo_notes_y() + 18.0;
+    let r = region_around(&f, cx * s, cy * s, 8.0 * s);
+    (
+        drawn(&f, r, ICON),
+        expected_extent_px(CLOSE, 10.0, 24.0, 2.2 * 10.0 / 24.0, s),
+    )
+}
+
 #[test]
 fn the_conversation_glyphs_draw_at_full_size_at_every_scale() {
     for s in SCALES {
         assert_size("diff back", s, draw_diff_back(s));
+        assert_size("note remove", s, draw_note_remove(s));
     }
 }
 
@@ -856,7 +879,7 @@ const SIZED: [(&str, usize); 18] = [
     // `the_checked_secrets_check_and_spinner_draw_at_full_size_at_every_scale`.
     ("plugin_ask.slint", 3),
     ("plugin_look.slint", 1),
-    ("convo.slint", 1),
+    ("convo.slint", 2),
     // The loading ring of a row and the mark ring are both here.
     ("tabmark.slint", 9),
     // The fourth is the New tab arrow: `sidebar_new_tab_arrow_draws_at_full_size_at_every_scale`.

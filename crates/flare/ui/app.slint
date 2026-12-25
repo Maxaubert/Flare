@@ -40,7 +40,7 @@ import { PluginSheet } from "settings/plugin_sheet.slint";
 import { HotkeySheet } from "settings/hotkey_sheet.slint";
 import { HelpPanel, HelpBridge } from "settings/help_panel.slint";
 import { PanelSlot, DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
-import { ConvoFileRow, ConvoDiffRow } from "convo.slint";
+import { ConvoFileRow, ConvoDiffRow, ConvoNoteRow } from "convo.slint";
 import { CodeRun } from "code_ink.slint";
 import { FilesRow } from "files.slint";
 import { RemoteConvoLine, RemoteConvoView } from "remote_convo.slint";
@@ -68,7 +68,7 @@ export { RemoteFolderPreview } from "remote_folder.slint";
 export { WorktreeSheetPreview } from "worktree_sheet.slint";
 export { SessionSearchPreview } from "session_search.slint";
 export { TabRow, Place, MenuRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickLimitLine, SessionPart, SessionSearchRow, WorktreeLook } from "types.slint";
-export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
+export { ConvoFileRow, ConvoDiffRow, ConvoInk, ConvoNoteRow } from "convo.slint";
 export { CodeRun, CodeInk } from "code_ink.slint";
 export { FilesRow } from "files.slint";
 export { DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
@@ -510,12 +510,35 @@ export component AppWindow inherits Window {
     in property <[ConvoFileRow]> panel-convo-files;
     in property <[ConvoDiffRow]> panel-convo-rows;
     in property <int> panel-convo-max-cols;
+    in property <int> panel-convo-num-chars;
+    // Wrapping a diff: the columns its rows were wrapped to (0: one row a line), the columns that fit now (the controller
+    // wraps once when they hold still), and a scroll that keeps the reader's line at the top.
+    in property <int> panel-convo-wrapped-cols;
+    out property <int> panel-convo-wrap-cols: panel-slot.convo-wrap-cols;
+    callback panel-convo-wrap-cols-changed();
+    changed panel-convo-wrap-cols => { root.panel-convo-wrap-cols-changed(); }
+    out property <length> panel-convo-diff-content-w: panel-slot.convo-diff-content-w;
+    out property <length> panel-convo-diff-scroll-x: panel-slot.convo-diff-scroll-x;
+    public function panel-convo-diff-scroll-to-row(row: int) { panel-slot.convo-diff-scroll-to-row(row); }
+    public function panel-convo-diff-reveal(first: int, last: int) { panel-slot.convo-diff-reveal(first, last); }
     in property <string> panel-convo-selected;
+    in property <string> panel-convo-selected-label;
+    // Its source switch (`appctl/review_glue.rs`): offered at all, the one on show, and a pick.
+    in property <bool> panel-convo-sources;
+    in property <int> panel-convo-source;
+    callback panel-convo-source-picked(int);
+    out property <bool> panel-convo-sources-visible: panel-slot.convo-sources-visible;
+    out property <length> panel-convo-source-x: panel-slot.convo-source-x;
+    out property <length> panel-convo-source-y: panel-slot.convo-source-y;
+    out property <length> panel-convo-source-w: panel-slot.convo-source-w;
+    out property <bool> panel-sub-visible: panel-slot.sub-visible;
+    out property <bool> panel-title-visible: panel-slot.title-visible;
     out property <int> panel-convo-list-built: panel-slot.convo-list-built;
     out property <int> panel-convo-list-first: panel-slot.convo-list-first;
     out property <int> panel-convo-diff-built: panel-slot.convo-diff-built;
     out property <int> panel-convo-diff-first: panel-slot.convo-diff-first;
     out property <length> panel-convo-diff-row-h: panel-slot.convo-diff-row-h;
+    out property <length> panel-convo-diff-num-w: panel-slot.convo-diff-num-w;
     out property <length> panel-convo-list-row-h: panel-slot.convo-list-row-h;
     callback panel-convo-select(string);
     callback panel-convo-open(string);
@@ -564,6 +587,30 @@ export component AppWindow inherits Window {
     // The header's title, in the window.
     out property <length> panel-title-x: panel-slot.title-x;
     out property <length> panel-title-w: panel-slot.title-w;
+    // Notes on lines of a diff (`appctl/review_glue.rs`): the selected lines (`ConvoDiffRow.line`, -1 for none), what the
+    // note is on, the note being written, the tab's notes, and what the person does with them.
+    in property <int> panel-convo-sel-a: -1;
+    in property <int> panel-convo-sel-b: -1;
+    in property <string> panel-convo-note-label;
+    in-out property <string> panel-convo-note-draft;
+    in property <[ConvoNoteRow]> panel-convo-notes;
+    callback panel-convo-line-down(int, bool);
+    callback panel-convo-line-move(int);
+    // The keys of the panel: a step of the selected line, that line in words, and the marked row of the list (-1: none).
+    callback panel-convo-line-step(int, bool);
+    in property <string> panel-convo-line-said;
+    in-out property <int> panel-convo-mark: -1;
+    callback panel-convo-note-edited(string);
+    callback panel-convo-note-add(string);
+    callback panel-convo-note-remove(int);
+    callback panel-convo-notes-send();
+    out property <bool> panel-convo-note-shown: panel-slot.convo-note-shown;
+    out property <bool> panel-convo-notes-shown: panel-slot.convo-notes-shown;
+    out property <length> panel-convo-note-y: panel-slot.convo-note-y;
+    out property <length> panel-convo-note-h: panel-slot.convo-note-h;
+    out property <length> panel-convo-note-field-w: panel-slot.convo-note-field-w;
+    out property <length> panel-convo-notes-y: panel-slot.convo-notes-y;
+    out property <length> panel-convo-notes-h: panel-slot.convo-notes-h;
     // The panel launcher (2026-11-24, rules 1384 to 1386): the ghost button over the front tab's terminal while its
     // panel is closed, and its menu. The controller (`appctl/launcher_glue.rs`) sets all of it.
     in property <bool> launcher-shown;
@@ -675,6 +722,7 @@ export component AppWindow inherits Window {
     public function panel-text-reveal(row: int, col: int) { panel-slot.text-reveal(row, col); }
     in property <bool> panel-wrap-on: true;
     in property <int> panel-number-count;
+    out property <bool> panel-wrap-button-visible: panel-slot.wrap-button-visible;
     out property <length> panel-wrap-button-x: panel-slot.wrap-button-x;
     out property <length> panel-wrap-button-y: panel-slot.wrap-button-y;
     out property <length> panel-wrap-button-w: panel-slot.wrap-button-w;
@@ -1333,7 +1381,7 @@ export component AppWindow inherits Window {
     in property <string> find-readout;
     in property <bool> find-can-step;
     // A Slint text field has the keys: the find box or the Command help panel.
-    out property <bool> find-input-focused: find.input-has-focus || help-panel.focused || panel-slot.web-input-focused || panel-slot.web-find-focused || panel-slot.files-filter-focused;
+    out property <bool> find-input-focused: find.input-has-focus || help-panel.focused || panel-slot.web-input-focused || panel-slot.web-find-focused || panel-slot.files-filter-focused || panel-slot.note-focused;
     out property <length> help-sheet-w: help-panel.sheet-w;
     in-out property <length> help-viewport-y <=> help-panel.viewport-y;
     out property <length> title-buttons-w: top-buttons.width;
@@ -2101,7 +2149,13 @@ export component AppWindow inherits Window {
                         convo-files: root.panel-convo-files;
                         convo-rows: root.panel-convo-rows;
                         convo-max-cols: root.panel-convo-max-cols;
+                        convo-num-chars: root.panel-convo-num-chars;
+                        convo-wrapped-cols: root.panel-convo-wrapped-cols;
                         convo-selected: root.panel-convo-selected;
+                        convo-selected-label: root.panel-convo-selected-label;
+                        convo-sources: root.panel-convo-sources;
+                        convo-source: root.panel-convo-source;
+                        convo-source-picked(i) => { root.panel-convo-source-picked(i); }
                         convo-select(p) => { root.panel-convo-select(p); }
                         convo-open(p) => { root.panel-convo-open(p); }
                         files-rows: root.panel-files-rows;
@@ -2120,6 +2174,21 @@ export component AppWindow inherits Window {
                         files-filter-taken => { root.panel-pressed(); }
                         files-back: root.panel-files-back;
                         files-back-clicked => { root.panel-files-back-clicked(); }
+                        convo-sel-a: root.panel-convo-sel-a;
+                        convo-sel-b: root.panel-convo-sel-b;
+                        convo-note-label: root.panel-convo-note-label;
+                        convo-note-draft <=> root.panel-convo-note-draft;
+                        convo-notes: root.panel-convo-notes;
+                        convo-line-down(line, shift) => { root.panel-convo-line-down(line, shift); }
+                        convo-line-move(line) => { root.panel-convo-line-move(line); }
+                        convo-line-step(by, shift) => { root.panel-convo-line-step(by, shift); }
+                        convo-line-said: root.panel-convo-line-said;
+                        convo-mark <=> root.panel-convo-mark;
+                        convo-note-edited(t) => { root.panel-convo-note-edited(t); }
+                        convo-note-add(t) => { root.panel-convo-note-add(t); }
+                        convo-note-remove(i) => { root.panel-convo-note-remove(i); }
+                        convo-notes-send => { root.panel-convo-notes-send(); }
+                        convo-tip(s, x, y, w, h, tk) => { root.tip-request(s, x, y, w, h, tk); }
                         device-frame: root.panel-device-frame;
                         device-has-frame: root.panel-device-has-frame;
                         device-pt-w: root.panel-device-pt-w;

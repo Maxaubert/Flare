@@ -53,6 +53,7 @@ mod files_ctl;
 mod font_ctl;
 mod frame_ctl;
 mod git_marks;
+mod git_review;
 mod git_watch;
 #[cfg(windows)]
 mod gpu_recovery;
@@ -117,6 +118,7 @@ mod remote_status;
 mod remote_timing;
 mod remote_tunnel;
 mod remote_wheel;
+mod review_notes;
 mod scrollbar;
 mod serve_remote;
 mod session_list;
