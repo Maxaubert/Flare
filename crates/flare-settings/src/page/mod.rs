@@ -669,6 +669,7 @@ mod cross_page_tests {
                     .iter()
                     .copied()
                     .filter(|rid| !DICTATION_OPTIONS.iter().any(|d| d.id == *rid))
+                    .filter(|rid| agents::row_drawn_on_this_os(rid))
                     .filter(|rid| row(rid).is_some_and(|d| d.section == section.id))
                     .collect();
                 assert_eq!(drawn, expected, "section {} on page {id}", section.id);
