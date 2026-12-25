@@ -34,7 +34,7 @@ Newest last.
   `z:`. The panel is in the page, before the help panel and the find bar, so it needs neither.
 - **A bare folder name is not a path link** (`sub` has no separator and no dot); `sub/` is. A test that printed
   `sub` and waited for a folder open waited forever. Print the trailing slash.
-- **`cargo test` and `cargo nextest` disagree on three tests** (`a_right_click_on_the_strip_calls_no_system_menu`
+- **`cargo test` and `cargo nextest` disagree on three tests** (`a_right_click_on_the_title_row_calls_no_system_menu`
   and two in `diag_ctl`): they share process-wide state and fail when run in one process. Nextest runs a process
   per test and is the gate; do not read a `cargo test` failure of those three as a regression.
 - **Build tooling**: a PowerShell script that forwards `-p` as a parameter fails ("parameter name 'p' is

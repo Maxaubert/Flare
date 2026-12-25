@@ -448,9 +448,9 @@ fn the_title_buttons_are_unchanged() {
     assert_eq!(n.get(), [1, 1, 1]);
     h.move_to(978.0, 18.0);
     let f = h.render();
-    // Tailwind red-500 at 80% over the ground.
+    // Tailwind red-500 (251, 44, 54) at 80% over the bar beside the sidebar (13, 13, 13).
     let p = f.px(966, 8);
-    assert!(Frame::near(p, [205, 40, 48, 255], 3), "close hover {p:?}");
+    assert!(Frame::near(p, [203, 38, 46, 255], 3), "close hover {p:?}");
 }
 
 #[test]

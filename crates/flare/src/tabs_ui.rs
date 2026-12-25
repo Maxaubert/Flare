@@ -937,10 +937,6 @@ mod tests {
         }
     }
 
-    fn set_of(ids: &[&str]) -> HashSet<String> {
-        ids.iter().map(|s| s.to_string()).collect()
-    }
-
     fn view_in(m: &TabModel, strip_phys: i32, w: &World, sw: Switches) -> View {
         let marks = marks();
         let agent = w.rows(sw, &marks);
