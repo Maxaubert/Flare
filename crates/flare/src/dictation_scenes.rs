@@ -1,5 +1,5 @@
 //! The dictation scenes that are not the main window (M8 Task 35): the widget card, which is a window of its own, and
-//! the tab mark on the real strip and sidebar geometry. `--scene <name>` draws them like every other scene (the
+//! the tab mark on the real sidebar geometry. `--scene <name>` draws them like every other scene (the
 //! DPI matrix, `tools/dpi-matrix`, reads the names from `--scene list`), through the same scene platform and clock, so
 //! the matrix makes one image per scene, scaling and renderer. They are windows of their own size, not 1000 x 640:
 //! `tools/dpi-matrix/check.py` keeps the same sizes in `SCENE_SIZE`, and a test here holds the two together.
@@ -20,8 +20,7 @@ use crate::headless::{advance_scene_clock, offer_scene_window, straight_rgba};
 use crate::{DictationTabMarkScene, DictationWidget, WidgetItem};
 
 /// The scenes this file draws, in `SCENES` order.
-pub const COMPONENT_SCENES: [&str; 7] = [
-    "dictation-mark-strip",
+pub const COMPONENT_SCENES: [&str; 6] = [
     "dictation-mark-sidebar",
     "dictation-widget-listening",
     "dictation-widget-starting",
@@ -30,8 +29,7 @@ pub const COMPONENT_SCENES: [&str; 7] = [
     "dictation-widget-warning",
 ];
 
-/// The strip and the sidebar column of the mark scenes, in css px (the scene component's own size).
-pub const STRIP_CSS: (u32, u32) = (400, 36);
+/// The sidebar column of the mark scene, in css px (the scene component's own size).
 pub const SIDEBAR_CSS: (u32, u32) = (260, 148);
 
 /// The words the widget scenes dictate.
@@ -101,7 +99,6 @@ fn widget_state(name: &str) -> Option<OverlayState> {
 /// measured by the card, so its scene has a fixed size that holds it).
 pub fn css_size(name: &str) -> Option<(u32, u32)> {
     match name {
-        "dictation-mark-strip" => Some(STRIP_CSS),
         "dictation-mark-sidebar" => Some(SIDEBAR_CSS),
         "dictation-widget-warning" => Some(WARNING_CSS),
         _ => widget_state(name).map(|s| {
@@ -164,7 +161,6 @@ pub fn render_with(
     } else {
         let comp = DictationTabMarkScene::new()
             .map_err(|e| format!("cannot create the mark scene: {e}"))?;
-        comp.set_sidebar(name == "dictation-mark-sidebar");
         comp.set_active(mark);
         place(&win);
         comp.show()
@@ -266,9 +262,9 @@ mod tests {
     }
 
     #[test]
-    fn the_scene_list_holds_the_fifteen_dictation_scenes_once_each() {
+    fn the_scene_list_holds_the_fourteen_dictation_scenes_once_each() {
         let names = dictation_scenes();
-        assert_eq!(names.len(), 15, "{names:?}");
+        assert_eq!(names.len(), 14, "{names:?}");
         let mut sorted = names.clone();
         sorted.sort_unstable();
         sorted.dedup();
@@ -324,41 +320,38 @@ mod tests {
         }
     }
 
-    /// The mark: with it and without it the strip and the sidebar differ only in the target's end box, which is
-    /// 18 css px square, and the difference is accent ink.
+    /// The mark: with it and without it the sidebar differs only in the target's end box, which is 18 css px square,
+    /// and the difference is accent ink.
     #[test]
-    fn the_mark_is_a_microphone_in_the_target_end_box_on_the_strip_and_the_sidebar() {
-        // (scene, the end box's left and top in css px, the size of the box)
-        for (name, (bx, by)) in [
-            ("dictation-mark-strip", (222.0, 9.0)),
-            ("dictation-mark-sidebar", (226.0, 65.0)),
-        ] {
-            for scale in SCALES {
-                let (w, h, on) = render_with(name, scale, true, None).unwrap();
-                let (_, _, off) = render_with(name, scale, false, None).unwrap();
-                let (mut count, mut inside) = (0, true);
-                let (x0, y0) = (((bx - 1.0) * scale) as u32, ((by - 1.0) * scale) as u32);
-                let (x1, y1) = (
-                    ((bx + 19.0) * scale).ceil() as u32,
-                    ((by + 19.0) * scale).ceil() as u32,
-                );
-                for y in 0..h {
-                    for x in 0..w {
-                        if far(px(&on, w, x, y), px(&off, w, x, y), 8) {
-                            count += 1;
-                            inside &= x >= x0 && x < x1 && y >= y0 && y < y1;
-                        }
+    fn the_mark_is_a_microphone_in_the_target_end_box_in_the_sidebar() {
+        let name = "dictation-mark-sidebar";
+        // The end box's left and top in css px.
+        let (bx, by) = (226.0, 65.0);
+        for scale in SCALES {
+            let (w, h, on) = render_with(name, scale, true, None).unwrap();
+            let (_, _, off) = render_with(name, scale, false, None).unwrap();
+            let (mut count, mut inside) = (0, true);
+            let (x0, y0) = (((bx - 1.0) * scale) as u32, ((by - 1.0) * scale) as u32);
+            let (x1, y1) = (
+                ((bx + 19.0) * scale).ceil() as u32,
+                ((by + 19.0) * scale).ceil() as u32,
+            );
+            for y in 0..h {
+                for x in 0..w {
+                    if far(px(&on, w, x, y), px(&off, w, x, y), 8) {
+                        count += 1;
+                        inside &= x >= x0 && x < x1 && y >= y0 && y < y1;
                     }
                 }
-                assert!(
-                    inside,
-                    "{name} at {scale}: the mark drew outside its end box"
-                );
-                assert!(
-                    count as f32 > 12.0 * scale * scale,
-                    "{name} at {scale}: only {count} marked pixels"
-                );
             }
+            assert!(
+                inside,
+                "{name} at {scale}: the mark drew outside its end box"
+            );
+            assert!(
+                count as f32 > 12.0 * scale * scale,
+                "{name} at {scale}: only {count} marked pixels"
+            );
         }
     }
 
@@ -388,7 +381,7 @@ mod tests {
                     }
                 }
                 assert!(n > 0, "{name} at {scale}: no pill");
-                // Centred on the terminal area (the strip is horizontal: the area is the whole width).
+                // Centred on the terminal area (the sidebar is collapsed: the area is the whole width).
                 let centre = (x0 + x1) as f32 / 2.0;
                 assert!(
                     (centre - w as f32 / 2.0).abs() <= 2.0 * scale,
