@@ -13,6 +13,7 @@ use crate::git_marks::{Ticks, marks_for};
 use crate::git_watch::{GitWatch, NoRunner, ProcRunner, Runner, Snapshot, Want, local_folder};
 use crate::tabs_ui::RowData;
 use flare_settings::tab_line::{TabLine, tab_line};
+use flare_tabs::sidebar_rows::find_keeps;
 
 /// What the window keeps of the git marks.
 #[derive(Default)]
@@ -34,6 +35,20 @@ impl GitMarks {
             .as_ref()?
             .branch
             .clone()
+    }
+
+    /// What Find a tab also looks in for `tab`: its branch and, with `pr`, its pull request as `#386`, one per line;
+    /// empty while nothing is read.
+    fn find_text(&self, tab: &str, pr: bool) -> String {
+        let number = self
+            .folders
+            .get(tab)
+            .and_then(|f| self.snap.get(f))
+            .and_then(|g| g.pr.as_ref())
+            .filter(|_| pr)
+            .map(|p| format!("#{}", p.number));
+        let lines: Vec<String> = self.branch_of(tab).into_iter().chain(number).collect();
+        lines.join("\n")
     }
 }
 
@@ -110,6 +125,7 @@ impl AppCtl {
         }
         self.git.working.clone_from(working);
         self.git.folders = folders;
+        self.find_in_git(rows, marks && ticks.wants_github());
         if !marks {
             return;
         }
@@ -134,6 +150,24 @@ impl AppCtl {
                 tip.push('\n');
                 tip.push_str(&r.git.tip);
                 r.tip = tip;
+            }
+        }
+    }
+
+    /// Find a tab also keeps a row by its branch and, with `pr`, its pull request's number: only what the worker has
+    /// read already, so finding starts no read. Tabs along the top read no git (rule 1532) and never come here.
+    fn find_in_git(&self, rows: &mut [RowData], pr: bool) {
+        if self.query.trim().is_empty() {
+            return;
+        }
+        for r in rows.iter_mut().filter(|r| !r.settings && !r.kept) {
+            let text = self.git.find_text(&r.id, pr);
+            if text.is_empty() {
+                continue;
+            }
+            // With the folder, so a query may name both ("web feat").
+            if let Some(t) = self.model.state.tabs.iter().find(|t| t.id == r.id) {
+                r.kept = find_keeps(&self.query, &r.label, &format!("{}\n{text}", t.cwd));
             }
         }
     }
@@ -232,5 +266,40 @@ mod tests {
         };
         let m = marks_for(g.local.as_ref(), g.pr.as_ref(), Ticks::ALL);
         assert_eq!(m.tip, "feat/x: 2 to push, PR #386");
+    }
+
+    #[test]
+    fn the_find_text_is_the_branch_and_the_number() {
+        let git = |branch: Option<&str>| FolderGit {
+            local: Some(LocalGit {
+                branch: branch.map(str::to_string),
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                counted: false,
+            }),
+            pr: Some(PrInfo {
+                number: 386,
+                state: PrState::Open,
+                draft: false,
+                ci_failed: false,
+            }),
+        };
+        let g = GitMarks {
+            snap: Snapshot::from([
+                ("/a".to_string(), git(Some("feat/x"))),
+                ("/b".to_string(), git(None)),
+            ]),
+            folders: [("a", "/a"), ("b", "/b"), ("c", "/c")]
+                .map(|(t, f)| (t.to_string(), f.to_string()))
+                .into(),
+            ..GitMarks::default()
+        };
+        assert_eq!(g.find_text("a", true), "feat/x\n#386");
+        assert_eq!(g.find_text("a", false), "feat/x");
+        assert_eq!(g.find_text("b", true), "#386", "a detached HEAD");
+        assert_eq!(g.find_text("b", false), "");
+        assert_eq!(g.find_text("c", true), "", "no repo");
+        assert_eq!(g.find_text("d", true), "", "no folder read");
     }
 }

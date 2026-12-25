@@ -11550,6 +11550,85 @@ two",
         assert_eq!(f.row(0).git_pr.as_str(), "");
     }
 
+    /// Find a tab also matches the branch and the pull request number the git worker has read: the number only while Git
+    /// info is on with a pull request tick, the branch also when only the second line shows it.
+    #[test]
+    fn find_a_tab_matches_the_branch_and_the_pull_request_number() {
+        use crate::git_marks::{LocalGit, PrInfo, PrState};
+        use crate::git_watch::FolderGit;
+        use flare_settings::tab_line::{TabLine, set_tab_line};
+        let f = fx_with_prefs(Opts::default(), |p| {
+            set_tab_layout(p, TabLayout::Vertical);
+            flare_settings::sidebar::set_git_on(p, true);
+        });
+        let ids = f.open_tabs(&["C:\\web", "C:\\docs"]);
+        let git = |branch: &str, number: u32| FolderGit {
+            local: Some(LocalGit {
+                branch: Some(branch.into()),
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                counted: false,
+            }),
+            pr: Some(PrInfo {
+                number,
+                state: PrState::Open,
+                draft: false,
+                ci_failed: false,
+            }),
+        };
+        let read = || {
+            f.ctl.borrow_mut().refresh();
+            f.ctl
+                .borrow_mut()
+                .on_msg(UiMsg::Git(crate::git_watch::Snapshot::from([
+                    ("C:\\web".to_string(), git("feat/login", 77)),
+                    ("C:\\docs".to_string(), git("main", 12)),
+                ])));
+        };
+        let find = |q: &str| {
+            f.h.comp.invoke_side_find_edited(q.into());
+            (f.row(0).kept, f.row(1).kept)
+        };
+        let (web, docs, both, none) = ((true, false), (false, true), (true, true), (false, false));
+
+        // Typed before the read comes: the row comes back with it.
+        assert_eq!(find("#77"), none);
+        read();
+        assert_eq!((f.row(0).kept, f.row(1).kept), web);
+        for q in ["77", "#77", "feat", "LOGIN", "web login", "77 web"] {
+            assert_eq!(find(q), web, "{q}");
+        }
+        assert_eq!(find("#12"), docs);
+        assert_eq!(find("docs login"), none, "every word in one tab");
+        assert_eq!(find("  "), both);
+        // Enter opens the match (the last tab opened is in front).
+        assert_eq!(f.ctl.borrow().front_id().as_ref(), Some(&ids[1]));
+        assert_eq!(find("#77"), web);
+        f.h.comp.invoke_side_find_accepted();
+        assert_eq!(f.ctl.borrow().front_id().as_ref(), Some(&ids[0]));
+
+        // No pull request tick: no number, still the branch.
+        for id in ["git-pr", "git-fail", "git-merged"] {
+            flare_settings::sidebar::set_git_tick(&f.prefs, id, false);
+        }
+        read();
+        assert_eq!((find("77"), find("feat")), (none, web));
+        for id in ["git-pr", "git-fail", "git-merged"] {
+            flare_settings::sidebar::set_git_tick(&f.prefs, id, true);
+        }
+        // Only the second line shows the branch: the same.
+        set_tab_line(&f.prefs, TabLine::Branch);
+        flare_settings::sidebar::set_git_on(&f.prefs, false);
+        read();
+        assert_eq!((find("77"), find("feat")), (none, web));
+        // Neither: nothing is read, so only the name and the folder match.
+        set_tab_line(&f.prefs, TabLine::Path);
+        read();
+        assert_eq!((find("77"), find("feat")), (none, none));
+        assert_eq!(find("web"), web);
+    }
+
     /// Rule 1819: with Branch as the second line the git worker runs with Git info off too: the row names the branch, GitHub
     /// is not asked and no mark shows; a folder with no branch keeps its path; another choice ends the worker.
     #[test]
