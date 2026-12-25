@@ -93,7 +93,8 @@ impl Feed {
         self.session = session.to_string();
         self.path = path.to_path_buf();
         self.tail = Tail::new(path);
-        self.started = true;
+        // Only a whole read counts as started: after an error the next `read` builds again.
+        self.started = false;
         self.tail.skip_to_end()?;
         let back = read_last_until(path, CONVO_MAX, self.tail.offset())?;
         self.kept.clear();
@@ -101,6 +102,7 @@ impl Feed {
         for e in back {
             self.push(e);
         }
+        self.started = true;
         Ok(())
     }
 
@@ -405,6 +407,24 @@ mod tests {
         let none = fresh.none("t", 1);
         assert!(none.reset && none.entries.is_empty());
         assert!(!fresh.none("t", 0).reset);
+    }
+
+    #[test]
+    fn a_session_whose_first_read_failed_is_read_from_its_last_entries_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let p1 = dir.path().join("a.jsonl");
+        let p2 = dir.path().join("b.jsonl");
+        append(&p1, &[user("old one")]);
+        let feeds = ConvoFeeds::new();
+        assert_eq!(feeds.read("t", S1, &p1, 0).unwrap().to, 1);
+        // A folder in the file's place: it is there, and it cannot be read.
+        std::fs::create_dir(&p2).unwrap();
+        assert!(feeds.read("t", S2, &p2, 1).is_err());
+        std::fs::remove_dir(&p2).unwrap();
+        append(&p2, &[user("new one"), user("new two")]);
+        let a = feeds.read("t", S2, &p2, 1).unwrap();
+        assert!(a.reset, "the viewer still holds the other session's words");
+        assert_eq!(texts(&a), [(2, "new one".into()), (3, "new two".into())]);
     }
 
     #[test]
