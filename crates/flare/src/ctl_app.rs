@@ -1114,21 +1114,28 @@ impl AppDispatcher {
     /// second), or `rate_limited`.
     fn spend_decor(&self, tab: &str, source: &DecorSource) -> Result<(), CtlError> {
         let now = (self.clock)();
+        let rate = flare_ctl::decor::RATE_PER_TAB;
+        let limited = || {
+            CtlError::new(
+                code::RATE_LIMITED,
+                format!("at most {rate} badge or progress changes a second on one tab"),
+            )
+        };
         let mut map = self.decor_rate.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() >= DECOR_BUCKETS_MAX && !map.contains_key(&(tab.to_string(), source.clone())) {
-            map.clear();
+            // Only buckets that have refilled go, as in `spend_bucket`.
+            map.retain(|_, b| !b.idle(now));
+            if map.len() >= DECOR_BUCKETS_MAX {
+                return Err(limited());
+            }
         }
-        let rate = flare_ctl::decor::RATE_PER_TAB;
         let ok = map
             .entry((tab.to_string(), source.clone()))
             .or_insert_with(|| flare_ctl::session::Bucket::new(rate, rate, now))
             .take(now);
         drop(map);
         if !ok {
-            return Err(CtlError::new(
-                code::RATE_LIMITED,
-                format!("at most {rate} badge or progress changes a second on one tab"),
-            ));
+            return Err(limited());
         }
         // A plugin also has a second for all its tabs together, so naming many tabs is no way round the first.
         if let DecorSource::Plugin(id) = source {
@@ -4753,6 +4760,24 @@ mod tests {
         assert!(
             d.spend_bucket("tabs.answer:real".into(), 2.0, 1.0, one)
                 .is_err(),
+            "the real tab's bucket was not reset"
+        );
+    }
+
+    /// Audit 475-54: the same holds for the badge and progress buckets, one for each tab and source.
+    #[test]
+    fn a_full_decor_map_never_resets_a_live_bucket() {
+        let (d, _, _) = decor_rig();
+        let agent = DecorSource::Agent;
+        // The clock stands still, so the bucket stays empty once it is spent.
+        while d.spend_decor("real", &agent).is_ok() {}
+        for i in 0..DECOR_BUCKETS_MAX {
+            let _ = d.spend_decor(&format!("fake{i}"), &agent);
+        }
+        let e = d.spend_decor("another", &agent).unwrap_err();
+        assert_eq!(e.code, code::RATE_LIMITED);
+        assert!(
+            d.spend_decor("real", &agent).is_err(),
             "the real tab's bucket was not reset"
         );
     }
