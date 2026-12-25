@@ -575,7 +575,8 @@ pub const SIM_HOST_LOG: &str = "sim-host.log";
 
 /// The last `n` lines of `<dir>/sim-host.log`, or None when there is none. BLOCKING (a file read): the reader tool.
 pub fn sim_host_tail(dir: &Path, n: usize) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join(SIM_HOST_LOG)).ok()?; // sync-ok: the reader tool, not the app
+    let bytes = std::fs::read(dir.join(SIM_HOST_LOG)).ok()?; // sync-ok: the reader tool, not the app
+    let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     let from = lines.len().saturating_sub(n);
     Some(lines[from..].join("\n"))
@@ -1344,6 +1345,16 @@ mod tests {
         std::fs::write(dir.join(SIM_HOST_LOG), "a\nb\nc\n").unwrap();
         assert_eq!(sim_host_tail(&dir, 2).as_deref(), Some("b\nc"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bad_byte_in_the_sim_host_log_does_not_hide_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SIM_HOST_LOG), b"first\nba\xFFd\nlast\n").unwrap();
+        assert_eq!(
+            sim_host_tail(dir.path(), 40).as_deref(),
+            Some("first\nba\u{fffd}d\nlast")
+        );
     }
 
     /// Rule 247: a failed load, a failed browser process and a certificate error are problems; the rest of the web
