@@ -507,12 +507,13 @@ impl Sheet {
     }
 
     /// The picked session, for a worker that asks [`check_open`]. `None` with no row, and while a worker still looks at
-    /// one: Enter twice never opens two tabs.
+    /// this one: Enter twice never opens two tabs. Another session takes the place of the one looked at, whose answer
+    /// is then a late one.
     pub fn begin_open(&mut self) -> Option<Hit> {
-        if self.opening.is_some() {
+        let hit = self.picked()?.clone();
+        if self.opening.as_ref().is_some_and(|h| h.id == hit.id) {
             return None;
         }
-        let hit = self.picked()?.clone();
         self.opening = Some(Box::new(hit.clone()));
         Some(hit)
     }
@@ -1046,6 +1047,22 @@ mod tests {
         assert!(sheet.begin_open().is_some());
         sheet.edit("needles");
         assert!(sheet.checked(seq, &id(2), None).is_none());
+    }
+
+    #[test]
+    fn a_second_pick_opens_in_place_of_the_first() {
+        let mut sheet = Sheet::default();
+        let seq = sheet.edit("needle").expect("enough typed").seq;
+        sheet.add(seq, hit(1, 1));
+        sheet.add(seq, hit(2, 2));
+        assert!(sheet.begin_open().is_some_and(|h| h.id == id(2)));
+        assert!(sheet.pick(1));
+        assert!(sheet.begin_open().is_some_and(|h| h.id == id(1)));
+        assert!(sheet.checked(seq, &id(2), None).is_none(), "the first one");
+        assert!(matches!(
+            sheet.checked(seq, &id(1), None),
+            Some(Answer::Open(h)) if h.id == id(1)
+        ));
     }
 
     #[test]
