@@ -216,12 +216,13 @@ pub fn in_orientation(root: &UiNode, screen: Size, o: Orientation) -> UiNode {
     out
 }
 
-/// Whether the frames are the portrait screen's: the widest frame is taller than wide, or a frame reaches below
-/// the landscape screen's foot.
+/// Whether the frames are the portrait screen's: the root's frame says so by its shape. Only a root with no frame
+/// leaves it to its children: then a frame that reaches below the landscape screen's foot does (under a root that has
+/// one, that is only content scrolled below the fold).
 fn portrait_frames(root: &UiNode, screen: Size) -> bool {
     let r = root.frame;
-    if !r.is_empty() && r.h > r.w {
-        return true;
+    if !r.is_empty() {
+        return r.h > r.w;
     }
     fn below(n: &UiNode, foot: f64) -> bool {
         n.frame.y + n.frame.h > foot || n.children.iter().any(|c| below(c, foot))
@@ -702,5 +703,34 @@ mod tests {
         let tall = node("AXApplication", "", (0.0, 0.0, 1032.0, 1376.0), vec![]);
         assert_eq!(in_orientation(&tall, l.turned(), Orientation::Rot0), tall);
         assert_eq!(in_orientation(&tall, l.turned(), Orientation::Rot180), tall);
+    }
+
+    /// Audit 475-3: a row scrolled below the fold does not turn a tree whose root is landscape already.
+    #[test]
+    fn content_below_the_fold_does_not_turn_a_landscape_tree() {
+        let screen = Size::new(1376.0, 1032.0);
+        let below = || node("AXCell", "Below", (0.0, 1100.0, 1376.0, 44.0), vec![]);
+        let wide = node(
+            "AXApplication",
+            "",
+            (0.0, 0.0, 1376.0, 1032.0),
+            vec![below()],
+        );
+        assert_eq!(in_orientation(&wide, screen, Orientation::Rot90), wide);
+        assert_eq!(in_orientation(&wide, screen, Orientation::Rot270), wide);
+        // A root with no frame of its own says nothing: its portrait children still turn the tree.
+        let no_frame = node(
+            "AXApplication",
+            "",
+            (0.0, 0.0, 0.0, 0.0),
+            vec![node(
+                "AXButton",
+                "Settings",
+                (710.0, 1146.0, 96.0, 72.0),
+                vec![],
+            )],
+        );
+        let t = in_orientation(&no_frame, screen, Orientation::Rot90);
+        assert_eq!(t.children[0].frame.center(), (194.0, 758.0));
     }
 }
