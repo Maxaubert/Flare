@@ -371,7 +371,7 @@ fn main() {
             }
             Err(message) => {
                 attach_parent_console();
-                eprintln!("flare: {message}");
+                show_fatal("Flare cannot start", &message, !args.start_hidden);
                 std::process::exit(1);
             }
         }
@@ -381,8 +381,14 @@ fn main() {
     let outcome = match backend::select_backend_with(args.renderer, born_parked, prewarm) {
         Ok(outcome) => outcome,
         Err(e) => {
+            // The box blocks: a second launch must start by itself, not hand its folders to this dead run.
+            drop(instance);
             attach_parent_console();
-            eprintln!("flare: backend selection failed: {e}");
+            show_fatal(
+                "Flare cannot start",
+                &format!("backend selection failed: {e}"),
+                !args.start_hidden,
+            );
             std::process::exit(1);
         }
     };
@@ -404,12 +410,13 @@ fn main() {
     // ConPTY is Windows-only; the macOS pty needs no bundle (port plan phase 2).
     #[cfg(windows)]
     if let Err(e) = flare_term::conpty::verify_bundled() {
-        show_fatal("Flare cannot start", &e.to_string(), true);
+        drop(instance); // as above: the box must not hold the lock
+        show_fatal("Flare cannot start", &e.to_string(), !args.start_hidden);
         std::process::exit(3);
     }
     if let Err(e) = window::run_window(outcome, start, &args, instance) {
         attach_parent_console();
-        eprintln!("flare: {e}");
+        show_fatal("Flare cannot start", &e.to_string(), !args.start_hidden);
         std::process::exit(1);
     }
     #[cfg(windows)]
@@ -492,8 +499,7 @@ fn attach_parent_console() {}
 
 /// Says why Flare cannot start: always on stderr, and in a message box when `dialog` is set and
 /// this run has no console (the release build, or a window started from Explorer). A test run
-/// never passes `dialog`, so no box can block it.
-#[cfg_attr(not(windows), allow(dead_code))] // only the ConPTY check calls it so far
+/// never passes `dialog`, and neither does a `--start-hidden` one (rule 301), so no box can block it.
 fn show_fatal(title: &str, message: &str, dialog: bool) {
     eprintln!("flare: {message}");
     if fatal_dialog_shows(
@@ -508,7 +514,6 @@ fn show_fatal(title: &str, message: &str, dialog: bool) {
 
 /// Whether a fatal error is also shown in a message box: never under --e2e (no window is ever
 /// shown to the owner), and not in a debug run that has a console to print to.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn fatal_dialog_shows(dialog: bool, debug: bool, console: bool, e2e: bool) -> bool {
     dialog && !e2e && (!debug || !console)
 }
@@ -522,7 +527,6 @@ fn console_attached() -> bool {
 }
 
 #[cfg(not(windows))]
-#[allow(dead_code)]
 fn console_attached() -> bool {
     true
 }
@@ -546,7 +550,6 @@ fn message_box(title: &str, message: &str) {
 }
 
 #[cfg(not(windows))]
-#[allow(dead_code)]
 fn message_box(_title: &str, _message: &str) {}
 
 #[cfg(test)]
@@ -616,6 +619,34 @@ mod serve_order_tests {
 #[cfg(test)]
 mod fatal_tests {
     use super::fatal_dialog_shows;
+
+    /// The Windows release build has no console, so a start that fails must not only print: every such arm goes
+    /// through `show_fatal`, and a hidden start (rule 301) shows no box.
+    #[test]
+    fn a_start_that_fails_says_so_in_the_fatal_message_box() {
+        let src = include_str!("main.rs");
+        for start in [
+            "match startup::launch(&profile",
+            "match backend::select_backend_with(",
+            "= window::run_window(",
+        ] {
+            let arm = &src[src.find(start).expect(start)..];
+            let arm = &arm[..arm.find("std::process::exit(1)").expect(start)];
+            assert!(arm.contains("show_fatal("), "{start}");
+            assert!(arm.contains("!args.start_hidden"), "{start}");
+        }
+        // The two arms that run while this process holds the instance lock let go of it before the box blocks.
+        let backend = &src[src.find("match backend::select_backend_with(").unwrap()..];
+        let backend = &backend[..backend.find("std::process::exit(1)").unwrap()];
+        let before_window = &src[..src.find("= window::run_window(").unwrap()];
+        let conpty = &before_window[before_window.rfind("verify_bundled()").unwrap()..];
+        let conpty = &conpty[..conpty.find("std::process::exit(3)").unwrap()];
+        assert!(conpty.contains("!args.start_hidden"));
+        for arm in [backend, conpty] {
+            let freed = arm.find("drop(instance)").expect("the lock is let go");
+            assert!(freed < arm.find("show_fatal(").unwrap());
+        }
+    }
 
     #[test]
     fn an_e2e_run_never_shows_the_fatal_message_box() {

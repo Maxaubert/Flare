@@ -58,6 +58,16 @@ pub const STOPPED_CRASHED: &str = "Stopped: its background page ended again afte
 /// The sentence for a plugin past the cap of background pages (only a switch file edited by hand gets there).
 pub const STOPPED_CAP: &str = "Not started: at most 6 plugins with a background page run at once. Turn another one off first.";
 
+/// The mark that a scan runs, held by its worker: taken off when it is dropped, so a scan that panics does not stop
+/// every later one.
+struct ScanMark(Arc<AtomicBool>);
+
+impl Drop for ScanMark {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// What a worker or the Settings page says to the mods controller (carried by `UiMsg::Mods`).
 pub enum ModsMsg {
     /// A scan finished (a worker): what changed, and whether the Agent moves plugin is on as it shipped
@@ -373,10 +383,10 @@ impl ModCtl {
             self.rescan = true;
             return;
         }
-        let (hub, post, flag) = (
+        let (hub, post, mark) = (
             Arc::clone(&self.hub),
             Arc::clone(&self.post),
-            Arc::clone(&self.scanning),
+            ScanMark(Arc::clone(&self.scanning)),
         );
         let job = move || {
             // The plugins folder is made here (a worker, at start and each time the page opens) so the Open plugins
@@ -384,7 +394,8 @@ impl ModCtl {
             let _ = std::fs::create_dir_all(&hub.config().dir); // sync-ok: the scan worker
             let change = hub.scan();
             let agent_moves = agent_moves_plugin_on(&hub);
-            flag.store(false, Ordering::SeqCst);
+            // Before the message: its handler may start the next scan.
+            drop(mark);
             post(UiMsg::Mods(ModsMsgBox(ModsMsg::Scanned {
                 change,
                 agent_moves,
@@ -1027,6 +1038,19 @@ mod tests {
         format!(
             r#"{{"id":"notes","name":"Notes","version":"1.0.0","protocol":1,"description":"d","permissions":{perms},"panel":{{"entry":"index.html","title":"Notes"}}{tools}}}"#
         )
+    }
+
+    /// A panic inside `Hub::scan` cannot be made from here, so the mark its worker holds is tested by itself.
+    #[test]
+    fn a_scan_that_panics_does_not_stop_the_next_one() {
+        let scanning = Arc::new(AtomicBool::new(true));
+        let mark = ScanMark(Arc::clone(&scanning));
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _mark = mark;
+            panic!("the scan");
+        }));
+        assert!(ended.is_err());
+        assert!(!scanning.load(Ordering::SeqCst));
     }
 
     type Recorded = Arc<Mutex<Vec<(Method, Value, Option<String>, String)>>>;

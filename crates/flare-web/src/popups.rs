@@ -63,6 +63,21 @@ impl<R, V> PopupBook<R, V> {
         self.waiting.remove(&id)
     }
 
+    /// Takes out every waiting request `which` names (one whose view never came). The caller lets them go.
+    // The Windows host's only (the Mac host has no request to time).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn take_where(&mut self, which: impl Fn(&R) -> bool) -> Vec<R> {
+        let ids: Vec<u64> = self
+            .waiting
+            .iter()
+            .filter(|(_, (_, r))| which(r))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| self.take(id).map(|(_, r)| r))
+            .collect()
+    }
+
     /// Puts an open pop-up on top of the stack of `slot`.
     pub fn push(&mut self, slot: &Slot, id: u64, site: String, view: V) {
         self.stacks
@@ -213,6 +228,26 @@ mod tests {
         );
         assert!(b.take(one).is_none(), "a request leaves once");
         assert_eq!(b.counts(&a), (1, 2));
+    }
+
+    /// Rule 249: a request whose view never comes is let go too, so it neither holds the page nor counts any more.
+    #[test]
+    fn a_request_whose_view_never_came_leaves_alone_and_is_completed() {
+        let mut b: PopupBook<(u32, Deferral), &'static str> = PopupBook::default();
+        let done: Rc<Cell<u32>> = Rc::default();
+        let a = Slot::panel("a");
+        let old = b.ask(&a, (1, Deferral(done.clone())));
+        let new = b.ask(&a, (2, Deferral(done.clone())));
+        b.push(&a, 9, "bank.example".into(), "view");
+        assert!(b.take_where(|_| false).is_empty());
+        let late = b.take_where(|(asked, _)| *asked == 1);
+        assert_eq!(late.len(), 1);
+        assert_eq!(done.get(), 0, "completed when let go, not in the book");
+        drop(late);
+        assert_eq!(done.get(), 1);
+        assert_eq!(b.counts(&a), (2, 2), "the newer request and the open one");
+        assert!(b.take(old).is_none(), "its late view finds no request");
+        assert!(b.take(new).is_some());
     }
 
     #[test]

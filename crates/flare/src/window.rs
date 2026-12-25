@@ -550,30 +550,33 @@ fn look_for_handle(polls: &mut u32, hwnd: Option<isize>) -> HandlePoll {
     decision
 }
 
-/// Styles and parks the `--e2e` window as soon as it has a handle. The winit backend makes the
-/// native window only once the event loop runs, so right after `show()` there is no handle yet:
-/// a short timer looks until it exists. Keep the returned timer alive for the run.
-fn park_e2e_window_when_ready(app: &AppWindow) -> Rc<slint::Timer> {
+/// Runs `f` with the window's handle, as `handle` reads it, as soon as it has one, or logs `give_up`. Right after
+/// `show()` there is none: the winit backend makes the native window only once the event loop runs, so a short timer
+/// looks until it exists. Keep the returned timer alive for the run.
+fn run_when_handle_ready(
+    app: &AppWindow,
+    handle: fn(&AppWindow) -> Option<isize>,
+    give_up: String,
+    f: impl FnOnce(&AppWindow, isize) + 'static,
+) -> Rc<slint::Timer> {
     let timer = Rc::new(slint::Timer::default());
     let weak_timer = Rc::downgrade(&timer);
     let weak = app.as_weak();
+    let mut f = Some(f);
     let mut polls = 0u32;
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(E2E_HANDLE_POLL_MS),
         move || {
             let Some(app) = weak.upgrade() else { return };
-            let decision = look_for_handle(&mut polls, native_view_of(&app));
-            match decision {
+            match look_for_handle(&mut polls, handle(&app)) {
                 HandlePoll::Wait => return,
                 HandlePoll::Found(h) => {
-                    apply_e2e_style_to(h);
-                    flare_win::window_park::park(h);
-                    log::info!("e2e: the window is styled and parked");
+                    if let Some(f) = f.take() {
+                        f(&app, h);
+                    }
                 }
-                HandlePoll::GiveUp => {
-                    log::warn!("e2e: the window never got a handle, it is not parked");
-                }
+                HandlePoll::GiveUp => log::warn!("{give_up}"),
             }
             if let Some(t) = weak_timer.upgrade() {
                 t.stop();
@@ -581,6 +584,20 @@ fn park_e2e_window_when_ready(app: &AppWindow) -> Rc<slint::Timer> {
         },
     );
     timer
+}
+
+/// Styles and parks the `--e2e` window as soon as it has a handle. Keep the returned timer alive for the run.
+fn park_e2e_window_when_ready(app: &AppWindow) -> Rc<slint::Timer> {
+    run_when_handle_ready(
+        app,
+        native_view_of,
+        "e2e: the window never got a handle, it is not parked".to_string(),
+        |_, h| {
+            apply_e2e_style_to(h);
+            flare_win::window_park::park(h);
+            log::info!("e2e: the window is styled and parked");
+        },
+    )
 }
 
 /// The window frame (Task 25): the edge and the dark or light frame. It needs the handle of the window.
@@ -626,32 +643,15 @@ fn attach_frame_when_ready(
     look: &Rc<RefCell<LookCtl>>,
     e2e: bool,
 ) -> Rc<slint::Timer> {
-    let timer = Rc::new(slint::Timer::default());
-    let weak_timer = Rc::downgrade(&timer);
-    let weak = app.as_weak();
     let (frame, look) = (frame.clone(), look.clone());
-    let mut polls = 0u32;
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(E2E_HANDLE_POLL_MS),
-        move || {
-            let Some(app) = weak.upgrade() else { return };
-            let decision = look_for_handle(&mut polls, native_view_of(&app));
-            match decision {
-                HandlePoll::Wait => return,
-                HandlePoll::Found(_) => {
-                    attach_window_frame(&app, &frame, &look, e2e);
-                }
-                HandlePoll::GiveUp => {
-                    log::warn!("the window never got a handle, so its edge follows no theme");
-                }
-            }
-            if let Some(t) = weak_timer.upgrade() {
-                t.stop();
-            }
+    run_when_handle_ready(
+        app,
+        native_view_of,
+        "the window never got a handle, so its edge follows no theme".to_string(),
+        move |app, _| {
+            attach_window_frame(app, &frame, &look, e2e);
         },
-    );
-    timer
+    )
 }
 
 /// Runs `f` with the window's handle as soon as it has one (looking as often as the `--e2e` park
@@ -664,34 +664,8 @@ fn when_handle_ready(
     what: &'static str,
     f: impl FnOnce(&AppWindow, isize) + 'static,
 ) -> Rc<slint::Timer> {
-    let timer = Rc::new(slint::Timer::default());
-    let weak_timer = Rc::downgrade(&timer);
-    let weak = app.as_weak();
-    let mut f = Some(f);
-    let mut polls = 0u32;
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(E2E_HANDLE_POLL_MS),
-        move || {
-            let Some(app) = weak.upgrade() else { return };
-            let decision = look_for_handle(&mut polls, hwnd_of(&app));
-            match decision {
-                HandlePoll::Wait => return,
-                HandlePoll::Found(h) => {
-                    if let Some(f) = f.take() {
-                        f(&app, h);
-                    }
-                }
-                HandlePoll::GiveUp => {
-                    log::warn!("the window never got a handle, so {what} is not set up");
-                }
-            }
-            if let Some(t) = weak_timer.upgrade() {
-                t.stop();
-            }
-        },
-    );
-    timer
+    let give_up = format!("the window never got a handle, so {what} is not set up");
+    run_when_handle_ready(app, hwnd_of, give_up, f)
 }
 /// macOS: what waits for an HWND (the hung-window watchdog, the exe's icon, the taskbar overlay) has no
 /// Mac meaning, and `hwnd_of` never answers there: polling it only ended in a false "never got a handle"
@@ -1253,7 +1227,7 @@ fn run_window_with(
                 ctl_up: Some(Arc::clone(&ctl_up)),
                 // The environment as the person started Flare with: a mini-app's browser takes some WEBVIEW2_*
                 // variables out of this process for good (its walls), and a shell must still get them.
-                base_env: Some(std::env::vars().collect()),
+                base_env: Some(flare_term::session::process_env()),
                 ..flare_term::session::SessionOptions::default()
             },
         );

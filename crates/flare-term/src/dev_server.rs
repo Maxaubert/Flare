@@ -107,6 +107,9 @@ enum Mode {
     StrEsc,
 }
 
+/// The most parameter bytes of a CSI sequence the watch keeps: more than the 32 parameters the terminal itself reads.
+const CSI_MAX: usize = 256;
+
 /// Hears the bytes of a tab for the screen being cleared: `ESC [ 2 J`, `ESC [ 3 J` and `ESC c`. It follows escape
 /// sequences across chunks and skips strings (a title that contains the bytes of a clear is not a clear).
 pub struct ClearWatch {
@@ -176,7 +179,7 @@ impl ClearWatch {
             }
             Mode::Csi => match b {
                 0x20..=0x3f => {
-                    if self.csi.len() < 16 {
+                    if self.csi.len() < CSI_MAX {
                         self.csi.push(b);
                     }
                 }
@@ -403,6 +406,11 @@ mod tests {
         assert_eq!(clears_heard(&[b"\x1b[?1049h\x1b[2J\x1b[3J\x1b[?1049l"]), 0);
         assert_eq!(clears_heard(&[b"\x1b[?47h\x1b[2J\x1b[?47l\x1b[2J"]), 1);
         assert_eq!(clears_heard(&[b"\x1b[?25;1049h", b"\x1b[2J"]), 0);
+        // A long list of modes with the alternate screen last (audit 475-42).
+        assert_eq!(
+            clears_heard(&[b"\x1b[?1000;1002;1003;1006;1049h\x1b[2J"]),
+            0
+        );
         // A reset leaves it, and is itself a clear.
         assert_eq!(clears_heard(&[b"\x1b[?1047h\x1bc\x1b[2J"]), 2);
     }

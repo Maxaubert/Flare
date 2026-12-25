@@ -829,6 +829,8 @@ struct Dev {
     picture: Option<(u64, Image)>,
     raw: Option<RawPicture>,
     attaching: bool,
+    /// The last attach failed: a refresh does not send it again under the failure's line ([Try again] does).
+    attach_failed: bool,
     attached: bool,
     paused: bool,
     /// A ring frame came since attach (the picture shows; the notifier draws it).
@@ -1349,6 +1351,8 @@ impl DeviceCtl {
         self.src = None;
         self.hello_logged = false;
         self.pending.clear();
+        // A boot's answer went with its request: a device must not read "Starting" for ever.
+        self.booting.clear();
         self.devs.clear();
         self.devices = None;
         self.listing = false;
@@ -1496,11 +1500,12 @@ impl DeviceCtl {
             self.list();
         }
         let mut effects = Vec::new();
-        // A panel whose device no longer exists goes, once the list says so.
+        // A panel whose device no longer exists goes, once the list says so (a half that failed says nothing).
         if let Some(devices) = &self.devices {
             for (tab, target, _) in &list {
                 if let Some(t) = target::parse(target)
                     && !devices.iter().any(|d| d.target == t)
+                    && !self.half_failed(t.source())
                 {
                     effects.push(Effect::Drop(tab.clone()));
                 }
@@ -1548,11 +1553,15 @@ impl DeviceCtl {
         if let Some(t) = &shown_target {
             let booted = self.state_of(t) == Some(DeviceState::Booted);
             let tab = self.shown.clone().unwrap_or_default();
+            let says_why = self.tabs.get(&tab).is_some_and(|x| x.failed.is_some());
             let dev = self.devs.entry(t.clone()).or_default();
             if dev.driver.is_none() {
                 dev.driver = Some(tab.clone());
             }
-            if booted && !dev.attached && !dev.attaching && self.src.is_some() {
+            // A failed attach waits for [Try again]: its answer refreshes the window, so sending it again here would
+            // loop. A tab that does not say the failure (it showed the device later) has no button: it tries once.
+            let wait = dev.attach_failed && says_why;
+            if booted && !dev.attached && !dev.attaching && !wait && self.src.is_some() {
                 dev.attaching = true;
                 if let Some(id) = self.source().map(|s| s.attach(t)) {
                     self.pending.insert(id, Pending::Attach(t.clone()));
@@ -1600,6 +1609,10 @@ impl DeviceCtl {
             .and_then(|l| l.iter_mut().find(|d| &d.target == t))
         {
             d.state = state;
+        }
+        // A device that went down or came up again is attached afresh.
+        if let Some(d) = self.devs.get_mut(t) {
+            d.attach_failed = false;
         }
         self.list();
     }
@@ -1797,6 +1810,7 @@ impl DeviceCtl {
                         let mut err = None;
                         if let Some(d) = self.devs.get_mut(&t) {
                             d.attaching = false;
+                            d.attach_failed = r.is_err();
                             match r {
                                 Ok(_) => {
                                     d.attached = true;
@@ -1974,6 +1988,7 @@ impl DeviceCtl {
                         if let Some(d) = self.devs.get_mut(&target) {
                             d.attached = false;
                             d.attaching = false;
+                            d.attach_failed = false;
                             d.ring_frame = false;
                             d.picture = None;
                             d.raw = None;
@@ -2046,6 +2061,12 @@ impl DeviceCtl {
         }
         let target = target?;
         let Some(d) = devices.iter().find(|d| d.target == target) else {
+            // Its half of the list failed: the panel stays, and [Try again] reads the list again.
+            if self.half_failed(target.source()) && !self.listing {
+                return Some(Setup::Failed {
+                    why: "The device list could not be read.".into(),
+                });
+            }
             // Gone: the panel is dropped at the next update.
             return Some(Setup::Reading);
         };
@@ -2156,13 +2177,20 @@ impl DeviceCtl {
         m.hello_of(SourceKind::Emu)?.facts.get(key).cloned()
     }
 
-    /// The source of `kind` answers lists (a real source of another kind that is not running says nothing).
+    /// The list just read holds the devices of `kind` (a real source that is not running, or whose half of the list
+    /// failed, says nothing about them).
     fn lists_kind(&self, kind: SourceKind) -> bool {
         match &self.src {
-            Some(Src::Real(m)) => m.has(kind),
+            Some(Src::Real(m)) => m.answered(kind),
             Some(_) => true,
             None => false,
         }
+    }
+
+    /// The source of `kind` runs, but the list just read lacks its half: a device missing from it may still be there.
+    /// Not `!lists_kind`: a kind with no source on this computer has no such devices.
+    fn half_failed(&self, kind: SourceKind) -> bool {
+        matches!(&self.src, Some(Src::Real(m)) if m.has(kind) && !m.answered(kind))
     }
 
     /// Why `t`'s source gives no live frames (rule 1312), if it does not.
@@ -2665,6 +2693,7 @@ impl DeviceCtl {
                     && let Some(d) = self.devs.get_mut(&t)
                 {
                     d.attaching = false;
+                    d.attach_failed = false;
                 }
                 self.list();
             }
@@ -3261,6 +3290,31 @@ mod tests {
         );
     }
 
+    /// The sources stop while a device boots, so the boot never answers. The next list then says what
+    /// the device is, not "Starting" for ever.
+    #[test]
+    fn stopping_the_sources_ends_a_boot_under_way() {
+        let id = "00000000-0000-4000-8000-00000000000b";
+        let shut = || {
+            FakeSource::new(vec![
+                flare_device::fake::iphone(id, "iPhone B", DeviceState::Shutdown).unwrap(),
+            ])
+            .without_state_events()
+        };
+        let mut fake = shut();
+        fake.set_boot_ms(60_000);
+        let mut d = DeviceCtl::new(post(), Rc::new(|| 0), Some(fake));
+        let t = Target::sim(id).unwrap();
+        d.list();
+        d.boot(&t);
+        d.drain();
+        assert_eq!(d.state_of(&t), Some(DeviceState::Booting));
+        d.stop_source();
+        d.use_fake(shut());
+        d.list();
+        assert_eq!(d.state_of(&t), Some(DeviceState::Shutdown));
+    }
+
     /// Max, 2026-11-22: "i click a device then click boot but nothing happens". The sim host answers a boot and
     /// sends no state event of its own; the device must still read booted, so the panel attaches.
     #[test]
@@ -3497,6 +3551,48 @@ mod tests {
         assert_eq!(d.xcode, Xcode::Ready);
         assert!(d.devices.as_ref().is_some_and(|l| l.len() == 1));
         assert!(d.relist_at.is_none());
+    }
+
+    /// Each failed attach's answer refreshes the window, so an attach sent again by the refresh ran in a
+    /// loop while the panel was open. It waits for [Try again]; a tab that shows the device later tries once itself.
+    #[test]
+    fn a_failed_attach_waits_for_try_again() {
+        let id = "00000000-0000-4000-8000-00000000000a";
+        let fake = FakeSource::new(vec![
+            flare_device::fake::iphone(id, "iPhone A", DeviceState::Booted).unwrap(),
+        ]);
+        let t = Target::sim(id).unwrap();
+        let mut d = DeviceCtl::new(post(), Rc::new(|| 0), Some(fake));
+        let mut panels = crate::panel_ctl::PanelCtl::new(post());
+        panels.set_device_offered(true);
+        assert!(panels.show("t1", flare_surfaces::PanelKind::Device, &t.name()));
+        d.list();
+        let refuse = |d: &mut DeviceCtl| {
+            d.fake_mut()
+                .unwrap()
+                .fail_next(flare_device::job::Fail::Unavailable, "no picture")
+        };
+        refuse(&mut d);
+        let _ = d.update(&panels, Some("t1"), false, HashMap::new());
+        assert_eq!(d.setup_of("t1").map(|s| s.name()), Some("failed"));
+        // The source would take an attach now: none is sent by the refreshes that follow.
+        for _ in 0..3 {
+            let _ = d.update(&panels, Some("t1"), false, HashMap::new());
+            assert!(!d.devs[&t].attached && !d.devs[&t].attaching);
+        }
+        d.setup_clicked(); // Try again
+        let _ = d.update(&panels, Some("t1"), false, HashMap::new());
+        assert!(d.devs[&t].attached, "Try again attaches");
+        assert!(matches!(d.setup_of("t1"), Some(Setup::Live { .. })));
+
+        // It fails again; a second tab opened on the device says no failure yet, so it tries by itself.
+        d.devs.get_mut(&t).unwrap().attached = false;
+        refuse(&mut d);
+        let _ = d.update(&panels, Some("t1"), false, HashMap::new());
+        assert!(d.devs[&t].attach_failed);
+        assert!(panels.show("t2", flare_surfaces::PanelKind::Device, &t.name()));
+        let _ = d.update(&panels, Some("t2"), false, HashMap::new());
+        assert!(d.devs[&t].attached);
     }
 
     #[test]
@@ -4491,6 +4587,64 @@ mod tests {
         // A row past the end does nothing.
         assert!(d.pick(n + 5).is_empty());
         assert_eq!(d.flow, Flow::Idle);
+    }
+
+    /// Rule 1319: when only one kind's half of the list fails, the joined list still answers, but it says
+    /// nothing about that kind: a simulator Flare booted stays Flare's, to shut down at quit, and its panel stays with
+    /// [Try again].
+    #[test]
+    fn a_kind_whose_list_failed_forgets_no_booted_device() {
+        // The simulator is gone from the iPhone source's list, whose first answer is a failure.
+        let mut sims = FakeSource::new(Vec::new());
+        sims.fail_next(flare_device::job::Fail::Retry, "the sim host restarted");
+        let mut iphone = Some(sims);
+        let mut android = Some(FakeSource::android());
+        let mut d = DeviceCtl::new(post(), Rc::new(|| 0), None);
+        d.install_real(
+            Box::new(move |s| match s {
+                SourceSetup::Xcode(_) => Some(Started {
+                    source: Box::new(iphone.take()?),
+                    #[cfg(target_os = "macos")]
+                    ring: None,
+                }),
+                SourceSetup::Android => Some(Started {
+                    source: Box::new(android.take()?),
+                    #[cfg(target_os = "macos")]
+                    ring: None,
+                }),
+            }),
+            None,
+            recorder().1,
+        );
+        d.set_ios(true);
+        d.install_android(Rc::new(|_: &[String]| {}));
+        let (sim, emu) = ("sim/00000000-0000-4000-8000-00000000000a", "emu/Gone_Pixel");
+        let mut booted = Booted::default();
+        booted.record(sim, 1);
+        booted.record(emu, 1);
+        d.on_xcode(XcodeAnswer {
+            xcode: Some(found_xcode()),
+            android: Some(AndroidSdk::Ready { avds: 1 }),
+            booted,
+        });
+        d.ensure_source();
+        d.list();
+        assert!(d.devices.is_some(), "the Android half shows");
+        assert!(d.booted.has(sim), "the failed half forgets nothing");
+        assert!(!d.booted.has(emu), "the half that answered does");
+        let mut panels = crate::panel_ctl::PanelCtl::new(post());
+        panels.set_device_offered(true);
+        assert!(panels.show("t1", flare_surfaces::PanelKind::Device, sim));
+        let gone = Effect::Drop("t1".into());
+        let effects = d.update(&panels, Some("t1"), false, HashMap::new());
+        assert!(!effects.contains(&gone), "the panel stays");
+        assert_eq!(d.setup_of("t1").map(|s| s.name()), Some("failed"));
+        // The next list has both halves: the simulator is gone, and its panel with it.
+        d.setup_clicked(); // Try again
+        assert!(!d.booted.has(sim));
+        assert_eq!(d.setup_of("t1"), Some(Setup::Reading));
+        let effects = d.update(&panels, Some("t1"), false, HashMap::new());
+        assert!(effects.contains(&gone));
     }
 
     /// Spec state 6 (Android PR A7): an emulator started without access for other apps shows its own line and no

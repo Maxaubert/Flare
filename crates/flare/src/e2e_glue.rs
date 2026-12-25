@@ -552,9 +552,11 @@ pub enum SnapPick {
     PrintWindow,
 }
 
-/// The `Auto` chooser: Slint's snapshot unless it failed or came back all one value.
-pub fn pick_snapshot(slint: &Result<Snap, String>) -> SnapPick {
+/// The `Auto` chooser: Slint's snapshot unless it failed or came back all one value. Where there is no `PrintWindow`
+/// (macOS) Slint's own answer always stands, its error included.
+pub fn pick_snapshot(slint: &Result<Snap, String>, has_print_window: bool) -> SnapPick {
     match slint {
+        _ if !has_print_window => SnapPick::UseSlint,
         Ok(s) if !s.is_blank() => SnapPick::UseSlint,
         _ => SnapPick::PrintWindow,
     }
@@ -1483,7 +1485,7 @@ impl GlueCtx {
         Ok(())
     }
 
-    /// `Snapshot`: Slint's own snapshot first, then `PrintWindow`; the PNG is in device pixels.
+    /// `Snapshot`: Slint's own snapshot first, then `PrintWindow` (Windows); the PNG is in device pixels.
     fn snapshot(&self, path: &str, mode: Option<SnapMode>) -> Reply {
         let Some(app) = self.app.upgrade() else {
             return err("the window is gone");
@@ -1497,7 +1499,7 @@ impl GlueCtx {
             SnapMode::PrintWindow => via_print(),
             SnapMode::Auto => {
                 let first = slint_snapshot(app.window());
-                match pick_snapshot(&first) {
+                match pick_snapshot(&first, cfg!(windows)) {
                     SnapPick::UseSlint => {
                         log::info!("e2e: snapshot mode auto used the Slint snapshot");
                         first
@@ -2779,14 +2781,19 @@ mod frame_tests {
             h: 2,
             rgba: vec![7; 16],
         };
-        assert_eq!(pick_snapshot(&Ok(blank)), SnapPick::PrintWindow);
-        assert_eq!(pick_snapshot(&Err("no".into())), SnapPick::PrintWindow);
+        let blank = Ok(blank);
+        assert_eq!(pick_snapshot(&blank, true), SnapPick::PrintWindow);
+        let failed = Err("no".into());
+        assert_eq!(pick_snapshot(&failed, true), SnapPick::PrintWindow);
+        // With no PrintWindow to fall back to, Slint's own picture or error is the answer.
+        assert_eq!(pick_snapshot(&blank, false), SnapPick::UseSlint);
+        assert_eq!(pick_snapshot(&failed, false), SnapPick::UseSlint);
         let empty = Snap {
             w: 0,
             h: 0,
             rgba: vec![],
         };
-        assert_eq!(pick_snapshot(&Ok(empty)), SnapPick::PrintWindow);
+        assert_eq!(pick_snapshot(&Ok(empty), true), SnapPick::PrintWindow);
         let mut varied = vec![7u8; 16];
         varied[12] = 9;
         let ok = Snap {
@@ -2794,7 +2801,7 @@ mod frame_tests {
             h: 2,
             rgba: varied,
         };
-        assert_eq!(pick_snapshot(&Ok(ok)), SnapPick::UseSlint);
+        assert_eq!(pick_snapshot(&Ok(ok), true), SnapPick::UseSlint);
     }
 
     slint::slint! {

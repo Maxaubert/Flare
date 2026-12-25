@@ -168,11 +168,12 @@ fn dechunk(mut rest: &[u8]) -> Option<Vec<u8>> {
         if size == 0 {
             return Some(out);
         }
-        if rest.len() < size + 2 {
+        let end = size.checked_add(2)?;
+        if rest.len() < end {
             return None;
         }
         out.extend_from_slice(&rest[..size]);
-        rest = &rest[size + 2..];
+        rest = &rest[end..];
     }
 }
 
@@ -218,6 +219,16 @@ mod tests {
                 body: b"abcde".to_vec()
             })
         );
+    }
+
+    #[test]
+    fn a_chunk_size_no_memory_can_hold_is_not_an_answer() {
+        let huge = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\nabc\r\n",
+            usize::MAX
+        );
+        assert_eq!(parse_response(huge.as_bytes(), false), None);
+        assert_eq!(parse_response(huge.as_bytes(), true), None);
     }
 
     #[test]

@@ -130,7 +130,7 @@ impl Starter for SystemStarter {
     fn start(&self) -> std::io::Result<()> {
         let exe = started_exe(std::env::current_exe()?);
         let args = launch_args(self.hidden, self.user_data_dir.as_deref(), self.e2e);
-        let env = login_env(std::env::vars(), user_temp_dir());
+        let env = login_env(flare_term::session::process_env(), user_temp_dir());
         spawn_detached(&exe, &args, &env)
     }
 }

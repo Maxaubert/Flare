@@ -294,9 +294,7 @@ pub fn all_row_ids(page: &PageModel) -> Vec<&'static str> {
         .collect()
 }
 
-// The page builders of Tasks 20 to 23 are the first callers; until then only the tests use these.
 /// A row from its table entry, with the given control. Not a tap row.
-#[allow(dead_code)]
 pub(crate) fn plain_row(def: &RowDef, control: Control) -> RowModel {
     RowModel {
         id: def.id,
@@ -315,7 +313,6 @@ pub(crate) fn plain_row(def: &RowDef, control: Control) -> RowModel {
 }
 
 /// A switch row. A press anywhere on the row flips it.
-#[allow(dead_code)]
 pub(crate) fn switch_row(def: &RowDef, on: bool) -> RowModel {
     RowModel {
         tap: true,

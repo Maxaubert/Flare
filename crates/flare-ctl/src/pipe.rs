@@ -247,9 +247,17 @@ impl Server {
         let accept = {
             let (shared, active) = (shared.clone(), active.clone());
             let first = first as usize;
-            std::thread::Builder::new()
+            let spawned = std::thread::Builder::new()
                 .name("flare-ctl-accept".into())
-                .spawn(move || accept_loop(first as RawHandle, &wide, sd, &shared, &active))?
+                .spawn(move || accept_loop(first as RawHandle, &wide, sd, &shared, &active));
+            match spawned {
+                Ok(thread) => thread,
+                Err(e) => {
+                    // SAFETY: the closure never ran, so nothing else owns the instance; closing it once.
+                    drop(unsafe { File::from_raw_handle(first as RawHandle) });
+                    return Err(e);
+                }
+            }
         };
         Ok(Server {
             shared,
