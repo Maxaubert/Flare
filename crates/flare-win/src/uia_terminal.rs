@@ -958,7 +958,11 @@ mod tests {
     use crate::uia_text::ScreenRow;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
-    use windows::Win32::UI::Accessibility::{TextUnit_Character, TextUnit_Document};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation8, IUIAutomation, IUIAutomationElement, IUIAutomationFocusChangedEventHandler,
+        IUIAutomationFocusChangedEventHandler_Impl, TextUnit_Character, TextUnit_Document,
+    };
 
     const SOON: Duration = Duration::from_secs(10);
 
@@ -1086,9 +1090,44 @@ mod tests {
         assert!(ui.shared.look(Instant::now()).is_some());
     }
 
+    /// A tool that wants the focus events and does nothing with them.
+    #[implement(IUIAutomationFocusChangedEventHandler)]
+    struct Deaf;
+
+    impl IUIAutomationFocusChangedEventHandler_Impl for Deaf_Impl {
+        fn HandleFocusChangedEvent(&self, _sender: Ref<IUIAutomationElement>) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_tool_that_never_asked_for_this_window_does_not_listen_to_it() {
+        let (done, wait) = channel();
+        // A thread of its own, in the multithreaded apartment, as a tool is.
+        std::thread::spawn(move || {
+            let _com = Mta::enter();
+            // SAFETY: a system COM class, on a thread with COM started.
+            let uia: IUIAutomation =
+                unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
+                    .expect("UI Automation");
+            let handler: IUIAutomationFocusChangedEventHandler = Deaf.into();
+            // SAFETY: live client objects; UI Automation holds the handler itself.
+            unsafe { uia.AddFocusChangedEventHandler(None, &handler) }.expect("listens");
+            // SAFETY: a plain query of UI Automation's state.
+            let one_listens = unsafe { UiaClientsAreListening() }.as_bool();
+            let to_this_window = tools_listen(0);
+            // SAFETY: a live client object.
+            unsafe { uia.RemoveAllEventHandlers() }.expect("no handler is left");
+            let _ = done.send((one_listens, to_this_window));
+        });
+        let (one_listens, to_this_window) = wait.recv_timeout(SOON).expect("UI Automation answers");
+        assert!(one_listens, "or this test checks nothing");
+        assert!(!to_this_window, "it never asked for this window's root");
+    }
+
     #[test]
     fn no_event_before_a_tool_asked() {
-        assert!(!tools_listen(0), "no tool has asked for this window");
+        assert!(!tools_listen(0), "there is no such window");
         let (raiser, events) = recorder();
         let mut ui = ui(|_| false, raiser);
         let source = Arc::new(Counted::default());
