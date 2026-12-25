@@ -603,6 +603,8 @@ fn a_clicked_link_leaves_a_mini_app_with_a_dialog_up_alone() {
     finish(&fake(&slot), &id, &spec.url, 1);
     f.pump();
     assert!(rx.try_recv().unwrap().is_ok());
+    f.ctl.borrow_mut().refresh();
+    f.pump();
     dialog(&slot, &id, 98, DialogKind::Confirm, "Discard?");
     f.pump();
     f.ctl.borrow_mut().open_web_link(&id, TWO);
