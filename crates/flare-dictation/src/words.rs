@@ -358,9 +358,9 @@ fn compound(word: &str) -> bool {
     })
 }
 
-/// Whether normal text can hold this phrase: an ordinary word, or nothing but ordinary words.
+/// Whether normal text can hold this phrase: nothing but ordinary words, or other forms of them ("teams").
 fn plain(phrase: &str) -> bool {
-    listed(phrase) || (phrase.contains(' ') && phrase.split(' ').all(common))
+    phrase.split(' ').all(common)
 }
 
 // ---- near matches ----
@@ -987,6 +987,19 @@ mod tests {
         let r = Rewriter::new(&[word("Swift", &["swift"])]);
         assert_eq!(r.rewrite("write it in swift", "en"), "write it in Swift");
         assert_eq!(r.rewrite("write it in Swift", "en"), "write it in Swift");
+    }
+
+    /// `Teams` is another form of an ordinary word, which is as ordinary: only its own spelling rewrites it.
+    #[test]
+    fn another_form_of_an_ordinary_word_is_ordinary_too() {
+        let said = "we have two teams, and the notes are on their pages";
+        let names = [word("Teams", &[]), word("Notes", &[]), word("Pages", &[])];
+        assert_eq!(Rewriter::new(&names).rewrite(said, "en"), said);
+        let forced = [word("Teams", &["teams"])];
+        assert_eq!(
+            Rewriter::new(&forced).rewrite("we have two teams", "en"),
+            "we have two Teams"
+        );
     }
 
     /// A full list: names people really add, ordinary words, and made-up ones up to the cap.
