@@ -30,3 +30,9 @@ cef-probe = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = '(package(flare-web) & binary(cef_macos)) | (package(flare-cef) & binary(engine_macos)) | (package(flare-cef) & test(/helpers::tests/))'
 test-group = 'cef-probe'
+
+# The release script tests run PowerShell with no limit of their own, so a hung one would hold the run until the CI
+# job's own limit. A test here that is still running after five minutes is stopped and fails.
+[[profile.default.overrides]]
+filter = 'package(flare) & binary(release_files)'
+slow-timeout = { period = "60s", terminate-after = 5 }
