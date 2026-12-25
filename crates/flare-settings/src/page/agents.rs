@@ -279,7 +279,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_page_is_the_quick_view_then_notifications_then_automatic_messages() {
+    fn the_page_is_the_quick_view_then_notifications() {
         let prefs = PrefStore::memory();
         let look = bar_look(PrefStore::memory());
         with_env(&prefs, &look, ["#ff0000", "#00ff00", "#0000ff"], |env| {

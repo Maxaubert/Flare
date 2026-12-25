@@ -281,10 +281,11 @@ mod tests {
         .len();
         // The device panel's row is drawn on macOS only, the Explorer menu's on Windows only.
         // Rule 1470 added the two recent folder rows. Rule 1807 (2026-12-21) put the 17 Colours rows where the Theme
-        // menu, four window colours and Edit all colours were. Rule 1819 added the second line.
+        // menu, four window colours and Edit all colours were. Rule 1819 added the second line. The two automatic
+        // messages came on 2026-12-25.
         assert_eq!(
             n,
-            69 + usize::from(crate::page::agents::device_section_drawn())
+            71 + usize::from(crate::page::agents::device_section_drawn())
                 + usize::from(cfg!(windows))
         );
         assert!(
