@@ -258,6 +258,9 @@ struct Rec {
     /// The clip length, in samples, when the last partial was asked.
     last_partial_at: usize,
     final_id: Option<u64>,
+    /// The language the newest pass was sent with. Its answer is cleaned by this one, not by a setting changed
+    /// while it was transcribed.
+    language: &'static str,
     /// The tab it will paste into has closed.
     gone: bool,
 }
@@ -500,15 +503,17 @@ impl Controller {
             TARGET_RATE,
         );
         let id = self.take_id();
+        let language = language_for(&self.prefs.model, &self.prefs.language);
         let req = TranscribeRequest {
             wav,
             model_id: self.prefs.model.clone(),
-            language: language_for(&self.prefs.model, &self.prefs.language).to_string(),
+            language: language.to_string(),
             final_: false,
         };
         if let Some(r) = self.rec.as_mut() {
             r.partial = Some(id);
             r.last_partial_at = have;
+            r.language = language;
         }
         fx.push(Effect::Transcribe { id, req });
     }
@@ -527,7 +532,7 @@ impl Controller {
             let mut v = self.view.clone();
             match result {
                 TranscribeResult::Ok(text) => {
-                    v.live_text = clean_transcript(&text);
+                    v.live_text = clean_transcript(&text, r.language);
                     v.starting = false;
                 }
                 TranscribeResult::No {
@@ -562,7 +567,7 @@ impl Controller {
                 return;
             }
         };
-        let text = clean_transcript(&raw);
+        let text = clean_transcript(&raw, r.language);
         if text.is_empty() {
             self.tell(fx, now, outside, HEARD_NOTHING);
             return;
@@ -668,6 +673,7 @@ impl Controller {
             partial: None,
             last_partial_at: 0,
             final_id: None,
+            language: "auto",
             gone: false,
         });
         self.message_until = None;
@@ -786,10 +792,11 @@ impl Controller {
         let req = {
             let r = self.rec.as_mut().expect("checked above");
             r.final_id = Some(id);
+            r.language = language_for(&self.prefs.model, &self.prefs.language);
             TranscribeRequest {
                 wav: encode_wav(&r.samples, TARGET_RATE),
                 model_id: self.prefs.model.clone(),
-                language: language_for(&self.prefs.model, &self.prefs.language).to_string(),
+                language: r.language.to_string(),
                 final_: true,
             }
         };
@@ -1460,6 +1467,57 @@ mod tests {
         h.speak(2.0);
         let fx = h.ev(Event::Key(KeyAction::Stop));
         assert_eq!(request(&fx).unwrap().language, "auto");
+    }
+
+    fn german() -> DictPrefs {
+        DictPrefs {
+            language: "de".into(),
+            ..prefs()
+        }
+    }
+
+    #[test]
+    fn a_german_recording_keeps_its_um() {
+        let mut h = H::with(german());
+        let id = h.dictate(2.0);
+        assert_eq!(
+            pastes(&h.heard(id, "Es geht um das Fenster")),
+            vec![(TAB.into(), "Es geht um das Fenster ".into())]
+        );
+    }
+
+    #[test]
+    fn a_language_picked_while_it_transcribes_does_not_change_the_cleaning() {
+        let mut h = H::with(german());
+        let id = h.dictate(2.0);
+        h.set(|p| p.language = "en".into());
+        assert_eq!(
+            pastes(&h.heard(id, "Es geht um das Fenster")),
+            vec![(TAB.into(), "Es geht um das Fenster ".into())]
+        );
+    }
+
+    #[test]
+    fn a_german_partial_keeps_its_um() {
+        let mut h = H::with(german());
+        h.listen();
+        h.speak(1.5);
+        let id = partial_id(&h.tick()).unwrap();
+        h.heard(id, "Es geht um das Fenster");
+        assert_eq!(h.c.view().live_text, "Es geht um das Fenster");
+    }
+
+    #[test]
+    fn a_model_that_picks_its_own_language_drops_um_as_before() {
+        let mut h = H::with(DictPrefs {
+            model: "parakeet-v3".into(),
+            ..german()
+        });
+        let id = h.dictate(2.0);
+        assert_eq!(
+            pastes(&h.heard(id, "So um we ship it")),
+            vec![(TAB.into(), "So we ship it ".into())]
+        );
     }
 
     #[test]

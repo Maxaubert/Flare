@@ -214,7 +214,10 @@ fn a_wav_played_as_the_microphone_is_heard_resampled_and_pasted_into_the_tab_in_
         .collect();
     assert_eq!(
         pastes,
-        vec![(TAB.to_string(), format!("{} ", clean_transcript(SAID)))]
+        vec![(
+            TAB.to_string(),
+            format!("{} ", clean_transcript(SAID, "en"))
+        )]
     );
     assert!(!pastes[0].1.contains('\n') && !pastes[0].1.contains('\r'));
     assert_eq!(run.c.view().phase, Phase::Idle);
