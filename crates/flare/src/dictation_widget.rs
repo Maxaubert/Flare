@@ -229,6 +229,14 @@ pub fn face_of(state: &OverlayState) -> Face {
             f.chip = ChipFace::of_end(tape::end_of_note(message, f.warn));
             f.toast = tape::toast_of_note(message, f.warn).unwrap_or_default();
         }
+        // Drawn like a warning.
+        OverlayState::Failed { message } => {
+            f.phase = 6;
+            f.title = message.clone();
+            f.warn = true;
+            f.chip = ChipFace::Error;
+            f.toast = message.clone();
+        }
     }
     f
 }

@@ -1346,6 +1346,8 @@ impl Dict {
                         p.stop_engine();
                     }
                 }
+                // The offer to try again gets its button and its clock with the chip.
+                Effect::HoldRetry(_) => {}
                 Effect::Crumb(name) => self.host.crumb("dictation", &[("phase", json!(name))]),
             }
         }

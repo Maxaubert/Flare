@@ -145,6 +145,13 @@ fn the_accessible_labels_keep_the_old_words() {
     assert_eq!(f.chip, ChipFace::Error);
     let f = note("Cancelled", Tone::Quiet);
     assert_eq!((f.chip, f.toast.as_str()), (ChipFace::Quiet, ""));
+    // A recording that can be sent again is drawn like a warning.
+    let why = "The speech engine stopped. Try again.";
+    let f = face_of(&OverlayState::Failed {
+        message: why.into(),
+    });
+    assert_eq!(f, note(why, Tone::Warn));
+    assert_eq!((f.chip, f.toast.as_str()), (ChipFace::Error, why));
     // The probe's meter number is unchanged (N19).
     assert_eq!(bar_scale(0.1), 0.3_f32.max(0.04));
     assert_eq!(bar_scale(f32::NAN), 0.04);

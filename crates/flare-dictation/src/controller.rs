@@ -15,6 +15,8 @@
 //!   space: never a newline, never Enter.
 //! - A recording that belongs to no tab (`OUTSIDE`) never pastes: what was heard, or why nothing was, goes to the
 //!   route sink as a `RouteResult`.
+//! - A clip the engine could not transcribe waits in memory (moved, never copied, never on disk) and can be sent
+//!   again. The next recording, `DropFailed`, switching off and quitting let it go.
 //! - Phase crumbs are phase names only, never text.
 //!
 //! **[seam]** The plan's `Event::Frame` carried a sample count; the controller needs the audio itself (the final
@@ -94,6 +96,8 @@ pub enum OutsideAction {
     Start,
     Stop,
     Cancel,
+    /// Send the clip that could not be transcribed again. Always answered on the route sink.
+    Retry,
 }
 
 /// Who reads the key (N9, N10, N17).
@@ -112,6 +116,8 @@ pub enum Role {
 pub enum RouteResult {
     Text(String),
     Message(String),
+    /// The clip could not be transcribed. It waits, and `OutsideAction::Retry` sends it again.
+    Failed(String),
 }
 
 /// Something that happened.
@@ -149,6 +155,10 @@ pub enum Event {
     PasteFront(String),
     /// This tab is gone.
     TabGone(String),
+    /// Send the clip of a tab that could not be transcribed again. Nothing when none waits.
+    Retry,
+    /// Let the clip that waits for another try go, and its message with it.
+    DropFailed,
     /// The app is quitting.
     Quit,
 }
@@ -186,6 +196,9 @@ pub enum Effect {
         after_ms: u64,
     },
     StopEngine,
+    /// A clip that could not be transcribed waits for another try (true), or no longer does: it was sent again or
+    /// let go (false). The app lets it go with `DropFailed` when it has waited long enough.
+    HoldRetry(bool),
     /// A phase crumb for the diag timeline: the phase's name only (or `cap`: the 30 minute cap stopped the recording).
     Crumb(&'static str),
 }
@@ -205,6 +218,9 @@ pub struct View {
     /// How the last in-tab recording ended, for the chip's end face (2026-12-15 spec, 2.2). Set with the idle view
     /// that ends it; `None` for an outside recording (the widget has its own) and once a message expires.
     pub end: Option<EndKind>,
+    /// The message is about a clip of a tab that can be sent again (`Event::Retry`). The message stays as long as
+    /// the clip does.
+    pub retry: bool,
 }
 
 impl View {
@@ -216,6 +232,7 @@ impl View {
             starting: false,
             message: None,
             end: None,
+            retry: false,
         }
     }
 
@@ -237,6 +254,14 @@ enum Target {
 impl Target {
     fn is_outside(&self) -> bool {
         matches!(self, Target::Outside)
+    }
+
+    /// The session the view names.
+    fn session(&self) -> String {
+        match self {
+            Target::Session(id) => id.clone(),
+            Target::Outside => OUTSIDE.to_string(),
+        }
     }
 }
 
@@ -266,6 +291,14 @@ struct Rec {
     gone: bool,
 }
 
+/// A clip the engine could not transcribe. In memory only (rule 91).
+struct Failed {
+    target: Target,
+    samples: Vec<f32>,
+    /// The tab it will paste into has closed.
+    gone: bool,
+}
+
 /// The state machine. See the module comment.
 pub struct Controller {
     prefs: DictPrefs,
@@ -278,6 +311,8 @@ pub struct Controller {
     view: View,
     message_until: Option<f64>,
     rec: Option<Rec>,
+    /// The clip that waits for another try. Never beside a recording: a new one lets it go.
+    failed: Option<Failed>,
     next_id: u64,
 }
 
@@ -294,6 +329,7 @@ impl Controller {
             view: View::idle(),
             message_until: None,
             rec: None,
+            failed: None,
             next_id: 1,
         }
     }
@@ -372,12 +408,24 @@ impl Controller {
                 }
             }
             Event::TabGone(id) => {
+                let target = Target::Session(id);
                 if let Some(r) = self.rec.as_mut() {
-                    if r.target == Target::Session(id) {
+                    if r.target == target {
                         r.gone = true;
                     }
                 }
+                if let Some(f) = self.failed.as_mut() {
+                    if f.target == target {
+                        f.gone = true;
+                    }
+                }
             }
+            Event::Retry => {
+                if self.failed_is(false) {
+                    self.retry(&mut fx);
+                }
+            }
+            Event::DropFailed => self.drop_failed(&mut fx),
             Event::Quit => self.on_quit(&mut fx),
         }
         fx
@@ -407,6 +455,8 @@ impl Controller {
                 if !self.has_sink {
                     return;
                 }
+                // The press takes the widget over, so the message with "Try again" is gone: its clip too.
+                self.drop_failed(fx);
                 // The service waits for an answer to every outside start (it refuses the next press until one
                 // comes), so a start that is ignored still answers.
                 if !self.prefs.enabled {
@@ -426,6 +476,19 @@ impl Controller {
             }
             OutsideAction::Stop => self.stop(fx, now),
             OutsideAction::Cancel => self.cancel(fx, now),
+            OutsideAction::Retry => {
+                if self.failed_is(true) {
+                    self.retry(fx);
+                } else {
+                    // Nothing waits any more. The service waits for an answer, as at a start.
+                    let said = if self.rec.is_some() {
+                        OUTSIDE_BUSY
+                    } else {
+                        CANCELLED
+                    };
+                    fx.push(Effect::Route(RouteResult::Message(said.into())));
+                }
+            }
         }
     }
 
@@ -567,7 +630,13 @@ impl Controller {
                     Reason::NoEngine => NO_ENGINE,
                     _ => ENGINE_STOPPED,
                 };
-                self.tell(fx, now, outside, said);
+                self.failed = Some(Failed {
+                    target: r.target,
+                    samples: r.samples,
+                    gone: r.gone,
+                });
+                fx.push(Effect::HoldRetry(true));
+                self.offer(fx, outside, said);
                 return;
             }
         };
@@ -602,7 +671,11 @@ impl Controller {
     }
 
     fn on_role(&mut self, fx: &mut Vec<Effect>, r: Role) {
-        self.role = r;
+        let was = std::mem::replace(&mut self.role, r);
+        // The widget goes with the service, and a clip from another app can only be sent again from there.
+        if was == Role::Service && r != Role::Service && self.failed_is(true) {
+            self.drop_failed(fx);
+        }
         // One dictation: with a service in reach the hook reads the key, so this window does not (page_keys);
         // only the service's copy keeps an engine warm.
         if r == Role::Client {
@@ -644,12 +717,14 @@ impl Controller {
         if !want {
             // Off means off: nothing is pasted, no server process may remain.
             self.cancel(fx, now);
+            self.drop_failed(fx);
             fx.push(Effect::StopEngine);
         }
     }
 
     fn on_quit(&mut self, fx: &mut Vec<Effect>) {
         self.armed = false;
+        self.drop_failed(fx);
         if let Some(r) = self.rec.take() {
             fx.push(Effect::CloseMic);
             fx.push(Effect::Level(0.0));
@@ -668,6 +743,7 @@ impl Controller {
         if self.rec.is_some() {
             return;
         }
+        self.drop_failed(fx);
         if self.prefs.model.is_empty() {
             self.say(fx, now, NO_MODEL, EndKind::Error);
             return;
@@ -676,10 +752,7 @@ impl Controller {
         if paused {
             fx.push(Effect::PauseMedia);
         }
-        let session = match &target {
-            Target::Session(id) => id.clone(),
-            Target::Outside => OUTSIDE.to_string(),
-        };
+        let session = target.session();
         self.rec = Some(Rec {
             target,
             mic_open: false,
@@ -702,6 +775,7 @@ impl Controller {
                 starting: false,
                 message: None,
                 end: None,
+                retry: false,
             },
         );
         // The engine may have stood down: it warms while you speak, so the words are not waiting on it when
@@ -804,22 +878,84 @@ impl Controller {
             );
             return;
         }
-        let id = self.take_id();
-        let req = {
-            let r = self.rec.as_mut().expect("checked above");
-            r.final_id = Some(id);
-            r.language = language_for(&self.prefs.model, &self.prefs.language);
-            TranscribeRequest {
-                wav: encode_wav(&r.samples, TARGET_RATE),
-                model_id: self.prefs.model.clone(),
-                language: r.language.to_string(),
-                final_: true,
-            }
-        };
         let mut v = self.view.clone();
         v.phase = Phase::Transcribing;
+        self.ask_final(fx, v);
+    }
+
+    /// Asks for the final pass over the whole clip, with the model and language chosen now, and shows `v` meanwhile.
+    fn ask_final(&mut self, fx: &mut Vec<Effect>, v: View) {
+        let id = self.take_id();
+        let Some(r) = self.rec.as_mut() else {
+            return;
+        };
+        r.final_id = Some(id);
+        r.language = language_for(&self.prefs.model, &self.prefs.language);
+        let req = TranscribeRequest {
+            wav: encode_wav(&r.samples, TARGET_RATE),
+            model_id: self.prefs.model.clone(),
+            language: r.language.to_string(),
+            final_: true,
+        };
         self.show(fx, v);
         fx.push(Effect::Transcribe { id, req });
+    }
+
+    // ---- another try ----
+
+    /// Whether a clip waits for another try, from another app (`outside`) or from a tab.
+    fn failed_is(&self, outside: bool) -> bool {
+        self.failed
+            .as_ref()
+            .is_some_and(|f| f.target.is_outside() == outside)
+    }
+
+    /// Sends the waiting clip again, to the same place. From here it is a recording that was just stopped, so a late
+    /// answer, a cancel, a tab that closes and a second failure all work as they do for one. No cue and no media:
+    /// the microphone stays closed.
+    fn retry(&mut self, fx: &mut Vec<Effect>) {
+        let Some(f) = self.failed.take() else {
+            return;
+        };
+        if self.prefs.model.is_empty() {
+            // Nothing to send it with: it waits on, and the message says what to do.
+            let outside = f.target.is_outside();
+            self.failed = Some(f);
+            let said = if outside { NO_MODEL_OUTSIDE } else { NO_MODEL };
+            self.offer(fx, outside, said);
+            return;
+        }
+        fx.push(Effect::HoldRetry(false));
+        let v = View {
+            phase: Phase::Transcribing,
+            session: Some(f.target.session()),
+            ..View::idle()
+        };
+        self.rec = Some(Rec {
+            target: f.target,
+            mic_open: true,
+            ended: Some(Ended::Stop),
+            paused: false,
+            samples: f.samples,
+            partial: None,
+            last_partial_at: 0,
+            final_id: None,
+            language: "auto",
+            gone: f.gone,
+        });
+        self.message_until = None;
+        self.ask_final(fx, v);
+    }
+
+    /// Lets the waiting clip go, with the message that offers another try.
+    fn drop_failed(&mut self, fx: &mut Vec<Effect>) {
+        if self.failed.take().is_none() {
+            return;
+        }
+        fx.push(Effect::HoldRetry(false));
+        if self.view.retry {
+            self.show(fx, View::idle());
+        }
     }
 
     // ---- the pill ----
@@ -855,6 +991,20 @@ impl Controller {
                 EndKind::Error
             };
             self.say(fx, now, message, kind);
+        }
+    }
+
+    /// Says why the waiting clip was not transcribed. The message has no end of its own: it stays as long as the clip.
+    fn offer(&mut self, fx: &mut Vec<Effect>, outside: bool, message: &str) {
+        self.message_until = None;
+        if outside {
+            fx.push(Effect::Route(RouteResult::Failed(message.to_string())));
+            self.show(fx, View::idle());
+        } else {
+            let mut v = View::ended(EndKind::Error);
+            v.message = Some(message.to_string());
+            v.retry = true;
+            self.show(fx, v);
         }
     }
 
@@ -1677,8 +1827,8 @@ mod tests {
     #[test]
     fn a_message_expiring_clears_the_end() {
         let mut h = H::new();
-        let id = h.dictate(2.0);
-        h.fail(id, Reason::NoEngine);
+        h.ev(Event::Key(KeyAction::Start));
+        h.ev(Event::MicFailed(CaptureFailure::NoDevice));
         assert_eq!(h.c.view().end, Some(EndKind::Error));
         h.at(MESSAGE_MS + 1.0).tick();
         assert_eq!(h.c.view().end, None);
@@ -1726,6 +1876,319 @@ mod tests {
             assert_eq!(message(&h).as_deref(), Some(text), "{reason:?}");
             assert!(!h.c.recording());
         }
+    }
+
+    // ---- another try ----
+
+    fn offers(fx: &[Effect]) -> Vec<bool> {
+        fx.iter()
+            .filter_map(|e| match e {
+                Effect::HoldRetry(on) => Some(*on),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Dictates 2 s into the tab, and the engine fails.
+    fn failed_in_tab(h: &mut H) -> u64 {
+        let id = h.dictate(2.0);
+        h.fail(id, Reason::EngineFailed);
+        id
+    }
+
+    /// Dictates 2 s from another app, and the engine fails.
+    fn failed_outside(h: &mut H) -> u64 {
+        h.listen_outside();
+        h.speak(2.0);
+        let id = final_id(&h.ev(Event::Outside(OutsideAction::Stop))).unwrap();
+        h.fail(id, Reason::EngineFailed);
+        id
+    }
+
+    #[test]
+    fn a_failed_transcription_keeps_the_clip_and_its_message_stays() {
+        for reason in [
+            Reason::NoModel,
+            Reason::NoEngine,
+            Reason::EngineFailed,
+            Reason::Superseded,
+            Reason::Warming,
+        ] {
+            let mut h = H::new();
+            let id = h.dictate(2.0);
+            assert_eq!(offers(&h.fail(id, reason)), [true], "{reason:?}");
+            assert!(h.c.view().retry, "{reason:?}");
+            assert!(!h.c.recording());
+            assert!(!h.c.needs_tick(), "no clock runs for it");
+            h.at(60_000.0);
+            assert!(h.tick().is_empty());
+            assert!(message(&h).is_some(), "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn try_again_sends_the_same_clip_and_pastes_it_once() {
+        let mut h = H::with(DictPrefs {
+            pause_media: true,
+            sounds: true,
+            ..prefs()
+        });
+        h.listen();
+        h.speak(2.0);
+        let fx = h.ev(Event::Key(KeyAction::Stop));
+        let first = final_id(&fx).unwrap();
+        let sent = request(&fx).unwrap().wav.clone();
+        h.fail(first, Reason::EngineFailed);
+        // Another tab is in front by now: the words still go to the first.
+        h.ev(Event::Front(Some("tab-2".into())));
+        let fx = h.ev(Event::Retry);
+        let second = final_id(&fx).expect("a final was asked again");
+        assert_ne!(first, second);
+        assert_eq!(request(&fx).unwrap().wav, sent);
+        assert_eq!(offers(&fx), [false], "the offer is over");
+        assert_eq!(h.c.view().phase, Phase::Transcribing);
+        assert_eq!(h.c.view().session.as_deref(), Some(TAB));
+        assert_eq!(message(&h), None);
+        assert!(!h.c.view().retry);
+        // The first pass answers after all: too late.
+        assert!(h.heard(first, "hello there").is_empty());
+        // Pressed twice: one pass.
+        assert!(h.ev(Event::Retry).is_empty());
+        h.heard(second, "hello there");
+        assert_eq!(pastes(&h.all), vec![(TAB.into(), "hello there ".into())]);
+        assert_eq!(h.c.view().end, Some(EndKind::Done));
+        assert!(h.ev(Event::Retry).is_empty(), "nothing waits any more");
+        // The microphone, the media and the cues belong to the recording, not to the second try.
+        assert_eq!(count(&h.all, |e| matches!(e, Effect::OpenMic(_))), 1);
+        assert_eq!(count(&h.all, |e| matches!(e, Effect::CloseMic)), 1);
+        assert_eq!(count(&h.all, |e| matches!(e, Effect::PauseMedia)), 1);
+        assert_eq!(resumes(&h.all), 1);
+        assert_eq!(count(&h.all, |e| matches!(e, Effect::Cue(_))), 2);
+    }
+
+    #[test]
+    fn a_second_failure_offers_the_clip_again() {
+        let mut h = H::new();
+        failed_in_tab(&mut h);
+        let id = final_id(&h.ev(Event::Retry)).unwrap();
+        assert_eq!(offers(&h.fail(id, Reason::NoEngine)), [true]);
+        assert_eq!(
+            message(&h).as_deref(),
+            Some("The speech engine is missing. Reinstall the app.")
+        );
+        let fx = h.ev(Event::Retry);
+        assert_eq!(wav_samples(request(&fx).unwrap()), 2 * 16000);
+        let id = final_id(&fx).unwrap();
+        assert_eq!(pastes(&h.heard(id, "third time")).len(), 1);
+    }
+
+    #[test]
+    fn try_again_uses_the_model_and_language_chosen_now() {
+        let mut h = H::new();
+        failed_in_tab(&mut h);
+        // No model at all: the clip waits on, and the message says what to do.
+        h.set(|p| p.model = String::new());
+        let fx = h.ev(Event::Retry);
+        assert!(request(&fx).is_none());
+        assert!(offers(&fx).is_empty(), "still waiting, not from anew");
+        assert_eq!(message(&h).as_deref(), Some("Choose a model in Settings"));
+        assert!(h.c.view().retry);
+        h.set(|p| {
+            p.model = "base".into();
+            p.language = "no".into();
+        });
+        let fx = h.ev(Event::Retry);
+        let req = request(&fx).unwrap();
+        assert_eq!(
+            (req.model_id.as_str(), req.language.as_str()),
+            ("base", "no")
+        );
+    }
+
+    #[test]
+    fn what_ends_the_offer_lets_the_clip_go() {
+        type End = (&'static str, fn(&mut H) -> Vec<Effect>);
+        let ends: [End; 5] = [
+            ("the next recording", |h| h.ev(Event::Key(KeyAction::Start))),
+            ("the next press, with no model", |h| {
+                h.set(|p| p.model = String::new());
+                h.ev(Event::Key(KeyAction::Start))
+            }),
+            ("switched off", |h| h.set(|p| p.enabled = false)),
+            ("quit", |h| h.ev(Event::Quit)),
+            ("closed or waited long enough", |h| h.ev(Event::DropFailed)),
+        ];
+        for (name, end) in ends {
+            let mut h = H::new();
+            failed_in_tab(&mut h);
+            let fx = end(&mut h);
+            assert_eq!(offers(&fx), [false], "{name}");
+            assert!(h.c.failed.is_none(), "{name}");
+            assert!(!h.c.view().retry, "{name}");
+            assert!(h.ev(Event::Retry).is_empty(), "{name}");
+            assert!(h.ev(Event::DropFailed).is_empty(), "{name}: once");
+        }
+        let mut h = H::new();
+        failed_in_tab(&mut h);
+        h.ev(Event::DropFailed);
+        assert_eq!(h.c.view(), &View::idle(), "the message goes with the clip");
+    }
+
+    #[test]
+    fn a_cancel_while_it_tries_again_lets_the_clip_go() {
+        let mut h = H::new();
+        failed_in_tab(&mut h);
+        let id = final_id(&h.ev(Event::Retry)).unwrap();
+        h.ev(Event::Key(KeyAction::Cancel));
+        assert!(!h.c.recording());
+        assert!(h.heard(id, "never pasted").is_empty());
+        assert!(h.ev(Event::Retry).is_empty());
+        assert!(pastes(&h.all).is_empty());
+        assert_eq!(offers(&h.all), [true, false]);
+    }
+
+    /// After the 30 minute cap a toggle key still thinks it is on, and says cancel at the next blur. That must not
+    /// throw the longest clip there is away.
+    #[test]
+    fn a_stray_cancel_or_a_blur_with_nothing_recording_keeps_the_clip() {
+        let mut h = H::new();
+        failed_in_tab(&mut h);
+        assert!(h.ev(Event::Key(KeyAction::Cancel)).is_empty());
+        assert!(h.ev(Event::Blur).is_empty());
+        assert!(final_id(&h.ev(Event::Retry)).is_some());
+    }
+
+    #[test]
+    fn what_is_not_a_failed_transcription_offers_nothing() {
+        type Path = (&'static str, fn(&mut H));
+        let paths: [Path; 5] = [
+            ("a brush of the key", |h| {
+                h.listen();
+                h.speak(0.2);
+                h.ev(Event::Key(KeyAction::Stop));
+            }),
+            ("cancelled while listening", |h| {
+                h.listen();
+                h.speak(2.0);
+                h.ev(Event::Key(KeyAction::Cancel));
+            }),
+            ("cancelled while transcribing", |h| {
+                let id = h.dictate(2.0);
+                h.ev(Event::Key(KeyAction::Cancel));
+                h.fail(id, Reason::EngineFailed);
+            }),
+            ("heard nothing", |h| {
+                let id = h.dictate(2.0);
+                h.heard(id, "[BLANK_AUDIO]");
+            }),
+            ("a microphone that failed", |h| {
+                h.ev(Event::Key(KeyAction::Start));
+                h.ev(Event::MicFailed(CaptureFailure::NoDevice));
+            }),
+        ];
+        for (name, run) in paths {
+            let mut h = H::new();
+            run(&mut h);
+            assert!(offers(&h.all).is_empty(), "{name}");
+            assert!(!h.c.view().retry, "{name}");
+            assert!(h.ev(Event::Retry).is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_tab_that_closes_while_its_clip_waits_gets_the_words_copied() {
+        // Closed while the clip waits, and closed before the first try failed.
+        for before in [false, true] {
+            let mut h = H::new();
+            let id = h.dictate(2.0);
+            if before {
+                h.ev(Event::TabGone(TAB.into()));
+            }
+            h.fail(id, Reason::EngineFailed);
+            if !before {
+                h.ev(Event::TabGone(TAB.into()));
+            }
+            let id = final_id(&h.ev(Event::Retry)).unwrap();
+            let fx = h.heard(id, "words");
+            assert!(pastes(&fx).is_empty());
+            assert_eq!(
+                count(&fx, |e| matches!(e, Effect::Keep(t) if t == "words")),
+                1
+            );
+            assert_eq!(message(&h).as_deref(), Some("That tab has closed, copied"));
+        }
+    }
+
+    #[test]
+    fn an_outside_clip_is_tried_again_through_the_route() {
+        let mut h = H::new();
+        failed_outside(&mut h);
+        assert_eq!(
+            routes(&h.all),
+            vec![RouteResult::Failed(
+                "The speech engine stopped. Try again.".into()
+            )]
+        );
+        assert_eq!(h.c.view(), &View::idle(), "the widget has the message");
+        // The window's own button is for a tab's clip.
+        assert!(h.ev(Event::Retry).is_empty());
+        let fx = h.ev(Event::Outside(OutsideAction::Retry));
+        assert_eq!(h.c.view().session.as_deref(), Some(OUTSIDE));
+        assert_eq!(h.c.view().phase, Phase::Transcribing);
+        let id = final_id(&fx).unwrap();
+        let fx = h.heard(id, "send this");
+        assert_eq!(routes(&fx), vec![RouteResult::Text("send this".into())]);
+        assert!(pastes(&h.all).is_empty());
+        // With no model it waits on.
+        let mut h = H::new();
+        failed_outside(&mut h);
+        h.set(|p| p.model = String::new());
+        assert_eq!(
+            routes(&h.ev(Event::Outside(OutsideAction::Retry))),
+            vec![RouteResult::Failed(
+                "Choose a speech model in Settings".into()
+            )]
+        );
+        h.set(|p| p.model = "tiny".into());
+        assert!(final_id(&h.ev(Event::Outside(OutsideAction::Retry))).is_some());
+    }
+
+    #[test]
+    fn an_outside_retry_is_always_answered() {
+        let mut h = H::new();
+        assert_eq!(
+            routes(&h.ev(Event::Outside(OutsideAction::Retry))),
+            vec![RouteResult::Message("Cancelled".into())]
+        );
+        // A tab's clip is not the widget's to send, and it stays.
+        failed_in_tab(&mut h);
+        assert_eq!(
+            routes(&h.ev(Event::Outside(OutsideAction::Retry))),
+            vec![RouteResult::Message("Cancelled".into())]
+        );
+        assert!(final_id(&h.ev(Event::Retry)).is_some());
+        assert_eq!(
+            routes(&h.ev(Event::Outside(OutsideAction::Retry))),
+            vec![RouteResult::Message("Already dictating".into())]
+        );
+    }
+
+    #[test]
+    fn an_outside_clip_goes_with_the_next_press_and_with_the_service() {
+        let mut h = H::new();
+        failed_outside(&mut h);
+        assert_eq!(offers(&h.ev(Event::Outside(OutsideAction::Start))), [false]);
+        // The role told again is no change; losing it is.
+        let mut h = H::new();
+        failed_outside(&mut h);
+        assert!(offers(&h.ev(Event::Role(Role::Service))).is_empty());
+        assert_eq!(offers(&h.ev(Event::Role(Role::None))), [false]);
+        // A tab's clip needs no service.
+        let mut h = H::new();
+        failed_in_tab(&mut h);
+        h.ev(Event::Role(Role::Service));
+        h.ev(Event::Role(Role::None));
+        assert!(final_id(&h.ev(Event::Retry)).is_some());
     }
 
     #[test]
@@ -2059,7 +2522,7 @@ mod tests {
         let fx = h.fail(id, Reason::NoEngine);
         assert_eq!(
             routes(&fx),
-            vec![RouteResult::Message(
+            vec![RouteResult::Failed(
                 "The speech engine is missing. Reinstall the app.".into()
             )]
         );
