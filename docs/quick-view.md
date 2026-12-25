@@ -96,7 +96,7 @@ an open sidebar.
 
 Flare compares the share of the limit you have used with the share of the window that had passed when it was read. More
 used than passed: **runs out early**. Otherwise: **will last**. It looks only at your use so far, so it changes when your
-use changes. It is a word in the popover and nothing else: it changes no color and nothing on the card.
+use changes. It is a word in the popover and nothing else: it changes no colour and nothing on the card.
 
 No word means that Flare cannot tell:
 
@@ -109,17 +109,19 @@ No word means that Flare cannot tell:
 
 When you have two or more accounts of an AI in Settings > Accounts, the popover for that AI starts with **ACCOUNTS**:
 each account's 5-hour and weekly limit, with the reset time and the pace. The account in use is first and says "In use".
-The others follow in the order of your list. You can only read these rows. To change the account, click the account row
-on the card. Colors are those of the other limits: amber at 80 %, red at 95 %.
+The others follow in the order of your list. You can only read these rows. To change the account, click the Account row
+on the card. Colours are those of the other limits: amber at 80 %, red at 95 %.
 
 A number that is not fresh never looks fresh. A reading is fresh for 5 minutes, and only when the last try worked. An
 older one is dim, has no pace, and the account's row says how old it is ("2 h 10 m ago"). A limit whose reset time has
-passed reads "–". The account's row also says what is wrong, if anything:
+passed reads "–". The account's row also says what is wrong, if anything. When the last try failed it gives that reason,
+also for an account whose last known number is 100 %:
 
 | Words | What they mean |
 |---|---|
 | At its limit | the 5-hour or the weekly limit is at 100 % |
 | Asking | no reading yet; Flare asks when the account's turn comes |
+| Old reading | the reading's time is ahead of this computer's clock, so its age is not known |
 | No limits yet | the AI answered, but gave no 5-hour or weekly limit |
 | Signed out | the account has no login on this computer |
 | No login to read | Flare found no login it can read, but that does not prove you are signed out (a Codex login can be in your system's keyring) |
@@ -169,6 +171,7 @@ open and shows Claude, one account at a time, every 2 minutes for each account. 
 seconds old asks sooner. With **Switch account at the limit** on (Settings > Accounts), it also asks them every 10
 minutes when the popover is closed. Both share one pace for each account: never twice in 60 seconds, 10 minutes after
 "busy", 5 minutes after a problem with the login. That pace stays with the account when you switch.
+Reading the limits never refreshes or writes a saved login.
 
 Sent: the token, in that one header, to `api.anthropic.com` only. No redirect is followed. Flare never refreshes the
 token, never writes your credentials, and never logs, prints or stores the token. If it has expired, Flare does not
@@ -221,8 +224,8 @@ or effort on the tab's own sidebar row when Settings > Tabs > Second line says s
   can be old; a window whose reset time has passed reads "–". The popover says "Open Codex to refresh its login."
 - **Your other Codex accounts:** the same request, each with the `auth.json` in that account's own folder, only while
   the popover is open and shows Codex. The pace is the same as for Claude's other accounts: one at a time, every 2
-  minutes, never twice in 60 seconds. All Codex accounts share the session files, so Flare never takes the numbers in the
-  list of accounts from there: they could be another account's.
+  minutes, never twice in 60 seconds. Flare never refreshes or writes these logins. All Codex accounts share the session
+  files, so Flare never takes the numbers in the list of accounts from there: they could be another account's.
 - **The tab shows** when `auth.json` holds a ChatGPT login, or a session file holds limits. An API-key login has no
   plan limits, so it gets no tab.
 - **The endpoint is undocumented.** Its shape comes from Codex's own source (read 2026-12-10).
