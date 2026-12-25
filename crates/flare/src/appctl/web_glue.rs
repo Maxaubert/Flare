@@ -1116,6 +1116,17 @@ impl AppCtl {
                     "x": r.x, "y": r.y, "w": r.w, "h": r.h,
                 })).collect::<Vec<_>>(),
             })),
+            // The size and the colours chosen for the page, and how far it is scaled down to fit.
+            "page": tab.map(|t| {
+                let look = self.panels.page_look(t);
+                json!({
+                    "size": look.size.name(),
+                    "rotated": look.rotated,
+                    "scheme": look.scheme.name(),
+                    "person": look.person,
+                    "k": self.web.page_scale(t),
+                })
+            }),
         })
     }
 }

@@ -846,6 +846,12 @@ export component PanelSlot inherits Rectangle {
     in property <image> web-still;
     in property <bool> web-has-still;
     in property <bool> web-missing-runtime;
+    // The page has a size of its own (a phone, a tablet, a desktop) and is this part of the box, not all of it.
+    in property <bool> web-sized;
+    in property <length> web-page-x;
+    in property <length> web-page-y;
+    in property <length> web-page-w;
+    in property <length> web-page-h;
     // macOS (CEF, port phase 5): the page is a picture Flare draws here, and the pointer, the wheel and the keys over
     // it are handed to the browser. Off (Windows): the page is a window of its own above this box.
     in property <image> web-frame;
@@ -1390,58 +1396,67 @@ export component PanelSlot inherits Rectangle {
                 height: parent.height;
                 visible: root.kind == 3;
                 background: root.web-has-still ? Theme.ground : transparent;
-                if root.web-has-still: Image {
-                    width: parent.width;
-                    height: parent.height;
-                    source: root.web-still;
-                    image-fit: fill;
-                }
-                // The page's picture at its own width: while the splitter is held the page keeps its width (rule 230)
-                // and its edge moves, as WebView2's window does on Windows, so the picture is never stretched across
-                // the box and a click lands where it is drawn (rule 1174). A pixel or two off (rounding) still fills.
-                if root.web-live && !root.web-has-still: Image {
-                    x: 0px;
-                    width: abs(root.web-frame.width * 1phx - parent.width) > 2phx ? root.web-frame.width * 1phx : parent.width;
-                    height: parent.height;
-                    source: root.web-frame;
-                    image-fit: fill;
-                }
-                page-keys := FocusScope {
-                    width: parent.width;
-                    height: parent.height;
-                    enabled: root.web-live;
-                    property <int> mods-now: 0;
-                    key-pressed(e) => {
-                        root.web-key(true, e.text, (e.modifiers.shift ? 1 : 0) + (e.modifiers.control ? 2 : 0) + (e.modifiers.alt ? 4 : 0) + (e.modifiers.meta ? 8 : 0), e.repeat);
-                        accept
-                    }
-                    key-released(e) => {
-                        root.web-key(false, e.text, (e.modifiers.shift ? 1 : 0) + (e.modifiers.control ? 2 : 0) + (e.modifiers.alt ? 4 : 0) + (e.modifiers.meta ? 8 : 0), false);
-                        accept
-                    }
-                    if root.web-live: TouchArea {
+                // Where the page is: the whole box, or centred in it at a size of its own (the panel's ground shows
+                // around it). The status text and the find bar stay on the box.
+                page-box := Rectangle {
+                    x: root.web-sized ? root.web-page-x : 0px;
+                    y: root.web-sized ? root.web-page-y : 0px;
+                    width: root.web-sized ? root.web-page-w : parent.width;
+                    height: root.web-sized ? root.web-page-h : parent.height;
+                    if root.web-has-still: Image {
                         width: parent.width;
                         height: parent.height;
-                        pointer-event(e) => {
-                            if e.kind == PointerEventKind.down {
-                                page-keys.focus();
-                            }
-                            // Buttons: 0 left, 1 middle, 2 right, 3 back, 4 forward, 5 any other.
-                            root.web-pointer(
-                                e.kind == PointerEventKind.down ? 0 : (e.kind == PointerEventKind.up ? 1 : (e.kind == PointerEventKind.move ? 2 : 3)),
-                                self.mouse-x, self.mouse-y,
-                                e.button == PointerEventButton.left ? 0 : (e.button == PointerEventButton.middle ? 1 : (e.button == PointerEventButton.right ? 2 : (e.button == PointerEventButton.back ? 3 : (e.button == PointerEventButton.forward ? 4 : 5)))),
-                                (e.modifiers.shift ? 1 : 0) + (e.modifiers.control ? 2 : 0) + (e.modifiers.alt ? 4 : 0) + (e.modifiers.meta ? 8 : 0));
-                        }
-                        changed has-hover => {
-                            root.page-hover = self.has-hover;
-                            if !self.has-hover {
-                                root.web-pointer(3, self.mouse-x, self.mouse-y, 0, 0);
-                            }
-                        }
-                        scroll-event(e) => {
-                            root.web-wheel(self.mouse-x, self.mouse-y, e.delta-x, e.delta-y, (e.modifiers.shift ? 1 : 0) + (e.modifiers.control ? 2 : 0) + (e.modifiers.alt ? 4 : 0) + (e.modifiers.meta ? 8 : 0));
+                        source: root.web-still;
+                        image-fit: fill;
+                    }
+                    // The page's picture at its own width: while the splitter is held the page keeps its width (rule 230)
+                    // and its edge moves, as WebView2's window does on Windows, so the picture is never stretched across
+                    // the box and a click lands where it is drawn (rule 1174). A pixel or two off (rounding) still fills.
+                    // A page with a size of its own is drawn off screen at that size, so its picture always fills the page.
+                    if root.web-live && !root.web-has-still: Image {
+                        x: 0px;
+                        width: !root.web-sized && abs(root.web-frame.width * 1phx - parent.width) > 2phx ? root.web-frame.width * 1phx : parent.width;
+                        height: parent.height;
+                        source: root.web-frame;
+                        image-fit: fill;
+                    }
+                    page-keys := FocusScope {
+                        width: parent.width;
+                        height: parent.height;
+                        enabled: root.web-live;
+                        property <int> mods-now: 0;
+                        key-pressed(e) => {
+                            root.web-key(true, e.text, (e.modifiers.shift ? 1 : 0) + (e.modifiers.control ? 2 : 0) + (e.modifiers.alt ? 4 : 0) + (e.modifiers.meta ? 8 : 0), e.repeat);
                             accept
+                        }
+                        key-released(e) => {
+                            root.web-key(false, e.text, (e.modifiers.shift ? 1 : 0) + (e.modifiers.control ? 2 : 0) + (e.modifiers.alt ? 4 : 0) + (e.modifiers.meta ? 8 : 0), false);
+                            accept
+                        }
+                        if root.web-live: TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            pointer-event(e) => {
+                                if e.kind == PointerEventKind.down {
+                                    page-keys.focus();
+                                }
+                                // Buttons: 0 left, 1 middle, 2 right, 3 back, 4 forward, 5 any other.
+                                root.web-pointer(
+                                    e.kind == PointerEventKind.down ? 0 : (e.kind == PointerEventKind.up ? 1 : (e.kind == PointerEventKind.move ? 2 : 3)),
+                                    self.mouse-x, self.mouse-y,
+                                    e.button == PointerEventButton.left ? 0 : (e.button == PointerEventButton.middle ? 1 : (e.button == PointerEventButton.right ? 2 : (e.button == PointerEventButton.back ? 3 : (e.button == PointerEventButton.forward ? 4 : 5)))),
+                                    (e.modifiers.shift ? 1 : 0) + (e.modifiers.control ? 2 : 0) + (e.modifiers.alt ? 4 : 0) + (e.modifiers.meta ? 8 : 0));
+                            }
+                            changed has-hover => {
+                                root.page-hover = self.has-hover;
+                                if !self.has-hover {
+                                    root.web-pointer(3, self.mouse-x, self.mouse-y, 0, 0);
+                                }
+                            }
+                            scroll-event(e) => {
+                                root.web-wheel(self.mouse-x, self.mouse-y, e.delta-x, e.delta-y, (e.modifiers.shift ? 1 : 0) + (e.modifiers.control ? 2 : 0) + (e.modifiers.alt ? 4 : 0) + (e.modifiers.meta ? 8 : 0));
+                                accept
+                            }
                         }
                     }
                 }
