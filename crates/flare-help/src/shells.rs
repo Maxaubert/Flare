@@ -34,13 +34,14 @@ pub fn variants_in(variants: &[Variant], shell: HelpShellChoice) -> Vec<&Variant
         .collect()
 }
 
-/// The command language a detected shell speaks, from its id: `cmd`, `wsl-<distro>` and anything
-/// with `bash` in it are Bash-or-cmd, and every other id (including none) reads as PowerShell.
+/// The command language a detected shell speaks, from its id: `cmd` is Command Prompt; `wsl-<distro>`,
+/// anything with `bash` in it and the Mac's `zsh` and `fish` are Bash; every other id (including none)
+/// reads as PowerShell.
 pub fn shell_of_shell_id(id: Option<&str>) -> HelpShellChoice {
     let v = id.unwrap_or("").to_lowercase();
     if v == "cmd" {
         HelpShellChoice::Cmd
-    } else if v.starts_with("wsl") || v.contains("bash") {
+    } else if v.starts_with("wsl") || v.contains("bash") || v == "zsh" || v == "fish" {
         HelpShellChoice::Bash
     } else {
         HelpShellChoice::Powershell
