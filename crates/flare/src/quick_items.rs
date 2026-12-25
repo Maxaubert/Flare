@@ -604,7 +604,7 @@ pub fn pace(l: &NamedLimit, now_unix: i64) -> Option<&'static str> {
 /// One limit's fraction, card value and popover detail: "62%" and "62% · 14:40 · in 2 h 10 m · runs out early" (rule
 /// 1815, [`pace`]); agy's reads "70% left" first in the popover; an amount with no fraction reads "12 left"; no reading
 /// reads the dash.
-fn limit_parts(
+pub fn limit_parts(
     l: &NamedLimit,
     now_unix: i64,
     tz: &dyn Fn(i64) -> [i32; 7],
