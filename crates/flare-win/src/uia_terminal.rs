@@ -476,7 +476,10 @@ impl Events {
 }
 
 impl Drop for Events {
-    /// The worker ends by itself; nobody waits for it.
+    /// The worker ends by itself. Nobody waits for it, at the quit either (an exception to rule 28): a raise can wait
+    /// for a slow tool, and a join would let that tool hold up the quit. The worker holds only its mailbox and weak
+    /// references to the terminal, and `main` ends with TerminateProcess (`end_process_clean`), so no callback runs
+    /// during a teardown.
     fn drop(&mut self) {
         lock(&self.mailbox.post).closed = true;
         self.mailbox.ready.notify_one();
