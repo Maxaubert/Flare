@@ -323,7 +323,8 @@ fn is_commit_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// What `git status --porcelain=v2 -z --branch --ignored` says. `None` on anything not understood, on an answer
+/// What `git status --porcelain=v2 -z --branch --untracked-files=all --ignored=matching` says. It must be `matching`:
+/// with a plain `--ignored` git then names every file of a build folder one by one, not the folder. `None` on anything not understood, on an answer
 /// without its branch lines (an empty one is no clean worktree), and on a name that is not UTF-8.
 pub fn parse_state(out: &str) -> Option<State> {
     if out.contains('\u{FFFD}') {
@@ -498,7 +499,8 @@ fn parts(path: &str) -> Vec<String> {
     out
 }
 
-/// Whether a link or junction in `link_dir` that holds `target` leads out of `root`, by the text alone. A form that is
+/// Whether a Windows link or junction that holds `target` leads out of `root`, by the text alone. `link_dir` is the
+/// folder the link is in, not the link itself: a relative target starts there. A form that is
 /// not known (a volume id, `C:name`, a space at an end) counts as out.
 pub fn link_leads_out(link_dir: &str, target: &str, root: &str) -> bool {
     let target = target.replace('/', r"\");
