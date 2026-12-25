@@ -1354,6 +1354,11 @@ impl AccountsHub {
         }
     }
 
+    /// This open tab is an account's sign-in tab: every link in it is part of the sign-in.
+    pub fn is_sign_in_tab(&self, tab: &str) -> bool {
+        self.sign_ins.contains_key(tab)
+    }
+
     /// The open sign-in tabs of this account.
     pub fn sign_in_tabs_of(&self, ai: &str, id: &str) -> Vec<String> {
         self.sign_ins

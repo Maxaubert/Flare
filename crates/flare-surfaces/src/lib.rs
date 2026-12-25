@@ -21,6 +21,7 @@ pub mod devpreview;
 pub mod ended;
 pub mod kind;
 pub mod layout;
+pub mod link_place;
 pub mod mdview;
 pub mod model;
 pub mod modview;

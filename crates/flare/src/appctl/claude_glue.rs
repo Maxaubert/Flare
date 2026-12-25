@@ -138,6 +138,8 @@ impl AppCtl {
             at_prompt: self.hub.at_prompt(id),
             shell: h.shell_id(),
             session: self.hub.last_claude_session(id).map(str::to_string),
+            // Looked up by `fork_facts` only: this runs on every drained batch of terminal output.
+            fork: None,
             prompts: self.hub.prompts_seen(id),
             context: claude.then(|| self.usage.context_of(id)).flatten(),
             remote_compact: false,
@@ -182,9 +184,64 @@ impl AppCtl {
             .collect()
     }
 
+    /// [`AppCtl::claude_facts`] with the session "Fork session" copies: the last session its hooks or its resume named;
+    /// after /clear or /resume that is the old one until the next prompt. Never the session of a Claude that left the
+    /// tab. None on a removed account whose folder is gone (rule 1602): the new tab would run under another account,
+    /// which cannot read that conversation.
+    fn fork_facts(&self, tab: &str) -> TabFacts {
+        let gone = || {
+            self.accounts
+                .as_ref()
+                .is_some_and(|h| h.borrow().claude_gone(&self.tab_claude_account(tab)))
+        };
+        let fork = self
+            .hub
+            .claude_session(tab)
+            .filter(|s| flare_agent::signal::is_session_id(s) && !gone())
+            .map(str::to_string);
+        TabFacts {
+            fork,
+            ..self.claude_facts(tab)
+        }
+    }
+
+    /// "Fork session": a new tab in front, in the folder the session started in (where Claude keeps its conversation),
+    /// in the first tab's own kind of shell and under its own accounts, whose Claude starts as a copy of the session.
+    /// An account that was removed gives way to the account in use, as in a restored tab (rule 1609).
+    /// Nothing is typed in the first tab. Read again now: Claude may have left, or changed its session, since the menu
+    /// opened.
+    fn fork_tab(&mut self, tab: &str) {
+        let facts = self.fork_facts(tab);
+        if !facts.can_fork() {
+            return;
+        }
+        let (Some(session), Some(shell)) = (facts.fork, facts.shell) else {
+            return;
+        };
+        let start = self.hub.agent_start_folder(tab).map(str::to_string);
+        let own = |t: &&flare_tabs::tabs::Tab| t.id == tab;
+        let Some(cwd) = start.or_else(|| {
+            self.model
+                .state
+                .tabs
+                .iter()
+                .find(own)
+                .map(|t| t.cwd.clone())
+        }) else {
+            return;
+        };
+        let picks = crate::accounts::picks_of_env(&self.deps.host.tab_env_of(tab));
+        let env = self.restored_account_env(&picks);
+        let id = self.model.open_tab(&cwd);
+        self.deps.host.spawn_fork(&id, &cwd, &session, env, &shell);
+        self.note_new_claude(&id, &cwd);
+        self.refresh();
+        self.focus_terminal();
+    }
+
     /// The "Manage session" row and its flyout for `tab`'s menu (rule 1720).
     pub(super) fn claude_menu_rows(&self, tab: &str, rows: &mut Vec<(MenuRowData, String)>) {
-        let this = self.claude_facts(tab);
+        let this = self.fork_facts(tab);
         let queued = self.claude_run.compact_queued(tab);
         let rc = self.rc_sessions(std::slice::from_ref(&this));
         rows.extend(tab_rows(Some(&this), queued, rc.first(), rows.len()));
@@ -253,6 +310,7 @@ impl AppCtl {
                 let acts = Runner::start(&one);
                 self.claude_acts(acts);
             }
+            Pick::ForkTab => self.fork_tab(tab),
             Pick::CompactAll => self.claude_compact(&all),
             Pick::EndAll => self.claude_end(end_targets(&all)),
             Pick::StartAll => {

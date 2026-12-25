@@ -195,6 +195,8 @@ pub enum WebOut {
     PageFocus(bool),
     /// The tab's browser is gone for good (the panel should say so).
     Changed,
+    /// The browser for a link the person clicked could not start: the link is the system browser's.
+    LinkFailed { url: String },
     /// A page started a download: nothing is saved until the person has answered.
     Download {
         tab: String,
@@ -605,6 +607,9 @@ struct TabWeb {
     /// [`PARK_AT`]. A hidden page paints no frames, so what a page does in its next frame never happens,
     /// and a click there looks like it did nothing (issue #120).
     parked: bool,
+    /// The web link the person clicked that this view was asked to show, until the browser is up: one that never
+    /// comes up gives it to the system browser.
+    link: Option<String>,
     /// The sites of the pop-ups over the page, the one on top last (rule 249): the strip names the top one, and the
     /// agent's input calls wait for the person while any is open (rule 250).
     popups: Vec<String>,
@@ -2418,6 +2423,14 @@ impl WebCtl {
         self.open_tab(tab, url, rect, false, app);
     }
 
+    /// The page of `tab` was sent to a link the person clicked (`url` as the link gave it). Kept only while the browser
+    /// is still starting, which can fail after this.
+    pub fn link_sent(&mut self, tab: &str, url: &str) {
+        if let Some(t) = self.tabs.get_mut(tab).filter(|t| !t.ready) {
+            t.link = Some(url.to_string());
+        }
+    }
+
     pub fn failure(&self, tab: &str) -> Option<(String, bool)> {
         self.tabs.get(tab).and_then(|t| t.failed.clone())
     }
@@ -3494,6 +3507,7 @@ impl WebCtl {
                 if let Some(t) = self.tabs.get_mut(&tab) {
                     t.ready = true;
                     t.failed = None;
+                    t.link = None;
                 }
                 out.push(WebOut::Changed);
             }
@@ -3693,6 +3707,9 @@ impl WebCtl {
         if let Some(t) = self.tabs.get_mut(&tab) {
             t.failed = Some((why.clone(), missing_runtime));
             t.lost = false;
+            if let Some(url) = t.link.take() {
+                out.push(WebOut::LinkFailed { url });
+            }
             if let Some(p) = t.pending.take() {
                 let msg = if missing_runtime {
                     format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")

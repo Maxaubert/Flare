@@ -284,6 +284,7 @@ impl std::fmt::Debug for TermMsgBox {
             TermMsg::Copied(_) => "TermMsg::Copied",
             TermMsg::BigCopied(..) => "TermMsg::BigCopied",
             TermMsg::NoSuchFile { .. } => "TermMsg::NoSuchFile",
+            TermMsg::WebLink { .. } => "TermMsg::WebLink",
             TermMsg::Preview { .. } => "TermMsg::Preview",
             TermMsg::PreviewRefused { .. } => "TermMsg::PreviewRefused",
             TermMsg::Thumb { .. } => "TermMsg::Thumb",
@@ -2412,6 +2413,10 @@ impl AppCtl {
         self.sync_keep_awake();
         self.term
             .set_previews(flare_settings::term_prefs::open_previews(&self.prefs));
+        self.term.set_links_in_panel(
+            flare_settings::term_prefs::open_links(&self.prefs)
+                == flare_settings::term_prefs::OpenLinks::Panel,
+        );
         let thumbs_on = flare_settings::term_prefs::hover_thumbs(&self.prefs);
         self.term.set_thumbs(thumbs_on);
         if !thumbs_on && !app.get_thumb_caption().is_empty() {
@@ -3371,22 +3376,29 @@ impl AppCtl {
         shell: &str,
         front: bool,
     ) -> String {
-        use flare_agent::kinds::CLAUDE_NEW;
         let before = self.model.state.active_id.clone();
         let id = self.model.open_tab(dir);
         if !front && let Some(b) = before {
             self.model.pick(&b);
         }
         self.deps.host.spawn_first(&id, dir, first, shell);
-        self.note_spawn(&id, dir, true);
-        self.hub.on_spawned(&id, dir, Some(CLAUDE_NEW));
-        self.model.set_agent(&id, Some(AgentKind::Claude));
-        let session = self.session_to_save(&id, Some(AgentKind::Claude));
-        self.model.set_session(&id, session.as_deref());
-        let now = self.now();
-        self.restoring.insert(id.clone(), (AgentKind::Claude, now));
+        self.note_new_claude(&id, dir);
         self.refresh();
         id
+    }
+
+    /// The new tab `id` was just asked to start a Claude of its own in `dir`: a first message or a fork. Its session is
+    /// `new` until its hooks name one, so a fork never saves the session it copies.
+    fn note_new_claude(&mut self, id: &str, dir: &str) {
+        self.note_spawn(id, dir, true);
+        self.hub
+            .on_spawned(id, dir, Some(flare_agent::kinds::CLAUDE_NEW));
+        self.model.set_agent(id, Some(AgentKind::Claude));
+        let session = self.session_to_save(id, Some(AgentKind::Claude));
+        self.model.set_session(id, session.as_deref());
+        let now = self.now();
+        self.restoring
+            .insert(id.to_string(), (AgentKind::Claude, now));
     }
 
     /// A new tab in `dir`, shell started. Never blocks.
@@ -6941,6 +6953,9 @@ impl AppCtl {
                     "Flare found no such file",
                     "No such file",
                 );
+            }
+            UiMsg::Term(TermMsgBox(TermMsg::WebLink { tab, url })) => {
+                self.open_web_link(&tab, &url);
             }
             UiMsg::Term(TermMsgBox(TermMsg::RemoteLink { tab, texts, line })) => {
                 self.remote_fetch_link(&tab, texts, line);

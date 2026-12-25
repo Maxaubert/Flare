@@ -8,8 +8,8 @@ use slint::Model;
 use super::*;
 use crate::claude_sessions::{
     AFTER_TURN, CANCEL_COMPACT, COMPACT_ALL, COMPACT_TAB, END_ALL, END_TAB, ENTER_AFTER_MS,
-    INTERRUPT_SETTLE_MS, MANAGE, NO_SESSION, NONE_RUNNING, RC_ALL, RC_HEAD, SETTINGS, START_ALL,
-    START_TAB,
+    FORK_TAB, INTERRUPT_SETTLE_MS, MANAGE, NO_SESSION, NONE_RUNNING, RC_ALL, RC_HEAD, SETTINGS,
+    START_ALL, START_TAB,
 };
 
 pub(super) const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
@@ -110,7 +110,7 @@ fn shown_rows() -> impl Fn(&Fx) -> Vec<(String, String, bool)> {
 }
 
 /// `tab`'s menu rows (label, hint, greyed).
-fn tab_menu(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
+pub(super) fn tab_menu(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
     f.ctl.borrow_mut().open_tab_menu(tab, 10.0, 10.0);
     let rows = shown_rows()(f);
     f.ctl.borrow_mut().close_menu();
@@ -169,11 +169,12 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
     assert_eq!(rows[0].0, "Close tab", "the tab's own rows stay first");
     assert_eq!(rows[1].0, "Copy folder path");
     assert_eq!(
-        rows[2..5],
+        rows[2..6],
         [
             r(MANAGE, "", false),
             r(COMPACT_TAB, "", false),
-            r(END_TAB, "", false)
+            r(END_TAB, "", false),
+            r(FORK_TAB, "", false)
         ]
     );
     assert!(
@@ -458,6 +459,171 @@ fn compact_of(f: &Fx, tab: &str) -> Option<(String, bool)> {
     let rows = menu_full(f, tab);
     let i = rows.iter().position(|r| r.0 == COMPACT_TAB)?;
     Some((rows[i].1.clone(), rows[i].2))
+}
+
+/// A window whose shells can fork (a pwsh with its startup command, and cmd) and start with Flare's hooks.
+fn fork_fx() -> Fx {
+    let cmd = ShellDef {
+        id: "cmd".into(),
+        name: "Command Prompt".into(),
+        exe: "cmd.exe".into(),
+        args: Vec::new(),
+    };
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh(), cmd]),
+        plugin_dir: Some("C:\\plugin".into()),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    f
+}
+
+fn has_fork(f: &Fx, tab: &str) -> bool {
+    tab_menu(f, tab).iter().any(|r| r.0 == FORK_TAB)
+}
+
+/// Picks "Fork session" in `tab`'s menu: the new tab, once its shell started in `cwd` as the `nth` there.
+fn fork(f: &Fx, tab: &str, cwd: &str, nth: usize) -> (String, Arc<flare_term::fake::FakeState>) {
+    let before = f.ids();
+    pick(f, tab, FORK_TAB);
+    f.pump_until("the fork's shell", |f| f.made_with(cwd).len() > nth);
+    let ids = f.ids();
+    assert_eq!(ids.len(), before.len() + 1);
+    assert_eq!(ids[..before.len()], before[..], "at the end of the strip");
+    (ids[before.len()].clone(), f.made_with(cwd)[nth].clone())
+}
+
+/// "Fork session" opens a new tab in front, in the same folder, whose Claude starts as a copy of the session. Nothing is
+/// typed in either tab, and the first keeps its session.
+#[test]
+fn fork_opens_a_copy_in_a_new_tab_and_leaves_the_first_alone() {
+    let f = fork_fx();
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    let a = idle_claude(&f, "C:\\a");
+    working(&f, "C:\\a");
+    let (new, shell) = fork(&f, &a, "C:\\a", 1);
+    assert_eq!(f.cwds().last().map(String::as_str), Some("C:\\a"));
+    assert_eq!(f.ctl.borrow().front_id().as_deref(), Some(new.as_str()));
+    assert_eq!(env_var(&shell, "FLARE_RESUME_ID").as_deref(), Some(SID));
+    let line = shell.spec().args.join(" ");
+    assert!(line.contains("claude --resume $r --fork-session"), "{line}");
+    assert!(!line.contains(SID), "{line}");
+    f.pump();
+    f.ctl.borrow_mut().sync_model_agents();
+    {
+        let c = f.ctl.borrow();
+        assert_eq!(c.model().agent_kind(&new), Some(AgentKind::Claude));
+        assert_eq!(c.model().session(&new), Some("new"), "never the first's id");
+        assert_eq!(c.hub.claude_session(&new), None);
+        assert_eq!(c.model().session(&a), Some(SID));
+        assert_eq!(c.hub.claude_session(&a), Some(SID));
+    }
+    f.drain_writes();
+    assert!(shell.written().is_empty(), "nothing typed in the new tab");
+    assert_eq!(written(&f, "C:\\a"), "", "nor in the first");
+    assert!(!f.made_with("C:\\a")[0].killed());
+    assert!(!has_fork(&f, &new), "not named yet");
+}
+
+/// A fork saves the session its own hooks name, so a restart never opens one session in two tabs.
+#[test]
+fn a_fork_is_saved_under_its_own_id_once_named() {
+    let f = fork_fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    let (new, shell) = fork(&f, &a, "C:\\a", 1);
+    shell.feed(TITLE_IDLE.as_bytes());
+    shell.feed(osc_session(SESSION_B).as_bytes());
+    f.tick_until("the fork's own session", |f| {
+        f.ctl.borrow().model().session(&new) == Some(SESSION_B)
+    });
+    let c = f.ctl.borrow();
+    assert_eq!(c.model().session(&a), Some(SID));
+    let saved = c.model().saved();
+    let first = |t: &&SavedTab| t.session.as_deref() == Some(SID);
+    assert_eq!(saved.tabs.iter().filter(first).count(), 1);
+}
+
+/// A fork starts where the session started (Claude keeps the conversation under that folder), in the first tab's kind of
+/// shell and under its accounts, not the default shell or the account in use now.
+#[test]
+fn a_fork_starts_in_the_sessions_start_folder_with_the_tabs_accounts_and_shell() {
+    let f = fork_fx();
+    with_accounts(&f);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.prefs.set("flare.term.shell", "cmd");
+    f.open_tabs(&["C:\\a"]);
+    f.prefs.set("flare.term.shell", "pwsh");
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    let a = idle_claude(&f, "C:\\a");
+    f.ctl
+        .borrow_mut()
+        .hub_mut()
+        .set_agent_folder(&a, "C:\\start");
+    let (new, shell) = fork(&f, &a, "C:\\start", 0);
+    assert_eq!(shell.spec().exe, "cmd.exe");
+    assert!(env_var(&shell, "CLAUDE_CONFIG_DIR").is_some_and(|v| v.ends_with("3fa9c2d1")));
+    assert_eq!(
+        f.ctl.borrow().model().accounts_of(&new),
+        [("claude".to_string(), "3fa9c2d1".to_string())]
+    );
+    let line = shell.spec().args.join(" ");
+    assert!(
+        line.contains("--fork-session --allow-account-switch"),
+        "{line}"
+    );
+    assert_eq!(written(&f, "C:\\a"), "");
+    crate::accounts::set_active_dir("claude", None);
+}
+
+/// No row until the session Claude is in now is known: not before its hooks name it, and never for the conversation an
+/// earlier Claude had in the tab.
+#[test]
+fn no_fork_row_until_the_session_is_named() {
+    let f = fork_fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = f.claude_in("C:\\a");
+    boxed(&f, "C:\\a", "");
+    assert!(!has_fork(&f, &a), "not named yet");
+    f.say(
+        "C:\\a",
+        &format!("\x1b]777;flare-agent;state=done;session={SID}\x07"),
+    );
+    f.pump_until("the session", |f| {
+        f.ctl.borrow().hub.claude_session(&a) == Some(SID)
+    });
+    assert!(has_fork(&f, &a));
+    claude_leaves(&f, &a, "C:\\a");
+    assert!(!has_fork(&f, &a), "no Claude");
+    f.claude_in("C:\\a");
+    boxed(&f, "C:\\a", "");
+    assert_eq!(f.ctl.borrow().hub.last_claude_session(&a), Some(SID));
+    assert!(!has_fork(&f, &a), "a new Claude, its session not named");
+}
+
+/// The Claude in `cwd` ends by itself: its title goes and the shell shows its prompt.
+fn claude_leaves(f: &Fx, tab: &str, cwd: &str) {
+    f.agent_exits(tab);
+    f.say(cwd, "\x1b]0;\x07");
+    prompt(f, cwd);
+    f.pump_until("claude gone", |f| !f.ctl.borrow().hub.agent_here(tab));
+}
+
+/// The row is looked at again when picked: a Claude that left while the menu was up is not forked.
+#[test]
+fn a_fork_row_picked_after_claude_left_opens_nothing() {
+    let f = fork_fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    f.ctl.borrow_mut().open_tab_menu(&a, 10.0, 10.0);
+    let before = f.ids();
+    claude_leaves(&f, &a, "C:\\a");
+    picks_row(&f, FORK_TAB);
+    f.pump();
+    assert_eq!(f.ids(), before);
+    assert_eq!(written(&f, "C:\\a"), "");
 }
 
 /// Rule 1531 on rule 1720's flyout: a Claude tab's "Compact session" shows its own context as the hint, none while not

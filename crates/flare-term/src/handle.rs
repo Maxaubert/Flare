@@ -174,6 +174,8 @@ pub struct StartOptions {
     pub root: String,
     pub shell_id: Option<String>,
     pub resume: Option<String>,
+    /// The new Claude is a fork of the session `resume` names. With no session id there, no shell starts.
+    pub fork: bool,
     /// A new Claude with its first message (rule 1827), in place of a resume.
     pub first: Option<flare_shells::first::FirstStart>,
     pub plugin: Option<PluginEnv>,
@@ -506,6 +508,15 @@ impl TermHandle {
                             opts.shell_id.as_deref(),
                             sink,
                             &first,
+                            opts.plugin.as_ref(),
+                        ),
+                        // A missing id is refused as a bad one is, by the manager, which gives the tab's id back.
+                        (None, None) if opts.fork => sh.mgr.spawn_fork_reserved(
+                            &sh.id,
+                            &opts.root,
+                            opts.shell_id.as_deref(),
+                            sink,
+                            opts.resume.as_deref().unwrap_or_default(),
                             opts.plugin.as_ref(),
                         ),
                         (None, None) => sh.mgr.spawn_reserved(
@@ -1717,6 +1728,53 @@ mod tests {
         assert!(r.t.text().contains("shell text"));
         r.tick(12_000);
         assert!(!r.t.h.resuming());
+    }
+
+    /// A fork whose id is missing or bad ends as a failed start: no shell, and never a plain resume of that session.
+    #[test]
+    fn a_fork_with_a_bad_id_starts_no_shell() {
+        for bad in [None, Some("codex:last"), Some("abcdef01"), Some("x; calc")] {
+            let t = T::new();
+            t.h.start(StartOptions {
+                resume: bad.map(str::to_string),
+                fork: true,
+                ..start_opts()
+            });
+            wait_until("StartFailed", || t.has(&TermEvent::StartFailed));
+            assert!(t.sp.made().is_empty(), "{bad:?}");
+            assert!(!t.h.resuming(), "{bad:?}");
+        }
+    }
+
+    /// A fork with a session id starts the fork line, never the plain resume, behind the same cover a resume has.
+    #[test]
+    fn a_fork_with_a_session_id_starts_the_fork_line() {
+        let sp = FakeSpawner::new();
+        let def = flare_shells::list::ShellDef {
+            id: "pwsh".into(),
+            name: "PowerShell 7".into(),
+            exe: "pwsh.exe".into(),
+            args: vec!["-NoLogo".into(), "-Command".into(), "hook".into()],
+        };
+        let mgr = SessionManager::new(
+            sp.clone(),
+            FakeShells::with(vec![def]),
+            SessionOptions::default(),
+        );
+        let h = TermHandle::new("a", mgr, 80, 24);
+        h.start(StartOptions {
+            resume: Some(RID.into()),
+            fork: true,
+            ..start_opts()
+        });
+        assert!(h.resuming());
+        wait_until("the spawn", || !sp.made().is_empty());
+        let spec = sp.made()[0].spec();
+        assert!(spec.args[2].contains("claude --resume $r --fork-session"));
+        assert!(
+            spec.env
+                .contains(&("FLARE_RESUME_ID".to_string(), RID.to_string()))
+        );
     }
 
     #[test]

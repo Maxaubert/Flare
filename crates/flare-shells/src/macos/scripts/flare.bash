@@ -55,6 +55,13 @@ __flare_resume_run() {
     claude:login) claude auth login ;;
     codex:login) codex login ;;
     claude:first) __flare_first_run ;;
+    # "Fork session": a new session that starts as a copy of the checked id behind the mark.
+    claude:fork:*)
+      r=${r#claude:fork:}
+      if [[ -n $r && $r != -* && $r != *[^0-9A-Fa-f-]* ]]; then
+        claude --resume "$r" --fork-session
+      fi
+      ;;
     *)
       if [[ -n $r && $r != -* && $r != *[^0-9A-Fa-f-]* ]]; then
         claude --resume "$r"

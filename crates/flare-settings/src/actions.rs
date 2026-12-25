@@ -217,6 +217,7 @@ fn choose(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
         "window-edges" => set_window_edges_word(p, option),
         "app-icon" => crate::app_icon::set_app_icon_word(p, option),
         "term-shell" => term_prefs::save_shell_id(p, option),
+        "open-links" => term_prefs::set_open_links_word(p, option),
         "term-font-family" => ctx.look.set_font_id(option),
         "term-caret" => ctx.look.set_caret_shape(option),
         "term-font" => {
@@ -621,6 +622,20 @@ mod tests {
             on: false,
         });
         assert_eq!(r.prefs.get("flare.term.caretBlink").as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn the_web_links_list_writes_its_two_words_and_no_other() {
+        let r = Rig::new();
+        let stored = || r.prefs.get("flare.window.openLinks");
+        r.choose("open-links", "junk");
+        assert_eq!(stored(), None);
+        r.choose("open-links", "panel");
+        assert_eq!(stored().as_deref(), Some("panel"));
+        r.choose("open-links", "junk");
+        assert_eq!(stored().as_deref(), Some("panel"));
+        r.choose("open-links", "system");
+        assert_eq!(stored().as_deref(), Some("system"));
     }
 
     #[test]
