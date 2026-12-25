@@ -652,6 +652,12 @@ fn the_mac_runs_systemsetup_through_the_administrator_prompt() {
     assert!(!mac_declined(
         "Turning Remote Login on or off requires Full Disk Access privileges."
     ));
+    for failed in [
+        "execution error: something failed. (-1281)",
+        "sh: /Volumes/disk-128/x: No such file or directory (1)",
+    ] {
+        assert!(!mac_declined(failed), "{failed}");
+    }
 }
 
 /// Rule 1254: `socketfilterfw --getblockall` is read in each wording macOS has used.

@@ -671,10 +671,11 @@ pub fn step_line(step: &str) -> &'static str {
     }
 }
 
-/// Pure: osascript's words when the person pressed Cancel at the administrator prompt (error -128).
+/// Pure: osascript's words when the person pressed Cancel at the administrator prompt (error -128, which it prints in
+/// brackets; another number or a path that holds the same digits is a real failure).
 pub fn mac_declined(out: &str) -> bool {
     let low = out.to_ascii_lowercase();
-    out.contains("-128") || low.contains("user canceled") || low.contains("user cancelled")
+    out.contains("(-128)") || low.contains("user canceled") || low.contains("user cancelled")
 }
 
 /// Pure: `socketfilterfw --getblockall` says the Mac firewall blocks all incoming connections. macOS has said it as
