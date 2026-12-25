@@ -7,7 +7,10 @@
 use super::{
     BlockModel, Button, Control, PageEnv, PageModel, RowModel, SectionModel, section, switch_row,
 };
-use crate::agent_prefs::{device_shutdown_on_quit, keep_awake_on, notify_ask_on};
+use crate::agent_prefs::{
+    device_shutdown_on_quit, keep_awake_on, notify_ask_on, notify_done_on, notify_failed_on,
+    notify_limit_on,
+};
 use crate::quick_view::{
     AIS, found_ais, hidden_ais, quickview_on, quickview_switch_open, shown_ais,
 };
@@ -152,14 +155,19 @@ fn quickview_row(prefs: &crate::kv::PrefStore) -> RowModel {
     row
 }
 
-/// The Notifications section (Surfaces stage 7): the switch for the Windows notification of a question.
+/// The Notifications section: the switch for the notification of a question (Surfaces stage 7), then one for each way an
+/// agent stops.
 fn notify_section(env: &PageEnv<'_>) -> SectionModel {
+    let rows = [
+        ("notify-ask", notify_ask_on(env.prefs)),
+        ("notify-done", notify_done_on(env.prefs)),
+        ("notify-failed", notify_failed_on(env.prefs)),
+        ("notify-limit", notify_limit_on(env.prefs)),
+    ];
     section(
         "notify",
-        vec![BlockModel::Row(switch_row(
-            def("notify-ask"),
-            notify_ask_on(env.prefs),
-        ))],
+        rows.map(|(id, on)| BlockModel::Row(switch_row(def(id), on)))
+            .into(),
     )
 }
 
@@ -292,6 +300,9 @@ pub(super) mod tests {
                 "quickview-ai-codex",
                 "quickview-ai-agy",
                 "notify-ask",
+                "notify-done",
+                "notify-failed",
+                "notify-limit",
                 "keep-awake",
             ];
             if device_section_drawn() {
@@ -355,6 +366,40 @@ pub(super) mod tests {
                     "stored {stored:?}"
                 );
             });
+        }
+    }
+
+    /// Owner, 2026-12-25: the three notifications of an agent that stopped are off until each is switched on, and a
+    /// switch draws its own key only.
+    #[test]
+    fn the_end_notification_switches_read_off_unless_stored_one() {
+        const ENDS: [&str; 3] = ["notify-done", "notify-failed", "notify-limit"];
+        for id in ENDS {
+            let key = def(id).keys[0];
+            let prefs = PrefStore::memory();
+            let look = LookStore::new(PrefStore::memory());
+            for (stored, on) in [
+                (None, false),
+                (Some("1"), true),
+                (Some("0"), false),
+                (Some("x"), false),
+            ] {
+                if let Some(v) = stored {
+                    prefs.set(key, v);
+                }
+                with_env(&prefs, &look, ["", "", ""], |env| {
+                    let page = build(env);
+                    for row in ["notify-ask", "notify-done", "notify-failed", "notify-limit"] {
+                        assert_eq!(
+                            the_row(&page, row).control,
+                            Control::Switch {
+                                on: on && row == id
+                            },
+                            "{key} stored {stored:?}: {row}"
+                        );
+                    }
+                });
+            }
         }
     }
 

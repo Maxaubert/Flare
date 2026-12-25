@@ -392,7 +392,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 49] = [
+pub const APP_OPTIONS: [RowDef; 52] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -961,6 +961,46 @@ pub const APP_OPTIONS: [RowDef; 49] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Owner, 2026-12-25: the ways an agent stops, each with its own switch.
+    RowDef {
+        id: "notify-done",
+        label: "Notify me when an agent finishes",
+        sub: "When its tab is out of sight.",
+        section: "notify",
+        page: "agents",
+        icon: "done",
+        keywords: "notification toast alert done finished complete ready turn claude codex banner",
+        keys: &["flare.window.notifyDone"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "notify-failed",
+        label: "Notify me when an agent fails",
+        sub: "When it stops with an error.",
+        section: "notify",
+        page: "agents",
+        icon: "fail",
+        keywords: "notification toast alert failed failure stopped problem claude codex banner",
+        keys: &["flare.window.notifyFailed"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "notify-limit",
+        label: "Notify me at a usage limit",
+        sub: "When Claude stops at its limit.",
+        section: "notify",
+        page: "agents",
+        icon: "warn",
+        keywords: "notification toast alert limits rate weekly 5-hour stopped banner",
+        keys: &["flare.window.notifyLimit"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
     // Rule 296 (owner, 2026-12-25): the hold on the system's sleep while an agent works here.
     RowDef {
         id: "keep-awake",
@@ -1071,7 +1111,7 @@ pub const APP_OPTIONS: [RowDef; 49] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 73] = [
+pub const ROW_ORDER: [&str; 76] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -1124,6 +1164,9 @@ pub const ROW_ORDER: [&str; 73] = [
     "quickview-ai-codex",
     "quickview-ai-agy",
     "notify-ask",
+    "notify-done",
+    "notify-failed",
+    "notify-limit",
     "keep-awake",
     "device-shutdown",
     "dictation-enabled",
@@ -1202,14 +1245,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 73);
+        assert_eq!(ids.len(), 76);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 73);
+        assert_eq!(distinct.len(), 76);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1357,6 +1400,9 @@ mod tests {
                 "quickview-ai-codex=flare.quickview.hidden_ais",
                 "quickview-ai-agy=flare.quickview.hidden_ais",
                 "notify-ask=flare.window.notifyAsk",
+                "notify-done=flare.window.notifyDone",
+                "notify-failed=flare.window.notifyFailed",
+                "notify-limit=flare.window.notifyLimit",
                 "keep-awake=flare.window.keepAwake",
                 "device-shutdown=flare.device.shutdown_on_quit",
                 "machines-sharing=flare.machines.sharing",
@@ -1366,7 +1412,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 49);
+        assert_eq!(app.len(), 52);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
