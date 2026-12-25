@@ -5,7 +5,8 @@ and writes the fixtures the Flare tests compare against.
 
     node tools/oracle-update/gen.mjs
 
-Plain Node 24 (type stripping is built in), no dependency. `PT_REF` overrides the Prism Terminal folder.
+Plain Node 24 (type stripping is built in), no dependency. Set `PT_REF` to the folder of a
+Prism Terminal checkout first; without it the script stops with an error.
 The run is idempotent: seeds and orders are fixed, so a second run leaves `git status` clean.
 
 Never edit a fixture by hand. If a fixture is wrong, fix the generator. If Flare disagrees with a fixture,
