@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use flare_agent::kinds::{AgentKind, DetectedAgent};
+use flare_render::cpu::RgbaImage;
 use flare_render::gpu::headless_device;
 use flare_render::grid::Grid;
 use flare_render::raster::{DEFAULT_FAMILIES, Rasterizer};
@@ -42,14 +43,17 @@ use slint::{
 use crate::appctl::{AppCtl, Deps, Post, TermPorts, UiMsg};
 use crate::chrome_apply::{apply_chrome, apply_to_host};
 use crate::config::{Args, LookOverrides, RendererChoice, SettingsOpen};
+use crate::drawer_paint::DrawerPaint;
 use crate::host::{GridHost, GridPainter, GridSource, SampleSource};
 use crate::live::{Live, LiveSource, shutdown};
 use crate::memory::process_memory;
 use crate::settings_ctl::SettingsCtl;
 use crate::settings_scene;
+use crate::shell_drawer::{DrawerParts, DrawerView, drawer_options};
 use crate::tab_host::TabHost;
 use crate::term_ui::{DecorInputs, PointerIn};
 use crate::update_ctl::{PostEvents, UpdateCtl, UpdateDeps, UpdateMsg};
+use crate::window::sync_caret_shape;
 use crate::{AppWindow, MarkMotion, SetKind, SettingsBridge};
 use flare_settings::pages::DEFAULT_PAGE;
 use flare_settings::window_colours::{ACCENT, BACKGROUND, SECONDARY, SURFACE};
@@ -291,7 +295,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 59] = [
+pub const SCENES: [&str; 60] = [
     "strip-3",
     "strip-hover",
     "strip-many",
@@ -316,6 +320,7 @@ pub const SCENES: [&str; 59] = [
     "term-menu-link",
     "term-menu-path",
     "term-copied",
+    "term-drawer",
     "marks-ring",
     "marks-bar",
     "marks-bar-flow",
@@ -887,6 +892,8 @@ pub(crate) struct Scene {
     front: Rc<RefCell<Option<Arc<TermHandle>>>>,
     /// Every fake shell the tabs spawned (the mark scenes feed them the agents' signals).
     spawner: Arc<FakeSpawner>,
+    /// The second shell's grid (the `term-drawer` scene).
+    drawer: RefCell<Option<DrawerPaint>>,
 }
 
 /// What `Scene::before_window` hands on to `Scene::around_window`, boxed so `build_with`'s frame stays small.
@@ -926,6 +933,15 @@ fn scene_font(o: &LookOverrides) -> (Vec<String>, i32) {
     let id = font_id_or_default(o.font.as_deref());
     let pct = o.font_pct.unwrap_or_else(|| font_pct_from(None));
     (font_families(id), base_font_px(pct))
+}
+
+/// A drawn grid as the window shows it: premultiplied, as the live window declares it.
+fn grid_picture(grid: &RgbaImage) -> Image {
+    Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        &grid.data,
+        grid.width,
+        grid.height,
+    ))
 }
 
 impl Scene {
@@ -1109,6 +1125,7 @@ impl Scene {
             update: RefCell::new(None),
             front,
             spawner,
+            drawer: RefCell::default(),
         };
         apply_chrome(&scene.app, &look);
         AppCtl::start_restore(&scene.ctl);
@@ -1220,7 +1237,6 @@ impl Scene {
     }
 
     /// Lays the window out and paints it: the grid is drawn into the box the layout gave it.
-    /// The grid image is premultiplied, as the live window declares it.
     pub(crate) fn render(&self) -> Vec<u8> {
         let (w, h) = self.phys;
         let mut pixels = vec![PremultipliedRgbaColor::default(); (w * h) as usize];
@@ -1229,6 +1245,11 @@ impl Scene {
         self.win.draw_if_needed(|r| {
             r.render(&mut pixels, w as usize);
         });
+        let drawer = self.drawer.borrow();
+        if drawer.is_some() {
+            // One of the two carets is solid, as in the live window.
+            sync_caret_shape(&self.app, &self.host);
+        }
         {
             let mut host = self.host.borrow_mut();
             host.resize(
@@ -1237,14 +1258,11 @@ impl Scene {
                 self.app.get_scale(),
             );
             if let Some(grid) = host.render_rgba() {
-                let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                    &grid.data,
-                    grid.width,
-                    grid.height,
-                );
-                self.app
-                    .set_grid_image(Image::from_rgba8_premultiplied(buffer));
+                self.app.set_grid_image(grid_picture(grid));
             }
+        }
+        if let Some(drawer) = &*drawer {
+            drawer.draw_with(&self.app, |host| host.render_rgba().map(grid_picture));
         }
         self.win.request_redraw();
         self.win.draw_if_needed(|r| {
@@ -1611,9 +1629,59 @@ impl Scene {
                     std::thread::sleep(Duration::from_millis(5)); // sync-ok: scene tooling, waits for the copy worker
                 }
             }
+            "term-drawer" => {
+                self.settle(4);
+                self.open_drawer(&handle)?;
+                self.settle(4);
+            }
             _ => return Err(format!("no terminal scene '{name}'")),
         }
         self.settle(2);
+        Ok(())
+    }
+
+    /// Opens the second shell under the tab's terminal, `front`, over a fake shell of its own; it has the keyboard.
+    fn open_drawer(&self, front: &TermHandle) -> Result<(), String> {
+        let view: Rc<DrawerView> = Rc::default();
+        let queue = self.queue.clone();
+        self.ctl.borrow_mut().set_drawer(DrawerParts {
+            make_mgr: Box::new(|| {
+                SessionManager::new(
+                    FakeSpawner::new(),
+                    FakeShells::new(),
+                    drawer_options(Vec::new()),
+                )
+            }),
+            view: Rc::clone(&view),
+            waker: Arc::new(move || {
+                queue
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push_back(UiMsg::HostWake);
+            }),
+        });
+        // The drawer opens only beside a shell that runs.
+        let until = Instant::now() + Duration::from_secs(30);
+        while front.shell_id().is_none() {
+            if Instant::now() >= until {
+                return Err("the scene's tab has no shell".to_string());
+            }
+            self.pump();
+            self.ctl.borrow_mut().tick();
+            std::thread::sleep(Duration::from_millis(5)); // sync-ok: scene tooling, waits for the tab's shell
+        }
+        self.ctl.borrow_mut().toggle_drawer();
+        let shell = self.ctl.borrow().drawer_on_screen();
+        let shell = shell.ok_or_else(|| "the drawer did not open".to_string())?;
+        let text = format!("{PROMPT}git status --short\r\n M crates/flare/src/main.rs\r\n{PROMPT}");
+        shell.with_emu(|e| {
+            e.feed(text.as_bytes());
+        });
+        *self.drawer.borrow_mut() = Some(DrawerPaint::new(
+            view,
+            Rc::clone(&self.host),
+            Box::new(|| Box::new(Rasterizer::new(DEFAULT_FAMILIES, 1.0))),
+        ));
         Ok(())
     }
 
@@ -2427,6 +2495,27 @@ mod tests {
     fn the_many_scene_reads_a_thousand_plus() {
         let scene = staged("term-find-many");
         assert_eq!(scene.app.get_find_readout().as_str(), "1000+");
+    }
+
+    #[test]
+    fn the_drawer_scene_shows_the_second_shell_with_the_keyboard() {
+        let scene = staged("term-drawer");
+        scene.render();
+        let app = &scene.app;
+        assert!(app.get_drawer_shown() && app.get_drawer_keys());
+        let picture = app.get_drawer_image();
+        assert_eq!(
+            (picture.size().width, picture.size().height),
+            (
+                app.get_drawer_phys_width() as u32,
+                app.get_drawer_phys_height() as u32
+            )
+        );
+        let pixels = picture.to_rgba8_premultiplied().expect("plain pixels");
+        let pixels = pixels.as_slice();
+        let ground = *pixels.last().expect("a picture");
+        let ink = pixels.iter().filter(|p| **p != ground).count();
+        assert!(ink > 500, "its text is drawn: {ink} pixels");
     }
 
     // ---- the update scenes (M9, Task 40) ----------------------------------------------------

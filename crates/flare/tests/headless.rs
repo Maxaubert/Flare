@@ -365,8 +365,8 @@ fn an_unknown_scene_is_an_error() {
     assert!(!png.exists(), "no screenshot for an unknown scene");
 }
 
-/// The M5 scenes (Task 26): the terminal's selection, find, links, menus and the Copied badge.
-const M5_SCENES: [&str; 12] = [
+/// The M5 scenes (Task 26): the terminal's selection, find, links, menus and the Copied badge, and the second shell.
+const M5_SCENES: [&str; 13] = [
     "term-selection",
     "term-selection-wide",
     "term-find",
@@ -379,6 +379,7 @@ const M5_SCENES: [&str; 12] = [
     "term-menu-link",
     "term-menu-path",
     "term-copied",
+    "term-drawer",
 ];
 
 /// Every display scaling from 100% to 300% (roadmap Global Constraint).
@@ -762,9 +763,9 @@ fn scene_list_prints_every_scene_and_exits_0() {
     );
     let text = String::from_utf8_lossy(&out.stdout);
     let names: Vec<&str> = text.lines().collect();
-    // SCENES holds 59 names (36 non-update scenes, the 8 update scenes and the 15 dictation scenes; theme-sample went
+    // SCENES holds 60 names (37 non-update scenes, the 8 update scenes and the 15 dictation scenes; theme-sample went
     // with the themes on 2026-12-21); the list prints all of them.
-    assert_eq!(names.len(), 59, "listed: {names:?}");
+    assert_eq!(names.len(), 60, "listed: {names:?}");
     for want in [
         "strip-3",
         "term-copied",
