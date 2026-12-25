@@ -11,10 +11,13 @@
 //!   goes to a `.tmp` file that is renamed over the old one, so the file is always a whole object (rule 36). A quit
 //!   or a session end writes what still waits at once ([`Storage::flush_all`], rule 1328).
 //! - A file that is not a JSON object (damaged, or edited by hand) reads as empty and is replaced by the next write.
+//!   One the disk would not give (a lock, a device error) is neither: the call is refused and the next one reads again,
+//!   so a set never replaces saved data nobody has read.
 //!
 //! The size is kept as the compact JSON the file holds, entry by entry, so a set never serialises the whole store.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -107,47 +110,67 @@ fn too_large(bytes: usize) -> CtlError {
 }
 
 impl Slot {
-    /// Reads the store from `file` the first time it is needed (on the caller's thread, a worker).
-    fn load(&mut self, file: &Path) {
+    /// Reads the store from `file` the first time it is needed (on the caller's thread, a worker). Refused, with
+    /// nothing loaded, when the file is there and the disk does not give it.
+    fn load(&mut self, file: &Path) -> Result<(), CtlError> {
         if self.map.is_some() {
-            return;
+            return Ok(());
         }
-        let map = read_object(file);
+        let map = read_object(file).map_err(|e| {
+            log::warn!("a plugin's storage file could not be read: {e}");
+            CtlError::new(
+                code::INTERNAL,
+                format!("the plugin's storage could not be read: {e}"),
+            )
+        })?;
         self.sizes = map
             .iter()
             .map(|(k, v)| (k.clone(), entry_size(k, v)))
             .collect();
         self.bytes = object_size(self.sizes.len(), self.sizes.values().sum());
         self.map = Some(map);
+        Ok(())
     }
 }
 
-/// The object in `file`: empty when there is none, it is too big or it is not a JSON object.
-fn read_object(file: &Path) -> Map<String, Value> {
+/// Whether `e` says there is no file. macOS answers NotADirectory when the store's folder is a file.
+fn no_file(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// The object in `file`: empty when there is none, it is too big or it is not a JSON object. An error is the disk's:
+/// the file is there and was not read.
+fn read_object(file: &Path) -> io::Result<Map<String, Value>> {
     match std::fs::metadata(file) {
         // sync-ok: the control channel's worker, never the UI thread
         Ok(m) if m.len() > READ_MAX => {
             log::warn!("a plugin's storage file is too big to read; it starts empty");
-            return Map::new();
+            return Ok(Map::new());
         }
         Ok(_) => {}
-        Err(_) => return Map::new(),
+        Err(e) if no_file(&e) => return Ok(Map::new()),
+        Err(e) => return Err(e),
     }
     let text = match std::fs::read_to_string(file) {
         // sync-ok: the control channel's worker, never the UI thread
         Ok(t) => t,
-        Err(e) => {
-            log::warn!("a plugin's storage file could not be read: {e}");
-            return Map::new();
+        Err(e) if no_file(&e) => return Ok(Map::new()),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            log::warn!("a plugin's storage file is not text; it starts empty");
+            return Ok(Map::new());
         }
+        Err(e) => return Err(e),
     };
-    match serde_json::from_str::<Value>(&text) {
+    Ok(match serde_json::from_str::<Value>(&text) {
         Ok(Value::Object(m)) => m,
         _ => {
             log::warn!("a plugin's storage file is not a JSON object; it starts empty");
             Map::new()
         }
-    }
+    })
 }
 
 impl Storage {
@@ -186,7 +209,7 @@ impl Storage {
         }
         let slot = self.slot(id);
         let mut s = lock(&slot.state);
-        s.load(&self.file_of(id));
+        s.load(&self.file_of(id))?;
         let map = s.map.as_ref().expect("loaded");
         Ok(match key {
             Some(k) => map.get(k).cloned().unwrap_or(Value::Null),
@@ -204,7 +227,7 @@ impl Storage {
         let slot = self.slot(id);
         {
             let mut s = lock(&slot.state);
-            s.load(&self.file_of(id));
+            s.load(&self.file_of(id))?;
             match key {
                 Some(k) => {
                     let old = s.sizes.get(k).copied();
@@ -261,12 +284,15 @@ impl Storage {
         Ok(())
     }
 
-    /// The bytes the plugin's store takes now, as its file would hold it (tests and the probe).
+    /// The bytes the plugin's store takes now, as its file would hold it (tests and the probe); 0 when it cannot be
+    /// read.
     pub fn bytes_of(&self, id: &str) -> usize {
         let slot = self.slot(id);
         let mut s = lock(&slot.state);
-        s.load(&self.file_of(id));
-        s.bytes
+        match s.load(&self.file_of(id)) {
+            Ok(()) => s.bytes,
+            Err(_) => 0,
+        }
     }
 
     /// Whether every change of the plugin's store is on the disk (or failed to get there).
@@ -569,6 +595,28 @@ mod tests {
         s.set("p", Some("a"), json!(1)).unwrap();
         wait_idle(&s, "p");
         assert_eq!(on_disk(&s, "p"), json!({"a": 1}));
+    }
+
+    #[test]
+    fn a_file_the_disk_does_not_give_is_an_error_and_never_an_empty_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(dir.path());
+        // A folder where the file is: it is there, and reading it fails on every system.
+        std::fs::create_dir(s.file_of("p")).unwrap();
+        assert_eq!(s.get("p", None).unwrap_err().code, code::INTERNAL);
+        assert_eq!(
+            s.set("p", Some("b"), json!(2)).unwrap_err().code,
+            code::INTERNAL
+        );
+        assert_eq!(s.bytes_of("p"), 0);
+        assert!(s.is_idle("p"), "a refused set writes nothing");
+        // The next call reads again, and a set then adds to what was saved.
+        std::fs::remove_dir(s.file_of("p")).unwrap();
+        std::fs::write(s.file_of("p"), r#"{"a":1}"#).unwrap();
+        assert_eq!(s.get("p", Some("a")).unwrap(), json!(1));
+        s.set("p", Some("b"), json!(2)).unwrap();
+        wait_idle(&s, "p");
+        assert_eq!(on_disk(&s, "p"), json!({"a": 1, "b": 2}));
     }
 
     #[test]
