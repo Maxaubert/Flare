@@ -6215,9 +6215,18 @@ mod tests {
     #[test]
     fn no_crumb_of_another_try_holds_the_words() {
         let mut r = failed_rig(false);
+        r.set(
+            "flare.dictation.words",
+            r#"[{"word":"Zentry","sounds":["hello"]}]"#,
+        );
+        r.d.apply_prefs();
         r.s.fail.set(false);
         r.d.retry();
         r.pump();
+        assert_eq!(
+            *r.host.pastes.borrow(),
+            [("t1".to_string(), "Zentry there ".to_string())]
+        );
         let crumbs = r.host.crumbs.borrow();
         for want in ["offered", "pressed"] {
             assert!(
@@ -6227,7 +6236,12 @@ mod tests {
                 "{want}: {crumbs:?}"
             );
         }
-        assert!(!crumbs.iter().any(|c| c.contains("hello")), "{crumbs:?}");
+        for word in ["hello", "Zentry", "there"] {
+            assert!(
+                !crumbs.iter().any(|c| c.contains(word)),
+                "{word}: {crumbs:?}"
+            );
+        }
     }
 
     #[test]
