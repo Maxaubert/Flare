@@ -1740,6 +1740,37 @@ mod tests {
         }
     }
 
+    /// A fork with a session id starts the fork line, never the plain resume, behind the same cover a resume has.
+    #[test]
+    fn a_fork_with_a_session_id_starts_the_fork_line() {
+        let sp = FakeSpawner::new();
+        let def = flare_shells::list::ShellDef {
+            id: "pwsh".into(),
+            name: "PowerShell 7".into(),
+            exe: "pwsh.exe".into(),
+            args: vec!["-NoLogo".into(), "-Command".into(), "hook".into()],
+        };
+        let mgr = SessionManager::new(
+            sp.clone(),
+            FakeShells::with(vec![def]),
+            SessionOptions::default(),
+        );
+        let h = TermHandle::new("a", mgr, 80, 24);
+        h.start(StartOptions {
+            resume: Some(RID.into()),
+            fork: true,
+            ..start_opts()
+        });
+        assert!(h.resuming());
+        wait_until("the spawn", || !sp.made().is_empty());
+        let spec = sp.made()[0].spec();
+        assert!(spec.args[2].contains("claude --resume $r --fork-session"));
+        assert!(
+            spec.env
+                .contains(&("FLARE_RESUME_ID".to_string(), RID.to_string()))
+        );
+    }
+
     #[test]
     fn the_failed_spawn_line_still_shows() {
         let t = T::new();
