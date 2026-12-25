@@ -3561,16 +3561,15 @@ menu, side panel or panel page does (`live::terminal_has_keys`, read again when 
 below (AccessKit's Slint tree) answers, so a field keeps its own focus. The element's `AXSelectedTextRange` is the
 cursor (zero length) on its value, the cursor's line, and `AXBoundsForRange` (`accessibilityFrameForRange:`) is the
 cell `place_ime` gives the IME, in Cocoa screen space through the view and its window (every display and backing
-scale); its frame is the grid. While the tab's second shell has the keyboard, the element shows that shell, or is away
-when that shell is out of sight (rule 1899). A focus change posts `AXFocusedUIElementChanged`, a new cell
+scale); its frame is the grid. While the tab's second shell has the keyboard, the element shows that shell, and gives
+the focus up when that shell is out of sight (rule 1899). A focus change posts `AXFocusedUIElementChanged`, a new cell
 `AXSelectedTextChanged`, once per change, never per frame. The value is the cursor's line only for now (whole-screen
 text and VoiceOver reading are follow-ups). Native: `crates/flare-win/src/macos/ax_terminal.rs`,
 `crates/flare-win/src/ax_caret.rs`, `crates/flare/src/window.rs` (`place_ime`, `handle_focus`). Held by
 `the_focus_is_claimed_only_with_the_keyboard_and_a_cell`,
 `a_frame_that_leaves_the_cell_posts_nothing_and_a_move_posts_once`,
 `losing_the_keyboard_or_the_terminal_gives_the_focus_up_once`, `a_cell_becomes_points_in_a_plain_or_flipped_view`,
-`a_bad_scale_places_at_one_and_an_empty_cell_is_one_pixel`,
-`the_text_is_the_cursor_line_and_the_index_counts_utf16`,
+`a_bad_scale_places_at_one_and_an_empty_cell_is_one_pixel`, `the_text_is_the_cursor_line_and_the_index_counts_utf16`,
 `a_range_is_cells_beside_the_cursor_and_the_insertion_point_is_its_cell` (`ax_caret`),
 `the_terminal_has_the_keys_only_when_no_field_panel_or_page_does` (`live`), and the AppKit probes
 `ax_terminal_is_the_focused_text_area_with_the_cursor_cell_on_the_screen` and
@@ -11363,15 +11362,14 @@ too low to show its grid is not typed in, and neither is the tab: keys, a paste 
 nowhere until the page has room again, the drawer is hidden or the tab's own terminal is pressed. A paste answered after
 the keyboard moved, or after the page got too low, lands in the terminal that asked. The second shell's keys are a plain
 shell's: no agent newline, word-delete or picture key and no agent guard, whatever runs in the tab's own terminal. Held
-by `a_typed_key_never_falls_through_to_the_other_terminal`,
-`typed_keys_an_input_methods_text_and_a_paste_reach_only_the_terminal_with_the_keys`,
+by `typed_keys_an_input_methods_text_and_a_paste_reach_only_the_terminal_with_the_keys`,
 `with_no_second_shell_to_take_them_the_drawers_keys_go_nowhere`,
 `a_second_shell_out_of_sight_is_not_typed_in_and_neither_is_the_tab`,
-`a_second_shell_out_of_sight_keeps_the_keys_and_gets_none` (`shell_drawer.rs`),
 `a_paste_answered_after_the_keys_moved_lands_where_it_was_asked_for`,
 `the_agents_own_keys_are_never_sent_to_the_second_shell`, `the_agent_guard_acts_only_in_the_tabs_own_terminal`,
-`a_click_gives_the_keys_to_the_terminal_it_lands_in` and `another_tab_and_back_keeps_which_terminal_had_the_keys`.
-Source: owner, 2026-12-25.
+`a_click_gives_the_keys_to_the_terminal_it_lands_in`, `another_tab_and_back_keeps_which_terminal_had_the_keys`
+(`appctl/tests/drawer_tests.rs`), `a_typed_key_never_falls_through_to_the_other_terminal` and
+`a_second_shell_out_of_sight_keeps_the_keys_and_gets_none` (`shell_drawer.rs`). Source: owner, 2026-12-25.
 1894. **What Flare types always goes to the tab's own terminal.** Dictation, quick items, text for the agent, Attach,
 session input and typing from another machine never reach the second shell, also while it has the keyboard. Text for the
 agent, Attach and dictated words that reach the running shell of the tab in front also give the tab's own terminal the
@@ -11432,8 +11430,8 @@ of the second shell, 2026-12-25.
 1899. **A tab's two terminals share one accessibility element: the one with the keyboard.** Its text, caret and place
 are the tab's own terminal's or the second shell's. `window::place_caret` tells the input method, the system caret and
 accessibility together, for that terminal only, and output in the other never takes the element. Closing the drawer
-gives it back. While the second shell has the keyboard out of sight there is no element (rule 1893). Held by
-`a_screen_reader_is_given_the_terminal_with_the_keyboard` and
+gives it back. While the second shell has the keyboard out of sight Windows has no element and the Mac's gives the focus
+up (rule 1893). Held by `a_screen_reader_is_given_the_terminal_with_the_keyboard` and
 `the_input_method_and_a_scrollbar_go_to_the_second_shell_with_the_keys` (`drawer_paint.rs`; the first on Windows) and
 `the_second_shell_is_any_shown_terminal_but_the_tabs_own` (`uia_glue.rs`). Not held by a test: the Mac's element (rule
 1187), told in the same function. Source: owner, 2026-12-25.
@@ -11453,18 +11451,19 @@ and again before a picked file's diff, one call reads the names of the config ke
 "This repository has a filter that Flare cannot switch off." for a local or worktree name with `=`, a control or a byte
 that is not UTF-8, for more than 64 filters or 64 hooks, for any local or worktree `lfs.extension.*` key (the person's
 own git-lfs filter would run it), and for a config answer that was cut. Only git's silent exit code 1 means that no such
-key is there; after any other failure of this read no other git runs, and the view says "Git could not read this
-folder." or that git took too long. Global and system filters, git-lfs too, stay and can run. `GIT_ALLOW_PROTOCOL=none`
-and `GIT_NO_LAZY_FETCH=1` stop a fetch, an empty `GIT_ASKPASS` and `GIT_TERMINAL_PROMPT=0` stop a question for a
-password, and the variables that name another repo, an external diff or more config (`GIT_DIR`, `GIT_WORK_TREE`,
-`GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_EXTERNAL_DIFF`, `GIT_CONFIG_PARAMETERS`) are taken away
-(`review_env` and `ProcRunner::command`). A diff that may not write the index also names files with only a new time, so
-these are dropped: on Not committed an `M` file that `git status` does not name; on This branch such a file when it also
-has no counts, or when it is binary and `git diff --cached` does not name it. A cut answer drops nothing. The view never
-stages, reverts or commits. Held by `every_call_has_the_safety_options_and_a_path_is_never_an_option`,
-`a_filter_that_cannot_be_switched_off_is_refused`, `a_config_read_that_fails_without_a_word_stops_the_read`,
-`a_file_with_only_a_new_time_is_not_listed`, `this_branch_compares_with_the_merge_base_and_never_fetches`
-(`git_review_tests.rs`), `a_review_read_cannot_fetch_and_takes_no_repo_from_the_environment`,
+key is there; after any other failure of this read no other git runs, and the view says why ("Git could not read this
+folder." when git gave no usable answer). Global and system filters, git-lfs too, stay and can run.
+`GIT_ALLOW_PROTOCOL=none` and `GIT_NO_LAZY_FETCH=1` stop a fetch, an empty `GIT_ASKPASS` and `GIT_TERMINAL_PROMPT=0`
+stop a question for a password, and the variables that name another repo, an external diff or more config (`GIT_DIR`,
+`GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_EXTERNAL_DIFF`,
+`GIT_CONFIG_PARAMETERS`) are taken away (`review_env` and `ProcRunner::command`). A diff that may not write the index
+also names files with only a new time, so these are dropped: on Not committed an `M` file that `git status` does not
+name; on This branch such a file when it also has no counts, or when it is binary and `git diff --cached` does not name
+it. A cut answer drops nothing. The view never stages, reverts or commits. Held by
+`every_call_has_the_safety_options_and_a_path_is_never_an_option`, `a_filter_that_cannot_be_switched_off_is_refused`,
+`a_config_read_that_fails_without_a_word_stops_the_read`, `a_file_with_only_a_new_time_is_not_listed`,
+`this_branch_compares_with_the_merge_base_and_never_fetches` (`git_review_tests.rs`),
+`a_review_read_cannot_fetch_and_takes_no_repo_from_the_environment`,
 `no_run_is_sent_to_another_repository_or_to_the_network`, `only_a_silent_exit_1_says_that_there_is_nothing`
 (`git_watch.rs`) and, run by hand with a real git, `a_hostile_repo_runs_nothing`. Source: Changes view, 2026-12-25.
 1973. **A git read for the Changes view has limits and never runs on the UI thread.** 10 s a git call; 20 s for the list
