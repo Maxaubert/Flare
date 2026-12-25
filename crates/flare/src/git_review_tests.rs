@@ -514,6 +514,20 @@ fn a_long_list_keeps_its_first_files_and_says_how_many_there_are() {
 }
 
 #[test]
+fn only_a_listed_path_inside_the_repo_has_a_file_on_disk() {
+    let t = repo();
+    let fake = Fake::new(&status(&["? a/b.txt", "? ../x.txt"]), "", Vec::new());
+    let l = list(&fake, &t, GitSource::Uncommitted).unwrap();
+    let want = t.path().join("a").join("b.txt");
+    assert_eq!(
+        l.real_path("a/b.txt").as_deref(),
+        Some(want.to_string_lossy().as_ref())
+    );
+    assert_eq!(l.real_path("a/c.txt"), None, "not in the list");
+    assert_eq!(l.real_path("../x.txt"), None, "outside");
+}
+
+#[test]
 fn two_hunks_have_the_real_line_numbers() {
     let text = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -3,3 +3,3 @@ fn a() {\n a\n--- b\n+++ c\n d\n@@ -20,2 +20,3 @@\n\n+new\n e\n\\ No newline at end of file\ndiff --git a/x/y b/x/y\n--- /dev/null\n+++ b/x/y\n@@ -0,0 +1 @@\n+other\n";
     let d = parse_file_diff(text.as_bytes(), false);

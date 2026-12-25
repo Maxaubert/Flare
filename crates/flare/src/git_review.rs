@@ -189,6 +189,20 @@ pub struct GitList {
     pub cut: bool,
 }
 
+impl GitList {
+    /// The file on disk behind one of its paths; `None` for a path that is not its own or would leave the repo.
+    pub fn real_path(&self, path: &str) -> Option<String> {
+        let own = |f: &GitFile| f.path == path && f.skip != Some(Skip::Name);
+        if !self.files.iter().any(own) || !safe_rel(path) {
+            return None;
+        }
+        let full = path
+            .split('/')
+            .fold(self.top.clone(), |at, part| at.join(part));
+        Some(full.to_string_lossy().into_owned())
+    }
+}
+
 /// The options before every git command. `filters` are the ones of the repo's own config, each made empty.
 fn base_args(filters: &[String]) -> Vec<String> {
     let mut v: Vec<String> = [
