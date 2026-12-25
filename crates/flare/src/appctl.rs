@@ -10125,7 +10125,7 @@ two",
         let abs = f.dir.path().join("narrow.txt");
         std::fs::write(&abs, "x").unwrap(); // sync-ok: test code only
         let abs = abs.to_string_lossy().into_owned();
-        // No room for a slot (the same as a half-screen window with vertical tabs).
+        // No room for a slot (the same as a half-screen window with the sidebar open).
         f.h.comp.set_panel_usable_min(10_000.0);
         f.h.advance(0);
         assert!(!f.h.comp.get_panel_fits());
