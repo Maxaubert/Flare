@@ -2,10 +2,18 @@
 //!
 //! macOS: `codesign --verify --deep --strict` on the staged `Flare.app` must pass, then `codesign -dv --verbose=2`
 //! names the signer: a first `Authority=Developer ID Application: ...` line is Developer ID, `Signature=adhoc` is ad
-//! hoc, another authority (Apple Development) is `other`. Windows has no Developer ID: a stage there is `not-checked`.
-//! The parse is pure; [`inspect_bundle`] runs the two commands (a worker's job: about a quarter of a second).
+//! hoc, another authority (Apple Development) is `other`. The name alone proves nothing (anyone can make a certificate
+//! with that name), so a Developer ID must also meet [`REQUIREMENT`]; else it is `other`. Windows has no Developer ID: a stage there is `not-checked`.
+//! The parse is pure; [`inspect_bundle`] runs the commands (a worker's job: about a quarter of a second).
 
 use std::path::Path;
+
+/// What a Developer ID build must satisfy, in `codesign -R`'s inline form (a leading `=`): a chain to Apple's root, the
+/// Developer ID intermediate and Application leaf (Apple's two OIDs), and Flare's team. The clause of `flare-cef`'s
+/// `DEVELOPER_ID_REQUIREMENT` without its identifier.
+const REQUIREMENT: &str = "=anchor apple generic and \
+certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and \
+certificate leaf[subject.OU] = \"WV7BY8CUM8\"";
 
 /// What signs a staged build.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +103,14 @@ pub fn parse_verify_failure(out: &str) -> Signing {
     Signing::Invalid { why }
 }
 
+/// Pure: a signer that says Developer ID counts as one only when the bundle met [`REQUIREMENT`].
+fn requirement_met(signing: Signing, met: bool) -> Signing {
+    match signing {
+        Signing::DeveloperId { authority, .. } if !met => Signing::Other { authority },
+        s => s,
+    }
+}
+
 /// Runs `codesign` on `app` (macOS). Elsewhere, or when `codesign` cannot run, [`Signing::NotChecked`].
 pub fn inspect_bundle(app: &Path) -> Signing {
     if !cfg!(target_os = "macos") {
@@ -119,8 +135,19 @@ pub fn inspect_bundle(app: &Path) -> Signing {
     if !verify.status.success() {
         return parse_verify_failure(&String::from_utf8_lossy(&verify.stderr));
     }
-    match run(&["-dv", "--verbose=2"]) {
+    let signing = match run(&["-dv", "--verbose=2"]) {
         Ok(o) => parse_display(&String::from_utf8_lossy(&o.stderr)),
+        Err(e) => {
+            return Signing::NotChecked {
+                why: format!("codesign did not run: {e}"),
+            };
+        }
+    };
+    if !signing.developer_id() {
+        return signing;
+    }
+    match run(&["--verify", "-R", REQUIREMENT]) {
+        Ok(o) => requirement_met(signing, o.status.success()),
         Err(e) => Signing::NotChecked {
             why: format!("codesign did not run: {e}"),
         },
@@ -189,6 +216,24 @@ TeamIdentifier=not set
                 .word(),
             "other"
         );
+    }
+
+    /// A certificate anyone made can carry the name: without Apple's chain and the team it is not Developer ID.
+    #[test]
+    fn a_developer_id_name_without_the_requirement_is_another_signer() {
+        let s = requirement_met(parse_display(DEVELOPER_ID), false);
+        assert_eq!(s.word(), "other");
+        assert!(!s.developer_id());
+        assert!(requirement_met(parse_display(DEVELOPER_ID), true).developer_id());
+        assert_eq!(requirement_met(Signing::AdHoc, false), Signing::AdHoc);
+        assert!(REQUIREMENT.starts_with("=anchor apple generic and "));
+        for part in [
+            "certificate 1[field.1.2.840.113635.100.6.2.6] exists",
+            "certificate leaf[field.1.2.840.113635.100.6.1.13] exists",
+            "certificate leaf[subject.OU] = \"WV7BY8CUM8\"",
+        ] {
+            assert!(REQUIREMENT.contains(part), "{part}");
+        }
     }
 
     #[test]
