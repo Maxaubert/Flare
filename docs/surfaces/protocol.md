@@ -34,7 +34,8 @@ viewer"), with no new method; remote sessions PR 4 (2026-11-12) adds `remote.sta
 PR 7 (2026-11-12) adds `os` to `remote.hello`'s answer, `sized` to `remote.status`'s tabs and `~` (the host's home) to
 `remote.open`, and the viewer's conversation poll and size takeover (section 1 "The viewer", section 5). The question
 bridge (2026-12-05) adds the pending `question` to the wide `tabs.list` and `convo.question` (phases 1 and 2), and
-`tabs.answer`, `tabs.send` and the question's `digest` and `answers` (session bridge phase 3). Each method below says which stage owns its behaviour;
+`tabs.answer`, `tabs.send` and the question's `digest` and `answers` (session bridge phase 3). The session list
+(2026-12-25, issue #61) adds `sessions.list` and the `lister` grant, for `flare sessions` only. Each method below says which stage owns its behaviour;
 the names, params and grants are fixed now.
 
 Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control channel").
@@ -279,7 +280,8 @@ finishes; its answer has no reader.
    kind `ui` from the app is never accepted over the pipe**: a token resolving to `ui` answers
    `unauthorized` (closes), an agent grant of `ui` answers `internal`. Belt and braces for S3: the
    library, not only the app, keeps the `ui` namespace off the pipe. **The same for `remote`** (rule 276): a token
-   resolving to `remote` answers `unauthorized` (closes), an agent grant of `remote` answers `internal`. A remote
+   resolving to `remote` answers `unauthorized` (closes), an agent grant of `remote` answers `internal`. The `bridge` and
+   `lister` grants come from a token only: an agent grant of either answers `internal`. A remote
    link asks the app for its grant again (`Dispatcher::remote_grant`): anything but `remote` answers `internal`, none
    at all `unavailable`.
 6. Grant allows the method? No: `forbidden` (stays). The reason text names the rule. A method in the
@@ -320,7 +322,7 @@ environment).
 
 ## 4. Grants (who may call what)
 
-Five kinds. A grant is decided at `hello` (or `remote.hello`) and re-read on every request (check 4).
+Six kinds. A grant is decided at `hello` (or `remote.hello`) and re-read on every request (check 4).
 
 | Grant | Who | How it is issued |
 |---|---|---|
@@ -328,6 +330,8 @@ Five kinds. A grant is decided at `hello` (or `remote.hello`) and re-read on eve
 | `mod` | A mod's helper or page | `hello` with the mod's token; the grant is the mod manifest's permissions |
 | `ui` | The app's own code | **in process only**, never over the pipe. No token can mean `ui`. |
 | `remote` | The other machine's Flare on a remote link (remote sessions) | `remote.hello` on `flare --serve-remote`'s own stdio **only**: never on the pipe, never from a token, never for "no token" (rule 276). Its `permissions` are `["remote"]`, a name no `mod.json` can ask for. |
+| `bridge` | The host's own `flare --serve-remote` | `hello` with the bridge key only (below) |
+| `lister` | The person's own `flare sessions` | `hello` with the list key only (below). Its `permissions` are `["session-list"]`, a name no `mod.json` can ask for. |
 
 The `remote` grant enters the `remote.*` methods and **nothing else**: not `hello` or `tabs.list`, no shell input
 (`shell.input`, `tabs.input`), no setting, no mod, no browser, no eval, no session. It names no other tab. No pipe grant,
@@ -340,6 +344,15 @@ remote link. It is issued for one token only, the bridge key the running Flare w
 `remote.hello`, and nothing else; its `permissions` are `["remote"]` (`bridge_grant_reaches_the_remote_methods_but_the_greeting_and_nothing_else`,
 `the_bridge_grant_comes_only_from_its_key_and_reaches_only_the_relayed_methods`). It is the remote grant's relay, so
 it holds what a remote link holds: typing as intents into the host's shell tabs (rule 279), never `shell.input`.
+
+The `lister` grant (issue #61, 2026-12-25) is `flare sessions` on the pipe. It is issued for one token only, the list key: a
+fresh secret the running Flare writes into its profile at every start (`session-list.key`, written whole by a rename; mode
+0600 on macOS, on Windows the profile folder's own access rules), compared in constant time, never logged, and never for "no
+token" (an agent grant of `lister` answers `internal`). It enters `hello` and `sessions.list` and nothing else, not even
+`tabs.list` (`only_the_list_key_s_grant_lists_the_sessions`, `the_lister_grant_comes_only_from_its_key`). The bridge key does
+not open the list and the list key opens no `remote.*`. **The limit:** the key keeps the list from every caller that says
+`hello` without it (an agent's MCP server, a mod, a plugin's helper), not from a program of this user that reads the profile
+or runs `flare sessions` itself. An agent that drops its tab's variables first gets the full list that way too.
 
 Permissions of a `mod` grant: `panel`, `view`, `browser`, `eval`, `convo`, `tools`. The `agent` grant
 holds `panel`, `view`, `browser` and `convo`, plus `eval` only when the user has turned `browser_eval`
@@ -395,6 +408,7 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `remote.open`, `remote.ls`, `remote.tabs`, `remote.attach`, `remote.detach`, `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot`, `remote.close`, `remote.status`, `remote.convo`, `remote.fetch`, `remote.put`, `remote.compact` (the `remote` and `bridge` grants' rows: **no** in every other one) | **no** | **no** (no permission opens it) | yes |
 | `open.remote` (remote sessions PR 5; **no** for `remote` and `bridge`) | yes, with no prompt (owner decision); the tab it opens takes no typing from it (rule 299) | **no** (no permission opens it) | yes |
 | `open.claude` (2026-12-24; **no** for `remote` and `bridge`) | yes, through `flare open <folder> --claude`, which says hello with no token; no agent tool; only when the person asked, which Flare cannot check (rule 1827) | **no** (no permission opens it; a helper program that says hello without its token is the agent grant, as any program of this user) | yes |
+| `sessions.list` (2026-12-25, issue #61: the `lister` grant's row; **no** for `remote` and `bridge`) | **no** | **no** (no permission opens it) | **no** (the dispatcher answers `forbidden` to every grant but `lister`) |
 | `device.list`, `device.boot`, `device.shutdown`, `device.look`, `device.ui`, `device.tap`, `device.swipe`, `device.type`, `device.press`, `device.launch`, `device.install`, `device.state` (device panel PR 5, rule 1322; **no** for `remote` and `bridge`) | yes (its own tab's device panel only) | **no** (no permission opens it, so plugins have no device access) | **no** (the person drives the panel directly) |
 | `install.staged` (2026-11-20; **no** for `remote` and `bridge`) | yes; it arms the install, which waits for every agent to be idle (rule 1326) | **no** (no permission opens it) | yes |
 | `usage.report` (2026-11-30, issue #354; **no** for `remote` and `bridge`) | yes, for its own tab only (a tab token; rule 1401) | **no** (no permission opens it; `decorate` does not) | **no** (the dispatcher answers `forbidden`: it has no tab) |
@@ -404,7 +418,8 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 browser, open a tab that shows a session on another machine (`open.remote`, rule 299, amending rule 188) and, through
 the command line, one with a new Claude in a folder here (`open.claude`, rule 1827). It
 cannot type into a shell, that tab's included (neither `shell.input` nor a plugin's `tabs.input`), change settings, enable
-mods, answer as a mod, read a session's conversation, keep a plugin's store, or read other tabs' screens. The three methods in the last row are reserved names that exist only so the grant table
+mods, answer as a mod, read a session's conversation, keep a plugin's store, or read other tabs' screens. Its grant does not
+reach the list of every tab either (`sessions.list`): `flare sessions` run in an agent's tab lists that tab only. The three methods in the last row are reserved names that exist only so the grant table
 can pin their refusal: nothing over the pipe reaches them, whatever token or permission is held, and
 the in-process UI path does not use the channel for them at all in v1.
 
@@ -432,7 +447,7 @@ caller gave (the page cannot rename the panel), and `network` says whether its p
 ### hello
 
 Params: `client` (string, required), `version` (string, required), `protocol` (number, optional, must
-be 1 if present), `token` (string, optional, a mod's token), `tab_token` (string, optional, the tab's secret
+be 1 if present), `token` (string, optional, a mod's token, the bridge key or the list key), `tab_token` (string, optional, the tab's secret
 from `FLARE_TAB_TOKEN`). A `tab` param, whatever its value, is refused with `bad_params`.
 
 Result:
@@ -1401,6 +1416,64 @@ person's shell when the tab opened in PowerShell in its place. `busy` while the 
 window did not take the ask in time: nothing was opened, ask again. `timeout` when the window took it and did not answer: the
 tab may have opened, so do not ask again. `unavailable` when no shell here can start Claude this way, or from a hidden
 session's agent that shows its tab's token. A Flare that was started hidden is raised when `front` holds. Timeout: the default.
+
+### sessions.list (2026-12-25)
+
+The tabs of **this** Flare for the person's own tools (issue #61). Read only. Caller: `flare sessions [--json]`, with the
+list key as `token` (the `lister` grant, section 4) and, in a tab of this Flare, that tab's `tab_token`; every other grant is
+`forbidden`. No tool of `flare-mcp` calls it. Listed in `capabilities` when this run wrote its list key. `flare sessions
+--json` prints the result as one line, unchanged.
+
+Params: none (any field is `bad_params`). Result:
+
+```json
+{"version": 1,
+ "scope": "all",
+ "tabs": [
+   {"name": "work", "folder": "C:\\work", "machine": null, "agent": "claude",
+    "session": "b44e954e-a9cf-4ba9-a3c0-99ec6795d1d9", "state": "working",
+    "changed_at": "2023-11-14T22:13:20.123Z"},
+   {"name": "p", "folder": "/Users/me/p", "machine": "mac", "agent": "codex",
+    "session": null, "state": "question", "changed_at": "2023-11-14T22:13:21.000Z"},
+   {"name": "notes", "folder": "C:\\notes", "machine": null, "agent": null,
+    "session": null, "state": "none", "changed_at": "2023-11-14T22:13:22.000Z"}]}
+```
+
+- `version`: the version of this shape, a number of its own beside `protocol`. Fields and state words may be added within 1,
+  so a reader ignores what it does not know. It is raised when a field goes or changes its meaning.
+- `scope`: `all` is every shell tab, in strip order. `own` is the caller's tab only: the call showed the secret of a tab with
+  an agent in it (a saved agent that is still coming back counts), and an agent reads no other tab here either (S3).
+- `name`: the label the tab strip shows. `folder`: the tab's folder.
+- `machine`: null for a tab of this computer, else the id in `machines.json` of the machine a remote tab runs on. Its
+  `folder` and `session` belong to that machine.
+- `agent`: `claude`, `codex`, `agy` or null. Null with a `state` other than `none` is an agent Flare cannot name.
+- `session`: the Claude session's id when Flare knows it, else null. Always null for Codex and agy.
+- `state`: one word.
+
+  | Word | Meaning |
+  |---|---|
+  | `question` | the agent waits for an answer |
+  | `failed` | its turn ended in an error, and nobody has looked at the tab yet |
+  | `working` | it works |
+  | `finished` | its turn ended, and nobody has looked at the tab yet |
+  | `idle` | an agent is there and none of the above holds |
+  | `none` | no agent runs in the tab; `agent` and `session` are null |
+
+  `finished` and `failed` are Flare's own marks. They turn into `idle` when the person looks at the tab, and a turn that ends
+  on the tab the person is looking at goes straight to `idle`. So a tool that waits for the end of a turn waits for the state
+  to leave `working`, not for `finished`.
+- `changed_at`: when `state` last changed, in UTC with milliseconds. It starts when this Flare first sees the tab, so all
+  times start again when Flare restarts.
+
+Never in it: a transcript, a prompt, a question's words, a panel, a tab's id or its secret. A hidden session (one another
+computer opened, rule 1302) is no tab of this window and is not listed. Nothing is logged about what the list holds.
+
+Errors: `busy` while the saved tabs are still opening (the command asks again for up to 60 s), `no_tab` when the caller's tab
+is closed, `unavailable` from a hidden session's tab, `timeout` when the window did not answer. Timeout: the default.
+
+The command never starts a Flare. Its exit codes: 0 the list was printed, 3 nothing listens on the profile's channel, 1
+anything else, a Flare too busy to connect included. In a tab of another Flare (another profile) it stops with one line and
+exit code 1.
 
 ### open.remote (remote sessions PR 5, 2026-11-12)
 

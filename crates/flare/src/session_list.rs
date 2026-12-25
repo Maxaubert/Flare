@@ -3,7 +3,8 @@
 //!
 //! The list names every tab with its folder and its agent's session, so no permission opens it: only a caller that
 //! shows this run's key gets it (`Grant::Lister`). The key is new at every start and is kept in the profile, readable
-//! by this user only. The answer never holds a question, a prompt, a panel, a tab's id or its secret.
+//! by this user only. The answer never holds a question, a prompt, a panel, a tab's id or its secret. Its shape is the
+//! contract in `docs/surfaces/protocol.md` (`sessions.list`).
 
 use std::path::Path;
 
@@ -73,20 +74,32 @@ mod tests {
 
     fn plain() -> Row {
         Row {
-            name: "work".into(),
-            folder: "C:\\work".into(),
+            name: "notes".into(),
+            folder: "C:\\notes".into(),
             machine: None,
             agent: None,
             session: None,
             state: "none",
-            changed_ms: 0,
+            changed_ms: 1_700_000_002_000,
         }
+    }
+
+    /// The example answer in the contract, `docs/surfaces/protocol.md`.
+    fn documented() -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/surfaces/protocol.md");
+        let doc = std::fs::read_to_string(path).unwrap();
+        let (_, section) = doc.split_once("### sessions.list").unwrap();
+        let (_, block) = section.split_once("```json").unwrap();
+        let (block, _) = block.split_once("```").unwrap();
+        serde_json::from_str(block).unwrap()
     }
 
     #[test]
     fn the_list_has_the_documented_shape() {
         let rows = [
             Row {
+                name: "work".into(),
+                folder: "C:\\work".into(),
                 agent: Some("claude"),
                 session: Some(SID.into()),
                 state: "working",
@@ -99,6 +112,7 @@ mod tests {
                 machine: Some("mac".into()),
                 agent: Some("codex"),
                 state: "question",
+                changed_ms: 1_700_000_001_000,
                 ..plain()
             },
             plain(),
@@ -125,20 +139,21 @@ mod tests {
                         "agent": "codex",
                         "session": null,
                         "state": "question",
-                        "changed_at": "1970-01-01T00:00:00.000Z",
+                        "changed_at": "2023-11-14T22:13:21.000Z",
                     },
                     {
-                        "name": "work",
-                        "folder": "C:\\work",
+                        "name": "notes",
+                        "folder": "C:\\notes",
                         "machine": null,
                         "agent": null,
                         "session": null,
                         "state": "none",
-                        "changed_at": "1970-01-01T00:00:00.000Z",
+                        "changed_at": "2023-11-14T22:13:22.000Z",
                     },
                 ],
             })
         );
+        assert_eq!(to_json(&rows, false), documented());
         assert_eq!(
             to_json(&[], true),
             json!({"version": 1, "scope": "own", "tabs": []})
