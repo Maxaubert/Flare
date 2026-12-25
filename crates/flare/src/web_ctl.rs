@@ -1884,7 +1884,7 @@ impl WebCtl {
         self.ended_capture = None;
     }
 
-    /// The page was laid out anew under an open overlay: a picture of the old layout, shown or still on its way, does not
+    /// The page was laid out anew under an open overlay: a picture of the old layout, shown or on its way, does not
     /// fit its new rectangle. The page stays hidden with nothing drawn for it until the overlay closes.
     fn outdate_still(&mut self, app: &AppWindow, tab: &str) {
         match self.phase {
