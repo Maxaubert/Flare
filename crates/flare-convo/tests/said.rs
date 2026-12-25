@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use flare_convo::follow::{Follower, MAX_BATCH, Said};
-use flare_convo::said::{Entry, READ_LAST, Role, TEXT_MAX, clean, entries_of, read_last};
+use flare_convo::said::{
+    Entry, READ_LAST, Role, TEXT_MAX, clean, entries_of, entries_of_max, read_last,
+};
 use flare_convo::tail::Tail;
 use flare_convo::track::Source;
 use serde_json::json;
@@ -121,6 +123,24 @@ fn text_is_cleaned_keeps_its_line_breaks_and_is_cut_at_the_cap() {
     assert_eq!(e.tool.as_deref().unwrap().chars().count(), 64);
     assert!(!e.tool.as_deref().unwrap().contains('\u{1b}'));
     assert_eq!(e.text, "");
+}
+
+/// Session search reads whole messages; plugins and remote sessions still get the short ones.
+#[test]
+fn entries_of_still_cuts_at_its_own_length() {
+    let long = "x".repeat(TEXT_MAX + 50);
+    for line in [user(&long), reply(&long)] {
+        let short = entries_of(&line);
+        assert_eq!(short[0].text.chars().count(), TEXT_MAX);
+        assert!(short[0].text.ends_with("..."));
+        assert_eq!(entries_of_max(&line, usize::MAX)[0].text, long);
+    }
+    let call = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": long}}
+    ]}})
+    .to_string();
+    let tool = entries_of_max(&call, usize::MAX);
+    assert_eq!(tool[0].text.chars().count(), TEXT_MAX);
 }
 
 #[test]
