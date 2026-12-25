@@ -8,6 +8,7 @@ use flare_theme::named_colours::{ColourRow, colour_in, named_list};
 
 use super::{BlockModel, Button, Control, Opt, PageEnv, PageModel, RowModel};
 use crate::kv::PrefStore;
+use crate::sidebar::{GhTrouble, git_asks_github};
 use crate::window_colours::{
     ACCENT, BACKGROUND, ColourPref, DIM, LINE, SECONDARY, SURFACE, TERM_BG, TERM_BLUE, TERM_CURSOR,
     TERM_CYAN, TERM_FG, TERM_GREEN, TERM_GREY, TERM_MAGENTA, TERM_RED, TERM_YELLOW, TEXT,
@@ -412,6 +413,17 @@ fn sidebar_section(prefs: &PrefStore) -> super::SectionModel {
     super::section("sidebar", blocks)
 }
 
+/// Says why pull request marks are missing, as a note under the tick list, while the choices in force need GitHub. The
+/// Git info row keeps its own words: a subtext never reports state (rules 1262 and 1263).
+pub fn say_gh_trouble(model: &mut PageModel, prefs: &PrefStore, trouble: Option<GhTrouble>) {
+    let Some(trouble) = trouble.filter(|_| git_asks_github(prefs)) else {
+        return;
+    };
+    if let Some(s) = model.sections.iter_mut().find(|s| s.id == "sidebar") {
+        s.blocks.push(BlockModel::Note(trouble.line().to_string()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,6 +673,48 @@ mod tests {
         assert!(t.iter().all(|t| !t.off));
         let on: Vec<bool> = t.iter().map(|t| t.on).collect();
         assert_eq!(on, vec![true, true, false, true, true]);
+    }
+
+    #[test]
+    fn a_note_under_the_ticks_says_why_pull_request_marks_are_missing() {
+        use crate::copy_rules::{copy_problem, sub_problem, sub_too_long};
+        let (prefs, look) = fresh();
+        let said = |trouble: Option<GhTrouble>| {
+            let plain = page(&prefs, &look);
+            let mut p = plain.clone();
+            say_gh_trouble(&mut p, &prefs, trouble);
+            let blocks = &mut p.sections[1].blocks;
+            let note = match blocks.last() {
+                Some(BlockModel::Note(t)) => Some(t.clone()),
+                _ => None,
+            };
+            if note.is_some() {
+                blocks.pop();
+            }
+            assert_eq!(p, plain, "nothing else changes");
+            note
+        };
+        assert_eq!(said(Some(GhTrouble::NotFound)), None, "Git info is off");
+        crate::sidebar::set_git_on(&prefs, true);
+        assert_eq!(said(None), None);
+        for (trouble, line) in [
+            (
+                GhTrouble::NotFound,
+                "GitHub CLI not found. PR marks need it.",
+            ),
+            (
+                GhTrouble::SignedOut,
+                "GitHub CLI signed out. Run gh auth login.",
+            ),
+        ] {
+            assert_eq!(said(Some(trouble)).as_deref(), Some(line));
+            assert_eq!((copy_problem(line), sub_problem(line)), (None, None));
+            assert!(!sub_too_long(line), "{line}");
+        }
+        for id in ["git-pr", "git-fail", "git-merged"] {
+            crate::sidebar::set_git_tick(&prefs, id, false);
+        }
+        assert_eq!(said(Some(GhTrouble::SignedOut)), None, "no PR tick is on");
     }
 
     fn menu(p: &PageModel, id: &str) -> (String, String, Vec<Opt>, AlphaRange) {
