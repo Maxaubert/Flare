@@ -31,6 +31,10 @@ Everything else happens **only when you ask for it**:
 
 Flare adds a small local plugin, `flare-status`, to the Claude Code sessions started in its tabs, so the tab can show what the agent is doing: working, waiting on you, finished or failed. The plugin's hooks print one fixed line (`OSC 777;flare-agent`) into that tab's own terminal; they send nothing over the network, read nothing, and write no file. The hooks at the start and end of a turn also say whether Claude Code's Remote Control is connected in that session (yes or no, never its id), so Flare's Remote Control rows can show it. It is passed through an environment variable of the tab's shell, never written into your Claude Code settings. Settings > Appearance > "Exact status from Claude Code" turns it off for every terminal opened afterwards.
 
+## Searching your sessions
+
+Session search (Ctrl+Shift+H, Cmd+Shift+H on a Mac) finds a Claude session by the words said in it. While its window is open and you have typed something, Flare reads the conversations Claude Code already keeps on this computer (in `~/.claude/projects` and in the folders of the accounts you added), in memory only. It changes nothing in them, writes nothing, keeps no index, and forgets the words and the results when you close the search. Nothing you search for or find is sent anywhere, written to the diagnostics log, or given to an agent, a plugin or a linked computer. When you open a session, Flare starts your own `claude` to resume it; what Claude Code then sends is its own doing, as in any session.
+
 ## What programs in a tab can do
 
 A program running in a tab (Claude Code's /copy, or anything you reach over ssh) can put text ON your clipboard with the standard OSC 52 sequence, up to 1 MB, and a "Copied" badge shows when it does. Nothing in a tab can READ your clipboard that way: such a request gets no answer. The text a program copies is never written to the diagnostics log. When a program asks, the terminal also tells it its own name and version (XTVERSION, `Flare <version>`) and the colours it is painted in, so it can draw to match; that answer goes only to the program that asked, on your PC.
