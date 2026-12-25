@@ -714,11 +714,8 @@ impl TipHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tabs_ui::{MarkRole, ViewInput, build_view};
     use flare_settings::new_tab::{set_hide_open_folders, set_recent_shown};
     use flare_settings::recent_roots::remember_root;
-    use flare_tabs::model::TabModel;
-    use std::collections::HashMap;
 
     fn labels(rows: &[(MenuRowData, String)]) -> Vec<&str> {
         rows.iter().map(|(r, _)| r.label.as_str()).collect()
@@ -1360,89 +1357,6 @@ mod tests {
         for icon in ["check", "dot", "", "close", "menu-copy"] {
             assert_eq!(badge_glyph(icon), None, "{icon:?}");
         }
-    }
-
-    fn forty_view(needs: &HashMap<String, MarkRole>) -> View {
-        let mut m = TabModel::empty(0);
-        for i in 0..40 {
-            m.open_tab(&format!(r"C:\w\p{i}"));
-        }
-        let offsets = HashMap::new();
-        let none = std::collections::HashSet::new();
-        let black = slint::Color::from_rgb_u8(0, 0, 0);
-        let marks = crate::mark_colours::UiMarks {
-            working: black,
-            finished: black,
-            question: black,
-            failed: black,
-            rainbow: Vec::new(),
-            ink: black,
-        };
-        let agent = crate::tabs_ui::AgentRows {
-            sets: flare_agent::tab_look::TabSets {
-                agents: &none,
-                working: &none,
-                question: &none,
-                failed: &none,
-                done: &none,
-            },
-            sw: flare_agent::tab_look::Switches {
-                indicator: flare_agent::tab_mark::Indicator::Ring,
-                done_on: true,
-                question_on: true,
-                failed_on: true,
-                rainbow: true,
-            },
-            marks: &marks,
-            kinds: HashMap::new(),
-            failed_kinds: HashMap::new(),
-            loading: std::collections::HashSet::new(),
-        };
-        build_view(&ViewInput {
-            model: &m,
-            home: r"C:\Users\Admin",
-            query: "",
-            strip_phys: 1000,
-            scale: 1.0,
-            needs,
-            offsets: &offsets,
-            carried: None,
-            agent: &agent,
-        })
-    }
-
-    #[test]
-    fn the_overflow_rows_list_hidden_tabs_or_all_and_need_first() {
-        let plain = forty_view(&HashMap::new());
-        let hidden: Vec<&str> = plain
-            .rows
-            .iter()
-            .filter(|r| r.mode == 2)
-            .map(|r| r.id.as_str())
-            .collect();
-        let listed = overflow_rows(&plain, false, "");
-        assert_eq!(
-            listed.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-            hidden
-        );
-        assert_eq!(overflow_rows(&plain, true, "").len(), 40);
-
-        // Two tabs need you: they come first, flagged.
-        let a = plain.rows[5].id.clone();
-        let b = plain.rows[3].id.clone();
-        let needs = HashMap::from([(a.clone(), MarkRole::Done), (b.clone(), MarkRole::Failed)]);
-        let with = forty_view(&needs);
-        let all = overflow_rows(&with, true, "");
-        assert_eq!(all.len(), 40);
-        assert_eq!(all[0].id, b);
-        assert_eq!(all[1].id, a);
-        assert!(all[0].needs && all[1].needs && all[2..].iter().all(|r| !r.needs));
-        // The query narrows by label or path.
-        let found = overflow_rows(&with, true, "p17");
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].label, "p17");
-        let by_path = overflow_rows(&with, true, r"c:\w\p3");
-        assert!(by_path.len() >= 10);
     }
 
     fn bx(l: f64, t: f64, w: f64, h: f64) -> BoxF {

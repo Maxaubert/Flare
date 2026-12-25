@@ -624,6 +624,10 @@ mod flow {
     const ACTIVE_FILL: [u8; 4] = [0xf6, 0xa2, 0x5b, 255];
     const SELECTION: [u8; 4] = [78, 78, 78, 255];
 
+    /// Where the sidebar's New tab arrow opens the folder menu in a 1000 x 640 window: the button's right edge, its
+    /// top (42 px above the window's foot) and its foot.
+    const FOLDER_MENU: (f32, f32, f32) = (212.0, 598.0, 632.0);
+
     struct TestAgent(Cell<Option<AgentKind>>);
     impl AgentView for TestAgent {
         fn armed(&self, _tab: &str) -> Option<AgentKind> {
@@ -3489,7 +3493,8 @@ mod flow {
         let w = Wx::new(1.0);
         w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
         let lister = mac_lister(&w);
-        w.h.comp.invoke_plus_menu(10.0, 10.0);
+        w.h.comp
+            .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").expect("the machine's row");
         let row = w.h.comp.get_menu_rows().row_data(i).unwrap();
         assert_eq!(row.icon.as_str(), glyph_path(GLYPH_LOGO_MAC));
@@ -3663,7 +3668,8 @@ mod flow {
             .insert("/Users/max/a3".into(), vec![("inside", true)]);
         let lister = Arc::new(l);
         w.ctl.borrow_mut().set_folder_lister(lister.clone());
-        w.h.comp.invoke_plus_menu(10.0, 10.0);
+        w.h.comp
+            .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").unwrap();
         w.h.comp.invoke_menu_picked(i as i32);
         listed(&w);
@@ -3722,7 +3728,8 @@ mod flow {
         w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
         let off = Arc::new(FakeLister::default());
         w.ctl.borrow_mut().set_folder_lister(off);
-        w.h.comp.invoke_plus_menu(10.0, 10.0);
+        w.h.comp
+            .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").unwrap();
         w.h.comp.invoke_menu_picked(i as i32);
         listed(&w);
@@ -3744,7 +3751,8 @@ mod flow {
         assert!(!w.h.comp.get_rfolder_open());
         // Opened again and cancelled before its answer: the answer finds no dialog.
         mac_lister(&w);
-        w.h.comp.invoke_plus_menu(10.0, 10.0);
+        w.h.comp
+            .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").unwrap();
         w.h.comp.invoke_menu_picked(i as i32);
         w.h.comp.invoke_rfolder_cancel();
@@ -3777,7 +3785,8 @@ mod flow {
         w.ctl
             .borrow_mut()
             .set_folder_limit(std::time::Duration::from_millis(100));
-        w.h.comp.invoke_plus_menu(10.0, 10.0);
+        w.h.comp
+            .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").unwrap();
         w.h.comp.invoke_menu_picked(i as i32);
         assert!(w.h.comp.get_rfolder_loading());
@@ -3802,7 +3811,8 @@ mod flow {
         let w = Wx::new(1.0);
         w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
         mac_lister(&w);
-        w.h.comp.invoke_plus_menu(10.0, 10.0);
+        w.h.comp
+            .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").unwrap();
         w.h.comp.invoke_menu_picked(i as i32);
         listed(&w);
@@ -3992,7 +4002,8 @@ mod flow {
             ["/Users/max", "/Users/max/proj"],
             "the first folder named, once"
         );
-        w.h.comp.invoke_plus_menu(10.0, 10.0);
+        w.h.comp
+            .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         assert_eq!(menu_row(&w, "Mac Mini"), Some(1), "the machine is second");
         assert!(menu_row(&w, "proj").is_none(), "no remote folder's row");
         let rows = w.h.comp.get_menu_rows();
@@ -4133,11 +4144,9 @@ mod flow {
     /// while the host does not know it or is too old to say.
     #[test]
     fn a_remote_claude_tabs_context_bar_is_its_hosts() {
-        use flare_settings::tab_layout::{TabLayout, set_tab_layout};
         use flare_settings::tab_line::{TabLine, set_tab_line};
         use flare_term::remote_pty::HostStatus;
         let w = Wx::new(1.0);
-        set_tab_layout(&w.prefs, TabLayout::Vertical);
         set_tab_line(&w.prefs, TabLine::Context);
         w.pump();
         let (id, live) = remote_in_front(&w);

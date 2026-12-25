@@ -992,12 +992,6 @@ mod tests {
         model_of(&[r"C:\w\api", r"C:\w\web", r"D:\x\api"])
     }
 
-    fn forty() -> TabModel {
-        let paths: Vec<String> = (0..40).map(|i| format!(r"C:\w\p{i}")).collect();
-        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-        model_of(&refs)
-    }
-
     fn ids_of(m: &TabModel) -> Vec<String> {
         m.state.tabs.iter().map(|t| t.id.clone()).collect()
     }
@@ -1077,118 +1071,6 @@ mod tests {
     }
 
     #[test]
-    fn sixteen_tabs_in_a_thousand_pixels_are_one_name_and_icons() {
-        let paths: Vec<String> = (0..16).map(|i| format!(r"C:\w\p{i}")).collect();
-        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-        let m = model_of(&refs);
-        let v = view_of(&m, 1000, 1.0, "");
-        let named: Vec<&RowData> = v.rows.iter().filter(|r| r.mode == 0).collect();
-        assert_eq!(named.len(), 1);
-        assert!(named[0].active);
-        assert_eq!(v.rows.iter().filter(|r| r.mode == 1).count(), 15);
-        assert_eq!(v.geom.more_count, 0);
-        for r in &v.rows {
-            assert!([150, 40, 84].contains(&r.w), "width {}", r.w);
-        }
-    }
-
-    #[test]
-    fn forty_tabs_split_into_drawn_and_listed() {
-        let m = forty();
-        let v = view_of(&m, 1000, 1.0, "");
-        let drawn = v.rows.iter().filter(|r| r.mode != 2).count() as i32;
-        assert_eq!(drawn + v.geom.more_count, 40);
-        assert!(v.geom.more_count > 0);
-        assert!(v.rows.iter().find(|r| r.active).unwrap().mode != 2);
-    }
-
-    #[test]
-    fn dots_are_the_needs_of_hidden_tabs_up_to_four() {
-        let m = forty();
-        let ids = ids_of(&m);
-        let strs: Vec<&str> = ids.iter().map(String::as_str).collect();
-        // Most tabs need you, so some needy ones are pushed into the list.
-        let mut w = World::default();
-        for (i, id) in strs.iter().enumerate().skip(1).take(35) {
-            match i % 3 {
-                0 => w.done.insert(id.to_string()),
-                1 => w.question.insert(id.to_string()),
-                _ => w.failed.insert(id.to_string()),
-            };
-        }
-        let v = view_in(&m, 1000, &w, switches(Indicator::Ring));
-        let hidden_needy: Vec<(MarkRole, slint::Color)> = v
-            .rows
-            .iter()
-            .filter(|r| r.mode == 2)
-            .filter_map(|r| r.need.map(|n| (n, r.mark_color)))
-            .collect();
-        assert!(hidden_needy.len() > 4);
-        assert_eq!(v.geom.dots.len(), 4);
-        let dots: Vec<(MarkRole, slint::Color)> =
-            v.geom.dots.iter().map(|d| (d.role, d.colour)).collect();
-        assert_eq!(dots, hidden_needy[..4].to_vec());
-        for (role, colour) in dots {
-            let want = match role {
-                MarkRole::Done => rgb(DONE),
-                MarkRole::Question => rgb(QUESTION),
-                MarkRole::Failed => rgb(FAILED),
-                MarkRole::Working => rgb(WORKING),
-            };
-            assert_eq!(colour, want);
-        }
-        // None hidden needy: no dots.
-        let plain = view_of(&m, 1000, 1.0, "");
-        assert!(plain.geom.dots.is_empty());
-    }
-
-    #[test]
-    fn a_switched_off_state_draws_a_transparent_dot() {
-        let m = forty();
-        let ids = ids_of(&m);
-        let mut w = World::default();
-        for id in ids.iter().skip(1) {
-            w.question.insert(id.clone());
-        }
-        let mut sw = switches(Indicator::Ring);
-        sw.question_on = false;
-        let v = view_in(&m, 1000, &w, sw);
-        assert_eq!(v.geom.dots.len(), 4);
-        for d in &v.geom.dots {
-            assert_eq!(d.role, MarkRole::Question);
-            assert_eq!(d.colour.alpha(), 0);
-        }
-    }
-
-    #[test]
-    fn needs_are_the_raw_sets_and_the_role_is_the_look_state() {
-        let m = three();
-        let ids = ids_of(&m);
-        let mut w = World::default();
-        w.done.insert(ids[0].clone());
-        w.question.insert(ids[1].clone());
-        w.agents.insert(ids[2].clone());
-        w.working.insert(ids[2].clone());
-        w.done.insert(ids[2].clone());
-        let marks = marks();
-        let strs: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let mut sw = switches(Indicator::Ring);
-        let rows = w.rows(sw, &marks);
-        let needs = needs_of(strs.iter().copied(), &rows);
-        assert_eq!(needs[&ids[0]], MarkRole::Done);
-        assert_eq!(needs[&ids[1]], MarkRole::Question);
-        // Working wins in the look, and the tab is still a need through the done set.
-        assert_eq!(needs[&ids[2]], MarkRole::Working);
-        // A switched-off question still keeps its tab visible (the raw set), as a question.
-        sw.question_on = false;
-        let rows = w.rows(sw, &marks);
-        assert_eq!(
-            needs_of(strs.iter().copied(), &rows)[&ids[1]],
-            MarkRole::Question
-        );
-    }
-
-    #[test]
     fn find_filters_without_reordering() {
         let m = model_of(&[r"C:\w\api", r"C:\w\web", r"C:\x\snap", r"C:\ap\zed"]);
         let v = view_of(&m, 1000, 1.0, "ap");
@@ -1225,45 +1107,17 @@ mod tests {
     }
 
     #[test]
-    fn rows_use_the_layouts_device_pixel_slots() {
-        let v = view_of(&three(), 2250, 2.25, "");
-        let slots: Vec<(i32, i32)> = v.rows.iter().map(|r| (r.x, r.w)).collect();
-        assert_eq!(slots, [(0, 338), (338, 337), (675, 338)]);
-    }
-
-    #[test]
-    fn strip_lanes_are_the_slots_in_window_coordinates() {
-        let m = three();
-        let v = view_of(&m, 1000, 1.0, "");
-        let ids = ids_of(&m);
-        let mut d = StripDrag::new();
-        assert!(d.press(&ids[1], 1, 260.0, 50.0, &v, 1000, 1.0));
-        d.moved(380.0);
-        assert!(d.carrying());
-        assert_eq!(d.carried().as_deref(), Some(ids[1].as_str()));
-        assert_eq!(d.offsets(&v)[&ids[1]], 120.0);
-        assert_eq!(
-            d.release(),
-            Release::Drop {
-                id: ids[1].clone(),
-                slot: 3
-            }
-        );
-    }
-
-    #[test]
-    fn dragging_the_second_tab_left_past_the_first_drops_in_slot_zero() {
-        let m = three();
-        let v = view_of(&m, 1000, 1.0, "");
-        let ids = ids_of(&m);
-        let mut d = StripDrag::new();
-        d.press(&ids[1], 1, 260.0, 50.0, &v, 1000, 1.0);
+    fn dragging_the_second_tab_up_past_the_first_drops_in_slot_zero() {
+        let mut d = SideDrag::new();
+        assert!(d.press("b", 1, 160.0, 100.0, 100.0, 300.0, 4, false));
+        // Row 1 is at 150: 60 px up it stops at the list's top (100), past the first row's middle (123).
         d.moved(100.0);
-        assert_eq!(d.drop_index_in_model(&m, &v), Some(0));
+        assert_eq!(d.carried().as_deref(), Some("b"));
+        assert_eq!(d.drop_at(), Some(0));
         assert_eq!(
             d.release(),
             Release::Drop {
-                id: ids[1].clone(),
+                id: "b".into(),
                 slot: 0
             }
         );
@@ -1271,42 +1125,14 @@ mod tests {
 
     #[test]
     fn a_press_without_travel_is_a_pick_and_a_two_pixel_wobble_too() {
-        let m = three();
-        let v = view_of(&m, 1000, 1.0, "");
-        let ids = ids_of(&m);
-        let mut d = StripDrag::new();
-        d.press(&ids[1], 1, 260.0, 50.0, &v, 1000, 1.0);
+        let mut d = SideDrag::new();
+        d.press("b", 1, 160.0, 100.0, 100.0, 300.0, 4, false);
         assert_eq!(d.release(), Release::Pick);
-        d.press(&ids[1], 1, 260.0, 50.0, &v, 1000, 1.0);
-        d.moved(262.0);
+        d.press("b", 1, 160.0, 100.0, 100.0, 300.0, 4, false);
+        d.moved(162.0);
         assert!(!d.carrying());
+        assert_eq!(d.drop_at(), None);
         assert_eq!(d.release(), Release::Pick);
-        d.press(&ids[1], 1, 260.0, 50.0, &v, 1000, 1.0);
-        d.moved(262.0);
-        assert_eq!(d.drop_index_in_model(&m, &v), None);
-    }
-
-    #[test]
-    fn hidden_tabs_are_not_lanes() {
-        let m = forty();
-        let v = view_of(&m, 1000, 1.0, "");
-        let ids = ids_of(&m);
-        let drawn: Vec<usize> = (0..40).filter(|&i| v.rows[i].mode != 2).collect();
-        assert!(drawn.len() < 40);
-        let first = drawn[0];
-        let mut d = StripDrag::new();
-        assert!(d.press(&ids[first], first, 25.0, 0.0, &v, 1000, 1.0));
-        d.moved(5000.0);
-        // Past every drawn tab: right after the last drawn one, in MODEL indices (the naive
-        // drawn slot would be far smaller).
-        assert_eq!(d.drop_index_in_model(&m, &v), Some(40));
-        // A hidden row cannot be pressed.
-        let hidden = (0..40).find(|&i| v.rows[i].mode == 2).unwrap();
-        let mut d2 = StripDrag::new();
-        assert!(!d2.press(&ids[hidden], hidden, 25.0, 0.0, &v, 1000, 1.0));
-        // A slot among the drawn tabs maps to that drawn tab's model index.
-        assert_eq!(slot_to_model(&m, &v, 1), Some(drawn[1]));
-        assert_eq!(slot_to_model(&m, &v, drawn.len() - 1), Some(39));
     }
 
     #[test]
@@ -1724,7 +1550,7 @@ mod tests {
     }
 
     #[test]
-    fn a_decorated_row_carries_its_chips_room_and_tooltip_lines() {
+    fn a_decorated_row_carries_its_chips_and_tooltip_lines() {
         use flare_tabs::decor::Tone;
         let m = three();
         let mut v = view_of(&m, 1000, 1.0, "");
@@ -1756,17 +1582,12 @@ mod tests {
             r.tip,
             "C:\\w\\api\nClaude: Build 50%\nClaude: Call-me is on"
         );
-        // The strip has room for two on a 150 px tab and the others are untouched.
-        assert!(r.w >= 150, "{}", r.w);
-        assert_eq!(r.chips.room, 2);
+        // The others are untouched.
         assert_eq!(v.rows[1].chips, RowChips::default());
         assert_eq!(v.rows[1].tip, "C:\\w\\web");
         // The Slint row carries the same, flat.
         let s = to_slint_row(r);
-        assert_eq!(
-            (s.chip_count, s.prog, s.chip_room, s.chip1_tone),
-            (1, 0.5, 2, 1)
-        );
+        assert_eq!((s.chip_count, s.prog, s.chip1_tone), (1, 0.5, 1));
         assert_eq!(
             s.chip1_cmd.as_str(),
             crate::menus_ui::glyph_path("badge-phone")
@@ -1843,26 +1664,6 @@ mod tests {
     }
 
     #[test]
-    fn the_room_follows_the_tab_in_css_pixels_and_an_icon_tab_has_none() {
-        let m = three();
-        let mut v = view_of(&m, 1000, 1.0, "");
-        let decor = decor_of(|d| {
-            for r in &v.rows {
-                d.set_progress(&r.id, Source::Agent, "progress", None, "");
-            }
-        });
-        v.rows[0].w = 120;
-        v.rows[1].w = 300;
-        v.rows[2].mode = 1;
-        decorate(&mut v.rows, &decor, 2.0);
-        // 120 device px at 2x is 60 css px: no room; 300 is 150: two.
-        assert_eq!(v.rows[0].chips.room, 0);
-        assert_eq!(v.rows[1].chips.room, 2);
-        assert_eq!(v.rows[2].chips.room, 0);
-        assert!(v.rows.iter().all(|r| r.chips.prog == -2.0));
-    }
-
-    #[test]
     fn a_codex_tab_names_its_agent_in_the_tooltip() {
         let m = three();
         let mut v = view_of(&m, 1000, 1.0, "");
@@ -1933,44 +1734,5 @@ mod tests {
         m.open_settings();
         let v = view_in(&m, 1000, &World::default(), switches(Indicator::Ring));
         assert_eq!(v.rows.iter().find(|r| r.settings).unwrap().agent, 0);
-    }
-
-    #[test]
-    fn sixteen_tabs_six_hidden_five_marked_gives_four_dots_in_strip_order() {
-        let paths: Vec<String> = (0..16).map(|i| format!(r"C:\w\p{i}")).collect();
-        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-        let m = model_of(&refs);
-        // Every tab but the first needs you, so the plan cannot keep them all visible.
-        let ids = ids_of(&m);
-        let mut w = World::default();
-        for (i, id) in ids.iter().enumerate().skip(1) {
-            match i % 3 {
-                0 => w.done.insert(id.clone()),
-                1 => w.question.insert(id.clone()),
-                _ => w.failed.insert(id.clone()),
-            };
-        }
-        let v = (200..=700)
-            .rev()
-            .step_by(20)
-            .map(|px| view_in(&m, px, &w, switches(Indicator::Ring)))
-            .find(|v| {
-                v.rows
-                    .iter()
-                    .filter(|r| r.mode == 2 && r.need.is_some())
-                    .count()
-                    >= 5
-            })
-            .expect("a width that hides five tabs");
-        let hidden_needs: Vec<(MarkRole, slint::Color)> = v
-            .rows
-            .iter()
-            .filter(|r| r.mode == 2)
-            .filter_map(|r| r.need.map(|n| (n, r.mark_color)))
-            .collect();
-        assert!(hidden_needs.len() >= 5);
-        let dots: Vec<(MarkRole, slint::Color)> =
-            v.geom.dots.iter().map(|d| (d.role, d.colour)).collect();
-        assert_eq!(dots, hidden_needs[..4].to_vec(), "four, in strip order");
     }
 }
