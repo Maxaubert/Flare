@@ -32,7 +32,7 @@ use flare_settings::layout::{
 };
 use flare_settings::look::LookStore;
 use flare_settings::page::appearance::say_gh_trouble;
-use flare_settings::page::dictation::{GpuRow, ModelRow, ModelState, Vendor};
+use flare_settings::page::dictation::{GpuRow, ModelRow, ModelState, Vendor, WordRow};
 use flare_settings::page::{
     BlockModel, Control, DiagInfo, DictationPage, PageEnv, PageModel, RowModel, SectionModel,
     build_page,
@@ -528,6 +528,19 @@ pub fn to_slint_row(r: &RowModel, y: f64, h: f64, ctx: &RowCtx<'_>) -> SetRow {
     out
 }
 
+/// One of the person's own words: a row like any other, with its two icon buttons.
+pub fn to_slint_word(w: &WordRow, y: f64, h: f64) -> SetRow {
+    SetRow {
+        icon: icon_path("font").unwrap_or("").into(),
+        label: w.word.as_str().into(),
+        sub: w.sub.as_str().into(),
+        sub_tip: w.sub.as_str().into(),
+        off: w.off,
+        buttons: row_buttons(&w.buttons, false),
+        ..block_row(&w.id, SlintBlock::Row, y, h)
+    }
+}
+
 /// A model row's or the pack's buttons as the view draws them. A download that failed offers Retry in place of
 /// Download or Enable (PT ModelRow); the failure itself is already the row's note.
 fn model_buttons(buttons: &[flare_settings::page::Button], failed: bool) -> ModelRc<SetButton> {
@@ -652,6 +665,7 @@ pub fn to_slint_section(s: &SectionModel, l: &SectionLayout, ctx: &RowCtx<'_>) -
                 },
                 BlockModel::SlintBadge => block_row("slint", SlintBlock::Slint, y, rl.h),
                 BlockModel::Model(m) => to_slint_model(m, y, rl.h),
+                BlockModel::Word(w) => to_slint_word(w, y, rl.h),
                 BlockModel::Gpu(g) => to_slint_gpu(g, y, rl.h),
                 BlockModel::Note(text) => SetRow {
                     note: text.as_str().into(),
@@ -4117,7 +4131,14 @@ mod tests {
             let (f, _dir, _calls) = fx_dict(scale, ["a", "b", "c"]);
             let sections = f.sections();
             let ids: Vec<String> = sections.iter().map(|s| s.id.to_string()).collect();
-            for want in ["dictation", "listening", "while", "models", "anywhere"] {
+            for want in [
+                "dictation",
+                "listening",
+                "words",
+                "while",
+                "models",
+                "anywhere",
+            ] {
                 assert!(
                     ids.iter().any(|i| i == want),
                     "scale {scale}: no {want} card in {ids:?}"
@@ -4255,6 +4276,41 @@ mod tests {
         f.b().invoke_select_chosen("mic-1".into());
         assert_eq!(f.prefs.get("flare.dictation.mic").as_deref(), Some("mic-1"));
         assert_eq!(f.row("dictation-mic").unwrap().value, "mic-1");
+    }
+
+    #[test]
+    fn a_stored_word_is_a_row_with_two_named_buttons_and_remove_takes_it_away() {
+        const KEY: &str = "flare.dictation.words";
+        for scale in SCALES {
+            let (f, _dir, _calls) = fx_dict(scale, ["a", "b", "c"]);
+            switch_dictation_on(&f);
+            f.prefs.set(
+                KEY,
+                r#"[{"word":"GitHub","sounds":["git hub"]},{"word":"Åse","sounds":[]}]"#,
+            );
+            f.pump();
+            let row = f.row("dictation-word:github").expect("the word's row");
+            assert_eq!((row.block, row.kind), (SlintBlock::Row, SetKind::None));
+            assert_eq!((row.label.as_str(), row.off), ("GitHub", false));
+            assert_eq!(row.sub, "Sounds like git hub");
+            assert!(row.h > 0.0 && !row.icon.is_empty(), "scale {scale}");
+            let tips: Vec<String> = row
+                .buttons
+                .iter()
+                .inspect(|b| assert!(b.label.is_empty() && !b.icon.is_empty() && !b.off))
+                .map(|b| b.tip.to_string())
+                .collect();
+            assert_eq!(tips, ["Edit GitHub", "Remove GitHub"]);
+            f.b()
+                .invoke_row_button("dictation-word:github".into(), "remove".into());
+            assert!(f.row("dictation-word:github").is_none(), "gone at once");
+            assert!(f.row("dictation-word:åse").is_some());
+            assert_eq!(
+                f.prefs.get(KEY).as_deref(),
+                Some(r#"[{"word":"Åse","sounds":[]}]"#)
+            );
+            assert!(!f.row("dictation-words").expect("the add row").off);
+        }
     }
 
     #[test]

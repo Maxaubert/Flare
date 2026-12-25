@@ -557,7 +557,7 @@ pub(crate) fn is_dictation_pill_scene(name: &str) -> bool {
 }
 
 /// How far the Dictation page is scrolled (css px) when the scene shows the models card.
-pub(crate) const DICTATION_MODELS_SCROLL: f32 = 520.0;
+pub(crate) const DICTATION_MODELS_SCROLL: f32 = 633.5;
 /// More than the page is tall: the view clamps it to the foot.
 pub(crate) const DICTATION_END_SCROLL: f32 = 5000.0;
 

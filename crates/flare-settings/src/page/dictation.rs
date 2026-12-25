@@ -1,7 +1,8 @@
 //! The Dictation page model (M8 Task 24).
 //!
 //! The page is DATA like every other page: the cards in Prism Terminal's order (master, listening,
-//! while, models, gpu, then "From any app"), each row built from the row table with its live control.
+//! while, models, gpu, then "From any app") with Flare's own "Your words" after listening, each row
+//! built from the row table with its live control.
 //! What the page shows about the models and the GPU pack comes in as a `DictationData` that the app
 //! fills from the catalogue, the store and the stored preferences; this module reads nothing itself.
 //! Source: Prism Terminal's `core/renderer/settings/sections/DictationPage.tsx` at `e5848cb`, with
@@ -34,6 +35,15 @@ const ANYWHERE_TIP: &str = if cfg!(target_os = "macos") {
 } else {
     "Press the dictation key with any app in front. A widget shows your words and lets you pick a Claude session. Not in windows run as administrator."
 };
+/// The sub of the Add a word row while the list holds all it can.
+pub(crate) const WORDS_FULL: &str = "The list is full.";
+/// The Add a word row, whose id the word dialog's answers carry too.
+pub const WORDS_ROW: &str = "dictation-words";
+/// What the row id of a word starts with (the word in lowercase follows).
+pub const WORD_PREFIX: &str = "dictation-word:";
+/// The buttons of a word's row.
+pub const WORD_EDIT: &str = "edit";
+pub const WORD_REMOVE: &str = "remove";
 /// The id of the GPU pack in the store's status list.
 pub const GPU_PACK_ID: &str = "gpu-pack";
 
@@ -126,6 +136,13 @@ pub struct Ask {
     pub text: &'static str,
 }
 
+/// One of the person's own words as stored: how it is written, and what it may be heard as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WordInfo {
+    pub word: String,
+    pub sounds: Vec<String>,
+}
+
 /// Everything the Dictation page is drawn from besides the environment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DictationData {
@@ -140,6 +157,10 @@ pub struct DictationData {
     /// The languages the picker offers, by code and name.
     pub languages: Vec<(&'static str, &'static str)>,
     pub prefs: Prefs,
+    /// The person's own words, in the order they were added.
+    pub words: Vec<WordInfo>,
+    /// The list holds all it can: no word can be added.
+    pub words_full: bool,
     /// The key is being captured (the row shows its prompt).
     pub capturing: bool,
     pub mic_testing: bool,
@@ -209,6 +230,18 @@ pub struct ModelRow {
     pub buttons: Vec<Button>,
     /// The Uninstall button's title ("Delete <name> from this PC.", "this Mac" on macOS, D13).
     pub uninstall_title: String,
+}
+
+/// One word's row in the Your words card: the word, what it may be heard as, and its two icon buttons.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WordRow {
+    /// [`word_row_id`] of the word, so a row keeps its keys through a rebuild (rule 1805).
+    pub id: String,
+    pub word: String,
+    /// "Sounds like git hub or git hob", "" with no spellings. No comma: rule 1741.
+    pub sub: String,
+    pub off: bool,
+    pub buttons: Vec<Button>,
 }
 
 /// The NVIDIA GPU pack's row in the GPU card.
@@ -359,6 +392,57 @@ fn listening_rows(d: &DictationData) -> Vec<BlockModel> {
             BlockModel::Row(row)
         })
         .collect()
+}
+
+/// The row id of a word. Two entries never differ in capitals alone, so it names one word.
+pub fn word_row_id(word: &str) -> String {
+    format!("{WORD_PREFIX}{}", word.to_lowercase())
+}
+
+fn word_row(w: &WordInfo, on: bool) -> WordRow {
+    // Icon buttons, so the tip is all their words: it names the word, for the screen reader.
+    let icon_button = |id, icon, verb: &str| Button {
+        id,
+        icon,
+        tip: format!("{verb} {}", w.word),
+        off: !on,
+        ..Button::default()
+    };
+    WordRow {
+        id: word_row_id(&w.word),
+        word: w.word.clone(),
+        sub: if w.sounds.is_empty() {
+            String::new()
+        } else {
+            format!("Sounds like {}", w.sounds.join(" or "))
+        },
+        off: !on,
+        buttons: vec![
+            // The brush icon is drawn as a pencil.
+            icon_button(WORD_EDIT, "brush", "Edit"),
+            icon_button(WORD_REMOVE, "trash", "Remove"),
+        ],
+    }
+}
+
+/// The person's own words, then the row that adds one (a press on it opens the dialog).
+fn words_rows(d: &DictationData) -> Vec<BlockModel> {
+    let on = d.prefs.enabled;
+    let mut add = RowModel {
+        tap: true,
+        off: !on || d.words_full,
+        ..plain_row(def(WORDS_ROW), Control::None)
+    };
+    if d.words_full {
+        add.sub = WORDS_FULL.to_string();
+    }
+    let mut out: Vec<BlockModel> = d
+        .words
+        .iter()
+        .map(|w| BlockModel::Word(word_row(w, on)))
+        .collect();
+    out.push(BlockModel::Row(add));
+    out
 }
 
 fn while_rows(d: &DictationData) -> Vec<BlockModel> {
@@ -517,11 +601,12 @@ fn anywhere_row(d: &DictationData) -> RowModel {
     dimmed(row, on)
 }
 
-/// The Dictation page's cards in Prism Terminal's order: master, listening, while, models, then the
+/// The Dictation page's cards in Prism Terminal's order: master, listening, your words, while, models, then the
 /// GPU card (NVIDIA only), then From any app.
 pub fn sections(env: &PageEnv<'_>, d: &DictationData) -> Vec<SectionModel> {
     let mut out = vec![section("dictation", vec![BlockModel::Row(master(d))])];
     out.push(section("listening", listening_rows(d)));
+    out.push(section("words", words_rows(d)));
     out.push(section("while", while_rows(d)));
     let models: Vec<BlockModel> = d
         .models
@@ -622,6 +707,8 @@ mod tests {
                 enabled,
                 ..Prefs::default()
             },
+            words: Vec::new(),
+            words_full: false,
             capturing: false,
             mic_testing: false,
             mic_level: 0.0,
@@ -667,8 +754,26 @@ mod tests {
             .collect()
     }
 
-    /// Every text the page says, except the uninstall and the pack's titles (the only words allowed to
-    /// name a removal).
+    fn word(word: &str, sounds: &[&str]) -> WordInfo {
+        WordInfo {
+            word: word.to_string(),
+            sounds: sounds.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn word_rows(sections: &[SectionModel]) -> Vec<&WordRow> {
+        sections
+            .iter()
+            .flat_map(|s| s.blocks.iter())
+            .filter_map(|b| match b {
+                BlockModel::Word(w) => Some(w),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every text the page says, except the uninstall and the pack's titles and the tip of a word's Remove (the
+    /// only words allowed to name a removal).
     fn texts(sections: &[SectionModel]) -> Vec<String> {
         let mut out = Vec::new();
         for s in sections {
@@ -686,6 +791,11 @@ mod tests {
                         out.push(m.sub.clone());
                         out.extend(m.buttons.iter().map(|x| x.label.clone()));
                         out.extend(m.badge.map(str::to_string));
+                    }
+                    // Not the tips of its buttons: a word's Remove does say remove.
+                    BlockModel::Word(w) => {
+                        out.push(w.word.clone());
+                        out.push(w.sub.clone());
                     }
                     BlockModel::Gpu(g) => {
                         out.push(g.sub.clone());
@@ -779,6 +889,69 @@ mod tests {
     }
 
     #[test]
+    fn the_words_come_in_their_order_with_the_add_row_last() {
+        with_env(false, |env| {
+            let mut d = data(true);
+            d.words = vec![word("GitHub", &["git hub", "git hob"]), word("Åse", &[])];
+            let s = sections(env, &d);
+            let card = s.iter().find(|x| x.id == "words").expect("the card");
+            assert_eq!(card.title, "Your words");
+            assert!(matches!(
+                &card.blocks[..],
+                [BlockModel::Word(_), BlockModel::Word(_), BlockModel::Row(r)] if r.id == WORDS_ROW
+            ));
+            let rows = word_rows(&s);
+            assert_eq!(rows[0].id, "dictation-word:github");
+            assert_eq!(rows[0].word, "GitHub");
+            assert_eq!(rows[0].sub, "Sounds like git hub or git hob");
+            assert_eq!(crate::copy_rules::sub_problem(&rows[0].sub), None);
+            assert_eq!(rows[1].id, "dictation-word:åse");
+            assert_eq!(rows[1].sub, "", "no spellings, no line");
+            for r in rows {
+                let of = |b: &Button| (b.id, b.label.clone(), b.tip.clone());
+                assert_eq!(
+                    r.buttons.iter().map(of).collect::<Vec<_>>(),
+                    [
+                        ("edit", String::new(), format!("Edit {}", r.word)),
+                        ("remove", String::new(), format!("Remove {}", r.word)),
+                    ]
+                );
+                for b in &r.buttons {
+                    assert!(crate::icons::button_icon_path(b.icon).is_some(), "{}", b.id);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn an_empty_list_is_the_add_row_and_a_full_one_takes_no_more() {
+        with_env(false, |env| {
+            let add = |d: &DictationData| {
+                let s = sections(env, d);
+                let card = s.iter().find(|x| x.id == "words").expect("the card");
+                match card.blocks.last() {
+                    Some(BlockModel::Row(r)) => (card.blocks.len(), r.clone()),
+                    other => panic!("not the add row: {other:?}"),
+                }
+            };
+            let mut d = data(true);
+            let (n, row) = add(&d);
+            assert_eq!((n, row.id), (1, WORDS_ROW));
+            // One press on the row, with no control of its own.
+            assert!(row.tap && !row.off && row.buttons.is_empty());
+            assert_eq!(row.control, Control::None);
+            assert_eq!(row.label, "Add a word");
+            assert_eq!(row.sub, "Names and words that dictation gets wrong.");
+            d.words = vec![word("GitHub", &[])];
+            d.words_full = true;
+            let (n, row) = add(&d);
+            assert_eq!(n, 2);
+            assert!(row.off);
+            assert_eq!(row.sub, "The list is full.");
+        });
+    }
+
+    #[test]
     fn the_cards_come_in_pt_order_then_from_any_app() {
         with_env(true, |env| {
             let s = sections(env, &data(true));
@@ -787,6 +960,7 @@ mod tests {
                 [
                     "dictation",
                     "listening",
+                    "words",
                     "while",
                     "models",
                     "gpu",
@@ -798,7 +972,14 @@ mod tests {
             let s = sections(env, &data(true));
             assert_eq!(
                 ids_of(&s),
-                ["dictation", "listening", "while", "models", "anywhere"]
+                [
+                    "dictation",
+                    "listening",
+                    "words",
+                    "while",
+                    "models",
+                    "anywhere"
+                ]
             );
         });
     }
@@ -806,7 +987,15 @@ mod tests {
     #[test]
     fn rows_dim_while_off() {
         with_env(false, |env| {
-            let off = sections(env, &data(false));
+            let mut d = data(false);
+            d.words = vec![word("GitHub", &[])];
+            let off = sections(env, &d);
+            let w = word_rows(&off)[0];
+            assert!(w.off && w.buttons.iter().all(|b| b.off), "a word dims too");
+            d.prefs.enabled = true;
+            let on = sections(env, &d);
+            let w = word_rows(&on)[0];
+            assert!(!w.off && w.buttons.iter().all(|b| !b.off));
             for r in rows(&off) {
                 assert_eq!(r.off, r.id != "dictation-enabled", "{}", r.id);
             }
@@ -979,6 +1168,7 @@ mod tests {
             d.items.push(installed("base"));
             d.items.push(installed(GPU_PACK_ID));
             d.prefs.model = "base".to_string();
+            d.words = vec![word("GitHub", &["git hub"])];
             let s = sections(env, &d);
             for t in texts(&s) {
                 let lower = t.to_lowercase();

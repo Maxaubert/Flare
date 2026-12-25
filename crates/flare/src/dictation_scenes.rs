@@ -420,7 +420,7 @@ mod tests {
                 .map(|i| sections.row_data(i).unwrap().id.to_string())
                 .collect();
             let nvidia = flare_dictation::gpu::has_nvidia();
-            let mut want = vec!["dictation", "listening", "while", "models"];
+            let mut want = vec!["dictation", "listening", "words", "while", "models"];
             if nvidia {
                 want.push("gpu");
             }
