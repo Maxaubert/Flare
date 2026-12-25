@@ -885,7 +885,7 @@ pub fn render(o: &Opts, dir_label: &str, lines: &[Line], now_ms: i64, tz: &dyn T
         return format!("No diagnostics log in {dir_label}\n");
     }
     let since = duration_ms(o.since.as_deref());
-    let from = since.map(|s| now_ms.saturating_sub(s as i64));
+    let from = since.map(|s| now_ms.saturating_sub(i64::try_from(s).unwrap_or(i64::MAX)));
     let kept: Vec<&Line> = lines
         .iter()
         .filter(|l| from.is_none_or(|f| l.ms >= f))
@@ -1176,6 +1176,18 @@ mod tests {
         );
         assert!(out.contains("\"new\""), "{out}");
         assert!(!out.contains("\"middle\""), "{out}");
+    }
+
+    #[test]
+    fn a_huge_since_keeps_every_line() {
+        let lines = vec![line(
+            "2026-10-17T09:00:01.000Z",
+            r#"{"src":"main","k":"mark","note":"old"}"#,
+        )];
+        let now = parse_iso_ms("2026-10-17T09:00:10.000Z").unwrap();
+        let o = opts(&["--all", "--since", "99999999999999999999d"]);
+        let out = render(&o, "dir", &lines, now, &Utc);
+        assert!(out.contains("\"old\""), "{out}");
     }
 
     #[test]
