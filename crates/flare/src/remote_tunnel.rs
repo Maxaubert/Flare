@@ -149,6 +149,15 @@ fn listens(port: u16) -> bool {
     .is_ok()
 }
 
+/// BLOCKING (it reads the TCP table): whether the forward on `port` is up and is ssh's own: something listens there and
+/// every listener is `pid` or a process below it (a wrapper's ssh). Another program that took the port between
+/// [`free_port`] and ssh's own bind never counts, so the page never shows its answers.
+fn forward_ready(port: u16, pid: u32) -> bool {
+    use flare_win::tcp_owner::{listener_pids, listening_in_tree, only_owner};
+    // ssh itself is asked for first, in the forward's own family (127.0.0.1): the usual case, with no process list read.
+    listens(port) && (only_owner(&listener_pids(port), pid) || listening_in_tree(port, pid))
+}
+
 /// BLOCKING (it starts ssh and waits for the forward): the real tunnel. A worker's call.
 pub fn open_ssh(ask: &TunnelAsk, wait: Duration) -> Result<Tunnel, String> {
     let name = &ask.machine.name;
@@ -194,7 +203,7 @@ pub fn open_ssh(ask: &TunnelAsk, wait: Duration) -> Result<Tunnel, String> {
                 None => format!("the tunnel to {name} did not open (ssh ended: {status})"),
             });
         }
-        if listens(local) {
+        if forward_ready(local, child.id()) {
             break;
         }
         if Instant::now() >= end {
@@ -413,31 +422,50 @@ mod tests {
         assert_eq!(tunnel_url("http://localhost:1/", 0), None);
     }
 
+    /// Starts `cmd` with no window and no stdio.
+    fn quiet(mut cmd: std::process::Command) -> std::process::Child {
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.spawn().unwrap()
+    }
+
+    /// A program that does nothing for `secs` seconds.
+    fn long(secs: &str) -> std::process::Command {
+        if cfg!(windows) {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", secs, "127.0.0.1"]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sleep");
+            c.arg(secs);
+            c
+        }
+    }
+
+    /// Rule 1213: the tunnel is up only when its own ssh holds the port: a listener of another program on it is not the
+    /// forward.
+    #[test]
+    fn another_programs_listener_is_not_the_tunnels_forward() {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let mut ssh = quiet(long("30"));
+        let foreign = forward_ready(port, ssh.id());
+        let own = forward_ready(port, std::process::id());
+        ssh.kill().unwrap();
+        ssh.wait().unwrap();
+        assert!(!foreign, "the listener is this program's, not the child's");
+        assert!(own, "the listener's own program counts");
+    }
+
     /// Rule 1214: an ssh tunnel's `alive` is whether its child still runs: true while it runs, false once it ended.
     #[test]
     fn a_tunnels_child_counts_as_running_only_until_it_ends() {
-        fn quiet(mut cmd: std::process::Command) -> std::process::Child {
-            cmd.stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            cmd.spawn().unwrap()
-        }
-        let long = |secs: &str| {
-            if cfg!(windows) {
-                let mut c = std::process::Command::new("ping");
-                c.args(["-n", secs, "127.0.0.1"]);
-                c
-            } else {
-                let mut c = std::process::Command::new("sleep");
-                c.arg(secs);
-                c
-            }
-        };
         let running = std::sync::Mutex::new(quiet(long("30")));
         assert!(child_running(&running));
         running.lock().unwrap().kill().unwrap();
