@@ -947,15 +947,22 @@ fn first_char(s: &[u8]) -> Option<(char, usize)> {
 }
 
 /// A mouse report in the default encoding at the start of `s` (`ESC [ M`, then the code + 32 and the 1-based column and
-/// row + 32, each one character): its mouse event, and the bytes it used. A report cut short uses the rest.
-fn legacy_mouse(s: &[u8]) -> (Option<RemoteIntent>, usize) {
+/// row + 32, each one character with `utf8` and one byte without, as this machine's `push_coord` writes them): its mouse
+/// event, and the bytes it used. A report cut short uses the rest.
+fn legacy_mouse(s: &[u8], utf8: bool) -> (Option<RemoteIntent>, usize) {
     let mut at = 3;
     let mut vals = [0u32; 3];
     for v in &mut vals {
-        let Some((c, len)) = first_char(&s[at.min(s.len())..]) else {
+        let rest = &s[at.min(s.len())..];
+        let read = if utf8 {
+            first_char(rest).map(|(c, len)| (u32::from(c), len))
+        } else {
+            rest.first().map(|b| (u32::from(*b), 1))
+        };
+        let Some((n, len)) = read else {
             return (None, s.len());
         };
-        *v = u32::from(c);
+        *v = n;
         at += len;
     }
     let ev = (|| {
@@ -991,8 +998,9 @@ fn skip_string(s: &[u8], from: usize) -> usize {
     s.len()
 }
 
-/// One escape sequence at the start of `s` (`s[0]` is ESC): the intent it is, if any, and the bytes it used.
-fn decode_escape(s: &[u8]) -> (Option<RemoteIntent>, usize) {
+/// One escape sequence at the start of `s` (`s[0]` is ESC): the intent it is, if any, and the bytes it used. `utf8`: how
+/// a default-encoding mouse report names its cell (`legacy_mouse`).
+fn decode_escape(s: &[u8], utf8: bool) -> (Option<RemoteIntent>, usize) {
     let Some(&next) = s.get(1) else {
         return (Some(RemoteIntent::Key(named("Escape"))), 1);
     };
@@ -1012,7 +1020,7 @@ fn decode_escape(s: &[u8]) -> (Option<RemoteIntent>, usize) {
             }
             // A mouse report in the default encoding: `ESC [ M` and three characters (rule 1317).
             if s.get(2) == Some(&b'M') {
-                return legacy_mouse(s);
+                return legacy_mouse(s, utf8);
             }
             let mut j = 2;
             while j < s.len() && (0x20..=0x3f).contains(&s[j]) {
@@ -1106,6 +1114,11 @@ fn flush_text(text: &mut Vec<u8>, out: &mut Vec<RemoteIntent>) {
 /// every run of plain characters a text. Anything else (a focus report, a string sequence, an extra mouse button) is no
 /// typing and is left out. Each write is read on its own: a key never spans two.
 pub fn decode_typing(bytes: &[u8]) -> Vec<RemoteIntent> {
+    decode_typing_as(bytes, cfg!(windows))
+}
+
+/// `decode_typing` for default-encoding mouse reports written with `utf8` (this same machine's `encode_mouse` made them).
+fn decode_typing_as(bytes: &[u8], utf8: bool) -> Vec<RemoteIntent> {
     let mut out = Vec::new();
     let mut text = Vec::new();
     let mut i = 0;
@@ -1113,7 +1126,7 @@ pub fn decode_typing(bytes: &[u8]) -> Vec<RemoteIntent> {
         let b = bytes[i];
         if b == 0x1b {
             flush_text(&mut text, &mut out);
-            let (intent, used) = decode_escape(&bytes[i..]);
+            let (intent, used) = decode_escape(&bytes[i..], utf8);
             out.extend(intent);
             i += used.max(1);
         } else if b < 0x20 || b == 0x7f {
@@ -1547,7 +1560,7 @@ mod tests {
                 ctrl: true
             }
         );
-        // The default encoding: press, release (no button named), and a column past 94 as UTF-8.
+        // The default encoding: press, release (no button named), and a column past 94 as UTF-8 or as one byte.
         assert_eq!(
             decode_typing(b"\x1b[M %#\x1b[M#%#"),
             vec![
@@ -1556,7 +1569,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            decode_typing("\x1b[M \u{84}!".as_bytes()),
+            decode_typing_as("\x1b[M \u{84}!".as_bytes(), true),
+            vec![mouse(RemoteMouseAct::Press, Some(B::Left), 99, 0)]
+        );
+        assert_eq!(
+            decode_typing_as(b"\x1b[M \x84!", false),
             vec![mouse(RemoteMouseAct::Press, Some(B::Left), 99, 0)]
         );
         assert_eq!(
@@ -1575,8 +1592,10 @@ mod tests {
     fn every_mouse_report_round_trips_through_the_encoder() {
         use crate::click_caret::MouseTracking;
         use crate::handle::RemoteMouseAct as A;
-        use crate::mouse_report::{MouseButton as B, MouseEvt, MouseKind, MouseMods, encode_mouse};
-        for sgr in [true, false] {
+        use crate::mouse_report::{
+            MouseButton as B, MouseEvt, MouseKind, MouseMods, encode_mouse_as,
+        };
+        for (sgr, utf8) in [(true, true), (false, true), (false, false)] {
             for (kind, button) in [
                 (MouseKind::Press, Some(B::Left)),
                 (MouseKind::Press, Some(B::Middle)),
@@ -1597,8 +1616,8 @@ mod tests {
                             ctrl: m & 4 != 0,
                         },
                     };
-                    let bytes = encode_mouse(&e, MouseTracking::Any, sgr).unwrap();
-                    let back = decode_typing(&bytes);
+                    let bytes = encode_mouse_as(&e, MouseTracking::Any, sgr, utf8).unwrap();
+                    let back = decode_typing_as(&bytes, utf8);
                     let [RemoteIntent::Mouse(r)] = back.as_slice() else {
                         panic!("{bytes:?} -> {back:?}");
                     };
@@ -1615,7 +1634,7 @@ mod tests {
                         mods: r.mods,
                     };
                     assert_eq!(
-                        encode_mouse(&again, MouseTracking::Any, sgr).unwrap(),
+                        encode_mouse_as(&again, MouseTracking::Any, sgr, utf8).unwrap(),
                         bytes,
                         "{e:?}"
                     );
