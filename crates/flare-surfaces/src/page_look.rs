@@ -103,6 +103,17 @@ impl PageSize {
             PageSize::Fit | PageSize::Desktop | PageSize::DesktopLarge => false,
         }
     }
+
+    /// Both are phones, both tablets or both desktops.
+    fn same_device(self, other: PageSize) -> bool {
+        use PageSize as P;
+        matches!(
+            (self, other),
+            (P::Phone | P::PhoneLarge, P::Phone | P::PhoneLarge)
+                | (P::Tablet | P::TabletLarge, P::Tablet | P::TabletLarge)
+                | (P::Desktop | P::DesktopLarge, P::Desktop | P::DesktopLarge)
+        )
+    }
 }
 
 /// The colours a page is asked to use.
@@ -174,6 +185,32 @@ impl PageLook {
     pub fn tidy(self) -> PageLook {
         PageLook {
             rotated: self.rotated && self.size != PageSize::Fit,
+            ..self
+        }
+    }
+
+    /// The person picked `size`. The turn stays only while the kind of device does. The size it has already changes
+    /// nothing, so it stays the agent's when the agent chose it.
+    pub fn picked(self, size: PageSize) -> PageLook {
+        if size == self.size {
+            return self;
+        }
+        PageLook {
+            size,
+            rotated: self.rotated && self.size.same_device(size),
+            person: true,
+            ..self
+        }
+    }
+
+    /// The person turned the page. The panel's own size has no side to lie on, so it stays as it is.
+    pub fn turned(self) -> PageLook {
+        if self.size == PageSize::Fit {
+            return self;
+        }
+        PageLook {
+            rotated: !self.rotated,
+            person: true,
             ..self
         }
     }
@@ -390,6 +427,34 @@ mod tests {
             look(PageSize::Phone, true).tidy(),
             look(PageSize::Phone, true)
         );
+    }
+
+    #[test]
+    fn a_pick_is_the_persons_and_keeps_the_turn_only_on_the_same_kind_of_device() {
+        use PageSize as P;
+        let turned = look(P::Phone, false).turned();
+        assert!(turned.rotated && turned.person);
+        assert!(!turned.turned().rotated, "and back");
+        let large = turned.picked(P::PhoneLarge);
+        assert_eq!((large.size, large.rotated), (P::PhoneLarge, true));
+        for other in [P::Tablet, P::Desktop, P::Fit] {
+            let l = turned.picked(other);
+            assert_eq!((l.size, l.rotated, l.person), (other, false, true));
+        }
+        assert!(look(P::Tablet, true).picked(P::TabletLarge).rotated);
+        assert!(look(P::Desktop, true).picked(P::DesktopLarge).rotated);
+        assert!(!look(P::Desktop, true).picked(P::TabletLarge).rotated);
+        // What it is already is no new choice: the agent's size stays the agent's.
+        let agents = look(P::Tablet, true);
+        assert_eq!(agents.picked(P::Tablet), agents);
+        assert!(PageLook::default().picked(P::Fit).is_default());
+        assert!(PageLook::default().turned().is_default());
+        // The colours are not touched.
+        let dark = PageLook {
+            scheme: Scheme::Dark,
+            ..Default::default()
+        };
+        assert_eq!(dark.picked(P::Phone).turned().scheme, Scheme::Dark);
     }
 
     #[test]
