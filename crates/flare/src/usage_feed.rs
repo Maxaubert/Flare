@@ -214,6 +214,19 @@ pub struct NamedLimit {
     pub left: Option<f64>,
     /// The AI reports what is left (agy): the popover says "70 % left".
     pub as_left: bool,
+    /// How long its window is, in seconds. `None`: not known, so nothing is said of its pace.
+    pub span: Option<i64>,
+    /// When this limit's own numbers were read (Unix seconds): a report that leaves it out does not make it newer.
+    pub read_at: Option<i64>,
+}
+
+/// A window's length in seconds; `None` for one that is neither of the two.
+pub fn window_span(w: Window) -> Option<i64> {
+    match w {
+        Window::FiveHour => Some(18_000),
+        Window::Weekly => Some(604_800),
+        Window::Other => None,
+    }
 }
 
 impl NamedLimit {
@@ -235,6 +248,8 @@ impl NamedLimit {
             expires_at: None,
             left: None,
             as_left: false,
+            span: window_span(window),
+            read_at: None,
         }
     }
 }
@@ -330,6 +345,8 @@ pub struct UsageState {
     weekly: Option<Limit>,
     models: Vec<ModelLimit>,
     limits_at: Option<i64>,
+    /// When each of Claude's limits last came with numbers, by [`KEY_FIVE`], [`KEY_WEEK`] or [`model_key`].
+    read_at: std::collections::HashMap<String, i64>,
     limits_from: LimitsFrom,
     claude_plan: Option<String>,
     claude_credits: Option<String>,
@@ -341,6 +358,13 @@ pub struct UsageState {
 }
 
 pub use flare_agent::kinds::AgentKind;
+
+const KEY_FIVE: &str = "5h";
+const KEY_WEEK: &str = "week";
+
+fn model_key(id: &str) -> String {
+    format!("model:{id}")
+}
 
 impl UsageState {
     /// The account in use of `ai` changed (rule 1536): its numbers, its plan and its credits are forgotten, so the
@@ -370,7 +394,7 @@ impl UsageState {
             self.limits_at = Some(now_unix);
             self.limits_from = LimitsFrom::StatusLine;
         }
-        changed | self.take_limits(r)
+        changed | self.take_limits(r, now_unix)
     }
 
     /// Takes what a report of `tab` says of its context (rule 1531). True when the kept percent changed.
@@ -412,18 +436,20 @@ impl UsageState {
     /// status line's, a null one keeps the last. An answer with both limits null is still a reading: the popover says the account was asked then. Always true (the age in
     /// the popover moves).
     pub fn account(&mut self, r: Report, now_unix: i64) -> bool {
-        self.take_limits(r);
+        self.take_limits(r, now_unix);
         self.limits_at = Some(now_unix);
         self.limits_from = LimitsFrom::Account;
         true
     }
 
-    fn take_limits(&mut self, r: Report) -> bool {
+    fn take_limits(&mut self, r: Report, now_unix: i64) -> bool {
         let mut changed = false;
         if let Some(l) = r.five_hour {
+            self.read_at.insert(KEY_FIVE.to_string(), now_unix);
             changed |= self.five_hour.replace(l) != Some(l);
         }
         if let Some(l) = r.weekly {
+            self.read_at.insert(KEY_WEEK.to_string(), now_unix);
             changed |= self.weekly.replace(l) != Some(l);
         }
         // The new list replaces the kept one (rule 1419), but a model with no usable numbers keeps its last ones (as a
@@ -432,6 +458,8 @@ impl UsageState {
             for m in &mut new {
                 if m.limit.is_none() {
                     m.limit = self.kept_model(&m.id());
+                } else {
+                    self.read_at.insert(model_key(&m.id()), now_unix);
                 }
             }
             if let Some(old) = self.models.iter().find(|m| m.id() == FABLE)
@@ -555,19 +583,17 @@ impl UsageState {
         match ai {
             AgentKind::Claude => {
                 let mut limits = Vec::new();
-                let mut push = |group: Option<&str>, window, name: &str, l: Option<Limit>| {
+                let read_at = |key: &str| self.read_at.get(key).copied();
+                let mut push = |key: &str, window, name: &str, l: Option<Limit>| {
                     if let Some(l) = live(l, now_unix) {
-                        limits.push(NamedLimit::pct(
-                            group,
-                            window,
-                            name,
-                            l.used,
-                            Some(l.resets_at),
-                        ));
+                        limits.push(NamedLimit {
+                            read_at: read_at(key),
+                            ..NamedLimit::pct(None, window, name, l.used, Some(l.resets_at))
+                        });
                     }
                 };
-                push(None, Window::FiveHour, "5-hour", self.five_hour);
-                push(None, Window::Weekly, "Weekly", self.weekly);
+                push(KEY_FIVE, Window::FiveHour, "5-hour", self.five_hour);
+                push(KEY_WEEK, Window::Weekly, "Weekly", self.weekly);
                 // Claude's Fable row is always there, "–" before the account's first answer (as before the tabs).
                 // Every other model the account names follows, in the answer's order (rule 1419).
                 let row = |id: &str, name: &str, l: Option<Limit>| {
@@ -575,6 +601,7 @@ impl UsageState {
                     NamedLimit {
                         used: l.map(|l| l.used),
                         resets_at: l.map(|l| l.resets_at),
+                        read_at: l.and_then(|_| read_at(&model_key(id))),
                         ..NamedLimit::pct(Some(id), Window::Weekly, name, 0.0, None)
                     }
                 };
@@ -596,7 +623,13 @@ impl UsageState {
             other => self
                 .others
                 .get(&other)
-                .map(|u| u.live(now_unix))
+                .map(|u| {
+                    let mut u = u.live(now_unix);
+                    for l in &mut u.limits {
+                        l.read_at = u.at;
+                    }
+                    u
+                })
                 .unwrap_or_default(),
         }
     }
@@ -911,6 +944,73 @@ mod tests {
         );
         s.forget(AgentKind::Claude);
         assert_eq!(rows(&s, NOW), [row("fable", "Fable", None)]);
+    }
+
+    /// A limit is as old as its own last numbers: a status line (which gives no model limits) or a null makes no other
+    /// limit look newly read. Another account forgets the times.
+    #[test]
+    fn a_status_line_never_makes_a_model_limit_look_newly_read() {
+        let read = |s: &UsageState, now: i64| -> Vec<(String, Option<i64>)> {
+            s.ai(AgentKind::Claude, now)
+                .limits
+                .into_iter()
+                .map(|l| (l.name, l.read_at))
+                .collect()
+        };
+        let row = |name: &str, at: Option<i64>| (name.to_string(), at);
+        let line = |v: serde_json::Value, now: i64| Report::from_params(&v, now);
+        let mut s = UsageState::default();
+        assert_eq!(read(&s, NOW), [row("Fable", None)]);
+        let both = json!({
+            "five_hour": {"used": 10, "resets_at": NOW + 999},
+            "weekly": {"used": 40, "resets_at": NOW + 999}
+        });
+        s.account(
+            Report {
+                models: Some(vec![model("Fable", Some(16.0)), model("Opus", Some(30.0))]),
+                ..line(both, NOW)
+            },
+            NOW,
+        );
+        s.report(
+            line(
+                json!({"weekly": {"used": 40, "resets_at": NOW + 999}}),
+                NOW + 60,
+            ),
+            NOW + 60,
+        );
+        assert_eq!(
+            read(&s, NOW + 60),
+            [
+                row("5-hour", Some(NOW)),
+                row("Weekly", Some(NOW + 60)),
+                row("Fable", Some(NOW)),
+                row("Opus", Some(NOW)),
+            ]
+        );
+        // The account names both models but gives numbers for one: the other keeps its old time with its old numbers.
+        s.account(
+            Report {
+                models: Some(vec![model("Fable", None), model("Opus", Some(31.0))]),
+                ..Report::default()
+            },
+            NOW + 90,
+        );
+        assert_eq!(
+            read(&s, NOW + 90)[2..],
+            [row("Fable", Some(NOW)), row("Opus", Some(NOW + 90))]
+        );
+        s.forget(AgentKind::Claude);
+        assert_eq!(read(&s, NOW + 90), [row("Fable", None)]);
+        // Codex and agy give all their limits in one reading: each is as old as that reading.
+        let mut old = codex(50.0);
+        old.at = Some(NOW - 600);
+        s.take(AgentKind::Codex, old, NOW);
+        let c = s.ai(AgentKind::Codex, NOW);
+        assert_eq!(
+            c.main(Window::Weekly).and_then(|l| l.read_at),
+            Some(NOW - 600)
+        );
     }
 
     fn codex(used: f32) -> AiUsage {

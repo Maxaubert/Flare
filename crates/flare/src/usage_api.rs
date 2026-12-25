@@ -18,7 +18,12 @@
 //! Pace (rule 1410): every 2 minutes while the card shows; at once when the switch goes on or the card appears; when
 //! the popover opens on a reading over 30 s old. 429 or 5xx: 10 minutes. 401, 403, no login or an expired one: the
 //! next credentials change or 5 minutes. A network error: the next normal tick. Never twice within 60 s, whatever
-//! happens, also across a stop and a start (the pace is kept by the owner, not by the thread).
+//! happens, also across a stop and a start (the pace is kept by the owner, not by the thread). The floor and the waits
+//! are the account's: a switch of the account in use hands them over ([`Held`]).
+//!
+//! The accounts not in use are read by the same call ([`fetch_once`]), each with its own saved login, through
+//! `accounts::AccountsIo::usage_of`: while the popover is open, and for the automatic switch (rule 1666). One
+//! [`Pacer`] per account in `accounts_page` paces both.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
@@ -706,6 +711,36 @@ impl Pacer {
         self.last_try
             .map_or(self.next, |t| self.next.max(t + FLOOR_S))
     }
+
+    /// The pace as of `now`, to go on with on another clock ([`Pacer::from_held`]).
+    pub fn held(&self, now: i64) -> Held {
+        Held {
+            asked_ago: self.last_try.map(|t| (now - t).max(0)),
+            next_in: (self.next - now).max(0),
+            wait: self.wait,
+        }
+    }
+
+    /// A pacer that goes on where `h` was, `now` on its own clock. The login's time at the last try is not known here,
+    /// so a wait for a new login ends after the floor once its file's time is seen.
+    pub fn from_held(h: Held, now: i64, every: i64) -> Self {
+        Self {
+            last_try: h.asked_ago.map(|ago| now - ago),
+            next: now + h.next_in,
+            wait: h.wait,
+            stamp: None,
+            every,
+        }
+    }
+}
+
+/// One account's pace (rule 1410), free of any clock: a switch of the account in use hands it from the source that
+/// asked the account to the one that asks it from then on.
+#[derive(Clone, Copy, Debug)]
+pub struct Held {
+    asked_ago: Option<i64>,
+    next_in: i64,
+    wait: Wait,
 }
 
 /// What a try gives: Claude's [`Report`], or a Codex or agy reading. A reading may still ask the pacer to wait like a
@@ -849,17 +884,46 @@ impl<R: Reading> ApiPoller<R> {
         }
     }
 
-    /// The account in use changed (rule 1536): the backoff and the floor of the old account are forgotten, and a
-    /// running worker tries the new one at once. A try still under way keeps the old pacer and answers under the old
-    /// number.
+    /// The pace of the account in use now.
+    pub fn held(&self) -> Held {
+        lock(&self.pacer).held(self.now())
+    }
+
+    /// [`ApiPoller::fresh_account_held`] for an account nothing is known of.
+    #[cfg(test)]
     pub fn fresh_account(&mut self) {
+        self.fresh_account_held(None);
+    }
+
+    /// The account in use changed (rule 1536): the backoff and the floor of the old account hold no more, and a
+    /// running worker tries the new one at once, or when `held`, the new account's own pace so far, allows. A try
+    /// still under way keeps the old pacer and answers under the old number.
+    pub fn fresh_account_held(&mut self, held: Option<Held>) {
         self.account += 1;
         let every = lock(&self.pacer).every;
-        self.pacer = Arc::new(Mutex::new(Pacer::every(every)));
+        let now = self.now();
+        let pacer = held.map_or_else(|| Pacer::every(every), |h| Pacer::from_held(h, now, every));
+        self.pacer = Arc::new(Mutex::new(pacer));
         if self.running {
             self.set_running(false);
             self.set_running(true);
         }
+    }
+
+    /// Another source's try of the account in use, under way when the account came into use, has ended: its pace `h`
+    /// holds here too (rule 1410). False, and nothing changes, when this source has tried since.
+    pub fn take_held(&self, h: Held) -> bool {
+        let now = self.now();
+        let mut p = lock(&self.pacer);
+        // Two tries are at least the floor apart; the two clocks' whole seconds may differ by one.
+        let since = p
+            .held(now)
+            .asked_ago
+            .is_some_and(|own| h.asked_ago.is_none_or(|ago| own + FLOOR_S / 2 < ago));
+        if !since {
+            *p = Pacer::from_held(h, now, p.every);
+        }
+        !since
     }
 
     /// The popover opened on an old reading: try now if the floor and any backoff allow.
@@ -1398,6 +1462,67 @@ mod tests {
         p.tried(0, Err(Failure::NoLogin));
         assert!(!p.due(90, None));
         assert!(p.due(90, Some(t0)));
+    }
+
+    /// Rule 1410: an account's floor and back-off go with it to another source, whatever that source's clock reads.
+    #[test]
+    fn a_held_pace_keeps_its_floor_and_back_off_on_another_clock() {
+        // Asked at 1000, handed over at 1020 to a clock that reads 5.
+        let mut p = Pacer::default();
+        p.claim(1_000, None);
+        p.tried(1_001, Ok(()));
+        let mut q = Pacer::from_held(p.held(1_020), 5, EVERY_S);
+        q.now_please(5);
+        assert!(!q.due(44, None), "39 more seconds of the floor");
+        assert!(q.due(45, None));
+        // A busy account stays left alone, even when asked for.
+        p.claim(1_100, None);
+        p.tried(1_100, Err(Failure::Busy));
+        let mut q = Pacer::from_held(p.held(1_200), 5, EVERY_S);
+        q.now_please(5);
+        assert!(!q.due(5 + BUSY_S - 101, None));
+        assert!(q.due(5 + BUSY_S - 100, None));
+        // A login problem: 5 minutes, or the floor once its file is seen.
+        let mut p = Pacer::default();
+        p.claim(0, None);
+        p.tried(0, Err(Failure::Expired));
+        let q = Pacer::from_held(p.held(10), 0, EVERY_S);
+        let file = Some(SystemTime::UNIX_EPOCH);
+        assert!(!q.due(49, file) && q.due(50, file));
+        assert!(!q.due(50, None) && q.due(LOGIN_S - 10, None));
+        // Never asked: at once.
+        assert!(Pacer::from_held(Pacer::default().held(500), 5, EVERY_S).due(5, None));
+        // A source takes the pace over and gives it back.
+        let (mut api, _, _) = counting(false);
+        let mut p = Pacer::default();
+        p.claim(0, None);
+        p.tried(0, Err(Failure::Busy));
+        api.set_running(true);
+        api.fresh_account_held(Some(p.held(0)));
+        assert!(api.held().asked_ago.is_some() && api.held().wait == Wait::Busy);
+        api.fresh_account_held(None);
+        assert_eq!((api.held().asked_ago, api.held().next_in), (None, 0));
+    }
+
+    /// Rule 1410: the pace of a try that ended after the switch holds for the source, unless it tried since.
+    #[test]
+    fn a_pace_that_comes_late_holds_unless_the_source_tried_since() {
+        let (mut api, _, _) = counting(false);
+        let mut p = Pacer::default();
+        p.claim(100, None);
+        api.fresh_account_held(Some(p.held(101)));
+        assert!(api.held().wait == Wait::Normal);
+        let account = api.account();
+        p.tried(102, Err(Failure::Busy));
+        assert!(api.take_held(p.held(102)));
+        let h = api.held();
+        assert!(h.wait == Wait::Busy && h.next_in > BUSY_S - 5);
+        assert_eq!(api.account(), account, "the same account goes on");
+        let mut old = Pacer::default();
+        old.claim(0, None);
+        old.tried(0, Ok(()));
+        assert!(!api.take_held(old.held(90)));
+        assert!(api.held().wait == Wait::Busy);
     }
 
     fn counting(threads: bool) -> (ApiPoller, Arc<AtomicUsize>, Arc<AtomicUsize>) {

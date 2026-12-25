@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account_limits;
 mod account_moves;
 mod account_settings;
 mod accounts;

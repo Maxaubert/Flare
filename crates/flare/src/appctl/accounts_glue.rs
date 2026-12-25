@@ -11,8 +11,11 @@ use flare_tabs::tabs::TabKind;
 use slint::{ModelRc, VecModel};
 
 use super::{AppCtl, UiMsg};
+use crate::account_limits::AccountUse;
 use crate::accounts::{DEFAULT_ID, account_dir, multi, var_of};
-use crate::accounts_page::{AccountsMsg, Effect, Hub};
+use crate::accounts_page::{AccountsMsg, Effect, Hub, Kept};
+use crate::quick_items::FRESH_FOR_S;
+use crate::usage_api::Failure;
 use crate::{AppWindow, QuickAccount};
 
 /// How long the account toast shows (rule 1667).
@@ -129,9 +132,11 @@ impl AppCtl {
 
     pub(super) fn accounts_effect(&mut self, e: Effect) {
         // A read or a check may have just said an account is signed in: a move that waited for it goes on (rule 1544).
-        let step = !matches!(e, Effect::Nothing);
+        let step = !matches!(e, Effect::Nothing | Effect::Limits | Effect::LimitsInUse(_));
         match e {
             Effect::Nothing => {}
+            Effect::Limits => self.quick_redraw(),
+            Effect::LimitsInUse(ai) => self.account_limits_late(ai),
             Effect::Redraw => self.accounts_redraw(),
             Effect::Switched(ai) => self.account_switched(ai),
             Effect::Added(ai) => self.account_in_use_changed(ai),
@@ -372,27 +377,91 @@ impl AppCtl {
     }
 
     /// The account in use of `ai` changed (rules 1535 and 1536): new tabs get its variables, and the quick view forgets
-    /// the old account's numbers and asks the new one at once. A pick in the quick view also moves the open Claude tabs
-    /// (rule 1544, `quick_account_picked`).
+    /// the old account's numbers and asks the new one at once, unless that account's own floor or back-off holds (rule
+    /// 1410); until its answer, what was last read of it shows when that is at most 5 minutes old, else the dash: the
+    /// card has no age to say (the popover's list of accounts has an older one, dim). A pick in the quick view also
+    /// moves the open Claude tabs (rule 1544, `quick_account_picked`).
     pub(super) fn account_switched(&mut self, ai: &str) {
         self.accounts_to_host();
         if let Some(kind) = AgentKind::parse(ai) {
-            self.usage.forget(kind);
-            match kind {
+            let left = match kind {
                 AgentKind::Claude => {
                     // The stopped tabs waited for the old account's limit.
                     self.auto_msg.limits.cancel_all("account");
-                    self.quick.api_last = None;
-                    self.quick.api.fresh_account();
+                    let failed = self.quick.api_last.and_then(Result::err).map(|(f, _)| f);
+                    Some((self.quick.api.held(), failed))
                 }
-                AgentKind::Codex => {
-                    self.quick.codex_note = None;
-                    self.quick.codex.fresh_account();
-                }
-                _ => {}
+                AgentKind::Codex => Some((self.quick.codex.held(), self.quick.codex_note)),
+                AgentKind::Agy => None,
+            };
+            let moved = self
+                .accounts
+                .as_ref()
+                .zip(left)
+                .and_then(|(h, (held, f))| h.borrow_mut().limits_moved(kind.as_str(), held, f));
+            let (held, kept, failed) = match moved {
+                Some(m) => (Some(m.held), m.kept, m.failed),
+                None => (None, None, None),
+            };
+            self.usage.forget(kind);
+            self.account_limits_known(kind, kept, failed);
+            match kind {
+                AgentKind::Claude => self.quick.api.fresh_account_held(held),
+                AgentKind::Codex => self.quick.codex.fresh_account_held(held),
+                AgentKind::Agy => {}
             }
         }
         self.accounts_redraw();
+    }
+
+    /// Puts what is known of the account in use of `kind` from the time it was not on the card: its last reading, when
+    /// that is fresh and newer than the one there, and why its last try failed.
+    fn account_limits_known(
+        &mut self,
+        kind: AgentKind,
+        kept: Option<Kept>,
+        failed: Option<(Failure, i64)>,
+    ) {
+        let now = crate::usage_feed::unix_now();
+        let fresh = |k: &Kept| (0..=FRESH_FOR_S).contains(&now.saturating_sub(k.at));
+        match kept.filter(fresh).map(|k| (k.used, k.at)) {
+            Some((AccountUse::Claude(r), at)) if self.usage.limits_at().is_none_or(|t| t < at) => {
+                self.usage.account(r, at);
+            }
+            // `take` leaves a newer one by itself.
+            Some((AccountUse::Codex(mut u), at)) => {
+                u.at = Some(at);
+                self.usage.take(kind, u, at);
+            }
+            _ => {}
+        }
+        match kind {
+            AgentKind::Claude => {
+                self.quick.api_last = failed.map(Err);
+                self.quick.api_at = now;
+                // What was known of the other source's failure does not prove this login gone.
+                self.quick.api_gone = false;
+            }
+            AgentKind::Codex => self.quick.codex_note = failed.map(|(f, _)| f),
+            AgentKind::Agy => {}
+        }
+    }
+
+    /// The account in use of `ai` was asked for the popover, or for the automatic switch, when it came into use, and
+    /// that answer is here: its source goes on with it, unless it has tried since (rule 1410).
+    fn account_limits_late(&mut self, ai: &str) {
+        let known = self.accounts.as_ref().map(|h| h.borrow().limits_known(ai));
+        if let (Some(kind), Some(m)) = (AgentKind::parse(ai), known) {
+            let taken = match kind {
+                AgentKind::Claude => self.quick.api.take_held(m.held),
+                AgentKind::Codex => self.quick.codex.take_held(m.held),
+                AgentKind::Agy => false,
+            };
+            if taken {
+                self.account_limits_known(kind, m.kept, m.failed);
+            }
+        }
+        self.quick_redraw();
     }
 
     /// An account was removed in Settings (rules 1538 and 1600). When it was the one in use, the window and the open
