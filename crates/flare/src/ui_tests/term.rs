@@ -587,6 +587,7 @@ mod grid_area {
 mod flow {
     use std::cell::{Cell, RefCell};
     use std::collections::{HashMap, VecDeque};
+    use std::path::PathBuf;
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -603,6 +604,7 @@ mod flow {
     use flare_term::handle::TermHandle;
     use flare_term::keys::KeyEvent;
     use flare_win::clipboard_port::{ClipboardPort, MemoryClipboard};
+    use flare_win::pick::PickWhat;
     use flare_win::window_state::WindowStateStore;
     use slint::platform::PointerEventButton;
     use slint::{ComponentHandle, Model};
@@ -2823,21 +2825,17 @@ mod flow {
         assert_eq!(w.quiet(), b"");
     }
 
-    /// PT scenario dropAndMenu.
-    #[test]
-    fn a_drop_on_the_start_screen_types_nothing() {
-        let w = Wx::new(1.0);
-        let id = w.ctl.borrow().model().active().unwrap().id.clone();
-        w.ctl.borrow_mut().request_close(&id);
+    /// Closes the first tab and waits until its pty is quiet: what was written to it by then.
+    fn close_first_tab(w: &Wx, id: &str) -> Vec<u8> {
+        w.ctl.borrow_mut().request_close(id);
         w.pump();
         if w.h.comp.get_dialog_open() {
             w.h.comp.invoke_dialog_confirm();
             w.pump();
         }
-        assert_eq!(w.h.comp.get_tab_rows().row_count(), 0, "no tab is left");
         // The closed tab's shell is ended on a helper thread, which answers ConPTY's start-up queries
         // (ESC[1;1R ESC[?1;2c) into the dying pty: wait until it is killed and its pty has gone quiet,
-        // so those bytes are not taken for typing by the drop below (a busy runner wrote them late).
+        // so those bytes are not taken for typing by the test (a busy runner wrote them late).
         let t = Instant::now();
         let mut last = w.written();
         let mut calm = 0;
@@ -2849,7 +2847,16 @@ mod flow {
             last = now;
         }
         assert!(w.fake.killed(), "the closed tab's shell is ended");
-        let before = w.written();
+        w.written()
+    }
+
+    /// PT scenario dropAndMenu.
+    #[test]
+    fn a_drop_on_the_start_screen_types_nothing() {
+        let w = Wx::new(1.0);
+        let id = w.ctl.borrow().model().active().unwrap().id.clone();
+        let before = close_first_tab(&w, &id);
+        assert_eq!(w.h.comp.get_tab_rows().row_count(), 0, "no tab is left");
         w.ctl
             .borrow_mut()
             .on_dropped_path(std::path::PathBuf::from("C:\\a\\b.txt"), (500.0, 300.0));
@@ -2868,6 +2875,178 @@ mod flow {
         assert!(w.h.comp.get_find_input_focused(), "the input has the keys");
         w.type_text("he");
         assert_eq!(w.h.comp.get_find_query().as_str(), "he");
+        assert_eq!(w.quiet(), b"");
+    }
+
+    // ---- attach (issue #66) ---------------------------------------------------------------------
+
+    /// One time the picker was asked: what for, the folder it starts in, and the answer the test gives later.
+    struct AttachAsk {
+        what: PickWhat,
+        dir: Option<PathBuf>,
+        answer: Arc<dyn Fn(Vec<PathBuf>) + Send + Sync>,
+    }
+
+    /// A picker that stays open until the test answers it.
+    fn attach_picker(w: &Wx) -> Rc<RefCell<Vec<AttachAsk>>> {
+        let asks: Rc<RefCell<Vec<AttachAsk>>> = Rc::default();
+        let put = asks.clone();
+        w.ctl
+            .borrow_mut()
+            .set_pick_attach(Rc::new(move |what, dir, answer| {
+                put.borrow_mut().push(AttachAsk { what, dir, answer });
+            }));
+        asks
+    }
+
+    /// Picks the row `label` of the front tab's right-click menu: the one ask the picker got for it.
+    fn ask_attach(w: &Wx, asks: &Rc<RefCell<Vec<AttachAsk>>>, label: &str) -> AttachAsk {
+        w.right_click(3, 0);
+        w.pick(label);
+        assert!(!w.h.comp.get_menu_open(), "the menu is gone");
+        let ask = asks.borrow_mut().pop().expect("the picker was asked");
+        assert!(asks.borrow().is_empty(), "once");
+        ask
+    }
+
+    /// A second local tab in front, in a folder of its own: its id and its pty.
+    fn second_tab(w: &Wx) -> (String, Arc<FakeState>) {
+        let dir = w.dir.path().join("other");
+        std::fs::create_dir_all(&dir).unwrap(); // sync-ok: test code only, never the app
+        let dir = dir.to_string_lossy().into_owned();
+        let id = w.ctl.borrow_mut().open_folder(&dir);
+        w.pump_until("the second tab's shell", |w| {
+            w.slot
+                .borrow()
+                .as_ref()
+                .is_some_and(|h| h.id() == id && h.shell_id().is_some())
+        });
+        let fake =
+            w.sp.made()
+                .into_iter()
+                .find(|m| m.spec().cwd == dir)
+                .expect("the second tab's pty");
+        (id, fake)
+    }
+
+    fn front_of(w: &Wx) -> Option<String> {
+        w.ctl.borrow().model().active().map(|t| t.id.clone())
+    }
+
+    /// Attach files\u{2026} asks for files from the tab's folder and types what a drop of them types.
+    #[test]
+    fn attach_files_types_the_quoted_paths_and_nothing_runs() {
+        let w = Wx::new(1.0);
+        let asks = attach_picker(&w);
+        let ask = ask_attach(&w, &asks, ATTACH_FILES);
+        assert_eq!(ask.what, PickWhat::Files);
+        assert_eq!(ask.dir, Some(w.work()), "it starts in the tab's folder");
+        assert_eq!(w.quiet(), b"", "nothing is typed while the picker is open");
+        (ask.answer)(vec!["C:\\My Dir\\a b.txt".into(), "C:\\c.png".into()]);
+        let want = b"'C:\\My Dir\\a b.txt' 'C:\\c.png'";
+        w.wait_written(want);
+        assert_eq!(w.quiet(), want, "typed once, and Enter never is");
+    }
+
+    #[test]
+    fn attach_folder_asks_for_a_folder_and_types_its_path() {
+        let w = Wx::new(1.0);
+        let asks = attach_picker(&w);
+        let ask = ask_attach(&w, &asks, ATTACH_FOLDER);
+        assert_eq!(ask.what, PickWhat::Folder);
+        assert_eq!(ask.dir, Some(w.work()));
+        (ask.answer)(vec!["C:\\My Dir".into()]);
+        w.wait_written(b"'C:\\My Dir'");
+        assert_eq!(w.quiet(), b"'C:\\My Dir'");
+    }
+
+    #[test]
+    fn a_cancelled_attach_types_nothing() {
+        let w = Wx::new(1.0);
+        let asks = attach_picker(&w);
+        let ask = ask_attach(&w, &asks, ATTACH_FILES);
+        (ask.answer)(Vec::new());
+        assert_eq!(w.quiet(), b"");
+    }
+
+    /// The paths go to the tab that asked. The tab in front keeps its place and its keys, and gets nothing.
+    #[test]
+    fn an_attach_reaches_the_tab_that_asked_when_another_is_in_front() {
+        let w = Wx::new(1.0);
+        let asks = attach_picker(&w);
+        let ask = ask_attach(&w, &asks, ATTACH_FILES);
+        let (other, other_pty) = second_tab(&w);
+        assert_eq!(w.key(ctrl("f", "KeyF")), KeyOutcome::Consumed);
+        assert!(
+            w.h.comp.get_find_input_focused(),
+            "the find bar has the keys"
+        );
+        let before = other_pty.written();
+        (ask.answer)(vec!["C:\\a.txt".into()]);
+        w.wait_written(b"'C:\\a.txt'");
+        assert_eq!(w.quiet(), b"'C:\\a.txt'");
+        assert_eq!(other_pty.written(), before, "the tab in front gets nothing");
+        assert_eq!(front_of(&w), Some(other), "and stays in front");
+        assert!(w.h.comp.get_find_input_focused(), "with its keys");
+    }
+
+    #[test]
+    fn an_attach_for_a_closed_tab_is_dropped() {
+        let w = Wx::new(1.0);
+        let id = front_of(&w).expect("a tab in front");
+        let asks = attach_picker(&w);
+        let ask = ask_attach(&w, &asks, ATTACH_FILES);
+        let (other, other_pty) = second_tab(&w);
+        let closed = close_first_tab(&w, &id);
+        let before = other_pty.written();
+        (ask.answer)(vec!["C:\\a.txt".into()]);
+        assert_eq!(w.quiet(), closed, "nothing for the closed tab");
+        assert_eq!(other_pty.written(), before, "and never another tab");
+        assert_eq!(front_of(&w), Some(other));
+    }
+
+    /// Rule 304, for Attach: the file is read here and handed to the tab's link; its path of this machine is typed
+    /// nowhere. The host's folder is no place for this machine's picker to start in.
+    #[test]
+    fn an_attach_on_a_remote_tab_goes_to_its_link_and_starts_in_no_host_folder() {
+        use flare_term::remote_pty::{Errand, Upload};
+        let w = Wx::new(1.0);
+        let before = w.written();
+        let (_id, live) = remote_in_front(&w);
+        let asks = attach_picker(&w);
+        let ask = ask_attach(&w, &asks, ATTACH_FILES);
+        assert_eq!(ask.dir, None);
+        let file = w.dir.path().join("a b.txt");
+        std::fs::write(&file, b"attached").unwrap(); // sync-ok: test code only
+        (ask.answer)(vec![file]);
+        w.pump();
+        let mut errands = errands_of(&w, &live);
+        assert_eq!(errands.len(), 1, "one copy for the attach");
+        let Errand::Put { files, .. } = errands.remove(0) else {
+            panic!("a put");
+        };
+        assert_eq!(
+            files,
+            vec![Upload {
+                name: "a b.txt".into(),
+                data: b"attached".to_vec(),
+                exec: false,
+            }]
+        );
+        let typed = w.remote.made()[0]
+            .1
+            .take_outgoing(Duration::from_millis(50));
+        assert!(typed.intents.is_empty(), "{:?}", typed.intents);
+        assert_eq!(w.quiet(), before, "nothing reached the local shell");
+    }
+
+    /// One refused name refuses them all, as in a drop.
+    #[test]
+    fn an_attached_name_with_a_control_character_types_nothing() {
+        let w = Wx::new(1.0);
+        let asks = attach_picker(&w);
+        let ask = ask_attach(&w, &asks, ATTACH_FILES);
+        (ask.answer)(vec!["C:\\ok.txt".into(), "C:\\a\u{1b}b.txt".into()]);
         assert_eq!(w.quiet(), b"");
     }
 
