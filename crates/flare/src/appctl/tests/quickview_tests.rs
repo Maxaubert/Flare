@@ -99,7 +99,7 @@ fn grip(f: &Fx, id: &str) -> (f32, f32) {
     let p = pick(f, id);
     (
         c.get_quick_pop_x() + 12.0 + 3.0,
-        c.get_quick_pop_y() + 12.0 + 24.0 + 8.0 + p.y + p.h / 2.0,
+        c.get_quick_pop_y() + 12.0 + 24.0 + 8.0 + c.get_quick_accounts_h() + p.y + p.h / 2.0,
     )
 }
 
@@ -893,6 +893,308 @@ fn a_switch_shows_the_new_accounts_last_reading_at_once() {
     assert_eq!(ctl.usage.five_hour(now).map(|l| l.used), Some(34.0));
     assert_eq!(ctl.usage.weekly(now).map(|l| l.used), Some(56.0));
     assert!(ctl.usage.limits_at().is_some());
+}
+
+// ---- every account's limits over the popover's list ----
+
+/// The block's lines: whether a head, its name, its value and whether it is dim.
+fn account_lines(f: &Fx) -> Vec<(bool, String, String, bool)> {
+    let l = f.h.comp.get_quick_accounts();
+    (0..l.row_count())
+        .filter_map(|i| l.row_data(i))
+        .map(|l| (l.head, l.name.to_string(), l.value.to_string(), l.dim))
+        .collect()
+}
+
+/// The accounts' names and states alone.
+fn heads(f: &Fx) -> Vec<(String, String)> {
+    account_lines(f)
+        .into_iter()
+        .filter(|l| l.0)
+        .map(|l| (l.1, l.2))
+        .collect()
+}
+
+fn five_and_week(five: f32, week: f32) -> Report {
+    let limit = |used, left| {
+        Some(Limit {
+            used,
+            resets_at: unix_now() + left,
+        })
+    };
+    Report {
+        five_hour: limit(five, 7_800),
+        weekly: limit(week, 86_400),
+        models: None,
+    }
+}
+
+/// The sample's accounts: `3fa9c2d1` can be read (34 % and 56 %), `5be0a7c4` is signed out.
+fn with_limits(f: &Fx) -> Arc<crate::accounts::FakeIo> {
+    let io = super::live_switch_tests::with_accounts_live(f, false, None);
+    io.usages.lock().unwrap().push((
+        "3fa9c2d1".into(),
+        crate::auto_switch::Reading {
+            five_hour: Some(34),
+            weekly: Some(56),
+        },
+    ));
+    io.use_fails.lock().unwrap().push((
+        ("claude".into(), "5be0a7c4".into()),
+        crate::account_limits::Unread {
+            failure: crate::usage_api::Failure::NoLogin,
+            gone: true,
+        },
+    ));
+    // The start makes the account in use live, and its source starts over with that.
+    f.pump_until("the live login", |f| {
+        let hub = f.ctl.borrow().accounts_hub().unwrap();
+        let busy = hub.borrow().live_busy();
+        !busy && io.calls().iter().any(|c| c == "make-live claude default")
+    });
+    io
+}
+
+/// The source's answer for the Claude account in use, which came `ago` seconds ago.
+fn told(f: &Fx, result: Result<Report, crate::usage_api::Failure>, ago: i64) {
+    let account = f.ctl.borrow().quick.api.account();
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::UsageApi(crate::usage_api::ApiAnswer {
+            account,
+            at_unix: unix_now() - ago,
+            result: result.map(|report| crate::usage_api::ClaudeReading {
+                report,
+                ..Default::default()
+            }),
+            retry_unix: unix_now() + 600,
+        }));
+}
+
+/// Every other account has answered.
+fn wait_for_the_others(f: &Fx) {
+    f.pump_until("the other accounts", |f| {
+        let h = heads(f);
+        h.len() == 3
+            && h[1].1 != "Asking"
+            && h[2].0 == "side.project@example.com"
+            && h[2].1 == "Signed out"
+    });
+}
+
+/// Every account's limits stand over the open popover's list: the one in use first with the source's own numbers, the
+/// other with what its own login gave, a signed-out one with its state alone.
+#[test]
+fn the_popover_shows_every_accounts_limits() {
+    let f = live_side();
+    let _io = with_limits(&f);
+    told(&f, Ok(five_and_week(62.0, 10.0)), 0);
+    assert!(account_lines(&f).is_empty(), "the popover is closed");
+    f.ctl.borrow_mut().quick_clicked();
+    assert_eq!(heads(&f)[1].1, "Asking");
+    wait_for_the_others(&f);
+    let line = |name: &str, value: &str| (name.to_string(), value.to_string());
+    assert_eq!(
+        heads(&f),
+        [
+            line("name@example.com", "In use"),
+            line("work@company.com", ""),
+            line("side.project@example.com", "Signed out"),
+        ]
+    );
+    let all = account_lines(&f);
+    assert_eq!(all.len(), 7, "{all:?}");
+    for (i, name, starts) in [
+        (1, "5-hour", "62% \u{b7} "),
+        (2, "Weekly", "10% \u{b7} "),
+        (4, "5-hour", "34% \u{b7} "),
+        (5, "Weekly", "56% \u{b7} "),
+    ] {
+        let (head, n, value, dim) = &all[i];
+        assert!(!head && n == name && !dim, "{all:?}");
+        assert!(value.starts_with(starts), "{value}");
+        assert!(value.contains(" \u{b7} in "), "its reset: {value}");
+    }
+    assert!(f.h.comp.get_quick_accounts_h() > 0.0);
+    // The list under it is the one there was.
+    assert!(pick(&f, "ai.five_hour").value.starts_with("62%"));
+}
+
+/// Closing the popover takes the block away and ends the run: the account whose turn was next is not asked.
+#[test]
+fn the_accounts_block_goes_when_the_popover_closes_and_nothing_more_is_asked() {
+    let f = live_side();
+    let io = with_limits(&f);
+    let asked = |id: &str| {
+        let want = format!("usage claude {id}");
+        io.calls().iter().any(|c| *c == want)
+    };
+    f.ctl.borrow_mut().quick_clicked();
+    assert!(!account_lines(&f).is_empty());
+    // The first one is on its way: its answer comes after the close.
+    f.ctl.borrow_mut().quick_dismissed();
+    assert!(account_lines(&f).is_empty());
+    assert_eq!(f.h.comp.get_quick_accounts_h(), 0.0);
+    f.pump_until("the first answer", |f| {
+        let hub = f.ctl.borrow().accounts_hub().unwrap();
+        let all = hub
+            .borrow()
+            .limits_of_all("claude", &Default::default(), None);
+        all[1].at.is_some()
+    });
+    f.ctl.borrow_mut().quick_redraw();
+    f.pump();
+    assert!(asked("3fa9c2d1") && !asked("5be0a7c4"));
+    assert!(account_lines(&f).is_empty());
+}
+
+/// An answer that makes the block shorter waits for the end of a drag, so the list does not move under the pointer.
+#[test]
+fn an_answer_during_a_drag_changes_the_block_only_after_it() {
+    let f = live_side();
+    let _io = with_limits(&f);
+    open_all(&f);
+    wait_for_the_others(&f);
+    f.h.advance(0);
+    assert_eq!(heads(&f)[0].1, "In use \u{b7} Asking");
+    let (before, height) = (account_lines(&f), f.h.comp.get_quick_accounts_h());
+    let (x, y) = grip(&f, "ai.weekly");
+    f.h.move_to(x, y);
+    f.h.press(x, y, PointerEventButton::Left);
+    f.h.move_to(x, y + 20.0);
+    assert!(f.ctl.borrow().quick.drag.is_some(), "dragging");
+    told(&f, Err(crate::usage_api::Failure::Network), 0);
+    assert_eq!(account_lines(&f), before);
+    assert_eq!(f.h.comp.get_quick_accounts_h(), height);
+    f.h.release(x, y + 20.0, PointerEventButton::Left);
+    f.h.advance(GLIDE_MS + 10);
+    assert!(f.ctl.borrow().quick.drag.is_none(), "committed");
+    assert_eq!(heads(&f)[0].1, "In use \u{b7} No connection");
+    assert!(f.h.comp.get_quick_accounts_h() < height);
+}
+
+/// The other accounts' limits are the popover's alone: the card and its accessible name stay as they were.
+#[test]
+fn the_card_is_the_same_with_two_accounts() {
+    let f = live_side();
+    let _io = with_limits(&f);
+    told(&f, Ok(five_and_week(62.0, 10.0)), 0);
+    f.pump();
+    let look = |f: &Fx| {
+        let c = &f.h.comp;
+        (
+            card(f),
+            c.get_quick_label().to_string(),
+            c.get_quick_content_h(),
+        )
+    };
+    let before = look(&f);
+    f.ctl.borrow_mut().quick_clicked();
+    wait_for_the_others(&f);
+    assert_eq!(look(&f), before);
+}
+
+/// A failed try says so until something newer is known: a status line reading that came after it, never one from
+/// before it.
+#[test]
+fn a_status_line_reading_after_a_failed_try_is_fresh() {
+    let f = live_side();
+    let _io = with_limits(&f);
+    let id = f.ctl.borrow().front_id().unwrap();
+    report(&f, &id, five_and_week(62.0, 10.0));
+    f.ctl.borrow_mut().quick_clicked();
+    assert_eq!(heads(&f)[0].1, "In use");
+    let busy = |ago: i64| {
+        told(&f, Err(crate::usage_api::Failure::Busy), ago);
+        heads(&f)[0].1.clone()
+    };
+    assert!(busy(0).starts_with("In use \u{b7} Busy, asked again later"));
+    assert!(account_lines(&f)[1].3, "the number from before it is dim");
+    assert_eq!(busy(60), "In use");
+    assert!(!account_lines(&f)[1].3);
+}
+
+/// Codex keeps its session files for all its accounts together: numbers read from them after a login problem are never
+/// shown as an account's, also not once a later try fails for another reason. The account's own last ones are.
+#[test]
+fn codex_numbers_from_the_session_files_are_never_given_to_an_account() {
+    use crate::codex_usage::CodexReading;
+    use crate::usage_api::{ApiAnswer, Failure};
+    use crate::usage_feed::{AiUsage, NamedLimit, Window};
+    let f = live_side();
+    let io = Arc::new(crate::accounts::FakeIo::sample(std::path::PathBuf::from(
+        "prof",
+    )));
+    io.store.lock().unwrap().add("codex", "7c1d9e20");
+    io.set_read("codex", "7c1d9e20", "work@company.com", "Plus");
+    let post: Post = {
+        let q = f.q.clone();
+        Arc::new(move |m| q.lock().unwrap().push_back(m))
+    };
+    let hub = Rc::new(RefCell::new(crate::accounts_page::AccountsHub::new(
+        io, post,
+    )));
+    f.ctl.borrow_mut().set_accounts(hub.clone());
+    hub.borrow().start();
+    f.pump_until("the Codex accounts", |_| {
+        let h = hub.borrow();
+        h.store()
+            .of("codex")
+            .is_some_and(|a| a.list.len() == 2 && a.list.iter().all(|x| x.email.is_some()))
+    });
+    {
+        let mut c = f.ctl.borrow_mut();
+        c.quick_saw(AgentKind::Codex);
+        c.quick_ai_picked("codex");
+        c.quick_clicked();
+    }
+    let tried = |result: Result<(f32, Option<Failure>), Failure>| {
+        let mut c = f.ctl.borrow_mut();
+        let account = c.quick.codex.account();
+        c.quick_codex(ApiAnswer {
+            account,
+            at_unix: unix_now(),
+            result: result.map(|(week, login)| CodexReading {
+                usage: AiUsage {
+                    limits: vec![NamedLimit::pct(
+                        None,
+                        Window::Weekly,
+                        "Weekly",
+                        week,
+                        Some(unix_now() + 86_400),
+                    )],
+                    ..AiUsage::default()
+                },
+                login,
+            }),
+            retry_unix: unix_now() + 600,
+        });
+    };
+    // The account in use's lines: up to the second head.
+    let first = || {
+        let mut l = account_lines(&f);
+        let end = l.iter().skip(1).position(|l| l.0).unwrap() + 1;
+        l.truncate(end);
+        l
+    };
+    tried(Ok((91.0, Some(Failure::Expired))));
+    assert!(pick(&f, "ai.weekly").value.starts_with("91%"));
+    let l = first();
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert_eq!(l[0].2, "In use \u{b7} Login expired");
+    tried(Err(Failure::Busy));
+    let l = first();
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert_eq!(l[0].2, "In use \u{b7} Busy, asked again later");
+    // Its own numbers, then the files' again: the last ones of its own stay, dim.
+    tried(Ok((18.0, None)));
+    let l = first();
+    assert_eq!((l.len(), l[0].2.as_str()), (2, "In use"));
+    assert!(l[1].2.starts_with("18%") && !l[1].3, "{l:?}");
+    tried(Ok((91.0, Some(Failure::Expired))));
+    let l = first();
+    assert!(l[0].2.starts_with("In use \u{b7} Login expired"));
+    assert!(l[1].2.starts_with("18%") && l[1].3, "{l:?}");
 }
 
 /// Rule 1408: the account is always read (no switch since 2026-12-04), but only while the card shows.
