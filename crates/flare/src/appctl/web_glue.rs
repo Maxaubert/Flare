@@ -603,6 +603,7 @@ impl AppCtl {
                     }
                 }
                 WebOut::Changed => self.refresh(),
+                WebOut::LinkFailed { url } => (self.deps.open_url)(&url),
                 o @ (WebOut::ModMessage { .. }
                 | WebOut::ModPage { .. }
                 | WebOut::ModLost { .. }
@@ -849,6 +850,40 @@ impl AppCtl {
         let outs = self.web.on_msg(&app, WebMsg::UserInput);
         self.apply_web(outs);
         self.web_moved();
+    }
+
+    /// A web link the person clicked, for the tab's browser panel ("Open web links in"). The system browser gets it in
+    /// an account's sign-in tab, for an address `panel_address` refuses, and when the panel cannot show it.
+    pub(super) fn open_web_link(&mut self, tab: &str, url: &str) {
+        if !flare_term::web_url::is_web_url(url) {
+            return;
+        }
+        let sign_in = self
+            .accounts
+            .as_ref()
+            .is_some_and(|h| h.borrow().is_sign_in_tab(tab));
+        let address = flare_surfaces::link_place::panel_address(url).filter(|_| !sign_in);
+        if address.is_some_and(|a| self.link_in_panel(tab, &a)) {
+            self.web.link_sent(tab, url);
+        } else {
+            (self.deps.open_url)(url);
+        }
+    }
+
+    /// False when the panel does not take the person's link: a pop-up or a dialog is up on its page, or there is no
+    /// browser.
+    fn link_in_panel(&mut self, tab: &str, address: &str) -> bool {
+        // The person's step, as an address in the bar (rule 1781): the page is theirs from now on, and a dialog up on
+        // it is answered first.
+        if self.panels.web_target(tab).is_some()
+            && !self.panels.is_app(tab)
+            && !self.web.popup_open(tab)
+            && self.web.person_steps(tab)
+        {
+            self.sync_page_dialog();
+            return false;
+        }
+        self.browser_open(tab, address).is_ok()
     }
 
     /// Shows the page in the tab's panel. The bool: a browser is up for the tab, so the call waits.

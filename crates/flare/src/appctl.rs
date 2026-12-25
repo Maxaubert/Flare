@@ -284,6 +284,7 @@ impl std::fmt::Debug for TermMsgBox {
             TermMsg::Copied(_) => "TermMsg::Copied",
             TermMsg::BigCopied(..) => "TermMsg::BigCopied",
             TermMsg::NoSuchFile { .. } => "TermMsg::NoSuchFile",
+            TermMsg::WebLink { .. } => "TermMsg::WebLink",
             TermMsg::Preview { .. } => "TermMsg::Preview",
             TermMsg::PreviewRefused { .. } => "TermMsg::PreviewRefused",
             TermMsg::Thumb { .. } => "TermMsg::Thumb",
@@ -2409,6 +2410,10 @@ impl AppCtl {
         self.sync_keep_awake();
         self.term
             .set_previews(flare_settings::term_prefs::open_previews(&self.prefs));
+        self.term.set_links_in_panel(
+            flare_settings::term_prefs::open_links(&self.prefs)
+                == flare_settings::term_prefs::OpenLinks::Panel,
+        );
         let thumbs_on = flare_settings::term_prefs::hover_thumbs(&self.prefs);
         self.term.set_thumbs(thumbs_on);
         if !thumbs_on && !app.get_thumb_caption().is_empty() {
@@ -6934,6 +6939,9 @@ impl AppCtl {
                     "Flare found no such file",
                     "No such file",
                 );
+            }
+            UiMsg::Term(TermMsgBox(TermMsg::WebLink { tab, url })) => {
+                self.open_web_link(&tab, &url);
             }
             UiMsg::Term(TermMsgBox(TermMsg::RemoteLink { tab, texts, line })) => {
                 self.remote_fetch_link(&tab, texts, line);
