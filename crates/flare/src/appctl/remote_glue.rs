@@ -892,6 +892,8 @@ impl AppCtl {
         if self.hconvo.reading || self.hconvo.due.is_some_and(|d| now < d) {
             return;
         }
+        // Set before the returns below, so a turn that reads nothing does not come due again at once.
+        self.hconvo.due = Some(now + HOST_CONVO_EVERY_MS);
         let Some(dir) = self.convo.claude_dir() else {
             return;
         };
@@ -903,7 +905,6 @@ impl AppCtl {
         else {
             return;
         };
-        self.hconvo.due = Some(now + HOST_CONVO_EVERY_MS);
         self.hconvo.reading = true;
         let since = self.hconvo.since(&tab, &session);
         let feeds = Arc::clone(&self.hconvo.feeds);
