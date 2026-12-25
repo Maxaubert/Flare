@@ -81,6 +81,10 @@ struct HostState {
     call_at: Vec<Instant>,
     /// Rule 1392: what each call takes on the line, half before the host answers and half after (ssh's round trip).
     latency: Duration,
+    /// Issue #233: the bytes a second the line carries of an answer's `data` (None: any), and the `max` of every
+    /// `remote.output` that named one.
+    line_speed: Option<u32>,
+    output_maxes: Vec<u64>,
     /// Rule 1581: the word `remote.compact` answers, or None for an older host that does not know it.
     compact_says: Option<&'static str>,
     /// Rule 1613: the host's Flare is paused: its serve process answers every call `unavailable`.
@@ -146,6 +150,7 @@ impl FakeHost {
             Method::RemoteStatus => st.events.push("status"),
             Method::RemoteConvo => st.events.push("convo"),
             Method::RemoteOutput => {
+                st.output_maxes.extend(p["max"].as_u64());
                 let since = p["since"].as_u64().unwrap_or(0) as usize;
                 let more = st.tabs.get(&tab).is_some_and(|t| t.out.len() > since);
                 st.events.push(if more { "echo" } else { "output" });
@@ -436,10 +441,10 @@ struct FakeLink {
 }
 
 impl Link for FakeLink {
-    fn call(&mut self, m: Method, p: Value, _t: Duration) -> Result<Value, LinkError> {
-        let (epoch, latency) = {
+    fn call(&mut self, m: Method, p: Value, t: Duration) -> Result<Value, LinkError> {
+        let (epoch, latency, line_speed) = {
             let st = lk(&self.host);
-            (st.epoch, st.latency)
+            (st.epoch, st.latency, st.line_speed)
         };
         if epoch != self.epoch {
             return Err(LinkError::Down("the link broke".into()));
@@ -458,6 +463,14 @@ impl Link for FakeLink {
         };
         if !latency.is_zero() {
             std::thread::sleep(latency / 2); // sync-ok: test code only, the line's way back
+        }
+        if let (Some(speed), Ok(v)) = (line_speed, &answer) {
+            let size = v["data"].as_str().map_or(0, str::len);
+            let takes = Duration::from_secs_f64(size as f64 / f64::from(speed));
+            std::thread::sleep(takes.min(t)); // sync-ok: test code only, the answer on a slow line
+            if takes > t {
+                return Err(LinkError::Down("the call took too long".into()));
+            }
         }
         let mut st = lk(&self.host);
         if m == Method::RemoteOpen && answer.is_ok() && st.lose_open_answers > 0 {
@@ -983,6 +996,85 @@ fn a_catch_up_carries_no_agent_signal_and_live_output_does() {
     r.host
         .print("h1", b"\x1b]777;flare-agent;state=working\x07");
     wait_for("the live signal", || r.text().contains("state=working"));
+}
+
+/// Issue #233: a line too slow for 1 MB in one call still catches up after a reconnect, in pieces that fit. Every byte
+/// comes once and in order over the one new link; before, the call timed out and the link was made again for ever.
+#[test]
+fn a_slow_link_catches_up_in_pieces_and_never_loops() {
+    let timing = Timing {
+        call: Duration::from_millis(250),
+        ..fast()
+    };
+    let r = rig_timed(FakeHost::default(), None, timing);
+    r.live_on();
+    let printed: String = (0..70_000).map(|i| format!("line {i:07}\r\n")).collect();
+    assert!(printed.len() > 900_000);
+    {
+        // The break, the output and the slow line in one step, so the output is the next link's to catch up on.
+        let mut st = lk(&r.host);
+        st.epoch += 1;
+        // As base64, 256 KB takes about 0.1 s and the whole about 0.37 s.
+        st.line_speed = Some(3_500_000);
+        let t = st.tabs.get_mut("h1").unwrap();
+        t.out.extend_from_slice(printed.as_bytes());
+    }
+    wait_for("the whole catch-up", || {
+        r.seen.lock().unwrap().ends_with(b"line 0069999\r\n")
+    });
+    let text = r.text();
+    assert!(
+        text.ends_with(&printed),
+        "a byte is missing or out of order"
+    );
+    assert_eq!(text.matches("line 0000000").count(), 1);
+    assert_eq!(lk(&r.host).connects, 2, "one new link");
+    assert_eq!(r.host.calls("remote.snapshot"), 1, "no new snapshot");
+}
+
+/// Issue #233: a catch-up asks for no more in one call than a live poll gets.
+#[test]
+fn a_catch_up_asks_for_no_more_than_a_live_poll() {
+    let r = rig();
+    r.live_on();
+    r.host.cut();
+    wait_for("the new link", || {
+        !lk(&r.host).output_maxes.is_empty() && r.live.link() == LinkState::Live
+    });
+    let maxes = lk(&r.host).output_maxes.clone();
+    assert!(
+        maxes.iter().all(|m| *m <= OUTPUT_DEFAULT as u64),
+        "{maxes:?}"
+    );
+}
+
+/// Issue #233: a round trip of 300 ms (a relay, a jump host) keeps the typing in order and the link up.
+#[test]
+fn a_slow_round_trip_keeps_typing_in_order_on_one_link() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).latency = Duration::from_millis(300);
+    let typed = |r: &Rig| -> String {
+        r.host
+            .typed("h1")
+            .into_iter()
+            .map(|i| match i {
+                Intent::Text(t) => t,
+                other => panic!("only text was typed, got {other:?}"),
+            })
+            .collect()
+    };
+    let mut want = String::new();
+    // The second and third part are typed while the calls of the one before are still on the line.
+    for part in ["abc", "def", "ghi"] {
+        for c in part.chars() {
+            r.writer.write_all(c.to_string().as_bytes()).unwrap();
+            want.push(c);
+        }
+        wait_for("the typing", || typed(&r) == want);
+    }
+    assert_eq!(lk(&r.host).connects, 1, "the link never dropped");
+    assert_eq!(r.live.link(), LinkState::Live);
 }
 
 /// Rule 288: a restored tab attaches to its host tab (no new one is opened) and starts from a snapshot, since this

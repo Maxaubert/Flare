@@ -40,7 +40,7 @@ use base64::Engine as _;
 use flare_ctl::framing::Wire;
 use flare_ctl::remote::{
     FILE_CHUNK, FILE_CHUNKS_MAX, FILE_MAX, FOLDER_DIRS_MAX, FOLDER_FILES_MAX, FOLDER_MAX, Intent,
-    KeyIntent, MAX_INPUT_BYTES, MAX_INTENTS, MouseAct, MouseBtn, MouseIntent, OUTPUT_MAX,
+    KeyIntent, MAX_INPUT_BYTES, MAX_INTENTS, MouseAct, MouseBtn, MouseIntent, OUTPUT_DEFAULT,
     chunks_of, intent_weight, intents_json,
 };
 use flare_ctl::{
@@ -1836,13 +1836,15 @@ impl Worker {
     }
 
     /// After a reconnect: everything since the number read, as a replay (its signals taken out); a snapshot when the
-    /// number fell out of the host's ring.
+    /// number fell out of the host's ring. Asked in pieces of [`OUTPUT_DEFAULT`], as large as a live poll's: 1 MB in one
+    /// call needs about 750 kbit/s to fit `Timing::call`, so a slower relayed line timed out, dropped the link and asked
+    /// for the same piece again. Every piece that came moves the number, so a link that breaks midway goes on from it.
     fn catch_up(&mut self, link: &mut dyn Link, tab: &str) -> Result<(), LinkError> {
         loop {
             let since = self.spec.live.seq();
             let v = link.call(
                 Method::RemoteOutput,
-                json!({"tab": tab, "since": since, "max": OUTPUT_MAX}),
+                json!({"tab": tab, "since": since, "max": OUTPUT_DEFAULT}),
                 self.t.call,
             )?;
             if v["gap"].as_bool() == Some(true) {
@@ -1851,7 +1853,7 @@ impl Worker {
             let data = b64(&v);
             self.io.push_output(&self.strip.feed(&data, true));
             self.spec.live.set_seq(v["to"].as_u64().unwrap_or(since));
-            if data.len() < OUTPUT_MAX {
+            if data.len() < OUTPUT_DEFAULT {
                 return Ok(());
             }
         }
