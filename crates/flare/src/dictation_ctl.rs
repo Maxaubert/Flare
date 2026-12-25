@@ -68,7 +68,6 @@ use crate::AppWindow;
 use crate::appctl::AppCtl;
 use crate::config::Args;
 
-#[cfg_attr(not(test), allow(dead_code))] // `held_now` is there for the tests
 mod held_ctl;
 
 // ---------------------------------------------------------------------------------------------------------------------
