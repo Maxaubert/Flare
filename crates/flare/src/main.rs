@@ -48,6 +48,7 @@ mod e2e_probes;
 mod font_ctl;
 mod frame_ctl;
 mod git_marks;
+mod git_review;
 mod git_watch;
 #[cfg(windows)]
 mod gpu_recovery;
