@@ -1139,6 +1139,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_window_draws_the_files_view_for_the_controllers_number() {
+        let panel = include_str!("../ui/panel.slint");
+        assert!(panel.contains(&format!("files-on: root.kind == {KIND_FILES} &&")));
+        // No other view of the panel has that number.
+        assert_eq!(
+            panel
+                .matches(&format!("root.kind == {KIND_FILES} "))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn the_home_search_leaves_out_the_guarded_folders() {
         let home = Path::new("/Users/me");
         for name in ["Desktop", "documents", "Library", "Music"] {

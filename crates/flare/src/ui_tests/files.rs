@@ -10,12 +10,11 @@ use slint::platform::Key;
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::appctl::AppCtl;
+use crate::files_ctl::KIND_FILES;
 use crate::ui_harness::{Frame, Harness};
 use crate::{AppWindow, FilesRow};
 
 const SCALES2: [f32; 2] = [1.0, 2.25];
-/// The number `PanelSlot.kind` has for the Files view.
-const KIND: i32 = 7;
 
 fn window(scale: f32) -> Harness<AppWindow> {
     let h = Harness::new(scale, 1000, 640, || {
@@ -40,7 +39,7 @@ fn file(name: &str) -> FilesRow {
 
 fn open(h: &Harness<AppWindow>, rows: Vec<FilesRow>) {
     h.comp.set_panel_open(true);
-    h.comp.set_panel_kind(KIND);
+    h.comp.set_panel_kind(KIND_FILES);
     h.comp.set_panel_title("Files".into());
     h.comp.set_panel_files_item_count(rows.len() as i32);
     h.comp

@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 
 use super::{ProbeCtx, ProbeRegistry};
+use crate::files_ctl::KIND_FILES;
 
 /// Adds this file's probes to `r`.
 pub fn register(r: &mut ProbeRegistry) {
@@ -82,7 +83,7 @@ pub fn rects(ctx: &ProbeCtx, name: &str) -> Result<Value, String> {
             ))
         }
         // A row of the Files view, where it is while the list is scrolled as it is now (it may lie outside the list).
-        n if n.starts_with("panel-files-row:") && a.get_panel_kind() == 7 => {
+        n if n.starts_with("panel-files-row:") && a.get_panel_kind() == KIND_FILES => {
             let i: u16 = n["panel-files-row:".len()..]
                 .parse()
                 .map_err(|_| format!("ui.rect {n}: not a row number"))?;
@@ -95,7 +96,7 @@ pub fn rects(ctx: &ProbeCtx, name: &str) -> Result<Value, String> {
                 k,
             ))
         }
-        "panel-files-filter" if a.get_panel_kind() == 7 => Ok(rect_json(
+        "panel-files-filter" if a.get_panel_kind() == KIND_FILES => Ok(rect_json(
             a.get_panel_files_filter_x(),
             a.get_panel_files_filter_y(),
             a.get_panel_files_filter_w(),

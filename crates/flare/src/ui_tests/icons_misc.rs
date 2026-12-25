@@ -417,7 +417,7 @@ const EYE_OFF: &str = "M2.5 12C5 7.7 8.2 5.5 12 5.5C15.8 5.5 19 7.7 21.5 12C19 1
 /// A closed folder, an open one and a file.
 fn files_window(s: f32) -> Harness<AppWindow> {
     let h = convo_window(s);
-    h.comp.set_panel_kind(7);
+    h.comp.set_panel_kind(crate::files_ctl::KIND_FILES);
     let row = |name: &str, folder: bool, open: bool| crate::FilesRow {
         name: name.into(),
         folder,
