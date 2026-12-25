@@ -73,10 +73,12 @@ impl AppCtl {
     /// The git marks' runner: none in the app's own tests (unless one was given) and under `--e2e`.
     fn review_runner(&self) -> Arc<dyn Runner> {
         #[cfg(test)]
-        let given = self.review.runner.clone();
-        #[cfg(not(test))]
-        let given = None;
-        given.unwrap_or_else(|| self.git_runner())
+        {
+            if let Some(r) = &self.review.runner {
+                return Arc::clone(r);
+            }
+        }
+        self.git_runner()
     }
 
     /// A segment of the header's switch was pressed. The one on show reads again.

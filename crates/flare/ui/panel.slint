@@ -1099,14 +1099,14 @@ export component PanelSlot inherits Rectangle {
     in property <string> open-in;
     in property <string> open-in-short;
     callback open-in-clicked();
-    // The header's room decides its words: the full words when they fit beside the other controls with the title keeping
-    // `head-title-min`, else the short word, else no button (the title always keeps its room).
     property <length> head-source: root.sources-shown ? source-switch.width + Px.snap(6px) : 0px;
     property <length> head-rest: root.head-wrap + root.head-draw + root.head-md + root.head-source + root.head-device + root.head-slow;
     // Beside the source switch the count goes first, then the title: never half a word of either.
     property <length> head-free: root.width - Px.snap(12px) - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-rest;
     out property <bool> sub-visible: root.sub != "" && (!root.sources-shown || root.head-free >= title-text.preferred-width + Px.snap(sub-text.preferred-width + 10px));
     out property <bool> title-visible: !root.sources-shown || root.head-free >= title-text.preferred-width;
+    // The header's room decides its words: the full words when they fit beside the other controls with the title keeping
+    // `head-title-min`, else the short word, else no button (the title always keeps its room).
     property <length> head-title-min: Px.snap(80px);
     property <length> head-room: root.width - Px.snap(12px) - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-rest - (root.sub == "" ? 0px : Px.snap(sub-text.preferred-width + 10px)) - root.head-title-min;
     property <int> head-open-mode: root.open-in == "" || root.bar-only ? 0
