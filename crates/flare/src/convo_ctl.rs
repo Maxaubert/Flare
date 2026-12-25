@@ -7,7 +7,8 @@
 //!
 //! The snapshots arrive as `UiMsg::Convo`; this controller keeps the newest per tab and writes the front tab's into
 //! the window's `panel-convo-*` properties. The diff of the selected file is made on the worker (the tracker is told
-//! which file), so the UI thread only wraps rows.
+//! which file), so the UI thread only makes the window's rows of it, cut to the panel's columns while "Wrap long lines"
+//! is on.
 //!
 //! The panel's header picks a source per tab ([`Source`]): what Claude edited in this session (the tracker), or what git
 //! says changed in the tab's folder. The git reads are `appctl/review_glue.rs`'s; their answers are kept here, apart from
@@ -21,8 +22,9 @@ use std::sync::Arc;
 use flare_convo::track::{self, Snapshot, Tracker};
 use flare_convo::view::{DiffRow, FileDiff, FileSummary, LINE_CHARS, RowKind};
 use flare_surfaces::PanelKind;
+use flare_surfaces::wrap::{MIN_COLS, wrap_line};
 use serde_json::{Value, json};
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Model, ModelRc, SharedString, VecModel};
 
 use crate::appctl::{Post, UiMsg};
 use crate::git_review::{GitFile, GitList, GitSource, NO_CHANGES, Reason, shown_text};
@@ -33,6 +35,8 @@ pub const KIND_CHANGES: i32 = 4;
 
 /// The most characters of a diff line the viewport is made wide for.
 const COLS_MAX: usize = LINE_CHARS;
+/// A note starts at the left edge, before the two number columns: it has at least this many more columns than a line.
+const NOTE_MORE: usize = 8;
 /// The most changed files `convo.state` lists.
 const STATE_FILES: usize = 20;
 
@@ -224,6 +228,9 @@ pub struct ConvoCtl {
     pushed: Option<Pushed>,
     /// The window's models hold rows of ours.
     populated: bool,
+    /// "Wrap long lines in previews", and the columns the diff's rows in the window were cut to (0: not cut).
+    wrap: bool,
+    cols: usize,
 }
 
 impl ConvoCtl {
@@ -236,6 +243,8 @@ impl ConvoCtl {
             git: HashMap::new(),
             pushed: None,
             populated: false,
+            wrap: false,
+            cols: 0,
         }
     }
 
@@ -584,7 +593,9 @@ impl ConvoCtl {
                 diff_v: t.map_or(0, |t| t.diff_v),
             },
         };
-        if self.pushed.as_ref() == Some(&key) && app.get_panel_kind() == code {
+        // The setting changed, or the rows were made while the panel was out of sight. Another width is `wrap_again`'s.
+        let flip = (self.cols > 0) != (self.want_cols(app) > 0);
+        if !flip && self.pushed.as_ref() == Some(&key) && app.get_panel_kind() == code {
             return;
         }
         // A model is written again only when its piece changed (or the tab, kind, source, session or the person's pick
@@ -625,19 +636,11 @@ impl ConvoCtl {
                 None => file_rows(list),
             }));
         }
-        if diff_new {
-            let diff = match git {
-                Some(g) => g.diff.as_ref(),
-                None => snap
-                    .and_then(|s| s.diff.as_ref())
-                    .filter(|(p, _)| sel.as_deref().is_some_and(|sel| same_path(p, sel))),
-            };
-            let rows: &[DiffRow] = diff.map_or(&[], |(_, d)| d.rows.as_slice());
-            let (r, c) = diff_rows(rows);
-            app.set_panel_convo_rows(model(r));
-            app.set_panel_convo_max_cols(i32::try_from(c).unwrap_or(i32::MAX));
-            app.set_panel_convo_num_chars(num_chars(rows));
-        }
+        let cols = if diff_new || flip {
+            self.write_rows(app, self.diff_of(tab), !diff_new)
+        } else {
+            self.cols
+        };
         let (sub, note) = match git {
             Some(g) => (
                 g.listed().map(|l| git_count(l)).unwrap_or_default(),
@@ -661,7 +664,76 @@ impl ConvoCtl {
             app.invoke_panel_convo_reset_scroll();
         }
         self.populated = true;
+        self.cols = cols;
         self.pushed = Some(key);
+    }
+
+    /// The rows of the file picked in the tab.
+    fn diff_of(&self, tab: &str) -> &[DiffRow] {
+        let diff = match self.git_of(tab) {
+            Some(g) => g.diff.as_ref(),
+            None => {
+                let sel = self.views.get(tab).and_then(|v| v.selected.as_deref());
+                self.tracked
+                    .get(tab)
+                    .and_then(|t| t.snap.as_ref())
+                    .and_then(|s| s.diff.as_ref())
+                    .filter(|(p, _)| sel.is_some_and(|sel| same_path(p, sel)))
+            }
+        };
+        diff.map_or(&[], |(_, d)| d.rows.as_slice())
+    }
+
+    /// Makes the window's rows of `rows`, cut to the columns that fit now, and gives those columns. With `keep` the line
+    /// at the top of the view stays there.
+    fn write_rows(&self, app: &AppWindow, rows: &[DiffRow], keep: bool) -> usize {
+        // The number columns' width depends on the numbers, so they are told before the columns are read.
+        app.set_panel_convo_num_chars(num_chars(rows));
+        let cols = self.want_cols(app);
+        let top = if keep { top_line(app) } else { None };
+        let (made, widest) = diff_rows(rows, cols);
+        let row = top.and_then(|line| made.iter().position(|r| r.line == line));
+        app.set_panel_convo_rows(model(made));
+        app.set_panel_convo_max_cols(i32::try_from(widest).unwrap_or(i32::MAX));
+        app.set_panel_convo_wrapped_cols(i32::try_from(cols).unwrap_or(0));
+        if let Some(row) = row {
+            app.invoke_panel_convo_diff_scroll_to_row(i32::try_from(row).unwrap_or(i32::MAX));
+        }
+        cols
+    }
+
+    /// The setting "Wrap long lines in previews", as the preview of a text file follows it.
+    pub fn set_wrap(&mut self, on: bool) {
+        self.wrap = on;
+    }
+
+    /// The columns to cut the rows to: what fits now, 0 while lines are not wrapped. A panel out of sight has no width to
+    /// go by, so its rows stay as they are.
+    fn want_cols(&self, app: &AppWindow) -> usize {
+        if !self.wrap {
+            0
+        } else if app.get_panel_shown() {
+            usize::try_from(app.get_panel_convo_wrap_cols()).unwrap_or(0)
+        } else {
+            self.cols
+        }
+    }
+
+    /// A diff is on show and its rows are cut to other columns than fit now.
+    pub fn wrap_due(&self, app: &AppWindow) -> bool {
+        self.populated
+            && self.want_cols(app) != self.cols
+            && app.get_panel_convo_rows().row_count() > 0
+    }
+
+    /// Makes the rows of the diff on show again for the width it has now, when they are not cut to it already.
+    pub fn wrap_again(&mut self, app: &AppWindow) {
+        if !self.wrap_due(app) {
+            return;
+        }
+        if let Some(p) = &self.pushed {
+            self.cols = self.write_rows(app, self.diff_of(&p.tab), true);
+        }
     }
 
     /// The window shows no conversation: its rows go, and the panel kind goes back to nothing when it was ours.
@@ -671,11 +743,13 @@ impl ConvoCtl {
             return;
         }
         self.populated = false;
+        self.cols = 0;
         app.set_panel_convo_files(ModelRc::default());
         app.set_panel_convo_rows(ModelRc::default());
         app.set_panel_convo_selected("".into());
         app.set_panel_convo_selected_label("".into());
         app.set_panel_convo_max_cols(0);
+        app.set_panel_convo_wrapped_cols(0);
         if app.get_panel_kind() == KIND_CHANGES {
             app.set_panel_kind(0);
             app.set_panel_title("".into());
@@ -799,44 +873,60 @@ pub fn file_rows(files: &[FileSummary]) -> Vec<ConvoFileRow> {
         .collect()
 }
 
+/// The line of the diff at the top of the view.
+fn top_line(app: &AppWindow) -> Option<i32> {
+    let rows = app.get_panel_convo_rows();
+    let first = usize::try_from(app.get_panel_convo_diff_first()).unwrap_or(0);
+    let row = rows.row_data(first.min(rows.row_count().checked_sub(1)?))?;
+    Some(row.line)
+}
+
 /// The digits of the largest line number.
 fn num_chars(rows: &[DiffRow]) -> i32 {
     let most = rows.iter().map(|r| r.old_no.max(r.new_no)).max();
     most.unwrap_or(0).to_string().len() as i32
 }
 
-/// The rows, their text cleaned of what is hidden ([`shown_text`]), and the widest line in characters.
-pub fn diff_rows(rows: &[DiffRow]) -> (Vec<ConvoDiffRow>, usize) {
-    let mut cols = 0;
-    let out = rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let text = shown_text(&r.text);
-            cols = cols.max(text.chars().count().min(COLS_MAX));
-            let no = |n: u32| {
-                if n == 0 {
-                    SharedString::new()
-                } else {
-                    n.to_string().into()
-                }
-            };
-            ConvoDiffRow {
-                kind: match r.kind {
-                    RowKind::Header => 0,
-                    RowKind::Context => 1,
-                    RowKind::Removed => 2,
-                    RowKind::Added => 3,
-                    RowKind::Note => 4,
-                },
-                old_no: no(r.old_no),
-                new_no: no(r.new_no),
-                text: (&*text).into(),
+/// The rows, their text cleaned of what is hidden ([`shown_text`]), and the widest line in characters. With `cols` above 0
+/// a longer line goes on in the rows below it, which have its kind and `line` and no numbers; a header is never cut.
+pub fn diff_rows(rows: &[DiffRow], cols: usize) -> (Vec<ConvoDiffRow>, usize) {
+    let mut widest = 0;
+    let mut out = Vec::with_capacity(rows.len());
+    let no = |n: u32| {
+        if n == 0 {
+            SharedString::new()
+        } else {
+            n.to_string().into()
+        }
+    };
+    for (i, r) in rows.iter().enumerate() {
+        let text = shown_text(&r.text);
+        widest = widest.max(text.chars().count().min(COLS_MAX));
+        let (kind, room) = match r.kind {
+            RowKind::Header => (0, 0),
+            RowKind::Context => (1, cols),
+            RowKind::Removed => (2, cols),
+            RowKind::Added => (3, cols),
+            RowKind::Note => (4, if cols == 0 { 0 } else { cols + NOTE_MORE }),
+        };
+        let parts = if room == 0 {
+            vec![&*text]
+        } else {
+            wrap_line(&text, room.max(MIN_COLS))
+        };
+        for (k, part) in parts.into_iter().enumerate() {
+            let first = k == 0;
+            out.push(ConvoDiffRow {
+                kind,
+                old_no: no(if first { r.old_no } else { 0 }),
+                new_no: no(if first { r.new_no } else { 0 }),
+                text: part.into(),
                 line: i32::try_from(i).unwrap_or(i32::MAX),
-            }
-        })
-        .collect();
-    (out, cols)
+                cont: !first,
+            });
+        }
+    }
+    (out, widest)
 }
 
 #[cfg(test)]
@@ -915,13 +1005,53 @@ mod tests {
                 text: "x".into(),
             },
         ];
-        let (out, cols) = diff_rows(&rows);
+        let (out, cols) = diff_rows(&rows, 0);
         let kinds: Vec<i32> = out.iter().map(|r| r.kind).collect();
         assert_eq!(kinds, [0, 1, 2, 3]);
         assert_eq!(out[2].new_no.as_str(), "");
         assert_eq!(out[3].old_no.as_str(), "");
         assert_eq!(out[3].new_no.as_str(), "5");
         assert_eq!(cols, 7);
+    }
+
+    #[test]
+    fn a_long_line_becomes_rows_with_one_number_and_a_header_is_never_cut() {
+        let line = format!("let a = \"{}\";", "\u{65e5}\u{672c}".repeat(30));
+        let rows = [
+            view::row(RowKind::Header, 0, 0, "Edit 1 of 2, failed"),
+            view::row(RowKind::Removed, 41, 0, line.as_str()),
+            view::row(RowKind::Context, 42, 41, ""),
+            view::row(RowKind::Note, 0, 0, "a b".repeat(20)),
+        ];
+        let (out, _) = diff_rows(&rows, 12);
+        assert_eq!(out[0].text.as_str(), "Edit 1 of 2, failed");
+        let cut: Vec<&ConvoDiffRow> = out.iter().filter(|r| r.line == 1).collect();
+        assert!(cut.len() > 5, "{} rows", cut.len());
+        for (i, r) in cut.iter().enumerate() {
+            assert_eq!(r.kind, 2, "every row keeps the tint");
+            assert_eq!(r.cont, i > 0);
+            assert_eq!(r.old_no.as_str(), if i == 0 { "41" } else { "" });
+            assert_eq!(r.new_no.as_str(), "");
+            assert!(flare_surfaces::wrap::display_cols(&r.text) <= 12, "{r:?}");
+        }
+        let joined: String = cut.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(joined, line, "no character is lost or split");
+        // An empty line is still a row, and a note is readable without a side scroll.
+        let empty: Vec<&ConvoDiffRow> = out.iter().filter(|r| r.line == 2).collect();
+        assert_eq!((empty.len(), empty[0].new_no.as_str()), (1, "41"));
+        let note = out.iter().filter(|r| r.line == 3);
+        assert!(note.clone().count() > 1);
+        assert!(
+            note.map(|r| r.text.chars().count())
+                .all(|n| n <= 12 + NOTE_MORE)
+        );
+        // A line that fits, and wrapping off: one row each.
+        let (off, widest) = diff_rows(&rows, 0);
+        assert_eq!(off.len(), rows.len());
+        assert!(off.iter().all(|r| !r.cont));
+        assert_eq!(off[1].text.as_str(), line);
+        assert_eq!(widest, line.chars().count());
+        assert_eq!(diff_rows(&rows, 200).0, off);
     }
 
     #[test]
@@ -940,7 +1070,7 @@ mod tests {
         }
         let d = view::file_diff(&c, r"C:\p\big.txt");
         assert!(d.truncated);
-        let (rows, cols) = diff_rows(&d.rows);
+        let (rows, cols) = diff_rows(&d.rows, 0);
         assert_eq!(
             rows.len(),
             view::MAX_ROWS + 1,
@@ -1036,10 +1166,13 @@ mod tests {
         }]);
         assert_eq!(session[0].name.as_str(), "a<U+202E>b");
         assert_eq!(session[0].label.as_str(), "a<U+202E>b, 1 edit");
-        let (rows, cols) = diff_rows(&[
-            view::row(RowKind::Header, 0, 0, "Lines 1 to 2"),
-            view::row(RowKind::Added, 0, 100_000, "\tx\u{200B}"),
-        ]);
+        let (rows, cols) = diff_rows(
+            &[
+                view::row(RowKind::Header, 0, 0, "Lines 1 to 2"),
+                view::row(RowKind::Added, 0, 100_000, "\tx\u{200B}"),
+            ],
+            0,
+        );
         assert_eq!(rows[1].text.as_str(), "    x<U+200B>");
         assert_eq!(rows[1].line, 1, "its row in the diff");
         assert_eq!(cols, 13, "as wide as what is drawn");

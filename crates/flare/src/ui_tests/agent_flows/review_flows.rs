@@ -3,17 +3,20 @@
 //!
 //! Held here: a read runs off the UI thread, once when a git source begins to show in front, once when a turn ends there
 //! and once when the source is pressed again; a closed panel and a tab behind read nothing; what is asked during a read
-//! is one more read; an answer for a source since left never shows.
+//! is one more read; an answer for a source since left never shows. And a diff's long lines: wrapped to the panel's
+//! width by the one setting, made again once when a new width holds still, with the reader's line kept at the top.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::ThreadId;
 
 use flare_surfaces::PanelKind;
+use slint::ModelRc;
+use slint::platform::PointerEventButton;
 
 use super::*;
-use crate::ConvoFileRow;
 use crate::git_watch::{BytesOut, RunOut, Runner};
+use crate::{ConvoDiffRow, ConvoFileRow};
 
 const OID: &str = "0123456789abcdef0123456789abcdef01234567";
 const SESSION_B: &str = "11111111-2222-4333-8444-555555555555";
@@ -432,4 +435,195 @@ fn what_is_missing_is_said_in_plain_words() {
         f.h.comp.get_panel_note().as_str() == "No changes."
     });
     assert_eq!(git.lists(), 1);
+}
+
+// ---- long lines ----
+
+/// A window with the diff of one file on show: these lines, all added, the first one line 7.
+fn in_diff(
+    scale: f32,
+    layout: TabLayout,
+    added: &[String],
+) -> (Fx, Arc<FakeGit>, tempfile::TempDir) {
+    let (f, git) = with_git(scale);
+    set_tab_layout(&f.prefs, layout);
+    f.pump();
+    git.set_diff(&added.iter().map(|l| format!("+{l}\n")).collect::<String>());
+    let (t, dir) = repo();
+    let id = f.tabs(&[&dir]).remove(0);
+    open(&f, &id);
+    source(&f, UNCOMMITTED);
+    f.pump_until("the list", |f| files(f).len() == 1);
+    assert!(
+        !f.h.comp.get_panel_wrap_button_visible(),
+        "none in the list"
+    );
+    f.h.comp.invoke_panel_convo_select("src/a.rs".into());
+    f.pump_until("the diff", |f| !lines(f).is_empty());
+    assert!(f.h.comp.get_panel_shown());
+    (f, git, t)
+}
+
+fn long(n: usize) -> String {
+    format!("{n} {}", "word ".repeat(50).trim_end())
+}
+
+fn diff_model(f: &Fx) -> ModelRc<ConvoDiffRow> {
+    f.h.comp.get_panel_convo_rows()
+}
+
+/// The line of the diff at the top of the view.
+fn top(f: &Fx) -> i32 {
+    let first = usize::try_from(f.h.comp.get_panel_convo_diff_first()).unwrap();
+    diff_model(f).row_data(first).expect("a row").line
+}
+
+fn fits(f: &Fx) -> bool {
+    f.h.comp.get_panel_convo_wrapped_cols() == f.h.comp.get_panel_convo_wrap_cols()
+}
+
+#[test]
+fn a_long_line_of_a_diff_wraps_and_the_button_flips_the_one_setting() {
+    for scale in [1.0f32, 2.25] {
+        let line = long(1);
+        let (f, git, _t) = in_diff(scale, TabLayout::Horizontal, &[line.clone(), "end".into()]);
+        assert!(f.h.comp.get_panel_wrap_button_visible());
+        assert!(f.h.comp.get_panel_wrap_on() && fits(&f));
+        let rows: Vec<ConvoDiffRow> = diff_model(&f).iter().collect();
+        assert!(rows.len() > 5, "scale {scale}: {} rows", rows.len());
+        let numbers: Vec<&str> = rows
+            .iter()
+            .map(|r| r.new_no.as_str())
+            .filter(|n| !n.is_empty())
+            .collect();
+        assert_eq!(numbers, ["7", "8"], "scale {scale}: one number a line");
+        let joined: String = rows
+            .iter()
+            .filter(|r| r.line == 1)
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(joined, line, "scale {scale}: nothing is lost");
+        // Off: one row a line, as it was before diffs wrapped.
+        f.h.comp.invoke_panel_wrap_toggled();
+        f.pump();
+        assert!(!flare_settings::term_prefs::wrap_previews(&f.prefs));
+        assert_eq!(f.h.comp.get_panel_convo_wrapped_cols(), 0);
+        let whole = format!("7:{line}");
+        assert_eq!(lines(&f)[1..], [whole, "8:end".to_string()]);
+        // The Settings page writes the same key.
+        flare_settings::term_prefs::set_wrap_previews(&f.prefs, true);
+        f.pump();
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(diff_model(&f).row_count(), rows.len(), "scale {scale}");
+        assert!(fits(&f));
+        assert_eq!(git.diffs(), 1, "a wrap reads nothing");
+    }
+}
+
+#[test]
+fn a_splitter_drag_makes_the_rows_of_a_diff_again_once_after_the_release() {
+    for scale in [1.0f32, 2.25] {
+        let added: Vec<String> = (0..40).map(long).collect();
+        let (f, _git, _t) = in_diff(scale, TabLayout::Horizontal, &added);
+        let c = &f.h.comp;
+        let (before, cols) = (diff_model(&f), c.get_panel_convo_wrap_cols());
+        let x = c.get_panel_splitter_x() + c.get_panel_splitter_w() / 2.0;
+        let y = c.get_grid_top() + 200.0;
+        f.h.move_to(x, y);
+        f.h.press(x, y, PointerEventButton::Left);
+        assert!(c.get_panel_splitting(), "scale {scale}");
+        for k in 1..=8 {
+            f.h.move_to(x - 20.0 * k as f32, y);
+            f.h.advance(0);
+            f.pump();
+            assert!(diff_model(&f) == before, "scale {scale}, step {k}");
+        }
+        assert!(c.get_panel_convo_wrap_cols() > cols, "scale {scale}: wider");
+        f.step(500);
+        assert!(diff_model(&f) == before, "scale {scale}: a rest while held");
+        f.h.release(x - 160.0, y, PointerEventButton::Left);
+        f.pump();
+        assert!(!c.get_panel_splitting(), "scale {scale}");
+        assert!(diff_model(&f) == before, "scale {scale}: not at once");
+        f.step(200);
+        let after = diff_model(&f);
+        assert!(after != before, "scale {scale}: made for the new width");
+        assert!(fits(&f), "scale {scale}");
+        f.step(500);
+        f.ctl.borrow_mut().refresh();
+        f.step(500);
+        assert!(diff_model(&f) == after, "scale {scale}: once");
+    }
+}
+
+#[test]
+fn a_window_edge_that_moves_makes_the_rows_of_a_diff_again_once_when_it_holds_still() {
+    let added: Vec<String> = (0..40).map(long).collect();
+    let (f, _git, _t) = in_diff(1.0, TabLayout::Horizontal, &added);
+    let before = diff_model(&f);
+    // Steps closer together than the wait: the width moves as under a window edge.
+    for share in [0.44f32, 0.48, 0.52, 0.56] {
+        f.h.comp.set_panel_share(share);
+        f.h.advance(60);
+        assert!(!fits(&f), "the width moved");
+        assert!(diff_model(&f) == before, "still moving at {share}");
+    }
+    f.h.advance(200);
+    assert!(diff_model(&f) != before && fits(&f));
+}
+
+#[test]
+fn the_sidebars_slide_makes_the_rows_of_a_diff_again_once() {
+    let added: Vec<String> = (0..40).map(long).collect();
+    let (f, _git, _t) = in_diff(1.0, TabLayout::Vertical, &added);
+    f.step(400);
+    let mut seen = diff_model(&f);
+    let cols = f.h.comp.get_panel_convo_wrap_cols();
+    f.ctl.borrow_mut().toggle_sidebar();
+    let mut made = 0;
+    for _ in 0..80 {
+        f.clock.set(f.clock.get() + 16);
+        f.h.advance(16);
+        f.pump();
+        let now = diff_model(&f);
+        if now != seen {
+            made += 1;
+            seen = now;
+        }
+    }
+    assert_ne!(
+        f.h.comp.get_panel_convo_wrap_cols(),
+        cols,
+        "the slide changed the width"
+    );
+    assert!(fits(&f));
+    assert_eq!(made, 1, "made {made} times for one slide");
+}
+
+#[test]
+fn a_new_wrap_keeps_the_readers_line_at_the_top() {
+    for scale in [1.0f32, 2.25] {
+        let added: Vec<String> = (0..200).map(long).collect();
+        let (f, _git, _t) = in_diff(scale, TabLayout::Horizontal, &added);
+        let at = diff_model(&f)
+            .iter()
+            .position(|r| r.line == 90)
+            .expect("line 90");
+        // Its second row is at the top: the line counts, not the row.
+        f.h.comp
+            .invoke_panel_convo_diff_scroll_to_row(at as i32 + 1);
+        f.h.advance(0);
+        assert_eq!(top(&f), 90, "scale {scale}");
+        let rows = diff_model(&f).row_count();
+        f.h.comp.invoke_panel_splitter_released(0.6);
+        f.pump();
+        f.step(200);
+        assert!(diff_model(&f).row_count() < rows, "scale {scale}: wider");
+        assert_eq!(top(&f), 90, "scale {scale}: another width");
+        for what in ["off", "on"] {
+            f.h.comp.invoke_panel_wrap_toggled();
+            f.pump();
+            assert_eq!(top(&f), 90, "scale {scale}: wrap {what}");
+        }
+    }
 }

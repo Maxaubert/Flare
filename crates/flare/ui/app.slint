@@ -503,6 +503,15 @@ export component AppWindow inherits Window {
     in property <[ConvoDiffRow]> panel-convo-rows;
     in property <int> panel-convo-max-cols;
     in property <int> panel-convo-num-chars;
+    // Wrapping a diff: the columns its rows were wrapped to (0: one row a line), the columns that fit now (the controller
+    // wraps once when they hold still), and a scroll that keeps the reader's line at the top.
+    in property <int> panel-convo-wrapped-cols;
+    out property <int> panel-convo-wrap-cols: panel-slot.convo-wrap-cols;
+    callback panel-convo-wrap-cols-changed();
+    changed panel-convo-wrap-cols => { root.panel-convo-wrap-cols-changed(); }
+    out property <length> panel-convo-diff-content-w: panel-slot.convo-diff-content-w;
+    out property <length> panel-convo-diff-scroll-x: panel-slot.convo-diff-scroll-x;
+    public function panel-convo-diff-scroll-to-row(row: int) { panel-slot.convo-diff-scroll-to-row(row); }
     in property <string> panel-convo-selected;
     in property <string> panel-convo-selected-label;
     // Its source switch (`appctl/review_glue.rs`): offered at all, the one on show, and a pick.
@@ -633,6 +642,7 @@ export component AppWindow inherits Window {
     public function panel-text-reveal(row: int, col: int) { panel-slot.text-reveal(row, col); }
     in property <bool> panel-wrap-on: true;
     in property <int> panel-number-count;
+    out property <bool> panel-wrap-button-visible: panel-slot.wrap-button-visible;
     out property <length> panel-wrap-button-x: panel-slot.wrap-button-x;
     out property <length> panel-wrap-button-y: panel-slot.wrap-button-y;
     out property <length> panel-wrap-button-w: panel-slot.wrap-button-w;
@@ -1972,6 +1982,7 @@ export component AppWindow inherits Window {
                         convo-rows: root.panel-convo-rows;
                         convo-max-cols: root.panel-convo-max-cols;
                         convo-num-chars: root.panel-convo-num-chars;
+                        convo-wrapped-cols: root.panel-convo-wrapped-cols;
                         convo-selected: root.panel-convo-selected;
                         convo-selected-label: root.panel-convo-selected-label;
                         convo-sources: root.panel-convo-sources;

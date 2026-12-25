@@ -112,15 +112,15 @@ pub fn rects(ctx: &ProbeCtx, name: &str) -> Result<Value, String> {
                 k,
             ))
         }
-        // The header's wrap button (a text file).
-        "panel-wrap" if a.get_panel_kind() == 2 => Ok(rect_json(
+        // The header's wrap button (a text file or a diff).
+        "panel-wrap" if a.get_panel_wrap_button_visible() => Ok(rect_json(
             a.get_panel_wrap_button_x(),
             a.get_panel_wrap_button_y(),
             a.get_panel_wrap_button_w(),
             a.get_panel_wrap_button_w(),
             k,
         )),
-        "panel-wrap" => Err("ui.rect panel-wrap: the panel shows no text".into()),
+        "panel-wrap" => Err("ui.rect panel-wrap: the panel shows no wrap button".into()),
         _ => Err(format!("ui.rect: no such rectangle: {name}")),
     }
 }

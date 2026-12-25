@@ -6,10 +6,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flare_convo::view::{DiffRow, RowKind, row};
 use slint::platform::Key;
 use slint::{Global, ModelRc, VecModel};
 
 use crate::appctl::AppCtl;
+use crate::convo_ctl::diff_rows;
 use crate::ui_harness::{Frame, Harness};
 use crate::{AppWindow, ConvoDiffRow, ConvoFileRow, ConvoInk, Theme};
 
@@ -68,6 +70,7 @@ fn diff(n: usize) -> ModelRc<ConvoDiffRow> {
                 },
                 text: format!("let line_{i} = {i};").into(),
                 line: i as i32,
+                cont: false,
             })
             .collect(),
     )
@@ -289,6 +292,146 @@ fn backspace_goes_back_from_a_diff_and_the_arrows_do_not_scroll_an_empty_one() {
     open_changes(&h, 2, "", 0);
     h.key_text(&key(Key::Backspace));
     assert_eq!(picks.borrow().len(), 1);
+}
+
+// ---- long lines ----
+
+/// Shows `lines` as the controller does: cut to the columns that fit, or not.
+fn show_lines(h: &Harness<AppWindow>, lines: &[DiffRow], wrap: bool) {
+    open_changes(h, 1, "a.rs", 0);
+    let cols = if wrap {
+        h.comp.get_panel_convo_wrap_cols()
+    } else {
+        0
+    };
+    let (rows, widest) = diff_rows(lines, usize::try_from(cols).unwrap());
+    h.comp.set_panel_convo_rows(model(rows));
+    h.comp.set_panel_convo_max_cols(widest as i32);
+    h.comp.set_panel_convo_wrapped_cols(cols);
+    h.advance(0);
+}
+
+#[test]
+fn a_wrapped_diff_fits_the_view_builds_only_what_is_seen_and_has_no_side_scroll() {
+    for s in SCALES2 {
+        let h = window(s);
+        h.activate();
+        let lines: Vec<DiffRow> = (1..=5_000)
+            .map(|n| row(RowKind::Added, 0, n, "x".repeat(400)))
+            .collect();
+        show_lines(&h, &lines, true);
+        let body = h.comp.get_panel_body_w();
+        assert!(
+            (h.comp.get_panel_convo_diff_content_w() - body).abs() < 0.5,
+            "scale {s}: {} in {body}",
+            h.comp.get_panel_convo_diff_content_w()
+        );
+        assert!(h.comp.get_panel_convo_diff_built() < 60, "scale {s}");
+        h.comp.invoke_focus_panel();
+        h.advance(0);
+        h.key_text(&key(Key::RightArrow));
+        h.advance(0);
+        assert!(
+            h.comp.get_panel_convo_diff_scroll_x().abs() < 0.5,
+            "scale {s}: nothing is to the right"
+        );
+        // Not wrapped: one row a line, and the rest of it is to the right.
+        show_lines(&h, &lines, false);
+        assert!(
+            h.comp.get_panel_convo_diff_content_w() > body * 2.0,
+            "scale {s}"
+        );
+        h.key_text(&key(Key::RightArrow));
+        h.advance(0);
+        assert!(h.comp.get_panel_convo_diff_scroll_x() < -1.0, "scale {s}");
+        // Wrapped again: back at the left edge.
+        show_lines(&h, &lines, true);
+        h.advance(0);
+        assert!(
+            h.comp.get_panel_convo_diff_scroll_x().abs() < 0.5,
+            "scale {s}: back at the left edge"
+        );
+    }
+}
+
+#[test]
+fn a_row_that_goes_on_has_the_tint_and_no_number_and_no_sign() {
+    for s in SCALES2 {
+        let h = window(s);
+        show_lines(&h, &[row(RowKind::Added, 0, 4, "x".repeat(200))], true);
+        let f = h.render();
+        let (bx, by) = (h.comp.get_panel_body_x(), h.comp.get_panel_body_y() + 30.0);
+        let (row_h, num_w) = (
+            h.comp.get_panel_convo_diff_row_h(),
+            h.comp.get_panel_convo_diff_num_w(),
+        );
+        let ground = {
+            let c = Theme::get(&h.comp).get_ground();
+            [c.red(), c.green(), c.blue(), 255]
+        };
+        let tint = over(ground, ConvoInk::get(&h.comp).get_added(), 0.16);
+        // What is drawn over the tint between two points of a row.
+        let ink = |n: f32, x0: f32, x1: f32| {
+            f.count_where(
+                h.phys(bx + x0),
+                h.phys(by + n * row_h + 1.0),
+                h.phys(bx + x1),
+                h.phys(by + (n + 1.0) * row_h - 1.0),
+                |p| !near(p, tint, 12),
+            )
+        };
+        let (numbers, sign) = ((3.0, 2.0 * num_w), (2.0 * num_w + 2.0, 2.0 * num_w + 18.0));
+        assert!(ink(0.0, numbers.0, numbers.1) > 0, "scale {s}: its number");
+        assert!(ink(0.0, sign.0, sign.1) > 0, "scale {s}: its sign");
+        assert_eq!(ink(1.0, numbers.0, numbers.1), 0, "scale {s}: a number");
+        assert_eq!(ink(1.0, sign.0, sign.1), 0, "scale {s}: a sign");
+        let text = 2.0 * num_w + 24.0;
+        assert!(ink(1.0, text, text + 60.0) > 0, "scale {s}: the text");
+    }
+}
+
+#[test]
+fn the_wrap_button_is_there_for_a_diff_and_never_over_the_switch() {
+    for s in SCALES2 {
+        for want in [240.0f32, 600.0] {
+            let h = open_sources(s, want);
+            let at = format!("scale {s}, {want} css px");
+            assert!(!h.comp.get_panel_wrap_button_visible(), "{at}: the list");
+            h.comp.set_panel_convo_selected("a.rs".into());
+            h.advance(0);
+            let left = h.comp.get_page_left() + h.comp.get_panel_slot_x();
+            let (x, w) = (
+                h.comp.get_panel_convo_source_x(),
+                h.comp.get_panel_convo_source_w(),
+            );
+            assert!(x >= left, "{at}: the switch starts at {x}, not {left}");
+            if want > 500.0 {
+                assert!(h.comp.get_panel_wrap_button_visible(), "{at}: a diff");
+            }
+            if !h.comp.get_panel_wrap_button_visible() {
+                continue;
+            }
+            let bx = h.comp.get_panel_wrap_button_x();
+            assert!(bx >= x + w, "{at}: over the switch");
+            let pressed = Rc::new(RefCell::new(0));
+            {
+                let pressed = pressed.clone();
+                h.comp
+                    .on_panel_wrap_toggled(move || *pressed.borrow_mut() += 1);
+            }
+            h.click(
+                bx + h.comp.get_panel_wrap_button_w() / 2.0,
+                h.comp.get_panel_wrap_button_y() + 12.0,
+            );
+            assert_eq!(*pressed.borrow(), 1, "{at}");
+        }
+        // A remote tab has no switch, so the button always has its room.
+        let h = open_sources(s, 240.0);
+        h.comp.set_panel_convo_sources(false);
+        h.comp.set_panel_convo_selected("a.rs".into());
+        h.advance(0);
+        assert!(h.comp.get_panel_wrap_button_visible(), "scale {s}");
+    }
 }
 
 // ---- the source switch and git's rows ----

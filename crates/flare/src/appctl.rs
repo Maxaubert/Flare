@@ -1935,6 +1935,8 @@ impl AppCtl {
             .convo_open(path.as_str()));
         bind!(app, rc, on_panel_convo_source_picked, |c, i: i32| c
             .review_source_picked(i));
+        bind!(app, rc, on_panel_convo_wrap_cols_changed, |c| c
+            .diff_wrap_moved());
         bind!(app, rc, on_panel_wrap_toggled, |c| c.panel_wrap_toggled());
         bind!(app, rc, on_panel_md_view_picked, |c, i: i32| c
             .panel_md_view_picked(i));
@@ -4788,7 +4790,10 @@ impl AppCtl {
             .as_deref()
             .and_then(|t| self.panels.open_convo_kind(t).map(|k| (t, k)));
         self.review_shown(app, kind.as_ref().map(|(t, _)| *t));
+        self.convo
+            .set_wrap(flare_settings::term_prefs::wrap_previews(&self.prefs));
         self.convo.push(app, kind.as_ref().map(|(t, k)| (*t, k)));
+        self.diff_wrap_follow(app);
         self.sync_chip();
         self.sync_mods();
         self.prune_downloads();

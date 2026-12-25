@@ -827,6 +827,12 @@ export component PanelSlot inherits Rectangle {
     in property <[ConvoDiffRow]> convo-rows;
     in property <int> convo-max-cols;
     in property <int> convo-num-chars;
+    // The diff's rows are wrapped to these columns (0: not wrapped), and the columns that fit now.
+    in property <int> convo-wrapped-cols;
+    out property <int> convo-wrap-cols: changes.diff-wrap-cols;
+    out property <length> convo-diff-content-w: changes.diff-content-w;
+    out property <length> convo-diff-scroll-x: changes.diff-scroll-x;
+    public function convo-diff-scroll-to-row(row: int) { changes.diff-scroll-to-row(row); }
     in property <string> convo-selected;
     in property <string> convo-selected-label;
     // Where the changes come from (this session 0, not committed 1, this branch 2), and a pick. No switch on a remote tab.
@@ -1049,7 +1055,7 @@ export component PanelSlot inherits Rectangle {
     // The slot holds the keys (the controller moves them here on a click or the focus chord).
     out property <bool> has-focus: root.open && (keys.has-focus || (root.kind == 5 && device-keys.has-focus));
 
-    // The header's wrap button (a text file): the setting, and a press to flip it. `wrapped` says the rows are wrapped now.
+    // The header's wrap button (a text file, a diff): the setting, and a press to flip it. `wrapped` says the rows are wrapped now.
     in property <bool> wrap-on;
     in property <bool> wrapped;
     in property <int> wrapped-cols;
@@ -1085,8 +1091,11 @@ export component PanelSlot inherits Rectangle {
     out property <length> md-x: md-switch.absolute-position.x;
     out property <length> md-y: md-switch.absolute-position.y;
     out property <length> md-w: md-switch.width;
-    // The room the wrap button takes in the header (a text file only), and with "Draw arrow" and the view control beside it.
-    property <length> head-wrap: root.kind == 2 ? Px.snap(28px) : 0px;
+    // The room the wrap button takes in the header (a text file or a diff), and with "Draw arrow" and the view control
+    // beside it. In a panel too narrow for it beside the source switch it is not there (the setting is).
+    property <bool> wrap-shown: root.kind == 2 || (root.kind == 4 && root.convo-selected != "" && (!root.sources-shown || root.width - close-btn.width - Px.snap(8px) - Px.snap(4px) - Px.snap(28px) - Px.snap(2px) - source-switch.width >= Px.snap(4px)));
+    out property <bool> wrap-button-visible: root.open && root.wrap-shown;
+    property <length> head-wrap: root.wrap-shown ? Px.snap(28px) : 0px;
     property <length> head-md: root.md-file ? md-switch.width + Px.snap(6px) : 0px;
     property <length> head-draw: root.draw-shown ? Px.snap(24px + 4px) : 0px;
     // The device's buttons (Home, Lock, Rotate left, Rotate right, More, each 24 px with 2 px between, and the
@@ -1218,11 +1227,11 @@ export component PanelSlot inherits Rectangle {
                 font-size: 11.5px;
                 color: Theme.dim;
             }
-            // The wrap button sits left of the close button, on a text file only.
+            // The wrap button sits left of the close button, on a text file and a diff.
             wrap-btn := WebButton {
                 x: parent.width - close-btn.width - Px.snap(8px) - Px.snap(4px) - self.width;
                 y: (parent.height - self.height) / 2;
-                visible: root.kind == 2;
+                visible: root.wrap-shown;
                 path: Glyphs.wrap;
                 label: root.wrap-on ? "Wrap long lines: on" : "Wrap long lines: off";
                 on: root.wrap-on;
@@ -1921,6 +1930,7 @@ export component PanelSlot inherits Rectangle {
                 rows: root.convo-rows;
                 max-cols: root.convo-max-cols;
                 num-chars: root.convo-num-chars;
+                wrapped-cols: root.convo-wrapped-cols;
                 selected: root.convo-selected;
                 selected-label: root.convo-selected-label;
                 select(p) => { root.convo-select(p); }

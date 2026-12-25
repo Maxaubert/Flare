@@ -5,15 +5,20 @@
 //! picked), when its source is pressed again, and when a turn ends in the tab in front. No timer and no watch; a closed
 //! panel and a tab behind read nothing. Each read is a thread of its own, one at a time per tab: what is asked meanwhile
 //! becomes one more read. Only local tabs: a remote tab's files are not here. Only a person picks a source (rule 188).
+//!
+//! Here too: when a diff whose panel changed its width is wrapped again (once, after the last step).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{AppCtl, UiMsg, link_folder};
+use super::{AppCtl, UiMsg, WRAP_SETTLE_MS, link_folder};
 use crate::AppWindow;
 use crate::convo_ctl::{ConvoMsg, ConvoMsgBox, GitAnswer, GitAsk, Source};
 use crate::git_review::{read_file, read_list};
 use crate::git_watch::Runner;
+
+/// The timer that waits for the panel's width to hold still (`timer_registry`).
+const WRAP_TIMER: &str = "panel.diff-wrap";
 
 /// What a read is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,5 +197,42 @@ impl AppCtl {
         if news && self.front_id().as_deref() == Some(tab) {
             self.refresh();
         }
+    }
+
+    // ---- wrapping a diff to the panel's width ----
+
+    /// The diff view holds another number of columns now (a step of the splitter or of a window edge): the rows are made
+    /// again once, a moment after the last step.
+    pub(super) fn diff_wrap_moved(&mut self) {
+        let Some(app) = self.app() else { return };
+        if self.convo.wrap_due(&app) {
+            self.diff_wrap_later(&app);
+        }
+    }
+
+    /// The same for a width that settled without a step the window told of: the splitter let go after a rest, the end of
+    /// the sidebar's slide. A refresh while the width still moves starts nothing new.
+    pub(super) fn diff_wrap_follow(&self, app: &AppWindow) {
+        if self.convo.wrap_due(app) && !crate::timer_registry::running(WRAP_TIMER) {
+            self.diff_wrap_later(app);
+        }
+    }
+
+    fn diff_wrap_later(&self, app: &AppWindow) {
+        // A held splitter and the sidebar's slide end in a refresh, which comes back here.
+        if app.get_panel_splitting() || app.get_sidebar_sliding() {
+            return;
+        }
+        let weak = self.me.clone();
+        crate::timer_registry::set(WRAP_TIMER, WRAP_SETTLE_MS, false, move || {
+            if let Some(rc) = weak.upgrade()
+                && let Ok(mut c) = rc.try_borrow_mut()
+                && let Some(app) = c.app()
+                && !app.get_panel_splitting()
+                && !app.get_sidebar_sliding()
+            {
+                c.convo.wrap_again(&app);
+            }
+        });
     }
 }

@@ -27,6 +27,7 @@ export struct ConvoDiffRow {
     new-no: string,
     text: string,
     line: int,         // its row in the diff
+    cont: bool,        // the row goes on with the line above (wrapped): no number, no sign
 }
 
 // The added and removed inks. Rust sets them from the theme's terminal palette (green and red), so a theme
@@ -175,6 +176,9 @@ component DiffView inherits Rectangle {
     in property <[ConvoDiffRow]> rows;
     in property <int> max-cols;
     in property <int> num-chars;          // the digits of the largest line number
+    // The columns the rows were wrapped to, 0 for one row a line. While the panel's width moves the rows keep these
+    // columns, so the view stays as wide as they need instead of cutting them.
+    in property <int> wrapped-cols;
     callback pressed();
 
     out property <length> row-h: Px.snap(18px);
@@ -183,6 +187,11 @@ component DiffView inherits Rectangle {
     out property <length> char-w: probe.preferred-width;
     out property <length> num-w: Px.snap(max(4, root.num-chars) * root.char-w + 8px);
     out property <length> text-x: Px.snap(2 * root.num-w + 22px);
+    // The columns that fit beside the numbers, for the controller to wrap to. The thumb's strip and a little air are kept
+    // clear so a full row never runs under the scrollbar.
+    out property <int> wrap-cols: root.char-w <= 0px ? 0 : max(8, floor((root.width - root.text-x - Px.snap(16px)) / root.char-w));
+    out property <length> content-w: flick.content-width;
+    out property <length> scroll-x: flick.content-x;
     // The rows instantiated: the ones in view and two spare, never the whole diff.
     out property <int> built: min(root.rows.length, ceil(root.height / root.row-h) + 2);
     property <int> first: max(0, floor(-flick.content-y / root.row-h + 0.01));
@@ -195,9 +204,17 @@ component DiffView inherits Rectangle {
     public function scroll-to(top: bool) {
         flick.content-y = top ? 0px : min(0px, root.height - flick.content-height);
     }
+    // Puts `row` at the top (kept inside the content), for a new wrap that keeps the reader's line.
+    public function scroll-to-row(row: int) {
+        flick.content-y = min(0px, max(root.height - flick.content-height, -row * root.row-h));
+    }
     public function reset-scroll() {
         flick.content-x = 0px;
         flick.content-y = 0px;
+    }
+    // The rows were made again at another width: the view stays inside them, and wrapped rows start at the left edge.
+    changed wrapped-cols => {
+        flick.content-x = min(0px, max(root.width - flick.content-width, flick.content-x));
     }
 
     clip: true;
@@ -210,7 +227,7 @@ component DiffView inherits Rectangle {
     flick := Flickable {
         width: root.width;
         height: root.height;
-        content-width: max(root.width, root.text-x + (root.max-cols + 2) * root.char-w);
+        content-width: max(root.width, root.wrapped-cols > 0 ? root.text-x + root.wrapped-cols * root.char-w + Px.snap(16px) : root.text-x + (root.max-cols + 2) * root.char-w);
         content-height: max(root.content-h, root.height);
         for k in root.built: Rectangle {
             property <int> n: root.first + k;
@@ -253,7 +270,7 @@ component DiffView inherits Rectangle {
                 font-size: 11px;
                 color: Theme.dim2;
             }
-            if self.r.kind == 2 || self.r.kind == 3: Text {
+            if (self.r.kind == 2 || self.r.kind == 3) && !self.r.cont: Text {
                 x: 2 * root.num-w + Px.snap(4px);
                 height: parent.height;
                 vertical-alignment: center;
@@ -299,6 +316,7 @@ export component ChangesView inherits Rectangle {
     in property <[ConvoDiffRow]> rows;
     in property <int> max-cols;
     in property <int> num-chars;
+    in property <int> wrapped-cols;       // the columns the diff's rows were wrapped to, 0 for none
     in property <string> selected;        // the path of the file shown, "" for the list
     in property <string> selected-label;  // that path as it is drawn and spoken
     callback select(string);              // a file picked ("" goes back to the list)
@@ -313,10 +331,14 @@ export component ChangesView inherits Rectangle {
     out property <int> diff-first: diff.first-row;
     out property <length> diff-num-w: diff.num-w;
     out property <length> diff-text-x: diff.text-x;
+    out property <int> diff-wrap-cols: diff.wrap-cols;
+    out property <length> diff-content-w: diff.content-w;
+    out property <length> diff-scroll-x: diff.scroll-x;
     out property <length> list-row-h: list.row-h;
     out property <length> diff-row-h: diff.row-h;
 
     public function back() { root.select(""); }
+    public function diff-scroll-to-row(row: int) { diff.scroll-to-row(row); }
     // Another tab's list, or another file's diff, opens at its top and left, never at the offset the last one had.
     public function reset-scroll() {
         list.reset-scroll();
@@ -424,6 +446,7 @@ export component ChangesView inherits Rectangle {
         rows: root.rows;
         max-cols: root.max-cols;
         num-chars: root.num-chars;
+        wrapped-cols: root.wrapped-cols;
         pressed => { root.pressed(); }
     }
 }
