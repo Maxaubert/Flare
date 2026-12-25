@@ -7448,6 +7448,7 @@ mod tests {
     mod page_keys_tests;
     mod popup_keys_tests;
     mod quickview_tests;
+    mod source_tests;
     mod splitter_tests;
     mod tab_git_tests;
     mod text_sel_tests;

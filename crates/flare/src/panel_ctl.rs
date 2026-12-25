@@ -276,6 +276,9 @@ pub struct PanelCtl {
     /// The line a file link or `show_file` named, by tab, with the file it is in: once that file's text is read, the
     /// view goes to the line and marks it (once).
     goto: HashMap<String, (String, usize)>,
+    /// The script or code file outside the click list a tab's panel shows as text (`show_source`), by tab. It counts
+    /// only while the panel points at that file.
+    source: HashMap<String, String>,
     /// A refused "Show in side panel" on a tab whose panel is open: its words sit in the header's second line until the
     /// tab shows something else (the panel itself is left as it was).
     refused: HashMap<String, String>,
@@ -421,6 +424,7 @@ impl PanelCtl {
             mods: HashMap::new(),
             apps_root: None,
             titles: HashMap::new(),
+            source: HashMap::new(),
             refused: HashMap::new(),
             memory: HashMap::new(),
             goto: HashMap::new(),
@@ -598,6 +602,36 @@ impl PanelCtl {
         if kind.is_built() && !target_ok(&kind, target) {
             return false;
         }
+        self.put(tab, kind, target)
+    }
+
+    /// Shows a file the person picked itself (a row of a list of files, a file dialog): what `show` takes, and also a
+    /// script or code file (`preview::classify_source`), as text only. Nothing else may call this: a click on text and
+    /// an agent's call go through `show`, which refuses such a file. It is never written to `panels.json`, so the
+    /// restore's check stays the click list's. False for a file the panel cannot show.
+    pub fn show_source(&mut self, tab: &str, target: &str) -> bool {
+        let Some(kind) = preview::classify_source(target) else {
+            return false;
+        };
+        if preview::loadable(target, &kind) {
+            return self.show(tab, kind, target);
+        }
+        if kind != PanelKind::Text || !source_ok(target) || !self.put(tab, kind, target) {
+            return false;
+        }
+        self.source.insert(tab.to_string(), target.to_string());
+        true
+    }
+
+    /// The tab's panel shows a file outside the click list now (`show_source`).
+    fn is_source(&self, tab: &str) -> bool {
+        self.source
+            .get(tab)
+            .is_some_and(|t| self.panels.get(tab).is_some_and(|p| p.target == *t))
+    }
+
+    /// The panel of `tab` opens on a target its caller has checked.
+    fn put(&mut self, tab: &str, kind: PanelKind, target: &str) -> bool {
         // Whatever the tab shows now replaces a mini-app it had, and a line an earlier show was to go to.
         self.drop_app(tab);
         self.goto.remove(tab);
@@ -615,6 +649,7 @@ impl PanelCtl {
         // A click or a restore shows the file under its own name: a title an agent gave an earlier
         // call, and text it handed over, end with what they were for.
         self.titles.remove(tab);
+        self.source.remove(tab);
         self.inline.remove(tab);
         self.refused.remove(tab);
         self.panels.show(tab, kind, target)
@@ -882,6 +917,7 @@ impl PanelCtl {
 
     pub fn forget(&mut self, tab: &str) {
         self.goto.remove(tab);
+        self.source.remove(tab);
         self.refused.remove(tab);
         self.memory.remove(tab);
         self.drop_app(tab);
@@ -924,6 +960,7 @@ impl PanelCtl {
         if !self.panels.show(tab, PanelKind::Text, &target) {
             return false;
         }
+        self.source.remove(tab);
         self.inline.insert(
             tab.to_string(),
             InlineText {
@@ -999,6 +1036,8 @@ impl PanelCtl {
                         !p.target.starts_with(INLINE)
                             && !self.apps.contains_key(id)
                             && !self.mods.contains_key(id)
+                            // Nor does a script come back: what the file holds is on the click list, always.
+                            && !self.is_source(id)
                             // A device panel whose device was never chosen has nothing to bring back.
                             && !(p.kind == PanelKind::Device && p.target == crate::device_ctl::CHOOSE)
                     })
@@ -2013,7 +2052,7 @@ impl PanelCtl {
             .unwrap_or_else(|| file_name(&target).to_string());
         let job = move || {
             let stale = || current.load(Ordering::SeqCst) != generation;
-            let result = vetted(&target, &PanelKind::Text)
+            let result = vetted(&target, &PanelKind::Text, false)
                 .and_then(|real| preview::read_source(Path::new(&real), TEXT_CAP))
                 .and_then(|(src, cut)| {
                     mdview::page_for(view, &src, &title, look, cut, &stale)
@@ -2073,6 +2112,7 @@ impl PanelCtl {
             .filter(|i| i.target == target)
             .map(|i| Arc::clone(&i.text));
         let is_inline = target.starts_with(INLINE);
+        let source = self.is_source(&tab);
         let job = move || {
             let stale = || current.load(Ordering::SeqCst) != generation;
             if is_inline {
@@ -2092,7 +2132,7 @@ impl PanelCtl {
                 return;
             }
             // Every load, a click's or one restored from panels.json, is vetted the same way.
-            let result = vetted(&target, &kind).and_then(|real| match kind {
+            let result = vetted(&target, &kind, source).and_then(|real| match kind {
                 PanelKind::Image => {
                     // A poisoned lock only means an earlier decode panicked; the guard still guards.
                     let _one = DECODE
@@ -2217,10 +2257,20 @@ enum Loaded {
     Text(TextRows),
 }
 
+/// A file the panel may show as text because the person picked it: on a local drive, a name the system reads as it is
+/// shown, and a text, script or code file by that name.
+fn source_ok(path: &str) -> bool {
+    preview::on_local_drive(path)
+        && flare_term::path_open::plain_name(path)
+        && preview::classify_source(path) == Some(PanelKind::Text)
+}
+
 /// What a load re-checks before it reads, whether the target came from a click or from the file
 /// anyone can edit: the path as the file system names it (a mapped drive becomes a network name, a
-/// link its target) must be on the click allowlist and of the same kind. Gives the path to read.
-fn vetted(target: &str, kind: &PanelKind) -> Result<String, Reason> {
+/// link its target) must be on the click allowlist and of the same kind. `source` (a file the person
+/// picked itself, `show_source`) also lets a script or code file through, to be read as text: both of
+/// its names must then be of that kind. Gives the path to read.
+fn vetted(target: &str, kind: &PanelKind, source: bool) -> Result<String, Reason> {
     let no = || Reason::Other("not allowed".to_string());
     // sync-ok: runs on a worker thread only
     if !Path::new(target).exists() {
@@ -2230,6 +2280,11 @@ fn vetted(target: &str, kind: &PanelKind) -> Result<String, Reason> {
         .parent()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
+    if source {
+        let (_, real) =
+            flare_term::path_open::resolve_file_by(&dir, target, "", &source_ok).ok_or_else(no)?;
+        return Ok(real);
+    }
     let (abs, real) =
         flare_term::path_open::resolve_openable_file(&dir, target, "").ok_or_else(no)?;
     (preview::classify_resolved(&abs, &real).as_ref() == Some(kind)
