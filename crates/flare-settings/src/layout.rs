@@ -324,6 +324,8 @@ fn child_of(
             ),
             _ => (BlockKind::Row, r.id, m.row_h),
         },
+        // A word of the person's own list: a usual row, named by no table.
+        BlockModel::Word(_) => (BlockKind::Row, "", m.row_h),
         BlockModel::AboutCard { .. } => (BlockKind::About, "", m.about_h),
         BlockModel::SlintBadge => (BlockKind::Slint, "", slint_badge_h),
         BlockModel::Note(_) => (BlockKind::Note, "", m.note_h),

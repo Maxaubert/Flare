@@ -4,7 +4,7 @@
 // below its 1 hairline border, so the view adds `Px.hair()` the way the frame's Results list does.
 // For the non-row blocks: `about` reads `label` (name), `sub` (line one) and `note` (line two).
 import { Theme, Px, SettingsInk, SettingsShape, SettingsFixed, GitInk } from "../theme.slint";
-import { RailItem, SetHit, SetOption, SetRow, SetSection, SetKind, BlockKind, RowLook, SheetTile, MachineAddLook, SharingAskLook, PairCodeLook, KeySheetRow, PreviewLine } from "types.slint";
+import { RailItem, SetHit, SetOption, SetRow, SetSection, SetKind, BlockKind, RowLook, SheetTile, MachineAddLook, WordEditLook, SharingAskLook, PairCodeLook, KeySheetRow, PreviewLine } from "types.slint";
 import { TermPreview } from "preview.slint";
 import { PluginLook } from "../plugin_look.slint";
 import { MenuRow } from "../types.slint";
@@ -21,6 +21,7 @@ import { AboutCard, SlintBadge } from "about.slint";
 import { HelpPanel } from "help_panel.slint";
 import { DictKeyField, DictMicField, DictLimitedMark, DictModelRow, DictAsk } from "dictation.slint";
 import { SetMachineHead, SetMachineRow, MachineAddDialog, SharingAskDialog } from "machines.slint";
+import { WordDialog } from "words.slint";
 import { SetAccountHead, SetAccountRow } from "accounts.slint";
 import { AppIconStrip } from "app_icons.slint";
 import { SetNotice } from "notice.slint";
@@ -131,6 +132,16 @@ export global SettingsBridge {
     // Select menu's state (select-row "machines-add"), drawn inside the dialog; its fields answer by row-text.
     in-out property <bool> machine-add-open;
     in-out property <MachineAddLook> machine-add;
+    // The dialog of the Dictation page's Your words card (words.slint): open, and what it shows. Its fields answer by
+    // row-text("dictation-words:word" or "dictation-words:sounds", text), its buttons by
+    // row-button("dictation-words", "cancel" or "save").
+    in-out property <bool> word-edit-open;
+    in-out property <WordEditLook> word-edit;
+    // The row the keys go back to when that dialog closes or a word is removed: the row's first button, or the row
+    // itself when it is one press. The row takes them, then clears this.
+    in-out property <string> keys-back;
+    // The row button pressed last had the keys itself, so taking its row away takes the keys too.
+    in-out property <bool> button-keys;
     // The Computer sharing dialog (machine pairing PR 2, rules 1254 and 1255): open, and what it says. Its buttons
     // answer by row-button("machines-sharing", "cancel" or "primary").
     in-out property <bool> sharing-ask-open;
@@ -615,7 +626,21 @@ component RowControls inherits HorizontalLayout {
     }
     for b[bi] in root.data.buttons: VerticalLayout {
         alignment: center;
-        SetRowButton {
+        // A word just added is a new row, made already wanting the keys; any other row is told by the change.
+        property <bool> back: bi == 0 && !b.off && SettingsBridge.keys-back != "" && SettingsBridge.keys-back == root.data.id;
+        init => {
+            if self.back {
+                rb.focus-ring();
+                SettingsBridge.keys-back = "";
+            }
+        }
+        changed back => {
+            if self.back {
+                rb.focus-ring();
+                SettingsBridge.keys-back = "";
+            }
+        }
+        rb := SetRowButton {
             label: b.label;
             label-alt: b.label-alt;
             alt: b.alt;
@@ -623,7 +648,10 @@ component RowControls inherits HorizontalLayout {
             icon: b.icon;
             title: b.tip;
             warn: b.warn;
-            clicked => { SettingsBridge.row-button(root.data.id, b.id); }
+            clicked => {
+                SettingsBridge.button-keys = rb.has-keys;
+                SettingsBridge.row-button(root.data.id, b.id);
+            }
             tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
@@ -746,6 +774,13 @@ export component SettingsView inherits Rectangle {
                         key-tap: row.tap && row.kind == SetKind.none && row.buttons.length == 0 && row.lead-buttons.length == 0;
                         focus-fill: controls.key-on;
                         flash: row.flash;
+                        property <bool> back: self.key-tap && !row.off && SettingsBridge.keys-back != "" && SettingsBridge.keys-back == row.id;
+                        changed back => {
+                            if self.back {
+                                self.focus-ring();
+                                SettingsBridge.keys-back = "";
+                            }
+                        }
                         tapped => {
                             if row.kind == SetKind.switch && !row.off {
                                 SettingsBridge.row-switch(row.id, !row.on);
@@ -972,6 +1007,16 @@ export component SettingsPreview inherits Window {
         user-edited(t) => { SettingsBridge.row-text("machines-add:user", t); }
         cancel => { SettingsBridge.row-button("machines-add", "cancel"); }
         add => { SettingsBridge.row-button("machines-add", "add"); }
+    }
+    WordDialog {
+        width: parent.width;
+        height: parent.height;
+        open: SettingsBridge.word-edit-open;
+        look: SettingsBridge.word-edit;
+        word-edited(t) => { SettingsBridge.row-text("dictation-words:word", t); }
+        sounds-edited(t) => { SettingsBridge.row-text("dictation-words:sounds", t); }
+        cancel => { SettingsBridge.row-button("dictation-words", "cancel"); }
+        save => { SettingsBridge.row-button("dictation-words", "save"); }
     }
     SharingAskDialog {
         width: parent.width;

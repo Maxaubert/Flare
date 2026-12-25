@@ -31,6 +31,7 @@ import { ColourPopover } from "settings/colour.slint";
 import { TermPreview } from "settings/preview.slint";
 import { DictAsk } from "settings/dictation.slint";
 import { MachineAddDialog, SharingAskDialog, PairCodeDialog } from "settings/machines.slint";
+import { WordDialog } from "settings/words.slint";
 // Settings > Accounts' rows (rules 1533 to 1541), drawn by the Settings view.
 import { SetAccountRow } from "settings/accounts.slint";
 import { SetNotice } from "settings/notice.slint";
@@ -70,7 +71,7 @@ export { RemoteConvoLine } from "remote_convo.slint";
 
 // The Settings tab (M7 Task 1): every file is listed so the compiler checks it, and the
 // previews, the real components and the two globals are reachable from Rust.
-export { SetKind, BlockKind, SetOption, SetButton, SetRow, SetSection, RailItem, SetHit, HelpRowData, HelpChip, RowLook, MachineAddLook, SharingAskLook, PairCodeLook, PreviewRun, PreviewLine } from "settings/types.slint";
+export { SetKind, BlockKind, SetOption, SetButton, SetRow, SetSection, RailItem, SetHit, HelpRowData, HelpChip, RowLook, MachineAddLook, WordEditLook, SharingAskLook, PairCodeLook, PreviewRun, PreviewLine } from "settings/types.slint";
 export { ControlsPreview } from "settings/controls.slint";
 export { SliderPreview } from "settings/slider.slint";
 export { SelectPreview } from "settings/select.slint";
@@ -81,6 +82,7 @@ export { AboutPreview } from "settings/about.slint";
 export { HelpPanelPreview, HelpBridge } from "settings/help_panel.slint";
 export { SettingsPreview, SettingsBridge } from "settings/view.slint";
 export { MachinesPreview, MachineAddPreview, SharingAskPreview, PairCodePreview } from "settings/machines.slint";
+export { WordDialogPreview } from "settings/words.slint";
 export { AppIconsPreview } from "settings/app_icons.slint";
 export { SetReveal } from "settings/reveal.slint";
 export { UpdateBridge, UpdateChipPreview, UpdateWindowPreview } from "update.slint";
@@ -828,7 +830,7 @@ export component AppWindow inherits Window {
     // The collapsed sidebar, out on a hover (or sliding), reaches over the panel's slot (a wide sidebar beside a
     // wide panel): it is drawn over the page, so a web panel hides under it like under any overlay.
     property <bool> sidebar-over-slot: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding) && root.panel-slot-w > 0px && root.sidebar-width > page.width - root.panel-slot-w;
-    out property <bool> overlay-open: root.menu-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.ssearch-open || root.wtree-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
+    out property <bool> overlay-open: root.menu-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.ssearch-open || root.wtree-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.word-edit-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
     changed overlay-open => { root.overlay-changed(); }
 
     // ---- tabs ----
@@ -1353,10 +1355,17 @@ export component AppWindow inherits Window {
     in property <bool> dict-leaving: false;
     in property <string> dict-label;
     in property <string> dict-live-text;
-    // The in-tab toast above the chip ("" hides it), and its close button (used by "Wait, then send").
+    // The in-tab toast above the chip ("" hides it), and its close button (used by "Wait, then send" and by a failed
+    // recording). `dict-note-action` is the labelled button of a failed recording ("Try again"; "" for none).
     in property <string> dict-note;
     in property <bool> dict-note-closable: false;
+    in property <string> dict-note-action;
     callback dict-note-close();
+    callback dict-note-action-clicked();
+    // The middles of the toast's two buttons in the window, for the tests.
+    out property <length> dict-note-action-mx: dict-note-box.absolute-position.x + dict-note-box.action-x + dict-note-box.action-w / 2;
+    out property <length> dict-note-action-my: dict-note-box.absolute-position.y + dict-note-box.action-y + dict-note-box.action-h / 2;
+    out property <length> dict-note-close-mx: dict-note-box.absolute-position.x + dict-note-box.close-x + 8px;
     // The theme's failed agent colour (mark_colours), for the chip's error face.
     in property <color> dict-failed: Theme.failed;
     out property <length> scroll-strip-x: scroll-bar.strip-x;
@@ -1827,8 +1836,11 @@ export component AppWindow inherits Window {
                             x: Px.snap((parent.width - self.width) / 2);
                             y: Px.snap(parent.height - root.dict-lift - root.dict-reach - 8px - self.height);
                             text: root.dict-note;
+                            action: root.dict-note-action;
                             closable: root.dict-note-closable;
+                            close-label: root.dict-note-action != "" ? "Dismiss" : "Cancel and copy";
                             close => { root.dict-note-close(); }
+                            action-clicked => { root.dict-note-action-clicked(); }
                         }
                         // A remote tab's fitted conversation view, over the terminal (remote sessions PR 7).
                         rconvo := RemoteConvoView {
@@ -2478,6 +2490,19 @@ export component AppWindow inherits Window {
             code-edited(t) => { SettingsBridge.row-text("machines-add:code", t); }
             cancel => { SettingsBridge.row-button("machines-add", "cancel"); }
             add => { SettingsBridge.row-button("machines-add", "add"); }
+        }
+        // The Dictation page's Add a word or Edit word dialog (its Your words card): a Settings dialog like DictAsk.
+        word-edit := WordDialog {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: SettingsBridge.word-edit-open;
+            look: SettingsBridge.word-edit;
+            word-edited(t) => { SettingsBridge.row-text("dictation-words:word", t); }
+            sounds-edited(t) => { SettingsBridge.row-text("dictation-words:sounds", t); }
+            cancel => { SettingsBridge.row-button("dictation-words", "cancel"); }
+            save => { SettingsBridge.row-button("dictation-words", "save"); }
         }
         // The Computer sharing dialog (machine pairing PR 2, rules 1254 and 1255): Turn on Remote Login, Stop the SSH
         // server too?, or a failure's line. A Settings dialog like DictAsk.

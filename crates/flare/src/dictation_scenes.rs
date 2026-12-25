@@ -20,13 +20,14 @@ use crate::headless::{advance_scene_clock, offer_scene_window, straight_rgba};
 use crate::{DictationTabMarkScene, DictationWidget, WidgetItem};
 
 /// The scenes this file draws, in `SCENES` order.
-pub const COMPONENT_SCENES: [&str; 6] = [
+pub const COMPONENT_SCENES: [&str; 7] = [
     "dictation-mark-sidebar",
     "dictation-widget-listening",
     "dictation-widget-starting",
     "dictation-widget-pick",
     "dictation-widget-sent",
     "dictation-widget-warning",
+    "dictation-widget-failed",
 ];
 
 /// The sidebar column of the mark scene, in css px (the scene component's own size).
@@ -55,6 +56,8 @@ fn row(id: &str, n: u8, label: &str, agent: &str, group: &str) -> OverlayRow {
 
 /// The warning scene's window: wide and tall enough for its toast over the chip.
 const WARNING_CSS: (u32, u32) = (320, 112);
+/// The failed scene's: its toast has two buttons as well.
+const FAILED_CSS: (u32, u32) = (420, 112);
 
 /// The widget's state in a widget scene.
 fn widget_state(name: &str) -> Option<OverlayState> {
@@ -91,16 +94,20 @@ fn widget_state(name: &str) -> Option<OverlayState> {
             message: "No agent tab to send to, copied".into(),
             tone: Tone::Warn,
         },
+        "dictation-widget-failed" => OverlayState::Failed {
+            message: "The speech engine stopped. Try again.".into(),
+        },
         _ => return None,
     })
 }
 
-/// The scene's window size in css px: the widget's window for its face (`widget_size`; the warning's toast is
-/// measured by the card, so its scene has a fixed size that holds it).
+/// The scene's window size in css px: the widget's window for its face (`widget_size`; the toasts of the
+/// warning and of a failed recording are measured by the card, so their scenes have a fixed size that holds them).
 pub fn css_size(name: &str) -> Option<(u32, u32)> {
     match name {
         "dictation-mark-sidebar" => Some(SIDEBAR_CSS),
         "dictation-widget-warning" => Some(WARNING_CSS),
+        "dictation-widget-failed" => Some(FAILED_CSS),
         _ => widget_state(name).map(|s| {
             let picker = match &s {
                 OverlayState::Pick { rows, .. } => Some(picker_h(&items_of(rows))),
@@ -262,9 +269,9 @@ mod tests {
     }
 
     #[test]
-    fn the_scene_list_holds_the_fourteen_dictation_scenes_once_each() {
+    fn the_scene_list_holds_the_fifteen_dictation_scenes_once_each() {
         let names = dictation_scenes();
-        assert_eq!(names.len(), 14, "{names:?}");
+        assert_eq!(names.len(), 15, "{names:?}");
         let mut sorted = names.clone();
         sorted.sort_unstable();
         sorted.dedup();
@@ -413,7 +420,7 @@ mod tests {
                 .map(|i| sections.row_data(i).unwrap().id.to_string())
                 .collect();
             let nvidia = flare_dictation::gpu::has_nvidia();
-            let mut want = vec!["dictation", "listening", "while", "models"];
+            let mut want = vec!["dictation", "listening", "words", "while", "models"];
             if nvidia {
                 want.push("gpu");
             }

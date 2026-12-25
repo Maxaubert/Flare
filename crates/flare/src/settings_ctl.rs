@@ -32,7 +32,7 @@ use flare_settings::layout::{
 };
 use flare_settings::look::LookStore;
 use flare_settings::page::appearance::say_gh_trouble;
-use flare_settings::page::dictation::{GpuRow, ModelRow, ModelState, Vendor};
+use flare_settings::page::dictation::{GpuRow, ModelRow, ModelState, Vendor, WordRow};
 use flare_settings::page::{
     BlockModel, Control, DiagInfo, DictationPage, PageEnv, PageModel, RowModel, SectionModel,
     build_page,
@@ -532,6 +532,19 @@ pub fn to_slint_row(r: &RowModel, y: f64, h: f64, ctx: &RowCtx<'_>) -> SetRow {
     out
 }
 
+/// One of the person's own words: a row like any other, with its two icon buttons.
+pub fn to_slint_word(w: &WordRow, y: f64, h: f64) -> SetRow {
+    SetRow {
+        icon: icon_path("font").unwrap_or("").into(),
+        label: w.word.as_str().into(),
+        sub: w.sub.as_str().into(),
+        sub_tip: w.sub.as_str().into(),
+        off: w.off,
+        buttons: row_buttons(&w.buttons, false),
+        ..block_row(&w.id, SlintBlock::Row, y, h)
+    }
+}
+
 /// A model row's or the pack's buttons as the view draws them. A download that failed offers Retry in place of
 /// Download or Enable (PT ModelRow); the failure itself is already the row's note.
 fn model_buttons(buttons: &[flare_settings::page::Button], failed: bool) -> ModelRc<SetButton> {
@@ -656,6 +669,7 @@ pub fn to_slint_section(s: &SectionModel, l: &SectionLayout, ctx: &RowCtx<'_>) -
                 },
                 BlockModel::SlintBadge => block_row("slint", SlintBlock::Slint, y, rl.h),
                 BlockModel::Model(m) => to_slint_model(m, y, rl.h),
+                BlockModel::Word(w) => to_slint_word(w, y, rl.h),
                 BlockModel::Gpu(g) => to_slint_gpu(g, y, rl.h),
                 BlockModel::Note(text) => SetRow {
                     note: text.as_str().into(),
@@ -836,6 +850,16 @@ pub fn machine_add_look(
         can_add: form.can_add(),
         code_for: form.code_for.as_str().into(),
         code: form.code.as_str().into(),
+    }
+}
+
+/// The look of the word dialog: Add a word, or Edit word when the form has a word's row.
+pub fn word_edit_look(form: &crate::dictation_ctl::WordForm) -> crate::WordEditLook {
+    crate::WordEditLook {
+        editing: form.id.is_some(),
+        word: form.word.as_str().into(),
+        sounds: form.sounds.as_str().into(),
+        error: form.error.unwrap_or_default().into(),
     }
 }
 
@@ -1286,6 +1310,7 @@ impl SettingsCtl {
             let b = app.global::<SettingsBridge>();
             b.set_picker_open(false);
             b.set_machine_add_open(false);
+            b.set_word_edit_open(false);
             b.set_sharing_ask_open(false);
         }
     }
@@ -1317,6 +1342,7 @@ impl SettingsCtl {
             let b = app.global::<SettingsBridge>();
             b.set_find_text("".into());
             b.set_scroll_y(0.0);
+            b.set_word_edit_open(false);
             b.set_select_open(false);
             b.set_picker_open(false);
         }
@@ -1843,6 +1869,10 @@ impl SettingsCtl {
             self.machines_button(flare_settings::page::machines::CANCEL_BUTTON);
             return true;
         }
+        if b.get_word_edit_open() {
+            self.row_button(flare_settings::page::dictation::WORDS_ROW, "cancel");
+            return true;
+        }
         if b.get_sharing_ask_open() {
             if let Some(m) = self.machines.as_mut() {
                 m.sharing_dismiss();
@@ -2134,6 +2164,7 @@ impl SettingsCtl {
         b.set_dict_ask_open(crate::dictation_ctl::page_snap().ask.is_some());
         b.set_dict_ask_text(flare_dictation::catalog::LIMITED_LANGUAGES_TEXT.into());
         self.push_machine_add(app);
+        self.push_word_form(app);
         self.push_sharing_ask(app);
         self.push_pair_code(app);
         b.set_notice_open(self.notice.is_some());
@@ -2173,6 +2204,34 @@ impl SettingsCtl {
             &machine_choice_opts(&info.nearby, &info.ssh_hosts, &mono),
         ));
         b.set_machine_add_open(info.add.open && self.visible && self.page == "machines");
+    }
+
+    /// The word dialog into the bridge: open while the Dictation page has its form, and what it shows. A keystroke in
+    /// its fields pushes only this, so the field keeps its caret. It draws only over that page while Settings is in front.
+    fn push_word_form(&self, app: &AppWindow) {
+        let b = app.global::<SettingsBridge>();
+        let form = crate::dictation_ctl::page_snap()
+            .word_form
+            .filter(|_| self.visible && self.page == "dictation");
+        if let Some(form) = &form {
+            b.set_word_edit(word_edit_look(form));
+            b.set_keys_back("".into());
+        }
+        b.set_word_edit_open(form.is_some());
+    }
+
+    /// After a button of the Your words card or its dialog: the keys go to the row dictation names, once the page is
+    /// drawn again. A Remove moves them only when the button had them, so a press by mouse moves no keys.
+    fn words_keys_back(&self, button: &str) {
+        let Some(row) = crate::dictation_ctl::page_take_keys() else {
+            return;
+        };
+        if let Some(app) = self.weak.upgrade() {
+            let b = app.global::<SettingsBridge>();
+            if button != flare_settings::page::dictation::WORD_REMOVE || b.get_button_keys() {
+                b.set_keys_back(row.into());
+            }
+        }
     }
 
     fn find_query_trimmed(&self) -> String {
@@ -2400,6 +2459,13 @@ impl SettingsCtl {
         if row == flare_settings::page::mods::URL_ROW {
             self.plugin_url = text.to_string();
         }
+        // The word dialog's fields: "dictation-words:word" and "dictation-words:sounds".
+        if crate::dictation_ctl::page_text(row, text) {
+            if let Some(app) = self.weak.upgrade() {
+                self.push_word_form(&app);
+            }
+            return;
+        }
         // The Add a machine dialog's fields (rule 1251): "machines-add:address" and "machines-add:user".
         if let Some(field) = row
             .strip_prefix(flare_settings::page::machines::ADD_ROW)
@@ -2503,6 +2569,7 @@ impl SettingsCtl {
             if crate::dictation_ctl::page_button(row, button) {
                 self.refresh_if_visible();
             }
+            self.words_keys_back(button);
             return;
         }
         if row == "app-icon" && button == flare_settings::app_icon::RESTART_BUTTON {
@@ -4160,7 +4227,14 @@ mod tests {
             let (f, _dir, _calls) = fx_dict(scale, ["a", "b", "c"]);
             let sections = f.sections();
             let ids: Vec<String> = sections.iter().map(|s| s.id.to_string()).collect();
-            for want in ["dictation", "listening", "while", "models", "anywhere"] {
+            for want in [
+                "dictation",
+                "listening",
+                "words",
+                "while",
+                "models",
+                "anywhere",
+            ] {
                 assert!(
                     ids.iter().any(|i| i == want),
                     "scale {scale}: no {want} card in {ids:?}"
@@ -4298,6 +4372,41 @@ mod tests {
         f.b().invoke_select_chosen("mic-1".into());
         assert_eq!(f.prefs.get("flare.dictation.mic").as_deref(), Some("mic-1"));
         assert_eq!(f.row("dictation-mic").unwrap().value, "mic-1");
+    }
+
+    #[test]
+    fn a_stored_word_is_a_row_with_two_named_buttons_and_remove_takes_it_away() {
+        const KEY: &str = "flare.dictation.words";
+        for scale in SCALES {
+            let (f, _dir, _calls) = fx_dict(scale, ["a", "b", "c"]);
+            switch_dictation_on(&f);
+            f.prefs.set(
+                KEY,
+                r#"[{"word":"GitHub","sounds":["git hub"]},{"word":"Åse","sounds":[]}]"#,
+            );
+            f.pump();
+            let row = f.row("dictation-word:github").expect("the word's row");
+            assert_eq!((row.block, row.kind), (SlintBlock::Row, SetKind::None));
+            assert_eq!((row.label.as_str(), row.off), ("GitHub", false));
+            assert_eq!(row.sub, "Sounds like git hub");
+            assert!(row.h > 0.0 && !row.icon.is_empty(), "scale {scale}");
+            let tips: Vec<String> = row
+                .buttons
+                .iter()
+                .inspect(|b| assert!(b.label.is_empty() && !b.icon.is_empty() && !b.off))
+                .map(|b| b.tip.to_string())
+                .collect();
+            assert_eq!(tips, ["Edit GitHub", "Remove GitHub"]);
+            f.b()
+                .invoke_row_button("dictation-word:github".into(), "remove".into());
+            assert!(f.row("dictation-word:github").is_none(), "gone at once");
+            assert!(f.row("dictation-word:åse").is_some());
+            assert_eq!(
+                f.prefs.get(KEY).as_deref(),
+                Some(r#"[{"word":"Åse","sounds":[]}]"#)
+            );
+            assert!(!f.row("dictation-words").expect("the add row").off);
+        }
     }
 
     #[test]

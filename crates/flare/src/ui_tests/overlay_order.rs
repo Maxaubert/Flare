@@ -14,7 +14,8 @@ const APP: &str = include_str!("../../ui/app.slint");
 /// `DictAsk` (the Dictation page's
 /// one-line download question) is a Settings dialog and takes the colour picker's rank, declared before the picker
 /// (PT draws a picker inside a dialog at z-10 of that dialog, so it is over it; M8 Task 25), as does the Machines
-/// page's `MachineAddDialog` (machine pairing PR 1), which draws its drop-down's menu inside itself, its
+/// page's `MachineAddDialog` (machine pairing PR 1), which draws its drop-down's menu inside itself, the Dictation
+/// page's `WordDialog` (Add a word, Edit word), the Machines page's
 /// `SharingAskDialog` (machine pairing PR 2), the host's `PairCodeDialog` (machine pairing PR 3), and `SetNotice` (a
 /// settings notice, one line and OK, rule 1263). The
 /// Plugins dropdown (plugins phase 4) is a pop like the Settings dropdown: a section's header menu opens over it.
@@ -40,6 +41,7 @@ const RANKS: [(&str, u8, &str); 28] = [
     ("ContextMenu", 2, "menu"),
     ("DictAsk", 3, "picker"),
     ("MachineAddDialog", 3, "picker"),
+    ("WordDialog", 3, "picker"),
     ("SharingAskDialog", 3, "picker"),
     ("PairCodeDialog", 3, "picker"),
     ("SetNotice", 3, "picker"),

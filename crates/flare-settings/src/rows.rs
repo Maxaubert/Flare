@@ -175,7 +175,7 @@ pub const TERMINAL_OPTIONS: [RowDef; 9] = [
 ];
 
 /// The dictation rows. The GPU row is offered only with an NVIDIA adapter.
-pub const DICTATION_OPTIONS: [RowDef; 11] = [
+pub const DICTATION_OPTIONS: [RowDef; 12] = [
     RowDef {
         id: "dictation-enabled",
         label: "Use dictation",
@@ -241,6 +241,20 @@ pub const DICTATION_OPTIONS: [RowDef; 11] = [
         icon: "globe",
         keywords: "locale english norwegian auto detect",
         keys: &["flare.dictation.language"],
+        kind: RowKind::Choice,
+        source: Source::Dictation,
+        only_nvidia: false,
+    },
+    // The last row of the Your words card; the words above it are the person's, so they are in no table.
+    RowDef {
+        id: "dictation-words",
+        label: "Add a word",
+        sub: "Names and words that dictation gets wrong.",
+        section: "words",
+        page: "dictation",
+        icon: "plus",
+        keywords: "vocabulary names spelling dictionary custom",
+        keys: &["flare.dictation.words"],
         kind: RowKind::Choice,
         source: Source::Dictation,
         only_nvidia: false,
@@ -1221,6 +1235,7 @@ pub const ROW_ORDER: [&str; 78] = [
     "dictation-hotkey",
     "dictation-mic",
     "dictation-language",
+    "dictation-words",
     "dictation-pause-media",
     "dictation-sounds",
     "dictation-look",
@@ -1342,7 +1357,7 @@ mod tests {
 
     #[test]
     fn dictation_has_one_key_per_option_under_flare_dictation_and_only_gpu_has_none() {
-        assert_eq!(DICTATION_OPTIONS.len(), 11);
+        assert_eq!(DICTATION_OPTIONS.len(), 12);
         let mut keys: Vec<&str> = Vec::new();
         for r in DICTATION_OPTIONS.iter() {
             if r.id == "dictation-gpu" {
@@ -1397,6 +1412,7 @@ mod tests {
                 "dictation-hotkey=flare.dictation.hotkey",
                 "dictation-mic=flare.dictation.mic",
                 "dictation-language=flare.dictation.language",
+                "dictation-words=flare.dictation.words",
                 "dictation-pause-media=flare.dictation.pauseMedia",
                 "dictation-sounds=flare.dictation.sounds",
                 "dictation-look=flare.dictation.look",
@@ -1409,7 +1425,7 @@ mod tests {
                 "diag-mark=",
             ]
         );
-        assert_eq!(core.len(), 24);
+        assert_eq!(core.len(), 25);
 
         let app: Vec<String> = APP_OPTIONS.iter().map(store_line).collect();
         assert_eq!(

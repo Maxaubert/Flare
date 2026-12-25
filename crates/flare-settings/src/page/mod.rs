@@ -156,6 +156,8 @@ pub enum BlockModel {
     Row(RowModel),
     /// One downloadable speech model in the Speech models card (M8 Task 24).
     Model(dictation::ModelRow),
+    /// One of the person's own words in the Your words card: a normal row whose id is the word's.
+    Word(dictation::WordRow),
     /// The NVIDIA GPU pack card (drawn only with an NVIDIA adapter).
     Gpu(dictation::GpuRow),
     AboutCard {
@@ -721,6 +723,7 @@ mod sub_text_rule {
                 dictation::LIMITED_SUB,
                 dictation::GPU_FELL_BACK,
                 dictation::TOGGLE_SUB,
+                dictation::WORDS_FULL,
                 mods::INSTALL_SUB,
                 mods::INSTALLING,
                 mods::FOLDER_UNKNOWN,

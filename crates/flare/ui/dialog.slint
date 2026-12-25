@@ -18,7 +18,14 @@ export component DialogButton inherits Rectangle {
     in property <bool> shown: true;
     // True leaves out the accessible default action, so only the pointer presses it (a plugin fill's Allow).
     in property <bool> pointer-only: false;
+    // True lets the button hold the keys itself, so a screen reader hears it: Space or Enter presses it, and a dialog
+    // hands it the keys with focus-me (the word dialog). Every other dialog keeps the keys in its own scope.
+    in property <bool> takes-keys: false;
+    out property <bool> has-keys: keys.has-focus;
     callback clicked();
+    public function focus-me() {
+        keys.focus();
+    }
     visible: root.shown;
     opacity: root.enabled ? 1 : 0.45;
     property <color> base: root.is-primary ? (root.danger ? Theme.danger-fill : Theme.accent) : Theme.hover;
@@ -59,7 +66,20 @@ export component DialogButton inherits Rectangle {
         height: parent.height + 4px;
         border-radius: 10px;
         border-width: 2px;
-        border-color: root.ringed && root.enabled ? Theme.accent-hi : transparent;
+        border-color: (root.ringed || root.has-keys) && root.enabled ? Theme.accent-hi : transparent;
+    }
+    keys := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        enabled: root.takes-keys && root.enabled;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Space || e.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
     }
     ta := TouchArea {
         enabled: root.enabled;

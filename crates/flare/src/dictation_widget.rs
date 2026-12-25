@@ -11,7 +11,8 @@
 //! - Never takes focus: the winit attributes ask for an inactive, undecorated, taskbar-less, always-on-top window parked
 //!   off every monitor, and the first thing done with the handle (which only exists once the event loop has made the real window, so it is fetched lazily) is `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
 //!   WS_EX_TOPMOST` (and no `WS_EX_APPWINDOW`). Clicks pass through it (`WS_EX_TRANSPARENT | WS_EX_LAYERED`, set here and not through winit's `set_cursor_hittest`,
-//!   whose style rewrite drops `WS_EX_NOACTIVATE` and `WS_EX_TOOLWINDOW`) except while it is picking.
+//!   whose style rewrite drops `WS_EX_NOACTIVATE` and `WS_EX_TOOLWINDOW`) except while it is picking or offers to try
+//!   a failed recording again.
 //! - Under `--e2e` it is parked like the main window (M10 D4): it never leaves -32000,-32000, but the bounds it WOULD
 //!   have are computed and readable through [`snapshot`].
 //! - The faces wear the inks the main window hands over at each outside start (N32), not a theme of their own.
@@ -54,6 +55,8 @@ pub mod texts {
     pub const PICK_TITLE: &str = "Send to";
     /// The label while listening with the engine still starting.
     pub const STARTING: &str = "Starting the speech engine";
+    /// The button that sends a failed recording again, here and in the window's toast.
+    pub const TRY_AGAIN: &str = "Try again";
 }
 
 /// The chip's slot (its bottom edge) sits this many css px above the work area's foot (Part A's widget window),
@@ -167,6 +170,8 @@ pub struct Face {
     pub chip: ChipFace,
     /// The toast above the chip ("" for none).
     pub toast: String,
+    /// The toast has its "Try again" and close buttons, so the window catches clicks.
+    pub retry: bool,
 }
 
 /// The face of a service state.
@@ -181,6 +186,7 @@ pub fn face_of(state: &OverlayState) -> Face {
         items: Vec::new(),
         chip: ChipFace::None,
         toast: String::new(),
+        retry: false,
     };
     match state {
         OverlayState::Listening {
@@ -228,6 +234,15 @@ pub fn face_of(state: &OverlayState) -> Face {
             f.warn = *tone == Tone::Warn;
             f.chip = ChipFace::of_end(tape::end_of_note(message, f.warn));
             f.toast = tape::toast_of_note(message, f.warn).unwrap_or_default();
+        }
+        // Drawn like a warning, with the buttons.
+        OverlayState::Failed { message } => {
+            f.phase = 6;
+            f.title = message.clone();
+            f.warn = true;
+            f.chip = ChipFace::Error;
+            f.toast = message.clone();
+            f.retry = true;
         }
     }
     f
@@ -1068,31 +1083,66 @@ struct Widget {
     pending: Option<Face>,
     /// The picker is on screen: on macOS a click in another app cancels it (rule 1139).
     picking: bool,
+    /// The face with "Try again" is on screen.
+    retrying: bool,
 }
 
 thread_local! {
-    /// The app in front when the picker opened (macOS: the one a click on a row gives the focus back to, should
-    /// the click have activated Flare). Kept apart from `WIDGET` so the row's click handler never borrows it.
-    static PICK_FRONT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// The app in front when the picker or the face with "Try again" came up, or when the pointer last came over a
+    /// button of that face (macOS: the one a click gives the focus
+    /// back to, should the click have activated Flare). Kept apart from `WIDGET` so a click handler never borrows it.
+    static CLICK_FRONT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 /// A row clicked: the pick goes to the service, and on macOS the app that was in front keeps (or gets back) the
 /// focus.
 pub fn on_row_click(id: String) {
     crate::dictation_ctl::widget_pick(id);
-    #[cfg(not(windows))]
-    win::hand_back(PICK_FRONT.with(|f| f.get()));
+    keep_front();
 }
 
-/// The picker opened or closed: on macOS, note the app in front and watch for a click in another app.
-fn picking_changed(on: bool) {
+/// "Try again" pressed: the recording is sent again, and the app in front keeps the focus as for a row.
+pub fn on_retry_click() {
+    crate::dictation_ctl::widget_retry();
+    keep_front();
+}
+
+/// The close button pressed: the recording is let go.
+pub fn on_dismiss_click() {
+    crate::dictation_ctl::widget_dismiss();
+    keep_front();
+}
+
+/// The pointer came over one of those two buttons. Their face stays for minutes, so the app in front is read again just
+/// before a click: `None` with Flare in front, and then no app gets the focus. A press that brings the pointer with it is
+/// not told here (it may have activated Flare already), so the app noted before it stands.
+pub fn on_button_hover() {
+    #[cfg(not(windows))]
+    CLICK_FRONT.with(|f| f.set(win::front_app()));
+}
+
+/// After a click: on macOS the app that was in front gets the focus back, should the click have taken it.
+fn keep_front() {
+    #[cfg(not(windows))]
+    win::hand_back(CLICK_FRONT.with(|f| f.get()));
+}
+
+/// The picker (`pick`) or the face with "Try again" (`retry`) came or went: on macOS, note the app in front. Only the
+/// picker watches for a click in another app: a failed recording waits through one.
+fn catching_changed(pick: bool, retry: bool) {
     #[cfg(not(windows))]
     {
-        PICK_FRONT.with(|f| f.set(if on { win::front_app() } else { None }));
-        win::watch_away(on);
+        CLICK_FRONT.with(|f| {
+            f.set(if pick || retry {
+                win::front_app()
+            } else {
+                None
+            })
+        });
+        win::watch_away(pick);
     }
     #[cfg(windows)]
-    let _ = (on, &PICK_FRONT);
+    let _ = (pick, retry, &CLICK_FRONT);
 }
 
 thread_local! {
@@ -1281,6 +1331,11 @@ fn widget_light(comp: &DictationWidget) -> bool {
     !comp.get_flat() || comp.get_light()
 }
 
+/// The label of the toast's button ("" for none).
+fn action_of(f: &Face) -> &'static str {
+    if f.retry { texts::TRY_AGAIN } else { "" }
+}
+
 /// Puts a face's chip, words and toast on the card (not the picker).
 fn set_chip(comp: &DictationWidget, f: &Face) {
     comp.set_face(f.chip.number());
@@ -1288,6 +1343,7 @@ fn set_chip(comp: &DictationWidget, f: &Face) {
     comp.set_head(SharedString::from(f.title.as_str()));
     comp.set_words(SharedString::from(f.text.as_str()));
     comp.set_toast(SharedString::from(f.toast.as_str()));
+    comp.set_action(action_of(f).into());
     comp.set_leaving(false);
 }
 
@@ -1347,6 +1403,12 @@ impl Widget {
         comp.set_items(ModelRc::from(model.clone()));
         // untimed: a row click only posts one event-loop call and returns at once
         comp.on_pick(|id| on_row_click(id.to_string()));
+        // untimed: as a row click
+        comp.on_action_clicked(on_retry_click);
+        // untimed: as a row click
+        comp.on_dismiss(on_dismiss_click);
+        // untimed: reads which app is in front and returns at once
+        comp.on_button_hovered(on_button_hover);
         follow_gpu(&comp);
         // On Windows this is the normal way, with or without a loss: Slint gives a new window the spare it was handed at
         // start and draws inside `show()`. So the window is made hidden, gets the device in use, and is shown then
@@ -1383,6 +1445,7 @@ impl Widget {
             picker: false,
             pending: None,
             picking: false,
+            retrying: false,
         })
     }
 
@@ -1484,11 +1547,9 @@ impl Widget {
         if f.chip == ChipFace::Listening && prev != ChipFace::Listening.number() {
             self.blob.clear();
         }
-        let same = self
-            .face
-            .as_ref()
-            .is_some_and(|p| p.phase == f.phase && p.chip == f.chip && p.toast == f.toast)
-            && prev == f.chip.number();
+        let same = self.face.as_ref().is_some_and(|p| {
+            p.phase == f.phase && p.chip == f.chip && p.toast == f.toast && p.retry == f.retry
+        }) && prev == f.chip.number();
         if same {
             // A level or words update: those properties only.
             self.comp.set_words(SharedString::from(f.text.as_str()));
@@ -1625,6 +1686,10 @@ impl Widget {
         };
         self.blob.frame(level, now);
         self.push_blob(&f);
+        // The face with "Try again" stays for minutes: once its glyph is drawn the chip stands still, and nothing ticks.
+        if f.retry && now - self.face_at_ms >= tape::ERROR_CYCLE_MS {
+            self.frame.stop();
+        }
     }
 
     /// Computes where the widget goes on the monitor chosen at show and moves it there (parked under --e2e).
@@ -1722,6 +1787,7 @@ impl Widget {
         self.comp.set_picker_h(picker_h(&f.items) as f32);
         self.comp.set_chosen(SharedString::default());
         self.comp.set_toast(SharedString::default());
+        self.comp.set_action(SharedString::default());
         self.comp.set_face(ChipFace::Working.number());
         self.comp.set_head(SharedString::from(f.title.as_str()));
         self.comp.set_words(SharedString::from(f.text.as_str()));
@@ -1946,10 +2012,10 @@ pub fn set(face: Option<&OverlayState>, inks: &dyn Fn() -> Option<Inks>, e2e: bo
             }
         }
         w.face = Some(f.clone());
-        w.click_through(!pick);
-        if w.picking != pick {
-            w.picking = pick;
-            picking_changed(pick);
+        w.click_through(!pick && !f.retry);
+        if (w.picking, w.retrying) != (pick, f.retry) {
+            (w.picking, w.retrying) = (pick, f.retry);
+            catching_changed(pick, f.retry);
         }
         if !was_shown {
             w.shown = true;
@@ -1974,9 +2040,9 @@ pub fn hide() {
             return;
         }
         w.shown = false;
-        if w.picking {
-            w.picking = false;
-            picking_changed(false);
+        if w.picking || w.retrying {
+            (w.picking, w.retrying) = (false, false);
+            catching_changed(false, false);
         }
         w.settle.stop();
         w.frame.stop();
@@ -1990,6 +2056,7 @@ pub fn hide() {
         w.comp.set_picking(false);
         w.comp.set_open(false);
         w.comp.set_toast(SharedString::default());
+        w.comp.set_action(SharedString::default());
         w.comp.set_leaving(false);
         if let Some(h) = w.hwnd {
             win::hide(h);
@@ -2011,8 +2078,8 @@ pub fn clocks() -> (bool, bool, bool) {
 pub fn close() {
     WIDGET.with(|cell| {
         if let Some(w) = cell.borrow_mut().take() {
-            if w.picking {
-                picking_changed(false);
+            if w.picking || w.retrying {
+                catching_changed(false, false);
             }
             w.attach.stop();
             w.frame.stop();
