@@ -540,10 +540,9 @@ fn it_is_born_at_the_size_it_is_shown_at_on_every_scale() {
     }
 }
 
-#[test]
-fn a_zoom_fits_the_second_shell_too_and_a_refresh_leaves_it() {
+/// Gives the controller a font to zoom, over a grid host with cells that follow it.
+fn zoomable(w: &World) -> Rc<RefCell<crate::host::GridHost>> {
     use crate::host::{GridHost, GridPainter};
-    let w = world();
     let grid = Rc::new(RefCell::new(GridHost::new(
         Box::new(FakeGlyphs::new(8, 16)),
         GridPainter::Cpu,
@@ -556,6 +555,13 @@ fn a_zoom_fits_the_second_shell_too_and_a_refresh_leaves_it() {
         let store = LookStore::new(w.f.prefs.clone());
         c.set_font_ctl(FontCtl::new(store, Rc::clone(&grid)));
     }
+    grid
+}
+
+#[test]
+fn a_zoom_fits_the_second_shell_too_and_a_refresh_leaves_it() {
+    let w = world();
+    let grid = zoomable(&w);
     w.open();
     w.f.h.advance(0);
     let h = w.shown().unwrap();
@@ -576,6 +582,77 @@ fn a_zoom_fits_the_second_shell_too_and_a_refresh_leaves_it() {
     assert_eq!(h.size(), fits());
     w.f.ctl.borrow_mut().refresh();
     assert_eq!(h.size(), fits());
+}
+
+#[test]
+fn an_open_drawer_makes_only_its_own_tab_lower() {
+    let w = world();
+    let c = &w.f.h.comp;
+    let grid = zoomable(&w);
+    // The window's part: the grid host takes the new size and the controller hears the columns and rows.
+    {
+        let (ctl, grid) = (Rc::downgrade(&w.f.ctl), Rc::clone(&grid));
+        // untimed: a test's window
+        c.on_grid_resized(move |gw, gh, scale| {
+            let (gw, gh) = (gw as u32, gh as u32);
+            grid.borrow_mut().resize(gw, gh, scale);
+            let (cols, rows) = grid_dims(gw, gh, &grid.borrow().metrics());
+            let ctl = ctl.upgrade().expect("the controller");
+            ctl.borrow_mut().on_grid_dims(cols, rows);
+        });
+    }
+    let cells = |height: f32| {
+        grid_dims(
+            c.get_grid_phys_width() as u32,
+            height as u32,
+            &grid.borrow().metrics(),
+        )
+    };
+    let low = || cells(c.get_grid_phys_height() as f32);
+    let whole = || cells((c.get_drawer_page_h() * c.get_scale()).round());
+    let a = w.f.ctl.borrow().front_handle().unwrap();
+    w.f.ctl.borrow_mut().open_folder("C:\\b");
+    let b = w.f.ctl.borrow().front_handle().expect("the new tab");
+    w.f.pump_until("its shell", |_| b.shell_id().is_some());
+    w.f.h.advance(0);
+    c.invoke_grid_resized(
+        c.get_grid_phys_width(),
+        c.get_grid_phys_height(),
+        c.get_scale(),
+    );
+    {
+        let mut c = w.f.ctl.borrow_mut();
+        c.model.pick(&w.id);
+        c.refresh();
+    }
+    w.open();
+    w.f.h.advance(0);
+    assert!(low().1 < whole().1);
+    assert_eq!((a.size(), b.size()), (low(), whole()));
+
+    let before = b.size();
+    for _ in 0..4 {
+        assert!(w.f.ctl.borrow_mut().zoom_front(1.0));
+    }
+    assert!(b.size().1 < before.1, "larger cells, fewer rows");
+    assert_eq!((a.size(), b.size()), (low(), whole()));
+
+    {
+        let mut c = w.f.ctl.borrow_mut();
+        // A remote viewer sized the tab in front and gives it back: it fits above its drawer.
+        assert!(c.deps.host.remote_resize(&w.id, 50, 20));
+        c.deps.host.take_size_back(&w.id);
+        assert_eq!(a.size(), low());
+        // A tab that starts behind it.
+        c.deps.host.spawn("behind", "C:\\c", None);
+        assert_eq!(c.deps.host.handle("behind").unwrap().size(), whole());
+        c.deps.host.kill("behind");
+    }
+
+    // Hidden, the tab has the whole page again.
+    press(&w.f);
+    w.f.h.advance(0);
+    assert_eq!((a.size(), b.size()), (whole(), whole()));
 }
 
 #[test]

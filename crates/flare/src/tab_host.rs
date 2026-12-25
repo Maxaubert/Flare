@@ -140,7 +140,10 @@ pub struct TabHost {
     /// its first message, so only there does "no session named" mean "nothing was sent". A tab started before the
     /// setting was switched on is not in it.
     hooked: std::collections::HashSet<String>,
+    /// The grid area of a tab with no second shell on the screen: every tab is born at it.
     dims: (usize, usize),
+    /// The tab in front and its own, lower size while its second shell is open under it.
+    front_size: Option<(String, (usize, usize))>,
     waker: Arc<dyn Fn() + Send + Sync>,
     prefs: PrefStore,
     /// Where the Claude plugin lives, found once at startup. None: no shell's environment is
@@ -197,6 +200,7 @@ impl TabHost {
             shell_ids: HashMap::new(),
             hooked: std::collections::HashSet::new(),
             dims: (80, 24),
+            front_size: None,
             waker,
             prefs,
             plugin_dir,
@@ -530,7 +534,22 @@ impl TabHost {
             return;
         }
         if let Some(h) = self.handles.get(id) {
-            h.resize(self.dims.0, self.dims.1);
+            let (cols, rows) = self.size_here(id);
+            h.resize(cols, rows);
+        }
+    }
+
+    /// The tab in front has this size of its own, lower than the others', while its second shell is open under it (None:
+    /// it has the whole area). The next fit uses it; nothing is resized here.
+    pub fn set_front_size(&mut self, front: Option<(String, (usize, usize))>) {
+        self.front_size = front;
+    }
+
+    /// The size this window gives the tab.
+    fn size_here(&self, id: &str) -> (usize, usize) {
+        match &self.front_size {
+            Some((front, size)) if front == id => *size,
+            _ => self.dims,
         }
     }
 
@@ -540,7 +559,7 @@ impl TabHost {
 
     /// A size or family change, or the shared zoom (rule 1154): every open tab, visible or not,
     /// takes the new grid size through the same resize path as a window resize, so each shell
-    /// reflows.
+    /// reflows. A front tab with a size of its own (`set_front_size`) takes that one.
     pub fn refit_all(&mut self, cols: usize, rows: usize) {
         if cols < 2 || rows < 1 {
             return;
@@ -553,6 +572,7 @@ impl TabHost {
                 continue;
             }
             if let Some(h) = self.handles.get(id) {
+                let (cols, rows) = self.size_here(id);
                 h.resize(cols, rows);
             }
         }
@@ -573,7 +593,8 @@ impl TabHost {
     }
 
     /// The grid area changed: tabs born from now on start at this size, and the front tab's
-    /// handle (if any) resizes. Hidden tabs keep their size until `activate`.
+    /// handle (if any) resizes, to its own size when it has one (`set_front_size`). Hidden tabs keep
+    /// their size until `activate`.
     pub fn set_dims(&mut self, cols: usize, rows: usize, front: Option<&str>) {
         if cols < 2 || rows < 1 {
             return;
@@ -584,6 +605,7 @@ impl TabHost {
         if let Some(f) = front.filter(|f| self.local_owned(f))
             && let Some(h) = self.handles.get(f)
         {
+            let (cols, rows) = self.size_here(f);
             h.resize(cols, rows);
         }
     }
@@ -598,7 +620,8 @@ impl TabHost {
             return;
         }
         if let Some(h) = self.handles.get(id) {
-            h.resize(self.dims.0, self.dims.1);
+            let (cols, rows) = self.size_here(id);
+            h.resize(cols, rows);
         }
     }
 

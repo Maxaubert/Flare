@@ -6538,8 +6538,22 @@ impl AppCtl {
     pub fn on_grid_dims(&mut self, cols: usize, rows: usize) {
         self.grid_fits += 1;
         self.grid_dims = (cols, rows);
+        self.tell_front_size();
         let front = self.front_id();
+        let (cols, rows) = self.full_grid_dims(cols, rows);
         self.deps.host.set_dims(cols, rows, front.as_deref());
+    }
+
+    /// Tells the host which tab's grid is lower than the others' (the front one, over its open second shell) and its
+    /// size, so the others and the new ones get the whole page.
+    fn tell_front_size(&mut self) {
+        let size = self.grid_dims;
+        let front = if self.drawer_open_for_front() {
+            self.front_id()
+        } else {
+            None
+        };
+        self.deps.host.set_front_size(front.map(|id| (id, size)));
     }
 
     /// The window hands over the Settings controller (Task 41).
@@ -6604,6 +6618,8 @@ impl AppCtl {
             && rows >= 1
         {
             self.grid_dims = (cols, rows);
+            self.tell_front_size();
+            let (cols, rows) = self.full_grid_dims(cols, rows);
             self.deps.host.refit_all(cols, rows);
         }
         // The second shell too, also when the tabs' own grid kept its columns and rows.

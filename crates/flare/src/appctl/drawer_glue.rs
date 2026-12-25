@@ -126,6 +126,21 @@ impl AppCtl {
         }
     }
 
+    /// The columns and rows of a tab with no second shell on the screen, when the front tab's grid has `cols` by `rows`:
+    /// an open drawer takes its height from the front tab alone.
+    pub(super) fn full_grid_dims(&self, cols: usize, rows: usize) -> (usize, usize) {
+        if !self.drawer_open_for_front() {
+            return (cols, rows);
+        }
+        let page = self.app().and_then(|app| {
+            let height = (app.get_drawer_page_h() * app.get_scale()).round() as i32;
+            grid_room(app.get_grid_phys_width(), height)
+        });
+        page.map_or((cols, rows), |(w, h)| {
+            grid_dims(w, h, &(self.deps.term.metrics)())
+        })
+    }
+
     /// Whether the tab in front shows its second shell.
     pub(crate) fn drawer_open_for_front(&self) -> bool {
         self.model
@@ -208,6 +223,7 @@ impl AppCtl {
         let before = self.drawer.shown();
         let front = self.model.active_shell().map(|t| t.id.as_str());
         let keys = self.drawer.show(front, || (self.deps.term.metrics)());
+        self.tell_front_size();
         let after = self.drawer.shown();
         if before.as_ref().map(Arc::as_ptr) != after.as_ref().map(Arc::as_ptr) {
             self.drawer_changed(before.as_deref());
