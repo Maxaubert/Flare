@@ -11,6 +11,7 @@ use super::{
     BlockModel, Button, Control, Opt, PageEnv, RowModel, SectionModel, opts, plain_row, section,
     switch_row,
 };
+use crate::accounts::THIS_COMPUTER;
 use crate::rows::{RowDef, row};
 
 /// Said under the master row while no speech model is installed.
@@ -27,6 +28,12 @@ pub const GPU_OFF_TITLE: &str = "Turns GPU acceleration off and frees 675 MB of 
 pub const GPU_FELL_BACK: &str = "It could not start. Flare uses the CPU.";
 /// The mode row's sub while the key is a toggle.
 pub(crate) const TOGGLE_SUB: &str = "One press starts and the next one stops.";
+/// The tooltip of the From any app row. Only Windows has windows run as administrator, which the key does not reach.
+const ANYWHERE_TIP: &str = if cfg!(target_os = "macos") {
+    "Press the dictation key with any app in front. A widget shows your words and lets you pick a Claude session."
+} else {
+    "Press the dictation key with any app in front. A widget shows your words and lets you pick a Claude session. Not in windows run as administrator."
+};
 /// The id of the GPU pack in the store's status list.
 pub const GPU_PACK_ID: &str = "gpu-pack";
 
@@ -200,7 +207,7 @@ pub struct ModelRow {
     pub state: ModelState,
     pub failure: Option<String>,
     pub buttons: Vec<Button>,
-    /// The Uninstall button's title ("Delete <name> from this PC.", D13).
+    /// The Uninstall button's title ("Delete <name> from this PC.", "this Mac" on macOS, D13).
     pub uninstall_title: String,
 }
 
@@ -457,7 +464,7 @@ pub fn model_row(m: &ModelInfo, d: &DictationData) -> ModelRow {
         state,
         failure: item.failure.clone(),
         buttons,
-        uninstall_title: format!("Delete {} from this PC.", m.name),
+        uninstall_title: format!("Delete {} from {THIS_COMPUTER}.", m.name),
     }
 }
 
@@ -497,7 +504,7 @@ pub fn gpu_row(d: &DictationData) -> GpuRow {
 fn anywhere_row(d: &DictationData) -> RowModel {
     let on = d.prefs.enabled;
     let mut row = RowModel {
-        row_tip: "Press the dictation key with any app in front. A widget shows your words and lets you pick a Claude session. Not in windows run as administrator.".to_string(),
+        row_tip: ANYWHERE_TIP.to_string(),
         ..switch_row(def("dictation-anywhere"), d.prefs.anywhere && on)
     };
     if let Some(problem) = d
@@ -641,6 +648,13 @@ mod tests {
     fn ids_of(sections: &[SectionModel]) -> Vec<&'static str> {
         sections.iter().map(|s| s.id).collect()
     }
+
+    /// The master row's plain line, worded for the OS.
+    const STAYS_HERE: &str = if cfg!(target_os = "macos") {
+        "Speech to text that stays on this Mac."
+    } else {
+        "Speech to text that stays on this PC."
+    };
 
     fn rows(sections: &[SectionModel]) -> Vec<&RowModel> {
         sections
@@ -842,7 +856,7 @@ mod tests {
             let some = sections(env, &d);
             let master = rows(&some)[0];
             assert!(!master.warn);
-            assert_eq!(master.sub, "Speech to text that stays on this PC.");
+            assert_eq!(master.sub, STAYS_HERE);
         });
     }
 
@@ -853,7 +867,7 @@ mod tests {
             let off = sections(env, &data(false));
             let master = rows(&off)[0];
             assert!(!master.warn);
-            assert_eq!(master.sub, "Speech to text that stays on this PC.");
+            assert_eq!(master.sub, STAYS_HERE);
         });
     }
 
@@ -979,7 +993,12 @@ mod tests {
                     _ => None,
                 })
                 .expect("base row");
-            assert_eq!(base.uninstall_title, "Delete Whisper Base from this PC.");
+            let want = if cfg!(target_os = "macos") {
+                "Delete Whisper Base from this Mac."
+            } else {
+                "Delete Whisper Base from this PC."
+            };
+            assert_eq!(base.uninstall_title, want);
         });
     }
 
@@ -1001,6 +1020,11 @@ mod tests {
             assert!(!any.off);
             assert_eq!(any.control, Control::Switch { on: true });
             assert!(any.row_tip.starts_with("Press the dictation key"));
+            // Only Windows has windows run as administrator.
+            assert_eq!(
+                any.row_tip.contains("administrator"),
+                !cfg!(target_os = "macos")
+            );
         });
     }
 

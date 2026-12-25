@@ -4256,7 +4256,12 @@ mod tests {
         assert_eq!(row.badge, "Active");
         assert_eq!(row.buttons.row_count(), 1);
         assert_eq!(row.buttons.row_data(0).unwrap().id, "uninstall");
-        assert_eq!(row.button_title, "Delete Parakeet v3 from this PC.");
+        let want = if cfg!(target_os = "macos") {
+            "Delete Parakeet v3 from this Mac."
+        } else {
+            "Delete Parakeet v3 from this PC."
+        };
+        assert_eq!(row.button_title, want);
         // A Whisper model asks nothing.
         f.b().invoke_row_button("base".into(), "download".into());
         assert!(!f.b().get_dict_ask_open());

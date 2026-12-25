@@ -179,7 +179,11 @@ pub const DICTATION_OPTIONS: [RowDef; 11] = [
     RowDef {
         id: "dictation-enabled",
         label: "Use dictation",
-        sub: "Speech to text that stays on this PC.",
+        sub: if cfg!(target_os = "macos") {
+            "Speech to text that stays on this Mac."
+        } else {
+            "Speech to text that stays on this PC."
+        },
         section: "dictation",
         page: "dictation",
         icon: "mic",
@@ -283,7 +287,11 @@ pub const DICTATION_OPTIONS: [RowDef; 11] = [
     RowDef {
         id: "dictation-model",
         label: "Speech models",
-        sub: "Downloaded once and kept on this PC.",
+        sub: if cfg!(target_os = "macos") {
+            "Downloaded once and kept on this Mac."
+        } else {
+            "Downloaded once and kept on this PC."
+        },
         section: "models",
         page: "dictation",
         icon: "download",
@@ -354,7 +362,11 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
     RowDef {
         id: "diag-folder",
         label: "Log files",
-        sub: "Kept on this PC and never sent.",
+        sub: if cfg!(target_os = "macos") {
+            "Kept on this Mac and never sent."
+        } else {
+            "Kept on this PC and never sent."
+        },
         section: "diagnostics",
         page: "diagnostics",
         icon: "folder",
