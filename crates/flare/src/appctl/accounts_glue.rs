@@ -13,7 +13,8 @@ use slint::{ModelRc, VecModel};
 use super::{AppCtl, UiMsg};
 use crate::account_limits::AccountUse;
 use crate::accounts::{DEFAULT_ID, account_dir, multi, var_of};
-use crate::accounts_page::{AccountsMsg, Effect, Hub};
+use crate::accounts_page::{AccountsMsg, Effect, Hub, Kept};
+use crate::quick_items::FRESH_FOR_S;
 use crate::{AppWindow, QuickAccount};
 
 /// How long the account toast shows (rule 1667).
@@ -371,8 +372,9 @@ impl AppCtl {
 
     /// The account in use of `ai` changed (rules 1535 and 1536): new tabs get its variables, and the quick view forgets
     /// the old account's numbers and asks the new one at once, unless that account's own floor or back-off holds (rule
-    /// 1410); until its answer, what was last read of it shows, with its own time. A pick in the quick view also moves
-    /// the open Claude tabs (rule 1544, `quick_account_picked`).
+    /// 1410); until its answer, what was last read of it shows when that is at most 5 minutes old, else the dash: the
+    /// card has no age to say (the popover's list of accounts has an older one, dim). A pick in the quick view also
+    /// moves the open Claude tabs (rule 1544, `quick_account_picked`).
     pub(super) fn account_switched(&mut self, ai: &str) {
         self.accounts_to_host();
         if let Some(kind) = AgentKind::parse(ai) {
@@ -394,7 +396,9 @@ impl AppCtl {
                 None => (None, None, None),
             };
             self.usage.forget(kind);
-            match kept.map(|k| (k.used, k.at)) {
+            let now = crate::usage_feed::unix_now();
+            let fresh = |k: &Kept| (0..=FRESH_FOR_S).contains(&now.saturating_sub(k.at));
+            match kept.filter(fresh).map(|k| (k.used, k.at)) {
                 Some((AccountUse::Claude(r), at)) => {
                     self.usage.account(r, at);
                 }

@@ -850,12 +850,11 @@ fn an_answer_asked_before_an_account_switch_is_dropped() {
     assert_eq!(codex(1), Some(Failure::Busy));
 }
 
-/// Rules 1410 and 1536: a switch shows what the popover last read of the account in use now at once, never the old
-/// account's numbers.
-#[test]
-fn a_switch_shows_the_new_accounts_last_reading_at_once() {
+/// The popover read the other accounts `ago` seconds ago (34 % and 56 % of `3fa9c2d1`), and that one is in use now.
+fn switched_after_a_reading(ago: i64) -> Fx {
     let f = live_side();
-    let io = super::live_switch_tests::with_accounts_live(&f, false, None);
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(unix_now() - ago));
+    let io = super::live_switch_tests::with_accounts_live(&f, false, Some(clock));
     io.usages.lock().unwrap().push((
         "3fa9c2d1".into(),
         crate::auto_switch::Reading {
@@ -888,11 +887,36 @@ fn a_switch_shows_the_new_accounts_last_reading_at_once() {
             .accounts_hub()
             .is_some_and(|h| h.borrow().store().active_id("claude") == "3fa9c2d1")
     });
+    crate::accounts::set_active_dir("claude", None);
+    f
+}
+
+/// Rules 1410 and 1536: a switch shows what the popover last read of the account in use now at once, never the old
+/// account's numbers.
+#[test]
+fn a_switch_shows_the_new_accounts_last_reading_at_once() {
+    let f = switched_after_a_reading(0);
     let ctl = f.ctl.borrow();
     let now = unix_now();
     assert_eq!(ctl.usage.five_hour(now).map(|l| l.used), Some(34.0));
     assert_eq!(ctl.usage.weekly(now).map(|l| l.used), Some(56.0));
     assert!(ctl.usage.limits_at().is_some());
+}
+
+/// Rule 1536: the card has no age to say, so a switch puts no reading over 5 minutes old on it. The popover's list of
+/// accounts still has it, with its time.
+#[test]
+fn a_switch_puts_no_old_reading_on_the_card() {
+    let f = switched_after_a_reading(3_600);
+    let ctl = f.ctl.borrow();
+    let now = unix_now();
+    assert!(ctl.usage.five_hour(now).is_none() && ctl.usage.weekly(now).is_none());
+    assert_eq!(ctl.usage.limits_at(), None);
+    let hub = ctl.accounts_hub().unwrap();
+    let all = hub
+        .borrow()
+        .limits_of_all("claude", &Default::default(), None);
+    assert!(all[1].in_use && all[1].at.is_some_and(|at| at <= now - 3_600));
 }
 
 // ---- every account's limits over the popover's list ----
