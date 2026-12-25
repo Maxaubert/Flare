@@ -808,8 +808,7 @@ impl MachinesPage {
                 // Held until the answer is posted, so the later list also arrives last.
                 let _one = crate::machines::incoming_lock();
                 let answer = key_out.and_then(|()| {
-                    let mut list = io.load_in()?;
-                    list.retain(|m| m.id != gone.id);
+                    let list = without_key(io.load_in()?, &gone.key);
                     io.save_in(&list).map(|()| list)
                 });
                 Self::say(&post, MachinesMsg::RemovedIn(answer));
@@ -1162,6 +1161,13 @@ impl MachinesPage {
     }
 }
 
+/// Pure: the list without the entries of the key that was taken out. By key, not by id: a computer that paired again
+/// with a new key while Remove waited keeps its entry, because that key still lets it in.
+fn without_key(mut list: Vec<Incoming>, key: &str) -> Vec<Incoming> {
+    list.retain(|m| m.key != key);
+    list
+}
+
 /// A disk and a set of hosts in memory, for the tests here and the ui tests.
 #[cfg(test)]
 pub(crate) mod fake {
@@ -1302,6 +1308,26 @@ mod tests {
     use super::fake::FakeIo;
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn a_computer_that_paired_again_with_a_new_key_keeps_its_entry() {
+        let entry = |id: &str, key: &str| Incoming {
+            id: id.into(),
+            name: id.into(),
+            kind: None,
+            address: String::new(),
+            version: String::new(),
+            key: key.into(),
+            admin: None,
+        };
+        let now = vec![entry("mac", "bmV3"), entry("pc", "cGM=")];
+        assert_eq!(
+            without_key(now.clone(), "b2xk"),
+            now,
+            "the new key stays listed"
+        );
+        assert_eq!(without_key(now, "bmV3"), vec![entry("pc", "cGM=")]);
+    }
 
     /// The page and what its workers posted, run to the end.
     struct Rig {
