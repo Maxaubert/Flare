@@ -7458,6 +7458,7 @@ mod tests {
     mod claude_sessions_tests;
     mod open_claude_tests;
     mod remote_control_tests;
+    mod review_tests;
     mod session_list_tests;
     // Rule 1118: a timer steps the slide without an OS window and on a Mac under --e2e only.
     #[test]

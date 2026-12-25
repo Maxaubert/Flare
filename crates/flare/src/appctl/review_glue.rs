@@ -6,13 +6,18 @@
 //! panel and a tab behind read nothing. Each read is a thread of its own, one at a time per tab: what is asked meanwhile
 //! becomes one more read. Only local tabs: a remote tab's files are not here. Only a person picks a source (rule 188).
 //!
-//! Here too: when a diff whose panel changed its width is wrapped again (once, after the last step).
+//! Here too: when a diff whose panel changed its width is wrapped again (once, after the last step), and the person's
+//! notes on the changes (`review_notes`): added, removed, and typed at the agent's prompt, never submitted.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use flare_agent::kinds::{AgentKind, DetectedAgent};
+use flare_term::prompt_keys::{BoxScreen, agent_prompt, read_prompt};
+
 use super::{AppCtl, UiMsg, WRAP_SETTLE_MS, link_folder};
 use crate::AppWindow;
+use crate::ask_agent::{NOTE_PROMPT_NOT_EMPTY, NOTE_PROMPT_UNREAD};
 use crate::convo_ctl::{ConvoMsg, ConvoMsgBox, GitAnswer, GitAsk, Source};
 use crate::git_review::{read_file, read_list};
 use crate::git_watch::Runner;
@@ -61,6 +66,23 @@ fn answer(runner: &dyn Runner, folder: &str, ask: GitAsk, what: Read) -> GitAnsw
         })
     });
     GitAnswer { list: fresh, file }
+}
+
+/// Why notes may not be typed at the prompt on `screen`, if they may not: they would join a draft, or run as a command of
+/// the mode the prompt is in (`!` is a shell). A box that cannot be read is never taken for an empty one.
+pub(super) fn prompt_refusal(kind: AgentKind, screen: &BoxScreen) -> Option<&'static str> {
+    let Ok(t) = read_prompt(agent_prompt(kind), screen) else {
+        return Some(NOTE_PROMPT_UNREAD);
+    };
+    // Claude's other modes have marks of their own, which the reader does not name.
+    let mode = screen
+        .lines
+        .iter()
+        .find(|l| l.row == t.rows.0)
+        .and_then(|l| l.cells.first())
+        .is_some_and(|c| matches!(c.c, '#' | '&'));
+    let empty = t.is_empty() && !t.shell && !t.scrolled() && !mode;
+    (!empty).then_some(NOTE_PROMPT_NOT_EMPTY)
 }
 
 impl AppCtl {
@@ -234,5 +256,72 @@ impl AppCtl {
                 c.convo.wrap_again(&app);
             }
         });
+    }
+}
+
+/// The person's notes on the changes. Only the panel's own controls call these (rule 188), and only for the tab in front.
+#[allow(dead_code)] // the panel's note strips are the callers
+impl AppCtl {
+    /// Keeps a note on the rows `a` to `b` of the diff on show (`ConvoDiffRow.line`). False when it was refused, with the
+    /// reason over the terminal: what the person wrote must then stay in the field.
+    pub(super) fn review_note_add(&mut self, a: usize, b: usize, text: &str) -> bool {
+        let Some(tab) = self.front_id().filter(|t| self.review_local(t)) else {
+            return false;
+        };
+        match self.convo.add_note(&tab, a, b, text) {
+            Ok(()) => {
+                self.refresh();
+                true
+            }
+            Err(why) => {
+                self.ask_note(why);
+                false
+            }
+        }
+    }
+
+    /// The remove button of the note at place `i`.
+    pub(super) fn review_note_remove(&mut self, i: usize) {
+        if let Some(tab) = self.front_id()
+            && self.convo.remove_note(&tab, i)
+        {
+            self.refresh();
+        }
+    }
+
+    /// "Send to agent": every note of the tab in front, as one text at its agent's empty prompt. It is never submitted
+    /// (`deliver_ask`). The notes go once they are typed; refused, they stay.
+    pub(super) fn review_send(&mut self) {
+        let Some(tab) = self.front_id().filter(|t| self.review_local(t)) else {
+            return;
+        };
+        let Some(text) = self.convo.notes_text(&tab) else {
+            return;
+        };
+        // A question first: it stands in the prompt box's place.
+        let why = self
+            .ask_refusal(&tab)
+            .or_else(|| self.review_prompt_refusal(&tab));
+        if let Some(why) = why {
+            self.ask_note(why);
+            return;
+        }
+        if self.deliver_ask(&tab, &text) {
+            self.convo.clear_notes(&tab);
+            self.refresh();
+        }
+    }
+
+    /// Why the prompt of the tab's agent takes no notes now, as read from its screen.
+    fn review_prompt_refusal(&self, tab: &str) -> Option<&'static str> {
+        let kind = self.hub.agent_kind(tab).and_then(DetectedAgent::resumable);
+        let (Some(kind), Some(h)) = (kind, self.handle_of(tab)) else {
+            return Some(NOTE_PROMPT_UNREAD);
+        };
+        // An old prompt box can still stand above a dialog of Claude's, and Flare itself may be typing there (rule 1800).
+        if self.claude_asks_on_screen(tab) {
+            return Some(NOTE_PROMPT_UNREAD);
+        }
+        prompt_refusal(kind, &h.with_emu_quiet(|e| e.prompt_screen()))
     }
 }
