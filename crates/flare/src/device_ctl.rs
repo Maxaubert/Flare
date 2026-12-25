@@ -829,6 +829,8 @@ struct Dev {
     picture: Option<(u64, Image)>,
     raw: Option<RawPicture>,
     attaching: bool,
+    /// The last attach failed: a refresh does not send it again under the failure's line ([Try again] does).
+    attach_failed: bool,
     attached: bool,
     paused: bool,
     /// A ring frame came since attach (the picture shows; the notifier draws it).
@@ -1548,11 +1550,15 @@ impl DeviceCtl {
         if let Some(t) = &shown_target {
             let booted = self.state_of(t) == Some(DeviceState::Booted);
             let tab = self.shown.clone().unwrap_or_default();
+            let says_why = self.tabs.get(&tab).is_some_and(|x| x.failed.is_some());
             let dev = self.devs.entry(t.clone()).or_default();
             if dev.driver.is_none() {
                 dev.driver = Some(tab.clone());
             }
-            if booted && !dev.attached && !dev.attaching && self.src.is_some() {
+            // A failed attach waits for [Try again]: its answer refreshes the window, so sending it again here would
+            // loop. A tab that does not say the failure (it showed the device later) has no button: it tries once.
+            let wait = dev.attach_failed && says_why;
+            if booted && !dev.attached && !dev.attaching && !wait && self.src.is_some() {
                 dev.attaching = true;
                 if let Some(id) = self.source().map(|s| s.attach(t)) {
                     self.pending.insert(id, Pending::Attach(t.clone()));
@@ -1600,6 +1606,10 @@ impl DeviceCtl {
             .and_then(|l| l.iter_mut().find(|d| &d.target == t))
         {
             d.state = state;
+        }
+        // A device that went down or came up again is attached afresh.
+        if let Some(d) = self.devs.get_mut(t) {
+            d.attach_failed = false;
         }
         self.list();
     }
@@ -1797,6 +1807,7 @@ impl DeviceCtl {
                         let mut err = None;
                         if let Some(d) = self.devs.get_mut(&t) {
                             d.attaching = false;
+                            d.attach_failed = r.is_err();
                             match r {
                                 Ok(_) => {
                                     d.attached = true;
@@ -1974,6 +1985,7 @@ impl DeviceCtl {
                         if let Some(d) = self.devs.get_mut(&target) {
                             d.attached = false;
                             d.attaching = false;
+                            d.attach_failed = false;
                             d.ring_frame = false;
                             d.picture = None;
                             d.raw = None;
@@ -2665,6 +2677,7 @@ impl DeviceCtl {
                     && let Some(d) = self.devs.get_mut(&t)
                 {
                     d.attaching = false;
+                    d.attach_failed = false;
                 }
                 self.list();
             }
@@ -3497,6 +3510,48 @@ mod tests {
         assert_eq!(d.xcode, Xcode::Ready);
         assert!(d.devices.as_ref().is_some_and(|l| l.len() == 1));
         assert!(d.relist_at.is_none());
+    }
+
+    /// Audit 475-12: each failed attach's answer refreshes the window, so an attach sent again by the refresh ran in a
+    /// loop while the panel was open. It waits for [Try again]; a tab that shows the device later tries once itself.
+    #[test]
+    fn a_failed_attach_waits_for_try_again() {
+        let id = "00000000-0000-4000-8000-00000000000a";
+        let fake = FakeSource::new(vec![
+            flare_device::fake::iphone(id, "iPhone A", DeviceState::Booted).unwrap(),
+        ]);
+        let t = Target::sim(id).unwrap();
+        let mut d = DeviceCtl::new(post(), Rc::new(|| 0), Some(fake));
+        let mut panels = crate::panel_ctl::PanelCtl::new(post());
+        panels.set_device_offered(true);
+        assert!(panels.show("t1", flare_surfaces::PanelKind::Device, &t.name()));
+        d.list();
+        let refuse = |d: &mut DeviceCtl| {
+            d.fake_mut()
+                .unwrap()
+                .fail_next(flare_device::job::Fail::Unavailable, "no picture")
+        };
+        refuse(&mut d);
+        let _ = d.update(&panels, Some("t1"), false, HashMap::new());
+        assert_eq!(d.setup_of("t1").map(|s| s.name()), Some("failed"));
+        // The source would take an attach now: none is sent by the refreshes that follow.
+        for _ in 0..3 {
+            let _ = d.update(&panels, Some("t1"), false, HashMap::new());
+            assert!(!d.devs[&t].attached && !d.devs[&t].attaching);
+        }
+        d.setup_clicked(); // Try again
+        let _ = d.update(&panels, Some("t1"), false, HashMap::new());
+        assert!(d.devs[&t].attached, "Try again attaches");
+        assert!(matches!(d.setup_of("t1"), Some(Setup::Live { .. })));
+
+        // It fails again; a second tab opened on the device says no failure yet, so it tries by itself.
+        d.devs.get_mut(&t).unwrap().attached = false;
+        refuse(&mut d);
+        let _ = d.update(&panels, Some("t1"), false, HashMap::new());
+        assert!(d.devs[&t].attach_failed);
+        assert!(panels.show("t2", flare_surfaces::PanelKind::Device, &t.name()));
+        let _ = d.update(&panels, Some("t2"), false, HashMap::new());
+        assert!(d.devs[&t].attached);
     }
 
     #[test]
