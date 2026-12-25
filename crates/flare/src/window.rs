@@ -956,6 +956,8 @@ fn run_window_with(
             sync_caret_shape(&app, &host);
             #[cfg(windows)]
             crate::uia_glue::keys(&app, &front);
+            #[cfg(target_os = "macos")]
+            ax_out_of_sight(&app);
             drawer_paint.draw(&app);
             let image = host.borrow_mut().render();
             arm_blink(&host, &blink_timer, &weak);
@@ -1058,6 +1060,8 @@ fn run_window_with(
                     sync_caret_shape(&app, &host);
                     #[cfg(windows)]
                     crate::uia_glue::keys(&app, &front);
+                    #[cfg(target_os = "macos")]
+                    ax_out_of_sight(&app);
                     if drawer_paint.draw(&app) {
                         app.window().request_redraw();
                     }
@@ -2200,6 +2204,8 @@ fn run_window_with(
                     sync_caret_shape(&app, &host);
                     #[cfg(windows)]
                     crate::uia_glue::keys(&app, &front);
+                    #[cfg(target_os = "macos")]
+                    ax_out_of_sight(&app);
                 }
                 let second = caret_weak.upgrade().filter(|a| drawer_paint.is_due(a));
                 if repaint_due(host.borrow().is_dirty()) {
@@ -2224,6 +2230,8 @@ fn run_window_with(
                     sync_caret_shape(&app, &host);
                     #[cfg(windows)]
                     crate::uia_glue::keys(&app, &front);
+                    #[cfg(target_os = "macos")]
+                    ax_out_of_sight(&app);
                 }
                 let second = caret_weak.upgrade().filter(|a| drawer_paint.is_due(a));
                 let since = last_paint.get().elapsed();
@@ -3252,6 +3260,17 @@ pub(crate) fn terminal_has_keys(app: &AppWindow) -> bool {
     ) && typing_now(app) != Typing::Nobody
 }
 
+/// macOS, at every frame: a second shell that has the keyboard and is out of sight draws no grid that would tell the
+/// element, so the element gives the focus up here (posted once). The next drawn grid with the keyboard takes it back.
+#[cfg(target_os = "macos")]
+fn ax_out_of_sight(app: &AppWindow) {
+    if typing_now(app) == Typing::Nobody
+        && let Some(view) = native_view_of(app)
+    {
+        flare_win::ax_terminal::focus(view, false);
+    }
+}
+
 /// macOS: tells the terminal's accessibility element (`flare_win::ax_terminal`) the frame: whether the terminal
 /// holds the keyboard (the window has it and no field, panel or menu does) and what it shows (None with no terminal
 /// in front). The first call hooks the window's view and gives the element a live probe of the keys, so a tracker
@@ -3921,9 +3940,9 @@ mod tests {
     }
 
     /// Issue #70, part 2: a menu or a field takes the keyboard without a new grid, so every path that reads the caret's
-    /// shape for a frame tells the terminal's UI Automation element too.
+    /// shape for a frame tells the terminal's UI Automation element too, and a Mac's that the second shell is out of sight.
     #[test]
-    fn every_frame_path_tells_the_uia_element_who_has_the_keys() {
+    fn every_frame_path_tells_the_accessibility_element_who_has_the_keys() {
         let src = include_str!("window.rs").replace("\r\n", "\n");
         let code = src.split("#[cfg(test)]\nmod tests {").next().expect("code");
         let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -3938,7 +3957,10 @@ mod tests {
                 .split_once("sync_caret_shape(&app, &host);")
                 .expect("the caret's shape is read");
             assert!(
-                squash(after).starts_with("#[cfg(windows)] crate::uia_glue::keys(&app, &front);"),
+                squash(after).starts_with(
+                    "#[cfg(windows)] crate::uia_glue::keys(&app, &front); \
+                     #[cfg(target_os = \"macos\")] ax_out_of_sight(&app);"
+                ),
                 "{path} does not tell the element"
             );
         }
