@@ -7,13 +7,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flare_convo::view::{DiffRow, RowKind, row};
-use slint::platform::Key;
-use slint::{Global, ModelRc, VecModel};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, Global, Model, ModelRc, VecModel};
 
 use crate::appctl::AppCtl;
 use crate::convo_ctl::diff_rows;
 use crate::ui_harness::{Frame, Harness};
-use crate::{AppWindow, ConvoDiffRow, ConvoFileRow, ConvoInk, Theme};
+use crate::{AppWindow, ConvoDiffRow, ConvoFileRow, ConvoInk, ConvoNoteRow, Theme};
 
 const SCALES2: [f32; 2] = [1.0, 2.25];
 
@@ -570,6 +570,269 @@ fn long_line_numbers_get_the_room_they_need_and_short_ones_keep_theirs() {
         h.comp.set_panel_convo_num_chars(6);
         h.advance(0);
         assert!(h.comp.get_panel_convo_diff_num_w() > short, "scale {s}");
+    }
+}
+
+// ---- selected lines and notes ----
+
+/// A diff of `rows` lines in a local tab's panel of `want` css px.
+fn open_picks(s: f32, want: f32, rows: usize) -> Harness<AppWindow> {
+    let h = open_sources(s, want);
+    h.activate();
+    h.comp.set_panel_convo_selected("a.rs".into());
+    h.comp.set_panel_convo_rows(diff(rows));
+    h.advance(0);
+    h
+}
+
+fn notes(n: usize) -> ModelRc<ConvoNoteRow> {
+    model(
+        (0..n)
+            .map(|i| ConvoNoteRow {
+                path: "crates/flare/src/some/long/path/file.rs".into(),
+                place: "lines 4 to 9 of the edit".into(),
+                text: format!("note {i} with more words than a narrow panel has room for").into(),
+            })
+            .collect(),
+    )
+}
+
+/// The middle of row `n` of a diff that is at its top, and where its first row starts.
+fn row_at(h: &Harness<AppWindow>, n: f32) -> (f32, f32) {
+    let bar = (30.0 * h.scale()).round() / h.scale();
+    (
+        h.comp.get_panel_body_x() + h.comp.get_panel_body_w() / 2.0,
+        h.comp.get_panel_body_y() + bar + (n + 0.5) * h.comp.get_panel_convo_diff_row_h(),
+    )
+}
+
+/// The foot of the panel's body.
+fn foot(h: &Harness<AppWindow>) -> f32 {
+    h.comp.get_panel_body_y() + h.comp.get_panel_body_h()
+}
+
+#[test]
+fn a_drag_over_a_diff_names_its_lines_and_never_scrolls_it() {
+    for s in SCALES2 {
+        let h = open_picks(s, 600.0, 200);
+        let downs = Rc::new(RefCell::new(Vec::<(i32, bool)>::new()));
+        let moves = Rc::new(RefCell::new(Vec::<i32>::new()));
+        {
+            let d = downs.clone();
+            h.comp
+                .on_panel_convo_line_down(move |line, shift| d.borrow_mut().push((line, shift)));
+            let m = moves.clone();
+            h.comp
+                .on_panel_convo_line_move(move |line| m.borrow_mut().push(line));
+        }
+        h.drag(row_at(&h, 6.0), row_at(&h, 2.0), 4);
+        h.advance(0);
+        assert_eq!(downs.borrow_mut().split_off(0), [(6, false)], "scale {s}");
+        assert_eq!(moves.borrow().last(), Some(&2), "scale {s}: upward");
+        assert_eq!(h.comp.get_panel_convo_diff_first(), 0, "scale {s}: no pan");
+        // Only the left button selects, and Shift is told.
+        let (x, y) = row_at(&h, 4.0);
+        h.right_click(x, y);
+        assert!(downs.borrow().is_empty(), "scale {s}: another button");
+        let shift = |down: bool| {
+            let text = key(Key::Shift).into();
+            h.comp.window().dispatch_event(if down {
+                WindowEvent::KeyPressed { text }
+            } else {
+                WindowEvent::KeyReleased { text }
+            });
+        };
+        shift(true);
+        h.click(x, y);
+        shift(false);
+        assert_eq!(downs.borrow_mut().split_off(0), [(4, true)], "scale {s}");
+        // Past the foot of the view: the last line in view, never one that is out of it.
+        h.comp.set_panel_convo_notes(notes(3));
+        h.advance(0);
+        let seen = (h.comp.get_panel_convo_notes_y() - row_at(&h, -0.5).1)
+            / h.comp.get_panel_convo_diff_row_h();
+        let from = row_at(&h, 1.0);
+        h.move_to(from.0, from.1);
+        h.press(from.0, from.1, PointerEventButton::Left);
+        h.move_to(from.0, foot(&h) - 2.0);
+        h.release(from.0, foot(&h) - 2.0, PointerEventButton::Left);
+        let last = *moves.borrow().last().unwrap() as f32;
+        assert!(
+            last <= seen && last > seen - 2.0,
+            "scale {s}: {last} of {seen} rows in view"
+        );
+        // Under the last line of a short diff.
+        h.comp.set_panel_convo_rows(diff(3));
+        h.advance(0);
+        downs.borrow_mut().clear();
+        let (x, y) = row_at(&h, 5.0);
+        h.click(x, y);
+        assert_eq!(downs.borrow_mut().split_off(0), [(-1, false)], "scale {s}");
+        // A remote tab: no line is told, and no strip is there.
+        h.comp.set_panel_convo_sources(false);
+        h.comp.set_panel_convo_sel_a(1);
+        h.comp.set_panel_convo_sel_b(1);
+        h.advance(0);
+        let (x, y) = row_at(&h, 1.0);
+        h.click(x, y);
+        assert!(downs.borrow().is_empty(), "scale {s}: a remote tab");
+        assert!(!h.comp.get_panel_convo_note_shown() && !h.comp.get_panel_convo_notes_shown());
+    }
+}
+
+#[test]
+fn a_selected_line_is_lit_on_every_row_it_has_and_only_there() {
+    for s in SCALES2 {
+        let h = open_sources(s, 600.0);
+        let lines = [
+            row(RowKind::Added, 0, 4, "x".repeat(150)),
+            row(RowKind::Added, 0, 5, "y"),
+        ];
+        show_lines(&h, &lines, true);
+        let rows = h.comp.get_panel_convo_rows();
+        let parts = rows.iter().filter(|r| r.line == 0).count();
+        assert!(parts >= 2, "scale {s}: {parts} rows for the long line");
+        let look = || {
+            let f = h.render();
+            let x = h.comp.get_panel_body_x() + 3.0;
+            (0..=parts)
+                .map(|n| at(&h, &f, x, row_at(&h, n as f32).1))
+                .collect::<Vec<_>>()
+        };
+        let before = look();
+        h.comp.set_panel_convo_sel_a(0);
+        h.comp.set_panel_convo_sel_b(0);
+        h.advance(0);
+        let after = look();
+        for n in 0..parts {
+            assert!(!near(before[n], after[n], 12), "scale {s}: row {n} is lit");
+        }
+        assert!(near(after[0], after[parts - 1], 3), "scale {s}: all alike");
+        assert!(
+            near(before[parts], after[parts], 3),
+            "scale {s}: the next line is not"
+        );
+    }
+}
+
+#[test]
+fn the_note_strips_fit_the_panel_and_their_buttons_call_once() {
+    for s in SCALES2 {
+        for want in [240.0f32, 600.0] {
+            let h = open_picks(s, want, 200);
+            let at = format!("scale {s}, {want} css px");
+            let c = &h.comp;
+            assert!(!c.get_panel_convo_note_shown() && !c.get_panel_convo_notes_shown());
+            let built = c.get_panel_convo_diff_built();
+            let log = Rc::new(RefCell::new(Vec::<String>::new()));
+            {
+                let l = log.clone();
+                c.on_panel_convo_note_add(move |t| l.borrow_mut().push(format!("add {t}")));
+                let l = log.clone();
+                c.on_panel_convo_note_remove(move |i| l.borrow_mut().push(format!("remove {i}")));
+                let l = log.clone();
+                c.on_panel_convo_notes_send(move || l.borrow_mut().push("send".into()));
+            }
+            c.set_panel_convo_sel_a(2);
+            c.set_panel_convo_sel_b(3);
+            c.set_panel_convo_note_label("Note on lines 2 to 3".into());
+            c.set_panel_convo_notes(notes(2));
+            h.advance(0);
+            assert!(c.get_panel_convo_note_shown() && c.get_panel_convo_notes_shown());
+            let (ny, nh) = (c.get_panel_convo_note_y(), c.get_panel_convo_note_h());
+            let (ly, lh) = (c.get_panel_convo_notes_y(), c.get_panel_convo_notes_h());
+            assert!(nh > 40.0 && lh > 80.0, "{at}: {nh} and {lh}");
+            assert!((ny + nh - ly).abs() < 0.5, "{at}: one above the other");
+            assert!((ly + lh - foot(&h)).abs() < 0.5, "{at}: at the foot");
+            assert!(ny > row_at(&h, 4.0).1, "{at}: the diff keeps some rows");
+            assert!(c.get_panel_convo_diff_built() < built, "{at}: a lower view");
+            assert!(c.get_panel_convo_note_field_w() > 90.0, "{at}: the field");
+            // The field takes the keys, and what is typed goes with "Add note".
+            let (left, right) = (
+                c.get_panel_body_x(),
+                c.get_panel_body_x() + c.get_panel_body_w(),
+            );
+            h.click(left + 40.0, ny + 38.0);
+            h.advance(0);
+            assert!(c.get_find_input_focused(), "{at}: no chord takes them");
+            assert!(c.get_panel_has_focus(), "{at}: the panel's");
+            h.key_text("why?");
+            assert_eq!(c.get_panel_convo_note_draft().as_str(), "why?", "{at}");
+            h.click(right - 30.0, ny + 38.0);
+            h.click(right - 20.0, ly + 36.0 + 18.0);
+            h.click(right - 40.0, ly + lh - 18.0);
+            assert_eq!(*log.borrow(), ["add why?", "remove 1", "send"], "{at}");
+            // More notes than three rows: the strip stays as high as three, and the newest is in view.
+            c.set_panel_convo_notes(notes(3));
+            h.advance(0);
+            let three = c.get_panel_convo_notes_h();
+            c.set_panel_convo_notes(notes(20));
+            h.advance(0);
+            assert_eq!(c.get_panel_convo_notes_h(), three, "{at}");
+            let ly = c.get_panel_convo_notes_y();
+            h.click(right - 20.0, ly + 2.0 * 36.0 + 18.0);
+            assert_eq!(log.borrow().last().unwrap(), "remove 19", "{at}");
+            // The list has the notes too, and never the field.
+            c.set_panel_convo_selected("".into());
+            h.advance(0);
+            assert!(c.get_panel_convo_notes_shown() && !c.get_panel_convo_note_shown());
+        }
+    }
+}
+
+#[test]
+fn a_field_that_goes_with_the_keys_leaves_them_to_the_panel() {
+    for s in SCALES2 {
+        let h = open_picks(s, 600.0, 50);
+        h.comp.set_panel_convo_sel_a(2);
+        h.comp.set_panel_convo_sel_b(2);
+        h.advance(0);
+        h.click(
+            h.comp.get_panel_body_x() + 40.0,
+            h.comp.get_panel_convo_note_y() + 38.0,
+        );
+        h.advance(0);
+        assert!(h.comp.get_find_input_focused(), "scale {s}");
+        h.comp.set_panel_convo_sel_a(-1);
+        h.comp.set_panel_convo_sel_b(-1);
+        h.advance(0);
+        assert!(!h.comp.get_find_input_focused(), "scale {s}");
+        assert!(h.comp.get_panel_has_focus(), "scale {s}");
+        h.key_text(&key(Key::DownArrow));
+        h.advance(0);
+        assert_eq!(h.comp.get_panel_convo_diff_first(), 1, "scale {s}");
+    }
+}
+
+#[test]
+fn the_line_just_pressed_is_not_left_behind_the_strip() {
+    for s in SCALES2 {
+        let h = open_picks(s, 600.0, 200);
+        let weak = h.comp.as_weak();
+        h.comp.on_panel_convo_line_down(move |line, _| {
+            let c = weak.unwrap();
+            c.set_panel_convo_sel_a(line);
+            c.set_panel_convo_sel_b(line);
+        });
+        let x = h.comp.get_panel_body_x() + h.comp.get_panel_body_w() / 2.0;
+        h.click(x, foot(&h) - 4.0);
+        h.advance(0);
+        let line = h.comp.get_panel_convo_sel_a();
+        assert!(h.comp.get_panel_convo_note_shown() && line > 5, "scale {s}");
+        let room = (h.comp.get_panel_convo_note_y() - row_at(&h, -0.5).1)
+            / h.comp.get_panel_convo_diff_row_h();
+        let first = h.comp.get_panel_convo_diff_first();
+        assert!(
+            first > 0 && line >= first && ((line - first) as f32) < room,
+            "scale {s}: line {line}, {room} rows from {first}"
+        );
+        // One that is in view stays where it is.
+        h.comp.set_panel_convo_sel_a(-1);
+        h.advance(0);
+        let (x, y) = row_at(&h, 3.0);
+        h.click(x, y);
+        h.advance(0);
+        assert_eq!(h.comp.get_panel_convo_diff_first(), first, "scale {s}");
     }
 }
 

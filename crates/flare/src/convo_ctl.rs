@@ -28,8 +28,10 @@ use slint::{Model, ModelRc, SharedString, VecModel};
 
 use crate::appctl::{Post, UiMsg};
 use crate::git_review::{GitFile, GitList, GitSource, NO_CHANGES, Reason, shown_text};
-use crate::review_notes::{Note, Notes, note_from};
-use crate::{AppWindow, ConvoDiffRow, ConvoFileRow};
+use crate::review_notes::{
+    NOTE_CHARS, Note, Notes, keep_selection, note_from, place_of, reach, same_hunk,
+};
+use crate::{AppWindow, ConvoDiffRow, ConvoFileRow, ConvoNoteRow};
 
 /// The window's `panel-kind` of the Changes panel.
 pub const KIND_CHANGES: i32 = 4;
@@ -149,6 +151,8 @@ struct Tracked {
 #[derive(Default)]
 struct TabView {
     selected: Option<String>,
+    /// The selected rows of its diff: where the selection began, and where it ends now.
+    sel: Option<(usize, usize)>,
     /// Counts up with each pick, so the window knows its rows are out of date.
     version: u64,
 }
@@ -167,6 +171,7 @@ struct GitTab {
     selected: Option<String>,
     diff: Option<(String, FileDiff)>,
     /// As the ones of `TabView` and `Tracked`.
+    sel: Option<(usize, usize)>,
     version: u64,
     files_v: u64,
     diff_v: u64,
@@ -187,6 +192,7 @@ impl GitTab {
         self.list = None;
         self.selected = None;
         self.diff = None;
+        self.sel = None;
         self.version += 1;
         self.files_v += 1;
         self.diff_v += 1;
@@ -229,6 +235,11 @@ pub struct ConvoCtl {
     /// The person's notes on the changes, in memory until they are sent, removed or the tab closes: a closed panel, a new
     /// session and another source keep them.
     notes: HashMap<String, Notes>,
+    /// The note being written, per tab. It is kept as long as the notes are.
+    drafts: HashMap<String, String>,
+    /// Counts up when a tab's notes changed, and the ones the window has.
+    notes_v: u64,
+    notes_shown: Option<(String, u64)>,
     pushed: Option<Pushed>,
     /// The window's models hold rows of ours.
     populated: bool,
@@ -246,6 +257,9 @@ impl ConvoCtl {
             views: HashMap::new(),
             git: HashMap::new(),
             notes: HashMap::new(),
+            drafts: HashMap::new(),
+            notes_v: 0,
+            notes_shown: None,
             pushed: None,
             populated: false,
             wrap: false,
@@ -346,11 +360,11 @@ impl ConvoCtl {
         self.tracked.remove(tab);
         self.views.remove(tab);
         self.git.remove(tab);
-        self.notes.remove(tab);
+        self.clear_notes(tab);
+        self.drafts.remove(tab);
     }
 
     /// The tab's notes, oldest first.
-    #[allow(dead_code)] // the panel's strip of notes is the caller
     pub fn notes(&self, tab: &str) -> &[Note] {
         self.notes.get(tab).map_or(&[], Notes::all)
     }
@@ -367,12 +381,16 @@ impl ConvoCtl {
         let path = self.selected(tab).unwrap_or_default();
         let source = self.source(tab);
         let note = note_from(self.diff_of(tab), a, b, &path, source, text)?;
-        self.notes.entry(tab.to_string()).or_default().add(note)
+        self.notes.entry(tab.to_string()).or_default().add(note)?;
+        self.notes_v += 1;
+        Ok(())
     }
 
     /// Lets go of the tab's note at place `i`. False when there is none.
     pub fn remove_note(&mut self, tab: &str, i: usize) -> bool {
-        self.notes.get_mut(tab).is_some_and(|n| n.remove(i))
+        let gone = self.notes.get_mut(tab).is_some_and(|n| n.remove(i));
+        self.notes_v += u64::from(gone);
+        gone
     }
 
     /// All the tab's notes as the one text the agent gets; None without notes.
@@ -383,6 +401,105 @@ impl ConvoCtl {
     /// The tab's notes were sent.
     pub fn clear_notes(&mut self, tab: &str) {
         self.notes.remove(tab);
+        self.notes_v += 1;
+    }
+
+    /// Keeps what is written in the note field, at most [`NOTE_CHARS`]. The text the field must have instead when it was
+    /// longer: a full field takes no more, and a long paste is cut.
+    pub fn set_draft(&mut self, tab: &str, text: &str) -> Option<String> {
+        let long = |t: &str| t.chars().count() > NOTE_CHARS;
+        if !long(text) {
+            self.drafts.insert(tab.to_string(), text.to_string());
+            return None;
+        }
+        let full = |t: &&String| t.chars().count() == NOTE_CHARS;
+        let kept = match self.drafts.get(tab).filter(full) {
+            Some(was) => was.clone(),
+            None => text.chars().take(NOTE_CHARS).collect(),
+        };
+        self.drafts.insert(tab.to_string(), kept.clone());
+        Some(kept)
+    }
+
+    /// The note in the field was kept: the field is empty again and nothing is selected.
+    pub fn note_written(&mut self, tab: &str) {
+        self.drafts.remove(tab);
+        self.set_held(tab, None);
+    }
+
+    /// Where the tab's selection began and where it ends, as rows of the diff on show.
+    fn held(&self, tab: &str) -> Option<(usize, usize)> {
+        match self.git_of(tab) {
+            Some(g) => g.sel,
+            None => self.views.get(tab)?.sel,
+        }
+    }
+
+    fn set_held(&mut self, tab: &str, sel: Option<(usize, usize)>) {
+        if let Some(g) = self
+            .git
+            .get_mut(tab)
+            .filter(|g| g.source != Source::Session)
+        {
+            g.sel = sel;
+        } else if let Some(v) = self.views.get_mut(tab) {
+            v.sel = sel;
+        }
+    }
+
+    /// The first and the last selected row of the diff on show (`ConvoDiffRow.line`), lines of one hunk.
+    pub fn selection(&self, tab: &str) -> Option<(usize, usize)> {
+        self.held(tab)
+            .map(|(a, b)| (a.min(b), a.max(b)))
+            .filter(|&(a, b)| same_hunk(self.diff_of(tab), a, b))
+    }
+
+    /// The person pressed on `line` (None: under the last one). It is selected alone, or with `extend` (Shift) all from
+    /// where the selection began. A press on a header or on nothing drops the selection.
+    pub fn pick_line(&mut self, tab: &str, line: Option<usize>, extend: bool) {
+        let from = self.held(tab).filter(|_| extend).map(|(a, _)| a);
+        let sel = line.and_then(|to| {
+            let from = from.unwrap_or(to);
+            Some((from, reach(self.diff_of(tab), from, to)?))
+        });
+        self.set_held(tab, sel);
+    }
+
+    /// The held button moved to `line`: the selection goes that far, inside its hunk.
+    pub fn drag_line(&mut self, tab: &str, line: usize) {
+        if self.held(tab).is_some() {
+            self.pick_line(tab, Some(line), true);
+        }
+    }
+
+    /// Writes the tab's selection into the window, with what a note on it would be on.
+    pub fn show_selection(&self, app: &AppWindow, tab: &str) {
+        let sel = self.selection(tab);
+        let place = sel.and_then(|(a, b)| place_of(self.diff_of(tab), a, b, self.source(tab)));
+        let row = |r: Option<usize>| r.and_then(|r| i32::try_from(r).ok()).unwrap_or(-1);
+        app.set_panel_convo_sel_a(row(sel.map(|s| s.0)));
+        app.set_panel_convo_sel_b(row(sel.map(|s| s.1)));
+        app.set_panel_convo_note_label(
+            place
+                .map(|p| format!("Note on {p}"))
+                .unwrap_or_default()
+                .into(),
+        );
+    }
+
+    /// Writes the tab's selection, the note being written and its notes into the window. The field is written only when
+    /// it has other words: its caret and its undo stay.
+    fn show_notes(&mut self, app: &AppWindow, tab: &str) {
+        self.show_selection(app, tab);
+        let draft = self.drafts.get(tab).map_or("", String::as_str);
+        if app.get_panel_convo_note_draft() != draft {
+            app.set_panel_convo_note_draft(draft.into());
+        }
+        let now = (tab.to_string(), self.notes_v);
+        if self.notes_shown.as_ref() != Some(&now) {
+            app.set_panel_convo_notes(model(note_rows(self.notes(tab))));
+            self.notes_shown = Some(now);
+        }
     }
 
     /// The tab's git state while git is its source.
@@ -436,6 +553,7 @@ impl ConvoCtl {
         if g.selected.as_deref().is_some_and(|s| !g.has(s)) {
             g.selected = None;
             g.diff = None;
+            g.sel = None;
             g.version += 1;
             news = true;
         }
@@ -443,6 +561,10 @@ impl ConvoCtl {
             && g.selected.as_deref() == Some(file.0.as_str())
             && g.diff.as_ref() != Some(&file)
         {
+            let old: &[DiffRow] = g.diff.as_ref().map_or(&[], |(_, d)| d.rows.as_slice());
+            g.sel = g
+                .sel
+                .filter(|&(a, b)| keep_selection(old, &file.1.rows, a, b));
             g.diff = Some(file);
             g.diff_v += 1;
             news = true;
@@ -516,12 +638,19 @@ impl ConvoCtl {
             && snap.found
         {
             view.selected = None;
+            view.sel = None;
             view.version += 1;
             t.tracker.select(None);
             snap = Arc::new(Snapshot {
                 diff: None,
                 ..(*snap).clone()
             });
+        }
+        if let Some(view) = self.views.get_mut(tab) {
+            let old: &[DiffRow] = t.snap.as_deref().map_or(&[], snap_rows);
+            view.sel = view
+                .sel
+                .filter(|&(a, b)| keep_selection(old, snap_rows(&snap), a, b));
         }
         // Which models the window has to rebuild: only the ones whose piece changed (rule 34).
         match &t.snap {
@@ -556,6 +685,7 @@ impl ConvoCtl {
             }
             g.selected = path;
             g.diff = None;
+            g.sel = None;
             g.version += 1;
             return true;
         }
@@ -567,6 +697,7 @@ impl ConvoCtl {
             return false;
         }
         view.selected = path.clone();
+        view.sel = None;
         view.version += 1;
         t.tracker.select(path);
         true
@@ -609,6 +740,7 @@ impl ConvoCtl {
             self.release(app);
             return;
         };
+        self.show_notes(app, tab);
         let code = KIND_CHANGES;
         let t = self.tracked.get(tab);
         let view = self.views.get(tab);
@@ -792,6 +924,12 @@ impl ConvoCtl {
         app.set_panel_convo_selected_label("".into());
         app.set_panel_convo_max_cols(0);
         app.set_panel_convo_wrapped_cols(0);
+        self.notes_shown = None;
+        app.set_panel_convo_sel_a(-1);
+        app.set_panel_convo_sel_b(-1);
+        app.set_panel_convo_note_label("".into());
+        app.set_panel_convo_note_draft("".into());
+        app.set_panel_convo_notes(ModelRc::default());
         if app.get_panel_kind() == KIND_CHANGES {
             app.set_panel_kind(0);
             app.set_panel_title("".into());
@@ -803,6 +941,22 @@ impl ConvoCtl {
 
 fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(rows)))
+}
+
+fn snap_rows(s: &Snapshot) -> &[DiffRow] {
+    s.diff.as_ref().map_or(&[], |(_, d)| d.rows.as_slice())
+}
+
+/// The notes as rows. Their parts were cleaned when they were made.
+fn note_rows(notes: &[Note]) -> Vec<ConvoNoteRow> {
+    notes
+        .iter()
+        .map(|n| ConvoNoteRow {
+            path: n.path().into(),
+            place: n.place().into(),
+            text: n.text().into(),
+        })
+        .collect()
 }
 
 /// The empty-state words for a panel that has nothing to list yet.
@@ -1290,6 +1444,111 @@ mod tests {
         assert!(c.open_path("t1", "A").is_some());
         assert!(c.on_git("t1", generation, listed(&["a"])));
         assert_eq!(c.selected("t1"), None, "back to the list");
+    }
+
+    /// A header, then these lines, all added, from line 1 on.
+    fn added(lines: &[&str]) -> FileDiff {
+        let mut rows = vec![view::row(RowKind::Header, 0, 0, "Lines")];
+        for (i, l) in lines.iter().enumerate() {
+            rows.push(view::row(RowKind::Added, 0, i + 1, *l));
+        }
+        FileDiff {
+            rows,
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn a_selection_goes_with_its_rows_and_the_draft_stays() {
+        let (mut c, _, generation) = on_git_source();
+        c.on_git("t1", generation, listed(&["a", "b"]));
+        let file = |path: &str, lines: &[&str]| GitAnswer {
+            list: None,
+            file: Some((path.to_string(), added(lines))),
+        };
+        c.pick_line("t1", Some(1), false);
+        assert_eq!(c.selection("t1"), None, "no diff is on show");
+        c.select("t1", Some("a".into()));
+        c.on_git("t1", generation, file("a", &["one", "two", "three"]));
+        c.drag_line("t1", 2);
+        assert_eq!(c.selection("t1"), None, "nothing was pressed");
+        c.pick_line("t1", Some(2), false);
+        c.drag_line("t1", 1);
+        assert_eq!(c.selection("t1"), Some((1, 2)));
+        // Shift goes from where it began, not from its first line.
+        c.pick_line("t1", Some(3), true);
+        assert_eq!(c.selection("t1"), Some((2, 3)));
+        assert_eq!(c.set_draft("t1", "why?"), None);
+        // New rows: the same lines there, then not.
+        c.on_git("t1", generation, file("a", &["1", "two", "three", "4"]));
+        assert_eq!(c.selection("t1"), Some((2, 3)));
+        c.on_git("t1", generation, file("a", &["0", "1", "two", "three"]));
+        assert_eq!(c.selection("t1"), None);
+        // Another file, and back.
+        c.pick_line("t1", Some(1), false);
+        c.select("t1", Some("b".into()));
+        c.select("t1", Some("a".into()));
+        c.on_git("t1", generation, file("a", &["0", "1", "two", "three"]));
+        assert_eq!(c.selection("t1"), None);
+        // A header and the room under the last line select nothing.
+        for line in [Some(0), None] {
+            c.pick_line("t1", Some(1), false);
+            c.pick_line("t1", line, false);
+            assert_eq!(c.selection("t1"), None, "{line:?}");
+        }
+        assert_eq!(c.drafts["t1"], "why?");
+        c.forget("t1");
+        assert!(c.drafts.is_empty());
+    }
+
+    #[test]
+    fn a_selection_in_the_sessions_diff_goes_with_its_rows_too() {
+        const SESSION: &str = "11111111-2222-4333-8444-555555555555";
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = ConvoCtl::new(Arc::new(|_| {}));
+        c.set_claude_dir(Some(dir.path().to_path_buf()));
+        c.sync(&[Want {
+            tab: "t1".into(),
+            folder: "repo".into(),
+            session: Some(SESSION.into()),
+        }]);
+        let snap = |seq, lines: &[&str]| {
+            Arc::new(Snapshot {
+                seq,
+                found: true,
+                files: vec![FileSummary {
+                    path: "a".into(),
+                    name: "a".into(),
+                    dir: String::new(),
+                    edits: 1,
+                    failed: 0,
+                    by_subagent: false,
+                }],
+                diff: Some(("a".to_string(), added(lines))),
+                ..Snapshot::default()
+            })
+        };
+        assert!(c.select("t1", Some("a".into())));
+        assert!(c.on_snap("t1", SESSION, snap(1, &["one", "two"])));
+        c.pick_line("t1", Some(1), false);
+        assert!(c.on_snap("t1", SESSION, snap(2, &["one", "2"])));
+        assert_eq!(c.selection("t1"), Some((1, 1)));
+        assert!(c.on_snap("t1", SESSION, snap(3, &["1", "2"])));
+        assert_eq!(c.selection("t1"), None);
+    }
+
+    #[test]
+    fn a_full_note_field_takes_no_more_and_a_long_paste_is_cut() {
+        let mut c = ConvoCtl::new(Arc::new(|_| {}));
+        let full = "\u{e9}".repeat(NOTE_CHARS);
+        assert_eq!(
+            c.set_draft("t1", &format!("{full}more")).as_ref(),
+            Some(&full)
+        );
+        assert_eq!(c.set_draft("t1", &format!("x{full}")).as_ref(), Some(&full));
+        assert_eq!(c.drafts["t1"], full);
+        assert_eq!(c.set_draft("t1", "short"), None);
+        assert_eq!(c.drafts["t1"], "short");
     }
 
     #[test]

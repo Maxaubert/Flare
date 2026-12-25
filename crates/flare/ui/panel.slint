@@ -8,7 +8,7 @@
 import { Theme, Px, SettingsFixed, SettingsInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { ViewThumb } from "scrollbar.slint";
-import { ChangesView, ConvoFileRow, ConvoDiffRow } from "convo.slint";
+import { ChangesView, ConvoFileRow, ConvoDiffRow, ConvoNoteRow } from "convo.slint";
 import { FindBar } from "find.slint";
 import { TipKind } from "tip.slint";
 
@@ -856,6 +856,31 @@ export component PanelSlot inherits Rectangle {
     out property <length> convo-list-row-h: changes.list-row-h;
     callback convo-select(string);
     callback convo-open(string);
+    // Notes on lines of a diff (`ChangesView`), on a local tab only.
+    in property <int> convo-sel-a: -1;
+    in property <int> convo-sel-b: -1;
+    in property <string> convo-note-label;
+    in-out property <string> convo-note-draft;
+    in property <[ConvoNoteRow]> convo-notes;
+    callback convo-line-down(int, bool);
+    callback convo-line-move(int);
+    callback convo-note-edited(string);
+    callback convo-note-add(string);
+    callback convo-note-remove(int);
+    callback convo-notes-send();
+    callback convo-tip(string, length, length, length, length, TipKind);
+    out property <bool> convo-note-shown: root.open && root.kind == 4 && changes.note-shown;
+    out property <bool> convo-notes-shown: root.open && root.kind == 4 && changes.notes-shown;
+    out property <length> convo-note-y: changes.note-y;
+    out property <length> convo-note-h: changes.note-h;
+    out property <length> convo-note-field-w: changes.note-field-w;
+    out property <length> convo-notes-y: changes.notes-y;
+    out property <length> convo-notes-h: changes.notes-h;
+    // The note's field has the keys. When it goes out of sight with them, the panel takes them.
+    out property <bool> note-focused: root.open && root.kind == 4 && changes.note-has-focus;
+    changed convo-note-shown => {
+        if (root.open && !root.convo-note-shown && changes.note-has-focus) { keys.focus(); }
+    }
     // A web page (kind 3): the bar, and the still drawn while an overlay hides the browser window.
     in property <string> web-url;
     // A mini-app: no bar (the address is Flare's own and the page cannot navigate).
@@ -1053,7 +1078,7 @@ export component PanelSlot inherits Rectangle {
     out property <length> wrap-button-y: wrap-btn.absolute-position.y;
     out property <length> wrap-button-w: wrap-btn.width;
     // The slot holds the keys (the controller moves them here on a click or the focus chord).
-    out property <bool> has-focus: root.open && (keys.has-focus || (root.kind == 5 && device-keys.has-focus));
+    out property <bool> has-focus: root.open && (keys.has-focus || root.note-focused || (root.kind == 5 && device-keys.has-focus));
 
     // The header's wrap button (a text file, a diff): the setting, and a press to flip it. `wrapped` says the rows are wrapped now.
     in property <bool> wrap-on;
@@ -1935,6 +1960,19 @@ export component PanelSlot inherits Rectangle {
                 selected-label: root.convo-selected-label;
                 select(p) => { root.convo-select(p); }
                 open(p) => { root.convo-open(p); }
+                notes-on: root.convo-sources;
+                sel-a: root.convo-sel-a;
+                sel-b: root.convo-sel-b;
+                note-label: root.convo-note-label;
+                note-draft <=> root.convo-note-draft;
+                notes: root.convo-notes;
+                line-down(line, shift) => { root.convo-line-down(line, shift); }
+                line-move(line) => { root.convo-line-move(line); }
+                note-edited(t) => { root.convo-note-edited(t); }
+                note-add(t) => { root.convo-note-add(t); }
+                note-remove(i) => { root.convo-note-remove(i); }
+                notes-send => { root.convo-notes-send(); }
+                tip(s, x, y, w, h, tk) => { root.convo-tip(s, x, y, w, h, tk); }
                 pressed => { root.pressed(); }
             }
             if root.note != "": PanelNote {

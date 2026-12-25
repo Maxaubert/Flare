@@ -37,7 +37,7 @@ import { PluginSheet } from "settings/plugin_sheet.slint";
 import { HotkeySheet } from "settings/hotkey_sheet.slint";
 import { HelpPanel, HelpBridge } from "settings/help_panel.slint";
 import { PanelSlot, DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
-import { ConvoFileRow, ConvoDiffRow } from "convo.slint";
+import { ConvoFileRow, ConvoDiffRow, ConvoNoteRow } from "convo.slint";
 import { RemoteConvoLine, RemoteConvoView } from "remote_convo.slint";
 import { PreviewChip } from "devchip.slint";
 import { PanelLauncher, LauncherRow } from "launcher.slint";
@@ -62,7 +62,7 @@ export { MenusPreview, LogoPreview } from "menus.slint";
 export { DialogPreview } from "dialog.slint";
 export { RemoteFolderPreview } from "remote_folder.slint";
 export { TabRow, StripGeom, Place, MenuRow, OverflowRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook } from "types.slint";
-export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
+export { ConvoFileRow, ConvoDiffRow, ConvoNoteRow, ConvoInk } from "convo.slint";
 export { DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
 
@@ -533,6 +533,26 @@ export component AppWindow inherits Window {
     out property <length> panel-convo-list-row-h: panel-slot.convo-list-row-h;
     callback panel-convo-select(string);
     callback panel-convo-open(string);
+    // Notes on lines of a diff (`appctl/review_glue.rs`): the selected lines (`ConvoDiffRow.line`, -1 for none), what the
+    // note is on, the note being written, the tab's notes, and what the person does with them.
+    in property <int> panel-convo-sel-a: -1;
+    in property <int> panel-convo-sel-b: -1;
+    in property <string> panel-convo-note-label;
+    in-out property <string> panel-convo-note-draft;
+    in property <[ConvoNoteRow]> panel-convo-notes;
+    callback panel-convo-line-down(int, bool);
+    callback panel-convo-line-move(int);
+    callback panel-convo-note-edited(string);
+    callback panel-convo-note-add(string);
+    callback panel-convo-note-remove(int);
+    callback panel-convo-notes-send();
+    out property <bool> panel-convo-note-shown: panel-slot.convo-note-shown;
+    out property <bool> panel-convo-notes-shown: panel-slot.convo-notes-shown;
+    out property <length> panel-convo-note-y: panel-slot.convo-note-y;
+    out property <length> panel-convo-note-h: panel-slot.convo-note-h;
+    out property <length> panel-convo-note-field-w: panel-slot.convo-note-field-w;
+    out property <length> panel-convo-notes-y: panel-slot.convo-notes-y;
+    out property <length> panel-convo-notes-h: panel-slot.convo-notes-h;
     // The panel launcher (2026-11-24, rules 1384 to 1386): the ghost button over the front tab's terminal while its
     // panel is closed, and its menu. The controller (`appctl/launcher_glue.rs`) sets all of it.
     in property <bool> launcher-shown;
@@ -1232,7 +1252,7 @@ export component AppWindow inherits Window {
     in property <string> find-readout;
     in property <bool> find-can-step;
     // A Slint text field has the keys: the find box or the Command help panel.
-    out property <bool> find-input-focused: find.input-has-focus || help-panel.focused || panel-slot.web-input-focused || panel-slot.web-find-focused;
+    out property <bool> find-input-focused: find.input-has-focus || help-panel.focused || panel-slot.web-input-focused || panel-slot.web-find-focused || panel-slot.note-focused;
     out property <length> help-sheet-w: help-panel.sheet-w;
     in-out property <length> help-viewport-y <=> help-panel.viewport-y;
     out property <length> title-buttons-w: top-buttons.width;
@@ -1990,6 +2010,18 @@ export component AppWindow inherits Window {
                         convo-source-picked(i) => { root.panel-convo-source-picked(i); }
                         convo-select(p) => { root.panel-convo-select(p); }
                         convo-open(p) => { root.panel-convo-open(p); }
+                        convo-sel-a: root.panel-convo-sel-a;
+                        convo-sel-b: root.panel-convo-sel-b;
+                        convo-note-label: root.panel-convo-note-label;
+                        convo-note-draft <=> root.panel-convo-note-draft;
+                        convo-notes: root.panel-convo-notes;
+                        convo-line-down(line, shift) => { root.panel-convo-line-down(line, shift); }
+                        convo-line-move(line) => { root.panel-convo-line-move(line); }
+                        convo-note-edited(t) => { root.panel-convo-note-edited(t); }
+                        convo-note-add(t) => { root.panel-convo-note-add(t); }
+                        convo-note-remove(i) => { root.panel-convo-note-remove(i); }
+                        convo-notes-send => { root.panel-convo-notes-send(); }
+                        convo-tip(s, x, y, w, h, tk) => { root.tip-request(s, x, y, w, h, tk); }
                         device-frame: root.panel-device-frame;
                         device-has-frame: root.panel-device-has-frame;
                         device-pt-w: root.panel-device-pt-w;

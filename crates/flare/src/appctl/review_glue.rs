@@ -7,7 +7,8 @@
 //! becomes one more read. Only local tabs: a remote tab's files are not here. Only a person picks a source (rule 188).
 //!
 //! Here too: when a diff whose panel changed its width is wrapped again (once, after the last step), and the person's
-//! notes on the changes (`review_notes`): added, removed, and typed at the agent's prompt, never submitted.
+//! notes on the changes (`review_notes`): the lines they are on, added, removed, and typed at the agent's prompt, never
+//! submitted.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -260,16 +261,68 @@ impl AppCtl {
 }
 
 /// The person's notes on the changes. Only the panel's own controls call these (rule 188), and only for the tab in front.
-#[allow(dead_code)] // the panel's note strips are the callers
 impl AppCtl {
+    /// The tab in front when it can have notes: a local one.
+    fn review_tab(&self) -> Option<String> {
+        self.front_id().filter(|t| self.review_local(t))
+    }
+
+    /// The left button went down on the row `line` of the diff on show (below 0: under the last one), with Shift or not.
+    pub(super) fn review_line_down(&mut self, line: i32, shift: bool) {
+        if let Some(tab) = self.review_tab() {
+            self.convo
+                .pick_line(&tab, usize::try_from(line).ok(), shift);
+            self.review_show_selection(&tab);
+        }
+    }
+
+    /// It moved to the row `line` while held.
+    pub(super) fn review_line_move(&mut self, line: i32) {
+        if let Some(tab) = self.review_tab()
+            && let Ok(line) = usize::try_from(line)
+        {
+            self.convo.drag_line(&tab, line);
+            self.review_show_selection(&tab);
+        }
+    }
+
+    /// Not a refresh: a drag comes here for every step of the pointer.
+    fn review_show_selection(&self, tab: &str) {
+        if let Some(app) = self.app() {
+            self.convo.show_selection(&app, tab);
+        }
+    }
+
+    /// The person typed in the note field.
+    pub(super) fn review_draft_edited(&mut self, text: &str) {
+        let Some(tab) = self.review_tab() else { return };
+        // The panel has the keys now, also when no press gave them to it: they go to the terminal when it closes.
+        self.panel_focus_seen = true;
+        if let Some(kept) = self.convo.set_draft(&tab, text)
+            && let Some(app) = self.app()
+        {
+            app.set_panel_convo_note_draft(kept.into());
+        }
+    }
+
+    /// "Add note": the field's words on the selected lines.
+    pub(super) fn review_note_written(&mut self, text: &str) {
+        if let Some(tab) = self.review_tab()
+            && let Some((a, b)) = self.convo.selection(&tab)
+        {
+            self.review_note_add(a, b, text);
+        }
+    }
+
     /// Keeps a note on the rows `a` to `b` of the diff on show (`ConvoDiffRow.line`). False when it was refused, with the
-    /// reason over the terminal: what the person wrote must then stay in the field.
+    /// reason over the terminal: what the person wrote then stays in the field, and the lines stay selected.
     pub(super) fn review_note_add(&mut self, a: usize, b: usize, text: &str) -> bool {
-        let Some(tab) = self.front_id().filter(|t| self.review_local(t)) else {
+        let Some(tab) = self.review_tab() else {
             return false;
         };
         match self.convo.add_note(&tab, a, b, text) {
             Ok(()) => {
+                self.convo.note_written(&tab);
                 self.refresh();
                 true
             }
@@ -292,7 +345,7 @@ impl AppCtl {
     /// "Send to agent": every note of the tab in front, as one text at its agent's empty prompt. It is never submitted
     /// (`deliver_ask`). The notes go once they are typed; refused, they stay.
     pub(super) fn review_send(&mut self) {
-        let Some(tab) = self.front_id().filter(|t| self.review_local(t)) else {
+        let Some(tab) = self.review_tab() else {
             return;
         };
         let Some(text) = self.convo.notes_text(&tab) else {

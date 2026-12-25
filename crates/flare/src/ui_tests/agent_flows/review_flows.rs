@@ -4,7 +4,8 @@
 //! Held here: a read runs off the UI thread, once when a git source begins to show in front, once when a turn ends there
 //! and once when the source is pressed again; a closed panel and a tab behind read nothing; what is asked during a read
 //! is one more read; an answer for a source since left never shows. And a diff's long lines: wrapped to the panel's
-//! width by the one setting, made again once when a new width holds still, with the reader's line kept at the top.
+//! width by the one setting, made again once when a new width holds still, with the reader's line kept at the top. And
+//! lines selected inside one part of the diff, the note field, and each tab's own notes.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -626,4 +627,229 @@ fn a_new_wrap_keeps_the_readers_line_at_the_top() {
             assert_eq!(top(&f), 90, "scale {scale}: wrap {what}");
         }
     }
+}
+
+// ---- lines and notes ----
+
+/// The middle of line `n` of the diff on show (`ConvoDiffRow.line`), whose rows are not wrapped.
+fn line_at(f: &Fx, n: i32) -> (f32, f32) {
+    let c = &f.h.comp;
+    let bar = (30.0 * f.scale).round() / f.scale;
+    let row = (n - c.get_panel_convo_diff_first()) as f32 + 0.5;
+    (
+        c.get_panel_body_x() + c.get_panel_body_w() / 2.0,
+        c.get_panel_body_y() + bar + row * c.get_panel_convo_diff_row_h(),
+    )
+}
+
+fn click_line(f: &Fx, n: i32) {
+    let (x, y) = line_at(f, n);
+    f.h.click(x, y);
+    f.pump();
+}
+
+fn selected(f: &Fx) -> (i32, i32) {
+    (
+        f.h.comp.get_panel_convo_sel_a(),
+        f.h.comp.get_panel_convo_sel_b(),
+    )
+}
+
+fn label(f: &Fx) -> String {
+    f.h.comp.get_panel_convo_note_label().to_string()
+}
+
+fn draft(f: &Fx) -> String {
+    f.h.comp.get_panel_convo_note_draft().to_string()
+}
+
+/// The person clicks the note field and types.
+fn type_note(f: &Fx, text: &str) {
+    let c = &f.h.comp;
+    assert!(c.get_panel_convo_note_shown(), "the field is there");
+    f.h.click(
+        c.get_panel_body_x() + 40.0,
+        c.get_panel_convo_note_y() + 38.0,
+    );
+    f.h.advance(0);
+    f.h.key_text(text);
+    f.pump();
+}
+
+fn add_note(f: &Fx) {
+    let c = &f.h.comp;
+    f.h.click(
+        c.get_panel_body_x() + c.get_panel_body_w() - 30.0,
+        c.get_panel_convo_note_y() + 38.0,
+    );
+    f.pump();
+}
+
+fn notes(f: &Fx) -> Vec<String> {
+    f.h.comp
+        .get_panel_convo_notes()
+        .iter()
+        .map(|n| format!("{}, {}: {}", n.path, n.place, n.text))
+        .collect()
+}
+
+/// The repo's diff on show in the tab `id`, in front.
+fn show_diff(f: &Fx, id: &str) {
+    open(f, id);
+    source(f, UNCOMMITTED);
+    f.pump_until("the list", |f| files(f).len() == 1);
+    f.h.comp.invoke_panel_convo_select("src/a.rs".into());
+    f.pump_until("the diff", |f| !lines(f).is_empty());
+}
+
+#[test]
+fn a_click_a_drag_and_a_shift_click_select_lines_of_one_part() {
+    for scale in [1.0f32, 2.25] {
+        let (f, git, _t) = in_diff(scale, TabLayout::Horizontal, &["x".into()]);
+        *git.diff.lock().unwrap() = "diff --git a/x b/x\n@@ -0,0 +7,3 @@\n+a\n+b\n+c\n\
+                                     @@ -20,1 +30,2 @@\n-old\n+new\n+x\n"
+            .into();
+        source(&f, UNCOMMITTED);
+        f.pump_until("both parts", |f| lines(f).len() == 8);
+        click_line(&f, 2);
+        assert_eq!(selected(&f), (2, 2), "scale {scale}");
+        assert_eq!(label(&f), "Note on line 8");
+        assert!(f.h.comp.get_panel_has_focus(), "scale {scale}: the keys");
+        // Down, and past the next header: it stops there.
+        f.h.drag(line_at(&f, 1), line_at(&f, 7), 6);
+        assert_eq!(selected(&f), (1, 3), "scale {scale}: down");
+        assert_eq!(label(&f), "Note on lines 7 to 9");
+        f.h.drag(line_at(&f, 7), line_at(&f, 1), 6);
+        assert_eq!(selected(&f), (5, 7), "scale {scale}: up");
+        assert_eq!(label(&f), "Note on lines 30 to 31");
+        click_line(&f, 5);
+        assert_eq!(label(&f), "Note on removed line 20");
+        // Shift goes on from the pressed line.
+        let shift = |down: bool| {
+            let text = String::from(char::from(slint::platform::Key::Shift)).into();
+            f.h.comp.window().dispatch_event(if down {
+                slint::platform::WindowEvent::KeyPressed { text }
+            } else {
+                slint::platform::WindowEvent::KeyReleased { text }
+            });
+        };
+        click_line(&f, 6);
+        shift(true);
+        click_line(&f, 7);
+        shift(false);
+        assert_eq!(selected(&f), (6, 7), "scale {scale}: Shift");
+        // A header is no line.
+        click_line(&f, 4);
+        assert_eq!(selected(&f), (-1, -1), "scale {scale}");
+        assert!(!f.h.comp.get_panel_convo_note_shown());
+    }
+}
+
+#[test]
+fn a_note_is_typed_added_and_removed_and_the_shell_gets_nothing() {
+    for scale in [1.0f32, 2.25] {
+        let (f, _git, t) = in_diff(scale, TabLayout::Horizontal, &["one".into(), "two".into()]);
+        let shell = f.shell(&t.path().to_string_lossy());
+        let before = shell.written();
+        click_line(&f, 1);
+        type_note(&f, "why?");
+        assert_eq!(draft(&f), "why?", "scale {scale}");
+        assert_eq!(
+            f.key(KeyEvent::new("w", "KeyW")),
+            KeyOutcome::Slint,
+            "scale {scale}: the field's, not the shell's"
+        );
+        add_note(&f);
+        assert_eq!(notes(&f), ["src/a.rs, line 7: why?"], "scale {scale}");
+        assert_eq!((selected(&f), draft(&f)), ((-1, -1), String::new()));
+        assert!(!f.h.comp.get_panel_convo_note_shown());
+        assert!(f.h.comp.get_panel_has_focus(), "scale {scale}: the keys");
+        // Nothing written: it says so, and the lines stay selected.
+        click_line(&f, 2);
+        add_note(&f);
+        assert_eq!(
+            f.h.comp.get_ask_note().as_str(),
+            crate::review_notes::NO_TEXT
+        );
+        assert_eq!(selected(&f), (2, 2), "scale {scale}");
+        type_note(&f, "and this");
+        add_note(&f);
+        assert_eq!(notes(&f).len(), 2);
+        // The remove button of the first.
+        let c = &f.h.comp;
+        f.h.click(
+            c.get_panel_body_x() + c.get_panel_body_w() - 20.0,
+            c.get_panel_convo_notes_y() + 18.0,
+        );
+        f.pump();
+        assert_eq!(notes(&f), ["src/a.rs, line 8: and this"], "scale {scale}");
+        // With no agent, "Send to agent" says why and keeps the note.
+        f.h.click(
+            c.get_panel_body_x() + c.get_panel_body_w() - 40.0,
+            c.get_panel_convo_notes_y() + c.get_panel_convo_notes_h() - 18.0,
+        );
+        f.pump();
+        assert_eq!(c.get_ask_note().as_str(), crate::ask_agent::NOTE_NO_AGENT);
+        assert_eq!(notes(&f).len(), 1);
+        assert_eq!(shell.written(), before, "scale {scale}: the shell");
+    }
+}
+
+#[test]
+fn each_tab_shows_its_own_lines_draft_and_notes() {
+    let (f, _git) = with_git(1.0);
+    let (_t, a) = repo();
+    let (_u, b) = repo();
+    let ids = f.tabs(&[&a, &b]);
+    show_diff(&f, &ids[1]);
+    click_line(&f, 1);
+    type_note(&f, "of b");
+    add_note(&f);
+    click_line(&f, 1);
+    type_note(&f, "more of b");
+    // The field has the keys, and the other tab does not get them.
+    front(&f, &ids[0]);
+    assert!(!f.h.comp.get_find_input_focused());
+    assert!(!f.h.comp.get_panel_has_focus());
+    show_diff(&f, &ids[0]);
+    assert_eq!((selected(&f), draft(&f)), ((-1, -1), String::new()));
+    assert!(notes(&f).is_empty() && !f.h.comp.get_panel_convo_notes_shown());
+    click_line(&f, 1);
+    type_note(&f, "of a");
+    front(&f, &ids[1]);
+    assert_eq!((selected(&f), draft(&f)), ((1, 1), "more of b".into()));
+    assert_eq!(notes(&f), ["src/a.rs, line 7: of b"]);
+    front(&f, &ids[0]);
+    assert_eq!((selected(&f), draft(&f)), ((1, 1), "of a".into()));
+    // A closed panel holds none of it, and the tab still has it.
+    front(&f, &ids[1]);
+    f.h.comp.invoke_panel_close();
+    f.pump();
+    assert_eq!((selected(&f), draft(&f)), ((-1, -1), String::new()));
+    assert!(notes(&f).is_empty());
+    assert!(f.ctl.borrow_mut().toggle_front_panel());
+    f.pump();
+    assert_eq!(notes(&f), ["src/a.rs, line 7: of b"]);
+    assert_eq!(draft(&f), "more of b");
+}
+
+#[test]
+fn new_rows_keep_the_lines_that_are_the_same_and_always_the_draft() {
+    let (f, git, _t) = in_diff(1.0, TabLayout::Horizontal, &["one".into()]);
+    click_line(&f, 1);
+    type_note(&f, "why?");
+    let again = |what: &str, diff: &str, last: &str| {
+        git.set_diff(diff);
+        source(&f, UNCOMMITTED);
+        f.pump_until(what, |f| lines(f).last().map(String::as_str) == Some(last));
+    };
+    again("more rows", "+one\n+two\n", "8:two");
+    assert_eq!((selected(&f), draft(&f)), ((1, 1), "why?".into()));
+    assert!(f.h.comp.get_find_input_focused(), "typing goes on");
+    again("other rows", "+other\n", "7:other");
+    assert_eq!((selected(&f), draft(&f)), ((-1, -1), "why?".into()));
+    // The next line gets it.
+    click_line(&f, 1);
+    add_note(&f);
+    assert_eq!(notes(&f), ["src/a.rs, line 7: why?"]);
 }

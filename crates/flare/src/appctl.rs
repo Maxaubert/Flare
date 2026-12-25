@@ -1937,6 +1937,24 @@ impl AppCtl {
             .review_source_picked(i));
         bind!(app, rc, on_panel_convo_wrap_cols_changed, |c| c
             .diff_wrap_moved());
+        bind!(
+            app,
+            rc,
+            on_panel_convo_line_down,
+            |c, line: i32, shift: bool| c.review_line_down(line, shift)
+        );
+        bind!(app, rc, on_panel_convo_line_move, |c, line: i32| c
+            .review_line_move(line));
+        bind!(app, rc, on_panel_convo_note_edited, |c, t: SharedString| c
+            .review_draft_edited(t.as_str()));
+        bind!(app, rc, on_panel_convo_note_add, |c, t: SharedString| c
+            .review_note_written(t.as_str()));
+        bind!(app, rc, on_panel_convo_note_remove, |c, i: i32| {
+            if let Ok(i) = usize::try_from(i) {
+                c.review_note_remove(i);
+            }
+        });
+        bind!(app, rc, on_panel_convo_notes_send, |c| c.review_send());
         bind!(app, rc, on_panel_wrap_toggled, |c| c.panel_wrap_toggled());
         bind!(app, rc, on_panel_md_view_picked, |c, i: i32| c
             .panel_md_view_picked(i));

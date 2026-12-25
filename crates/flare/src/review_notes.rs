@@ -7,8 +7,6 @@
 //! and the text always starts with Flare's own words, so it is never a command (`/`, `!`, `#`). Nothing is cut silently: a
 //! long quote says so, and a note that does not fit is refused when it is added.
 
-#![allow(dead_code)] // the panel's note strips are the callers of the parts they show
-
 use flare_convo::view::{DiffRow, RowKind};
 
 use crate::ask_agent::one_line;
@@ -68,17 +66,39 @@ impl Note {
 
     /// "lines 4 to 9", "removed line 4", "line 4 of the edit".
     pub fn place(&self) -> String {
-        let side = match self.side {
-            Side::New => "",
-            Side::Old => "removed ",
-        };
-        let edit = if self.of_edit { " of the edit" } else { "" };
-        if self.first == self.last {
-            format!("{side}line {}{edit}", self.first)
-        } else {
-            format!("{side}lines {} to {}{edit}", self.first, self.last)
-        }
+        place_words(self.side, self.first, self.last, self.of_edit)
     }
+}
+
+fn place_words(side: Side, first: u32, last: u32, of_edit: bool) -> String {
+    let side = match side {
+        Side::New => "",
+        Side::Old => "removed ",
+    };
+    let edit = if of_edit { " of the edit" } else { "" };
+    if first == last {
+        format!("{side}line {first}{edit}")
+    } else {
+        format!("{side}lines {first} to {last}{edit}")
+    }
+}
+
+/// Whose numbers name `rows`, and the first and the last of them. None without rows.
+fn span(rows: &[DiffRow]) -> Option<(Side, u32, u32)> {
+    let removed = rows.iter().all(|r| r.kind == RowKind::Removed);
+    let numbers: Vec<u32> = rows
+        .iter()
+        .filter(|r| removed || r.kind != RowKind::Removed)
+        .map(|r| if removed { r.old_no } else { r.new_no })
+        .collect();
+    let side = if removed { Side::Old } else { Side::New };
+    Some((side, *numbers.iter().min()?, *numbers.iter().max()?))
+}
+
+/// The place a note on the rows `a` to `b` would name ([`Note::place`]); None when they are not lines of one hunk.
+pub fn place_of(rows: &[DiffRow], a: usize, b: usize, source: Source) -> Option<String> {
+    let (side, first, last) = span(chosen(rows, a, b)?)?;
+    Some(place_words(side, first, last, source == Source::Session))
 }
 
 /// The sign a row of a file's text has in a quote; None for a header or a note of Flare's.
@@ -100,6 +120,17 @@ fn chosen(rows: &[DiffRow], a: usize, b: usize) -> Option<&[DiffRow]> {
 /// Whether the rows `a` to `b` are lines of one hunk, so a note can name them.
 pub fn same_hunk(rows: &[DiffRow], a: usize, b: usize) -> bool {
     chosen(rows, a, b).is_some()
+}
+
+/// How far a selection from the row `from` toward `to` goes: a header or a note of Flare's on the way stops it. None when
+/// `from` is no line itself.
+pub fn reach(rows: &[DiffRow], from: usize, to: usize) -> Option<usize> {
+    let line = |i: &usize| rows.get(*i).is_some_and(|r| sign(r).is_some());
+    if from <= to {
+        (from..=to).take_while(line).last()
+    } else {
+        (to..=from).rev().take_while(line).last()
+    }
 }
 
 /// Whether a selection of the rows `a` to `b` still means the same after `new` took the place of `old`.
@@ -159,15 +190,7 @@ pub fn note_from(
     if text.chars().count() > NOTE_CHARS {
         return Err(TOO_LONG);
     }
-    let removed = rows.iter().all(|r| r.kind == RowKind::Removed);
-    let numbers: Vec<u32> = rows
-        .iter()
-        .filter(|r| removed || r.kind != RowKind::Removed)
-        .map(|r| if removed { r.old_no } else { r.new_no })
-        .collect();
-    let (Some(first), Some(last)) = (numbers.iter().min(), numbers.iter().max()) else {
-        return Err(NO_LINES);
-    };
+    let (side, first, last) = span(rows).ok_or(NO_LINES)?;
     let mut name = one_line(&shown_text(path), usize::MAX);
     if let Some((cut, _)) = name.char_indices().nth(PATH_CHARS - 1)
         && name[cut..].chars().nth(1).is_some()
@@ -177,9 +200,9 @@ pub fn note_from(
     }
     Ok(Note {
         path: name,
-        first: *first,
-        last: *last,
-        side: if removed { Side::Old } else { Side::New },
+        first,
+        last,
+        side,
         of_edit: source == Source::Session,
         quote: quote_of(rows),
         text,
@@ -270,6 +293,41 @@ mod tests {
             set.add(n).expect("room");
         }
         set.frame().expect("a text")
+    }
+
+    #[test]
+    fn a_selection_stops_at_a_header_and_at_a_note_of_flares() {
+        let d = diff();
+        for (from, to, want) in [
+            (3, 5, Some(5)),
+            (3, 9, Some(5)),
+            (3, usize::MAX, Some(5)),
+            (3, 0, Some(1)),
+            (3, 3, Some(3)),
+            (7, 9, Some(7)),
+            (7, 2, Some(7)),
+            (0, 3, None),
+            (8, 9, None),
+            (99, 1, None),
+        ] {
+            assert_eq!(reach(&d, from, to), want, "{from} to {to}");
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_selection_are_the_ones_its_note_gets() {
+        let d = diff();
+        for source in [Source::Session, Source::Branch] {
+            for (a, b) in [(1, 4), (4, 1), (2, 3), (2, 2), (7, 7)] {
+                let note = note_from(&d, a, b, "a", source, "x").expect("a note");
+                assert_eq!(place_of(&d, a, b, source), Some(note.place()));
+            }
+        }
+        assert_eq!(
+            place_of(&d, 2, 3, Source::Session).as_deref(),
+            Some("removed lines 4 to 5 of the edit")
+        );
+        assert_eq!(place_of(&d, 0, 3, Source::Branch), None);
     }
 
     #[test]
