@@ -400,6 +400,7 @@ fn a_page_of_flare_with_the_keyboard_counts_as_in_front() {
         f.pump();
     };
     focus(true);
+    assert!(f.ctl.borrow().web.has_focus());
     f.ctl.borrow_mut().on_focus_lost();
     assert!(ticking(), "the page is part of the window");
     wait(&f, 1_000);

@@ -100,7 +100,7 @@ impl AppCtl {
     /// The tick runs while a notice shows and Flare is in front (focused and not minimised). It changes no row, so a
     /// notice the pointer is on stays held. A page of Flare's own that has the keyboard counts as in front: `focused`
     /// stays true for it.
-    pub(super) fn sync_notice_clock(&mut self) {
+    pub(super) fn sync_notice_clock(&self) {
         let in_front = self.focused && !self.minimised;
         if self.plugin_notices.is_empty() || !in_front {
             crate::timer_registry::clear(NOTICE_TIMER);
