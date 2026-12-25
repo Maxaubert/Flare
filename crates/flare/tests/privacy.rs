@@ -382,6 +382,31 @@ fn the_sleep_sentence_names_the_keep_awake_switch() {
     }
 }
 
+/// The statement on usage limits says that the accounts not in use are read too, when, and with whose login, and the
+/// one on accounts does not deny it.
+#[test]
+fn the_usage_limits_item_names_the_other_accounts() {
+    let text = privacy_text();
+    let item = |name: &str| {
+        text.lines()
+            .find(|l| l.starts_with(&format!("- **{name}**")))
+            .unwrap_or_else(|| panic!("PRIVACY.md has the item {name}"))
+    };
+    let limits = item("Usage limits");
+    for part in [
+        "also reads the other accounts' limits",
+        "only while the quick view's popover is open",
+        "each with that account's own saved login",
+        "never refreshes or changes that login",
+    ] {
+        assert!(limits.contains(part), "Usage limits lacks: {part}");
+    }
+    assert!(
+        item("Accounts").contains("reading their limits does, as \"Usage limits\" above says"),
+        "Accounts names the exception"
+    );
+}
+
 #[test]
 fn no_telemetry_words() {
     let lock = std::fs::read_to_string(workspace_root().join("Cargo.lock")).expect("Cargo.lock");
