@@ -10354,6 +10354,20 @@ two",
     }
 
     #[test]
+    fn no_source_only_type_is_on_the_click_allowlist() {
+        // Many of these run when the system opens them: a click must never open one.
+        let exts = flare_surfaces::preview::SOURCE_EXTS
+            .iter()
+            .map(|e| format!("C:\\a\\x.{e}"));
+        let names = flare_surfaces::preview::SOURCE_NAMES
+            .iter()
+            .map(|n| format!("C:\\a\\{n}"));
+        for path in exts.chain(names) {
+            assert!(!flare_term::path_open::may_open(&path), "{path}");
+        }
+    }
+
+    #[test]
     fn the_panel_chord_does_nothing_for_a_kind_this_build_cannot_draw() {
         let f = fx_with(Opts {
             saved: vec![("C:\\a", None)],
