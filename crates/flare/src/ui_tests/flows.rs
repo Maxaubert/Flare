@@ -1175,6 +1175,8 @@ fn a_click_on_a_found_row_fronts_it_and_clears_the_find_box() {
     f.type_text("web");
     let kept = |f: &Fx| f.all_rows().iter().filter(|r| r.kept).count();
     assert_eq!(kept(&f), 2);
+    f.type_text(&arrow(true));
+    assert_eq!(marked_row(&f), Some(1));
     let (x, y) = f.tab_center(1);
     f.h.click(x, y);
     f.h.advance(0);
@@ -1184,6 +1186,8 @@ fn a_click_on_a_found_row_fronts_it_and_clears_the_find_box() {
         "the pick clears the find box"
     );
     assert_eq!(kept(&f), 3, "every row is back");
+    f.key(KeyEvent::new("K", "KeyK").ctrl().shift());
+    assert_eq!(marked_row(&f), None, "the next find starts anew");
 }
 
 #[test]
@@ -1909,8 +1913,11 @@ fn ctrl_shift_k_shows_a_collapsed_sidebar_with_the_find_box() {
     assert!(f.h.comp.get_chrome_has_focus(), "the find box has the keys");
     f.step(100);
     assert!(f.h.comp.get_sidebar_revealed(), "the sidebar slides out");
-    // The pointer is nowhere near: the box alone keeps it out.
-    f.step(1_000);
+    // The pointer is nowhere near: the box alone keeps it out. In small steps, as the frames of a window come: the
+    // slide starts at its first frame, and Slint takes the keys from a box that is still off the window's edge.
+    for _ in 0..10 {
+        f.step(100);
+    }
     assert!(
         f.h.comp.get_sidebar_revealed(),
         "and stays while it is used"

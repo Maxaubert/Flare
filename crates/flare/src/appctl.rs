@@ -3587,14 +3587,25 @@ impl AppCtl {
                     self.model.pick(&id);
                     self.tab_picked();
                     self.query.clear();
+                    self.find_at = None;
                     if let Some(app) = self.app() {
                         app.set_sidebar_find("".into());
                     }
                 }
             }
         }
+        self.refresh_and_leave();
+    }
+
+    /// The window shows what a click or a key in the sidebar changed, and the terminal has the keys again. The second
+    /// refresh sees that they left the find box: a collapsed sidebar the box held out may go now, not at the next change.
+    fn refresh_and_leave(&mut self) {
         self.refresh();
+        let held = self.app().is_some_and(|a| a.get_chrome_has_focus());
         self.focus_terminal();
+        if held {
+            self.refresh();
+        }
     }
 
     // ---- the sidebar -------------------------------------------------------------------------------
@@ -3661,8 +3672,7 @@ impl AppCtl {
             if let Some(app) = self.app() {
                 app.set_sidebar_find("".into());
             }
-            self.refresh();
-            self.focus_terminal();
+            self.refresh_and_leave();
         }
     }
 
@@ -3673,8 +3683,7 @@ impl AppCtl {
         if let Some(app) = self.app() {
             app.set_sidebar_find("".into());
         }
-        self.refresh();
-        self.focus_terminal();
+        self.refresh_and_leave();
     }
 
     /// A double click on the window's move area: maximise or restore. macOS: what the user chose in
