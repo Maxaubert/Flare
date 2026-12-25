@@ -20,6 +20,7 @@ pub mod audio;
 pub mod code;
 pub mod devpreview;
 pub mod ended;
+pub mod files;
 pub mod kind;
 pub mod layout;
 pub mod link_place;
