@@ -11310,6 +11310,7 @@ two",
                         draft: false,
                         ci_failed: true,
                     }),
+                    ..Default::default()
                 },
             );
             s
@@ -11373,6 +11374,7 @@ two",
                 draft: false,
                 ci_failed: true,
             }),
+            ..Default::default()
         };
         let snap = || {
             crate::git_watch::Snapshot::from([

@@ -88,6 +88,7 @@ impl AppCtl {
         let want = Want {
             folders: folders.values().cloned().collect::<BTreeSet<_>>(),
             github: marks && ticks.wants_github(),
+            ..Want::default()
         };
         if self.git.watch.is_none() {
             let post = Arc::clone(&self.deps.post);
@@ -229,6 +230,7 @@ mod tests {
                 draft: false,
                 ci_failed: false,
             }),
+            ..Default::default()
         };
         let m = marks_for(g.local.as_ref(), g.pr.as_ref(), Ticks::ALL);
         assert_eq!(m.tip, "feat/x: 2 to push, PR #386");

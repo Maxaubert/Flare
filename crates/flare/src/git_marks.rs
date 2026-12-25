@@ -274,8 +274,9 @@ pub struct PrKey {
 }
 
 /// The one GraphQL query for every branch, and its variables (`o0`, `r0`, `b0`, ...): names travel as variables, so a
-/// branch name with a quote in it cannot break the query.
-pub fn graphql_query(keys: &[PrKey]) -> (String, Vec<(String, String)>) {
+/// branch name with a quote in it cannot break the query. With `news` each branch gets a second block, `w0`, `w1`, ...,
+/// which [`crate::pr_news::parse`] reads; without it the query is what it always was.
+pub fn graphql_query(keys: &[PrKey], news: bool) -> (String, Vec<(String, String)>) {
     let mut decl = Vec::new();
     let mut body = String::new();
     let mut vars = Vec::new();
@@ -286,11 +287,18 @@ pub fn graphql_query(keys: &[PrKey]) -> (String, Vec<(String, String)>) {
              orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{number state isDraft isCrossRepository \
              commits(last:1){{nodes{{commit{{statusCheckRollup{{state}}}}}}}}}}}}}}"
         ));
+        if news {
+            body.push_str(&crate::pr_news::block(i));
+        }
         vars.push((format!("o{i}"), k.owner.clone()));
         vars.push((format!("r{i}"), k.repo.clone()));
         vars.push((format!("b{i}"), k.branch.clone()));
     }
-    (format!("query({}){{{body}}}", decl.join(",")), vars)
+    let fragment = if news { crate::pr_news::FRAGMENT } else { "" };
+    (
+        format!("query({}){{{body}}}{fragment}", decl.join(",")),
+        vars,
+    )
 }
 
 /// Why an answer was no use.
@@ -653,7 +661,7 @@ mod tests {
                 branch: "main".into(),
             },
         ];
-        let (q, vars) = graphql_query(&keys);
+        let (q, vars) = graphql_query(&keys, false);
         assert!(q.starts_with("query($o0:String!,$r0:String!,$b0:String!,$o1:String!"));
         assert!(q.contains("p1:repository(owner:$o1,name:$r1)"));
         assert!(!q.contains("feat/"), "names never sit in the query text");

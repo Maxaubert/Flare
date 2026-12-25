@@ -96,6 +96,7 @@ mod plugin_refused;
 mod plugin_safe;
 mod plugin_sessions;
 mod plugin_ui;
+mod pr_news;
 mod pulse_watch;
 mod quick_drag;
 mod quick_items;

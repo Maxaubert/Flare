@@ -22,6 +22,7 @@ use crate::git_marks::{
     Backoff, GhError, LocalGit, PrInfo, PrKey, github_repo, graphql_query, parse_graphql,
     parse_status_v2, remote_url,
 };
+use crate::pr_news;
 
 /// How often the repo files are statted.
 pub const STAT_EVERY: Duration = Duration::from_secs(3);
@@ -271,6 +272,9 @@ fn signature(paths: &[PathBuf]) -> Sig {
 pub struct FolderGit {
     pub local: Option<LocalGit>,
     pub pr: Option<PrInfo>,
+    /// What GitHub last said of the branch for the messages about its pull request, while [`Want::news`] is on. `None`:
+    /// not known.
+    pub news: Option<(PrKey, pr_news::Answer)>,
 }
 
 /// Every folder the worker knows, by the folder as the UI named it.
@@ -282,6 +286,8 @@ pub struct Want {
     pub folders: BTreeSet<String>,
     /// Ask GitHub (a pull request tick is on).
     pub github: bool,
+    /// The same call also asks for what the messages about a pull request need. Only with `github`.
+    pub news: bool,
 }
 
 enum Cmd {
@@ -323,6 +329,8 @@ struct RepoState {
     dirs: RepoDirs,
     sig: Option<Sig>,
     local: Option<LocalGit>,
+    /// The commit checked out, as git names it.
+    head: Option<String>,
     /// The GitHub repo of the branch's remote, read from the config.
     pr_key: Option<PrKey>,
 }
@@ -335,6 +343,7 @@ struct Worker {
     folder_repo: HashMap<String, Option<PathBuf>>,
     repos: HashMap<PathBuf, RepoState>,
     prs: HashMap<PrKey, Option<PrInfo>>,
+    news: HashMap<PrKey, pr_news::Answer>,
     gh_next: Option<Instant>,
     backoff: Backoff,
     sent: Option<Snapshot>,
@@ -358,6 +367,7 @@ impl Worker {
             folder_repo: HashMap::new(),
             repos: HashMap::new(),
             prs: HashMap::new(),
+            news: HashMap::new(),
             gh_next: None,
             backoff: Backoff::default(),
             sent: None,
@@ -393,8 +403,11 @@ impl Worker {
     }
 
     fn set_want(&mut self, w: Want) {
-        if w.github && !self.want.github {
+        if w.github && (!self.want.github || (w.news && !self.want.news)) {
             self.gh_next = Some(Instant::now());
+        }
+        if !w.news {
+            self.news.clear();
         }
         self.folder_repo.retain(|f, _| w.folders.contains(f));
         self.want = w;
@@ -419,6 +432,7 @@ impl Worker {
                         dirs: d,
                         sig: None,
                         local: None,
+                        head: None,
                         pr_key: None,
                     });
                 }
@@ -448,17 +462,24 @@ impl Worker {
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-            let local = match self
+            let (local, head) = match self
                 .runner
                 .run("git", &args, Some(&st.dirs.top), GIT_TIMEOUT)
             {
-                RunOut::Ok(out) => parse_status_v2(&out),
-                _ => None,
+                RunOut::Ok(out) => (parse_status_v2(&out), head_of(&out)),
+                _ => (None, None),
             };
             let was_ahead = st.local.as_ref().is_some_and(|l| l.counted && l.ahead > 0);
             let now_even = local.as_ref().is_some_and(|l| l.counted && l.ahead == 0);
             pushed |= was_ahead && now_even;
             st.pr_key = local.as_ref().and_then(|l| pr_key(&st.dirs, l));
+            // Another commit, or a push: what GitHub said before is of the old one. Not known until it answers again.
+            if (st.head != head || (was_ahead && now_even))
+                && let Some(k) = &st.pr_key
+            {
+                self.news.remove(k);
+            }
+            st.head = head;
             st.local = local;
             // Taken after the read, so the upstream's ref is in it.
             st.sig = Some(signature(&stat_paths(&st.dirs, st.local.as_ref())));
@@ -485,7 +506,7 @@ impl Worker {
         if keys.is_empty() {
             return;
         }
-        let (query, vars) = graphql_query(&keys);
+        let (query, vars) = graphql_query(&keys, self.want.news);
         let mut args = vec![
             "api".to_string(),
             "graphql".to_string(),
@@ -503,12 +524,14 @@ impl Worker {
             RunOut::Missing => {
                 self.backoff.unavailable();
                 self.prs.clear();
+                self.news.clear();
                 return;
             }
             RunOut::Failed(t) => {
                 if t.contains("gh auth login") || t.contains("not logged") {
                     self.backoff.unavailable();
                     self.prs.clear();
+                    self.news.clear();
                 } else {
                     self.backoff.failed();
                 }
@@ -522,6 +545,14 @@ impl Worker {
         match parse_graphql(&text, keys.len()) {
             Ok(prs) => {
                 self.backoff.ok();
+                if self.want.news {
+                    self.news = keys
+                        .iter()
+                        .cloned()
+                        .zip(pr_news::parse(&text, keys.len()))
+                        .filter_map(|(k, a)| Some((k, a?)))
+                        .collect();
+                }
                 self.prs = keys.into_iter().zip(prs).collect();
             }
             Err(GhError::RateLimited | GhError::Bad) => self.backoff.failed(),
@@ -539,11 +570,17 @@ impl Worker {
                     .as_ref()
                     .filter(|_| self.want.github)
                     .and_then(|k| self.prs.get(k).copied().flatten());
+                let news = st
+                    .pr_key
+                    .as_ref()
+                    .filter(|_| self.want.github && self.want.news)
+                    .and_then(|k| Some((k.clone(), self.news.get(k)?.clone())));
                 Some((
                     f.clone(),
                     FolderGit {
                         local: st.local.clone(),
                         pr,
+                        news,
                     },
                 ))
             })
@@ -553,6 +590,14 @@ impl Worker {
             self.sent = Some(snap);
         }
     }
+}
+
+/// The commit checked out, from the same text as [`parse_status_v2`].
+fn head_of(status: &str) -> Option<String> {
+    let oid = status
+        .lines()
+        .find_map(|l| l.strip_prefix("# branch.oid "))?;
+    Some(oid.trim().to_string())
 }
 
 /// The GitHub branch a local branch's pull request comes from: the upstream's remote and branch, else `origin` and the
@@ -584,6 +629,8 @@ mod tests {
         git: Mutex<String>,
         gh: Mutex<Option<RunOut>>,
         calls: Mutex<Vec<String>>,
+        /// What `gh` was last asked, in one line.
+        asked: Mutex<String>,
     }
 
     impl Runner for Fake {
@@ -593,7 +640,10 @@ mod tests {
             assert!(!args.iter().any(|a| a.contains('\n')), "{args:?}");
             match prog {
                 "git" => RunOut::Ok(self.git.lock().unwrap().clone()),
-                _ => self.gh.lock().unwrap().clone().unwrap_or(RunOut::Missing),
+                _ => {
+                    *self.asked.lock().unwrap() = args.join(" ");
+                    self.gh.lock().unwrap().clone().unwrap_or(RunOut::Missing)
+                }
             }
         }
     }
@@ -645,6 +695,7 @@ mod tests {
         w.set_want(Want {
             folders: [here.clone()].into(),
             github: true,
+            news: true,
         });
         w.pass(Instant::now());
         let snap = got.lock().unwrap().last().cloned().expect("a snapshot");
@@ -718,6 +769,7 @@ mod tests {
         w.set_want(Want {
             folders: [a.clone(), b.clone()].into(),
             github: false,
+            ..Default::default()
         });
         w.pass(Instant::now());
         assert_eq!(fake.calls.lock().unwrap().as_slice(), ["git"]);
@@ -747,6 +799,7 @@ mod tests {
         w.set_want(Want {
             folders: [a.clone()].into(),
             github: true,
+            ..Default::default()
         });
         w.pass(Instant::now());
         w.dirty = true;
@@ -799,6 +852,7 @@ mod tests {
         w.set_want(Want {
             folders: [a.clone()].into(),
             github: false,
+            ..Default::default()
         });
         w.pass(Instant::now());
         // The temp folder may sit in a repo on some machines: only then can git have run.
@@ -830,6 +884,7 @@ mod tests {
         w.set_want(Want {
             folders: [a.clone()].into(),
             github: true,
+            ..Default::default()
         });
         let now = Instant::now();
         w.pass(now);
@@ -848,6 +903,125 @@ mod tests {
         assert_eq!(w.sent.as_ref().unwrap()[&a].pr.map(|p| p.number), Some(386));
     }
 
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// One open pull request with failed checks, as both blocks of the call name it.
+    fn failed_pr() -> RunOut {
+        let checks =
+            r#""commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}"#;
+        RunOut::Ok(format!(
+            r#"{{"data":{{"p0":{{"pullRequests":{{"nodes":[{{"number":386,"state":"OPEN","isDraft":false,"isCrossRepository":false,{checks}}}]}}}},"w0":{{"pullRequests":{{"nodes":[{{"number":386,"isDraft":false,"isCrossRepository":false,"headRefOid":"{HEAD}","mergeable":"MERGEABLE",{checks},"reviews":{{"nodes":[]}},"comments":{{"nodes":[]}}}}]}}}}}}}}"#
+        ))
+    }
+
+    /// Rule 1532: the messages about a pull request ride on the one call of the marks, with its pace and its back-off.
+    #[test]
+    fn news_uses_the_same_call_and_back_off() {
+        let t = tempfile::tempdir().unwrap();
+        let main = repo(t.path(), false);
+        let fake = Arc::new(Fake::default());
+        *fake.git.lock().unwrap() = STATUS.to_string();
+        *fake.gh.lock().unwrap() = Some(failed_pr());
+        let (mut w, _got) = worker(&fake);
+        let a = main.display().to_string();
+        let gh_calls = || {
+            let calls = fake.calls.lock().unwrap();
+            calls.iter().filter(|c| *c == "gh").count()
+        };
+        let want = |news| Want {
+            folders: [a.clone()].into(),
+            github: true,
+            news,
+        };
+        let head = |w: &Worker| {
+            let (key, answer) = w.sent.as_ref().unwrap()[&a].news.clone()?;
+            assert_eq!(key.branch, "feat/x");
+            answer.pr.map(|p| p.head)
+        };
+        // Off: not asked for, and not shown though the answer has it.
+        w.set_want(want(false));
+        w.pass(Instant::now());
+        assert_eq!((gh_calls(), head(&w)), (1, None));
+        assert!(!fake.asked.lock().unwrap().contains("w0:"));
+        // On: asked at once, both blocks in one call.
+        w.set_want(want(true));
+        let now = Instant::now();
+        w.pass(now);
+        assert_eq!((gh_calls(), head(&w).as_deref()), (2, Some(HEAD)));
+        {
+            let asked = fake.asked.lock().unwrap();
+            assert!(asked.contains("p0:") && asked.contains("w0:"), "{asked}");
+        }
+        // Not again before the poll.
+        assert_eq!(w.gh_next, Some(now + crate::git_marks::GH_POLL));
+        w.pass(now + Duration::from_secs(10));
+        assert_eq!(gh_calls(), 2);
+        // A failed call changes nothing, and the next wait doubles.
+        *fake.gh.lock().unwrap() = Some(RunOut::Failed("HTTP 429".into()));
+        w.gh_next = Some(now);
+        w.pass(now);
+        assert_eq!((gh_calls(), head(&w).as_deref()), (3, Some(HEAD)));
+        assert_eq!(w.gh_next, Some(now + crate::git_marks::GH_POLL * 2));
+        // An answer with no news block is not known.
+        *fake.gh.lock().unwrap() = Some(RunOut::Ok(r#"{"data":{"p0":null,"w0":null}}"#.into()));
+        w.gh_next = Some(now);
+        w.pass(now);
+        assert_eq!((gh_calls(), head(&w)), (4, None));
+        // Logged out: nothing is known any more.
+        *fake.gh.lock().unwrap() = Some(failed_pr());
+        w.gh_next = Some(now);
+        w.pass(now);
+        assert!(head(&w).is_some());
+        *fake.gh.lock().unwrap() = Some(RunOut::Missing);
+        w.gh_next = Some(now);
+        w.pass(now);
+        assert_eq!((gh_calls(), head(&w)), (6, None));
+        // Off again: no call, and nothing kept.
+        w.set_want(want(false));
+        w.pass(now);
+        assert_eq!(gh_calls(), 6);
+        assert!(w.news.is_empty());
+    }
+
+    /// Failed checks of a commit that was replaced are never told: after a new commit or a push the news is not known
+    /// until GitHub answers again. The marks keep what they had.
+    #[test]
+    fn a_new_commit_or_a_push_drops_the_old_news() {
+        let t = tempfile::tempdir().unwrap();
+        let main = repo(t.path(), false);
+        let a = main.display().to_string();
+        for changed in [
+            STATUS.replace("oid abc", "oid def"),
+            STATUS.replace("+2", "+0"),
+        ] {
+            let fake = Arc::new(Fake::default());
+            *fake.git.lock().unwrap() = STATUS.to_string();
+            *fake.gh.lock().unwrap() = Some(failed_pr());
+            let (mut w, _got) = worker(&fake);
+            w.set_want(Want {
+                folders: [a.clone()].into(),
+                github: true,
+                news: true,
+            });
+            let now = Instant::now();
+            w.pass(now);
+            // A turn that changed nothing keeps it.
+            w.dirty = true;
+            w.pass(now);
+            assert!(w.sent.as_ref().unwrap()[&a].news.is_some());
+            *fake.git.lock().unwrap() = changed;
+            w.dirty = true;
+            w.pass(now);
+            let shown = w.sent.as_ref().unwrap()[&a].clone();
+            assert_eq!(shown.news, None);
+            assert_eq!(shown.pr.map(|p| p.number), Some(386));
+            // The next answer brings it back.
+            w.gh_next = Some(now);
+            w.pass(now);
+            assert!(w.sent.as_ref().unwrap()[&a].news.is_some());
+        }
+    }
+
     #[test]
     fn gh_missing_shows_no_pr_and_waits_the_longest() {
         let t = tempfile::tempdir().unwrap();
@@ -859,6 +1033,7 @@ mod tests {
         w.set_want(Want {
             folders: [a.clone()].into(),
             github: true,
+            ..Default::default()
         });
         w.pass(Instant::now());
         let snap = got.lock().unwrap().last().cloned().unwrap();
@@ -878,6 +1053,7 @@ mod tests {
         w.set_want(Want {
             folders: [main.display().to_string()].into(),
             github: true,
+            ..Default::default()
         });
         let now = Instant::now();
         w.pass(now);
