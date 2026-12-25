@@ -72,7 +72,8 @@ pub type OnRegion = Arc<dyn Fn(RegionFrame) + Send + Sync>;
 pub struct EmuConfig {
     /// `flare-emu-host` (next to Flare's exe).
     pub exe: PathBuf,
-    /// `<profile>/logs/emu-host.log`.
+    /// `emu-host.log` in the profile's diagnostics log folder (`startup::logs_dir_of`: `<profile>/logs`, or
+    /// `~/Library/Logs/Flare` for the default Mac profile).
     pub log: PathBuf,
     /// Where each booted emulator's own output goes (`emulator-<avd>.log`); None: nowhere.
     pub logs_dir: Option<PathBuf>,

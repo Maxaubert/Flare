@@ -5,7 +5,9 @@
 //! Modes:
 //! - `[--log <file>] [--restarted]`: serve Flare. Control comes as JSON lines on stdin (`flare_device::wire::Control`),
 //!   answers, events and frame records go as JSON lines on stdout (`HostLine`, a `hello` first, `host: "emu"`). The
-//!   frames themselves go into the region Flare made (rule 1363). The log is `<profile>/logs/emu-host.log`.
+//!   frames themselves go into the region Flare made (rule 1363). The log is `emu-host.log` in the
+//!   profile's diagnostics log folder (`startup::logs_dir_of`: `<profile>/logs`, or `~/Library/Logs/Flare` for the
+//!   default Mac profile).
 //! - `--self-test`: Flare's own parts (the generated protos, the boot command line, the hidden token), and what this
 //!   machine has (SDK, emulator version, hypervisor). JSON out; exit 0 when Flare's own parts pass.
 //! - `--bench <avd> <seconds> [--boot] [--width <px>] [--rotate] [--snapshots <n>]`: the frame path against a real

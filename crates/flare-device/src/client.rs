@@ -346,7 +346,8 @@ pub(crate) mod mac {
         pub exe: PathBuf,
         /// The chosen Xcode's `Contents/Developer` (`DEVELOPER_DIR` for the sim host and every `simctl` call).
         pub developer_dir: PathBuf,
-        /// `<profile>/logs/sim-host.log`.
+        /// `sim-host.log` in the profile's diagnostics log folder (`startup::logs_dir_of`: `<profile>/logs`, or
+        /// `~/Library/Logs/Flare` for the default Mac profile).
         pub log: PathBuf,
         /// Arguments before the sim host's own (tests: the test binary runs one test as the fake sim host).
         pub pre_args: Vec<String>,
