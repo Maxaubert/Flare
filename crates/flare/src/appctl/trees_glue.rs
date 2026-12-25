@@ -470,7 +470,11 @@ impl AppCtl {
     /// A question or a dialog has the keys: nothing may take them from it.
     fn asking(&self) -> bool {
         self.app().is_some_and(|a| {
-            a.get_dialog_open() || a.get_pask_open() || a.get_rfolder_open() || a.get_update_open()
+            a.get_dialog_open()
+                || a.get_pask_open()
+                || a.get_rfolder_open()
+                || a.get_update_open()
+                || a.get_ssearch_open()
         })
     }
 

@@ -72,9 +72,9 @@ impl AppCtl {
     pub(crate) fn open_session_search(&mut self) {
         // The menu bar of a Mac reaches this while the sheet, a question or the update window is up, and the key while
         // any of the dialogs that `blocked` does not know is.
-        let dialog_up = self
-            .app()
-            .is_some_and(|a| a.get_dialog_open() || a.get_pask_open() || a.get_rfolder_open());
+        let dialog_up = self.app().is_some_and(|a| {
+            a.get_dialog_open() || a.get_pask_open() || a.get_rfolder_open() || a.get_wtree_open()
+        });
         if self.ssearch.is_some() || self.ask.is_some() || self.update_up() || dialog_up {
             return;
         }
