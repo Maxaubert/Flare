@@ -48,7 +48,8 @@ pub struct Storage {
 struct Store {
     state: Mutex<Slot>,
     /// Held from taking the state to the end of its write, by the writer and by [`Storage::flush_all`], so the writes
-    /// land in the order they took the state and never share the `.tmp` file (rule 1328).
+    /// land in the order they took the state and never share the `.tmp` file (rule 1328). [`Storage::wipe`] holds it
+    /// too. Taken before `state`, never while `state` is held.
     io: Mutex<()>,
 }
 
@@ -321,21 +322,18 @@ impl Storage {
     }
 
     /// Deletes the plugin's store, in memory and on disk (the plugin was removed, or its maker changed). A write in
-    /// flight is waited for first, at most two seconds, so it cannot bring the file back. Runs on a worker.
+    /// flight is waited for first, however slow, so it cannot bring the file back. A writer that sleeps out its spacing
+    /// keeps its turn and finds nothing to write. Runs on a worker.
     pub fn wipe(&self, id: &str) -> Result<(), String> {
         let slot = self.slot(id);
-        let t = Instant::now();
-        loop {
-            {
-                let mut s = lock(&slot.state);
-                if !s.writing || t.elapsed() > Duration::from_secs(2) {
-                    *s = Slot::default();
-                    break;
-                }
-                s.dirty = false;
-            }
-            std::thread::sleep(Duration::from_millis(20)); // sync-ok: runs on a worker (install or remove)
-        }
+        let _io = lock(&slot.io);
+        // Held until the file is gone, so no call reads the old file back in between.
+        let mut s = lock(&slot.state);
+        *s = Slot {
+            writing: s.writing,
+            last_write: s.last_write,
+            ..Slot::default()
+        };
         match std::fs::remove_file(self.file_of(id)) {
             // sync-ok: runs on a worker (install or remove)
             Ok(()) => Ok(()),
@@ -592,6 +590,51 @@ mod tests {
         let _ = s.get("r", None).unwrap();
         s.flush_all();
         assert!(!untouched.exists());
+    }
+
+    #[test]
+    fn a_wipe_waits_for_a_write_in_flight_and_the_file_stays_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(dir.path());
+        let slot = s.slot("p");
+        std::thread::scope(|scope| {
+            // A slow write holds the store's io lock.
+            let io = lock(&slot.io);
+            let wipe = scope.spawn(|| s.wipe("p"));
+            std::thread::sleep(Duration::from_millis(200));
+            let early = wipe.is_finished();
+            // It lands now.
+            std::fs::write(s.file_of("p"), r#"{"old":1}"#).unwrap();
+            drop(io);
+            wipe.join().unwrap().unwrap();
+            assert!(!early, "the wipe did not wait for the write");
+        });
+        assert!(!s.file_of("p").exists());
+        assert_eq!(s.get("p", None).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn a_wipe_leaves_the_sleeping_writer_its_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(dir.path()).with_write_every(Duration::from_secs(60));
+        s.set("p", Some("n"), json!(1)).unwrap();
+        let t = Instant::now();
+        while !s.file_of("p").exists() {
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "the first write never landed"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The writer sleeps out its 60 s with this change.
+        s.set("p", Some("n"), json!(2)).unwrap();
+        s.wipe("p").unwrap();
+        assert!(!s.file_of("p").exists());
+        assert_eq!(s.get("p", None).unwrap(), json!({}));
+        assert!(!s.is_idle("p"), "no second writer may start beside it");
+        s.set("p", Some("m"), json!(3)).unwrap();
+        s.flush_all();
+        assert_eq!(on_disk(&s, "p"), json!({"m": 3}));
     }
 
     #[test]
