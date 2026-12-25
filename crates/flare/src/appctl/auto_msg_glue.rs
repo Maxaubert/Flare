@@ -268,14 +268,16 @@ impl AppCtl {
         let waits = self.auto_msg.limits.next_at(now);
         let news = self.auto_msg.pulls.next_at(now);
         let next = waits.into_iter().chain(news).min();
+        // First, whatever `timer_at` says: a round of the timer itself takes it away, and the timer repeats.
+        let Some(at) = next else {
+            self.auto_msg.timer_at = None;
+            crate::timer_registry::clear(TIMER);
+            return;
+        };
         if next == self.auto_msg.timer_at {
             return;
         }
         self.auto_msg.timer_at = next;
-        let Some(at) = next else {
-            crate::timer_registry::clear(TIMER);
-            return;
-        };
         let ms = (at - now).clamp(1, TIMER_MAX_S).unsigned_abs() * 1_000;
         let weak = self.me.clone();
         // Repeating, so a round that finds the window busy is not the last one. Each round sets it anew.
@@ -283,10 +285,15 @@ impl AppCtl {
             if let Some(rc) = weak.upgrade()
                 && let Ok(mut c) = rc.try_borrow_mut()
             {
-                c.auto_msg.timer_at = None;
-                c.claude_step();
+                c.auto_timer_fired();
             }
         });
+    }
+
+    /// One round of the timer.
+    pub(super) fn auto_timer_fired(&mut self) {
+        self.auto_msg.timer_at = None;
+        self.claude_step();
     }
 
     fn auto_shown(&self, tab: &str) -> Option<Shown> {

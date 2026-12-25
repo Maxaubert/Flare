@@ -8,7 +8,7 @@ use super::claude_sessions_tests::*;
 use super::live_switch_tests::with_accounts_live;
 use super::*;
 use crate::appctl::auto_msg_glue::TIMER;
-use crate::auto_msg::{AFTER_RESET_S, REST_S, RETRY_S};
+use crate::auto_msg::{AFTER_RESET_S, RESET_UNKNOWN_S, REST_S, RETRY_S};
 use crate::claude_sessions::{
     CANCEL_CONTINUE, ENTER_AFTER_MS, LINE_LOOK_MS, Outcome, PR_MESSAGES, QUIET_MS,
 };
@@ -434,6 +434,25 @@ fn a_wait_does_not_hold_the_window_timer() {
     assert!(waits(&f));
     assert_eq!(f.ctl.borrow().claude_next_due(), None);
     assert!(crate::timer_registry::running(TIMER));
+}
+
+/// The timer repeats: a round of its own after which nothing waits stops it.
+#[test]
+fn the_timer_stops_in_the_round_that_ends_the_wait() {
+    // The reset time never came.
+    let (f, _, at) = stopped();
+    assert!(crate::timer_registry::running(TIMER));
+    at.set(T0 + RESET_UNKNOWN_S);
+    f.ctl.borrow_mut().auto_timer_fired();
+    assert!(!waits(&f));
+    assert!(!crate::timer_registry::running(TIMER));
+    // The round starts the line: the runner has it from here on.
+    let (f, a, at) = ready();
+    assert!(crate::timer_registry::running(TIMER));
+    at.set(RESET + AFTER_RESET_S);
+    f.ctl.borrow_mut().auto_timer_fired();
+    assert_eq!(lines(&f), [a]);
+    assert!(!crate::timer_registry::running(TIMER));
 }
 
 const FAILED: &str = "Pull request 12: checks failed. Please look into it.";
