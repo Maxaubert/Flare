@@ -323,7 +323,8 @@ impl Storage {
 
     /// Deletes the plugin's store, in memory and on disk (the plugin was removed, or its maker changed). A write in
     /// flight is waited for first, however slow, so it cannot bring the file back. A writer that sleeps out its spacing
-    /// keeps its turn and finds nothing to write. Runs on a worker.
+    /// keeps its turn and finds nothing to write. When the file cannot be deleted the store is empty all the same, and
+    /// the next write (a set's, or the quit's flush) replaces the old file. Runs on a worker.
     pub fn wipe(&self, id: &str) -> Result<(), String> {
         let slot = self.slot(id);
         let _io = lock(&slot.io);
@@ -338,7 +339,13 @@ impl Storage {
             // sync-ok: runs on a worker (install or remove)
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("its storage could not be deleted: {e}")),
+            Err(e) => {
+                // Empty and waiting to be written: a read must not fetch what the old file still holds.
+                s.map = Some(Map::new());
+                s.bytes = object_size(0, 0);
+                s.dirty = true;
+                Err(format!("its storage could not be deleted: {e}"))
+            }
         }
     }
 
@@ -600,7 +607,14 @@ mod tests {
         std::thread::scope(|scope| {
             // A slow write holds the store's io lock.
             let io = lock(&slot.io);
-            let wipe = scope.spawn(|| s.wipe("p"));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let store = &s;
+            let wipe = scope.spawn(move || {
+                tx.send(()).unwrap();
+                store.wipe("p")
+            });
+            // The time counts from the wipe's thread running, not from its spawn.
+            rx.recv().unwrap();
             std::thread::sleep(Duration::from_millis(200));
             let early = wipe.is_finished();
             // It lands now.
@@ -611,6 +625,22 @@ mod tests {
         });
         assert!(!s.file_of("p").exists());
         assert_eq!(s.get("p", None).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn a_wipe_that_cannot_delete_the_file_still_gives_nothing_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(dir.path());
+        // A folder where the file is: it cannot be deleted as a file on any system.
+        std::fs::create_dir(s.file_of("p")).unwrap();
+        assert!(s.wipe("p").is_err());
+        assert_eq!(s.get("p", None).unwrap(), json!({}));
+        // The old file is there and readable again: it is not read, and the quit's flush replaces it.
+        std::fs::remove_dir(s.file_of("p")).unwrap();
+        std::fs::write(s.file_of("p"), r#"{"old":1}"#).unwrap();
+        assert_eq!(s.get("p", None).unwrap(), json!({}));
+        s.flush_all();
+        assert_eq!(on_disk(&s, "p"), json!({}));
     }
 
     #[test]
