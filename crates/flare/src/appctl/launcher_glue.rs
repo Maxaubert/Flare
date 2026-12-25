@@ -1,7 +1,7 @@
 //! The panel launcher and the panel header's "Open in" in the window (2026-11-24, rules 1384 to 1388). The rules live
 //! in `crate::launcher` (pure, with its tests); this file feeds them the pointer, the keys and the grace timer, pushes
 //! what they say into the window, and does what a row or the button asks with the calls that already exist: the web
-//! panel's `browser_open`, the device panel's `device_open`, the path a file link's "Show in side panel" takes
+//! panel's `browser_open`, the device panel's `device_open`, `files_open`, the path a file link's "Show in side panel" takes
 //! (`show_preview_asked`), `PanelCtl::reopen`, the path openers and `open_url`. The web bar's More menu (rule 1389)
 //! lives here too: its "Open in browser" is the page's "Open in".
 
@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use flare_surfaces::PanelKind;
 use flare_term::keys::KeyEvent;
 use flare_term::path_open::{OpenMode, open_term_path};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -106,6 +107,7 @@ impl AppCtl {
         let snap = tab.as_deref().and_then(|t| self.panels.snap(t));
         self.launcher.items = launcher::items(Offer {
             device: self.device.offered(),
+            files: true,
             file: !remote,
             // Only a kind this build draws comes back (as for Ctrl+Shift+P).
             last: tab.as_deref().is_some_and(|t| self.panels.has_built(t))
@@ -392,6 +394,7 @@ impl AppCtl {
             Item::Device => {
                 self.device_open(&tab, None);
             }
+            Item::Files => self.files_open(&tab),
             Item::File => self.launcher_pick_file(&tab),
             Item::Last => {
                 if self.panels.reopen(&tab) {
@@ -401,6 +404,14 @@ impl AppCtl {
             }
         }
         self.refresh();
+    }
+
+    /// "Files": the side panel shows the files of the tab's folder.
+    pub(super) fn files_open(&mut self, tab: &str) {
+        if self.panels.show(tab, PanelKind::Files, "files") {
+            self.refresh();
+            self.panel_changed(tab);
+        }
     }
 
     /// "Open a file...": the system's Open dialog, starting in the tab's folder. The file picked goes the way a file

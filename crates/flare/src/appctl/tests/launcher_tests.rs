@@ -316,6 +316,51 @@ fn browser_after_a_hidden_page_goes_to_an_empty_page() {
     assert_eq!(last_nav.as_deref(), Some("about:blank"), "{calls:?}");
 }
 
+/// Rule 1386: Files is offered on every shell tab, a remote one too (the panel says there why it lists nothing), and
+/// opens the tab's panel on it.
+#[test]
+fn files_opens_the_files_panel_and_a_remote_tab_has_the_row_too() {
+    let (f, _h, _) = live(Opts::default());
+    f.ctl.borrow_mut().refresh();
+    let id = f.ctl.borrow().front_id().unwrap();
+    f.h.comp.invoke_launcher_clicked();
+    let i = index_of(&f, "Files");
+    assert!(i < index_of(&f, "Open a file\u{2026}"));
+    f.h.comp.invoke_launcher_picked(i as i32);
+    f.h.advance(0);
+    let snap = f.ctl.borrow().panels.snap(&id).expect("a panel");
+    assert!(snap.open);
+    assert_eq!((snap.kind.as_str(), snap.path), ("files", None));
+    assert!(!open(&f), "a pick closes the menu");
+    // A remote tab: the row, and no Open dialog.
+    let mac = crate::machines::Machine {
+        id: "mac".into(),
+        name: "Mac Mini".into(),
+        kind: Some(flare_tabs::tabs::Os::Mac),
+        ssh: "mini".into(),
+        user: None,
+        flare: "flare".into(),
+        host: None,
+        port: None,
+        key: None,
+        known_hosts: None,
+        host_key: None,
+        hostname: None,
+    };
+    f.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac]));
+    f.ctl
+        .borrow_mut()
+        .open_remote("mac", "/Users/me/proj", None, true);
+    f.ctl.borrow_mut().refresh();
+    assert_ne!(f.ctl.borrow().front_id(), Some(id));
+    let rows = labels(&f);
+    assert!(rows.contains(&"Files".to_string()), "{rows:?}");
+    assert!(
+        !rows.contains(&"Open a file\u{2026}".to_string()),
+        "{rows:?}"
+    );
+}
+
 /// Rule 1386: Open a file... starts the Open dialog in the tab's folder; a picture picked there shows in the panel the
 /// way a file link's "Show in side panel" shows it; a file the panel cannot show is said in the panel; a cancel does
 /// nothing.
