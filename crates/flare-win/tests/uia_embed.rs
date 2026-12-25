@@ -16,14 +16,18 @@ use accesskit::{
     TreeUpdate,
 };
 use accesskit_windows::{Embedded, SubclassingAdapter, last_child_of_root, root_of, set_embedded};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT};
+use flare_win::uia_terminal::{self, UiaFrame};
+use flare_win::uia_text::{Rect as CellRect, Screen, ScreenRow, ScreenSource};
+use windows::Win32::Foundation::{E_INVALIDARG, HWND, LPARAM, POINT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderFragment, IRawElementProviderFragment_Impl, IRawElementProviderFragmentRoot,
-    IRawElementProviderSimple, NavigateDirection, NavigateDirection_FirstChild,
-    NavigateDirection_LastChild, NavigateDirection_NextSibling, NavigateDirection_Parent,
-    NavigateDirection_PreviousSibling, UIA_NamePropertyId, UiaRect, UiaRootObjectId,
+    IRawElementProviderSimple, ITextProvider, ITextRangeProvider, NavigateDirection,
+    NavigateDirection_FirstChild, NavigateDirection_LastChild, NavigateDirection_NextSibling,
+    NavigateDirection_Parent, NavigateDirection_PreviousSibling, TextPatternRangeEndpoint_End,
+    TextPatternRangeEndpoint_Start, UIA_NamePropertyId, UIA_TextPatternId, UiaRect,
+    UiaRootObjectId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, SendMessageW, WM_GETOBJECT, WM_KILLFOCUS, WM_SETFOCUS,
@@ -477,6 +481,95 @@ fn the_element_is_never_asked_under_a_lock() {
     assert_eq!(answers.0, names(&["First", "Second", "terminal"]));
     assert_eq!(answers.1, some("terminal"));
     assert_eq!(answers.2, some("terminal"));
+}
+
+/// A text field with "abc" in it, as Slint gives one.
+fn a_text_field() -> TreeUpdate {
+    let mut root = Node::new(Role::Window);
+    root.set_children(vec![FIRST]);
+    let mut field = named(Role::TextInput, "Find", Rect::new(10.0, 10.0, 110.0, 40.0));
+    field.set_children(vec![SECOND]);
+    let mut run = Node::new(Role::TextRun);
+    run.set_value("abc");
+    run.set_character_lengths([1, 1, 1]);
+    TreeUpdate {
+        nodes: vec![(ROOT, root), (FIRST, field), (SECOND, run)],
+        tree: Some(Tree::new(ROOT)),
+        tree_id: TreeId::ROOT,
+        focus: FIRST,
+    }
+}
+
+/// The real terminal's screen: one row, "ls".
+struct OneRow;
+
+impl ScreenSource for OneRow {
+    fn read(&self) -> Option<Screen> {
+        Some(Screen {
+            cols: 2,
+            rows: vec![ScreenRow {
+                text: "ls".to_owned(),
+                offsets: vec![0, 1, 2],
+                wrapped: false,
+            }],
+            ..Screen::default()
+        })
+    }
+}
+
+/// The range of an element's whole text.
+fn all_text(element: &IRawElementProviderFragment) -> ITextRangeProvider {
+    let element: IRawElementProviderSimple = element.cast().expect("an element");
+    // SAFETY: live providers of this process.
+    unsafe {
+        let text: ITextProvider = element
+            .GetPatternProvider(UIA_TextPatternId)
+            .expect("a text")
+            .cast()
+            .expect("TextPattern");
+        text.DocumentRange().expect("the document")
+    }
+}
+
+#[test]
+fn a_text_field_refuses_a_range_of_the_terminal() {
+    let window = TestWindow::new(Some(a_text_field()));
+    let frame = UiaFrame {
+        source: 1,
+        keys: false,
+        caret: None,
+        selection: 0,
+        grid: CellRect {
+            x: 0,
+            y: 50,
+            w: 20,
+            h: 20,
+        },
+        cell_h: 20,
+        columns: vec![0, 10, 20],
+    };
+    uia_terminal::update(window.hwnd.0 as isize, frame, || Arc::new(OneRow));
+    window.a_tool_asks();
+    let root: IRawElementProviderFragment = window.root().cast().expect("a fragment");
+    let field = all_text(&step(&root, NavigateDirection_FirstChild).expect("the field"));
+    let terminal = all_text(&step(&root, NavigateDirection_LastChild).expect("the terminal"));
+    let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
+    let refused = Some(E_INVALIDARG);
+    // SAFETY: live providers of this process.
+    unsafe {
+        assert_eq!(field.Compare(&terminal).err().map(|e| e.code()), refused);
+        let compared = field.CompareEndpoints(start, &terminal, start);
+        assert_eq!(compared.err().map(|e| e.code()), refused);
+        let moved = field.MoveEndpointByRange(start, &terminal, start);
+        assert_eq!(moved.err().map(|e| e.code()), refused);
+
+        // Its own ranges work as before.
+        let copy = field.Clone().expect("a copy");
+        assert!(field.Compare(&copy).expect("compared").as_bool());
+        assert_eq!(field.CompareEndpoints(start, &copy, end), Ok(-1));
+        field.MoveEndpointByRange(start, &copy, end).expect("moved");
+        assert_eq!(field.CompareEndpoints(start, &copy, end), Ok(0));
+    }
 }
 
 #[test]

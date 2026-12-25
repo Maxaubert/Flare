@@ -21,6 +21,9 @@ only asks it, and each place is marked `Flare:`.
   (`GetFocus`), and answers for a point that no control covers (`ElementProviderFromPoint`).
 - `src/adapter.rs`: `handle_wm_getobject` notes that a tool has asked for the root.
 - `src/subclass.rs`: the entry goes with the window, or with the adapter when that goes first.
+- `src/text.rs`: a range that a tool passes to another range is checked to be AccessKit's own (`own_range`), and any
+  other is an invalid argument. Upstream casts without a check, because it takes itself for the only provider in the
+  process.
 
 Without an element every answer is upstream's. AccessKit's own nodes, their order and their events do not change. The
 element is never called with AccessKit's tree lock or the registry's lock held, so it may call back.

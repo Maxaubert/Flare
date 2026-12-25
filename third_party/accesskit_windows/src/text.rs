@@ -312,8 +312,14 @@ impl Clone for PlatformRange {
 
 // Some text range methods take another text range interface pointer as a
 // parameter. We need to cast these interface pointers to their underlying
-// implementations. We assume that AccessKit is the only UIA provider
-// within this process. This seems a safe assumption for most AccessKit users.
+// implementations.
+// Flare: the terminal's ranges are in this process too, so the cast is checked.
+fn own_range<'a>(other: &'a Ref<ITextRangeProvider>) -> Result<&'a PlatformRange> {
+    let other = required_param(other)?
+        .cast_object_ref::<PlatformRange>()
+        .map_err(|_| invalid_arg())?;
+    Ok(other.get_impl())
+}
 
 #[allow(non_snake_case)]
 impl ITextRangeProvider_Impl for PlatformRange_Impl {
@@ -322,7 +328,7 @@ impl ITextRangeProvider_Impl for PlatformRange_Impl {
     }
 
     fn Compare(&self, other: Ref<ITextRangeProvider>) -> Result<BOOL> {
-        let other = unsafe { required_param(&other)?.as_impl() };
+        let other = own_range(&other)?;
         Ok((self.context.ptr_eq(&other.context)
             && *self.state.read().unwrap() == *other.state.read().unwrap())
         .into())
@@ -334,7 +340,7 @@ impl ITextRangeProvider_Impl for PlatformRange_Impl {
         other: Ref<ITextRangeProvider>,
         other_endpoint: TextPatternRangeEndpoint,
     ) -> Result<i32> {
-        let other = unsafe { required_param(&other)?.as_impl() };
+        let other = own_range(&other)?;
         if std::ptr::eq(other as *const _, &self.this as *const _) {
             // Comparing endpoints within the same range can be done
             // safely without upgrading the range. This allows ATs
@@ -571,7 +577,7 @@ impl ITextRangeProvider_Impl for PlatformRange_Impl {
         other: Ref<ITextRangeProvider>,
         other_endpoint: TextPatternRangeEndpoint,
     ) -> Result<()> {
-        let other = unsafe { required_param(&other)?.as_impl() };
+        let other = own_range(&other)?;
         self.require_same_context(other)?;
         // We have to obtain the tree state and ranges manually to avoid
         // lifetime issues, and work with the two locks in a specific order
