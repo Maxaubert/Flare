@@ -34,11 +34,16 @@ impl AppCtl {
         self.pick_attach = Some(pick);
     }
 
-    /// Whether an agent's question box is up in the tab: a digit in a path typed there could answer it. A tab with no
-    /// agent is never held, whatever its screen says: Attach works in a plain shell too.
+    /// Whether something in the tab could take a path for an answer or a part of its own words: an agent's question
+    /// box, a Remote Control or account screen (rule 1798), or Flare itself typing there, a form's answer included
+    /// (rule 1800). A tab with no agent is never held, whatever its screen says: Attach works in a plain shell too.
     fn attach_held(&self, tab: &str, h: &TermHandle) -> bool {
         self.hub.question_up(tab)
-            || (self.hub.agent_here(tab) && looks_like_question(&h.question_rows()))
+            || (self.hub.agent_here(tab)
+                && (looks_like_question(&h.question_rows())
+                    || self.claude_asks_on_screen(tab)
+                    || self.flare_types_in(tab)
+                    || self.form_not_running(tab).is_err()))
     }
 
     /// Opens the picker for `tab`, starting in the folder the tab shows. A remote tab's folder is on its host, so it
