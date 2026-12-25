@@ -69,6 +69,9 @@ use crate::appctl::AppCtl;
 use crate::config::Args;
 
 mod held_ctl;
+mod words_page;
+
+pub use words_page::WordForm;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // What the chip, the tab mark and the widget read
@@ -2371,6 +2374,8 @@ struct PageUi {
     press_cancelled: bool,
     /// The model whose download waits on the one-line question.
     ask: Option<String>,
+    /// The Add a word or Edit word dialog, while it is open.
+    word_form: Option<WordForm>,
     mic_testing: bool,
     /// The meter, smoothed (PT: up at once, down by 85/15).
     mic_level: f32,
@@ -2427,6 +2432,8 @@ fn runs() -> std::sync::MutexGuard<'static, HashMap<String, Run>> {
 pub struct PageSnap {
     pub capturing: bool,
     pub ask: Option<String>,
+    #[allow(dead_code)] // the word dialog draws it
+    pub word_form: Option<WordForm>,
     pub mic_testing: bool,
     pub mic_level: f32,
     pub mic_problem: Option<String>,
@@ -2439,6 +2446,7 @@ pub fn page_snap() -> PageSnap {
         PageSnap {
             capturing: p.capturing,
             ask: p.ask.clone(),
+            word_form: p.word_form.clone(),
             mic_testing: p.mic_testing,
             mic_level: p.mic_level,
             mic_problem: p.mic_problem.clone(),
@@ -2651,11 +2659,13 @@ pub fn page_shown() {
     });
 }
 
-/// The Dictation page went out of sight: a waiting key field, a running Test and an open question end.
+/// The Dictation page went out of sight: a waiting key field, a running Test, an open question and an open word
+/// dialog end.
 pub fn page_left() {
     cancel_capture();
     stop_test();
     PAGE.with(|p| p.borrow_mut().ask = None);
+    words_page::cancel();
 }
 
 /// Whether the engine fell back to the CPU for this session (the GPU row says so).
@@ -2867,8 +2877,8 @@ pub fn page_choose(row: &str, option: &str) -> bool {
     true
 }
 
-/// A button of the page: the key field, the microphone's Test, a model's or the pack's buttons. `true` when the
-/// page must be built again.
+/// A button of the page: the key field, the microphone's Test, a word's or the word dialog's, a model's or the
+/// pack's buttons. `true` when the page must be built again.
 pub fn page_button(row: &str, button: &str) -> bool {
     use flare_dictation::catalog;
     match (row, button) {
@@ -2898,6 +2908,7 @@ pub fn page_button(row: &str, button: &str) -> bool {
             }
             true
         }
+        (id, button) if id.starts_with("dictation-word") => words_page::button(id, button),
         (id, "download") if catalog::model(id).is_some() => {
             fetch_model(id);
             true
@@ -2926,6 +2937,13 @@ pub fn page_button(row: &str, button: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// What is typed in one of the page's dialog fields. `true` when a dialog took it: only the dialog is drawn again,
+/// never the page, so its field keeps the caret.
+#[allow(dead_code)] // the word dialog's fields call it
+pub fn page_text(row: &str, text: &str) -> bool {
+    words_page::text(row, text)
 }
 
 /// The answer of the one-line question: Download starts the download, Cancel drops it.
