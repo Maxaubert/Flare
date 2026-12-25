@@ -111,10 +111,13 @@ pub enum SizeOwner {
     Remote,
 }
 
-/// The agent a new shell starts by itself: a resume (a session id or a marker), or a new Claude's first message.
+/// The agent a new shell starts by itself: a resume (a session id or a marker), a fork of a session, or a new Claude's
+/// first message.
 #[derive(Default)]
 struct AgentStart<'a> {
     resume: Option<&'a str>,
+    /// `resume` names the session a fork copies.
+    fork: bool,
     first: Option<FirstStart>,
 }
 
@@ -122,7 +125,7 @@ impl<'a> AgentStart<'a> {
     fn resume(resume: Option<&'a str>) -> Self {
         AgentStart {
             resume,
-            first: None,
+            ..AgentStart::default()
         }
     }
 }
@@ -326,12 +329,34 @@ impl TabHost {
         self.spawn_in(id, cwd, start, env, Some(shell_id.to_string()));
     }
 
+    /// A new Claude that forks the session `session`, in the shell kind `shell_id` and under the account variables `env`:
+    /// the first tab's own. A session id that is none starts no shell, never a plain resume of it.
+    pub fn spawn_fork(
+        &mut self,
+        id: &str,
+        cwd: &str,
+        session: &str,
+        env: Vec<(String, String)>,
+        shell_id: &str,
+    ) {
+        let start = AgentStart {
+            resume: Some(session),
+            fork: true,
+            ..AgentStart::default()
+        };
+        self.spawn_in(id, cwd, start, env, Some(shell_id.to_string()));
+    }
+
     /// [`TabHost::spawn_with`] in the shell `shell_id` (None: the default).
     fn spawn_in(
         &mut self,
         id: &str,
         cwd: &str,
-        AgentStart { resume, first }: AgentStart<'_>,
+        AgentStart {
+            resume,
+            fork,
+            first,
+        }: AgentStart<'_>,
         env: Vec<(String, String)>,
         shell_id: Option<String>,
     ) {
@@ -364,7 +389,7 @@ impl TabHost {
             root: cwd.to_string(),
             shell_id: shell_id.clone(),
             resume: valid.map(str::to_string),
-            fork: false,
+            fork,
             first,
             plugin,
             remote: None,
@@ -1371,6 +1396,39 @@ mod tests {
         let m = &sp.made()[1];
         assert_eq!(m.spec().exe, "cmd.exe");
         assert_eq!(env_of(m, "FLARE_RESUME_ID").as_deref(), Some(SESSION));
+    }
+
+    /// A fork starts in the shell and under the accounts it is given, never the default ones, with the fork's flag and
+    /// nothing typed. An id that is no session starts no shell at all.
+    #[test]
+    fn a_fork_keeps_the_given_accounts_and_shell_and_types_nothing() {
+        let (mut h, sp, prefs) = host_with(FakeShells::with(vec![cmd_def(), pwsh_def()]));
+        prefs.set("flare.term.shell", "cmd");
+        h.set_account_env(vec![("CLAUDE_CONFIG_DIR".into(), "C:\\other".into())]);
+        h.set_account_switch(true);
+        let own = vec![("CLAUDE_CONFIG_DIR".to_string(), "C:\\own".to_string())];
+        h.spawn_fork("f", "C:\\a", SESSION, own.clone(), "pwsh");
+        made(&sp, 1);
+        let m = &sp.made()[0];
+        assert_eq!(m.spec().exe, "pwsh.exe");
+        assert_eq!(h.shell_id_of("f"), Some(Some("pwsh".to_string())));
+        assert_eq!(env_of(m, "CLAUDE_CONFIG_DIR").as_deref(), Some("C:\\own"));
+        assert_eq!(h.tab_env_of("f"), own);
+        assert_eq!(env_of(m, "FLARE_RESUME_ID").as_deref(), Some(SESSION));
+        let last = m.spec().args.last().cloned().unwrap_or_default();
+        assert!(
+            last.ends_with("claude --resume $r --fork-session --allow-account-switch }"),
+            "{last}"
+        );
+        assert!(m.written().is_empty(), "nothing is typed");
+        for bad in ["codex:last", "x; calc", ""] {
+            h.spawn_fork("bad", "C:\\a", bad, Vec::new(), "pwsh");
+            events_until(&h, |e| {
+                e.contains(&HostEvent::StartFailed { id: "bad".into() })
+            });
+            assert_eq!(sp.made().len(), 1, "{bad:?}");
+            h.kill("bad");
+        }
     }
 
     #[test]
