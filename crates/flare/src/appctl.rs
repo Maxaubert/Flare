@@ -5661,7 +5661,6 @@ impl AppCtl {
         KeyContext {
             os: self.key_os,
             help: flare_settings::help_prefs::help_enabled(&self.prefs),
-            vertical: true,
             // A full-screen program owns Ctrl+F: the alternate screen or the mouse (PT focusedTermFullScreen).
             full_screen: self.front_handle().is_some_and(|h| {
                 let m = h.mode();
@@ -7946,7 +7945,6 @@ mod tests {
         let f = fx();
         let c = f.ctl.borrow().key_context();
         assert!(c.agent_keys);
-        assert!(c.vertical);
         // Ctrl+S is the agent key of the sidebar toggle.
         let before = sidebar_mode(&f.prefs);
         assert_eq!(f.key(ctrl("s", "KeyS")), KeyOutcome::Consumed);

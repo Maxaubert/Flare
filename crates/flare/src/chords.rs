@@ -216,7 +216,6 @@ mod tests {
         KeyContext {
             os: KeyOs::Windows,
             help: true,
-            vertical: true,
             full_screen: false,
             agent_keys: false,
             agent_guard: true,

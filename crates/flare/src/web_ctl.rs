@@ -4268,7 +4268,6 @@ mod tests {
     fn ctx() -> KeyContext {
         KeyContext {
             help: true,
-            vertical: true,
             ..KeyContext::default()
         }
     }

@@ -258,12 +258,11 @@ impl LowerIfSingle for String {
     }
 }
 
-/// A context where every chord of the table is live (help on, sidebar on, the agent guard on).
+/// A context where every chord of the table is live (help, the agent guard and the agent keys on).
 fn table_context(os: flare_term::keys::KeyOs) -> flare_tabs::keymap::KeyContext {
     flare_tabs::keymap::KeyContext {
         os,
         help: true,
-        vertical: true,
         agent_guard: true,
         agent_keys: true,
         ..Default::default()
