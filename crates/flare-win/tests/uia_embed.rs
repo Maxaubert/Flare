@@ -30,8 +30,8 @@ use windows::Win32::UI::Accessibility::{
     UiaRootObjectId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, SendMessageW, WM_GETOBJECT, WM_KILLFOCUS, WM_SETFOCUS,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DestroyWindow, SendMessageW, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETOBJECT,
+    WM_KILLFOCUS, WM_SETFOCUS, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{BSTR, ComObject, Error, IUnknown, Interface, Result, implement, w};
 
@@ -176,6 +176,14 @@ impl TestWindow {
         )
     }
 
+    /// Slint sends a change of its tree.
+    fn update(&mut self, change: TreeUpdate) {
+        let adapter = self.adapter.as_mut().expect("the adapter");
+        if let Some(events) = adapter.update_if_active(|| change) {
+            events.raise();
+        }
+    }
+
     fn destroy(&mut self) {
         if std::mem::replace(&mut self.open, false) {
             // SAFETY: this test's own window, on the thread that owns it.
@@ -281,6 +289,8 @@ struct Fake {
     /// Every call takes the locks it may not be called under.
     takes_the_locks: AtomicBool,
     calls: AtomicUsize,
+    /// How often it heard that the root was told to have the focus.
+    focus_told: AtomicUsize,
 }
 
 impl Fake {
@@ -295,6 +305,7 @@ impl Fake {
             covers: AtomicBool::new(true),
             takes_the_locks: AtomicBool::new(false),
             calls: AtomicUsize::new(0),
+            focus_told: AtomicUsize::new(0),
         });
         let embedded: Arc<dyn Embedded> = fake.clone();
         set_embedded(window.hwnd, Some(embedded));
@@ -329,6 +340,11 @@ impl Embedded for Fake {
     fn contains(&self, _x: f64, _y: f64) -> bool {
         self.called();
         self.covers.load(Ordering::SeqCst)
+    }
+
+    fn focus_told(&self) {
+        self.called();
+        self.focus_told.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -387,10 +403,7 @@ fn the_element_is_there_before_and_after_slints_tree_arrives() {
         (names(&["terminal"]), names(&["terminal"]))
     );
 
-    let adapter = window.adapter.as_mut().expect("the adapter");
-    if let Some(events) = adapter.update_if_active(two_buttons) {
-        events.raise();
-    }
+    window.update(two_buttons());
     let all = names(&["First", "Second", "terminal"]);
     assert_eq!(window.children().0, all);
     // A tool may keep the root it got first.
@@ -413,6 +426,36 @@ fn the_embedded_element_has_the_focus_only_when_it_says_so() {
     assert_eq!(name_of(window.focus()), some("terminal"));
     fake.there.store(false, Ordering::SeqCst);
     assert_eq!(name_of(window.focus()), some("First"));
+}
+
+#[test]
+fn the_element_hears_when_the_root_is_told_to_have_the_focus() {
+    let mut window = TestWindow::new(None);
+    let fake = Fake::in_window(&window);
+    let told = || fake.focus_told.load(Ordering::SeqCst);
+    window.send(WM_SETFOCUS, 0);
+    window.a_tool_asks();
+    assert_eq!(told(), 0, "no event yet");
+
+    // Slint's tree arrives, with no control that has the focus.
+    window.update(TreeUpdate {
+        focus: ROOT,
+        ..two_buttons()
+    });
+    assert_eq!(told(), 1);
+    window.send(WM_ENTERSIZEMOVE, 0);
+    assert_eq!(told(), 1, "nothing has the focus during the move");
+    window.send(WM_EXITSIZEMOVE, 0);
+    assert_eq!(told(), 2);
+
+    // A control has the focus: the element does not talk over it.
+    window.update(TreeUpdate {
+        focus: FIRST,
+        ..two_buttons()
+    });
+    window.send(WM_ENTERSIZEMOVE, 0);
+    window.send(WM_EXITSIZEMOVE, 0);
+    assert_eq!(told(), 2);
 }
 
 #[test]
@@ -463,7 +506,10 @@ fn the_element_is_never_asked_under_a_lock() {
     // A lock held here would stop the thread for good, so it is not the test's own.
     let (done, wait) = mpsc::channel();
     std::thread::spawn(move || {
-        let window = TestWindow::new(Some(two_buttons()));
+        let window = TestWindow::new(Some(TreeUpdate {
+            focus: ROOT,
+            ..two_buttons()
+        }));
         let fake = Fake::in_window(&window);
         fake.has_keys.store(true, Ordering::SeqCst);
         window.a_tool_asks();
@@ -473,14 +519,16 @@ fn the_element_is_never_asked_under_a_lock() {
             name_of(window.focus()),
             name_of(window.at(200, 200)),
         );
-        let _ = done.send(answers);
+        window.send(WM_SETFOCUS, 0);
+        let _ = done.send((answers, fake.focus_told.load(Ordering::SeqCst)));
     });
-    let answers = wait
+    let (answers, focus_told) = wait
         .recv_timeout(Duration::from_secs(20))
         .expect("the element was asked with a lock held");
     assert_eq!(answers.0, names(&["First", "Second", "terminal"]));
     assert_eq!(answers.1, some("terminal"));
     assert_eq!(answers.2, some("terminal"));
+    assert_eq!(focus_told, 1);
 }
 
 /// A text field with "abc" in it, as Slint gives one.

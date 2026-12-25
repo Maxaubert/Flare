@@ -168,17 +168,25 @@ impl Ui {
         let another = last.is_none_or(|last| last.source != frame.source);
         let frame = Arc::new(frame);
         self.shared.show(frame.clone(), another.then(make));
-        let key = UiaKey {
-            source: frame.source,
-            caret: frame.caret,
-            selection: frame.selection,
-        };
-        let event = self.plan.update(frame.keys, key);
+        if let Some(event) = self.plan.update(frame.keys, key(&frame)) {
+            if (self.listening)(self.hwnd) {
+                self.events.tell(event);
+            } else {
+                // Nobody heard it, so the first event a later tool gets is the focus.
+                self.plan = UiaPlan::default();
+            }
+        }
         self.frame = Some(frame);
-        if let Some(event) = event
-            && (self.listening)(self.hwnd)
-        {
-            self.events.tell(event);
+    }
+
+    /// AccessKit told a tool that the window has the focus. The terminal has it, so it says so again.
+    fn focus_told(&mut self) {
+        let Some(frame) = self.frame.as_deref().filter(|frame| frame.keys) else {
+            return;
+        };
+        if (self.listening)(self.hwnd) {
+            self.plan.update(true, key(frame));
+            self.events.tell(UiaEvent::FocusGained);
         }
     }
 
@@ -200,6 +208,15 @@ impl Ui {
         self.plan = UiaPlan::default();
         self.shared.show(frame.clone(), None);
         self.frame = Some(frame);
+    }
+}
+
+/// What a tool is told of in this frame.
+fn key(frame: &UiaFrame) -> UiaKey {
+    UiaKey {
+        source: frame.source,
+        caret: frame.caret,
+        selection: frame.selection,
     }
 }
 
@@ -351,6 +368,17 @@ impl Embedded for Shared {
         let area = on_screen(frame.grid, origin);
         (area.left..area.left + area.width).contains(&x)
             && (area.top..area.top + area.height).contains(&y)
+    }
+
+    fn focus_told(&self) {
+        // This runs inside a window procedure, so the cell may be in use further up the stack: it is only tried.
+        let _ = UI.try_with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut()
+                && let Some(ui) = slot.as_mut().filter(|ui| ui.hwnd == self.hwnd)
+            {
+                ui.focus_told();
+            }
+        });
     }
 }
 
@@ -1072,7 +1100,47 @@ mod tests {
 
         ui.listening = |_| true;
         ui.update(frame(3), || unreachable!());
+        assert_eq!(
+            events.recv_timeout(SOON),
+            Ok(UiaEvent::FocusGained),
+            "the first event a tool gets is the focus"
+        );
+        ui.update(frame(4), || unreachable!());
         assert_eq!(events.recv_timeout(SOON), Ok(UiaEvent::SelectionChanged));
+    }
+
+    #[test]
+    fn the_focus_is_told_again_after_accesskit_told_the_window() {
+        let (raiser, events) = recorder();
+        let mut ui = ui(|_| false, raiser);
+        let source = Arc::new(Counted::default());
+        ui.update(frame(0), || source);
+        ui.focus_told();
+        assert!(!ui.events.running, "no tool listens");
+        ui.listening = |_| true;
+        ui.lose_keys();
+        ui.focus_told();
+        assert!(!ui.events.running, "another part has the keyboard");
+        ui.listening = |_| false;
+        ui.update(frame(0), || unreachable!());
+        ui.listening = |_| true;
+
+        // As AccessKit calls it: through the window's cell.
+        let shared = ui.shared.clone();
+        UI.set(Some(ui));
+        UI.with_borrow_mut(|_in_use| shared.focus_told());
+        assert!(events.try_recv().is_err(), "a cell in use is left alone");
+        for _ in 0..2 {
+            shared.focus_told();
+            assert_eq!(events.recv_timeout(SOON), Ok(UiaEvent::FocusGained));
+        }
+        with_ui(0, |ui| ui.update(frame(1), || unreachable!()));
+        assert_eq!(
+            events.recv_timeout(SOON),
+            Ok(UiaEvent::SelectionChanged),
+            "the focus is told already"
+        );
+        UI.set(None);
     }
 
     #[test]

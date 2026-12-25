@@ -19,7 +19,10 @@ only asks it, and each place is marked `Flare:`.
 
 - `src/node.rs`: the element is the root's last child (`Navigate`), has the focus while it says it has the keyboard
   (`GetFocus`), and answers for a point that no control covers (`ElementProviderFromPoint`).
-- `src/adapter.rs`: `handle_wm_getobject` notes that a tool has asked for the root.
+- `src/adapter.rs`: `handle_wm_getobject` notes that a tool has asked for the root. `QueuedEvents` notes whether it
+  tells that the root has the focus, and `raise` then says so to the element last (`Embedded::focus_told`): AccessKit
+  does not know that the element has the keyboard, and a tool would stay at the window. This is so when Slint's tree
+  arrives after a tool's first question, and after a move, a resize or a system menu.
 - `src/subclass.rs`: the entry goes with the window, or with the adapter when that goes first.
 - `src/text.rs`: a range that a tool passes to another range is checked to be AccessKit's own (`own_range`), and any
   other is an invalid argument. Upstream casts without a check, because it takes itself for the only provider in the

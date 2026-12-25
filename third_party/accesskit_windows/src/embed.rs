@@ -27,6 +27,10 @@ pub trait Embedded: Send + Sync {
     fn has_focus(&self) -> bool;
     /// Whether the element covers this point, in screen pixels.
     fn contains(&self, x: f64, y: f64) -> bool;
+    /// AccessKit has just told that the window's root has the focus. An element with the keyboard tells its own focus
+    /// again, or a tool stays at the window. Called where the events are raised, so on the window's thread, and
+    /// inside its window procedure too.
+    fn focus_told(&self) {}
 }
 
 #[derive(Default)]
@@ -114,6 +118,13 @@ pub(crate) fn at_point(hwnd: HWND, x: f64, y: f64) -> Option<IRawElementProvider
         embedded.fragment()
     } else {
         None
+    }
+}
+
+/// AccessKit told that the window's root has the focus.
+pub(crate) fn focus_told(hwnd: HWND) {
+    if let Some(embedded) = embedded(hwnd) {
+        embedded.focus_told();
     }
 }
 
