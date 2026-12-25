@@ -104,8 +104,9 @@ pub enum TermMsg {
         texts: Vec<String>,
         line: Option<u32>,
     },
-    /// Files dropped on a remote tab, or copied files or an image pasted there (rule 304): the app copies them to
-    /// the host first and pastes their host paths. `files` are this machine's paths; `image` is the clipboard's image.
+    /// Files dropped on a remote tab or picked with Attach, or copied files or an image pasted there (rule 304): the
+    /// app copies them to the host first and pastes their host paths. `files` are this machine's paths; `image` is
+    /// the clipboard's image.
     RemoteUpload {
         tab: String,
         files: Vec<String>,
@@ -1838,6 +1839,24 @@ impl TermUi {
         }
     }
 
+    /// Puts files into a tab's prompt, the one way for a drop and for Attach: typed, quoted for the shell that runs,
+    /// never followed by Enter (rule 155). The tab need not be the one in front.
+    pub fn send_files(&self, tab: &str, handle: &TermHandle, remote: bool, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        if remote {
+            // Never this machine's paths typed into the host's shell: the files go over first (rule 304).
+            (self.deps.post)(TermMsg::RemoteUpload {
+                tab: tab.to_string(),
+                files: paths,
+                image: false,
+            });
+        } else {
+            type_dropped(handle, &paths);
+        }
+    }
+
     // ---- the menu ----
 
     pub fn menu_rows(&self, help_on: bool, find_label: &str, help_label: &str) -> Vec<TermMenuRow> {
@@ -2031,16 +2050,7 @@ impl TermUi {
         if let Some((id, paths)) = self.drops.take_ready(now) {
             // Only for the tab the files were dropped on: one that came to the front since gets nothing.
             if let Some(t) = tab.filter(|t| t.alive && t.id == id) {
-                if t.remote {
-                    // Never this machine's paths typed into the host's shell: the files go over first (rule 304).
-                    (self.deps.post)(TermMsg::RemoteUpload {
-                        tab: t.id.to_string(),
-                        files: paths,
-                        image: false,
-                    });
-                } else {
-                    type_dropped(t.handle, &paths);
-                }
+                self.send_files(t.id, t.handle, t.remote, paths);
                 out.focus_terminal = true;
             }
         } else if self.drops.is_pending() {
@@ -2091,10 +2101,12 @@ mod tests {
         assert_ne!(ink.find_bg, DecorInk::pt_default().find_bg);
     }
     use super::*;
+    use crate::drop_flow::drop_text;
     use crate::openers::{OpenedRecord, RecordingOpeners};
     use flare_render::glyph::{FakeGlyphs, GlyphSource};
     use flare_render::hit::SCALES;
     use flare_render::metrics::cell_metrics;
+    use flare_shells::paste::PathShell;
     use flare_term::fake::{FakeShells, FakeSpawner, FakeState};
     use flare_term::handle::StartOptions;
     use flare_term::keys::{KeyState, term_key_action};
@@ -4271,6 +4283,61 @@ mod tests {
         );
         thread::sleep(Duration::from_millis(30));
         assert!(r.written().is_empty(), "nothing typed into the pty");
+    }
+
+    /// Attach (issue #66) ends in the step a drop ends in: the same bytes, no Enter, and no wait for a tick.
+    #[test]
+    fn sent_files_type_what_a_drop_types_and_never_enter() {
+        let r = Rig::new(1.0);
+        let files = vec!["C:\\My Dir\\a.txt".to_string(), "C:\\b.png".to_string()];
+        let want = drop_text(&files, PathShell::PowerShell).unwrap();
+        assert_eq!(want, "'C:\\My Dir\\a.txt' 'C:\\b.png'");
+        r.ui.send_files("a", &r.handle, false, Vec::new());
+        r.ui.send_files("a", &r.handle, false, files);
+        assert_eq!(r.wait_written(want.len()), want.as_bytes());
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(r.written(), want.as_bytes(), "and nothing after it");
+        assert!(!r.written().contains(&b'\r'));
+    }
+
+    #[test]
+    fn sent_files_on_a_remote_tab_are_never_typed_and_go_to_the_app_to_copy() {
+        let r = Rig::new(1.0);
+        r.ui.send_files("a", &r.handle, true, Vec::new());
+        r.ui.send_files("a", &r.handle, true, vec!["C:\\My Dir\\a.txt".to_string()]);
+        let got: Vec<(String, Vec<String>, bool)> = r
+            .msgs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                TermMsg::RemoteUpload { tab, files, image } => {
+                    Some((tab.clone(), files.clone(), *image))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [(
+                "a".to_string(),
+                vec!["C:\\My Dir\\a.txt".to_string()],
+                false
+            )],
+            "once: an empty list copies nothing"
+        );
+        thread::sleep(Duration::from_millis(30));
+        assert!(r.written().is_empty(), "nothing typed into the pty");
+    }
+
+    /// One refused name refuses them all, as in a drop.
+    #[test]
+    fn a_sent_name_with_a_control_character_types_nothing() {
+        let r = Rig::new(1.0);
+        let files = vec!["C:\\ok.txt".to_string(), "C:\\a\u{1b}b.txt".to_string()];
+        r.ui.send_files("a", &r.handle, false, files);
+        thread::sleep(Duration::from_millis(30));
+        assert!(r.written().is_empty());
     }
 
     /// Rule 304: on a remote tab copied files and an image are not pasted here (no local path, no image key): they go
