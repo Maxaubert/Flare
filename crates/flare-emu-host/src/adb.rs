@@ -32,6 +32,15 @@ pub fn component_of(out: &str, package: &str) -> Option<String> {
     .then(|| last.to_string())
 }
 
+/// The adb arguments that start `component`. It is in single quotes: the device's shell reads the line, and a bare `$`
+/// (an inner class, `.Main$Inner`) would be expanded there. [`component_of`] lets no quote through.
+fn start_args(serial: &str, component: &str) -> Vec<String> {
+    let quoted = format!("'{component}'");
+    ["-s", serial, "shell", "am", "start", "-W", "-n", &quoted]
+        .map(str::to_string)
+        .to_vec()
+}
+
 /// BLOCKING: launches `package` on `serial` (its launcher activity, `am start -W`). Arguments are not passed on
 /// Android in v1.
 pub fn launch(adb: &Path, serial: &str, package: &str, args: &[String]) -> Result<(), Failed> {
@@ -66,7 +75,7 @@ pub fn launch(adb: &Path, serial: &str, package: &str, args: &[String]) -> Resul
         )
     })?;
     let mut c = command(adb);
-    c.args(["-s", serial, "shell", "am", "start", "-W", "-n", &component]);
+    c.args(start_args(serial, &component));
     let r = run(c, LAUNCH_LIMIT).map_err(|e| (Fail::Unavailable, e))?;
     if !r.ok() || r.stdout.contains("Error") {
         return Err((
@@ -194,6 +203,26 @@ mod tests {
             "Failure [INSTALL_FAILED_OLDER_SDK]"
         );
         assert_eq!(first_line("", ""), "no reason given");
+    }
+
+    /// Audit 475-27: the device's shell must not expand the `$` of an inner class.
+    #[test]
+    fn an_inner_class_activity_is_quoted_for_the_devices_shell() {
+        let component = component_of("a.b/.Main$Inner\n", "a.b").unwrap();
+        assert_eq!(
+            start_args("emulator-5554", &component),
+            [
+                "-s",
+                "emulator-5554",
+                "shell",
+                "am",
+                "start",
+                "-W",
+                "-n",
+                "'a.b/.Main$Inner'"
+            ]
+        );
+        assert_eq!(component_of("a.b/.Main'x\n", "a.b"), None, "no quote");
     }
 
     #[test]
