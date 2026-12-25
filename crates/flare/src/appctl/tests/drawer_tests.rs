@@ -1201,3 +1201,132 @@ fn without_the_windows_part_the_menu_offers_no_second_shell() {
     let rows = &c.menu.as_ref().expect("the menu").rows;
     assert!(rows.iter().all(|(r, _)| r.label != OPEN_SECOND_SHELL));
 }
+
+// ---- the whole of it ----
+
+#[test]
+fn a_second_shell_from_its_first_open_to_a_restart() {
+    let w = world();
+    w.f.claude_in("C:\\a");
+    w.f.h.advance(0);
+    let shell = w.open();
+    w.f.h.advance(0);
+    w.f.drain_writes();
+    let before = sent(&w.main);
+    let types = |s: &str| type_text(&w.f, &keys_of(&w), s);
+    types("ls");
+    until_written(&shell, |b| b.ends_with(b"ls"));
+
+    // Its edge is dragged; the keyboard stays.
+    let at = take_edge(&w.f, -60.0);
+    let_go(&w.f, at);
+    assert_eq!(drawer_height(&w.f.prefs), 300);
+    assert!(w.view.keys.get());
+
+    // Hidden, the agent has the keys; shown again, the same shell.
+    press(&w.f);
+    assert!(w.shown().is_none() && !shell.killed());
+    types("x");
+    until_written(&w.main, |b| b.ends_with(b"x"));
+    press(&w.f);
+    types("la");
+    until_written(&shell, |b| b.ends_with(b"lsla"));
+
+    // Another tab and back.
+    w.f.ctl.borrow_mut().open_folder("C:\\b");
+    assert!(w.shown().is_none());
+    {
+        let mut c = w.f.ctl.borrow_mut();
+        c.model.pick(&w.id);
+        c.refresh();
+    }
+    assert!(w.shown().is_some() && w.view.keys.get());
+    w.f.drain_writes();
+    assert_eq!(sent(&w.main), format!("{before}x"));
+    assert_eq!(sent(&shell), "lsla");
+
+    // `exit` in it: the tab goes on, and is the agent's as before.
+    shell.exit(0);
+    w.f.pump_until("the drawer to go", |_| w.shown().is_none());
+    assert_eq!(w.f.rows(), 2);
+    assert!(!w.main.killed() && w.f.agent_here(&w.id));
+
+    // The app quits with one open and starts again: only its height is left.
+    let last = w.open();
+    w.f.ctl.borrow_mut().end();
+    w.f.pump_until("both to be killed", |_| last.killed() && w.main.killed());
+    let height = f64::from(drawer_height(&w.f.prefs));
+    let f = fx_with_prefs(
+        Opts {
+            saved: vec![("C:\\a", None)],
+            ..Opts::default()
+        },
+        |p| set_drawer_height(p, height),
+    );
+    f.start_restore_and_wait();
+    let (sp, view) = give_drawer(&f, vec![resume_pwsh()]);
+    f.pump_until("the restored shell", |f| {
+        let h = f.ctl.borrow().front_handle();
+        h.is_some_and(|h| h.shell_id().is_some())
+    });
+    assert!(view.front.borrow().is_none() && sp.made().is_empty());
+    press(&f);
+    f.pump_until("a new second shell", |_| !sp.made().is_empty());
+    f.h.advance(0);
+    assert_eq!(f.h.comp.get_drawer_slot_h(), 300.0);
+
+    // Closing the tab ends both.
+    let id = f.ctl.borrow().front_id().unwrap();
+    let (main, second) = (f.made_with("C:\\a").remove(0), sp.made().remove(0));
+    f.ctl.borrow_mut().request_close(&id);
+    f.pump_until("both to be killed", |_| main.killed() && second.killed());
+    assert_eq!(f.rows(), 0);
+}
+
+/// The second shell stays out of reach of the agent's features because its code names none of them: not the tabs' host
+/// beyond two harmless reads, not the hub, and no call that types into a terminal by itself.
+#[test]
+fn its_code_names_nothing_that_types_or_reports_for_the_agent() {
+    // Code only, without the comments and the spaces.
+    let code = |src: &str| -> String {
+        let src = src.replace("\r\n", "\n");
+        let src = src.split("#[cfg(test)]\nmod tests {").next().unwrap();
+        src.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect()
+    };
+    let glue = code(include_str!("../drawer_glue.rs"));
+    let shells = code(include_str!("../../shell_drawer.rs"));
+    for (name, text) in [("drawer_glue.rs", &glue), ("shell_drawer.rs", &shells)] {
+        for banned in [
+            "TabHost",
+            "AgentHub",
+            "self.hub",
+            "hub_mut(",
+            "handle_of(",
+            "front_handle(",
+            "self.handles",
+            ".send_text(",
+            ".send_key(",
+            ".paste(",
+            ".paste_unsent(",
+            ".remote_input(",
+            ".plugin_input(",
+            ".session_key(",
+        ] {
+            assert!(!text.contains(banned), "{name} names {banned}");
+        }
+        for (at, _) in text.match_indices("deps.host") {
+            let call = &text[at + "deps.host".len()..];
+            assert!(
+                call.starts_with(".plugin_env()") || call.starts_with(".dims()"),
+                "{name} asks the tabs' host for more: {}",
+                call.chars().take(30).collect::<String>()
+            );
+        }
+    }
+    // By name: a real agent view would answer for the tab's id.
+    assert!(glue.contains("useflare_agent::keys::NoAgent;"));
+    assert_eq!(glue.matches("agent:Rc::new(NoAgent),").count(), 1);
+}
