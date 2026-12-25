@@ -1,9 +1,12 @@
 //! The second shell's drawer on the UI thread (`crate::shell_drawer`).
 
+use flare_render::metrics::grid_dims;
+use flare_settings::drawer::{drawer_height, set_drawer_height};
 use flare_tabs::tabs::TabKind;
 
 use super::AppCtl;
-use crate::shell_drawer::{Birth, DrawerParts};
+use crate::AppWindow;
+use crate::shell_drawer::{Birth, DRAWER_MIN, DrawerParts, MAIN_MIN, clamp_height};
 
 impl AppCtl {
     /// The window's part of the drawer. A controller without it has no second shell at all.
@@ -78,6 +81,31 @@ impl AppCtl {
         self.drawer_set_keys(false);
     }
 
+    /// The limits of the drawer's height, handed to the window once: it clamps what it draws (`clamp_height`).
+    pub(crate) fn push_drawer_limits(app: &AppWindow) {
+        app.set_drawer_min(DRAWER_MIN);
+        app.set_drawer_main_min(MAIN_MIN);
+    }
+
+    /// The drawer's grid is `w` by `h` device pixels now (0 high while none shows): the shell in it gets the columns
+    /// and rows that fit, in the cells of the tab's own terminal.
+    pub(super) fn drawer_resized(&mut self, w: i32, h: i32) {
+        let dims = match (u32::try_from(w), u32::try_from(h)) {
+            (Ok(w), Ok(h)) if w > 0 && h > 0 => Some(grid_dims(w, h, &(self.deps.term.metrics)())),
+            _ => None,
+        };
+        self.drawer.set_dims(dims);
+        self.sync_drawer();
+    }
+
+    /// The drawer's edge was let go at `height` (css px): every tab's drawer has it from now on, after a restart too.
+    pub(super) fn drawer_released(&mut self, height: f32) {
+        let Some(app) = self.app() else { return };
+        let height = clamp_height(height, app.get_drawer_page_h());
+        set_drawer_height(&self.prefs, f64::from(height));
+        self.sync_drawer();
+    }
+
     /// Ends the second shell of every tab that is no local tab of the strip any more, and shows the front tab's. Whether
     /// the tab's own shell runs does not count: an account switch starts it again and leaves the second one alone.
     pub(super) fn sync_drawer(&mut self) {
@@ -87,6 +115,11 @@ impl AppCtl {
                 .any(|t| t.id == id && t.kind == TabKind::Shell && t.remote.is_none())
         });
         let front = self.model.active_shell().map(|t| t.id.as_str());
-        self.drawer.show(front);
+        let keys = self.drawer.show(front);
+        if let Some(app) = self.app() {
+            app.set_drawer_h(drawer_height(&self.prefs) as f32);
+            app.set_drawer_keys(keys == Some(true));
+            app.set_drawer_open(keys.is_some());
+        }
     }
 }

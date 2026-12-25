@@ -20,6 +20,7 @@ import { QuickViewPopover, TempHelperSheet, QuickAccountMenu } from "quick_view.
 import { FindBar } from "find.slint";
 import { CopiedBadge } from "badge.slint";
 import { TermScrollbar } from "scrollbar.slint";
+import { ShellDrawer } from "shell_drawer.slint";
 import { TapeChip, DictToast, ChipBlob, ChipGeo } from "tape_chip.slint";
 import { MarkMotion } from "tabmark.slint";
 import { ResumeSkeleton } from "skeleton.slint";
@@ -675,6 +676,12 @@ export component AppWindow inherits Window {
             root.panel-splitting = false;
             root.panel-splitter-released(root.panel-drag-w / max(page.width, 1px));
         }
+        // The drawer's edge the same. An edge that never moved reports nothing: on a low page the height on show is
+        // less than the kept one, and a mere press must not keep it.
+        if (root.drawer-splitting) {
+            root.drawer-splitting = false;
+            if (root.drawer-drag-h != root.drawer-slot-h) { root.drawer-released(root.drawer-drag-h); }
+        }
     }
     callback panel-close();
     callback panel-escape();
@@ -886,6 +893,51 @@ export component AppWindow inherits Window {
     changed bar-web-y => { root.panel-web-moved(); }
     changed bar-web-w => { root.panel-web-moved(); }
     changed bar-web-h => { root.panel-web-moved(); }
+    // ---- the second shell's drawer ----
+    // The tab in front shows its second shell under its own terminal, above the plugin's bar. The controller
+    // (`appctl/drawer_glue.rs`) sets these; the height is the kept one, clamped to the page here, so a low page shows
+    // less and a higher one gives it back. The clamp is `shell_drawer::clamp_height`; a test pins the two.
+    in property <bool> drawer-open;
+    in property <length> drawer-h: 240px;
+    in property <length> drawer-min: 96px;
+    in property <length> drawer-main-min: 160px;
+    // The drawer has the keyboard: the line on its top edge says so.
+    in property <bool> drawer-keys;
+    in property <image> drawer-image;
+    in property <MouseCursor> drawer-cursor: MouseCursor.text;
+    in property <bool> drawer-scroll-on: false;
+    in property <float> drawer-scroll-top: 0;
+    in property <float> drawer-scroll-len: 1;
+    in property <bool> drawer-scroll-back: false;
+    // The height both terminals share, and what of it the drawer may take.
+    out property <length> drawer-page-h: page.height - root.bar-shown-h;
+    property <length> drawer-room: max(0px, root.drawer-page-h - root.drawer-main-min);
+    pure function drawer-fit(h: length) -> length { return Px.snap(min(max(h, root.drawer-min), root.drawer-room)); }
+    // The settled height (the main grid takes the rest) and what is drawn while the edge is dragged.
+    out property <length> drawer-slot-h: root.drawer-open && root.front-kind == 0 ? root.drawer-fit(root.drawer-h) : 0px;
+    out property <bool> drawer-shown: root.drawer-slot-h > 0px;
+    in-out property <bool> drawer-splitting: false;
+    in-out property <length> drawer-drag-h: 0px;
+    out property <length> drawer-visible-h: root.drawer-shown && root.drawer-splitting ? root.drawer-fit(root.drawer-drag-h) : root.drawer-slot-h;
+    // The drawer's grid in device pixels (no height while closed) and its corner in the window; the drawer's top edge.
+    out property <int> drawer-phys-width: round(drawer.grid-w / 1phx);
+    out property <int> drawer-phys-height: round(drawer.grid-h / 1phx);
+    out property <length> drawer-left: drawer.grid-x;
+    out property <length> drawer-top: drawer.grid-y;
+    out property <length> drawer-edge-y: drawer.edge-y;
+    out property <length> drawer-edge-h: drawer.edge-h;
+    callback drawer-resized(int, int);
+    // The edge was let go somewhere else: the height to keep.
+    callback drawer-released(length);
+    // As `grid-pointer` and `grid-pointer-left`, relative to the drawer's grid.
+    callback drawer-pointer(kind: int, button: int, x: length, y: length, ctrl: bool, shift: bool, alt: bool);
+    callback drawer-pointer-left();
+    changed drawer-phys-width => { root.drawer-resized(root.drawer-phys-width, root.drawer-phys-height); }
+    changed drawer-phys-height => { root.drawer-resized(root.drawer-phys-width, root.drawer-phys-height); }
+    // Hidden while its edge was held: let go, as for the panel's slot.
+    changed drawer-shown => {
+        if (!root.drawer-shown) { root.drawer-splitting = false; }
+    }
     // ---- the sidebar quick view (issue #354, rules 1403 to 1407 and 1412 to 1417) ----
     // The card's rows and their height, whether it shows and its accessible name; the popover's state, its list (and
     // the list's height), the drag (phase, offset and the lifted block's frozen place), the highlighted row, and the
@@ -1419,6 +1471,8 @@ export component AppWindow inherits Window {
         Px.scale = root.scale;
         SettingsBridge.scale-changed();
         root.grid-resized(root.grid-phys-width, root.grid-phys-height, root.scale);
+        // After the grid: the drawer's cells are measured with the grid's.
+        root.drawer-resized(root.drawer-phys-width, root.drawer-phys-height);
         root.panel-web-moved();
     }
     changed grid-phys-width => { root.grid-resized(root.grid-phys-width, root.grid-phys-height, root.scale); }
@@ -1771,7 +1825,7 @@ export component AppWindow inherits Window {
                         x: 0px;
                         y: 0px;
                         width: root.grid-w;
-                        height: parent.height - root.bar-shown-h;
+                        height: root.drawer-page-h - root.drawer-slot-h;
                         clip: true;
                         visible: root.front-kind == 0;
                         Image {
@@ -1876,6 +1930,35 @@ export component AppWindow inherits Window {
                             menu-clicked(y) => { root.launcher-menu-clicked(y); }
                             picked(i) => { root.launcher-picked(i); }
                         }
+                    }
+                    // The second shell's drawer, between the terminal and the plugin's bar, as wide as the terminal. While
+                    // its edge moves the drawer follows the pointer and both grids keep their size; one fit each follows
+                    // the release (rule 24).
+                    drawer := ShellDrawer {
+                        x: 0px;
+                        y: 0px;
+                        width: root.grid-w;
+                        height: root.drawer-page-h;
+                        shown: root.drawer-shown;
+                        rest-h: root.drawer-slot-h;
+                        drawn-h: root.drawer-visible-h;
+                        has-keys: root.drawer-keys;
+                        picture: root.drawer-image;
+                        cursor: root.drawer-cursor;
+                        scroll-on: root.drawer-scroll-on;
+                        scroll-top: root.drawer-scroll-top;
+                        scroll-len: root.drawer-scroll-len;
+                        scroll-back: root.drawer-scroll-back;
+                        grabbed => {
+                            root.drawer-drag-h = root.drawer-slot-h;
+                            root.drawer-splitting = true;
+                        }
+                        dragged(h) => {
+                            if (root.drawer-splitting) { root.drawer-drag-h = root.drawer-fit(h); }
+                        }
+                        let-go => { root.end-splitter(); }
+                        pointer(k, b, px, py, c, s, a) => { root.drawer-pointer(k, b, px, py, c, s, a); }
+                        pointer-left => { root.drawer-pointer-left(); }
                     }
                     // The plugin's session bar under the terminal (plugins phase 6): a line, the plugin's page (a
                     // browser view placed over the row's left part) and, on the right, its `session-bar` actions in

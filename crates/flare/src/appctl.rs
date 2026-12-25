@@ -1480,6 +1480,7 @@ impl AppCtl {
         let rc = Rc::new(RefCell::new(ctl));
         rc.borrow_mut().me = Rc::downgrade(&rc);
         Self::push_panel_limits(app);
+        Self::push_drawer_limits(app);
         Self::bind_callbacks(app, &rc);
         Self::make_help(app, &rc);
         rc.borrow_mut().refresh();
@@ -1981,6 +1982,10 @@ impl AppCtl {
         bind!(app, rc, on_panel_text_up, |c| c.panel_text_up());
         bind!(app, rc, on_panel_splitter_released, |c, share: f32| c
             .panel_splitter_released(share));
+        bind!(app, rc, on_drawer_resized, |c, w: i32, h: i32| c
+            .drawer_resized(w, h));
+        bind!(app, rc, on_drawer_released, |c, h: f32| c
+            .drawer_released(h));
         bind!(app, rc, on_panel_web_back, |c| c
             .web_nav(flare_web::Nav::Back));
         bind!(app, rc, on_panel_web_forward, |c| c
@@ -4765,6 +4770,7 @@ impl AppCtl {
         if self.panel_front_seen != front {
             self.panel_front_seen.clone_from(&front);
             app.set_panel_splitting(false);
+            app.set_drawer_splitting(false);
             // The keys were in the old tab's panel. The new tab may show a panel too (so `panel-shown` never
             // drops), and a panel takes no plain key: the keys are the terminal's now.
             if app.get_panel_has_focus() {

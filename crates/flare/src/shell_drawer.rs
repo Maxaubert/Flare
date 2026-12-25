@@ -4,7 +4,7 @@
 //! or reports for the agent can name it. This file holds what needs no window: the tabs' second shells and their life,
 //! the clean environment they start with, the drawer's height on a page, and which of the two terminals a typed key goes
 //! to. `appctl::drawer_glue` drives it.
-#![allow(dead_code)] // the window calls the height and the typing target once the drawer is drawn
+#![allow(dead_code)] // the window asks for the typing target once the second shell takes keys
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -52,8 +52,9 @@ pub fn plain_plugin_env(dir: Option<String>) -> PluginEnv {
     }
 }
 
-/// The height the drawer shows on a page `page_h` high (css px). On a page too low for both terminals the drawer gives
-/// way first, down to nothing.
+/// The height the drawer shows on a page `page_h` high (css px, the plugin's bar taken off). On a page too low for both
+/// terminals the drawer gives way first, down to nothing. The window clamps what it draws by the same rule
+/// (`drawer-fit` in `ui/app.slint`); a test pins the two.
 pub fn clamp_height(wanted: f32, page_h: f32) -> f32 {
     let room = (page_h - MAIN_MIN).max(0.0);
     wanted.max(DRAWER_MIN).min(room)
@@ -116,6 +117,8 @@ pub struct DrawerCtl {
     parts: Option<DrawerParts>,
     mgr: Option<Arc<SessionManager>>,
     drawers: Rc<RefCell<HashMap<String, Drawer>>>,
+    /// Columns and rows of the drawer on the screen, None while none is.
+    dims: Option<(usize, usize)>,
 }
 
 impl DrawerCtl {
@@ -202,15 +205,29 @@ impl DrawerCtl {
         }
     }
 
-    /// Puts tab `front`'s open drawer, or none, where the window reads it.
-    pub fn show(&self, front: Option<&str>) {
-        let Some(parts) = &self.parts else { return };
+    /// The drawer on the screen holds this many columns and rows now; None once there is none, so a shell is never
+    /// squeezed because it was hidden.
+    pub fn set_dims(&mut self, dims: Option<(usize, usize)>) {
+        self.dims = dims;
+    }
+
+    /// Puts tab `front`'s open drawer, or none, where the window reads it, and fits its shell to the drawer: another
+    /// tab's was sized when it was last on the screen. Whether it has the keyboard; None when no drawer shows.
+    pub fn show(&self, front: Option<&str>) -> Option<bool> {
+        let parts = self.parts.as_ref()?;
         let open = front.and_then(|tab| {
             self.read(tab, |d| d.open.then(|| (Arc::clone(&d.handle), d.keys)))
                 .flatten()
         });
-        parts.view.keys.set(open.as_ref().is_some_and(|o| o.1));
+        let keys = open.as_ref().map(|o| o.1);
+        if let (Some((handle, _)), Some((cols, rows))) = (&open, self.dims)
+            && handle.with_emu_quiet(|e| (e.cols(), e.rows())) != (cols, rows)
+        {
+            handle.resize(cols, rows);
+        }
+        parts.view.keys.set(keys == Some(true));
         *parts.view.front.borrow_mut() = open.map(|o| o.0);
+        keys
     }
 
     /// Takes in what the shells reported: their folder, a start that failed, an exit (its drawer goes). The rest is

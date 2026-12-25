@@ -2649,6 +2649,11 @@ impl KeyPath {
     }
 }
 
+/// An edge is held with the pointer: the panel's or the second shell's drawer's.
+pub(crate) fn splitting(app: &AppWindow) -> bool {
+    app.get_panel_splitting() || app.get_drawer_splitting()
+}
+
 /// Whether the panel shows a picture at `p_css` (css px), the space beside the picture included. What lies over it is
 /// Slint's to find.
 pub(crate) fn picture_at(app: &AppWindow, p_css: (f32, f32)) -> bool {
@@ -3268,9 +3273,10 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
                 EventResult::Propagate
             }
             WindowEvent::CursorLeft { .. } => {
-                // A splitter drag keeps tracking under the OS capture, as every native one does: the
-                // pointer past the window's edge is still the drag's, and the release settles it (rule 219).
-                if weak.upgrade().is_some_and(|a| a.get_panel_splitting()) {
+                // A splitter drag (the panel's edge or the drawer's) keeps tracking under the OS capture, as every
+                // native one does: the pointer past the window's edge is still the drag's, and the release settles
+                // it (rule 219).
+                if weak.upgrade().is_some_and(|a| splitting(&a)) {
                     leave_held.set(true);
                     return EventResult::PreventDefault;
                 }
@@ -3287,7 +3293,7 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
             // release mid-drag never reaches it: the drag would freeze.
             WindowEvent::MouseInput { button, .. }
                 if !matches!(button, MouseButton::Left)
-                    && weak.upgrade().is_some_and(|a| a.get_panel_splitting()) =>
+                    && weak.upgrade().is_some_and(|a| splitting(&a)) =>
             {
                 EventResult::PreventDefault
             }
