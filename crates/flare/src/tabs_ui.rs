@@ -1127,7 +1127,7 @@ mod tests {
         d.press("b", 1, 160.0, 100.0, 100.0, 300.0, 4, false);
         d.moved(162.0);
         assert!(!d.carrying());
-        assert_eq!(d.drop_at(), None);
+        assert_eq!(d.carried(), None);
         assert_eq!(d.release(), Release::Pick);
     }
 
