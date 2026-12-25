@@ -202,6 +202,7 @@ pub const SHARED_PX: u32 = 1024;
 pub fn share_in(support: &Path, id: &str) -> std::io::Result<bool> {
     let file = support.join(SHARED_ICON_FILE);
     if icon_of(id).id == ORIGINAL {
+        // sync-ok: the sharer's worker (`Sharer::spawn`), never the UI thread
         return match std::fs::remove_file(&file) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -209,16 +210,17 @@ pub fn share_in(support: &Path, id: &str) -> std::io::Result<bool> {
         };
     }
     let png = render_png(id, SHARED_PX).ok_or_else(|| std::io::Error::other("not drawn"))?;
+    // sync-ok: as above
     if std::fs::read(&file).is_ok_and(|have| have == png) {
         return Ok(false);
     }
     let dir = file
         .parent()
         .ok_or_else(|| std::io::Error::other("no folder"))?;
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir)?; // sync-ok: as above
     let tmp = dir.join(".app-icon.png.part");
-    std::fs::write(&tmp, &png)?;
-    std::fs::rename(&tmp, &file)?;
+    std::fs::write(&tmp, &png)?; // sync-ok: as above
+    std::fs::rename(&tmp, &file)?; // sync-ok: as above
     Ok(true)
 }
 
@@ -233,6 +235,7 @@ impl Sharer {
         std::thread::Builder::new()
             .name("app-icon-share".into())
             .spawn(move || {
+                // sync-ok: the worker's own thread waits for the next pick
                 while let Ok(mut id) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
                         id = newer;

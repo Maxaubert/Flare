@@ -61,10 +61,13 @@ impl Scan {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             if p.is_dir() {
-                if !self.skip_dirs.contains(&name.as_str()) {
+                if name != "tests" && !self.skip_dirs.contains(&name.as_str()) {
                     self.walk(&p, out);
                 }
-            } else if name.ends_with(".rs") && !self.skip_files.contains(&name.as_str()) {
+            } else if name.ends_with(".rs")
+                && !is_test_file(&name)
+                && !self.skip_files.contains(&name.as_str())
+            {
                 out.push(p);
             }
         }
@@ -110,6 +113,11 @@ impl Scan {
             bad.join("\n")
         );
     }
+}
+
+/// A unit test module in its own file (`tests.rs`, `pairing_tests.rs`); its `#[cfg(test)]` is in the parent file.
+fn is_test_file(name: &str) -> bool {
+    name == "tests.rs" || name.ends_with("_tests.rs")
 }
 
 /// The `src` folder of the crate whose test this is.
@@ -171,13 +179,74 @@ fn is_declaration(line: &str) -> bool {
     t.starts_with("fn ") && (t.ends_with(';') || t.ends_with('{'))
 }
 
-/// For each line, whether it is test code: everything from the first `#[cfg(test)]` at the left margin.
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// For each line, whether it is test code: a `#[cfg(test)]` (or `#[cfg(all(test, ...))]`) and the item under it. The
+/// code after that item is scanned again.
 pub fn test_lines(lines: &[&str]) -> Vec<bool> {
-    let first = lines
-        .iter()
-        .position(|l| l.starts_with("#[cfg(test)]"))
-        .unwrap_or(lines.len());
-    (0..lines.len()).map(|i| i >= first).collect()
+    let mut out = vec![false; lines.len()];
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim_start();
+        if t.starts_with("#[cfg(test)]") || t.starts_with("#[cfg(all(test,") {
+            let end = item_end(lines, i);
+            out[i..end].fill(true);
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The index after the item that the attribute on line `at` covers. It reads the layout rustfmt gives: an item ends at
+/// a `;`, at a `,` or `}` at the attribute's indent, or where the block it opened closes at that indent.
+fn item_end(lines: &[&str], at: usize) -> usize {
+    let own = indent(lines[at]);
+    let mut i = at + 1;
+    while i < lines.len() {
+        let t = lines[i].trim_start();
+        if !(t.is_empty() || t.starts_with("//") || t.starts_with("#[")) {
+            break;
+        }
+        i += 1;
+    }
+    // The indent of the line whose bracket is still open.
+    let mut open: Option<usize> = None;
+    while i < lines.len() {
+        let depth = indent(lines[i]);
+        let mut t = code(lines[i]).trim_start();
+        // The lines of a raw string can hold any bracket at any indent: only what follows its end counts.
+        let raw = lines[i].split_once("r#\"").map(|(_, rest)| rest);
+        if raw.is_some_and(|rest| !rest.contains("\"#")) {
+            i += 1;
+            while i < lines.len() && !lines[i].contains("\"#") {
+                i += 1;
+            }
+            let last = lines.get(i).and_then(|l| l.split_once("\"#"));
+            t = last.map_or("", |(_, rest)| rest.trim());
+        }
+        i += 1;
+        if t.is_empty() {
+            continue;
+        }
+        if let Some(o) = open {
+            if depth > o || !t.starts_with(['}', ')', ']']) {
+                continue;
+            }
+            open = None;
+        }
+        if t.ends_with(['{', '(', '[']) {
+            open = Some(depth);
+        } else if t.ends_with(';') || (depth == own && t.ends_with([',', '}'])) {
+            return i;
+        } else if depth < own {
+            return i - 1;
+        }
+    }
+    lines.len()
 }
 
 /// The unmarked blocking-call lines of one file, outside its test code: (zero-based index, text).
@@ -228,6 +297,57 @@ fn the_scan_flags_an_unmarked_call_and_passes_a_marked_one() {
     // A trait method's signature is a declaration, not a call; a body on the same line is scanned.
     assert!(hits(&["    fn wait(&self, f: &std::fs::File) -> bool;"]).is_empty());
     assert_eq!(hits(&["fn g() { std::fs::read(p); }"]), [0]);
+}
+
+/// Audit 475-66: the scan stopped at the file's first `#[cfg(test)]`, so a test-only `use` at the top hid every call
+/// below it.
+#[test]
+fn the_scan_goes_on_after_a_test_only_item() {
+    let after_a_use = [
+        "#[cfg(test)]",
+        "use std::rc::Rc;",
+        "fn f() {",
+        "    let s = std::fs::read(p);",
+        "}",
+    ];
+    assert_eq!(hits(&after_a_use), [3]);
+    let wrapped = [
+        "#[cfg(test)]",
+        "use a::{",
+        "    B,",
+        "};",
+        "#[cfg(test)]",
+        "static S: Mutex<u8> =",
+        "    Mutex::new(0);",
+        "std::fs::read(p);",
+    ];
+    assert_eq!(hits(&wrapped), [7]);
+    let field = [
+        "struct S {",
+        "    #[cfg(test)]",
+        "    a: u8,",
+        "    b: std::fs::File,",
+        "}",
+    ];
+    assert_eq!(hits(&field), [3]);
+    // The test module itself is left out to its last line, whatever its raw strings hold.
+    let module = [
+        "#[cfg(test)]",
+        "#[path = \"x_tests.rs\"]",
+        "mod tests;",
+        "#[cfg(all(test, windows))]",
+        "mod more {",
+        "    const J: &str = r#\"{",
+        "}\"#;",
+        "    fn g(",
+        "        p: &Path,",
+        "    ) {",
+        "        std::fs::read(p);",
+        "    }",
+        "}",
+        "std::fs::read(p);",
+    ];
+    assert_eq!(hits(&module), [13]);
 }
 
 /// Audit 475-38: the marker of the next call passed the call above it.
