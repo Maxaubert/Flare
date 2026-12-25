@@ -47,6 +47,8 @@ impl Live {
     /// and Linux, keychain items on macOS. A test build never names the real keychain item: it gets files, or the
     /// slot a test set ([`tests::system_slot`]).
     pub fn of_this_system(home: &Path) -> Live {
+        // Changed only in a test build or on macOS: a plain Windows or Linux build keeps the files.
+        #[cfg_attr(all(not(test), not(target_os = "macos")), allow(unused_mut))]
         let mut live = Live::of_home(home);
         #[cfg(test)]
         if let Some(slot) = tests::system_slot() {
