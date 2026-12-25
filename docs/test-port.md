@@ -518,15 +518,15 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `findKey` | 5 | `scenarios/input_a.rs`, `find_key` | 6 | 0 | ok |
 | `scrollbar` | 5 | `scenarios/input_a.rs`, `scrollbar` | 6 | 0 | ok |
 | `paste` | 4 | `scenarios/input_a.rs`, `paste` | 5 | 0 | ok |
-| `tabDragFirst` | 3 | `scenarios/strip.rs`, `tab_drag_first` | 3 | 0 | ok |
-| `tabWidth` | 6 | `scenarios/strip.rs`, `tab_width` | 5 | 1 | ok |
-| `tabLooks` | 18 | `scenarios/strip.rs`, `tab_looks` | 17 | 1 | ok |
+| `tabDragFirst` | 3 | `scenarios/strip.rs`, `tab_drag_first` | 4 | 0 | ok |
+| `tabWidth` | 6 | retired 2026-12-25: Flare has no tab bar along the top, the sidebar is the only layout (issue #355) | - | 0 | retired |
+| `tabLooks` | 18 | retired 2026-12-25: Flare has no tab bar along the top, the sidebar is the only layout (issue #355) | - | 0 | retired |
 | `tabSwitch` | 9 | `scenarios/strip.rs`, `tab_switch` | 15 | 1 | ok |
 | `indicatorStyles` | 8 | `scenarios/indicators.rs`, `indicator_styles` | 17 | 0 | ok |
-| `verticalTabs` | 82 | `scenarios/vertical.rs`, `vertical_tabs` | 76 | 10 | ok |
+| `verticalTabs` | 82 | `scenarios/vertical.rs`, `vertical_tabs` | 68 | 16 | ok |
 | `windowColoursSave` | 9 | retired 2026-12-21: Flare has no themes, a pick per colour is stored at once (colours without themes) | - | 0 | retired |
 | `tooltips` | 11 | `scenarios/strip.rs`, `tooltips` | 18 | 1 | ok |
-| `manyTabs` | 13 | `scenarios/strip.rs`, `many_tabs` | 13 | 0 | ok |
+| `manyTabs` | 13 | retired 2026-12-25: Flare has no tab bar along the top, the sidebar is the only layout (issue #355) | - | 0 | retired |
 | `backgroundWork` | 3 | `scenarios/agent_misc.rs`, `background_work` | 5 | 0 | ok |
 | `systemMenu` | 1 | `scenarios/chrome.rs`, `system_menu` | 2 | 0 | ok |
 | `agentKeys` | 10 | `scenarios/agent_misc.rs`, `agent_keys` | 10 | 0 | ok |
@@ -550,7 +550,7 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `hiddenResize` | 5 | `scenarios/input_c.rs`, `hidden_resize` | 4 | 2 | ok |
 | `links` | 11 | `scenarios/input_b.rs`, `links` | 11 | 0 | ok |
 | `osc8Links` | 11 | `scenarios/input_b.rs`, `osc8_links` | 22 | 0 | ok |
-| `reviewKeys` | 16 | `scenarios/input_d.rs`, `review_keys` | 17 | 0 | ok |
+| `reviewKeys` | 16 | `scenarios/input_d.rs`, `review_keys` | 15 | 2 | ok |
 | `dropAndMenu` | 6 | `scenarios/input_d.rs`, `drop_and_menu` | 7 | 0 | ok |
 | `helpPanel` | 89 | `scenarios/help.rs`, `help_panel` | 90 | 2 | ok |
 | `options` | 19 | `scenarios/settings_a.rs`, `options` | 16 | 4 | ok |
@@ -605,4 +605,4 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 - `scenarios/settings_a.rs:866` PT checks the Tab landing and the Down step as two assertions. Here they are one walk:
 - `scenarios/settings_a.rs:898` the rail is a navigation landmark named "Settings pages" (a DOM role); Slint has no
 - `scenarios/settings_c.rs:614` "and no native colour input is left on the page" (PT: run.mjs:6054) because Slint
-- `scenarios/strip.rs:1065` "and Windows has no title to draw meanwhile" and "and gives the title back" are
+- `scenarios/strip.rs:763` "and Windows has no title to draw meanwhile" and "and gives the title back" are

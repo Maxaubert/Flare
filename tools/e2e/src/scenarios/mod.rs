@@ -205,18 +205,6 @@ pub const ALL: &[Scenario] = &[
         limit_secs: 180,
     },
     Scenario {
-        name: "tabWidth",
-        group: "strip",
-        run: strip::tab_width,
-        limit_secs: 180,
-    },
-    Scenario {
-        name: "tabLooks",
-        group: "strip",
-        run: strip::tab_looks,
-        limit_secs: 180,
-    },
-    Scenario {
         name: "tabSwitch",
         group: "strip",
         run: strip::tab_switch,
@@ -238,12 +226,6 @@ pub const ALL: &[Scenario] = &[
         name: "tooltips",
         group: "strip",
         run: strip::tooltips,
-        limit_secs: 180,
-    },
-    Scenario {
-        name: "manyTabs",
-        group: "strip",
-        run: strip::many_tabs,
         limit_secs: 180,
     },
     Scenario {

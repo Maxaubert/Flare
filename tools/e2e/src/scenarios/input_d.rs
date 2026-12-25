@@ -369,7 +369,6 @@ pub fn link_paint_stall(ctx: &mut Ctx) -> Result<(), String> {
     let opts = Launch {
         renderer: Some("software"),
         folders: vec![alpha, beta],
-        tabs_along_the_top: true,
         ..Launch::default()
     };
     with_app(ctx, opts, link_paint_stall_run)
@@ -490,7 +489,6 @@ pub fn review_keys(ctx: &mut Ctx) -> Result<(), String> {
     let opts = Launch {
         renderer: Some("software"),
         folders: vec![alpha, beta],
-        tabs_along_the_top: true,
         ..Launch::default()
     };
     with_app(ctx, opts, review_keys_run)
@@ -502,31 +500,9 @@ fn review_keys_run(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         return Err("the second tab did not open".into());
     }
 
-    // PT: run.mjs:4466-4469 (#33). A file drag in flight (the hover alone, no drop) takes the
-    // strip off window-drag, and the next pointer move gives it back.
-    app.session.call(&Request::HoverFiles)?;
-    let flying = wait(3_000, &mut || {
-        app.session
-            .probe_str("drag.state")
-            .is_ok_and(|v| v["in_flight"] == true && v["strip_move_area"] == false)
-    });
-    // PT: run.mjs:4467
-    ctx.ok(flying, "a drag in flight takes the strip off window-drag");
-    app.session.call(&Request::Pointer {
-        x: 300.0,
-        y: 20.0,
-        action: PointerAction::Move,
-    })?;
-    let back = wait(3_000, &mut || {
-        app.session
-            .probe_str("drag.state")
-            .is_ok_and(|v| v["in_flight"] == false && v["strip_move_area"] == true)
-    });
-    // PT: run.mjs:4469
-    ctx.ok(
-        back,
-        "and the next pointer move after it gives the strip back",
-    );
+    // DROPPED: "a drag in flight takes the strip off window-drag" (PT: run.mjs:4467, #33) is about the
+    // tab bar along the top, which is gone (issue #355).
+    // DROPPED: "and the next pointer move after it gives the strip back" (PT: run.mjs:4469) went with it.
     // PT has beta (the second tab) in front at launch; Flare opens the first folder in front, so
     // the same tab is made front with the same click the user would make.
     if let Some((bx, by)) = centre_of(app, "tab:1") {
@@ -559,7 +535,8 @@ fn review_keys_run(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     // by the physical key: `KeyC` with the logical key `с` (chord grammar `=<logical key>`).
     put_clip(app, "SENTINEL-6")?;
     let (ox, oy) = grid_origin(app).unwrap_or((0.0, 0.0));
-    let (from_x, from_y) = ((ox + 2.0) as f32, (oy + 8.0) as f32);
+    // 5 px in: past the sidebar's grip (3 px over the terminal), still on the first cell's left half.
+    let (from_x, from_y) = ((ox + 5.0) as f32, (oy + 8.0) as f32);
     app.session.call(&Request::Drag {
         from: (from_x, from_y),
         to: (from_x + 160.0, from_y),
@@ -678,7 +655,7 @@ pub fn drop_and_menu(ctx: &mut Ctx) -> Result<(), String> {
         renderer: Some("software"),
         folders: vec![alpha],
         // Beside the sidebar the grid is too narrow for the prompt and the dropped path on one row.
-        tabs_along_the_top: true,
+        sidebar_collapsed: true,
         ..Launch::default()
     };
     with_app(ctx, opts, move |ctx, app| {
