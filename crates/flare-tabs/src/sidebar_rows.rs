@@ -1,4 +1,4 @@
-//! folder_line and find_keeps for the sidebar rows (Task 9).
+//! folder_line, find_keeps and the find box's mark for the sidebar rows (Task 9).
 
 use crate::tabs::Os;
 
@@ -117,6 +117,25 @@ pub fn find_keeps(query: &str, name: &str, cwd: &str) -> bool {
     words.iter().all(|w| hay.contains(w.as_str()))
 }
 
+/// The row Enter opens in a Find a tab box: the one the arrows reached (`at`) while it is still kept, else the first
+/// kept one once something is typed, else none. `kept` is in the order the rows are drawn.
+pub fn find_mark<'a>(kept: &[&'a str], at: Option<&str>, typed: bool) -> Option<&'a str> {
+    let reached = kept.iter().copied().find(|id| Some(*id) == at);
+    reached.or_else(|| kept.first().copied().filter(|_| typed))
+}
+
+/// The row an arrow goes to from `mark`, around the ends. With no mark, Down gives the first and Up the last.
+pub fn find_step<'a>(kept: &[&'a str], mark: Option<&str>, down: bool) -> Option<&'a str> {
+    let last = kept.len().checked_sub(1)?;
+    let to = match (kept.iter().position(|id| Some(*id) == mark), down) {
+        (Some(i), true) if i < last => i + 1,
+        (_, true) => 0,
+        (Some(i), false) if i > 0 => i - 1,
+        (_, false) => last,
+    };
+    Some(kept[to])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +231,36 @@ mod tests {
             r"C:\Users\Admin\Documents\Claude\Github\Atlas"
         ));
         assert!(!find_keeps("sonara", "Atlas", r"C:\x"));
+    }
+
+    #[test]
+    fn the_mark_is_the_reached_row_else_the_first_once_typed() {
+        let kept = ["a", "b", "c"];
+        assert_eq!(find_mark(&kept, None, false), None, "an empty box");
+        assert_eq!(find_mark(&kept, None, true), Some("a"));
+        for typed in [false, true] {
+            assert_eq!(find_mark(&kept, Some("b"), typed), Some("b"));
+        }
+        assert_eq!(find_mark(&kept, Some("gone"), true), Some("a"));
+        assert_eq!(find_mark(&kept, Some("gone"), false), None);
+        assert_eq!(find_mark(&[], Some("a"), true), None);
+    }
+
+    #[test]
+    fn a_step_goes_one_row_and_around_the_ends() {
+        let kept = ["a", "b", "c"];
+        assert_eq!(find_step(&kept, Some("a"), true), Some("b"));
+        assert_eq!(find_step(&kept, Some("c"), true), Some("a"));
+        assert_eq!(find_step(&kept, Some("c"), false), Some("b"));
+        assert_eq!(find_step(&kept, Some("a"), false), Some("c"));
+        for mark in [None, Some("gone")] {
+            assert_eq!(find_step(&kept, mark, true), Some("a"));
+            assert_eq!(find_step(&kept, mark, false), Some("c"));
+        }
+        for down in [false, true] {
+            assert_eq!(find_step(&["a"], Some("a"), down), Some("a"));
+            assert_eq!(find_step(&[], None, down), None);
+        }
     }
 
     #[test]
