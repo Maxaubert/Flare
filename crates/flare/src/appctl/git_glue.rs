@@ -2,17 +2,21 @@
 //! puts the marks the worker last read on the rows, and tells the worker which folders to read, only when that set
 //! changes. A tab's folder is its agent's folder, else its shell's (as file links read them); a remote tab, a network
 //! share and a tab with no folder read nothing. While the Settings switch is off there is no worker at all, unless the
-//! rows' second line shows the branch (rule 1819): then the worker reads, but asks GitHub nothing and no mark shows. An agent's
+//! rows' second line shows the branch (rule 1819): then the worker reads, but asks GitHub nothing and no mark shows. "Tell the
+//! agent about its pull request" runs it too, wherever the tabs are: then it asks GitHub, and still no mark shows. An agent's
 //! turn that ends (its tab leaves the working set) asks the worker to read again at once.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{AppCtl, UiMsg, link_folder};
-use crate::git_marks::{Ticks, marks_for};
+use crate::git_marks::{PrKey, Ticks, marks_for};
 use crate::git_watch::{GitWatch, NoRunner, ProcRunner, Runner, Snapshot, Want, local_folder};
+use crate::pr_news::Answer;
 use crate::tabs_ui::RowData;
+use flare_settings::agent_prefs::pr_tell_on;
 use flare_settings::tab_line::{TabLine, tab_line};
+use flare_tabs::tabs::Tab;
 
 /// What the window keeps of the git marks.
 #[derive(Default)]
@@ -23,6 +27,9 @@ pub struct GitMarks {
     /// The folder read for each tab, by tab id.
     folders: HashMap<String, String>,
     working: HashSet<String>,
+    /// How many snapshots this worker posted, for the tests: its first one is always empty there.
+    #[cfg(test)]
+    got: usize,
 }
 
 impl GitMarks {
@@ -60,35 +67,50 @@ impl AppCtl {
         }
     }
 
+    /// The folder whose git is read for `t`: its agent's, else its shell's.
+    fn git_folder(&self, t: &Tab) -> Option<String> {
+        if t.remote.is_some() {
+            return None;
+        }
+        let shell = (!t.cwd.is_empty()).then_some(t.cwd.as_str());
+        link_folder(self.hub.agent_folder(&t.id), shell).filter(|f| local_folder(f))
+    }
+
+    /// What GitHub last said of the branch in the folder `t` is in now, for the messages about its pull request.
+    pub(super) fn git_news(&self, t: &Tab) -> Option<&(PrKey, Answer)> {
+        self.git.snap.get(&self.git_folder(t)?)?.news.as_ref()
+    }
+
     /// Puts the git marks on the rows (none while the switch is off) and keeps the worker on the folders shown, for the
-    /// marks or for the branch on the second line (rule 1819).
+    /// marks, for the branch on the second line (rule 1819) or for the messages about pull requests.
     pub(super) fn wear_git(&mut self, rows: &mut [RowData], working: &HashSet<String>) {
         let marks = flare_settings::sidebar::git_on(&self.prefs);
         let branch = tab_line(&self.prefs) == TabLine::Branch;
-        // Off, or tabs along the top (no sidebar to show them): no worker, nothing read, nothing kept.
-        if !(marks || branch) || !self.vertical() {
+        let tell = pr_tell_on(&self.prefs);
+        // Tabs along the top: no sidebar to show them.
+        let (marks, branch) = (marks && self.vertical(), branch && self.vertical());
+        // Nobody wants it: no worker, nothing read, nothing kept.
+        if !(marks || branch || tell) {
             if self.git.watch.is_some() || !self.git.snap.is_empty() {
                 self.git = GitMarks::default();
             }
             return;
         }
         let ticks = ticks_of(&self.prefs);
+        // A session another machine opened here has no row, but its agent counts for who is told.
+        let hidden = self.model.hidden().iter().filter(|_| tell).map(|h| &h.tab);
         let folders: HashMap<String, String> = self
             .model
             .state
             .tabs
             .iter()
-            .filter(|t| t.remote.is_none())
-            .filter_map(|t| {
-                let shell = (!t.cwd.is_empty()).then_some(t.cwd.as_str());
-                let f = link_folder(self.hub.agent_folder(&t.id), shell)?;
-                local_folder(&f).then(|| (t.id.clone(), f))
-            })
+            .chain(hidden)
+            .filter_map(|t| Some((t.id.clone(), self.git_folder(t)?)))
             .collect();
         let want = Want {
             folders: folders.values().cloned().collect::<BTreeSet<_>>(),
-            github: marks && ticks.wants_github(),
-            ..Want::default()
+            github: (marks && ticks.wants_github()) || tell,
+            news: tell,
         };
         if self.git.watch.is_none() {
             let post = Arc::clone(&self.deps.post);
@@ -174,7 +196,8 @@ impl AppCtl {
                     .or_else(|| self.remote_compact.get(id).copied().flatten())
             },
             &|id| self.usage.about_of(id),
-            &|id| self.git.branch_of(id),
+            // Tabs along the top have no second line, whoever runs the worker.
+            &|id| self.git.branch_of(id).filter(|_| self.vertical()),
         );
     }
 
@@ -185,13 +208,34 @@ impl AppCtl {
         self.git.sent.as_ref().map(|w| w.github)
     }
 
+    /// Whether that ask carries the news of the pull requests; `None` while there is no worker.
+    #[cfg(test)]
+    pub(super) fn git_news_asked(&self) -> Option<bool> {
+        self.git.watch.as_ref()?;
+        self.git.sent.as_ref().map(|w| w.news)
+    }
+
+    /// How many snapshots the worker posted since it started.
+    #[cfg(test)]
+    pub(super) fn git_got(&self) -> usize {
+        self.git.got
+    }
+
     /// The worker read something new.
     pub(super) fn git_msg(&mut self, snap: Snapshot) {
         if self.git.watch.is_none() {
             return;
         }
         self.git.snap = snap;
+        #[cfg(test)]
+        {
+            self.git.got += 1;
+        }
         self.refresh();
+        // The account switch has its turn first, then the messages about the pull requests.
+        if pr_tell_on(&self.prefs) {
+            self.claude_step();
+        }
     }
 }
 

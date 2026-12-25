@@ -1,5 +1,5 @@
 //! Git marks in the sidebar (rule 1532): the worker that reads them. One thread, started only while the Settings switch
-//! is on or the rows' second line shows the branch (rule 1819). It finds each folder's repo by walking up to its `.git` (no process), stats a few named files of the repo
+//! is on, the rows' second line shows the branch (rule 1819) or the agents are told about their pull requests. It finds each folder's repo by walking up to its `.git` (no process), stats a few named files of the repo
 //! every few seconds (no process either) and runs `git --no-optional-locks status --porcelain=v2 --branch -uno` only when
 //! one changed, when asked (an agent's turn ended) or when a folder is new. Repos are read once however many sessions
 //! sit in them. With a pull request tick on, one `gh api graphql` call every [`GH_POLL`] asks GitHub about every branch

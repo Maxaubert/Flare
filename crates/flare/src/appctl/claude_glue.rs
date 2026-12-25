@@ -11,7 +11,7 @@ use flare_term::handle::{FixedLine, SessionKey};
 use super::{AppCtl, BAR_H};
 use crate::claude_sessions::{
     Act, Outcome, Pick, Press, Runner, TabFacts, ask_words, box_text, busy_among,
-    cancel_continue_row, end_targets, mark_rows, tab_rows,
+    cancel_continue_row, end_targets, mark_rows, pr_messages_row, tab_rows,
 };
 use crate::menus_ui::{MenuKind, MenuRowData};
 
@@ -223,6 +223,9 @@ impl AppCtl {
         let rc = self.rc_sessions(std::slice::from_ref(&this));
         let head = rows.len();
         rows.extend(tab_rows(Some(&this), queued, rc.first(), head));
+        if this.claude_here() && flare_settings::agent_prefs::pr_tell_on(&self.prefs) {
+            rows.push(pr_messages_row(!self.auto_msg.pulls.muted(tab), head));
+        }
         if let Some(hint) = self.auto_continue_hint(tab) {
             rows.push(cancel_continue_row(&hint, head));
         }
@@ -280,6 +283,10 @@ impl AppCtl {
             }
             Pick::CancelContinue => {
                 self.auto_msg.limits.cancel(tab);
+                self.auto_msg_step();
+            }
+            Pick::PrMessages => {
+                self.auto_msg.pulls.flip_mute(tab);
                 self.auto_msg_step();
             }
             Pick::EndTab => {

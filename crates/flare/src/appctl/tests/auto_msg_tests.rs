@@ -1,5 +1,6 @@
 //! "Continue after a usage limit" in the real window controller: fake shells, Claude's own hook signals, usage answers
 //! handed in as the worker posts them, and a wall clock of the test's own. No network, no real process, no real login.
+//! Below them "Tell the agent about its pull request", with GitHub's answers handed in as the git worker posts them.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -7,10 +8,15 @@ use super::claude_sessions_tests::*;
 use super::live_switch_tests::with_accounts_live;
 use super::*;
 use crate::appctl::auto_msg_glue::TIMER;
-use crate::auto_msg::AFTER_RESET_S;
-use crate::claude_sessions::{CANCEL_CONTINUE, ENTER_AFTER_MS, Outcome};
+use crate::auto_msg::{AFTER_RESET_S, REST_S, RETRY_S};
+use crate::claude_sessions::{
+    CANCEL_CONTINUE, ENTER_AFTER_MS, LINE_LOOK_MS, Outcome, PR_MESSAGES, QUIET_MS,
+};
+use crate::git_marks::PrKey;
+use crate::git_watch::{FolderGit, Snapshot};
+use crate::pr_news::{Answer, Heard, OWN_AFTER_S, PrFacts};
 use crate::usage_feed::{Limit, Report};
-use flare_settings::agent_prefs::{set_auto_switch_on, set_limit_continue_on};
+use flare_settings::agent_prefs::{set_auto_switch_on, set_limit_continue_on, set_pr_tell_on};
 
 const T0: i64 = 1_796_000_000;
 const RESET: i64 = T0 + 3_600;
@@ -428,4 +434,449 @@ fn a_wait_does_not_hold_the_window_timer() {
     assert!(waits(&f));
     assert_eq!(f.ctl.borrow().claude_next_due(), None);
     assert!(crate::timer_registry::running(TIMER));
+}
+
+const FAILED: &str = "Pull request 12: checks failed. Please look into it.";
+
+/// Pull request 12 with nothing wrong, at the commit `head` (one hex digit, repeated).
+fn pr(head: char) -> PrFacts {
+    PrFacts {
+        number: std::num::NonZeroU32::new(12).unwrap(),
+        head: head.to_string().repeat(40),
+        draft: false,
+        checks_failed: false,
+        conflict: Some(false),
+        heard: Vec::new(),
+    }
+}
+
+fn failed(head: char) -> PrFacts {
+    PrFacts {
+        checks_failed: true,
+        ..pr(head)
+    }
+}
+
+/// GitHub's answer for the one branch that all of `folders` are on, as the git worker posts it.
+fn github(f: &Fx, folders: &[&str], pr: &PrFacts) {
+    let news = (
+        PrKey {
+            owner: "owner".into(),
+            repo: "repo".into(),
+            branch: "feat/x".into(),
+        },
+        Answer {
+            pr: Some(pr.clone()),
+        },
+    );
+    let snap: Snapshot = folders
+        .iter()
+        .map(|d| {
+            let git = FolderGit {
+                news: Some(news.clone()),
+                ..Default::default()
+            };
+            ((*d).to_string(), git)
+        })
+        .collect();
+    f.ctl.borrow_mut().on_msg(UiMsg::Git(snap));
+    f.pump();
+}
+
+/// The switch of the pull request messages. On: waits for the one snapshot the git worker posts by itself (empty: no
+/// program runs in the tests), so it never takes the place of one a test posts.
+fn tell(f: &Fx, on: bool) {
+    set_pr_tell_on(&f.prefs, on);
+    f.pump();
+    if on {
+        f.pump_until("the worker's own word", |f| f.ctl.borrow().git_got() > 0);
+    }
+}
+
+/// The switch on and a tab in each of `cwds`.
+fn telling(cwds: &[&str]) -> (Fx, Rc<Cell<i64>>) {
+    let f = fx();
+    let at = wall(&f);
+    f.ctl.borrow_mut().on_grid_dims(120, 40);
+    tell(&f, true);
+    f.open_tabs(cwds);
+    (f, at)
+}
+
+/// One idle Claude on a branch whose pull request 12 has nothing wrong. Its agent has rested by [`T0`] + 100.
+fn on_a_branch() -> (Fx, String, Rc<Cell<i64>>) {
+    let (f, at) = telling(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    github(&f, &["C:\\a"], &pr('1'));
+    go_to(&f, &at, T0 + 100);
+    assert!(lines(&f).is_empty(), "nothing is new");
+    (f, a, at)
+}
+
+/// The line under way in `a` goes in: `words`, then the Enter. The tab is at rest and quiet after it.
+fn goes_in(f: &Fx, a: &str, words: &str) {
+    assert_eq!(lines(f), [a.to_string()]);
+    let before = written(f, "C:\\a");
+    let now = |f: &Fx| written(f, "C:\\a")[before.len()..].to_string();
+    poll_says(f, a, true);
+    f.pump_until("the words", |f| now(f) == words);
+    boxed(f, "C:\\a", words);
+    later(f, ENTER_AFTER_MS);
+    poll_says(f, a, true);
+    f.pump_until("the Enter", |f| now(f) == format!("{words}\r"));
+    assert_eq!(lines_done(f), [Outcome::Sent]);
+    boxed(f, "C:\\a", "");
+    rests(f, "C:\\a");
+    later(f, QUIET_MS);
+}
+
+/// The box and what GitHub said would allow it, but no line starts, now or in the next minutes.
+fn nothing_goes_in(f: &Fx, wall: &Rc<Cell<i64>>, cwd: &str) {
+    let before = written(f, cwd);
+    for _ in 0..3 {
+        go_to(f, wall, wall.get() + RETRY_S + REST_S);
+        assert!(lines(f).is_empty(), "{:?}", lines(f));
+    }
+    assert_eq!(written(f, cwd), before);
+}
+
+#[test]
+fn off_asks_github_nothing_new_and_tells_nothing() {
+    let f = fx_with_prefs(Opts::default(), |p| set_tab_layout(p, TabLayout::Vertical));
+    let at = wall(&f);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    assert_eq!(f.ctl.borrow().git_asked(), None, "no worker at all");
+    flare_settings::sidebar::set_git_on(&f.prefs, true);
+    f.pump();
+    f.pump_until("the worker's own word", |f| f.ctl.borrow().git_got() > 0);
+    assert_eq!(f.ctl.borrow().git_asked(), Some(true));
+    assert_eq!(f.ctl.borrow().git_news_asked(), Some(false));
+    github(&f, &["C:\\a"], &pr('1'));
+    github(&f, &["C:\\a"], &failed('1'));
+    nothing_goes_in(&f, &at, "C:\\a");
+    assert!(!tip(&f).contains("pull request"), "{}", tip(&f));
+    assert!(!crate::timer_registry::running(TIMER));
+}
+
+#[test]
+fn failed_checks_reach_the_one_idle_claude_once() {
+    let (f, a, at) = on_a_branch();
+    assert!(!crate::timer_registry::running(TIMER), "nothing waits");
+    github(&f, &["C:\\a"], &failed('1'));
+    assert!(
+        tip(&f).ends_with("\nTells the agent about pull request 12"),
+        "{}",
+        tip(&f)
+    );
+    assert_eq!(written(&f, "C:\\a"), "", "not before the look");
+    goes_in(&f, &a, FAILED);
+    assert!(!tip(&f).contains("pull request"), "{}", tip(&f));
+    nothing_goes_in(&f, &at, "C:\\a");
+    assert!(!crate::timer_registry::running(TIMER));
+    // Off and on again starts from the next answer.
+    tell(&f, false);
+    assert_eq!(f.ctl.borrow().git_asked(), None);
+    tell(&f, true);
+    github(&f, &["C:\\a"], &failed('2'));
+    nothing_goes_in(&f, &at, "C:\\a");
+}
+
+#[test]
+fn several_events_are_one_message() {
+    let (f, a, at) = on_a_branch();
+    let both = PrFacts {
+        conflict: Some(true),
+        ..failed('1')
+    };
+    github(&f, &["C:\\a"], &both);
+    goes_in(
+        &f,
+        &a,
+        "Pull request 12: checks failed, merge conflict. Please look into it.",
+    );
+    nothing_goes_in(&f, &at, "C:\\a");
+}
+
+#[test]
+fn a_working_claude_is_told_when_it_has_rested() {
+    let (f, a, at) = on_a_branch();
+    working(&f, "C:\\a");
+    github(&f, &["C:\\a"], &failed('1'));
+    go_to(&f, &at, T0 + 200);
+    assert!(lines(&f).is_empty(), "it works");
+    assert!(tip(&f).contains("pull request 12"), "it will be told");
+    assert!(crate::timer_registry::running(TIMER));
+    assert_eq!(f.ctl.borrow().claude_next_due(), None, "rule 153");
+    rests(&f, "C:\\a");
+    go_to(&f, &at, T0 + 200 + REST_S - 1);
+    assert!(lines(&f).is_empty(), "its last commit may not be read yet");
+    go_to(&f, &at, T0 + 200 + REST_S);
+    goes_in(&f, &a, FAILED);
+}
+
+#[test]
+fn a_draft_or_a_question_gets_nothing_until_it_is_gone() {
+    let (f, a, at) = on_a_branch();
+    boxed(&f, "C:\\a", "half a thought");
+    github(&f, &["C:\\a"], &failed('1'));
+    nothing_goes_in(&f, &at, "C:\\a");
+    boxed(&f, "C:\\a", "");
+    f.say("C:\\a", OSC_QUESTION);
+    f.pump_until("the question", |f| f.ctl.borrow().hub.question_up(&a));
+    nothing_goes_in(&f, &at, "C:\\a");
+    rests(&f, "C:\\a");
+    f.pump_until("the answer", |f| !f.ctl.borrow().hub.question_up(&a));
+    go_to(&f, &at, at.get() + RETRY_S + REST_S);
+    goes_in(&f, &a, FAILED);
+}
+
+#[test]
+fn a_check_that_passed_meanwhile_is_not_told() {
+    let (f, a, at) = on_a_branch();
+    github(&f, &["C:\\a"], &failed('1'));
+    assert_eq!(lines(&f), [a]);
+    // It passes while the line waits for its look at the processes: the line is taken back.
+    github(&f, &["C:\\a"], &pr('1'));
+    assert!(lines(&f).is_empty());
+    assert_eq!(lines_done(&f), [Outcome::NotTyped]);
+    nothing_goes_in(&f, &at, "C:\\a");
+    assert_eq!(written(&f, "C:\\a"), "");
+}
+
+/// The words went in, but the box does not show them: no Enter, and the event is not told again.
+#[test]
+fn an_event_whose_words_stay_in_the_box_counts_as_told() {
+    let (f, a, at) = on_a_branch();
+    github(&f, &["C:\\a"], &failed('1'));
+    assert_eq!(lines(&f), [a.clone()]);
+    poll_says(&f, &a, true);
+    f.pump_until("the words", |f| written(f, "C:\\a") == FAILED);
+    later(&f, LINE_LOOK_MS);
+    assert_eq!(lines_done(&f), [Outcome::GaveUp]);
+    later(&f, QUIET_MS);
+    nothing_goes_in(&f, &at, "C:\\a");
+    assert_eq!(written(&f, "C:\\a"), FAILED);
+}
+
+/// The process poll finds Codex in the tab of `cwd`.
+fn codex_in(f: &Fx, cwd: &str) -> String {
+    let id = id_of(f, cwd);
+    let kind = Some(DetectedAgent::Codex);
+    f.ctl.borrow().hub.queue_poll_answer(&id, true, kind);
+    f.ctl.borrow_mut().host_wake();
+    f.pump_until("Codex", |f| f.ctl.borrow().hub.agent_kind(&id) == kind);
+    id
+}
+
+/// Codex counts as well, though it is never told itself.
+#[test]
+fn two_agents_on_one_branch_get_nothing() {
+    for codex in [false, true] {
+        let (f, at) = telling(&["C:\\a", "C:\\b"]);
+        let a = idle_claude(&f, "C:\\a");
+        poll_says(&f, &a, true);
+        let b = if codex {
+            codex_in(&f, "C:\\b")
+        } else {
+            let b = idle_claude(&f, "C:\\b");
+            poll_says(&f, &b, true);
+            b
+        };
+        let both = ["C:\\a", "C:\\b"];
+        github(&f, &both, &pr('1'));
+        github(&f, &both, &failed('1'));
+        nothing_goes_in(&f, &at, "C:\\a");
+        assert_eq!(written(&f, "C:\\b"), "");
+        assert!(!tip(&f).contains("pull request"), "{}", tip(&f));
+        // The other one left: now it is clear who it is for.
+        f.agent_exits(&b);
+        f.pump_until("one agent", |f| !f.ctl.borrow().hub.agent_here(&b));
+        go_to(&f, &at, at.get() + RETRY_S);
+        goes_in(&f, &a, FAILED);
+        assert_eq!(written(&f, "C:\\b"), "");
+    }
+}
+
+#[test]
+fn a_codex_a_shell_and_a_remote_tab_get_nothing() {
+    let (f, at) = telling(&["C:\\a"]);
+    plain_shell(&f, "C:\\a");
+    github(&f, &["C:\\a"], &pr('1'));
+    github(&f, &["C:\\a"], &failed('1'));
+    nothing_goes_in(&f, &at, "C:\\a");
+
+    let (f, at) = telling(&["C:\\a"]);
+    codex_in(&f, "C:\\a");
+    github(&f, &["C:\\a"], &pr('1'));
+    github(&f, &["C:\\a"], &failed('1'));
+    nothing_goes_in(&f, &at, "C:\\a");
+
+    // A remote tab whose folder has the same name as one here: Claude is on the other machine.
+    let (f, at) = telling(&["C:\\a"]);
+    let machine = crate::machines::Machine {
+        id: "mac".into(),
+        name: "Mac Mini".into(),
+        kind: Some(flare_tabs::tabs::Os::Mac),
+        ssh: "mini".into(),
+        flare: "flare".into(),
+        ..Default::default()
+    };
+    f.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![machine]));
+    let far = f.ctl.borrow_mut().open_remote("mac", "/proj", None, true);
+    f.ctl
+        .borrow_mut()
+        .hub_mut()
+        .seed_remote_agent(&far, DetectedAgent::Claude);
+    github(&f, &["/proj"], &pr('1'));
+    github(&f, &["/proj"], &failed('1'));
+    for _ in 0..3 {
+        go_to(&f, &at, at.get() + RETRY_S);
+        assert!(lines(&f).is_empty());
+        assert!(!crate::timer_registry::running(TIMER));
+    }
+}
+
+#[test]
+fn a_muted_tab_gets_nothing_and_can_be_ticked_again() {
+    use crate::remote_control::Check;
+    let check = |f: &Fx, a: &str| {
+        f.ctl.borrow_mut().open_tab_menu(a, 10.0, 10.0);
+        let rows = f.h.comp.get_menu_rows();
+        let check = (0..rows.row_count())
+            .filter_map(|i| rows.row_data(i))
+            .find(|r| r.label.as_str() == PR_MESSAGES)
+            .map(|r| r.check);
+        f.ctl.borrow_mut().close_menu();
+        check
+    };
+    let (f, a, at) = on_a_branch();
+    assert_eq!(check(&f, &a), Some(Check::Ticked.code()));
+    github(&f, &["C:\\a"], &failed('1'));
+    assert_eq!(lines(&f), [a.clone()]);
+    pick(&f, &a, PR_MESSAGES);
+    assert!(lines(&f).is_empty(), "the line under way is taken back");
+    assert_eq!(check(&f, &a), Some(Check::Empty.code()));
+    assert!(!tip(&f).contains("pull request"), "{}", tip(&f));
+    nothing_goes_in(&f, &at, "C:\\a");
+    assert_eq!(lines_done(&f), [Outcome::NotTyped]);
+    pick(&f, &a, PR_MESSAGES);
+    assert_eq!(check(&f, &a), Some(Check::Ticked.code()));
+    goes_in(&f, &a, FAILED);
+    // The row is there only while the switch is on.
+    tell(&f, false);
+    assert_eq!(check(&f, &a), None);
+}
+
+/// What the agent writes with `gh` comes from the same login as the person's words: only one made well after its turn
+/// is the person's.
+#[test]
+fn the_agents_own_comment_starts_no_loop() {
+    let said = |at| PrFacts {
+        heard: vec![Heard { at, own: true }],
+        ..pr('1')
+    };
+    let (f, a, at) = on_a_branch();
+    working(&f, "C:\\a");
+    go_to(&f, &at, T0 + 200);
+    github(&f, &["C:\\a"], &said(T0 + 190));
+    rests(&f, "C:\\a");
+    nothing_goes_in(&f, &at, "C:\\a");
+    github(&f, &["C:\\a"], &said(T0 + 200 + OWN_AFTER_S));
+    nothing_goes_in(&f, &at, "C:\\a");
+    github(&f, &["C:\\a"], &said(T0 + 201 + OWN_AFTER_S));
+    goes_in(
+        &f,
+        &a,
+        "Pull request 12: new review or comment from someone with write access. Please look into it.",
+    );
+    nothing_goes_in(&f, &at, "C:\\a");
+}
+
+#[test]
+fn three_messages_in_a_row_then_a_pause_shared_with_the_limit() {
+    let (f, a, at) = on_a_branch();
+    for head in ['2', '3', '4'] {
+        github(&f, &["C:\\a"], &failed(head));
+        go_to(&f, &at, at.get() + RETRY_S);
+        goes_in(&f, &a, FAILED);
+        go_to(&f, &at, at.get() + RETRY_S);
+    }
+    github(&f, &["C:\\a"], &failed('5'));
+    nothing_goes_in(&f, &at, "C:\\a");
+    assert!(
+        tip(&f).ends_with("\nAutomatic messages paused after 3 in a row"),
+        "{}",
+        tip(&f)
+    );
+    {
+        let c = f.ctl.borrow();
+        let typed = c.hub.typed_count(&a);
+        assert!(c.auto_msg.tally.full(&a, typed), "one count for both kinds");
+    }
+    // Somebody types there: it starts again.
+    f.ctl
+        .borrow_mut()
+        .hub_mut()
+        .on_host_events(&[HostEvent::Typed { id: a.clone() }]);
+    later(&f, QUIET_MS);
+    go_to(&f, &at, at.get() + RETRY_S);
+    goes_in(&f, &a, FAILED);
+}
+
+/// The fixture has its tabs along the top and Git info off: the worker runs for this switch alone, and stops with it.
+#[test]
+fn the_switch_works_with_the_git_marks_off_and_with_tabs_on_top() {
+    let (f, a, _) = on_a_branch();
+    assert!(!f.ctl.borrow().vertical());
+    assert_eq!(f.ctl.borrow().git_asked(), Some(true));
+    assert_eq!(f.ctl.borrow().git_news_asked(), Some(true));
+    github(&f, &["C:\\a"], &failed('1'));
+    goes_in(&f, &a, FAILED);
+    tell(&f, false);
+    assert_eq!(f.ctl.borrow().git_asked(), None);
+}
+
+#[test]
+fn the_marks_do_not_show_for_this_switch_alone() {
+    use crate::git_marks::{LocalGit, PrInfo, PrState};
+    let f = fx_with_prefs(Opts::default(), |p| set_tab_layout(p, TabLayout::Vertical));
+    wall(&f);
+    tell(&f, true);
+    f.open_tabs(&["C:\\a"]);
+    let before = tip(&f);
+    let snap = || {
+        let git = FolderGit {
+            local: Some(LocalGit {
+                branch: Some("feat/x".into()),
+                upstream: Some("origin/feat/x".into()),
+                ahead: 2,
+                behind: 0,
+                counted: true,
+            }),
+            pr: Some(PrInfo {
+                number: 12,
+                state: PrState::Open,
+                draft: false,
+                ci_failed: true,
+            }),
+            ..Default::default()
+        };
+        Snapshot::from([("C:\\a".to_string(), git)])
+    };
+    f.ctl.borrow_mut().on_msg(UiMsg::Git(snap()));
+    let r = f.row(0);
+    assert_eq!((r.git_push.as_str(), r.git_pr.as_str()), ("", ""));
+    assert_eq!(r.line_kind, 0, "the path stays");
+    assert_eq!(tip(&f), before);
+    // Git info on as well: the marks come, each still by its own tick.
+    for id in ["git-pr", "git-fail", "git-merged"] {
+        flare_settings::sidebar::set_git_tick(&f.prefs, id, false);
+    }
+    flare_settings::sidebar::set_git_on(&f.prefs, true);
+    f.pump();
+    let r = f.row(0);
+    assert_eq!((r.git_push.as_str(), r.git_pr.as_str()), ("\u{2191}2", ""));
 }

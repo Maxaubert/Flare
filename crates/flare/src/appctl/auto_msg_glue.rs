@@ -1,14 +1,16 @@
 //! The automatic messages in the window: the facts for `crate::auto_msg` (which says when), the readings and the timer
 //! it asks for, and what the tab shows of it. The typing goes through [`AppCtl::claude_say`] alone.
 
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
-use flare_settings::agent_prefs::limit_continue_on;
+use flare_agent::kinds::DetectedAgent;
+use flare_settings::agent_prefs::{limit_continue_on, pr_tell_on};
 use flare_settings::kv::PrefStore;
 use flare_term::handle::FixedLine;
 
 use super::AppCtl;
-use crate::auto_msg::{LimitWaits, MAX_IN_A_ROW, Stop, Tally, View};
+use crate::auto_msg::{LimitWaits, MAX_IN_A_ROW, PullNews, PullTab, Stop, Tally, View};
 use crate::claude_sessions::{LineDone, Outcome};
 use crate::quick_items::{local_fields, reset_text};
 use crate::tabs_ui::RowData;
@@ -25,10 +27,13 @@ enum Shown {
     Wait(View),
     /// It had [`MAX_IN_A_ROW`] of them.
     Paused,
+    /// It is to be told about this pull request.
+    Pull(NonZeroU32),
 }
 
 pub(super) struct AutoMsg {
     pub(super) limits: LimitWaits,
+    pub(super) pulls: PullNews,
     pub(super) tally: Tally,
     /// The usage call runs for a stopped tab, whatever the quick view shows.
     pub(super) asking: bool,
@@ -47,6 +52,7 @@ impl AutoMsg {
     pub(super) fn new(prefs: &PrefStore) -> AutoMsg {
         AutoMsg {
             limits: LimitWaits::new(limit_continue_on(prefs)),
+            pulls: PullNews::default(),
             tally: Tally::default(),
             asking: false,
             timer_at: None,
@@ -71,12 +77,22 @@ impl AppCtl {
     /// Moves the automatic messages on: after the account switch had its turn, before the runner's step.
     pub(super) fn auto_msg_step(&mut self) {
         let on = limit_continue_on(&self.prefs);
-        if !on && !self.auto_msg.limits.on() {
+        let tell = pr_tell_on(&self.prefs);
+        if !(on || tell || self.auto_msg.limits.on() || self.auto_msg.pulls.on()) {
             return;
         }
         let now = self.auto_msg.now();
         let stops = if on { self.limit_stops() } else { Vec::new() };
         let due = self.auto_msg.limits.step(on, &stops, now);
+        // After the limits: a tab that waits for one is not told.
+        let mut pulls = std::mem::take(&mut self.auto_msg.pulls);
+        let tabs = if tell {
+            self.pull_tabs(now)
+        } else {
+            Vec::new()
+        };
+        let news = pulls.step(tell, &tabs, now);
+        self.auto_msg.pulls = pulls;
         self.auto_drop_lines();
         // The account switch goes first: nothing is typed while one runs or is being decided.
         let switching = self
@@ -87,6 +103,10 @@ impl AppCtl {
             if self.claude_say(&tab, FixedLine::Continue) {
                 self.auto_msg.limits.sending(&tab);
             }
+        }
+        for (tab, line) in news.into_iter().filter(|_| !switching) {
+            let started = self.claude_say(&tab, line);
+            self.auto_msg.pulls.asked(&tab, started, now);
         }
         for (tab, why) in self.auto_msg.limits.take_notes() {
             auto_crumb(tab, "continue-wait", why);
@@ -144,13 +164,47 @@ impl AppCtl {
             .collect()
     }
 
-    /// A line whose wait ended is taken back while its words are not typed yet.
+    /// The tabs on this machine for the messages about pull requests. Read from the marks and the counts alone: the screen
+    /// is the runner's to look at.
+    fn pull_tabs(&self, now: i64) -> Vec<PullTab<'_>> {
+        let strip = self.model.state.tabs.iter().filter(|t| t.remote.is_none());
+        let hidden = self.model.hidden().iter().map(|h| (&h.tab, false));
+        strip
+            .map(|t| (t, true))
+            .chain(hidden)
+            .map(|(t, mine)| {
+                let id = t.id.as_str();
+                let here = self.hub.agent_here(id);
+                PullTab {
+                    tab: id,
+                    answer: self.git_news(t),
+                    agent: here || self.hub.armed_agent(id).is_some(),
+                    ok: mine
+                        && here
+                        && self.hub.agent_kind(id) == Some(DetectedAgent::Claude)
+                        && self.hub.claude_session(id).is_some()
+                        && self.hub.looks(id).1
+                        && self.hub.failed_kind(id).is_none()
+                        && self.tab_runs_here(id)
+                        && self.auto_msg.limits.view(id, now).is_none()
+                        && !self.auto_msg.tally.full(id, self.hub.typed_count(id)),
+                    working: self.hub.working(id),
+                    prompt_hooks: self.hub.prompt_hooks(id),
+                }
+            })
+            .collect()
+    }
+
+    /// A line whose wait ended, or that no longer says what is new, is taken back while its words are not typed yet.
     fn auto_drop_lines(&mut self) {
         let mut dropped = false;
         for tab in self.claude_run.line_tabs() {
-            if self.claude_run.line_of(&tab) == Some(FixedLine::Continue)
-                && !self.auto_msg.limits.is_sending(&tab)
-            {
+            let good = match self.claude_run.line_of(&tab) {
+                Some(FixedLine::Continue) => self.auto_msg.limits.is_sending(&tab),
+                Some(line) => self.auto_msg.pulls.still(&tab, line),
+                None => true,
+            };
+            if !good {
                 self.claude_run.cancel_line(&tab);
                 dropped = true;
             }
@@ -172,9 +226,12 @@ impl AppCtl {
             if d.why == Outcome::Sent {
                 self.auto_msg.tally.sent(&d.tab, d.typed);
             }
-            if d.line == FixedLine::Continue {
-                let again = d.why == Outcome::NotTyped;
-                self.auto_msg.limits.line_done(&d.tab, again, now);
+            let again = d.why == Outcome::NotTyped;
+            match d.line {
+                FixedLine::Continue => self.auto_msg.limits.line_done(&d.tab, again, now),
+                FixedLine::PullRequest { .. } => {
+                    self.auto_msg.pulls.line_done(&d.tab, again, now);
+                }
             }
             auto_crumb(d.tab, "auto-message", d.why.word());
         }
@@ -208,7 +265,9 @@ impl AppCtl {
     }
 
     fn auto_timer(&mut self, now: i64) {
-        let next = self.auto_msg.limits.next_at(now);
+        let waits = self.auto_msg.limits.next_at(now);
+        let news = self.auto_msg.pulls.next_at(now);
+        let next = waits.into_iter().chain(news).min();
         if next == self.auto_msg.timer_at {
             return;
         }
@@ -231,17 +290,17 @@ impl AppCtl {
     }
 
     fn auto_shown(&self, tab: &str) -> Option<Shown> {
-        if !self.auto_msg.limits.on() {
+        if !(self.auto_msg.limits.on() || self.auto_msg.pulls.on()) {
             return None;
         }
         if let Some(v) = self.auto_msg.limits.view(tab, self.auto_msg.now()) {
             return Some(Shown::Wait(v));
         }
         let typed = self.hub.typed_count(tab);
-        self.auto_msg
-            .tally
-            .full(tab, typed)
-            .then_some(Shown::Paused)
+        if self.auto_msg.tally.full(tab, typed) {
+            return Some(Shown::Paused);
+        }
+        self.auto_msg.pulls.view(tab).map(Shown::Pull)
     }
 
     /// The tabs are drawn again when what they say changed.
@@ -272,6 +331,7 @@ impl AppCtl {
                 Shown::Paused => {
                     format!("Automatic messages paused after {MAX_IN_A_ROW} in a row")
                 }
+                Shown::Pull(number) => format!("Tells the agent about pull request {number}"),
             };
             if r.tip.is_empty() {
                 r.tip.clone_from(&r.label);

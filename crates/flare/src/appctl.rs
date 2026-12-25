@@ -2769,6 +2769,7 @@ impl AppCtl {
             self.hub.on_closed(&id);
             self.rc_tab_gone(&id);
             self.auto_msg.tally.forget(&id);
+            self.auto_msg.pulls.forget(&id);
             // Whatever was put on the tab goes with it.
             self.decor.remove_tab(&id);
             self.plugin_tab_gone(&id);
