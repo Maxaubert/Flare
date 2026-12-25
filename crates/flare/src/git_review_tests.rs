@@ -589,6 +589,10 @@ fn a_cut_diff_drops_the_half_line_and_says_so() {
     let text = "diff --git a/x b/x\n@@ -0,0 +1,9 @@\n+one\n+two hal";
     let d = parse_file_diff(text.as_bytes(), true);
     assert_eq!(texts(&d), ["Lines 1 to 9", "one", DIFF_CUT]);
+    // Lines are left on both sides here, so an empty row would pass for one of the file.
+    let text = "diff --git a/x b/x\n@@ -1,9 +1,9 @@\n a\n b hal";
+    let d = parse_file_diff(text.as_bytes(), true);
+    assert_eq!(texts(&d), ["Lines 1 to 9", "a", DIFF_CUT]);
 }
 
 #[test]

@@ -797,8 +797,9 @@ fn hunk(line: &[u8]) -> Option<((usize, usize), (usize, usize))> {
 fn parse_file_diff(bytes: &[u8], cut: bool) -> FileDiff {
     let mut body = bytes;
     if cut {
-        // The last line is half a line.
-        let end = body.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        // The last line is half a line. The newline before it goes too: an empty line after it would be read as one of
+        // the file.
+        let end = body.iter().rposition(|b| *b == b'\n').unwrap_or(0);
         body = &body[..end];
     }
     let mut lines: Vec<Line<'_>> = Vec::new();
