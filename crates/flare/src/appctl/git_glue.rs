@@ -128,12 +128,12 @@ impl AppCtl {
             else {
                 continue;
             };
-            let marks = marks_for(g.local.as_ref(), g.pr.as_ref(), ticks);
+            let worn = marks_for(g.local.as_ref(), g.pr.as_ref(), ticks);
             // The row's tooltip names the branch and what the marks say, one line (owner spec 2026-12-12).
-            if !marks.tip.is_empty() {
-                add_tip_line(r, &marks.tip);
+            if !worn.tip.is_empty() {
+                add_tip_line(r, &worn.tip);
             }
-            r.git = marks;
+            r.git = worn;
         }
     }
 
