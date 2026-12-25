@@ -105,6 +105,8 @@ pub struct DrawerView {
 pub struct Drained {
     /// A drawer went.
     pub gone: bool,
+    /// The open one of the tab in front printed or changed its size: a find over it counts again.
+    pub printed: bool,
     /// The last text a program copied (OSC 52) in the drawer that may: the open one of the tab in front, while it has
     /// the keyboard.
     pub copied: Option<String>,
@@ -266,6 +268,7 @@ impl DrawerCtl {
     pub fn drain(&mut self, front: Option<&str>) -> Drained {
         let mut gone = Vec::new();
         let mut copied = None;
+        let mut printed = false;
         for (tab, d) in self.drawers.borrow_mut().iter_mut() {
             for ev in d.handle.drain_events() {
                 match ev {
@@ -277,6 +280,11 @@ impl DrawerCtl {
                     {
                         copied = Some(text);
                     }
+                    TermEvent::Output | TermEvent::Resized
+                        if d.open && front == Some(tab.as_str()) =>
+                    {
+                        printed = true;
+                    }
                     _ => {}
                 }
             }
@@ -286,6 +294,7 @@ impl DrawerCtl {
         }
         Drained {
             gone: !gone.is_empty(),
+            printed,
             copied,
         }
     }

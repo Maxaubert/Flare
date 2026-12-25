@@ -7282,6 +7282,12 @@ impl AppCtl {
         if self.sync_convo() {
             changed = true;
         }
+        // The find over the front tab counts again after this tab's own output or new size, not after another shell's.
+        let front = self.front_id();
+        let front_printed = events.iter().any(|ev| match ev {
+            HostEvent::Output { id } | HostEvent::Resized { id } => Some(id) == front.as_ref(),
+            _ => false,
+        });
         for ev in events {
             self.shell_crumb(&ev);
             match ev {
@@ -7358,7 +7364,9 @@ impl AppCtl {
         // Output on the tab in front: the find refreshes after the last of it, and the drawn frame
         // may ask which printed paths exist (a few timer rounds pump those questions).
         if let Some(front) = self.front_id() {
-            self.term.on_output(&front);
+            if front_printed {
+                self.term.on_output(&front);
+            }
             self.term_hot = 2;
             terminal_news = true;
         }

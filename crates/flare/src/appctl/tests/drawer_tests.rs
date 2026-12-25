@@ -1097,6 +1097,62 @@ fn one_find_bar_stands_over_the_terminal_it_searches() {
     assert!(!c.get_find_open());
 }
 
+/// A find over one of the two terminals counts a new match of its own while the other prints every 100 ms.
+fn a_find_counts_while_the_other_prints(over_drawer: bool) {
+    let w = world();
+    let second = w.open();
+    w.f.h.advance(0);
+    let main_h = w.f.ctl.borrow().front_handle().unwrap();
+    let second_h = w.shown().unwrap();
+    // Through the shell, so its handle reports the output.
+    let prints = |shell: &FakeState, h: &TermHandle, line: &str| {
+        shell.feed(format!("{line}\r\n").as_bytes());
+        w.f.pump_until("the line", |_| {
+            h.screen_tail(1).iter().any(|r| r.contains(line))
+        });
+        std::thread::sleep(Duration::from_millis(20)); // sync-ok: test code only, the report follows the line
+        w.f.pump();
+    };
+    let main = (&*w.main, &*main_h);
+    let second = (&*second, &*second_h);
+    let (own, other) = if over_drawer {
+        (second, main)
+    } else {
+        (main, second)
+    };
+    w.f.ctl.borrow_mut().drawer_set_keys(over_drawer);
+    prints(own.0, own.1, "needle one");
+    assert_eq!(w.f.key(find_key()), KeyOutcome::Consumed);
+    let c = &w.f.h.comp;
+    assert_eq!(c.get_find_in_drawer(), over_drawer);
+    c.invoke_find_edited("needle".into());
+    w.f.pump_until("the match", |_| {
+        w.later(20);
+        c.get_find_readout() == "1 of 1"
+    });
+    // What was printed before the search began is counted.
+    w.later(300);
+    w.later(20);
+    prints(own.0, own.1, "needle two");
+    let mut rounds = 0;
+    while c.get_find_readout() != "1 of 2" {
+        rounds += 1;
+        assert!(rounds <= 10, "the other's output holds the count back");
+        prints(other.0, other.1, &format!("tick {rounds}."));
+        w.later(100);
+    }
+}
+
+#[test]
+fn a_find_over_the_second_shell_counts_while_the_agent_prints() {
+    a_find_counts_while_the_other_prints(true);
+}
+
+#[test]
+fn a_find_over_the_tabs_terminal_counts_while_the_second_shell_prints() {
+    a_find_counts_while_the_other_prints(false);
+}
+
 #[test]
 fn a_file_link_in_it_opens_in_this_tabs_panel() {
     let w = world();

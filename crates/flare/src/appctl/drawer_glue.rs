@@ -426,7 +426,10 @@ impl AppCtl {
         let front = self.front_id();
         let news = self.drawer.drain(front.as_deref());
         if let (Some(front), Some(t)) = (&front, &mut self.drawer_term) {
-            t.on_output(front);
+            // Only its own output: the agent's would put the find's count off for as long as it prints.
+            if news.printed {
+                t.on_output(front);
+            }
             if let Some(text) = news.copied {
                 t.on_term_event(front, Some(front), &TermEvent::ClipboardWrite(text));
             }
