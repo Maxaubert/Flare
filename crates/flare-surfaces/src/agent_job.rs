@@ -381,11 +381,12 @@ impl Job {
 
     /// The calls that let go of what a job cut short had pressed: the mouse button or key whose release
     /// was still queued. The renderer would otherwise believe it is still held (the person's next moves
-    /// would drag or select). The window sends them and waits for no answer.
+    /// would drag or select). The element a hit test held goes too. The window sends them and waits for
+    /// no answer.
     pub fn release_calls(&mut self, ids: &mut Ids<'_>) -> Vec<Call> {
         let mut out = std::mem::take(&mut self.release);
-        if let Some(Stage::Seq { queue, .. }) = &self.stage {
-            out.extend(releases_of(queue, ids));
+        if let Some(stage) = &self.stage {
+            out.extend(held_by(stage, ids));
         }
         out
     }
@@ -659,10 +660,10 @@ impl Job {
             ));
             return self.finish_if_looked();
         }
-        if self.stage.is_some() && now_ms >= self.deadline_ms {
-            if let Some(Stage::Seq { queue, .. }) = &self.stage {
-                self.release = releases_of(queue, ids);
-            }
+        if let Some(stage) = &self.stage
+            && now_ms >= self.deadline_ms
+        {
+            self.release = held_by(stage, ids);
             self.stage = None;
             return Out::Done(err(
                 Fail::Timeout,
@@ -1009,7 +1010,7 @@ impl Job {
                         Out::Idle,
                     );
                 }
-                let release = call(ids, "Runtime.releaseObject", json!({"objectId": object}));
+                let release = release_object(&object, ids);
                 if let Some(what) = r.ok().as_ref().and_then(web::covered_by) {
                     self.release.push(release);
                     return done(err(Fail::Covered, format!("covered by {what}")));
@@ -1532,6 +1533,21 @@ fn releases_of(queue: &VecDeque<(&'static str, Value)>, ids: &mut Ids<'_>) -> Ve
         .filter(|(_, p)| is_release(p))
         .map(|(m, p)| call(ids, m, p.clone()))
         .collect()
+}
+
+/// The calls that let go of what a stage holds in the page: the releases still queued, or the element of a hit
+/// test that has not answered.
+fn held_by(stage: &Stage, ids: &mut Ids<'_>) -> Vec<Call> {
+    match stage {
+        Stage::Seq { queue, .. } => releases_of(queue, ids),
+        Stage::HitCheck { object, .. } => vec![release_object(object, ids)],
+        _ => Vec::new(),
+    }
+}
+
+/// Lets go of an element the page's scripts were asked about.
+fn release_object(object: &str, ids: &mut Ids<'_>) -> Call {
+    call(ids, "Runtime.releaseObject", json!({"objectId": object}))
 }
 
 /// What `browser.eval` answers: the value, cut when it is huge.
@@ -3117,6 +3133,58 @@ mod tests {
         assert_eq!(rel.len(), 1, "{rel:?}");
         assert_eq!(rel[0].params["type"], "mouseReleased");
         assert!(job.release_calls(&mut Ids(&mut ids)).is_empty(), "once");
+    }
+
+    /// A click by ref whose hit test the page has not answered: the element it asked about is held.
+    fn click_at_its_hit_test(ids: &mut u64) -> Job {
+        let mut refs = RefMap::default();
+        let r = refs.ref_for(11);
+        let (job, mut out) = Job::start(
+            Op::Click {
+                target: Target::Ref(r),
+                button: Button::Left,
+                double: false,
+            },
+            &refs,
+            0,
+            &mut Ids(ids),
+        );
+        let mut job = job.unwrap();
+        job.set_glide_ms(0);
+        while let Out::Calls(calls) = out {
+            if calls[0].method == "Runtime.callFunctionOn" {
+                return job;
+            }
+            out = Out::Idle;
+            for c in calls {
+                let reply = browser(&c.method, &c.params);
+                let page = Page { url: "", title: "" };
+                let o = job.on_reply(c.id, reply, page, 1, &mut Ids(ids));
+                if o != Out::Idle {
+                    out = o;
+                }
+            }
+        }
+        panic!("no hit test: {out:?}")
+    }
+
+    #[test]
+    fn a_click_cut_short_at_its_hit_test_lets_go_of_the_element() {
+        // The page never answers the hit test.
+        let mut ids = 0;
+        let mut job = click_at_its_hit_test(&mut ids);
+        let out = job.on_tick(ACT_BUDGET_MS, &mut Ids(&mut ids));
+        assert!(matches!(out, Out::Done(Err(_))), "{out:?}");
+        let rel = job.release_calls(&mut Ids(&mut ids));
+        assert_eq!(rel.len(), 1, "{rel:?}");
+        assert_eq!(rel[0].method, "Runtime.releaseObject");
+        assert_eq!(rel[0].params["objectId"], "el-1");
+        assert!(job.release_calls(&mut Ids(&mut ids)).is_empty(), "once");
+        // The person takes over meanwhile: the window asks with the stage still there.
+        let mut job = click_at_its_hit_test(&mut ids);
+        let rel = job.release_calls(&mut Ids(&mut ids));
+        assert_eq!(rel.len(), 1, "{rel:?}");
+        assert_eq!(rel[0].method, "Runtime.releaseObject");
     }
 
     #[test]
