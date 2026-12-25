@@ -894,6 +894,25 @@ fn cancel_hides_a_removal_that_runs_and_its_failure_comes_back() {
     assert_eq!(w.removes(), 1);
 }
 
+/// Git ends under a plugin's question: the sheet goes, and what is typed is still the question's.
+#[test]
+fn a_removal_that_ends_under_a_question_leaves_it_the_keys() {
+    let w = wt();
+    let f = &w.f;
+    w.listed();
+    w.git_removes();
+    w.asked();
+    w.hold.store(true, Ordering::SeqCst);
+    f.h.comp.invoke_wtree_go();
+    f.pump_until("git", |_| w.removes() == 1);
+    let sent = ask_secret(f);
+    w.hold.store(false, Ordering::SeqCst);
+    f.pump_until("the end", |_| !w.up());
+    f.h.advance(0);
+    f.h.key_text("zz\n");
+    assert_eq!(*sent.borrow(), ["zz"]);
+}
+
 /// One sheet at a time: a new worktree that is made meanwhile opens its tab and leaves the question up, and one that
 /// failed says so when the question is answered.
 #[test]

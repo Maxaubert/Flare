@@ -854,7 +854,10 @@ impl AppCtl {
         }
         self.push_wtree();
         if gone && shown {
-            self.focus_terminal();
+            // A question over the sheet keeps the keys, and gives them back when it is answered.
+            if !self.asking() {
+                self.focus_terminal();
+            }
         } else {
             self.show_waiting_wtree();
         }
