@@ -1461,7 +1461,10 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
     let labels = |f: &Fx| -> Vec<String> {
         let rows = f.h.comp.get_menu_rows();
         (0..rows.row_count())
-            .map(|i| rows.row_data(i).unwrap().label.to_string())
+            .filter_map(|i| rows.row_data(i))
+            // The menu itself: "New worktree tab" and its flyout come after it.
+            .filter(|r| !r.flyout && r.parent < 0)
+            .map(|r| r.label.to_string())
             .collect()
     };
     let before = labels(&f);
@@ -1528,7 +1531,10 @@ fn thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden() {
         let labels = |f: &Fx| -> Vec<String> {
             let rows = f.h.comp.get_menu_rows();
             (0..rows.row_count())
-                .map(|i| rows.row_data(i).unwrap().label.to_string())
+                .filter_map(|i| rows.row_data(i))
+                // The menu itself: "New worktree tab" and its flyout come after it.
+                .filter(|r| !r.flyout && r.parent < 0)
+                .map(|r| r.label.to_string())
                 .collect()
         };
         let (px, py) = f.plus_center();

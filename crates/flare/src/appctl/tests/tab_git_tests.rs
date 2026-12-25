@@ -195,12 +195,13 @@ fn a_tabs_menu_with_everything_known_has_its_own_rows_first() {
     read(&f, &[("C:\\a", git(Some("feat/x"), Some(77)))]);
     let rows = menu(&f, &a);
     assert_eq!(
-        rows[..8],
+        rows[..9],
         [
             "Close tab",
             "Copy folder path",
             REVEAL_LABEL,
             "New tab here",
+            crate::menus_ui::NEW_WORKTREE,
             "Open pull request #77",
             COPY_BRANCH,
             "Copy session ID",

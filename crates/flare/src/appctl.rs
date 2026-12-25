@@ -91,8 +91,8 @@ use crate::help_ctl::{HelpCtl, next_open_seq};
 use crate::mark_colours::{UiMarks, current_palette, indicator_of, picks_from, ui_marks};
 use crate::menus_ui::{
     MenuKind, MenuRowData, OverflowRowData, TAB_BRANCH, TAB_NEW, TAB_PR, TAB_SESSION, TAB_SHOW,
-    TabOwn, TipHost, glyph_path, overflow_rows, plus_menu_rows, tab_menu_rows, tab_own_rows,
-    toggle_pin_in_menu,
+    TAB_WORKTREE, TabOwn, TipHost, glyph_path, overflow_rows, plus_menu_rows, tab_menu_rows,
+    tab_own_rows, toggle_pin_in_menu,
 };
 use crate::panel_ctl::{PanelCtl, PanelMsgBox};
 use crate::settings_ctl::{SettingsCtl, SettingsMsg};
@@ -236,6 +236,8 @@ pub enum UiMsg {
     Git(crate::git_watch::Snapshot),
     /// Why the git marks worker reads no pull requests, or that it can again (rule 1532).
     GitHub(Option<flare_settings::sidebar::GhTrouble>),
+    /// A worker of the git worktrees answered.
+    Trees(crate::trees_work::TreesMsg),
 }
 
 mod accounts_glue;
@@ -263,6 +265,7 @@ mod sessions_glue;
 pub mod staged_glue;
 mod surfaces7;
 mod text_sel_glue;
+mod trees_glue;
 mod web_glue;
 
 pub use surfaces7::install as install_surfaces7;
@@ -674,6 +677,8 @@ pub struct AppCtl {
     pub(crate) motions: MotionPicks,
     /// The git marks in the sidebar (rule 1532): the worker, while the switch is on, and what it read.
     git: git_glue::GitMarks,
+    /// The sheet for a new git worktree and its tab.
+    trees: trees_glue::Trees,
     /// The plugins' tints of the top bar (`chrome.tint`, rule 1680): the newest wins.
     pub(crate) tints: crate::plugin_chrome::Newest<crate::plugin_chrome::TintColour>,
     /// The plugins' limits on the tabs' programs (`limits.set`, rule 1682): the newest wins.
@@ -1382,6 +1387,7 @@ impl AppCtl {
             decor: Decors::default(),
             motions,
             git: git_glue::GitMarks::default(),
+            trees: trees_glue::Trees::default(),
             tints: crate::plugin_chrome::Newest::default(),
             limit_picks: crate::plugin_chrome::Newest::default(),
             limiter: None,
@@ -1842,6 +1848,12 @@ impl AppCtl {
         bind!(app, rc, on_rfolder_open_here, |c| c.rfolder_open_here());
         bind!(app, rc, on_rfolder_cancel, |c| c.rfolder_cancel());
         bind!(app, rc, on_rfolder_retry, |c| c.rfolder_retry());
+        bind!(app, rc, on_wtree_branch, |c, t: SharedString| c
+            .wtree_branch(&t));
+        bind!(app, rc, on_wtree_base, |c, id: SharedString| c
+            .wtree_base(&id));
+        bind!(app, rc, on_wtree_go, |c| c.wtree_go());
+        bind!(app, rc, on_wtree_cancel, |c| c.wtree_cancel());
         bind!(
             app,
             rc,
@@ -2150,6 +2162,8 @@ impl AppCtl {
     }
 
     fn focus_terminal(&mut self) {
+        // A worktree that failed behind a question says so now; the sheet then takes the keys.
+        self.show_waiting_wtree();
         if let Some(app) = self.app() {
             // The page may hold the Windows keyboard focus: take it back, or the terminal types nothing.
             let hwnd = crate::window::hwnd_of(&app);
@@ -2327,6 +2341,7 @@ impl AppCtl {
         let working = self.hub.indicator().working_ids().clone();
         self.wear_git(&mut view.rows, &working);
         self.wear_line(&mut view.rows);
+        self.wear_worktrees(&mut view.rows);
 
         sync_rows(&self.rows_model, &view.rows);
         self.push_plugins(&app);
@@ -3857,6 +3872,7 @@ impl AppCtl {
             &self.open_local_folders(),
         );
         self.label_choose_row(&mut rows);
+        self.add_worktree_rows(&mut rows);
         rows
     }
 
@@ -4067,6 +4083,8 @@ impl AppCtl {
                     // of mockup B on 2026-11-17; before, it opened a shell in the home folder at once).
                     let machine = machine.to_string();
                     self.open_remote_folder(&machine);
+                } else if let Some(folder) = crate::menus_ui::worktree_of_row(path) {
+                    self.open_new_worktree(folder);
                 } else if !path.is_empty() {
                     self.open_recent(path);
                 }
@@ -4085,6 +4103,7 @@ impl AppCtl {
             MenuKind::Tab { id, own } => match (path.as_str(), row.label.as_str()) {
                 (TAB_SHOW, _) => self.open_folder_of(own.cwd.clone()),
                 (TAB_NEW, _) => self.open_recent(&own.cwd),
+                (TAB_WORKTREE, _) => self.open_new_worktree(&own.cwd),
                 (TAB_PR, _) => {
                     if let Some(url) = own.pr.as_ref().and_then(|p| p.url()) {
                         (self.deps.open_url)(&url);
@@ -4164,7 +4183,8 @@ impl AppCtl {
                 &self.machines,
                 &open,
             );
-            self.label_choose_row(&mut m.rows);
+            // The rows stand as they would in a menu opened now, the last one with its flyout.
+            m.rows = self.plus_rows();
         }
         self.menu = Some(m);
         self.push_menu();
@@ -6922,6 +6942,7 @@ impl AppCtl {
             UiMsg::QuickFound(f) => self.quick_found(f),
             UiMsg::Git(snap) => self.git_msg(snap),
             UiMsg::GitHub(why) => self.git_trouble_msg(why),
+            UiMsg::Trees(m) => self.trees_msg(m),
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => self.set_machines(list),
             UiMsg::HostConvo(read) => self.on_host_convo(read),
@@ -7452,6 +7473,7 @@ mod tests {
     mod tab_git_tests;
     mod text_sel_tests;
     mod tip_tests;
+    mod trees_tests;
     mod web_tests;
     use super::*;
     use crate::menus_ui::CHOOSE_FOLDER;
@@ -8839,6 +8861,7 @@ mod tests {
             .unwrap()
             .rows
             .iter()
+            .filter(|(r, _)| !r.flyout && r.parent < 0)
             .map(|(_, p)| p.clone())
             .collect();
         assert_eq!(listed, ["", "C:\\b"]);
