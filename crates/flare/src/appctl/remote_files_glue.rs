@@ -81,7 +81,8 @@ pub(crate) fn is_package_name(name: &str) -> bool {
     })
 }
 
-/// Reads a dropped folder (rule 1213): its folders and files, links and junctions skipped, in name order. The files
+/// Reads a dropped folder (rule 1213): its folders and files, links and junctions skipped, in name order; a link inside
+/// a package in it refuses the folder, as the package would arrive broken (rule 1215). The files
 /// are only listed (their size), never read here. Stops at once when the folder is over the caps
 /// (`remote_link::folders_fit`), with the one line that says so. Finder's litter is skipped (rule 1215). A worker.
 pub(crate) fn read_folder(top: &Path) -> Result<UploadFolder, String> {
@@ -106,6 +107,12 @@ pub(crate) fn read_folder(top: &Path) -> Result<UploadFolder, String> {
             // A link's own entry, never what it points at.
             let Ok(m) = e.metadata() else { continue };
             if is_link(&m) {
+                // Rule 1215: a package without its links is a broken one, so it is never copied in part.
+                if let Some(pkg) = parts.iter().find(|p| is_package_name(p)) {
+                    return Err(format!(
+                        "{name} holds {pkg}, a macOS package with links in it, and such packages are not copied"
+                    ));
+                }
                 continue;
             }
             let entry = e.file_name().to_string_lossy().into_owned();
@@ -554,6 +561,31 @@ mod tests {
         let file = d.path().join("plain.app");
         std::fs::write(&file, b"x").unwrap();
         assert_eq!(read_dropped(&[s(&file)]).unwrap().0.len(), 1);
+    }
+
+    /// Rule 1215: a package inside a dropped folder goes when it holds no link (it arrives whole); with a link in it, the
+    /// folder is refused in one line that names it, never copied without the link.
+    #[test]
+    fn a_nested_package_is_refused_only_when_a_link_in_it_would_be_left_out() {
+        let d = tempfile::tempdir().unwrap();
+        let top = d.path().join("proj");
+        let app = top.join("dist").join("x.app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("Info.plist"), b"<plist/>").unwrap();
+        let f = read_folder(&top).unwrap();
+        assert_eq!(f.files.len(), 1);
+        assert_eq!(f.files[0].dir, ["dist", "x.app"]);
+        #[cfg(unix)]
+        {
+            // A link outside any package is left out, as before.
+            std::os::unix::fs::symlink("dist", top.join("out")).unwrap();
+            assert_eq!(read_folder(&top).unwrap().files.len(), 1);
+            let versions = top.join("Foo.framework").join("Versions");
+            std::fs::create_dir_all(versions.join("A")).unwrap();
+            std::os::unix::fs::symlink("A", versions.join("Current")).unwrap();
+            let e = read_folder(&top).unwrap_err();
+            assert!(e.contains("Foo.framework") && !e.contains('\n'), "{e}");
+        }
     }
 
     /// Rule 1215: a dropped file or a folder's file carries its execute bit from a Mac or Linux viewer; a Windows viewer
