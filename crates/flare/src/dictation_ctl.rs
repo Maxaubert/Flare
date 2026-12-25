@@ -6107,6 +6107,7 @@ mod tests {
             r.set("flare.dictation.model", "tiny");
             r.d.apply_prefs();
             r.d.retry();
+            r.pump();
             assert_eq!(finals(&r).len(), 2, "any app: {any_app}");
         }
     }
@@ -6162,6 +6163,7 @@ mod tests {
     #[test]
     fn closing_a_failed_recording_leaves_the_held_words_waiting() {
         let mut r = Rig::on_with_model(false);
+        r.host.claude_screen.set(true);
         *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
         r.d.paste("t1", "one ");
         assert!(view().held_close);
