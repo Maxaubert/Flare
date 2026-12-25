@@ -2657,6 +2657,8 @@ impl AppCtl {
             return;
         }
         self.focused = focused;
+        // A plugin's notice waits while Flare is not in front (rule 1275).
+        self.sync_notice_clock();
         // Coming back draws the taskbar badge anew: Explorer may have restarted since, which takes
         // every overlay away, or the button did not exist yet when the badge was first set.
         if focused && let Some(b) = self.badge.as_mut() {
@@ -2829,6 +2831,7 @@ impl AppCtl {
             return;
         }
         self.minimised = minimised;
+        self.sync_notice_clock();
         self.device.set_minimised(minimised);
         self.refresh();
         self.update_clock();

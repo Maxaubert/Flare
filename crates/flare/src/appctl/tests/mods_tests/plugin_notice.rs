@@ -1,8 +1,8 @@
 //! A plugin's short notice (`notice.show`, rule 1275, 2026-11-17): it needs `actions` (the agent never has it), shows
 //! one line with the plugin's logo under the title bar, takes the place of the plugin's last one, goes after 6 s with
 //! the pointer off it (and stands still while the pointer is on it), goes with its close button or when the plugin is
-//! turned off, and a plugin shows at most three in ten seconds. The plugins are real folders, the hub and the dispatcher
-//! the real ones; the tests play the helper.
+//! turned off, and a plugin shows at most three in ten seconds. Its time stands still while Flare is not in front.
+//! The plugins are real folders, the hub and the dispatcher the real ones; the tests play the helper.
 
 use super::*;
 use slint::Model;
@@ -280,6 +280,132 @@ fn the_close_button_and_turning_the_plugin_off_take_the_notice_away() {
         .unwrap_err();
     assert_eq!(e.code, code::UNAUTHORIZED);
     assert!(shown(&f).is_empty());
+}
+
+fn ticking() -> bool {
+    crate::timer_registry::running("plugins.notice")
+}
+
+/// The time the first notice has left, in ms.
+fn left(f: &Fx) -> Value {
+    f.ctl.borrow().e2e_plugin_notices()["notices"][0]["left_ms"].clone()
+}
+
+/// The window with the plugin `vault` on.
+fn with_vault() -> (Fx, World, Slot) {
+    let (f, _a, _b) = two_tabs();
+    let slot = with_fake(&f);
+    let w = world(&f, |r| {
+        notice_plugin(r, "vault", &["actions"]);
+        mod_with(r, "side", &["panel"]);
+    });
+    turn(&f, "vault", true);
+    (f, w, slot)
+}
+
+#[test]
+fn a_notice_waits_while_flare_is_not_in_front() {
+    let (f, w, _slot) = with_vault();
+    show(&f, &w, "vault", json!({"text": "Could not lock"})).unwrap();
+    wait(&f, 3_000);
+    f.ctl.borrow_mut().on_focus(false);
+    assert!(!ticking(), "nothing wakes the app while it is away");
+    wait(&f, 60_000);
+    assert_eq!(shown(&f).len(), 1, "still up after a minute away");
+    assert_eq!(left(&f), 3_000);
+    f.ctl.borrow_mut().on_focus(true);
+    wait(&f, 2_900);
+    assert_eq!(shown(&f).len(), 1);
+    wait(&f, 100);
+    assert!(shown(&f).is_empty(), "the rest of its time, then gone");
+    assert!(!ticking());
+}
+
+#[test]
+fn a_notice_that_comes_while_flare_is_away_has_its_full_time_on_return() {
+    let (f, w, _slot) = with_vault();
+    f.ctl.borrow_mut().on_focus(false);
+    show(&f, &w, "vault", json!({"text": "Could not lock"})).unwrap();
+    assert_eq!(shown(&f).len(), 1, "it shows at once");
+    assert!(!ticking());
+    wait(&f, 60_000);
+    f.ctl.borrow_mut().on_focus(true);
+    wait(&f, 5_900);
+    assert_eq!(shown(&f).len(), 1);
+    wait(&f, 100);
+    assert!(shown(&f).is_empty());
+}
+
+/// The clock is read right after each call: the controller's own timer reads the test window, which is never minimised.
+#[test]
+fn a_minimised_window_stops_the_notice_clock() {
+    let (f, w, _slot) = with_vault();
+    show(&f, &w, "vault", json!({"text": "Could not lock"})).unwrap();
+    assert!(ticking());
+    f.ctl.borrow_mut().on_minimised(true);
+    assert!(!ticking(), "minimised, though no focus loss was heard");
+    // The focus alone does not start it while the window is down.
+    f.ctl.borrow_mut().on_focus(false);
+    f.ctl.borrow_mut().on_focus(true);
+    assert!(!ticking());
+    f.ctl.borrow_mut().on_minimised(false);
+    assert!(ticking());
+    assert_eq!(left(&f), 6_000);
+}
+
+#[test]
+fn close_and_plugin_off_still_work_while_away() {
+    let (f, w, _slot) = with_vault();
+    f.ctl.borrow_mut().on_focus(false);
+    show(&f, &w, "vault", json!({"text": "One"})).unwrap();
+    f.h.comp.invoke_plugin_notice_closed("vault".into());
+    assert!(shown(&f).is_empty());
+    show(&f, &w, "vault", json!({"text": "Two"})).unwrap();
+    turn(&f, "vault", false);
+    assert!(shown(&f).is_empty());
+    assert!(!ticking());
+    f.ctl.borrow_mut().on_focus(true);
+    assert!(!ticking(), "no tick runs with nothing to show");
+}
+
+#[test]
+fn the_pointer_still_holds_a_notice_after_a_return() {
+    let (f, w, _slot) = with_vault();
+    show(&f, &w, "vault", json!({"text": "Could not lock"})).unwrap();
+    wait(&f, 1_000);
+    f.h.comp.invoke_plugin_notice_hover("vault".into(), true);
+    f.ctl.borrow_mut().on_focus(false);
+    assert!(!ticking());
+    f.ctl.borrow_mut().on_focus(true);
+    assert!(ticking());
+    wait(&f, 20_000);
+    assert_eq!(left(&f), 5_000, "the pointer is still on it");
+    f.h.comp.invoke_plugin_notice_hover("vault".into(), false);
+    wait(&f, 5_000);
+    assert!(shown(&f).is_empty());
+}
+
+/// The keyboard moving into the panel's page is not Flare going away; the page losing it to another app is.
+#[test]
+fn a_page_of_flare_with_the_keyboard_counts_as_in_front() {
+    let (f, w, slot) = with_vault();
+    turn(&f, "side", true);
+    let tab = page_up(&f, &w, &slot, "side");
+    show(&f, &w, "vault", json!({"text": "Could not lock"})).unwrap();
+    let focus = |has: bool| {
+        fake(&slot).say(WebEvent::Focus {
+            tab: tab.clone(),
+            has,
+        });
+        f.pump();
+    };
+    focus(true);
+    f.ctl.borrow_mut().on_focus_lost();
+    assert!(ticking(), "the page is part of the window");
+    wait(&f, 1_000);
+    assert_eq!(left(&f), 5_000);
+    focus(false);
+    assert!(!ticking(), "another app has the keyboard");
 }
 
 #[test]
