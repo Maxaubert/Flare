@@ -83,13 +83,13 @@ pub fn rects(ctx: &ProbeCtx, name: &str) -> Result<Value, String> {
         }
         // A row of the Files view, where it is while the list is scrolled as it is now (it may lie outside the list).
         n if n.starts_with("panel-files-row:") && a.get_panel_kind() == 7 => {
-            let i: f32 = n["panel-files-row:".len()..]
+            let i: u16 = n["panel-files-row:".len()..]
                 .parse()
                 .map_err(|_| format!("ui.rect {n}: not a row number"))?;
             let h = a.get_panel_files_row_h();
             Ok(rect_json(
                 a.get_panel_files_list_x(),
-                a.get_panel_files_list_y() + a.get_panel_files_scroll_y() + i * h,
+                a.get_panel_files_list_y() + a.get_panel_files_scroll_y() + f32::from(i) * h,
                 a.get_panel_body_w(),
                 h,
                 k,

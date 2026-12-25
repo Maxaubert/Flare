@@ -196,7 +196,13 @@ fn an_empty_list_says_why_and_a_note_takes_the_whole_body() {
             c.get_panel_files_list_x() + 4.0,
             c.get_panel_files_list_y() + 4.0,
         );
-        f.count_where(x as u32, y as u32, 990, 630, |p| !Frame::near(p, ground, 8))
+        let (x1, y1) = (
+            x + c.get_panel_body_w() - 8.0,
+            y + c.get_panel_files_list_h() - 8.0,
+        );
+        f.count_where(x as u32, y as u32, x1 as u32, y1 as u32, |p| {
+            !Frame::near(p, ground, 8)
+        })
     };
     assert_eq!(ink(&h.render()), 0, "nothing to say, nothing drawn");
     h.comp
