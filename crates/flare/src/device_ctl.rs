@@ -1351,6 +1351,8 @@ impl DeviceCtl {
         self.src = None;
         self.hello_logged = false;
         self.pending.clear();
+        // A boot's answer went with its request: a device must not read "Starting" for ever.
+        self.booting.clear();
         self.devs.clear();
         self.devices = None;
         self.listing = false;
@@ -3273,6 +3275,31 @@ mod tests {
             Some(DeviceState::Booting),
             "a list read while it boots keeps it booting"
         );
+    }
+
+    /// Audit 475-101: the sources stop while a device boots, so the boot never answers. The next list then says what
+    /// the device is, not "Starting" for ever.
+    #[test]
+    fn stopping_the_sources_ends_a_boot_under_way() {
+        let id = "00000000-0000-4000-8000-00000000000b";
+        let shut = || {
+            FakeSource::new(vec![
+                flare_device::fake::iphone(id, "iPhone B", DeviceState::Shutdown).unwrap(),
+            ])
+            .without_state_events()
+        };
+        let mut fake = shut();
+        fake.set_boot_ms(60_000);
+        let mut d = DeviceCtl::new(post(), Rc::new(|| 0), Some(fake));
+        let t = Target::sim(id).unwrap();
+        d.list();
+        d.boot(&t);
+        d.drain();
+        assert_eq!(d.state_of(&t), Some(DeviceState::Booting));
+        d.stop_source();
+        d.use_fake(shut());
+        d.list();
+        assert_eq!(d.state_of(&t), Some(DeviceState::Shutdown));
     }
 
     /// Max, 2026-11-22: "i click a device then click boot but nothing happens". The sim host answers a boot and
