@@ -59,6 +59,9 @@ pub struct TabFacts {
     pub shell: Option<String>,
     /// The tab's last Claude session id, when known.
     pub session: Option<String>,
+    /// The session "Fork session" copies: the one Claude is in now, never one it left. Filled only when the tab's menu
+    /// opens or its row is picked.
+    pub fork: Option<String>,
     /// How many prompt reports the shell has made.
     pub prompts: u64,
     /// How full Claude's context is, 0 to 100 (100: it compacts next), from the tab's own status line (rule 1531).
@@ -92,6 +95,11 @@ impl TabFacts {
     /// A local Claude tab: what the Remote Control rows and `remote.compact` act on.
     pub fn claude_here(&self) -> bool {
         self.local && self.claude
+    }
+
+    /// "Fork session" acts here: a local Claude in a session Flare knows, in a shell a start line is made for.
+    pub fn can_fork(&self) -> bool {
+        self.claude_here() && self.can_start() && self.fork.is_some()
     }
 
     /// "End now" may press Escape here (rule 1382). In Codex and agy it is measured to stop a turn at work, not what it
@@ -162,6 +170,7 @@ pub enum Pick {
     CancelCompact,
     EndTab,
     StartTab,
+    ForkTab,
     CompactAll,
     EndAll,
     StartAll,
@@ -171,11 +180,12 @@ pub enum Pick {
 /// The mark a session row's path starts with: a NUL first, so no folder or plugin action reads as one.
 pub const ROW: &str = "\u{0}session:";
 
-const PICKS: [Pick; 8] = [
+const PICKS: [Pick; 9] = [
     Pick::CompactTab,
     Pick::CancelCompact,
     Pick::EndTab,
     Pick::StartTab,
+    Pick::ForkTab,
     Pick::CompactAll,
     Pick::EndAll,
     Pick::StartAll,
@@ -189,6 +199,7 @@ impl Pick {
             Pick::CancelCompact => "cancel-compact",
             Pick::EndTab => "end-tab",
             Pick::StartTab => "start-tab",
+            Pick::ForkTab => "fork-tab",
             Pick::CompactAll => "compact-all",
             Pick::EndAll => "end-all",
             Pick::StartAll => "start-all",
@@ -214,6 +225,8 @@ pub const COMPACT_TAB: &str = "Compact session";
 pub const CANCEL_COMPACT: &str = "Cancel queued compact";
 pub const END_TAB: &str = "End session";
 pub const START_TAB: &str = "Start session";
+/// A new tab with a copy of the session; this one goes on untouched.
+pub const FORK_TAB: &str = "Fork session";
 /// The hints: why a row waits, asks or does nothing.
 pub const AFTER_TURN: &str = "After this turn";
 pub const ASKS_FIRST: &str = "Asks first";
@@ -246,8 +259,8 @@ fn row(label: &str, hint: &str, disabled: bool, pick: Pick) -> (MenuRowData, Str
 /// the returned head row will have in the whole menu (the children name their parent by index).
 ///
 /// The flyout always holds "Compact session" and "End session", greyed with a short reason where they do nothing (a
-/// plain shell, a remote tab, an agent Flare cannot drive yet), and "Start session" for a shell with no agent. `rc`:
-/// this tab's Remote Control state, for a local Claude tab: the flyout then ends in its tick row (rule 1520).
+/// plain shell, a remote tab, an agent Flare cannot drive yet), and "Start session" for a shell with no agent. "Fork
+/// session" is there only where it acts ([`TabFacts::can_fork`]), while Claude works too. `rc`: this tab's Remote Control state, for a local Claude tab: the flyout then ends in its tick row (rule 1520).
 pub fn tab_rows(
     this: Option<&TabFacts>,
     queued: bool,
@@ -281,6 +294,9 @@ pub fn tab_rows(
         children.push(row(label, hint, false, pick));
         let hint = if t.busy { ASKS_FIRST } else { "" };
         children.push(row(END_TAB, hint, false, Pick::EndTab));
+        if t.can_fork() {
+            children.push(row(FORK_TAB, "", false, Pick::ForkTab));
+        }
         if let Some(s) = rc {
             let mut r = rc_session_row(s, -1);
             r.label = RC_HEAD.to_string();
@@ -1163,6 +1179,45 @@ mod tests {
                 h(END_TAB, ASKS_FIRST, false)
             ]
         );
+        // A session Claude is in now can be forked, idle or busy: after End, before the Remote Control tick.
+        let off = session("a", view(Check::Empty, false, true));
+        for t in [&idle, &busy] {
+            let forks = TabFacts {
+                fork: Some(SID.into()),
+                ..t.clone()
+            };
+            let rows = tab_rows(Some(&forks), false, Some(&off), 2);
+            assert_eq!(
+                labels(&rows),
+                [MANAGE, COMPACT_TAB, END_TAB, FORK_TAB, RC_HEAD]
+            );
+            assert_eq!(hints(&rows)[3], h(FORK_TAB, "", false));
+            assert_eq!(rows[3].0.parent, 2);
+            assert_eq!(Pick::of_path(&rows[3].1), Some(Pick::ForkTab));
+        }
+        // Left out where it cannot act, whatever id is there: another agent, a plain shell, a remote tab, a shell with no
+        // start line.
+        let mut far = claude("r");
+        far.local = false;
+        far.remote = true;
+        let mut wsl_claude = claude("w");
+        wsl_claude.shell = Some("wsl-Arch".into());
+        for t in [
+            other("x", DetectedAgent::Codex),
+            other("x", DetectedAgent::Agy),
+            shell("c"),
+            far,
+            wsl_claude,
+        ] {
+            let t = TabFacts {
+                fork: Some(SID.into()),
+                ..t
+            };
+            assert!(
+                !labels(&tab_rows(Some(&t), false, None, 0)).contains(&FORK_TAB.to_string()),
+                "{t:?}"
+            );
+        }
         // A compact queued: the row takes it back.
         let rows = tab_rows(Some(&busy), true, None, 0);
         assert_eq!(hints(&rows)[1], h(CANCEL_COMPACT, AFTER_TURN, false));
@@ -1240,7 +1295,11 @@ mod tests {
         assert!(tab_rows(Some(&settings), false, None, 0).is_empty());
         assert!(tab_rows(None, false, None, 0).is_empty());
         // No row says Claude: the words are the same for every agent.
-        for t in [idle, busy, shell("c"), remote] {
+        let forks = TabFacts {
+            fork: Some(SID.into()),
+            ..claude("f")
+        };
+        for t in [idle, busy, forks, shell("c"), remote] {
             for (r, _) in tab_rows(Some(&t), false, None, 0) {
                 assert!(
                     !r.label.contains("Claude") && !r.hint.contains("Claude"),

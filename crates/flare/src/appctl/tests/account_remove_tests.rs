@@ -709,6 +709,31 @@ fn a_key_typed_during_the_look_is_not_lost() {
     assert_eq!(f.made_with("C:\\a").len(), 1, "the typed key stands");
 }
 
+/// Rule 1602: a Claude on a removed account whose folder is gone has no "Fork session": the new tab would run under
+/// another account, which cannot read the conversation. Another tab's Claude still has it.
+#[test]
+fn a_claude_on_a_deleted_account_has_no_fork_row() {
+    let f = pwsh_fx();
+    with_accounts(&f);
+    let a = tab_under_work(&f);
+    remove_account(&f, WORK);
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    hub.borrow_mut().drop_left(&|_, _| false);
+    f.pump_until("the folder", |_| {
+        hub.borrow().store().claude.leaving.is_empty()
+    });
+    f.open_tabs(&["C:\\b"]);
+    idle_claude(&f, "C:\\a");
+    let b = idle_claude(&f, "C:\\b");
+    let forks = |tab: &str| {
+        let rows = tab_menu(&f, tab);
+        rows.iter().any(|r| r.0 == crate::claude_sessions::FORK_TAB)
+    };
+    assert_eq!(f.ctl.borrow().hub.claude_session(&a), Some(SID));
+    assert!(forks(&b));
+    assert!(!forks(&a));
+}
+
 /// Rule 1609: a Claude the person ended leaves no session behind, as before.
 #[test]
 fn a_claude_the_person_ended_keeps_nothing() {
