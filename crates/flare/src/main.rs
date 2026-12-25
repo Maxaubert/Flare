@@ -119,6 +119,7 @@ mod settings_ctl;
 mod settings_models;
 mod settings_scene;
 mod sharing;
+mod shell_drawer;
 mod ship_ctl;
 mod side_slide;
 mod sidebar_ui;
