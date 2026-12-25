@@ -3573,7 +3573,7 @@ impl AppCtl {
     }
 
     /// Everything the Surfaces keep for a tab that is gone: its panel (and mini-app), its tracker,
-    /// its dev chip, its notifier row and its browser. One list for a close and for a shell that exited.
+    /// its dev chip, its notifier rows and its browser. One list for a close and for a shell that exited.
     fn forget_tab_surfaces(&mut self, id: &str) {
         self.panels.forget(id);
         self.agent_panel_seen.remove(id);
@@ -3583,6 +3583,7 @@ impl AppCtl {
         self.usage.about_gone(id);
         self.dev_forget(id);
         self.s7.notifier.forget(id);
+        self.s7.ends.forget(id);
         self.web.close_tab(id);
         // Its fitted conversation view, if any (remote sessions PR 7), and the host's own (rule 1211).
         self.rconvo.forget(id);

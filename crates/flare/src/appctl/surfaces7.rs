@@ -1,6 +1,6 @@
-//! Live preview and question notifications, in the window (Surfaces stage 7).
+//! Live preview and the notifications of questions and of agents that stopped, in the window (Surfaces stage 7).
 //!
-//! The rules are `flare_surfaces::{devpreview, notify}` (pure, with their tests) and
+//! The rules are `flare_surfaces::{devpreview, notify, ended}` (pure, with their tests) and
 //! `flare_term::dev_server` (what a program printed). This file is the part that needs `AppCtl`'s state: the tabs, the
 //! hub, the panels, the focus and the timer.
 //!
@@ -11,15 +11,19 @@
 //!   soon as the screen names it, and a click opens an ssh tunnel to the host (`remote_tunnel`) and the page through
 //!   it; the tunnel is kept for the tab and port, and closes when the chip goes or the tab closes.
 //! - **Notifications.** On each look at the hub the notifier decides which questions get a toast; a toast goes to the
-//!   sink the window installed (Windows' own, or under `--e2e` a recording one).
+//!   sink the window installed (Windows' own, or under `--e2e` a recording one). An agent that finished, failed or hit
+//!   its limit out of sight goes the same way, by its own notifier and switches.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flare_settings::agent_prefs::notify_ask_on;
+use flare_settings::agent_prefs::{
+    notify_ask_on, notify_done_on, notify_failed_on, notify_limit_on,
+};
 use flare_settings::term_prefs::dev_preview;
 use flare_surfaces::devpreview::{ChipServer, DevChips, PortLook};
+use flare_surfaces::ended::{EndLook, EndNotifier, Ended, EndsOn};
 use flare_surfaces::notify::{Asking, Look, Notifier, Toast};
 use flare_term::dev_server::{self, LocalServer};
 
@@ -46,6 +50,8 @@ pub(super) struct Surf7 {
     pub dev: DevChips,
     pub probe: PortProbe,
     pub notifier: Notifier,
+    /// The agents that stopped out of sight, and which were told.
+    pub ends: EndNotifier,
     pub toast: Option<ToastSink>,
     /// How many notifications were handed to the sink (the e2e and the tests read it).
     pub toasts: u64,
@@ -68,6 +74,7 @@ impl Surf7 {
             dev: DevChips::new(),
             probe: Arc::new(|_, _| PortLook::Nobody),
             notifier: Notifier::new(),
+            ends: EndNotifier::new(),
             toast: None,
             toasts: 0,
             dev_on: true,
@@ -538,10 +545,11 @@ impl AppCtl {
         v
     }
 
-    // ---- questions as notifications --------------------------------------------------------------------------------
+    // ---- questions and ends as notifications ------------------------------------------------------------------------
 
     /// Looks at the questions the hub holds and shows the notifications the rules allow.
     pub(super) fn notify_update(&mut self) {
+        self.notify_ends();
         let mut tabs = self.hub.question_tabs();
         // Rule 295: a tab a remote viewer follows asks on the viewer's screen; this host says nothing of it, so one
         // question is one notification across both machines.
@@ -573,6 +581,48 @@ impl AppCtl {
             focused: self.focused && !self.minimised,
         };
         let toasts = self.s7.notifier.update(&look, &asking);
+        for toast in toasts {
+            self.show_toast(&toast);
+        }
+    }
+
+    /// Looks at the agents that stopped and shows the notifications the rules and the three switches allow. The text is
+    /// the tab's name and fixed words, nothing the agent or the person wrote.
+    fn notify_ends(&mut self) {
+        let mut tabs = self.hub.ended_tabs();
+        // As for a question (rule 295): a tab a remote viewer follows is told there.
+        if let Some(host) = &self.remote_host {
+            tabs.retain(|(t, _)| !host.is_followed(t));
+        }
+        if tabs.is_empty() && self.s7.ends.is_idle() {
+            return;
+        }
+        let ended: Vec<Ended> = tabs
+            .into_iter()
+            .map(|(tab, kind)| Ended {
+                name: self
+                    .view
+                    .rows
+                    .iter()
+                    .find(|r| r.id == tab)
+                    .map_or_else(String::new, |r| r.label.clone()),
+                agent: agent_name(self.hub.agent_kind(&tab)).to_string(),
+                tab,
+                kind,
+            })
+            .collect();
+        let front = self.model.active_shell().map(|t| t.id.clone());
+        let look = EndLook {
+            now: self.now(),
+            on: EndsOn {
+                finished: notify_done_on(&self.prefs),
+                failed: notify_failed_on(&self.prefs),
+                limit: notify_limit_on(&self.prefs),
+            },
+            front: front.as_deref(),
+            focused: self.focused && !self.minimised,
+        };
+        let toasts = self.s7.ends.update(&look, &ended);
         for toast in toasts {
             self.show_toast(&toast);
         }
@@ -643,11 +693,12 @@ impl AppCtl {
 
     // ---- the timer ------------------------------------------------------------------------------------------------
 
-    /// When stage 7 next wants the timer: the next port look, the end of a question's grace,
+    /// When stage 7 next wants the timer: the next port look, the end of a question's grace, an end to tell.
     pub(crate) fn surf7_next_due(&self) -> Option<u64> {
         [
             self.s7.dev.next_due(),
             self.s7.notifier.next_due(),
+            self.s7.ends.next_due(),
             self.s7.dev_retry.values().copied().min(),
             (!self.s7.tunnels.is_empty()).then_some(self.s7.tunnel_check_at),
         ]
@@ -677,7 +728,8 @@ impl AppCtl {
                 self.sync_chip();
             }
         }
-        if self.s7.notifier.next_due().is_some_and(|d| d <= now) {
+        let told = [self.s7.notifier.next_due(), self.s7.ends.next_due()];
+        if told.into_iter().flatten().any(|d| d <= now) {
             self.notify_update();
         }
     }
@@ -698,6 +750,7 @@ impl AppCtl {
             "tunnels": self.remote_tunnels(),
             "toasts": self.s7.toasts,
             "notify_waiting": self.s7.notifier.waiting(),
+            "ends_waiting": self.s7.ends.waiting(),
         })
     }
 }

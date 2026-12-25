@@ -26,6 +26,7 @@ use flare_agent::sonara::post_question_shown;
 use flare_agent::tab_look::Switches;
 use flare_diag::agent_diag::{AgentDiag, DiagSink, DiagValue, MarkSets};
 use flare_dictation::route::SendTab;
+use flare_surfaces::ended::EndKind;
 use flare_term::handle::TermHandle;
 use flare_term::session::SessionManager;
 use std::cell::RefCell;
@@ -953,6 +954,25 @@ impl AgentHub {
             .filter(|t| !self.hidden.contains(*t))
             .filter(|t| self.ind.question_ids().contains(*t) && self.ind.agent_ids().contains(*t))
             .cloned()
+            .collect()
+    }
+
+    /// The tabs whose agent has stopped out of sight, by their Finished or Failed mark, in the same order. Claude's
+    /// failure at its usage limit is one of its own (the same word as rule 1733). A tab that asks or works, work left in
+    /// the background too, has not stopped, and a hidden session's end is its opener's to tell (rule 1304).
+    pub fn ended_tabs(&self) -> Vec<(String, EndKind)> {
+        self.order
+            .iter()
+            .filter(|t| !self.hidden.contains(*t) && self.ind.agent_ids().contains(*t))
+            .filter_map(|t| {
+                let kind = match tab_state(&self.ind, t)? {
+                    "done" => EndKind::Finished,
+                    "failed" if self.ind.failed_kind(t) == Some("rate_limit") => EndKind::Limit,
+                    "failed" => EndKind::Failed,
+                    _ => return None,
+                };
+                Some((t.clone(), kind))
+            })
             .collect()
     }
 
@@ -2707,6 +2727,62 @@ mod tests {
         r.pump_until("a failed", |h| h.indicator().failed_ids().contains("a"));
         assert_eq!(tab_of(&r.hub, "a").state.as_deref(), Some("failed"));
     }
+
+    /// An agent that stopped is one of three ends, by its mark; one that asks, still works in the background, was looked
+    /// at or runs hidden is none.
+    #[test]
+    fn ended_tabs_are_the_marks_and_never_a_tab_that_asks_works_or_is_hidden() {
+        use EndKind::{Failed, Finished, Limit};
+        let mut r = Rig::new();
+        for id in [
+            "front", "done", "limit", "error", "bare", "asks", "behind", "h",
+        ] {
+            r.open(id, None);
+        }
+        r.hub.on_hidden_tab("h");
+        r.hub.set_looking(Some("front"), true);
+        let rule = "\u{2500}".repeat(40);
+        let screen = [
+            "\u{273b} Churned for 8s \u{b7} done 7:49 \u{b7} 1 shell still running",
+            rule.as_str(),
+            "\u{276f} ",
+            rule.as_str(),
+        ];
+        r.print("behind", &paint(&screen.map(str::to_string)));
+        for id in ["done", "limit", "error", "bare", "asks", "behind", "h"] {
+            r.ev(signal(id, "working"));
+        }
+        assert!(r.hub.ended_tabs().is_empty(), "all of them work");
+        r.ev(signal("done", "done"));
+        r.ev(signal("limit", "failed;kind=rate_limit"));
+        r.ev(signal("error", "failed;kind=server_error"));
+        r.ev(signal("bare", "failed"));
+        r.ev(signal("asks", "done"));
+        r.ev(signal("behind", "done"));
+        r.ev(signal("h", "done"));
+        let ends = |r: &Rig| r.hub.ended_tabs();
+        let of = |id: &str, kind| (id.to_string(), kind);
+        assert_eq!(
+            ends(&r),
+            [
+                of("done", Finished),
+                of("limit", Limit),
+                of("error", Failed),
+                of("bare", Failed),
+                of("asks", Finished),
+            ]
+        );
+        assert!(r.hub.working("behind"), "its shell still runs");
+        assert!(r.hub.indicator().done_ids().contains("h"), "marked, hidden");
+        // The question goes over the mark that stands.
+        r.ev(signal("asks", "question"));
+        assert!(r.hub.indicator().done_ids().contains("asks"));
+        r.ev(signal("bare", "working"));
+        r.hub.set_looking(Some("done"), true);
+        r.hub.set_looking(Some("front"), true);
+        assert_eq!(ends(&r), [of("limit", Limit), of("error", Failed)]);
+    }
+
     #[test]
     fn the_neighbours_agent_signal_is_not_accepted() {
         let mut r = Rig::new();
