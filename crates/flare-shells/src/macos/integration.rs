@@ -295,8 +295,7 @@ mod tests {
         let log = tmp.path().join("agent.log");
         let raw = tmp.path().join("agent.args");
         // The fake agents are the programs the checked resume lines start (`RESUMES`), so the agent
-        // list stays in flare-agent's kinds: flare-shells cannot depend on flare-agent (flare-agent
-        // -> flare-win -> flare-shells would be a cycle).
+        // list stays in flare-agent's kinds: flare-shells takes nothing from flare-agent.
         for (_, line) in RESUMES {
             let agent = line.split(' ').next().unwrap_or_default();
             let p = bin.join(agent);
