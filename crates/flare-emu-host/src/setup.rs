@@ -36,6 +36,9 @@ const CEILING: Duration = Duration::from_secs(12 * 60 * 60);
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 /// The temporary folders' names start with this, inside Flare's SDK folder.
 pub const TMP_PREFIX: &str = ".flare-setup-";
+/// The lock file in a temporary folder. The setup holds it locked while it runs, so another profile's emu host (the SDK
+/// folder is shared) never sweeps a live setup's folder. The system lets go of it when the host ends, a kill too.
+const TMP_LOCK: &str = ".lock";
 
 /// Why a setup stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,13 +233,35 @@ fn free_on(p: &Path) -> Option<u64> {
     (r == 0).then(|| (s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
 }
 
-/// Removes temporary folders a setup left (the guard ends the emu host with Flare, maybe mid-download).
+/// Makes the lock file of a setup's temporary folder and locks it; the lock holds until the file is dropped.
+fn hold(tmp: &Path) -> std::io::Result<std::fs::File> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(tmp.join(TMP_LOCK))?;
+    f.try_lock().map_err(std::io::Error::other)?;
+    Ok(f)
+}
+
+/// Whether the setup that made `tmp` still runs: its lock file is locked. No lock file is a leftover; one that cannot
+/// be looked at counts as live.
+fn live(tmp: &Path) -> bool {
+    // A lock taken here is let go when the file drops, before the folder is removed.
+    match std::fs::File::open(tmp.join(TMP_LOCK)) {
+        Ok(f) => f.try_lock().is_err(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Removes temporary folders a setup left (the guard ends the emu host with Flare, maybe mid-download), never the one
+/// of a setup that still runs in another emu host.
 pub fn sweep(sdk_root: &Path) {
     let Ok(rd) = std::fs::read_dir(sdk_root) else {
         return;
     };
     for e in rd.flatten() {
-        if e.file_name().to_string_lossy().starts_with(TMP_PREFIX) {
+        if e.file_name().to_string_lossy().starts_with(TMP_PREFIX) && !live(&e.path()) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
@@ -284,7 +309,9 @@ pub fn install(
     sweep(sdk_root);
     let tmp = sdk_root.join(format!("{TMP_PREFIX}{}", std::process::id()));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let held = hold(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let r = install_in(f, plan, sdk_root, avd_home, &tmp, cancel, event);
+    drop(held);
     let _ = std::fs::remove_dir_all(&tmp);
     r
 }
@@ -839,6 +866,61 @@ mod tests {
     }
 
     /// A checksum that does not match unpacks nothing and leaves nothing.
+    /// Audit 475-82: the SDK folder is shared by every profile, so a sweep keeps the folder of a setup that runs and
+    /// takes the leftovers, with a lock file or without.
+    #[test]
+    fn a_sweep_keeps_a_live_setups_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let live = d.path().join(format!("{TMP_PREFIX}1"));
+        let old = d.path().join(format!("{TMP_PREFIX}2"));
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        let held = hold(&live).unwrap();
+        sweep(d.path());
+        assert!(live.exists(), "its setup still runs");
+        assert!(!old.exists(), "a leftover with no lock file");
+        drop(held);
+        sweep(d.path());
+        assert!(!live.exists(), "its setup ended");
+    }
+
+    /// Another emu host that starts (and sweeps) in the middle of each download.
+    struct SweptMidway<'a> {
+        inner: Mem,
+        sdk: &'a Path,
+    }
+
+    impl Fetch for SweptMidway<'_> {
+        fn get(&self, url: &str, sink: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), Stop> {
+            sweep(self.sdk);
+            self.inner.get(url, sink)
+        }
+    }
+
+    /// Audit 475-82: a setup holds its folder, so a sweep during its downloads does not break it.
+    #[test]
+    fn a_setup_survives_another_hosts_sweep() {
+        let d = tempfile::tempdir().unwrap();
+        let (sdk_root, avd_home) = (d.path().join("android-sdk"), d.path().join("avd"));
+        let (inner, plan) = world(PC);
+        let f = SweptMidway {
+            inner,
+            sdk: &sdk_root,
+        };
+        install(
+            &f,
+            &plan,
+            &sdk_root,
+            &avd_home,
+            &accepted(&plan),
+            None,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(leftovers(&sdk_root).is_empty());
+    }
+
     #[test]
     fn a_bad_checksum_unpacks_nothing() {
         let d = tempfile::tempdir().unwrap();
