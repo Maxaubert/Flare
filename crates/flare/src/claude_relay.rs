@@ -46,6 +46,9 @@ pub const FIRST_PARTY_VAR: &str = "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL";
 pub const LOOPBACK_VAR: &str = "CLAUDE_GATEWAY_ALLOW_LOOPBACK";
 /// A connection with no new request for this long is closed.
 const IDLE: Duration = Duration::from_secs(300);
+/// An answer from Anthropic with no byte for this long is given up (a connection a sleep or a network change left half
+/// open). A streamed answer pings far more often, however long it runs.
+const UPSTREAM_IDLE: Duration = Duration::from_secs(600);
 /// Headers never passed on (Hats' `GatewayForward.hopByHop`). `accept-encoding` is set to `identity` upstream instead,
 /// so the bytes passed back are the ones Anthropic sent.
 pub const HOP_BY_HOP: [&str; 11] = [
@@ -276,6 +279,15 @@ struct Ctx {
     sink: Option<Sink>,
 }
 
+/// How the relay asks Anthropic. `idle` restarts with every read, so it never cuts a long answer that still comes.
+fn upstream_config(idle: Duration) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(idle))
+}
+
 /// A running relay.
 pub struct Relay {
     ctx: Arc<Ctx>,
@@ -284,12 +296,7 @@ pub struct Relay {
 impl Relay {
     /// Binds `127.0.0.1` on a port the OS picks and serves on a thread of its own.
     pub fn start(upstream: &str, settle: Duration, sink: Option<Sink>) -> std::io::Result<Relay> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(30)))
-            .build()
-            .into();
+        let agent: ureq::Agent = upstream_config(UPSTREAM_IDLE).build().into();
         Relay::start_with(upstream, settle, sink, agent)
     }
 
