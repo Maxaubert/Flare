@@ -20,15 +20,19 @@ pub struct Record {
     pub restart_pending: bool,
 }
 
-/// The record from its registry values. No `Version` is no record. One that cannot be read is version 0 and keeps the
-/// flags, so the next install never turns `InstalledPawnIO` 1 into 0 (rule 1483).
+/// The record from its registry values. No `Version` and no `InstalledPawnIO` 1 is no record. A `Version` that is
+/// missing or cannot be read is version 0 and keeps the flags, so the next install never turns `InstalledPawnIO` 1
+/// into 0 (rule 1483).
 pub fn record_from(
     version: Option<&str>,
     pawnio: Option<u32>,
     restart: Option<u32>,
 ) -> Option<Record> {
+    if version.is_none() && pawnio != Some(1) {
+        return None;
+    }
     Some(Record {
-        version: parse_version(version?).unwrap_or(0),
+        version: version.and_then(parse_version).unwrap_or(0),
         installed_pawnio: pawnio == Some(1),
         restart_pending: restart == Some(1),
     })
@@ -453,9 +457,18 @@ mod tests {
                 restart_pending: true,
             })
         );
-        assert_eq!(record_from(None, Some(1), Some(1)), None);
-        for bad in ["junk", "", "1", "1.x", "700.0", "655.36"] {
-            let rec = record_from(Some(bad), Some(1), None);
+        assert_eq!(record_from(None, None, Some(1)), None);
+        assert_eq!(record_from(None, Some(0), None), None);
+        for bad in [
+            None,
+            Some("junk"),
+            Some(""),
+            Some("1"),
+            Some("1.x"),
+            Some("700.0"),
+            Some("655.36"),
+        ] {
+            let rec = record_from(bad, Some(1), None);
             assert_eq!(
                 rec,
                 Some(Record {
@@ -463,7 +476,7 @@ mod tests {
                     installed_pawnio: true,
                     restart_pending: false,
                 }),
-                "{bad}"
+                "{bad:?}"
             );
             let mut f = Fake {
                 pawnio: Some("2.2.0.0".into()),
@@ -471,7 +484,7 @@ mod tests {
                 ..Fake::default()
             };
             assert_eq!(install(&mut f, None), 0);
-            assert!(f.record.unwrap().installed_pawnio, "{bad}");
+            assert!(f.record.unwrap().installed_pawnio, "{bad:?}");
         }
     }
 
