@@ -1,5 +1,5 @@
 //! Remote sessions on the host's side, through the real window controller (rules 1302 to 1305 on top of 294 to 296): a
-//! `remote.open` makes a hidden session that no strip, sidebar, badge or notification of this window shows; only hidden
+//! `remote.open` makes a hidden session that no sidebar, badge or notification of this window shows; only hidden
 //! sessions answer the remote ops; a working one holds the system awake, followed or not; its question rings only on its
 //! opener; `remote.close` ends it at once; the quit ask names it for its opener; its agent cannot put anything on this
 //! screen. The keep-awake is a counter, the opener a call on the window's own channel.
@@ -119,7 +119,7 @@ fn hidden_ids(f: &Fx) -> Vec<String> {
 }
 
 /// Rule 1302: `remote.open` makes a hidden session with the opener's name (or "another computer" when the bridge named
-/// none): no strip tab, no sidebar row, nothing in front moves, and `tabs.json` keeps it hidden.
+/// none): no sidebar row, nothing in front moves, and `tabs.json` keeps it hidden.
 #[test]
 fn a_remote_open_makes_a_hidden_session_with_its_opener_name() {
     let f = Fx::new();
@@ -127,7 +127,7 @@ fn a_remote_open_makes_a_hidden_session_with_its_opener_name() {
     serving(&f);
     let rows = f.rows();
     let id = hidden(&f, "C:\\there");
-    assert_eq!(f.ids(), ids, "the strip is as it was");
+    assert_eq!(f.ids(), ids, "the sidebar is as it was");
     assert_eq!(f.rows(), rows, "no row for it");
     assert_eq!(f.front(), ids[0], "nothing in front moved");
     let c = f.ctl.borrow();
@@ -149,11 +149,11 @@ fn a_remote_open_makes_a_hidden_session_with_its_opener_name() {
 }
 
 /// Rule 1210 with 1302: a `remote.open` sent again with the same open id is answered with the session the first one
-/// opened; another id, or none, opens a session of its own; the strip never grows. Max 2026-11-19: a 51st is refused.
+/// opened; another id, or none, opens a session of its own; the sidebar never grows. Max 2026-11-19: a 51st is refused.
 #[test]
 fn a_remote_open_sent_again_with_its_open_id_opens_no_second_session() {
     let f = Fx::new();
-    let strip = f.tabs(&["C:\\work"]);
+    let sidebar = f.tabs(&["C:\\work"]);
     serving(&f);
     let first = open_from(&f, "C:\\there", Some("Mac Mini"), Some("viewer-1"));
     let again = ask(
@@ -174,7 +174,7 @@ fn a_remote_open_sent_again_with_its_open_id_opens_no_second_session() {
     );
     assert_ne!(open_from(&f, "C:\\three", Some("Mac Mini"), None), first);
     assert_eq!(hidden_ids(&f).len(), 3);
-    assert_eq!(f.ids(), strip);
+    assert_eq!(f.ids(), sidebar);
     for i in 3..flare_tabs::restore::MAX_HIDDEN {
         let v = ask(
             &f,
@@ -213,12 +213,12 @@ fn a_remote_open_sent_again_with_its_open_id_opens_no_second_session() {
     assert_eq!(again["tab"], first.as_str());
 }
 
-/// Rule 1303: `remote.status` and `remote.tabs` list only hidden sessions; a strip tab of this window and a remote
+/// Rule 1303: `remote.status` and `remote.tabs` list only hidden sessions; a sidebar tab of this window and a remote
 /// tab it shows are never listed.
 #[test]
 fn remote_status_and_tabs_list_only_hidden_sessions() {
     let f = Fx::new();
-    let strip = f.tabs(&["C:\\work"]);
+    let sidebar = f.tabs(&["C:\\work"]);
     serving(&f);
     let viewer = f
         .ctl
@@ -234,20 +234,20 @@ fn remote_status_and_tabs_list_only_hidden_sessions() {
             .map(|t| t["tab"].as_str().unwrap())
             .collect();
         assert_eq!(tabs, [id.as_str()]);
-        assert!(!tabs.contains(&strip[0].as_str()) && !tabs.contains(&viewer.as_str()));
+        assert!(!tabs.contains(&sidebar[0].as_str()) && !tabs.contains(&viewer.as_str()));
     }
     let v = ask(&f, CtlOp::RemoteTabs).expect("tabs");
     assert_eq!(v["tabs"][0]["cwd"], "C:\\there");
     assert_eq!(v["tabs"][0]["title"], "there");
 }
 
-/// Rules 1303 and 1210: every remote op that names a tab answers `no_tab` for a strip tab of this window and for a
+/// Rules 1303 and 1210: every remote op that names a tab answers `no_tab` for a sidebar tab of this window and for a
 /// remote tab it shows (no mirror chains); the hidden session answers. The worker-side ops need a follow, which only an
 /// attach of a hidden session makes.
 #[test]
 fn every_remote_op_refuses_a_tab_that_is_not_hidden() {
     let f = Fx::new();
-    let strip = f.tabs(&["C:\\work"]);
+    let sidebar = f.tabs(&["C:\\work"]);
     let (host, _) = serving(&f);
     let viewer = f
         .ctl
@@ -274,7 +274,7 @@ fn every_remote_op_refuses_a_tab_that_is_not_hidden() {
             CtlOp::RemoteClose { tab: tab.into() },
         ]
     };
-    for tab in [strip[0].as_str(), viewer.as_str()] {
+    for tab in [sidebar[0].as_str(), viewer.as_str()] {
         for op in ops(tab) {
             let what = format!("{op:?}");
             let e = ask(&f, op).expect_err(&what);
@@ -301,7 +301,7 @@ fn every_remote_op_refuses_a_tab_that_is_not_hidden() {
 #[test]
 fn a_remote_close_ends_a_hidden_session_without_asking_on_the_host() {
     let f = Fx::new();
-    let strip = f.tabs(&["C:\\work"]);
+    let sidebar = f.tabs(&["C:\\work"]);
     let (host, _) = serving(&f);
     let id = hidden(&f, "C:\\there");
     claude_in(&f, &id, "C:\\there");
@@ -317,12 +317,12 @@ fn a_remote_close_ends_a_hidden_session_without_asking_on_the_host() {
     assert!(!host.is_followed(&id), "its follower hears no_tab");
     f.ctl.borrow_mut().reopen_closed_tab();
     f.pump();
-    assert_eq!(f.ids(), strip, "Ctrl+Shift+T opens nothing");
+    assert_eq!(f.ids(), sidebar, "Ctrl+Shift+T opens nothing");
     assert!(f.ctl.borrow().model().saved().hidden.is_empty());
 }
 
 /// Rules 1302 and 1304: a hidden session's question never rings on this machine, followed or not: no notification,
-/// no taskbar badge, never a question tab here; the host's status still says it to the opener. A strip tab's question
+/// no taskbar badge, never a question tab here; the host's status still says it to the opener. A sidebar tab's question
 /// still rings here.
 #[test]
 fn a_hidden_sessions_question_never_rings_on_the_host_followed_or_not() {
@@ -333,7 +333,7 @@ fn a_hidden_sessions_question_never_rings_on_the_host_followed_or_not() {
     f.ctl
         .borrow_mut()
         .set_toast_sink(Rc::new(move |t: &Toast| sink.borrow_mut().push(t.clone())));
-    let strip = f.tabs(&["C:\\work", "C:\\other"]);
+    let sidebar = f.tabs(&["C:\\work", "C:\\other"]);
     f.visit(1);
     serving(&f);
     let id = hidden(&f, "C:\\there");
@@ -363,13 +363,13 @@ fn a_hidden_sessions_question_never_rings_on_the_host_followed_or_not() {
         f.step(100);
     }
     assert!(got.borrow().is_empty());
-    // A strip tab's question still rings.
+    // A sidebar tab's question still rings.
     claude(&f, "C:\\work");
     f.say("C:\\work", Q);
-    until(&f, "the strip tab's notification", |_| {
+    until(&f, "the sidebar tab's notification", |_| {
         !got.borrow().is_empty()
     });
-    assert_eq!(got.borrow()[0].tab, strip[0]);
+    assert_eq!(got.borrow()[0].tab, sidebar[0]);
 }
 
 /// Rule 294 with 1303: `remote.status` says each hidden session's state word from this window's own marks, with the
@@ -609,7 +609,7 @@ fn a_hidden_session_keeps_its_size_when_its_last_follower_goes() {
 }
 
 /// Rule 1302 (amends 296): a working hidden session holds the system awake with no follower at all; the end of the work
-/// lets go, new work holds again, a strip tab's work holds nothing.
+/// lets go, new work holds again, a sidebar tab's work holds nothing.
 #[test]
 fn a_working_hidden_session_holds_the_host_awake_with_no_follower() {
     let f = Fx::new();
@@ -617,8 +617,8 @@ fn a_working_hidden_session_holds_the_host_awake_with_no_follower() {
     let (_host, awake) = serving(&f);
     claude(&f, "C:\\work");
     f.say("C:\\work", W);
-    until(&f, "the strip tab's work", |f| f.working(0));
-    assert_eq!(awake.held(), 0, "a strip tab's work holds nothing");
+    until(&f, "the sidebar tab's work", |f| f.working(0));
+    assert_eq!(awake.held(), 0, "a sidebar tab's work holds nothing");
     let id = hidden(&f, "C:\\there");
     claude_in(&f, &id, "C:\\there");
     f.say("C:\\there", W);
@@ -685,7 +685,7 @@ fn the_quit_ask_names_a_working_hidden_session_for_its_opener() {
 #[test]
 fn a_hidden_tabs_agent_cannot_open_a_panel_or_front_the_window() {
     let f = Fx::new();
-    let strip = f.tabs(&["C:\\work"]);
+    let sidebar = f.tabs(&["C:\\work"]);
     serving(&f);
     let id = hidden(&f, "C:\\there");
     let refused = [
@@ -717,7 +717,7 @@ fn a_hidden_tabs_agent_cannot_open_a_panel_or_front_the_window() {
         assert_eq!(e.code, flare_ctl::code::UNAVAILABLE, "{what}");
         assert!(e.message.contains("shows on Mac Mini"), "{}", e.message);
     }
-    assert_eq!(f.front(), strip[0], "nothing in front moved");
+    assert_eq!(f.front(), sidebar[0], "nothing in front moved");
     assert!(f.ctl.borrow().panel_snap(&id).is_none_or(|s| !s.open));
     let st = ask(
         &f,
@@ -772,7 +772,7 @@ fn a_hidden_tabs_agent_cannot_open_a_panel_or_front_the_window() {
     )
     .expect_err("a new Claude from the hidden session");
     assert!(e.message.contains("shows on Mac Mini"), "{}", e.message);
-    assert_eq!(f.ids(), strip, "no tab opened here");
+    assert_eq!(f.ids(), sidebar, "no tab opened here");
 }
 
 /// The ops a plugin may aim at a tab it named, on `tab`; `own` says whether it called with that tab's own token.
@@ -834,7 +834,7 @@ fn named_ops(tab: &str, own: bool) -> Vec<CtlOp> {
 #[test]
 fn a_plugin_naming_a_hidden_tab_hears_what_an_unknown_tab_hears() {
     let f = Fx::new();
-    let strip = f.tabs(&["C:\\work"]);
+    let sidebar = f.tabs(&["C:\\work"]);
     serving(&f);
     let id = hidden(&f, "C:\\there");
     for (on_hidden, on_unknown) in named_ops(&id, false)
@@ -862,7 +862,7 @@ fn a_plugin_naming_a_hidden_tab_hears_what_an_unknown_tab_hears() {
         assert!(e.message.contains("shows on Mac Mini"), "{}", e.message);
     }
     assert!(!f.ctl.borrow().has_decor(&id));
-    assert_eq!(f.ids(), strip);
+    assert_eq!(f.ids(), sidebar);
 }
 
 /// Rule 1302: plugins never see a hidden session: `tabs.list` for a plugin with `tabs` (and the `tabs` and `agent`
@@ -870,7 +870,7 @@ fn a_plugin_naming_a_hidden_tab_hears_what_an_unknown_tab_hears() {
 #[test]
 fn plugins_tabs_list_and_events_leave_hidden_sessions_out() {
     let f = Fx::new();
-    let strip = f.tabs(&["C:\\work"]);
+    let sidebar = f.tabs(&["C:\\work"]);
     serving(&f);
     let id = hidden(&f, "C:\\there");
     claude_in(&f, &id, "C:\\there");
@@ -881,7 +881,7 @@ fn plugins_tabs_list_and_events_leave_hidden_sessions_out() {
         .into_iter()
         .map(|t| t.id)
         .collect();
-    assert_eq!(facts, strip);
+    assert_eq!(facts, sidebar);
     let wide = ask(&f, CtlOp::TabsWide { questions: true }).expect("tabs.list wide");
     assert_eq!(wide["tabs"].as_array().unwrap().len(), 1);
     let all = ask(&f, CtlOp::Tabs { own: None }).expect("tabs.list");
@@ -903,7 +903,7 @@ fn plugins_tabs_list_and_events_leave_hidden_sessions_out() {
 #[test]
 fn a_hidden_session_whose_shell_ends_goes() {
     let f = Fx::new();
-    let strip = f.tabs(&["C:\\work"]);
+    let sidebar = f.tabs(&["C:\\work"]);
     let (host, _) = serving(&f);
     let id = hidden(&f, "C:\\there");
     attach(&f, &id, 2, Some("Mac Studio"));
@@ -915,11 +915,11 @@ fn a_hidden_session_whose_shell_ends_goes() {
     f.shell("C:\\there").exit(0);
     f.pump_until("the session gone", |f| hidden_ids(f).is_empty());
     assert!(!host.is_followed(&id));
-    assert_eq!(f.ids(), strip);
+    assert_eq!(f.ids(), sidebar);
     assert!(f.ctl.borrow().model().saved().hidden.is_empty());
 }
 
-/// A Claude tab in `cwd` of the strip, idle.
+/// A Claude tab in `cwd` of the sidebar, idle.
 fn claude(f: &Fx, cwd: &str) {
     f.say(cwd, &title(T_IDLE));
     f.pump_until("the agent", |f| {
@@ -932,7 +932,7 @@ fn claude(f: &Fx, cwd: &str) {
 #[test]
 fn a_hidden_session_whose_shell_never_starts_goes() {
     let f = Fx::new();
-    let strip = f.tabs(&["C:\\work"]);
+    let sidebar = f.tabs(&["C:\\work"]);
     serving(&f);
     f.sp.fail_next_spawn();
     ask(
@@ -946,11 +946,11 @@ fn a_hidden_session_whose_shell_never_starts_goes() {
     )
     .expect("the open answers");
     f.pump_until("the session gone", |f| hidden_ids(f).is_empty());
-    assert_eq!(f.ids(), strip);
+    assert_eq!(f.ids(), sidebar);
 }
 
 /// Rules 1302 and 1286 through the window: a hidden session saved in `tabs.json` comes back hidden (no placeholder,
-/// no strip row), at its opener's saved size and remote-sized, resuming its used Claude session; `remote.status` lists
+/// no sidebar row), at its opener's saved size and remote-sized, resuming its used Claude session; `remote.status` lists
 /// it with its opener; and its question rings nowhere here.
 #[test]
 fn a_restored_hidden_session_comes_back_hidden_at_its_size_and_resumed() {
@@ -1041,8 +1041,8 @@ fn a_restored_hidden_session_comes_back_hidden_at_its_size_and_resumed() {
 }
 
 /// Rule 1307: `remote.find` answers only for a hidden session's open id. Before this window restored its saved tabs it
-/// is a passing `unavailable` (a session that will come back is not in the list yet); after, an unknown id, a strip
-/// tab and a session whose shell ended are `no_tab`; it never opens anything and never moves the strip.
+/// is a passing `unavailable` (a session that will come back is not in the list yet); after, an unknown id, a sidebar
+/// tab and a session whose shell ended are `no_tab`; it never opens anything and never moves the sidebar.
 #[test]
 fn remote_find_answers_only_for_a_hidden_sessions_open_id() {
     let f = Fx::new();
@@ -1059,16 +1059,16 @@ fn remote_find_answers_only_for_a_hidden_sessions_open_id() {
     assert_eq!(e.code, flare_ctl::code::UNAVAILABLE);
     AppCtl::start_restore(&f.ctl);
     f.pump_until("the restore", |f| f.ctl.borrow().model().restore_done());
-    let strip = f.tabs(&["C:\\work"]);
+    let sidebar = f.tabs(&["C:\\work"]);
     let id = open_from(&f, "C:\\there", Some("Mac Mini"), Some("o-1"));
     let other = open_from(&f, "C:\\else", Some("Mac Mini"), None);
     let v = find(&f, "o-1").expect("found");
     assert_eq!(v, serde_json::json!({"tab": id}));
-    for o in ["o-2", strip[0].as_str(), other.as_str()] {
+    for o in ["o-2", sidebar[0].as_str(), other.as_str()] {
         let e = find(&f, o).expect_err(o);
         assert_eq!(e.code, flare_ctl::code::NO_TAB, "{o}");
     }
-    assert_eq!(f.ids(), strip, "the strip is as it was");
+    assert_eq!(f.ids(), sidebar, "the sidebar is as it was");
     assert_eq!(hidden_ids(&f).len(), 2, "nothing opened");
     // The session's shell ends on this machine: its opener's find hears `no_tab` (rule 1308's line there).
     f.shell("C:\\there").exit(0);
@@ -1134,16 +1134,16 @@ fn a_click_from_the_opener_picks_an_option_in_the_hidden_sessions_menu() {
 
 /// Rule 1581: `remote.compact` compacts a hidden session's Claude with this window's own runner: "/compact" only into an
 /// idle Claude's empty box (`ok`), its Enter only once the box echoes it; `not_claude` with no Claude there; `busy`
-/// while it works, with nothing typed; `no_tab` for a strip tab. Its status says the context and, by saying it, that it
+/// while it works, with nothing typed; `no_tab` for a sidebar tab. Its status says the context and, by saying it, that it
 /// answers `remote.compact`.
 #[test]
 fn a_remote_compact_types_compact_into_a_hidden_claude_only_at_rest() {
     let f = Fx::new();
-    let strip = f.tabs(&["C:\\work"]);
+    let sidebar = f.tabs(&["C:\\work"]);
     serving(&f);
     let id = hidden(&f, "C:\\there");
     let compact = |tab: &str| ask(&f, CtlOp::RemoteCompact { tab: tab.into() });
-    let e = compact(&strip[0]).expect_err("a strip tab");
+    let e = compact(&sidebar[0]).expect_err("a sidebar tab");
     assert_eq!(e.code, flare_ctl::code::NO_TAB);
     assert_eq!(compact(&id).expect("an answer")["result"], "not_claude");
     let v = ask(&f, CtlOp::RemoteStatus).expect("the status");
