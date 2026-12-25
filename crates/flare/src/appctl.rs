@@ -89,8 +89,9 @@ use crate::font_ctl::FontCtl;
 use crate::help_ctl::{HelpCtl, next_open_seq};
 use crate::mark_colours::{UiMarks, current_palette, indicator_of, picks_from, ui_marks};
 use crate::menus_ui::{
-    MenuKind, MenuRowData, OverflowRowData, TAB_NEW, TAB_SESSION, TAB_SHOW, TabOwn, TipHost,
-    glyph_path, overflow_rows, plus_menu_rows, tab_menu_rows, tab_own_rows, toggle_pin_in_menu,
+    MenuKind, MenuRowData, OverflowRowData, TAB_BRANCH, TAB_NEW, TAB_PR, TAB_SESSION, TAB_SHOW,
+    TabOwn, TipHost, glyph_path, overflow_rows, plus_menu_rows, tab_menu_rows, tab_own_rows,
+    toggle_pin_in_menu,
 };
 use crate::panel_ctl::{PanelCtl, PanelMsgBox};
 use crate::settings_ctl::{SettingsCtl, SettingsMsg};
@@ -3835,12 +3836,13 @@ impl AppCtl {
             } else {
                 String::new()
             },
+            pr: self.pr_link_of(id),
+            branch: self.git.copy_branch_of(id),
             session: self
                 .hub
                 .last_claude_session(id)
                 .filter(|s| flare_agent::signal::is_session_id(s))
                 .map(str::to_string),
-            ..TabOwn::default()
         };
         // A remote tab's Close ends its session (rule 1192); "Hide here only" is gone (Max 2026-11-19): it left a
         // hidden session nobody sees.
@@ -4012,6 +4014,16 @@ impl AppCtl {
             MenuKind::Tab { id, own } => match (path.as_str(), row.label.as_str()) {
                 (TAB_SHOW, _) => self.open_folder_of(own.cwd.clone()),
                 (TAB_NEW, _) => self.open_recent(&own.cwd),
+                (TAB_PR, _) => {
+                    if let Some(url) = own.pr.as_ref().and_then(|p| p.url()) {
+                        (self.deps.open_url)(&url);
+                    }
+                }
+                (TAB_BRANCH, _) => {
+                    if let Some(branch) = &own.branch {
+                        (self.deps.clipboard)(branch);
+                    }
+                }
                 (TAB_SESSION, _) => {
                     if let Some(session) = &own.session {
                         (self.deps.clipboard)(session);
@@ -7297,6 +7309,7 @@ mod tests {
     mod popup_keys_tests;
     mod quickview_tests;
     mod splitter_tests;
+    mod tab_git_tests;
     mod text_sel_tests;
     mod tip_tests;
     mod web_tests;

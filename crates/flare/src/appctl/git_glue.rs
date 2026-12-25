@@ -9,9 +9,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{AppCtl, UiMsg, link_folder};
-use crate::git_marks::{Ticks, marks_for, shown_branch};
+use crate::git_marks::{PrLink, Ticks, copy_branch, marks_for, shown_branch};
 use crate::git_watch::{
-    GitWatch, News, NoRunner, ProcRunner, Runner, Snapshot, Want, local_folder,
+    FolderGit, GitWatch, News, NoRunner, ProcRunner, Runner, Snapshot, Want, local_folder,
 };
 use crate::tabs_ui::RowData;
 use flare_settings::sidebar::GhTrouble;
@@ -33,8 +33,21 @@ pub struct GitMarks {
 impl GitMarks {
     /// The branch checked out in `tab`'s folder as it is drawn ([`shown_branch`]), while read; none for a detached HEAD.
     pub fn branch_of(&self, tab: &str) -> Option<String> {
-        let folder = self.snap.get(self.folders.get(tab)?)?;
-        shown_branch(folder.local.as_ref()?.branch.as_deref()?)
+        shown_branch(self.raw_branch_of(tab)?)
+    }
+
+    /// That branch's exact name, for the tab's menu to copy ([`copy_branch`]).
+    pub(super) fn copy_branch_of(&self, tab: &str) -> Option<String> {
+        copy_branch(self.raw_branch_of(tab)?)
+    }
+
+    fn raw_branch_of(&self, tab: &str) -> Option<&str> {
+        self.folder_of(tab)?.local.as_ref()?.branch.as_deref()
+    }
+
+    /// What was read of `tab`'s folder; nothing while no worker runs.
+    fn folder_of(&self, tab: &str) -> Option<&FolderGit> {
+        self.snap.get(self.folders.get(tab)?)
     }
 
     /// Settings came to the front: a `gh` that was missing or signed out is tried again, so the reason there is current.
@@ -146,12 +159,7 @@ impl AppCtl {
         }
 
         for r in rows.iter_mut().filter(|r| !r.settings) {
-            let Some(g) = self
-                .git
-                .folders
-                .get(&r.id)
-                .and_then(|f| self.git.snap.get(f))
-            else {
+            let Some(g) = self.git.folder_of(&r.id) else {
                 continue;
             };
             let worn = marks_for(g.local.as_ref(), g.pr.as_ref(), ticks);
@@ -216,6 +224,15 @@ impl AppCtl {
         }
     }
 
+    /// Where the pull request of `tab`'s branch is, for its menu. An answer kept from before Git info or the last pull
+    /// request tick went off does not count.
+    pub(super) fn pr_link_of(&self, tab: &str) -> Option<PrLink> {
+        if !flare_settings::sidebar::git_asks_github(&self.prefs) {
+            return None;
+        }
+        self.git.folder_of(tab)?.link.clone()
+    }
+
     /// Whether the worker was told to ask GitHub; `None` while there is no worker.
     #[cfg(test)]
     pub(super) fn git_asked(&self) -> Option<bool> {
@@ -255,7 +272,6 @@ impl AppCtl {
 mod tests {
     use super::*;
     use crate::git_marks::{LocalGit, PrInfo, PrState};
-    use crate::git_watch::FolderGit;
 
     #[test]
     fn the_ticks_follow_the_prefs() {
