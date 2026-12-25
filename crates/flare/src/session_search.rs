@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use flare_convo::search::{self, Event, Match, Part, Query, RESULTS_MAX, Store};
 use flare_shells::list::{ShellDef, shell_by_id};
-use flare_shells::resume::typed_start_line;
+use flare_shells::resume::with_fork;
 use flare_tabs::restore::{SessionLookup, is_unsafe_restore_folder};
 
 use crate::accounts::{OWN_SUFFIX, account_dir, is_link};
@@ -218,7 +218,9 @@ pub fn check_open(hit: &Hit, by: &Check) -> Result<(), Why> {
         return Err(Why::NotThere);
     }
     let shell = shell_by_id(by.shell, by.shells);
-    if shell.is_none_or(|s| typed_start_line(&s.id, Some(&hit.id)).is_none()) {
+    // A shell has a launch that forks a session exactly when it has one that resumes it; a plain resume launch comes
+    // without a word when the shell has none.
+    if shell.is_none_or(|s| with_fork(s, &hit.id, false).is_none()) {
         let name = shell.map_or("an unknown shell", |s| s.name.as_str());
         return Err(Why::Shell(name.to_string()));
     }
@@ -427,8 +429,9 @@ impl Sheet {
         if seq != self.seq {
             return None;
         }
-        // A session can be in two stores: the row that can be opened stays, else the newer one.
-        let rank = |h: &Hit| (h.why.is_none(), h.modified);
+        // A session can be in two stores: the row that can be opened stays, then the one of the store every account
+        // shares, then the newer one.
+        let rank = |h: &Hit| (h.why.is_none(), h.account.is_none(), h.modified);
         let removed = self.rows.iter().position(|r| r.id == hit.id);
         if removed.is_some_and(|i| rank(&self.rows[i]) >= rank(&hit)) {
             return None;
@@ -876,6 +879,10 @@ mod tests {
         assert_eq!(ids(&sheet), [id(2), id(1)]);
         assert!(sheet.add(seq, apart).is_none());
         assert_eq!(sheet.rows()[1].why, None);
+        // Both open: the one every account can resume stays.
+        let mut own = hit(1, 40);
+        own.account = Some(ACCOUNT.into());
+        assert!(sheet.add(seq, own).is_none());
     }
 
     /// The transcripts Claude can resume: all or none.
@@ -896,7 +903,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             exe: id.into(),
-            args: Vec::new(),
+            args: vec!["-Command".into(), "0".into()],
         }
     }
 
@@ -980,6 +987,11 @@ mod tests {
         let shells = [
             shell("pwsh", "PowerShell 7"),
             shell("wsl:Ubuntu", "Ubuntu (WSL)"),
+            // Its launch has no place for the resume line.
+            ShellDef {
+                args: Vec::new(),
+                ..shell("powershell", "Windows PowerShell")
+            },
         ];
         let ask = |shell: &str, shells: &[ShellDef]| {
             check_open(
@@ -999,6 +1011,7 @@ mod tests {
             ask("wsl:Ubuntu", &shells),
             Err("New tabs open in Ubuntu (WSL). Flare cannot resume Claude there.".into())
         );
+        assert!(ask("powershell", &shells).is_err());
         assert!(ask("pwsh", &[]).is_err());
     }
 
