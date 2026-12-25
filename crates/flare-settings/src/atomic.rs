@@ -222,16 +222,17 @@ pub enum Opened {
     Missing,
     Text(String),
     /// The file exists but could not be read (locked, denied, not UTF-8). `moved_aside` is true when it
-    /// was renamed to `<file>.bad`, so the next save cannot overwrite it; false when even that failed,
-    /// and the caller must keep its store read-only for the session (audit 2026-10-20, M3).
+    /// was renamed to `<file>.bad` (or the next free `.bad2`, `.bad3`), so the next save cannot overwrite
+    /// it; false when even that failed, and the caller must keep its store read-only for the session
+    /// (audit 2026-10-20, M3).
     Unreadable {
         moved_aside: bool,
     },
 }
 
 /// The startup read: only NotFound (or a blank file) reads as empty. A read error, or text that is not
-/// valid JSON, moves the file to `<file>.bad` (logged), or reports that it could not, and never reads
-/// as empty. A leading BOM is dropped.
+/// valid JSON, moves the file to `<file>.bad` or the next free `.bad2`, `.bad3` (logged), or reports that
+/// it could not, and never reads as empty. A leading BOM is dropped.
 pub fn open_text(file: &Path) -> Opened {
     match std::fs::read_to_string(file) {
         // sync-ok: the startup read of a store file
