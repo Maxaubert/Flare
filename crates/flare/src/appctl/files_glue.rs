@@ -12,6 +12,7 @@ use flare_surfaces::PanelKind;
 use flare_surfaces::files;
 use flare_term::path_open::{OpenMode, open_term_path};
 use flare_win::clipboard_port::COPY_MAX;
+use slint::ComponentHandle;
 
 use super::{AppCtl, TermMsgBox, UiMsg};
 use crate::AppWindow;

@@ -31,7 +31,7 @@ impl Runner for FakeGit {
         ));
         match self.out {
             Some(o) => RunOut::Ok(o.to_string()),
-            None => RunOut::Failed,
+            None => RunOut::Failed("no repository here".into()),
         }
     }
 }
