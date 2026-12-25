@@ -3,7 +3,7 @@
 //! the prompt keys' `prompt_key_label`, the terminal's copy, paste and new-line labels), per system, never typed here:
 //! a new chord needs a row here, and a test checks every chord of the table is on the sheet.
 
-use flare_term::keys::newline_label;
+use flare_term::keys::{history_labels, newline_label};
 use flare_term::prompt_keys::{MAC_DELETE_LINE_LABEL, PromptKey as P, prompt_key_label};
 
 use crate::keymap::{ChordId, KeyOs, chord, copy_labels, copy_paste_labels, key_label_on};
@@ -34,6 +34,8 @@ enum Src {
     Both(ChordId),
     /// Every key that copies the terminal's selection.
     Copy,
+    /// The two keys that scroll the terminal's history.
+    History,
     Paste,
     Newline,
     /// The Mac's Cmd+Backspace (no row on Windows).
@@ -102,6 +104,7 @@ const ROWS: &[(&str, &str, Src)] = &[
     (APP, "Zoom out", Src::Chord(ChordId::ZoomOut)),
     (APP, "Actual size", Src::Chord(ChordId::ZoomReset)),
     (APP, "Copy the selection", Src::Copy),
+    (APP, "Scroll the history", Src::History),
 ];
 
 /// A label split into its modifiers and an arrow: "Shift+Left" is ("Shift+", '←'), "⇧←" is ("⇧", '←').
@@ -147,6 +150,10 @@ fn labels(os: KeyOs, src: &Src) -> Vec<&'static str> {
             v
         }
         Src::Copy => copy_labels(os),
+        Src::History => {
+            let (up, down) = history_labels(os);
+            vec![up, down]
+        }
         Src::Paste => vec![copy_paste_labels(os).1],
         Src::Newline => vec![newline_label(os)],
         Src::MacDeleteLine => {
@@ -241,6 +248,8 @@ mod tests {
             for l in copy_labels(os) {
                 assert!(labels.contains(&l), "{os:?} {l}");
             }
+            let (up, down) = history_labels(os);
+            assert!(labels.contains(&up) && labels.contains(&down), "{os:?}");
             assert!(labels.contains(&newline_label(os)));
             assert_eq!(
                 labels.contains(&MAC_DELETE_LINE_LABEL),
@@ -288,6 +297,7 @@ mod tests {
                 "Ctrl+C, Ctrl+Shift+C, Ctrl+Insert",
                 APP,
             ),
+            ("Scroll the history", "Shift+PgUp, Shift+PgDn", APP),
         ];
         for (action, keys, group) in want {
             let r = find(action);
@@ -326,6 +336,7 @@ mod tests {
         assert_eq!(keys("Delete to the line's start"), "\u{2318}\u{232b}");
         assert_eq!(keys("Zoom in"), "\u{2318}+");
         assert_eq!(keys("Copy the selection"), "\u{2318}C");
+        assert_eq!(keys("Scroll the history"), "\u{21e7}PgUp, \u{21e7}PgDn");
     }
 
     #[test]
