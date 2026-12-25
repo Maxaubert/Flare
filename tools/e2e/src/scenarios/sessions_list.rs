@@ -49,6 +49,7 @@ impl Shell {
             .env_remove("FLARE_TAB_ID")
             .env_remove("FLARE_TAB_TOKEN")
             .env_remove("FLARE_CTL_PIPE")
+            .env_remove("FLARE_CTL_PID")
             .envs(tab.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -170,10 +171,12 @@ fn listed(
         .find(|t| t.1)
         .cloned()
         .ok_or("no tab is in front")?;
+    let pid = inf.pid.to_string();
     let inside = [
         ("FLARE_TAB_ID", id.as_str()),
         ("FLARE_TAB_TOKEN", secret.as_str()),
         ("FLARE_CTL_PIPE", inf.pipe.as_str()),
+        ("FLARE_CTL_PID", pid.as_str()),
     ];
     let (code, own, err) = shell.sessions(&["--json"], &inside)?;
     let list: Value = serde_json::from_str(&own).unwrap_or_default();
