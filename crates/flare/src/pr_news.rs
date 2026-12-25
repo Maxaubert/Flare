@@ -132,7 +132,6 @@ fn heard(v: &Value, time: &str) -> Option<Heard> {
 
 /// What is new on a pull request: at least one of the three is true.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // the automatic messages of the same branch read it
 pub struct News {
     pub number: NonZeroU32,
     pub checks: bool,
@@ -142,7 +141,6 @@ pub struct News {
 
 /// What was told of one pull request, each kind on its own.
 #[derive(Clone, Debug, Default)]
-#[cfg_attr(not(test), allow(dead_code))] // the automatic messages of the same branch keep it
 struct Told {
     /// The commit whose failed checks were told.
     checks: Option<String>,
@@ -157,7 +155,6 @@ struct Told {
 
 impl Told {
     /// Everything `pr` has now, as told.
-    #[cfg_attr(not(test), allow(dead_code))] // as `Told`
     fn baseline(pr: &PrFacts) -> Self {
         let at_head = |on: bool| on.then(|| pr.head.clone());
         Self {
@@ -170,13 +167,11 @@ impl Told {
 }
 
 /// The time of the newest review or comment; 0 with none.
-#[cfg_attr(not(test), allow(dead_code))] // as `Told`
 fn newest(pr: &PrFacts) -> i64 {
     pr.heard.iter().map(|h| h.at).max().unwrap_or(0)
 }
 
 #[derive(Clone, Debug, Default)]
-#[cfg_attr(not(test), allow(dead_code))] // as `Told`
 struct Branch {
     /// The highest number seen: only a higher one was opened later.
     top: u32,
@@ -187,12 +182,10 @@ struct Branch {
 /// starts from and tells nothing; "no pull request" is such an answer too, so one opened later is followed from its
 /// start. An answer that is not known is never handed in, so it changes nothing.
 #[derive(Debug, Default)]
-#[cfg_attr(not(test), allow(dead_code))] // the automatic messages of the same branch keep it
 pub struct Ledger {
     branches: HashMap<PrKey, Branch>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // the automatic messages of the same branch call it
 impl Ledger {
     /// Takes an answer of GitHub. Call it with each one, before [`Ledger::news`].
     pub fn see(&mut self, key: &PrKey, answer: &Answer) {

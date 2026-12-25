@@ -6,13 +6,22 @@
 //! a limit at 100% with a reset ahead, the reset has passed, and a reading made after the reset shows room again. One
 //! stop gets one line at most, and any use of the tab in between cancels it.
 //!
+//! [`PullNews`] is "Tell the agent about its pull request": which tab may hear what [`crate::pr_news::Ledger`] has not told
+//! yet. Only the one agent on a branch is told, only at rest, and the news is worked out again from GitHub's newest
+//! answer at every step, so what was solved meanwhile is never told.
+//!
 //! [`Tally`] is the cap that every automatic message shares: [`MAX_IN_A_ROW`] in a tab, then none until something other
 //! than Flare's own line is typed there.
 //!
 //! Pure: the window hands in the facts, the readings and the time (Unix seconds), and does the typing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::num::NonZeroU32;
 
+use flare_term::handle::FixedLine;
+
+use crate::git_marks::PrKey;
+use crate::pr_news::{Answer, Ledger, News, PrFacts};
 use crate::usage_feed::{Limit, Report};
 
 /// The most automatic messages in a tab with nothing else typed there in between.
@@ -27,6 +36,9 @@ pub const SEND_WINDOW_S: i64 = 60 * 60;
 pub const OVERDUE_S: i64 = 24 * 60 * 60;
 /// A line that was not typed is tried again after this long.
 pub const RETRY_S: i64 = 60;
+/// News of a pull request waits until the agent has rested this long: a commit or a push made at the very end of its turn
+/// is read by then, and drops the news of the commit before it.
+pub const REST_S: i64 = 15;
 /// How soon the window looks again at a tab that could have the line but is not safe to type in yet.
 const LOOK_AGAIN_S: i64 = 10;
 
@@ -379,6 +391,221 @@ impl LimitWaits {
     }
 }
 
+/// A tab on this machine as the messages about pull requests see it. The sessions other machines opened here are among
+/// them: they are never told, but their agents count.
+#[derive(Clone, Copy, Debug)]
+pub struct PullTab<'a> {
+    pub tab: &'a str,
+    /// What GitHub last said of the branch in its folder. None: not known.
+    pub answer: Option<&'a (PrKey, Answer)>,
+    /// An agent of any kind is there.
+    pub agent: bool,
+    /// It can be told: a local Claude of this window in a known session, not stopped on a failure, with messages left in
+    /// its [`Tally`].
+    pub ok: bool,
+    pub working: bool,
+    /// How many prompts its hooks reported: a turn can start and end between two looks.
+    pub prompt_hooks: u64,
+}
+
+/// When a tab's agent last worked.
+#[derive(Clone, Copy, Debug)]
+struct Rest {
+    /// The last time it was seen working (Unix seconds), or the first time the tab was seen.
+    at: i64,
+    working: bool,
+    prompt_hooks: u64,
+}
+
+/// What a tab would be told now.
+#[derive(Clone, Debug)]
+struct Pull {
+    key: PrKey,
+    facts: PrFacts,
+    news: News,
+}
+
+/// The news of pull requests on its way to the tabs.
+#[derive(Debug, Default)]
+pub struct PullNews {
+    on: bool,
+    ledger: Ledger,
+    /// Every branch each tab was on, so a branch left for a moment keeps what was told of it.
+    keys: HashMap<String, HashSet<PrKey>>,
+    rests: HashMap<String, Rest>,
+    /// The tabs whose tick the person took away. Kept until Flare closes.
+    muted: HashSet<String>,
+    /// Not tried again in a tab before this time.
+    again: HashMap<String, i64>,
+    ready: BTreeMap<String, Pull>,
+    /// The runner has the line: what it tells.
+    sending: HashMap<String, Pull>,
+}
+
+fn pull_line(n: News) -> FixedLine {
+    FixedLine::PullRequest {
+        number: n.number,
+        checks: n.checks,
+        conflict: n.conflict,
+        review: n.review,
+    }
+}
+
+impl PullNews {
+    /// The switch, as the last step had it.
+    pub fn on(&self) -> bool {
+        self.on
+    }
+
+    /// Takes the tabs as they are now, and with them GitHub's newest answers. The answer: the tabs that may be told now,
+    /// and the line for each. Off, everything but the ticks is forgotten: on again starts from the next answer.
+    pub fn step(&mut self, on: bool, tabs: &[PullTab], now: i64) -> Vec<(String, FixedLine)> {
+        if !on {
+            *self = PullNews {
+                muted: std::mem::take(&mut self.muted),
+                ..PullNews::default()
+            };
+            return Vec::new();
+        }
+        self.on = true;
+        let mut agents: HashMap<&PrKey, usize> = HashMap::new();
+        for t in tabs {
+            let r = self.rests.entry(t.tab.to_string()).or_insert(Rest {
+                at: now,
+                working: t.working,
+                prompt_hooks: t.prompt_hooks,
+            });
+            if t.working || r.working || r.prompt_hooks != t.prompt_hooks {
+                r.at = now;
+            }
+            // The clock can step back: a time ahead of it counts as now.
+            r.at = r.at.min(now);
+            r.working = t.working;
+            r.prompt_hooks = t.prompt_hooks;
+            if let Some((key, answer)) = t.answer {
+                self.ledger.see(key, answer);
+                let known = self.keys.entry(t.tab.to_string()).or_default();
+                if !known.contains(key) {
+                    known.insert(key.clone());
+                }
+                if t.agent {
+                    *agents.entry(key).or_default() += 1;
+                }
+            }
+        }
+        for at in self.again.values_mut() {
+            *at = (*at).min(now + RETRY_S);
+        }
+        self.ready.clear();
+        for t in tabs.iter().filter(|t| t.ok && !self.muted.contains(t.tab)) {
+            // Two agents on one branch: which of them it is for cannot be known.
+            if let Some((key, Answer { pr: Some(pr) })) = t.answer
+                && agents.get(key) == Some(&1)
+                && let Some(rest) = self.rests.get(t.tab)
+                && let Some(news) = self.ledger.news(key, pr, rest.at)
+            {
+                self.ready.insert(
+                    t.tab.to_string(),
+                    Pull {
+                        key: key.clone(),
+                        facts: pr.clone(),
+                        news,
+                    },
+                );
+            }
+        }
+        self.ready
+            .iter()
+            .filter(|(tab, _)| !self.sending.contains_key(*tab) && self.due_at(tab, now) <= now)
+            .map(|(tab, p)| (tab.clone(), pull_line(p.news)))
+            .collect()
+    }
+
+    /// The first moment this tab could be told.
+    fn due_at(&self, tab: &str, now: i64) -> i64 {
+        let rest = match self.rests.get(tab) {
+            // Looked at again meanwhile: the end of the turn sets the real time.
+            Some(r) if r.working => now + RETRY_S,
+            Some(r) => r.at + REST_S,
+            None => now,
+        };
+        rest.max(self.again.get(tab).copied().unwrap_or(rest))
+    }
+
+    /// When the window looks again by itself; None when no tab has news.
+    pub fn next_at(&self, now: i64) -> Option<i64> {
+        self.ready
+            .keys()
+            .filter(|tab| !self.sending.contains_key(*tab))
+            .map(|tab| {
+                let at = self.due_at(tab, now);
+                if at > now { at } else { now + RETRY_S }
+            })
+            .min()
+    }
+
+    /// The runner was asked to tell `tab`. `started`: it took the line; else the tab is not safe to type in yet.
+    pub fn asked(&mut self, tab: &str, started: bool, now: i64) {
+        if !started {
+            self.again.insert(tab.to_string(), now + RETRY_S);
+        } else if let Some(p) = self.ready.get(tab) {
+            self.sending.insert(tab.to_string(), p.clone());
+        }
+    }
+
+    /// The line under way in `tab` still says what is new there.
+    pub fn still(&self, tab: &str, line: FixedLine) -> bool {
+        self.sending.contains_key(tab)
+            && self
+                .ready
+                .get(tab)
+                .is_some_and(|p| pull_line(p.news) == line)
+    }
+
+    /// The runner let the line of `tab` go. `again`: nothing was typed, so it is tried again in a while. Otherwise it is
+    /// told, also when the words stay in the box without their Enter.
+    pub fn line_done(&mut self, tab: &str, again: bool, now: i64) {
+        let Some(p) = self.sending.remove(tab) else {
+            return;
+        };
+        if again {
+            self.again.insert(tab.to_string(), now + RETRY_S);
+        } else {
+            self.ledger.told(&p.key, &p.facts);
+            self.ready.remove(tab);
+        }
+    }
+
+    pub fn muted(&self, tab: &str) -> bool {
+        self.muted.contains(tab)
+    }
+
+    /// The person ticked or unticked the messages of `tab`.
+    pub fn flip_mute(&mut self, tab: &str) {
+        if !self.muted.remove(tab) {
+            self.muted.insert(tab.to_string());
+        }
+    }
+
+    /// The pull request `tab` is to be told of.
+    pub fn view(&self, tab: &str) -> Option<NonZeroU32> {
+        self.ready.get(tab).map(|p| p.news.number)
+    }
+
+    /// The tab closed.
+    pub fn forget(&mut self, tab: &str) {
+        self.rests.remove(tab);
+        self.muted.remove(tab);
+        self.again.remove(tab);
+        self.ready.remove(tab);
+        self.sending.remove(tab);
+        if self.keys.remove(tab).is_some() {
+            let keys = &self.keys;
+            self.ledger.keep(|k| keys.values().any(|s| s.contains(k)));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -723,5 +950,80 @@ mod tests {
         step(&mut w, &s, RESET - 5_000);
         step(&mut w, &s, RESET - 5_000 + SEND_WINDOW_S);
         assert!(!w.active());
+    }
+
+    fn branch(name: &str) -> PrKey {
+        PrKey {
+            owner: "owner".into(),
+            repo: "repo".into(),
+            branch: name.into(),
+        }
+    }
+
+    fn checks(branch_name: &str, failed: bool) -> (PrKey, Answer) {
+        let pr = PrFacts {
+            number: NonZeroU32::new(12).unwrap(),
+            head: "0123456789abcdef0123456789abcdef01234567".into(),
+            draft: false,
+            checks_failed: failed,
+            conflict: Some(false),
+            heard: Vec::new(),
+        };
+        (branch(branch_name), Answer { pr: Some(pr) })
+    }
+
+    fn on<'a>(tab: &'a str, answer: &'a (PrKey, Answer)) -> PullTab<'a> {
+        PullTab {
+            tab,
+            answer: Some(answer),
+            agent: true,
+            ok: true,
+            working: false,
+            prompt_hooks: 1,
+        }
+    }
+
+    #[test]
+    fn a_branch_left_for_a_moment_keeps_what_was_told_until_the_tab_closes() {
+        let (good, bad, main) = (
+            checks("feat/x", false),
+            checks("feat/x", true),
+            checks("main", false),
+        );
+        let mut p = PullNews::default();
+        assert!(p.step(true, &[on("a", &good)], T0).is_empty());
+        assert!(p.step(true, &[on("a", &main)], T0 + 20).is_empty());
+        assert_eq!(p.step(true, &[on("a", &bad)], T0 + 40).len(), 1);
+        // The tab closed: another one there starts from its first answer.
+        p.forget("a");
+        assert!(p.step(true, &[on("b", &bad)], T0 + 60).is_empty());
+        assert!(p.step(true, &[on("b", &bad)], T0 + 90).is_empty());
+    }
+
+    #[test]
+    fn news_waits_until_the_agent_has_rested() {
+        let (good, bad) = (checks("feat/x", false), checks("feat/x", true));
+        let mut p = PullNews::default();
+        p.step(true, &[on("a", &good)], T0);
+        let busy = PullTab {
+            working: true,
+            ..on("a", &bad)
+        };
+        assert!(p.step(true, &[busy], T0 + 100).is_empty());
+        assert_eq!(p.view("a"), NonZeroU32::new(12));
+        assert_eq!(p.next_at(T0 + 100), Some(T0 + 100 + RETRY_S));
+        assert!(p.step(true, &[on("a", &bad)], T0 + 110).is_empty());
+        assert_eq!(p.next_at(T0 + 110), Some(T0 + 110 + REST_S));
+        assert!(p.step(true, &[on("a", &bad)], T0 + 109 + REST_S).is_empty());
+        // A whole turn between two looks starts the rest anew.
+        let turned = PullTab {
+            prompt_hooks: 2,
+            ..on("a", &bad)
+        };
+        assert!(p.step(true, &[turned], T0 + 110 + REST_S).is_empty());
+        assert_eq!(p.step(true, &[turned], T0 + 110 + 2 * REST_S).len(), 1);
+        // A clock that steps back holds it for no longer than a rest.
+        assert!(p.step(true, &[turned], T0).is_empty());
+        assert_eq!(p.step(true, &[turned], T0 + REST_S).len(), 1);
     }
 }
