@@ -4,7 +4,13 @@
 //! one changed, when asked (an agent's turn ended) or when a folder is new. Repos are read once however many sessions
 //! sit in them. With a pull request tick on, one `gh api graphql` call every [`GH_POLL`] asks GitHub about every branch
 //! of a github.com remote at once, and once more soon after a push is seen. Flare never holds the token: `gh` does.
-//! Every program runs with no window, below normal priority, with no input, and is killed when it hangs.
+//! Every program runs with no window, below normal priority, with no input, and is killed when it hangs, with
+//! everything it started (rules 1911 and 1912). On macOS `git` and `gh` are looked for in the login shell's PATH and
+//! Homebrew, Apple's git shim is never run without the Command Line Tools, and network volumes are skipped
+//! (`macos`, rules 1913 to 1915).
+
+#[cfg(target_os = "macos")]
+mod macos;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -56,6 +62,28 @@ pub struct ProcRunner;
 
 impl Runner for ProcRunner {
     fn run(&self, prog: &str, args: &[String], cwd: Option<&Path>, timeout: Duration) -> RunOut {
+        // macOS: found in the login shell's PATH or Homebrew, never Apple's git shim without the tools (rules 1913,
+        // 1914), and run with that PATH.
+        #[cfg(target_os = "macos")]
+        let (prog, path) = match macos::program(prog) {
+            Some(found) => (found, std::env::join_paths(macos::path()).ok()),
+            None => return RunOut::Missing,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (prog, path) = (PathBuf::from(prog), None);
+        Self::run_at(&prog, args, cwd, timeout, path)
+    }
+}
+
+impl ProcRunner {
+    /// Runs `prog` as it is named, with `path` as its PATH when given.
+    fn run_at(
+        prog: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+        timeout: Duration,
+        path: Option<std::ffi::OsString>,
+    ) -> RunOut {
         use std::io::Read;
         use std::process::{Command, Stdio};
         let mut cmd = Command::new(prog); // sync-ok: the git marks worker, never the UI thread
@@ -70,6 +98,11 @@ impl Runner for ProcRunner {
         if let Some(d) = cwd {
             cmd.current_dir(d);
         }
+        if let Some(p) = path {
+            cmd.env("PATH", p);
+        }
+        #[cfg(target_os = "macos")]
+        flare_proc::own_group(&mut cmd, true);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -118,6 +151,8 @@ impl Runner for ProcRunner {
                     // reads below would wait for it and the worker would hang for good.
                     #[cfg(windows)]
                     drop(tree.take());
+                    #[cfg(target_os = "macos")]
+                    flare_proc::signal_group(child.id(), flare_proc::Signal::Kill);
                     let _ = child.kill();
                     let _ = child.wait(); // sync-ok: the git marks worker, after a kill
                     break None;
@@ -188,7 +223,8 @@ pub fn find_repo(folder: &Path) -> Option<RepoDirs> {
     None
 }
 
-/// A folder the marks may be read for: not a network share (UNC) or a `\\?\` path, and not empty.
+/// A folder the marks may be read for: not a network share (UNC) or a `\\?\` path, and not empty. A macOS network
+/// volume is a plain path: the worker skips it (rule 1915), since asking may block.
 pub fn local_folder(f: &str) -> bool {
     !f.is_empty() && !f.starts_with("\\\\") && !f.starts_with("//")
 }
@@ -303,7 +339,15 @@ struct Worker {
     backoff: Backoff,
     sent: Option<Snapshot>,
     dirty: bool,
+    /// BLOCKING: whether a folder is on a local volume (macOS `statfs`; always yes elsewhere, where UNC paths are
+    /// turned away by [`local_folder`]).
+    on_local_volume: fn(&Path) -> bool,
 }
+
+#[cfg(target_os = "macos")]
+const ON_LOCAL_VOLUME: fn(&Path) -> bool = macos::on_local_volume;
+#[cfg(not(target_os = "macos"))]
+const ON_LOCAL_VOLUME: fn(&Path) -> bool = |_| true;
 
 impl Worker {
     fn new(runner: Arc<dyn Runner>, post: Arc<dyn Fn(Snapshot) + Send + Sync>) -> Self {
@@ -318,6 +362,7 @@ impl Worker {
             backoff: Backoff::default(),
             sent: None,
             dirty: false,
+            on_local_volume: ON_LOCAL_VOLUME,
         }
     }
 
@@ -364,7 +409,10 @@ impl Worker {
         // Each new folder finds its repo once.
         for f in &self.want.folders {
             if !self.folder_repo.contains_key(f) {
-                let dirs = find_repo(Path::new(f));
+                // A network volume is never read (rule 1915): git and the stats would cross the network.
+                let dirs = Some(Path::new(f))
+                    .filter(|p| (self.on_local_volume)(p))
+                    .and_then(find_repo);
                 let top = dirs.as_ref().map(|d| d.top.clone());
                 if let Some(d) = dirs {
                     self.repos.entry(d.top.clone()).or_insert(RepoState {
@@ -684,6 +732,59 @@ mod tests {
         w.dirty = true;
         w.pass(Instant::now());
         assert_eq!(fake.calls.lock().unwrap().len(), 2);
+    }
+
+    /// Rule 1915: a folder on a network volume is never read, and a turn's end does not change that.
+    #[test]
+    fn a_folder_on_a_network_volume_runs_no_git() {
+        let t = tempfile::tempdir().unwrap();
+        let main = repo(t.path(), false);
+        let fake = Arc::new(Fake::default());
+        *fake.git.lock().unwrap() = STATUS.to_string();
+        let (mut w, got) = worker(&fake);
+        w.on_local_volume = |_| false;
+        let a = main.display().to_string();
+        w.set_want(Want {
+            folders: [a.clone()].into(),
+            github: true,
+        });
+        w.pass(Instant::now());
+        w.dirty = true;
+        w.pass(Instant::now());
+        assert!(fake.calls.lock().unwrap().is_empty());
+        assert!(got.lock().unwrap().iter().all(|s| !s.contains_key(&a)));
+    }
+
+    /// Rules 1911 and 1912 on macOS: a hung program is killed with what it started (the reads would otherwise wait for
+    /// the leftover holding the pipes), and every run is niced.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_run_is_niced_and_a_timeout_ends_its_group() {
+        let t = tempfile::tempdir().unwrap();
+        let pid_file = t.path().join("pid");
+        let script = format!("/bin/sleep 30 & echo $! > '{}'; wait", pid_file.display());
+        let args = ["-c".to_string(), script];
+        // run_at, not run: the program lookup would read this Mac's login shell inside the timed window.
+        let sh = Path::new("/bin/sh");
+        let start = Instant::now();
+        assert_eq!(
+            ProcRunner::run_at(sh, &args, None, Duration::from_millis(500), None),
+            RunOut::TimedOut
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(flare_proc::wait_for_exit(pid, Duration::from_secs(5)));
+        let nice = ["-c".to_string(), "/bin/ps -o nice= -p $$".to_string()];
+        let got = ProcRunner::run_at(sh, &nice, None, Duration::from_secs(10), None);
+        assert_eq!(got, RunOut::Ok("10\n".into()), "{got:?}");
     }
 
     #[test]
