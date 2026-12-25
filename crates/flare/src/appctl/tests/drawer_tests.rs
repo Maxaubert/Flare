@@ -915,6 +915,26 @@ fn a_dropped_file_goes_to_the_terminal_under_the_pointer_and_gives_it_the_keys()
     until_written(&w.main, |b| String::from_utf8_lossy(b).contains("one.txt"));
     assert!(!w.view.keys.get());
     assert_eq!(sent(&shell), second);
+
+    // The plugin's bar under the drawer is no part of it.
+    {
+        let mut c = w.f.ctl.borrow_mut();
+        assert!(matches!(c.bars.show(&w.id, "demo", 48), Ok(true)));
+        c.refresh();
+    }
+    w.f.h.advance(0);
+    assert!(c.get_bar_shown() && c.get_drawer_shown());
+    w.f.ctl.borrow_mut().drawer_set_keys(true);
+    let bar = c.get_drawer_edge_y() + c.get_drawer_visible_h();
+    drop_at(
+        "C:\\My Dir\\three.txt",
+        (c.get_drawer_left() + 60.0, bar + 10.0),
+    );
+    until_written(&w.main, |b| {
+        String::from_utf8_lossy(b).contains("three.txt")
+    });
+    assert!(!w.view.keys.get());
+    assert_eq!(sent(&shell), second);
 }
 
 #[test]

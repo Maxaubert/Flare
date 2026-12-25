@@ -373,10 +373,12 @@ impl AppCtl {
         self.wake_term();
     }
 
-    /// Whether `y` (css px in the window) is at or under the drawer's top edge.
+    /// Whether `y` (css px in the window) is over the drawer: the plugin's bar lies under it.
     pub(super) fn drawer_is_at(&self, y: f32) -> bool {
-        self.app()
-            .is_some_and(|a| a.get_drawer_shown() && y >= a.get_drawer_edge_y())
+        self.app().is_some_and(|a| {
+            let top = a.get_drawer_edge_y();
+            a.get_drawer_shown() && y >= top && y < top + a.get_drawer_visible_h()
+        })
     }
 
     /// A worker's answer for the second shell: it lands there also when the keyboard has moved since. A link it
