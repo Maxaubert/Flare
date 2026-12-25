@@ -31,6 +31,7 @@ use flare_settings::layout::{
     layout_results, place_menu_at, rail_layout, rail_width, scroll_target,
 };
 use flare_settings::look::LookStore;
+use flare_settings::page::appearance::say_gh_trouble;
 use flare_settings::page::dictation::{GpuRow, ModelRow, ModelState, Vendor};
 use flare_settings::page::{
     BlockModel, Control, DiagInfo, DictationPage, PageEnv, PageModel, RowModel, SectionModel,
@@ -39,6 +40,7 @@ use flare_settings::page::{
 use flare_settings::pages::{DEFAULT_PAGE, PAGES};
 use flare_settings::picker::{CodeField, Rect};
 use flare_settings::rows::all_rows;
+use flare_settings::sidebar::GhTrouble;
 use flare_settings::verb::{DiagControlApi, ExplorerVerb, VerbState};
 use flare_settings::window_colours::EDGES_KEY;
 use flare_tabs::keymap::KeyOs;
@@ -222,6 +224,8 @@ pub struct SettingsCtl {
     accounts: Option<crate::accounts_page::Hub>,
     /// The App icon row's shell restart (rule 1263): one runs on a worker now (the button is off).
     restarting: bool,
+    /// Why pull request marks are missing (rule 1532), as the git marks worker last said.
+    gh_trouble: Option<GhTrouble>,
     /// The settings notice's one plain line while it is open (rule 1263: a failed shell restart). A row's subtext
     /// never changes to report state, so a failure is told here.
     notice: Option<String>,
@@ -1003,6 +1007,7 @@ impl SettingsCtl {
             temp: None,
             accounts: None,
             restarting: false,
+            gh_trouble: None,
             notice: None,
             deps,
         };
@@ -1430,6 +1435,17 @@ impl SettingsCtl {
                     }
                 }
             }
+        }
+    }
+
+    /// Why pull request marks are missing, or that nothing is wrong: the Sidebar card says it.
+    pub fn set_gh_trouble(&mut self, why: Option<GhTrouble>) {
+        if self.gh_trouble == why {
+            return;
+        }
+        self.gh_trouble = why;
+        if self.page == "appearance" {
+            self.refresh_if_visible();
         }
     }
 
@@ -1900,6 +1916,7 @@ impl SettingsCtl {
         };
         let mut model = build_page(self.page, &env, &*self.deps.dictation);
         self.mark_restart(&mut model);
+        say_gh_trouble(&mut model, &self.deps.prefs, self.gh_trouble);
         model
     }
 
@@ -3627,6 +3644,34 @@ mod tests {
         assert!(!tick.on);
         assert_eq!(tick.block, crate::BlockKind::Tick);
         assert!(f.row("git-push").unwrap().on);
+    }
+
+    /// Rule 1532: why pull request marks are missing is a note of its own, only while a pull request tick needs GitHub,
+    /// and the Git info row's words stay (rule 1263).
+    #[test]
+    fn the_sidebar_card_says_why_marks_are_missing_and_the_git_info_words_stay() {
+        let f = fx();
+        f.page("appearance");
+        let note = || {
+            let s = f.sections().into_iter().find(|s| s.id == "sidebar")?;
+            let last = s.rows.iter().last()?;
+            (last.block == SlintBlock::Note).then(|| last.note.to_string())
+        };
+        let words = f.row("git-info").unwrap().sub;
+        let set = |why| f.ctl.borrow_mut().set_gh_trouble(why);
+        set(Some(GhTrouble::NotFound));
+        assert_eq!(note(), None, "Git info is off");
+        f.b().invoke_row_switch("git-info".into(), true);
+        f.pump();
+        assert_eq!(note().as_deref(), Some(GhTrouble::NotFound.line()));
+        set(Some(GhTrouble::SignedOut));
+        assert_eq!(note().as_deref(), Some(GhTrouble::SignedOut.line()));
+        assert_eq!(f.row("git-info").unwrap().sub, words);
+        let n = f.ctl.borrow().rebuilds;
+        set(Some(GhTrouble::SignedOut));
+        assert_eq!(f.ctl.borrow().rebuilds, n, "the same reason draws nothing");
+        set(None);
+        assert_eq!(note(), None);
     }
 
     #[test]

@@ -286,9 +286,6 @@ mod tests {
         assert_eq!(
             n,
             74 + usize::from(crate::page::agents::device_section_drawn())
-        assert_eq!(
-            n,
-            74 + usize::from(crate::page::agents::device_section_drawn())
                 + usize::from(cfg!(windows))
         );
         assert!(

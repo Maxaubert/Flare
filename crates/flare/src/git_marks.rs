@@ -6,10 +6,30 @@
 
 use std::time::Duration;
 
+use flare_ctl::text::clean_text;
+
+/// A pull request's title is cut after this many characters.
+pub const PR_TITLE_MAX: usize = 80;
+/// A branch name is cut after this many characters.
+pub const BRANCH_MAX: usize = 250;
+
+/// A branch name as it is drawn: one line with no hidden characters, cut after [`BRANCH_MAX`]. `None` when nothing is
+/// left of it.
+pub fn shown_branch(raw: &str) -> Option<String> {
+    Some(clean_text(raw, BRANCH_MAX)).filter(|b| !b.is_empty())
+}
+
+/// A branch name to copy: the exact name, and only when it is drawn as it is, so what is copied is what was shown.
+/// A name git gave in bytes that are not UTF-8 (read as U+FFFD) is not the exact name, so it is not offered.
+pub fn copy_branch(raw: &str) -> Option<String> {
+    shown_branch(raw).filter(|b| b == raw && !b.contains('\u{FFFD}'))
+}
+
 /// What `git status --porcelain=v2 --branch` says about the branch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalGit {
-    /// The branch checked out; `None` when HEAD is detached.
+    /// The branch checked out, as git names it (GitHub is asked with it; [`shown_branch`] is for drawing); `None` when
+    /// HEAD is detached.
     pub branch: Option<String>,
     /// The upstream, as `origin/feat/x`; `None` when the branch has none.
     pub upstream: Option<String>,
@@ -58,13 +78,36 @@ pub enum PrState {
     Closed,
 }
 
-/// The pull request of a branch: its number, state, whether it is a draft, and whether its checks failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The pull request of a branch: its number, title, state, whether it is a draft, and whether its checks failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrInfo {
     pub number: u32,
+    /// Cleaned and cut after [`PR_TITLE_MAX`] ([`parse_graphql`]), so it is safe to draw; "" for none.
+    pub title: String,
     pub state: PrState,
     pub draft: bool,
     pub ci_failed: bool,
+}
+
+/// Where a pull request is on GitHub. The link is built from these parts alone, never from a link GitHub sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrLink {
+    pub owner: String,
+    pub repo: String,
+    pub number: u32,
+}
+
+impl PrLink {
+    /// The page to open; `None` when a part is not one GitHub could have.
+    pub fn url(&self) -> Option<String> {
+        let ok = |s: &str| repo_part(s) && s != "." && s != "..";
+        (ok(&self.owner) && ok(&self.repo) && self.number > 0).then(|| {
+            format!(
+                "https://github.com/{}/{}/pull/{}",
+                self.owner, self.repo, self.number
+            )
+        })
+    }
 }
 
 /// What the tick list in Settings lets show. All on by default.
@@ -122,7 +165,7 @@ pub struct RowMarks {
     pub pr_tone: i32,
     /// `RANK_*` of the pull request mark (0 while there is none).
     pub pr_rank: i32,
-    /// The tooltip line ("feat/x: 2 to push, PR #386"), "" for none.
+    /// The tooltip line ("feat/x: 2 to push, PR #386 draft: Fix the sidebar"), "" for none.
     pub tip: String,
 }
 
@@ -168,18 +211,33 @@ pub fn marks_for(local: Option<&LocalGit>, pr: Option<&PrInfo>, t: Ticks) -> Row
             PrState::Open if p.ci_failed && !p.draft && t.fail => {
                 Some((Tone::Failed, RANK_FAILED, " checks failed"))
             }
-            PrState::Open | PrState::Closed if t.pr => Some((Tone::Neutral, RANK_PR, "")),
+            PrState::Open | PrState::Closed if t.pr => {
+                // The mark is the same plain number for these; the tooltip tells them apart.
+                let what = match p.state {
+                    PrState::Closed => " closed",
+                    _ if p.draft => " draft",
+                    _ => "",
+                };
+                Some((Tone::Neutral, RANK_PR, what))
+            }
             _ => None,
         };
         if let Some((tone, rank, what)) = pick {
             m.pr = format!("#{}", p.number);
             m.pr_tone = tone as i32;
             m.pr_rank = rank;
-            words.push(format!("PR #{}{what}", p.number));
+            let mut said = format!("PR #{}{what}", p.number);
+            if !p.title.is_empty() {
+                said.push_str(": ");
+                said.push_str(&p.title);
+            }
+            words.push(said);
         }
     }
     if !words.is_empty() {
-        let head = local.and_then(|g| g.branch.as_deref()).unwrap_or("HEAD");
+        let head = local
+            .and_then(|g| shown_branch(g.branch.as_deref()?))
+            .unwrap_or_else(|| "HEAD".to_string());
         m.tip = format!("{head}: {}", words.join(", "));
     }
     m
@@ -202,6 +260,13 @@ pub fn fit(marks: &[(f32, i32)], room: f32, gap: f32) -> Vec<bool> {
             need <= room
         })
         .collect()
+}
+
+/// An owner's or a repo's name has only the characters GitHub allows.
+fn repo_part(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// `owner/repo` of a GitHub remote url (https, `git@github.com:o/r.git`, `ssh://git@github.com/o/r`); `None` for any
@@ -237,12 +302,7 @@ pub fn github_repo(url: &str) -> Option<(String, String)> {
     if parts.next().is_some() {
         return None;
     }
-    let ok = |s: &str| {
-        !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    };
-    (ok(owner) && ok(repo)).then(|| (owner.to_string(), repo.to_string()))
+    (repo_part(owner) && repo_part(repo)).then(|| (owner.to_string(), repo.to_string()))
 }
 
 /// The `url` of `[remote "<name>"]` in a git config file's text.
@@ -283,7 +343,7 @@ pub fn graphql_query(keys: &[PrKey]) -> (String, Vec<(String, String)>) {
         decl.push(format!("$o{i}:String!,$r{i}:String!,$b{i}:String!"));
         body.push_str(&format!(
             "p{i}:repository(owner:$o{i},name:$r{i}){{pullRequests(headRefName:$b{i},first:10,\
-             orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{number state isDraft isCrossRepository \
+             orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{number title state isDraft isCrossRepository \
              commits(last:1){{nodes{{commit{{statusCheckRollup{{state}}}}}}}}}}}}}}"
         ));
         vars.push((format!("o{i}"), k.owner.clone()));
@@ -300,6 +360,8 @@ pub enum GhError {
     Bad,
     /// GitHub said to slow down.
     RateLimited,
+    /// GitHub refused the login `gh` holds (it expired or was taken back).
+    SignedOut,
 }
 
 /// The answer to [`graphql_query`]: the pull request of each key, in order (`None`: no pull request, or the repo was not
@@ -314,10 +376,13 @@ pub fn parse_graphql(json: &str, n: usize) -> Result<Vec<Option<PrInfo>>, GhErro
     if limited {
         return Err(GhError::RateLimited);
     }
-    let data = v
-        .get("data")
-        .filter(|d| d.is_object())
-        .ok_or(GhError::Bad)?;
+    let Some(data) = v.get("data").filter(|d| d.is_object()) else {
+        return Err(if v["message"].as_str() == Some("Bad credentials") {
+            GhError::SignedOut
+        } else {
+            GhError::Bad
+        });
+    };
     Ok((0..n)
         .map(|i| {
             let nodes = data[format!("p{i}")]["pullRequests"]["nodes"].as_array()?;
@@ -337,6 +402,7 @@ pub fn parse_graphql(json: &str, n: usize) -> Result<Vec<Option<PrInfo>>, GhErro
                         .unwrap_or("");
                     Some(PrInfo {
                         number,
+                        title: clean_text(p["title"].as_str().unwrap_or(""), PR_TITLE_MAX),
                         state,
                         draft: p["isDraft"].as_bool().unwrap_or(false),
                         ci_failed: matches!(rollup, "FAILURE" | "ERROR"),
@@ -345,7 +411,7 @@ pub fn parse_graphql(json: &str, n: usize) -> Result<Vec<Option<PrInfo>>, GhErro
                 .collect();
             [PrState::Open, PrState::Merged, PrState::Closed]
                 .into_iter()
-                .find_map(|s| prs.iter().find(|p| p.state == s).copied())
+                .find_map(|s| prs.iter().find(|p| p.state == s).cloned())
         })
         .collect())
 }
@@ -373,6 +439,11 @@ impl Backoff {
     /// `gh` is not there or not logged in: no point asking soon.
     pub fn unavailable(&mut self) {
         self.fails = u32::MAX;
+    }
+
+    /// The last call worked, or there was none yet.
+    pub fn is_clear(&self) -> bool {
+        self.fails == 0
     }
 
     pub fn delay(&self) -> Duration {
@@ -454,6 +525,7 @@ mod tests {
     fn pr(state: PrState, draft: bool, ci_failed: bool) -> PrInfo {
         PrInfo {
             number: 386,
+            title: String::new(),
             state,
             draft,
             ci_failed,
@@ -501,6 +573,142 @@ mod tests {
             let m = marks_for(None, Some(&p), Ticks::ALL);
             assert_eq!((m.pr.as_str(), m.pr_tone), ("#386", 0), "{p:?}");
         }
+    }
+
+    /// Rule 1532: the marks look alike for a draft, a closed and an open pull request; the tooltip names the state, then
+    /// the title.
+    #[test]
+    fn the_tooltip_says_the_pull_requests_state_and_title() {
+        let tip = |state, draft, ci_failed, t| {
+            let p = PrInfo {
+                title: "Fix the sidebar".into(),
+                ..pr(state, draft, ci_failed)
+            };
+            marks_for(Some(&local(2, 0)), Some(&p), t).tip
+        };
+        for (state, draft, ci_failed, word) in [
+            (PrState::Open, false, false, ""),
+            (PrState::Open, true, false, " draft"),
+            (PrState::Open, true, true, " draft"),
+            (PrState::Open, false, true, " checks failed"),
+            (PrState::Closed, false, false, " closed"),
+            (PrState::Closed, true, true, " closed"),
+            (PrState::Merged, false, false, " merged"),
+        ] {
+            assert_eq!(
+                tip(state, draft, ci_failed, Ticks::ALL),
+                format!("feat/x: 2 to push, PR #386{word}: Fix the sidebar"),
+                "{state:?} draft {draft} failed {ci_failed}"
+            );
+        }
+        // Failed checks not ticked: no word about them.
+        let no_fail = Ticks {
+            fail: false,
+            ..Ticks::ALL
+        };
+        assert_eq!(
+            tip(PrState::Open, false, true, no_fail),
+            "feat/x: 2 to push, PR #386: Fix the sidebar"
+        );
+        // No mark for it: no word about it either.
+        let no_merged = Ticks {
+            merged: false,
+            ..Ticks::ALL
+        };
+        assert_eq!(
+            tip(PrState::Merged, false, false, no_merged),
+            "feat/x: 2 to push"
+        );
+    }
+
+    #[test]
+    fn an_empty_title_leaves_the_line_as_it_was() {
+        let tip = |p: &PrInfo| marks_for(Some(&local(0, 0)), Some(p), Ticks::ALL).tip;
+        assert_eq!(tip(&pr(PrState::Open, false, false)), "feat/x: PR #386");
+        assert_eq!(
+            tip(&pr(PrState::Open, false, true)),
+            "feat/x: PR #386 checks failed"
+        );
+        assert_eq!(
+            tip(&pr(PrState::Merged, false, false)),
+            "feat/x: PR #386 merged"
+        );
+    }
+
+    /// The title is anyone's text: it cannot start a tooltip line of its own, hide characters or fill the screen.
+    #[test]
+    fn a_title_is_one_clean_line_cut_after_eighty_characters() {
+        let title = |t: serde_json::Value| {
+            let answer = serde_json::json!({"data": {"p0": {"pullRequests": {"nodes": [
+                {"number": 1, "title": t, "state": "OPEN"}
+            ]}}}});
+            parse_graphql(&answer.to_string(), 1).unwrap()[0]
+                .clone()
+                .unwrap()
+                .title
+        };
+        assert_eq!(
+            title("  Fix\r\nFailed:\u{2028}\u{202E}all\u{200B}\u{7} ".into()),
+            "Fix Failed: all"
+        );
+        assert_eq!(title("x".repeat(80).into()), "x".repeat(80));
+        assert_eq!(
+            title("x".repeat(81).into()),
+            format!("{}...", "x".repeat(80))
+        );
+        assert_eq!(title(serde_json::Value::Null), "");
+    }
+
+    #[test]
+    fn a_branch_with_hidden_characters_is_drawn_clean_and_never_offered_for_copy() {
+        assert_eq!(shown_branch("feat/x").as_deref(), Some("feat/x"));
+        assert_eq!(copy_branch("feat/x").as_deref(), Some("feat/x"));
+        let hidden = "feat/\u{202E}x";
+        assert_eq!(shown_branch(hidden).as_deref(), Some("feat/x"));
+        assert_eq!(copy_branch(hidden), None);
+        let g = LocalGit {
+            branch: Some(hidden.into()),
+            ..local(1, 0)
+        };
+        assert_eq!(
+            marks_for(Some(&g), None, Ticks::ALL).tip,
+            "feat/x: 1 to push"
+        );
+        // Nothing left to draw.
+        assert_eq!(shown_branch("\u{200B}"), None);
+        assert_eq!(copy_branch("\u{200B}"), None);
+        assert_eq!(copy_branch(""), None);
+        // Bytes that are not UTF-8 were lost in reading: drawn, but not the exact name.
+        let lossy = "feat/caf\u{FFFD}";
+        assert_eq!(shown_branch(lossy).as_deref(), Some(lossy));
+        assert_eq!(copy_branch(lossy), None);
+        // Too long to show whole: not copied either.
+        let long = "b".repeat(BRANCH_MAX);
+        assert_eq!(copy_branch(&long), Some(long.clone()));
+        let longer = format!("{long}b");
+        assert_eq!(shown_branch(&longer), Some(format!("{long}...")));
+        assert_eq!(copy_branch(&longer), None);
+    }
+
+    #[test]
+    fn a_pull_request_link_is_built_only_from_checked_parts() {
+        let url = |owner: &str, repo: &str, number| {
+            PrLink {
+                owner: owner.into(),
+                repo: repo.into(),
+                number,
+            }
+            .url()
+        };
+        assert_eq!(
+            url("o-1", "r_2.js", 386).as_deref(),
+            Some("https://github.com/o-1/r_2.js/pull/386")
+        );
+        for bad in ["", ".", "..", "a/b", "a b", "a\"b", "a?b", "a#b", "a\nb"] {
+            assert_eq!(url(bad, "r", 1), None, "owner {bad:?}");
+            assert_eq!(url("o", bad, 1), None, "repo {bad:?}");
+        }
+        assert_eq!(url("o", "r", 0), None);
     }
 
     #[test]
@@ -656,6 +864,7 @@ mod tests {
         let (q, vars) = graphql_query(&keys);
         assert!(q.starts_with("query($o0:String!,$r0:String!,$b0:String!,$o1:String!"));
         assert!(q.contains("p1:repository(owner:$o1,name:$r1)"));
+        assert_eq!(q.matches("nodes{number title state ").count(), 2);
         assert!(!q.contains("feat/"), "names never sit in the query text");
         assert_eq!(vars[2], ("b0".to_string(), "feat/\"q\"".to_string()));
         assert_eq!(vars.len(), 6);
@@ -672,6 +881,7 @@ mod tests {
             prs[0],
             Some(PrInfo {
                 number: 386,
+                title: "Fix the sidebar".into(),
                 state: PrState::Open,
                 draft: false,
                 ci_failed: true
@@ -679,7 +889,7 @@ mod tests {
         );
         // p1: only a fork's PR and a merged one: the merged one.
         assert_eq!(
-            prs[1].map(|p| (p.number, p.state)),
+            prs[1].as_ref().map(|p| (p.number, p.state)),
             Some((19, PrState::Merged))
         );
         // p2: no PR at all.
@@ -693,6 +903,10 @@ mod tests {
         assert_eq!(parse_graphql("not json", 1), Err(GhError::Bad));
         assert_eq!(
             parse_graphql("{\"message\":\"Bad credentials\"}", 1),
+            Err(GhError::SignedOut)
+        );
+        assert_eq!(
+            parse_graphql("{\"message\":\"Server Error\"}", 1),
             Err(GhError::Bad)
         );
         assert_eq!(
@@ -708,7 +922,9 @@ mod tests {
     fn backoff_doubles_to_the_cap_and_resets() {
         let mut b = Backoff::default();
         assert_eq!(b.delay(), GH_POLL);
+        assert!(b.is_clear());
         b.failed();
+        assert!(!b.is_clear());
         assert_eq!(b.delay(), GH_POLL * 2);
         b.failed();
         assert_eq!(b.delay(), GH_POLL * 4);
@@ -718,7 +934,9 @@ mod tests {
         assert_eq!(b.delay(), GH_MAX_WAIT);
         b.ok();
         assert_eq!(b.delay(), GH_POLL);
+        assert!(b.is_clear());
         b.unavailable();
+        assert!(!b.is_clear());
         assert_eq!(b.delay(), GH_MAX_WAIT);
     }
 }

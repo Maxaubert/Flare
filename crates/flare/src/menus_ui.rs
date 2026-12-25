@@ -4,6 +4,7 @@
 //! (Task 30) turns the rows into Slint structs and shows the panels.
 #![allow(dead_code)] // the controller (Task 30) is the caller
 
+use crate::git_marks::PrLink;
 use crate::tabs_ui::View;
 use flare_settings::kv::PrefStore;
 use flare_settings::new_tab::{RECENT_SHOWN_DEFAULT, hide_open_folders, recent_shown};
@@ -13,6 +14,7 @@ use flare_settings::recent_roots::{
 use flare_tabs::places::place_rows;
 use flare_tabs::sidebar_rows::find_keeps;
 use flare_tabs::tip_place::{BoxF, TIP_SHOW_MS, TIP_WARM_MS, TipKind, TipSide, TipSpot, place_tip};
+use flare_win::openers::REVEAL_LABEL;
 
 /// The glyph names a menu row may name, and the path each is drawn with (`ui/glyphs.slint`).
 pub const GLYPH_FOLDER_FILL: &str = "folder-fill";
@@ -197,9 +199,10 @@ impl MenuRowData {
 
 pub enum MenuKind {
     Plus,
+    /// A tab's own menu, with the values its rows showed when it opened.
     Tab {
         id: String,
-        cwd: String,
+        own: TabOwn,
     },
     /// The terminal's menu; its rows and picks belong to `TermUi`.
     Term {
@@ -512,6 +515,61 @@ pub fn tab_menu_rows(cwd: &str, close_hint: &str) -> Vec<MenuRowData> {
     rows
 }
 
+/// What a tab's own menu rows act on, as it was when the menu opened: a pick acts on what the menu showed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TabOwn {
+    /// The tab's folder; "" for Settings.
+    pub cwd: String,
+    /// A shell tab on this machine: a remote tab's folder and session are on the other one.
+    pub local: bool,
+    /// The key of "Show in Explorer"; "" for a tab that is not in front, as the key acts on the front one.
+    pub show_hint: String,
+    /// The pull request of the folder's branch.
+    pub pr: Option<PrLink>,
+    /// The exact name of the folder's branch.
+    pub branch: Option<String>,
+    /// The tab's Claude session.
+    pub session: Option<String>,
+}
+
+/// The paths of [`tab_own_rows`], so a pick never goes by a row's words.
+pub const TAB_SHOW: &str = "tab-own\u{1f}show";
+pub const TAB_NEW: &str = "tab-own\u{1f}new";
+pub const TAB_PR: &str = "tab-own\u{1f}pr";
+pub const TAB_BRANCH: &str = "tab-own\u{1f}branch";
+pub const TAB_SESSION: &str = "tab-own\u{1f}session";
+
+/// The rows after Close tab and Copy folder path: what this tab's folder and session offer. A row whose value is not
+/// known is left out, and a tab that is not local has none.
+pub fn tab_own_rows(own: &TabOwn) -> Vec<(MenuRowData, String)> {
+    if !own.local {
+        return Vec::new();
+    }
+    let row = |label: &str, icon: &'static str, path: &str| {
+        let mut r = MenuRowData::plain(label);
+        r.icon = icon;
+        (r, path.to_string())
+    };
+    let mut rows = Vec::new();
+    if !own.cwd.is_empty() {
+        let mut show = row(REVEAL_LABEL, GLYPH_OPEN, TAB_SHOW);
+        show.0.hint = own.show_hint.clone();
+        rows.push(show);
+        rows.push(row("New tab here", GLYPH_BADGE_PLUS, TAB_NEW));
+    }
+    if let Some(pr) = own.pr.as_ref().filter(|p| p.url().is_some()) {
+        let label = format!("Open pull request #{}", pr.number);
+        rows.push(row(&label, GLYPH_LINK, TAB_PR));
+    }
+    if own.branch.is_some() {
+        rows.push(row("Copy branch name", GLYPH_COPY, TAB_BRANCH));
+    }
+    if own.session.is_some() {
+        rows.push(row("Copy session ID", GLYPH_COPY, TAB_SESSION));
+    }
+    rows
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverflowRowData {
     pub id: String,
@@ -737,6 +795,92 @@ mod tests {
         let settings = tab_menu_rows("", "Ctrl+W");
         assert_eq!(settings.len(), 1);
         assert_eq!(settings[0].label, "Close tab");
+    }
+
+    fn all_known() -> TabOwn {
+        TabOwn {
+            cwd: "C:\\a".into(),
+            local: true,
+            show_hint: "Ctrl+Shift+E".into(),
+            pr: Some(PrLink {
+                owner: "o".into(),
+                repo: "r".into(),
+                number: 77,
+            }),
+            branch: Some("feat/x".into()),
+            session: Some("5a1d0c2e-1111-4222-8333-94445555a666".into()),
+        }
+    }
+
+    #[test]
+    fn a_tabs_own_rows_show_only_what_is_known() {
+        let all = tab_own_rows(&all_known());
+        assert_eq!(
+            labels(&all),
+            [
+                REVEAL_LABEL,
+                "New tab here",
+                "Open pull request #77",
+                "Copy branch name",
+                "Copy session ID"
+            ]
+        );
+        assert_eq!(all[0].0.hint, "Ctrl+Shift+E");
+        assert!(all[1..].iter().all(|(r, _)| r.hint.is_empty()));
+        assert!(
+            all.iter()
+                .all(|(r, _)| !r.group && !r.disabled && !glyph_path(r.icon).is_empty())
+        );
+
+        let folder = TabOwn {
+            cwd: "C:\\a".into(),
+            local: true,
+            ..TabOwn::default()
+        };
+        assert_eq!(
+            labels(&tab_own_rows(&folder)),
+            [REVEAL_LABEL, "New tab here"]
+        );
+        let no_folder = TabOwn {
+            cwd: String::new(),
+            ..all_known()
+        };
+        assert_eq!(
+            labels(&tab_own_rows(&no_folder)),
+            [
+                "Open pull request #77",
+                "Copy branch name",
+                "Copy session ID"
+            ]
+        );
+        // A pull request no link can be made for has no row.
+        let mut odd = all_known();
+        odd.pr.as_mut().unwrap().owner = "..".into();
+        assert!(!labels(&tab_own_rows(&odd)).contains(&"Open pull request #77"));
+        let remote = TabOwn {
+            local: false,
+            ..all_known()
+        };
+        assert!(tab_own_rows(&remote).is_empty());
+    }
+
+    #[test]
+    fn no_own_row_shares_a_path_with_a_session_row_or_another_own_row() {
+        let paths: Vec<String> = tab_own_rows(&all_known())
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(
+            paths,
+            [TAB_SHOW, TAB_NEW, TAB_PR, TAB_BRANCH, TAB_SESSION],
+            "each row has its own path"
+        );
+        let distinct: std::collections::HashSet<&String> = paths.iter().collect();
+        assert_eq!(distinct.len(), paths.len());
+        for p in &paths {
+            assert!(crate::claude_sessions::Pick::of_path(p).is_none());
+            assert!(crate::claude_sessions::RcPick::of_path(p).is_none());
+        }
     }
 
     #[test]

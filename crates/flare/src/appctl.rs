@@ -89,8 +89,9 @@ use crate::font_ctl::FontCtl;
 use crate::help_ctl::{HelpCtl, next_open_seq};
 use crate::mark_colours::{UiMarks, current_palette, indicator_of, picks_from, ui_marks};
 use crate::menus_ui::{
-    MenuKind, MenuRowData, OverflowRowData, TipHost, glyph_path, overflow_rows, plus_menu_rows,
-    tab_menu_rows, toggle_pin_in_menu,
+    MenuKind, MenuRowData, OverflowRowData, TAB_BRANCH, TAB_NEW, TAB_PR, TAB_SESSION, TAB_SHOW,
+    TabOwn, TipHost, glyph_path, overflow_rows, plus_menu_rows, tab_menu_rows, tab_own_rows,
+    toggle_pin_in_menu,
 };
 use crate::panel_ctl::{PanelCtl, PanelMsgBox};
 use crate::settings_ctl::{SettingsCtl, SettingsMsg};
@@ -232,6 +233,8 @@ pub enum UiMsg {
     TempHelper(crate::temp_helper::TempMsg),
     /// The git marks worker read something new (rule 1532): every folder it reads, with its branch and pull request.
     Git(crate::git_watch::Snapshot),
+    /// Why the git marks worker reads no pull requests, or that it can again (rule 1532).
+    GitHub(Option<flare_settings::sidebar::GhTrouble>),
 }
 
 mod accounts_glue;
@@ -3846,13 +3849,32 @@ impl AppCtl {
             tab.cwd.clone()
         };
         let shell = tab.kind == TabKind::Shell;
+        let local = shell && tab.remote.is_none();
+        let in_front = self.model.active_shell().is_some_and(|t| t.id == id);
+        let own = TabOwn {
+            cwd,
+            local,
+            show_hint: if in_front {
+                self.key_label_of(ChordId::OpenFolder).to_string()
+            } else {
+                String::new()
+            },
+            pr: self.pr_link_of(id),
+            branch: self.git.copy_branch_of(id),
+            session: self
+                .hub
+                .last_claude_session(id)
+                .filter(|s| flare_agent::signal::is_session_id(s))
+                .map(str::to_string),
+        };
         // A remote tab's Close ends its session (rule 1192); "Hide here only" is gone (Max 2026-11-19): it left a
         // hidden session nobody sees.
         let mut rows: Vec<(MenuRowData, String)> =
-            tab_menu_rows(&cwd, self.key_label_of(ChordId::CloseTab))
+            tab_menu_rows(&own.cwd, self.key_label_of(ChordId::CloseTab))
                 .into_iter()
                 .map(|r| (r, String::new()))
                 .collect();
+        rows.extend(tab_own_rows(&own));
         // This tab's Claude row and the "Claude sessions" flyout (rule 1380).
         self.claude_menu_rows(id, &mut rows);
         // The plugins' actions for a shell tab, one flyout under each plugin's name (plugins phase 4).
@@ -3862,7 +3884,7 @@ impl AppCtl {
         self.show_menu(
             MenuKind::Tab {
                 id: id.to_string(),
-                cwd,
+                own,
             },
             rows,
             x,
@@ -4012,9 +4034,26 @@ impl AppCtl {
                 let (tab, action) = (tab.clone(), path.clone());
                 self.web_more_picked(&tab, &action);
             }
-            MenuKind::Tab { id, cwd } => match row.label.as_str() {
-                "Close tab" => self.request_close(id),
-                "Copy folder path" => (self.deps.clipboard)(cwd),
+            MenuKind::Tab { id, own } => match (path.as_str(), row.label.as_str()) {
+                (TAB_SHOW, _) => self.open_folder_of(own.cwd.clone()),
+                (TAB_NEW, _) => self.open_recent(&own.cwd),
+                (TAB_PR, _) => {
+                    if let Some(url) = own.pr.as_ref().and_then(|p| p.url()) {
+                        (self.deps.open_url)(&url);
+                    }
+                }
+                (TAB_BRANCH, _) => {
+                    if let Some(branch) = &own.branch {
+                        (self.deps.clipboard)(branch);
+                    }
+                }
+                (TAB_SESSION, _) => {
+                    if let Some(session) = &own.session {
+                        (self.deps.clipboard)(session);
+                    }
+                }
+                (_, "Close tab") => self.request_close(id),
+                (_, "Copy folder path") => (self.deps.clipboard)(&own.cwd),
                 _ => {}
             },
             MenuKind::Term { tab } if row.label == ASK_AGENT_ROW => {
@@ -6298,6 +6337,7 @@ impl AppCtl {
         self.settings = Some(s);
         self.settings_shown = false;
         self.settings_present = false;
+        self.tell_gh_trouble();
         self.sync_settings();
     }
 
@@ -6317,6 +6357,9 @@ impl AppCtl {
         let (was_shown, was_present) = (self.settings_shown, self.settings_present);
         self.settings_shown = shown;
         self.settings_present = present;
+        if shown && !was_shown {
+            self.git.look_again();
+        }
         let Ok(mut s) = s.try_borrow_mut() else {
             return;
         };
@@ -6776,6 +6819,7 @@ impl AppCtl {
             UiMsg::AgyApi(a) => self.quick_agy(a),
             UiMsg::QuickFound(f) => self.quick_found(f),
             UiMsg::Git(snap) => self.git_msg(snap),
+            UiMsg::GitHub(why) => self.git_trouble_msg(why),
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => self.set_machines(list),
             UiMsg::HostConvo(read) => self.on_host_convo(read),
@@ -7303,6 +7347,7 @@ mod tests {
     mod popup_keys_tests;
     mod quickview_tests;
     mod splitter_tests;
+    mod tab_git_tests;
     mod text_sel_tests;
     mod tip_tests;
     mod web_tests;
@@ -11326,10 +11371,12 @@ two",
                     }),
                     pr: Some(PrInfo {
                         number: 77,
+                        title: "Fix the sidebar".into(),
                         state: PrState::Open,
                         draft: false,
                         ci_failed: true,
                     }),
+                    link: None,
                 },
             );
             s
@@ -11349,7 +11396,7 @@ two",
         assert!(
             r.tip
                 .as_str()
-                .ends_with("\nfeat/x: 2 to push, PR #77 checks failed"),
+                .ends_with("\nfeat/x: 2 to push, PR #77 checks failed: Fix the sidebar"),
             "{}",
             r.tip
         );
@@ -11367,8 +11414,69 @@ two",
         assert_eq!(f.row(0).git_pr.as_str(), "");
     }
 
+    /// Rule 1532: Settings says why there are no pull request marks while the worker runs, also when it opens after the
+    /// reason was found, and coming to the front asks the worker to look again.
+    #[test]
+    fn settings_says_why_pull_request_marks_are_missing_and_looks_again_when_shown() {
+        use flare_settings::sidebar::GhTrouble;
+        let f = fx_with_prefs(Opts::default(), |p| {
+            set_tab_layout(p, TabLayout::Vertical);
+            flare_settings::sidebar::set_git_on(p, true);
+        });
+        f.open_tabs(&["C:\\a"]);
+        let looks = f.ctl.borrow_mut().git.unman();
+        let say = |why: Option<GhTrouble>| {
+            f.ctl.borrow_mut().on_msg(UiMsg::GitHub(why));
+            f.pump();
+        };
+        say(Some(GhTrouble::NotFound));
+        let post: Post = {
+            let q = f.q.clone();
+            Arc::new(move |m| q.lock().unwrap().push_back(m))
+        };
+        let clock = f.clock.clone();
+        let settings = crate::settings_ctl::SettingsCtl::new(
+            &f.h.comp,
+            crate::settings_scene::deps(&f.prefs, post, Rc::new(move || clock.get())),
+        );
+        f.ctl.borrow_mut().set_settings(settings);
+        assert_eq!(looks(), 0, "Settings is not shown yet");
+        f.ctl.borrow_mut().model_mut().open_settings();
+        f.ctl.borrow_mut().refresh();
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(f.h.comp.get_front_kind(), 1, "Settings is in front");
+        assert_eq!(looks(), 1, "once each time it comes to the front");
+        let note = || {
+            f.h.comp
+                .global::<crate::SettingsBridge>()
+                .get_sections()
+                .iter()
+                .find(|s| s.id == "sidebar")
+                .expect("the Sidebar card")
+                .rows
+                .iter()
+                .find(|r| r.block == crate::BlockKind::Note)
+                .map(|r| r.note.to_string())
+        };
+        let line = |t: GhTrouble| Some(t.line().to_string());
+        assert_eq!(note(), line(GhTrouble::NotFound));
+        say(Some(GhTrouble::SignedOut));
+        assert_eq!(note(), line(GhTrouble::SignedOut));
+        say(None);
+        assert_eq!(note(), None);
+        // Tabs along the top: no worker, so nothing to explain, and a late word of it is dropped.
+        say(Some(GhTrouble::NotFound));
+        set_tab_layout(&f.prefs, TabLayout::Horizontal);
+        f.pump();
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(note(), None);
+        say(Some(GhTrouble::NotFound));
+        assert_eq!(note(), None);
+    }
+
     /// Rule 1819: with Branch as the second line the git worker runs with Git info off too: the row names the branch, GitHub
-    /// is not asked and no mark shows; a folder with no branch keeps its path; another choice ends the worker.
+    /// is not asked and no mark shows; a folder with no branch keeps its path; another choice ends the worker. The tooltip
+    /// has the whole branch name once: on a line of its own, or in the line of the marks.
     #[test]
     fn the_branch_is_the_second_line_with_git_info_off_and_brings_no_marks() {
         use crate::git_marks::{LocalGit, PrInfo, PrState};
@@ -11389,10 +11497,12 @@ two",
             }),
             pr: Some(PrInfo {
                 number: 77,
+                title: String::new(),
                 state: PrState::Open,
                 draft: false,
                 ci_failed: true,
             }),
+            link: None,
         };
         let snap = || {
             crate::git_watch::Snapshot::from([
@@ -11405,7 +11515,9 @@ two",
         assert_eq!(line(0), path, "not read yet");
         // Read before the branch comes: how a path splits into a folder differs between Windows and the Mac.
         let labels = || (f.row(0).tip.to_string(), f.row(0).folder.to_string());
-        let before = labels();
+        let (tip, folder) = labels();
+        let detached_tip = f.row(1).tip.to_string();
+        let with_branch = format!("{tip}\nfeat/x");
         assert_eq!(
             f.ctl.borrow().git_asked(),
             Some(false),
@@ -11415,8 +11527,13 @@ two",
         assert_eq!(line(0), (1, "feat/x".to_string()));
         let r = f.row(0);
         assert_eq!((r.git_push.as_str(), r.git_pr.as_str()), ("", ""));
-        assert_eq!(labels(), before, "the tooltip and the folder stay");
+        assert_eq!(
+            labels(),
+            (with_branch.clone(), folder),
+            "the folder stays and the tooltip has the branch under the path"
+        );
         assert_eq!(line(1), path, "a detached HEAD");
+        assert_eq!(f.row(1).tip.as_str(), detached_tip, "no branch to name");
         assert_eq!(line(2), path, "no repo");
         // Git info on as well: the marks come, and GitHub is asked for them.
         flare_settings::sidebar::set_git_on(&f.prefs, true);
@@ -11425,17 +11542,64 @@ two",
         f.ctl.borrow_mut().on_msg(UiMsg::Git(snap()));
         assert_eq!(f.row(0).git_push.as_str(), "\u{2191}2");
         assert_eq!(line(0), (1, "feat/x".to_string()));
+        assert_eq!(
+            labels().0,
+            format!("{tip}\nfeat/x: 2 to push, PR #77 checks failed"),
+            "the line of the marks names the branch already"
+        );
+        // Git info on with nothing to say: the branch has its own line again.
+        for id in ["git-push", "git-pr", "git-fail"] {
+            flare_settings::sidebar::set_git_tick(&f.prefs, id, false);
+        }
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(labels().0, with_branch);
         // Neither: no worker, and the path again.
         flare_settings::sidebar::set_git_on(&f.prefs, false);
         set_tab_line(&f.prefs, TabLine::Path);
         f.pump();
         assert_eq!(f.ctl.borrow().git_asked(), None);
         assert_eq!(line(0), path);
+        assert_eq!(labels().0, tip);
         // Tabs along the top: no worker for the branch either.
         set_tab_line(&f.prefs, TabLine::Branch);
         set_tab_layout(&f.prefs, TabLayout::Horizontal);
         f.pump();
         assert_eq!(f.ctl.borrow().git_asked(), None);
+    }
+
+    /// Rule 1819: a branch name comes from a repo anyone may have made, so the second line and the tooltip draw it without
+    /// its hidden characters, and a name of nothing else is no name.
+    #[test]
+    fn a_branch_name_is_cleaned_before_it_is_drawn() {
+        use crate::git_marks::LocalGit;
+        use crate::git_watch::FolderGit;
+        use flare_settings::tab_line::{TabLine, set_tab_line};
+        let f = fx_with_prefs(Opts::default(), |p| {
+            set_tab_layout(p, TabLayout::Vertical);
+            set_tab_line(p, TabLine::Branch);
+        });
+        f.open_tabs(&["C:\\a", "C:\\b"]);
+        let tips = [f.row(0).tip.to_string(), f.row(1).tip.to_string()];
+        let git = |branch: &str| FolderGit {
+            local: Some(LocalGit {
+                branch: Some(branch.to_string()),
+                ..LocalGit::default()
+            }),
+            pr: None,
+            link: None,
+        };
+        f.ctl
+            .borrow_mut()
+            .on_msg(UiMsg::Git(crate::git_watch::Snapshot::from([
+                ("C:\\a".to_string(), git("feat/\u{202E}x")),
+                ("C:\\b".to_string(), git("\u{200B}")),
+            ])));
+        let r = f.row(0);
+        assert_eq!((r.line_kind, r.line.as_str()), (1, "feat/x"));
+        assert_eq!(r.tip.as_str(), format!("{}\nfeat/x", tips[0]));
+        let r = f.row(1);
+        assert_eq!((r.line_kind, r.line.as_str()), (0, ""));
+        assert_eq!(r.tip.as_str(), tips[1]);
     }
 
     fn a_badge_and_a_progress_from_the_channel_reach_the_drawn_row_body() {

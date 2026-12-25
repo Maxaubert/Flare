@@ -4193,6 +4193,15 @@ mod flow {
         let (close, _) = remote_in_front(&w);
         w.h.comp.invoke_tab_menu(close.as_str().into(), 10.0, 10.0);
         assert_eq!(menu_row(&w, "Hide here only"), None);
+        // Its folder, branch and session are on the other machine: none of a local tab's own rows.
+        for label in [
+            flare_win::openers::REVEAL_LABEL,
+            "New tab here",
+            "Copy branch name",
+            "Copy session ID",
+        ] {
+            assert_eq!(menu_row(&w, label), None, "{label}");
+        }
         let c = menu_row(&w, "Close tab").expect("Close tab");
         assert_eq!(c, 0);
         w.h.comp.invoke_menu_picked(c as i32);

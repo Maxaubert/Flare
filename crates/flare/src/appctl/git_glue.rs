@@ -9,9 +9,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{AppCtl, UiMsg, link_folder};
-use crate::git_marks::{Ticks, marks_for};
-use crate::git_watch::{GitWatch, NoRunner, ProcRunner, Runner, Snapshot, Want, local_folder};
+use crate::git_marks::{PrLink, Ticks, copy_branch, marks_for, shown_branch};
+use crate::git_watch::{
+    FolderGit, GitWatch, News, NoRunner, ProcRunner, Runner, Snapshot, Want, local_folder,
+};
 use crate::tabs_ui::RowData;
+use flare_settings::sidebar::GhTrouble;
 use flare_settings::tab_line::{TabLine, tab_line};
 
 /// What the window keeps of the git marks.
@@ -20,21 +23,56 @@ pub struct GitMarks {
     watch: Option<GitWatch>,
     sent: Option<Want>,
     snap: Snapshot,
+    /// Why the worker reads no pull requests, for Settings.
+    trouble: Option<GhTrouble>,
     /// The folder read for each tab, by tab id.
     folders: HashMap<String, String>,
     working: HashSet<String>,
 }
 
 impl GitMarks {
-    /// The branch checked out in `tab`'s folder, while read; none for a detached HEAD.
+    /// The branch checked out in `tab`'s folder as it is drawn ([`shown_branch`]), while read; none for a detached HEAD.
     pub fn branch_of(&self, tab: &str) -> Option<String> {
-        self.snap
-            .get(self.folders.get(tab)?)?
-            .local
-            .as_ref()?
-            .branch
-            .clone()
+        shown_branch(self.raw_branch_of(tab)?)
     }
+
+    /// That branch's exact name, for the tab's menu to copy ([`copy_branch`]).
+    pub(super) fn copy_branch_of(&self, tab: &str) -> Option<String> {
+        copy_branch(self.raw_branch_of(tab)?)
+    }
+
+    fn raw_branch_of(&self, tab: &str) -> Option<&str> {
+        self.folder_of(tab)?.local.as_ref()?.branch.as_deref()
+    }
+
+    /// What was read of `tab`'s folder; nothing while no worker runs.
+    fn folder_of(&self, tab: &str) -> Option<&FolderGit> {
+        self.snap.get(self.folders.get(tab)?)
+    }
+
+    /// Settings came to the front: a `gh` that was missing or signed out is tried again, so the reason there is current.
+    pub(super) fn look_again(&self) {
+        if let Some(w) = &self.watch {
+            w.look_again();
+        }
+    }
+
+    /// Puts a handle with no worker in place; the answer counts how often it was asked to look again.
+    #[cfg(test)]
+    pub(super) fn unman(&mut self) -> impl Fn() -> usize + use<> {
+        let (watch, looks) = GitWatch::unmanned();
+        self.watch = Some(watch);
+        looks
+    }
+}
+
+/// Puts one more line under the row's tooltip (the name comes first when there was none).
+fn add_tip_line(r: &mut RowData, line: &str) {
+    if r.tip.is_empty() {
+        r.tip.clone_from(&r.label);
+    }
+    r.tip.push('\n');
+    r.tip.push_str(line);
 }
 
 /// The ticks in force.
@@ -69,6 +107,7 @@ impl AppCtl {
         if !(marks || branch) || !self.vertical() {
             if self.git.watch.is_some() || !self.git.snap.is_empty() {
                 self.git = GitMarks::default();
+                self.tell_gh_trouble();
             }
             return;
         }
@@ -93,7 +132,12 @@ impl AppCtl {
             let post = Arc::clone(&self.deps.post);
             self.git.watch = GitWatch::start(
                 self.git_runner(),
-                Arc::new(move |snap| post(UiMsg::Git(snap))),
+                Arc::new(move |news| {
+                    post(match news {
+                        News::Folders(snap) => UiMsg::Git(snap),
+                        News::Gh(why) => UiMsg::GitHub(why),
+                    });
+                }),
             );
         }
         if self.git.sent.as_ref() != Some(&want) {
@@ -115,26 +159,15 @@ impl AppCtl {
         }
 
         for r in rows.iter_mut().filter(|r| !r.settings) {
-            let Some(g) = self
-                .git
-                .folders
-                .get(&r.id)
-                .and_then(|f| self.git.snap.get(f))
-            else {
+            let Some(g) = self.git.folder_of(&r.id) else {
                 continue;
             };
-            r.git = marks_for(g.local.as_ref(), g.pr.as_ref(), ticks);
+            let worn = marks_for(g.local.as_ref(), g.pr.as_ref(), ticks);
             // The row's tooltip names the branch and what the marks say, one line (owner spec 2026-12-12).
-            if !r.git.tip.is_empty() {
-                let mut tip = if r.tip.is_empty() {
-                    r.label.clone()
-                } else {
-                    r.tip.clone()
-                };
-                tip.push('\n');
-                tip.push_str(&r.git.tip);
-                r.tip = tip;
+            if !worn.tip.is_empty() {
+                add_tip_line(r, &worn.tip);
             }
+            r.git = worn;
         }
     }
 
@@ -161,11 +194,13 @@ impl AppCtl {
         }
     }
 
-    /// Puts the second line on the rows (rule 1819), after [`AppCtl::wear_git`] read the folders.
+    /// Puts the second line on the rows (rule 1819), after [`AppCtl::wear_git`] read the folders. With Branch the
+    /// tooltip has the whole name, as the row cuts a long one.
     pub(super) fn wear_line(&self, rows: &mut [RowData]) {
+        let choice = tab_line(&self.prefs);
         crate::tabs_ui::wear_line(
             rows,
-            tab_line(&self.prefs),
+            choice,
             // A remote tab's percent is its host's (rule 1581).
             &|id| {
                 self.usage
@@ -175,6 +210,27 @@ impl AppCtl {
             &|id| self.usage.about_of(id),
             &|id| self.git.branch_of(id),
         );
+        if choice != TabLine::Branch {
+            return;
+        }
+        // The line of the marks starts with the branch already.
+        for r in rows
+            .iter_mut()
+            .filter(|r| !r.settings && r.git.tip.is_empty())
+        {
+            if let Some(branch) = self.git.branch_of(&r.id) {
+                add_tip_line(r, &branch);
+            }
+        }
+    }
+
+    /// Where the pull request of `tab`'s branch is, for its menu. An answer kept from before Git info or the last pull
+    /// request tick went off does not count.
+    pub(super) fn pr_link_of(&self, tab: &str) -> Option<PrLink> {
+        if !flare_settings::sidebar::git_asks_github(&self.prefs) {
+            return None;
+        }
+        self.git.folder_of(tab)?.link.clone()
     }
 
     /// Whether the worker was told to ask GitHub; `None` while there is no worker.
@@ -192,13 +248,30 @@ impl AppCtl {
         self.git.snap = snap;
         self.refresh();
     }
+
+    /// The worker found out why there are no pull requests, or that `gh` works again.
+    pub(super) fn git_trouble_msg(&mut self, why: Option<GhTrouble>) {
+        if self.git.watch.is_none() {
+            return;
+        }
+        self.git.trouble = why;
+        self.tell_gh_trouble();
+    }
+
+    /// Hands the reason in force to Settings. The sidebar never shows it (rule 1532).
+    pub(super) fn tell_gh_trouble(&self) {
+        if let Some(s) = &self.settings
+            && let Ok(mut s) = s.try_borrow_mut()
+        {
+            s.set_gh_trouble(self.git.trouble);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::git_marks::{LocalGit, PrInfo, PrState};
-    use crate::git_watch::FolderGit;
 
     #[test]
     fn the_ticks_follow_the_prefs() {
@@ -225,12 +298,14 @@ mod tests {
             }),
             pr: Some(PrInfo {
                 number: 386,
+                title: "Fix the sidebar".into(),
                 state: PrState::Open,
-                draft: false,
+                draft: true,
                 ci_failed: false,
             }),
+            link: None,
         };
         let m = marks_for(g.local.as_ref(), g.pr.as_ref(), Ticks::ALL);
-        assert_eq!(m.tip, "feat/x: 2 to push, PR #386");
+        assert_eq!(m.tip, "feat/x: 2 to push, PR #386 draft: Fix the sidebar");
     }
 }
