@@ -46,6 +46,7 @@ mod e2e;
 mod e2e_glue;
 mod e2e_hook;
 mod e2e_probes;
+mod files_ctl;
 mod font_ctl;
 mod frame_ctl;
 mod git_marks;

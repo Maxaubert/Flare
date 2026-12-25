@@ -10,12 +10,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flare_surfaces::PanelKind;
 use flare_term::keys::KeyEvent;
 use flare_term::path_open::{OpenMode, open_term_path};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{AppCtl, KeyOutcome, PickAnswer, TermMsgBox, UiMsg};
+use crate::files_ctl::{FilesMsg, FilesMsgBox};
 use crate::launcher::{self, Hover, Item, Offer, OpenIn, Where};
 use crate::term_ui::TermMsg;
 use crate::{AppWindow, LauncherRow};
@@ -406,17 +406,10 @@ impl AppCtl {
         self.refresh();
     }
 
-    /// "Files": the side panel shows the files of the tab's folder.
-    pub(super) fn files_open(&mut self, tab: &str) {
-        if self.panels.show(tab, PanelKind::Files, "files") {
-            self.refresh();
-            self.panel_changed(tab);
-        }
-    }
-
     /// "Open a file...": the system's Open dialog, starting in the tab's folder. The file picked goes the way a file
     /// link's "Show in side panel" goes: a worker resolves and vets it again (rules 13, 14) and the panel shows it as
-    /// what it is; a file the panel cannot show is said in the panel. A cancel does nothing.
+    /// what it is, a script or code file as text only; a file the panel cannot show is said in the panel. A cancel does
+    /// nothing.
     fn launcher_pick_file(&mut self, tab: &str) {
         let Some(pick) = self.launcher.pick_file.clone() else {
             log::info!("no file picker in this run");
@@ -447,6 +440,8 @@ impl AppCtl {
                     let shown = base
                         .zip(name)
                         .and_then(|(b, n)| crate::term_ui::previewable(&b, &n, &home));
+                    // The person picked this file itself: a script is shown as text (never run), by both its names.
+                    let source = || crate::files_ctl::source_file(p.to_str()?, &home);
                     match shown {
                         Some((kind, abs)) => post(UiMsg::Term(TermMsgBox(TermMsg::Preview {
                             tab,
@@ -455,7 +450,12 @@ impl AppCtl {
                             line: None,
                             asked: true,
                         }))),
-                        None => post(UiMsg::Launcher(LauncherMsg::Refused { tab })),
+                        None => post(match source() {
+                            Some(abs) => {
+                                UiMsg::Files(FilesMsgBox(FilesMsg::OpenSource { tab, abs }))
+                            }
+                            None => UiMsg::Launcher(LauncherMsg::Refused { tab }),
+                        }),
                     }
                 });
             if let Err(e) = spawned {
