@@ -625,6 +625,7 @@ pub fn session_lookup_in(
 }
 
 /// `session_lookup` over a given home folder (the seam for the test).
+#[cfg(test)]
 pub fn session_lookup_at(
     e2e_on: bool,
     seam: Option<&str>,
@@ -634,6 +635,7 @@ pub fn session_lookup_at(
 }
 
 /// `session_lookup_at` with the store Claude was told to use (`CLAUDE_CONFIG_DIR`).
+#[cfg(test)]
 pub fn session_lookup_with(
     e2e_on: bool,
     seam: Option<&str>,
