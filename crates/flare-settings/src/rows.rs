@@ -392,7 +392,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 48] = [
+pub const APP_OPTIONS: [RowDef; 49] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -773,6 +773,20 @@ pub const APP_OPTIONS: [RowDef; 48] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Its sub names no key (the copy rules), so the click that opens the other place is not in it.
+    RowDef {
+        id: "open-links",
+        label: "Open web links in",
+        sub: "Where a clicked web link opens.",
+        section: "links",
+        page: "terminal",
+        icon: "viewer",
+        keywords: "web link url http https browser panel default system side open click",
+        keys: &["flare.window.openLinks"],
+        kind: RowKind::Choice,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "open-previews",
         label: "Open previews in Flare",
@@ -1053,7 +1067,7 @@ pub const APP_OPTIONS: [RowDef; 48] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 72] = [
+pub const ROW_ORDER: [&str; 73] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -1083,6 +1097,7 @@ pub const ROW_ORDER: [&str; 72] = [
     "explorer-verb",
     "agent-keys",
     "agent-guard",
+    "open-links",
     "open-previews",
     "wrap-previews",
     "hover-thumbs",
@@ -1183,14 +1198,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 72);
+        assert_eq!(ids.len(), 73);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 72);
+        assert_eq!(distinct.len(), 73);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1324,6 +1339,7 @@ mod tests {
                 "explorer-verb=registry",
                 "agent-keys=flare.window.agentKeys",
                 "agent-guard=flare.window.agentGuard",
+                "open-links=flare.window.openLinks",
                 "open-previews=flare.window.openPreviews",
                 "wrap-previews=flare.window.wrapPreviews",
                 "hover-thumbs=flare.window.hoverThumbs",
@@ -1346,7 +1362,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 48);
+        assert_eq!(app.len(), 49);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
