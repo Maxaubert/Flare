@@ -504,7 +504,7 @@ component OpenInButton inherits Rectangle {
 // The way back from a file to the Files view it was opened from: a chevron and the word, as the way back in Changes.
 component FilesBackButton inherits Rectangle {
     callback clicked();
-    width: words.preferred-width + Px.snap(24px);
+    width: Px.snap-up(words.preferred-width) + Px.snap(24px);
     height: Px.snap(22px);
     border-radius: Theme.radius-button;
     background: ta.has-hover ? Theme.hover : transparent;
