@@ -292,19 +292,31 @@ export component TapeChip inherits Rectangle {
 }
 
 // A toast in the StagedToast look (update.slint): side-flat, a hairline divider, 11.5 px text, padding 10 x 6.
-// `closable` adds one icon-only close button (an x, 16 px; labelled "Cancel and copy"), used by "Wait, then send".
+// `closable` adds one icon-only close button (an x, 16 px), named by `close-label`: "Cancel and copy" for "Wait, then
+// send". `action` adds one labelled button before it ("Try again" for a recording that could not be transcribed). It
+// wears the toast's own inks and is no Tab stop, like the close button: the keys stay with the terminal.
 // Inks are `in` properties for the widget window.
 export component DictToast inherits Rectangle {
     in property <string> text;
+    in property <string> action;
     in property <bool> closable;
+    in property <string> close-label: "Cancel and copy";
     in property <color> surface: Theme.side-flat;
     in property <color> edge: Theme.divider;
     in property <color> ink: Theme.text;
     in property <color> dim: Theme.dim;
     in property <bool> light: Theme.light;
     callback close();
-    out property <length> toast-w: Px.snap(10px + body.preferred-width + (root.closable ? 6px + 16px : 0px) + 10px + 2 * Px.hair());
-    out property <length> toast-h: Px.snap(body.preferred-height + 12px + 2 * Px.hair());
+    callback action-clicked();
+    out property <length> toast-w: Px.snap(10px + body.preferred-width + (root.action != "" ? 10px + root.action-w : 0px) + (root.closable ? 6px + 16px : 0px) + 10px + 2 * Px.hair());
+    out property <length> toast-h: Px.snap(max(body.preferred-height + 12px, root.action != "" ? 20px + 8px : 0px) + 2 * Px.hair());
+    // The two buttons' boxes in the toast.
+    out property <length> action-w: root.action != "" ? Px.snap(action-size.preferred-width + 16px) : 0px;
+    out property <length> action-h: Px.snap(20px);
+    out property <length> action-x: Px.snap(root.width - 10px - Px.hair() - (root.closable ? 6px + 16px : 0px) - root.action-w);
+    out property <length> action-y: Px.snap((root.height - root.action-h) / 2);
+    out property <length> close-x: root.width - Px.snap(10px) - Px.hair() - 16px;
+    out property <length> close-y: Px.snap((root.height - 16px) / 2);
 
     visible: root.text != "";
     width: root.toast-w;
@@ -332,15 +344,56 @@ export component DictToast inherits Rectangle {
         color: root.ink;
     }
 
+    // Measures the button's label only; it draws nothing and takes no input.
+    action-size := Text {
+        opacity: 0;
+        text: root.action;
+        wrap: no-wrap;
+        font-family: Theme.font-ui;
+        font-size: 11.5px;
+        font-weight: 600;
+        accessible-role: none;
+    }
+
+    if root.action != "" : Rectangle {
+        x: root.action-x;
+        y: root.action-y;
+        width: root.action-w;
+        height: root.action-h;
+        border-radius: 5px;
+        border-width: Px.hair();
+        border-color: root.edge;
+        background: action-touch.has-hover ? root.ink.with-alpha(0.16) : root.ink.with-alpha(0.08);
+        accessible-role: button;
+        accessible-label: root.action;
+        accessible-action-default => { root.action-clicked(); }
+        Text {
+            width: parent.width;
+            height: parent.height;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            text: root.action;
+            wrap: no-wrap;
+            font-family: Theme.font-ui;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: root.ink;
+            accessible-role: none;
+        }
+        action-touch := TouchArea {
+            clicked => { root.action-clicked(); }
+        }
+    }
+
     if root.closable : Rectangle {
-        x: root.width - Px.snap(10px) - Px.hair() - 16px;
-        y: Px.snap((root.height - 16px) / 2);
+        x: root.close-x;
+        y: root.close-y;
         width: 16px;
         height: 16px;
         border-radius: 4px;
         background: close-touch.has-hover ? root.ink.with-alpha(0.08) : transparent;
         accessible-role: button;
-        accessible-label: "Cancel and copy";
+        accessible-label: root.close-label;
         accessible-action-default => { root.close(); }
         ChipGlyph {
             x: 3px;
@@ -376,6 +429,7 @@ export component TapeChipPreview inherits Window {
     // The look's slot and reach (rule 1690): the blob's 16 and 38 px by default.
     in-out property <length> lift: 16px;
     in-out property <length> reach: ChipGeo.reach;
+    in-out property <string> action;
     in-out property <bool> closable;
     // The ground behind the chip (the theme's by default; the screenshots set dark and light grounds).
     in-out property <color> ground: Theme.ground;
@@ -393,7 +447,15 @@ export component TapeChipPreview inherits Window {
     out property <length> toast-y: toast.y;
     out property <length> toast-w: toast.toast-w;
     out property <length> toast-h: toast.toast-h;
+    // The two buttons' boxes in the window.
+    out property <length> action-x: toast.x + toast.action-x;
+    out property <length> action-y: toast.y + toast.action-y;
+    out property <length> action-w: toast.action-w;
+    out property <length> action-h: toast.action-h;
+    out property <length> close-x: toast.x + toast.close-x;
+    out property <length> close-y: toast.y + toast.close-y;
     out property <int> closes: 0;
+    out property <int> actions: 0;
     out property <float> win-scale: 1px / 1phx;
     changed win-scale => { Px.scale = root.win-scale; }
     init => { Px.scale = root.win-scale; }
@@ -424,7 +486,9 @@ export component TapeChipPreview inherits Window {
         x: Px.snap((root.width - self.width) / 2);
         y: Px.snap(root.height - root.lift - root.reach - 8px - self.height);
         text: root.note;
+        action: root.action;
         closable: root.closable;
         close => { root.closes += 1; }
+        action-clicked => { root.actions += 1; }
     }
 }

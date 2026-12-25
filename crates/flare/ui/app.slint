@@ -1338,10 +1338,17 @@ export component AppWindow inherits Window {
     in property <bool> dict-leaving: false;
     in property <string> dict-label;
     in property <string> dict-live-text;
-    // The in-tab toast above the chip ("" hides it), and its close button (used by "Wait, then send").
+    // The in-tab toast above the chip ("" hides it), and its close button (used by "Wait, then send" and by a failed
+    // recording). `dict-note-action` is the labelled button of a failed recording ("Try again"; "" for none).
     in property <string> dict-note;
     in property <bool> dict-note-closable: false;
+    in property <string> dict-note-action;
     callback dict-note-close();
+    callback dict-note-action-clicked();
+    // The middles of the toast's two buttons in the window, for the tests.
+    out property <length> dict-note-action-mx: dict-note-box.absolute-position.x + dict-note-box.action-x + dict-note-box.action-w / 2;
+    out property <length> dict-note-action-my: dict-note-box.absolute-position.y + dict-note-box.action-y + dict-note-box.action-h / 2;
+    out property <length> dict-note-close-mx: dict-note-box.absolute-position.x + dict-note-box.close-x + 8px;
     // The theme's failed agent colour (mark_colours), for the chip's error face.
     in property <color> dict-failed: Theme.failed;
     out property <length> scroll-strip-x: scroll-bar.strip-x;
@@ -1835,8 +1842,11 @@ export component AppWindow inherits Window {
                             x: Px.snap((parent.width - self.width) / 2);
                             y: Px.snap(parent.height - root.dict-lift - root.dict-reach - 8px - self.height);
                             text: root.dict-note;
+                            action: root.dict-note-action;
                             closable: root.dict-note-closable;
+                            close-label: root.dict-note-action != "" ? "Dismiss" : "Cancel and copy";
                             close => { root.dict-note-close(); }
+                            action-clicked => { root.dict-note-action-clicked(); }
                         }
                         // A remote tab's fitted conversation view, over the terminal (remote sessions PR 7).
                         rconvo := RemoteConvoView {
