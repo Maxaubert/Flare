@@ -19,7 +19,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::git_marks::{
-    Backoff, GhError, LocalGit, PrInfo, PrKey, github_repo, graphql_query, parse_graphql,
+    Backoff, GhError, LocalGit, PrInfo, PrKey, PrLink, github_repo, graphql_query, parse_graphql,
     parse_status_v2, remote_url,
 };
 
@@ -271,6 +271,8 @@ fn signature(paths: &[PathBuf]) -> Sig {
 pub struct FolderGit {
     pub local: Option<LocalGit>,
     pub pr: Option<PrInfo>,
+    /// Where that pull request is; there only with `pr`.
+    pub link: Option<PrLink>,
 }
 
 /// Every folder the worker knows, by the folder as the UI named it.
@@ -534,16 +536,21 @@ impl Worker {
             .iter()
             .filter_map(|(f, top)| {
                 let st = self.repos.get(top.as_ref()?)?;
-                let pr = st
+                let found = st
                     .pr_key
                     .as_ref()
                     .filter(|_| self.want.github)
-                    .and_then(|k| self.prs.get(k).copied().flatten());
+                    .and_then(|k| Some((k, self.prs.get(k)?.as_ref()?)));
                 Some((
                     f.clone(),
                     FolderGit {
                         local: st.local.clone(),
-                        pr,
+                        pr: found.map(|(_, p)| p.clone()),
+                        link: found.map(|(k, p)| PrLink {
+                            owner: k.owner.clone(),
+                            repo: k.repo.clone(),
+                            number: p.number,
+                        }),
                     },
                 ))
             })
@@ -823,7 +830,7 @@ mod tests {
         let fake = Arc::new(Fake::default());
         *fake.git.lock().unwrap() = STATUS.to_string();
         *fake.gh.lock().unwrap() = Some(RunOut::Ok(
-            r#"{"data":{"p0":{"pullRequests":{"nodes":[{"number":386,"state":"OPEN","isDraft":false,"isCrossRepository":false,"commits":{"nodes":[]}}]}}}}"#.into(),
+            r#"{"data":{"p0":{"pullRequests":{"nodes":[{"number":386,"title":"Fix the sidebar","state":"OPEN","isDraft":false,"isCrossRepository":false,"commits":{"nodes":[]}}]}}}}"#.into(),
         ));
         let (mut w, got) = worker(&fake);
         let a = main.display().to_string();
@@ -834,7 +841,16 @@ mod tests {
         let now = Instant::now();
         w.pass(now);
         let snap = got.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(snap[&a].pr.map(|p| p.number), Some(386));
+        let pr = snap[&a].pr.as_ref().unwrap();
+        assert_eq!((pr.number, pr.title.as_str()), (386, "Fix the sidebar"));
+        assert_eq!(
+            snap[&a].link,
+            Some(PrLink {
+                owner: "o".into(),
+                repo: "r".into(),
+                number: 386
+            })
+        );
         assert_eq!(fake.calls.lock().unwrap().as_slice(), ["git", "gh"]);
         // Not again before the poll.
         w.pass(now + Duration::from_secs(10));
@@ -845,7 +861,8 @@ mod tests {
         w.pass(now);
         assert_eq!(w.backoff.delay(), crate::git_marks::GH_POLL * 2);
         // The PR seen before is kept through a failure.
-        assert_eq!(w.sent.as_ref().unwrap()[&a].pr.map(|p| p.number), Some(386));
+        let kept = &w.sent.as_ref().unwrap()[&a];
+        assert_eq!(kept.pr.as_ref().map(|p| p.number), Some(386));
     }
 
     #[test]
@@ -862,7 +879,7 @@ mod tests {
         });
         w.pass(Instant::now());
         let snap = got.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(snap[&a].pr, None);
+        assert_eq!((&snap[&a].pr, &snap[&a].link), (&None, &None));
         assert!(snap[&a].local.is_some());
         assert_eq!(w.backoff.delay(), crate::git_marks::GH_MAX_WAIT);
     }

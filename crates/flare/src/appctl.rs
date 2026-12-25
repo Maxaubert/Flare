@@ -11288,10 +11288,12 @@ two",
                     }),
                     pr: Some(PrInfo {
                         number: 77,
+                        title: "Fix the sidebar".into(),
                         state: PrState::Open,
                         draft: false,
                         ci_failed: true,
                     }),
+                    link: None,
                 },
             );
             s
@@ -11311,7 +11313,7 @@ two",
         assert!(
             r.tip
                 .as_str()
-                .ends_with("\nfeat/x: 2 to push, PR #77 checks failed"),
+                .ends_with("\nfeat/x: 2 to push, PR #77 checks failed: Fix the sidebar"),
             "{}",
             r.tip
         );
@@ -11351,10 +11353,12 @@ two",
             }),
             pr: Some(PrInfo {
                 number: 77,
+                title: String::new(),
                 state: PrState::Open,
                 draft: false,
                 ci_failed: true,
             }),
+            link: None,
         };
         let snap = || {
             crate::git_watch::Snapshot::from([

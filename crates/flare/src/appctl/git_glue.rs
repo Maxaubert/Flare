@@ -225,12 +225,14 @@ mod tests {
             }),
             pr: Some(PrInfo {
                 number: 386,
+                title: "Fix the sidebar".into(),
                 state: PrState::Open,
-                draft: false,
+                draft: true,
                 ci_failed: false,
             }),
+            link: None,
         };
         let m = marks_for(g.local.as_ref(), g.pr.as_ref(), Ticks::ALL);
-        assert_eq!(m.tip, "feat/x: 2 to push, PR #386");
+        assert_eq!(m.tip, "feat/x: 2 to push, PR #386 draft: Fix the sidebar");
     }
 }
