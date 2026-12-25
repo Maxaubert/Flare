@@ -293,6 +293,19 @@ fn an_admin_account_adds_the_key_with_one_elevated_script() {
     assert!(view_io.list().is_empty());
 }
 
+/// Rule 1261: the late end of a declined request leaves the newer request in the slot, so Decline still ends that one;
+/// a request's own end frees it.
+#[test]
+fn a_late_end_of_an_old_request_leaves_the_newer_one_in_the_slot() {
+    let mut active: Option<(u64, Closer)> = Some((2, Box::new(|| {})));
+    release_slot(&mut active, 1);
+    assert!(active.as_ref().is_some_and(|(id, _)| *id == 2));
+    release_slot(&mut active, 2);
+    assert!(active.is_none());
+    release_slot(&mut active, 2);
+    assert!(active.is_none());
+}
+
 /// Rule 1257: a wrong code is "Wrong code" and the request stays; the third wrong code closes the host's window.
 #[test]
 fn wrong_codes_say_so_and_the_third_closes_the_window() {

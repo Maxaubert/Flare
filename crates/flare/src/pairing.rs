@@ -963,6 +963,14 @@ impl Drop for RunningOne {
     }
 }
 
+/// Frees the request slot when it still holds request `id`: after a Decline a new request may have taken it before the
+/// old one's end came, and that one keeps its closer (rule 1261).
+fn release_slot(active: &mut Option<(u64, Closer)>, id: u64) {
+    if active.as_ref().is_some_and(|(held, _)| *held == id) {
+        *active = None;
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -1289,9 +1297,9 @@ impl Pairing {
                             HostEvent::Strike { .. } => {
                                 lock(&shared).guard.strike(&peer, Instant::now());
                             }
-                            HostEvent::Done { linked, .. } => {
+                            HostEvent::Done { id, linked, .. } => {
                                 let mut sh = lock(&shared);
-                                sh.active = None;
+                                release_slot(&mut sh.active, *id);
                                 sh.guard.ended(
                                     &peer,
                                     Instant::now(),
