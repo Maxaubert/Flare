@@ -1309,6 +1309,37 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_cannot_change_the_selection_or_take_the_keyboard() {
+        let (mut ui, _) = shown(frame(0));
+        let (text, range) = (text_provider(&ui), document(&ui));
+        let refused = Some(HRESULT(UIA_E_INVALIDOPERATION as i32));
+        let gone = Some(HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32));
+        let none = None::<&IRawElementProviderSimple>;
+        // SAFETY: live providers of this process; a null element is allowed.
+        unsafe {
+            assert_eq!(code(range.Select()), refused);
+            assert_eq!(code(range.AddToSelection()), refused);
+            assert_eq!(code(range.RemoveFromSelection()), refused);
+            assert_eq!(code(range.ScrollIntoView(true)), None);
+            assert_eq!(
+                range.GetAttributeValue(UIA_IsReadOnlyAttributeId),
+                Ok(VARIANT::from(false))
+            );
+            assert_eq!(code(text.RangeFromChild(none)), Some(E_INVALIDARG));
+            assert_eq!(code(text.RangeFromAnnotation(none)), Some(E_NOTIMPL));
+        }
+
+        let element: IRawElementProviderFragment = ui.shared.element().to_interface();
+        // SAFETY: a live provider of this process.
+        let set_focus = || code(unsafe { element.SetFocus() });
+        assert_eq!(set_focus(), None, "it has the keyboard already");
+        ui.lose_keys();
+        assert_eq!(set_focus(), refused, "another part has it");
+        ui.clear();
+        assert_eq!(set_focus(), gone);
+    }
+
+    #[test]
     fn the_cursor_out_of_view_gives_no_range() {
         let (mut ui, _) = shown(frame(4));
         let text = text_provider(&ui);
