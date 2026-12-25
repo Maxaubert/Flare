@@ -1708,6 +1708,41 @@ fn a_put_copies_the_files_then_pastes_the_hosts_quoted_paths_as_one_paste() {
     );
 }
 
+/// A question that came up while the files were copied is never pasted into: a digit in a path could answer it. The
+/// copy itself stands, and the link stays up.
+#[test]
+fn a_put_never_pastes_into_a_question_that_came_up_during_the_copy() {
+    let r = rig();
+    r.live_on();
+    let put = || {
+        let (slot, done) = caught();
+        r.live.send_errand(Errand::Put {
+            files: vec![Upload {
+                name: "1.txt".into(),
+                data: b"x".to_vec(),
+                exec: false,
+            }],
+            folders: Vec::new(),
+            done,
+        });
+        answer(&slot)
+    };
+    lk(&r.host).states = Some(HashMap::from([("h1".into(), "question".into())]));
+    assert_eq!(put(), Err(ErrandFail::Asking));
+    assert_eq!(lk(&r.host).put.len(), 1, "the file was copied");
+    assert!(
+        r.host.typed("h1").is_empty(),
+        "nothing reached the question"
+    );
+    // Another tab's question holds nothing here.
+    lk(&r.host).states = Some(HashMap::from([
+        ("h1".into(), "idle".into()),
+        ("h2".into(), "question".into()),
+    ]));
+    assert_eq!(put(), Ok(vec!["/tmp/up/1.txt".to_string()]));
+    assert_eq!(r.host.typed("h1").len(), 1);
+}
+
 /// Rule 304: a file over the cap is never sent, and the person is told.
 #[test]
 fn a_file_over_the_cap_is_never_sent() {

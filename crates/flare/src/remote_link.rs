@@ -700,6 +700,19 @@ pub fn fetch_file(
     Ok(Err(ErrandFail::NoSuchFile))
 }
 
+/// Whether the host says a question is up in the tab now. An older host with no `remote.status` says nothing: false.
+fn asks_now(link: &mut dyn Link, tab: &str, wait: Duration) -> Result<bool, LinkError> {
+    match link.call(Method::RemoteStatus, json!({}), wait) {
+        Ok(v) => {
+            Ok(v["tabs"].as_array().into_iter().flatten().any(|t| {
+                t["tab"] == tab && (t["state"] == "question" || t["question"].is_string())
+            }))
+        }
+        Err(LinkError::Refused(e)) if e.code == code::UNKNOWN_METHOD => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Copies files to the tab's upload folder on the host, chunk by chunk (rule 304): the host paths, and every path as
 /// the host quoted it for its shell, joined by a space (what is pasted).
 pub fn put_files(
@@ -1929,6 +1942,26 @@ impl Worker {
                 done,
             } => match put_files(link, tab, &files, &folders, self.t.long_call) {
                 Ok(Ok((paths, paste))) => {
+                    // The copy can take minutes: a question that came up meanwhile is never pasted into.
+                    match asks_now(link, tab, self.t.call) {
+                        Ok(false) => {}
+                        Ok(true) => {
+                            done(Err(ErrandFail::Asking));
+                            return Ok(());
+                        }
+                        Err(LinkError::Refused(r)) => {
+                            done(Err(ErrandFail::Failed(r.message.clone())));
+                            return if r.code == code::NO_TAB {
+                                Err(LinkError::Refused(r))
+                            } else {
+                                Ok(())
+                            };
+                        }
+                        Err(err) => {
+                            done(Err(ErrandFail::Failed("the link broke".into())));
+                            return Err(err);
+                        }
+                    }
                     // One paste of every path, quoted by the host for its shell (rules 1, 292, 304).
                     for batch in input_batches(&[RemoteIntent::Paste(paste)]) {
                         match link.call(

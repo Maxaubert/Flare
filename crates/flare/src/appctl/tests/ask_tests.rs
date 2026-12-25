@@ -505,3 +505,68 @@ fn the_grid_row_is_only_there_over_a_selection_on_a_tab_with_an_agent() {
         "no selection: {rows:?}"
     );
 }
+
+/// A picker for Attach that stays open until the test answers it: the answers it was handed, in order.
+fn attach_picker(f: &Fx) -> Rc<RefCell<Vec<crate::appctl::attach_glue::PathsAnswer>>> {
+    let asks: Rc<RefCell<Vec<crate::appctl::attach_glue::PathsAnswer>>> = Rc::default();
+    let put = asks.clone();
+    f.ctl
+        .borrow_mut()
+        .set_pick_attach(Rc::new(move |_what, _dir, answer| {
+            put.borrow_mut().push(answer);
+        }));
+    asks
+}
+
+/// Claude's permission box, whose numbered answers a digit picks.
+const PERMISSION_BOX: &str =
+    "\x1b[2J\x1b[H Do you want to proceed?\r\n \u{276f} 1. Yes\r\n   2. No";
+
+/// Attach (issue #66): the picker's answer comes long after the click, so a question that came up meanwhile refuses
+/// it, as it refuses the click itself.
+#[test]
+fn an_attach_never_types_into_a_question_box() {
+    let (f, h, shell) = live(Opts::default());
+    let tab = claude(&f);
+    let asks = attach_picker(&f);
+    let rows = grid_menu(&f, &tab);
+    pick(&f, &rows, crate::term_menu::ATTACH_FILES);
+    let answer = asks.borrow_mut().pop().expect("the picker was asked");
+    // No question: the same answer is typed.
+    answer(vec!["C:\\1.txt".into()]);
+    f.pump_until("the path", |_| {
+        String::from_utf8_lossy(&shell.written()).contains("1.txt")
+    });
+    assert_eq!(note(&f), "");
+    let before = shell.written();
+    feed(&h, PERMISSION_BOX);
+    answer(vec!["C:\\2.txt".into()]);
+    f.pump();
+    assert_eq!(note(&f), crate::ask_agent::NOTE_QUESTION_UP);
+    // The click, with the question up: no picker.
+    f.h.comp.set_ask_note("".into());
+    let rows = grid_menu(&f, &tab);
+    pick(&f, &rows, crate::term_menu::ATTACH_FILES);
+    assert!(asks.borrow().is_empty(), "the picker stays closed");
+    assert_eq!(note(&f), crate::ask_agent::NOTE_QUESTION_UP);
+    std::thread::sleep(Duration::from_millis(60)); // sync-ok: test code only
+    f.pump();
+    assert_eq!(shell.written(), before, "nothing reached the question");
+}
+
+/// The same words in a tab with no agent are only output: Attach works in a plain shell.
+#[test]
+fn an_attach_in_a_plain_shell_is_not_held_by_words_like_a_question() {
+    let (f, h, shell) = live(Opts::default());
+    let tab = f.ctl.borrow().front_id().unwrap();
+    let asks = attach_picker(&f);
+    feed(&h, PERMISSION_BOX);
+    let rows = grid_menu(&f, &tab);
+    pick(&f, &rows, crate::term_menu::ATTACH_FILES);
+    let answer = asks.borrow_mut().pop().expect("the picker was asked");
+    answer(vec!["C:\\1.txt".into()]);
+    f.pump_until("the path", |_| {
+        String::from_utf8_lossy(&shell.written()).contains("1.txt")
+    });
+    assert_eq!(note(&f), "");
+}

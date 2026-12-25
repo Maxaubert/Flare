@@ -267,7 +267,8 @@ impl AppCtl {
         live.send_errand(Errand::Fetch {
             texts,
             done: Box::new(move |r| match r {
-                Err(ErrandFail::NoSuchFile) => {
+                // A fetch types nothing, so it is never held by a question.
+                Err(ErrandFail::NoSuchFile | ErrandFail::Asking) => {
                     post(UiMsg::Term(TermMsgBox(TermMsg::NoSuchFile {
                         tab: id,
                         text: first,
@@ -370,19 +371,19 @@ impl AppCtl {
                     files: uploads,
                     folders,
                     done: Box::new(move |r| {
-                        if let Err(why) = r {
-                            let why = match why {
-                                ErrandFail::NoSuchFile => {
-                                    "the host has no folder for it".to_string()
-                                }
-                                ErrandFail::Failed(w) => w,
-                            };
-                            refused(
-                                &post,
-                                &id,
-                                format!("Nothing was copied to the other machine: {why}"),
-                            );
-                        }
+                        let line = match r {
+                            Ok(_) => return,
+                            Err(ErrandFail::Asking) => {
+                                "The files were copied, but a question is up in this tab, so their paths were not typed. Answer it and try again.".to_string()
+                            }
+                            Err(ErrandFail::NoSuchFile) => {
+                                "Nothing was copied to the other machine: the host has no folder for it".to_string()
+                            }
+                            Err(ErrandFail::Failed(w)) => {
+                                format!("Nothing was copied to the other machine: {w}")
+                            }
+                        };
+                        refused(&post, &id, line);
                     }),
                 });
             });
