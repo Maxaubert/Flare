@@ -10,9 +10,10 @@ import { ThumbBubble } from "thumb.slint";
 import { Dialog, DialogPreview } from "dialog.slint";
 import { PluginAsk } from "plugin_ask.slint";
 import { RemoteFolder } from "remote_folder.slint";
+import { SessionSearch } from "session_search.slint";
 import { PluginLook } from "plugin_look.slint";
 import { PluginNotices, PluginNoticeRow } from "plugin_notice.slint";
-import { TabRow, Place, MenuRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount, QuickLimitLine } from "types.slint";
+import { TabRow, Place, MenuRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount, QuickLimitLine, SessionPart, SessionSearchRow } from "types.slint";
 import { PluginChip, DecorGlyph } from "decor.slint";
 import { PluginsDropdown } from "plugin_sections.slint";
 import { QuickViewPopover, TempHelperSheet, QuickAccountMenu } from "quick_view.slint";
@@ -59,7 +60,8 @@ export { StartScreenPreview } from "start.slint";
 export { MenusPreview, LogoPreview } from "menus.slint";
 export { DialogPreview } from "dialog.slint";
 export { RemoteFolderPreview } from "remote_folder.slint";
-export { TabRow, Place, MenuRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickLimitLine } from "types.slint";
+export { SessionSearchPreview } from "session_search.slint";
+export { TabRow, Place, MenuRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickLimitLine, SessionPart, SessionSearchRow } from "types.slint";
 export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
 export { DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
@@ -818,7 +820,7 @@ export component AppWindow inherits Window {
     // The collapsed sidebar, out on a hover (or sliding), reaches over the panel's slot (a wide sidebar beside a
     // wide panel): it is drawn over the page, so a web panel hides under it like under any overlay.
     property <bool> sidebar-over-slot: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding) && root.panel-slot-w > 0px && root.sidebar-width > page.width - root.panel-slot-w;
-    out property <bool> overlay-open: root.menu-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
+    out property <bool> overlay-open: root.menu-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.ssearch-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
     changed overlay-open => { root.overlay-changed(); }
 
     // ---- tabs ----
@@ -1126,6 +1128,20 @@ export component AppWindow inherits Window {
     out property <length> rfolder-list-y: rfolder.list-y;
     out property <length> rfolder-list-w: rfolder.list-w;
     out property <length> rfolder-scrolled: rfolder.scrolled;
+    // Session search: the sheet's rows, the picked one (-1 for none) and the line at its foot, from `session_search.rs`.
+    in property <bool> ssearch-open;
+    in-out property <string> ssearch-query;
+    in property <[SessionSearchRow]> ssearch-rows;
+    in property <int> ssearch-at: -1;
+    in property <string> ssearch-note;
+    // Where the sheet and its list are, and whether its field holds the keys (the tests).
+    out property <length> ssearch-box-x: ssearch.box-x;
+    out property <length> ssearch-box-y: ssearch.box-y;
+    out property <length> ssearch-box-w: ssearch.box-w;
+    out property <length> ssearch-box-h: ssearch.box-h;
+    out property <length> ssearch-list-y: ssearch.list-y;
+    out property <length> ssearch-row-h: ssearch.row-h;
+    out property <bool> ssearch-field-focused: ssearch.field-focused;
     // A secret ask with `verify` (rule 1274): 0 the field, 1 checking, 2 right (a green check), 3 ended by the plugin;
     // the checking line, and a result's heading and line.
     in property <int> pask-stage;
@@ -1162,11 +1178,13 @@ export component AppWindow inherits Window {
     // nothing on screen would keep every key from the shell.
     property <bool> quick-account-shown: root.quick-account-open && root.quick-visible;
     property <bool> plugins-shown: root.plugins-open && !root.side-mode;
-    out property <bool> popup-shown: root.quick-pop-open || root.quick-account-shown || root.temp-sheet-open || root.plugins-shown;
+    out property <bool> popup-shown: root.quick-pop-open || root.quick-account-shown || root.temp-sheet-open || root.plugins-shown || root.ssearch-open;
     // The keys go back to the terminal, or to the popup that is open over it (a new tab by its chord, a question
     // closed): with the keys nowhere, neither would hear them.
     public function focus-terminal() {
-        if root.temp-sheet-open {
+        if root.ssearch-open {
+            ssearch.focus-me();
+        } else if root.temp-sheet-open {
             temp-sheet.focus-me();
         } else if root.quick-account-shown {
             qaccount.focus-me();
@@ -1380,6 +1398,11 @@ export component AppWindow inherits Window {
     callback rfolder-open-here();
     callback rfolder-cancel();
     callback rfolder-retry();
+    callback ssearch-edited(string);
+    callback ssearch-step(bool);
+    callback ssearch-accepted();
+    callback ssearch-picked(int);
+    callback ssearch-close();
     callback tip-request(string, length, length, length, length, TipKind);
     callback bar-double-clicked();
     callback title-pressed();
@@ -2608,6 +2631,24 @@ export component AppWindow inherits Window {
             cancel => { root.rfolder-cancel(); }
             retry => { root.rfolder-retry(); }
             tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
+        }
+        // Session search: a modal like the hotkeys sheet, over any tab and the Settings overlays, under a plugin's question
+        // and the close question.
+        ssearch := SessionSearch {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: root.ssearch-open;
+            rows: root.ssearch-rows;
+            at: root.ssearch-at;
+            note: root.ssearch-note;
+            query <=> root.ssearch-query;
+            edited(t) => { root.ssearch-edited(t); }
+            step(d) => { root.ssearch-step(d); }
+            accepted => { root.ssearch-accepted(); }
+            picked(i) => { root.ssearch-picked(i); }
+            close => { root.ssearch-close(); }
         }
         // A plugin's question sits under the close question: that one is answered first.
         pask := PluginAsk {

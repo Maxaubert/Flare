@@ -200,6 +200,8 @@ pub enum UiMsg {
     Reopen(app_keys_glue::Reopen),
     /// A worker listed a folder on a machine for the remote folder browser (rule 1282), or said why not.
     RemoteFolder(crate::remote_folder::FolderMsg),
+    /// A session the search found, its end, or whether the picked one can be opened.
+    SessionSearch(crate::session_search::SearchMsgBox),
     /// The device panel's source has events waiting, or a boot's second passed (issue #248).
     Device(DeviceMsg),
     /// The panel launcher's workers (2026-11-24): a picked file the panel cannot show, a default app's name.
@@ -251,6 +253,7 @@ mod remote_files_glue;
 mod remote_folder_glue;
 mod remote_glue;
 mod session_list_glue;
+mod session_search_glue;
 mod sessions_glue;
 pub mod staged_glue;
 mod surfaces7;
@@ -614,6 +617,8 @@ pub struct AppCtl {
     rfolder_lister: Arc<dyn crate::remote_folder::FolderLister>,
     /// How long one listing may take before the dialog says the machine cannot be reached (rule 1373).
     rfolder_limit: Duration,
+    /// The session search while its sheet is open. Dropping it stops the search.
+    ssearch: Option<session_search_glue::SearchUi>,
     /// A remote tab's fitted conversation view (remote sessions PR 7).
     rconvo: remote_glue::RemoteConvoView,
     /// The host's own fitted view of a tab a remote viewer sizes (rule 1211).
@@ -1316,6 +1321,7 @@ impl AppCtl {
             rfolder_seq: 0,
             rfolder_lister: Arc::new(crate::remote_folder::NoLister),
             rfolder_limit: crate::remote_folder::LIST_LIMIT,
+            ssearch: None,
             rconvo: remote_glue::RemoteConvoView::default(),
             hconvo: remote_glue::HostConvoView::default(),
             source_id: None,
@@ -1766,6 +1772,14 @@ impl AppCtl {
         bind!(app, rc, on_rfolder_open_here, |c| c.rfolder_open_here());
         bind!(app, rc, on_rfolder_cancel, |c| c.rfolder_cancel());
         bind!(app, rc, on_rfolder_retry, |c| c.rfolder_retry());
+        bind!(app, rc, on_ssearch_edited, |c, t: SharedString| c
+            .session_search_edited(&t));
+        bind!(app, rc, on_ssearch_step, |c, down: bool| c
+            .session_search_step(down));
+        bind!(app, rc, on_ssearch_accepted, |c| c.session_search_open());
+        bind!(app, rc, on_ssearch_picked, |c, i: i32| c
+            .session_search_pick(i));
+        bind!(app, rc, on_ssearch_close, |c| c.session_search_close());
         bind!(
             app,
             rc,
@@ -3327,13 +3341,20 @@ impl AppCtl {
 
     /// A tab was added and its shell asked for: the `tab-open` crumb, and the clock of `shell-spawn`.
     fn note_spawn(&mut self, id: &str, cwd: &str, resume: bool) {
+        self.note_spawn_in(id, cwd, resume, true);
+    }
+
+    /// [`AppCtl::note_spawn`]. `link` false leaves the account's folder as it is: linking its conversations again would
+    /// set aside a `projects` folder of its own (rule 1543), and with it the session this tab resumes.
+    fn note_spawn_in(&mut self, id: &str, cwd: &str, resume: bool, link: bool) {
         crate::startup_trace::mark(crate::startup_trace::Phase::ShellSpawn);
         // Rule 1542: the accounts the shell started under, for `tabs.json`.
         let picks = crate::accounts::picks_of_env(&self.deps.host.tab_env_of(id));
         // Rule 1539: an extra account's shared setup is linked again as its session starts (a file Claude rewrote
         // whole is no longer the user's own until it is).
         if let Some(hub) = &self.accounts {
-            hub.borrow().relink_all(&picks);
+            hub.borrow()
+                .relink_all(if link { picks.as_slice() } else { &[] });
         }
         self.model.set_accounts(id, picks);
         crate::diag_ctl::crumb(
@@ -6638,6 +6659,7 @@ impl AppCtl {
             UiMsg::Picked(None) => {}
             UiMsg::Reopen(r) => self.reopened(r),
             UiMsg::RemoteFolder(m) => self.rfolder_answered(m),
+            UiMsg::SessionSearch(m) => self.session_search_msg(m.0),
             UiMsg::Device(m) => self.device_msg(m),
             UiMsg::Launcher(m) => self.launcher_msg(m),
             UiMsg::Attached { tab, paths } => self.attached(&tab, &paths.0),
@@ -6992,7 +7014,7 @@ struct Target<'a>(&'a mut AppCtl);
 
 impl ChordTarget for Target<'_> {
     fn blocked(&self) -> bool {
-        self.0.ask.is_some() || self.0.update_up()
+        self.0.ask.is_some() || self.0.update_up() || self.0.ssearch.is_some()
     }
 
     fn toggle_fullscreen(&mut self) {
@@ -7098,6 +7120,10 @@ impl ChordTarget for Target<'_> {
     fn open_tab_folder(&mut self) {
         self.0.open_front_folder();
     }
+
+    fn search_sessions(&mut self) {
+        self.0.open_session_search();
+    }
 }
 
 /// How many times the system menu was asked for (the `--e2e` hook reads it; a pointer event
@@ -7146,6 +7172,7 @@ mod tests {
     mod open_claude_tests;
     mod remote_control_tests;
     mod session_list_tests;
+    mod session_search_tests;
     // Rule 1118: a timer steps the slide without an OS window and on a Mac under --e2e only.
     #[test]
     fn a_timer_steps_the_slide_without_frames_and_in_a_mac_e2e_run() {

@@ -407,6 +407,25 @@ fn the_usage_limits_item_names_the_other_accounts() {
     );
 }
 
+/// The session search reads what was said: its section says that nothing of it is kept or sent.
+#[test]
+fn the_search_statement_says_nothing_is_kept_or_sent() {
+    let text = privacy_text();
+    let section = text
+        .split("## ")
+        .find(|s| s.starts_with("Searching your sessions"))
+        .expect("PRIVACY.md has a section on the session search");
+    for part in [
+        "in memory only",
+        "writes nothing",
+        "keeps no index",
+        "forgets the words and the results when you close the search",
+        "Nothing you search for or find is sent anywhere, written to the diagnostics log, or given to an agent, a plugin or a linked computer",
+    ] {
+        assert!(section.contains(part), "the section lacks {part}");
+    }
+}
+
 #[test]
 fn no_telemetry_words() {
     let lock = std::fs::read_to_string(workspace_root().join("Cargo.lock")).expect("Cargo.lock");

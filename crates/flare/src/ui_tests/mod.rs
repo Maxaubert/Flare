@@ -33,6 +33,7 @@ mod scrollbar;
 mod second_line;
 mod secret_error;
 mod secret_verify;
+mod session_search;
 mod settings_about;
 mod settings_app_icon;
 mod settings_colour;

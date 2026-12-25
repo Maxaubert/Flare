@@ -138,3 +138,10 @@ export struct QuickLimitLine { head: bool, name: string, value: string, tone: in
 // The CPU temperature helper's sheet (rule 1485): its title, body (lines split by \n), the FACEIT paragraph, the
 // "Also remove PawnIO" box (shown only when Flare installed PawnIO) and the primary button's word.
 export struct TempSheetLook { title: string, body: string, faceit: string, tick-shown: bool, ticked: bool, primary: string }
+
+// Session search: a piece of a line (`hit`: a typed word, drawn in bold), and one row of its list: the title and the line
+// that matched in pieces, when it was last used, the agent and the folder, whether a tab holds the session, and why it
+// cannot open ("" when it can). `name` is the title in one piece, for a screen reader.
+export struct SessionPart { text: string, hit: bool }
+export struct SessionSearchRow { title: [SessionPart], name: string, when: string, line: [SessionPart], agent: string,
+                                 folder: string, open: bool, why: string }

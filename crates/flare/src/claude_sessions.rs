@@ -219,13 +219,14 @@ pub enum Pick {
     CompactAll,
     EndAll,
     StartAll,
+    Search,
     Settings,
 }
 
 /// The mark a session row's path starts with: a NUL first, so no folder or plugin action reads as one.
 pub const ROW: &str = "\u{0}session:";
 
-const PICKS: [Pick; 11] = [
+const PICKS: [Pick; 12] = [
     Pick::CompactTab,
     Pick::CancelCompact,
     Pick::CancelContinue,
@@ -236,6 +237,7 @@ const PICKS: [Pick; 11] = [
     Pick::CompactAll,
     Pick::EndAll,
     Pick::StartAll,
+    Pick::Search,
     Pick::Settings,
 ];
 
@@ -252,6 +254,7 @@ impl Pick {
             Pick::CompactAll => "compact-all",
             Pick::EndAll => "end-all",
             Pick::StartAll => "start-all",
+            Pick::Search => "search-sessions",
             Pick::Settings => "settings",
         }
     }
@@ -292,6 +295,7 @@ pub const NO_START_LINE: &str = "Not for this shell";
 pub const COMPACT_ALL: &str = "Compact all sessions";
 pub const END_ALL: &str = "End all sessions";
 pub const START_ALL: &str = "Start sessions in all tabs";
+pub const SEARCH: &str = "Search sessions";
 pub const SETTINGS: &str = "Settings";
 pub const NONE_RUNNING: &str = "None running";
 pub const NO_IDLE_SHELL: &str = "No idle shell";
@@ -417,13 +421,14 @@ fn now_later(now: usize, later: usize) -> String {
 
 /// The Flare mark's menu (rule 1721; Max, 2026-12-18: "make it a normal menu like a right click menu ... more general,
 /// like close all sessions, compact all sessions"; 2026-12-21: "Close all sessions" goes, issue #440): the rows
-/// that act on every session, each with its count, greyed with a reason when nothing applies, then Settings. `queued`:
-/// the tabs where a compact already waits. `settings_key`: the Settings chord's label. `rc`: the Remote Control sessions (rule
+/// that act on every session, each with its count, greyed with a reason when nothing applies, then the session
+/// search and Settings. `queued`: the tabs where a compact already waits. `search_key`, `settings_key`: their chords' labels. `rc`: the Remote Control sessions (rule
 /// 1520), in strip order, for the "Remote Control" row and its flyout ([`rc_rows`]).
 pub fn mark_rows(
     all: &[TabFacts],
     queued: &[String],
     rc: &[RcSession],
+    search_key: &str,
     settings_key: &str,
 ) -> Vec<(MenuRowData, String)> {
     let compact: Vec<&TabFacts> = all.iter().filter(|t| t.can_end()).collect();
@@ -451,9 +456,10 @@ pub fn mark_rows(
     let (hint, off) = count(start_targets(all).len(), NO_IDLE_SHELL);
     rows.push(row(START_ALL, &hint, off, Pick::StartAll));
     rows.extend(rc_rows(rc, rows.len()));
-    let mut settings = row(SETTINGS, settings_key, false, Pick::Settings);
-    settings.0.group = true;
-    rows.push(settings);
+    let mut search = row(SEARCH, search_key, false, Pick::Search);
+    search.0.group = true;
+    rows.push(search);
+    rows.push(row(SETTINGS, settings_key, false, Pick::Settings));
     rows
 }
 
@@ -1659,7 +1665,7 @@ mod tests {
             other("g", DetectedAgent::Other),
             shell("c"),
         ];
-        let rows = mark_rows(&tabs, &["q".to_string()], &[], "Ctrl+,");
+        let rows = mark_rows(&tabs, &["q".to_string()], &[], "Ctrl+Shift+H", "Ctrl+,");
         assert_eq!(
             hints(&rows),
             [
@@ -1667,10 +1673,13 @@ mod tests {
                 h(END_ALL, "5", false),
                 h(START_ALL, "1", false),
                 h(RC_HEAD, NONE_RUNNING, true),
+                h(SEARCH, "Ctrl+Shift+H", false),
                 h(SETTINGS, "Ctrl+,", false),
             ]
         );
-        assert!(rows[4].0.group && !rows[..4].iter().any(|(r, _)| r.group));
+        // The search starts the last group, Settings under it.
+        let groups: Vec<bool> = rows.iter().map(|(r, _)| r.group).collect();
+        assert_eq!(groups, [false, false, false, false, true, false]);
         let picks: Vec<_> = rows.iter().filter_map(|(_, p)| Pick::of_path(p)).collect();
         assert_eq!(
             picks,
@@ -1678,21 +1687,26 @@ mod tests {
                 Pick::CompactAll,
                 Pick::EndAll,
                 Pick::StartAll,
+                Pick::Search,
                 Pick::Settings
             ]
         );
-        assert_eq!(hints(&mark_rows(&[claude("a")], &[], &[], ""))[0].1, "1");
+        assert_eq!(
+            hints(&mark_rows(&[claude("a")], &[], &[], "", ""))[0].1,
+            "1"
+        );
         let mut b2 = claude("b");
         b2.busy = true;
-        assert_eq!(hints(&mark_rows(&[b2], &[], &[], ""))[0].1, "1 later");
-        // Nothing anywhere: every session row greyed with its reason, Settings still there.
+        assert_eq!(hints(&mark_rows(&[b2], &[], &[], "", ""))[0].1, "1 later");
+        // Nothing anywhere: every session row greyed with its reason, the search and Settings still there.
         assert_eq!(
-            hints(&mark_rows(&[], &[], &[], "Ctrl+,")),
+            hints(&mark_rows(&[], &[], &[], "Ctrl+Shift+H", "Ctrl+,")),
             [
                 h(COMPACT_ALL, NONE_RUNNING, true),
                 h(END_ALL, NONE_RUNNING, true),
                 h(START_ALL, NO_IDLE_SHELL, true),
                 h(RC_HEAD, NONE_RUNNING, true),
+                h(SEARCH, "Ctrl+Shift+H", false),
                 h(SETTINGS, "Ctrl+,", false),
             ]
         );
@@ -1800,7 +1814,7 @@ mod tests {
             session("b", view(Check::Empty, false, true)),
             session("c", view(Check::Empty, false, false)),
         ];
-        let rows = mark_rows(&tabs, &[], &rc, "Ctrl+,");
+        let rows = mark_rows(&tabs, &[], &rc, "Ctrl+Shift+H", "Ctrl+,");
         assert_eq!(
             labels(&rows),
             [
@@ -1812,6 +1826,7 @@ mod tests {
                 "tab a",
                 "tab b",
                 "tab c",
+                SEARCH,
                 SETTINGS
             ]
         );
@@ -1914,7 +1929,7 @@ mod tests {
     #[test]
     fn no_claude_session_greys_the_remote_control_row() {
         let shells = vec![shell("c"), shell("d")];
-        let rows = mark_rows(&shells, &[], &[], "");
+        let rows = mark_rows(&shells, &[], &[], "", "");
         assert!(!labels(&rows).contains(&RC_ALL.to_string()));
         let (head, path) = rows.iter().find(|(r, _)| r.label == RC_HEAD).expect("row");
         assert!(head.disabled && !head.flyout);
