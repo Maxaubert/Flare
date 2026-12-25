@@ -24,6 +24,7 @@ pub const GLYPH_OPEN: &str = "menu-open";
 pub const GLYPH_PASTE: &str = "menu-paste";
 pub const GLYPH_LINK: &str = "menu-link";
 pub const GLYPH_FOLDER: &str = "menu-folder";
+pub const GLYPH_FILE: &str = "menu-file";
 pub const GLYPH_FIND: &str = "menu-find";
 pub const GLYPH_HELP: &str = "menu-help";
 /// The Surfaces rows: a side pane and a diff page.
@@ -83,6 +84,7 @@ pub fn glyph_path(name: &str) -> &'static str {
             "M9 15l6-6M7.5 10.5l-2 2a3.5 3.5 0 0 0 5 5l2-2M16.5 13.5l2-2a3.5 3.5 0 0 0-5-5l-2 2"
         }
         GLYPH_FOLDER => "M2.5 5.5h6.2l2 2.6h10.8v10.4H2.5z",
+        GLYPH_FILE => "M7 3.5h7l4 4V20.5H7zM14 3.5V8h4",
         GLYPH_FIND => "M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15 15l5 5",
         GLYPH_HELP => {
             "M12 3.8a8.2 8.2 0 1 0 0 16.4 8.2 8.2 0 0 0 0-16.4zM9.6 9.4a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.3 1-1.3 1.9M12 16.6v.01"
@@ -1235,6 +1237,7 @@ mod tests {
             GLYPH_PASTE,
             GLYPH_LINK,
             GLYPH_FOLDER,
+            GLYPH_FILE,
             GLYPH_FIND,
             GLYPH_HELP,
             GLYPH_PANEL,

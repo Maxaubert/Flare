@@ -613,6 +613,7 @@ mod flow {
     use crate::live::LiveSource;
     use crate::openers::{OpenedRecord, RecordingOpeners};
     use crate::tab_host::TabHost;
+    use crate::term_menu::{ATTACH_FILES, ATTACH_FOLDER};
     use crate::ui_harness::{Frame, Harness, SCALES};
 
     type Queue = Arc<Mutex<VecDeque<UiMsg>>>;
@@ -1369,6 +1370,9 @@ mod flow {
         }
     }
 
+    /// The terminal menu's rows over plain text (Command help left out, as `menu_labels` does).
+    const PLAIN_ROWS: [&str; 4] = ["Paste", ATTACH_FILES, ATTACH_FOLDER, "Find in scrollback"];
+
     const MOUSE_ON: &str = "\x1b[?1002h\x1b[?1006h";
 
     /// PT scenario selectionEdit.
@@ -1455,10 +1459,10 @@ mod flow {
         let url = format!("https://example.com/{}", "a".repeat(150));
         w.feed(&format!("plain text here\r\nsee marked words\r\n{url} end"));
         w.settle();
-        // Plain text: Paste and Find, no Close tab.
+        // Plain text: Paste, the two Attach rows and Find, no Close tab.
         w.right_click(3, 0);
         assert!(w.h.comp.get_menu_open());
-        assert_eq!(w.menu_labels(), ["Paste", "Find in scrollback"]);
+        assert_eq!(w.menu_labels(), PLAIN_ROWS);
         // Every row wears a glyph: ink inside the 13 px icon box left of the label.
         let f = w.frame();
         let hair = w.hair_phys();
@@ -1466,7 +1470,7 @@ mod flow {
             w.h.phys(w.h.comp.get_menu_x()),
             w.h.phys(w.h.comp.get_menu_y()),
         );
-        for i in 0..2u32 {
+        for i in 0..PLAIN_ROWS.len() as u32 {
             let x0 = mx + hair + w.h.phys(11.0);
             let y0 = my + hair + i * (w.h.phys(28.0) + hair) + w.h.phys(7.0);
             let side_flat = [31, 31, 30, 255];
@@ -1481,16 +1485,15 @@ mod flow {
         w.drag(1, 4, 10);
         assert_eq!(w.text(), "marked");
         w.right_click(6, 1);
-        assert_eq!(w.menu_labels(), ["Copy", "Paste", "Find in scrollback"]);
+        assert_eq!(w.menu_labels()[0], "Copy");
+        assert_eq!(w.menu_labels()[1..], PLAIN_ROWS);
         w.escape();
         w.click(15, 10);
         assert!(!w.has_sel());
         // A url that wrapped over two rows: the whole of it is copied, from either row.
         w.right_click(5, 2);
-        assert_eq!(
-            w.menu_labels(),
-            ["Copy link", "Open link", "Paste", "Find in scrollback"]
-        );
+        assert_eq!(w.menu_labels()[..2], ["Copy link", "Open link"]);
+        assert_eq!(w.menu_labels()[2..], PLAIN_ROWS);
         w.pick("Copy link");
         w.pump_until("the link copy", |w| {
             w.clip_text().as_deref() == Some(url.as_str())
@@ -1509,16 +1512,16 @@ mod flow {
     fn a_right_click_outside_an_open_menu_reopens_it_for_what_is_under_the_pointer() {
         for scale in [1.0_f32, 2.25] {
             let w = Wx::new(scale);
-            w.feed("plain text here\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\nsee https://example.com/x end");
+            // The link is on row 12, below the plain menu's foot.
+            w.feed(&format!(
+                "plain text here{}see https://example.com/x end",
+                "\r\n".repeat(12)
+            ));
             w.settle();
             w.right_click(3, 0);
-            assert_eq!(
-                w.menu_labels(),
-                ["Paste", "Find in scrollback"],
-                "scale {scale}"
-            );
+            assert_eq!(w.menu_labels(), PLAIN_ROWS, "scale {scale}");
             // Right click on the link: the same click closes the plain menu and opens the link's.
-            let link = w.cell_at(8, 8, 0.25);
+            let link = w.cell_at(8, 12, 0.25);
             w.h.right_click(link.0, link.1);
             w.pump();
             assert!(w.h.comp.get_menu_open(), "scale {scale}");
@@ -1537,13 +1540,9 @@ mod flow {
             w.h.right_click(plain.0, plain.1);
             w.pump();
             assert!(w.h.comp.get_menu_open(), "scale {scale}");
-            assert_eq!(
-                w.menu_labels(),
-                ["Paste", "Find in scrollback"],
-                "scale {scale}"
-            );
+            assert_eq!(w.menu_labels(), PLAIN_ROWS, "scale {scale}");
             // A left press outside only closes: nothing opens, nothing is picked.
-            let away = w.cell_at(20, 5, 0.25);
+            let away = w.cell_at(20, 14, 0.25);
             w.h.click(away.0, away.1);
             w.pump();
             assert!(
@@ -1612,7 +1611,7 @@ mod flow {
         assert!(w.h.comp.get_menu_open(), "inside the menu: unchanged");
         // The program turns the mouse on; an outside right click closes the old menu and opens a new one.
         w.feed(MOUSE_ON);
-        let at = w.cell_center_css(10, 6);
+        let at = w.cell_center_css(10, 12);
         w.h.right_click(at.0, at.1);
         w.pump();
         assert!(w.h.comp.get_menu_open(), "the new menu");
@@ -1911,6 +1910,8 @@ mod flow {
                 flare_win::openers::REVEAL_LABEL,
                 "Copy path",
                 "Paste",
+                ATTACH_FILES,
+                ATTACH_FOLDER,
                 "Find in scrollback"
             ]
         );

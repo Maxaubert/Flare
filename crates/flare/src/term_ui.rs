@@ -1925,12 +1925,13 @@ impl TermUi {
             TermMenuAct::Copy(text) => self.copy(text, COPY_MAX),
             TermMenuAct::OpenLink(u) => self.open_link(&u),
             TermMenuAct::Paste => self.read_clipboard(t.id, PasteMode::Normal),
+            // The app acts on these two: the picker is the window's (`AppCtl::attach`), Help its panel.
+            TermMenuAct::Attach | TermMenuAct::Help => {}
             TermMenuAct::Find => {
                 if !(self.find.open && self.find.tab.as_deref() == Some(t.id)) {
                     self.toggle_find(t);
                 }
             }
-            TermMenuAct::Help => {}
         }
     }
 
