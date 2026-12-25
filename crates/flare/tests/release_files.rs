@@ -807,3 +807,33 @@ fn the_advisory_gate_fails_only_for_a_live_build_that_still_ignores_zip_advisori
         Some(0)
     );
 }
+
+/// Audit 276-1. The two lines are the whole profile: a line added to it is a choice to make here too.
+#[test]
+fn the_release_profile_is_thin_lto_with_one_codegen_unit_and_panics_still_unwind() {
+    let manifest = read("Cargo.toml");
+    let lines: Vec<&str> = manifest
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    let profile: Vec<&str> = lines
+        .iter()
+        .copied()
+        .skip_while(|l| *l != "[profile.release]")
+        .skip(1)
+        .take_while(|l| !l.starts_with('['))
+        .collect();
+    assert_eq!(
+        profile,
+        ["lto = \"thin\"", "codegen-units = 1"],
+        "[profile.release] holds thin LTO and one codegen unit, and nothing else"
+    );
+    // The whole file, so that another profile or a sub-table cannot bring it in.
+    for line in lines {
+        assert!(
+            !line.replace(' ', "").contains("panic=\"abort\""),
+            "Flare catches panics (catch_unwind), so a panic must unwind: {line}"
+        );
+    }
+}

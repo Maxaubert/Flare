@@ -47,6 +47,12 @@ unsafe_code = "allow"
 # Pedantic stays off; the default set plus a check that every unsafe block is explained.
 undocumented_unsafe_blocks = "warn"
 
+# Smaller and faster programs for a longer build (audit 276-1). Never `panic = "abort"`: Flare catches panics
+# (`catch_unwind`), so a panic must keep unwinding.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
 [workspace.dependencies]
 slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-femtovg-wgpu", "renderer-software", "unstable-wgpu-30", "unstable-winit-030", "unstable-fontique-011", "accessibility"] }
 slint-build = "=1.18.1"
