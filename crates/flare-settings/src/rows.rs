@@ -406,7 +406,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 54] = [
+pub const APP_OPTIONS: [RowDef; 55] = [
     RowDef {
         id: "tab-switch",
         label: "Tab switch order",
@@ -1169,7 +1169,7 @@ pub const APP_OPTIONS: [RowDef; 54] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 78] = [
+pub const ROW_ORDER: [&str; 80] = [
     "tab-switch",
     "window-edges",
     "app-icon",
@@ -1307,14 +1307,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 78);
+        assert_eq!(ids.len(), 80);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 78);
+        assert_eq!(distinct.len(), 80);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1488,7 +1488,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 54);
+        assert_eq!(app.len(), 55);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.

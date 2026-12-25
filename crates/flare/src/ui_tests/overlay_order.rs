@@ -29,7 +29,7 @@ const APP: &str = include_str!("../../ui/app.slint");
 /// modal declared after the hotkeys sheet. Session search (`SessionSearch`) is a modal declared after the remote folder
 /// browser. The worktree sheet (`WorktreeSheet`, Git worktree tabs) is a modal declared after it, under a plugin's
 /// question and the close question.
-const RANKS: [(&str, u8, &str); 28] = [
+const RANKS: [(&str, u8, &str); 29] = [
     ("ThumbBubble", 1, "pop"),
     ("UpdateNotice", 1, "pop"),
     ("StagedToast", 1, "pop"),
