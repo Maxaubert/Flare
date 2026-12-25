@@ -1,5 +1,5 @@
-//! A new worktree tab from its menu row to its tab: a repository on the disk, a git that answers from a table, and the
-//! sheet driven through the window's own callbacks.
+//! A new worktree tab from its menu row to its tab, and the list in Settings with its Remove: a repository on the disk,
+//! a git that answers from a table, and the sheet driven through the window's own callbacks.
 
 use std::sync::atomic::AtomicBool;
 
@@ -9,9 +9,9 @@ use super::*;
 use crate::git_watch::RunOut;
 use crate::menus_ui::{NEW_WORKTREE, worktree_of_row};
 use crate::trees_work::TreesMsg;
-use crate::trees_work::tests::{Lab, MAIN_REF, TREE_REF, Table, add_tree, text};
-use crate::{SetOption, WorktreeLook};
-use flare_settings::recent_roots::{remember_root, toggle_pin};
+use crate::trees_work::tests::{Lab, MAIN_REF, TREE_REF, Table, add_tree, git_text, text};
+use crate::{SetOption, SetRow, SettingsBridge, WorktreeLook};
+use flare_settings::recent_roots::{pinned_roots, recent_roots, remember_root, toggle_pin};
 use flare_settings::sidebar::set_git_on;
 
 /// The sidebar with a repository on the disk whose folder is on `feat/x`. A `worktree add` makes the worktree's files.
@@ -19,6 +19,10 @@ struct Wt {
     f: Fx,
     git: Arc<Table>,
     main: PathBuf,
+    /// The linked worktree that is there from the start, `app-x` on `feat/x`.
+    tree: PathBuf,
+    /// The list of worktrees once that one is gone.
+    listing_without: String,
     /// Git waits in `worktree add` until this is off.
     hold: Arc<AtomicBool>,
     dir: tempfile::TempDir,
@@ -46,13 +50,23 @@ fn wt() -> Wt {
             }
         }
     });
-    let Lab { dir, main, git, .. } = lab;
+    let listing = lab.listing("");
+    let first = listing.split("\0\0").next().unwrap();
+    let listing_without = format!("{first}\0\0");
+    let Lab {
+        dir,
+        main,
+        tree,
+        git,
+    } = lab;
     let git = Arc::new(git);
     f.ctl.borrow_mut().set_trees_runner(git.clone());
     Wt {
         f,
         git,
         main,
+        tree,
+        listing_without,
         hold,
         dir,
     }
@@ -440,4 +454,438 @@ fn the_tooltip_names_the_repository_of_a_worktree_from_the_path_alone() {
     f.ctl.borrow_mut().model.state.tabs[0].remote =
         Some(flare_tabs::tabs::MachineTag::of_id("mac"));
     assert!(!tip(0).contains("Worktree"), "{}", tip(0));
+}
+
+// ---- the list in Settings and the removal ----
+
+const CLEAN: &str = "# branch.oid 9711d5d7\0# branch.head feat/x\0";
+const REMOVE: &str = "worktree remove";
+
+impl Wt {
+    /// The Settings tab in front, on its first page. The repository is a recent folder.
+    fn settings(&self) {
+        let f = &self.f;
+        remember_root(&f.prefs, &text(&self.main));
+        let post: Post = {
+            let q = f.q.clone();
+            Arc::new(move |m| q.lock().unwrap().push_back(m))
+        };
+        let clock = f.clock.clone();
+        let settings = crate::settings_ctl::SettingsCtl::new(
+            &f.h.comp,
+            crate::settings_scene::deps(&f.prefs, post, Rc::new(move || clock.get())),
+        );
+        let mut c = f.ctl.borrow_mut();
+        c.set_settings(settings);
+        c.model_mut().open_settings();
+        c.refresh();
+    }
+
+    fn page(&self, id: &str) {
+        let b = self.f.h.comp.global::<SettingsBridge>();
+        b.invoke_page_chosen(id.into());
+    }
+
+    /// Settings > Tabs in front, with everything about the worktree read.
+    fn listed(&self) {
+        self.settings();
+        self.page("tabs");
+        self.f.pump_until("the size", |_| {
+            self.row().is_some_and(|r| r.sub.contains("MB"))
+        });
+    }
+
+    fn drawn(&self, id: &str) -> Option<SetRow> {
+        let b = self.f.h.comp.global::<SettingsBridge>();
+        let sections: Vec<_> = b.get_sections().iter().collect();
+        sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .find(|r| r.id == id)
+    }
+
+    /// The linked worktree's row.
+    fn row(&self) -> Option<SetRow> {
+        self.drawn(&format!("wtree:{}", git_text(&self.tree)))
+    }
+
+    fn removable(&self) -> bool {
+        let row = self.row().expect("the row");
+        !row.buttons.row_data(0).expect("Remove").off
+    }
+
+    /// Remove was pressed on the worktree's row, whatever its button looks like.
+    fn press(&self) {
+        let path = git_text(&self.tree);
+        let press = UiMsg::Trees(TreesMsg::Press(path));
+        self.f.ctl.borrow_mut().on_msg(press);
+    }
+
+    /// Waits for a check, and gives what the sheet then says.
+    fn checked(&self) -> WorktreeLook {
+        self.f
+            .pump_until("the check", |f| !f.h.comp.get_wtree_look().loading);
+        self.look()
+    }
+
+    /// The question is up.
+    fn asked(&self) {
+        self.press();
+        let look = self.checked();
+        assert!(look.can_go, "{look:?}");
+    }
+
+    /// What git does to the disk in a run that starts so, once `hold` is off.
+    fn on_run(&self, start: &'static str, act: impl Fn() + Send + Sync + 'static) {
+        let hold = self.hold.clone();
+        self.git.act(move |args| {
+            if args.join(" ").starts_with(start) {
+                let t = Instant::now();
+                while hold.load(Ordering::SeqCst) && t.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(2)); // sync-ok: test code plays a slow git
+                }
+                act();
+            }
+        });
+    }
+
+    /// Git removes the worktree when it is told to.
+    fn git_removes(&self) {
+        let (tree, git) = (self.tree.clone(), Arc::downgrade(&self.git));
+        let without = self.listing_without.clone();
+        self.git.ok(REMOVE, "");
+        self.on_run(REMOVE, move || {
+            std::fs::remove_dir_all(&tree).unwrap(); // sync-ok: test code plays git
+            git.upgrade().unwrap().ok("worktree list", &without);
+        });
+    }
+
+    fn count(&self, start: &str) -> usize {
+        let runs = self.git.runs();
+        runs.iter().filter(|r| r.starts_with(start)).count()
+    }
+
+    fn removes(&self) -> usize {
+        self.count(REMOVE)
+    }
+}
+
+#[test]
+fn the_worktrees_are_read_only_while_their_page_shows() {
+    let w = wt();
+    w.settings();
+    w.f.pump();
+    assert!(w.git.runs().is_empty(), "another page");
+    // Left while git still reads the list: that worker stops there.
+    w.hold.store(true, Ordering::SeqCst);
+    w.on_run("worktree list", || {});
+    w.page("tabs");
+    w.f.pump_until("git", |_| w.count("worktree list") == 1);
+    let head = w.drawn("worktrees-list").expect("the first row");
+    assert_eq!(head.sub, "Looking for worktrees\u{2026}");
+    w.page("agents");
+    w.f.pump();
+    w.hold.store(false, Ordering::SeqCst);
+    w.page("tabs");
+    w.f.pump_until("the size", |_| {
+        w.row().is_some_and(|r| r.sub.contains("MB"))
+    });
+    assert_eq!(w.count("status"), 1, "the second worker's alone");
+    let row = w.row().unwrap();
+    assert_eq!(row.label, "app-x");
+    assert_eq!(row.sub, "feat/x \u{b7} under 1 MB \u{b7} used just now");
+    assert!(w.removable());
+    let b = w.f.h.comp.global::<SettingsBridge>();
+    let mut cards: Vec<_> = b.get_sections().iter().collect();
+    let last = cards.pop().unwrap();
+    assert_eq!(
+        (last.title.as_str(), last.rows.row_count()),
+        ("Worktrees of app", 1)
+    );
+    // A worker of before says nothing any more.
+    let old = TreesMsg::Listed {
+        run: 1,
+        repos: Vec::new(),
+        trouble: Some("old".into()),
+    };
+    w.f.ctl.borrow_mut().on_msg(UiMsg::Trees(old));
+    assert!(w.row().is_some());
+}
+
+#[test]
+fn a_row_says_why_its_worktree_stays() {
+    let w = wt();
+    w.git.ok("status", &format!("{CLEAN}? new\0? two\0"));
+    w.listed();
+    let sub = w.row().unwrap().sub;
+    assert!(sub.ends_with("\u{b7} 2 unsaved files"), "{sub}");
+    assert!(!w.removable());
+    // A tab that opens there while the page shows counts at once.
+    let w = wt();
+    w.listed();
+    assert!(w.removable());
+    let tree = text(&w.tree);
+    let mut c = w.f.ctl.borrow_mut();
+    c.model_mut().open_hidden(&tree, "Mac", None, None, 0);
+    c.refresh();
+    drop(c);
+    let sub = w.row().unwrap().sub;
+    assert!(sub.ends_with("\u{b7} open in a tab"), "{sub}");
+    assert!(!w.removable());
+}
+
+#[test]
+fn remove_checks_and_asks_and_cancel_removes_nothing() {
+    let w = wt();
+    w.git.ok("status", &format!("{CLEAN}! target/\0"));
+    w.listed();
+    let row = w.row().unwrap();
+    let b = w.f.h.comp.global::<SettingsBridge>();
+    b.invoke_row_button(row.id, "remove".into());
+    w.f.pump_until("the sheet", |_| w.up());
+    let look = w.look();
+    assert!(look.removing && !look.busy);
+    assert_eq!(look.path.as_str(), text(&w.tree));
+    let look = w.checked();
+    assert!(look.can_go, "{look:?}");
+    assert_eq!(
+        (look.title.as_str(), look.primary.as_str()),
+        ("Remove this worktree?", "Remove")
+    );
+    assert_eq!(
+        look.body,
+        "The folder is deleted from disk. The branch feat/x stays.\nIgnored files go too: target"
+    );
+    w.f.h.comp.invoke_wtree_cancel();
+    assert!(!w.up());
+    // The button is no way round the question.
+    w.f.h.comp.invoke_wtree_go();
+    w.f.pump();
+    assert_eq!(w.removes(), 0);
+    assert!(w.tree.is_dir());
+}
+
+#[test]
+fn yes_checks_again_and_git_removes_the_worktree_once() {
+    let w = wt();
+    let tree = text(&w.tree);
+    let inside = text(&w.tree.join("src"));
+    toggle_pin(&w.f.prefs, &tree);
+    w.listed();
+    for p in [&tree, &inside] {
+        remember_root(&w.f.prefs, p);
+    }
+    w.git_removes();
+    w.asked();
+    let before = w.git.runs().len();
+    w.f.h.comp.invoke_wtree_go();
+    w.f.pump_until("the end", |_| !w.up());
+    let name = git_text(&w.tree);
+    let runs = w.git.runs()[before..].to_vec();
+    let at = |start: &str| runs.iter().position(|r| r.starts_with(start));
+    let removed = at(REMOVE).expect("git was told");
+    assert_eq!(runs[removed], format!("{REMOVE} -- {name}"));
+    assert!(at("status").expect("a second check") < removed, "{runs:?}");
+    assert_eq!(w.removes(), 1);
+    // The recent folders lose it, and the pins are the person's.
+    assert_eq!(recent_roots(&w.f.prefs), [text(&w.main)]);
+    assert_eq!(pinned_roots(&w.f.prefs), [tree]);
+    w.f.pump_until("the new list", |_| w.row().is_none());
+}
+
+/// Something of Flare is in the worktree: its shell, its agent or a session another machine opened.
+#[test]
+fn an_open_tab_an_agent_or_a_hidden_session_keeps_the_worktree() {
+    type Open = fn(&Wt, &str);
+    let opens: [(&str, Open); 3] = [
+        ("a tab", |w, at| {
+            w.f.ctl.borrow_mut().open_folder(at);
+        }),
+        ("an agent", |w, at| {
+            let mut c = w.f.ctl.borrow_mut();
+            let id = c.open_folder("C:\\elsewhere");
+            c.hub_mut().set_agent_folder(&id, at);
+        }),
+        ("a hidden session", |w, at| {
+            let mut c = w.f.ctl.borrow_mut();
+            c.model_mut().open_hidden(at, "Mac", None, None, 0);
+        }),
+    ];
+    let open = "A tab or an agent is open there. Close it first.";
+    for (what, open_at) in opens {
+        for below in ["", "src"] {
+            // Before the question.
+            let w = wt();
+            let at = text(&w.tree.join(below));
+            w.listed();
+            open_at(&w, &at);
+            w.press();
+            let look = w.checked();
+            assert_eq!((look.error.as_str(), look.can_go), (open, false), "{what}");
+            // Between the question and the yes.
+            let w = wt();
+            let at = text(&w.tree.join(below));
+            w.listed();
+            w.asked();
+            open_at(&w, &at);
+            w.f.h.comp.invoke_wtree_go();
+            let look = w.checked();
+            assert_eq!((look.error.as_str(), look.can_go), (open, false), "{what}");
+            assert_eq!(w.removes(), 0, "{what}");
+        }
+    }
+    // While the second check runs: its answer is too old then.
+    let w = wt();
+    w.listed();
+    w.asked();
+    w.hold.store(true, Ordering::SeqCst);
+    w.on_run("status", || {});
+    let before = w.count("status");
+    w.f.h.comp.invoke_wtree_go();
+    w.f.pump_until("git", |_| w.count("status") > before);
+    let tree = text(&w.tree);
+    w.f.ctl
+        .borrow_mut()
+        .model_mut()
+        .open_hidden(&tree, "Mac", None, None, 0);
+    w.hold.store(false, Ordering::SeqCst);
+    assert_eq!(w.checked().error, open);
+    assert_eq!(w.removes(), 0);
+}
+
+#[test]
+fn what_changed_after_the_question_is_seen() {
+    let w = wt();
+    w.listed();
+    w.git_removes();
+    w.asked();
+    w.git.ok("status", &format!("{CLEAN}? new\0"));
+    w.f.h.comp.invoke_wtree_go();
+    let look = w.checked();
+    assert_eq!(look.error, "1 file is changed or new and not committed.");
+    assert!(!look.can_go && look.body.is_empty());
+    w.f.h.comp.invoke_wtree_cancel();
+    // More would go than was asked about: it asks again, and the second yes is the one that counts.
+    w.git.ok("status", CLEAN);
+    w.asked();
+    w.git.ok("status", &format!("{CLEAN}! .env\0"));
+    w.f.h.comp.invoke_wtree_go();
+    let look = w.checked();
+    assert!(
+        look.can_go && look.body.contains("Ignored files go too: .env"),
+        "{look:?}"
+    );
+    assert_eq!(w.removes(), 0);
+    w.f.h.comp.invoke_wtree_go();
+    w.f.pump_until("the end", |_| !w.up());
+    assert_eq!(w.removes(), 1);
+}
+
+#[test]
+fn a_path_that_is_not_in_the_list_opens_nothing() {
+    let w = wt();
+    w.listed();
+    for path in [git_text(&w.main), text(w.dir.path()), "--force".into()] {
+        let press = UiMsg::Trees(TreesMsg::Press(path));
+        w.f.ctl.borrow_mut().on_msg(press);
+        assert!(!w.up());
+    }
+    // A row that git no longer lists: the check says so.
+    w.git.ok("worktree list", &w.listing_without);
+    w.press();
+    let look = w.checked();
+    assert_eq!(look.error, "Git does not list this folder as a worktree.");
+    assert!(!look.can_go);
+}
+
+#[test]
+fn a_folder_git_leaves_behind_is_told_and_not_deleted() {
+    let w = wt();
+    w.listed();
+    // Git says that all went well.
+    w.git.ok(REMOVE, "");
+    w.asked();
+    w.f.h.comp.invoke_wtree_go();
+    w.f.pump_until("the end", |_| !w.look().error.is_empty());
+    let look = w.look();
+    assert!(w.up() && !look.can_go && !look.busy);
+    assert_eq!(look.title, "Worktree removed");
+    assert_eq!(
+        look.error,
+        "Git removed the worktree but left some files in this folder."
+    );
+    assert_eq!(look.path.as_str(), text(&w.tree));
+    assert!(w.tree.is_dir());
+    assert_eq!(w.removes(), 1);
+}
+
+/// While git removes, Cancel only hides the sheet; before that it ends the removal.
+#[test]
+fn cancel_hides_a_removal_that_runs_and_its_failure_comes_back() {
+    let w = wt();
+    w.listed();
+    let said = "error: failed to delete 'x': Permission denied";
+    w.git.set(REMOVE, RunOut::Failed(said.into()));
+    // During the second check: git is never told.
+    w.asked();
+    w.f.h.comp.invoke_wtree_go();
+    assert!(w.look().loading);
+    w.f.h.comp.invoke_wtree_cancel();
+    assert!(!w.up());
+    w.asked();
+    assert_eq!(w.removes(), 0);
+    w.hold.store(true, Ordering::SeqCst);
+    w.on_run(REMOVE, || {});
+    w.f.h.comp.invoke_wtree_go();
+    w.f.pump_until("git", |_| w.removes() == 1);
+    let look = w.look();
+    assert!(look.busy && !look.can_go);
+    assert_eq!(look.primary, "Removing");
+    w.f.h.comp.invoke_wtree_cancel();
+    assert!(!w.up());
+    w.hold.store(false, Ordering::SeqCst);
+    w.f.pump_until("the failure", |_| w.up());
+    let look = w.look();
+    assert_eq!(look.error, "failed to delete 'x': Permission denied.");
+    assert!(!look.can_go && !look.busy && look.removing);
+    w.f.h.comp.invoke_wtree_cancel();
+    w.f.ctl.borrow_mut().focus_terminal();
+    assert!(!w.up(), "said once");
+    assert_eq!(w.removes(), 1);
+}
+
+/// One sheet at a time: a new worktree that is made meanwhile opens its tab and leaves the question up, and one that
+/// failed says so when the question is answered.
+#[test]
+fn a_new_worktree_that_ends_meanwhile_leaves_the_question_up() {
+    for fails in [false, true] {
+        let w = wt();
+        w.listed();
+        if fails {
+            w.git_fails();
+        }
+        w.opened();
+        w.hold.store(true, Ordering::SeqCst);
+        w.f.h.comp.invoke_wtree_go();
+        w.f.h.comp.invoke_wtree_cancel();
+        w.until_git_adds();
+        w.hold.store(false, Ordering::SeqCst);
+        w.press();
+        assert!(w.look().removing);
+        if fails {
+            w.f.pump_until("the failure", |f| f.ctl.borrow().trees.failure().is_some());
+        } else {
+            let made = w.beside("work-1");
+            w.f.pump_until("the tab", |f| f.cwds().contains(&made));
+        }
+        let look = w.checked();
+        assert!(w.up() && look.removing && look.can_go, "{look:?}");
+        w.f.h.comp.invoke_wtree_cancel();
+        assert_eq!(w.up(), fails);
+        if fails {
+            assert!(!w.look().removing);
+            assert!(w.look().error.starts_with("could not write the files."));
+        }
+        assert_eq!(w.removes(), 0);
+    }
 }

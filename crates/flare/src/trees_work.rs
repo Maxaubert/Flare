@@ -4,9 +4,6 @@
 //! pure rules in [`crate::trees`]. An answer that is late, cut or not understood is `None` or an error, never a good
 //! one, so a removal is refused when anything is not known.
 
-// The sheet and the Settings list are the first callers; the part that adds the last of them takes this off.
-#![allow(dead_code)]
-
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,8 +16,7 @@ use crate::git_watch::{ON_LOCAL_VOLUME, RepoDirs, RunOut, Runner, find_repo, loc
 use crate::remote_files::is_reparse;
 use crate::trees::{
     Base, Checked, Facts, Place, Refusal, State, TreeRecord, Walk, branch_clash, clash_words,
-    free_folder, is_inside, link_leads_out, parse_list, parse_state, refusal, segment_label,
-    short_ref,
+    free_folder, is_inside, parse_list, parse_state, refusal, segment_label, short_ref,
 };
 
 /// The longest a small read may take.
@@ -280,7 +276,7 @@ fn symbolic(
 // ---- places ----
 
 /// Git's own text of a path as this system writes it.
-fn native(text: &str) -> PathBuf {
+pub(crate) fn native(text: &str) -> PathBuf {
     if cfg!(windows) {
         PathBuf::from(text.replace('/', "\\"))
     } else {
@@ -686,7 +682,9 @@ fn folder_link_leads_out(dir: &Path, link: &Path, m: &std::fs::Metadata, root: &
     // sync-ok: the worktree worker
     let target = std::fs::read_link(link).ok();
     match (dir.to_str(), target.as_deref().and_then(Path::to_str)) {
-        (Some(dir), Some(target)) => root.to_str().is_none_or(|r| link_leads_out(dir, target, r)),
+        (Some(dir), Some(target)) => root
+            .to_str()
+            .is_none_or(|r| crate::trees::link_leads_out(dir, target, r)),
         _ => true,
     }
 }

@@ -81,7 +81,7 @@ pub(crate) fn text(p: &Path) -> String {
 }
 
 /// A path as git writes it.
-fn git_text(p: &Path) -> String {
+pub(crate) fn git_text(p: &Path) -> String {
     text(p).replace('\\', "/")
 }
 
@@ -89,7 +89,7 @@ fn git_text(p: &Path) -> String {
 pub(crate) struct Lab {
     pub(crate) dir: tempfile::TempDir,
     pub(crate) main: PathBuf,
-    tree: PathBuf,
+    pub(crate) tree: PathBuf,
     pub(crate) git: Table,
 }
 
@@ -126,7 +126,7 @@ impl Lab {
     }
 
     /// The list, with `more` in the worktree's record.
-    fn listing(&self, more: &str) -> String {
+    pub(crate) fn listing(&self, more: &str) -> String {
         format!(
             "worktree {}\0HEAD {ID}\0branch {MAIN_REF}\0\0worktree {}\0HEAD {ID}\0branch {TREE_REF}\0{more}\0",
             git_text(&self.main),

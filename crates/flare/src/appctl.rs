@@ -2422,6 +2422,7 @@ impl AppCtl {
             self.push_overflow();
         }
         self.sync_settings();
+        self.push_trees_list();
 
         // The grid draws whichever shell is in front; Settings, a placeholder and no tab draw none.
         let want = self

@@ -3,9 +3,6 @@
 //! that is not understood or not known is `None`, and [`refusal`] turns that into a refusal, so a removal is offered
 //! only when every answer is there and good.
 
-// The worker, the sheet and the Settings list are the first callers; the part that adds the last of them takes this off.
-#![allow(dead_code)]
-
 use std::path::PathBuf;
 
 use flare_ctl::remote::is_device_name;
@@ -511,6 +508,7 @@ fn parts(path: &str) -> Vec<String> {
 /// Whether a Windows link or junction that holds `target` leads out of `root`, by the text alone. `link_dir` is the
 /// folder the link is in, not the link itself: a relative target starts there. A form that is
 /// not known (a volume id, `C:name`, a space at an end) counts as out.
+#[cfg_attr(not(windows), allow(dead_code))] // only Windows' git goes through a link when it deletes
 pub fn link_leads_out(link_dir: &str, target: &str, root: &str) -> bool {
     let target = target.replace('/', r"\");
     if target.is_empty() || target.trim() != target {
