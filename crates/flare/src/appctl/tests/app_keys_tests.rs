@@ -410,7 +410,8 @@ fn new_tab_here_opens_a_tab_in_the_clicked_tabs_folder() {
     assert_ne!(new, c, "a new tab, in front");
     assert_eq!(f.cwds().iter().filter(|d| *d == "C:\\c").count(), 2);
     assert_eq!(f.cwds().len(), 4);
-    f.pump_until("its shell", |f| f.made_with("C:\\c").len() == 2);
+    // At least: a shell made ahead for the next tab there may stand beside it.
+    f.pump_until("its shell", |f| f.made_with("C:\\c").len() >= 2);
 }
 
 #[test]
