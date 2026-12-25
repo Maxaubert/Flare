@@ -746,8 +746,12 @@ fn the_default_account_is_removed_from_the_page() {
         f._settings.borrow_mut().set_accounts(hub.clone());
         hub.borrow().start();
         f.page("accounts");
+        // The next account's login too: one that no read has shown yet is never put in use (rule 1617).
         wait(&f, "read", || {
-            hub.borrow().loaded() && hub.borrow().signed_in("claude", DEFAULT_ID)
+            let hub = hub.borrow();
+            hub.loaded()
+                && hub.signed_in("claude", DEFAULT_ID)
+                && (hub.store().claude.find("3fa9c2d1")).is_some_and(|a| !a.never_signed())
         });
         hub.borrow_mut().page_shown();
         f._settings.borrow_mut().accounts_changed();

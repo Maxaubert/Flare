@@ -1415,7 +1415,11 @@ fn restoring_fx() -> (Fx, Arc<FixedSessions>) {
 fn restore(f: &Fx) {
     AppCtl::start_restore(&f.ctl);
     f.pump_until("the restore", |f| f.ctl.borrow().model().restore_done());
-    f.pump_until("the spawns", |f| f.sp.made().len() >= 3);
+    // Each tab's own shell: the count alone also counts the spare one made ready for the next new tab.
+    f.pump_until("the spawns", |f| {
+        let made = f.sp.made();
+        (f.cwds().iter()).all(|c| made.iter().any(|m| m.spec().cwd == *c))
+    });
 }
 
 fn grid_text(f: &Fx, id: &str) -> String {
