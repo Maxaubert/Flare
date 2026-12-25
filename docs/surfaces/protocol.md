@@ -272,7 +272,8 @@ finishes; its answer has no reader.
 4. `hello` again: `already_hello` (stays). `hello` itself resolves the grant (below) and answers.
    Any other method before `hello`: `hello_required` (stays).
 5. **Re-resolve the grant and the tab**: a connection with a tab token asks the app which tab owns it
-   again (a closed tab's token stops resolving, and the connection then has no tab: `no_tab`). A
+   again (a closed tab's token stops resolving, and the connection then has no tab: `no_tab`; for the `lister` grant every
+   request is then `no_tab`, since to it a caller in no tab gets the whole list). A
    connection with a token asks the app for the token's grant again; a
    token that is gone or whose mod is disabled answers `unauthorized` and closes (rule S5: a disabled
    mod's token is dead, also for connections already open). A connection with no token takes the

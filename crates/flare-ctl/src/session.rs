@@ -1009,6 +1009,10 @@ fn answer(
             *handle.tab.lock().unwrap_or_else(|e| e.into_inner()) = now.clone();
             h.ctx.tab = now;
         }
+        // To the lister "no tab" means the whole list, so a caller whose tab closed must not turn into one.
+        if h.ctx.tab.is_none() && h.ctx.grant == Grant::Lister {
+            return fail(CtlError::new(code::NO_TAB, "that tab is closed"));
+        }
     }
     // The ui namespace is closed to the pipe whatever the grant says (belt and braces for S3).
     if method.namespace() == Namespace::Ui {
@@ -2078,6 +2082,14 @@ mod tests {
                 (Some("t1"), "lister")
             );
         }
+        r.finish();
+        // Its tab closed after hello: refused, never asked as a caller in no tab (that one gets every tab).
+        let mut r = rig();
+        r.hello(r#","token":"list-key","tab_token":"tok1""#);
+        r.fake.t1_closed.store(true, Ordering::SeqCst);
+        let v = r.ask(r#"{"id":1,"method":"sessions.list","params":{}}"#);
+        assert_eq!(code_of(&v), code::NO_TAB);
+        assert!(r.fake.calls.lock().unwrap().is_empty());
         r.finish();
         // "No token" can never be the lister: an app that says so is refused.
         let mut r = rig();
