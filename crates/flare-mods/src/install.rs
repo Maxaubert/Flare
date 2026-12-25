@@ -265,7 +265,12 @@ fn entry_too_large(parts: &[String]) -> String {
     )
 }
 
-/// The folder of an unpacked zip that holds the manifest: the top itself, or its one top folder.
+/// What macOS adds beside the plugin's folder when Finder compresses it: a folder of file attributes, and the view's
+/// settings. No part of the plugin.
+const FINDER_EXTRAS: [&str; 2] = ["__MACOSX", ".DS_Store"];
+
+/// The folder of an unpacked zip that holds the manifest: the top itself, or its one top folder ([`FINDER_EXTRAS`]
+/// not counted; they stay behind in the staging folder).
 fn plugin_root(unpacked: &Path) -> Result<PathBuf, String> {
     let has_manifest = |d: &Path| {
         [PLUGIN_FILE, MANIFEST_FILE]
@@ -279,6 +284,10 @@ fn plugin_root(unpacked: &Path) -> Result<PathBuf, String> {
         fs::read_dir(unpacked) // sync-ok: install worker
             .map_err(|e| format!("the unpacked zip cannot be listed: {e}"))?
             .flatten()
+            .filter(|e| {
+                let name = e.file_name();
+                !FINDER_EXTRAS.iter().any(|x| name == *x)
+            })
             .collect();
     if let [one] = entries.as_slice()
         && one.file_type().is_ok_and(|t| t.is_dir())
@@ -733,6 +742,36 @@ mod tests {
         let mode = |p: &str| fs::metadata(folder.join(p)).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode("bin/helper"), 0o755);
         assert_eq!(mode("bin/data.txt") & 0o111, 0, "not executable");
+    }
+
+    #[test]
+    fn a_zip_made_by_finder_is_installed_without_what_macos_added() {
+        let dir = tempfile::tempdir().unwrap();
+        let z = write_zip(
+            dir.path(),
+            &zip_of(&[
+                ("demo/plugin.json", PLUGIN.as_bytes()),
+                ("demo/panel.html", b"<p>x</p>"),
+                ("__MACOSX/demo/._plugin.json", b"x"),
+                (".DS_Store", b"x"),
+            ]),
+        );
+        let s = stage(&z, &dir.path().join("plugins")).expect("staged");
+        assert_eq!(s.id(), "demo");
+        assert!(s.found.folder.join("panel.html").is_file());
+        assert!(!s.found.folder.join("__MACOSX").exists());
+        assert!(!s.found.folder.join(".DS_Store").exists());
+        // Two real folders are still not one plugin.
+        let z = write_zip(
+            dir.path(),
+            &zip_of(&[
+                ("demo/plugin.json", PLUGIN.as_bytes()),
+                ("demo/panel.html", b"<p>x</p>"),
+                ("other/readme.txt", b"x"),
+            ]),
+        );
+        let e = stage(&z, &dir.path().join("plugins")).unwrap_err();
+        assert!(e.contains("one folder that holds it"), "{e}");
     }
 
     #[test]
