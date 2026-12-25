@@ -233,8 +233,8 @@ pub fn with_first(def: &ShellDef, first: &FirstStart) -> Option<FirstLaunch> {
     Some(FirstLaunch { args, env })
 }
 
-/// Whether [`with_first`] starts Claude in this shell. bash and fish carry their integration in their arguments.
-fn supported(def: &ShellDef) -> bool {
+/// Whether [`with_first`] (and, beside cmd, a fork) starts Claude in this shell. bash and fish carry their integration in their arguments.
+pub(crate) fn supported(def: &ShellDef) -> bool {
     match def.id.as_str() {
         "pwsh" | "powershell" => !def.args.is_empty(),
         "zsh" => true,
