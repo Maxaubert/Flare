@@ -7446,6 +7446,7 @@ mod tests {
     mod mods_tests;
     mod page_dialog_tests;
     mod page_keys_tests;
+    mod page_size_tests;
     mod popup_keys_tests;
     mod quickview_tests;
     mod splitter_tests;

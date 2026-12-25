@@ -380,6 +380,21 @@ fn the_agents_arrow_goes_when_the_person_acts_the_page_moves_on_or_the_panel_clo
     assert!(!recorded_arrow().shown);
     looked_shop(&f, &slot, &id);
     point_ref(&f, &id, "e1");
+    // New colours leave it; another size of the page lays everything out anew.
+    let mut look = flare_surfaces::page_look::PageLook {
+        scheme: flare_surfaces::page_look::Scheme::Dark,
+        ..Default::default()
+    };
+    f.ctl.borrow_mut().panels.set_page_look(&id, look);
+    f.ctl.borrow_mut().refresh();
+    assert!(has_point(&f, &id), "new colours");
+    look.size = flare_surfaces::page_look::PageSize::Phone;
+    f.ctl.borrow_mut().panels.set_page_look(&id, look);
+    f.ctl.borrow_mut().refresh();
+    assert!(!has_point(&f, &id), "another page size");
+    assert!(!recorded_arrow().shown);
+    looked_shop(&f, &slot, &id);
+    point_ref(&f, &id, "e1");
     f.h.comp.invoke_panel_close();
     f.h.advance(0);
     f.pump();
