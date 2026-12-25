@@ -128,7 +128,8 @@ pub enum OverlayState {
         tone: Tone,
     },
     /// The recording could not be transcribed, and can be sent again (`SvcEvent::Retry`). It has no hide of its
-    /// own: it stays until `SvcEvent::RetryGone` or another face.
+    /// own: it stays until `SvcEvent::RetryGone` or another face, and comes back when that face's time is over
+    /// (`SvcEvent::FaceOver`).
     Failed {
         message: String,
     },
@@ -167,6 +168,9 @@ pub enum SvcEvent {
     Retry,
     /// The recording that could be sent again is let go: the `Failed` face goes, a newer one stays.
     RetryGone,
+    /// The time of the face on screen is over (`SvcEffect::WidgetHide` with a wait): the widget is hidden, unless
+    /// this answers with a face.
+    FaceOver,
     /// A click in another app while the picker is open (macOS): the same as Esc.
     Away,
     /// The paste into the tab in front at the start found it gone: say so.
@@ -301,6 +305,8 @@ pub struct Service {
     retry_front: Option<u32>,
     /// The `Failed` face is on screen.
     failed: bool,
+    /// The message of the recording that waits for another try, also while another face covers it.
+    waiting: Option<String>,
 }
 
 /// Where heard text goes, as the crumb names it (never the words): `front tab` (this copy's window was in front),
@@ -372,6 +378,7 @@ impl Service {
             rec_front: None,
             retry_front: None,
             failed: false,
+            waiting: None,
         }
     }
 
@@ -479,6 +486,7 @@ impl Service {
             SvcEvent::Pick(id) => self.choose(&mut fx, &id, "click"),
             SvcEvent::Retry => {
                 if self.failed {
+                    self.waiting = None;
                     // A recording that was just stopped, again: the widget follows it, and a press is refused until
                     // it answers.
                     self.outside = true;
@@ -489,6 +497,11 @@ impl Service {
                 }
             }
             SvcEvent::RetryGone => self.end_failed(&mut fx),
+            SvcEvent::FaceOver => {
+                if let Some(message) = self.waiting.clone() {
+                    fx.push(SvcEffect::Widget(OverlayState::Failed { message }));
+                }
+            }
             SvcEvent::Away => {
                 if self.picking.is_some() {
                     fx.push(SvcEffect::Crumb(
@@ -518,6 +531,8 @@ impl Service {
                     "typed": !matches!(d, SendDecision::No(_)),
                 })));
                 match d {
+                    // A newer recording failed while this send was out: its buttons are worth more than a check.
+                    SendDecision::Ok(_) if self.failed => {}
                     SendDecision::Ok(t) => {
                         fx.push(SvcEffect::Widget(OverlayState::Sent { to: t.label }));
                         fx.push(SvcEffect::WidgetHide { after_ms: SHOW_MS });
@@ -748,6 +763,7 @@ impl Service {
                 self.busy_since = Some(self.now);
                 self.rec_front = self.last_front;
                 self.retry_front = None;
+                self.waiting = None;
                 fx.push(SvcEffect::Crumb(self.front_crumb(self.rec_front)));
                 fx.push(SvcEffect::NoteFront);
                 fx.push(SvcEffect::Widget(OverlayState::Listening {
@@ -999,9 +1015,9 @@ impl Service {
             RouteResult::Failed(m) => {
                 self.outside = false;
                 self.retry_front = front;
-                fx.push(SvcEffect::Widget(OverlayState::Failed {
-                    message: cap(m, MESSAGE_MAX),
-                }));
+                let message = cap(m, MESSAGE_MAX);
+                self.waiting = Some(message.clone());
+                fx.push(SvcEffect::Widget(OverlayState::Failed { message }));
                 return;
             }
             RouteResult::Text(t) => cap(t, TEXT_MAX),
@@ -1093,6 +1109,7 @@ impl Service {
     /// Nothing can be sent again: the face that offered it goes.
     fn end_failed(&mut self, fx: &mut Vec<SvcEffect>) {
         self.retry_front = None;
+        self.waiting = None;
         if self.failed {
             fx.push(SvcEffect::WidgetHide { after_ms: 0 });
         }
@@ -1155,6 +1172,7 @@ impl Service {
         self.outside = false;
         self.busy_since = None;
         self.retry_front = None;
+        self.waiting = None;
         self.clear_tick(fx);
         fx.push(SvcEffect::ClearTimer(TimerId::Pick));
         fx.push(SvcEffect::WidgetClose);
@@ -2312,6 +2330,50 @@ mod tests {
         fail(&mut s, Some(7));
         s.on(SvcEvent::Retry, 30.0);
         assert!(s.on(SvcEvent::RetryGone, 31.0).is_empty());
+    }
+
+    /// An earlier send that answers late never takes the buttons away: a check is not shown at all, and what must be
+    /// said covers the face for its own time only.
+    #[test]
+    fn a_late_send_leaves_a_failed_recording_in_reach() {
+        let face = SvcEffect::Widget(OverlayState::Failed {
+            message: STOPPED.into(),
+        });
+        let retried = vec![
+            SvcEffect::Widget(OverlayState::Transcribing),
+            SvcEffect::ToController(OutsideAction::Retry),
+        ];
+        let mut s = serving();
+        fail(&mut s, Some(7));
+        let fx = s.on(
+            SvcEvent::Sent(SendDecision::Ok(tab(|_| {})), "older".into()),
+            30.0,
+        );
+        assert!(
+            fx.iter().all(|e| matches!(e, SvcEffect::Crumb(_))),
+            "{fx:?}"
+        );
+        assert_eq!(s.on(SvcEvent::Retry, 31.0), retried);
+        assert!(s.on(SvcEvent::FaceOver, 32.0).is_empty(), "nothing waits");
+
+        let no = || SvcEvent::Sent(SendDecision::No("busy".into()), "older".into());
+        let mut s = serving();
+        fail(&mut s, Some(7));
+        assert!(has(
+            &s.on(no(), 30.0),
+            &SvcEffect::Widget(plain("Not sent: busy, copied", Tone::Warn))
+        ));
+        assert_eq!(s.on(SvcEvent::FaceOver, 31.0), vec![face]);
+        assert_eq!(s.on(SvcEvent::Retry, 32.0), retried);
+
+        // Let go, or replaced by a new recording, under the note: it does not come back.
+        for e in [SvcEvent::RetryGone, key(true, Some(7))] {
+            let mut s = serving();
+            fail(&mut s, Some(7));
+            s.on(no(), 30.0);
+            s.on(e.clone(), 31.0);
+            assert!(s.on(SvcEvent::FaceOver, 32.0).is_empty(), "{e:?}");
+        }
     }
 
     #[test]

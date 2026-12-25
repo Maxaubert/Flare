@@ -1223,7 +1223,11 @@ impl Dict {
             TimerKey::SvcPick => self.svc_on(SvcEvent::Timer(TimerId::Pick)),
             TimerKey::WidgetHide => {
                 self.widget = None;
-                self.host.widget(None);
+                // A failed recording that this face covered comes back in its place.
+                self.svc_on(SvcEvent::FaceOver);
+                if self.widget.is_none() {
+                    self.host.widget(None);
+                }
             }
             TimerKey::ChipFrame => self.chip_frame(),
             TimerKey::ChipLeave => {
@@ -6099,6 +6103,23 @@ mod tests {
             [("t1".to_string(), "hello there ".to_string())]
         );
         assert_eq!(note_now(&r).as_deref(), Some("Typed into the tab in front"));
+    }
+
+    /// A note over the widget's failed recording hides it for its own time only: the face comes back with its buttons.
+    #[test]
+    fn a_note_over_a_failed_recording_gives_its_face_back() {
+        let mut r = failed_rig(true);
+        r.d.on_msg(DictMsg::Sent(
+            SendDecision::No("busy".into()),
+            "older".into(),
+        ));
+        assert_eq!(note_now(&r).as_deref(), Some("Not sent: busy, copied"));
+        r.d.on_timer(TimerKey::WidgetHide);
+        assert!(failed_face(&r));
+        r.s.fail.set(false);
+        r.d.retry();
+        r.pump();
+        assert_eq!(finals(&r).len(), 2);
     }
 
     /// With no model chosen "Try again" keeps the clip, says what to do, and lets the first clock go on.
