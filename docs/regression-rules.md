@@ -3561,9 +3561,10 @@ menu, side panel or panel page does (`live::terminal_has_keys`, read again when 
 below (AccessKit's Slint tree) answers, so a field keeps its own focus. The element's `AXSelectedTextRange` is the
 cursor (zero length) on its value, the cursor's line, and `AXBoundsForRange` (`accessibilityFrameForRange:`) is the
 cell `place_ime` gives the IME, in Cocoa screen space through the view and its window (every display and backing
-scale); its frame is the grid. While the tab's second shell has the keyboard, the element shows that shell, and gives
-the focus up when that shell is out of sight (rule 1899). A focus change posts `AXFocusedUIElementChanged`, a new cell
-`AXSelectedTextChanged`, once per change, never per frame. The value is the cursor's line only for now (whole-screen
+scale); its frame is the grid. While the tab's second shell has the keyboard, the element shows that shell; when that
+shell is out of sight the element has no focus for a tool that asks, but nothing is posted then (rule 1899). A focus
+change that a frame or the window tells posts `AXFocusedUIElementChanged`, a new cell `AXSelectedTextChanged`, once per
+change, never per frame. The value is the cursor's line only for now (whole-screen
 text and VoiceOver reading are follow-ups). Native: `crates/flare-win/src/macos/ax_terminal.rs`,
 `crates/flare-win/src/ax_caret.rs`, `crates/flare/src/window.rs` (`place_ime`, `handle_focus`). Held by
 `the_focus_is_claimed_only_with_the_keyboard_and_a_cell`,
@@ -6703,7 +6704,7 @@ nothing opens outside Flare. The menu's rows are laid out at the controller's `l
 comes from the same numbers (`row_at`: the padding, the rule and the bridge pick nothing). Held by
 `the_rows_follow_what_the_machine_and_the_tab_offer`,
 `the_pointer_picks_the_row_it_is_over_never_the_padding_or_the_rule` (`launcher.rs`),
-`pick_any_file_with_a_seam_calls_done_at_once` (`flare-win` `pick.rs`), `browser_opens_the_web_panel_in_its_new_tab_state`
+`pick_any_file_with_a_seam_calls_done_at_once` (`flare-win` `pick.rs`), `browser_opens_the_web_panel_in_its_new_tab_state`,
 `browser_after_a_hidden_page_goes_to_an_empty_page`, `open_a_file_shows_the_picked_file_and_says_so_when_it_cannot` and
 `files_opens_the_files_panel_and_a_remote_tab_has_the_row_too` (`launcher_tests.rs`),
 `files_opens_from_the_launcher_menu_and_lists_the_tabs_folder`, `open_a_file_shows_a_picked_script_as_text` and
@@ -11384,7 +11385,8 @@ typing through the handle they share, not each one end to end),
 under the pointer, whichever has the keyboard. A file dropped on the second shell is typed there, one dropped on the
 tab's terminal or on the plugin's bar under the drawer goes to the tab's own, and that terminal takes the keyboard.
 There is one find bar: it stands over the terminal it searches, opening it in one closes it in the other, and it counts
-again 200 ms after the last output or new size of its own terminal, never held off by the other's. A program in the
+again 200 ms after the last output or new size of its own terminal, never held off by the other's. Known gap: while the
+second shell is out of sight (rule 1893) its find bar stands over the tab's terminal. A program in the
 second shell may copy (OSC 52) only while its drawer is open in the tab in front and has the keyboard. Its menu has the
 plain rows and Hide second shell: no Attach, agent or Command help row. A link in it opens in the same tab's panel. Held
 by `the_wheel_scrolls_the_terminal_under_the_pointer`,
@@ -11430,8 +11432,8 @@ of the second shell, 2026-12-25.
 1899. **A tab's two terminals share one accessibility element: the one with the keyboard.** Its text, caret and place
 are the tab's own terminal's or the second shell's. `window::place_caret` tells the input method, the system caret and
 accessibility together, for that terminal only, and output in the other never takes the element. Closing the drawer
-gives it back. While the second shell has the keyboard out of sight Windows has no element and the Mac's gives the focus
-up (rule 1893). Held by `a_screen_reader_is_given_the_terminal_with_the_keyboard` and
+gives it back. While the second shell has the keyboard out of sight Windows has no element, and the Mac's has no focus
+for a tool that asks (rule 1893). Known gap: the Mac posts no focus change at that moment. Held by `a_screen_reader_is_given_the_terminal_with_the_keyboard` and
 `the_input_method_and_a_scrollbar_go_to_the_second_shell_with_the_keys` (`drawer_paint.rs`; the first on Windows) and
 `the_second_shell_is_any_shown_terminal_but_the_tabs_own` (`uia_glue.rs`). Not held by a test: the Mac's element (rule
 1187), told in the same function. Source: owner, 2026-12-25.
