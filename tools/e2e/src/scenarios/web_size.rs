@@ -26,8 +26,9 @@ use crate::ctx::{App, Ctx};
 use crate::pixels::Rgb;
 
 /// A square of its own colour in each corner of what is seen, a button that counts the browser's own (trusted)
-/// clicks, and room to scroll (with no scroll bar, whose width would be left out of the agent's picture). The button stands far enough from the page's corner that a click placed without the
-/// page's scale misses it, and stays there when the page scrolls.
+/// clicks, and room to scroll (with no scroll bar, whose width would be left out of the agent's picture). The button
+/// stands far enough from the page's corner that a click placed without the page's scale misses it, and stays there
+/// when the page scrolls.
 const SIZED: &str = r##"<!doctype html><html><head><meta charset="utf-8"><title>Sized page</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>html{scrollbar-width:none}body{margin:0;height:3000px;background:#808080}i{position:fixed;width:40px;height:40px}
