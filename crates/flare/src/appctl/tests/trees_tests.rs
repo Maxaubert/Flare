@@ -126,6 +126,7 @@ fn ask_secret(f: &Fx) -> Rc<RefCell<Vec<String>>> {
     let sent = Rc::new(RefCell::new(Vec::new()));
     let s = Rc::clone(&sent);
     f.h.comp
+        // untimed: a test counter
         .on_pask_secret(move |_, t| s.borrow_mut().push(t.to_string()));
     f.h.activate();
     f.h.comp.set_pask_kind(1);
