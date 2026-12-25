@@ -4501,6 +4501,12 @@ impl AppCtl {
             return KeyOutcome::Consumed;
         };
         let info = front.info();
+        // Before the agent's prompt keys, which would let the prompt's selection go.
+        if self.term.history_key(&info, ev) {
+            self.push_term();
+            self.wake_term();
+            return KeyOutcome::Consumed;
+        }
         let armed = self.agent_view.armed(&front.id);
         // A plain Enter the person pressed in the terminal of the tab in front, with an agent there, sends a prompt:
         // that prompt's hook may have the panel's quiet context once (rule 1268).
@@ -8887,6 +8893,108 @@ mod tests {
         // A new press is the interrupt again, and that one repeats as it always did.
         assert_eq!(f.key(c()), KeyOutcome::Pty);
         assert_eq!(f.key(c().held()), KeyOutcome::Pty);
+    }
+
+    /// Lines that fill the screen and a little more than two screens of history. The screen's rows and the history's.
+    fn feed_history(h: &TermHandle) -> (usize, usize) {
+        let rows = h.size().1;
+        for n in 0..rows * 3 {
+            feed(h, &format!("hello {n}\r\n"));
+        }
+        let history = h.with_emu_quiet(|e| e.history_size());
+        assert!(
+            history > rows * 2 && history < rows * 3,
+            "{history} of {rows}"
+        );
+        (rows, history)
+    }
+
+    fn view_top(h: &TermHandle) -> usize {
+        h.with_emu_quiet(|e| e.viewport_top())
+    }
+
+    fn shift_page(up: bool) -> KeyEvent {
+        let k = if up { "PageUp" } else { "PageDown" };
+        KeyEvent::new(k, k).shift()
+    }
+
+    #[test]
+    fn shift_page_keys_scroll_one_screen_each_way_and_write_nothing() {
+        let (f, h, fake) = live(Opts::default());
+        let (rows, bottom) = feed_history(&h);
+        assert_eq!(view_top(&h), bottom);
+        assert_eq!(f.key(shift_page(true)), KeyOutcome::Consumed);
+        assert_eq!(view_top(&h), bottom - rows);
+        // A held key goes on.
+        assert_eq!(f.key(shift_page(true).held()), KeyOutcome::Consumed);
+        assert_eq!(view_top(&h), bottom - rows * 2);
+        assert_eq!(f.key(shift_page(false)), KeyOutcome::Consumed);
+        assert_eq!(view_top(&h), bottom - rows);
+        // Past either end the key is still taken and nothing moves.
+        for _ in 0..4 {
+            assert_eq!(f.key(shift_page(true)), KeyOutcome::Consumed);
+        }
+        assert_eq!(view_top(&h), 0);
+        for _ in 0..4 {
+            assert_eq!(f.key(shift_page(false)), KeyOutcome::Consumed);
+        }
+        assert_eq!(view_top(&h), bottom);
+        // The page key alone is still the shell's.
+        assert_eq!(f.key(KeyEvent::new("PageUp", "PageUp")), KeyOutcome::Pty);
+        assert_eq!(view_top(&h), bottom);
+        f.drain_writes();
+        assert!(fake.written().is_empty(), "{:?}", fake.written());
+    }
+
+    #[test]
+    fn shift_page_keys_reach_a_full_screen_program() {
+        let (f, h, _) = live(Opts::default());
+        feed_history(&h);
+        feed(&h, "\x1b[?1049h");
+        assert_eq!(f.key(shift_page(true)), KeyOutcome::Pty);
+        assert_eq!(f.key(shift_page(false)), KeyOutcome::Pty);
+        // Back on the main screen they are Flare's again.
+        feed(&h, "\x1b[?1049l");
+        assert_eq!(f.key(shift_page(true)), KeyOutcome::Consumed);
+    }
+
+    #[test]
+    fn shift_page_up_scrolls_under_a_mouse_program_on_the_main_screen() {
+        let (f, h, _) = live(Opts::default());
+        let (rows, bottom) = feed_history(&h);
+        feed(&h, "\x1b[?1002h\x1b[?1006h");
+        assert_eq!(f.key(shift_page(true)), KeyOutcome::Consumed);
+        assert_eq!(view_top(&h), bottom - rows);
+    }
+
+    #[test]
+    fn a_selection_stays_while_the_page_keys_scroll() {
+        let (f, h, _) = live(Opts::default());
+        feed_history(&h);
+        f.drag_cols(0, 0, 5);
+        assert!(h.with_emu_quiet(|e| e.has_selection()));
+        f.key(shift_page(true));
+        f.key(shift_page(true));
+        assert!(h.with_emu_quiet(|e| e.has_selection()));
+        // It is out of view and still what a copy takes.
+        assert_eq!(f.key(ctrl("c", "KeyC")), KeyOutcome::Consumed);
+        f.pump_until("the copy", |f| f.clip_text().as_deref() == Some("hello"));
+    }
+
+    #[test]
+    fn a_typed_key_after_shift_page_up_goes_back_to_the_bottom() {
+        let (f, h, _) = live(Opts::default());
+        let (rows, bottom) = feed_history(&h);
+        f.key(shift_page(true));
+        // Shift going down for the next page sends nothing, so the view stays.
+        let shift = KeyEvent::new("Shift", "ShiftLeft").shift();
+        assert_eq!(f.key(shift.clone()), KeyOutcome::Pty);
+        assert!(!h.send_key(&shift));
+        assert_eq!(view_top(&h), bottom - rows);
+        let a = KeyEvent::new("a", "KeyA").text("a");
+        assert_eq!(f.key(a.clone()), KeyOutcome::Pty);
+        assert!(h.send_key(&a));
+        assert_eq!(view_top(&h), bottom);
     }
 
     fn until_written(fake: &flare_term::fake::FakeState, ok: impl Fn(&[u8]) -> bool) {

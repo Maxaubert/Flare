@@ -28,7 +28,7 @@ use flare_term::click_caret::MouseTracking;
 use flare_term::emulator::{DecorReq, TermEvent};
 use flare_term::find;
 use flare_term::handle::TermHandle;
-use flare_term::keys::{KeyEvent, KeyOs, TermKeyAction, is_key};
+use flare_term::keys::{KeyEvent, KeyOs, TermKeyAction, history_page, is_key};
 use flare_term::link_scan::{LinkMark, LinkTarget};
 use flare_term::link_target::{LinkAction, TermPathAt, click_action};
 use flare_term::mouse_report::{MouseButton, MouseEvt, MouseKind, MouseMods, encode_mouse};
@@ -1564,6 +1564,19 @@ impl TermUi {
                 ("cols", serde_json::Value::from(cols)),
             ],
         );
+    }
+
+    /// Shift+PageUp and Shift+PageDown: the view one screen up or down the history, also under a program that owns the
+    /// mouse, as Shift and the wheel do (rule 1710). True when the key is taken: the selection stays, nothing is
+    /// written, and a page past either end moves nothing.
+    pub fn history_key(&mut self, tab: &TabInfo, ev: &KeyEvent) -> bool {
+        let Some(up) = history_page(ev, tab.handle.mode().alt_screen) else {
+            return false;
+        };
+        let rows = i32::try_from(tab.handle.size().1).unwrap_or(1).max(1);
+        tab.handle.scroll_view(if up { rows } else { -rows });
+        self.redraw();
+        true
     }
 
     /// Ctrl+Shift+Up and Down: the view to your previous or next message (`❯` in the first column, the box's own

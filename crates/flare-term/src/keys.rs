@@ -145,6 +145,27 @@ pub fn newline_label(os: KeyOs) -> &'static str {
     }
 }
 
+/// Shift+PageUp and Shift+PageDown on the main screen: a page of the history, true for up. None for every other key,
+/// and on the alternate screen, which has no history: a full-screen program gets the keys there. A held key goes on.
+pub fn history_page(e: &KeyEvent, alt_screen: bool) -> Option<bool> {
+    if !e.pressed || alt_screen || !e.shift || e.ctrl || e.alt || e.meta {
+        return None;
+    }
+    match e.key.as_str() {
+        "PageUp" => Some(true),
+        "PageDown" => Some(false),
+        _ => None,
+    }
+}
+
+/// What the UI calls the keys of `history_page`, up first.
+pub fn history_labels(os: KeyOs) -> (&'static str, &'static str) {
+    match os {
+        KeyOs::Windows => ("Shift+PgUp", "Shift+PgDn"),
+        KeyOs::Mac => ("\u{21e7}PgUp", "\u{21e7}PgDn"),
+    }
+}
+
 /// Decision order (PT termKeyAction): !pressed -> Pty; Ctrl+C, Ctrl+Shift+C or Ctrl+Insert with a
 /// selection and no other modifier -> Copy; Backspace or Delete with no modifier and a selection
 /// the line takes -> Deleted (the closure runs only then); host_owns -> Host; Ctrl+Shift+C with no
@@ -424,6 +445,34 @@ mod tests {
             run(&key("Insert").ctrl(), false, false, false, false),
             TermKeyAction::Pty
         );
+    }
+
+    #[test]
+    fn only_shift_and_a_page_key_on_the_main_screen_scrolls() {
+        let up = || key("PageUp");
+        let down = || key("PageDown");
+        assert_eq!(history_page(&up().shift(), false), Some(true));
+        assert_eq!(history_page(&down().shift(), false), Some(false));
+        assert_eq!(history_page(&up().shift().held(), false), Some(true));
+        // A full-screen program gets them.
+        assert_eq!(history_page(&up().shift(), true), None);
+        assert_eq!(history_page(&down().shift(), true), None);
+        for e in [
+            up(),
+            down(),
+            up().ctrl(),
+            up().shift().ctrl(),
+            up().shift().alt(),
+            up().shift().meta(),
+            up().shift().released(),
+            key("Home").shift(),
+            key("ArrowUp").shift(),
+        ] {
+            assert_eq!(history_page(&e, false), None, "{e:?}");
+        }
+        // The labels the hotkeys sheet shows name those keys.
+        assert_eq!(history_labels(KeyOs::Windows), ("Shift+PgUp", "Shift+PgDn"));
+        assert_eq!(history_labels(KeyOs::Mac), ("\u{21e7}PgUp", "\u{21e7}PgDn"));
     }
 
     #[test]
