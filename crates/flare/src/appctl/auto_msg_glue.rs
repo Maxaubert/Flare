@@ -1,0 +1,306 @@
+//! The automatic messages in the window: the facts for `crate::auto_msg` (which says when), the readings and the timer
+//! it asks for, and what the tab shows of it. The typing goes through [`AppCtl::claude_say`] alone.
+
+use std::rc::Rc;
+
+use flare_settings::agent_prefs::limit_continue_on;
+use flare_settings::kv::PrefStore;
+use flare_term::handle::FixedLine;
+
+use super::AppCtl;
+use crate::auto_msg::{LimitWaits, MAX_IN_A_ROW, Stop, Tally, View};
+use crate::claude_sessions::{LineDone, Outcome};
+use crate::quick_items::{local_fields, reset_text};
+use crate::tabs_ui::RowData;
+use crate::usage_feed::Report;
+
+/// The window's own look at the waits. Never the 50 ms timer: a wait can last for hours (rule 153).
+pub(super) const TIMER: &str = "auto.messages";
+/// It looks at least this often while a tab waits (the computer may have slept past the time).
+const TIMER_MAX_S: i64 = 60;
+
+/// What a tab says of its automatic messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    Wait(View),
+    /// It had [`MAX_IN_A_ROW`] of them.
+    Paused,
+}
+
+pub(super) struct AutoMsg {
+    pub(super) limits: LimitWaits,
+    pub(super) tally: Tally,
+    /// The usage call runs for a stopped tab, whatever the quick view shows.
+    pub(super) asking: bool,
+    /// The time the timer is set for (Unix seconds).
+    timer_at: Option<i64>,
+    /// What the tabs said when they were last drawn.
+    shown: Vec<(String, Shown)>,
+    /// The wall clock in Unix seconds (the tests hand in their own).
+    clock: Rc<dyn Fn() -> i64>,
+    /// The ends of the lines, for the tests.
+    #[cfg(test)]
+    pub(super) ended: Vec<Outcome>,
+}
+
+impl AutoMsg {
+    pub(super) fn new(prefs: &PrefStore) -> AutoMsg {
+        AutoMsg {
+            limits: LimitWaits::new(limit_continue_on(prefs)),
+            tally: Tally::default(),
+            asking: false,
+            timer_at: None,
+            shown: Vec::new(),
+            clock: Rc::new(crate::usage_feed::unix_now),
+            #[cfg(test)]
+            ended: Vec::new(),
+        }
+    }
+
+    pub(super) fn now(&self) -> i64 {
+        (self.clock)()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_clock(&mut self, clock: Rc<dyn Fn() -> i64>) {
+        self.clock = clock;
+    }
+}
+
+impl AppCtl {
+    /// Moves the automatic messages on: after the account switch had its turn, before the runner's step.
+    pub(super) fn auto_msg_step(&mut self) {
+        let on = limit_continue_on(&self.prefs);
+        if !on && !self.auto_msg.limits.on() {
+            return;
+        }
+        let now = self.auto_msg.now();
+        let stops = if on { self.limit_stops() } else { Vec::new() };
+        let due = self.auto_msg.limits.step(on, &stops, now);
+        self.auto_drop_lines();
+        // The account switch goes first: nothing is typed while one runs or is being decided.
+        let switching = self
+            .accounts
+            .as_ref()
+            .is_some_and(|h| h.borrow().switch_pending());
+        for tab in due.into_iter().filter(|_| !switching) {
+            if self.claude_say(&tab, FixedLine::Continue) {
+                self.auto_msg.limits.sending(&tab);
+            }
+        }
+        for (tab, why) in self.auto_msg.limits.take_notes() {
+            auto_crumb(tab, "continue-wait", why);
+        }
+        self.auto_ask(now);
+        self.auto_timer(now);
+        self.auto_show();
+    }
+
+    /// The tabs whose agent stopped on a usage limit, hidden ones too: a stop that may not be continued is known as well,
+    /// so it is not a new one later.
+    fn limit_stops(&self) -> Vec<Stop> {
+        let live = self
+            .accounts
+            .as_ref()
+            .is_some_and(|h| h.borrow().live_mode());
+        let hidden = self.model.hidden().iter().map(|h| h.tab.id.as_str());
+        self.model
+            .state
+            .tabs
+            .iter()
+            .map(|t| t.id.as_str())
+            .chain(hidden)
+            .filter(|id| self.hub.failed_kind(id) == Some("rate_limit"))
+            .map(|id| {
+                let prompt_hooks = self.hub.prompt_hooks(id);
+                if self.auto_msg.limits.settled(id, prompt_hooks) {
+                    return Stop {
+                        tab: id.to_string(),
+                        prompt_hooks,
+                        ..Stop::default()
+                    };
+                }
+                let f = self.claude_facts(id);
+                let ok = f.claude_here()
+                    && f.session_now.is_some()
+                    && self.tab_runs_here(id)
+                    && self.report_is_for_active_account(id)
+                    && (!live || self.tab_follows_live(id))
+                    && !self.auto_msg.tally.full(id, f.typed);
+                Stop {
+                    tab: id.to_string(),
+                    ok,
+                    session: f.session_now,
+                    prompt_hooks,
+                    typed: f.typed,
+                    box_up: f.prompt_box.is_some(),
+                    fable: self
+                        .usage
+                        .about_of(id)
+                        .and_then(|a| a.model.as_deref())
+                        .is_some_and(|m| m.to_ascii_lowercase().contains("fable")),
+                }
+            })
+            .collect()
+    }
+
+    /// A line whose wait ended is taken back while its words are not typed yet.
+    fn auto_drop_lines(&mut self) {
+        let mut dropped = false;
+        for tab in self.claude_run.line_tabs() {
+            if self.claude_run.line_of(&tab) == Some(FixedLine::Continue)
+                && !self.auto_msg.limits.is_sending(&tab)
+            {
+                self.claude_run.cancel_line(&tab);
+                dropped = true;
+            }
+        }
+        if dropped {
+            self.claude_note_done();
+        }
+    }
+
+    /// The runner let lines of Flare's own go.
+    pub(super) fn auto_lines_done(&mut self, done: Vec<LineDone>) {
+        if done.is_empty() {
+            return;
+        }
+        let now = self.auto_msg.now();
+        for d in done {
+            #[cfg(test)]
+            self.auto_msg.ended.push(d.why.clone());
+            if d.why == Outcome::Sent {
+                self.auto_msg.tally.sent(&d.tab, d.typed);
+            }
+            if d.line == FixedLine::Continue {
+                let again = d.why == Outcome::NotTyped;
+                self.auto_msg.limits.line_done(&d.tab, again, now);
+            }
+            auto_crumb(d.tab, "auto-message", d.why.word());
+        }
+        self.auto_timer(now);
+        self.auto_show();
+    }
+
+    /// A usage reading of the account in use came at `at`.
+    pub(super) fn auto_msg_reading(&mut self, r: &Report, at: i64) {
+        if self.auto_msg.limits.reading(r, at)
+            && let Some(hub) = &self.accounts
+        {
+            // The stop is over: it never switches the account later.
+            hub.borrow_mut().limit_over();
+        }
+    }
+
+    /// The usage call runs while a stopped tab needs a reading, as it does for the account switch (rule 1733).
+    fn auto_ask(&mut self, now: i64) {
+        let want = self.auto_msg.limits.wants_reading(now);
+        if want == self.auto_msg.asking {
+            return;
+        }
+        self.auto_msg.asking = want;
+        self.quick_redraw();
+        if want {
+            self.quick.api.set_running(true);
+            // It may have been running for the card: the pace's floor and back-off still hold.
+            self.quick.api.poke();
+        }
+    }
+
+    fn auto_timer(&mut self, now: i64) {
+        let next = self.auto_msg.limits.next_at(now);
+        if next == self.auto_msg.timer_at {
+            return;
+        }
+        self.auto_msg.timer_at = next;
+        let Some(at) = next else {
+            crate::timer_registry::clear(TIMER);
+            return;
+        };
+        let ms = (at - now).clamp(1, TIMER_MAX_S).unsigned_abs() * 1_000;
+        let weak = self.me.clone();
+        // Repeating, so a round that finds the window busy is not the last one. Each round sets it anew.
+        crate::timer_registry::set(TIMER, ms, true, move || {
+            if let Some(rc) = weak.upgrade()
+                && let Ok(mut c) = rc.try_borrow_mut()
+            {
+                c.auto_msg.timer_at = None;
+                c.claude_step();
+            }
+        });
+    }
+
+    fn auto_shown(&self, tab: &str) -> Option<Shown> {
+        if !self.auto_msg.limits.on() {
+            return None;
+        }
+        if let Some(v) = self.auto_msg.limits.view(tab, self.auto_msg.now()) {
+            return Some(Shown::Wait(v));
+        }
+        let typed = self.hub.typed_count(tab);
+        self.auto_msg
+            .tally
+            .full(tab, typed)
+            .then_some(Shown::Paused)
+    }
+
+    /// The tabs are drawn again when what they say changed.
+    fn auto_show(&mut self) {
+        let shown: Vec<(String, Shown)> = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .filter_map(|t| Some((t.id.clone(), self.auto_shown(&t.id)?)))
+            .collect();
+        if shown != self.auto_msg.shown {
+            self.auto_msg.shown = shown;
+            self.refresh();
+        }
+    }
+
+    /// Adds one line to the tooltip of a tab with an automatic message ahead, or one that had too many.
+    pub(super) fn auto_tips(&self, rows: &mut [RowData]) {
+        for r in rows.iter_mut().filter(|r| !r.settings) {
+            let Some(shown) = self.auto_shown(&r.id) else {
+                continue;
+            };
+            let line = match shown {
+                Shown::Wait(View::NoReset) => "Waits for the reset time".to_string(),
+                Shown::Wait(View::At(at)) => format!("Continues at {}", self.auto_time(at)),
+                Shown::Wait(View::Soon) => "Continues soon".to_string(),
+                Shown::Paused => {
+                    format!("Automatic messages paused after {MAX_IN_A_ROW} in a row")
+                }
+            };
+            if r.tip.is_empty() {
+                r.tip.clone_from(&r.label);
+            }
+            r.tip.push('\n');
+            r.tip.push_str(&line);
+        }
+    }
+
+    /// The hint of the tab menu's "Cancel continue" row: the time, when it is known. None: nothing to cancel.
+    pub(super) fn auto_continue_hint(&self, tab: &str) -> Option<String> {
+        Some(match self.auto_msg.limits.view(tab, self.auto_msg.now())? {
+            View::At(at) => self.auto_time(at),
+            View::NoReset | View::Soon => String::new(),
+        })
+    }
+
+    fn auto_time(&self, at: i64) -> String {
+        reset_text(at, self.auto_msg.now(), &local_fields)
+    }
+}
+
+/// One line in the log: the tab and one fixed word, never what was typed.
+fn auto_crumb(tab: String, name: &str, word: &'static str) {
+    crate::diag_ctl::crumb(
+        name,
+        &[
+            ("tab", serde_json::Value::from(tab)),
+            ("outcome", serde_json::Value::from(word)),
+        ],
+    );
+}

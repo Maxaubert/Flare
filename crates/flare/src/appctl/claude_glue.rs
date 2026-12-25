@@ -10,8 +10,8 @@ use flare_term::handle::{FixedLine, SessionKey};
 
 use super::{AppCtl, BAR_H};
 use crate::claude_sessions::{
-    Act, Outcome, Pick, Press, Runner, TabFacts, ask_words, box_text, busy_among, end_targets,
-    mark_rows, tab_rows,
+    Act, Outcome, Pick, Press, Runner, TabFacts, ask_words, box_text, busy_among,
+    cancel_continue_row, end_targets, mark_rows, tab_rows,
 };
 use crate::menus_ui::{MenuKind, MenuRowData};
 
@@ -70,7 +70,6 @@ impl AppCtl {
 
     /// Flare types `line` into the idle Claude of this tab by itself (rule 2's exception for the automatic messages):
     /// true when the job started. Nothing is typed yet then; `Runner::take_lines_done` says what became of it.
-    #[cfg_attr(not(test), allow(dead_code))] // the automatic messages of the same branch call it
     pub(super) fn claude_say(&mut self, tab: &str, line: FixedLine) -> bool {
         let f = self.line_facts(tab);
         let now = self.now();
@@ -222,7 +221,11 @@ impl AppCtl {
         let this = self.claude_facts(tab);
         let queued = self.claude_run.compact_queued(tab);
         let rc = self.rc_sessions(std::slice::from_ref(&this));
-        rows.extend(tab_rows(Some(&this), queued, rc.first(), rows.len()));
+        let head = rows.len();
+        rows.extend(tab_rows(Some(&this), queued, rc.first(), head));
+        if let Some(hint) = self.auto_continue_hint(tab) {
+            rows.push(cancel_continue_row(&hint, head));
+        }
     }
 
     /// The Flare mark was clicked (rule 1721): its menu opens under the mark, or closes when it is up.
@@ -274,6 +277,10 @@ impl AppCtl {
             Pick::CancelCompact => {
                 self.claude_run.cancel_compact(tab);
                 self.claude_note_done();
+            }
+            Pick::CancelContinue => {
+                self.auto_msg.limits.cancel(tab);
+                self.auto_msg_step();
             }
             Pick::EndTab => {
                 let ids: Vec<String> = all
@@ -469,6 +476,8 @@ impl AppCtl {
         self.account_moves_step();
         // The live login's watch and switching by itself (rules 1665 and 1666).
         self.live_step();
+        // The automatic messages, after the account switch: it goes first.
+        self.auto_msg_step();
         if !self.claude_run.active() {
             return;
         }
@@ -499,7 +508,9 @@ impl AppCtl {
     }
 
     /// The tabs the runner let go are written to the log (a kept or given-up tab is the person's to look at).
-    fn claude_note_done(&mut self) {
+    pub(super) fn claude_note_done(&mut self) {
+        let lines = self.claude_run.take_lines_done();
+        self.auto_lines_done(lines);
         let ends = self.claude_run.take_done().into_iter();
         let compacts = self.claude_run.take_compacts_done();
         for (tab, why) in &compacts {
@@ -516,22 +527,11 @@ impl AppCtl {
             if name == "claude-session-end" {
                 self.account_move_ended(&tab, &why);
             }
-            let word = match why {
-                Outcome::Done => "done",
-                Outcome::KeptDraft => "kept-draft",
-                Outcome::NoPrompt => "no-prompt",
-                Outcome::GaveUp => "gave-up",
-                Outcome::NotBack => "not-back",
-                Outcome::Gone => "gone",
-                Outcome::Sent => "sent",
-                Outcome::Dropped => "dropped",
-                Outcome::NotTyped => "not-typed",
-            };
             crate::diag_ctl::crumb(
                 name,
                 &[
                     ("tab", serde_json::Value::from(tab)),
-                    ("outcome", serde_json::Value::from(word)),
+                    ("outcome", serde_json::Value::from(why.word())),
                 ],
             );
         }

@@ -319,9 +319,13 @@ impl AppCtl {
         }
     }
 
-    /// A Claude tab whose calls go out on this PC's live login (rule 1733): a local shell tab (never another machine's),
-    /// not in WSL (its Claude reads the Linux home), that reads the live login.
+    /// A Claude tab whose calls go out on this PC's live login (rule 1733): one that runs here and reads the live login.
     fn tab_on_live_login(&self, id: &str) -> bool {
+        self.tab_runs_here(id) && self.tab_follows_live(id)
+    }
+
+    /// A local shell tab (never another machine's), not in WSL (its Claude reads the Linux home).
+    pub(super) fn tab_runs_here(&self, id: &str) -> bool {
         let local = self
             .model
             .state
@@ -332,7 +336,7 @@ impl AppCtl {
             .handle_of(id)
             .and_then(|h| h.shell_id())
             .is_some_and(|s| s.to_ascii_lowercase().starts_with("wsl"));
-        local && !wsl && !self.hub.is_remote(id) && self.tab_follows_live(id)
+        local && !wsl && !self.hub.is_remote(id)
     }
 
     /// Whether tab `id` reads the live login (rules 1662 and 1734): it follows a switch by itself and is never ended and
@@ -376,6 +380,8 @@ impl AppCtl {
             self.usage.forget(kind);
             match kind {
                 AgentKind::Claude => {
+                    // The stopped tabs waited for the old account's limit.
+                    self.auto_msg.limits.cancel_all("account");
                     self.quick.api_last = None;
                     self.quick.api.fresh_account();
                 }

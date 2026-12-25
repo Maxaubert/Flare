@@ -110,7 +110,7 @@ fn shown_rows() -> impl Fn(&Fx) -> Vec<(String, String, bool)> {
 }
 
 /// `tab`'s menu rows (label, hint, greyed).
-fn tab_menu(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
+pub(super) fn tab_menu(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
     f.ctl.borrow_mut().open_tab_menu(tab, 10.0, 10.0);
     let rows = shown_rows()(f);
     f.ctl.borrow_mut().close_menu();
@@ -135,7 +135,7 @@ fn picks_row(f: &Fx, label: &str) {
 }
 
 /// Opens `tab`'s menu and picks the row that starts with `label` (a row of the "Manage session" flyout too).
-fn pick(f: &Fx, tab: &str, label: &str) {
+pub(super) fn pick(f: &Fx, tab: &str, label: &str) {
     f.ctl.borrow_mut().open_tab_menu(tab, 10.0, 10.0);
     picks_row(f, label);
 }
@@ -1685,15 +1685,15 @@ fn dictation_waits_while_flare_types_into_codex() {
 }
 
 /// The process poll answers about `tab`: Claude runs there, or nothing does.
-fn poll_says(f: &Fx, tab: &str, claude: bool) {
+pub(super) fn poll_says(f: &Fx, tab: &str, claude: bool) {
     let kind = claude.then_some(DetectedAgent::Claude);
     f.ctl.borrow().hub.queue_poll_answer(tab, claude, kind);
     f.ctl.borrow_mut().host_wake();
 }
 
-fn lines_done(f: &Fx) -> Vec<crate::claude_sessions::Outcome> {
-    let done = f.ctl.borrow_mut().claude_run.take_lines_done();
-    done.into_iter().map(|d| d.why).collect()
+/// The ends of the lines of Flare's own since the last ask, as the window took them.
+pub(super) fn lines_done(f: &Fx) -> Vec<crate::claude_sessions::Outcome> {
+    std::mem::take(&mut f.ctl.borrow_mut().auto_msg.ended)
 }
 
 /// Rule 1800 with a line of Flare's own: nothing is typed before a new answer of the process poll; from the words to the
