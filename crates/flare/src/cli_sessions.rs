@@ -126,11 +126,13 @@ fn list_with<W: Wire>(
 fn list(user_data_dir: Option<&Path>) -> Result<Value, (i32, String)> {
     let (profile, pipe) = crate::serve_remote::profile_and_pipe(user_data_dir);
     let pipe = pipe.ok_or((1, "no pipe name for this user".to_string()))?;
-    let mut c = flare_ctl::connect(&pipe, CONNECT_WAIT).map_err(|e| connect_failure(&e))?;
     let here = here(|k| std::env::var(k).ok(), &pipe);
     if here.in_tab && here.tab_token.is_none() {
         return Err((1, OTHER_FLARE.into()));
     }
+    let mut c = here
+        .connect(&pipe, CONNECT_WAIT)
+        .map_err(|e| connect_failure(&e))?;
     // After the connect: a Flare writes its key before it takes the first caller.
     let key = crate::session_list::read_key(&profile).ok_or((1, NOT_TAKEN.to_string()))?;
     list_with(&mut c, &key, &here, RESTORE_WAIT, RESTORE_POLL).map_err(|why| (1, why))
@@ -332,6 +334,7 @@ mod tests {
         let (d, mut c) = running(0, true, Ok(answer()));
         let here = Here {
             tab_token: Some("secret".into()),
+            server_pid: None,
             in_tab: true,
         };
         assert_eq!(list_with(&mut c, KEY, &here, MS, MS).unwrap(), answer());
