@@ -129,6 +129,12 @@ fn ref_of(look: &Value, role: &str, name: &str) -> Option<String> {
     element(look, role, name).and_then(|e| e["ref"].as_str().map(str::to_string))
 }
 
+/// An element of a look: its ref and its middle in css pixels.
+pub(super) fn ref_center(look: &Value, role: &str, name: &str) -> Option<(String, f64, f64)> {
+    let at = &element(look, role, name)?["center"];
+    Some((ref_of(look, role, name)?, at[0].as_f64()?, at[1].as_f64()?))
+}
+
 /// What the page's status line says now (the page writes its own state there).
 fn out_text(ctx: &mut Ctx, app: &mut App) -> String {
     script(ctx, app, "document.getElementById('out').textContent")
@@ -1044,7 +1050,7 @@ fn same_rect_eq(a: &Value, b: &Value) -> bool {
 }
 
 /// A script's answer without recording anything (for a wait's condition).
-fn script_quiet(app: &mut App, js: &str) -> Option<String> {
+pub(super) fn script_quiet(app: &mut App, js: &str) -> Option<String> {
     app.session
         .call(&Request::WebScript { js: js.to_string() })
         .ok()?;
