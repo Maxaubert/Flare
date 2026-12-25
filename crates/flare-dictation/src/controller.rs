@@ -1890,19 +1890,17 @@ mod tests {
     }
 
     /// Dictates 2 s into the tab, and the engine fails.
-    fn failed_in_tab(h: &mut H) -> u64 {
+    fn failed_in_tab(h: &mut H) {
         let id = h.dictate(2.0);
         h.fail(id, Reason::EngineFailed);
-        id
     }
 
     /// Dictates 2 s from another app, and the engine fails.
-    fn failed_outside(h: &mut H) -> u64 {
+    fn failed_outside(h: &mut H) {
         h.listen_outside();
         h.speak(2.0);
         let id = final_id(&h.ev(Event::Outside(OutsideAction::Stop))).unwrap();
         h.fail(id, Reason::EngineFailed);
-        id
     }
 
     #[test]
