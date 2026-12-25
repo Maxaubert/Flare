@@ -850,6 +850,51 @@ fn an_answer_asked_before_an_account_switch_is_dropped() {
     assert_eq!(codex(1), Some(Failure::Busy));
 }
 
+/// Rules 1410 and 1536: a switch shows what the popover last read of the account in use now at once, never the old
+/// account's numbers.
+#[test]
+fn a_switch_shows_the_new_accounts_last_reading_at_once() {
+    let f = live_side();
+    let io = super::live_switch_tests::with_accounts_live(&f, false, None);
+    io.usages.lock().unwrap().push((
+        "3fa9c2d1".into(),
+        crate::auto_switch::Reading {
+            five_hour: Some(34),
+            weekly: Some(56),
+        },
+    ));
+    let asked = |id: &str| {
+        let want = format!("usage claude {id}");
+        io.calls().iter().any(|c| *c == want)
+    };
+    f.pump();
+    assert!(!asked("3fa9c2d1"), "the popover is closed");
+    f.ctl.borrow_mut().quick_clicked();
+    // One at a time: the second is asked once the first has answered.
+    f.pump_until("both other accounts", |_| asked("5be0a7c4"));
+    assert!(asked("3fa9c2d1") && !asked(crate::accounts::DEFAULT_ID));
+    let old = Report {
+        weekly: Some(Limit {
+            used: 90.0,
+            resets_at: unix_now() + 3_600,
+        }),
+        ..Report::default()
+    };
+    f.ctl.borrow_mut().usage.account(old, unix_now());
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.pump_until("the switch", |f| {
+        f.ctl
+            .borrow()
+            .accounts_hub()
+            .is_some_and(|h| h.borrow().store().active_id("claude") == "3fa9c2d1")
+    });
+    let ctl = f.ctl.borrow();
+    let now = unix_now();
+    assert_eq!(ctl.usage.five_hour(now).map(|l| l.used), Some(34.0));
+    assert_eq!(ctl.usage.weekly(now).map(|l| l.used), Some(56.0));
+    assert!(ctl.usage.limits_at().is_some());
+}
+
 /// Rule 1408: the account is always read (no switch since 2026-12-04), but only while the card shows.
 #[test]
 fn the_account_is_asked_only_while_the_card_shows() {

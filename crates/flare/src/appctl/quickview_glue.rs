@@ -23,6 +23,7 @@ use flare_settings::quick_view::{
 use slint::{Model, ModelRc, VecModel};
 
 use super::AppCtl;
+use crate::account_limits::AccountUse;
 use crate::agy_usage::AgyReading;
 use crate::codex_usage::CodexReading;
 use crate::pc_stats::{Caps, PcReading, PcSampler, bit};
@@ -586,6 +587,7 @@ impl AppCtl {
         if ai != self.quick_ai() {
             set_quickview_provider(&self.prefs, ai.as_str());
         }
+        self.quick_limits_opened();
         self.quick_redraw();
     }
 
@@ -648,6 +650,13 @@ impl AppCtl {
         self.quick.codex_note = match a.result {
             Ok(r) => {
                 self.default_account_seen(AgentKind::Codex);
+                // Never numbers of the session files after a login problem: every Codex account shares those files.
+                if r.login.is_none()
+                    && let Some(h) = &self.accounts
+                {
+                    let used = AccountUse::Codex(r.usage.clone());
+                    h.borrow_mut().limits_seen("codex", used, a.at_unix);
+                }
                 self.usage.take(AgentKind::Codex, r.usage, a.at_unix);
                 self.quick_keep_plan(AgentKind::Codex, false);
                 r.login
@@ -860,6 +869,12 @@ impl AppCtl {
             .find(|r| r.item.kind == qi::Kind::Account)
             .map(|r| r.y);
         self.push_quick_account(app, ai, account_y, facts.usage.plan.as_deref());
+        // The other accounts are asked only while the popover is open, one at a time (rule 1410).
+        if let Some(h) = &self.accounts
+            && let Ok(mut h) = h.try_borrow_mut()
+        {
+            h.limits_step(ai.as_str(), self.quick.open);
+        }
         if self.quick.pushed.as_ref() == Some(&view) {
             return;
         }
@@ -982,15 +997,12 @@ impl AppCtl {
                 Err((f, a.retry_unix))
             }
             Ok(r) => {
-                // The account in use's use, for switching by itself (rule 1666).
+                // The account in use's use, for switching by itself (rule 1666) and for when it is not in use any more.
                 if let Some(h) = &self.accounts {
-                    let p = |l: Option<crate::usage_feed::Limit>| {
-                        l.map(|l| l.used.round().clamp(0.0, 100.0) as u8)
-                    };
-                    h.borrow_mut().usage_seen(crate::auto_switch::Reading {
-                        five_hour: p(r.report.five_hour),
-                        weekly: p(r.report.weekly),
-                    });
+                    let used = AccountUse::Claude(r.report.clone());
+                    let mut h = h.borrow_mut();
+                    h.usage_seen(used.reading());
+                    h.limits_seen("claude", used, a.at_unix);
                 }
                 self.default_account_seen(AgentKind::Claude);
                 self.quick_saw(AgentKind::Claude);
@@ -1012,6 +1024,15 @@ impl AppCtl {
         self.quick_redraw();
     }
 
+    /// The popover opened, or its AI changed: old readings of that AI's other accounts are asked again.
+    fn quick_limits_opened(&self) {
+        if self.quick.open
+            && let Some(h) = &self.accounts
+        {
+            h.borrow_mut().limits_opened(self.quick_ai().as_str());
+        }
+    }
+
     /// A click on the card, Enter or Space: the popover opens; a second click closes it (rule 1405). An open on a
     /// reading over 30 s old asks the account again (the 60 s floor and any backoff still hold, rule 1410).
     pub(super) fn quick_clicked(&mut self) {
@@ -1028,6 +1049,7 @@ impl AppCtl {
         if self.quick.open && codex_at.is_none_or(|at| now - at > FRESH_S) {
             self.quick.codex.poke();
         }
+        self.quick_limits_opened();
         // The helper's offer is looked at again on each open (rule 1485): one registry read and one pipe read, on a
         // worker.
         if self.quick.open {

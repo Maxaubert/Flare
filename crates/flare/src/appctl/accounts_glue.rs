@@ -11,6 +11,7 @@ use flare_tabs::tabs::TabKind;
 use slint::{ModelRc, VecModel};
 
 use super::{AppCtl, UiMsg};
+use crate::account_limits::AccountUse;
 use crate::accounts::{DEFAULT_ID, account_dir, multi, var_of};
 use crate::accounts_page::{AccountsMsg, Effect, Hub};
 use crate::{AppWindow, QuickAccount};
@@ -129,9 +130,10 @@ impl AppCtl {
 
     pub(super) fn accounts_effect(&mut self, e: Effect) {
         // A read or a check may have just said an account is signed in: a move that waited for it goes on (rule 1544).
-        let step = !matches!(e, Effect::Nothing);
+        let step = !matches!(e, Effect::Nothing | Effect::Limits);
         match e {
             Effect::Nothing => {}
+            Effect::Limits => self.quick_redraw(),
             Effect::Redraw => self.accounts_redraw(),
             Effect::Switched(ai) => self.account_switched(ai),
             Effect::Added(ai) => self.account_in_use_changed(ai),
@@ -368,22 +370,50 @@ impl AppCtl {
     }
 
     /// The account in use of `ai` changed (rules 1535 and 1536): new tabs get its variables, and the quick view forgets
-    /// the old account's numbers and asks the new one at once. A pick in the quick view also moves the open Claude tabs
-    /// (rule 1544, `quick_account_picked`).
+    /// the old account's numbers and asks the new one at once, unless that account's own floor or back-off holds (rule
+    /// 1410); until its answer, what was last read of it shows, with its own time. A pick in the quick view also moves
+    /// the open Claude tabs (rule 1544, `quick_account_picked`).
     pub(super) fn account_switched(&mut self, ai: &str) {
         self.accounts_to_host();
         if let Some(kind) = AgentKind::parse(ai) {
+            let left = match kind {
+                AgentKind::Claude => {
+                    let failed = self.quick.api_last.and_then(Result::err).map(|(f, _)| f);
+                    Some((self.quick.api.held(), failed))
+                }
+                AgentKind::Codex => Some((self.quick.codex.held(), self.quick.codex_note)),
+                AgentKind::Agy => None,
+            };
+            let moved = self
+                .accounts
+                .as_ref()
+                .zip(left)
+                .and_then(|(h, (held, f))| h.borrow_mut().limits_moved(kind.as_str(), held, f));
+            let (held, kept, failed) = match moved {
+                Some(m) => (Some(m.held), m.kept, m.failed),
+                None => (None, None, None),
+            };
             self.usage.forget(kind);
+            match kept.map(|k| (k.used, k.at)) {
+                Some((AccountUse::Claude(r), at)) => {
+                    self.usage.account(r, at);
+                }
+                Some((AccountUse::Codex(mut u), at)) => {
+                    u.at = Some(at);
+                    self.usage.take(kind, u, at);
+                }
+                None => {}
+            }
             match kind {
                 AgentKind::Claude => {
-                    self.quick.api_last = None;
-                    self.quick.api.fresh_account();
+                    self.quick.api_last = failed.map(Err);
+                    self.quick.api.fresh_account_held(held);
                 }
                 AgentKind::Codex => {
-                    self.quick.codex_note = None;
-                    self.quick.codex.fresh_account();
+                    self.quick.codex_note = failed.map(|(f, _)| f);
+                    self.quick.codex.fresh_account_held(held);
                 }
-                _ => {}
+                AgentKind::Agy => {}
             }
         }
         self.accounts_redraw();

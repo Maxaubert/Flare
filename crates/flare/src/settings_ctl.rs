@@ -1554,7 +1554,8 @@ impl SettingsCtl {
     fn accounts_effect(&mut self, e: crate::accounts_page::Effect) {
         use crate::accounts_page::Effect;
         match e {
-            Effect::Nothing => {}
+            // The page shows no limits.
+            Effect::Nothing | Effect::Limits => {}
             Effect::Redraw => self.rebuild(),
             Effect::Removed(ai, in_use) => {
                 (self.deps.post)(UiMsg::AccountRemoved(ai, in_use));
