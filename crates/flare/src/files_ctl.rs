@@ -1119,9 +1119,10 @@ impl Job {
 }
 
 /// The folder as the file system names it, or the words that say why it is not read. A folder that may leave this
-/// computer is refused by its name, before the disk is touched, and again by its real name (a mapped drive).
+/// computer is refused by its name, before the disk is touched, then by the links on its way, before one is followed
+/// (Windows would sign in to the server a link names), and again by its real name (a mapped drive).
 fn root_of(folder: &str) -> Result<PathBuf, String> {
-    if is_remote(folder) {
+    if is_remote(folder) || link_leaves_computer(folder) {
         return Err(NETWORK.to_string());
     }
     // sync-ok: the files worker
@@ -1403,6 +1404,10 @@ mod tests {
         // A folder in the middle of a link's words is itself a link to a server.
         symlink("/net/flare-test-host/share", at("b")).unwrap();
         symlink("b/x.py", at("a.py")).unwrap();
+        // The tab's own folder is no exception: refused for good, not looked at again and again.
+        for folder in [at("b"), at("b").join("sub")] {
+            assert_eq!(root_of(&folder.to_string_lossy()), Err(NETWORK.to_string()));
+        }
         assert!(leaves("a.py"));
         assert!(leaves("b/x.py"), "a folder above the file");
         // Up to the root, then down into the automounter.
