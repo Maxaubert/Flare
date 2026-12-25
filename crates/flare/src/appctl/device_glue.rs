@@ -262,7 +262,8 @@ impl AppCtl {
             .ok()
             .and_then(|e| e.parent().map(std::path::Path::to_path_buf))
             .unwrap_or_default();
-        let logs = profile.join("logs");
+        // Where `cargo diag -- --device` looks: the default Mac profile logs outside its own folder.
+        let logs = crate::startup::logs_dir_of(profile);
         let waker = self.device.waker();
         let frames = self.device.frames();
         frames.borrow_mut().region().set_wake(Arc::clone(&waker));
