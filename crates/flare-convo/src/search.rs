@@ -490,7 +490,7 @@ fn start_of(
     slug: &str,
     stop: &AtomicBool,
 ) -> std::io::Result<(Option<String>, Option<String>)> {
-    file.seek(SeekFrom::Start(0))?; // sync-ok: runs on a thread of the session search
+    file.rewind()?; // sync-ok: runs on a thread of the session search
     let mut file = BufReader::new(file);
     let (mut first, mut folder) = (None, None);
     let mut read: u64 = 0;
