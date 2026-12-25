@@ -8,8 +8,6 @@
 //! Source: Prism Terminal's `useAgentIndicator.ts` (the wiring), the OSC handler and `moveArm` of
 //! `TerminalPanel.tsx`, and `pollAgentsSoon` of `ipc.ts`.
 
-#![allow(dead_code)] // wired by AppCtl (Tasks 29 and 30); remove this line then
-
 use crate::tab_host::HostEvent;
 use flare_agent::activity::SUPPRESS_MS;
 use flare_agent::arm::{AgentArm, ArmStep, arm_at_start, arm_on_poll, arm_on_prompt, arm_on_title};
@@ -97,6 +95,7 @@ pub type PollWorkerFactory = Box<dyn FnOnce() -> PollDeps + Send>;
 
 pub enum PollSource {
     Real(Arc<SessionManager>),
+    #[cfg_attr(not(test), allow(dead_code))] // only the tests build one
     Fake(PollWorkerFactory),
 }
 
@@ -1646,7 +1645,7 @@ impl AgentHub {
 
     /// The tabs whose agent is in a turn: from the prompt to the stop (its hooks), working or asking the person. The
     /// browser and device panels' glow follows it.
-    /// Each tab carries its hooks' turn count when its agent has hooks ([`AgentHub::turn_count`]), so a stop and the
+    /// Each tab carries its hooks' turn count when its agent has hooks (`turn_counts`), so a stop and the
     /// next prompt in one batch still read as a new turn. A hooked tab out of a turn is listed too (`on` false), so
     /// its stop's new count is seen as it leaves.
     pub fn turn_ids(&self) -> flare_surfaces::agent_glow::Turns {
@@ -1693,6 +1692,7 @@ impl AgentHub {
     }
 
     /// How many turn edges (a prompt hook, a stop or failure hook) the tab's hooks have said.
+    #[cfg(test)]
     pub fn turn_count(&self, tab: &str) -> u64 {
         self.turn_counts.get(tab).copied().unwrap_or(0)
     }

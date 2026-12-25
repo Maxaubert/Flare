@@ -22,7 +22,6 @@
 //! **[seam]** `DictationKeys::feed_key` takes the front tab as a closure (`appctl.rs` holds the borrow of
 //! itself while it dispatches a key, so dictation cannot ask it), and the plan's `names` stay in
 //! `flare_win::names`.
-#![allow(dead_code)] // the widget (Task 26) and the page (Tasks 24, 25) read what is not read yet
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -69,6 +68,7 @@ use crate::AppWindow;
 use crate::appctl::AppCtl;
 use crate::config::Args;
 
+#[cfg_attr(not(test), allow(dead_code))] // `held_now` is there for the tests
 mod held_ctl;
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -235,8 +235,6 @@ pub enum DictMsg {
     Paste { session: String, text: String },
     /// A row clicked in the widget (Task 26).
     Pick(String),
-    /// The widget dismissed (Task 26).
-    Dismiss,
     /// A click in another app while the picker is open (macOS, rule 1139).
     Away,
     /// Words kept on the clipboard: whether the copy took. A failure puts `fallback` back on the widget while
@@ -859,11 +857,8 @@ impl Dict {
 
     // ---- state the page and the probes read ----
 
-    pub fn prefs(&self) -> &DictPrefs {
-        &self.prefs
-    }
-
     /// Whether any machinery exists (false while dictation is off).
+    #[cfg_attr(not(test), allow(dead_code))] // only the tests read it
     pub fn has_parts(&self) -> bool {
         self.parts.is_some()
     }
@@ -1286,7 +1281,6 @@ impl Dict {
             }
             DictMsg::Paste { session, text } => self.paste(&session, &text),
             DictMsg::Pick(id) => self.svc_on(SvcEvent::Pick(id)),
-            DictMsg::Dismiss => self.svc_on(SvcEvent::Dismiss),
             DictMsg::Away => self.svc_on(SvcEvent::Away),
             DictMsg::Copied {
                 ok,
@@ -2297,6 +2291,7 @@ pub fn widget_pick(id: String) {
 
 /// A click in another app while the picker is open (macOS, rule 1139): the same as Esc, on the next turn of the
 /// event loop.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS picker watches other apps
 pub fn widget_away() {
     make_post()(DictMsg::Away);
 }
