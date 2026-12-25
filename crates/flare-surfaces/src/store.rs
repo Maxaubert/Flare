@@ -10,8 +10,8 @@
 use crate::kind::PanelKind;
 use crate::mdview::MdView;
 use crate::state::{TabPanel, clean_target};
-use flare_settings::atomic::{Opened, open_text};
-use flare_settings::debounce::Debounced;
+use flare_base::atomic::{Opened, open_text};
+use flare_base::debounce::Debounced;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::OnceLock;

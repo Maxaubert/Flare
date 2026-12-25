@@ -1,14 +1,14 @@
-//! flare-settings: atomic file writes, the debounced file, and the preference store that holds
-//! the settings of the window (tabs, sidebar, new tab, recent and pinned folders).
+//! flare-settings: the preference store that holds the settings of the window (tabs, sidebar, new
+//! tab, recent and pinned folders). The atomic file writes and the debounced file come from flare-base.
+
+pub use flare_base::{atomic, debounce};
 
 pub mod accounts;
 pub mod actions;
 pub mod agent_prefs;
 pub mod app_icon;
-pub mod atomic;
 pub mod colour_format;
 pub mod copy_rules;
-pub mod debounce;
 pub mod find;
 pub mod find_state;
 pub mod help_prefs;

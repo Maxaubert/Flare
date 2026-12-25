@@ -13,6 +13,7 @@ members = [
     "crates/flare-dictation",
     "crates/flare-update",
     "crates/flare-win",
+    "crates/flare-base",
     "crates/flare-diag",
     "crates/flare-tabs",
     "crates/flare-help",
