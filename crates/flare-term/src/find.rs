@@ -20,8 +20,9 @@ pub struct FindMatch {
 }
 
 impl FindMatch {
-    /// The pieces of the match per row: `(row, col, width)`; the first from `col`, later ones from 0. None for a match
-    /// that starts past `cols`: one kept from before the terminal narrowed, until the next count replaces it.
+    /// The pieces of the match per row: `(row, col, width)`; the first from `col`, later ones from 0. Empty for a
+    /// match that starts at or past `cols`: one kept from before the terminal narrowed, until the next count replaces
+    /// it.
     pub fn pieces(&self, cols: usize) -> Vec<(usize, usize, usize)> {
         let mut out = Vec::new();
         if cols == 0 {
