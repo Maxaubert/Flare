@@ -883,7 +883,7 @@ fn files_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `remoteUi` (remote sessions PR 7): the + menu of Flare A lists the machine its `machines.json` links, with the
+/// `remoteUi` (remote sessions PR 7): the folder menu of Flare A lists the machine its `machines.json` links, with the
 /// machine's logo; picking it opens the folder browser at B's home (rule 1282, listed with `remote.ls` over the stdio
 /// loopback, no ssh), and its Open here opens a session on Flare B (the host) there, hidden on B (rule 1302: B's strip
 /// keeps its tab count); the tab wears the machine's logo. Its menu has no "Hide here only"; its Close ends the session
@@ -909,7 +909,7 @@ pub fn remote_ui(ctx: &mut Ctx) -> Result<(), String> {
 /// The open menu's row labels, once a menu is open (4 s at most).
 fn open_menu_labels(ctx: &mut Ctx, app: &mut App) -> Vec<Value> {
     let mut rows = Vec::new();
-    ctx.until("the + menu", 4_000, &mut || {
+    ctx.until("the folder menu", 4_000, &mut || {
         rows = probe(app, "app.state", Value::Null)["menu"]["rows"]
             .as_array()
             .cloned()
@@ -920,7 +920,7 @@ fn open_menu_labels(ctx: &mut Ctx, app: &mut App) -> Vec<Value> {
 }
 
 /// Clicks the open menu's row at `idx`, as `menus.slint` lays it out: a hairline border, 28 px rows, a hairline between
-/// two rows of one group. `last` clicks the menu's last row from its foot instead (the + menu's machine row, under the
+/// two rows of one group. `last` clicks the menu's last row from its foot instead (the folder menu's machine row, under the
 /// wider gaps of its groups).
 fn click_row(app: &mut App, idx: usize, last: bool) -> Result<(), String> {
     let (x, y, w, h) = super::input_b::css(&probe(app, "ui.rect", json!({ "name": "menu" })))
@@ -944,7 +944,7 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
             .to_string(),
     )
     .map_err(|e| e.to_string())?;
-    // Open folders stay in the + menu unless this is on, and they would come after the machine: the click below takes
+    // Open folders stay in the folder menu unless this is on, and they would come after the machine: the click below takes
     // the menu's last row.
     std::fs::write(
         world.profile.join("settings.json"),
@@ -957,8 +957,6 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
         Launch {
             env: viewer_env(&exe, &host.profile, alpha, false),
             folders: vec![world.alpha.clone()],
-            // The + button and the tabs are clicked by their strip boxes.
-            tabs_along_the_top: true,
             ..Launch::default()
         },
     )?;
@@ -967,14 +965,14 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
         let local_tabs = a.session.state()?.tabs.len();
         let (x, y, w, h) =
             super::input_b::css(&probe(&mut a, "ui.rect", json!({ "name": "plus" })))
-                .ok_or("no + button")?;
+                .ok_or("no folder arrow")?;
         a.session
-            .right_click((x + w / 2.0) as f32, (y + h / 2.0) as f32)?;
+            .click((x + w / 2.0) as f32, (y + h / 2.0) as f32)?;
         let rows = open_menu_labels(ctx, &mut a);
         let idx = rows.iter().position(|r| r["label"] == json!("Loopback"));
         ctx.ok(
             idx.is_some(),
-            "the + menu lists the linked machine by its name",
+            "the folder menu lists the linked machine by its name",
         );
         let idx = idx.ok_or("no machine row")?;
         ctx.ok(

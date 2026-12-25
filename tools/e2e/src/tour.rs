@@ -25,7 +25,7 @@ pub fn num(v: &Value) -> f64 {
 }
 
 /// The tabs as pp.state answers them, read raw: the typed view cannot read a tab whose rectangle is
-/// null (a tab in the vertical layout has none).
+/// null (a tab has none while the sidebar is out of sight).
 pub struct Tabs {
     pub list: Vec<Value>,
     pub front: Option<String>,

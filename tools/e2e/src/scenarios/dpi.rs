@@ -28,7 +28,7 @@ const MOVES: [u32; 8] = [216, 96, 144, 288, 216, 120, 192, 96];
 const ORIGINS: [(i32, i32); 2] = [(-32000, -32000), (-31000, -32000)];
 /// The terminal's base font size in logical px (`flare_render::metrics::BASE_FONT_PX`).
 const BASE_PX: f32 = 13.0;
-/// The title bar's height in css px: the tab strip's bottom line ends there.
+/// The title bar's height in css px: the row's bottom line starts there, over the page's first pixels.
 const BAR_H: f32 = 36.0;
 /// The logical size both renderers start from, in css px.
 const START_SIZE: (f32, f32) = (1000.0, 640.0);
@@ -135,39 +135,42 @@ fn on_device_pixel(v: f32, scale: f32) -> bool {
     (d - d.round()).abs() < 0.02
 }
 
-/// The tab edges in device pixels that are not whole, or that overlap or leave a gap wider than a
-/// hairline (the separator): the problems with a strip of tabs at `scale`.
-fn tab_edge_problems(tabs: &[TabState], scale: f32) -> Vec<String> {
+/// What is wrong with the sidebar at `scale`: its right edge (`side_right`, css px) is not a whole device
+/// pixel, the terminal (`grid_left`) does not start there, a card runs out of the sidebar, or a card lies over
+/// the next one. The cards themselves may stand between two device pixels (46 css px at 125% is 57.5).
+fn sidebar_problems(tabs: &[TabState], side_right: f32, grid_left: f32, scale: f32) -> Vec<String> {
     let mut out = Vec::new();
+    if !on_device_pixel(side_right, scale) {
+        out.push(format!(
+            "the sidebar's edge is {:.3} device px",
+            f64::from(side_right) * f64::from(scale)
+        ));
+    }
+    if (side_right - grid_left).abs() * scale >= 0.02 {
+        out.push(format!(
+            "the terminal starts at {grid_left} and the sidebar ends at {side_right}"
+        ));
+    }
     for (i, t) in tabs.iter().enumerate() {
         let r = &t.rect;
-        for (what, v) in [
-            ("left", r.x),
-            ("top", r.y),
-            ("right", r.x + r.w),
-            ("bottom", r.y + r.h),
-        ] {
-            if !on_device_pixel(v, scale) {
-                out.push(format!(
-                    "tab {i} {what} edge is {:.3} device px",
-                    f64::from(v) * f64::from(scale)
-                ));
-            }
+        if r.w <= 0.0 || r.h <= 0.0 || r.x < 0.0 || r.x + r.w > side_right {
+            out.push(format!("card {i} is not inside the sidebar ({r:?})"));
         }
     }
-    let hair = hair_px(scale) as i64;
     for (i, pair) in tabs.windows(2).enumerate() {
-        let right = ((pair[0].rect.x + pair[0].rect.w) * scale).round() as i64;
-        let left = (pair[1].rect.x * scale).round() as i64;
-        let gap = left - right;
-        if !(0..=hair).contains(&gap) {
-            out.push(format!(
-                "tabs {i} and {} are {gap} device px apart (0 to {hair} allowed)",
-                i + 1
-            ));
+        let gap = pair[1].rect.y - (pair[0].rect.y + pair[0].rect.h);
+        if gap < 0.0 {
+            out.push(format!("cards {i} and {} overlap by {} px", i + 1, -gap));
         }
     }
     out
+}
+
+/// A side of a named `ui.rect` in css px: its left edge and its right edge.
+fn rect_sides(app: &mut App, name: &str) -> Option<(f32, f32)> {
+    let r = app.session.probe("ui.rect", json!({ "name": name })).ok()?;
+    let (x, w) = (r["x"].as_f64()? as f32, r["w"].as_f64()? as f32);
+    Some((x, x + w))
 }
 
 /// The length of the run of equal colours that ends at the last element of `col` (the pixels of
@@ -240,8 +243,9 @@ fn seed_cmd_shell(profile: &Path) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// Launches the app on `renderer` with two cmd tabs, at 100 percent. `Ok(None)` is a skip that was
-/// already recorded (no GPU adapter).
+/// Launches the app on `renderer` with two cmd tabs beside the open sidebar, or with one and the sidebar
+/// collapsed (the terminal at the window's whole width), at 100 percent. `Ok(None)` is a skip that was already
+/// recorded (no GPU adapter).
 fn start(ctx: &mut Ctx, renderer: &'static str, two_tabs: bool) -> Result<Option<App>, String> {
     let (profile, alpha, beta) = {
         let w = ctx.ensure_world();
@@ -257,7 +261,7 @@ fn start(ctx: &mut Ctx, renderer: &'static str, two_tabs: bool) -> Result<Option
         renderer: Some(renderer),
         folders,
         scale_dpi: Some(96),
-        tabs_along_the_top: true,
+        sidebar_collapsed: !two_tabs,
         ..Launch::default()
     })?;
     if renderer == "gpu" {
@@ -446,28 +450,33 @@ fn matrix_step(
         .unwrap_or(Value::Null);
     let want = hair_px(scale) as u64;
     ctx.ok(
-        hair["strip_bottom_px"].as_u64() == Some(want)
-            && hair["tab_separator_px"].as_u64() == Some(want)
+        hair["title_bottom_px"].as_u64() == Some(want)
             && hair["sidebar_edge_px"].as_u64() == Some(want),
         format!("{at}: the hairlines are {want} device px wide ({hair})"),
     );
     let bar_end = (BAR_H * scale).round() as u32;
     let x = st.client_w / 2;
-    let col: Vec<[u8; 4]> = (bar_end.saturating_sub(want as u32 + 3)..bar_end)
+    // The line lies on the page's first rows, under the bar: read from the page up to the line's first row.
+    let col: Vec<[u8; 4]> = (bar_end..bar_end + want as u32 + 3)
+        .rev()
         .filter_map(|y| pixel(app, x, y))
         .collect();
     let run = run_len(&col);
     ctx.ok(
         run == want as usize,
-        format!("{at}: the strip's bottom line is {run} px in the snapshot (want {want})"),
+        format!("{at}: the title row's bottom line is {run} px in the snapshot (want {want})"),
     );
-    // 6. the tabs sit on whole device pixels and meet.
+    // 6. the sidebar ends on a whole device pixel, where the terminal starts, and no card lies over another.
     let tabs = app.session.state().map(|s| s.tabs).unwrap_or_default();
-    let problems = tab_edge_problems(&tabs, scale);
+    let sides = rect_sides(app, "sidebar").zip(rect_sides(app, "grid"));
+    let problems = match sides {
+        Some((side, grid)) => sidebar_problems(&tabs, side.1, grid.0, scale),
+        None => vec!["no sidebar or no terminal on the screen".to_string()],
+    };
     ctx.ok(
         tabs.len() >= 2 && problems.is_empty(),
         format!(
-            "{at}: {} tabs, every edge on a device pixel and none overlapping ({})",
+            "{at}: {} tabs, the sidebar's edge on a device pixel and no card over another ({})",
             tabs.len(),
             problems.join("; ")
         ),
@@ -777,13 +786,13 @@ mod tests {
     use super::*;
     use crate::session::Rect;
 
-    fn tab(x: f32, w: f32) -> TabState {
+    fn card(y: f32, w: f32) -> TabState {
         TabState {
             rect: Rect {
-                x,
-                y: 4.0,
+                x: 8.0,
+                y,
                 w,
-                h: 28.0,
+                h: 46.0,
             },
             ..TabState::default()
         }
@@ -820,16 +829,22 @@ mod tests {
     }
 
     #[test]
-    fn tab_edges_must_be_whole_device_pixels_and_meet() {
-        let good = [tab(10.0, 100.0), tab(111.0, 100.0)];
-        assert!(tab_edge_problems(&good, 1.0).is_empty());
-        // 100.4 css px at 1.0 is not a whole device pixel.
-        let fractional = [tab(10.0, 100.4), tab(111.0, 100.0)];
-        assert_eq!(tab_edge_problems(&fractional, 1.0).len(), 1);
-        let overlap = [tab(10.0, 100.0), tab(105.0, 100.0)];
-        assert_eq!(tab_edge_problems(&overlap, 1.0).len(), 1);
-        let gap = [tab(10.0, 100.0), tab(130.0, 100.0)];
-        assert_eq!(tab_edge_problems(&gap, 1.0).len(), 1);
+    fn the_sidebar_ends_on_a_device_pixel_and_no_card_lies_over_another() {
+        let good = [card(86.0, 204.0), card(136.0, 204.0)];
+        // 220 css px is a whole device pixel at every scaling of the matrix.
+        for dpi in DPIS {
+            assert!(sidebar_problems(&good, 220.0, 220.0, scale_of(dpi)).is_empty());
+        }
+        // 220.3 css px is not.
+        assert_eq!(sidebar_problems(&good, 220.3, 220.3, 1.0).len(), 1);
+        assert_eq!(sidebar_problems(&good, 220.0, 219.0, 1.0).len(), 1);
+        let overlap = [card(86.0, 204.0), card(130.0, 204.0)];
+        assert_eq!(sidebar_problems(&overlap, 220.0, 220.0, 1.0).len(), 1);
+        let wide = [card(86.0, 230.0)];
+        assert_eq!(sidebar_problems(&wide, 220.0, 220.0, 1.0).len(), 1);
+        // A tab with no card (its rectangle is null, read as an empty box) is a problem too.
+        let none = [TabState::default()];
+        assert_eq!(sidebar_problems(&none, 220.0, 220.0, 1.0).len(), 1);
     }
 
     #[test]
