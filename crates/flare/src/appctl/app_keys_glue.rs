@@ -142,7 +142,7 @@ impl AppCtl {
                 self.find_session_then_reopen(t, held);
             }
             Ok(resume) => {
-                self.open_resuming(&t.cwd, resume.as_deref(), t.at);
+                self.open_resuming(&t.cwd, resume.as_deref(), t.at, None);
             }
             Err(()) => self.find_session_then_reopen(t, held),
         }
@@ -176,22 +176,34 @@ impl AppCtl {
             });
         if let Err(e) = spawned {
             log::warn!("could not start the reopen worker: {e}");
-            self.open_resuming(&t.cwd, Some(CLAUDE_NEW), t.at);
+            self.open_resuming(&t.cwd, Some(CLAUDE_NEW), t.at, None);
         }
     }
 
     /// The worker's answer: the tab opens, resuming what it found.
     pub(super) fn reopened(&mut self, r: Reopen) {
-        self.open_resuming(&r.cwd, r.resume.as_deref(), r.at);
+        self.open_resuming(&r.cwd, r.resume.as_deref(), r.at, None);
     }
 
-    /// A local tab in `dir` at strip place `at`, its shell starting the agent `resume` names (as the restore does).
-    fn open_resuming(&mut self, dir: &str, resume: Option<&str>, at: usize) -> String {
+    /// A local tab in `dir` at strip place `at` (past the end: the end), its shell starting the agent `resume` names (as
+    /// the restore does). It runs under the accounts in use, or with the account variables `own`: a session kept in
+    /// that account's own folder (session search), which is then not linked again.
+    pub(super) fn open_resuming(
+        &mut self,
+        dir: &str,
+        resume: Option<&str>,
+        at: usize,
+        own: Option<Vec<(String, String)>>,
+    ) -> String {
         // Only an id that passed the check is a resume; the rest is a plain shell.
         let resume = valid_resume(resume);
         let id = self.model.open_tab(dir);
-        self.deps.host.spawn(&id, dir, resume);
-        self.note_spawn(&id, dir, resume.is_some());
+        let link = own.is_none();
+        match own {
+            Some(env) => self.deps.host.spawn_with(&id, dir, resume, env),
+            None => self.deps.host.spawn(&id, dir, resume),
+        }
+        self.note_spawn_in(&id, dir, resume.is_some(), link);
         self.hub.on_spawned(&id, dir, resume);
         if let Some(k) = resume.map(agent_of_resume) {
             self.model.set_agent(&id, Some(k));

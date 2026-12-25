@@ -5,8 +5,6 @@
 //! word, a folder or a title of it, or hands it on, and the types that hold it have no `Debug`. The file system is read
 //! on the search's own threads, never on the UI thread (rule 34).
 
-#![allow(dead_code)] // the sheet's glue is the caller
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -517,6 +515,12 @@ impl Sheet {
         let hit = self.picked()?.clone();
         self.opening = Some(Box::new(hit.clone()));
         Some(hit)
+    }
+
+    /// A worker looks at the picked session now.
+    #[cfg(test)]
+    pub fn is_opening(&self) -> bool {
+        self.opening.is_some()
     }
 
     /// The worker's answer. `None` for a late one, and when the row that cannot be opened is no longer in the list.
