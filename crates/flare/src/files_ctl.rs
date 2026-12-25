@@ -4,7 +4,7 @@
 //! until the tab closes or its folder changes, so the way back from a file finds the tree as it was. The disk is read by
 //! one worker thread, which lives only while a Files view is in front and open: it is started by [`FilesCtl::show`] and
 //! ended by [`FilesCtl::release`], and nothing is watched without it. It refuses a network folder before it touches the
-//! disk (rule 227), reads one folder at a time, looks at the open folders every [`LOOK_EVERY`], searches by name, and
+//! disk (rules 133, 1915), reads one folder at a time, looks at the open folders every [`LOOK_EVERY`], searches by name, and
 //! has git say once in a while what it ignores. Its answers carry the number of the worker (`run`) or of the search
 //! (`ask`): an old one is dropped.
 //!
