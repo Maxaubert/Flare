@@ -353,8 +353,8 @@ enum Scan {
 }
 
 /// Looks through the transcript from its end, a window at a time.
-fn scan(
-    file: &mut File,
+fn scan<R: Read + Seek>(
+    file: &mut R,
     len: u64,
     query: &Query,
     stop: &AtomicBool,
@@ -655,4 +655,53 @@ pub fn run(stores: &[Store], query: &Query, stop: &AtomicBool, on: &(dyn Fn(Even
         cut: cut.load(Ordering::SeqCst),
         capped: found > RESULTS_MAX || left || more_files,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    /// A transcript that counts its windows (one seek each) and is stopped while the second one is read.
+    struct Stopped<'a> {
+        text: Cursor<Vec<u8>>,
+        seeks: usize,
+        stop: &'a AtomicBool,
+    }
+
+    impl Read for Stopped<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.text.read(buf)
+        }
+    }
+
+    impl Seek for Stopped<'_> {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.seeks += 1;
+            if self.seeks == 2 {
+                self.stop.store(true, Ordering::Relaxed);
+            }
+            self.text.seek(to)
+        }
+    }
+
+    #[test]
+    fn a_stop_in_the_middle_of_a_file_reads_no_further_window() {
+        let text = format!("needle\n{}", "hay\n".repeat(200)).into_bytes();
+        let len = text.len() as u64;
+        let stop = AtomicBool::new(false);
+        let mut file = Stopped {
+            text: Cursor::new(text),
+            seeks: 0,
+            stop: &stop,
+        };
+        let query = Query::new("needle").expect("words to look for");
+        let caps = Caps {
+            window: 64,
+            ..Caps::REAL
+        };
+        let end = scan(&mut file, len, &query, &stop, &caps).expect("it reads");
+        assert!(matches!(end, Scan::Stopped));
+        assert_eq!(file.seeks, 2);
+    }
 }
