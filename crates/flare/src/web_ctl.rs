@@ -1421,6 +1421,11 @@ impl WebCtl {
             // The bar is part of the head of a web panel: the page's rectangle is known only once it is.
             app.set_panel_kind(3);
         }
+        if let Some(tab) = front_web {
+            // So is the strip over a pop-up: read before it comes or goes, the page's rectangle would be the old one,
+            // and a page with a size of its own would be laid out for it once more.
+            app.set_panel_web_popup(self.popup_strip_of(tab).into());
+        }
         let shown = app.get_panel_shown();
         let overlay = app.get_overlay_open();
         self.splitting = shown && app.get_panel_splitting();
@@ -1951,12 +1956,17 @@ impl WebCtl {
         app.set_panel_web_loading(t.is_some_and(|t| t.loading));
         app.set_panel_web_can_back(t.is_some_and(|t| t.can_back));
         app.set_panel_web_can_forward(t.is_some_and(|t| t.can_forward));
-        // The strip over a pop-up: its height is taken from the page's box, so the pop-up sits below it (rule 249).
-        let strip = t
+        app.set_panel_web_popup(self.popup_strip_of(tab).into());
+    }
+
+    /// The strip over the tab's pop-up ("" with none): its height is taken from the page's box, so the pop-up sits
+    /// below it (rule 249).
+    fn popup_strip_of(&self, tab: &str) -> String {
+        self.tabs
+            .get(tab)
             .and_then(|t| t.popups.last())
             .map(|site| popup_strip(site))
-            .unwrap_or_default();
-        app.set_panel_web_popup(strip.into());
+            .unwrap_or_default()
     }
 
     /// Forgets what is known of the tab's page and answers every call that waited on it. True when the
