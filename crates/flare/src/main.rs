@@ -136,6 +136,7 @@ mod term_ui;
 mod thumbs;
 mod timer_registry;
 mod trees;
+mod trees_work;
 mod ui_clock;
 mod ui_font;
 #[cfg(windows)]
