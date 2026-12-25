@@ -3365,22 +3365,29 @@ impl AppCtl {
         shell: &str,
         front: bool,
     ) -> String {
-        use flare_agent::kinds::CLAUDE_NEW;
         let before = self.model.state.active_id.clone();
         let id = self.model.open_tab(dir);
         if !front && let Some(b) = before {
             self.model.pick(&b);
         }
         self.deps.host.spawn_first(&id, dir, first, shell);
-        self.note_spawn(&id, dir, true);
-        self.hub.on_spawned(&id, dir, Some(CLAUDE_NEW));
-        self.model.set_agent(&id, Some(AgentKind::Claude));
-        let session = self.session_to_save(&id, Some(AgentKind::Claude));
-        self.model.set_session(&id, session.as_deref());
-        let now = self.now();
-        self.restoring.insert(id.clone(), (AgentKind::Claude, now));
+        self.note_new_claude(&id, dir);
         self.refresh();
         id
+    }
+
+    /// The new tab `id` was just asked to start a Claude of its own in `dir`: a first message or a fork. Its session is
+    /// `new` until its hooks name one, so a fork never saves the session it copies.
+    fn note_new_claude(&mut self, id: &str, dir: &str) {
+        self.note_spawn(id, dir, true);
+        self.hub
+            .on_spawned(id, dir, Some(flare_agent::kinds::CLAUDE_NEW));
+        self.model.set_agent(id, Some(AgentKind::Claude));
+        let session = self.session_to_save(id, Some(AgentKind::Claude));
+        self.model.set_session(id, session.as_deref());
+        let now = self.now();
+        self.restoring
+            .insert(id.to_string(), (AgentKind::Claude, now));
     }
 
     /// A new tab in `dir`, shell started. Never blocks.
