@@ -620,7 +620,7 @@ the icon. Every size is held to a layout test (`layout::rows_match_prism_termina
 
 ## Updates, installer, Windows integration, diagnostics (M9), 2026-10-18
 
-Updates are a one-click, per-user install through Velopack, switched off until the repository is public. The
+Updates are a one-click, per-user install through Velopack, switched off until the flip in `docs/updater-flip.md` is applied. The
 Explorer folder menu says "Open in Flare", the log is a local file with no typed text in it, and the icon is
 the owner's own artwork. The owner decided these on 2026-10-17 (O15, O17, O4, the update line in the brief);
 the planner's decisions D1 to D16 are in the M9 plan and summarised as O28 to O43 in `docs/parity.md`.
@@ -745,8 +745,7 @@ the planner's decisions D1 to D16 are in the M9 plan and summarised as O28 to O4
   `tab_position_shows_vertical_on_a_fresh_profile_and_a_stored_horizontal` and the e2e `verticalStart`. Tests and
   e2e scenarios written for the strip now choose Horizontal themselves (the test fixtures, the `--scene` setups,
   `flare_e2e::world::tabs_along_the_top`).
-- **Privacy.** `PRIVACY.md` states one automatic request, the update check, and that it is off until the
-  repository is public. A new network call without a line in `PRIVACY.md` fails the build
+- **Privacy.** `PRIVACY.md` states one automatic request, the update check, and that it is off for now. A new network call without a line in `PRIVACY.md` fails the build
   (`a_new_file_with_a_network_call_fails_the_scan`).
 
 ### Decisions the M9 plan records (planner D1 to D16, summarised in `docs/parity.md` as O28 to O43)
@@ -3258,7 +3257,7 @@ PR 6 puts it in the bundle and PR 4b shows its frames.
   through `simctl`, and the live frames: a ring of three RGBA IOSurfaces per attached device, filled by one GPU pass
   per frame (Display P3 to sRGB, opaque), at most 60 a second, handed to Flare over a mach channel whose every message
   is checked for the sender's pid (rule 1311). Input, the UI tree and snapshots come in PR 3. It logs to
-  `<profile>/logs/sim-host.log` (1 MB x 3), with a line a minute per device: frames, sent, dropped, capped.
+  `sim-host.log` in the profile's log folder (1 MB x 3), with a line a minute per device: frames, sent, dropped, capped.
 - **`--self-test`** loads the frameworks and checks every class, protocol and selector it uses (JSON; skipped with
   the reason when there is no Xcode).
 - **`--bench <udid|new> <seconds> [--heavy]`** runs the frame path against the probe app (`tools/device-probe/`, built
