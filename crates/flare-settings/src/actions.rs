@@ -161,6 +161,7 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
         "app-network" => term_prefs::set_app_network(p, on),
         "dev-preview" => term_prefs::set_dev_preview(p, on),
         "notify-ask" => agent_prefs::set_notify_ask_on(p, on),
+        "keep-awake" => agent_prefs::set_keep_awake_on(p, on),
         "device-shutdown" => agent_prefs::set_device_shutdown_on_quit(p, on),
         "git-info" => crate::sidebar::set_git_on(p, on),
         // A tick of its list (rule 1532): greyed while the switch is off, so a press is ignored then.

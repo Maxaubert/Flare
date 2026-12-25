@@ -392,7 +392,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 48] = [
+pub const APP_OPTIONS: [RowDef; 49] = [
     RowDef {
         id: "tab-layout",
         label: "Tab position",
@@ -961,6 +961,24 @@ pub const APP_OPTIONS: [RowDef; 48] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Rule 296 (owner, 2026-12-25): the hold on the system's sleep while an agent works here.
+    RowDef {
+        id: "keep-awake",
+        label: if cfg!(target_os = "macos") {
+            "Keep the Mac awake while agents work"
+        } else {
+            "Keep the PC awake while agents work"
+        },
+        sub: "The screen can still turn off.",
+        section: "sleep",
+        page: "agents",
+        icon: "working",
+        keywords: "sleep awake keep running standby power battery laptop agent work night",
+        keys: &["flare.window.keepAwake"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
     // Device panel PR 4b (rule 1319): the shutdown at quit, in the Agents page's last section, macOS only (the Agents
     // page and Find leave it out elsewhere).
     RowDef {
@@ -1053,7 +1071,7 @@ pub const APP_OPTIONS: [RowDef; 48] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 72] = [
+pub const ROW_ORDER: [&str; 73] = [
     "tab-layout",
     "tab-switch",
     "window-edges",
@@ -1106,6 +1124,7 @@ pub const ROW_ORDER: [&str; 72] = [
     "quickview-ai-codex",
     "quickview-ai-agy",
     "notify-ask",
+    "keep-awake",
     "device-shutdown",
     "dictation-enabled",
     "dictation-mode",
@@ -1183,14 +1202,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 72);
+        assert_eq!(ids.len(), 73);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 72);
+        assert_eq!(distinct.len(), 73);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1338,6 +1357,7 @@ mod tests {
                 "quickview-ai-codex=flare.quickview.hidden_ais",
                 "quickview-ai-agy=flare.quickview.hidden_ais",
                 "notify-ask=flare.window.notifyAsk",
+                "keep-awake=flare.window.keepAwake",
                 "device-shutdown=flare.device.shutdown_on_quit",
                 "machines-sharing=flare.machines.sharing",
                 "machines-add=",
@@ -1346,7 +1366,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 48);
+        assert_eq!(app.len(), 49);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
@@ -1465,6 +1485,7 @@ mod tests {
                     "marks",
                     "tab-line",
                     "notify",
+                    "sleep",
                     "claude",
                     "quickview",
                     "device",
