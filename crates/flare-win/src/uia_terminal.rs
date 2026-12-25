@@ -476,10 +476,9 @@ impl Mailbox {
             if let Some(event) = post.event.take() {
                 return Some(event);
             }
-            // sync-ok: the flare-uia worker's own thread waits for the next event
             post = self
                 .ready
-                .wait(post)
+                .wait(post) // sync-ok: the flare-uia worker's own thread waits for the next event
                 .unwrap_or_else(PoisonError::into_inner);
         }
     }
