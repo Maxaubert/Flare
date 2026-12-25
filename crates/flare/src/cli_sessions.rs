@@ -148,7 +148,11 @@ fn table(answer: &Value) -> String {
     for tab in answer["tabs"].as_array().into_iter().flatten() {
         rows.push(COLUMNS.map(|(_, field)| {
             let cell = clean_text(tab[field].as_str().unwrap_or_default(), CELL_MAX);
-            if cell.is_empty() { "-".to_string() } else { cell }
+            if cell.is_empty() {
+                "-".to_string()
+            } else {
+                cell
+            }
         }));
     }
     let mut widths = [0usize; COLUMNS.len()];
