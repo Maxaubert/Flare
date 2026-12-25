@@ -11,6 +11,7 @@ mod app_facts;
 mod app_icon;
 mod appctl;
 mod ask_agent;
+mod auto_msg;
 mod auto_switch;
 mod backend;
 mod badge;
