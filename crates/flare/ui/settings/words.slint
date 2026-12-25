@@ -1,0 +1,246 @@
+// Settings > Dictation > Your words: the dialog that adds a word or changes one, in the look of "Add a machine" (rule
+// 1251): a 380 px box on the scrim, the title, Word, Sounds like, one red line when the word cannot be saved, Cancel and
+// Add (or Save). Word has the keys as it opens. Tab goes round the two fields and the two buttons and never leaves the
+// dialog; Enter in a field saves; Escape and a press outside cancel. Rust keeps the form (dictation_ctl/words_page.rs):
+// a keystroke comes back here as the same text, so the caret stays. Labelled controls have no tooltip.
+import { Theme, Px, SettingsInk, SettingsFixed } from "../theme.slint";
+import { WordEditLook } from "types.slint";
+import { SetTextField } from "controls.slint";
+import { DialogButton } from "../dialog.slint";
+import { MachineFieldLabel } from "machines.slint";
+
+export component WordDialog inherits Rectangle {
+    in property <bool> open;
+    in property <WordEditLook> look;
+    callback word-edited(string);
+    callback sounds-edited(string);
+    callback cancel();
+    callback save();
+    out property <length> box-x: box.x;
+    out property <length> box-y: box.y;
+    out property <length> box-w: box.width;
+    out property <length> box-h: box.height;
+    out property <length> word-x: word.absolute-position.x;
+    out property <length> word-y: word.absolute-position.y;
+    out property <length> word-w: word.width;
+    out property <length> sounds-y: sounds.absolute-position.y;
+    out property <length> save-x: save-btn.absolute-position.x;
+    out property <length> save-y: save-btn.absolute-position.y;
+    out property <length> save-w: save-btn.width;
+    out property <length> cancel-x: cancel-btn.absolute-position.x;
+    out property <length> cancel-w: cancel-btn.width;
+    // Where the keys are: 1 Word, 2 Sounds like, 3 Cancel, 4 Add or Save, 0 elsewhere (the tests read it).
+    out property <int> keys-at: word.has-keys ? 1 : sounds.has-keys ? 2 : cancel-btn.has-keys ? 3 : save-btn.has-keys ? 4 : 0;
+    property <string> error: root.look.error;
+
+    visible: root.open;
+    width: 100%;
+    height: 100%;
+    changed open => {
+        if root.open {
+            word.focus-end();
+        }
+    }
+    // The button could not save: the keys go to the field, which says the line as its description.
+    changed error => {
+        if root.open && root.error != "" && save-btn.has-keys {
+            word.focus-end();
+        }
+    }
+
+    function step(back: bool) {
+        if root.keys-at == 1 {
+            if back { save-btn.focus-me(); } else { sounds.focus-end(); }
+        } else if root.keys-at == 2 {
+            if back { word.focus-end(); } else { cancel-btn.focus-me(); }
+        } else if root.keys-at == 3 {
+            if back { sounds.focus-end(); } else { save-btn.focus-me(); }
+        } else if root.keys-at == 4 && back {
+            cancel-btn.focus-me();
+        } else {
+            word.focus-end();
+        }
+    }
+
+    // The fields and the buttons hand on the keys they do not use.
+    fs := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            if e.text == Key.Return {
+                root.save();
+                return accept;
+            }
+            if (e.text == Key.Tab || e.text == Key.Backtab) && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
+                root.step(e.text == Key.Backtab || e.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: Theme.scrim;
+        }
+        // A press outside the box cancels.
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    root.cancel();
+                }
+            }
+        }
+        box := Rectangle {
+            width: min(380px, root.width - 48px);
+            height: col.preferred-height;
+            x: Px.snap((root.width - self.width) / 2);
+            y: Px.snap((root.height - self.height) / 2);
+            background: Theme.side-flat;
+            border-radius: 2px;
+            border-width: Px.hair();
+            border-color: Theme.divider;
+            drop-shadow-offset-y: 24px;
+            drop-shadow-blur: 70px;
+            drop-shadow-color: SettingsFixed.modal-shadow;
+            accessible-role: groupbox;
+            accessible-label: title.text;
+            // Swallows presses inside the box, so they never reach the scrim.
+            TouchArea {
+                width: parent.width;
+                height: parent.height;
+            }
+            col := VerticalLayout {
+                padding: 20px;
+                alignment: start;
+                title := Text {
+                    text: root.look.editing ? "Edit word" : "Add a word";
+                    font-family: Theme.font-ui;
+                    font-size: 14.5px;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+                Rectangle { height: 16px; }
+                MachineFieldLabel { text: "Word"; }
+                Rectangle { height: 6px; }
+                word := SetTextField {
+                    width: box.width - 40px;
+                    text: root.look.word;
+                    placeholder: "";
+                    label: "Word";
+                    sub: root.look.error;
+                    edited(t) => { root.word-edited(t); }
+                    accepted => { root.save(); }
+                }
+                Rectangle { height: 14px; }
+                MachineFieldLabel { text: "Sounds like"; }
+                Rectangle { height: 6px; }
+                sounds := SetTextField {
+                    width: box.width - 40px;
+                    text: root.look.sounds;
+                    placeholder: "Optional";
+                    label: "Sounds like";
+                    sub: root.look.error != "" ? root.look.error : hint.text;
+                    edited(t) => { root.sounds-edited(t); }
+                    accepted => { root.save(); }
+                }
+                Rectangle { height: 6px; }
+                hint := Text {
+                    text: "Put a comma between spellings.";
+                    font-family: Theme.font-ui;
+                    font-size: 11.5px;
+                    color: SettingsInk.sub;
+                }
+                // Why the word cannot be saved: a red dot and the words, as in the Add a machine dialog.
+                if root.look.error != "": VerticalLayout {
+                    Rectangle { height: 10px; }
+                    HorizontalLayout {
+                        spacing: 7px;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: Theme.danger-fill;
+                            }
+                        }
+                        Text {
+                            text: root.look.error;
+                            font-family: Theme.font-ui;
+                            font-size: 12.5px;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Rectangle { height: 20px; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    cancel-btn := DialogButton {
+                        label: "Cancel";
+                        takes-keys: true;
+                        clicked => { root.cancel(); }
+                    }
+                    save-btn := DialogButton {
+                        label: root.look.editing ? "Save" : "Add";
+                        is-primary: true;
+                        takes-keys: true;
+                        clicked => { root.save(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The dialog's test window: the dialog over a stand-in page, and counts of what it reported.
+export component WordDialogPreview inherits Window {
+    preferred-width: 900px;
+    preferred-height: 600px;
+    background: Theme.ground;
+    out property <float> win-scale: 1px / 1phx;
+    changed win-scale => { Px.scale = self.win-scale; }
+    init => { Px.scale = self.win-scale; }
+    in-out property <bool> open;
+    in-out property <WordEditLook> look;
+    in-out property <int> saves;
+    in-out property <int> cancels;
+    in-out property <string> word-typed;
+    in-out property <string> sounds-typed;
+    in-out property <int> behind-clicks;
+    out property <int> keys-at: dlg.keys-at;
+    out property <length> box-x: dlg.box-x;
+    out property <length> box-y: dlg.box-y;
+    out property <length> box-w: dlg.box-w;
+    out property <length> box-h: dlg.box-h;
+    out property <length> word-x: dlg.word-x;
+    out property <length> word-y: dlg.word-y;
+    out property <length> word-w: dlg.word-w;
+    out property <length> sounds-y: dlg.sounds-y;
+    out property <length> save-x: dlg.save-x;
+    out property <length> save-y: dlg.save-y;
+    out property <length> save-w: dlg.save-w;
+    out property <length> cancel-x: dlg.cancel-x;
+    out property <length> cancel-w: dlg.cancel-w;
+
+    TouchArea {
+        clicked => { root.behind-clicks += 1; }
+    }
+    dlg := WordDialog {
+        open: root.open;
+        look: root.look;
+        word-edited(t) => { root.word-typed = t; }
+        sounds-edited(t) => { root.sounds-typed = t; }
+        cancel => { root.cancels += 1; }
+        save => { root.saves += 1; }
+    }
+}

@@ -43,6 +43,8 @@ pub enum Overlay {
     DictationAsk,
     /// The Machines page's Add a machine dialog (machine pairing PR 1).
     MachineAdd,
+    /// The Dictation page's Add a word or Edit word dialog.
+    WordEdit,
     /// The Machines page's Computer sharing dialog (machine pairing PR 2).
     SharingAsk,
     /// The host's pairing code dialog, over any tab (machine pairing PR 3).
@@ -75,7 +77,7 @@ pub enum Overlay {
 
 impl Overlay {
     /// All of them.
-    pub const ALL: [Overlay; 30] = [
+    pub const ALL: [Overlay; 31] = [
         Overlay::Menu,
         Overlay::Overflow,
         Overlay::PluginsDropdown,
@@ -92,6 +94,7 @@ impl Overlay {
         Overlay::SettingsRowMenu,
         Overlay::DictationAsk,
         Overlay::MachineAdd,
+        Overlay::WordEdit,
         Overlay::SharingAsk,
         Overlay::PairCode,
         Overlay::SettingsNotice,

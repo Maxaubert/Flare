@@ -14,7 +14,8 @@ const APP: &str = include_str!("../../ui/app.slint");
 /// `OverflowList` is PT's `TabOverflowList`, which uses `LAYER.menu`. `DictAsk` (the Dictation page's
 /// one-line download question) is a Settings dialog and takes the colour picker's rank, declared before the picker
 /// (PT draws a picker inside a dialog at z-10 of that dialog, so it is over it; M8 Task 25), as does the Machines
-/// page's `MachineAddDialog` (machine pairing PR 1), which draws its drop-down's menu inside itself, its
+/// page's `MachineAddDialog` (machine pairing PR 1), which draws its drop-down's menu inside itself, the Dictation
+/// page's `WordDialog` (Add a word, Edit word), the Machines page's
 /// `SharingAskDialog` (machine pairing PR 2), the host's `PairCodeDialog` (machine pairing PR 3), and `SetNotice` (a
 /// settings notice, one line and OK, rule 1263). The
 /// Plugins dropdown (plugins phase 4) is a pop like the Settings dropdown: a section's header menu opens over it.
@@ -26,7 +27,7 @@ const APP: &str = include_str!("../../ui/app.slint");
 /// a pop with the staged toast they stack under. The sidebar quick view's popover (`QuickViewPopover`, rule 1405) is a
 /// pop like the Plugins dropdown, under the menus. The CPU temperature helper's sheet (TempHelperSheet, rule 1485) is a
 /// modal declared after the hotkeys sheet.
-const RANKS: [(&str, u8, &str); 27] = [
+const RANKS: [(&str, u8, &str); 28] = [
     ("ThumbBubble", 1, "pop"),
     ("UpdateNotice", 1, "pop"),
     ("StagedToast", 1, "pop"),
@@ -39,6 +40,7 @@ const RANKS: [(&str, u8, &str); 27] = [
     ("OverflowList", 2, "menu"),
     ("DictAsk", 3, "picker"),
     ("MachineAddDialog", 3, "picker"),
+    ("WordDialog", 3, "picker"),
     ("SharingAskDialog", 3, "picker"),
     ("PairCodeDialog", 3, "picker"),
     ("SetNotice", 3, "picker"),

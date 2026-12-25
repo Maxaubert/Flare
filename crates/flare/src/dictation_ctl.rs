@@ -2376,6 +2376,8 @@ struct PageUi {
     ask: Option<String>,
     /// The Add a word or Edit word dialog, while it is open.
     word_form: Option<WordForm>,
+    /// The row the keys go to after that dialog closed or a word was removed, until Settings takes it.
+    word_keys: Option<String>,
     mic_testing: bool,
     /// The meter, smoothed (PT: up at once, down by 85/15).
     mic_level: f32,
@@ -2432,7 +2434,6 @@ fn runs() -> std::sync::MutexGuard<'static, HashMap<String, Run>> {
 pub struct PageSnap {
     pub capturing: bool,
     pub ask: Option<String>,
-    #[allow(dead_code)] // the word dialog draws it
     pub word_form: Option<WordForm>,
     pub mic_testing: bool,
     pub mic_level: f32,
@@ -2941,9 +2942,14 @@ pub fn page_button(row: &str, button: &str) -> bool {
 
 /// What is typed in one of the page's dialog fields. `true` when a dialog took it: only the dialog is drawn again,
 /// never the page, so its field keeps the caret.
-#[allow(dead_code)] // the word dialog's fields call it
 pub fn page_text(row: &str, text: &str) -> bool {
     words_page::text(row, text)
+}
+
+/// The row the keys go to after the button just carried out: once, and only when the word dialog closed or a word was
+/// removed.
+pub fn page_take_keys() -> Option<String> {
+    PAGE.with(|p| p.borrow_mut().word_keys.take())
 }
 
 /// The answer of the one-line question: Download starts the download, Cancel drops it.

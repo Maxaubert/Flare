@@ -46,11 +46,24 @@ fn change(f: impl FnOnce(&mut WordForm)) -> bool {
     PAGE.with(|p| p.borrow_mut().word_form.as_mut().map(f).is_some())
 }
 
+/// Where the keys go once the page is drawn again.
+fn keys_to(row: String) {
+    PAGE.with(|p| p.borrow_mut().word_keys = Some(row));
+}
+
 /// A button of the card or of its dialog. `true` when the page must be built again.
 pub(super) fn button(row: &str, button: &str) -> bool {
     match (row, button) {
         (WORDS_ROW, "tap") => open_add(),
-        (WORDS_ROW, "cancel") => cancel(),
+        (WORDS_ROW, "cancel") => {
+            // Back to the word that was being changed, or to the add row.
+            if let Some(form) = PAGE.with(|p| p.borrow().word_form.clone()) {
+                let list = stored();
+                let id = form.id.filter(|id| place(&list, id).is_some());
+                keys_to(id.unwrap_or_else(|| WORDS_ROW.to_string()));
+            }
+            cancel();
+        }
         (WORDS_ROW, "save") => return save(),
         (id, WORD_EDIT) if id.starts_with(WORD_PREFIX) => return open_edit(id),
         (id, WORD_REMOVE) if id.starts_with(WORD_PREFIX) => return remove(id),
@@ -108,12 +121,14 @@ fn save() -> bool {
     let at = form.id.as_deref().and_then(|id| place(&list, id));
     match words::check(&list, at, &form.word, &form.sounds) {
         Ok(word) => {
+            let id = word_row_id(&word.word);
             match at {
                 Some(i) => list[i] = word,
                 None => list.push(word),
             }
             store(&list);
             cancel();
+            keys_to(id);
             true
         }
         Err(why) => change(|f| f.error = Some(why)),
@@ -127,6 +142,9 @@ fn remove(id: &str) -> bool {
     };
     list.remove(i);
     store(&list);
+    // The word that took its place, else the last one, else the add row.
+    let near = list.get(i).or(list.last());
+    keys_to(near.map_or_else(|| WORDS_ROW.to_string(), |w| word_row_id(&w.word)));
     true
 }
 
@@ -139,7 +157,9 @@ mod tests {
     use flare_dictation::prefs::KEYS;
     use flare_settings::kv::{PrefStore, Subscription};
 
-    use super::super::{PageUi, page_button, page_left, page_snap, page_text, register_page};
+    use super::super::{
+        PageUi, page_button, page_left, page_snap, page_take_keys, page_text, register_page,
+    };
     use super::*;
 
     struct Page {
@@ -309,6 +329,45 @@ mod tests {
         assert_eq!(p.writes(), 1, "a word that is not there stores nothing");
         assert!(page_button("dictation-word:kari", "remove"));
         assert_eq!(p.raw().as_deref(), Some("[]"));
+    }
+
+    /// After Add or Save the keys go to that word, after Cancel to the row the dialog came from, and after Remove to the
+    /// next word, else the one before, else the add row. Leaving the page moves no keys.
+    #[test]
+    fn the_keys_go_to_the_row_that_is_left() {
+        let _p = page(Some(TWO));
+        let go = |row: &str, button: &str| {
+            assert!(page_button(row, button), "{row} {button}");
+            page_take_keys()
+        };
+        let row = |id: &str| Some(id.to_string());
+        assert_eq!(go("dictation-words", "tap"), None);
+        assert_eq!(go("dictation-words", "cancel"), row("dictation-words"));
+        assert_eq!(page_take_keys(), None, "taken once");
+        go("dictation-word:kari", "edit");
+        assert_eq!(go("dictation-words", "cancel"), row("dictation-word:kari"));
+        go("dictation-words", "tap");
+        assert_eq!(go("dictation-words", "save"), None, "not saved: no move");
+        type_in("  \u{c5}se ", "");
+        let ase = row("dictation-word:\u{e5}se");
+        assert_eq!(go("dictation-words", "save"), ase, "the word as stored");
+        go("dictation-word:kari", "edit");
+        type_in("Karin", "");
+        assert_eq!(go("dictation-words", "save"), row("dictation-word:karin"));
+        go("dictation-word:karin", "edit");
+        page_left();
+        assert_eq!(page_take_keys(), None);
+        // GitHub, Karin, \u{c5}se.
+        assert_eq!(go("dictation-word:karin", "remove"), ase, "the next");
+        assert_eq!(
+            go("dictation-word:\u{e5}se", "remove"),
+            row("dictation-word:github"),
+            "the one before"
+        );
+        assert_eq!(
+            go("dictation-word:github", "remove"),
+            row("dictation-words")
+        );
     }
 
     #[test]
