@@ -38,7 +38,7 @@ use flare_tabs::tabs::Os;
 use serde_json::{Value, json};
 
 use crate::appctl::{Post, UiMsg};
-use crate::machines::{Incoming, Machine, argv_word, machine_id, user_word};
+use crate::machines::{Incoming, Machine, argv_word, incoming_lock, machine_id, user_word};
 use crate::machines_page::{MachinesIo, MachinesMsg};
 use crate::pair_keys::{HOST_KEY_TYPES, PairFiles, authorized_line, parse_public_key};
 use crate::pair_wire::{self as wire, AttemptEnd, HostEnd, PROTOCOL};
@@ -462,8 +462,9 @@ pub fn host_session(
         return done(None, false);
     }
     // Audit #3: a record that cannot be read is never saved over, so no key goes in that it would not list.
-    let before = match ctx.io.load_in() {
-        Ok(list) => list,
+    // The same key paired before: it is in already, so a failure later leaves it there.
+    let was_in = match ctx.io.load_in() {
+        Ok(list) => list.iter().any(|m| m.key == key_field),
         Err(e) => {
             log::warn!("pairing: {e}");
             refuse(
@@ -474,8 +475,6 @@ pub fn host_session(
             return done(None, false);
         }
     };
-    // The same key paired before: it is in already, so a failure later leaves it there.
-    let was_in = before.iter().any(|m| m.key == key_field);
     let admin = match crate::sharing::install_key(&*ctx.os, &line) {
         Ok(admin) => admin,
         Err(why) => {
@@ -487,8 +486,38 @@ pub fn host_session(
     if admin {
         ctx.note_admin();
     }
-    let mut list = before.clone();
+    // A failed step after the key went in takes it out again, unless it was in before. It can wait at a prompt, so it
+    // never runs under the list's lock.
+    let take_key_out = |was_in: bool| {
+        if !was_in {
+            // After a turn off, its clean up removes the admin file's keys elevated, so no second prompt here, but only
+            // while that clean up provably has not run: it waits for this request before it reads `adminKeys`. Once it
+            // went past that wait (it gave up after DRAIN_WAIT), it may have cleaned already, so the key goes here.
+            let admin_too = admin && (!ctx.stopped() || ctx.clean_up_passed());
+            if let Err(e) = crate::sharing::remove_key(&*ctx.os, &key_field, admin_too) {
+                log::warn!("pairing: the key could not be taken out again: {e}");
+            }
+        }
+    };
+    // The prompt may have waited a while: the list is read again now, and kept to this request until it is saved, so a
+    // computer removed meanwhile stays gone.
+    let one = incoming_lock();
+    let mut list = match ctx.io.load_in() {
+        Ok(list) => list,
+        Err(e) => {
+            drop(one);
+            log::warn!("pairing: {e}");
+            take_key_out(was_in);
+            refuse(
+                &mut ch,
+                s,
+                "This computer's list of linked computers could not be read.",
+            );
+            return done(None, false);
+        }
+    };
     let old = list.iter().position(|m| m.key == key_field);
+    let older = old.map(|i| list[i].clone());
     let taken: Vec<String> = list.iter().map(|m| m.id.clone()).collect();
     let entry = Incoming {
         id: old
@@ -514,24 +543,13 @@ pub fn host_session(
         Some(i) => list[i] = entry,
         None => list.push(entry),
     }
-    // A failed step after the key went in takes it out again.
-    let take_key_out = || {
-        if !was_in {
-            // After a turn off, its clean up removes the admin file's keys elevated, so no second prompt here, but only
-            // while that clean up provably has not run: it waits for this request before it reads `adminKeys`. Once it
-            // went past that wait (it gave up after DRAIN_WAIT), it may have cleaned already, so the key goes here.
-            let admin_too = admin && (!ctx.stopped() || ctx.clean_up_passed());
-            if let Err(e) = crate::sharing::remove_key(&*ctx.os, &key_field, admin_too) {
-                log::warn!("pairing: the key could not be taken out again: {e}");
-            }
-        }
-    };
     // Rule 1627 (audit 2026-12-15): a key with no record is one Remove cannot find, so a record that cannot be saved
     // takes the key out again and refuses the viewer. The list on disk is as it was: nothing to save back.
     if let Err(e) = ctx.io.save_in(&list) {
+        drop(one);
         log::warn!("pairing: {e}");
         log::info!("pairing: the request from {peer} is undone: the list could not be saved");
-        take_key_out();
+        take_key_out(older.is_some());
         refuse(
             &mut ch,
             s,
@@ -539,11 +557,22 @@ pub fn host_session(
         );
         return done(None, false);
     }
-    // ... and the entry with it.
+    drop(one);
+    // ... and the entry with it: only this key's, in the list as it is now.
     let roll_back = |why: &str| {
         log::info!("pairing: the request from {peer} is undone: {why}");
-        take_key_out();
-        if let Err(e) = ctx.io.save_in(&before) {
+        take_key_out(older.is_some());
+        let _one = incoming_lock();
+        let undone = ctx.io.load_in().and_then(|mut list| {
+            if let Some(i) = list.iter().position(|m| m.key == key_field) {
+                match &older {
+                    Some(o) => list[i] = o.clone(),
+                    None => drop(list.remove(i)),
+                }
+            }
+            ctx.io.save_in(&list)
+        });
+        if let Err(e) = undone {
             log::warn!("pairing: {e}");
         }
     };
@@ -573,7 +602,9 @@ pub fn host_session(
         roll_back("Computer sharing turned off");
         return done(None, false);
     }
-    done(Some(list), false)
+    // Read again and posted under the lock, so of this list and a Remove's the later one also arrives last.
+    let _one = incoming_lock();
+    done(Some(ctx.io.load_in().unwrap_or(list)), false)
 }
 
 // ---- the viewer's side of one connection ------------------------------------------------------------------------

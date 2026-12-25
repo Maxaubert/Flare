@@ -1091,6 +1091,42 @@ fn removing_a_computer_whose_key_is_in_the_admin_file_asks_once() {
     assert!(scripts[0].contains("remove a paired computer's key"));
 }
 
+/// A computer that pairs while Remove waits at the UAC prompt stays listed: a key with no row is one nobody can remove.
+#[test]
+fn a_computer_that_pairs_while_remove_waits_at_the_prompt_stays() {
+    let hub = Arc::new(Hub::default());
+    let mut host = page(&hub, "192.0.2.139", pc(), true);
+    let os = Arc::clone(&host.os);
+    *os.elevated.lock().unwrap() = Ok(crate::sharing::fake::ok_outcome(false, false, false));
+    let computer = |id: &str| crate::machines::Incoming {
+        id: id.into(),
+        name: id.into(),
+        key: parse_public_key(&host_key(), &[ED25519]).unwrap().key,
+        admin: Some(true),
+        ..Default::default()
+    };
+    *host.io.incoming.lock().unwrap() = vec![computer("mini")];
+    host.page.page_shown();
+    until(&mut [&mut host], "read", |p| {
+        !p[0].page.info().machines.is_empty()
+    });
+    // The fake prompt notes its script, then waits for this lock.
+    let prompt = os.elevated.lock().unwrap();
+    host.page.remove(&format!("{INCOMING_PREFIX}mini"));
+    until(&mut [&mut host], "the prompt", |p| {
+        !p[0].os.scripts.lock().unwrap().is_empty()
+    });
+    host.io.incoming.lock().unwrap().push(computer("book"));
+    drop(prompt);
+    until(&mut [&mut host], "removed", |p| {
+        p[0].page.info().machines.iter().all(|m| m.name != "mini")
+    });
+    assert_eq!(host.io.list_in(), [computer("book")]);
+    let shown = host.page.info().machines;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].name, "book");
+}
+
 /// Rule 1260: an entry written before Flare kept where its key went says nothing. Remove then never takes it as the
 /// user's own file: when the switch noted an admin key, or the account is a Windows administrator, the admin file's
 /// line is removed too (one elevated script); else no prompt.
@@ -1284,6 +1320,56 @@ fn a_pairing_posts_its_list_before_the_next_change_can_start() {
     assert!(next(&held), "posted under the lock");
     vt.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
     ht.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+}
+
+/// The host's list may change while a key goes in (a UAC prompt): the request reads it again before it saves, so a
+/// computer removed meanwhile is not written back and one added stays. A request that is undone takes out only its own
+/// entry.
+#[test]
+fn a_change_of_the_hosts_list_while_a_key_goes_in_is_not_lost() {
+    let computer = |id: &str| crate::machines::Incoming {
+        id: id.into(),
+        name: id.into(),
+        key: format!("key-of-{id}"),
+        admin: Some(false),
+        ..Default::default()
+    };
+    for undone in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Arc::new(FakeOs::new(Platform::Windows));
+        let (release, hold) = channel();
+        *os.hold_add.lock().unwrap() = Some(hold);
+        if undone {
+            // Sharing turns off as the key goes in.
+            *os.stop_on_add.lock().unwrap() = Some(Arc::default());
+        }
+        let host_io = Arc::new(FakeIo::default());
+        *host_io.incoming.lock().unwrap() = vec![computer("gone")];
+        let (v, host_events, ht) = host_thread(Arc::clone(&os), Arc::clone(&host_io));
+        let (codes, view_events, vt) =
+            viewer_thread(v, Arc::new(FakeIo::default()), PairFiles::new(dir.path()));
+        let HostEvent::Ask { code, .. } = next(&host_events) else {
+            panic!("ask");
+        };
+        next(&view_events);
+        codes.send(code).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while os.user_keys.lock().unwrap().is_empty() {
+            assert!(Instant::now() < end, "the key never came");
+            std::thread::sleep(Duration::from_millis(5)); // sync-ok: a test waits for its threads and reads its own files
+        }
+        *host_io.incoming.lock().unwrap() = vec![computer("new")];
+        release.send(()).unwrap();
+        vt.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+        ht.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+        let list = host_io.list_in();
+        assert_eq!(list[0], computer("new"), "undone: {undone}");
+        assert_eq!(list.len(), if undone { 1 } else { 2 }, "{list:?}");
+        let Some(HostEvent::Done { linked, .. }) = host_events.try_iter().last() else {
+            panic!("done");
+        };
+        assert_eq!(linked, (!undone).then_some(list), "the page's list");
+    }
 }
 
 /// Rule 1627 (audit 2026-12-15): when the host cannot save the record of a key it just added, the key comes out

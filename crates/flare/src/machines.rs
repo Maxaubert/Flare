@@ -365,6 +365,15 @@ pub fn list_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// [`list_lock`] for `machines_in.json`: a Remove, a pairing on the host and the clean up of a turn off each rewrite
+/// that list. BLOCKING, a worker's call; never held while a key goes in or out, which can wait at a prompt.
+pub fn incoming_lock() -> std::sync::MutexGuard<'static, ()> {
+    static INCOMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    INCOMING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// BLOCKING: [`load_list`] for `machines_in.json`.
 pub fn load_incoming(path: &Path) -> Result<Vec<Incoming>, String> {
     load_list(path, parse_incoming_strict)

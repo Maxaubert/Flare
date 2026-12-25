@@ -490,6 +490,7 @@ impl MachinesPage {
             let (io, drain) = (Arc::clone(&self.io), self.pairing.drain());
             worker("flare-machines-save", move || {
                 drain();
+                let _one = crate::machines::incoming_lock();
                 if let Err(e) = io.clear_in() {
                     log::warn!("{e}");
                 }
@@ -800,9 +801,15 @@ impl MachinesPage {
                 });
                 // The list is read before the key goes (audit #3): a file that cannot be read is never saved over,
                 // and the key stays with its record.
-                let answer = io.load_in().and_then(|all| {
-                    crate::sharing::remove_key(&*os, &gone.key, admin)?;
-                    let list: Vec<Incoming> = all.into_iter().filter(|m| m.id != gone.id).collect();
+                let key_out = io
+                    .load_in()
+                    .and_then(|_| crate::sharing::remove_key(&*os, &gone.key, admin));
+                // The prompt may have waited a while: the list is read again, so a computer paired meanwhile stays.
+                // Held until the answer is posted, so the later list also arrives last.
+                let _one = crate::machines::incoming_lock();
+                let answer = key_out.and_then(|()| {
+                    let mut list = io.load_in()?;
+                    list.retain(|m| m.id != gone.id);
                     io.save_in(&list).map(|()| list)
                 });
                 Self::say(&post, MachinesMsg::RemovedIn(answer));
