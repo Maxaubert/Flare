@@ -347,6 +347,8 @@ export component SetRowButton inherits Rectangle {
     // No words, only the icon: a square button with a 15 px glyph (a plugin's info and trash buttons).
     property <bool> bare: root.label == "" && root.icon != "";
     out property <bool> keyboard-focus: fs.has-focus && root.by-key;
+    // The keys are here, by whatever way they came.
+    out property <bool> has-keys: fs.has-focus;
     // What the button draws, read by the Dictation rows' look report.
     out property <color> fill: ta.has-hover && !root.off ? Theme.hover : Theme.control;
     out property <color> edge: root.keyboard-focus ? (root.in-row ? SettingsInk.focus-edge : Theme.accent-hi) : (ta.has-hover ? Theme.line : Theme.divider);
@@ -359,6 +361,11 @@ export component SetRowButton inherits Rectangle {
     property <length> label-w: root.alt ? m2.preferred-width : m1.preferred-width;
 
     public function focus-me() {
+        fs.focus();
+    }
+    // The keys come back from a dialog, or from a row that went away: the edge is drawn as after Tab.
+    public function focus-ring() {
+        root.by-key = true;
         fs.focus();
     }
 
@@ -479,8 +486,8 @@ export component SetRowButton inherits Rectangle {
 }
 
 // A one-line text field in the row-button look (plugins phase 7: the address a plugin is installed from): 32 high,
-// 240 wide, a hairline that turns accent while it has the focus, the placeholder while it is empty. Enter is
-// `accepted`; each keystroke is `edited`.
+// 240 wide, a hairline that turns accent while it has the focus, the placeholder while it is empty. A text wider than
+// the field moves under the caret and is cut at the field's edges. Enter is `accepted`; each keystroke is `edited`.
 export component SetTextField inherits Rectangle {
     in property <string> text;
     in property <string> placeholder;
@@ -489,15 +496,31 @@ export component SetTextField inherits Rectangle {
     in property <bool> off;
     callback edited(string);
     callback accepted();
+    out property <bool> has-keys: input.has-focus;
 
     public function focus-me() {
         input.focus();
+    }
+    // The keys, with the caret after the last letter.
+    public function focus-end() {
+        input.focus();
+        root.caret-to-end();
+    }
+    // An offset past the text is its end.
+    function caret-to-end() {
+        input.set-selection-offsets(1000000, 1000000);
     }
 
     // Rust set a new text (the page was drawn again): the field follows it, once typing broke the binding.
     changed text => {
         if input.text != root.text {
             input.text = root.text;
+            // The keys here: go on after the last letter. Else the field shows its start.
+            if input.has-focus {
+                root.caret-to-end();
+            } else {
+                input.set-selection-offsets(0, 0);
+            }
         }
     }
 
@@ -520,25 +543,40 @@ export component SetTextField inherits Rectangle {
         color: Theme.dim;
         vertical-alignment: center;
     }
-    input := TextInput {
+    Rectangle {
         x: 10px;
         width: parent.width - 20px;
         height: parent.height;
-        text: root.text;
-        single-line: true;
-        enabled: !root.off;
-        font-family: SettingsFixed.font-text;
-        font-size: 12px;
-        color: Theme.text;
-        vertical-alignment: center;
-        accessible-role: text-input;
-        accessible-label: root.label;
-        accessible-description: root.sub;
-        edited => { root.edited(self.text); }
-        accepted => { root.accepted(); }
-        changed has-focus => {
-            if self.has-focus {
-                SetReveal.show(root.absolute-position.y, root.height);
+        clip: true;
+        input := TextInput {
+            // How far the text is moved so that the caret is in view (Slint's own line edit does the same).
+            property <length> shift;
+            x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.shift));
+            width: max(parent.width - self.text-cursor-width, self.preferred-width);
+            height: parent.height;
+            text: root.text;
+            single-line: true;
+            enabled: !root.off;
+            font-family: SettingsFixed.font-text;
+            font-size: 12px;
+            color: Theme.text;
+            vertical-alignment: center;
+            accessible-role: text-input;
+            accessible-label: root.label;
+            accessible-description: root.sub;
+            cursor-position-changed(at) => {
+                if at.x + self.shift < 0px {
+                    self.shift = -at.x;
+                } else if at.x + self.shift > parent.width - self.text-cursor-width {
+                    self.shift = parent.width - at.x - self.text-cursor-width;
+                }
+            }
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(); }
+            changed has-focus => {
+                if self.has-focus {
+                    SetReveal.show(root.absolute-position.y, root.height);
+                }
             }
         }
     }
