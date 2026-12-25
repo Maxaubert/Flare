@@ -1202,9 +1202,10 @@ mod tests {
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 
-    /// Audit 475-83: a reader left on a silent line ends soon after the wait gave up, not at the 12 h ceiling.
+    /// The agent that downloads has a limit for one read, a little over [`IDLE_LIMIT`], so a reader left on a silent
+    /// line does not live until the 12 h ceiling.
     #[test]
-    fn an_abandoned_reader_ends_with_the_dead_line() {
+    fn the_download_agent_limits_each_read() {
         let read = Https::new().agent.config().timeout_per_read();
         assert!(read.is_some_and(|t| t > IDLE_LIMIT && t < IDLE_LIMIT * 2));
     }
