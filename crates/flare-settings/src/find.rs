@@ -281,10 +281,11 @@ mod tests {
         .len();
         // The device panel's row is drawn on macOS only, the Explorer menu's on Windows only.
         // Rule 1470 added the two recent folder rows. Rule 1807 (2026-12-21) put the 17 Colours rows where the Theme
-        // menu, four window colours and Edit all colours were. Rule 1819 added the second line.
+        // menu, four window colours and Edit all colours were. Rule 1819 added the second line, rule 296 the keep-awake
+        // switch; the three ways an agent stops came with it.
         assert_eq!(
             n,
-            69 + usize::from(crate::page::agents::device_section_drawn())
+            73 + usize::from(crate::page::agents::device_section_drawn())
                 + usize::from(cfg!(windows))
         );
         assert!(
@@ -414,6 +415,47 @@ mod tests {
             assert_eq!(hit.page, "agents", "{q}");
             assert_eq!(hit.section, "Quick view", "{q}");
         }
+    }
+
+    /// Rule 296: the keep-awake switch is found by the words people use for it, under Sleep on Agents.
+    #[test]
+    fn find_the_keep_awake_switch() {
+        let index = index_all();
+        let names = page_names();
+        for q in ["sleep", "awake", "standby", "laptop"] {
+            let found = search_settings(&index, q, &names);
+            let first = found.first().unwrap_or_else(|| panic!("{q} found nothing"));
+            assert_eq!(first.id, "keep-awake", "{q}");
+            assert_eq!(first.page, "agents", "{q}");
+            assert_eq!(first.section, "Sleep", "{q}");
+        }
+    }
+
+    /// Each notification switch is found by the words for what it tells, on Agents.
+    #[test]
+    fn find_the_notification_switches() {
+        let index = index_all();
+        let names = page_names();
+        for (q, id) in [
+            ("notification finished", "notify-done"),
+            ("agent failed", "notify-failed"),
+            ("agent error", "notify-failed"),
+            ("limit notification", "notify-limit"),
+        ] {
+            let found = search_settings(&index, q, &names);
+            let first = found.first().unwrap_or_else(|| panic!("{q} found nothing"));
+            assert_eq!(first.id, id, "{q}");
+            assert_eq!(first.page, "agents", "{q}");
+            assert_eq!(first.section, "Notifications", "{q}");
+        }
+        let all: Vec<&str> = search_settings(&index, "notify me", &names)
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            all,
+            ["notify-ask", "notify-done", "notify-failed", "notify-limit"]
+        );
     }
 
     #[test]

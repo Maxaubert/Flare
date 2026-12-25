@@ -4,7 +4,11 @@
 //! opener; `remote.close` ends it at once; the quit ask names it for its opener; its agent cannot put anything on this
 //! screen. The keep-awake is a counter, the opener a call on the window's own channel.
 
-use flare_settings::agent_prefs::set_notify_ask_on;
+use flare_settings::agent_prefs::{
+    set_keep_awake_on, set_notify_ask_on, set_notify_done_on, set_notify_failed_on,
+    set_notify_limit_on,
+};
+use flare_surfaces::ended::{RUN_GAP_MS, SETTLE_MS};
 use flare_surfaces::notify::Toast;
 use flare_win::keep_awake::FakeAwake;
 use serde_json::Value;
@@ -372,6 +376,112 @@ fn a_hidden_sessions_question_never_rings_on_the_host_followed_or_not() {
     assert_eq!(got.borrow()[0].tab, strip[0]);
 }
 
+/// The notifications shown, with the three switches for an agent that stopped on.
+fn end_alerts(f: &Fx) -> Rc<RefCell<Vec<Toast>>> {
+    set_notify_done_on(&f.prefs, true);
+    set_notify_failed_on(&f.prefs, true);
+    set_notify_limit_on(&f.prefs, true);
+    let got: Rc<RefCell<Vec<Toast>>> = Rc::default();
+    let sink = Rc::clone(&got);
+    f.ctl
+        .borrow_mut()
+        .set_toast_sink(Rc::new(move |t: &Toast| sink.borrow_mut().push(t.clone())));
+    got
+}
+
+/// A hidden session's end is told by its opener's window (rules 295 and 1304): this one says nothing, followed or not,
+/// while a strip tab's end is told here.
+#[test]
+fn a_hidden_sessions_end_never_notifies_on_its_host() {
+    let f = Fx::new();
+    let got = end_alerts(&f);
+    let strip = f.tabs(&["C:\\work", "C:\\other"]);
+    f.visit(1);
+    serving(&f);
+    let id = hidden(&f, "C:\\there");
+    claude_in(&f, &id, "C:\\there");
+    let turn = |end: &str| {
+        f.say("C:\\there", W);
+        until(&f, "the hidden work", |f| working(f, &id));
+        f.say("C:\\there", end);
+        until(&f, "its end", |f| !working(f, &id));
+        f.step(SETTLE_MS);
+        f.step(RUN_GAP_MS);
+    };
+    turn(D);
+    turn(F);
+    attach(&f, &id, 4, None);
+    turn(D);
+    assert!(got.borrow().is_empty(), "{:?}", got.borrow());
+    claude(&f, "C:\\work");
+    f.say("C:\\work", W);
+    until(&f, "the strip tab's work", |f| f.working(0));
+    f.say("C:\\work", D);
+    until(&f, "its end", |f| f.in_set("done", 0));
+    f.step(SETTLE_MS);
+    assert_eq!(got.borrow().len(), 1);
+    assert_eq!(got.borrow()[0].tab, strip[0]);
+}
+
+/// The viewer tells the end of a remote tab's work from its own mark, once: the same word again, after a silence of the
+/// machine too, tells nothing.
+#[test]
+fn a_remote_tabs_finish_and_limit_notify_on_the_viewer_once() {
+    use flare_term::remote_pty::HostStatus;
+    let f = Fx::new();
+    let got = end_alerts(&f);
+    f.tabs(&["C:\\work"]);
+    let id = f.ctl.borrow_mut().open_remote("mac", "/srv/p", None, false);
+    f.visit(0);
+    f.pump_until("the remote tab", |f| f.remote.made().len() == 1);
+    let live = f
+        .ctl
+        .borrow()
+        .model()
+        .remote_live(&id)
+        .expect("remote")
+        .clone();
+    let says = |state: &str, failed: Option<&str>| {
+        live.set_status(HostStatus {
+            state: state.into(),
+            agent: Some("claude".into()),
+            failed: failed.map(str::to_string),
+            ..HostStatus::default()
+        });
+        f.ctl.borrow_mut().host_wake();
+    };
+    let again = |state: &str, failed: Option<&str>| {
+        says(state, failed);
+        f.step(SETTLE_MS);
+        live.set_silent(true);
+        f.ctl.borrow_mut().host_wake();
+        live.set_silent(false);
+        says(state, failed);
+        f.step(SETTLE_MS);
+        f.step(RUN_GAP_MS);
+    };
+    says("working", None);
+    assert!(working(&f, &id));
+    says("done", None);
+    f.step(SETTLE_MS);
+    {
+        let all = got.borrow();
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(all[0].tab, id);
+        assert_eq!(all[0].title, f.row(1).label.as_str());
+        assert_eq!(all[0].body, "Claude finished.");
+    }
+    again("done", None);
+    assert_eq!(got.borrow().len(), 1, "{:?}", got.borrow());
+    says("working", None);
+    says("failed", Some("rate_limit"));
+    f.step(SETTLE_MS);
+    assert_eq!(got.borrow().len(), 2);
+    assert_eq!(got.borrow()[1].body, "Claude stopped at its usage limit.");
+    again("failed", Some("rate_limit"));
+    assert_eq!(got.borrow().len(), 2, "{:?}", got.borrow());
+}
+
 /// Rule 294 with 1303: `remote.status` says each hidden session's state word from this window's own marks, with the
 /// agent, the question's words only while it asks, and `sized: viewer`.
 #[test]
@@ -733,6 +843,151 @@ fn a_working_hidden_session_holds_the_host_awake_with_no_follower() {
     f.say("C:\\there", W);
     until(&f, "the hold again", |_| awake.held() == 1);
     assert!(f.ctl.borrow().holds_awake());
+}
+
+/// Rule 296 (amended 2026-12-25): an agent at work in this machine's own tabs holds the system awake only with the switch
+/// on, turned on during the work too, and with no remote host in the run; one hold for all of them.
+#[test]
+fn a_local_agent_at_work_holds_the_pc_awake_only_with_the_switch_on() {
+    let f = Fx::new();
+    f.tabs(&["C:\\work", "C:\\more"]);
+    let awake = FakeAwake::new();
+    f.ctl.borrow_mut().set_keep_awake(Arc::new(awake.clone()));
+    for cwd in ["C:\\work", "C:\\more"] {
+        claude(&f, cwd);
+        f.say(cwd, W);
+    }
+    until(&f, "both at work", |f| f.working(0) && f.working(1));
+    f.step(1_000);
+    assert_eq!(awake.taken(), 0, "off by default");
+    set_keep_awake_on(&f.prefs, true);
+    f.pump();
+    assert_eq!((awake.held(), awake.taken()), (1, 1), "on during the work");
+    f.say("C:\\more", D);
+    until(&f, "one done", |f| !f.working(1));
+    f.step(61_000);
+    assert!(f.working(0), "the other still works");
+    assert_eq!((awake.held(), awake.taken()), (1, 1), "one hold for both");
+}
+
+/// Rule 296 (amended 2026-12-25): with the switch on the hold outlives the last work by a minute, so a new turn in that
+/// time finds it still held; an agent that is idle, or that waits for an answer, holds nothing after it.
+#[test]
+fn the_hold_outlives_a_turn_by_a_minute_and_a_waiting_question_does_not_keep_it() {
+    let f = Fx::new();
+    f.tabs(&["C:\\work"]);
+    let (_host, awake) = serving(&f);
+    set_keep_awake_on(&f.prefs, true);
+    claude(&f, "C:\\work");
+    f.step(1_000);
+    assert_eq!(awake.taken(), 0, "an idle agent holds nothing");
+    f.say("C:\\work", W);
+    until(&f, "the hold", |_| awake.held() == 1);
+    f.say("C:\\work", D);
+    until(&f, "the end of the turn", |f| !f.working(0));
+    f.step(30_000);
+    assert_eq!(awake.held(), 1, "between two turns");
+    f.say("C:\\work", W);
+    until(&f, "the next turn", |f| f.working(0));
+    f.step(40_000);
+    assert_eq!(
+        (awake.held(), awake.taken()),
+        (1, 1),
+        "the same hold, past the first turn's minute"
+    );
+    // The turn ended at most 50 ms (one step of `until`) before each of these; `awake_grace` holds the exact minute.
+    f.say("C:\\work", D);
+    until(&f, "the second end", |f| !f.working(0));
+    f.step(59_000);
+    assert_eq!(awake.held(), 1);
+    f.step(1_000);
+    assert_eq!(awake.held(), 0, "a minute after the last work");
+    f.say("C:\\work", W);
+    until(&f, "the hold again", |_| awake.held() == 1);
+    f.say("C:\\work", Q);
+    until(&f, "the question", |f| {
+        f.in_set("question", 0) && !f.working(0)
+    });
+    f.step(59_000);
+    assert_eq!(awake.held(), 1);
+    f.step(1_000);
+    assert_eq!(awake.held(), 0, "a question that waits keeps nothing awake");
+}
+
+/// Rule 296 (amended 2026-12-25): the switch turned off lets go at once, in a turn or in the minute after one, but never
+/// of a remote session at work, whose own end then lets go with no minute, as before the switch.
+#[test]
+fn turning_the_switch_off_lets_go_at_once_but_never_of_a_remote_session() {
+    let f = Fx::new();
+    f.tabs(&["C:\\work"]);
+    let (_host, awake) = serving(&f);
+    let switch = |on: bool| {
+        set_keep_awake_on(&f.prefs, on);
+        f.pump();
+    };
+    claude(&f, "C:\\work");
+    switch(true);
+    f.say("C:\\work", W);
+    until(&f, "the hold", |_| awake.held() == 1);
+    switch(false);
+    assert_eq!(awake.held(), 0, "off during the work");
+    switch(true);
+    assert_eq!(awake.held(), 1);
+    f.say("C:\\work", D);
+    until(&f, "the end of the turn", |f| !f.working(0));
+    assert_eq!(awake.held(), 1, "its minute");
+    switch(false);
+    assert_eq!(awake.held(), 0, "off in the minute");
+    switch(true);
+    assert_eq!(awake.held(), 0, "the old minute is gone");
+
+    let id = hidden(&f, "C:\\there");
+    claude_in(&f, &id, "C:\\there");
+    f.say("C:\\there", W);
+    until(&f, "the remote session's hold", |_| awake.held() == 1);
+    let taken = awake.taken();
+    switch(false);
+    assert_eq!(
+        (awake.held(), awake.taken()),
+        (1, taken),
+        "the remote session keeps the hold it has"
+    );
+    f.say("C:\\there", D);
+    until(&f, "its end", |f| !working(f, &id));
+    assert_eq!(awake.held(), 0, "with the switch off there is no minute");
+}
+
+/// Rule 296 (amended 2026-12-25): a remote tab's agent works on another machine, which keeps itself awake: it never holds
+/// this one, the switch on or not.
+#[test]
+fn a_remote_tabs_work_never_holds_this_machine() {
+    use flare_term::remote_pty::HostStatus;
+    let f = Fx::new();
+    f.tabs(&["C:\\work"]);
+    let (_host, awake) = serving(&f);
+    set_keep_awake_on(&f.prefs, true);
+    let id = f.ctl.borrow_mut().open_remote("mac", "/srv/p", None, false);
+    f.pump_until("the remote tab", |f| f.remote.made().len() == 1);
+    let live = f
+        .ctl
+        .borrow()
+        .model()
+        .remote_live(&id)
+        .expect("remote")
+        .clone();
+    live.set_status(HostStatus {
+        state: "working".into(),
+        agent: Some("claude".into()),
+        ..HostStatus::default()
+    });
+    f.ctl.borrow_mut().host_wake();
+    f.pump();
+    assert!(working(&f, &id) && f.ctl.borrow_mut().hub_mut().agent_here(&id));
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(awake.taken(), 0, "its own host stays awake for it");
+    claude(&f, "C:\\work");
+    f.say("C:\\work", W);
+    until(&f, "an agent here holds", |_| awake.held() == 1);
 }
 
 /// Rule 1392: the host holds App Nap off from the first remote viewer that follows one of its tabs to the last one gone,

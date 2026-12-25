@@ -12,6 +12,7 @@ mod app_icon;
 mod appctl;
 mod ask_agent;
 mod auto_switch;
+mod awake_grace;
 mod backend;
 mod badge;
 mod caret_blink;

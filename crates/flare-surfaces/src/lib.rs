@@ -18,6 +18,7 @@ pub mod agent_web;
 pub mod app;
 pub mod audio;
 pub mod devpreview;
+pub mod ended;
 pub mod kind;
 pub mod layout;
 pub mod mdview;

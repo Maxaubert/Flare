@@ -15,6 +15,12 @@ const TASKBAR_BADGE: &str = "flare.window.taskbarBadge";
 const AGENT_MOVES: &str = "flare.window.agentMoves";
 const AGENT_GUARD: &str = "flare.window.agentGuard";
 const NOTIFY_ASK: &str = "flare.window.notifyAsk";
+/// The three ways an agent stops, each told by its own switch (owner, 2026-12-25): off unless stored on.
+const NOTIFY_DONE: &str = "flare.window.notifyDone";
+const NOTIFY_FAILED: &str = "flare.window.notifyFailed";
+const NOTIFY_LIMIT: &str = "flare.window.notifyLimit";
+/// Holding off sleep while an agent works here (rule 296): off unless stored on.
+const KEEP_AWAKE: &str = "flare.window.keepAwake";
 const DEVICE_SHUTDOWN: &str = "flare.device.shutdown_on_quit";
 /// Switching the Claude account by itself at the limit (rule 1666): off unless stored on.
 const AUTO_SWITCH: &str = "flare.accounts.autoSwitch";
@@ -88,6 +94,44 @@ pub fn notify_ask_on(s: &PrefStore) -> bool {
 
 pub fn set_notify_ask_on(s: &PrefStore, on: bool) {
     bool_pref_set(s, NOTIFY_ASK, on);
+}
+
+/// "Notify me when an agent finishes" (owner, 2026-12-25): a notification when an agent out of sight is done. Default
+/// OFF, like the two after it; only a stored "1" is on.
+pub fn notify_done_on(s: &PrefStore) -> bool {
+    bool_pref_get(s, NOTIFY_DONE, false)
+}
+
+pub fn set_notify_done_on(s: &PrefStore, on: bool) {
+    bool_pref_set(s, NOTIFY_DONE, on);
+}
+
+/// "Notify me when an agent fails": it stopped with an error that is not its usage limit.
+pub fn notify_failed_on(s: &PrefStore) -> bool {
+    bool_pref_get(s, NOTIFY_FAILED, false)
+}
+
+pub fn set_notify_failed_on(s: &PrefStore, on: bool) {
+    bool_pref_set(s, NOTIFY_FAILED, on);
+}
+
+/// "Notify me at a usage limit": Claude stopped at its limit.
+pub fn notify_limit_on(s: &PrefStore) -> bool {
+    bool_pref_get(s, NOTIFY_LIMIT, false)
+}
+
+pub fn set_notify_limit_on(s: &PrefStore, on: bool) {
+    bool_pref_set(s, NOTIFY_LIMIT, on);
+}
+
+/// "Keep the PC awake while agents work" (rule 296, owner 2026-12-25): the system's sleep is held off while an agent this
+/// machine runs is at work. Default OFF; only a stored "1" is on.
+pub fn keep_awake_on(s: &PrefStore) -> bool {
+    bool_pref_get(s, KEEP_AWAKE, false)
+}
+
+pub fn set_keep_awake_on(s: &PrefStore, on: bool) {
+    bool_pref_set(s, KEEP_AWAKE, on);
 }
 
 /// "Shut down simulators on quit" (device panel PR 4b, rule 1319). Default on; a simulator
@@ -200,6 +244,19 @@ mod tests {
     }
 
     #[test]
+    fn the_keep_awake_switch_is_off_until_a_stored_one() {
+        let s = PrefStore::memory();
+        assert!(!keep_awake_on(&s), "off by default");
+        set_keep_awake_on(&s, true);
+        assert!(keep_awake_on(&s));
+        assert_eq!(s.get("flare.window.keepAwake").as_deref(), Some("1"));
+        set_keep_awake_on(&s, false);
+        assert!(!keep_awake_on(&s));
+        s.set(KEEP_AWAKE, "junk");
+        assert!(!keep_awake_on(&s), "an unknown value reads as the default");
+    }
+
+    #[test]
     fn the_question_notification_is_off_until_a_stored_one() {
         let s = PrefStore::memory();
         assert!(!notify_ask_on(&s), "off by default");
@@ -211,6 +268,45 @@ mod tests {
         assert!(!notify_ask_on(&s));
         s.set(NOTIFY_ASK, "junk");
         assert!(!notify_ask_on(&s), "an unknown value reads as the default");
+    }
+
+    /// Owner, 2026-12-25: each end of an agent's work has its own switch, off until a stored one; none of them moves
+    /// another, nor the question's, whose key is as it was.
+    #[test]
+    fn the_end_notifications_are_each_off_until_a_stored_one() {
+        type Get = fn(&PrefStore) -> bool;
+        type Set = fn(&PrefStore, bool);
+        let all: [(&str, Get, Set); 4] = [
+            ("flare.window.notifyAsk", notify_ask_on, set_notify_ask_on),
+            (
+                "flare.window.notifyDone",
+                notify_done_on,
+                set_notify_done_on,
+            ),
+            (
+                "flare.window.notifyFailed",
+                notify_failed_on,
+                set_notify_failed_on,
+            ),
+            (
+                "flare.window.notifyLimit",
+                notify_limit_on,
+                set_notify_limit_on,
+            ),
+        ];
+        for (key, get, set) in all {
+            let s = PrefStore::memory();
+            assert!(!get(&s), "{key} is off by default");
+            set(&s, true);
+            assert_eq!(s.get(key).as_deref(), Some("1"));
+            for (other, other_get, _) in all {
+                assert_eq!(other_get(&s), other == key, "{key} on, {other}");
+            }
+            set(&s, false);
+            assert!(!get(&s));
+            s.set(key, "junk");
+            assert!(!get(&s), "an unknown {key} reads as the default");
+        }
     }
 
     #[test]

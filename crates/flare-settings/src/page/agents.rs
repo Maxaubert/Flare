@@ -1,13 +1,16 @@
 //! The Agents page model (M7 Task 22).
 //!
 //! Sections in order: Quick view (Usage in the sidebar, the CPU temperature helper and one switch per AI; Claude Code
-//! had only Exact status, always on since 2026-12-04, so it is no longer drawn), Notifications and, on macOS, the
+//! had only Exact status, always on since 2026-12-04, so it is no longer drawn), Notifications, Sleep and, on macOS, the
 //! Device panel. The tab marks and their colours are on the Tabs page (`page::tabs`, issue #442).
 
 use super::{
     BlockModel, Button, Control, PageEnv, PageModel, RowModel, SectionModel, section, switch_row,
 };
-use crate::agent_prefs::{device_shutdown_on_quit, notify_ask_on};
+use crate::agent_prefs::{
+    device_shutdown_on_quit, keep_awake_on, notify_ask_on, notify_done_on, notify_failed_on,
+    notify_limit_on,
+};
 use crate::quick_view::{
     AIS, found_ais, hidden_ais, quickview_on, quickview_switch_open, shown_ais,
 };
@@ -16,11 +19,15 @@ use crate::rows::{RowDef, row};
 /// The Agents page id.
 const PAGE_ID: &str = "agents";
 
-/// The Agents page: the quick view, Notifications and the Device panel (macOS only).
+/// The Agents page: the quick view, Notifications, Sleep and the Device panel (macOS only).
 pub fn build(env: &PageEnv<'_>) -> PageModel {
     // Claude Code has no rows left (Exact status is always on since 2026-12-04, and Usage in the sidebar moved to
     // its own Quick view section with the provider tabs), so it is not drawn.
-    let mut sections = vec![quickview_section(env), notify_section(env)];
+    let mut sections = vec![
+        quickview_section(env),
+        notify_section(env),
+        sleep_section(env),
+    ];
     if device_section_drawn() {
         sections.push(device_section(env));
     }
@@ -148,13 +155,29 @@ fn quickview_row(prefs: &crate::kv::PrefStore) -> RowModel {
     row
 }
 
-/// The Notifications section (Surfaces stage 7): the switch for the Windows notification of a question.
+/// The Notifications section: the switch for the notification of a question (Surfaces stage 7), then one for each way an
+/// agent stops.
 fn notify_section(env: &PageEnv<'_>) -> SectionModel {
+    let rows = [
+        ("notify-ask", notify_ask_on(env.prefs)),
+        ("notify-done", notify_done_on(env.prefs)),
+        ("notify-failed", notify_failed_on(env.prefs)),
+        ("notify-limit", notify_limit_on(env.prefs)),
+    ];
     section(
         "notify",
+        rows.map(|(id, on)| BlockModel::Row(switch_row(def(id), on)))
+            .into(),
+    )
+}
+
+/// The Sleep section (rule 296): the switch that keeps the machine awake while its agents work.
+fn sleep_section(env: &PageEnv<'_>) -> SectionModel {
+    section(
+        "sleep",
         vec![BlockModel::Row(switch_row(
-            def("notify-ask"),
-            notify_ask_on(env.prefs),
+            def("keep-awake"),
+            keep_awake_on(env.prefs),
         ))],
     )
 }
@@ -260,13 +283,13 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_page_is_the_quick_view_then_notifications() {
+    fn the_page_is_the_quick_view_then_notifications_then_sleep() {
         let prefs = PrefStore::memory();
         let look = bar_look(PrefStore::memory());
         with_env(&prefs, &look, ["#ff0000", "#00ff00", "#0000ff"], |env| {
             let page = build(env);
             let ids: Vec<&str> = page.sections.iter().map(|s| s.id).collect();
-            let mut want = vec!["quickview", "notify"];
+            let mut want = vec!["quickview", "notify", "sleep"];
             if device_section_drawn() {
                 want.push("device");
             }
@@ -277,6 +300,10 @@ pub(super) mod tests {
                 "quickview-ai-codex",
                 "quickview-ai-agy",
                 "notify-ask",
+                "notify-done",
+                "notify-failed",
+                "notify-limit",
+                "keep-awake",
             ];
             if device_section_drawn() {
                 rows.push("device-shutdown");
@@ -338,6 +365,63 @@ pub(super) mod tests {
                     Control::Switch { on },
                     "stored {stored:?}"
                 );
+            });
+        }
+    }
+
+    /// Owner, 2026-12-25: the three notifications of an agent that stopped are off until each is switched on, and a
+    /// switch draws its own key only.
+    #[test]
+    fn the_end_notification_switches_read_off_unless_stored_one() {
+        const ENDS: [&str; 3] = ["notify-done", "notify-failed", "notify-limit"];
+        for id in ENDS {
+            let key = def(id).keys[0];
+            let prefs = PrefStore::memory();
+            let look = LookStore::new(PrefStore::memory());
+            for (stored, on) in [
+                (None, false),
+                (Some("1"), true),
+                (Some("0"), false),
+                (Some("x"), false),
+            ] {
+                if let Some(v) = stored {
+                    prefs.set(key, v);
+                }
+                with_env(&prefs, &look, ["", "", ""], |env| {
+                    let page = build(env);
+                    for row in ["notify-ask", "notify-done", "notify-failed", "notify-limit"] {
+                        assert_eq!(
+                            the_row(&page, row).control,
+                            Control::Switch {
+                                on: on && row == id
+                            },
+                            "{key} stored {stored:?}: {row}"
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    /// Rule 296 (owner, 2026-12-25): the machine is kept awake for its own agents only once the switch is on.
+    #[test]
+    fn the_keep_awake_switch_reads_off_unless_stored_one() {
+        let key = def("keep-awake").keys[0];
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        for (stored, on) in [
+            (None, false),
+            (Some("1"), true),
+            (Some("0"), false),
+            (Some("x"), false),
+        ] {
+            if let Some(v) = stored {
+                prefs.set(key, v);
+            }
+            with_env(&prefs, &look, ["", "", ""], |env| {
+                let row = the_row(&build(env), "keep-awake");
+                assert_eq!(row.control, Control::Switch { on }, "stored {stored:?}");
+                assert!(row.tap && !row.off);
             });
         }
     }

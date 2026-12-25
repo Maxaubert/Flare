@@ -361,6 +361,27 @@ fn the_update_check_sentence_says_off() {
     );
 }
 
+/// Rule 296: the statement on sleep names the switch that widens the hold, where it is, that it is off, and its minute.
+#[test]
+fn the_sleep_sentence_names_the_keep_awake_switch() {
+    let text = privacy_text();
+    let sentence = text
+        .split(". ")
+        .find(|s| s.contains("holds off its own sleep"))
+        .expect("PRIVACY.md says when the machine holds off its sleep");
+    for part in [
+        "Keep the PC awake while agents work",
+        "Settings > Agents > Sleep",
+        "off by default",
+        "for a minute after",
+    ] {
+        assert!(
+            sentence.contains(part),
+            "the sentence on sleep lacks {part}: {sentence}"
+        );
+    }
+}
+
 #[test]
 fn no_telemetry_words() {
     let lock = std::fs::read_to_string(workspace_root().join("Cargo.lock")).expect("Cargo.lock");
