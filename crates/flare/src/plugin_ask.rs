@@ -79,7 +79,7 @@ pub const DEFAULT_BUTTON: &str = "OK";
 /// A character a name may not carry into the dialog: a control character, or one that is drawn as nothing or turns
 /// the text around (the bidi marks, embeddings, overrides and isolates, the zero-width ones and the BOM). A name with
 /// U+202E could otherwise show its letters backwards.
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
