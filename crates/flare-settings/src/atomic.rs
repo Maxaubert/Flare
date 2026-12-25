@@ -254,17 +254,24 @@ pub fn open_text(file: &Path) -> Opened {
     }
 }
 
-/// Moves `file` to `<file>.bad` (logged); `moved_aside` says whether that worked.
+/// Moves `file` to `<file>.bad` (logged), or to the first free `.bad2`, `.bad3` and so on: an earlier copy is never
+/// replaced. `moved_aside` says whether that worked.
 fn set_aside(file: &Path, why: &str) -> Opened {
-    let bad = suffixed(file, ".bad");
-    let moved_aside = rename_file(file, &bad).is_ok();
+    let mut suffix = ".bad".to_string();
+    let mut n = 1;
+    // sync-ok: the startup read of a store file
+    while suffixed(file, &suffix).exists() {
+        n += 1;
+        suffix = format!(".bad{n}");
+    }
+    let moved_aside = rename_file(file, &suffixed(file, &suffix)).is_ok();
     log::warn!(
         "{} {why}; {}",
         file.display(),
         if moved_aside {
-            "kept as .bad"
+            format!("kept as {suffix}")
         } else {
-            "left alone and not written this session"
+            "left alone and not written this session".to_string()
         }
     );
     Opened::Unreadable { moved_aside }
@@ -467,5 +474,20 @@ mod tests {
             "{\"a\":"
         );
         assert_eq!(open_text(&file), Opened::Missing);
+    }
+
+    /// Audit 475-36: the second broken file replaced the copy kept from the first.
+    #[test]
+    fn a_second_broken_file_never_replaces_the_first_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tabs.json");
+        for text in ["{one", "{two", "{three"] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(open_text(&file), Opened::Unreadable { moved_aside: true });
+        }
+        let kept = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(kept("tabs.json.bad"), "{one");
+        assert_eq!(kept("tabs.json.bad2"), "{two");
+        assert_eq!(kept("tabs.json.bad3"), "{three");
     }
 }
