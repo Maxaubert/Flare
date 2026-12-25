@@ -936,7 +936,11 @@ impl MachinesPage {
         self.add.error = None;
         let (io, post) = (Arc::clone(&self.io), Arc::clone(&self.post));
         worker("flare-machines-add", move || {
-            let answer = Self::add_on_worker(&*io, &base);
+            // The list's lock is held until the answers are posted, so the later of two lists also arrives last.
+            let (answer, _one) = match Self::add_on_worker(&*io, &base) {
+                Ok((list, version, one)) => (Ok((list, version)), Some(one)),
+                Err(line) => (Err(line), None),
+            };
             if let Ok((list, _)) = &answer {
                 post(UiMsg::Machines(list.clone()));
             }
@@ -945,11 +949,11 @@ impl MachinesPage {
     }
 
     /// BLOCKING: finds Flare on the machine `base` names (its address, port and user kept), then saves it; the new
-    /// list and the version it said, or the dialog's line.
+    /// list, the version it said and the list's lock (the caller posts the list under it), or the dialog's line.
     fn add_on_worker(
         io: &dyn MachinesIo,
         base: &Machine,
-    ) -> Result<(Vec<Machine>, String), String> {
+    ) -> Result<(Vec<Machine>, String, std::sync::MutexGuard<'static, ()>), String> {
         let here = flare_ctl::REMOTE_PROTOCOL;
         let host = base.target().to_string();
         let host = host.as_str();
@@ -969,7 +973,7 @@ impl MachinesPage {
             };
             match io.probe(&probe) {
                 Ok(facts) => {
-                    let _one = crate::machines::list_lock();
+                    let one = crate::machines::list_lock();
                     // Audit #3: a file that cannot be read is the dialog's line, never saved over.
                     let mut list = io.load()?;
                     let taken: Vec<String> = list.iter().map(|m| m.id.clone()).collect();
@@ -981,7 +985,7 @@ impl MachinesPage {
                         ..probe
                     });
                     io.save(&list)?;
-                    return Ok((list, facts.version));
+                    return Ok((list, facts.version, one));
                 }
                 // A host that answered and refused is the answer: no other path is tried.
                 Err(e @ LinkError::Refused(_)) => return Err(failure_line(host, &e, here)),
@@ -1120,7 +1124,6 @@ impl MachinesPage {
                     ViewerEvent::Linked { list, id } => {
                         self.pairing.viewer_ended(run);
                         self.pairing.browse(false);
-                        (self.post)(UiMsg::Machines(list.clone()));
                         self.machines = list;
                         self.add = AddForm::default();
                         // The new machine is checked over ssh as any other (rule 1259).
@@ -1184,6 +1187,17 @@ pub(crate) mod fake {
         pub saves: std::sync::atomic::AtomicUsize,
         /// How long a load of the machines takes after it read them.
         pub load_takes: Mutex<std::time::Duration>,
+    }
+
+    /// Whether `machines.json`'s lock is held now (by any thread): another thread asks for it and does not get it.
+    pub(crate) fn list_lock_held() -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(crate::machines::list_lock());
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_millis(200)) // sync-ok: a test waits for its threads
+            .is_err()
     }
 
     impl FakeIo {
@@ -1669,6 +1683,34 @@ mod tests {
         assert_eq!(r.page.info().add.error.as_deref(), Some("Not answering"));
         assert_eq!(r.io.probes.lock().unwrap().len(), 1, "one try only");
         assert!(r.io.list().is_empty());
+    }
+
+    /// Add posts its list while it still holds the list's lock, so the list of a Remove that runs next arrives later.
+    #[test]
+    fn an_add_posts_its_list_before_the_next_change_can_start() {
+        let mut io = FakeIo::default();
+        io.answers.insert(
+            ("studio".into(), FLARE_CANDIDATES[0].to_string()),
+            facts("0.4.2", Some(Os::Mac)),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let post: Post = Arc::new(move |m| {
+            if matches!(
+                m,
+                UiMsg::Machines(_) | UiMsg::Settings(SettingsMsg::Machines(MachinesMsg::Added(_)))
+            ) {
+                let _ = tx.lock().unwrap().send(super::fake::list_lock_held());
+            }
+        });
+        let mut page = MachinesPage::new(Arc::new(io), post);
+        page.open_form();
+        page.set_pick("studio");
+        page.submit();
+        for what in ["the window's list", "the page's list"] {
+            let held = rx.recv_timeout(std::time::Duration::from_secs(10)); // sync-ok: a test waits for its workers
+            assert_eq!(held, Ok(true), "{what}");
+        }
     }
 
     /// Rule 1250: what a shell on the host printed (a Flare path that is not runnable) is no reason of ssh's: Add

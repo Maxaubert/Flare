@@ -745,7 +745,8 @@ pub fn viewer_session(
         .unwrap_or(22);
     // The exchange took a while: the list is read again now, and kept to this pairing until it is saved, so a machine
     // added, removed or moved meanwhile stays so. The pin is under the lock too: a machine that moved rewrites that file.
-    let one = crate::machines::list_lock();
+    // Held until the list is posted, so of two changes the later list also arrives last.
+    let _one = crate::machines::list_lock();
     let mut list = match ctx.io.load() {
         Ok(list) => list,
         Err(e) => return fail(e),
@@ -793,7 +794,6 @@ pub fn viewer_session(
     if let Err(e) = ctx.io.save(&list) {
         return fail(e);
     }
-    drop(one);
     events(ViewerEvent::Linked { list, id });
 }
 
@@ -1120,7 +1120,14 @@ impl Pairing {
             files,
         };
         worker("flare-pair-viewer", move || {
-            let events = |event| Self::say(&post, PairMsg::Viewer { run, event });
+            let events = |event: ViewerEvent| {
+                // The window's list goes from here, under the list's lock: posted later by the page, it could come after
+                // the newer list of a Remove.
+                if let ViewerEvent::Linked { list, .. } = &event {
+                    post(UiMsg::Machines(list.clone()));
+                }
+                Self::say(&post, PairMsg::Viewer { run, event });
+            };
             let (mut s, address) = match net.connect(&to) {
                 Ok(c) => c,
                 Err(e) => {

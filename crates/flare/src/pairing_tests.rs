@@ -1,6 +1,6 @@
 use super::*;
 use crate::machines_page::MachinesPage;
-use crate::machines_page::fake::FakeIo;
+use crate::machines_page::fake::{FakeIo, list_lock_held};
 use crate::pair_keys::{ED25519, KNOWN_HOSTS_FILE};
 use crate::pair_wire::pipe;
 use crate::sharing::Platform;
@@ -1247,6 +1247,43 @@ fn a_machine_added_while_a_pairing_runs_is_not_lost() {
     let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["nas", id.as_str()]);
     assert_eq!(view_io.list(), list, "both are saved");
+}
+
+/// The viewer posts its list while it still holds the list's lock, so the list of a Remove that runs next arrives later.
+#[test]
+fn a_pairing_posts_its_list_before_the_next_change_can_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = PairFiles::new(dir.path());
+    let os = Arc::new(FakeOs::new(Platform::Windows));
+    let (mut v, host_events, ht) = host_thread(os, Arc::new(FakeIo::default()));
+    let (codes, codes_rx) = channel();
+    let (tx, held) = channel();
+    let vt = std::thread::spawn(move || {
+        let ctx = ViewerCtx {
+            me: mac(),
+            io: Arc::new(FakeIo::default()),
+            files,
+        };
+        viewer_session(
+            &mut v,
+            "192.0.2.139",
+            &pc_nearby(1),
+            &ctx,
+            &codes_rx,
+            &|e| {
+                if matches!(e, ViewerEvent::Linked { .. }) {
+                    let _ = tx.send(list_lock_held());
+                }
+            },
+        );
+    });
+    let HostEvent::Ask { code, .. } = next(&host_events) else {
+        panic!("ask");
+    };
+    codes.send(code).unwrap();
+    assert!(next(&held), "posted under the lock");
+    vt.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
+    ht.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
 }
 
 /// Rule 1627 (audit 2026-12-15): when the host cannot save the record of a key it just added, the key comes out
