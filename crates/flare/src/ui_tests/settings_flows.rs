@@ -7,22 +7,20 @@
 //! the steps that depend on it say so where they occur. The e2e scenario each test ports is named in
 //! the test's own doc line (Prism Terminal v0.55.6, `docs/parity.md`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flare_settings::actions::Event;
 use flare_settings::kv::PrefStore;
 use flare_settings::look::LookStore;
-use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
 use flare_settings::window_colours::{ACCENT, BACKGROUND, SURFACE, TERM_RED};
 use flare_theme::colour::{Rgba, parse_colour};
 use slint::{ComponentHandle, Model};
 
 use crate::appctl::{Post, UiMsg};
-use crate::settings_ctl::{SettingsCtl, SettingsDeps, SettingsMsg};
+use crate::settings_ctl::{SettingsCtl, SettingsDeps, SettingsMsg, test_deps};
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::{AppWindow, SetRow, SetSection, SettingsBridge};
 
@@ -57,33 +55,10 @@ pub(super) fn fx_sized(scale: f32, w: u32, h: u32) -> Fx {
     let h = Harness::new(scale, w, h, || AppWindow::new().unwrap());
     h.comp.set_front_kind(1);
     h.advance(0);
-    let opened: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
-    let clock = Rc::new(Cell::new(1_000_u64));
     let deps = SettingsDeps {
-        prefs: prefs.clone(),
         look: look.clone(),
-        diag: Rc::new(FakeDiag::new("C:/logs", false)),
-        verb: Arc::new(FakeVerb::new(VerbState::Off)),
-        shell_restart: Arc::new(flare_settings::app_icon::FakeShellRestart::new()),
-        dictation: Rc::new(crate::dictation_page::DictationPageProvider),
-        pick_folder: Rc::new(|_, done| done(None)),
-        open_path: {
-            let opened = Rc::clone(&opened);
-            Rc::new(move |p: &Path| opened.borrow_mut().push(p.to_path_buf()))
-        },
-        clipboard: Rc::new(|_: &str| {}),
-        shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
-        face_of: Rc::new(|_: &str| String::new()),
         agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
-        post,
-        version: "1.2.3".to_string(),
-        copyright: "Copyright 2026".to_string(),
-        e2e: true,
-        clock: {
-            let c = Rc::clone(&clock);
-            Rc::new(move || c.get())
-        },
-        still: Rc::new(|| false),
+        ..test_deps(&prefs, post)
     };
     let ctl = SettingsCtl::new(&h.comp, deps);
     ctl.borrow_mut().show();

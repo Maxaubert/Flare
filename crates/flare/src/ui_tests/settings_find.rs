@@ -7,7 +7,6 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,16 +17,14 @@ use slint::{ComponentHandle, Model};
 use flare_settings::find::{IndexEnv, settings_index};
 use flare_settings::help_prefs::help_enabled;
 use flare_settings::kv::PrefStore;
-use flare_settings::look::LookStore;
 use flare_settings::pages::PAGES;
 use flare_settings::rows::{ROW_ORDER, row};
-use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
 
 use crate::AppWindow;
 use crate::FramePreview;
 use crate::SettingsBridge;
 use crate::appctl::{Post, UiMsg};
-use crate::settings_ctl::{SettingsCtl, SettingsDeps};
+use crate::settings_ctl::{SettingsCtl, SettingsDeps, test_deps};
 use crate::ui_harness::Harness;
 
 /// The window's size in css px (the view tests use the same).
@@ -53,7 +50,6 @@ struct Fx {
 
 fn fx() -> Fx {
     let prefs = PrefStore::memory();
-    let look = LookStore::new(prefs.clone());
     let q: Arc<Mutex<VecDeque<UiMsg>>> = Arc::default();
     let post: Post = {
         let q = Arc::clone(&q);
@@ -68,27 +64,12 @@ fn fx() -> Fx {
     h.comp.set_front_kind(1);
     h.advance(0);
     let deps = SettingsDeps {
-        prefs: prefs.clone(),
-        look,
-        diag: Rc::new(FakeDiag::new("C:/logs", false)),
-        verb: Arc::new(FakeVerb::new(VerbState::Off)),
-        shell_restart: Arc::new(flare_settings::app_icon::FakeShellRestart::new()),
-        dictation: Rc::new(crate::dictation_page::DictationPageProvider),
-        pick_folder: Rc::new(|_, done| done(None::<PathBuf>)),
-        open_path: Rc::new(|_: &Path| {}),
-        clipboard: Rc::new(|_: &str| {}),
-        shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
-        face_of: Rc::new(|_: &str| String::new()),
         agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
-        post,
-        version: "1.2.3".to_string(),
-        copyright: "Copyright 2026".to_string(),
-        e2e: true,
         clock: {
             let c = Rc::clone(&clock);
             Rc::new(move || c.get())
         },
-        still: Rc::new(|| false),
+        ..test_deps(&prefs, post)
     };
     let ctl = SettingsCtl::new(&h.comp, deps);
     ctl.borrow_mut().show();
