@@ -2,14 +2,14 @@
 
 The update check and the install path are built and tested, and they are compiled out of every shipped
 build by the `live-updates` cargo feature (off by default in `crates/flare-update/Cargo.toml` and
-`crates/flare/Cargo.toml`). This file is the patch to switch them on. It is written down now so that the
-day the repository goes public is a short, checked change and not a rediscovery. Nothing here is applied
-yet. Do not apply it before the repository is public.
+`crates/flare/Cargo.toml`). This file is the patch to switch them on. It is written down so that the
+flip is a short, checked change and not a rediscovery. The repository is public now, but nothing here is
+applied yet: turning the updater on is the owner's decision.
 
 ## Steps, in order
 
-1. **Make the repository public first.** The release workflow refuses the feature while the repository is
-   not public (Task 28: the Build step reads `gh repo view --json visibility` and throws). Check it:
+1. **Check that the repository is public.** It is now. The release workflow refuses the feature
+   while it is not (Task 28: the Build step reads `gh repo view --json visibility` and throws). Check it:
 
    ```
    gh repo view Maxaubert/Flare --json visibility

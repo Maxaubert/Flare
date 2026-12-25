@@ -25,7 +25,7 @@ Test mapping: [docs/test-port.md](docs/test-port.md).
 ## Features
 
 - Terminal tabs with a shell per tab, restore and single instance. One Flare look, with a pick for each window and terminal colour.
-- Updates (one click, per user, off until the repository is public), the Explorer verb "Open in Flare", and a local diagnostics log (`cargo diag`; nothing leaves the PC).
+- Updates (one click, per user, switched off for now), the Explorer verb "Open in Flare", and a local diagnostics log (`cargo diag`; nothing leaves the PC).
 - Selection on the grid: character, word, line and block (Alt drag), drag scroll and Shift to extend.
 - Copy (Ctrl+C with a selection, the Copied badge, OSC 52), paste (Ctrl+V, Ctrl+Shift+V, right-click Paste) and file drop (a quoted path, never Enter).
 - Find in scrollback (Ctrl+F, Ctrl+Shift+F) with highlights, the count and wrap-around.
@@ -111,7 +111,7 @@ Each dependency is listed here with its reason, and has an entry in `THIRD-PARTY
 - `sha2`: checks the bundled ConPTY files against their pinned hashes at start, and in `flare-emu-host` the Android agent helper's jar before it is pushed (Android plan PR A3).
 - `tempfile` (dev only): temporary folders for the tests; never shipped.
 - Bundled ConPTY 1.25.260303002 (`conpty.dll`, `OpenConsole.exe`): MIT licence, (c) Microsoft Corporation, https://github.com/microsoft/terminal. Loaded by absolute path before the first pty opens.
-- `velopack`: the installer, the one-click per-user update and the first-run and uninstall hooks (`flare-update`, `crates/flare`). Its update source is switched off until the repository is public: the `live-updates` cargo feature is off by default (M9 D1, O28).
+- `velopack`: the installer, the one-click per-user update and the first-run and uninstall hooks (`flare-update`, `crates/flare`). Its update source is still switched off (`docs/updater-flip.md` is the prepared change): the `live-updates` cargo feature is off by default (M9 D1, O28).
 - `ureq` 3.4.2: `velopack`'s HTTP source (compiled in only with `live-updates`), and since M8 also a direct dependency of `flare-dictation`, which downloads a speech model or engine only after the user asks for it; and of `flare-emu-host` (Android plan PR A2b), which downloads the Android emulator, platform-tools and one system image from `dl.google.com` only after the person accepts Google's licence in Flare (`https_only`). Nothing else makes a request.
 - `zip` 9.0.5 (2026-10-17, `deflate` only): the GPU pack's unzip (M8 D5), the plugin zip install, Android setup's unzip in `flare-emu-host` (PR A2b), and `device_install`'s check that an `.apk` holds `AndroidManifest.xml` (Android plan PR A5; `flare` names it directly now, it was linked through `flare-mods` already). The oldest release patched for RUSTSEC-2026-0548 (2026-11-17; 9.0.0 before, for RUSTSEC-2026-0367/0368/0369). `velopack` still pulls its own `zip` 8.6, ignored in `deny.toml` for the updater only.
 - `libloading` 0.8.9: loads `ggml.dll` and `parakeet.dll` inside `flare-parakeet-host.exe` (M8 D3), the resident Parakeet host. It runs out of process, so a CUDA crash cannot take the app down.
