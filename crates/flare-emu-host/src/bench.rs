@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(pct(&mut [], 0.5), 0.0);
     }
 
-    /// Audit 475-29: a NaN went through the clamp and `Duration::from_secs_f64` panicked.
+    /// A NaN went through the clamp and `Duration::from_secs_f64` panicked.
     #[test]
     fn the_seconds_are_a_finite_number_in_range() {
         assert_eq!(seconds("NaN"), None);

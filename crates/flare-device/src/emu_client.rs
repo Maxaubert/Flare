@@ -1287,7 +1287,7 @@ mod tests {
         Arc::new(Shared::new(cfg, channel().0))
     }
 
-    /// Rule 1631 for the emu host (audit 475-21): a line sent while a new emu host's writer opens is never left in the
+    /// Rule 1631 for the emu host: a line sent while a new emu host's writer opens is never left in the
     /// queue until the next restart.
     #[test]
     fn a_line_sent_while_the_writer_opens_is_never_stranded() {
@@ -1317,7 +1317,7 @@ mod tests {
         }
     }
 
-    /// Rule 1363 (audit 475-73): `frames` lines that come close together share one region, so every URL the emu host
+    /// Rule 1363: `frames` lines that come close together share one region, so every URL the emu host
     /// gets names a file that is there.
     #[test]
     fn overlapping_frames_lines_share_one_region() {
@@ -1527,7 +1527,7 @@ mod tests {
         );
     }
 
-    /// Rule 1312 (audit 475-74): a request in flight when the host ends answers `retry` and says that it may have run
+    /// Rule 1312: a request in flight when the host ends answers `retry` and says that it may have run
     /// already, so an agent looks before it types a text twice.
     #[test]
     fn a_request_in_flight_at_a_restart_says_it_may_have_run() {

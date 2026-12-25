@@ -705,7 +705,7 @@ mod tests {
         assert_eq!(in_orientation(&tall, l.turned(), Orientation::Rot180), tall);
     }
 
-    /// Audit 475-3: a row scrolled below the fold does not turn a tree whose root is landscape already.
+    /// A row scrolled below the fold does not turn a tree whose root is landscape already.
     #[test]
     fn content_below_the_fold_does_not_turn_a_landscape_tree() {
         let screen = Size::new(1376.0, 1032.0);

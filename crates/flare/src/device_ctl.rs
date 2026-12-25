@@ -3277,7 +3277,7 @@ mod tests {
         );
     }
 
-    /// Audit 475-101: the sources stop while a device boots, so the boot never answers. The next list then says what
+    /// The sources stop while a device boots, so the boot never answers. The next list then says what
     /// the device is, not "Starting" for ever.
     #[test]
     fn stopping_the_sources_ends_a_boot_under_way() {
@@ -3540,7 +3540,7 @@ mod tests {
         assert!(d.relist_at.is_none());
     }
 
-    /// Audit 475-12: each failed attach's answer refreshes the window, so an attach sent again by the refresh ran in a
+    /// Each failed attach's answer refreshes the window, so an attach sent again by the refresh ran in a
     /// loop while the panel was open. It waits for [Try again]; a tab that shows the device later tries once itself.
     #[test]
     fn a_failed_attach_waits_for_try_again() {
@@ -4576,7 +4576,7 @@ mod tests {
         assert_eq!(d.flow, Flow::Idle);
     }
 
-    /// Rule 1319, audit 475-13: when only one kind's half of the list fails, the joined list still answers, but it says
+    /// Rule 1319: when only one kind's half of the list fails, the joined list still answers, but it says
     /// nothing about that kind: a simulator Flare booted stays Flare's, to shut down at quit.
     #[test]
     fn a_kind_whose_list_failed_forgets_no_booted_device() {

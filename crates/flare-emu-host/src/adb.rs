@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(first_line("", ""), "no reason given");
     }
 
-    /// Audit 475-27: the device's shell must not expand the `$` of an inner class.
+    /// The device's shell must not expand the `$` of an inner class.
     #[test]
     fn an_inner_class_activity_is_quoted_for_the_devices_shell() {
         let component = component_of("a.b/.Main$Inner\n", "a.b").unwrap();

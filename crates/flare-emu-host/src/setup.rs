@@ -869,7 +869,7 @@ mod tests {
         assert!(h.platform_tools && h.avd);
     }
 
-    /// Audit 475-82: the SDK folder is shared by every profile, so a sweep keeps the folder of a setup that runs and
+    /// The SDK folder is shared by every profile, so a sweep keeps the folder of a setup that runs and
     /// takes the leftovers, with a lock file or without.
     #[test]
     fn a_sweep_keeps_a_live_setups_folder() {
@@ -900,7 +900,7 @@ mod tests {
         }
     }
 
-    /// Audit 475-82: a setup holds its folder, so a sweep during its downloads does not break it.
+    /// A setup holds its folder, so a sweep during its downloads does not break it.
     #[test]
     fn a_setup_survives_another_hosts_sweep() {
         let d = tempfile::tempdir().unwrap();

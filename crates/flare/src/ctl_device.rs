@@ -460,7 +460,7 @@ impl AppDispatcher {
 mod tests {
     use super::*;
 
-    /// Audit 474-8: an `.apk` in a tab folder on a mapped network drive reaches adb as a path it reads.
+    /// An `.apk` in a tab folder on a mapped network drive reaches adb as a path it reads.
     #[test]
     fn a_verbatim_path_is_written_plainly_also_on_a_network_drive() {
         let of = |s: &str| plain(PathBuf::from(s));
