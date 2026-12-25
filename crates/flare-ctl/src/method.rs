@@ -209,6 +209,10 @@ pub enum Method {
     /// "/login" was typed in the Claude tab (rule 1604): Flare opens "Sign in again" for that tab's account when its
     /// login does not work, else "Add account", and answers at once what it does. The agent's tab token only.
     AccountsLogin,
+    /// The tabs for the person's own tools (`flare sessions`, issue #61): each tab's name, folder, machine, agent, session
+    /// id, state and when that state last changed. Never a question's words, a prompt or a tab's secret. The lister grant's
+    /// only: `tabs.list` still gives the agent its own tab alone (S3).
+    SessionsList,
 }
 
 /// What a method belongs to, which decides which grants may call it.
@@ -273,11 +277,15 @@ pub enum Namespace {
     /// The accounts (`accounts.login`, rule 1604): the agent's tab only, and only to ask the person to sign in. No
     /// permission opens it, so no mod or plugin reaches it, and neither does a remote link or the bridge.
     Accounts,
+    /// The list of the tabs for the person's own tools (`sessions.list`, issue #61): only the lister grant, which only
+    /// the list key gives, enters it. No permission opens it, so no mod or plugin reaches it, and neither does the agent, a
+    /// remote link or the bridge. Not [`Namespace::Session`], which is what is said in a session.
+    SessionList,
 }
 
 impl Namespace {
     /// Every namespace.
-    pub const ALL: [Namespace; 27] = [
+    pub const ALL: [Namespace; 28] = [
         Namespace::Hello,
         Namespace::Tabs,
         Namespace::Decor,
@@ -305,6 +313,7 @@ impl Namespace {
         Namespace::Install,
         Namespace::Usage,
         Namespace::Accounts,
+        Namespace::SessionList,
     ];
 
     /// The one permission that opens this namespace to a plugin. `None` for the open ones (`hello`, `tabs.list`), for a
@@ -320,7 +329,10 @@ impl Namespace {
             | Namespace::Remote
             | Namespace::Open
             | Namespace::Device => None,
-            Namespace::Install | Namespace::Usage | Namespace::Accounts => None,
+            Namespace::Install
+            | Namespace::Usage
+            | Namespace::Accounts
+            | Namespace::SessionList => None,
             Namespace::Decor => Some(Permission::Decorate),
             Namespace::Panel => Some(Permission::Panel),
             Namespace::View => Some(Permission::View),
@@ -345,7 +357,7 @@ impl Namespace {
 
 impl Method {
     /// Every method, in documentation order.
-    pub const ALL: [Method; 88] = [
+    pub const ALL: [Method; 89] = [
         Method::Hello,
         Method::TabsList,
         Method::TabsBadgeSet,
@@ -434,6 +446,7 @@ impl Method {
         Method::InstallStaged,
         Method::UsageReport,
         Method::AccountsLogin,
+        Method::SessionsList,
     ];
 
     /// The wire name.
@@ -527,6 +540,7 @@ impl Method {
             Method::InstallStaged => "install.staged",
             Method::UsageReport => "usage.report",
             Method::AccountsLogin => "accounts.login",
+            Method::SessionsList => "sessions.list",
         }
     }
 
@@ -612,6 +626,7 @@ impl Method {
             Method::InstallStaged => Namespace::Install,
             Method::UsageReport => Namespace::Usage,
             Method::AccountsLogin => Namespace::Accounts,
+            Method::SessionsList => Namespace::SessionList,
         }
     }
 
@@ -700,6 +715,7 @@ mod tests {
                 Namespace::Install => prefix == "install",
                 Namespace::Usage => prefix == "usage",
                 Namespace::Accounts => prefix == "accounts",
+                Namespace::SessionList => prefix == "sessions",
             };
             assert!(ok, "{} is filed under the wrong namespace", m.name());
         }
@@ -745,8 +761,8 @@ mod tests {
 
     #[test]
     fn every_method_and_namespace_is_listed_once() {
-        assert_eq!(Method::ALL.len(), 88);
-        assert_eq!(Namespace::ALL.len(), 27);
+        assert_eq!(Method::ALL.len(), 89);
+        assert_eq!(Namespace::ALL.len(), 28);
         for (i, ns) in Namespace::ALL.iter().enumerate() {
             assert!(!Namespace::ALL[..i].contains(ns), "{ns:?} twice");
         }
@@ -817,6 +833,19 @@ mod tests {
         assert_eq!(Method::InstallStaged.timeout(), DEFAULT_TIMEOUT);
         assert_eq!(Namespace::Install.permission(), None);
         assert_eq!(Method::parse("install"), None);
+    }
+
+    /// Issue #61: `sessions.list` is answered from what the window knows, so it is a short call, and no permission opens
+    /// it. It is filed apart from `session.read`, which `sessions` opens.
+    #[test]
+    fn sessions_list_is_a_short_call_of_its_own_namespace() {
+        assert_eq!(Method::parse("sessions.list"), Some(Method::SessionsList));
+        assert_eq!(Method::SessionsList.namespace(), Namespace::SessionList);
+        assert_eq!(Method::SessionsList.timeout(), DEFAULT_TIMEOUT);
+        assert_eq!(Namespace::SessionList.permission(), None);
+        for n in ["sessions", "session.list", "sessions.list.x"] {
+            assert_eq!(Method::parse(n), None, "{n:?}");
+        }
     }
 
     /// `notice.show` (2026-11-17) is a short call of its own namespace, opened by `actions`.

@@ -1099,11 +1099,12 @@ impl AppDispatcher {
                     "Flare's own interface draws its own marks",
                 ));
             }
-            // The grant check keeps a remote link and the bridge out of the decor methods already (rules 276, 284).
-            Grant::Remote | Grant::Bridge => {
+            // The grant check keeps a remote link, the bridge (rules 276, 284) and `flare sessions` out of the decor
+            // methods already.
+            Grant::Remote | Grant::Bridge | Grant::Lister => {
                 return Err(CtlError::new(
                     code::FORBIDDEN,
-                    "a remote link draws no marks",
+                    "a remote link and the session list draw no marks",
                 ));
             }
         };
