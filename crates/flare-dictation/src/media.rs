@@ -496,12 +496,12 @@ fn is_status(s: &Session, want: Status) -> bool {
         .is_ok_and(|st| st == want)
 }
 
+/// The session's AppUserModelId, empty when it has none: a label only, `PausedSet` holds the session itself.
 #[cfg(windows)]
-fn session_id(s: &Session) -> Option<String> {
+fn session_id(s: &Session) -> String {
     s.SourceAppUserModelId()
-        .ok()
         .map(|h| h.to_string())
-        .filter(|id| !id.is_empty())
+        .unwrap_or_default()
 }
 
 #[cfg(windows)]
@@ -520,9 +520,8 @@ impl MediaPort for RealPort {
                 .and_then(|op| bounded!(op))
                 .unwrap_or(false);
             if paused {
-                if let Some(aumid) = session_id(&s) {
-                    found.push(lock_any(&self.paused).add(&aumid, s));
-                }
+                let aumid = session_id(&s);
+                found.push(lock_any(&self.paused).add(&aumid, s));
             }
         }
         found
@@ -738,6 +737,14 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(set.take(&[b]), vec![2]);
         assert_eq!(set.take(&[a]), vec![1]);
+    }
+
+    /// A paused session with no AUMID must be in the token too, or nothing would ever start it again.
+    #[test]
+    fn a_session_with_no_aumid_keeps_an_id_that_resumes_it() {
+        let mut set = PausedSet::new();
+        let ids = clean(vec![set.add("", "nameless")]);
+        assert_eq!(set.take(&ids), vec!["nameless"]);
     }
 
     #[test]
