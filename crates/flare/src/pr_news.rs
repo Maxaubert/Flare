@@ -541,7 +541,12 @@ mod tests {
         let mut l = from(&pr(12));
         let news = next(&mut l, &failed);
         assert_eq!(news, Some((true, false, false)));
-        for text in ["", "gh: HTTP 502", "{\"data\":null}", "{\"data\":{\"w0\":null}}"] {
+        for text in [
+            "",
+            "gh: HTTP 502",
+            "{\"data\":null}",
+            "{\"data\":{\"w0\":null}}",
+        ] {
             let answers = parse(text, 1);
             assert_eq!(answers, [None], "{text}");
             for a in answers.iter().flatten() {
