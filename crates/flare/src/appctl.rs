@@ -232,6 +232,8 @@ pub enum UiMsg {
     TempHelper(crate::temp_helper::TempMsg),
     /// The git marks worker read something new (rule 1532): every folder it reads, with its branch and pull request.
     Git(crate::git_watch::Snapshot),
+    /// Why the git marks worker reads no pull requests, or that it can again (rule 1532).
+    GitHub(Option<flare_settings::sidebar::GhTrouble>),
 }
 
 mod accounts_glue;
@@ -6264,6 +6266,7 @@ impl AppCtl {
         self.settings = Some(s);
         self.settings_shown = false;
         self.settings_present = false;
+        self.tell_gh_trouble();
         self.sync_settings();
     }
 
@@ -6283,6 +6286,9 @@ impl AppCtl {
         let (was_shown, was_present) = (self.settings_shown, self.settings_present);
         self.settings_shown = shown;
         self.settings_present = present;
+        if shown && !was_shown {
+            self.git.look_again();
+        }
         let Ok(mut s) = s.try_borrow_mut() else {
             return;
         };
@@ -6742,6 +6748,7 @@ impl AppCtl {
             UiMsg::AgyApi(a) => self.quick_agy(a),
             UiMsg::QuickFound(f) => self.quick_found(f),
             UiMsg::Git(snap) => self.git_msg(snap),
+            UiMsg::GitHub(why) => self.git_trouble_msg(why),
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => self.set_machines(list),
             UiMsg::HostConvo(read) => self.on_host_convo(read),
@@ -11329,6 +11336,66 @@ two",
         set_tab_layout(&f.prefs, TabLayout::Horizontal);
         f.ctl.borrow_mut().refresh();
         assert_eq!(f.row(0).git_pr.as_str(), "");
+    }
+
+    /// Rule 1532: Settings says why there are no pull request marks while the worker runs, also when it opens after the
+    /// reason was found, and coming to the front asks the worker to look again.
+    #[test]
+    fn settings_says_why_pull_request_marks_are_missing_and_looks_again_when_shown() {
+        use flare_settings::sidebar::GhTrouble;
+        let f = fx_with_prefs(Opts::default(), |p| {
+            set_tab_layout(p, TabLayout::Vertical);
+            flare_settings::sidebar::set_git_on(p, true);
+        });
+        f.open_tabs(&["C:\\a"]);
+        let looks = f.ctl.borrow_mut().git.unman();
+        let say = |why: Option<GhTrouble>| {
+            f.ctl.borrow_mut().on_msg(UiMsg::GitHub(why));
+            f.pump();
+        };
+        say(Some(GhTrouble::NotFound));
+        let post: Post = {
+            let q = f.q.clone();
+            Arc::new(move |m| q.lock().unwrap().push_back(m))
+        };
+        let clock = f.clock.clone();
+        let settings = crate::settings_ctl::SettingsCtl::new(
+            &f.h.comp,
+            crate::settings_scene::deps(&f.prefs, post, Rc::new(move || clock.get())),
+        );
+        f.ctl.borrow_mut().set_settings(settings);
+        assert_eq!(looks(), 0, "Settings is not shown yet");
+        f.ctl.borrow_mut().model_mut().open_settings();
+        f.ctl.borrow_mut().refresh();
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(f.h.comp.get_front_kind(), 1, "Settings is in front");
+        assert_eq!(looks(), 1, "once each time it comes to the front");
+        let note = || {
+            f.h.comp
+                .global::<crate::SettingsBridge>()
+                .get_sections()
+                .iter()
+                .find(|s| s.id == "sidebar")
+                .expect("the Sidebar card")
+                .rows
+                .iter()
+                .find(|r| r.block == crate::BlockKind::Note)
+                .map(|r| r.note.to_string())
+        };
+        let line = |t: GhTrouble| Some(t.line().to_string());
+        assert_eq!(note(), line(GhTrouble::NotFound));
+        say(Some(GhTrouble::SignedOut));
+        assert_eq!(note(), line(GhTrouble::SignedOut));
+        say(None);
+        assert_eq!(note(), None);
+        // Tabs along the top: no worker, so nothing to explain, and a late word of it is dropped.
+        say(Some(GhTrouble::NotFound));
+        set_tab_layout(&f.prefs, TabLayout::Horizontal);
+        f.pump();
+        f.ctl.borrow_mut().refresh();
+        assert_eq!(note(), None);
+        say(Some(GhTrouble::NotFound));
+        assert_eq!(note(), None);
     }
 
     /// Rule 1819: with Branch as the second line the git worker runs with Git info off too: the row names the branch, GitHub

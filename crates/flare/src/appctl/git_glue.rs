@@ -10,8 +10,11 @@ use std::sync::Arc;
 
 use super::{AppCtl, UiMsg, link_folder};
 use crate::git_marks::{Ticks, marks_for, shown_branch};
-use crate::git_watch::{GitWatch, NoRunner, ProcRunner, Runner, Snapshot, Want, local_folder};
+use crate::git_watch::{
+    GitWatch, News, NoRunner, ProcRunner, Runner, Snapshot, Want, local_folder,
+};
 use crate::tabs_ui::RowData;
+use flare_settings::sidebar::GhTrouble;
 use flare_settings::tab_line::{TabLine, tab_line};
 
 /// What the window keeps of the git marks.
@@ -20,6 +23,8 @@ pub struct GitMarks {
     watch: Option<GitWatch>,
     sent: Option<Want>,
     snap: Snapshot,
+    /// Why the worker reads no pull requests, for Settings.
+    trouble: Option<GhTrouble>,
     /// The folder read for each tab, by tab id.
     folders: HashMap<String, String>,
     working: HashSet<String>,
@@ -30,6 +35,21 @@ impl GitMarks {
     pub fn branch_of(&self, tab: &str) -> Option<String> {
         let folder = self.snap.get(self.folders.get(tab)?)?;
         shown_branch(folder.local.as_ref()?.branch.as_deref()?)
+    }
+
+    /// Settings came to the front: a `gh` that was missing or signed out is tried again, so the reason there is current.
+    pub(super) fn look_again(&self) {
+        if let Some(w) = &self.watch {
+            w.look_again();
+        }
+    }
+
+    /// Puts a handle with no worker in place; the answer counts how often it was asked to look again.
+    #[cfg(test)]
+    pub(super) fn unman(&mut self) -> impl Fn() -> usize + use<> {
+        let (watch, looks) = GitWatch::unmanned();
+        self.watch = Some(watch);
+        looks
     }
 }
 
@@ -74,6 +94,7 @@ impl AppCtl {
         if !(marks || branch) || !self.vertical() {
             if self.git.watch.is_some() || !self.git.snap.is_empty() {
                 self.git = GitMarks::default();
+                self.tell_gh_trouble();
             }
             return;
         }
@@ -98,7 +119,12 @@ impl AppCtl {
             let post = Arc::clone(&self.deps.post);
             self.git.watch = GitWatch::start(
                 self.git_runner(),
-                Arc::new(move |snap| post(UiMsg::Git(snap))),
+                Arc::new(move |news| {
+                    post(match news {
+                        News::Folders(snap) => UiMsg::Git(snap),
+                        News::Gh(why) => UiMsg::GitHub(why),
+                    });
+                }),
             );
         }
         if self.git.sent.as_ref() != Some(&want) {
@@ -204,6 +230,24 @@ impl AppCtl {
         }
         self.git.snap = snap;
         self.refresh();
+    }
+
+    /// The worker found out why there are no pull requests, or that `gh` works again.
+    pub(super) fn git_trouble_msg(&mut self, why: Option<GhTrouble>) {
+        if self.git.watch.is_none() {
+            return;
+        }
+        self.git.trouble = why;
+        self.tell_gh_trouble();
+    }
+
+    /// Hands the reason in force to Settings. The sidebar never shows it (rule 1532).
+    pub(super) fn tell_gh_trouble(&self) {
+        if let Some(s) = &self.settings
+            && let Ok(mut s) = s.try_borrow_mut()
+        {
+            s.set_gh_trouble(self.git.trouble);
+        }
     }
 }
 

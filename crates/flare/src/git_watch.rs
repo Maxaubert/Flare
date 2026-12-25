@@ -4,8 +4,8 @@
 //! one changed, when asked (an agent's turn ended) or when a folder is new. Repos are read once however many sessions
 //! sit in them. With a pull request tick on, one `gh api graphql` call every [`GH_POLL`] asks GitHub about every branch
 //! of a github.com remote at once, and once more soon after a push is seen. A branch not asked about yet does not wait
-//! for the poll: GitHub is asked in the same pass, at least [`NEW_BRANCH_GAP`] after the last call. Flare
-//! never holds the token: `gh` does.
+//! for the poll: GitHub is asked in the same pass, at least [`NEW_BRANCH_GAP`] after the last call. When
+//! `gh` is missing or signed out the UI is told why ([`News::Gh`]). Flare never holds the token: `gh` does.
 //! Every program runs with no window, below normal priority, with no input, and is killed when it hangs, with
 //! everything it started (rules 1911 and 1912). On macOS `git` and `gh` are looked for in the login shell's PATH and
 //! Homebrew, Apple's git shim is never run without the Command Line Tools, and network volumes are skipped
@@ -24,6 +24,7 @@ use crate::git_marks::{
     Backoff, GhError, LocalGit, PrInfo, PrKey, PrLink, github_repo, graphql_query, parse_graphql,
     parse_status_v2, remote_url,
 };
+use flare_settings::sidebar::GhTrouble;
 
 /// How often the repo files are statted.
 pub const STAT_EVERY: Duration = Duration::from_secs(3);
@@ -290,10 +291,19 @@ pub struct Want {
     pub github: bool,
 }
 
+/// What the worker tells the UI thread.
+pub enum News {
+    Folders(Snapshot),
+    /// Why there are no pull requests, or that nothing is wrong any more. Said only when it changes.
+    Gh(Option<GhTrouble>),
+}
+
 enum Cmd {
     Want(Want),
     /// An agent's turn ended: read every repo again now.
     Nudge,
+    /// The user may have installed `gh` or signed in: try it again soon.
+    LookAgain,
 }
 
 /// The worker's handle. Dropping it ends the thread at its next wake.
@@ -302,11 +312,8 @@ pub struct GitWatch {
 }
 
 impl GitWatch {
-    /// Starts the worker. `post` hands each new snapshot to the UI thread.
-    pub fn start(
-        runner: Arc<dyn Runner>,
-        post: Arc<dyn Fn(Snapshot) + Send + Sync>,
-    ) -> Option<Self> {
+    /// Starts the worker. `post` hands its news to the UI thread.
+    pub fn start(runner: Arc<dyn Runner>, post: Arc<dyn Fn(News) + Send + Sync>) -> Option<Self> {
         let (tx, rx) = channel();
         std::thread::Builder::new()
             .name("flare-git-marks".into())
@@ -323,6 +330,22 @@ impl GitWatch {
     pub fn nudge(&self) {
         let _ = self.tx.send(Cmd::Nudge);
     }
+
+    pub fn look_again(&self) {
+        let _ = self.tx.send(Cmd::LookAgain);
+    }
+
+    /// A handle with no worker, and how many times it was asked to look again since the last count.
+    #[cfg(test)]
+    pub fn unmanned() -> (Self, impl Fn() -> usize) {
+        let (tx, rx) = channel();
+        let looks = move || {
+            rx.try_iter()
+                .filter(|c| matches!(c, Cmd::LookAgain))
+                .count()
+        };
+        (Self { tx }, looks)
+    }
 }
 
 struct RepoState {
@@ -335,7 +358,7 @@ struct RepoState {
 
 struct Worker {
     runner: Arc<dyn Runner>,
-    post: Arc<dyn Fn(Snapshot) + Send + Sync>,
+    post: Arc<dyn Fn(News) + Send + Sync>,
     want: Want,
     /// Folder to its repo's top (`None`: not in a repo).
     folder_repo: HashMap<String, Option<PathBuf>>,
@@ -345,6 +368,8 @@ struct Worker {
     /// When `gh` was last run.
     last_ask: Option<Instant>,
     backoff: Backoff,
+    /// Why `gh` is of no use, as last told.
+    trouble: Option<GhTrouble>,
     sent: Option<Snapshot>,
     dirty: bool,
     /// BLOCKING: whether a folder is on a local volume (macOS `statfs`; always yes elsewhere, where UNC paths are
@@ -358,7 +383,7 @@ const ON_LOCAL_VOLUME: fn(&Path) -> bool = macos::on_local_volume;
 const ON_LOCAL_VOLUME: fn(&Path) -> bool = |_| true;
 
 impl Worker {
-    fn new(runner: Arc<dyn Runner>, post: Arc<dyn Fn(Snapshot) + Send + Sync>) -> Self {
+    fn new(runner: Arc<dyn Runner>, post: Arc<dyn Fn(News) + Send + Sync>) -> Self {
         Self {
             runner,
             post,
@@ -369,6 +394,7 @@ impl Worker {
             gh_next: None,
             last_ask: None,
             backoff: Backoff::default(),
+            trouble: None,
             sent: None,
             dirty: false,
             on_local_volume: ON_LOCAL_VOLUME,
@@ -385,19 +411,31 @@ impl Worker {
                 rx.recv_timeout(STAT_EVERY)
             };
             match got {
-                Ok(Cmd::Want(w)) => self.set_want(w),
-                Ok(Cmd::Nudge) => self.dirty = true,
+                Ok(c) => self.take(c),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             // Take every waiting message before working, so a burst of changes is one pass.
             while let Ok(c) = rx.try_recv() {
-                match c {
-                    Cmd::Want(w) => self.set_want(w),
-                    Cmd::Nudge => self.dirty = true,
-                }
+                self.take(c);
             }
             self.pass(Instant::now());
+        }
+    }
+
+    fn take(&mut self, c: Cmd) {
+        match c {
+            Cmd::Want(w) => self.set_want(w),
+            Cmd::Nudge => self.dirty = true,
+            Cmd::LookAgain => self.look_again(Instant::now()),
+        }
+    }
+
+    /// Ends the long wait after a missing or signed-out `gh`; a back-off for any other reason stands.
+    fn look_again(&mut self, now: Instant) {
+        if self.trouble.is_some() {
+            let soon = self.last_ask.map_or(now, |l| (l + NEW_BRANCH_GAP).max(now));
+            self.gh_next = Some(self.gh_next.map_or(soon, |n| n.min(soon)));
         }
     }
 
@@ -525,31 +563,44 @@ impl Worker {
             RunOut::Ok(t) => t,
             // A GraphQL error (a repo not found among others) still answers for the rest.
             RunOut::Failed(t) if t.trim_start().starts_with('{') => t,
-            RunOut::Missing => {
-                self.backoff.unavailable();
-                self.prs.clear();
-                return;
+            RunOut::Missing => return self.gh_unavailable(GhTrouble::NotFound),
+            RunOut::Failed(t) if t.contains("gh auth login") || t.contains("not logged") => {
+                return self.gh_unavailable(GhTrouble::SignedOut);
             }
-            RunOut::Failed(t) => {
-                if t.contains("gh auth login") || t.contains("not logged") {
-                    self.backoff.unavailable();
-                    self.prs.clear();
-                } else {
-                    self.backoff.failed();
-                }
-                return;
-            }
-            RunOut::TimedOut => {
-                self.backoff.failed();
-                return;
-            }
+            RunOut::Failed(_) | RunOut::TimedOut => return self.gh_failed(),
         };
         match parse_graphql(&text, keys.len()) {
             Ok(prs) => {
                 self.backoff.ok();
                 self.prs = keys.into_iter().zip(prs).collect();
+                self.set_trouble(None);
             }
-            Err(GhError::RateLimited | GhError::Bad) => self.backoff.failed(),
+            Err(GhError::SignedOut) => self.gh_unavailable(GhTrouble::SignedOut),
+            Err(GhError::RateLimited | GhError::Bad) => self.gh_failed(),
+        }
+    }
+
+    /// `gh` cannot answer until the user does something: no pull requests, and the longest wait.
+    fn gh_unavailable(&mut self, why: GhTrouble) {
+        self.backoff.unavailable();
+        self.prs.clear();
+        self.set_trouble(Some(why));
+    }
+
+    /// A failure that may pass by itself.
+    fn gh_failed(&mut self) {
+        // The longest wait was for a `gh` that could not answer at all.
+        if self.trouble.is_some() {
+            self.backoff.ok();
+        }
+        self.backoff.failed();
+        self.set_trouble(None);
+    }
+
+    fn set_trouble(&mut self, t: Option<GhTrouble>) {
+        if self.trouble != t {
+            self.trouble = t;
+            (self.post)(News::Gh(t));
         }
     }
 
@@ -579,7 +630,7 @@ impl Worker {
             })
             .collect();
         if self.sent.as_ref() != Some(&snap) {
-            (self.post)(snap.clone());
+            (self.post)(News::Folders(snap.clone()));
             self.sent = Some(snap);
         }
     }
@@ -669,7 +720,11 @@ mod tests {
         let g = Arc::clone(&got);
         let mut w = Worker::new(
             Arc::new(ProcRunner),
-            Arc::new(move |s| g.lock().unwrap().push(s)),
+            Arc::new(move |n| {
+                if let News::Folders(s) = n {
+                    g.lock().unwrap().push(s);
+                }
+            }),
         );
         let here = env!("CARGO_MANIFEST_DIR").to_string();
         w.set_want(Want {
@@ -730,7 +785,14 @@ mod tests {
         let g = Arc::clone(&got);
         let runner: Arc<dyn Runner> = Arc::clone(fake) as Arc<dyn Runner>;
         (
-            Worker::new(runner, Arc::new(move |s| g.lock().unwrap().push(s))),
+            Worker::new(
+                runner,
+                Arc::new(move |n| {
+                    if let News::Folders(s) = n {
+                        g.lock().unwrap().push(s);
+                    }
+                }),
+            ),
             got,
         )
     }
@@ -1085,6 +1147,108 @@ mod tests {
             w.pass(next);
             assert_eq!(fake.gh_calls(), 2, "{answer:?}");
         }
+    }
+
+    /// Every reason the worker tells from now on.
+    fn reasons(w: &mut Worker) -> Arc<Mutex<Vec<Option<GhTrouble>>>> {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = Arc::clone(&told);
+        w.post = Arc::new(move |n| {
+            if let News::Gh(why) = n {
+                t.lock().unwrap().push(why);
+            }
+        });
+        told
+    }
+
+    /// Runs `gh` again at once and lets it say `answer`; `None` for a `gh` that is not installed.
+    fn ask_again(w: &mut Worker, fake: &Fake, now: Instant, answer: Option<RunOut>) {
+        *fake.gh.lock().unwrap() = answer;
+        w.gh_next = Some(now);
+        w.pass(now);
+    }
+
+    const SIGNED_OUT: &str =
+        "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, set GH_TOKEN";
+    const EXPIRED: &str = r#"{"message":"Bad credentials","status":"401"}"#;
+
+    #[test]
+    fn a_missing_or_signed_out_gh_names_the_reason_once_and_a_call_that_works_clears_it() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut w, fake) = asking(t.path(), None);
+        let told = reasons(&mut w);
+        let now = Instant::now();
+        w.pass(now);
+        ask_again(&mut w, &fake, now, None);
+        let missing = Some(GhTrouble::NotFound);
+        assert_eq!(told.lock().unwrap().as_slice(), [missing]);
+        for text in [SIGNED_OUT, EXPIRED] {
+            ask_again(&mut w, &fake, now, Some(RunOut::Failed(text.into())));
+            assert_eq!(w.backoff.delay(), crate::git_marks::GH_MAX_WAIT);
+        }
+        let out = Some(GhTrouble::SignedOut);
+        assert_eq!(told.lock().unwrap().as_slice(), [missing, out]);
+        for _ in 0..2 {
+            ask_again(&mut w, &fake, now, Some(RunOut::Ok(NO_PRS.into())));
+        }
+        assert_eq!(told.lock().unwrap().as_slice(), [missing, out, None]);
+    }
+
+    #[test]
+    fn a_title_that_says_bad_credentials_is_no_trouble() {
+        let t = tempfile::tempdir().unwrap();
+        let answer = r#"{"data":{"p0":{"pullRequests":{"nodes":[{"number":7,"title":"Bad credentials: run gh auth login","state":"OPEN","isDraft":false,"isCrossRepository":false,"commits":{"nodes":[]}}]}}},"errors":[{"type":"NOT_FOUND"}]}"#;
+        let (mut w, _fake) = asking(t.path(), Some(RunOut::Failed(answer.into())));
+        let told = reasons(&mut w);
+        w.pass(Instant::now());
+        assert!(told.lock().unwrap().is_empty());
+        assert!(w.prs.values().flatten().any(|p| p.number == 7));
+    }
+
+    #[test]
+    fn another_failure_names_no_reason_and_starts_its_own_back_off() {
+        let limited = r#"{"errors":[{"type":"RATE_LIMITED"}]}"#;
+        for answer in [
+            RunOut::Failed("HTTP 502".into()),
+            RunOut::Failed(limited.into()),
+            RunOut::TimedOut,
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut w, fake) = asking(t.path(), Some(answer.clone()));
+            let told = reasons(&mut w);
+            let now = Instant::now();
+            w.pass(now);
+            assert!(told.lock().unwrap().is_empty(), "{answer:?}");
+            ask_again(&mut w, &fake, now, None);
+            // The reason goes, and the long wait of the missing `gh` with it.
+            ask_again(&mut w, &fake, now, Some(answer.clone()));
+            let want = [Some(GhTrouble::NotFound), None];
+            assert_eq!(told.lock().unwrap().as_slice(), want, "{answer:?}");
+            assert_eq!(w.backoff.delay(), crate::git_marks::GH_POLL * 2);
+        }
+    }
+
+    #[test]
+    fn looking_again_asks_only_while_there_is_a_reason_and_keeps_the_gap() {
+        let secs = Duration::from_secs;
+        let t = tempfile::tempdir().unwrap();
+        let (mut w, fake) = asking(t.path(), None);
+        let now = Instant::now();
+        w.pass(now);
+        w.look_again(now + secs(5));
+        w.pass(now + secs(5));
+        assert_eq!(fake.gh_calls(), 1);
+        w.pass(now + NEW_BRANCH_GAP);
+        assert_eq!(fake.gh_calls(), 2);
+        // Long after the last call: at once.
+        *fake.gh.lock().unwrap() = Some(RunOut::Failed("HTTP 502".into()));
+        w.look_again(now + secs(100));
+        w.pass(now + secs(100));
+        assert_eq!(fake.gh_calls(), 3);
+        // A failure with no reason to name keeps its back-off.
+        w.look_again(now + secs(200));
+        w.pass(now + secs(200));
+        assert_eq!(fake.gh_calls(), 3);
     }
 
     #[test]

@@ -359,6 +359,8 @@ pub enum GhError {
     Bad,
     /// GitHub said to slow down.
     RateLimited,
+    /// GitHub refused the login `gh` holds (it expired or was taken back).
+    SignedOut,
 }
 
 /// The answer to [`graphql_query`]: the pull request of each key, in order (`None`: no pull request, or the repo was not
@@ -373,10 +375,13 @@ pub fn parse_graphql(json: &str, n: usize) -> Result<Vec<Option<PrInfo>>, GhErro
     if limited {
         return Err(GhError::RateLimited);
     }
-    let data = v
-        .get("data")
-        .filter(|d| d.is_object())
-        .ok_or(GhError::Bad)?;
+    let Some(data) = v.get("data").filter(|d| d.is_object()) else {
+        return Err(if v["message"].as_str() == Some("Bad credentials") {
+            GhError::SignedOut
+        } else {
+            GhError::Bad
+        });
+    };
     Ok((0..n)
         .map(|i| {
             let nodes = data[format!("p{i}")]["pullRequests"]["nodes"].as_array()?;
@@ -893,6 +898,10 @@ mod tests {
         assert_eq!(parse_graphql("not json", 1), Err(GhError::Bad));
         assert_eq!(
             parse_graphql("{\"message\":\"Bad credentials\"}", 1),
+            Err(GhError::SignedOut)
+        );
+        assert_eq!(
+            parse_graphql("{\"message\":\"Server Error\"}", 1),
             Err(GhError::Bad)
         );
         assert_eq!(
