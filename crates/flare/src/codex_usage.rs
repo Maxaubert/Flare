@@ -235,6 +235,8 @@ fn one_window(
         });
     let window = window_of(secs, fallback);
     let mut l = NamedLimit::pct(group, window, &window_name(window, secs), used, resets_at);
+    // Only a length Codex gave: a guessed one would make the pace a guess.
+    l.span = secs.filter(|s| *s > 0);
     if resets_at.is_none() {
         let span = secs.filter(|s| *s > 0).unwrap_or(match window {
             Window::FiveHour => 18_000,
@@ -664,6 +666,27 @@ mod tests {
         let l = read("limit_window_seconds");
         assert_eq!(l.window, Window::Other);
         assert_eq!(l.name, format!("{} h", i64::MAX / 3600));
+    }
+
+    /// The length of a window is what Codex gave, never one taken from the row it fell back to.
+    #[test]
+    fn a_window_with_no_stated_length_has_no_span() {
+        let read = |v: Value| {
+            let l = one_window(&v, None, Window::Weekly, "", None).unwrap();
+            (l.window, l.span)
+        };
+        let given = |s: i64| serde_json::json!({"used_percent": 5, "reset_at": NOW, "limit_window_seconds": s});
+        assert_eq!(
+            read(serde_json::json!({"used_percent": 5, "reset_at": NOW})),
+            (Window::Weekly, None)
+        );
+        assert_eq!(read(given(0)).1, None);
+        assert_eq!(read(given(18_000)), (Window::FiveHour, Some(18_000)));
+        assert_eq!(read(given(86_400)), (Window::Other, Some(86_400)));
+        assert_eq!(
+            read(serde_json::json!({"used_percent": 5, "window_minutes": 10_080})),
+            (Window::Weekly, Some(604_800))
+        );
     }
 
     #[test]
