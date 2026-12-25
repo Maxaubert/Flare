@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::client::Restarts;
+use crate::client::{Restarts, restarted_line};
 use crate::emu::region::{self, Region};
 use crate::emu::{Places, avds, boot, discovery, sdk};
 use crate::job::Fail;
@@ -624,7 +624,7 @@ fn supervise(sh: Arc<Shared>) {
             return;
         }
         for id in pending {
-            sh.fail(id, Fail::Retry, "the emu host restarted");
+            sh.fail(id, Fail::Retry, restarted_line("emu host"));
         }
         log::warn!("device: the emu host ended ({status:?})");
         if !restarts.ended(Instant::now()) {
@@ -1124,6 +1124,8 @@ mod tests {
                 {
                     std::process::exit(1);
                 }
+                // It ends with the text's answer still owed.
+                Request::Text { .. } if mode == "die-on-text" => std::process::exit(1),
                 Request::List => say(
                     &mut out,
                     &HostLine::Ok {
@@ -1523,6 +1525,26 @@ mod tests {
             ["attach", "region", "pause", "attach", "pause", "region"],
             "the pause comes after the new attach is done and before the region"
         );
+    }
+
+    /// Rule 1312 (audit 475-74): a request in flight when the host ends answers `retry` and says that it may have run
+    /// already, so an agent looks before it types a text twice.
+    #[test]
+    fn a_request_in_flight_at_a_restart_says_it_may_have_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = source("die-on-text", dir.path(), None);
+        let id = s.text(&target(), "hello");
+        let seen = until(&s, Duration::from_secs(30), answered(id));
+        let Some(SourceEvent::Answer { result: Err(e), .. }) = seen.last() else {
+            panic!("{seen:?}")
+        };
+        assert_eq!(e.fail, Fail::Retry);
+        assert!(
+            e.message.contains("the emu host restarted"),
+            "{}",
+            e.message
+        );
+        assert!(e.message.contains("may already have run"), "{}", e.message);
     }
 
     /// Rule 1366: Flare starts the emulator itself (detached, outside the guarded emu host), then the emu host waits for

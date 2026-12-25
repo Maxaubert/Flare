@@ -32,6 +32,12 @@ pub const STILL_SPACING: Duration = Duration::from_millis(1000 / STILL_FPS as u6
 /// The still line's reason when the sim host kept stopping.
 pub const KEPT_STOPPING: &str = "the sim host stopped four times in five minutes";
 
+/// What a request in flight answers (`retry`) when `host` ended and was started again. Nothing is sent again by
+/// itself, and nobody knows how far the old host got: a tap, a text or an install may be done already.
+pub(crate) fn restarted_line(host: &str) -> String {
+    format!("the {host} restarted; this may already have run, so look before you try it again")
+}
+
 /// When the sim host ended by itself, within the window: whether it may start again.
 #[derive(Clone, Debug)]
 pub struct Restarts {
@@ -312,7 +318,9 @@ pub(crate) mod mac {
     use objc2_io_surface::IOSurfaceRef;
     use serde_json::Value;
 
-    use super::{KEPT_STOPPING, Mailbox, Restarts, STILL_SPACING, check_hello, decode_png};
+    use super::{
+        KEPT_STOPPING, Mailbox, Restarts, STILL_SPACING, check_hello, decode_png, restarted_line,
+    };
     use crate::job::Fail;
     use crate::macos::rendezvous::{Incoming, Peer, RecvError, Server, service_name};
     use crate::macos::simctl::Simctl;
@@ -883,7 +891,7 @@ pub(crate) mod mac {
                 return;
             }
             for id in pending {
-                sh.fail(id, Fail::Retry, "the sim host restarted");
+                sh.fail(id, Fail::Retry, restarted_line("sim host"));
             }
             log::warn!("device: the sim host ended ({status:?})");
             if !restarts.ended(Instant::now()) {
