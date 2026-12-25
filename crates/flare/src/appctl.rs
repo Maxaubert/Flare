@@ -7400,6 +7400,10 @@ impl ChordTarget for Target<'_> {
     fn open_tab_folder(&mut self) {
         self.0.open_front_folder();
     }
+
+    fn search_sessions(&mut self) {
+        self.0.open_session_search();
+    }
 }
 
 /// How many times the system menu was asked for (the `--e2e` hook reads it; a pointer event

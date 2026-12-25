@@ -49,10 +49,12 @@ pub enum ChordId {
     Browser,
     /// Ctrl+Shift+E: the tab's folder in Explorer (Finder on a Mac).
     OpenFolder,
+    /// Ctrl+Shift+H: the search over every session, by the words said in it.
+    SearchSessions,
 }
 
 /// Every chord, in search order.
-pub const ORDER: [ChordId; 19] = [
+pub const ORDER: [ChordId; 20] = [
     ChordId::Help,
     ChordId::Fullscreen,
     ChordId::NextTab,
@@ -72,6 +74,7 @@ pub const ORDER: [ChordId; 19] = [
     ChordId::RemoteTab,
     ChordId::Browser,
     ChordId::OpenFolder,
+    ChordId::SearchSessions,
 ];
 
 /// The chords only macOS has, searched after `ORDER` there.
@@ -252,6 +255,10 @@ fn browser_matches(e: &KeyEvent, c: &KeyContext) -> bool {
 
 fn open_folder_matches(e: &KeyEvent, c: &KeyContext) -> bool {
     shift_letter(e, c, 'e')
+}
+
+fn search_sessions_matches(e: &KeyEvent, c: &KeyContext) -> bool {
+    shift_letter(e, c, 'h')
 }
 
 fn close_tab_matches(e: &KeyEvent, c: &KeyContext) -> bool {
@@ -502,6 +509,8 @@ static NEW_TAB_IN: ChordDef = app_key("Ctrl+Shift+N", "\u{21e7}\u{2318}N", new_t
 static REMOTE_TAB: ChordDef = app_key("Ctrl+Shift+R", "\u{21e7}\u{2318}R", remote_tab_matches);
 static BROWSER: ChordDef = app_key("Ctrl+Shift+L", "\u{21e7}\u{2318}L", browser_matches);
 static OPEN_FOLDER: ChordDef = app_key("Ctrl+Shift+E", "\u{21e7}\u{2318}E", open_folder_matches);
+static SEARCH_SESSIONS: ChordDef =
+    app_key("Ctrl+Shift+H", "\u{21e7}\u{2318}H", search_sessions_matches);
 
 /// The definition of one chord.
 pub fn chord(id: ChordId) -> &'static ChordDef {
@@ -528,6 +537,7 @@ pub fn chord(id: ChordId) -> &'static ChordDef {
         ChordId::RemoteTab => &REMOTE_TAB,
         ChordId::Browser => &BROWSER,
         ChordId::OpenFolder => &OPEN_FOLDER,
+        ChordId::SearchSessions => &SEARCH_SESSIONS,
     }
 }
 
@@ -995,6 +1005,7 @@ mod tests {
             (ru("\u{41a}", "KeyR").shift(), Some(ChordId::RemoteTab)),
             (ru("\u{414}", "KeyL").shift(), Some(ChordId::Browser)),
             (ru("\u{423}", "KeyE").shift(), Some(ChordId::OpenFolder)),
+            (ru("\u{420}", "KeyH").shift(), Some(ChordId::SearchSessions)),
             (ru("\u{417}", "KeyP").shift(), Some(ChordId::Panel)),
             (ru("\u{429}", "KeyO").shift(), Some(ChordId::PanelFocus)),
             (ru("\u{432}", "KeyD"), Some(ChordId::AgentGuard)),
@@ -1033,12 +1044,13 @@ mod tests {
         assert_eq!(chord_of(&ru("o", "Comma"), &c), None);
     }
 
-    const APP_KEYS: [(ChordId, char); 5] = [
+    const APP_KEYS: [(ChordId, char); 6] = [
         (ChordId::ReopenTab, 't'),
         (ChordId::NewTabIn, 'n'),
         (ChordId::RemoteTab, 'r'),
         (ChordId::Browser, 'l'),
         (ChordId::OpenFolder, 'e'),
+        (ChordId::SearchSessions, 'h'),
     ];
 
     #[test]
@@ -1110,6 +1122,25 @@ mod tests {
         }
         // Cmd+T alone is still a new tab.
         assert_eq!(chord_of(&ev("t").meta(), &c), Some(ChordId::NewTab));
+    }
+
+    #[test]
+    fn ctrl_shift_h_opens_the_search_and_ctrl_h_stays_the_shells() {
+        let c = on();
+        let search = KeyEvent::new("H", "KeyH").ctrl().shift();
+        assert_eq!(chord_of(&search, &c), Some(ChordId::SearchSessions));
+        assert!(app_owns_key(&search, &c));
+        // Ctrl+H is a Backspace in a shell.
+        let shell = KeyEvent::new("h", "KeyH").ctrl();
+        assert_eq!(chord_of(&shell, &c), None);
+        assert!(!app_owns_key(&shell, &c));
+        // Cmd+H hides the app on a Mac: the menu bar has it, never this table.
+        assert_eq!(chord_of(&KeyEvent::new("h", "KeyH").meta(), &mac()), None);
+        assert_eq!(key_label(ChordId::SearchSessions, false), "Ctrl+Shift+H");
+        assert_eq!(
+            key_label_on(KeyOs::Mac, ChordId::SearchSessions, false),
+            "\u{21e7}\u{2318}H"
+        );
     }
 
     #[test]

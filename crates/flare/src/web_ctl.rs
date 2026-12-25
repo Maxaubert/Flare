@@ -4358,6 +4358,10 @@ mod tests {
             (press(0x31, true, false, false), "Ctrl+1: jump to a tab"),
             (press(0xBC, true, false, false), "Ctrl+,: settings"),
             (press(0x4B, true, true, false), "Ctrl+Shift+K: find a tab"),
+            (
+                press(0x48, true, true, false),
+                "Ctrl+Shift+H: search sessions",
+            ),
             (press(0x42, true, true, false), "Ctrl+Shift+B: the sidebar"),
             (press(0x70, false, false, false), "F1: help"),
             (press(0x7A, false, false, false), "F11: full screen"),
