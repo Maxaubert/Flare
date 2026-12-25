@@ -209,6 +209,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    fn new(cfg: EmuConfig, tx: Sender<SourceEvent>) -> Shared {
+        Shared {
+            cfg,
+            tx: Mutex::new(tx),
+            state: Mutex::new(State::default()),
+            writer: Mutex::new(None),
+            guard: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            internal_id: AtomicU64::new(0),
+        }
+    }
+
     fn event(&self, e: SourceEvent) {
         let _ = lock(&self.tx).send(e);
         if let Some(wake) = &self.cfg.on_event {
@@ -249,6 +261,16 @@ impl Shared {
             Some(w) if w.send(line.clone()).is_ok() => {}
             _ => st.queued.push(line),
         }
+    }
+
+    /// A new emu host's writer opens: the lines kept for it go first, then every new one. The state stays locked until
+    /// the writer is set (rule 1631), so a line sent meanwhile is never queued after the queue was taken.
+    fn open_writer(&self, w: Sender<String>) {
+        let mut st = lock(&self.state);
+        for l in std::mem::take(&mut st.queued) {
+            let _ = w.send(l);
+        }
+        *lock(&self.writer) = Some(w);
     }
 
     /// Broken for the session: say why once; every request from now answers `unavailable`.
@@ -540,15 +562,8 @@ fn spawn(sh: &Arc<Shared>) -> std::io::Result<Child> {
             }
         });
     }
-    let queued = {
-        let mut st = lock(&sh.state);
-        st.starts += 1;
-        std::mem::take(&mut st.queued)
-    };
-    for l in queued {
-        let _ = wtx.send(l);
-    }
-    *lock(&sh.writer) = Some(wtx);
+    lock(&sh.state).starts += 1;
+    sh.open_writer(wtx);
     Ok(child)
 }
 
@@ -735,15 +750,7 @@ impl EmuSource {
                 }
             });
         }
-        let sh = Arc::new(Shared {
-            cfg,
-            tx: Mutex::new(tx),
-            state: Mutex::new(State::default()),
-            writer: Mutex::new(None),
-            guard: Mutex::new(None),
-            stop: AtomicBool::new(false),
-            internal_id: AtomicU64::new(0),
-        });
+        let sh = Arc::new(Shared::new(cfg, tx));
         let s = Arc::clone(&sh);
         std::thread::spawn(move || supervise(s));
         EmuSource { sh, rx, next_id: 1 }
@@ -1263,6 +1270,43 @@ mod tests {
 
     fn answered(id: ReqId) -> impl Fn(&SourceEvent) -> bool {
         move |e| matches!(e, SourceEvent::Answer { id: i, .. } if *i == id)
+    }
+
+    /// The source's shared half with no emu host: what is sent stays queued. Its regions go in `dir`.
+    fn no_host(dir: &Path) -> Arc<Shared> {
+        let mut cfg = EmuConfig::new(PathBuf::new(), PathBuf::new(), Places::default());
+        cfg.region_dir = Some(dir.to_path_buf());
+        Arc::new(Shared::new(cfg, channel().0))
+    }
+
+    /// Rule 1631 for the emu host (audit 475-21): a line sent while a new emu host's writer opens is never left in the
+    /// queue until the next restart.
+    #[test]
+    fn a_line_sent_while_the_writer_opens_is_never_stranded() {
+        for round in 0..300 {
+            let sh = no_host(Path::new(""));
+            let (w, r) = channel::<String>();
+            let start = Arc::new(std::sync::Barrier::new(5));
+            let senders: Vec<_> = (0..4u64)
+                .map(|n| {
+                    let sh = Arc::clone(&sh);
+                    let start = Arc::clone(&start);
+                    std::thread::spawn(move || {
+                        start.wait();
+                        for i in 0..50 {
+                            sh.send(Request::List, n * 50 + i, None);
+                        }
+                    })
+                })
+                .collect();
+            start.wait();
+            sh.open_writer(w);
+            for s in senders {
+                s.join().unwrap();
+            }
+            let got = r.try_iter().count();
+            assert_eq!(got, 200, "round {round}: {} lines left", 200 - got);
+        }
     }
 
     #[test]
