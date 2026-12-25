@@ -87,7 +87,7 @@ fn run_main() -> i32 {
     if let Some(i) = args.iter().position(|a| a == "--bench") {
         let (Some(avd), Some(seconds)) = (
             args.get(i + 1).cloned(),
-            args.get(i + 2).and_then(|s| s.parse::<f64>().ok()),
+            args.get(i + 2).and_then(|s| bench::seconds(s)),
         ) else {
             eprintln!(
                 "usage: flare-emu-host --bench <avd> <seconds> [--boot] [--width <px>] [--rotate] [--snapshots <n>]"
@@ -96,7 +96,7 @@ fn run_main() -> i32 {
         };
         let a = bench::Args {
             avd,
-            seconds: seconds.clamp(1.0, 600.0),
+            seconds,
             boot: flag("--boot"),
             width: value("--width").and_then(|v| v.parse().ok()).unwrap_or(0),
             rotate: flag("--rotate"),
