@@ -8838,7 +8838,7 @@ mod tests {
     fn ctrl_shift_c_copies_and_with_nothing_selected_writes_no_interrupt() {
         let (f, h, fake) = live(Opts::default());
         let ev = || KeyEvent::new("C", "KeyC").ctrl().shift();
-        feed(&h, "hello world");
+        feed(&h, "hello world again");
         f.drag_cols(0, 0, 5);
         assert_eq!(f.key(ev()), KeyOutcome::Consumed);
         f.pump_until("the copy", |f| f.clip_text().as_deref() == Some("hello"));

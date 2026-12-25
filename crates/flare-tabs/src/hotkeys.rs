@@ -1,7 +1,7 @@
 //! The Flare hotkeys sheet (rule 1262): every key Flare answers, in three groups, as Settings > Terminal > Keys shows
 //! them behind the info button of the "Flare hotkeys" row. Built from the key tables (the chord table's `key_label_on`,
-//! the prompt keys' `prompt_key_label`, the terminal's copy, paste and new-line labels), per system, never typed here: a new
-//! chord needs a row here, and a test checks every chord of the table is on the sheet.
+//! the prompt keys' `prompt_key_label`, the terminal's copy, paste and new-line labels), per system, never typed here:
+//! a new chord needs a row here, and a test checks every chord of the table is on the sheet.
 
 use flare_term::keys::newline_label;
 use flare_term::prompt_keys::{MAC_DELETE_LINE_LABEL, PromptKey as P, prompt_key_label};
