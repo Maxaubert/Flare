@@ -1021,7 +1021,8 @@ pub struct RemoteSpawner {
     wake: Option<Wake>,
     /// Sees that a machine stopped answering, whatever its tabs' links wait for (rule 1613).
     silence: Arc<crate::remote_silence::Watch>,
-    /// This machine is a PC: the wheel of a Mac's Claude scrolls as one here would (rule 1616).
+    /// This machine is a PC: the wheel of a Mac's Claude scrolls as one here would (rule 1616), and a Mac's wheel
+    /// over a PC's Claude the other way round (rule 1971).
     pc: bool,
 }
 
@@ -2044,11 +2045,12 @@ impl Worker {
                 .filter(|(i, _)| !matches!(i, RemoteIntent::Mouse(_)))
                 .map(|(_, at)| *at)
                 .min();
-            // Rule 1616: over a Mac's Claude, the notches go as the reports that scroll the rows one on this PC would.
-            let on = self.mouse_on
-                && crate::remote_wheel::applies(self.pc, link.host_os(), self.agent.as_deref());
+            // Rule 1616: over a Mac's Claude, the notches go as the reports that scroll the rows one on this PC would;
+            // rule 1971: over a PC's Claude on a Mac, the reports go as the notches that scroll the rows the Mac's would.
+            let mode = crate::remote_wheel::pacing(self.pc, link.host_os(), self.agent.as_deref())
+                .filter(|_| self.mouse_on);
             let now = Instant::now();
-            let typed = self.wheel.pace(out.intents, &out.typed_at, now, on);
+            let typed = self.wheel.pace(out.intents, &out.typed_at, now, mode);
             let wheeled = typed.iter().any(crate::remote_wheel::is_wheel);
             let typed = self.pace.pace(typed, now);
             let sent = self.send_typing(link, tab, typed, &mut busy);

@@ -10,6 +10,11 @@
 //! far enough apart that the Mac never chains two ([`CALL_GAP`]). Only counts change: each report is still one
 //! checked mouse intent (rule 1317), so any host that takes those works, and nothing on the host changes.
 //!
+//! The reverse (rule 1971): a Mac that shows a PC's Claude turns its wheel reports into the rows Claude on a Mac
+//! would scroll ([`MacCurve`]), and sends a PC's notch only once 3 rows are owed. The PC's Claude scrolls 3 rows for
+//! a notch from rest and 1 row for each notch read with it ([`PC_SAME`]), so a burst of `n` reports in one call
+//! scrolls `n + 2` rows; the calls go [`PC_CALL_GAP`] apart, past the PC's rest, so it never speeds up.
+//!
 //! The numbers are measured from the real Claude Code 2.1.346 on both systems (2026-12-14, a made-up transcript, rows
 //! counted on its screen). They are its internals: a later version may change them, and then they are measured again.
 
@@ -24,6 +29,10 @@ pub const CALL_GAP: Duration = Duration::from_millis(45);
 /// The most wheel reports one call carries (measured up to here); the rest waits for the next call.
 pub const CALL_REPORTS: usize = 100;
 
+/// The least time from the answer of a call with wheel reports to the next one on a PC's Claude (rule 1971): past
+/// [`PC_REST`], so each burst starts from a slow notch.
+pub const PC_CALL_GAP: Duration = Duration::from_millis(100);
+
 /// Notches farther apart than this start again from a slow notch.
 const PC_REST: Duration = Duration::from_millis(80);
 /// Notches closer than this are one turn read in pieces: a row each, no speed.
@@ -35,12 +44,55 @@ const PC_HALF_LIFE_MS: f64 = 150.0;
 
 const MAC_STEP: f64 = 0.3;
 const MAC_FAST: f64 = 6.0;
+/// Wheel reports closer than this speed up on a Mac; farther apart they start again from a row.
+const MAC_CHAIN: Duration = Duration::from_millis(36);
+/// The rows a PC's Claude scrolls for one notch from rest: the fewest a burst can give.
+const PC_FROM_REST: i64 = 3;
 
-/// Pure: whether a remote tab's wheel is turned into the rows of this machine. Only a PC that shows a Mac's Claude:
-/// any other program (vim, less, tmux) reads a report as one notch on every system. Until the host has said what runs
-/// in the tab, and with a host that never says it, every notch stays one report.
-pub fn applies(viewer_is_pc: bool, host: Option<Os>, agent: Option<&str>) -> bool {
-    viewer_is_pc && host == Some(Os::Mac) && agent == Some("claude")
+/// The host's wheel curve a remote tab's wheel is paced for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pacing {
+    /// A PC shows a Mac's Claude (rule 1616).
+    MacHost,
+    /// A Mac shows a PC's Claude (rule 1971).
+    PcHost,
+}
+
+/// Pure: how a remote tab's wheel is turned into the rows of this machine, if at all. Only a PC that shows a Mac's
+/// Claude, or a Mac that shows a PC's: any other program (vim, less, tmux) reads a report as one notch on every
+/// system, and two machines of one system scroll alike. Until the host has said what runs in the tab, and with a host
+/// that never says it, every notch stays one report.
+pub fn pacing(viewer_is_pc: bool, host: Option<Os>, agent: Option<&str>) -> Option<Pacing> {
+    if agent != Some("claude") {
+        return None;
+    }
+    match (viewer_is_pc, host?) {
+        (true, Os::Mac) => Some(Pacing::MacHost),
+        (false, Os::Pc) => Some(Pacing::PcHost),
+        _ => None,
+    }
+}
+
+/// Claude Code's wheel curve on a Mac: the rows each wheel report scrolls, from the time since the one before.
+#[derive(Default)]
+struct MacCurve {
+    last: Option<(bool, Instant)>,
+    speed: f64,
+}
+
+impl MacCurve {
+    fn rows(&mut self, up: bool, at: Instant) -> i64 {
+        let chained = self
+            .last
+            .is_some_and(|(was_up, t)| was_up == up && at.saturating_duration_since(t) < MAC_CHAIN);
+        self.last = Some((up, at));
+        self.speed = if chained {
+            (self.speed + MAC_STEP).min(MAC_FAST)
+        } else {
+            1.0
+        };
+        self.speed as i64
+    }
 }
 
 /// Claude Code's wheel curve on Windows: the rows each notch scrolls, from the time since the one before.
@@ -90,6 +142,17 @@ fn reports_for(rows: i64, mut speed: f64) -> (usize, i64, f64) {
     (reports, done, speed)
 }
 
+/// Pure: the wheel reports, at most [`CALL_REPORTS`], that scroll a PC's Claude by no more than `rows` when they come
+/// in one burst from rest (3 rows for the first, 1 for each after it), and the rows they scroll. Fewer than 3 rows
+/// take none (rule 1971).
+fn pc_reports_for(rows: i64) -> (usize, i64) {
+    if rows < PC_FROM_REST {
+        return (0, 0);
+    }
+    let reports = ((rows - PC_FROM_REST + 1) as usize).min(CALL_REPORTS);
+    (reports, reports as i64 + PC_FROM_REST - 1)
+}
+
 pub fn is_wheel(i: &RemoteIntent) -> bool {
     matches!(i, RemoteIntent::Mouse(m) if matches!(m.act, RemoteMouseAct::WheelUp | RemoteMouseAct::WheelDown))
 }
@@ -97,7 +160,11 @@ pub fn is_wheel(i: &RemoteIntent) -> bool {
 /// Turns a remote tab's notches into the host's wheel reports: the rows owed add up, and go a burst a call.
 #[derive(Default)]
 pub struct WheelPace {
+    /// The host's curve the pace was last asked for; another starts afresh.
+    mode: Option<Pacing>,
+    /// This machine's curve: a PC's over a Mac's Claude, a Mac's over a PC's.
     curve: PcCurve,
+    mac: MacCurve,
     /// Rows not sent yet; above zero is up. Up and down cancel out, as they do on the screen.
     owed: i64,
     /// The last notch's event: the cell the reports name.
@@ -109,20 +176,26 @@ pub struct WheelPace {
 }
 
 impl WheelPace {
-    /// What to send now of `typed` (typed at `at`, one time each), and of the rows owed before it. With `on` false
+    /// What to send now of `typed` (typed at `at`, one time each), and of the rows owed before it. With `mode` None
     /// the typing goes as it is. A motion never waits and never hurries the rows; a key, a click or text takes the
     /// rows owed with it, before it, so the order stays; when the Mac would chain them to the last burst, they are
-    /// counted as that burst going on, so never more rows go than are owed.
+    /// counted as that burst going on, so never more rows go than are owed. A PC's Claude would speed such a burst
+    /// up by a time only it knows: there the rows owed are dropped instead.
     pub fn pace(
         &mut self,
         typed: Vec<RemoteIntent>,
         at: &[Instant],
         now: Instant,
-        on: bool,
+        mode: Option<Pacing>,
     ) -> Vec<RemoteIntent> {
-        if !on {
+        let Some(mode) = mode else {
             self.clear();
+            self.mode = None;
             return typed;
+        };
+        if self.mode != Some(mode) {
+            self.clear();
+            self.mode = Some(mode);
         }
         let mut rested = self.until_rest(now).is_zero();
         let mut out = Vec::new();
@@ -130,7 +203,11 @@ impl WheelPace {
             match i {
                 RemoteIntent::Mouse(m) if is_wheel(&i) => {
                     let up = m.act == RemoteMouseAct::WheelUp;
-                    let rows = self.curve.rows(up, at.get(n).copied().unwrap_or(now));
+                    let when = at.get(n).copied().unwrap_or(now);
+                    let rows = match mode {
+                        Pacing::MacHost => self.curve.rows(up, when),
+                        Pacing::PcHost => self.mac.rows(up, when),
+                    };
                     self.owed += if up { rows } else { -rows };
                     self.notch = Some(m);
                 }
@@ -154,9 +231,17 @@ impl WheelPace {
 
     fn burst(&mut self, out: &mut Vec<RemoteIntent>, rested: bool) {
         let Some(mut m) = self.notch else { return };
-        let from = if rested { 1.0 } else { self.speed.max(1.0) };
-        let (reports, rows, speed) = reports_for(self.owed.abs(), from);
-        self.speed = speed;
+        let (reports, rows) = if self.mode == Some(Pacing::PcHost) {
+            if !rested {
+                return;
+            }
+            pc_reports_for(self.owed.abs())
+        } else {
+            let from = if rested { 1.0 } else { self.speed.max(1.0) };
+            let (reports, rows, speed) = reports_for(self.owed.abs(), from);
+            self.speed = speed;
+            (reports, rows)
+        };
         m.act = if self.owed > 0 {
             RemoteMouseAct::WheelUp
         } else {
@@ -173,20 +258,30 @@ impl WheelPace {
 
     /// How long until the rows owed may go, when there are any.
     pub fn due(&self, now: Instant) -> Option<Duration> {
-        (self.owed != 0).then(|| self.until_rest(now))
+        let least = if self.mode == Some(Pacing::PcHost) {
+            PC_FROM_REST
+        } else {
+            1
+        };
+        (self.owed.abs() >= least).then(|| self.until_rest(now))
     }
 
-    /// How long until the Mac takes a burst as a new one.
+    /// How long until the host's Claude takes a burst as a new one.
     fn until_rest(&self, now: Instant) -> Duration {
-        self.last.map_or(Duration::ZERO, |t| {
-            (t + CALL_GAP).saturating_duration_since(now)
-        })
+        let gap = if self.mode == Some(Pacing::PcHost) {
+            PC_CALL_GAP
+        } else {
+            CALL_GAP
+        };
+        self.last
+            .map_or(Duration::ZERO, |t| (t + gap).saturating_duration_since(now))
     }
 
     /// The link went down, or the tab's wheel goes as it is: what is owed is dropped.
     pub fn clear(&mut self) {
         self.owed = 0;
         self.curve = PcCurve::default();
+        self.mac = MacCurve::default();
     }
 }
 
@@ -194,6 +289,8 @@ impl WheelPace {
 mod tests {
     use super::*;
 
+    const MAC: Option<Pacing> = Some(Pacing::MacHost);
+    const PC: Option<Pacing> = Some(Pacing::PcHost);
     const UP: RemoteMouseAct = RemoteMouseAct::WheelUp;
     const DOWN: RemoteMouseAct = RemoteMouseAct::WheelDown;
 
@@ -247,10 +344,14 @@ mod tests {
     /// Plays `notches` (when, up) through the pace as the link does, a call taking `call` ms: each call with wheel
     /// reports as (when it was answered, its reports).
     fn play(notches: &[(u64, bool)], call: u64) -> Vec<(u64, i64)> {
+        play_for(notches, call, MAC)
+    }
+
+    fn play_for(notches: &[(u64, bool)], call: u64, mode: Option<Pacing>) -> Vec<(u64, i64)> {
         let t = Instant::now();
         let mut p = WheelPace::default();
         let (mut now, mut next, mut calls) = (0, 0, Vec::new());
-        while next < notches.len() || p.owed != 0 {
+        while next < notches.len() || p.due(t + ms(now)).is_some() {
             let due: Vec<_> = notches[next..]
                 .iter()
                 .take_while(|(at, _)| *at <= now)
@@ -261,7 +362,7 @@ mod tests {
                 .iter()
                 .map(|(_, up)| mouse(if *up { UP } else { DOWN }))
                 .collect();
-            let sent = p.pace(typed, &at, t + ms(now), true);
+            let sent = p.pace(typed, &at, t + ms(now), mode);
             if sent.is_empty() {
                 now += 1;
             } else {
@@ -370,17 +471,17 @@ mod tests {
         let t = Instant::now();
         let mut p = WheelPace::default();
         p.sent(t);
-        assert!(p.pace(vec![mouse(UP)], &[t], t, true).is_empty());
+        assert!(p.pace(vec![mouse(UP)], &[t], t, MAC).is_empty());
         let motion = mouse(RemoteMouseAct::Motion);
         assert_eq!(
-            p.pace(vec![motion.clone()], &[t], t, true),
+            p.pace(vec![motion.clone()], &[t], t, MAC),
             vec![motion],
             "a motion goes alone"
         );
         assert_eq!(p.due(t), Some(CALL_GAP));
         let key = RemoteIntent::Text("a".into());
         assert_eq!(
-            p.pace(vec![key.clone()], &[t], t, true),
+            p.pace(vec![key.clone()], &[t], t, MAC),
             vec![mouse(UP), mouse(UP), mouse(UP), key]
         );
         assert_eq!(p.due(t), None);
@@ -393,11 +494,11 @@ mod tests {
         let t = Instant::now();
         let mut p = WheelPace::default();
         let spin: Vec<Instant> = (0..10).map(|n| t + ms(n * 15)).collect();
-        let first = net(&p.pace(vec![mouse(UP); 10], &spin, spin[9], true));
+        let first = net(&p.pace(vec![mouse(UP); 10], &spin, spin[9], MAC));
         p.sent(spin[9]);
         let at = spin[9] + ms(15);
         let key = RemoteIntent::Text("a".into());
-        let second = p.pace(vec![mouse(UP), key.clone()], &[at, at], at, true);
+        let second = p.pace(vec![mouse(UP), key.clone()], &[at, at], at, MAC);
         assert_eq!(second.last(), Some(&key));
         assert!(net(&second) > 0, "the notch still goes");
         let (rows, wanted) = (mac_rows(first + net(&second)), pc_rows(15, 11));
@@ -415,13 +516,13 @@ mod tests {
         let typed = vec![mouse(UP), key.clone(), mouse(UP)];
         let at = [t, t + ms(100), t + ms(200)];
         assert_eq!(
-            p.pace(typed, &at, t + ms(200), true),
+            p.pace(typed, &at, t + ms(200), MAC),
             vec![mouse(UP), mouse(UP), mouse(UP), key]
         );
         p.sent(t + ms(210));
         assert_eq!(p.due(t + ms(210)), Some(CALL_GAP));
         assert_eq!(
-            p.pace(Vec::new(), &[], t + ms(255), true),
+            p.pace(Vec::new(), &[], t + ms(255), MAC),
             vec![mouse(UP); 3]
         );
     }
@@ -432,19 +533,149 @@ mod tests {
         let t = Instant::now();
         let mut p = WheelPace::default();
         p.sent(t);
-        assert!(p.pace(vec![mouse(UP)], &[t], t, true).is_empty());
+        assert!(p.pace(vec![mouse(UP)], &[t], t, MAC).is_empty());
         let typed = vec![mouse(UP), mouse(DOWN), RemoteIntent::Text("a".into())];
-        assert_eq!(p.pace(typed.clone(), &[t; 3], t, false), typed);
+        assert_eq!(p.pace(typed.clone(), &[t; 3], t, None), typed);
         assert_eq!(p.due(t), None);
     }
 
     #[test]
-    fn only_a_pc_showing_a_macs_claude_turns_the_wheel() {
-        assert!(applies(true, Some(Os::Mac), Some("claude")));
-        assert!(!applies(false, Some(Os::Mac), Some("claude")));
-        assert!(!applies(true, Some(Os::Pc), Some("claude")));
-        assert!(!applies(true, None, Some("claude")), "an older host");
-        assert!(!applies(true, Some(Os::Mac), Some("codex")));
-        assert!(!applies(true, Some(Os::Mac), None));
+    fn only_a_pc_showing_a_macs_claude_or_a_mac_a_pcs_turns_the_wheel() {
+        assert_eq!(pacing(true, Some(Os::Mac), Some("claude")), MAC);
+        assert_eq!(pacing(false, Some(Os::Pc), Some("claude")), PC);
+        assert_eq!(pacing(false, Some(Os::Mac), Some("claude")), None);
+        assert_eq!(pacing(true, Some(Os::Pc), Some("claude")), None);
+        assert_eq!(pacing(true, None, Some("claude")), None, "an older host");
+        assert_eq!(pacing(false, None, Some("claude")), None, "an older host");
+        assert_eq!(pacing(true, Some(Os::Mac), Some("codex")), None);
+        assert_eq!(pacing(false, Some(Os::Pc), Some("codex")), None);
+        assert_eq!(pacing(false, Some(Os::Pc), None), None);
+    }
+
+    /// What a PC's Claude scrolls for `calls` (answered at, net reports), each call's reports read together.
+    fn pc_host_rows(calls: &[(u64, i64)]) -> i64 {
+        let t = Instant::now();
+        let mut c = PcCurve::default();
+        calls
+            .iter()
+            .map(|(at, k)| {
+                let rows: i64 = (0..k.abs()).map(|_| c.rows(*k > 0, t + ms(*at))).sum();
+                rows * k.signum()
+            })
+            .sum()
+    }
+
+    /// What Claude on a Mac scrolls for `notches` (when, up) of its own wheel.
+    fn mac_local_rows(notches: &[(u64, bool)]) -> i64 {
+        let t = Instant::now();
+        let mut c = MacCurve::default();
+        notches
+            .iter()
+            .map(|(at, up)| c.rows(*up, t + ms(*at)) * if *up { 1 } else { -1 })
+            .sum()
+    }
+
+    /// Rule 1971: the Mac's curve as measured: a report a row, reports closer than 36 ms speeding up to 6 rows.
+    #[test]
+    fn the_mac_curve_gives_the_rows_measured_on_a_mac() {
+        assert_eq!(
+            mac_local_rows(&spin(200, 10)),
+            10,
+            "slow reports are a row each"
+        );
+        assert_eq!(
+            mac_local_rows(&spin(40, 10)),
+            10,
+            "40 ms apart do not chain"
+        );
+        for (reports, rows) in [(5, 6), (10, 19), (30, 127), (100, 547)] {
+            assert_eq!(mac_local_rows(&spin(10, reports)), rows);
+            assert_eq!(mac_local_rows(&spin(10, reports)), mac_rows(reports as i64));
+        }
+    }
+
+    /// Rule 1971: a PC's Claude scrolls 3 rows for a report from rest and 1 for each read with it.
+    #[test]
+    fn a_burst_for_a_pc_is_the_reports_its_curve_turns_into_the_rows() {
+        for (rows, reports, done) in [
+            (0, 0, 0),
+            (2, 0, 0),
+            (3, 1, 3),
+            (4, 2, 4),
+            (12, 10, 12),
+            (500, 100, 102),
+        ] {
+            assert_eq!(pc_reports_for(rows), (reports, done), "{rows} rows");
+            if reports > 0 {
+                assert_eq!(pc_host_rows(&[(0, reports as i64)]), done);
+            }
+        }
+    }
+
+    /// Rule 1971: at any speed a PC's Claude, shown on a Mac, ends where one on the Mac would, less at most 2 rows no
+    /// notch can give; the calls come far enough apart that the PC never speeds a burst up.
+    #[test]
+    fn a_pcs_claude_scrolls_the_rows_one_on_this_mac_would() {
+        for call in [1, 15, 30, 60] {
+            for (gap, n) in [(200, 10), (50, 10), (30, 30), (10, 60), (5, 200)] {
+                let notches = spin(gap, n);
+                let want = mac_local_rows(&notches);
+                let calls = play_for(&notches, call, PC);
+                let got = pc_host_rows(&calls);
+                assert!(
+                    got <= want && got > want - 3,
+                    "gap {gap}, calls of {call} ms: {got} of {want}"
+                );
+                assert!(
+                    calls.windows(2).all(|w| w[1].0 - w[0].0 >= 100),
+                    "{calls:?}"
+                );
+            }
+        }
+    }
+
+    /// Rule 1971: without the pace a Mac's slow spin scrolled a PC's Claude 3 rows a report, 3 times too far.
+    #[test]
+    fn three_slow_reports_over_a_pcs_claude_are_one_notch() {
+        let calls = play_for(&spin(200, 3), 15, PC);
+        assert_eq!(calls, vec![(415, 1)]);
+        assert_eq!(pc_host_rows(&calls), 3);
+        let t = Instant::now();
+        let mut p = WheelPace::default();
+        assert!(p.pace(vec![mouse(UP)], &[t], t, PC).is_empty());
+        assert_eq!(p.due(t), None, "a row no notch gives waits for more");
+    }
+
+    /// Rule 1971: a key takes the rows owed with it when the PC is at rest, and drops them when a burst just went
+    /// (the PC would speed them up by a time only it knows).
+    #[test]
+    fn a_key_over_a_pcs_claude_never_scrolls_past_the_rows_owed() {
+        let t = Instant::now();
+        let key = RemoteIntent::Text("a".into());
+        let mut p = WheelPace::default();
+        let at = [t, t + ms(100), t + ms(200), t + ms(300)];
+        let mut typed = vec![mouse(DOWN); 3];
+        typed.push(key.clone());
+        assert_eq!(
+            p.pace(typed, &at, t + ms(300), PC),
+            vec![mouse(DOWN), key.clone()]
+        );
+        p.sent(t + ms(310));
+        let at = [t + ms(320), t + ms(330), t + ms(340), t + ms(340)];
+        let mut typed = vec![mouse(DOWN); 3];
+        typed.push(key.clone());
+        assert_eq!(p.pace(typed, &at, t + ms(340), PC), vec![key]);
+        assert_eq!(p.due(t + ms(340)), None);
+    }
+
+    /// A change of host curve starts afresh: nothing owed for one goes to the other.
+    #[test]
+    fn a_new_pacing_drops_what_the_old_one_owed() {
+        let t = Instant::now();
+        let mut p = WheelPace::default();
+        p.sent(t);
+        assert!(p.pace(vec![mouse(UP)], &[t], t, MAC).is_empty());
+        assert!(p.pace(Vec::new(), &[], t, PC).is_empty());
+        assert_eq!(p.due(t), None);
     }
 }

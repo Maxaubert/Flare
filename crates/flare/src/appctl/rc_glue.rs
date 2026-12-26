@@ -70,6 +70,16 @@ impl AppCtl {
 
     /// A pick of a Remote Control row: handled (true). The menu stays open; its rows are updated in place.
     pub(super) fn rc_menu_picked(&mut self, path: &str) -> bool {
+        if RcPick::of_path(path).is_none() {
+            return false;
+        }
+        // The rows the menu lists (frozen when it opened).
+        let ids = self.rc_menu_ids();
+        self.rc_picked(path, ids)
+    }
+
+    /// A pick of a Remote Control row, "All sessions" reaching the sessions of `listed`: handled (true).
+    pub(super) fn rc_picked(&mut self, path: &str, listed: Vec<String>) -> bool {
         let Some(pick) = RcPick::of_path(path) else {
             return false;
         };
@@ -82,9 +92,8 @@ impl AppCtl {
                 acts = self.rc_run.click(&id, &f, now);
             }
             RcPick::All => {
-                // The rows the menu lists (frozen when it opened), as they are now.
-                let ids = self.rc_menu_ids();
-                let sessions = self.rc_sessions_of(&ids);
+                // The rows listed, as they are now.
+                let sessions = self.rc_sessions_of(&listed);
                 let views: Vec<_> = sessions.iter().map(|s| s.view).collect();
                 if let Some(want) = all_target(&views) {
                     for s in sessions.iter().filter(|s| s.view.acts) {
