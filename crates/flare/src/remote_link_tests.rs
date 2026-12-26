@@ -538,6 +538,16 @@ fn rig_timed(host: FakeHost, host_tab: Option<&str>, timing: Timing) -> Rig {
 }
 
 fn rig_live(host: FakeHost, live: flare_term::remote_pty::RemoteLive, timing: Timing) -> Rig {
+    rig_seen_on(host, live, timing, true)
+}
+
+/// A rig whose viewer is a PC (`pc`) or a Mac (rules 1616, 1971).
+fn rig_seen_on(
+    host: FakeHost,
+    live: flare_term::remote_pty::RemoteLive,
+    timing: Timing,
+    pc: bool,
+) -> Rig {
     let sp = RemoteSpawner::new(
         Arc::new(FakeConnector {
             host: host.clone(),
@@ -545,7 +555,7 @@ fn rig_live(host: FakeHost, live: flare_term::remote_pty::RemoteLive, timing: Ti
         }),
         timing,
     )
-    .on_a_pc(true);
+    .on_a_pc(pc);
     let spec = SpawnSpec {
         exe: String::new(),
         args: Vec::new(),
@@ -892,6 +902,67 @@ fn any_other_tabs_notch_stays_one_report() {
     wait_for("the key", || !r.host.typed("h1").is_empty());
     assert_eq!(r.host.typed("h1"), vec![Intent::Text("a".into())]);
     assert_eq!(r.live.link(), LinkState::Live);
+}
+
+/// Rule 1971: a tab of a PC that runs `agent`, shown on a Mac, its host's status in.
+fn pc_tab_on_a_mac(os: Option<Os>, agent: &'static str) -> Rig {
+    let host = FakeHost::default();
+    {
+        let mut st = lk(&host);
+        st.os = os;
+        st.agent = Some(agent);
+        st.states = Some(HashMap::from([("h1".into(), "idle".into())]));
+    }
+    let r = rig_seen_on(
+        host,
+        flare_term::remote_pty::RemoteLive::new(None, 0, None),
+        fast(),
+        false,
+    );
+    r.live_on();
+    wait_for("the status", || r.live.take_status().is_some());
+    r
+}
+
+/// Rule 1971: Claude on a PC scrolls three rows a notch, where one on this Mac scrolls a row a wheel report: three
+/// slow reports on a remote tab are one notch there, and a lone one goes nowhere.
+#[test]
+fn three_slow_reports_over_a_pcs_claude_are_one_notch_there() {
+    let mut r = pc_tab_on_a_mac(Some(Os::Pc), "claude");
+    for _ in 0..3 {
+        r.writer.write_all(b"\x1b[<64;5;3M").unwrap();
+        std::thread::sleep(Duration::from_millis(60)); // sync-ok: test code only, slow reports
+    }
+    wait_for("the notch", || wheel_reports(&r) == 1);
+    assert_eq!(r.host.calls("remote.input"), 1);
+    r.writer.write_all(b"\x1b[<65;5;3M").unwrap();
+    r.writer.write_all(b"a").unwrap();
+    wait_for("the key", || {
+        r.host.typed("h1").contains(&Intent::Text("a".into()))
+    });
+    assert_eq!(
+        wheel_reports(&r),
+        1,
+        "a row no notch gives is dropped at a key"
+    );
+}
+
+/// Rule 1971: a Mac over any other program, a Mac host or a host that does not say its system sends one report a
+/// report, as before.
+#[test]
+fn a_macs_reports_over_anything_else_stay_one_each() {
+    for mut r in [
+        pc_tab_on_a_mac(Some(Os::Pc), "codex"),
+        pc_tab_on_a_mac(Some(Os::Mac), "claude"),
+        pc_tab_on_a_mac(None, "claude"),
+    ] {
+        r.writer.write_all(b"\x1b[<64;5;3M\x1b[<64;5;3M").unwrap();
+        r.writer.write_all(b"a").unwrap();
+        wait_for("the key", || {
+            r.host.typed("h1").contains(&Intent::Text("a".into()))
+        });
+        assert_eq!(wheel_reports(&r), 2);
+    }
 }
 
 /// Rule 279 (amended by 1317): a mouse intent over a cell the host would refuse is left out of the call, which keeps
