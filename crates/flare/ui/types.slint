@@ -59,10 +59,11 @@ export struct TabRow {
     line: string,
     line-pct: int,
     // The groups by computer (2026-12-26). `grouped`: the header says the computer, so the row wears no logo of it.
-    // `folded`: the row's group is folded. `away`: its computer does not answer. What stands over the row in its slot: 0
-    // nothing, 1 its group's header, 2 the line alone. The header's group key, name, logo (as `machine`), whether the computer does not answer, whether it is
-    // folded, how many tabs it has, their marks (bits: 1 question, 2 working, 4 finished, 8 failed), whether the front
-    // tab is among them, whether it is the first (no line above), and its carry offset.
+    // `folded`: the row's group is folded. `away`: its computer does not answer. What stands over the row in its slot:
+    // 0 nothing, 1 its group's header, 2 the line alone. The header's group key, name, logo (as `machine`), whether the
+    // computer does not answer, whether it is folded, how many tabs it has, their marks (bits: 1 question, 2 working, 4
+    // finished, 8 failed), whether the front tab is among them, whether it is the first (no line above), and its carry
+    // offset.
     grouped: bool,
     folded: bool,
     away: bool,

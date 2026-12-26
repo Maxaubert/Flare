@@ -361,7 +361,8 @@ pub fn parse_tabs(raw: &str) -> SavedTabs {
 /// `{"tabs":[{"cwd":..,"agent":..,"session":..}],"active":n}`; the agent key is left out for a plain shell, the session
 /// key for any tab but a local Claude tab whose session is known (rule 1286). A remote tab is
 /// `{"cwd":..,"agent":..,"remote":{"machine":..,"host_tab":..,"last_seq":n,"open_id":..}}` (`agent` for its icon only,
-/// rule 1390, left out with none; `name` last, for any tab the user named; `host_tab` left out until the host answered, `open_id` for a tab that has none).
+/// rule 1390, left out with none; `host_tab` left out until the host answered, `open_id` for a tab that has none).
+/// `name` is last, for any tab the user named.
 pub fn tabs_json(s: &SavedTabs) -> String {
     // Written by hand: the key order (cwd, agent, session; tabs, then active) is part of the file shape.
     let quote = |t: &str| Value::String(t.to_string()).to_string();
