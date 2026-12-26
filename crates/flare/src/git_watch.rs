@@ -190,6 +190,13 @@ const GIT_PLACE_VARS: [&str; 7] = [
     "GIT_NAMESPACE",
 ];
 
+/// How long the output of a program that ended is waited for before what it left behind is ended (macOS).
+#[cfg(target_os = "macos")]
+const READ_GRACE: Duration = Duration::from_secs(2);
+
+/// What a pipe gave, and whether it stopped at its limit.
+type Drained = (Vec<u8>, bool);
+
 impl ProcRunner {
     /// `prog` with its arguments, closed input and the variables every run gets. Nothing is started here.
     fn command(
@@ -286,8 +293,10 @@ impl ProcRunner {
         #[cfg(windows)]
         let mut tree = flare_proc::job::guard_child(&child).ok();
         // Both pipes drain on threads of their own, so a chatty program never blocks on a full pipe. Past `max` the
-        // pipe is dropped, or read on and thrown away (`rest`).
+        // pipe is dropped, or read on and thrown away (`rest`). Each reader hands what it read over a channel, so a
+        // read that never ends can be given up on (macOS below).
         let drain = |r: Option<Box<dyn Read + Send>>, max: Option<usize>, rest: bool| {
+            let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let mut s = Vec::new();
                 let mut cut = false;
@@ -304,8 +313,9 @@ impl ProcRunner {
                         let _ = std::io::copy(&mut r, &mut std::io::sink());
                     }
                 }
-                (s, cut)
-            })
+                let _ = tx.send((s, cut));
+            });
+            rx
         };
         let out = drain(
             child
@@ -353,8 +363,27 @@ impl ProcRunner {
                 Err(_) => break None,
             }
         };
-        let (out, cut) = out.join().unwrap_or_default(); // sync-ok: the git marks worker
-        let (err, _) = err.join().unwrap_or_default(); // sync-ok: the git marks worker
+        // macOS (audit 2026-12-23): a program that ended on its own can leave something in its group holding the
+        // pipes (a login shell's `agent &` from the profile), and the reads would wait for it for good. After
+        // READ_GRACE the group is killed; a leftover that left the group too is given up on (timed out).
+        #[cfg(target_os = "macos")]
+        let read = |rx: &std::sync::mpsc::Receiver<Drained>| {
+            use std::sync::mpsc::RecvTimeoutError;
+            match rx.recv_timeout(READ_GRACE) {
+                // sync-ok: the git marks worker, bounded by READ_GRACE
+                Ok(s) => Some(s),
+                Err(RecvTimeoutError::Disconnected) => Some(Drained::default()),
+                Err(RecvTimeoutError::Timeout) => {
+                    flare_proc::signal_group(child.id(), flare_proc::Signal::Kill);
+                    rx.recv_timeout(READ_GRACE).ok() // sync-ok: the git marks worker, bounded by READ_GRACE
+                }
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let read = |rx: &std::sync::mpsc::Receiver<Drained>| Some(rx.recv().unwrap_or_default()); // sync-ok: the git marks worker
+        let (Some((out, cut)), Some((err, _))) = (read(&out), read(&err)) else {
+            return Err(RunOut::TimedOut);
+        };
         match status {
             None => Err(RunOut::TimedOut),
             Some(s) => Ok(Raw {
@@ -1272,6 +1301,35 @@ mod tests {
         let nice = ["-c".to_string(), "/bin/ps -o nice= -p $$".to_string()];
         let got = ProcRunner::run_at(sh, &nice, None, Duration::from_secs(10), None);
         assert_eq!(got, RunOut::Ok("10\n".into()), "{got:?}");
+    }
+
+    /// Rule 1913 (audit 2026-12-23): a program that exits on its own but leaves a job holding its pipes (a login
+    /// shell's profile starting `agent &`) does not hang the worker: its group is ended after the read grace.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_leftover_holding_the_pipes_after_a_normal_exit_is_ended() {
+        let t = tempfile::tempdir().unwrap();
+        let pid_file = t.path().join("pid");
+        let script = format!(
+            "/bin/sleep 60 & echo $! > '{}'; printf PATH=/x",
+            pid_file.display()
+        );
+        let args = ["-c".to_string(), script];
+        let sh = Path::new("/bin/sh");
+        let start = Instant::now();
+        let got = ProcRunner::run_at(sh, &args, None, Duration::from_secs(5), None);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(got, RunOut::Ok("PATH=/x".into()), "{got:?}");
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(flare_proc::wait_for_exit(pid, Duration::from_secs(5)));
     }
 
     #[test]
