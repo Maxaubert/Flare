@@ -97,6 +97,8 @@ base64 = "=0.23.1"
 url = "=2.5.9"
 uuid = { version = "=1.29.3", features = ["v4"] }
 sha2 = "=0.10.9"
+# The live account switch's keychain items on macOS (rule 1931), beside security-framework below.
+core-foundation = "=0.10.1"
 tempfile = "=3.27.0"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
@@ -128,7 +130,7 @@ objc2-core-foundation = "=0.3.2"
 objc2-metal = { version = "=0.3.2", default-features = false, features = ["std"] }
 objc2-io-surface = "=0.3.2"
 # Claude accounts on the macOS keychain (rules 1921 to 1929): an item's attributes only (whether it is there, when it
-# changed), never its secret. macOS only.
+# changed), never its secret; the live account switch (rule 1931) also reads and writes logins. macOS only.
 security-framework = { version = "=3.7.0", default-features = false }
 velopack = "=1.2.161"
 embed-resource = "=3.0.12"

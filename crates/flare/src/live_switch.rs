@@ -24,20 +24,168 @@ pub const STATE: &str = ".claude.json";
 /// The identity's key in a `.claude.json`.
 pub const IDENTITY_KEY: &str = "oauthAccount";
 
-/// The live files.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The live login and identity. `creds` is the live login file where logins are files ([`LiveSlot::Files`]); `slot`
+/// says where the logins really are.
+#[derive(Clone, Debug)]
 pub struct Live {
     pub creds: PathBuf,
     pub state: PathBuf,
+    pub slot: LiveSlot,
 }
 
 impl Live {
-    /// The live files of the home `home`: `~/.claude/.credentials.json` and `~/.claude.json`.
+    /// The live files of the home `home`: `~/.claude/.credentials.json` and `~/.claude.json`, logins as files.
     pub fn of_home(home: &Path) -> Live {
         Live {
             creds: home.join(".claude").join(CREDS),
             state: home.join(".claude.json"),
+            slot: LiveSlot::Files,
         }
+    }
+
+    /// The live login and identity of `home` as Claude Code on this system keeps them (rule 1931): files on Windows
+    /// and Linux, keychain items on macOS. A test build never names the real keychain item: it gets files, or the
+    /// slot a test set ([`tests::system_slot`]).
+    pub fn of_this_system(home: &Path) -> Live {
+        // Changed only in a test build or on macOS: a plain Windows or Linux build keeps the files.
+        #[cfg_attr(all(not(test), not(target_os = "macos")), allow(unused_mut))]
+        let mut live = Live::of_home(home);
+        #[cfg(test)]
+        if let Some(slot) = tests::system_slot() {
+            live.slot = slot;
+        }
+        #[cfg(all(target_os = "macos", not(test)))]
+        if let Some(items) = macos::Items::real() {
+            live.slot = LiveSlot::Keychain(items);
+        }
+        live
+    }
+
+    /// Where the live login is.
+    pub fn login(&self) -> Slot {
+        match &self.slot {
+            LiveSlot::Files => Slot::File(self.creds.clone()),
+            #[cfg(target_os = "macos")]
+            LiveSlot::Keychain(items) => Slot::Item(items.live()),
+            #[cfg(test)]
+            LiveSlot::Memory(m) => Slot::Memory(m.live()),
+        }
+    }
+
+    /// Where the parked login of the account whose parked folder is `dir` is.
+    pub fn parked(&self, dir: &Path) -> Slot {
+        match &self.slot {
+            LiveSlot::Files => Slot::File(dir.join(CREDS)),
+            #[cfg(target_os = "macos")]
+            LiveSlot::Keychain(items) => Slot::Item(items.parked(dir)),
+            #[cfg(test)]
+            LiveSlot::Memory(m) => Slot::Memory(m.parked(dir)),
+        }
+    }
+}
+
+/// Where Claude logins are kept, live and parked (the LiveSlot seam, rule 1931). Identities stay in `.claude.json`
+/// files everywhere.
+#[derive(Clone, Debug)]
+pub enum LiveSlot {
+    /// Windows and Linux: the live `~/.claude/.credentials.json`, a parked `<dir>/.credentials.json`.
+    Files,
+    /// macOS: the live generic-password item "Claude Code-credentials", a parked folder's the item Claude Code makes
+    /// for that folder as its `CLAUDE_CONFIG_DIR`.
+    #[cfg(target_os = "macos")]
+    Keychain(macos::Items),
+    /// Tests: logins in memory.
+    #[cfg(test)]
+    Memory(tests::Memory),
+}
+
+/// One login's place: a file or a keychain item. Its bytes are copied whole, never parsed here.
+#[derive(Clone, Debug)]
+pub enum Slot {
+    File(PathBuf),
+    #[cfg(target_os = "macos")]
+    Item(macos::Item),
+    #[cfg(test)]
+    Memory(tests::MemorySlot),
+}
+
+impl Slot {
+    /// The login's bytes; None when there is none.
+    pub fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+        match self {
+            Slot::File(p) => read(p),
+            #[cfg(target_os = "macos")]
+            Slot::Item(i) => i.read(),
+            #[cfg(test)]
+            Slot::Memory(m) => m.read(),
+        }
+    }
+
+    /// Writes `bytes` and reads them back byte for byte. A file goes through a temp file and a rename; the live
+    /// keychain item is only ever changed, never made (rule 1932).
+    pub fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+        match self {
+            Slot::File(p) => write_renamed(p, bytes),
+            #[cfg(target_os = "macos")]
+            Slot::Item(i) => i.write(bytes),
+            #[cfg(test)]
+            Slot::Memory(m) => m.write(bytes),
+        }?;
+        if self.read()?.as_deref() != Some(bytes) {
+            return Err(std::io::Error::other("read back differs"));
+        }
+        Ok(())
+    }
+
+    /// Takes the login away; none there is fine.
+    pub fn remove(&self) -> std::io::Result<()> {
+        match self {
+            // sync-ok: the accounts worker
+            Slot::File(p) => match std::fs::remove_file(p) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+            #[cfg(target_os = "macos")]
+            Slot::Item(i) => i.remove(),
+            #[cfg(test)]
+            Slot::Memory(m) => m.remove(),
+        }
+    }
+
+    /// Whether a write may make the login when there is none: a file may, the live keychain item may not (rule 1932).
+    pub fn may_make(&self) -> bool {
+        match self {
+            Slot::File(_) => true,
+            #[cfg(target_os = "macos")]
+            Slot::Item(i) => i.create,
+            #[cfg(test)]
+            Slot::Memory(m) => m.may_make(),
+        }
+    }
+
+    /// When the login last changed, in whole Unix seconds, read without its bytes (a keychain item's modification
+    /// date). None where there is no such cheap look: a file is hashed at every look, as before.
+    pub fn stamp(&self) -> Option<i64> {
+        match self {
+            Slot::File(_) => None,
+            #[cfg(target_os = "macos")]
+            Slot::Item(i) => i.stamp(),
+            #[cfg(test)]
+            Slot::Memory(m) => m.stamp(),
+        }
+    }
+}
+
+/// Whether the live switch can reach this system's live login (rule 1934): Windows keeps it in a file, macOS in a
+/// keychain item (for a known user). Elsewhere the old move stays.
+pub fn supported() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::Items::real().is_some()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        cfg!(windows)
     }
 }
 
@@ -86,6 +234,9 @@ pub enum Fail {
     OwnerUnknown,
     /// A file could not be written or read back; the old bytes were put back.
     Write,
+    /// There is no live login and this system's live slot may not be made (the macOS keychain item, rule 1932: a
+    /// sign-out deleted it). Nothing was changed; the switch can only work again once Claude Code makes the item.
+    NoLiveLogin,
 }
 
 /// What a switch did.
@@ -236,21 +387,14 @@ fn write_renamed_with(
     done
 }
 
-/// Puts `before` back at `path` (removes the file when there was none).
-fn restore(path: &Path, before: Option<&[u8]>) {
+/// Puts `before` back in `slot` (takes the login away when there was none).
+fn restore(slot: &Slot, before: Option<&[u8]>) {
     let r = match before {
-        Some(b) => write_verified(path, b),
-        // sync-ok: the accounts worker
-        None => std::fs::remove_file(path).or_else(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Ok(())
-            } else {
-                Err(e)
-            }
-        }),
+        Some(b) => slot.write(b),
+        None => slot.remove(),
     };
     if let Err(e) = r {
-        log::warn!("live switch: a file could not be put back: {e}");
+        log::warn!("live switch: a login could not be put back: {e}");
     }
 }
 
@@ -287,9 +431,10 @@ fn without_identity(state: Option<&[u8]>) -> Option<Vec<u8>> {
     }
 }
 
-/// Parks `creds` and `identity` in `dir`: the login file whole, the identity merged into its `.claude.json`.
-fn park(dir: &Path, creds: &[u8], identity: Option<&Value>) -> std::io::Result<()> {
-    write_verified(&dir.join(CREDS), creds)?;
+/// Parks `creds` and `identity` in `dir`: the login whole in the folder's slot, the identity merged into its
+/// `.claude.json`.
+fn park(live: &Live, dir: &Path, creds: &[u8], identity: Option<&Value>) -> std::io::Result<()> {
+    live.parked(dir).write(creds)?;
     if let Some(id) = identity {
         let st = dir.join(STATE);
         let old = read(&st)?;
@@ -306,16 +451,28 @@ fn park(dir: &Path, creds: &[u8], identity: Option<&Value>) -> std::io::Result<(
 /// parked folder, from [`outgoing`]: None when nobody's login is live, `Some(target_dir)` when the target's is.
 pub fn make_live(live: &Live, owner: Option<&Path>, target_dir: &Path) -> Result<Done, Fail> {
     let w = |_| Fail::Write;
-    let live_before = read(&live.creds).map_err(w)?;
+    let slot = live.login();
+    let live_before = slot.read().map_err(w)?;
+    if live_before.is_none() && !slot.may_make() {
+        return Err(Fail::NoLiveLogin);
+    }
     let state_before = read(&live.state).map_err(w)?;
     if owner == Some(target_dir) {
         // Already live: parked again, so the parked copy has any token refreshed since.
         if let Some(b) = &live_before {
-            park(target_dir, b, identity_of(state_before.as_deref()).as_ref()).map_err(w)?;
+            park(
+                live,
+                target_dir,
+                b,
+                identity_of(state_before.as_deref()).as_ref(),
+            )
+            .map_err(w)?;
         }
         return Ok(Done::AlreadyLive);
     }
-    let incoming = read(&target_dir.join(CREDS))
+    let incoming = live
+        .parked(target_dir)
+        .read()
         .map_err(w)?
         .filter(|b| !b.is_empty())
         .ok_or(Fail::NotSignedIn)?;
@@ -323,16 +480,16 @@ pub fn make_live(live: &Live, owner: Option<&Path>, target_dir: &Path) -> Result
         .ok_or(Fail::NoIdentity)?;
     // 1. The outgoing login is parked under its owner first: a refreshed token is never lost.
     if let (Some(dir), Some(b)) = (owner, &live_before) {
-        park(dir, b, identity_of(state_before.as_deref()).as_ref()).map_err(w)?;
+        park(live, dir, b, identity_of(state_before.as_deref()).as_ref()).map_err(w)?;
     }
     // 2. The incoming login, then its identity; each read back, and the old bytes back on any failure.
-    if write_verified(&live.creds, &incoming).is_err() {
-        restore(&live.creds, live_before.as_deref());
+    if slot.write(&incoming).is_err() {
+        restore(&slot, live_before.as_deref());
         return Err(Fail::Write);
     }
     // The identity is merged into `~/.claude.json` as it is now, not as it was read above: running sessions write it.
     if set_identity(&live.state, Some(&incoming_id)).is_err() {
-        restore(&live.creds, live_before.as_deref());
+        restore(&slot, live_before.as_deref());
         // Only the identity goes back; whatever else a session wrote meanwhile stays.
         if let Err(e) = set_identity(&live.state, identity_of(state_before.as_deref()).as_ref()) {
             log::warn!("live switch: the identity could not be put back: {e}");
@@ -378,17 +535,41 @@ pub enum Watched {
     Unsure,
 }
 
-/// The live-file watch: what the live file held when last seen, as a hash in memory only.
+/// The live-file watch: what the live login held when last seen, as a hash in memory only, and its stamp
+/// ([`Slot::stamp`]) with when it was read.
 #[derive(Debug, Default)]
 pub struct Watch {
     last: Option<Vec<u8>>,
+    stamp: Option<(i64, i64)>,
+}
+
+/// Now, in Unix seconds.
+fn now_s() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Whether a login whose stamp is `now` is surely as it was at the look `seen` (stamp, look time) (rule 1933): the
+/// same stamp, and that stamp a whole second before the look. A stamp counts whole seconds, so a write in the same
+/// second as the look could keep it: then the bytes are read again.
+pub fn unchanged(seen: Option<(i64, i64)>, now: Option<i64>) -> bool {
+    matches!((seen, now), (Some((s, at)), Some(n)) if s == n && s < at)
 }
 
 impl Watch {
-    /// Remembers the live file as it is now (after a switch Flare made).
+    /// Remembers the live login as it is now (after a switch Flare made).
     #[cfg(test)]
     pub fn seen(&mut self, live: &Live) {
-        self.last = read(&live.creds).ok().flatten().map(|b| sha_hex(&b));
+        let slot = live.login();
+        let stamp = slot.stamp();
+        self.last = slot.read().ok().flatten().map(|b| sha_hex(&b));
+        self.stamp = stamp.map(|s| (s, now_s()));
+    }
+
+    /// Notes the stamp read right before the bytes looked at.
+    fn note(&mut self, stamp: Option<i64>, at: i64) {
+        self.stamp = stamp.map(|s| (s, at));
     }
 
     /// Looks at the live file. `live_dir` is the live account's parked folder and `email` its email; `owner_of` says
@@ -402,9 +583,25 @@ impl Watch {
         owner_of: &dyn Fn(&[u8]) -> Option<String>,
         parked_of: &dyn Fn(&str) -> Option<(String, PathBuf)>,
     ) -> Watched {
-        let Ok(Some(now)) = read(&live.creds) else {
+        let slot = live.login();
+        // A keychain item is looked at by its stamp first: its bytes are read only when it may have changed.
+        let at = now_s();
+        let stamp = slot.stamp();
+        // A stamp is noted only after its bytes were read, or their read failed.
+        if unchanged(self.stamp, stamp) {
             return Watched::Same;
+        }
+        let now = match slot.read() {
+            Ok(Some(now)) => now,
+            Ok(None) => return Watched::Same,
+            // A read that failed (the person denied the keychain's access dialog) is not tried again until the stamp
+            // moves: the dialog never comes back at every tick.
+            Err(_) => {
+                self.note(stamp, at);
+                return Watched::Same;
+            }
         };
+        self.note(stamp, at);
         let h = sha_hex(&now);
         if self.last.as_ref() == Some(&h) {
             return Watched::Same;
@@ -416,7 +613,7 @@ impl Watch {
             return Watched::Unsure;
         };
         if who.eq_ignore_ascii_case(email) {
-            return match park(live_dir, &now, None) {
+            return match park(live, live_dir, &now, None) {
                 Ok(()) => Watched::Kept,
                 Err(_) => Watched::Unsure,
             };
@@ -433,26 +630,30 @@ impl Watch {
         let Some((other, other_dir)) = parked_of(&who) else {
             return Watched::Unsure;
         };
-        let Ok(Some(own)) = read(&live_dir.join(CREDS)) else {
+        let Ok(Some(own)) = live.parked(live_dir).read() else {
             return Watched::Unsure;
         };
-        if park(&other_dir, &now, None).is_err() {
+        if park(live, &other_dir, &now, None).is_err() {
             return Watched::Unsure;
         }
-        // Only if the live file still holds what was looked at: a newer write is looked at next time.
-        if read(&live.creds).ok().flatten().as_deref() != Some(&now[..])
-            || write_verified(&live.creds, &own).is_err()
-        {
+        // Only if the live login still holds what was looked at: a newer write is looked at next time.
+        if slot.read().ok().flatten().as_deref() != Some(&now[..]) || slot.write(&own).is_err() {
             return Watched::Unsure;
         }
         self.last = Some(sha_hex(&own));
+        // Flare's own write gives a new stamp: the next look reads the bytes once more and finds them the same.
+        self.stamp = None;
         Watched::Restored(other)
     }
 }
 
+#[cfg(target_os = "macos")]
+#[path = "live_switch_macos.rs"]
+pub mod macos;
+
 #[cfg(test)]
 #[path = "live_switch_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod write_tests {

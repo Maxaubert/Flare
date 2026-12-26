@@ -89,9 +89,11 @@ objc2-app-kit.workspace = true
 # The device panel's ring (PR 4b, rule 1311): each IOSurface slot wrapped as an MTLTexture on wgpu's own device.
 objc2-core-foundation.workspace = true
 objc2-io-surface.workspace = true
-# A Claude account's keychain item, attributes only (rules 1921 to 1929).
+# A Claude account's keychain item (rules 1921 to 1929), and the live switch's logins (rule 1931).
 security-framework.workspace = true
 objc2-metal = { workspace = true, features = ["block2", "objc2-io-surface", "MTLAllocation", "MTLBuffer", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes"] }
+# The live account switch's logins in the keychain (rule 1931), with security-framework above.
+core-foundation.workspace = true
 
 [features]
 default = []
