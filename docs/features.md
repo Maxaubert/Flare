@@ -452,6 +452,10 @@ M6 plan's Tasks 2 to 35.
   and a plugin refresh writes a temp file and renames it (`a_refresh_goes_through_a_temp_file_and_a_rename`).
   2026-12-22 (#385, rule 1823): agy's question form is watched too, in tabs recognised as agy, so Sonara can read
   question 2 and on as the person moves through the form. A form taller than the tab is not followed.
+  2026-12-24 (rule 1980): the same for Codex's question form (Plan mode), in tabs recognised as Codex. Each
+  question is told with its number in the form ("Question 2/3"), so one that Codex splits into pages because the tab is
+  too short for it, or one whose words look like the form's own rows, is read too (Sonara 0.40.0 or later; an older one
+  needs the first 20 letters and digits of it on the screen).
 - **D10** Diagnostics go through `DiagSink`; M9 implements it over `diag.jsonl`
   (`diagnostics_get_the_four_kinds_and_no_text`).
 - **D11** The agent colours are M4's; the picks replace the theme's working, finished and question

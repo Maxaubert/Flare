@@ -26,7 +26,7 @@ pub type Reader = fn(&[String]) -> Option<ShownQuestion>;
 pub struct QuestionWatch {
     /// What reads the rows: Claude's widget unless another agent's reader was given.
     read: Reader,
-    /// The question last reported or seen; None once the widget is gone.
+    /// The question at the last look, as it wrapped then; None once the widget is gone.
     last: Option<ShownQuestion>,
     /// The permission prompt's "Do you want to ...?" line at the last look, None when none showed (question bridge,
     /// phase 1). Kept beside `last`, never in it: what `current` and `poll` say is unchanged.
@@ -94,11 +94,15 @@ impl QuestionWatch {
         let rows = src.live_rows();
         let current = (self.read)(&rows);
         self.permission = permission_line(&rows);
-        if same_question(current.as_ref(), self.last.as_ref()) {
-            return None;
+        let same = same_question(current.as_ref(), self.last.as_ref());
+        // Kept when it is the same one too: a plugin's answer needs the words as they wrap now. Not a later page, which
+        // has no words: the ones known tell the next form's question from this one.
+        if !(same
+            && matches!(&current, Some(ShownQuestion::Numbered { text, .. }) if text.is_empty()))
+        {
+            self.last.clone_from(&current);
         }
-        self.last = current.clone();
-        current
+        if same { None } else { current }
     }
 
     /// The question the widget showed at the last look, None once the widget was gone at a look.
@@ -253,6 +257,63 @@ mod tests {
         }
         assert_eq!(h.got[1], text("Pick a size?"));
         assert!(h.now - start <= MAX_WAIT_MS + 50);
+    }
+
+    /// Codex as recorded at 120 and 60 columns: it breaks a long address where the row ends (rule 1980).
+    #[test]
+    fn a_question_that_wraps_at_another_place_is_not_reported_again() {
+        let form = |question: &[&str]| -> Vec<String> {
+            ["", "  Question 1/1 (1 unanswered)"]
+                .iter()
+                .chain(question)
+                .chain(&[
+                    "",
+                    "  › 1. Red   A warm shade.",
+                    "    2. Blue  A cool shade.",
+                    "",
+                    "  tab to add notes | enter to submit answer | esc to interrupt",
+                ])
+                .map(|r| (*r).to_string())
+                .collect()
+        };
+        let mut h = Harness::new(40);
+        h.watch = QuestionWatch::with_reader(150, crate::codex_question::extract_codex_question);
+        h.write(form(&["  Is https://example.com/a/very/long/path right?"]));
+        h.advance(150);
+        h.write(form(&[
+            "  Is https://example.com/a/",
+            "  very/long/path right?",
+        ]));
+        h.advance(150);
+        assert_eq!(
+            h.got,
+            vec![ShownQuestion::Numbered {
+                index: 0,
+                size: 1,
+                text: "Is https://example.com/a/very/long/path right?".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_question_that_wraps_at_another_place_is_kept_as_the_screen_shows_it_now() {
+        let form = |question: &[&str]| -> Vec<String> {
+            let mut rows = at("run2-01-question-1");
+            let q = rows.iter().position(|r| r.starts_with("Pick a colour?"));
+            let q = q.expect("the question");
+            rows.splice(q..=q, question.iter().map(|r| (*r).to_string()));
+            rows
+        };
+        let mut h = Harness::new(40);
+        h.write(form(&["Delete C:\\demo\\docu", "ments\\cache?"]));
+        h.advance(150);
+        h.write(form(&["Delete C:\\demo\\documents\\cache?"]));
+        h.advance(150);
+        assert_eq!(h.got, vec![text("Delete C:\\demo\\docu ments\\cache?")]);
+        assert_eq!(
+            h.watch.current(),
+            Some(&text("Delete C:\\demo\\documents\\cache?"))
+        );
     }
 
     #[test]
