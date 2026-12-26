@@ -125,7 +125,11 @@ pub const MODELS: &[ModelEntry] = &[
         needs_gpu: false,
         limited_languages: false,
         made_for: None,
-        note: "Fast live text on any PC.",
+        note: if cfg!(target_os = "macos") {
+            "Fast live text on any Mac."
+        } else {
+            "Fast live text on any PC."
+        },
         test_only: false,
     },
     ModelEntry {

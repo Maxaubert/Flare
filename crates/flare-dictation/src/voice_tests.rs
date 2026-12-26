@@ -314,6 +314,20 @@ fn a_speed_word_comes_from_the_catalogue_and_the_gpu() {
     assert_eq!(s("kb-whisper-small", false), Speed::Slower);
 }
 
+/// Rule 1841: the words name the computer they run on.
+#[test]
+fn a_speed_word_names_this_computer() {
+    let (here, other) = if cfg!(target_os = "macos") {
+        ("this Mac", "PC")
+    } else {
+        ("this PC", "Mac")
+    };
+    for s in [Speed::Fast, Speed::Slower] {
+        assert!(s.text().ends_with(here), "{}", s.text());
+        assert!(!s.text().contains(other), "{}", s.text());
+    }
+}
+
 // ---- the search ----
 
 #[test]

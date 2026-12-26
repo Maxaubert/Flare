@@ -115,8 +115,12 @@ pub enum Speed {
 
 impl Speed {
     pub fn text(self) -> &'static str {
+        // Rule 1841: a Mac is "this Mac".
+        let mac = cfg!(target_os = "macos");
         match self {
+            Speed::Fast if mac => "Fast on this Mac",
             Speed::Fast => "Fast on this PC",
+            Speed::Slower if mac => "Slower on this Mac",
             Speed::Slower => "Slower on this PC",
             Speed::Slow => "Slow without GPU acceleration",
         }

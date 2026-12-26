@@ -60,6 +60,8 @@ export global VoiceBridge {
 }
 
 global VoiceArt {
+    // Rule 1841: the words name the computer they run on.
+    out property <bool> mac: Platform.os == OperatingSystemType.macos;
     out property <string> globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z";
     out property <string> bolt: "M13 3L5.5 13.5H11L10 21l8-11h-5.5z";
     out property <string> download: "M12 4v11M7 10.5l5 5 5-5M5 20h14";
@@ -873,7 +875,7 @@ component DrawerCard inherits Rectangle {
     border-width: Px.hair();
     border-color: root.card.hi ? Theme.dim : Theme.line;
     accessible-role: list-item;
-    accessible-label: root.card.name + (root.card.best ? ". Best for this PC" : "") + ". " + root.card.size + ". " + root.card.speed + (root.card.state == 3 ? ". In use" : "");
+    accessible-label: root.card.name + (root.card.best ? (VoiceArt.mac ? ". Best for this Mac" : ". Best for this PC") : "") + ". " + root.card.size + ". " + root.card.speed + (root.card.state == 3 ? ". In use" : "");
     accessible-description: root.card.warn ? root.card.line : root.card.note;
     accessible-item-selected: root.card.hi;
     col := VerticalLayout {
@@ -913,7 +915,7 @@ component DrawerCard inherits Rectangle {
                         best := Text {
                             width: parent.width;
                             height: parent.height;
-                            text: "BEST FOR THIS PC";
+                            text: VoiceArt.mac ? "BEST FOR THIS MAC" : "BEST FOR THIS PC";
                             horizontal-alignment: center;
                             vertical-alignment: center;
                             font-family: Theme.font-ui;
