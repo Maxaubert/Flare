@@ -849,10 +849,8 @@ pub fn dictation_page(ctx: &mut Ctx) -> Result<(), String> {
         "the voice models row keeps the model and the language chosen before",
     );
     // All and Norwegian are the two chips.
-    ctx.ok(
-        open_voice_drawer(ctx, &mut app, 2, "auto") && mark_model(&mut app, "parakeet-v3"),
-        "the drawer opens on Auto-detect's models",
-    );
+    let opened = open_voice_drawer(ctx, &mut app, 2, "auto") && mark_model(&mut app, "parakeet-v3");
+    ctx.ok(opened, "the drawer opens on Auto-detect's models");
     press(&mut app, "Enter");
     let asked = ctx.until("Download on Parakeet v3 asks first", 4_000, &mut || {
         ask_open(&mut app)
@@ -937,10 +935,8 @@ pub fn dictation_page(ctx: &mut Ctx) -> Result<(), String> {
         "the stored language is untouched",
     );
     // Base for Norwegian again. All, Norwegian and Auto-detect are the chips.
-    ctx.ok(
-        open_voice_drawer(ctx, &mut app, 3, "norwegian") && mark_model(&mut app, "base"),
-        "the drawer opens on Norwegian's models",
-    );
+    let opened = open_voice_drawer(ctx, &mut app, 3, "norwegian") && mark_model(&mut app, "base");
+    ctx.ok(opened, "the drawer opens on Norwegian's models");
     press(&mut app, "Enter");
     ctx.poll(4_000, &mut || {
         stored(&profile, "flare.dictation.model").as_deref() == Some("base")
