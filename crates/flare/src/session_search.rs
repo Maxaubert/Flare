@@ -1,5 +1,6 @@
-//! Session search, the part between the past sessions (`crate::past_sessions`) and the sheet: the search the typed text
-//! starts, and the rows as they arrive.
+//! The history search, the part between the past sessions (`crate::past_sessions`) and the sheet: the newest sessions
+//! before anything is typed, the search the typed text starts, and the rows of this computer and of the linked ones as
+//! they arrive.
 //!
 //! What was said in a session is in these rows only, and only while the sheet is open: nothing here writes, logs a
 //! word, a folder or a title of it, or hands it on, and the types that hold it have no `Debug`. The file system is read
@@ -11,10 +12,12 @@ use std::time::{Duration, Instant};
 
 use flare_convo::search::{Query, RESULTS_MAX};
 
-use crate::past_sessions::{self, Added, Found, PastSession, Sources, Why, add_newest};
+use crate::past_sessions::{self, Added, Found, PastSession, Sources, Want, Why, add_newest};
 
 /// The rows the sheet keeps: the newest ones.
 pub const ROWS_MAX: usize = RESULTS_MAX;
+/// The sessions of each computer that stand there before anything is typed.
+pub const LATEST: usize = 50;
 /// How long the keys must rest before a search reads anything.
 const REST: Duration = Duration::from_millis(150);
 /// The rest is slept in pieces this long, so a new keystroke ends the thread soon.
@@ -31,10 +34,10 @@ pub enum SearchMsg {
         cut: bool,
         capped: bool,
     },
-    /// The answer of [`check_open`] for session `id`: `why` when it cannot be opened.
+    /// The answer of [`check_open`] for a session: `why` when it cannot be opened.
     Checked {
         seq: u64,
-        id: String,
+        key: Key,
         why: Option<Why>,
     },
 }
@@ -56,7 +59,8 @@ impl std::fmt::Debug for SearchMsgBox {
 pub struct Ask {
     pub seq: u64,
     stop: Arc<AtomicBool>,
-    query: Query,
+    /// `None`: the newest sessions, whatever is in them.
+    query: Option<Query>,
 }
 
 /// Runs the search on a worker once the keys have rested. `post` is called from its threads.
@@ -66,7 +70,7 @@ pub fn start(ask: Ask, sources: Sources, post: Arc<dyn Fn(SearchMsg) + Send + Sy
     let spawned = std::thread::Builder::new()
         .name("flare-session-search".into())
         .spawn(move || {
-            if rested(&ask.stop) {
+            if ask.query.is_none() || rested(&ask.stop) {
                 look(&ask, &sources, &*answer);
             }
         });
@@ -95,9 +99,13 @@ fn rested(stop: &AtomicBool) -> bool {
 fn look(ask: &Ask, sources: &Sources, post: &(dyn Fn(SearchMsg) + Send + Sync)) {
     let seq = ask.seq;
     let want = past_sessions::Look {
-        query: Some(&ask.query),
+        query: ask.query.as_ref(),
         folder: None,
-        limit: RESULTS_MAX,
+        limit: if ask.query.is_some() {
+            RESULTS_MAX
+        } else {
+            LATEST
+        },
     };
     past_sessions::look(&want, sources, &ask.stop, &|found| {
         post(match found {
@@ -120,6 +128,90 @@ fn next_seq() -> u64 {
     SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
+/// A session's name among those of every computer: the computer it is on and its id.
+pub type Key = (Option<String>, String);
+
+pub fn key_of(s: &PastSession) -> Key {
+    (s.machine.clone(), s.id.clone())
+}
+
+/// How far a linked computer is with its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Far {
+    Waiting,
+    Here,
+    /// It did not answer; a late answer still counts.
+    Silent,
+    /// The Flare there does not know the question.
+    Older,
+}
+
+/// The line at the foot of the sheet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Foot {
+    pub text: String,
+    /// Something is still to come: a ring stands before it.
+    pub waiting: bool,
+    /// "Try again" stands after it.
+    pub again: bool,
+}
+
+/// "Mac Mini", "Mac Mini and Office PC", "A, B and C".
+fn named(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [all @ .., last] => format!("{} and {last}", all.join(", ")),
+    }
+}
+
+/// What the foot says of the linked computers: those that did not answer first, then those still asked. `None` when
+/// there is nothing to say.
+pub fn far_foot(far: &[(&str, Far)]) -> Option<Foot> {
+    let of = |state: Far| -> Vec<&str> {
+        far.iter()
+            .filter(|(_, s)| *s == state)
+            .map(|(n, _)| *n)
+            .collect()
+    };
+    let its = |names: &[&str]| if names.len() > 1 { "Their" } else { "Its" };
+    let (silent, waiting, older) = (of(Far::Silent), of(Far::Waiting), of(Far::Older));
+    if !silent.is_empty() {
+        return Some(Foot {
+            text: format!(
+                "{} did not answer. {} sessions are not in this list.",
+                named(&silent),
+                its(&silent)
+            ),
+            waiting: false,
+            again: true,
+        });
+    }
+    if !waiting.is_empty() {
+        return Some(Foot {
+            text: format!("Getting sessions from {}", named(&waiting)),
+            waiting: true,
+            again: false,
+        });
+    }
+    if !older.is_empty() {
+        let has = if older.len() > 1 {
+            "have older Flares"
+        } else {
+            "has an older Flare"
+        };
+        return Some(Foot {
+            text: format!(
+                "{} {has}. {} sessions are not in this list.",
+                named(&older),
+                its(&older)
+            ),
+            ..Foot::default()
+        });
+    }
+    None
+}
+
 /// The sheet's state while it is open. Closing or dropping it stops its search.
 pub struct Sheet {
     query: String,
@@ -128,8 +220,8 @@ pub struct Sheet {
     /// Newest first.
     rows: Vec<PastSession>,
     /// The session the person moved to; the top row until then.
-    picked: Option<String>,
-    /// Enough is typed to search for.
+    picked: Option<Key>,
+    /// Enough is typed to search for; else the newest sessions stand there.
     asked: bool,
     searching: bool,
     cut: bool,
@@ -174,18 +266,42 @@ impl Sheet {
         &self.rows
     }
 
-    /// The typed text changed: the running search stops and its rows go. The search to start, when enough is typed.
+    /// The sheet opened: the newest sessions are looked for.
+    pub fn latest(&mut self) -> Ask {
+        self.begin("", None)
+    }
+
+    /// The typed text changed: the running search stops and its rows go. The search to start; `None` when too little is
+    /// typed and the newest sessions stand there already.
     pub fn edit(&mut self, text: &str) -> Option<Ask> {
+        let query = Query::new(text);
+        if query.is_none() && !self.asked {
+            self.query = text.to_string();
+            return None;
+        }
+        Some(self.begin(text, query))
+    }
+
+    fn begin(&mut self, text: &str, query: Option<Query>) -> Ask {
         self.close();
         self.query = text.to_string();
-        let query = Query::new(text)?;
-        self.asked = true;
+        self.asked = query.is_some();
         self.searching = true;
-        Some(Ask {
+        Ask {
             seq: self.seq,
             stop: Arc::clone(&self.stop),
             query,
-        })
+        }
+    }
+
+    /// What the linked computers are asked for the same rows.
+    pub fn want(&self) -> Want {
+        Want::with_words(&self.query, ROWS_MAX).unwrap_or_else(|| Want::latest(LATEST))
+    }
+
+    /// The word over the rows.
+    pub fn heading(&self) -> &'static str {
+        if self.asked { "" } else { "Latest" }
     }
 
     /// Stops the search, forgets everything and makes every answer still under way a late one.
@@ -203,7 +319,7 @@ impl Sheet {
         let added = add_newest(&mut self.rows, hit, ROWS_MAX)?;
         // The picked row fell off: the last one is the nearest.
         if self.picked.is_some() && self.at_picked().is_none() {
-            self.picked = self.rows.last().map(|r| r.id.clone());
+            self.picked = self.rows.last().map(key_of);
         }
         Some(added)
     }
@@ -220,8 +336,13 @@ impl Sheet {
     }
 
     fn at_picked(&self) -> Option<usize> {
-        let id = self.picked.as_ref()?;
-        self.rows.iter().position(|r| r.id == *id)
+        self.place_of(self.picked.as_ref()?)
+    }
+
+    fn place_of(&self, key: &Key) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|r| r.id == key.1 && r.machine == key.0)
     }
 
     /// The place of the picked row: the top one until the person moves.
@@ -240,7 +361,7 @@ impl Sheet {
         } else {
             at.checked_sub(1).unwrap_or(self.rows.len() - 1)
         };
-        self.picked = Some(self.rows[to].id.clone());
+        self.picked = Some(key_of(&self.rows[to]));
     }
 
     /// The pick goes to row `at`. False when there is no such row.
@@ -248,8 +369,14 @@ impl Sheet {
         let Some(row) = self.rows.get(at) else {
             return false;
         };
-        self.picked = Some(row.id.clone());
+        self.picked = Some(key_of(row));
         true
+    }
+
+    /// Every row once more through `f` (what the tabs hold changed). The places whose row is another one now.
+    pub fn again(&mut self, mut f: impl FnMut(&mut PastSession) -> bool) -> Vec<usize> {
+        let rows = self.rows.iter_mut().enumerate();
+        rows.filter_map(|(i, r)| f(r).then_some(i)).collect()
     }
 
     pub fn picked(&self) -> Option<&PastSession> {
@@ -261,7 +388,7 @@ impl Sheet {
     /// is then a late one.
     pub fn begin_open(&mut self) -> Option<PastSession> {
         let hit = self.picked()?.clone();
-        if self.opening.as_ref().is_some_and(|h| h.id == hit.id) {
+        if self.opening.as_ref().is_some_and(|h| key_of(h) == key_of(&hit)) {
             return None;
         }
         self.opening = Some(Box::new(hit.clone()));
@@ -275,28 +402,43 @@ impl Sheet {
     }
 
     /// The worker's answer. `None` for a late one, and when the row that cannot be opened is no longer in the list.
-    pub fn checked(&mut self, seq: u64, id: &str, why: Option<Why>) -> Option<Answer> {
-        if seq != self.seq || self.opening.as_ref().is_none_or(|h| h.id != id) {
+    pub fn checked(&mut self, seq: u64, key: &Key, why: Option<Why>) -> Option<Answer> {
+        if seq != self.seq || self.opening.as_ref().is_none_or(|h| key_of(h) != *key) {
             return None;
         }
         let hit = self.opening.take()?;
         match why {
             None => Some(Answer::Open(hit)),
-            Some(why) => self.refuse(id, why).map(Answer::Stays),
+            Some(why) => self.refuse(key, why).map(Answer::Stays),
         }
     }
 
-    /// The row of session `id` says why it cannot be opened. Its place.
-    pub fn refuse(&mut self, id: &str, why: Why) -> Option<usize> {
-        let at = self.rows.iter().position(|r| r.id == id)?;
+    /// The row of a session says why it cannot be opened. Its place.
+    pub fn refuse(&mut self, key: &Key, why: Why) -> Option<usize> {
+        let at = self.place_of(key)?;
         self.rows[at].why = Some(why);
         Some(at)
     }
 
-    /// The line at the foot; empty when there is nothing to say.
+    /// What stands in place of the rows when there are none. `waiting`: a linked computer is still asked.
+    pub fn empty(&self, waiting: bool) -> &'static str {
+        if self.searching || waiting || !self.rows.is_empty() {
+            ""
+        } else if self.asked {
+            "No session has these words."
+        } else {
+            "No sessions yet."
+        }
+    }
+
+    /// This computer's line at the foot; empty when there is nothing to say.
     pub fn note(&self) -> &'static str {
         if !self.asked {
-            "Type two characters or more."
+            if self.query.trim().is_empty() {
+                ""
+            } else {
+                "Type two characters or more."
+            }
         } else if self.searching {
             "Searching..."
         } else if self.rows.len() >= ROWS_MAX && self.capped {
@@ -305,8 +447,6 @@ impl Sheet {
             "Older sessions were not searched."
         } else if self.cut {
             "Only the newest part of very long sessions was searched."
-        } else if self.rows.is_empty() {
-            "No session has these words."
         } else {
             ""
         }

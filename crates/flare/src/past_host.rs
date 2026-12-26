@@ -228,7 +228,7 @@ impl PastHost {
             .spawn(move || {
                 let look = Look {
                     query: query.as_ref(),
-                    folder: want.folder.as_deref(),
+                    folder: want.of(),
                     limit: want.limit,
                 };
                 past_sessions::look(&look, &sources, &room.stop, &|found| {

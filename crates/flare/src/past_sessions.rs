@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use flare_convo::search::{self, Event, Match, Part, Query, RESULTS_MAX, Store};
+use flare_convo::search::{self, Event, Match, Of, Part, Query, RESULTS_MAX, Store};
 use flare_shells::list::{ShellDef, shell_by_id};
 use flare_shells::resume::with_fork;
 use flare_tabs::restore::{SessionLookup, is_unsafe_restore_folder};
@@ -30,18 +30,20 @@ pub const AGENT: &str = "claude";
 pub struct Want {
     /// Only the sessions that resume in this folder.
     pub folder: Option<String>,
+    /// Those of the folders inside `folder` in place of its own.
+    pub inside: bool,
     /// Only the sessions that hold these words.
     pub words: Option<String>,
     /// At most this many, the newest ones.
     pub limit: usize,
 }
 
-#[allow(dead_code)] // the history search and the folder window ask with them
 impl Want {
     /// The newest sessions of a computer.
     pub fn latest(limit: usize) -> Want {
         Want {
             folder: None,
+            inside: false,
             words: None,
             limit,
         }
@@ -53,6 +55,23 @@ impl Want {
             folder: Some(folder.to_string()),
             ..Want::latest(limit)
         }
+    }
+
+    /// The newest sessions of the folders inside one, at any depth.
+    pub fn inside(folder: &str, limit: usize) -> Want {
+        Want {
+            inside: true,
+            ..Want::in_folder(folder, limit)
+        }
+    }
+
+    /// What [`Look::folder`] takes.
+    pub fn of(&self) -> Option<Of<'_>> {
+        let folder = self.folder.as_deref()?;
+        Some(Of {
+            folder,
+            inside: self.inside,
+        })
     }
 
     /// The newest sessions that hold `words`; `None` when too little is typed to search for.
@@ -68,7 +87,7 @@ impl Want {
 /// [`Want`] with its words ready to look for.
 pub struct Look<'a> {
     pub query: Option<&'a Query>,
-    pub folder: Option<&'a str>,
+    pub folder: Option<Of<'a>>,
     pub limit: usize,
 }
 
@@ -446,7 +465,7 @@ pub fn start(want: Want, sources: Sources, post: Arc<dyn Fn(Found) + Send + Sync
             let query = query.flatten();
             let by = Look {
                 query: query.as_ref(),
-                folder: want.folder.as_deref(),
+                folder: want.of(),
                 limit: want.limit.min(RESULTS_MAX),
             };
             look(&by, &sources, &stop, &*answer);

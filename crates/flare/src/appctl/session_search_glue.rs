@@ -1,9 +1,10 @@
-//! Session search on the UI thread (`crate::session_search` has its rules): the sheet over the window, the words typed
-//! in it, the sessions as they are found, and the way into one.
+//! The history search on the UI thread (`crate::session_search` has its rules): the sheet over the window, the newest
+//! sessions before anything is typed, the words typed in it, the sessions of every linked computer as they are found, and
+//! the way into one.
 //!
-//! Nothing here waits (rule 34): one worker searches (`session_search::start`), another looks at the picked session
-//! once more before its tab opens (`check_open`). A session a tab holds is never opened a second time: Enter goes to
-//! that tab. Any other opens through the path of Ctrl+Shift+T (`open_resuming`), so its id is checked by
+//! Nothing here waits (rule 34): one worker searches this computer (`session_search::start`), each linked one is asked over
+//! a [`FarDesk`] that lives as long as the sheet, and another worker looks at the picked session of this computer once
+//! more before its tab opens (`check_open`). A session a tab holds is never opened a second time: Enter goes to that tab. Any other opens through the path of Ctrl+Shift+T (`open_resuming`), so its id is checked by
 //! `valid_resume` as every resume is. What was said in a session is on the window only while the sheet is open, and no
 //! probe, crumb or log line has a word of it.
 
@@ -12,20 +13,61 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use flare_convo::search::Part;
+use flare_tabs::sidebar_rows::PathRules;
+use flare_tabs::tabs::Os;
 use slint::{Model, ModelRc, VecModel};
 
+use super::session_rows::{HERE, folder_name, os_word, row_of, show_now};
 use super::{AppCtl, UiMsg};
+use crate::SessionSearchRow;
 use crate::accounts::{CLAUDE_VAR, DEFAULT_ID, account_dir, picks_of_env};
-use crate::past_sessions::{Held, Listed, PastSession, Sources, Why};
-use crate::session_search::{Answer, SearchMsg, SearchMsgBox, Sheet, start};
-use crate::{SessionPart, SessionSearchRow};
+use crate::past_far::{FarAnswer, FarAsk, FarDesk, FarMsg};
+use crate::past_sessions::{Listed, PastSession, Sources, Why};
+use crate::session_search::{
+    Answer, Ask, Far, Foot, Key, SearchMsg, SearchMsgBox, Sheet, far_foot, key_of, start,
+};
 
 /// The open sheet: its state, and its rows as the window draws them. The rows are one model from the opening to the
 /// close: a new one would build every row again under the pointer (rule 1299).
 pub(super) struct SearchUi {
     sheet: Sheet,
     rows: Rc<VecModel<SessionSearchRow>>,
+    /// The linked computers. Their links stay up from one keystroke to the next and end with the sheet.
+    far: Vec<Asked>,
+}
+
+impl SearchUi {
+    fn waiting(&self) -> bool {
+        self.far.iter().any(|f| f.state == Far::Waiting)
+    }
+
+    fn foot(&self) -> Foot {
+        let far: Vec<(&str, Far)> = self
+            .far
+            .iter()
+            .map(|f| (f.name.as_str(), f.state))
+            .collect();
+        far_foot(&far).unwrap_or_else(|| Foot {
+            text: self.sheet.note().into(),
+            ..Foot::default()
+        })
+    }
+
+    /// Asks every linked computer for what the sheet shows now.
+    fn ask_far(&mut self) {
+        let want = self.sheet.want();
+        for f in &mut self.far {
+            f.ask(FarAsk::Sessions(want.clone()));
+        }
+    }
+}
+
+impl Asked {
+    fn ask(&mut self, ask: FarAsk) {
+        self.seq = self.desk.ask(ask);
+        self.state = Far::Waiting;
+        self.again = false;
+    }
 }
 
 /// Where a session runs now.
@@ -36,38 +78,23 @@ pub(super) enum Holder {
     Hidden(String),
 }
 
-fn pieces(parts: &[Part]) -> ModelRc<SessionPart> {
-    let parts: Vec<SessionPart> = parts
-        .iter()
-        .map(|p| SessionPart {
-            text: p.text.as_str().into(),
-            hit: p.hit,
-        })
-        .collect();
-    ModelRc::new(VecModel::from(parts))
-}
-
-fn row_of(hit: &PastSession, open: bool, now: SystemTime) -> SessionSearchRow {
-    let name: String = hit.title.iter().map(|p| p.text.as_str()).collect();
-    SessionSearchRow {
-        title: pieces(&hit.title),
-        name: name.into(),
-        when: hit.when(now).into(),
-        line: pieces(&hit.line),
-        agent: "Claude".into(),
-        folder: hit.folder_shown.as_str().into(),
-        open,
-        why: words_of(hit).into(),
-    }
-}
-
-fn words_of(hit: &PastSession) -> String {
-    hit.why.as_ref().map(Why::words).unwrap_or_default()
+/// A linked computer the sheet asks.
+struct Asked {
+    machine: String,
+    name: String,
+    os: &'static str,
+    kind: Option<Os>,
+    desk: FarDesk,
+    /// The number of its newest ask.
+    seq: u64,
+    state: Far,
+    /// It had too much to do and is asked once more by itself.
+    again: bool,
 }
 
 impl AppCtl {
-    /// Opens the sheet, empty, its field holding the keys. Nothing is read before something is typed. Not under a
-    /// question, a plugin's question or the remote folder browser: the hidden field would take their keys.
+    /// Opens the sheet, its field holding the keys, and looks for the newest sessions of every computer. Not under a
+    /// question, a plugin's question or the folder window: the hidden field would take their keys.
     pub(crate) fn open_session_search(&mut self) {
         // The menu bar of a Mac reaches this while the sheet, a question or the update window is up, and the key while
         // any of the dialogs that `blocked` does not know is.
@@ -80,30 +107,91 @@ impl AppCtl {
         self.close_menu_quietly();
         self.clear_tip();
         self.term.hide_thumb();
-        let ui = SearchUi {
+        let mut ui = SearchUi {
             sheet: Sheet::default(),
             rows: Rc::new(VecModel::default()),
+            far: self.search_far(),
         };
+        let ask = ui.sheet.latest();
         if let Some(app) = self.app() {
             app.set_ssearch_query("".into());
             app.set_ssearch_rows(ModelRc::from(Rc::clone(&ui.rows)));
             app.set_ssearch_open(true);
         }
         self.ssearch = Some(ui);
-        self.push_ssearch();
+        self.search_begin(ask);
         // To the sheet's field: it is open. A web page that holds the keys gives them back.
         self.focus_terminal();
     }
 
+    /// The linked computers to ask, each on a line of its own; nothing is asked yet.
+    fn search_far(&self) -> Vec<Asked> {
+        let machines = self.machines.iter();
+        machines
+            .filter_map(|m| {
+                let post = Arc::clone(&self.deps.post);
+                let desk = self.far_desk(&m.id, Arc::new(move |m| post(UiMsg::Far(m))))?;
+                Some(Asked {
+                    machine: m.id.clone(),
+                    name: m.name.clone(),
+                    os: os_word(m.kind),
+                    kind: m.kind,
+                    desk,
+                    seq: 0,
+                    state: Far::Here,
+                    again: false,
+                })
+            })
+            .collect()
+    }
+
+    /// Starts a look on this computer, and the same one on the linked ones.
+    fn search_begin(&mut self, ask: Ask) {
+        let post = Arc::clone(&self.deps.post);
+        start(
+            ask,
+            self.past_sources(),
+            Arc::new(move |m| post(UiMsg::SessionSearch(SearchMsgBox(m)))),
+        );
+        if let Some(ui) = self.ssearch.as_mut() {
+            ui.ask_far();
+        }
+        self.push_ssearch();
+    }
+
     /// Puts the pick and the line at the foot on the window. The rows are in their model already: the sheet scrolls to
     /// the pick when it changes, by its place among them.
-    fn push_ssearch(&self) {
+    fn push_ssearch(&mut self) {
         let (Some(app), Some(ui)) = (self.app(), &self.ssearch) else {
             return;
         };
         let at = ui.sheet.at().and_then(|i| i32::try_from(i).ok());
         app.set_ssearch_at(at.unwrap_or(-1));
-        app.set_ssearch_note(ui.sheet.note().into());
+        let foot = ui.foot();
+        app.set_ssearch_heading(ui.sheet.heading().into());
+        app.set_ssearch_empty(ui.sheet.empty(ui.waiting()).into());
+        app.set_ssearch_note(foot.text.into());
+        app.set_ssearch_waiting(foot.waiting);
+        app.set_ssearch_can_again(foot.again);
+        self.update_clock();
+    }
+
+    /// Whether a ring turns in the sheet.
+    pub(super) fn search_moves(&self) -> bool {
+        self.ssearch
+            .as_ref()
+            .is_some_and(|ui| ui.waiting() || ui.sheet.rows().iter().any(|r| r.working))
+    }
+
+    /// The tabs changed: the rows say what runs now.
+    pub(super) fn search_rows_step(&mut self) {
+        let Some(mut ui) = self.ssearch.take() else {
+            return;
+        };
+        for at in ui.sheet.again(|s| self.past_changed(s)) {
+            show_now(&ui.rows, at, &ui.sheet.rows()[at]);
+        }
+        self.ssearch = Some(ui);
     }
 
     /// The typed text changed: the running search ends, its rows go, and the next one starts.
@@ -114,17 +202,58 @@ impl AppCtl {
         if ui.sheet.query() == text {
             return;
         }
-        let ask = ui.sheet.edit(text);
-        ui.rows.clear();
-        self.push_ssearch();
-        if let Some(ask) = ask {
-            let post = Arc::clone(&self.deps.post);
-            start(
-                ask,
-                self.past_sources(),
-                Arc::new(move |m| post(UiMsg::SessionSearch(SearchMsgBox(m)))),
-            );
+        match ui.sheet.edit(text) {
+            Some(ask) => {
+                ui.rows.clear();
+                self.search_begin(ask);
+            }
+            None => self.push_ssearch(),
         }
+    }
+
+    /// Try again: every computer that did not answer is asked once more.
+    pub(super) fn session_search_again(&mut self) {
+        let Some(ui) = self.ssearch.as_mut() else {
+            return;
+        };
+        let want = ui.sheet.want();
+        for f in ui.far.iter_mut().filter(|f| f.state == Far::Silent) {
+            f.ask(FarAsk::Sessions(want.clone()));
+        }
+        self.push_ssearch();
+        self.focus_terminal();
+    }
+
+    /// A linked computer's answer; it comes back when it is not one of the sheet's.
+    pub(super) fn session_search_far(&mut self, m: FarMsg) -> Result<(), FarMsg> {
+        let Some(ui) = self.ssearch.as_mut() else {
+            return Err(m);
+        };
+        let Some(i) = ui.far.iter().position(|f| f.seq == m.seq) else {
+            return Err(m);
+        };
+        let seq = ui.sheet.seq();
+        let far = &mut ui.far[i];
+        let mut found = Vec::new();
+        far.state = match m.answer {
+            FarAnswer::Sessions(s) => {
+                found = s.sessions;
+                Far::Here
+            }
+            FarAnswer::Older => Far::Older,
+            FarAnswer::Busy if !far.again => {
+                let want = ui.sheet.want();
+                far.ask(FarAsk::Sessions(want));
+                far.again = true;
+                Far::Waiting
+            }
+            _ => Far::Silent,
+        };
+        for s in found {
+            self.session_search_add(seq, s);
+        }
+        self.push_ssearch();
+        Ok(())
     }
 
     pub(super) fn past_sources(&self) -> Sources {
@@ -211,7 +340,11 @@ impl AppCtl {
             app.set_ssearch_rows(ModelRc::default());
             app.set_ssearch_at(-1);
             app.set_ssearch_note("".into());
+            app.set_ssearch_empty("".into());
+            app.set_ssearch_waiting(false);
+            app.set_ssearch_can_again(false);
         }
+        self.update_clock();
         true
     }
 
@@ -226,20 +359,32 @@ impl AppCtl {
                     self.push_ssearch();
                 }
             }
-            SearchMsg::Checked { seq, id, why } => self.session_search_checked(seq, &id, why),
+            SearchMsg::Checked { seq, key, why } => self.session_search_checked(seq, &key, why),
         }
     }
 
-    fn session_search_found(&mut self, seq: u64, mut hit: PastSession) {
+    fn session_search_found(&mut self, seq: u64, hit: PastSession) {
+        self.session_search_add(seq, hit);
+        self.push_ssearch();
+    }
+
+    fn session_search_add(&mut self, seq: u64, mut hit: PastSession) {
         if self.ssearch.as_ref().is_none_or(|ui| ui.sheet.seq() != seq) {
             return;
         }
         self.past_now(&mut hit);
-        let open = hit.held == Held::Tab;
-        let row = row_of(&hit, open, SystemTime::now());
         let Some(ui) = self.ssearch.as_mut() else {
             return;
         };
+        let far = (hit.machine.as_ref()).and_then(|m| ui.far.iter().find(|f| f.machine == *m));
+        let rules = match far {
+            Some(f) => PathRules::of_host(f.kind, &hit.folder_shown),
+            None => PathRules::HERE,
+        };
+        // With no linked computer there is nothing to tell apart.
+        let label = (!ui.far.is_empty()).then(|| far.map_or(HERE, |f| (&*f.name, f.os)));
+        let place = folder_name(&hit.folder_shown, rules);
+        let row = row_of(&hit, place, label, SystemTime::now());
         let Some(added) = ui.sheet.add(seq, hit) else {
             return;
         };
@@ -250,7 +395,6 @@ impl AppCtl {
         if added.popped {
             ui.rows.remove(ui.rows.row_count() - 1);
         }
-        self.push_ssearch();
     }
 
     /// The Claude session tab or hidden session `tab` is in: the hub's word, or the id the tab would be saved with, which
@@ -272,35 +416,19 @@ impl AppCtl {
         Some(Holder::Hidden(hidden.tab.id.clone()))
     }
 
-    /// Session `session` runs already: its tab comes to the front and the sheet closes, or the row says that another
-    /// computer uses it. False when nothing holds it.
-    fn go_to_holder(&mut self, session: &str) -> bool {
-        match self.holder_of(session) {
-            Some(Holder::Tab(tab)) => {
-                self.drop_session_search();
-                self.go_to_tab(&tab);
-                true
-            }
-            Some(Holder::Hidden(_)) => {
-                self.refuse_session(session, Why::HiddenHere);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Enter: to the session's tab, else a worker looks whether a new tab can resume it.
+    /// Enter: to the session's tab, else it opens. One of this computer is looked at by a worker first; the Flare of a
+    /// linked one looks at its own.
     pub(super) fn session_search_open(&mut self) {
         // The saved tabs may hold the session: not before they are back.
         if !self.model.restore_done() {
             return;
         }
         let picked = self.ssearch.as_ref().and_then(|ui| ui.sheet.picked());
-        let Some(id) = picked.map(|h| h.id.clone()) else {
+        let Some(picked) = picked.cloned() else {
             return;
         };
-        if self.go_to_holder(&id) {
-            return;
+        if picked.machine.is_some() || self.holder_of(&picked.id).is_some() {
+            return self.open_found(&picked);
         }
         let post = Arc::clone(&self.deps.post);
         let Some(ui) = self.ssearch.as_mut() else {
@@ -310,43 +438,46 @@ impl AppCtl {
         let Some(hit) = ui.sheet.begin_open() else {
             return;
         };
-        let of = id.clone();
+        let key = key_of(&hit);
+        let of = key.clone();
         let spawned = self.check_past(hit, move |why| {
-            let checked = SearchMsg::Checked { seq, id: of, why };
+            let checked = SearchMsg::Checked { seq, key: of, why };
             post(UiMsg::SessionSearch(SearchMsgBox(checked)));
         });
         if let Err(e) = spawned {
             log::warn!("session search: no worker to open with: {:?}", e.kind());
-            self.session_search_checked(seq, &id, Some(Why::NotThere));
+            self.session_search_checked(seq, &key, Some(Why::NotThere));
         }
     }
 
     /// The worker looked: the session opens, or its row says why not and the sheet stays.
-    fn session_search_checked(&mut self, seq: u64, id: &str, why: Option<Why>) {
+    fn session_search_checked(&mut self, seq: u64, key: &Key, why: Option<Why>) {
         let Some(ui) = self.ssearch.as_mut() else {
             return;
         };
-        match ui.sheet.checked(seq, id, why) {
-            Some(Answer::Open(hit)) => self.resume_found(&hit),
+        match ui.sheet.checked(seq, key, why) {
+            Some(Answer::Open(hit)) => self.open_found(&hit),
             Some(Answer::Stays(at)) => self.show_refused(at),
             None => {}
         }
     }
 
-    /// A new tab at the end resumes the session in its folder, unless a tab took it while the worker looked.
-    fn resume_found(&mut self, hit: &PastSession) {
-        if self.go_to_holder(&hit.id) {
+    /// Goes to the tab that holds the session, else a new tab at the end resumes it; or its row says why not. The sheet
+    /// is gone before the keys go to the tab: an open one would take them back.
+    fn open_found(&mut self, hit: &PastSession) {
+        if let Some(why) = self.why_not_now(hit) {
+            let at = self
+                .ssearch
+                .as_mut()
+                .and_then(|ui| ui.sheet.refuse(&key_of(hit), why));
+            if let Some(at) = at {
+                self.show_refused(at);
+            }
             return;
         }
-        let env = match self.past_env(hit.account.as_deref()) {
-            Ok(env) => env,
-            Err(why) => return self.refuse_session(&hit.id, why),
-        };
-        let Some(folder) = hit.folder.as_deref() else {
-            return;
-        };
         self.drop_session_search();
-        self.open_resuming(folder, Some(&hit.id), usize::MAX, env);
+        // Nothing changed since the line above.
+        let _ = self.open_past(hit);
     }
 
     /// Whether a worker looks at the picked session now; `None` with no sheet open.
@@ -361,23 +492,12 @@ impl AppCtl {
         self.ssearch.as_ref().map(|ui| ui.sheet.seq())
     }
 
-    fn refuse_session(&mut self, id: &str, why: Why) {
-        let at = self
-            .ssearch
-            .as_mut()
-            .and_then(|ui| ui.sheet.refuse(id, why));
-        if let Some(at) = at {
-            self.show_refused(at);
-        }
-    }
-
-    /// Row `at` shows its reason in place of its agent and folder.
+    /// Row `at` shows its reason in place of its folder.
     fn show_refused(&self, at: usize) {
-        let Some(ui) = &self.ssearch else { return };
-        if let (Some(hit), Some(mut row)) = (ui.sheet.rows().get(at), ui.rows.row_data(at)) {
-            row.open = false;
-            row.why = words_of(hit).into();
-            ui.rows.set_row_data(at, row);
+        if let Some(ui) = &self.ssearch
+            && let Some(hit) = ui.sheet.rows().get(at)
+        {
+            show_now(&ui.rows, at, hit);
         }
     }
 }

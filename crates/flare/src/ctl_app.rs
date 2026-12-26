@@ -3532,7 +3532,7 @@ impl AppDispatcher {
         let bad = |m: &str| CtlError::new(code::BAD_PARAMS, m);
         only_fields(
             params,
-            &["folder", "words", "limit", "search"],
+            &["folder", "inside", "words", "limit", "search"],
             "remote.sessions",
         )?;
         let folder = match str_param(params, "folder")? {
@@ -3542,6 +3542,11 @@ impl AppDispatcher {
                 host_folder(f)?;
                 Some(f.to_string())
             }
+        };
+        let inside = match params.get("inside") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) if folder.is_some() || !*b => *b,
+            Some(_) => return Err(bad("inside is true or false, for a folder")),
         };
         let words = str_param(params, "words")?.map(str::to_string);
         if (words.as_ref()).is_some_and(|w| w.chars().count() > remote::SESSIONS_WORDS_MAX) {
@@ -3563,6 +3568,7 @@ impl AppDispatcher {
         let facts = crate::past_host::Facts::parse(&self.ask(CtlOp::RemotePast)?);
         let want = crate::past_sessions::Want {
             folder,
+            inside,
             words,
             limit,
         };

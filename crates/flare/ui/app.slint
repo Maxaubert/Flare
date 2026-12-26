@@ -9,12 +9,12 @@ import { Tip, TipKind } from "tip.slint";
 import { ThumbBubble } from "thumb.slint";
 import { Dialog, DialogPreview } from "dialog.slint";
 import { PluginAsk } from "plugin_ask.slint";
-import { RemoteFolder } from "remote_folder.slint";
+import { FolderWindow } from "folder_window.slint";
 import { SessionSearch } from "session_search.slint";
 import { WorktreeSheet } from "worktree_sheet.slint";
 import { PluginLook } from "plugin_look.slint";
 import { PluginNotices, PluginNoticeRow } from "plugin_notice.slint";
-import { TabRow, Place, MenuRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount, QuickLimitLine, SessionPart, SessionSearchRow, WorktreeLook } from "types.slint";
+import { TabRow, Place, MenuRow, NoteSection, PluginRow, PluginButton, SidePlace, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount, QuickLimitLine, SessionPart, SessionSearchRow, WorktreeLook } from "types.slint";
 import { PluginChip, DecorGlyph } from "decor.slint";
 import { PluginsDropdown } from "plugin_sections.slint";
 import { QuickViewPopover, TempHelperSheet, QuickAccountMenu } from "quick_view.slint";
@@ -64,10 +64,10 @@ export { QuickViewPopoverPreview, TempHelperSheetPreview } from "quick_view.slin
 export { StartScreenPreview } from "start.slint";
 export { MenusPreview, LogoPreview } from "menus.slint";
 export { DialogPreview } from "dialog.slint";
-export { RemoteFolderPreview } from "remote_folder.slint";
+export { FolderWindowPreview } from "folder_window.slint";
 export { WorktreeSheetPreview } from "worktree_sheet.slint";
 export { SessionSearchPreview } from "session_search.slint";
-export { TabRow, Place, MenuRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickLimitLine, SessionPart, SessionSearchRow, WorktreeLook } from "types.slint";
+export { TabRow, Place, MenuRow, PluginRow, PluginButton, SidePlace, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickLimitLine, SessionPart, SessionSearchRow, WorktreeLook } from "types.slint";
 export { ConvoFileRow, ConvoDiffRow, ConvoInk, ConvoNoteRow } from "convo.slint";
 export { CodeRun, CodeInk } from "code_ink.slint";
 export { FilesRow } from "files.slint";
@@ -1264,17 +1264,29 @@ export component AppWindow inherits Window {
     in property <string> pask-asker;
     in property <string> pask-letter;
     in property <PluginLook> pask-look;
-    // The remote folder browser (rule 1282): a machine's folders, from `remote_folder.rs`.
+    // The folder window (rule 1282): the folders and the sessions of this computer or of a linked one, from
+    // `folder_window.rs`. `rfolder-path` is the folder "New tab here" opens.
     in property <bool> rfolder-open;
     in property <string> rfolder-title;
+    in property <[SidePlace]> rfolder-places;
     in property <[RemoteCrumb]> rfolder-crumbs;
-    in property <[RemoteFolderRow]> rfolder-rows;
-    in property <int> rfolder-selected: -1;
+    in property <[string]> rfolder-rows;
     in property <string> rfolder-path;
     in property <bool> rfolder-loading;
     in property <string> rfolder-error;
+    in property <string> rfolder-error-line;
+    in property <string> rfolder-no-folders;
     in property <bool> rfolder-truncated;
-    in property <bool> rfolder-can-back;
+    in property <[SessionSearchRow]> rfolder-sessions;
+    in property <int> rfolder-own;
+    in property <bool> rfolder-sessions-loading;
+    in property <string> rfolder-note;
+    in property <string> rfolder-note-line;
+    in property <bool> rfolder-note-again;
+    in property <bool> rfolder-can-up;
+    in property <bool> rfolder-can-open;
+    in property <int> rfolder-part: 1;
+    in property <int> rfolder-at: -1;
     // Where its buttons are, for the e2e's pointer.
     out property <length> rfolder-box-x: rfolder.box-x;
     out property <length> rfolder-box-y: rfolder.box-y;
@@ -1289,12 +1301,22 @@ export component AppWindow inherits Window {
     out property <length> rfolder-list-y: rfolder.list-y;
     out property <length> rfolder-list-w: rfolder.list-w;
     out property <length> rfolder-scrolled: rfolder.scrolled;
-    // Session search: the sheet's rows, the picked one (-1 for none) and the line at its foot, from `session_search.rs`.
+    out property <length> rfolder-places-x: rfolder.places-x;
+    out property <length> rfolder-places-y: rfolder.places-y;
+    out property <length> rfolder-cards-x: rfolder.cards-x;
+    out property <length> rfolder-cards-y: rfolder.cards-y;
+    out property <bool> rfolder-keys-held: rfolder.keys-held;
+    // The history search: the sheet's rows, the picked one (-1 for none), what stands in place of the rows, and the line at
+    // its foot with its ring and its "Try again", from `session_search.rs`.
     in property <bool> ssearch-open;
     in-out property <string> ssearch-query;
     in property <[SessionSearchRow]> ssearch-rows;
     in property <int> ssearch-at: -1;
+    in property <string> ssearch-heading;
+    in property <string> ssearch-empty;
     in property <string> ssearch-note;
+    in property <bool> ssearch-waiting;
+    in property <bool> ssearch-can-again;
     // Where the sheet and its list are, and whether its field holds the keys (the tests).
     out property <length> ssearch-box-x: ssearch.box-x;
     out property <length> ssearch-box-y: ssearch.box-y;
@@ -1349,6 +1371,8 @@ export component AppWindow inherits Window {
     public function focus-terminal() {
         if root.ssearch-open {
             ssearch.focus-me();
+        } else if root.rfolder-open {
+            rfolder.focus-me();
         } else if root.wtree-open {
             wtree.focus-me();
         } else if root.temp-sheet-open {
@@ -1565,12 +1589,15 @@ export component AppWindow inherits Window {
     // A plugin fill's answer (0 Deny, 1 Allow) and a secret's (OK with the text, or Cancel).
     callback pask-fill(int);
     callback pask-secret(bool, string);
-    callback rfolder-back();
-    callback rfolder-home();
+    callback rfolder-place(int);
+    callback rfolder-fold();
+    callback rfolder-up();
     callback rfolder-crumb(int);
-    callback rfolder-pick(int);
     callback rfolder-enter(int);
-    callback rfolder-step(bool);
+    callback rfolder-session(int);
+    callback rfolder-key(int);
+    callback rfolder-letter(string);
+    callback rfolder-retry-sessions();
     callback rfolder-open-here();
     callback rfolder-cancel();
     callback rfolder-retry();
@@ -1578,6 +1605,7 @@ export component AppWindow inherits Window {
     callback ssearch-step(bool);
     callback ssearch-accepted();
     callback ssearch-picked(int);
+    callback ssearch-again();
     callback ssearch-close();
     // The worktree sheet: the name was typed in, a base was picked, Create or Remove, Cancel.
     callback wtree-branch(string);
@@ -2875,35 +2903,48 @@ export component AppWindow inherits Window {
             primary => { root.temp-sheet-primary(); }
             tick => { root.temp-sheet-tick(); }
         }
-        // The remote folder browser (rule 1282): over the Settings overlays, under a plugin's question and the close
+        // The folder window (rule 1282): over the Settings overlays, under a plugin's question and the close
         // question.
-        rfolder := RemoteFolder {
+        rfolder := FolderWindow {
             x: 0px;
             y: 0px;
             width: root.width;
             height: root.height;
             open: root.rfolder-open;
             title: root.rfolder-title;
+            places: root.rfolder-places;
             crumbs: root.rfolder-crumbs;
-            rows: root.rfolder-rows;
-            selected: root.rfolder-selected;
-            path: root.rfolder-path;
-            loading: root.rfolder-loading;
-            error: root.rfolder-error;
+            folders: root.rfolder-rows;
             truncated: root.rfolder-truncated;
-            can-back: root.rfolder-can-back;
-            back => { root.rfolder-back(); }
-            home => { root.rfolder-home(); }
+            loading: root.rfolder-loading;
+            fail-title: root.rfolder-error;
+            fail-line: root.rfolder-error-line;
+            no-folders: root.rfolder-no-folders;
+            sessions: root.rfolder-sessions;
+            own: root.rfolder-own;
+            sessions-loading: root.rfolder-sessions-loading;
+            note-title: root.rfolder-note;
+            note-line: root.rfolder-note-line;
+            note-again: root.rfolder-note-again;
+            can-up: root.rfolder-can-up;
+            can-open: root.rfolder-can-open;
+            part: root.rfolder-part;
+            at: root.rfolder-at;
+            place(i) => { root.rfolder-place(i); }
+            fold => { root.rfolder-fold(); }
+            up => { root.rfolder-up(); }
             crumb(i) => { root.rfolder-crumb(i); }
-            pick(i) => { root.rfolder-pick(i); }
             enter(i) => { root.rfolder-enter(i); }
-            step(d) => { root.rfolder-step(d); }
+            session(i) => { root.rfolder-session(i); }
+            key(k) => { root.rfolder-key(k); }
+            letter(t) => { root.rfolder-letter(t); }
+            retry-sessions => { root.rfolder-retry-sessions(); }
             open-here => { root.rfolder-open-here(); }
             cancel => { root.rfolder-cancel(); }
             retry => { root.rfolder-retry(); }
             tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
         }
-        // Session search: a modal like the hotkeys sheet, over any tab and the Settings overlays, under a plugin's question
+        // The history search: a modal like the hotkeys sheet, over any tab and the Settings overlays, under a plugin's question
         // and the close question.
         ssearch := SessionSearch {
             x: 0px;
@@ -2913,12 +2954,17 @@ export component AppWindow inherits Window {
             open: root.ssearch-open;
             rows: root.ssearch-rows;
             at: root.ssearch-at;
+            heading: root.ssearch-heading;
+            empty: root.ssearch-empty;
             note: root.ssearch-note;
+            waiting: root.ssearch-waiting;
+            can-again: root.ssearch-can-again;
             query <=> root.ssearch-query;
             edited(t) => { root.ssearch-edited(t); }
             step(d) => { root.ssearch-step(d); }
             accepted => { root.ssearch-accepted(); }
             picked(i) => { root.ssearch-picked(i); }
+            again => { root.ssearch-again(); }
             close => { root.ssearch-close(); }
         }
         // The worktree sheet: a modal like the folder browser, under a plugin's question and the close question.

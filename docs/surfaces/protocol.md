@@ -1267,9 +1267,10 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   it there and no tab and no hidden session holds it; else `not_found` with one plain line for the viewer's tab. It runs
   under that account and is saved with it. `unavailable` while the host restores its tabs. Only for a host that lists
   `remote.sessions`.
-- `remote.sessions {folder?, words?, limit?, search?}` -> `{sessions: [{id, agent, title, line, folder, branch, age,
+- `remote.sessions {folder?, inside?, words?, limit?, search?}` -> `{sessions: [{id, agent, title, line, folder, branch, age,
   account, why, held, working}], more, cut, late}`. The host's past Claude sessions, the newest first: what its own
-  session search reads. `folder` (absolute, compared as text, never opened) keeps those of one folder; `words` (at most
+  session search reads. `folder` (absolute, compared as text, never opened) keeps those of one folder, or with `inside: true` those of
+  the folders in it at any depth and not its own; `words` (at most
   200 characters, enough to search for) those that hold the words. `limit` is 1 to 100 (50). `line` is the newest
   message with the words, else the last message. `age` is in seconds, since two clocks differ. `folder` is null when no
   other computer may use it. `why` is null or a word for why it cannot be resumed; `held` is null, `open` (a tab of the

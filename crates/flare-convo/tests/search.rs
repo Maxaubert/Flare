@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use flare_agent::resume::encode_cwd;
 use flare_convo::search::{
     Caps, Event, Found, HEAD, LINE_MAX, Match, Outcome, Part, Query, RESULTS_MAX, SNIPPET_MAX,
-    Store, THREADS_MAX, Want, list, newest_match, newest_match_with, run, snippet, transcripts,
+    Of, Store, THREADS_MAX, Want, list, newest_match, newest_match_with, run, snippet, transcripts,
 };
 use serde_json::{Value, json};
 
@@ -718,7 +718,10 @@ fn a_list_of_a_folder_holds_no_other_folders_sessions() {
             .collect()
     };
     let of = |folder| Want {
-        folder: Some(folder),
+        folder: Some(Of {
+            folder,
+            inside: false,
+        }),
         ..NEWEST
     };
     assert_eq!(ids(of(dash)), [id(1)]);
@@ -730,6 +733,44 @@ fn a_list_of_a_folder_holds_no_other_folders_sessions() {
         ..of(slash)
     };
     assert_eq!(ids(want), [id(2)]);
+}
+
+/// `/work/a-b` starts as `/work/a` does and is not inside it.
+#[test]
+fn a_list_of_the_folders_inside_holds_neither_the_folder_nor_its_neighbours() {
+    let home = Home::new();
+    let folders = [
+        "/work/a",
+        "/work/a/b",
+        "/work/a/b/deep one",
+        "/work/a-b",
+        "/work/ab",
+        "/work",
+    ];
+    for (n, cwd) in folders.iter().enumerate() {
+        let line = on_branch(cwd, "main", "needle") + "\n";
+        home.put(&format!("{}/{}.jsonl", encode_cwd(cwd), id(n)), &line);
+    }
+    let inside = |folder| -> Vec<String> {
+        let of = Of {
+            folder,
+            inside: true,
+        };
+        let want = Want {
+            folder: Some(of),
+            ..NEWEST
+        };
+        let mut ids: Vec<String> = (listed(&home, want).0.into_iter())
+            .map(|m| m.found.id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(inside("/work/a"), [id(1), id(2)]);
+    assert_eq!(inside("/work/a/"), [id(1), id(2)]);
+    assert_eq!(inside("/work/a/b"), [id(2)]);
+    assert!(inside("/work/a/b/deep one").is_empty());
+    assert_eq!(inside("/").len(), folders.len());
 }
 
 #[test]

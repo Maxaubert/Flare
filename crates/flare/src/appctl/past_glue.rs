@@ -42,14 +42,12 @@ impl AppCtl {
     }
 
     /// Looks for this computer's past sessions; `post` is called from the look's threads. Dropping the answer stops it.
-    #[allow(dead_code)] // the history search and the folder window call it
     pub(super) fn past_list(&self, want: Want, post: Arc<dyn Fn(Found) + Send + Sync>) -> Looking {
         start(want, self.past_sources(), post)
     }
 
     /// A line to linked computer `machine` for its sessions, places and folders. `None` when it is not linked. Keep it
     /// while the window is open and drop it with the window.
-    #[allow(dead_code)] // the history search and the folder window call it
     pub(super) fn far_desk(
         &self,
         machine: &str,
@@ -143,35 +141,44 @@ impl AppCtl {
         }
     }
 
+    /// What stands against [`AppCtl::open_past`] now. The session's own reason is not one for this computer: it is from
+    /// when it was listed, and [`AppCtl::check_past`] is newer.
+    pub(super) fn why_not_now(&self, s: &PastSession) -> Option<Why> {
+        if !self.model.restore_done() {
+            return Some(Why::NotThere);
+        }
+        match &s.machine {
+            None => match self.holder_of(&s.id) {
+                Some(Holder::Tab(_)) => None,
+                Some(Holder::Hidden(_)) => Some(Why::HiddenHere),
+                None if s.folder.is_none() => Some(Why::FolderUnknown),
+                None => self.past_env(s.account.as_deref()).err(),
+            },
+            Some(machine) if self.far_holder(machine, &s.id).is_some() => None,
+            Some(_) => s.why.clone().or(s.folder.is_none().then_some(Why::FolderUnknown)),
+        }
+    }
+
     /// Goes to the tab that holds the session, else opens it in a new tab in front. One of this computer was looked at
     /// by [`AppCtl::check_past`] right before; one of a linked computer is looked at there, and its tab says so when it
     /// does not open. The tab's id.
-    #[allow(dead_code)] // the history search and the folder window call it
     pub(super) fn open_past(&mut self, s: &PastSession) -> Result<String, Why> {
         // The saved tabs may hold the session: not before they are back.
-        if !self.model.restore_done() {
-            return Err(Why::NotThere);
+        if let Some(why) = self.why_not_now(s) {
+            return Err(why);
         }
         let folder = || s.folder.as_deref().ok_or(Why::FolderUnknown);
         let Some(machine) = &s.machine else {
-            match self.holder_of(&s.id) {
-                Some(Holder::Tab(tab)) => {
-                    self.go_to_tab(&tab);
-                    return Ok(tab);
-                }
-                Some(Holder::Hidden(_)) => return Err(Why::HiddenHere),
-                None => {}
+            if let Some(Holder::Tab(tab)) = self.holder_of(&s.id) {
+                self.go_to_tab(&tab);
+                return Ok(tab);
             }
-            // The row's own reason is from when it was listed; the check right before is newer.
             let (folder, env) = (folder()?, self.past_env(s.account.as_deref())?);
             return Ok(self.open_resuming(folder, Some(&s.id), usize::MAX, env));
         };
         if let Some(tab) = self.far_holder(machine, &s.id) {
             self.go_to_tab(&tab);
             return Ok(tab);
-        }
-        if let Some(why) = &s.why {
-            return Err(why.clone());
         }
         let folder = folder()?;
         let pick = PastPick {

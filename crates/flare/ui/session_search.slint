@@ -1,107 +1,104 @@
-// Session search (the owner, 2026-12-25): a sheet over the window that finds a session by the words said in it. The look
-// is the Flare hotkeys sheet's (rule 1262): the scrim, the side-flat box, the pill field, a divider, then the list. A row
-// is three lines: the title and when it was last used, one line of what was said with the typed words in bold, and the
-// agent with the folder, or why the session cannot open. The field has the keys the whole time: Up and Down move the
-// pick, Enter opens it, Escape or a press outside the box closes. Rust holds the state (`session_search.rs`) and hands
-// over clean text; every piece of it is drawn as plain text, never as markup.
+// The history search (the owner, 2026-12-26, mockup S1): a sheet high over the window with the newest sessions of every
+// linked computer, and those that hold the typed words. A row is two lines: the title, then the folder, when it was last
+// used and the found words; a label at the right names the computer. The field has the keys the whole time: Up and Down
+// move the pick, Enter opens it, Escape or a press outside the box closes. Rust holds the state (`session_search.rs`).
 import { Theme, Px, SettingsInk, SettingsFixed } from "theme.slint";
+import { Glyphs } from "glyphs.slint";
 import { SessionPart, SessionSearchRow } from "types.slint";
+import { AgentIcon, LoadingRing } from "tabmark.slint";
+import { MarkedLine, ComputerLabel, SessionState, AgainLink, BoxMotion } from "session_parts.slint";
 
-// One line in pieces, the marked ones in bold. The last piece ends in "..." when the line is too long; a line with so many
-// marks that an earlier piece reaches the edge is cut there.
-component MarkedLine inherits Rectangle {
-    in property <[SessionPart]> parts;
-    in property <length> size;
-    in property <color> ink;
-    clip: true;
-    HorizontalLayout {
-        width: parent.width;
-        height: parent.height;
-        alignment: start;
-        for p[i] in root.parts: Text {
-            text: p.text;
-            vertical-alignment: center;
-            font-family: Theme.font-ui;
-            font-size: root.size;
-            font-weight: p.hit ? 600 : 400;
-            color: p.hit ? Theme.text : root.ink;
-            wrap: no-wrap;
-            overflow: i == root.parts.length - 1 ? TextOverflow.elide : TextOverflow.clip;
-        }
-    }
+component Dot inherits Text {
+    text: "\u{b7}";
+    vertical-alignment: center;
+    font-family: Theme.font-ui;
+    font-size: 11.5px;
+    color: Theme.dim;
 }
 
 component SessionItem inherits Rectangle {
     in property <SessionSearchRow> item;
     in property <bool> picked;
     callback clicked();
-    property <length> pad: 16px;
-    property <bool> open-now: root.item.open && root.item.why == "";
+    property <length> label-w: root.item.computer != "" ? 96px + 12px : 0px;
 
-    background: root.picked ? Theme.accent.with-alpha(0.15) : (ta.has-hover ? Theme.hover : transparent);
+    border-radius: 8px;
+    background: root.picked ? Theme.accent.with-alpha(0.16) : (ta.has-hover ? Theme.hover-hi : transparent);
     accessible-role: list-item;
-    accessible-label: root.item.name + ", " + root.item.folder + ", " + root.item.when + (root.item.why != "" ? ", " + root.item.why : (root.open-now ? ", Open now" : ""));
+    accessible-label: root.item.name + ", " + root.item.folder
+        + (root.item.computer != "" ? ", " + root.item.computer : "")
+        + (root.item.why != "" ? ", " + root.item.why : root.item.working ? ", Working" : root.item.open ? ", Open now" : ", " + root.item.when);
     accessible-item-selectable: true;
     accessible-item-selected: root.picked;
     accessible-action-default => { root.clicked(); }
 
-    MarkedLine {
-        x: root.pad;
-        y: 6px;
-        width: max(0px, root.width - 2 * root.pad - time.preferred-width - 12px);
-        height: 17px;
-        parts: root.item.title;
-        size: 13px;
-        ink: root.picked ? Theme.text : Theme.text-soft;
+    AgentIcon {
+        x: 14px;
+        y: (parent.height - 18px) / 2;
+        kind: root.item.kind;
+        ink: Theme.text-soft;
+        size: 18px;
     }
-    time := Text {
-        x: root.width - root.pad - self.width;
-        y: 6px;
-        width: self.preferred-width;
-        height: 17px;
-        text: root.item.when;
-        vertical-alignment: center;
-        font-family: Theme.font-ui;
-        font-size: 11px;
-        color: Theme.dim;
-        wrap: no-wrap;
+    lines := Rectangle {
+        x: 44px;
+        width: max(0px, root.width - 44px - 12px - root.label-w);
+        height: parent.height;
+        MarkedLine {
+            y: 5px;
+            height: 18px;
+            width: parent.width;
+            parts: root.item.title;
+            size: 13.5px;
+            ink: Theme.text;
+        }
+        // Why the session cannot open, in place of all of it.
+        if root.item.why != "": Text {
+            y: 22px;
+            width: parent.width;
+            height: 17px;
+            text: root.item.why;
+            vertical-alignment: center;
+            font-family: Theme.font-ui;
+            font-size: 11.5px;
+            color: SettingsInk.warn;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        if root.item.why == "": HorizontalLayout {
+            y: 22px;
+            width: parent.width;
+            height: 17px;
+            spacing: 7px;
+            if root.item.place != "": Text {
+                width: min(self.preferred-width, lines.width * 0.45);
+                text: root.item.place;
+                vertical-alignment: center;
+                font-family: Theme.font-ui;
+                font-size: 11.5px;
+                color: Theme.dim;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+            if root.item.place != "": Dot { }
+            SessionState {
+                working: root.item.working;
+                open: root.item.open;
+                when: root.item.when;
+            }
+            if root.item.line.length > 0: Dot { }
+            MarkedLine {
+                horizontal-stretch: 1;
+                parts: root.item.line;
+                size: 11.5px;
+                ink: Theme.dim;
+            }
+        }
     }
-    MarkedLine {
-        x: root.pad;
-        y: 23px;
-        width: max(0px, root.width - 2 * root.pad);
-        height: 16px;
-        parts: root.item.line;
-        size: 12px;
-        ink: Theme.dim;
-    }
-    // Who and where; or, in its place, why the session cannot open.
-    Text {
-        x: root.pad;
-        y: 38px;
-        width: max(0px, root.width - 2 * root.pad - (root.open-now ? tag.preferred-width + 12px : 0px));
-        // An elided text is cut at its box: 14 px took the foot of a g.
-        height: 16px;
-        text: root.item.why != "" ? root.item.why : (root.item.agent + "  \u{b7}  " + root.item.folder);
-        vertical-alignment: center;
-        font-family: Theme.font-ui;
-        font-size: 11px;
-        color: root.item.why != "" ? SettingsInk.warn : Theme.dim2;
-        wrap: no-wrap;
-        overflow: elide;
-    }
-    tag := Text {
-        visible: root.open-now;
-        x: root.width - root.pad - self.width;
-        y: 38px;
-        width: self.preferred-width;
-        height: 16px;
-        text: "Open now";
-        vertical-alignment: center;
-        font-family: Theme.font-ui;
-        font-size: 11px;
-        color: Theme.accent-ink;
-        wrap: no-wrap;
+    if root.item.computer != "": ComputerLabel {
+        x: root.width - 12px - self.width;
+        y: (root.height - self.height) / 2;
+        os: root.item.os;
+        name: root.item.computer;
     }
     ta := TouchArea {
         width: parent.width;
@@ -115,35 +112,59 @@ export component SessionSearch inherits Rectangle {
     in property <[SessionSearchRow]> rows;
     // The picked row, -1 for none.
     in property <int> at: -1;
+    // The word over the rows, or "".
+    in property <string> heading;
+    // What stands in place of the rows when there are none, or "".
+    in property <string> empty;
     // The line at the foot, or "".
     in property <string> note;
+    // The line has a ring before it: something is still to come.
+    in property <bool> waiting;
+    // The line ends in "Try again".
+    in property <bool> can-again;
     in-out property <string> query;
     callback edited(string);
     // Up (false) or Down (true).
     callback step(bool);
     callback accepted();
     callback picked(int);
+    callback again();
     callback close();
 
     // Where things are, for the tests.
     out property <length> box-x: box.x;
-    out property <length> box-y: box.y;
-    out property <length> box-w: box.width;
+    out property <length> box-y: root.top;
+    out property <length> box-w: root.full-w;
     out property <length> box-h: box.height;
-    out property <length> list-y: box.y + flick.y;
+    out property <length> list-x: box.x + root.pad;
+    out property <length> list-y: root.top + root.head-h + Px.hair() + root.pad + root.heading-h;
     out property <length> list-h: flick.height;
-    out property <length> row-h: 58px;
+    out property <length> row-h: 44px;
     out property <length> scrolled: flick.content-y;
+    out property <length> again-x: link.absolute-position.x;
+    out property <length> again-y: link.absolute-position.y;
+    out property <length> again-w: link.width;
+    out property <length> again-h: link.height;
     out property <bool> field-focused: input.has-focus;
 
-    property <length> head-h: 56px;
-    property <length> foot-h: root.note != "" ? 28px : 0px;
+    property <length> pad: 6px;
+    property <length> head-h: 54px;
+    property <length> foot-h: root.note != "" ? 33px : 0px;
+    property <length> heading-h: root.heading != "" && root.rows.length > 0 ? 26px : 0px;
     property <length> rows-h: root.rows.length * root.row-h;
-    property <length> max-h: max(0px, min(640px, root.height * 0.7, root.height - 48px));
+    property <length> full-w: max(0px, min(640px, root.width - 48px));
+    // High in the window. The top stands still, so the field does not move while rows come in.
+    property <length> top: Px.snap(max(24px, min(96px, root.height * 0.13)));
+    property <length> room: max(0px, min(640px, root.height - root.top - 24px) - root.head-h - Px.hair() - root.foot-h);
+    // The list ends with a whole row when not all fit, except where not even one does.
+    property <length> list-room: max(0px, root.room - 2 * root.pad - root.heading-h);
+    property <length> list-fit: root.rows-h <= root.list-room ? root.rows-h
+        : root.list-room >= root.row-h ? floor(root.list-room / root.row-h) * root.row-h : root.list-room;
+    property <length> body-h: root.rows.length > 0 ? root.list-fit + root.heading-h + 2 * root.pad : root.empty != "" ? min(46px, root.room) : 0px;
 
     public function focus-me() { input.focus(); }
 
-    visible: root.open;
+    visible: root.open || moves.t > 0;
     width: 100%;
     height: 100%;
     changed open => {
@@ -155,24 +176,26 @@ export component SessionSearch inherits Rectangle {
     // The picked row is kept in sight. Counted from its place, not read from the items: rows come in while it is open.
     changed at => {
         if root.at >= 0 && root.at < root.rows.length {
-            let top = root.at * root.row-h;
-            if top + flick.content-y < 0px {
-                flick.content-y = -top;
-            } else if top + root.row-h + flick.content-y > flick.height {
-                flick.content-y = flick.height - top - root.row-h;
+            let row-top = root.at * root.row-h;
+            if row-top + flick.content-y < 0px {
+                flick.content-y = -row-top;
+            } else if row-top + root.row-h + flick.content-y > flick.height {
+                flick.content-y = flick.height - row-top - root.row-h;
             }
         }
     }
 
+    moves := BoxMotion { open: root.open; }
     Rectangle {
         width: parent.width;
         height: parent.height;
         background: Theme.scrim;
+        opacity: moves.t;
     }
     // A press outside the box closes the sheet; one inside it goes no further.
-    TouchArea {
-        width: parent.width;
-        height: parent.height;
+    if root.open: TouchArea {
+        width: root.width;
+        height: root.height;
         pointer-event(e) => {
             let inside = self.mouse-x >= box.x && self.mouse-x < box.x + box.width && self.mouse-y >= box.y && self.mouse-y < box.y + box.height;
             if e.kind == PointerEventKind.down && !inside {
@@ -181,92 +204,110 @@ export component SessionSearch inherits Rectangle {
         }
     }
 
-    // The box is as tall as its rows need, up to 70 percent of the window. Its top stands still, where a full list would
-    // have it, so the field does not move while rows come in.
     box := Rectangle {
-        width: max(0px, min(640px, root.width - 32px));
-        height: min(root.max-h, root.head-h + Px.hair() + root.rows-h + root.foot-h);
+        width: Px.snap(root.full-w * (0.96 + 0.04 * moves.t));
+        height: root.head-h + Px.hair() + root.body-h + root.foot-h;
         x: Px.snap((root.width - self.width) / 2);
-        y: Px.snap((root.height - root.max-h) / 2);
+        y: root.top + Px.snap(moves.lift);
+        opacity: moves.t;
         background: Theme.side-flat;
-        border-radius: 6px;
+        border-radius: 14px;
         border-width: Px.hair();
-        border-color: Theme.divider;
-        drop-shadow-offset-y: 24px;
-        drop-shadow-blur: 70px;
+        border-color: Theme.text.with-alpha(0.10);
+        drop-shadow-offset-y: 16px;
+        drop-shadow-blur: 44px;
         drop-shadow-color: SettingsFixed.modal-shadow;
         clip: true;
         accessible-role: groupbox;
-        accessible-label: "Search sessions";
+        accessible-label: "Search your sessions";
 
-        Rectangle {
-            x: 16px;
-            y: 14px;
-            width: parent.width - 32px;
-            height: 28px;
-            border-radius: 14px;
-            border-width: Px.hair();
-            border-color: input.has-focus ? Theme.line : Theme.divider;
-            background: SettingsInk.help-field;
-            input := TextInput {
-                x: 11px;
-                width: parent.width - 22px;
-                height: parent.height;
-                text <=> root.query;
-                single-line: true;
-                vertical-alignment: center;
-                font-family: Theme.font-ui;
-                font-size: 12.5px;
-                color: Theme.text;
-                selection-background-color: SettingsInk.selection;
-                accessible-role: text-input;
-                accessible-label: "Search sessions";
-                // The rows of new words start at the top.
-                edited => {
-                    flick.content-y = 0px;
-                    root.edited(self.text);
-                }
-                accepted => { root.accepted(); }
-                key-pressed(e) => {
-                    if e.text == Key.Escape {
-                        root.close();
-                        return accept;
-                    }
-                    if (e.text == Key.UpArrow || e.text == Key.DownArrow)
-                            && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
-                        root.step(e.text == Key.DownArrow);
-                        return accept;
-                    }
-                    // Tab stays inside: the sheet has the keys until it closes.
-                    if e.text == Key.Tab || e.text == Key.Backtab {
-                        return accept;
-                    }
-                    return reject;
-                }
+        // The glass grown by one stroke and centred: its 24 units cover 18 px.
+        Path {
+            x: 18px - self.stroke-width / 2;
+            y: (root.head-h - self.height) / 2;
+            width: 18px + self.stroke-width;
+            height: 18px + self.stroke-width;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: Glyphs.search;
+            fill: transparent;
+            stroke: Theme.accent-ink;
+            stroke-width: 2 * 18px / 24;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+        input := TextInput {
+            x: 48px;
+            width: max(0px, parent.width - 48px - 18px);
+            height: root.head-h;
+            text <=> root.query;
+            single-line: true;
+            vertical-alignment: center;
+            font-family: Theme.font-ui;
+            font-size: 16px;
+            color: Theme.text;
+            selection-background-color: SettingsInk.selection;
+            accessible-role: text-input;
+            accessible-label: "Search your sessions";
+            // The rows of new words start at the top.
+            edited => {
+                flick.content-y = 0px;
+                root.edited(self.text);
             }
-            if input.text == "": Text {
-                x: input.x;
-                width: input.width;
-                height: parent.height;
-                text: "Search the words said in your sessions";
-                vertical-alignment: center;
-                font-family: Theme.font-ui;
-                font-size: 12.5px;
-                color: Theme.dim;
-                overflow: elide;
+            accepted => { root.accepted(); }
+            key-pressed(e) => {
+                if e.text == Key.Escape {
+                    root.close();
+                    return accept;
+                }
+                if (e.text == Key.UpArrow || e.text == Key.DownArrow)
+                        && !e.modifiers.shift && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
+                    root.step(e.text == Key.DownArrow);
+                    return accept;
+                }
+                // Tab stays inside: the sheet has the keys until it closes.
+                if e.text == Key.Tab || e.text == Key.Backtab {
+                    return accept;
+                }
+                return reject;
             }
         }
+        if input.text == "": Text {
+            x: input.x;
+            width: input.width;
+            height: input.height;
+            text: "Search your sessions";
+            vertical-alignment: center;
+            font-family: Theme.font-ui;
+            font-size: 16px;
+            color: Theme.dim;
+            overflow: elide;
+        }
         // The divider under the field.
-        Rectangle {
+        if root.body-h > 0px || root.foot-h > 0px: Rectangle {
+            x: 14px;
             y: root.head-h;
-            width: parent.width;
+            width: parent.width - 28px;
             height: Px.hair();
             background: Theme.line;
         }
+        if root.heading-h > 0px: Text {
+            x: root.pad + 14px;
+            y: root.head-h + Px.hair() + root.pad;
+            width: max(0px, parent.width - 2 * self.x);
+            height: root.heading-h;
+            text: root.heading;
+            vertical-alignment: center;
+            font-family: Theme.font-ui;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: Theme.dim;
+        }
         flick := Flickable {
-            y: root.head-h + Px.hair();
-            width: parent.width;
-            height: max(0px, parent.height - self.y - root.foot-h);
+            x: root.pad;
+            y: root.head-h + Px.hair() + root.pad + root.heading-h;
+            width: max(0px, parent.width - 2 * root.pad);
+            height: root.list-fit;
             content-width: self.width;
             content-height: root.rows-h;
             Rectangle {
@@ -284,28 +325,53 @@ export component SessionSearch inherits Rectangle {
                 }
             }
         }
-        if root.note != "": Rectangle {
+        if root.rows.length == 0 && root.empty != "": Text {
+            x: 20px;
+            y: root.head-h + Px.hair();
+            width: max(0px, parent.width - 40px);
+            height: root.body-h;
+            text: root.empty;
+            vertical-alignment: center;
+            font-family: Theme.font-ui;
+            font-size: 13px;
+            color: Theme.text-soft;
+            overflow: elide;
+            accessible-role: AccessibleRole.text;
+        }
+        foot := Rectangle {
+            visible: root.foot-h > 0px;
             y: parent.height - root.foot-h;
             width: parent.width;
             height: root.foot-h;
-            Rectangle {
+            if root.body-h > 0px: Rectangle {
                 y: 0px;
                 width: parent.width;
-                // With no rows the divider under the field is enough.
-                height: root.rows.length > 0 ? Px.hair() : 0px;
-                background: Theme.divider;
+                height: Px.hair();
+                background: Theme.line;
             }
-            Text {
-                x: 16px;
-                width: parent.width - 32px;
+            HorizontalLayout {
+                x: 20px;
+                width: max(0px, min(parent.width - 40px, self.preferred-width));
                 height: parent.height;
-                text: root.note;
-                vertical-alignment: center;
-                font-family: Theme.font-ui;
-                font-size: 11.5px;
-                color: Theme.dim;
-                overflow: elide;
-                accessible-role: AccessibleRole.text;
+                spacing: 8px;
+                if root.waiting: LoadingRing { width: 11px; }
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: root.note;
+                    vertical-alignment: center;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    color: Theme.dim;
+                    wrap: no-wrap;
+                    overflow: elide;
+                    accessible-role: AccessibleRole.text;
+                }
+                link := AgainLink {
+                    visible: root.can-again;
+                    width: root.can-again ? self.preferred-word : 0px;
+                    clicked => { root.again(); }
+                }
             }
         }
     }
@@ -320,22 +386,32 @@ export component SessionSearchPreview inherits Window {
     in-out property <bool> open;
     in-out property <[SessionSearchRow]> rows;
     in-out property <int> at: -1;
+    in-out property <string> heading;
+    in-out property <string> empty;
     in-out property <string> note;
+    in-out property <bool> waiting;
+    in-out property <bool> can-again;
     in-out property <string> query;
     in-out property <string> edits;
     in-out property <string> steps;
     in-out property <int> accepts;
     in-out property <int> picked: -1;
+    in-out property <int> agains;
     in-out property <int> closes;
     in-out property <int> behind-clicks;
     out property <length> box-x: sheet.box-x;
     out property <length> box-y: sheet.box-y;
     out property <length> box-w: sheet.box-w;
     out property <length> box-h: sheet.box-h;
+    out property <length> list-x: sheet.list-x;
     out property <length> list-y: sheet.list-y;
     out property <length> list-h: sheet.list-h;
     out property <length> row-h: sheet.row-h;
     out property <length> scrolled: sheet.scrolled;
+    out property <length> again-x: sheet.again-x;
+    out property <length> again-y: sheet.again-y;
+    out property <length> again-w: sheet.again-w;
+    out property <length> again-h: sheet.again-h;
     out property <bool> field-focused: sheet.field-focused;
 
     out property <float> win-scale: 1px / 1phx;
@@ -351,12 +427,17 @@ export component SessionSearchPreview inherits Window {
         open: root.open;
         rows: root.rows;
         at: root.at;
+        heading: root.heading;
+        empty: root.empty;
         note: root.note;
+        waiting: root.waiting;
+        can-again: root.can-again;
         query <=> root.query;
         edited(t) => { root.edits += t + ","; }
         step(down) => { root.steps += down ? "down," : "up,"; }
         accepted => { root.accepts += 1; }
         picked(i) => { root.picked = i; }
+        again => { root.agains += 1; }
         close => { root.closes += 1; }
     }
 }

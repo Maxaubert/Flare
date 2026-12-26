@@ -391,6 +391,9 @@ impl Shared {
                 let mut p = json!({"limit": want.limit, "search": self.search});
                 if let Some(f) = &want.folder {
                     p["folder"] = json!(f);
+                    if want.inside {
+                        p["inside"] = json!(true);
+                    }
                 }
                 if let Some(w) = &want.words {
                     let w: String = w.chars().take(SESSIONS_WORDS_MAX).collect();

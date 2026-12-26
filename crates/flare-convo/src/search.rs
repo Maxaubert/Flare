@@ -183,13 +183,50 @@ pub struct Part {
     pub hit: bool,
 }
 
+/// Whose sessions a list of a folder holds.
+#[derive(Clone, Copy)]
+pub struct Of<'a> {
+    pub folder: &'a str,
+    /// Those of the folders inside it, at any depth, and not its own.
+    pub inside: bool,
+}
+
+impl Of<'_> {
+    /// Whether project folder `slug` can hold such a session. The sessions themselves are asked after that: many folders
+    /// share one name here.
+    fn may_hold(&self, slug: &str) -> bool {
+        if !self.inside {
+            return is_slug_of(slug, self.folder) || is_slug_of(slug, no_end(self.folder));
+        }
+        let start = encode_cwd(no_end(self.folder)) + "-";
+        slug.len() > start.len()
+            && slug.get(..start.len()).is_some_and(|s| {
+                if cfg!(windows) {
+                    s.eq_ignore_ascii_case(&start)
+                } else {
+                    s == start
+                }
+            })
+    }
+
+    /// Whether a session of `folder` is one of them. As text, by Windows' rules on Windows.
+    fn holds(&self, folder: &str) -> bool {
+        let (f, o) = (plain(folder), plain(self.folder));
+        if !self.inside {
+            return f == o;
+        }
+        f.strip_prefix(&o)
+            .is_some_and(|rest| rest.len() > 1 && rest.starts_with(['/', '\\']))
+    }
+}
+
 /// What a look through the stores is after. Newest first, always.
 #[derive(Clone, Copy)]
 pub struct Want<'a> {
     /// The words a session must hold. `None`: every session a person used, with its last message.
     pub query: Option<&'a Query>,
     /// Only the sessions that resume in this folder. It is compared as text and never looked at.
-    pub folder: Option<&'a str>,
+    pub folder: Option<Of<'a>>,
     /// No further transcript is started once this many matched ([`RESULTS_MAX`] at most).
     pub limit: usize,
 }
@@ -259,7 +296,7 @@ pub fn transcripts(stores: &[Store], stop: &AtomicBool) -> Vec<Found> {
 }
 
 /// [`transcripts`] of one project folder when `folder` is given. Another folder can have the same project folder.
-fn transcripts_of(stores: &[Store], only: Option<&str>, stop: &AtomicBool) -> Vec<Found> {
+fn transcripts_of(stores: &[Store], only: Option<Of>, stop: &AtomicBool) -> Vec<Found> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for (i, store) in stores.iter().enumerate() {
@@ -281,7 +318,7 @@ fn transcripts_of(stores: &[Store], only: Option<&str>, stop: &AtomicBool) -> Ve
             let Ok(slug) = folder.file_name().into_string() else {
                 continue;
             };
-            if only.is_some_and(|f| !is_slug_of(&slug, f) && !is_slug_of(&slug, no_end(f))) {
+            if only.is_some_and(|f| !f.may_hold(&slug)) {
                 continue;
             }
             let listing = std::fs::read_dir(folder.path()); // sync-ok: runs on the session search's worker
@@ -340,7 +377,7 @@ fn outcome_of(found: &Found, want: &Want, stop: &AtomicBool) -> Outcome {
 
 /// A session as a list without words shows it: its title and its last message. One nobody typed into is none: Claude
 /// cannot resume it.
-fn newest_of(found: &Found, only: Option<&str>, stop: &AtomicBool) -> std::io::Result<Outcome> {
+fn newest_of(found: &Found, only: Option<Of>, stop: &AtomicBool) -> std::io::Result<Outcome> {
     if stop.load(Ordering::Relaxed) {
         return Ok(Outcome::Stopped);
     }
@@ -379,24 +416,25 @@ fn newest_of(found: &Found, only: Option<&str>, stop: &AtomicBool) -> std::io::R
 
 /// Whether a session of `folder` belongs in a list of `only`. Two folders can share a project folder, so the names are
 /// compared too.
-fn in_folder(folder: Option<&str>, only: Option<&str>) -> bool {
-    only.is_none_or(|o| folder.is_some_and(|f| same_folder(f, o)))
+fn in_folder(folder: Option<&str>, only: Option<Of>) -> bool {
+    only.is_none_or(|o| folder.is_some_and(|f| o.holds(f)))
 }
 
-/// Whether two texts name one folder: by Windows' rules on Windows, a separator at the end or not. The disk is not asked.
-fn same_folder(a: &str, b: &str) -> bool {
+/// A folder's text to compare: two texts that name one folder are the same then, by Windows' rules on Windows, a separator
+/// at the end or not. The disk is not asked.
+fn plain(folder: &str) -> String {
+    let f = no_end(folder);
     if cfg!(windows) {
-        let plain = |s: &str| no_end(s).replace('/', "\\").to_lowercase();
-        plain(a) == plain(b)
+        f.replace('/', "\\").to_lowercase()
     } else {
-        no_end(a) == no_end(b)
+        f.to_string()
     }
 }
 
 fn look(
     found: &Found,
     query: &Query,
-    only: Option<&str>,
+    only: Option<Of>,
     stop: &AtomicBool,
     caps: &Caps,
 ) -> std::io::Result<Outcome> {

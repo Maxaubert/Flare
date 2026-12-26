@@ -13,7 +13,6 @@ pub use flare_win::side_places::{Place, PlaceKind};
 use crate::remote_status::host_folder;
 
 /// Reads this computer's places on a worker (rule 34); `post` is called once, within [`LIMIT`].
-#[allow(dead_code)] // the history search and the folder window call it
 pub fn start(post: Arc<dyn Fn(Vec<Place>) + Send + Sync>) {
     let answer = Arc::clone(&post);
     let spawned = std::thread::Builder::new()
