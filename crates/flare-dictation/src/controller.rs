@@ -1687,6 +1687,33 @@ mod tests {
         );
     }
 
+    /// "Use" on another model's card while somebody talks: the recording goes on, its open partial still counts, and
+    /// the whole clip goes to the new model in the new model's language.
+    #[test]
+    fn a_model_changed_while_it_listens_hears_the_whole_clip() {
+        let mut h = H::with(german());
+        h.listen();
+        h.speak(1.5);
+        let id = partial_id(&h.tick()).unwrap();
+        let fx = h.set(|p| {
+            p.language = "no".into();
+            p.model = "nb-whisper-large".into();
+        });
+        assert!(h.c.recording());
+        assert!(!fx.iter().any(|e| matches!(e, Effect::StopEngine)));
+        h.heard(id, "die ersten Worte");
+        assert_eq!(h.c.view().live_text, "die ersten Worte");
+        h.speak(2.0);
+        let fx = h.ev(Event::Key(KeyAction::Stop));
+        let req = request(&fx).unwrap();
+        assert!(req.final_);
+        assert_eq!(
+            (req.model_id.as_str(), req.language.as_str()),
+            ("nb-whisper-large", "no")
+        );
+        assert_eq!(wav_samples(req), 3 * 16000 + 8000);
+    }
+
     // ---- the person's own words ----
 
     fn own_words() -> Vec<crate::words::Word> {

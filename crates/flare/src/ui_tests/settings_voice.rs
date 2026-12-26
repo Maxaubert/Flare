@@ -552,6 +552,7 @@ fn a_letter_in_the_search_builds_no_page() {
 }
 
 /// In a narrow pane the line under the title takes two lines and the chips go down with it.
+/// 760 px is the tight case: the rail is still wide there, and folds in a smaller window.
 #[test]
 fn the_chips_make_room_for_a_second_line() {
     let grid = |w: u32| {
@@ -572,6 +573,6 @@ fn the_chips_make_room_for_a_second_line() {
         f.h.advance(0);
         v.get_page_h()
     };
-    let (wide, narrow) = (grid(1000), grid(640));
+    let (wide, narrow) = (grid(1000), grid(760));
     assert!(narrow > wide + 10.0, "{narrow} against {wide}");
 }
