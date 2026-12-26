@@ -7660,7 +7660,7 @@ lost), and a real history folder it made before the sharing is renamed aside ins
 then `.own-2`), never merged into the user's. sqlite files are never linked. Nothing in `~/.claude` or `~/.codex` is
 written, moved or removed, and removing an account never reaches through these links. While this PC has, or had, more than one
 Claude account (rule 1602), every Claude resume Flare starts (the restore's line in pwsh, Windows PowerShell and cmd, and the
-"Start Claude" typed line) carries `--allow-account-switch`; with one account every command line is exactly as before,
+"Start Claude" typed line, and on macOS zsh, bash and fish through the integration, rule 1902) carries `--allow-account-switch`; with one account every command line is exactly as before,
 and the markers (new Claude, sign-in, Codex, agy) never carry it. Held by `an_accounts_conversations_are_the_users_own`
 and `removing_an_account_never_reaches_through_its_links` (`accounts.rs`),
 `a_resume_lets_another_account_continue_only_when_asked` (`flare-shells` `resume.rs`) and
@@ -9785,6 +9785,71 @@ read, and the sampler reads them only while wanted, the I/O Registry walked on t
 must agree) and `unreadable_items_are_left_out` (`quick_items.rs`). GPU and CPU temperature stay out on macOS (private
 SMC and IOHID interfaces). Measured on the M5 Pro 2026-12-22: the probe 1.7 ms, each of the three under 0.25 ms a tick.
 Source: as rule 1941.
+
+## Mac catch-up: shell scripts and paths (2026-12-22)
+
+1901. **macOS: agy's status line state file is in Flare's profile folder, `~/Library/Application Support/Flare`.** The
+quick view's agy hook named its profile from `APPDATA`, which a Mac does not set, so `agy-statusline.json` (the user's
+original `statusLine`) landed in `$TMPDIR/Flare`, which the system may clear. It now takes the folder from
+`flare_win::paths::roaming_app_data()`, as `main.rs` does; on Windows that is `APPDATA` as before. `flare-mcp
+--agy-status-line` reads the path the hook line names, so the next install rewrites a line that still names the old
+file (its original comes from the line's `||` part). The old file in `$TMPDIR` is left there. Held by
+`the_agy_state_file_is_in_the_mac_profile_folder` (`quickview_glue.rs`, macOS only). Not checked: a real agy on a Mac.
+Source: Mac gap audit, 2026-12-22.
+
+1902. **macOS: a restored or moved Claude resume in zsh, bash or fish carries `--allow-account-switch` exactly when
+Windows does (rule 1543).** The command line there is the plain login shell, so the flag rides with the id:
+`FLARE_RESUME_ID` is `switch:<id>`, and `flare.zsh`, `flare.bash` and `flare.fish` take the prefix off and run `claude
+--resume <id> --allow-account-switch`. With one account the value and the line are exactly as before; the markers
+(new Claude, sign-in, Codex, agy) never get the prefix, and a value that is not an id after it still runs nothing. Held
+by `a_mac_resume_lets_another_account_continue_only_when_asked` (`flare-shells` `resume.rs`) and
+`a_switched_resume_lets_another_account_continue` (`macos/integration.rs`, real zsh and bash, macOS only). Not
+checked: fish (not installed on the test Mac), and a real cross-account resume. Source: Mac gap audit, 2026-12-22.
+
+## Session bridge on macOS (2026-12-22)
+
+The Mac catch-up plan, batch 7 (`docs/superpowers/specs/2026-12-22-mac-catch-up.md`). The bridge's helper and MCP side
+run on a Mac over Unix sockets, with the protocol of rules 1444 to 1452 unchanged. `docs/session-bridge.md`.
+
+1951. **macOS: a program of Flare's own gets a local endpoint with the channel's guards.** `flare_ctl::pipe` (`uds.rs`)
+has the Windows API: `local_pipe_name(tag)` is `<per-user temp folder>/flare-ctl/local-<16 hex of the uid>-<8 hex of the
+tag>.sock` (short enough for `sun_path` whatever the tag); `LocalListener::bind` takes the first-instance lock, makes the
+socket 0600 in the 0700 folder, so a second bind fails; `accept` blocks and drops a client of another user
+(`getpeereid`) unread; `PipeEnd::client_process_id` is `LOCAL_PEERPID`; `open_local` checks the server's uid before a
+byte is sent; dropping the listener removes the socket only while it is still the one it bound. The bridge's MCP side
+says the bridge is off for no socket and for a dead one (connect refused while the lock is free: a helper that was
+killed; the next helper removes it). Held by `a_local_socket_path_fits_in_sun_path_and_differs_per_tag`,
+`a_local_listener_is_first_and_only_and_knows_its_client` (`flare-ctl` `uds.rs`) and, now on macOS too,
+`the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it` and `a_client_running_under_flare_is_refused`
+(`flare-session-bridge/tests/bridge.rs`).
+1952. **macOS: an orphan adopted by launchd is no way around the "not under Flare" check.** launchd (pid 1) adopts every
+orphan and its start cannot be read by this user, so `client_refusal` (rule 1451) would walk an orphan up to launchd
+and serve it. `flare_session_bridge::macos` counts a parent of launchd as an ended starter, so the chain ends at the
+orphan, which is served only when it started before Flare or is the shell: the main program of a known terminal app
+(`TERMINALS`: Terminal, iTerm2, Ghostty, Warp; not WezTerm, whose config runs Lua, nor Alacritty, which has no
+Developer ID signature) in `/Applications` or `/System/Applications` whose running program meets its maker's code
+requirement (`signed_as`: Apple's anchor for Terminal, the Developer ID team for the others), never
+any `.app/Contents/MacOS/` program (Xcode's nested `Python.app` is what `/usr/bin/python3` runs, an Electron editor
+runs as `node`), or as another user's process only `sshd` or `sshd-session` (`SYSTEM_STARTERS`). Another user alone
+is not enough: setuid programs such as `login -f $USER` (no password for oneself) or `crontab` run as root for anyone,
+so a program in a tab can leave one behind as an orphan whose parent is launchd.
+Every start is read with sysctl `KERN_PROC_PID` (`kp_proc.p_starttime`), readable for root's processes too, so the walk
+goes on through `login` or `sudo` instead of being served there, and the table is one snapshot: a process whose start
+cannot be read is left out, so the walk never meets an unreadable parent. Flare is the helper's parent
+(`getppid`); a helper whose parent is already launchd (Flare had gone) does not serve. Still defence in depth, not a
+boundary: `open -a`, `osascript` or a launchd job can start a program for an agent, and a real terminal can be
+started with a command. `/Applications` is writable by an administrator account, which is why the path alone is not
+trusted: an app a program in a tab placed there lacks the terminal maker's signature. A tunnel in a terminal window,
+over ssh or started before Flare is served; one in a tmux server or launchd agent started after Flare is refused. Held
+by `a_parent_of_launchd_is_an_ended_starter`, `only_an_installed_terminal_counts_as_the_shell`,
+`only_sshd_of_another_user_counts_as_the_shell`, `a_terminal_counts_only_with_its_makers_signature`, `every_processs_start_is_readable` (`flare-session-bridge` `macos.rs`) and
+`real_children_and_orphans_are_refused_on_a_mac` (`tests/bridge.rs`, which fails without the launchd rule).
+1953. **The Mac plugin is its own manifest and zip.** `plugin/plugin.macos.json` is `plugin.json` with
+`helpers.macos` (`flare-session-bridge`, `--helper`) in place of the Windows `helper`, and `pack.sh` ships it as
+`plugin.json` beside the Mac program (`ditto`, no quarantine or extended attributes). One manifest with both would
+need both programs in each zip (discovery checks every system's helper exists, rule 1057), and a released Windows build
+refuses the `helpers` key. Held by `the_plugin_manifest_is_valid_and_asks_for_exactly_its_four_permissions`
+(`tests/bridge.rs`: both manifests load, name their own program and say the same apart from the helper).
 
 ## Browser panel on the Mac: the page's other windows and the diagnostics (2026-12-22)
 

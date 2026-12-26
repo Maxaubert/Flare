@@ -5,6 +5,10 @@ use crate::list::ShellDef;
 /// The variable that carries the resume id into the shell (never written into the command line).
 pub const RESUME_ENV: &str = "FLARE_RESUME_ID";
 
+/// In front of a Claude session id in [`RESUME_ENV`] on a macOS shell: the integration adds [`ACCOUNT_SWITCH`] to the
+/// resume (rule 1543). The command line there is the plain login shell, so the flag rides with the id.
+pub const SWITCH_PREFIX: &str = "switch:";
+
 /// cmd.exe's switch that keeps the current folder out of the program search.
 const NO_CWD_EXE: &str = "NoDefaultCurrentDirectoryInExePath";
 
@@ -110,10 +114,15 @@ pub fn with_resume_prior_switch(
         // The macOS shells: the command line stays the plain login shell, and Flare's shell integration
         // runs the resume once the user's startup files have set PATH (`macos/scripts`). The id (or the
         // marker) rides in the environment, so a Mac tab comes back resumed as a Windows one does.
-        "zsh" | "bash" | "fish" => (
-            def.args.clone(),
-            Some((RESUME_ENV.to_string(), resume.to_string())),
-        ),
+        // A session id gets [`SWITCH_PREFIX`] when `switch` (rule 1543); a marker never does.
+        "zsh" | "bash" | "fish" => {
+            let value = if switch && marker.is_none() {
+                format!("{SWITCH_PREFIX}{resume}")
+            } else {
+                resume.to_string()
+            };
+            (def.args.clone(), Some((RESUME_ENV.to_string(), value)))
+        }
         _ => (def.args.clone(), None),
     };
     Launch {
@@ -489,6 +498,47 @@ mod tests {
                 );
             }
             assert_eq!(with_resume(&d, A).args, with_resume(&d, B).args);
+        }
+    }
+
+    /// Rule 1543 on a Mac: with more than one Claude account a session's resume carries the switch in front of the id
+    /// (the integration adds `--allow-account-switch`); the markers never do, and with one account nothing changes.
+    #[test]
+    fn a_mac_resume_lets_another_account_continue_only_when_asked() {
+        for d in [
+            def("zsh", "/bin/zsh", &["-l"]),
+            def("bash", "/bin/bash", &["--rcfile", "/si/bash/flare.bash"]),
+            def("fish", "/opt/homebrew/bin/fish", &["-l"]),
+        ] {
+            let off = with_resume_prior_switch(&d, A, None, false);
+            assert_eq!(off, with_resume(&d, A), "{}", d.id);
+            assert_eq!(off.env, Some((RESUME_ENV.to_string(), A.to_string())));
+            let on = with_resume_prior_switch(&d, A, None, true);
+            assert_eq!(
+                on.args, d.args,
+                "{}: the command line is the plain shell",
+                d.id
+            );
+            assert_eq!(
+                on.env,
+                Some((RESUME_ENV.to_string(), format!("{SWITCH_PREFIX}{A}"))),
+                "{}",
+                d.id
+            );
+            for marker in [
+                "codex:last",
+                "agy:last",
+                "claude:new",
+                "claude:login",
+                "codex:login",
+            ] {
+                let m = with_resume_prior_switch(&d, marker, None, true);
+                assert_eq!(
+                    m.env,
+                    Some((RESUME_ENV.to_string(), marker.to_string())),
+                    "{marker}"
+                );
+            }
         }
     }
 

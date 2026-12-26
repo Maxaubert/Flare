@@ -30,10 +30,11 @@ __flare_osc7() {
 PROMPT_COMMAND="__flare_osc7${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
 
 # A restored tab that hosted an agent: a Claude session id Flare has checked, or codex:last / agy:last,
-# or claude:new (a new blank Claude).
+# or claude:new (a new blank Claude). A switch: in front of the id adds --allow-account-switch (rule 1543).
 __flare_resume_run() {
-  local r=$__flare_resume
+  local r=$__flare_resume sw=
   __flare_resume=
+  case $r in switch:*) r=${r#switch:}; sw=--allow-account-switch ;; esac
   case $r in
     codex:last) codex resume --last ;;
     agy:last) agy -c ;;
@@ -42,7 +43,7 @@ __flare_resume_run() {
     codex:login) codex login ;;
     *)
       if [[ -n $r && $r != -* && $r != *[^0-9A-Fa-f-]* ]]; then
-        claude --resume "$r"
+        claude --resume "$r" ${sw:+"$sw"}
       fi
       ;;
   esac
