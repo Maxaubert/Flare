@@ -2735,7 +2735,7 @@ pub fn register_page(
 /// closed Flare left behind (on its own thread).
 pub fn page_shown() {
     if let Some(s) = store() {
-        drop(s.status());
+        drop(s.status()); // sync-ok: the store's own thread looks, nobody waits
     }
     PAGE.with(|p| {
         let mut p = p.borrow_mut();

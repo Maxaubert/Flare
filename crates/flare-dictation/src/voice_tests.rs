@@ -85,7 +85,7 @@ fn an_installed_model_nobody_uses_is_said_so() {
     assert!(!p.empty);
     assert_eq!(p.status, "No model is in use yet. Press Use on a model.");
     assert_eq!(row_line(&n), ("Choose the model to use.".into(), true));
-    assert!(find(&p, "base").can_use && find(&p, "base").use_first);
+    assert!(find(&p, "base").can_use);
 }
 
 // ---- the stored voices ----
@@ -370,7 +370,7 @@ fn the_drawer_goes_from_a_language_to_its_models_and_back() {
     assert!(v.model_step);
     assert_eq!(v.language, "Norwegian");
     assert_eq!(v.cards[0].id, "nb-whisper-large");
-    assert!(v.cards[0].best && v.cards[0].use_first);
+    assert!(v.cards[0].best);
     assert_eq!(v.cards.iter().filter(|c| c.best).count(), 1);
     assert_eq!(
         v.cards

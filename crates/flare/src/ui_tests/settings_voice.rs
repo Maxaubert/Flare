@@ -5,7 +5,7 @@ use flare_dictation::catalog::LANGUAGES;
 use slint::platform::{Key, PointerEventButton};
 use slint::{ComponentHandle, Model};
 
-use super::settings_flows::{Fx, fx_at};
+use super::settings_flows::{Fx, fx_at, fx_sized};
 use super::settings_tab::{focus_box, origin, tab};
 use crate::dictation_ctl::fixture::{fake_store, install_store, pump_until};
 use crate::dictation_ctl::{page_ask_answer, voice_download, voice_now, voice_use};
@@ -67,6 +67,9 @@ impl Vx {
 
     fn settle(&self) {
         self.f.pump();
+        // A drawn frame makes the page's new parts, as in the app.
+        self.f.h.advance(0);
+        self.f.h.render();
         for _ in 0..3 {
             self.f.h.advance(0);
         }
@@ -546,4 +549,29 @@ fn a_letter_in_the_search_builds_no_page() {
         "Auto-detect stays"
     );
     assert!(vx.v().get_drawer_none().contains("zzz"));
+}
+
+/// In a narrow pane the line under the title takes two lines and the chips go down with it.
+#[test]
+fn the_chips_make_room_for_a_second_line() {
+    let grid = |w: u32| {
+        let f = fx_sized(1.0, w, 640);
+        f.page("dictation");
+        f.b().invoke_row_button(ROW.into(), "open".into());
+        f.pump();
+        f.h.advance(0);
+        f.h.render();
+        f.h.advance(0);
+        let v = f.h.comp.global::<VoiceBridge>();
+        v.set_empty(true);
+        v.set_has_status(true);
+        let long = "In use: NB-Whisper Large for Norwegian. This also sets your spoken language.";
+        v.set_status(slint::StyledText::from_plain_text(long));
+        f.h.advance(0);
+        f.h.render();
+        f.h.advance(0);
+        v.get_page_h()
+    };
+    let (wide, narrow) = (grid(1000), grid(640));
+    assert!(narrow > wide + 10.0, "{narrow} against {wide}");
 }

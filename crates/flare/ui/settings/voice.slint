@@ -487,7 +487,6 @@ component ModelCard inherits Rectangle {
         if root.card.can-use: SetRowButton {
             label: "Use";
             in-row: false;
-            primary: root.card.use-first;
             clicked => {
                 VoiceBridge.keys-ring = self.has-keys;
                 VoiceBridge.card-pressed(root.card.id, "use");
@@ -607,7 +606,8 @@ export component VoicePage inherits Rectangle {
     property <int> cols: max(1, min(3, floor((root.width + 12px) / (240px + 12px))));
     property <length> card-w: Px.snap((root.width - 12px * (root.cols - 1)) / root.cols);
     property <length> card-h: 224px;
-    property <length> chips-y: VoiceBridge.has-status ? 21px : 0px;
+    // A narrow pane takes two lines for what is in use.
+    property <length> chips-y: VoiceBridge.has-status ? Px.snap(max(21px, status.preferred-height + 4px)) : 0px;
     property <length> grid-y: Px.snap(root.chips-y + chips.height + 23px);
     property <int> count: VoiceBridge.cards.length + (VoiceBridge.add != "" ? 1 : 0);
     property <int> lines: ceil(root.count / root.cols);
@@ -617,7 +617,8 @@ export component VoicePage inherits Rectangle {
     init => { VoiceBridge.page-h = root.page-h; }
     height: root.page-h;
 
-    if VoiceBridge.has-status: StyledText {
+    status := StyledText {
+        visible: VoiceBridge.has-status;
         y: -16px;
         width: root.width;
         text: VoiceBridge.status;
@@ -701,7 +702,6 @@ export component VoicePage inherits Rectangle {
                 init => { self.take(); }
                 label: "Set up";
                 in-row: false;
-                primary: true;
                 clicked => {
                     VoiceBridge.keys-ring = self.has-keys;
                     VoiceBridge.open-drawer("setup");
@@ -942,13 +942,11 @@ component DrawerCard inherits Rectangle {
                     label: root.card.warn ? "Retry" : "Download";
                     icon: VoiceArt.download;
                     in-row: false;
-                    primary: root.card.use-first;
                     clicked => { VoiceBridge.drawer-pressed(root.card.id); }
                 }
                 if root.card.state == 2: SetRowButton {
                     label: "Use";
                     in-row: false;
-                    primary: true;
                     clicked => { VoiceBridge.drawer-pressed(root.card.id); }
                 }
                 if root.card.state == 3: Text {
@@ -1030,7 +1028,11 @@ export component VoiceDrawer inherits Rectangle {
     width: 100%;
     height: 100%;
 
+    // The question over the drawer keeps the keys until it is answered.
     function take-keys() {
+        if root.asking {
+            return;
+        }
         if root.models {
             fs.focus();
         } else {

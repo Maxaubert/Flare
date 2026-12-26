@@ -69,7 +69,6 @@ fn card_look(c: &Card, hi: bool) -> VoiceCard {
         },
         ribbon: c.ribbon,
         can_use: c.can_use,
-        use_first: c.use_first,
         can_remove: c.can_remove,
         can_retry: c.can_retry,
         progress: c.progress,
@@ -140,6 +139,7 @@ pub fn dashes(w: f32, h: f32) -> String {
 impl SettingsCtl {
     pub(super) fn bind_voice(app: &AppWindow, rc: &Rc<RefCell<SettingsCtl>>) {
         app.global::<VoiceBridge>()
+            // untimed: a pure path of a card's edge, no state
             .on_dashes(|w, h| dashes(w, h).into());
         on_voice!(app, rc, on_back, |c| c.voice_back());
         on_voice!(app, rc, on_chip_pressed, |c, id: SharedString| c

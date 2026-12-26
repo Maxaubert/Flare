@@ -398,8 +398,6 @@ pub struct Card {
     /// The accent border and the ribbon: the model in use, under All and under its own chip.
     pub ribbon: bool,
     pub can_use: bool,
-    /// "Use" is the main thing to do: no model is in use.
-    pub use_first: bool,
     pub can_remove: bool,
     pub can_retry: bool,
     pub progress: f32,
@@ -444,7 +442,7 @@ fn languages_text(m: &ModelEntry) -> String {
     match m.made_for {
         Some(c) => format!("Made for {}", language_name(c)),
         None if m.limited_languages => "Fewer languages".to_string(),
-        None => format!("{} languages", LANGUAGES.len() - 1),
+        None => "Many languages".to_string(),
     }
 }
 
@@ -485,7 +483,6 @@ fn card(now: &Now, m: &'static ModelEntry) -> Card {
         slow: s == Speed::Slow,
         state,
         can_use: state == CardState::Ready,
-        use_first: now.in_use().is_none(),
         can_remove: state == CardState::Ready,
         can_retry: state == CardState::Absent && !failed.is_empty(),
         progress: if m.bytes == 0 {
@@ -839,7 +836,6 @@ impl Drawer {
         let best = best_for(&self.lang, now.gpu);
         let models = ranked(&self.lang, now.gpu);
         let any_own = models.iter().any(|m| m.made_for.is_some());
-        let nothing = now.nothing_yet();
         let mut headed = false;
         let cards: Vec<Card> = models
             .iter()
@@ -858,8 +854,6 @@ impl Drawer {
                     c.state = CardState::Ready;
                     c.can_use = true;
                 }
-                // The one main button while nothing is here at all is the best model's Download.
-                c.use_first = c.state == CardState::Ready || (c.best && nothing);
                 c
             })
             .collect();
