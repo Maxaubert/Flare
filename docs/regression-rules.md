@@ -7659,7 +7659,7 @@ lost), and a real history folder it made before the sharing is renamed aside ins
 then `.own-2`), never merged into the user's. sqlite files are never linked. Nothing in `~/.claude` or `~/.codex` is
 written, moved or removed, and removing an account never reaches through these links. While this PC has, or had, more than one
 Claude account (rule 1602), every Claude resume Flare starts (the restore's line in pwsh, Windows PowerShell and cmd, and the
-"Start Claude" typed line) carries `--allow-account-switch`; with one account every command line is exactly as before,
+"Start Claude" typed line, and on macOS zsh, bash and fish through the integration, rule 1902) carries `--allow-account-switch`; with one account every command line is exactly as before,
 and the markers (new Claude, sign-in, Codex, agy) never carry it. Held by `an_accounts_conversations_are_the_users_own`
 and `removing_an_account_never_reaches_through_its_links` (`accounts.rs`),
 `a_resume_lets_another_account_continue_only_when_asked` (`flare-shells` `resume.rs`) and
@@ -9784,6 +9784,26 @@ read, and the sampler reads them only while wanted, the I/O Registry walked on t
 must agree) and `unreadable_items_are_left_out` (`quick_items.rs`). GPU and CPU temperature stay out on macOS (private
 SMC and IOHID interfaces). Measured on the M5 Pro 2026-12-22: the probe 1.7 ms, each of the three under 0.25 ms a tick.
 Source: as rule 1941.
+
+## Mac catch-up: shell scripts and paths (2026-12-22)
+
+1901. **macOS: agy's status line state file is in Flare's profile folder, `~/Library/Application Support/Flare`.** The
+quick view's agy hook named its profile from `APPDATA`, which a Mac does not set, so `agy-statusline.json` (the user's
+original `statusLine`) landed in `$TMPDIR/Flare`, which the system may clear. It now takes the folder from
+`flare_win::paths::roaming_app_data()`, as `main.rs` does; on Windows that is `APPDATA` as before. `flare-mcp
+--agy-status-line` reads the path the hook line names, so the next install rewrites a line that still names the old
+file (its original comes from the line's `||` part). The old file in `$TMPDIR` is left there. Held by
+`the_agy_state_file_is_in_the_mac_profile_folder` (`quickview_glue.rs`, macOS only). Not checked: a real agy on a Mac.
+Source: Mac gap audit, 2026-12-22.
+
+1902. **macOS: a restored or moved Claude resume in zsh, bash or fish carries `--allow-account-switch` exactly when
+Windows does (rule 1543).** The command line there is the plain login shell, so the flag rides with the id:
+`FLARE_RESUME_ID` is `switch:<id>`, and `flare.zsh`, `flare.bash` and `flare.fish` take the prefix off and run `claude
+--resume <id> --allow-account-switch`. With one account the value and the line are exactly as before; the markers
+(new Claude, sign-in, Codex, agy) never get the prefix, and a value that is not an id after it still runs nothing. Held
+by `a_mac_resume_lets_another_account_continue_only_when_asked` (`flare-shells` `resume.rs`) and
+`a_switched_resume_lets_another_account_continue` (`macos/integration.rs`, real zsh and bash, macOS only). Not
+checked: fish (not installed on the test Mac), and a real cross-account resume. Source: Mac gap audit, 2026-12-22.
 
 1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
 and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group
