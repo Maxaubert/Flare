@@ -757,9 +757,9 @@ fn scene_list_prints_every_scene_and_exits_0() {
     );
     let text = String::from_utf8_lossy(&out.stdout);
     let names: Vec<&str> = text.lines().collect();
-    // SCENES holds 53 names (30 scenes of the window, the 8 update scenes and the 15 dictation scenes; the tab bar's
+    // SCENES holds 57 names (34 scenes of the window, the 8 update scenes and the 15 dictation scenes; the tab bar's
     // scenes went with it on 2026-12-25, issue #355); the list prints all of them.
-    assert_eq!(names.len(), 53, "listed: {names:?}");
+    assert_eq!(names.len(), 57, "listed: {names:?}");
     for want in [
         "sidebar-open",
         "term-copied",

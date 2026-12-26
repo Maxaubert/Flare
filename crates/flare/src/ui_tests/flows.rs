@@ -422,7 +422,7 @@ impl Fx {
         } else {
             93.0
         };
-        let block = 84.0 + 16.0 + 28.0 + 40.0 + nav;
+        let block = 45.0 + 83.0 + 40.0 + nav;
         let top = ((body - 36.0 - block) / 2.0 * s).round() / s;
         (self.css.0 as f32 / 2.0, BAR_H + top + 168.0 + 18.0)
     }
