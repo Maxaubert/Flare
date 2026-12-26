@@ -1,6 +1,6 @@
 //! The second shell's drawer through the real controller.
 
-use super::key_release_tests::{key_path_with, letter, tap, type_text};
+use super::key_release_tests::{key_path_with, tap, type_text};
 use super::*;
 use crate::live::{ScrollDelta, ScrollPhase};
 use crate::shell_drawer::{Drawer, DrawerParts, DrawerView, MAIN_MIN, Typing, drawer_options};
@@ -790,16 +790,17 @@ fn sent(shell: &FakeState) -> String {
     s
 }
 
+// Ctrl on a Mac too: a test build has the Windows keys on every system (`keymap::app_key_os`).
 fn paste_key() -> KeyEvent {
-    letter("v", true, true, false)
+    KeyEvent::new("v", "KeyV").ctrl()
 }
 
 fn copy_key() -> KeyEvent {
-    letter("c", true, true, false)
+    KeyEvent::new("c", "KeyC").ctrl()
 }
 
 fn find_key() -> KeyEvent {
-    letter("f", true, true, false)
+    KeyEvent::new("f", "KeyF").ctrl()
 }
 
 impl World {
