@@ -51,7 +51,8 @@ model limits sit under their own name. "–" means no reading yet. "n/a" (dim) w
 
 **Performance**: CPU, CPU cores, RAM, GPU, VRAM, GPU temp, CPU temp, Disk (the system drive), Disk activity, Network,
 Battery and Uptime. An item your computer cannot read (no GPU counters, no battery, no CPU temperature source) is not
-listed. On a Mac, GPU, VRAM, GPU temp, CPU temp and Disk activity are not read. The numbers are read every 2 seconds,
+listed. On a Mac, GPU temp and CPU temp are not read (only private interfaces have them); GPU and VRAM come
+from the GPU driver's own statistics, and VRAM on Apple silicon is the memory the GPU uses out of the Mac's shared RAM. The numbers are read every 2 seconds,
 and only those on screen.
 
 **CPU temperature needs Flare's helper, or LibreHardwareMonitor or HWiNFO running.** Windows has no reader for it that
