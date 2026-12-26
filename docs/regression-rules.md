@@ -173,7 +173,10 @@ writes. Source: src/main/update.ts; design spec; audit 275-4 (2026-12-25).
 Amended 2026-12-25 (audit 475-8): A check that does not answer within 60 s counts as offline (`velopack_feed::within`;
 Velopack's HTTP sources have no timeout), and a cancel also ends an install that waits for a check in flight. Held by
 `a_cancel_ends_an_install_that_waits_for_a_stalled_check` and `a_wait_for_a_stalled_check_is_bounded`.
+Amended 2026-12-26 (issue #502, rule 2029): the question is asked and pre-answered at the restart, not at the download.
 104. **Release notes are plain text, never HTML, markdown or a link; the chip is accent-filled with the selection token and its width never changes; the window stays up for the install.** Native: a Slint Text fed a plain `String`; contrast test on fill and label; fixed chip width; popup close-on-outside and Escape disabled while not idle. Source: core/renderer/components/UpdateDialog.tsx, UpdateChip.tsx.
+Amended 2026-12-26 (issue #502): the button keeps its width while a percentage counts, but its words change with the
+stage and it fills while it downloads; a download can be put away, and only the restart keeps the window up.
 105. **The installer ends the running app before touching files.** Native: the Velopack hook ends the process before replacement; tab state is already saved (within 0.5 s). Source: build/installer.nsh customInit.
 106. **Explorer verbs are per user, via argument vectors, on folders and the folder background, never on files, never from a dev or test build.** A dev build once pointed the installed app's verb at a throwaway binary. Native: registry writes gated by `packaged && !test_flag` on every write including the Settings toggle, plus a writes counter the test asserts is zero. Source: src/main/shellVerb.ts; verbSwitch.ts.
 107. **The one stored fact for the verb is the NO; the label is read by its REG_SZ type; the uninstaller removes every key.** Native: an off-marker file in the profile; parse `reg query` output for the REG_SZ column, not "(Default)"; one Rust constant of keys checked by a test that reads the installer script. Source: verbSwitch.ts; shellVerb.ts readLabel; shellVerbParity.test.
@@ -12219,3 +12222,22 @@ end the viewer's tab.
 2025. **The places come from worker threads within a time limit.** A pinned folder is never looked at, only its name
 and path are read. A drive that does not answer keeps its letter and holds one thread at most, and an ask that comes
 during a look waits for that look.
+
+2029. **An update's download ends in "ready", and nothing restarts before the press.** Issue #502 (2026-12-26). One press
+used to download, install and quit. Now Download only downloads: it asks nothing and stops no agent, and the tabs keep
+running. The restart is a press of its own and asks first when an agent works. No stage that comes by itself takes the
+keyboard's Enter, so a key meant for something else never restarts Flare, cancels a download or starts a cancelled one
+again. A check for a newer
+version never takes the place of a package that is ready. Held by `the_download_ends_in_ready_and_the_app_goes_on`,
+`enter_never_presses_a_button_of_a_stage_that_came_by_itself`, `a_finished_download_waits_for_the_restart` and
+`the_update_restart_asks_first_when_an_agent_works`; for real by `update_apply` in `tools/e2e`.
+
+2030. **The words on the update button read at 4.5 to 1 on both of its parts, in every state, on every look.** The button
+fills behind its label while it downloads, so the label stands on two grounds at once. Held by
+`the_words_read_in_every_state_on_every_theme`.
+
+2031. **A release's words come from `CHANGELOG.md`, and a version without a section fails the tests.** GitHub's generated
+notes are pull request titles, which mean nothing to a user. `tools/release/notes.ps1` takes the section whose heading is
+exactly the version and asks GitHub only when there is none. Held by
+`the_release_notes_are_the_versions_section_of_the_changelog` and
+`the_changelog_has_words_for_this_version_and_fits_the_update_window`.

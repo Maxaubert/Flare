@@ -993,6 +993,11 @@ Lines added at e5848cb (Prism Terminal's dictation as it is on main at that comm
 
 ## M9: Updates, installer, Windows integration, diagnostics
 
+Changed on purpose 2026-12-26 (issue #502, the owner's pick): the button, the window and the steps of an update are Flare's own
+now. The lines below about the chip, the notice under it, the modal, its status line and the question before the download say
+what the reference app does; `docs/features.md` ("Updates") and rules 2029 to 2031 say what Flare does. Tests they name may be
+gone.
+
 ### Update check
 
 - [x] The check runs only in a packaged build; dev and test builds never touch the network; the unpackaged build shows the preview (src/main/update.ts watchForUpdates; core/main/updatePreview.ts). The whole updater stays off until the repo is public (design spec). (M9: a_default_build_has_no_live_mode, off_and_preview_make_no_checks_and_no_installs, no_network_source_exists_without_the_feature, is_packaged_wants_current_and_update_exe)

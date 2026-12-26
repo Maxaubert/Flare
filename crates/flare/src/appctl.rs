@@ -350,6 +350,8 @@ pub struct UpdateParts {
     pub engine: Arc<flare_update::engine::Engine>,
     pub current_version: String,
     pub e2e_dir: Option<PathBuf>,
+    /// The profile folder: what a restart installs is kept there for the next start.
+    pub profile: Option<PathBuf>,
     pub spawn: Spawn,
 }
 
@@ -1598,6 +1600,7 @@ impl AppCtl {
                 agree: Arc::new(move || agreed.store(true, Ordering::SeqCst)),
                 spawn: parts.spawn,
                 e2e_dir: parts.e2e_dir,
+                profile: parts.profile,
                 quit,
             },
         );
@@ -6937,7 +6940,7 @@ impl AppCtl {
             && let Ok(mut u) = u.try_borrow_mut()
             && u.window_up()
         {
-            u.hide();
+            u.step_aside();
             self.update_stepped_aside = true;
         }
         if let Some(app) = self.app() {
@@ -14123,6 +14126,7 @@ two",
                 engine: engine.clone(),
                 current_version: "0.1.0".to_string(),
                 e2e_dir: None,
+                profile: None,
                 spawn: Rc::new(move |job| j.borrow_mut().push(job)),
             },
         );
@@ -14156,17 +14160,28 @@ two",
         assert!(!help_open(&f), "F1 does not open it over a question");
     }
 
-    #[test]
-    fn the_update_install_asks_first_when_an_agent_works() {
-        use flare_update::engine::Mode;
-        let f = fx();
-        with_a_working_agent(&f);
-        let (engine, jobs) = attach_update(&f, Mode::Live);
+    /// Offers the update, downloads it and leaves the window at "ready" (issue #502).
+    fn downloaded_update(f: &Fx) -> (Arc<flare_update::engine::Engine>, UpJobs) {
+        let (engine, jobs) = attach_update(f, flare_update::engine::Mode::Live);
         engine.tick();
         f.pump();
         f.h.comp.invoke_update_chip_clicked();
         assert!(f.h.comp.get_update_open());
-        f.h.comp.invoke_update_install();
+        f.h.comp.invoke_update_main();
+        assert!(!f.h.comp.get_dialog_open(), "a download asks nothing");
+        let job = jobs.borrow_mut().pop().expect("the download");
+        job();
+        f.pump();
+        assert_eq!(f.h.comp.get_update_main_label(), "Restart to update");
+        (engine, jobs)
+    }
+
+    #[test]
+    fn the_update_restart_asks_first_when_an_agent_works() {
+        let f = fx();
+        with_a_working_agent(&f);
+        let (_engine, jobs) = downloaded_update(&f);
+        f.h.comp.invoke_update_main();
         assert!(f.h.comp.get_dialog_open(), "the close question is up");
         assert_eq!(
             f.h.comp.get_dialog_title().as_str(),
@@ -14178,18 +14193,16 @@ two",
         );
         assert!(f.ctl.borrow().ask.as_ref().expect("an ask").install);
         assert!(!f.h.comp.get_update_open(), "the update window steps aside");
-        assert_eq!(engine.calls().installs, 0);
         assert!(jobs.borrow().is_empty());
         // No: nothing starts and the window comes back.
         f.h.comp.invoke_dialog_cancel();
         assert!(!f.h.comp.get_dialog_open());
         assert!(f.h.comp.get_update_open());
         assert!(jobs.borrow().is_empty());
-        // Yes: the install starts, and the app does not quit yet.
-        f.h.comp.invoke_update_install();
+        // Yes: the restart starts, and the app does not quit yet.
+        f.h.comp.invoke_update_main();
         f.h.comp.invoke_dialog_confirm();
         assert_eq!(jobs.borrow().len(), 1, "a worker was started");
-        assert!(f.h.comp.get_update_running());
         assert!(f.h.comp.get_update_open());
         assert_eq!(f.log.borrow().quit, 0);
         assert!(!f.ctl.borrow().ended);
@@ -14221,18 +14234,13 @@ two",
     }
 
     #[test]
-    fn the_update_install_with_no_agent_starts_at_once_and_quits_after_the_apply() {
-        use flare_update::engine::Mode;
+    fn the_update_restart_with_no_agent_starts_at_once_and_quits_after_the_apply() {
         let f = fx();
         f.ctl.borrow_mut().open_folder("C:\\a");
-        let (engine, jobs) = attach_update(&f, Mode::Live);
-        engine.tick();
-        f.pump();
-        f.h.comp.invoke_update_chip_clicked();
-        f.h.comp.invoke_update_install();
+        let (_engine, jobs) = downloaded_update(&f);
+        f.h.comp.invoke_update_main();
         assert!(!f.h.comp.get_dialog_open(), "nothing to ask");
-        assert!(f.h.comp.get_update_running());
-        let job = jobs.borrow_mut().pop().expect("the install worker");
+        let job = jobs.borrow_mut().pop().expect("the restart worker");
         job();
         f.pump();
         assert_eq!(f.log.borrow().quit, 0, "not before the 400 ms");
@@ -14242,22 +14250,19 @@ two",
     }
 
     #[test]
-    fn an_agreed_install_lets_the_close_through_even_with_an_agent_working() {
-        use flare_update::engine::Mode;
+    fn an_agreed_restart_lets_the_close_through_even_with_an_agent_working() {
         let f = fx();
         with_a_working_agent(&f);
-        let (engine, jobs) = attach_update(&f, Mode::Live);
-        engine.tick();
-        f.pump();
-        f.h.comp.invoke_update_install();
+        let (_engine, jobs) = downloaded_update(&f);
+        f.h.comp.invoke_update_main();
         f.h.comp.invoke_dialog_confirm();
         assert_eq!(
             f.ctl.borrow_mut().on_close_requested(),
             CloseDecision::KeepOpen,
-            "not agreed before the installer has started"
+            "not agreed before the updater has the package"
         );
         f.h.comp.invoke_dialog_cancel();
-        let job = jobs.borrow_mut().pop().expect("the install worker");
+        let job = jobs.borrow_mut().pop().expect("the restart worker");
         job();
         assert_eq!(
             f.ctl.borrow_mut().on_close_requested(),
@@ -14308,13 +14313,19 @@ two",
         let (engine, _jobs) = attach_update(&f, Mode::Live);
         engine.tick();
         f.pump();
-        assert_eq!(f.h.comp.get_update_chip_label().as_str(), "Update 99.0.0");
+        assert_eq!(
+            f.h.comp.get_update_chip_label().as_str(),
+            "Update to 99.0.0"
+        );
         f.ctl.borrow_mut().handoff(Handoff {
             cwd: f.dir.path().to_string_lossy().into_owned(),
             args: vec!["--preview-update".to_string()],
         });
         f.pump();
-        assert_eq!(f.h.comp.get_update_chip_label().as_str(), "Update 99.0.0");
+        assert_eq!(
+            f.h.comp.get_update_chip_label().as_str(),
+            "Update to 99.0.0"
+        );
         assert!(
             !engine.offer().expect("an offer").mock,
             "still the real offer"
@@ -14335,7 +14346,7 @@ two",
         let rows = f.rows();
         f.key(ctrl("t", "KeyT"));
         assert_eq!(f.rows(), rows, "no new tab behind the window");
-        f.h.comp.invoke_update_cancel();
+        f.h.comp.invoke_update_left();
         f.key(ctrl("t", "KeyT"));
         assert_eq!(f.rows(), rows + 1, "and back to normal after");
     }

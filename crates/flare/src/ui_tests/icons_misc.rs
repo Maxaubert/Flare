@@ -13,7 +13,9 @@ use super::icons_tabs::{
     CHEVRON_DOWN, CLOSE, COG, ICON, Ink, expected_extent_px, ink_edges, region_around,
 };
 use crate::ui_harness::{Frame, Harness, SCALES};
-use crate::{AppWindow, FindBarPreview, Place, StartScreenPreview, UpdateChipPreview};
+use crate::{
+    AppWindow, FindBarPreview, Place, StartScreenPreview, UpdateChipPreview, UpdateWindowPreview,
+};
 
 /// `Theme.ground` (the start screen, the find bar's window and the title bar), and the update chip's label ink.
 const GROUND: [u8; 4] = [23, 23, 23, 255];
@@ -243,7 +245,6 @@ fn draw_chip_arrow(s: f32) -> Drawn {
     });
     h.comp.set_shown(true);
     h.comp.set_label("Update 0.56.0".into());
-    h.comp.set_aria("Update to 0.56.0".into());
     h.advance(0);
     let f = h.render();
     // The icon's box is 11 px at css (chip x + 10, chip centre): its centre is 5.5 px in from both.
@@ -255,6 +256,44 @@ fn draw_chip_arrow(s: f32) -> Drawn {
         got,
         expected_extent_px(UPDATE_ARROW, 11.0, 24.0, 2.4 * 11.0 / 24.0, s),
     )
+}
+
+/// The plus (kind 0) and the tick (kind 2) of the first line in the update window's list: 15 px in a 16 box.
+fn draw_note_icon(s: f32, kind: i32) -> Drawn {
+    let (path, ink) = if kind == 0 {
+        ("M8 2.5v11M2.5 8h11", [246.0, 162.0, 91.0])
+    } else {
+        ("M3 8.5l3.2 3.2L13 4.8", [98.0, 201.0, 160.0])
+    };
+    let h = Harness::new(s, 1000, 640, || {
+        UpdateWindowPreview::new().expect("the preview builds")
+    });
+    h.comp
+        .set_rows(slint::ModelRc::new(slint::VecModel::from(vec![
+            crate::NoteRow {
+                kind,
+                text: "x".into(),
+            },
+        ])));
+    h.comp.set_open(true);
+    h.advance(0);
+    let _ = h.render();
+    let f = h.render();
+    let cx = h.comp.get_box_x() + 20.0 + 7.5;
+    let cy = h.comp.get_notes_y() + 2.0 + 7.5;
+    let r = region_around(&f, cx * s, cy * s, 9.0 * s);
+    (
+        drawn(&f, r, ink),
+        expected_extent_px(path, 15.0, 16.0, 1.6 * 15.0 / 16.0, s),
+    )
+}
+
+#[test]
+fn update_note_icons_draw_at_full_size_at_every_scale() {
+    for s in SCALES {
+        assert_size("the plus", s, draw_note_icon(s, 0));
+        assert_size("the tick", s, draw_note_icon(s, 2));
+    }
 }
 
 #[test]
@@ -904,7 +943,8 @@ const SIZED: [(&str, usize); 19] = [
     ("start.slint", 1),
     ("find.slint", 1),
     ("app.slint", 1),
-    ("update.slint", 1),
+    // The plus and the tick of a line share one: `update_note_icons_draw_at_full_size_at_every_scale`.
+    ("update.slint", 2),
     // The chip's clipboard and struck mic share one (`kept_draws_the_clipboard_and_error_the_struck_mic_with_a_failed_edge`)
     // and the check is the other (`done_draws_the_check_whole_after_450_ms`), ui_tests/dictation_chip.rs.
     ("tape_chip.slint", 2),

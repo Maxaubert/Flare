@@ -1,41 +1,69 @@
-//! M9 Task 7: the update flow reducer, the port of Prism Terminal's `updateFlow.ts`.
+//! The update flow: what the button and the window show, as one pure reducer.
 //!
-//! What the update chip and its window are doing, as one pure reducer. `reduce` takes the state and one
-//! action and returns the next state; nothing else. The rules are Prism Terminal's, and
-//! `tests/fixtures/flow.json` (its own answers over 200 sequences) is the golden check.
+//! `reduce` takes the state and one action and returns the next state; nothing else. It began as the port of Prism
+//! Terminal's `updateFlow.ts` (M9 Task 7). Since issue #502 it follows Wind's panel: the download ends in "ready", and
+//! the restart is a press of its own (rule 2029).
 
-use crate::types::{Offer, Phase};
+use crate::types::{Fail, Offer, Outcome, Phase};
 
-/// Said when a preview's fake install finishes.
-pub const PREVIEW_DONE: &str = "Preview only: nothing was installed";
-/// Said when a real download failed.
-pub const INSTALL_FAILED: &str = "The update could not be downloaded. Nothing was installed.";
+/// The version that this start runs for the first time, and what is new in it.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct News {
+    pub version: String,
+    pub notes: String,
+}
 
-/// What the chip and window show. `info: None` means no chip at all. `pct` is 0 to 100, whole, and only
-/// ever rising within one install.
+/// What the button and the window show. `info: None` means no button. `pct` is 0 to 100, whole, and only ever rising
+/// within one download.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Flow {
     pub info: Option<Offer>,
     pub phase: Phase,
     pub pct: u8,
     pub open: bool,
-    pub notice: Option<String>,
     pub aborting: bool,
+    /// After an update: the toast ("Flare is now 0.3.0") while `news_toast`, its window while `news_open`.
+    pub news: Option<News>,
+    pub news_toast: bool,
+    pub news_open: bool,
+    /// The version a restart was to bring and did not.
+    pub missed: Option<String>,
 }
 
-/// One thing that happened: an offer, a click, the user backing out, the host hiding the window, an
-/// install starting, progress, a cancel of the download, the bridge's answer, or a dismissed notice.
+impl Flow {
+    /// Some window of the update is up.
+    pub fn window_up(&self) -> bool {
+        self.open || self.news_open
+    }
+
+    /// A download runs: the engine has a worker on it.
+    pub fn loading(&self) -> bool {
+        matches!(self.phase, Phase::Downloading | Phase::Checking)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Available(Offer),
+    /// The button was pressed.
     Open,
-    Cancel,
-    Hide,
-    Install,
+    /// Later, Close, Escape or a press outside: the window goes. A download goes on without it.
+    Close,
+    Download,
     Progress(f64),
     Abort,
-    Settled { ok: bool },
-    Dismiss,
+    Downloaded(Outcome),
+    Restart,
+    /// The restart did not happen.
+    NotRestarted(Fail),
+    /// This start is the first of a new version.
+    Updated(News),
+    /// The restart was to bring this version, and the old one still runs.
+    Missed(String),
+    /// "What's new" in the toast.
+    ShowNews,
+    /// The toast's time is over.
+    ToastOver,
 }
 
 /// JS `Math.round`: halves go up (toward +infinity). Exact for every finite double.
@@ -44,7 +72,7 @@ fn js_round(n: f64) -> f64 {
     if n - floor >= 0.5 { floor + 1.0 } else { floor }
 }
 
-/// `Number.isFinite(n) ? clamp(round(n), 0, 100) : 0`: a NaN or an infinity reads as 0, as in the spec.
+/// `Number.isFinite(n) ? clamp(round(n), 0, 100) : 0`: a NaN or an infinity reads as 0.
 fn whole(n: f64) -> u8 {
     if !n.is_finite() {
         return 0;
@@ -58,71 +86,92 @@ pub fn reduce(s: &Flow, a: &Action) -> Flow {
     let mut n = s.clone();
     match a {
         Action::Available(offer) => {
-            // An offer that arrives mid-install is not swapped in under the bar.
-            if s.phase == Phase::Idle {
+            // An offer that arrives in the middle of an update is not swapped in under it. A preview that sits at
+            // "ready" is no update: a real offer takes its place.
+            let preview = s.phase == Phase::Ready && s.info.as_ref().is_some_and(|i| i.mock);
+            if matches!(s.phase, Phase::Idle | Phase::Failed(_)) || (preview && !offer.mock) {
                 n.info = Some(offer.clone());
+                n.phase = Phase::Idle;
+                n.pct = 0;
             }
         }
         Action::Open => {
-            if s.info.is_some() && !s.open {
+            if s.info.is_some() {
                 n.open = true;
-                // Opened fresh, the last ending is history. Over a running install, only the window moves.
-                if s.phase == Phase::Idle {
-                    n.notice = None;
-                }
+                n.news_open = false;
             }
         }
-        Action::Cancel => {
-            // Not dismissable while it runs: a window closed over a download would hide the install.
-            if s.open && s.phase == Phase::Idle {
-                n.open = false;
-                n.notice = None;
+        Action::Close => {
+            n.open = false;
+            if s.news_open {
+                n.news_open = false;
+                n.news = None;
             }
         }
-        Action::Hide => n.open = false,
-        Action::Install => {
-            if s.info.is_some() && s.phase == Phase::Idle {
+        Action::Download => {
+            if s.info.is_some() && matches!(s.phase, Phase::Idle | Phase::Failed(_)) {
                 n.open = true;
                 n.phase = Phase::Downloading;
                 n.pct = 0;
-                n.notice = None;
                 n.aborting = false;
             }
         }
         Action::Progress(p) => {
-            if s.phase != Phase::Idle {
+            if s.loading() {
                 n.pct = s.pct.max(whole(*p));
                 if n.pct >= 100 {
-                    n.phase = Phase::Installing;
+                    n.phase = Phase::Checking;
                 }
             }
         }
-        Action::Abort => {
-            // Only the download can be cancelled. At 100 the installer has the file.
-            if s.phase == Phase::Downloading && !s.aborting {
-                n.aborting = true;
+        Action::Abort => n.aborting = s.aborting || s.loading(),
+        Action::Downloaded(end) => {
+            if s.loading() {
+                n.aborting = false;
+                n.pct = 0;
+                n.phase = match end {
+                    Outcome::Ready => {
+                        n.pct = 100;
+                        Phase::Ready
+                    }
+                    // A cancel is not a failure: the offer stands, as before the press.
+                    Outcome::Cancelled => Phase::Idle,
+                    Outcome::Failed(_) if s.aborting => Phase::Idle,
+                    Outcome::Failed(f) => Phase::Failed(*f),
+                };
             }
         }
-        Action::Settled { ok } => {
-            if s.phase != Phase::Idle && !*ok {
-                if s.aborting {
-                    // A cancel is not a failure: the window goes and nothing is said.
-                    n.phase = Phase::Idle;
-                    n.pct = 0;
-                    n.open = false;
-                    n.notice = None;
-                    n.aborting = false;
-                } else {
-                    // `open` is left as it is: said in the window if it is up, under the chip if not.
-                    let mock = s.info.as_ref().is_some_and(|o| o.mock);
-                    n.phase = Phase::Idle;
-                    n.pct = 0;
-                    n.aborting = false;
-                    n.notice = Some(if mock { PREVIEW_DONE } else { INSTALL_FAILED }.to_string());
-                }
+        Action::Restart => {
+            if s.phase == Phase::Ready {
+                n.open = true;
+                n.phase = Phase::Restarting;
             }
         }
-        Action::Dismiss => n.notice = None,
+        Action::NotRestarted(f) => {
+            if s.phase == Phase::Restarting {
+                n.phase = Phase::Failed(*f);
+                n.pct = 0;
+            }
+        }
+        Action::Updated(news) => {
+            n.news = Some(news.clone());
+            n.news_toast = true;
+        }
+        Action::Missed(v) => n.missed = Some(v.clone()),
+        Action::ShowNews => {
+            if s.news.is_some() {
+                n.news_open = true;
+                n.news_toast = false;
+                n.open = false;
+            }
+        }
+        Action::ToastOver => {
+            n.news_toast = false;
+            n.missed = None;
+            if !s.news_open {
+                n.news = None;
+            }
+        }
     }
     n
 }
@@ -131,21 +180,12 @@ pub fn reduce(s: &Flow, a: &Action) -> Flow {
 mod tests {
     use super::*;
 
-    fn real() -> Offer {
+    fn offer(version: &str) -> Offer {
         Offer {
-            version: "0.5.0".into(),
+            version: version.into(),
             notes: "* x".into(),
-            mock: false,
             token: 1,
-        }
-    }
-
-    fn mock() -> Offer {
-        Offer {
-            version: "0.5.0".into(),
-            notes: "* x".into(),
-            mock: true,
-            token: 0,
+            ..Offer::default()
         }
     }
 
@@ -153,362 +193,188 @@ mod tests {
         actions.iter().fold(from.clone(), |s, a| reduce(&s, a))
     }
 
-    fn offered_with(o: Offer) -> Flow {
-        run(&Flow::default(), &[Action::Available(o)])
-    }
-
     fn offered() -> Flow {
-        offered_with(real())
+        run(&Flow::default(), &[Action::Available(offer("0.5.0"))])
     }
 
-    fn progress(pct: f64) -> Action {
-        Action::Progress(pct)
+    fn loading() -> Flow {
+        run(&offered(), &[Action::Open, Action::Download])
     }
 
-    #[test]
-    fn starts_with_nothing_no_chip_no_window() {
-        assert_eq!(
-            Flow::default(),
-            Flow {
-                info: None,
-                phase: Phase::Idle,
-                pct: 0,
-                open: false,
-                notice: None,
-                aborting: false
-            }
-        );
+    fn ready() -> Flow {
+        run(
+            &loading(),
+            &[Action::Progress(100.0), Action::Downloaded(Outcome::Ready)],
+        )
     }
 
     #[test]
-    fn an_offer_shows_the_chip_and_does_not_open_the_window_by_itself() {
+    fn an_offer_shows_the_button_and_opens_nothing_by_itself() {
         let s = offered();
-        assert_eq!(s.info, Some(real()));
+        assert_eq!(s.info, Some(offer("0.5.0")));
         assert!(!s.open);
+        assert_eq!(run(&Flow::default(), &[Action::Open]), Flow::default());
+        assert_eq!(run(&Flow::default(), &[Action::Download]), Flow::default());
     }
 
     #[test]
-    fn a_click_opens_the_window_cancel_closes_it_and_changes_nothing_else() {
+    fn a_click_opens_the_window_and_later_closes_it_and_changes_nothing_else() {
         let open = run(&offered(), &[Action::Open]);
         assert!(open.open);
-        assert_eq!(run(&open, &[Action::Cancel]), offered());
+        assert_eq!(run(&open, &[Action::Close]), offered());
     }
 
     #[test]
-    fn cannot_open_a_window_about_nothing() {
-        assert!(!run(&Flow::default(), &[Action::Open]).open);
+    fn a_newer_offer_is_taken_while_nothing_runs_and_after_a_failure_only() {
+        let newer = Action::Available(offer("0.6.0"));
+        assert_eq!(
+            run(&offered(), std::slice::from_ref(&newer)).info,
+            Some(offer("0.6.0"))
+        );
+        for s in [loading(), ready(), run(&ready(), &[Action::Restart])] {
+            assert_eq!(run(&s, std::slice::from_ref(&newer)), s);
+        }
+        let failed = run(
+            &loading(),
+            &[Action::Downloaded(Outcome::Failed(Fail::Offline)), newer],
+        );
+        assert_eq!(
+            (failed.phase, failed.info),
+            (Phase::Idle, Some(offer("0.6.0")))
+        );
     }
 
     #[test]
-    fn takes_a_newer_offer_while_idle_the_window_staying_as_it_was() {
-        let newer = Offer {
-            version: "0.6.0".into(),
-            ..real()
+    fn a_real_offer_takes_the_place_of_a_preview_at_ready() {
+        let mock = |version: &str| Offer {
+            mock: true,
+            ..offer(version)
         };
-        let s = run(
-            &offered(),
-            &[Action::Open, Action::Available(newer.clone())],
-        );
-        assert_eq!(s.info, Some(newer));
-        assert!(s.open);
+        let mut s = ready();
+        s.info = Some(mock("9.9.9"));
+        assert_eq!(run(&s, &[Action::Available(mock("9.9.8"))]), s);
+        let n = run(&s, &[Action::Available(offer("0.6.0"))]);
+        assert_eq!((n.phase, n.info), (Phase::Idle, Some(offer("0.6.0"))));
+    }
+
+    /// Rule 2029: the download ends in "ready" and stays there: only a press goes on to the restart.
+    #[test]
+    fn a_download_ends_in_ready_and_only_a_press_restarts() {
+        let s = loading();
+        assert_eq!((s.phase, s.pct, s.open), (Phase::Downloading, 0, true));
+        let checking = run(&s, &[Action::Progress(42.0), Action::Progress(100.0)]);
+        assert_eq!((checking.phase, checking.pct), (Phase::Checking, 100));
+        let r = run(&checking, &[Action::Downloaded(Outcome::Ready)]);
+        assert_eq!(r.phase, Phase::Ready);
+        for a in [
+            Action::Close,
+            Action::Open,
+            Action::Download,
+            Action::Abort,
+            Action::Progress(3.0),
+            Action::Downloaded(Outcome::Failed(Fail::Offline)),
+        ] {
+            assert_eq!(run(&r, &[a]).phase, Phase::Ready);
+        }
+        assert_eq!(run(&r, &[Action::Restart]).phase, Phase::Restarting);
+        for s in [offered(), loading(), checking] {
+            assert_eq!(run(&s, &[Action::Restart]), s, "no restart before ready");
+        }
     }
 
     #[test]
-    fn install_keeps_the_window_up_and_the_bar_starts_from_zero() {
-        let s = run(&offered(), &[Action::Open, Action::Install]);
-        assert!(s.open);
-        assert_eq!(s.phase, Phase::Downloading);
-        assert_eq!(s.pct, 0);
-        assert_eq!(s.notice, None);
+    fn the_window_can_go_while_it_downloads_and_comes_back_with_the_progress() {
+        let s = run(&loading(), &[Action::Progress(10.0), Action::Close]);
+        assert_eq!((s.open, s.phase, s.pct), (false, Phase::Downloading, 10));
+        let back = run(&s, &[Action::Progress(40.0), Action::Open]);
+        assert_eq!((back.open, back.pct), (true, 40));
+        // It ends behind the closed window without opening it.
+        let done = run(&s, &[Action::Downloaded(Outcome::Ready)]);
+        assert_eq!((done.open, done.phase), (false, Phase::Ready));
     }
 
     #[test]
-    fn brings_the_window_up_for_an_install_started_with_it_hidden() {
-        let s = run(&offered(), &[Action::Open, Action::Hide, Action::Install]);
-        assert!(s.open);
-        assert_eq!(s.phase, Phase::Downloading);
-    }
-
-    #[test]
-    fn cannot_be_put_away_by_the_user_while_it_runs() {
-        let s = run(&offered(), &[Action::Open, Action::Install, progress(10.0)]);
-        assert_eq!(run(&s, &[Action::Cancel]), s);
-        let installing = run(&s, &[progress(100.0)]);
-        assert_eq!(run(&installing, &[Action::Cancel]), installing);
-    }
-
-    #[test]
-    fn the_host_can_hide_it_while_it_runs_the_install_carries_on_and_it_comes_back() {
-        let s = run(&offered(), &[Action::Install, progress(10.0), Action::Hide]);
-        assert!(!s.open);
-        assert_eq!(s.phase, Phase::Downloading);
-        assert_eq!(s.pct, 10);
-        let back = run(&s, &[progress(40.0), Action::Open]);
-        assert!(back.open);
-        assert_eq!(back.phase, Phase::Downloading);
-        assert_eq!(back.pct, 40);
-    }
-
-    #[test]
-    fn progress_fills_the_bar_and_100_is_installing() {
-        let s = run(&offered(), &[Action::Install, progress(42.0)]);
-        assert_eq!(s.phase, Phase::Downloading);
-        assert_eq!(s.pct, 42);
-        let done = run(&s, &[progress(100.0)]);
-        assert_eq!(done.phase, Phase::Installing);
-        assert_eq!(done.pct, 100);
-    }
-
-    #[test]
-    fn reads_a_percentage_defensively() {
-        let s = run(&offered(), &[Action::Install]);
-        assert_eq!(run(&s, &[progress(250.0)]).pct, 100);
-        assert_eq!(run(&s, &[progress(-5.0)]).pct, 0);
-        assert_eq!(run(&s, &[progress(f64::NAN)]).pct, 0);
-        assert_eq!(run(&s, &[progress(f64::INFINITY)]).pct, 0);
-        assert_eq!(run(&s, &[progress(41.6)]).pct, 42);
-    }
-
-    #[test]
-    fn never_runs_the_bar_backwards() {
-        let s = run(
-            &offered(),
-            &[Action::Install, progress(60.0), progress(30.0)],
-        );
-        assert_eq!(s.pct, 60);
-    }
-
-    #[test]
-    fn ignores_progress_nobody_asked_for() {
-        assert_eq!(run(&offered(), &[progress(50.0)]), offered());
-    }
-
-    #[test]
-    fn cannot_be_started_twice_and_opening_a_window_that_is_up_changes_nothing() {
-        let s = run(&offered(), &[Action::Install, progress(10.0)]);
-        assert_eq!(run(&s, &[Action::Open]), s);
-        assert_eq!(run(&s, &[Action::Install]), s);
-    }
-
-    #[test]
-    fn holds_the_offer_it_is_installing_a_newer_one_waits_for_the_next_launch() {
-        let newer = Offer {
-            version: "9.9.9".into(),
-            ..real()
+    fn reads_a_percentage_defensively_and_never_runs_backwards() {
+        let at = |p: &[f64]| {
+            p.iter()
+                .fold(loading(), |s, p| reduce(&s, &Action::Progress(*p)))
+                .pct
         };
-        let s = run(&offered(), &[Action::Install, Action::Available(newer)]);
-        assert_eq!(s.info, Some(real()));
+        assert_eq!(at(&[250.0]), 100);
+        assert_eq!(at(&[-5.0]), 0);
+        assert_eq!(at(&[f64::NAN]), 0);
+        assert_eq!(at(&[f64::INFINITY]), 0);
+        assert_eq!(at(&[41.6]), 42);
+        assert_eq!(at(&[60.0, 30.0]), 60);
+        assert_eq!(run(&offered(), &[Action::Progress(50.0)]), offered());
     }
 
     #[test]
-    fn cannot_install_nothing() {
-        assert_eq!(run(&Flow::default(), &[Action::Install]), Flow::default());
-    }
-
-    #[test]
-    fn a_success_changes_nothing_the_app_is_quitting_under_the_installer() {
-        let s = run(&offered(), &[Action::Install, progress(100.0)]);
-        assert_eq!(run(&s, &[Action::Settled { ok: true }]), s);
-    }
-
-    #[test]
-    fn a_failure_goes_back_to_idle_and_says_so_in_the_window() {
-        let s = run(
-            &offered(),
-            &[
-                Action::Install,
-                progress(30.0),
-                Action::Settled { ok: false },
-            ],
-        );
-        assert_eq!(s.phase, Phase::Idle);
-        assert_eq!(s.pct, 0);
-        assert!(s.open);
-        assert_eq!(s.notice.as_deref(), Some(INSTALL_FAILED));
-        assert_eq!(s.info, Some(real()));
-    }
-
-    #[test]
-    fn a_failure_with_the_window_hidden_is_said_under_the_chip_instead() {
-        let s = run(
-            &offered(),
-            &[Action::Install, Action::Hide, Action::Settled { ok: false }],
-        );
-        assert_eq!(s.phase, Phase::Idle);
-        assert!(!s.open);
-        assert_eq!(s.notice.as_deref(), Some(INSTALL_FAILED));
-    }
-
-    #[test]
-    fn closing_the_window_that_said_how_it_ended_clears_the_line() {
-        let s = run(
-            &offered(),
-            &[
-                Action::Install,
-                Action::Settled { ok: false },
-                Action::Cancel,
-            ],
-        );
-        assert_eq!(s, offered());
-    }
-
-    #[test]
-    fn a_preview_goes_back_to_idle_and_says_it_was_one() {
-        let s = run(
-            &offered_with(mock()),
-            &[
-                Action::Install,
-                progress(100.0),
-                Action::Settled { ok: false },
-            ],
-        );
-        assert_eq!(s.phase, Phase::Idle);
-        assert_eq!(s.pct, 0);
-        assert_eq!(s.notice.as_deref(), Some(PREVIEW_DONE));
-        assert_eq!(PREVIEW_DONE, "Preview only: nothing was installed");
-    }
-
-    #[test]
-    fn the_line_goes_when_dismissed_and_when_the_window_is_opened_again() {
-        let s = run(
-            &offered_with(mock()),
-            &[Action::Install, Action::Hide, Action::Settled { ok: false }],
-        );
-        assert_eq!(run(&s, &[Action::Dismiss]).notice, None);
-        let opened = run(&s, &[Action::Open]);
-        assert_eq!(opened.notice, None);
-        assert!(opened.open);
-    }
-
-    #[test]
-    fn can_be_run_again_straight_from_the_window_that_said_it_ended() {
-        let s = run(
-            &offered_with(mock()),
-            &[
-                Action::Install,
-                Action::Settled { ok: false },
-                Action::Install,
-            ],
-        );
-        assert_eq!(s.phase, Phase::Downloading);
-        assert_eq!(s.pct, 0);
-        assert_eq!(s.notice, None);
-        assert!(s.open);
-    }
-
-    #[test]
-    fn ignores_an_ending_with_nothing_running() {
-        assert_eq!(run(&offered(), &[Action::Settled { ok: false }]), offered());
-    }
-
-    #[test]
-    fn a_cancel_is_not_a_failure_the_window_goes_nothing_is_said_the_offer_stands() {
-        let s = run(
-            &offered(),
-            &[Action::Open, Action::Install, progress(30.0), Action::Abort],
-        );
-        assert!(s.aborting);
-        assert_eq!(s.phase, Phase::Downloading);
-        assert!(s.open);
-        assert_eq!(run(&s, &[Action::Settled { ok: false }]), offered());
-    }
-
-    #[test]
-    fn only_a_download_can_be_cancelled_not_idle_not_once_the_installer_has_the_file() {
+    fn a_cancel_is_not_a_failure_the_offer_stands() {
+        for from in [loading(), run(&loading(), &[Action::Progress(100.0)])] {
+            let s = run(&from, &[Action::Abort]);
+            assert!(s.aborting);
+            assert_eq!(s.phase, from.phase);
+            // Whatever the worker says after a cancel, nothing failed.
+            for end in [Outcome::Cancelled, Outcome::Failed(Fail::Offline)] {
+                let back = run(&s, &[Action::Downloaded(end)]);
+                assert_eq!(
+                    (back.phase, back.pct, back.aborting),
+                    (Phase::Idle, 0, false)
+                );
+                assert!(back.open, "the window goes back to what is new");
+            }
+        }
         assert_eq!(run(&offered(), &[Action::Abort]), offered());
-        let installing = run(&offered(), &[Action::Install, progress(100.0)]);
-        assert_eq!(run(&installing, &[Action::Abort]), installing);
+        assert_eq!(run(&ready(), &[Action::Abort]), ready());
     }
 
     #[test]
-    fn a_cancel_that_lost_the_race_changes_nothing_the_app_is_quitting() {
-        let s = run(&offered(), &[Action::Install, Action::Abort]);
-        assert_eq!(run(&s, &[Action::Settled { ok: true }]), s);
-    }
-
-    #[test]
-    fn the_next_install_does_not_inherit_the_cancel() {
+    fn a_failure_says_why_stays_on_the_button_and_can_be_tried_again() {
         let s = run(
-            &offered(),
+            &loading(),
             &[
-                Action::Install,
-                Action::Abort,
-                Action::Settled { ok: false },
-                Action::Install,
-                Action::Settled { ok: false },
+                Action::Progress(30.0),
+                Action::Downloaded(Outcome::Failed(Fail::Damaged)),
             ],
         );
-        assert!(!s.aborting);
-        assert_eq!(s.notice.as_deref(), Some(INSTALL_FAILED));
+        assert_eq!(
+            (s.phase, s.pct, s.open),
+            (Phase::Failed(Fail::Damaged), 0, true)
+        );
+        let shut = run(&s, &[Action::Close]);
+        assert_eq!(shut.phase, Phase::Failed(Fail::Damaged));
+        assert_eq!(run(&shut, &[Action::Open]), s);
+        assert_eq!(run(&s, &[Action::Download]).phase, Phase::Downloading);
+        let not = run(
+            &ready(),
+            &[Action::Restart, Action::NotRestarted(Fail::Install)],
+        );
+        assert_eq!(not.phase, Phase::Failed(Fail::Install));
+        assert_eq!(
+            run(&ready(), &[Action::NotRestarted(Fail::Install)]),
+            ready()
+        );
     }
 
     #[test]
-    fn reduce_is_pure() {
-        let s = run(&offered(), &[Action::Install, progress(33.0)]);
-        let before = s.clone();
-        let a = progress(50.0);
-        let first = reduce(&s, &a);
-        let second = reduce(&s, &a);
-        assert_eq!(first, second);
-        assert_eq!(s, before);
-    }
-
-    /// mulberry32, the seeded generator the JS tests use; the same numbers for the same seed.
-    fn mulberry32(seed: u32) -> impl FnMut() -> u32 {
-        let mut a = seed;
-        move || {
-            a = a.wrapping_add(0x6D2B_79F5);
-            let mut t = a;
-            t = (t ^ (t >> 15)).wrapping_mul(t | 1);
-            t ^= t.wrapping_add((t ^ (t >> 7)).wrapping_mul(t | 61));
-            t ^ (t >> 14)
-        }
-    }
-
-    fn random_action(r: &mut impl FnMut() -> u32) -> Action {
-        let kind = r() % 9;
-        let x = r();
-        match kind {
-            0 => Action::Available(if x.is_multiple_of(2) { real() } else { mock() }),
-            1 => Action::Open,
-            2 => Action::Cancel,
-            3 => Action::Hide,
-            4 => Action::Install,
-            5 => {
-                if x.is_multiple_of(50) {
-                    Action::Progress(f64::NAN)
-                } else {
-                    // Negative, above 100 and fractional values all occur.
-                    Action::Progress(f64::from(x % 400) - 100.0 + f64::from(r() % 4) / 4.0)
-                }
-            }
-            6 => Action::Abort,
-            7 => Action::Settled {
-                ok: x.is_multiple_of(2),
-            },
-            _ => Action::Dismiss,
-        }
-    }
-
-    #[test]
-    fn pct_never_exceeds_100_nor_goes_back_within_an_install() {
-        for seed in 0..1000u32 {
-            let mut r = mulberry32(seed);
-            let mut s = Flow::default();
-            for step in 0..200 {
-                let a = random_action(&mut r);
-                let n = reduce(&s, &a);
-                assert!(n.pct <= 100, "seed {seed} step {step}: pct {}", n.pct);
-                if s.phase != Phase::Idle && n.phase != Phase::Idle {
-                    assert!(
-                        n.pct >= s.pct,
-                        "seed {seed} step {step}: pct went back from {} to {}",
-                        s.pct,
-                        n.pct
-                    );
-                }
-                s = n;
-            }
-        }
+    fn a_new_version_says_so_once_and_shows_what_is_new_on_a_press() {
+        let news = News {
+            version: "0.5.0".into(),
+            notes: "- New: x".into(),
+        };
+        let s = run(&Flow::default(), &[Action::Updated(news.clone())]);
+        assert!(s.news_toast && !s.window_up());
+        assert_eq!(run(&s, &[Action::ToastOver]), Flow::default());
+        let shown = run(&s, &[Action::ShowNews]);
+        assert!(shown.window_up() && !shown.news_toast);
+        // The toast's timer may still end after the press.
+        assert_eq!(run(&shown, &[Action::ToastOver]).news, Some(news));
+        assert_eq!(run(&shown, &[Action::Close]), Flow::default());
+        assert_eq!(run(&Flow::default(), &[Action::ShowNews]), Flow::default());
+        let missed = run(&Flow::default(), &[Action::Missed("0.5.0".into())]);
+        assert_eq!(missed.missed.as_deref(), Some("0.5.0"));
+        assert!(!missed.window_up());
+        assert_eq!(run(&missed, &[Action::ToastOver]), Flow::default());
     }
 }

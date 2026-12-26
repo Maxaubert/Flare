@@ -63,6 +63,10 @@ export global Theme {
     in property <color> track-off: #5e5c59;      // --f-track (the OFF switch track, 3:1 on the ground)
     in property <color> warn: #f0a934;           // --f-warn (the quick view from 80 %, 4.5:1 on the sidebar, rule 1406)
     in property <color> danger: #ef4444;         // --f-danger (the quick view from 95 %, the Failed mark's red)
+    in property <color> update-run: #433121;     // --f-update-run (the update's button while it downloads, rule 2030)
+    in property <color> update-fill: #6f4726;    // --f-update-fill (the part of it that is filled)
+    in property <color> update-bad: #552929;     // --f-update-bad (the button after a failure)
+    in property <color> update-hero: #4c3522;    // --f-update-hero (the top of the update window's header)
     // The raised surfaces (the Surface colour, 2026-12-17): read through SurfaceInk, never directly.
     in property <color> surface: #1e1e1e;        // --f-surface (a card at rest)
     in property <color> surface-hover: #242423;  // --f-surface-hover (a card under the pointer)
@@ -77,6 +81,8 @@ export global Theme {
     in property <bool> light: false;
     out property <color> danger-fill: #b4353f; // Dialog danger
     out property <color> scrim: #00000080;     // Modal bg-black/50
+    out property <color> fixed-ink: Theme.light ? #1f7a58 : #62c9a0; // the mark of a fixed line in the update window
+    out property <color> failed-ink: Theme.light ? #b3262b : #ff8a8d; // small red text on a dialog's surface
     out property <string> font-ui: PlatformFonts.ui; // --p-font-ui (Segoe UI on Windows)
 
     // Milestone 5: the find bar's corner radius (--p-radius-sm) and the find inks (Prism Terminal's

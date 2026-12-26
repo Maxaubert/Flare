@@ -568,7 +568,7 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `themeCards` | 7 | retired 2026-12-21: Flare has no themes, a pick per colour is stored at once (colours without themes) | - | 0 | retired |
 | `edges` | 25 | `scenarios/settings_d.rs`, `edges` | 25 | 1 | ok |
 | `accent` | 33 | `scenarios/settings_d.rs`, `accent` | 31 | 3 | ok |
-| `updateWindow` | 78 | `scenarios/update.rs`, `update_window` | 78 | 0 | ok |
+| `updateWindow` | 78 | `scenarios/update.rs`, `update_window` | 78 | 2 | ok |
 | `updateGuard` | 26 | `scenarios/update.rs`, `update_guard` | 26 | 0 | ok |
 | `updateNotes` | 9 | `scenarios/update.rs`, `update_notes` | 9 | 0 | ok |
 | `updateQuiet` | 6 | M9 out of process (Task 39) | - | 0 | elsewhere |

@@ -738,7 +738,7 @@ fn the_release_notes_keep_their_line_breaks() {
     fs::write(
         &run,
         format!(
-            "function gh {{ $global:LASTEXITCODE = 0; '## What''s changed'; ''; '* one'; '* two' }}\n& {} -Tag v1 -Out {}\n",
+            "function gh {{ $global:LASTEXITCODE = 0; '## What''s changed'; ''; '* one'; '* two' }}\n& {} -Tag v0.0.0 -Out {}\n",
             quote(&root().join(NOTES)),
             quote(&out)
         ),
@@ -754,6 +754,84 @@ fn the_release_notes_keep_their_line_breaks() {
         fs::read_to_string(&out).unwrap(),
         "## What's changed\n\n* one\n* two"
     );
+}
+
+/// Rule 2031: a release's text is its own section of CHANGELOG.md, and GitHub is not asked for one.
+#[test]
+fn the_release_notes_are_the_versions_section_of_the_changelog() {
+    let Some(ps) = pwsh() else {
+        eprintln!("no PowerShell here");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (log, out, run) = (
+        dir.path().join("CHANGELOG.md"),
+        dir.path().join("notes.md"),
+        dir.path().join("run.ps1"),
+    );
+    fs::write(
+        &log,
+        "# Changes\n\nIntro\n\n## 1.2.30\n\nOther\n\n## 1.2.3\n\nOne line\n\n- New: a\n- Fixed: b\n\n## 1.2.2\n\nOld\n",
+    )
+    .unwrap();
+    let quote = |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
+    fs::write(
+        &run,
+        format!(
+            "function gh {{ throw 'not asked' }}\n& {} -Tag v1.2.3 -Out {} -Changelog {}\n",
+            quote(&root().join(NOTES)),
+            quote(&out),
+            quote(&log)
+        ),
+    )
+    .unwrap();
+    let ok = ps_output(
+        std::process::Command::new(ps)
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(&run),
+    );
+    assert!(ok.status.success(), "{ok:?}");
+    assert_eq!(
+        fs::read_to_string(&out).unwrap(),
+        "One line\n\n- New: a\n- Fixed: b"
+    );
+}
+
+/// Rule 2031: the version in Cargo.toml has a section, so a version bump cannot release without words for the user. Every
+/// section fits the update window: one line of its own, then at most 20 lines with their kind, each short enough to be
+/// shown whole.
+#[test]
+fn the_changelog_has_words_for_this_version_and_fits_the_update_window() {
+    let log = fs::read_to_string(root().join("CHANGELOG.md")).unwrap();
+    let sections: Vec<(&str, &str)> = log
+        .split("\n## ")
+        .skip(1)
+        .map(|s| s.split_once('\n').expect("a body"))
+        .collect();
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(
+        sections.iter().any(|(v, _)| v.trim() == version),
+        "CHANGELOG.md has no section for {version}"
+    );
+    for (v, body) in sections {
+        let mut lines = body.lines().filter(|l| !l.trim().is_empty());
+        let first = lines.next().expect("the release's own line");
+        assert!(
+            !first.starts_with('-') && first.len() <= 100,
+            "{v}: {first}"
+        );
+        let rest: Vec<&str> = lines.collect();
+        assert!(rest.len() <= 20, "{v}: {} lines", rest.len());
+        for l in rest {
+            assert!(
+                ["- New: ", "- Faster: ", "- Fixed: "]
+                    .iter()
+                    .any(|k| l.starts_with(k))
+                    && l.len() <= 160,
+                "{v}: {l}"
+            );
+        }
+    }
 }
 
 fn run_gate(deny_toml: &str, live: bool) -> i32 {

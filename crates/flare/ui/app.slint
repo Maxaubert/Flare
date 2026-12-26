@@ -14,7 +14,7 @@ import { SessionSearch } from "session_search.slint";
 import { WorktreeSheet } from "worktree_sheet.slint";
 import { PluginLook } from "plugin_look.slint";
 import { PluginNotices, PluginNoticeRow } from "plugin_notice.slint";
-import { TabRow, Place, MenuRow, NoteSection, PluginRow, PluginButton, SidePlace, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount, QuickLimitLine, SessionPart, SessionSearchRow, WorktreeLook } from "types.slint";
+import { TabRow, Place, MenuRow, NoteRow, PluginRow, PluginButton, SidePlace, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount, QuickLimitLine, SessionPart, SessionSearchRow, WorktreeLook } from "types.slint";
 import { PluginChip, DecorGlyph } from "decor.slint";
 import { PluginsDropdown } from "plugin_sections.slint";
 import { QuickViewPopover, TempHelperSheet, QuickAccountMenu } from "quick_view.slint";
@@ -47,7 +47,7 @@ import { FilesRow } from "files.slint";
 import { RemoteConvoLine, RemoteConvoView } from "remote_convo.slint";
 import { PreviewChip } from "devchip.slint";
 import { PanelLauncher, LauncherRow } from "launcher.slint";
-import { UpdateChip, UpdateNotice, UpdateWindow, UpdateBridge, UpdateChipPreview, UpdateWindowPreview, StagedToast } from "update.slint";
+import { UpdateChip, UpdateWindow, UpdateBridge, UpdateChipPreview, UpdateWindowPreview, StagedToast } from "update.slint";
 
 export { Theme, Px, Motion, SettingsFixed, StartWord } from "theme.slint";
 export { BarTint } from "bar_tint.slint";
@@ -1144,33 +1144,38 @@ export component AppWindow inherits Window {
     // A dropdown that opens downward first (the web bar's More menu, rule 1389; ContextMenu.below). The sidebar's New
     // tab arrow lights only for its own dropdown, which opens upward.
     in property <bool> menu-below;
-    // The update chip, its notice and the update window (M9 Task 30). UpdateCtl pushes all of it.
+    // The update's button, its window and the toast after an update (issue #502). UpdateCtl pushes all of it.
     in property <bool> update-chip-shown;
     in property <string> update-chip-label;
-    in property <string> update-chip-aria;
-    in property <bool> update-chip-busy;
+    in property <string> update-chip-widest;
+    in property <int> update-chip-pct: -1;
+    in property <bool> update-chip-bad;
     in property <string> update-notice;
+    in property <string> update-notice-button;
     in property <bool> update-open;
+    in property <int> update-stage;
     in property <string> update-title;
     in property <string> update-sub;
-    in property <[NoteSection]> update-sections;
+    in property <[NoteRow]> update-counts;
+    in property <[NoteRow]> update-rows;
     in property <string> update-empty-note;
     in property <string> update-more;
+    in property <string> update-from;
     in property <string> update-status;
+    in property <string> update-amount;
     in property <int> update-pct;
-    in property <string> update-pct-text;
-    in property <bool> update-running;
-    in property <bool> update-active;
-    in property <string> update-cancel-label: "Cancel";
-    in property <bool> update-cancel-enabled: true;
-    in property <string> update-cancel-tip;
-    in property <bool> update-install-enabled: true;
+    in property <string> update-left-label;
+    in property <bool> update-left-enabled: true;
+    in property <string> update-main-label;
     in property <length> update-notes-max-h: 184.8px;
     callback update-chip-clicked();
-    callback update-install();
-    callback update-cancel();
-    callback update-abort();
-    callback update-notice-dismissed();
+    callback update-main();
+    callback update-left();
+    callback update-close();
+    callback update-notice-clicked();
+    // The button is in the sidebar, over New tab; in the title bar while the sidebar is away.
+    property <bool> update-in-side: root.side-mode && !root.sidebar-collapsed;
+    property <bool> update-in-bar: root.update-chip-shown && !root.update-in-side;
     // The "Build ready" chip and its toast (2026-10-29; one click since 2026-11-10). The staged-build glue pushes them.
     in property <bool> staged-chip-shown;
     in property <string> staged-chip-label;
@@ -1204,10 +1209,12 @@ export component AppWindow inherits Window {
     out property <length> staged-toast-w: stoast.width;
     out property <length> staged-toast-h: stoast.height;
     // Where the chip is now (the notice hangs under it), whichever bar holds it.
-    out property <length> update-chip-x: root.side-mode ? side-chip.absolute-position.x : top-chip.absolute-position.x;
-    out property <length> update-chip-y: root.side-mode ? side-chip.absolute-position.y : top-chip.absolute-position.y;
-    out property <length> update-chip-w: root.side-mode ? side-chip.width : top-chip.width;
-    out property <length> update-chip-h: top-chip.height;
+    out property <length> update-chip-x: root.update-in-side ? sb.update-x : root.side-mode ? side-chip.absolute-position.x : top-chip.absolute-position.x;
+    out property <length> update-chip-y: root.update-in-side ? sb.update-y : root.side-mode ? side-chip.absolute-position.y : top-chip.absolute-position.y;
+    out property <length> update-chip-w: root.update-in-side ? sb.update-w : root.side-mode ? side-chip.width : top-chip.width;
+    out property <length> update-chip-h: root.update-in-side ? 32px : top-chip.height;
+    out property <length> update-notice-x: unote.x;
+    out property <length> update-notice-y: unote.y;
     out property <length> update-notice-w: unote.width;
     out property <length> update-notice-h: unote.height;
     out property <bool> update-window-focus: uwin.chrome-has-focus;
@@ -1227,14 +1234,14 @@ export component AppWindow inherits Window {
     out property <length> update-notes-y: uwin.notes-y;
     out property <length> update-notes-h: uwin.notes-h;
     out property <length> update-notes-content-h: uwin.notes-content-h;
-    out property <length> update-install-x: uwin.install-x;
-    out property <length> update-install-y: uwin.install-y;
-    out property <length> update-install-w: uwin.install-w;
-    out property <length> update-install-h: uwin.install-h;
-    out property <length> update-cancel-x: uwin.cancel-x;
-    out property <length> update-cancel-y: uwin.cancel-y;
-    out property <length> update-cancel-w: uwin.cancel-w;
-    out property <length> update-cancel-h: uwin.cancel-h;
+    out property <length> update-main-x: uwin.main-x;
+    out property <length> update-main-y: uwin.main-y;
+    out property <length> update-main-w: uwin.main-w;
+    out property <length> update-main-h: uwin.main-h;
+    out property <length> update-left-x: uwin.left-x;
+    out property <length> update-left-y: uwin.left-y;
+    out property <length> update-left-w: uwin.left-w;
+    out property <length> update-left-h: uwin.left-h;
     in property <bool> dialog-open;
     in property <string> dialog-title;
     in property <styled-text> dialog-body;
@@ -1789,7 +1796,7 @@ export component AppWindow inherits Window {
                     }
                     // The "Build ready" chip (a click installs): left of the update chip, 8 px from it.
                     Rectangle {
-                        width: (root.staged-chip-shown && !root.side-mode) ? top-staged.chip-width + (root.update-chip-shown ? Px.snap(8px) : Px.snap(10px - 8px)) : 0px;
+                        width: (root.staged-chip-shown && !root.side-mode) ? top-staged.chip-width + (root.update-in-bar ? Px.snap(8px) : Px.snap(10px - 8px)) : 0px;
                         top-staged := UpdateChip {
                             x: 0px;
                             y: Px.snap((Theme.bar-height - self.height) / 2);
@@ -1806,16 +1813,18 @@ export component AppWindow inherits Window {
                     // block opens with its own 8 px padding, so the slot adds only the other 2 (M9 Task
                     // 41: with the full 10 the chip sat 8 px further left than Prism Terminal's).
                     Rectangle {
-                        width: (root.update-chip-shown && !root.side-mode) ? top-chip.chip-width + Px.snap(10px - 8px) : 0px;
+                        width: (root.update-in-bar && !root.side-mode) ? top-chip.chip-width + Px.snap(10px - 8px) : 0px;
                         top-chip := UpdateChip {
                             x: 0px;
                             y: Px.snap((Theme.bar-height - self.height) / 2);
                             width: self.chip-width;
                             height: 24px;
-                            shown: root.update-chip-shown && !root.side-mode;
+                            shown: root.update-in-bar && !root.side-mode;
                             label: root.update-chip-label;
-                            aria: root.update-chip-aria;
-                            busy: root.update-chip-busy;
+                            aria: root.update-chip-label;
+                            widest: root.update-chip-widest;
+                            pct: root.update-chip-pct;
+                            bad: root.update-chip-bad;
                             clicked => { root.update-chip-clicked(); }
                         }
                     }
@@ -1915,7 +1924,7 @@ export component AppWindow inherits Window {
                     fill: BarTint.on ? BarTint.ink : Theme.icon;
                 }
                 side-plugins := PluginBar {
-                    x: (root.staged-chip-shown ? side-staged.x - Px.snap(10px) : root.update-chip-shown ? side-chip.x - Px.snap(10px) : side-buttons.x) - self.width;
+                    x: (root.staged-chip-shown ? side-staged.x - Px.snap(10px) : root.update-in-bar ? side-chip.x - Px.snap(10px) : side-buttons.x) - self.width;
                     y: 0px;
                     height: parent.height;
                     shown: root.side-mode;
@@ -1926,7 +1935,7 @@ export component AppWindow inherits Window {
                     tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                 }
                 side-staged := UpdateChip {
-                    x: (root.update-chip-shown ? side-chip.x - Px.snap(8px) : side-buttons.x - Px.snap(10px - 8px)) - self.width;
+                    x: (root.update-in-bar ? side-chip.x - Px.snap(8px) : side-buttons.x - Px.snap(10px - 8px)) - self.width;
                     y: Px.snap((Theme.bar-height - self.height) / 2);
                     width: self.chip-width;
                     height: 24px;
@@ -1940,10 +1949,12 @@ export component AppWindow inherits Window {
                     y: Px.snap((Theme.bar-height - self.height) / 2);
                     width: self.chip-width;
                     height: 24px;
-                    shown: root.update-chip-shown && root.side-mode;
+                    shown: root.update-in-bar && root.side-mode;
                     label: root.update-chip-label;
-                    aria: root.update-chip-aria;
-                    busy: root.update-chip-busy;
+                    aria: root.update-chip-label;
+                    widest: root.update-chip-widest;
+                    pct: root.update-chip-pct;
+                    bad: root.update-chip-bad;
                     clicked => { root.update-chip-clicked(); }
                 }
                 side-buttons := TitleButtons {
@@ -2474,6 +2485,11 @@ export component AppWindow inherits Window {
                 }
 
                 sb := TabSidebar {
+                    update-shown: root.update-chip-shown;
+                    update-label: root.update-chip-label;
+                    update-pct: root.update-chip-pct;
+                    update-bad: root.update-chip-bad;
+                    update-clicked => { root.update-chip-clicked(); }
                     x: 0px;
                     y: 0px;
                     width: root.sidebar-width;
@@ -2563,13 +2579,7 @@ export component AppWindow inherits Window {
             at-y: root.thumb-y;
             visible-thumb: root.thumb-visible;
         }
-        // The pop layer (PT LAYER.pop): the update notice and the Settings dropdown, under every menu.
-        unote := UpdateNotice {
-            text: root.update-notice;
-            x: root.update-chip-x + root.update-chip-w - self.width;
-            y: Px.snap(root.update-chip-y + root.update-chip-h + 8px);
-            dismissed => { root.update-notice-dismissed(); }
-        }
+        // The pop layer (PT LAYER.pop): the toasts and the Settings dropdown, under every menu.
         // Under the "Build ready" chip, right-aligned to it; with no chip ("Installed abc1234" at start), under the
         // title buttons.
         stoast := StagedToast {
@@ -2579,12 +2589,20 @@ export component AppWindow inherits Window {
             y: Px.snap((root.staged-chip-shown ? root.staged-chip-y + root.staged-chip-h : Theme.bar-height) + 8px);
             clicked => { root.staged-toast-clicked(); }
         }
-        // The account toast (rule 1667): the same look and spot, under the staged toast when both show.
+        // After an update: "Flare is now 0.3.0" and "What's new" (issue #502). Under the staged toast when both show.
+        unote := StagedToast {
+            text: root.update-notice;
+            button: root.update-notice-button;
+            x: root.width - self.width - Px.snap(10px);
+            y: Px.snap(max(root.staged-toast != "" ? stoast.y + stoast.height : 0px, root.staged-chip-shown ? root.staged-chip-y + root.staged-chip-h : Theme.bar-height) + 8px);
+            clicked => { root.update-notice-clicked(); }
+        }
+        // The account toast (rule 1667): the same look and spot, under the toasts above when they show.
         atoast := StagedToast {
             text: root.account-toast;
             button: root.account-toast-button;
             x: root.width - self.width - Px.snap(10px);
-            y: Px.snap((root.staged-toast != "" ? stoast.y + stoast.height : Theme.bar-height) + 8px);
+            y: Px.snap((root.update-notice != "" ? unote.y + unote.height : root.staged-toast != "" ? stoast.y + stoast.height : Theme.bar-height) + 8px);
             clicked => { root.account-toast-clicked(); }
         }
         // Why "Ask agent about this selection" or "Draw arrow" did nothing. Over the terminal, never the panel: a page's browser window sits above
@@ -2879,25 +2897,24 @@ export component AppWindow inherits Window {
             width: root.width;
             height: root.height;
             open: root.update-open;
+            stage: root.update-stage;
             title: root.update-title;
-            current-text: root.update-sub;
-            sections: root.update-sections;
+            sub: root.update-sub;
+            counts: root.update-counts;
+            rows: root.update-rows;
             empty-note: root.update-empty-note;
             more-text: root.update-more;
+            from-line: root.update-from;
             status: root.update-status;
-            pct-text: root.update-pct-text;
+            amount: root.update-amount;
             pct: root.update-pct;
-            running: root.update-running;
-            active: root.update-active;
-            cancel-label: root.update-cancel-label;
-            cancel-enabled: root.update-cancel-enabled;
-            cancel-tip: root.update-cancel-tip;
-            install-enabled: root.update-install-enabled;
+            left-label: root.update-left-label;
+            left-enabled: root.update-left-enabled;
+            main-label: root.update-main-label;
             notes-max-h: root.update-notes-max-h;
-            install => { root.update-install(); }
-            cancel => { root.update-cancel(); }
-            abort => { root.update-abort(); }
-            tip-request(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
+            main-clicked => { root.update-main(); }
+            left-clicked => { root.update-left(); }
+            closed => { root.update-close(); }
         }
         // A plugin's details sheet (the info button on its card, 2026-11-08): a modal over
         // the Settings overlays, under a plugin's question and the close question.

@@ -22,20 +22,24 @@ use crate::version::newer_version;
 pub struct Found {
     pub version: String,
     pub notes: String,
+    /// The bytes the download takes; 0 when the source does not say.
+    pub size: u64,
 }
 
-/// Why a feed call failed. The message is for the log only; the window says INSTALL_FAILED.
+/// Why a feed call failed. The message is for the log only; the window has its own words (`copy::fail_line`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedError {
     Offline(String),
     Cancelled,
+    /// The file is not the published one: its size or its checksum.
+    Damaged(String),
     Failed(String),
 }
 
 impl fmt::Display for FeedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FeedError::Offline(m) | FeedError::Failed(m) => f.write_str(m),
+            FeedError::Offline(m) | FeedError::Damaged(m) | FeedError::Failed(m) => f.write_str(m),
             FeedError::Cancelled => f.write_str("cancelled"),
         }
     }
@@ -77,7 +81,8 @@ pub trait Feed: Send + Sync {
     /// a stored earlier find.
     fn check(&self) -> Result<Option<Found>, FeedError>;
     /// Downloads the stored find ONLY when its version is `version` (else `Failed("not offered")`);
-    /// `Failed("busy")` while an abandoned download still runs. Progress is whole percent.
+    /// `Failed("busy")` while an abandoned download still runs. Progress is whole percent; 100 says that every byte is
+    /// here and the check of the file began. `Ok` means that the file passed it.
     fn download(
         &self,
         version: &str,
@@ -106,6 +111,7 @@ pub fn offer_from(found: &Found, current: &str, next_token: &mut u64) -> Option<
     Some(Offer {
         version: version.to_string(),
         notes: head_utf16(&found.notes, MAX_BODY_CHARS),
+        size: found.size,
         mock: false,
         token: *next_token,
     })
@@ -140,6 +146,7 @@ struct Script {
     hold_check: Option<Latch>,
     progress: Option<Vec<u8>>,
     fail_download_at: Option<u8>,
+    fail_with: Option<FeedError>,
     hold: Option<Latch>,
     fail_apply: bool,
     stored: Option<Found>,
@@ -183,6 +190,7 @@ impl FakeFeed {
             s.check = Some(Check::Find(Some(Found {
                 version: version.into(),
                 notes: notes.into(),
+                size: 0,
             })));
         });
     }
@@ -212,6 +220,12 @@ impl FakeFeed {
     }
 
     /// Builder: each download waits on `latch` before every progress step.
+    /// The download answers with `error`.
+    pub fn fail_download_with(self, error: FeedError) -> Self {
+        self.with(|s| s.fail_with = Some(error));
+        self
+    }
+
     pub fn hold_download(self, latch: &Latch) -> Self {
         self.with(|s| s.hold = Some(latch.clone()));
         self
@@ -307,6 +321,9 @@ impl Feed for FakeFeed {
             if s.stored.as_ref().map(|f| f.version.as_str()) != Some(version) {
                 s.refused += 1;
                 return Err(FeedError::Failed("not offered".into()));
+            }
+            if let Some(e) = s.fail_with.clone() {
+                return Err(e);
             }
             s.busy = true;
             s.downloads += 1;
@@ -404,6 +421,7 @@ impl Feed for RefusingFeed {
         Ok(Some(Found {
             version: "99.0.0".into(),
             notes: self.notes.clone(),
+            size: 0,
         }))
     }
 

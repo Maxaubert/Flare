@@ -23,21 +23,19 @@ use flare_tabs::restore::NoSessions;
 use flare_tabs::tabs_store::TabsStore;
 use flare_term::fake::{FakeShells, FakeSpawner};
 use flare_term::keys::KeyEvent;
-use flare_update::copy::{pct_text, status_line};
 use flare_update::engine::{Calls, CondvarSleeper, Engine, Mode};
 use flare_update::feed::{FakeFeed, Feed, RefusingFeed};
-use flare_update::flow::{INSTALL_FAILED, PREVIEW_DONE};
 use flare_update::notes::{MAX_ENTRIES, NO_NOTES};
 use flare_update::preview::{SAMPLE_NOTES, Waiter};
-use flare_update::types::{Offer, Phase};
+use flare_update::types::{Offer, Outcome};
 use flare_win::window_state::WindowStateStore;
-use slint::{Model, ModelRc, SharedString, VecModel};
+use slint::Model;
 
 use crate::appctl::{AppCtl, CloseDecision, Deps, KeyOutcome, Post, TermPorts, UiMsg, UpdateParts};
 use crate::tab_host::TabHost;
 use crate::ui_harness::Harness;
 use crate::update_ctl::PostEvents;
-use crate::{AppWindow, NoteSection, UpdateWindowPreview};
+use crate::{AppWindow, UpdateWindowPreview};
 
 type Queue = Arc<Mutex<VecDeque<UiMsg>>>;
 type Jobs = Rc<RefCell<Vec<Box<dyn FnOnce() + Send>>>>;
@@ -148,6 +146,7 @@ fn make(mode: Mode, feed: Arc<dyn Feed>, probe: FakeFeed, current: &str) -> Fx {
                 engine: engine.clone(),
                 current_version: current.to_string(),
                 e2e_dir: None,
+                profile: Some(dir.path().to_path_buf()),
                 spawn: Rc::new(move |job| j.borrow_mut().push(job)),
             },
         );
@@ -206,7 +205,7 @@ impl Fx {
     }
 
     fn install(&self) {
-        self.h.comp.invoke_update_install();
+        self.h.comp.invoke_update_main();
         self.pump();
     }
 
@@ -219,20 +218,11 @@ impl Fx {
     }
 }
 
-fn notes_of(app: &AppWindow) -> Vec<(String, Vec<String>)> {
-    app.get_update_sections()
-        .iter()
-        .map(|s: NoteSection| {
-            (
-                s.heading.to_string(),
-                s.entries.iter().map(|e| e.to_string()).collect(),
-            )
-        })
-        .collect()
-}
-
 fn entries_of(app: &AppWindow) -> Vec<String> {
-    notes_of(app).into_iter().flat_map(|(_, e)| e).collect()
+    app.get_update_rows()
+        .iter()
+        .map(|r| r.text.to_string())
+        .collect()
 }
 
 /// The hostile body of PT's `updateNotes` scenario, plus a bidi override and a `javascript:` link.
@@ -268,7 +258,7 @@ fn contrast(a: [u8; 4], b: [u8; 4]) -> f64 {
 // ---- the preview -----------------------------------------------------------------------------
 
 #[test]
-fn updateWindow_preview_chip_next_minor_accent_click_opens_nothing_installs() {
+fn updateWindow_preview_button_next_minor_accent_click_opens_nothing_installs() {
     let f = make(
         Mode::Preview,
         Arc::new(FakeFeed::new()),
@@ -278,27 +268,27 @@ fn updateWindow_preview_chip_next_minor_accent_click_opens_nothing_installs() {
     f.engine.start();
     f.pump();
     let app = f.app();
-    assert!(app.get_update_chip_shown(), "the preview chip is shown");
-    assert_eq!(app.get_update_chip_label(), "Update 0.56.0");
+    assert!(app.get_update_chip_shown(), "the preview's button is shown");
+    assert_eq!(app.get_update_chip_label(), "Update to 0.56.0");
     assert!(f.engine.offer().expect("an offer").mock, "a preview offer");
     assert!(
         contrast(SEL_BG, ON_ACCENT) >= 4.5,
-        "the chip's label on its fill reads at 4.5:1 or better"
+        "the button's label on its fill reads at 4.5:1 or better"
     );
+    f.run_jobs();
 
     f.click_chip();
     assert!(app.get_update_open(), "the click opens the window");
     assert!(f.jobs.borrow().is_empty(), "and starts nothing");
-    assert_eq!(app.get_update_title(), "Update to 0.56.0");
-    assert_eq!(app.get_update_sub(), "You have 0.55.6");
+    assert_eq!(app.get_update_title(), "Flare 0.56.0");
+    assert_eq!(app.get_update_from(), "From 0.55.6, 38 MB");
 
-    let sections = notes_of(app);
-    let headings: Vec<&str> = sections.iter().map(|(h, _)| h.as_str()).collect();
-    assert_eq!(
-        headings,
-        ["New features", "Bug fixes", "Under the hood"],
-        "the sections come in reading order"
+    let kinds: Vec<i32> = app.get_update_rows().iter().map(|r| r.kind).collect();
+    assert!(
+        kinds.is_sorted(),
+        "new, then fixed, then the rest: {kinds:?}"
     );
+    assert!([0, 2, 3].iter().all(|k| kinds.contains(k)));
     let entries = entries_of(app);
     assert!(entries.len() >= 5, "at least five entries: {entries:?}");
     for e in &entries {
@@ -317,56 +307,20 @@ fn updateWindow_preview_chip_next_minor_accent_click_opens_nothing_installs() {
         assert!(!e.contains("pull/"), "no PR link in {e:?}");
     }
 
+    // The whole way: the download, "ready", the restart, and the word that it was a preview.
     f.install();
     f.run_jobs();
     f.pump();
-    assert_eq!(app.get_update_status(), PREVIEW_DONE);
-    assert_eq!(f.engine.calls(), Calls::default(), "no check, no install");
-}
-
-#[test]
-fn updateWindow_the_box_never_changes_size_while_the_preview_runs() {
-    let h = Harness::new(1.0, 1000, 640, || {
-        UpdateWindowPreview::new().expect("the preview builds")
-    });
-    h.comp.set_window_title("Update to 0.56.0".into());
-    h.comp.set_current_text("You have 0.55.6".into());
-    h.comp
-        .set_sections(ModelRc::from(Rc::new(VecModel::from(vec![NoteSection {
-            heading: "New features".into(),
-            entries: ModelRc::from(Rc::new(VecModel::from(vec![SharedString::from(
-                "A faster start",
-            )]))),
-        }]))));
-    h.comp.set_notes_max_h(0.44 * 640.0);
-    h.comp.set_open(true);
-    h.advance(0);
-    let _ = h.render();
-    let base = (h.comp.get_box_w(), h.comp.get_box_h());
-    h.comp.set_active(true);
-    h.comp.set_running(true);
-    // Every 25 ms of the scene clock, through the whole preview: 0 to 100 percent and the ending.
-    for step in 0..=24u32 {
-        let pct = (step * 5).min(100) as i32;
-        h.comp.set_pct(pct);
-        h.comp.set_pct_text(pct_text(pct as u8).into());
-        h.comp
-            .set_status(status_line(Phase::Downloading, true, false, None).into());
-        h.advance(25);
-        assert_eq!(
-            (h.comp.get_box_w(), h.comp.get_box_h()),
-            base,
-            "at {pct} percent"
-        );
-    }
-    h.comp.set_status(PREVIEW_DONE.into());
-    h.comp.set_running(false);
-    h.advance(25);
-    assert_eq!(
-        (h.comp.get_box_w(), h.comp.get_box_h()),
-        base,
-        "at the ending"
-    );
+    assert_eq!(app.get_update_title(), "Flare 0.56.0 is ready");
+    f.install();
+    f.run_jobs();
+    f.pump();
+    assert_eq!(app.get_update_title(), "This was a preview");
+    assert_eq!(app.get_update_sub(), "Nothing was downloaded or installed.");
+    assert!(!app.get_update_chip_bad());
+    assert_eq!(f.engine.calls(), Calls::default(), "no check, no download");
+    f.h.advance(1_000);
+    assert_eq!(f.quits.get(), 0);
 }
 
 // ---- the guard -------------------------------------------------------------------------------
@@ -377,7 +331,7 @@ fn updateGuard_a_real_shaped_offer_shows_the_chip_and_is_not_a_preview() {
     f.offered();
     let app = f.app();
     assert!(app.get_update_chip_shown());
-    assert_eq!(app.get_update_chip_label(), "Update 99.0.0");
+    assert_eq!(app.get_update_chip_label(), "Update to 99.0.0");
     assert!(
         !f.engine.offer().expect("an offer").mock,
         "a real offer, not a mock"
@@ -388,7 +342,7 @@ fn updateGuard_a_real_shaped_offer_shows_the_chip_and_is_not_a_preview() {
 /// Max, 2026-11-13: a control with a text label gets no tooltip. Hovering "Update <version>" past the tooltip delay
 /// shows none, while the settings cog (an icon) still shows its own; a click at the same point opens the window.
 #[test]
-fn hovering_the_update_chip_shows_no_tooltip() {
+fn hovering_the_update_button_shows_no_tooltip() {
     let f = offering("99.0.0", SAMPLE_NOTES);
     f.offered();
     let app = f.app();
@@ -416,8 +370,9 @@ fn updateGuard_install_for_another_token_is_refused_with_no_fetch() {
     let f = offering("99.0.0", SAMPLE_NOTES);
     f.offered();
     let token = f.engine.offer().expect("an offer").token;
-    assert!(
-        !f.engine.install(Some(token + 1), &|| {}),
+    assert_ne!(
+        f.engine.download(Some(token + 1)),
+        Outcome::Ready,
         "a token that is not the offer's is refused"
     );
     assert_eq!(f.probe.downloads(), 0, "and nothing was fetched");
@@ -431,7 +386,7 @@ fn updateGuard_empty_notes_say_no_notes_were_published() {
     f.click_chip();
     assert!(f.app().get_update_open());
     assert_eq!(f.app().get_update_empty_note(), NO_NOTES);
-    assert_eq!(f.app().get_update_sections().row_count(), 0);
+    assert_eq!(f.app().get_update_rows().row_count(), 0);
 }
 
 #[test]
@@ -496,10 +451,12 @@ fn updateGuard_ctrl_w_over_the_update_window_still_asks_about_the_agent() {
     assert_eq!(f.quits.get(), 0);
 }
 
+/// Rule 2029: the download never asks and never stops an agent; the restart asks first.
 #[test]
-fn updateGuard_working_agent_install_asks_stop_the_agent_and_install_the_update() {
+fn updateGuard_the_restart_asks_about_a_working_agent_and_the_download_does_not() {
     let f = offering("99.0.0", SAMPLE_NOTES);
     f.offered();
+    f.run_jobs();
     let id = f.ctl.borrow_mut().open_folder("C:\\a");
     {
         let mut c = f.ctl.borrow_mut();
@@ -510,6 +467,13 @@ fn updateGuard_working_agent_install_asks_stop_the_agent_and_install_the_update(
     f.click_chip();
     f.install();
     let app = f.app();
+    assert!(!app.get_dialog_open(), "a download asks nothing");
+    f.run_jobs();
+    f.pump();
+    assert_eq!(app.get_update_main_label(), "Restart to update");
+    assert_eq!(f.probe.applies(), 0);
+
+    f.install();
     assert!(app.get_dialog_open(), "the close question is up");
     assert_eq!(
         app.get_dialog_title().as_str(),
@@ -518,36 +482,35 @@ fn updateGuard_working_agent_install_asks_stop_the_agent_and_install_the_update(
     assert_eq!(app.get_dialog_primary().as_str(), "Install and restart");
     assert!(!app.get_update_open(), "the update window steps aside");
     assert!(f.jobs.borrow().is_empty(), "nothing starts while asked");
-    assert_eq!(f.engine.calls().installs, 0);
 
     app.invoke_dialog_cancel();
     f.pump();
     assert!(!app.get_dialog_open());
     assert!(app.get_update_open(), "Cancel: the window comes back");
+    assert_eq!(app.get_update_title(), "Flare 99.0.0 is ready");
     assert!(f.jobs.borrow().is_empty(), "and nothing started");
-    assert_eq!(f.engine.calls().installs, 0);
 
     f.install();
     app.invoke_dialog_confirm();
     f.pump();
-    assert_eq!(f.jobs.borrow().len(), 1, "the go-ahead starts the install");
-    assert!(app.get_update_running());
-    assert_eq!(
-        f.quits.get(),
-        0,
-        "the app quits later, when the installer starts"
-    );
+    assert_eq!(f.jobs.borrow().len(), 1, "the go-ahead starts the restart");
+    assert_eq!(f.probe.applies(), 0);
+    f.run_jobs();
+    f.pump();
+    assert_eq!(f.probe.applies(), 1);
+    assert_eq!(f.quits.get(), 0, "not before the 400 ms");
+    f.h.advance(400);
+    assert_eq!(f.quits.get(), 1);
 }
 
 #[test]
-fn updateGuard_a_failed_download_shows_could_not_be_downloaded_once_and_the_chip_offers_again() {
+fn updateGuard_a_failed_download_says_so_and_can_be_tried_again() {
     let refusing: Arc<dyn Feed> = Arc::new(RefusingFeed::new(SAMPLE_NOTES));
     let f = make(Mode::Off, refusing, FakeFeed::new(), CURRENT);
     f.engine.set_offer(Offer {
         version: "99.0.0".into(),
         notes: SAMPLE_NOTES.into(),
-        mock: false,
-        token: 0,
+        ..Offer::default()
     });
     f.pump();
     f.click_chip();
@@ -555,11 +518,14 @@ fn updateGuard_a_failed_download_shows_could_not_be_downloaded_once_and_the_chip
     f.run_jobs();
     f.pump();
     let app = f.app();
-    assert_eq!(app.get_update_status(), INSTALL_FAILED);
-    assert_eq!(app.get_update_notice(), "", "said once, in the window");
-    assert!(app.get_update_chip_shown(), "the chip offers again");
-    assert!(app.get_update_install_enabled(), "Install is offered again");
-    assert_eq!(app.get_update_cancel_label(), "Close");
+    assert_eq!(app.get_update_title(), "The download failed");
+    assert!(app.get_update_sub().ends_with("You still have 0.55.6."));
+    assert_eq!(app.get_update_chip_label(), "Update failed");
+    assert!(app.get_update_chip_bad());
+    assert_eq!(app.get_update_left_label(), "Close");
+    assert_eq!(app.get_update_main_label(), "Try again");
+    f.install();
+    assert_eq!(app.get_update_title(), "Downloading Flare 99.0.0");
 }
 
 // ---- the hostile notes -----------------------------------------------------------------------
@@ -607,9 +573,7 @@ fn updateNotes_the_list_is_capped_at_20_with_plus_10_more_and_scrolls_inside() {
     let h = Harness::new(1.0, 1000, 420, || {
         UpdateWindowPreview::new().expect("the preview builds")
     });
-    h.comp.set_window_title("Update to 99.0.0".into());
-    h.comp.set_current_text("You have 0.55.6".into());
-    h.comp.set_sections(app.get_update_sections());
+    h.comp.set_rows(app.get_update_rows());
     h.comp.set_more_text("+ 10 more".into());
     h.comp
         .set_notes_max_h(flare_update::geom::notes_max_h(420.0));
@@ -618,12 +582,12 @@ fn updateNotes_the_list_is_capped_at_20_with_plus_10_more_and_scrolls_inside() {
     let _ = h.render();
     let on_screen = |y: f32, hh: f32| y >= 0.0 && y + hh <= 420.0;
     assert!(
-        on_screen(h.comp.get_install_y(), h.comp.get_install_h()),
-        "Install on screen"
+        on_screen(h.comp.get_main_y(), h.comp.get_main_h()),
+        "Download on screen"
     );
     assert!(
-        on_screen(h.comp.get_cancel_y(), h.comp.get_cancel_h()),
-        "Cancel on screen"
+        on_screen(h.comp.get_left_y(), h.comp.get_left_h()),
+        "Later on screen"
     );
     assert!(
         h.comp.get_notes_h() <= flare_update::geom::notes_max_h(420.0) + 0.01,
@@ -633,49 +597,87 @@ fn updateNotes_the_list_is_capped_at_20_with_plus_10_more_and_scrolls_inside() {
 
 // ---- the keys ---------------------------------------------------------------------------------
 
+/// Escape puts the window away and stops nothing: the download goes on, and the button shows how far it is.
 #[test]
-fn escape_backs_out_of_the_window_only_when_idle() {
+fn escape_puts_the_window_away_and_the_download_goes_on() {
     let f = offering("99.0.0", SAMPLE_NOTES);
     f.offered();
+    f.run_jobs();
     f.click_chip();
-    assert!(f.app().get_update_open());
     f.install();
-    assert!(f.app().get_update_running(), "the install is running");
     f.h.key_text(ESC);
-    assert!(
-        f.app().get_update_open(),
-        "a running install is not backed out of"
-    );
-    assert!(f.app().get_update_running());
-
-    let g = offering("99.0.0", SAMPLE_NOTES);
-    g.offered();
-    g.click_chip();
-    g.h.key_text(ESC);
-    assert!(!g.app().get_update_open(), "idle, Escape closes the window");
-    assert!(g.jobs.borrow().is_empty());
+    let app = f.app();
+    assert!(!app.get_update_open());
+    assert_eq!(app.get_update_chip_label(), "Downloading 0%");
+    assert_eq!(f.jobs.borrow().len(), 1);
+    f.run_jobs();
+    f.pump();
+    assert!(!app.get_update_open(), "it does not open by itself");
+    assert_eq!(app.get_update_chip_label(), "Restart to update");
+    f.click_chip();
+    assert_eq!(app.get_update_title(), "Flare 99.0.0 is ready");
+    assert_eq!(f.probe.applies(), 0);
 }
 
 #[test]
-fn a_second_chip_click_while_open_changes_nothing() {
+fn a_second_press_on_the_button_while_open_changes_nothing() {
     let f = offering("99.0.0", SAMPLE_NOTES);
     f.offered();
+    f.run_jobs();
     f.click_chip();
     let app = f.app();
-    let before = (
-        app.get_update_title().to_string(),
-        app.get_update_sub().to_string(),
-        notes_of(app),
-        f.engine.calls(),
-    );
+    let seen = || {
+        (
+            app.get_update_title().to_string(),
+            entries_of(app),
+            f.engine.calls(),
+        )
+    };
+    let before = seen();
     f.click_chip();
-    let after = (
-        app.get_update_title().to_string(),
-        app.get_update_sub().to_string(),
-        notes_of(app),
-        f.engine.calls(),
-    );
     assert!(app.get_update_open());
-    assert_eq!(before, after);
+    assert_eq!(before, seen());
     assert!(f.jobs.borrow().is_empty());
+}
+
+/// The button is over New tab while the sidebar is there, and in the title bar while it is away: never both, never none.
+#[test]
+fn the_button_is_in_the_sidebar_or_in_the_title_bar() {
+    let f = offering("99.0.0", SAMPLE_NOTES);
+    f.offered();
+    f.ctl.borrow_mut().open_folder("C:\\a");
+    let app = f.app();
+    let fills = |f: &Fx| {
+        let frame = f.h.render();
+        let hit = |x0, y0, x1, y1| {
+            frame.count_where(x0, y0, x1, y1, |p| {
+                crate::ui_harness::Frame::near(p, SEL_BG, 2)
+            }) > 400
+        };
+        (hit(0, 540, 200, 640), hit(300, 0, 1000, 36))
+    };
+    for (side, collapsed, want) in [
+        (true, false, (true, false)),
+        (true, true, (false, true)),
+        (false, false, (false, true)),
+    ] {
+        app.set_has_tabs(side);
+        if app.get_sidebar_collapsed() != collapsed {
+            f.ctl.borrow_mut().toggle_sidebar();
+        }
+        f.h.advance(400);
+        f.pump();
+        let _ = f.h.render();
+        let (in_side, in_bar) = fills(&f);
+        assert_eq!(in_bar, want.1, "side {side} collapsed {collapsed}");
+        // A sidebar that was just put away is still sliding out on the real clock.
+        assert!(collapsed || in_side == want.0, "side {side}");
+        let (x, y) = (
+            app.get_update_chip_x() + app.get_update_chip_w() / 2.0,
+            app.get_update_chip_y() + app.get_update_chip_h() / 2.0,
+        );
+        f.h.click(x, y);
+        assert!(app.get_update_open(), "a press at {x}, {y} opens it");
+        app.invoke_update_close();
+    }
 }
