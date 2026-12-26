@@ -510,6 +510,12 @@ fn the_glow_and_the_agents_pointer_are_on_the_pages_rectangle() {
     let b = last_bounds(&slot, &id).unwrap();
     let looked = agent(&f, &id, AgentOp::Look { picture: true });
     assert!(looked.try_recv().unwrap().is_ok());
+    // The page got a new size, and the glow waits until that size settles before it is drawn there.
+    f.ctl.borrow_mut().web.skip_clock(300);
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::Web(WebMsgBox(WebMsg::AgentTick)));
+    f.pump();
     let _click = click_buy(&f, &id);
     let p = f.ctl.borrow().web.cursor_probe();
     assert_eq!(p["border"]["client"], json!([b.x, b.y, b.w, b.h]));

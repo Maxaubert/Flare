@@ -213,7 +213,7 @@ export component FilesView inherits Rectangle {
         width: parent.width;
         height: max(0px, parent.height - root.bar-h);
         clip: true;
-        accessible-role: list;
+        accessible-role: AccessibleRole.list;
         accessible-label: "Files";
         accessible-item-count: root.item-count;
         flick := Flickable {

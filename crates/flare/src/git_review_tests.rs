@@ -440,8 +440,8 @@ fn a_config_read_that_fails_without_a_word_stops_the_read() {
     let fake = Fake::new(&st, &df, vec![silent]);
     let got = list(&fake, &t, GitSource::Uncommitted);
     assert_eq!(got.unwrap_err(), Reason::Failed);
-    let rows = texts(&read_file(&fake, &l, "a", soon()));
-    assert_eq!(rows, [Reason::Failed.words()]);
+    let diff = read_file(&fake, &l, "a", soon());
+    assert_eq!(texts(&diff), [Reason::Failed.words()]);
     assert_eq!(fake.verbs(), ["config", "config"]);
 }
 

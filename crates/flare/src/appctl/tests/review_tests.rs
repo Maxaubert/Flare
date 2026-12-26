@@ -30,12 +30,13 @@ fn window() -> (Fx, Arc<TermHandle>, Arc<flare_term::fake::FakeState>) {
     (f, h, shell)
 }
 
-/// Claude's prompt box with its caret after `first`, the first row between the rules.
+/// Claude's prompt box with its caret after `first`, the first row between the rules. Drawn over what was there, as
+/// Claude draws: `CSI 2J` would push the old box into the scrollback, where the question watch still reads it.
 fn draw(h: &TermHandle, top: &str, first: &str) {
     let bottom = rule();
     feed(
         h,
-        &format!("\x1b[2J\x1b[H{top}\r\n{first}\x1b[7m \x1b[0m\r\n{bottom}\r\n  auto mode on"),
+        &format!("\x1b[H\x1b[J{top}\r\n{first}\x1b[7m \x1b[0m\r\n{bottom}\r\n  auto mode on"),
     );
 }
 
@@ -198,7 +199,7 @@ fn a_prompt_that_is_not_empty_or_cannot_be_read_gets_nothing_and_the_notes_stay(
         assert_eq!(said(&f), why, "{what}");
         assert_eq!(kept(&f, &tab), ["why?"], "{what}");
     }
-    feed(&h, "\x1b[2J\x1b[Hno box at all");
+    feed(&h, "\x1b[H\x1b[Jno box at all");
     send(&f);
     assert_eq!(said(&f), NOTE_PROMPT_UNREAD);
     assert_eq!(settled(&f, &shell), "", "nothing was written");
@@ -222,7 +223,7 @@ fn a_question_or_no_agent_gets_nothing_and_the_notes_stay() {
     at_prompt(&f, &h);
     feed(
         &h,
-        "\x1b[2J\x1b[H Do you want to proceed?\r\n \u{276f} 1. Yes\r\n   2. No",
+        "\x1b[H\x1b[J Do you want to proceed?\r\n \u{276f} 1. Yes\r\n   2. No",
     );
     send(&f);
     assert_eq!(said(&f), NOTE_QUESTION_UP);
@@ -347,7 +348,9 @@ fn only_an_empty_prompt_that_can_be_read_takes_notes() {
     let r = rule();
     let full = Some(NOTE_PROMPT_NOT_EMPTY);
     let unread = Some(NOTE_PROMPT_UNREAD);
-    let (claude, codex, agy) = (AgentKind::Claude, AgentKind::Codex, AgentKind::Agy);
+    let claude = AgentKind::Claude;
+    let codex = AgentKind::Codex;
+    let agy = AgentKind::Agy;
     for (kind, first, below, at, want) in [
         (claude, "\u{276f} ", "", (1, 2), None),
         (claude, "> ", "", (1, 2), None),

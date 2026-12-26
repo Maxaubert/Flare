@@ -232,7 +232,6 @@ mod tests {
         AppCtl::push_panel_limits(&h.comp);
         AppCtl::push_drawer_limits(&h.comp);
         h.comp.set_has_tabs(true);
-        h.comp.set_layout_vertical(true);
         h.comp.set_front_kind(0);
         h.advance(0);
         let main = Rc::new(RefCell::new(GridHost::new(

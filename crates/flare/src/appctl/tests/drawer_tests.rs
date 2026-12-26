@@ -142,11 +142,12 @@ fn it_opens_in_the_tabs_folder_with_the_default_shell_and_takes_the_keys() {
 #[test]
 fn without_the_windows_part_nothing_opens() {
     let (f, _h, _main) = live(Opts::default());
-    let before = f.sp.made().len();
+    // The shells in the tab's folder, where a second one would be: the restore also warms a spare elsewhere, late.
+    let before = f.made_with("C:\\a").len();
     press(&f);
     f.pump();
     assert!(!f.ctl.borrow().drawer_open_for_front());
-    assert_eq!(f.sp.made().len(), before);
+    assert_eq!(f.made_with("C:\\a").len(), before);
 }
 
 #[test]
@@ -407,7 +408,7 @@ fn nothing_it_reports_reaches_the_tab() {
         let c = w.f.ctl.borrow();
         assert_eq!(c.model().active().unwrap().cwd, "C:\\a");
         // Nothing that types, reads or reports for the tabs can find it.
-        assert_eq!(c.deps.host.live_ids(), [w.id.clone()]);
+        assert_eq!(c.deps.host.live_ids(), std::slice::from_ref(&w.id));
         assert_eq!(c.deps.host.manager().live_pids().len(), 1);
         assert_eq!(c.handles.borrow().len(), 1);
         assert_eq!(c.dictation_front().as_deref(), Some(w.id.as_str()));
@@ -455,6 +456,13 @@ fn it_wears_the_looks_colours_from_the_start_and_follows_them() {
     LookCtl::uninstall();
 }
 
+/// Waits until a new shell has had the size its start sends once more from a helper thread, so that one is not counted
+/// later. It is born at `fits` already, so its size alone does not tell.
+fn fitted_after_the_start(w: &World, shell: &FakeState, fits: (u16, u16)) {
+    w.f.pump_until("the size after the start", |_| shell.resize_calls() > 0);
+    assert_eq!((shell.size(), shell.resize_calls()), (fits, 1));
+}
+
 /// The columns and rows that fit the drawer on the screen, in the fixture's cells.
 fn drawer_cells(f: &Fx) -> (u16, u16) {
     let c = &f.h.comp;
@@ -498,7 +506,7 @@ fn the_window_shows_the_drawer_and_its_shell_fits_it_once_after_a_drag() {
     assert_eq!(c.get_drawer_slot_h(), 240.0);
     assert_eq!(c.get_grid_phys_height(), whole - 240);
     let fits = drawer_cells(&w.f);
-    w.f.pump_until("the shell to fit", |_| shell.size() == fits);
+    fitted_after_the_start(&w, &shell, fits);
     let calls = shell.resize_calls();
     let at = take_edge(&w.f, -100.0);
     w.f.ctl.borrow_mut().refresh();
@@ -674,7 +682,7 @@ fn a_hidden_second_shell_is_never_squeezed() {
     let shell = w.open();
     w.f.h.advance(0);
     let fits = drawer_cells(&w.f);
-    w.f.pump_until("the shell to fit", |_| shell.size() == fits);
+    fitted_after_the_start(&w, &shell, fits);
     let calls = shell.resize_calls();
     let handle = w.shown().unwrap();
     press(&w.f);
@@ -875,6 +883,8 @@ fn with_no_second_shell_to_take_them_the_drawers_keys_go_nowhere() {
     // Between the shell's end and the next look at it.
     *w.view.front.borrow_mut() = None;
     type_text(&w.f, &kp, "rm");
+    // Each key's round looks at the shell again, and this one still lives.
+    *w.view.front.borrow_mut() = None;
     assert!(matches!(ime_text(&kp, "x"), EventResult::Propagate));
     w.f.drain_writes();
     assert_eq!(sent(&w.main), before);

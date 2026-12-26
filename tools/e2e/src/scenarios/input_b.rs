@@ -327,8 +327,8 @@ fn badge_shown(app: &mut App) -> bool {
     probe(app, "app.state", Value::Null)["badge"]["visible"] == json!(true)
 }
 
-/// Where the Copied badge sits: centred and under 60 css px from the bottom. The answer and what it
-/// measured.
+/// Where the Copied badge sits: centred over the terminal (the window right of a sidebar that is in its place) and under
+/// 60 css px from the bottom. The answer and what it measured.
 fn badge_position(app: &mut App) -> (bool, String) {
     let st = probe(app, "app.state", Value::Null);
     let k = st["scale"].as_f64().unwrap_or(1.0).max(0.1);
@@ -337,11 +337,14 @@ fn badge_position(app: &mut App) -> (bool, String) {
     let Some((x, y, w, h)) = css(&probe(app, "ui.rect", json!({ "name": "badge" }))) else {
         return (false, "the badge has no rectangle".into());
     };
+    let left =
+        css(&probe(app, "ui.rect", json!({ "name": "sidebar" }))).map_or(0.0, |(x, _, w, _)| x + w);
+    let middle = (left + win_w) / 2.0;
     let cx = x + w / 2.0;
     let up = win_h - (y + h);
     (
-        (cx - win_w / 2.0).abs() <= 2.0 && up < 60.0,
-        format!("{cx:.0} of {win_w:.0}, {up:.0}px up"),
+        (cx - middle).abs() <= 2.0 && up < 60.0,
+        format!("{cx:.0}, the middle is {middle:.0}, {up:.0}px up"),
     )
 }
 
@@ -378,7 +381,7 @@ fn rgb_of(hex: &str) -> Rgb {
     [part(0), part(2), part(4)]
 }
 
-/// Opens a fresh app on `alpha` with `renderer`, runs `body`, and quits it whatever `body` did.
+/// Opens a fresh app on `alpha` with `renderer` and the sidebar collapsed, runs `body`, and quits it whatever `body` did.
 fn with_app(
     ctx: &mut Ctx,
     renderer: &'static str,
@@ -386,11 +389,33 @@ fn with_app(
     args: Vec<String>,
     body: impl FnOnce(&mut Ctx, &mut App) -> Result<(), String>,
 ) -> Result<(), String> {
+    launched(ctx, renderer, folder, args, true, body)
+}
+
+/// [`with_app`] with the sidebar in its place: for a scenario that clicks in the first columns. A collapsed sidebar
+/// slides out over them when the pointer comes near the window's left edge, and takes the click.
+fn with_sidebar(
+    ctx: &mut Ctx,
+    renderer: &'static str,
+    folder: &Path,
+    body: impl FnOnce(&mut Ctx, &mut App) -> Result<(), String>,
+) -> Result<(), String> {
+    launched(ctx, renderer, folder, Vec::new(), false, body)
+}
+
+fn launched(
+    ctx: &mut Ctx,
+    renderer: &'static str,
+    folder: &Path,
+    args: Vec<String>,
+    sidebar_collapsed: bool,
+    body: impl FnOnce(&mut Ctx, &mut App) -> Result<(), String>,
+) -> Result<(), String> {
     let mut app = ctx.launch(Launch {
         renderer: Some(renderer),
         folders: vec![folder.to_path_buf()],
         args,
-        sidebar_collapsed: true,
+        sidebar_collapsed,
         ..Launch::default()
     })?;
     let result = body(ctx, &mut app);
@@ -404,7 +429,7 @@ fn with_app(
 pub fn selection_edit(ctx: &mut Ctx) -> Result<(), String> {
     let alpha = ctx.ensure_world().alpha.clone();
     for renderer in renderers(true) {
-        with_app(ctx, renderer, &alpha, Vec::new(), selection_edit_on)?;
+        with_sidebar(ctx, renderer, &alpha, selection_edit_on)?;
     }
     Ok(())
 }
@@ -550,7 +575,7 @@ fn selection_edit_on(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     ctx.ok(badge_text_ok, "a copy shows the \"Copied\" badge");
     ctx.ok(
         badge_pos_ok,
-        format!("at the bottom centre of the window ({badge_pos})"),
+        format!("at the bottom centre of the terminal ({badge_pos})"),
     );
     let left = ctx.until("the badge to leave", 3_000, &mut || !badge_shown(app));
     ctx.ok(left, "and it leaves by itself");
@@ -947,7 +972,9 @@ fn marker_links_review(ctx: &mut Ctx, app: &mut App, notes: &Path) -> Result<(),
     let texts = path_texts(app);
     ctx.ok(
         one && texts.iter().all(|t| !t.contains('\u{2502}')),
-        format!("a path broken inside a table cell is ONE link with no border in it ({seen}, {texts:?})"),
+        format!(
+            "a path broken inside a table cell is ONE link with no border in it ({seen}, {texts:?})"
+        ),
     );
     ctx.shot(app, "marker-links-table");
 
@@ -1155,9 +1182,7 @@ pub fn osc8_links(ctx: &mut Ctx) -> Result<(), String> {
     let script = alpha.join("osc8-probe.ps1");
     fs::write(&script, ALT_SCRIPT).map_err(|e| format!("write the probe program: {e}"))?;
     for renderer in renderers(false) {
-        with_app(ctx, renderer, &alpha, Vec::new(), |ctx, app| {
-            osc8_on(ctx, app, &script)
-        })?;
+        with_sidebar(ctx, renderer, &alpha, |ctx, app| osc8_on(ctx, app, &script))?;
     }
     Ok(())
 }

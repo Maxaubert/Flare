@@ -243,7 +243,6 @@ impl AppCtl {
             return;
         };
         self.files.select(&tab, i);
-        self.close_overflow_quietly();
         self.show_menu_from(
             MenuKind::Files { tab, rel, root },
             files_menu_rows(),

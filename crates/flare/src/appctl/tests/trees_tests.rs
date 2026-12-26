@@ -126,6 +126,7 @@ fn ask_secret(f: &Fx) -> Rc<RefCell<Vec<String>>> {
     let sent = Rc::new(RefCell::new(Vec::new()));
     let s = Rc::clone(&sent);
     f.h.comp
+        // untimed: a test counter
         .on_pask_secret(move |_, t| s.borrow_mut().push(t.to_string()));
     f.h.activate();
     f.h.comp.set_pask_kind(1);
@@ -814,7 +815,6 @@ fn a_second_shell_keeps_the_worktree_it_is_in() {
     for below in [None, Some("src")] {
         let w = wt();
         let at = text(&below.map_or(w.tree.clone(), |b| w.tree.join(b)));
-        w.listed();
         let id = w.f.ctl.borrow_mut().open_folder(away);
         let (sp, view) = super::drawer_tests::give_drawer(&w.f, vec![resume_pwsh()]);
         w.f.pump_until("the tab's shell", |f| {
@@ -827,7 +827,9 @@ fn a_second_shell_keeps_the_worktree_it_is_in() {
         let second = view.front.borrow().clone().expect("the drawer opened");
         w.f.pump_until("the second shell", |_| second.shell_id().is_some());
         w.f.ctl.borrow_mut().model_mut().set_cwd(&id, away);
+        // Remove is pressed in Settings, with the tab behind it.
         let refused = |when: &str| {
+            w.listed();
             w.press();
             let look = w.checked();
             let got = (look.error.as_str(), look.can_go);
@@ -847,7 +849,13 @@ fn a_second_shell_keeps_the_worktree_it_is_in() {
             });
         };
         refused("where it started");
-        w.f.ctl.borrow_mut().drawer_hide();
+        {
+            let mut c = w.f.ctl.borrow_mut();
+            c.model_mut().pick(&id);
+            c.refresh();
+            assert!(c.drawer_open_for_front());
+            c.drawer_hide();
+        }
         assert!(view.front.borrow().is_none());
         refused("hidden");
         // It leaves: the question comes. It is back before the yes: nothing is removed.
