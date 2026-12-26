@@ -316,7 +316,7 @@ mod mac {
         let mtm = mtm();
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
-        assert!(menu_bar::install(&spec(), Rc::new(|_| {})));
+        assert!(menu_bar::install(&spec(), Rc::new(|_, _| {})));
         let item = |title: &str, hint: &str, enabled: bool, id: Option<usize>| LiveItem {
             title: title.into(),
             hint: hint.into(),
