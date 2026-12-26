@@ -173,6 +173,7 @@ fn a_linked_computers_session_opens_in_one_tab_and_the_host_is_told_it_was_picke
     let mut s = far(SESSION_B);
     s.account = Some(LISTED.into());
     let tab = f.ctl.borrow_mut().open_past(&s).expect("a tab");
+    let dead = tab.clone();
     assert_eq!(f.ctl.borrow().front_id(), Some(tab.clone()));
     f.ctl.borrow().past_now(&mut s);
     assert_eq!(s.held, Held::Tab);
@@ -191,6 +192,17 @@ fn a_linked_computers_session_opens_in_one_tab_and_the_host_is_told_it_was_picke
     other.why = Some(Why::OpenThere);
     assert_eq!(f.ctl.borrow_mut().open_past(&other), Err(Why::OpenThere));
     assert_eq!(f.ids().len(), 2);
+    // A tab whose link ended (the open was refused) shows the session no more: it opens anew.
+    let live = f.ctl.borrow().model.remote_live(&dead).cloned();
+    live.expect("a link")
+        .set_link(flare_term::remote_pty::LinkState::Ended);
+    let mut again = far(SESSION_B);
+    again.account = Some(LISTED.into());
+    f.ctl.borrow().past_now(&mut again);
+    assert_eq!(again.held, Held::None);
+    let new = f.ctl.borrow_mut().open_past(&again).expect("a new tab");
+    assert_ne!(new, dead);
+    assert_eq!(f.ids().len(), 3);
 }
 
 struct Empty;

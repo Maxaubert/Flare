@@ -576,3 +576,20 @@ fn the_chips_make_room_for_a_second_line() {
     let (wide, narrow) = (grid(1000), grid(760));
     assert!(narrow > wide + 10.0, "{narrow} against {wide}");
 }
+
+/// A window over the drawer (the history search, the folder window) gives the keys back to it as it closes.
+#[test]
+fn a_window_that_closes_over_the_drawer_gives_it_the_keys() {
+    let vx = voice(1.0, ["a", "b", "c"], &[], None);
+    vx.v().invoke_open_drawer("setup".into());
+    vx.settle();
+    vx.f.h.comp.set_rfolder_open(true);
+    vx.settle();
+    vx.f.h.comp.invoke_focus_terminal();
+    vx.f.h.comp.set_rfolder_open(false);
+    vx.settle();
+    vx.f.h.comp.invoke_focus_terminal();
+    vx.text("zzz");
+    assert!(vx.v().get_drawer_none().contains("zzz"));
+    vx.key(Key::Escape);
+}

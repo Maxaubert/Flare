@@ -1030,6 +1030,8 @@ export component VoiceDrawer inherits Rectangle {
     width: 100%;
     height: 100%;
 
+    // A window over the drawer closed: the drawer has the keys again.
+    public function focus-me() { root.take-keys(); }
     // The question over the drawer keeps the keys until it is answered.
     function take-keys() {
         if root.asking {

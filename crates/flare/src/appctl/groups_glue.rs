@@ -22,9 +22,9 @@ pub(super) struct Groups {
     /// The header a press was on, for the click.
     pressed: Option<String>,
     /// The tabs seen since the restore: a new one in front opens its folded group.
-    seen: Option<HashSet<String>>,
-    /// The tab whose name is typed now.
-    renaming: Option<String>,
+    pub seen: Option<HashSet<String>>,
+    /// The tab whose name is typed now, and the name its field was opened with.
+    renaming: Option<(String, String)>,
     /// The machines that did not answer at the last look.
     offline: Vec<String>,
     /// Where the pointer was last, in css pixels.
@@ -62,7 +62,7 @@ impl AppCtl {
             .groups
             .renaming
             .as_ref()
-            .is_some_and(|id| !rows.iter().any(|r| &r.id == id))
+            .is_some_and(|(id, _)| !rows.iter().any(|r| &r.id == id))
         {
             self.end_rename();
         }
@@ -194,19 +194,20 @@ impl AppCtl {
         // The page may hold the Windows keyboard focus: the field could not have the keys.
         let hwnd = crate::window::hwnd_of(&app);
         self.web.release_focus(hwnd);
-        self.groups.renaming = Some(id.to_string());
+        self.groups.renaming = Some((id.to_string(), label.clone()));
         app.set_rename_text(label.into());
         app.set_rename_id(id.into());
         self.refresh();
     }
 
-    /// The field goes; what was typed in it.
-    fn end_rename(&mut self) -> Option<(String, String)> {
-        let id = self.groups.renaming.take()?;
+    /// The field goes: its tab, and what was typed in it unless that is the name it was opened with.
+    fn end_rename(&mut self) -> Option<(String, Option<String>)> {
+        let (id, was) = self.groups.renaming.take()?;
         let app = self.app()?;
         let typed = app.get_rename_text().to_string();
         app.set_rename_id("".into());
-        Some((id, typed))
+        let same = typed.trim() == was.trim();
+        Some((id, (!same).then_some(typed)))
     }
 
     /// The name is kept as it stands (a press elsewhere, another menu): whoever took the keys has them.
@@ -214,22 +215,11 @@ impl AppCtl {
         let Some((id, typed)) = self.end_rename() else {
             return;
         };
-        self.keep_name(&id, &typed);
-        self.refresh();
-    }
-
-    /// A name left as it was stays automatic: it goes on with the folder.
-    fn keep_name(&mut self, id: &str, typed: &str) {
-        let shown = self
-            .model
-            .state
-            .tabs
-            .iter()
-            .position(|t| t.id == id)
-            .and_then(|i| self.model.labels().get(i).cloned());
-        if shown.as_deref() != Some(typed.trim()) {
-            self.model.set_name(id, typed);
+        // A name left as it was stays automatic: it goes on with the folder, also when that moved on meanwhile.
+        if let Some(name) = typed {
+            self.model.set_name(&id, &name);
         }
+        self.refresh();
     }
 
     /// The field says it is done: by Enter (`entered`), then the terminal has the keys again, or because it lost them.
@@ -252,7 +242,7 @@ impl AppCtl {
 
     /// A press anywhere in the window: away from the row it keeps the name. On the row, the field and the card tell it.
     pub(super) fn rename_pressed_away(&mut self) {
-        let Some(id) = self.groups.renaming.clone() else {
+        let Some((id, _)) = self.groups.renaming.clone() else {
             return;
         };
         let Some(app) = self.app() else { return };

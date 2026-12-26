@@ -456,6 +456,14 @@ fn escape_leaves_the_name_and_a_press_elsewhere_keeps_it() {
     begin(&f, &ids[1]);
     type_keys(&f, "\n");
     assert!(f.ctl.borrow().model().name_of(&ids[1]).is_none());
+    // Also when the folder moved on while the field was open.
+    begin(&f, &ids[1]);
+    f.ctl.borrow_mut().model_mut().set_cwd(&ids[1], "C:\\other");
+    f.ctl.borrow_mut().refresh();
+    type_keys(&f, "\n");
+    settle(&f);
+    assert!(f.ctl.borrow().model().name_of(&ids[1]).is_none());
+    assert_eq!(label(&f, &ids[1]), "other");
 }
 
 #[test]
@@ -565,4 +573,64 @@ fn the_quick_view_keeps_its_place_over_groups_and_folds() {
     settle(&f);
     assert_eq!(front(&f), ids[1]);
     assert_eq!(place(&f), alone);
+}
+
+#[test]
+fn a_name_still_in_its_field_is_saved_when_the_app_ends() {
+    for sign_out in [false, true] {
+        let f = sidebar(Opts::default(), |_| {});
+        f.start_restore_and_wait();
+        let ids = f.open_tabs(&["C:\\a", "C:\\b"]);
+        settle(&f);
+        begin(&f, &ids[0]);
+        type_keys(&f, "Logs");
+        if sign_out {
+            f.ctl.borrow_mut().hold_for_session_end();
+        } else {
+            f.ctl.borrow_mut().finish();
+        }
+        let raw = std::fs::read_to_string(f.dir.path().join("tabs.json")).expect("the file"); // sync-ok: test code only
+        let saved = flare_tabs::restore::parse_tabs(&raw);
+        assert_eq!(saved.tabs[0].name.as_deref(), Some("Logs"), "{sign_out}");
+    }
+}
+
+/// Rule 1236: the only tab of its computer goes back to its old place, and its group with it.
+#[test]
+fn a_reopened_tab_that_was_alone_brings_its_group_back_to_its_place() {
+    let (f, ids) = grouped();
+    f.ctl.borrow_mut().model_mut().move_group(Some("office"), 0);
+    f.ctl.borrow_mut().refresh();
+    settle(&f);
+    let names = |f: &Fx| -> Vec<String> { heads(f).into_iter().map(|h| h.0).collect() };
+    let before = names(&f);
+    assert_eq!(before[0], "Office");
+    f.ctl.borrow_mut().close_now(&ids[4]);
+    settle(&f);
+    f.ctl.borrow_mut().reopen_closed_tab();
+    f.pump_until("the tab", |f| f.rows() == 5);
+    settle(&f);
+    assert_eq!(names(&f), before);
+}
+
+/// Rule 2000: a folder the app was started with is a new tab in front too.
+#[test]
+fn a_launch_folder_opens_its_folded_group() {
+    let f = sidebar(
+        Opts {
+            saved: vec![("C:\\a", None), ("/x", None)],
+            saved_remote: vec![1],
+            launch: vec!["D:\\x".to_string()],
+            ..Opts::default()
+        },
+        |p| {
+            set_computer_folded(p, "", true);
+            set_computer_folded(p, "mac", true);
+        },
+    );
+    f.start_restore_and_wait();
+    settle(&f);
+    let folded = folded_computers(&f.prefs);
+    assert!(!folded.iter().any(|k| k.is_empty()), "{folded:?}");
+    assert_eq!(folded.len(), 1, "the other group stays folded");
 }

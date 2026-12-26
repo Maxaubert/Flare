@@ -22,6 +22,7 @@ use crate::past_sessions::{
     Check, Found, Held, Looking, PastSession, Want, Why, check_open, start,
 };
 use crate::remote_link::Connector;
+use flare_term::remote_pty::LinkState;
 
 /// The account variables a tab starts with; `None` for those of the account in use.
 type AccountEnv = Option<Vec<(String, String)>>;
@@ -97,10 +98,15 @@ impl AppCtl {
         self.hub.indicator().working_ids().contains(tab)
     }
 
-    /// The tab here that shows session `session` of linked computer `machine`.
+    /// The tab here that shows session `session` of linked computer `machine`. One whose link ended (the open was refused,
+    /// or the session is over there) shows it no more.
     fn far_holder(&self, machine: &str, session: &str) -> Option<String> {
         let tabs = self.model.state.tabs.iter();
         tabs.filter(|t| t.remote.as_ref().is_some_and(|m| m.id == machine))
+            .filter(|t| {
+                let live = self.model.remote_live(&t.id);
+                live.is_none_or(|l| l.link() != LinkState::Ended)
+            })
             .find(|t| self.far_sessions.get(&t.id).is_some_and(|s| s == session))
             .map(|t| t.id.clone())
     }

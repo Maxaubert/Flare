@@ -2474,8 +2474,8 @@ impl AppCtl {
         }
 
         // A popup with the keys (rule 1825) is not in the sidebar: it holds no revealed one open, and the popover that
-        // a collapse closes does not bring the sidebar back.
-        let field = app.get_chrome_has_focus() && !app.get_popup_shown();
+        // a collapse closes does not bring the sidebar back. The folder window is not in it either.
+        let field = app.get_chrome_has_focus() && !app.get_popup_shown() && !app.get_rfolder_open();
         self.sidebar.hold(field, self.menu.is_some(), now);
         let sv = self.sidebar.view(self.scale, now);
         app.set_sidebar_collapsed(sv.collapsed);
@@ -3362,6 +3362,8 @@ impl AppCtl {
 
     fn restored(&mut self, mut plan: Restored) {
         with_launch_folders(&mut plan, &self.deps.launch_folders);
+        // Only the saved tabs count as seen: a launch folder in front opens its folded group.
+        self.groups.seen = Some(self.model.slots().iter().cloned().collect());
         let spawns = self.model.settle(&plan);
         self.restore_panels();
         let now = self.now();
@@ -6811,6 +6813,9 @@ impl AppCtl {
         if self.session_hold {
             return;
         }
+        if !self.ended {
+            self.rename_done();
+        }
         self.session_hold = true;
         if !self.ended
             && let Some(s) = self.model.saved_if_restored()
@@ -6828,6 +6833,8 @@ impl AppCtl {
         if self.ended {
             return;
         }
+        // A name still in its field is kept, as by a press elsewhere.
+        self.rename_done();
         self.ended = true;
         self.staged_on_finish();
         // A remote tab's Preview tunnels end with the app: their ssh is killed now, not left running (rule 1213).
@@ -7427,7 +7434,10 @@ struct Target<'a>(&'a mut AppCtl);
 
 impl ChordTarget for Target<'_> {
     fn blocked(&self) -> bool {
-        self.0.ask.is_some() || self.0.update_up() || self.0.ssearch.is_some()
+        self.0.ask.is_some()
+            || self.0.update_up()
+            || self.0.ssearch.is_some()
+            || self.0.rfolder.is_some()
     }
 
     fn toggle_fullscreen(&mut self) {
@@ -8296,7 +8306,13 @@ mod tests {
     #[test]
     fn choose_a_folder_in_the_folder_menu_asks_opens_there_and_remembers_it() {
         let f = fx_with_prefs(Opts::default(), |p| set_new_tab_folder(p, "D:\\stored"));
-        disk(&f, &[("D:\\stored", &["w"]), ("D:\\stored\\w", &[])]);
+        let inner = crate::remote_folder::child(
+            "D:\\stored",
+            "w",
+            flare_tabs::sidebar_rows::PathRules::HERE,
+        );
+        let inner = inner.as_str();
+        disk(&f, &[("D:\\stored", &["w"]), (inner, &[])]);
         f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         assert!(f.h.comp.get_menu_open());
         assert!(
@@ -8320,18 +8336,18 @@ mod tests {
         assert!(f.h.comp.get_rfolder_open());
         folder_listed(&f, "D:\\stored");
         f.h.comp.invoke_rfolder_enter(0);
-        folder_listed(&f, "D:\\stored\\w");
+        folder_listed(&f, inner);
         assert_eq!(f.rows(), 0, "no tab yet");
         f.h.comp.invoke_rfolder_open_here();
         assert!(!f.h.comp.get_rfolder_open());
         f.pump_until("the tab", |f| f.rows() == 1);
-        assert_eq!(f.cwds(), ["D:\\stored\\w"]);
-        f.wait_made("D:\\stored\\w");
+        assert_eq!(f.cwds(), [inner]);
+        f.wait_made(inner);
         assert_eq!(
             flare_settings::recent_roots::recent_roots(&f.prefs)
                 .first()
                 .map(String::as_str),
-            Some("D:\\stored\\w")
+            Some(inner)
         );
 
         // A cancel opens nothing.

@@ -6,7 +6,8 @@ use std::sync::mpsc::channel;
 use flare_ctl::Method;
 use serde_json::json;
 
-use super::session_search_tests::{WORK, claude_dir, linked, opts, said, sessions_answer, started};
+use super::key_release_tests::{tap, type_text};
+use super::session_search_tests::{claude_dir, linked, opts, said, sessions_answer, started};
 use super::*;
 use crate::folder_here::HerePorts;
 use crate::past_sessions::Why;
@@ -14,6 +15,29 @@ use crate::places::{Place, PlaceKind};
 use crate::remote_folder::{Entry, Listing};
 use crate::remote_link::LinkError;
 use crate::sessions_scene::Told;
+
+// This computer's own paths: the window reads them by the rules of its system.
+#[cfg(windows)]
+mod disk {
+    pub const WORK: &str = "C:\\work";
+    pub const APP: &str = "C:\\work\\app";
+    pub const SRC: &str = "C:\\work\\app\\src";
+    pub const APP_SRC: &str = "app\\src";
+    pub const BESIDE: &str = "C:\\workshop";
+    pub const ONE: &str = "C:\\";
+    pub const TWO: &str = "D:\\";
+}
+#[cfg(not(windows))]
+mod disk {
+    pub const WORK: &str = "/work";
+    pub const APP: &str = "/work/app";
+    pub const SRC: &str = "/work/app/src";
+    pub const APP_SRC: &str = "app/src";
+    pub const BESIDE: &str = "/workshop";
+    pub const ONE: &str = "/";
+    pub const TWO: &str = "/Volumes/two";
+}
+use disk::*;
 
 fn listing(path: &str, names: &[&str]) -> Listing {
     Listing {
@@ -34,14 +58,14 @@ fn at_work(f: &Fx) {
     let ports = HerePorts {
         list: Arc::new(|dir: &str| match dir {
             WORK => Ok(listing(WORK, &["app", "docs"])),
-            "C:\\work\\app" | "C:\\" | "D:\\" => Ok(listing(dir, &["src"])),
+            APP | ONE | TWO => Ok(listing(dir, &["src"])),
             _ => Err("os error 3".into()),
         }),
         places: Arc::new(|| {
             [
                 ("Gone", "C:\\gone", PlaceKind::Folder),
-                ("Local Disk (C:)", "C:\\", PlaceKind::Drive),
-                ("USB (D:)", "D:\\", PlaceKind::Drive),
+                ("Local Disk (C:)", ONE, PlaceKind::Drive),
+                ("USB (D:)", TWO, PlaceKind::Drive),
             ]
             .map(|(name, path, kind)| Place {
                 name: name.into(),
@@ -87,9 +111,9 @@ fn it_opens_at_the_folder_of_a_new_tab_with_its_sessions() {
     said(&f, SESSION_A, WORK, "the old one", 7200);
     said(&f, SESSION_B, WORK, "the new one", 10);
     let inside = "33333333-3333-4333-8333-333333333333";
-    said(&f, inside, "C:\\work\\app\\src", "one inside", 5);
+    said(&f, inside, SRC, "one inside", 5);
     let beside = "44444444-4444-4444-8444-444444444444";
-    said(&f, beside, "C:\\workshop", "one beside", 1);
+    said(&f, beside, BESIDE, "one beside", 1);
     at_work(&f);
     let c = &f.h.comp;
     assert!(c.get_rfolder_open() && c.get_chrome_has_focus());
@@ -100,7 +124,7 @@ fn it_opens_at_the_folder_of_a_new_tab_with_its_sessions() {
     // Its own first, then those of the folders inside, which say where.
     assert_eq!(names(&f), ["the new one", "the old one", "one inside"]);
     assert_eq!(c.get_rfolder_own(), 2);
-    assert_eq!(cards(&f)[2].place, "app\\src");
+    assert_eq!(cards(&f)[2].place, APP_SRC);
     assert_eq!(cards(&f)[0].place, "");
     let places: Vec<String> = c
         .get_rfolder_places()
@@ -190,13 +214,13 @@ fn a_double_click_goes_in_once() {
     at_work(&f);
     f.h.comp.invoke_rfolder_enter(0);
     settled(&f);
-    assert_eq!(path(&f), "C:\\work\\app");
+    assert_eq!(path(&f), APP);
     f.h.comp.invoke_rfolder_enter(0);
-    assert_eq!(path(&f), "C:\\work\\app");
+    assert_eq!(path(&f), APP);
     f.clock.set(f.clock.get() + 600);
     f.h.comp.invoke_rfolder_place(2);
     settled(&f);
-    assert_eq!(path(&f), "C:\\");
+    assert_eq!(path(&f), ONE);
 }
 
 #[test]
@@ -215,7 +239,7 @@ fn the_keys_go_through_the_folders() {
     c.invoke_rfolder_letter("a".into());
     assert_eq!(c.get_rfolder_at(), 0);
     key(4);
-    assert_eq!(path(&f), "C:\\work\\app");
+    assert_eq!(path(&f), APP);
     key(3);
     assert_eq!((path(&f).as_str(), c.get_rfolder_at()), (WORK, 0));
     // To the places, and into the last drive with Enter.
@@ -225,12 +249,12 @@ fn the_keys_go_through_the_folders() {
     key(1);
     key(1);
     key(4);
-    assert_eq!(path(&f), "D:\\");
+    assert_eq!(path(&f), TWO);
     // Enter with no mark takes the folder shown.
     assert_eq!(c.get_rfolder_at(), -1);
     key(4);
     assert!(!c.get_rfolder_open());
-    assert_eq!(f.cwds().last().map(String::as_str), Some("D:\\"));
+    assert_eq!(f.cwds().last().map(String::as_str), Some(TWO));
 }
 
 #[test]
@@ -377,4 +401,43 @@ fn it_does_not_open_under_a_question_or_over_the_history_search() {
     f.ctl.borrow_mut().open_session_search();
     f.ctl.borrow_mut().choose_folder();
     assert!(!f.h.comp.get_rfolder_open());
+}
+
+/// The app's chords do nothing behind the window, and it keeps the keys.
+#[test]
+fn the_chords_do_nothing_behind_the_folder_window() {
+    let (f, kp) = started(opts(&[]));
+    at_work(&f);
+    let tabs = f.ids();
+    for chord in [
+        shift_ctrl("K", "KeyK"),
+        ctrl("t", "KeyT"),
+        ctrl(",", "Comma"),
+    ] {
+        tap(&f, &kp, chord);
+        f.pump();
+        f.h.advance(0);
+    }
+    assert!(f.h.comp.get_rfolder_open());
+    assert_eq!(f.ids(), tabs, "no tab and no Settings behind it");
+    type_text(&f, &kp, "d");
+    assert_eq!(f.h.comp.get_rfolder_at(), 1, "a letter jumps to docs");
+}
+
+#[test]
+fn a_hidden_sidebar_stays_away_behind_the_folder_window() {
+    let (f, _kp) = started(opts(&[]));
+    if !f.h.comp.get_sidebar_collapsed() {
+        f.ctl.borrow_mut().toggle_sidebar();
+    }
+    f.clock.set(f.clock.get() + 1_000);
+    f.ctl.borrow_mut().tick();
+    at_work(&f);
+    for _ in 0..3 {
+        f.ctl.borrow_mut().refresh();
+        f.clock.set(f.clock.get() + 500);
+        f.ctl.borrow_mut().tick();
+    }
+    assert!(f.h.comp.get_rfolder_open() && f.h.comp.get_sidebar_collapsed());
+    assert!(!f.h.comp.get_sidebar_revealed());
 }

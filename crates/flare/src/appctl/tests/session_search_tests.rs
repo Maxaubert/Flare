@@ -246,9 +246,10 @@ fn opening_lists_the_newest_sessions() {
     found(&f, 2);
     assert_eq!(f.h.comp.get_ssearch_heading(), "Latest");
     let first = row(&f, 0);
+    let place = super::session_rows::folder_name(FRONT, flare_tabs::sidebar_rows::PathRules::HERE);
     assert_eq!(
         (first.name.as_str(), first.place.as_str()),
-        ("something else", "a")
+        ("something else", place)
     );
     assert_eq!(first.line.row_count(), 0);
     assert_eq!(first.computer, "", "no computer is linked");

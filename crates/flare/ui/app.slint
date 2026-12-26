@@ -1387,6 +1387,8 @@ export component AppWindow inherits Window {
             qpop.focus-list();
         } else if root.plugins-shown {
             pdrop.focus-me();
+        } else if VoiceBridge.drawer-open {
+            voice-drawer.focus-me();
         } else {
             keys.focus();
         }

@@ -4151,7 +4151,7 @@ shows the folder, H opens the session search, J opens the second shell.** They a
 Mac (Cmd+H still hides the app there). They do not need agent hotkeys or an agent: like Ctrl+Shift+P, O and K they are
 the app's in a plain shell and over a full-screen program too, because the same letter without Shift stays the shell's
 (Ctrl+E, Ctrl+L, Ctrl+R, Ctrl+N, Ctrl+H, Ctrl+J keep their meaning for readline and Claude Code). With Alt too (AltGr)
-the key is the shell's. Under a question or the search sheet they do nothing and the shell never hears them. Ctrl+T
+the key is the shell's. Under a question, the search sheet or the folder window they do nothing and the shell never hears them. Ctrl+T
 without Shift is still a new tab; Ctrl+Shift+T no longer is one. Ctrl+Shift+T opens the tab closed last again, in its
 old place in the list, in front: a list of the last 10 closed tabs is kept in memory for this run only (never saved), so
 more presses walk back. Settings and a placeholder are not kept. A Claude tab resumes the session the hooks named for
@@ -12072,7 +12072,8 @@ by `a_slow_slanted_way_to_a_flyout_keeps_it_open` and `a_slanted_way_to_a_flyout
 
 1997. **A name typed for a tab wins over its folder, agent and program title, is one line of at most 80 characters,
 and is saved in tabs.json as name.** An empty name gives the automatic one back, and a name left unchanged stays
-automatic. Enter, a click elsewhere or lost keys keep it; Escape does not. Folding its group ends the typing and keeps
+automatic, also when the folder changed meanwhile. A quit or a sign-out keeps what the field holds
+(`a_name_still_in_its_field_is_saved_when_the_app_ends`). Enter, a click elsewhere or lost keys keep it; Escape does not. Folding its group ends the typing and keeps
 the name (`a_fold_ends_the_typing_of_a_name_in_the_group`). No typed key reaches the shell. Held by
 `a_name_is_typed_in_the_row_and_enter_keeps_it`, `escape_leaves_the_name_and_a_press_elsewhere_keeps_it`,
 `a_reopened_tab_has_its_name_and_a_closed_one_ends_the_typing` and
@@ -12088,7 +12089,7 @@ slot keeps its own saved tab. Held by `tabs_are_kept_together_by_computer_while_
 it.** Held by `a_header_drag_moves_its_group_and_a_tab_stays_in_its_own`.
 
 2000. **No key opens a folded group: Ctrl+Tab still reaches its tabs and the header is tinted.** A new tab in front
-opens its group. Find shows the matches of folded groups. Held by
+opens its group, a folder the app was started with too (`a_launch_folder_opens_its_folded_group`). Find shows the matches of folded groups. Held by
 `a_folded_header_says_what_its_tabs_say_and_that_the_front_one_is_inside` and
 `a_find_shows_the_matches_of_folded_groups`.
 
@@ -12181,12 +12182,15 @@ only.
 
 2019. **A past session is never started a second time.** The viewer goes to its own tab that shows it. The host
 refuses it while a tab or a hidden session there holds it and says why in one line. The same open with the same open
-id is answered with the session it opened.
+id is answered with the session it opened. A tab whose link ended shows the session no more, so it can be opened again.
+Held by `a_linked_computers_session_opens_in_one_tab_and_the_host_is_told_it_was_picked`.
 
 2020. **The host checks every input of `remote.sessions`, `remote.places` and `remote.open` with `past` itself.** A
 folder asked for is compared as text and never opened. A session id must be a session id. The account must have its
 form and be listed there. Count, bytes, time, looks at once and calls a second are bounded, and a newer search of the
-same window ends the older one.
+same window ends the older one, which then answers busy and never with half a list. An ask that is old by the time its
+link is up is not sent. Held by `a_look_that_a_newer_one_stopped_is_no_answer` and
+`an_ask_that_is_old_when_its_link_comes_up_is_not_sent`.
 
 2021. **An older Flare on a linked computer is a normal state.** A missing capability and `unknown_method` both give
 `FarAnswer::Older`, which a window shows as one quiet line and never as an error.

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use flare_agent::kinds::{AGY_RESUME, AgentKind, CLAUDE_NEW, CODEX_RESUME};
 use flare_agent::resume::valid_resume;
 use flare_agent::reveal::agent_of_resume;
-use flare_tabs::tabs::TabKind;
+use flare_tabs::tabs::{Tab, TabKind, computer};
 
 use super::{AppCtl, BAR_H, UiMsg};
 use crate::menus_ui::{MenuKind, machine_menu_rows, machine_of_row};
@@ -238,11 +238,37 @@ impl AppCtl {
     }
 
     /// The reopened tab goes back to the place it had, when the strip still reaches it.
+    /// The only tab of its computer takes its group along.
     fn put_back(&mut self, id: &str, at: usize) {
         if at < self.model.state.tabs.len() {
-            self.model.reorder(id, at);
+            match self.lone_group_place(id, at) {
+                Some((machine, to)) => self.model.move_group(machine.as_deref(), to),
+                None => self.model.reorder(id, at),
+            }
         }
         self.refresh();
+    }
+
+    /// The computer of tab `id` and its group's place for strip place `at`, when it is the only tab of its group.
+    fn lone_group_place(&self, id: &str, at: usize) -> Option<(Option<String>, usize)> {
+        if !self.model.grouped() {
+            return None;
+        }
+        let tabs = &self.model.state.tabs;
+        let shell = |t: &&Tab| t.kind == TabKind::Shell;
+        let own = computer(tabs.iter().find(|t| t.id == id)?);
+        if tabs
+            .iter()
+            .filter(shell)
+            .filter(|t| computer(t) == own)
+            .count()
+            != 1
+        {
+            return None;
+        }
+        let others = tabs.iter().filter(shell).filter(|t| t.id != id);
+        let before: HashSet<Option<&str>> = others.take(at).map(computer).collect();
+        Some((own.map(str::to_string), before.len()))
     }
 
     /// Ctrl+Shift+R: the linked machines as a menu under the bar; a pick opens the folder browser there. With none

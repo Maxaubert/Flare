@@ -343,6 +343,11 @@ impl Shared {
         };
         let method = ask.method();
         loop {
+            // A link can take long to come up. An ask that is old by then would stop the newer search over there.
+            if !self.wanted(seq, ask.kind()) {
+                self.keep(link);
+                return None;
+            }
             if link.can(method) == Some(false) {
                 self.keep(link);
                 return Some(FarAnswer::Older);
@@ -697,19 +702,22 @@ mod tests {
     fn only_the_newest_ask_of_a_kind_is_answered() {
         let (go, wait) = channel::<()>();
         let wait = Mutex::new(wait);
+        let slow = Arc::new(AtomicBool::new(false));
+        let begun = Arc::clone(&slow);
         let (d, rx, far) = desk(far(move |n, m, p| {
             if m == Method::RemotePlaces {
                 return Ok(json!({"places": []}));
             }
             if n == 0 && p["path"] == "/slow" {
+                begun.store(true, Ordering::SeqCst);
                 let _ = wait.lock().map(|w| w.recv());
             }
             Ok(json!({"path": p["path"], "entries": [], "truncated": false}))
         }));
         d.ask(FarAsk::Folder(Some("/slow".into())));
         let end = Instant::now() + LONG;
-        while far.connects.load(Ordering::SeqCst) == 0 {
-            assert!(Instant::now() < end, "no link");
+        while !slow.load(Ordering::SeqCst) {
+            assert!(Instant::now() < end, "no call");
             std::thread::sleep(Duration::from_millis(5));
         }
         let new = d.ask(FarAsk::Folder(Some("/new".into())));
@@ -728,6 +736,59 @@ mod tests {
             Err(RecvTimeoutError::Timeout)
         ));
         assert_eq!(far.connects.load(Ordering::SeqCst), 2);
+    }
+
+    /// The first link comes up when it is let.
+    struct Gated {
+        far: Far,
+        gate: Mutex<Receiver<()>>,
+        begun: AtomicU64,
+    }
+
+    impl Connector for Gated {
+        fn connect(&self, machine: &str) -> Result<Box<dyn Link>, LinkError> {
+            if self.begun.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = self.gate.lock().map(|g| g.recv());
+            }
+            self.far.connect(machine)
+        }
+    }
+
+    #[test]
+    fn an_ask_that_is_old_when_its_link_comes_up_is_not_sent() {
+        let (go, gate) = channel::<()>();
+        let sent: Arc<Mutex<Vec<String>>> = Arc::default();
+        let heard = Arc::clone(&sent);
+        let far = far(move |_, _, p| {
+            let path = p["path"].as_str().unwrap_or_default().to_string();
+            heard.lock().expect("the list").push(path);
+            Ok(json!({"path": p["path"], "entries": [], "truncated": false}))
+        });
+        let gated = Arc::new(Gated {
+            far,
+            gate: Mutex::new(gate),
+            begun: AtomicU64::new(0),
+        });
+        let (tx, rx) = channel();
+        let post = Arc::new(move |m| {
+            let _ = tx.send(m);
+        });
+        let connector: Arc<dyn Connector> = gated.clone();
+        let d = FarDesk::new(connector, "mac", "Mac Mini", post);
+        d.ask(FarAsk::Folder(Some("/old".into())));
+        let end = Instant::now() + LONG;
+        while gated.begun.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < end, "no link");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let new = d.ask(FarAsk::Folder(Some("/new".into())));
+        assert_eq!(rx.recv_timeout(LONG).expect("the new one").seq, new);
+        go.send(()).expect("the first link");
+        while d.shared.links().idle.len() < 2 {
+            assert!(Instant::now() < end, "the first link is not free");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*sent.lock().expect("the list"), ["/new"]);
     }
 
     #[test]

@@ -251,6 +251,10 @@ impl PastHost {
                 }
             }
         }
+        // A newer look of the same search ended this one: what it has is no answer.
+        if over.is_none() && stop.load(Ordering::Relaxed) {
+            return Err(busy());
+        }
         stop.store(true, Ordering::Relaxed);
         for row in &mut rows {
             if let Some(&(held, working)) = facts.held.get(&row.id) {
@@ -515,6 +519,38 @@ pub mod tests {
         let _new = host.room(Some("a".into())).expect("room");
         assert!(one.stop.load(Ordering::Relaxed));
         assert!(!other.stop.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_look_that_a_newer_one_stopped_is_no_answer() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        for n in 1..=3 {
+            transcript(tmp.path(), n, "a needle");
+        }
+        let host = PastHost::default();
+        let gate = Arc::new(Mutex::new(()));
+        let shut = gate.lock().expect("the gate");
+        let (waits, reads) = (Arc::clone(&gate), Arc::new(AtomicBool::new(false)));
+        let began = Arc::clone(&reads);
+        host.set(deps(move |_| {
+            began.store(true, Ordering::SeqCst);
+            waits.lock().is_ok()
+        }));
+        std::thread::scope(|s| {
+            let old = s.spawn(|| {
+                let search = Some("a".to_string());
+                host.sessions(Want::latest(9), search, facts(tmp.path()), LONG)
+            });
+            let end = Instant::now() + LONG;
+            while !reads.load(Ordering::SeqCst) {
+                assert!(Instant::now() < end, "the look never read");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let _new = host.room(Some("a".into())).expect("room");
+            drop(shut);
+            let e = old.join().expect("the look").expect_err("no answer");
+            assert_eq!(e.code, code::BUSY);
+        });
     }
 
     #[test]
