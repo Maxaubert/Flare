@@ -2451,7 +2451,9 @@ mod tests {
                 if !seen.lock().unwrap().is_empty() {
                     continue;
                 }
-                if std::time::Instant::now() > end || !out.is_empty() {
+                // A worker that a busy machine holds back still has its answer to give.
+                let waits = h.live_busy || h.watching;
+                if std::time::Instant::now() > end || (!out.is_empty() && !waits) {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                     if seen.lock().unwrap().is_empty() {
                         return out;
