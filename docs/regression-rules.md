@@ -9941,3 +9941,14 @@ read counts as not local. The check runs on the marks worker, never the UI threa
 folder and again after a turn ends. Held by `only_a_volume_with_mnt_local_counts_as_local` (`git_watch/macos.rs`) and
 `a_folder_on_a_network_volume_runs_no_git` (`git_watch.rs`). Not held by a test: a real network mount. Source: Mac
 catch-up batch 2, 2026-12-22.
+
+## Taskbar number (2026-12-26)
+
+1988. **A taskbar number that Windows refused is still taken away.** `SetOverlayIcon` can answer with an error
+(seen: 0x80070008) and the button can show the number all the same. After a refused `set` or `clear` the badge does
+not know what the button shows, so the next call always reaches the shell. The controller also asks again by itself,
+after 2 s at first and then up to once a minute, until the shell takes it. Then nothing wakes up. Native:
+`TaskbarBadge` (`flare-win/src/taskbar.rs`), `AppCtl::retry_badge_later`. Held by `a_refused_number_is_still_taken_away`,
+`the_number_before_a_refused_one_is_drawn_again` and
+`a_refused_taskbar_number_is_asked_for_again_until_the_shell_takes_it`. Not held by a test: a real refusal by Windows.
+Source: issue #490, seen on Windows 11, 2026-12-26.
