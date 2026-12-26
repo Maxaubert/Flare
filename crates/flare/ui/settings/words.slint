@@ -91,6 +91,8 @@ export component WordDialog inherits Rectangle {
         TouchArea {
             width: parent.width;
             height: parent.height;
+            // The page under it stays still (rule 2026).
+            scroll-event(e) => { return accept; }
             pointer-event(e) => {
                 if e.kind == PointerEventKind.down {
                     root.cancel();

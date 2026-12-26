@@ -62,6 +62,8 @@ pub struct PickerSession {
     label: String,
     pos: (f64, f64),
     alpha_disabled: bool,
+    /// Opened by Custom, under the row's menu: it stands there, and the swatch is not its anchor.
+    at_menu: bool,
 }
 
 /// A picker left open by a tab switch.
@@ -70,6 +72,7 @@ struct Kept {
     before: Option<String>,
     anchor: Rect,
     opened: String,
+    at_menu: bool,
 }
 
 /// Everything the popover draws, as plain values.
@@ -214,6 +217,7 @@ impl PickerCtl {
             label: info.label,
             pos,
             alpha_disabled: info.alpha_disabled,
+            at_menu: false,
         });
     }
 
@@ -228,13 +232,23 @@ impl PickerCtl {
         self.start(row, anchor, ctx, None, None);
     }
 
-    /// The open picker's swatch moved (the format toggle widens the code fields): the popover is
-    /// placed again against the swatch's new box. Anything but the open picker's own swatch is ignored.
-    pub fn reanchor(&mut self, row: &str, anchor: Rect, ctx: &PickerCtx) {
+    /// Custom in a colour menu: as `open`, under the menu's trigger.
+    pub fn open_at_menu(&mut self, row: &str, anchor: Rect, ctx: &PickerCtx) {
+        self.open(row, anchor, ctx);
+        if let Some(s) = self.session.as_mut() {
+            s.at_menu = true;
+        }
+    }
+
+    /// What the open picker stands at moved (the format toggle widens the code fields, the window got another size):
+    /// the popover is placed again against the new box. `at_menu` says whether the menu moved or the swatch. Only the
+    /// one the picker opened at counts: the first change under Custom draws a swatch left of the menu, and the picker
+    /// jumped to it (rule 2027).
+    pub fn reanchor(&mut self, row: &str, anchor: Rect, at_menu: bool, ctx: &PickerCtx) {
         if !self.is_open_for(row) {
             return;
         }
-        if let Some(s) = self.session.as_mut() {
+        if let Some(s) = self.session.as_mut().filter(|s| s.at_menu == at_menu) {
             let h = if s.range.alpha {
                 POP_H_ALPHA
             } else {
@@ -367,6 +381,7 @@ impl PickerCtl {
             before: s2.before,
             anchor: s2.anchor,
             opened,
+            at_menu: s2.at_menu,
         });
     }
 
@@ -391,6 +406,9 @@ impl PickerCtl {
             Some(k.before.clone()),
             Some(&k.opened),
         );
+        if let Some(s) = self.session.as_mut() {
+            s.at_menu = k.at_menu;
+        }
         // It stays kept until the user closes it.
         self.kept.keep(&key, &k.opened);
         self.kept_session = Some(k);
@@ -929,7 +947,7 @@ mod tests {
         };
         f.with(|c, ctx| c.open("window-secondary", at(200.0), ctx));
         let first = f.ctl.position().unwrap();
-        f.with(|c, ctx| c.reanchor("window-secondary", at(296.0), ctx));
+        f.with(|c, ctx| c.reanchor("window-secondary", at(296.0), false, ctx));
         let moved = f.ctl.position().unwrap();
         assert!(f.ctl.is_open(), "moving the swatch keeps the picker open");
         assert!(
@@ -937,8 +955,35 @@ mod tests {
             "{first:?} to {moved:?}"
         );
         // Another row's swatch moving is not this picker's business.
-        f.with(|c, ctx| c.reanchor("window-accent", at(500.0), ctx));
+        f.with(|c, ctx| c.reanchor("window-accent", at(500.0), false, ctx));
         assert_eq!(f.ctl.position().unwrap(), moved);
+    }
+
+    /// Rule 2027: opened under a menu, the picker follows the menu and never the swatch, also after a tab switch.
+    #[test]
+    fn a_picker_opened_under_a_menu_follows_the_menu_and_not_the_swatch() {
+        let mut f = fx();
+        f.window = (800.0, 600.0);
+        let at = |x: f64| Rect {
+            x,
+            y: 100.0,
+            w: 36.0,
+            h: 24.0,
+        };
+        f.with(|c, ctx| c.open_at_menu("window-secondary", at(400.0), ctx));
+        let first = f.ctl.position().unwrap();
+        f.with(|c, ctx| c.reanchor("window-secondary", at(300.0), false, ctx));
+        assert_eq!(f.ctl.position().unwrap(), first, "the swatch");
+        f.ctl.hide_for_tab_switch();
+        f.with(|c, ctx| c.recall(ctx));
+        f.with(|c, ctx| c.reanchor("window-secondary", at(300.0), false, ctx));
+        assert_eq!(f.ctl.position().unwrap(), first, "after a tab switch");
+        f.with(|c, ctx| c.reanchor("window-secondary", at(340.0), true, ctx));
+        let moved = f.ctl.position().unwrap();
+        assert!(
+            (moved.0 - first.0 + 60.0).abs() < 0.5,
+            "the menu: {moved:?}"
+        );
     }
 
     #[test]

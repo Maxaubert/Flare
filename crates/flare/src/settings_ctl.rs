@@ -1212,8 +1212,11 @@ impl SettingsCtl {
             app,
             rc,
             on_colour_swatch,
-            |c, id: SharedString, x: f32, y: f32, w: f32, h: f32| c
-                .picker_open(&id, [x, y, w, h].map(f64::from))
+            |c, id: SharedString, x: f32, y: f32, w: f32, h: f32| c.picker_open(
+                &id,
+                [x, y, w, h].map(f64::from),
+                false
+            )
         );
         on!(app, rc, on_picker_sv, |c, x: f32, y: f32, k: bool| c
             .picker_do(|p, _| p.on_sv(f64::from(x), f64::from(y), k)));
@@ -2424,7 +2427,7 @@ impl SettingsCtl {
             // Custom in a window colour menu (rule 1756): the full picker under the menu's trigger.
             Effect::OpenColourPicker { row } => {
                 let anchor = self.select_anchor;
-                self.picker_open(&row, anchor);
+                self.picker_open(&row, anchor, true);
             }
         }
     }
@@ -2851,23 +2854,32 @@ impl SettingsCtl {
         );
     }
 
-    fn picker_open(&mut self, id: &str, anchor: [f64; 4]) {
+    /// `at_menu`: Custom opened it, under the row's menu.
+    fn picker_open(&mut self, id: &str, anchor: [f64; 4], at_menu: bool) {
         let rect = Rect {
             x: anchor[0],
             y: anchor[1],
             w: anchor[2],
             h: anchor[3],
         };
-        // A swatch that moved under its open popover reports the same way, marked so it is not a press.
-        if let Some(app) = self.weak.upgrade()
-            && app.global::<crate::PickerOpening>().get_reanchor()
-        {
-            self.picker_do(|p, ctx| p.reanchor(id, rect, ctx));
-            return;
+        // A swatch or a menu that moved under its open popover reports the same way, marked so it is not a press.
+        if let Some(app) = self.weak.upgrade() {
+            let g = app.global::<crate::PickerOpening>();
+            if g.get_reanchor() {
+                let by_menu = g.get_by_menu();
+                self.picker_do(|p, ctx| p.reanchor(id, rect, by_menu, ctx));
+                return;
+            }
         }
         self.close_select();
         self.close_row_menu();
-        self.picker_do(|p, ctx| p.open(id, rect, ctx));
+        self.picker_do(|p, ctx| {
+            if at_menu {
+                p.open_at_menu(id, rect, ctx);
+            } else {
+                p.open(id, rect, ctx);
+            }
+        });
     }
 
     /// The popover's properties on the bridge.
