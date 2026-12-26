@@ -208,6 +208,12 @@ impl PipeEnd {
         // The read end is non-blocking: this stops at WouldBlock.
         while matches!((&*w).read(&mut sink), Ok(n) if n > 0) {}
     }
+
+    /// On a server's end: the process id of the client at the other end (`LOCAL_PEERPID`, the Windows
+    /// `GetNamedPipeClientProcessId`), or None.
+    pub fn client_process_id(&self) -> Option<u32> {
+        peer_pid(self.0.as_raw_fd())
+    }
 }
 
 impl Wire for PipeEnd {
@@ -920,6 +926,85 @@ pub fn connect_default(timeout: Duration) -> Result<Client<PipeEnd>, ClientError
     connect(&name, timeout)
 }
 
+/// The file name of a local endpoint of a program of Flare's own (rule 1951): `local-<16 hex of FNV-1a(id)>-<8 hex of
+/// FNV-1a(tag)>.sock`, short enough for `sun_path` whatever the tag.
+pub fn local_socket_file_name(id: &str, tag: &str) -> String {
+    format!("local-{:016x}-{:08x}.sock", fnv1a(id), fnv1a(tag) as u32)
+}
+
+/// The path of a local endpoint of a program of Flare's own (the session bridge's helper), in this user's private
+/// socket folder beside the channel's socket, so each user has their own.
+pub fn local_pipe_name(tag: &str) -> Option<String> {
+    user_sid().map(|id| {
+        socket_dir()
+            .join(local_socket_file_name(&id, tag))
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// A local endpoint that serves one client at a time, with the channel's own guards (the Windows `LocalListener`'s
+/// match, rule 1951): the 0700 folder of this user's, the socket 0600, the first-instance lock (a second bind fails,
+/// so a socket of the same name made first by someone else is never handed the clients), and the client's uid read
+/// with `getpeereid` before a byte is read: another user is dropped. For a plugin helper that a program outside Flare
+/// must reach: it never carries the helper's token, only the few requests the helper itself chooses to serve.
+pub struct LocalListener {
+    listener: UnixListener,
+    path: PathBuf,
+    /// The bound socket's (device, inode): stopping removes the socket only while it is still this one.
+    id: (u64, u64),
+    /// Held for the listener's whole life; dropped after the socket is removed.
+    _lock: std::fs::File,
+}
+
+impl LocalListener {
+    /// Binds `name` for this user only.
+    pub fn bind(name: &str) -> io::Result<LocalListener> {
+        let path = PathBuf::from(name);
+        let (listener, id, lock) = bind_socket(&path, own_uid())?;
+        // The helper's own accept thread blocks here, as the Windows `ConnectNamedPipe` does.
+        listener.set_nonblocking(false)?;
+        Ok(LocalListener {
+            listener,
+            path,
+            id,
+            _lock: lock,
+        })
+    }
+
+    /// Waits for the next client (blocking) and gives its end. A client of another user, or one whose uid cannot be
+    /// read, is dropped unread and reported as an error.
+    pub fn accept(&mut self) -> io::Result<PipeEnd> {
+        let (stream, _) = self.listener.accept()?; // sync-ok: the helper's own accept thread
+        if !peer_allowed(own_uid(), peer_uid(stream.as_raw_fd())) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "a client of another user was dropped",
+            ));
+        }
+        stream.set_nonblocking(false)?;
+        Ok(PipeEnd::new(stream))
+    }
+}
+
+impl Drop for LocalListener {
+    fn drop(&mut self) {
+        // Still under the lock: remove the socket only while it is the one this listener bound.
+        // sync-ok: the helper's stop, a local stat and unlink
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == self.id) {
+            let _ = std::fs::remove_file(&self.path); // sync-ok: as above
+            // The lock file goes too, still under the lock, as the channel server's does.
+            let _ = std::fs::remove_file(lock_path(&self.path)); // sync-ok: as above
+        }
+    }
+}
+
+/// Opens a [`LocalListener`]'s socket as a client and checks, before a byte is sent, that the process serving it
+/// runs as this user.
+pub fn open_local(name: &str, timeout: Duration) -> Result<PipeEnd, ClientError> {
+    open_verified(name, timeout, None, own_uid())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -950,5 +1035,50 @@ mod tests {
         );
         assert!(p.len() <= MAX_PATH, "{p} is {} bytes", p.len());
         assert!(p.ends_with(".sock"));
+    }
+
+    /// Rule 1951: the bridge's socket fits in `sun_path` and sits in the private folder beside the channel's.
+    #[test]
+    fn a_local_socket_path_fits_in_sun_path_and_differs_per_tag() {
+        let a = local_pipe_name("session-bridge-a-very-long-test-tag-4294967295").unwrap();
+        let b = local_pipe_name("session-bridge").unwrap();
+        assert!(a.len() <= MAX_PATH, "{a} is {} bytes", a.len());
+        assert_ne!(a, b);
+        assert!(Path::new(&b).starts_with(socket_dir()));
+        assert_eq!(
+            local_socket_file_name("501", "session-bridge").len(),
+            "local-0123456789abcdef-01234567.sock".len()
+        );
+    }
+
+    /// Rule 1951: one listener per name, the client sees the server's uid, the server the client's pid, and the
+    /// socket goes with the listener.
+    #[test]
+    fn a_local_listener_is_first_and_only_and_knows_its_client() {
+        let name = local_pipe_name(&format!("ctl-local-test-{}", std::process::id())).unwrap();
+        let mut listener = LocalListener::bind(&name).unwrap();
+        assert!(LocalListener::bind(&name).is_err(), "a second bind fails");
+        let meta = std::fs::symlink_metadata(&name).unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o600);
+        let server = std::thread::spawn(move || {
+            let end = listener.accept().unwrap();
+            let pid = end.client_process_id();
+            end.write_all(b"hi\n").unwrap();
+            (pid, listener)
+        });
+        let client = open_local(&name, Duration::from_secs(2)).unwrap();
+        let (pid, listener) = server.join().unwrap();
+        assert_eq!(pid, Some(std::process::id()));
+        drop(client);
+        drop(listener);
+        assert!(
+            std::fs::symlink_metadata(&name).is_err(),
+            "the socket is gone"
+        );
+        match open_local(&name, Duration::from_millis(200)) {
+            Err(ClientError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::NotFound),
+            Err(e) => panic!("{e}"),
+            Ok(_) => panic!("nobody serves it"),
+        }
     }
 }

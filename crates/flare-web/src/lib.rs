@@ -28,6 +28,9 @@ pub mod host;
 // The pop-ups' bookkeeping, the Windows and the macOS host's alike (its tests run everywhere).
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod popups;
+// The page script that keeps print and the file system pickers from the web panel's page (both hosts).
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+mod page_guard;
 pub mod seal;
 pub mod walls;
 

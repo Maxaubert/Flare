@@ -4,7 +4,9 @@
 //! MCP server checks that the process serving it runs as the same user. One request per connection: a line
 //! `{"tool", "args"}` in, a line `{"ok"}` or `{"error"}` out. The plugin's token never crosses it.
 //!
-//! Windows only, as Flare's plugin helpers are here; elsewhere every call says the bridge is unavailable.
+//! On macOS (rules 1951 and 1952) the pipe is a Unix socket in this user's private socket folder
+//! (`flare_ctl::pipe::LocalListener`, the same API): the helper reads the client's uid and pid from the kernel, and the
+//! process facts come from [`crate::macos`]. On any other system every call says the bridge is unavailable.
 
 use std::collections::HashMap;
 
@@ -19,7 +21,8 @@ pub struct ProcFacts<'a> {
     /// When a process started (any unit that grows with time), or None when this user may not read it (a system
     /// process: never one a tab started, since a tab's programs run as this user).
     pub born: &'a dyn Fn(u32) -> Option<u64>,
-    /// Whether a process is Windows' own shell (`<Windows folder>\explorer.exe`).
+    /// Whether a process is the shell: Windows' own (`<Windows folder>\explorer.exe`), or on macOS an installed terminal or
+    /// root's `sshd` ([`crate::macos::is_shell`]).
     pub is_shell: &'a dyn Fn(u32) -> bool,
 }
 
@@ -67,11 +70,15 @@ pub fn client_refusal(f: &ProcFacts<'_>, client: u32, flare: u32) -> Option<Stri
         if at_born < flare_born || (f.is_shell)(at) {
             return None;
         }
-        return Some(
+        return Some(if cfg!(target_os = "macos") {
+            "a program whose starter has ended and that started after Flare may not use the bridge: start the \
+             tunnel from a terminal window"
+                .into()
+        } else {
             "a program whose starter has ended and that started after Flare may not use the bridge: start the \
              tunnel from a terminal, the Start menu or a scheduled task"
-                .into(),
-        );
+                .into()
+        });
     }
     Some("the calling program's chain of parents is too long".into())
 }
@@ -84,9 +91,8 @@ pub const LINE_MAX: usize = 256 * 1024;
 /// The MCP server's backend: each call goes to the helper over the pipe.
 pub struct PipeBackend;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod imp {
-    use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
@@ -94,17 +100,11 @@ mod imp {
     use flare_ctl::pipe::{LocalListener, PipeEnd, local_pipe_name, open_local};
     use flare_ctl::{Client, ClientError, HelloParams};
     use serde_json::{Value, json};
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
-    use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
-    use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-    };
 
     use super::{ANSWER_WAIT_MS, LINE_MAX};
+
+    use facts::flare_pid;
+    pub use facts::{live_parents, live_refusal};
 
     fn name() -> Result<String, String> {
         local_pipe_name(crate::PIPE_TAG)
@@ -134,10 +134,7 @@ mod imp {
     pub fn ask_on(name: &str, tool: &str, args: &Value) -> Result<Value, String> {
         let end = match open_local(name, Duration::from_secs(2)) {
             Ok(e) => e,
-            Err(ClientError::Io(e))
-                if matches!(e.kind(), std::io::ErrorKind::NotFound)
-                    || e.raw_os_error() == Some(2) =>
-            {
+            Err(ClientError::Io(e)) if helper_absent(&e) => {
                 return Err(crate::OFF.into());
             }
             Err(e) => return Err(format!("could not reach the bridge helper: {e}")),
@@ -213,106 +210,173 @@ mod imp {
         }
     }
 
-    /// Every process as pid to parent pid, or None when Windows gives no list.
-    fn parents() -> Option<HashMap<u32, u32>> {
-        // SAFETY: plain values in; an invalid handle is checked.
-        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
-            return None;
-        }
-        let mut map = HashMap::new();
-        // SAFETY: PROCESSENTRY32W is plain data; zero is a valid state before dwSize is set.
-        let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        // SAFETY: `snap` is a live snapshot handle and `e` has its size set.
-        let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
-        while ok {
-            map.insert(e.th32ProcessID, e.th32ParentProcessID);
-            // SAFETY: as above.
-            ok = unsafe { Process32NextW(snap, &mut e) } != 0;
-        }
-        // SAFETY: `snap` is closed once.
-        unsafe { CloseHandle(snap) };
-        (!map.is_empty()).then_some(map)
+    /// Whether a failed connect means no helper serves the pipe (the plugin is off). Windows: no pipe of that name.
+    #[cfg(windows)]
+    fn helper_absent(e: &std::io::Error) -> bool {
+        matches!(e.kind(), std::io::ErrorKind::NotFound) || e.raw_os_error() == Some(2)
     }
 
-    /// An open process handle for reading only, closed when dropped.
-    struct Proc(HANDLE);
-
-    impl Proc {
-        fn open(pid: u32) -> Option<Proc> {
-            // SAFETY: plain values in; a null handle is checked.
-            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-            (!h.is_null()).then_some(Proc(h))
-        }
-    }
-
-    impl Drop for Proc {
-        fn drop(&mut self) {
-            // SAFETY: the handle is open and closed once.
-            unsafe { CloseHandle(self.0) };
-        }
-    }
-
-    /// When `pid` started (FILETIME, 100 ns since 1601), or None when this user may not read it.
-    fn born(pid: u32) -> Option<u64> {
-        let p = Proc::open(pid)?;
-        let zero = FILETIME {
-            dwLowDateTime: 0,
-            dwHighDateTime: 0,
-        };
-        let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
-        // SAFETY: a live handle and four out values.
-        let ok = unsafe { GetProcessTimes(p.0, &mut made, &mut ended, &mut kernel, &mut user) };
-        (ok != 0).then(|| (u64::from(made.dwHighDateTime) << 32) | u64::from(made.dwLowDateTime))
-    }
-
-    /// Whether `pid` runs `<Windows folder>\explorer.exe`, Windows' own shell.
-    fn is_shell(pid: u32) -> bool {
-        let Some(p) = Proc::open(pid) else {
-            return false;
-        };
-        let mut path = [0u16; 1024];
-        let mut len = path.len() as u32;
-        // SAFETY: a live handle, a buffer and its length in characters.
-        if unsafe { QueryFullProcessImageNameW(p.0, 0, path.as_mut_ptr(), &mut len) } == 0 {
-            return false;
-        }
-        let mut win = [0u16; 512];
-        // SAFETY: a buffer and its length in characters.
-        let n = unsafe { GetWindowsDirectoryW(win.as_mut_ptr(), win.len() as u32) } as usize;
-        if n == 0 || n >= win.len() {
-            return false;
-        }
-        let image = String::from_utf16_lossy(&path[..len as usize]).to_lowercase();
-        let shell = format!("{}\\explorer.exe", String::from_utf16_lossy(&win[..n])).to_lowercase();
-        image == shell
-    }
-
-    /// Every process as pid to parent pid (for the tests that start real processes).
-    pub fn live_parents() -> Option<HashMap<u32, u32>> {
-        parents()
-    }
-
-    /// Flare: the process that started this helper.
-    fn flare_pid() -> Option<u32> {
-        parents()?.get(&std::process::id()).copied()
-    }
-
-    /// [`super::client_refusal`] on the live process list.
-    pub fn live_refusal(client: u32, flare: u32) -> Option<String> {
-        let Some(map) = parents() else {
-            return Some("the bridge could not read the process list".into());
-        };
-        super::client_refusal(
-            &super::ProcFacts {
-                parents: &map,
-                born: &born,
-                is_shell: &is_shell,
-            },
-            client,
-            flare,
+    /// macOS: no socket, or the dead socket of a helper that was killed (its lock is free, so the connect is refused at
+    /// once; the next helper removes it).
+    #[cfg(target_os = "macos")]
+    fn helper_absent(e: &std::io::Error) -> bool {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
         )
+    }
+
+    /// Windows' process facts: the ToolHelp snapshot, `GetProcessTimes`, the shell's image path.
+    #[cfg(windows)]
+    mod facts {
+        use std::collections::HashMap;
+
+        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
+        use windows_sys::Win32::System::Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        };
+
+        /// Every process as pid to parent pid, or None when Windows gives no list.
+        fn parents() -> Option<HashMap<u32, u32>> {
+            // SAFETY: plain values in; an invalid handle is checked.
+            let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+            if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+                return None;
+            }
+            let mut map = HashMap::new();
+            // SAFETY: PROCESSENTRY32W is plain data; zero is a valid state before dwSize is set.
+            let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+            e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            // SAFETY: `snap` is a live snapshot handle and `e` has its size set.
+            let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
+            while ok {
+                map.insert(e.th32ProcessID, e.th32ParentProcessID);
+                // SAFETY: as above.
+                ok = unsafe { Process32NextW(snap, &mut e) } != 0;
+            }
+            // SAFETY: `snap` is closed once.
+            unsafe { CloseHandle(snap) };
+            (!map.is_empty()).then_some(map)
+        }
+
+        /// An open process handle for reading only, closed when dropped.
+        struct Proc(HANDLE);
+
+        impl Proc {
+            fn open(pid: u32) -> Option<Proc> {
+                // SAFETY: plain values in; a null handle is checked.
+                let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+                (!h.is_null()).then_some(Proc(h))
+            }
+        }
+
+        impl Drop for Proc {
+            fn drop(&mut self) {
+                // SAFETY: the handle is open and closed once.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+
+        /// When `pid` started (FILETIME, 100 ns since 1601), or None when this user may not read it.
+        fn born(pid: u32) -> Option<u64> {
+            let p = Proc::open(pid)?;
+            let zero = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+            // SAFETY: a live handle and four out values.
+            let ok = unsafe { GetProcessTimes(p.0, &mut made, &mut ended, &mut kernel, &mut user) };
+            (ok != 0)
+                .then(|| (u64::from(made.dwHighDateTime) << 32) | u64::from(made.dwLowDateTime))
+        }
+
+        /// Whether `pid` runs `<Windows folder>\explorer.exe`, Windows' own shell.
+        fn is_shell(pid: u32) -> bool {
+            let Some(p) = Proc::open(pid) else {
+                return false;
+            };
+            let mut path = [0u16; 1024];
+            let mut len = path.len() as u32;
+            // SAFETY: a live handle, a buffer and its length in characters.
+            if unsafe { QueryFullProcessImageNameW(p.0, 0, path.as_mut_ptr(), &mut len) } == 0 {
+                return false;
+            }
+            let mut win = [0u16; 512];
+            // SAFETY: a buffer and its length in characters.
+            let n = unsafe { GetWindowsDirectoryW(win.as_mut_ptr(), win.len() as u32) } as usize;
+            if n == 0 || n >= win.len() {
+                return false;
+            }
+            let image = String::from_utf16_lossy(&path[..len as usize]).to_lowercase();
+            let shell =
+                format!("{}\\explorer.exe", String::from_utf16_lossy(&win[..n])).to_lowercase();
+            image == shell
+        }
+
+        /// Every process as pid to parent pid (for the tests that start real processes).
+        pub fn live_parents() -> Option<HashMap<u32, u32>> {
+            parents()
+        }
+
+        /// Flare: the process that started this helper.
+        pub(super) fn flare_pid() -> Option<u32> {
+            parents()?.get(&std::process::id()).copied()
+        }
+
+        /// [`crate::link::client_refusal`] on the live process list.
+        pub fn live_refusal(client: u32, flare: u32) -> Option<String> {
+            let Some(map) = parents() else {
+                return Some("the bridge could not read the process list".into());
+            };
+            crate::link::client_refusal(
+                &crate::link::ProcFacts {
+                    parents: &map,
+                    born: &born,
+                    is_shell: &is_shell,
+                },
+                client,
+                flare,
+            )
+        }
+    }
+
+    /// macOS' process facts ([`crate::macos`]): one snapshot per client.
+    #[cfg(target_os = "macos")]
+    mod facts {
+        use std::collections::HashMap;
+
+        use crate::macos::Snapshot;
+
+        pub(super) use crate::macos::flare_pid;
+
+        /// Every process as pid to parent pid, a parent of launchd as 0 (for the tests that start real processes).
+        pub fn live_parents() -> Option<HashMap<u32, u32>> {
+            Snapshot::now().map(|s| s.parents)
+        }
+
+        /// [`crate::link::client_refusal`] on one snapshot of the live processes.
+        pub fn live_refusal(client: u32, flare: u32) -> Option<String> {
+            let Some(snap) = Snapshot::now() else {
+                return Some("the bridge could not read the process list".into());
+            };
+            let born = |pid: u32| snap.born.get(&pid).copied();
+            crate::link::client_refusal(
+                &crate::link::ProcFacts {
+                    parents: &snap.parents,
+                    born: &born,
+                    is_shell: &crate::macos::is_shell,
+                },
+                client,
+                flare,
+            )
+        }
     }
 
     /// Why a client may not use the bridge, or None. A program Flare runs (an agent in a tab, or anything it starts)
@@ -376,12 +440,12 @@ mod imp {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub use imp::{FlareLink, ask, ask_on, live_parents, live_refusal, serve, serve_on};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn ask(_tool: &str, _args: &Value) -> Result<Value, String> {
-    Err("The Flare session bridge runs on Windows only for now.".into())
+    Err("The Flare session bridge runs on Windows and macOS only.".into())
 }
 
 impl Backend for PipeBackend {
@@ -391,7 +455,7 @@ impl Backend for PipeBackend {
 }
 
 /// The helper: serves the pipe until it is stopped (Flare ends it with the plugin), each call through [`crate::relay`].
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn run_helper() -> Result<(), String> {
     let mut flare = FlareLink::from_env()?;
     serve(|tool, args| {
@@ -404,7 +468,7 @@ pub fn run_helper() -> Result<(), String> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn run_helper() -> Result<(), String> {
-    Err("The Flare session bridge runs on Windows only for now.".into())
+    Err("The Flare session bridge runs on Windows and macOS only.".into())
 }

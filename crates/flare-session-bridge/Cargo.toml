@@ -20,6 +20,10 @@ serde_json.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+flare-proc = { path = "../flare-proc" }
+libc.workspace = true
+
 [dev-dependencies]
 flare-mods = { path = "../flare-mods" }
 tempfile.workspace = true
