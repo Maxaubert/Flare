@@ -71,7 +71,7 @@ pub fn with_resume_prior_switch(
     } else {
         String::new()
     };
-    resume_launch(def, resume, prior, &flags)
+    resume_launch(def, resume, prior, &flags, switch)
 }
 
 /// The launch for a new tab that forks the Claude session `id`: its resume line with [`FORK_FLAG`] (and
@@ -97,15 +97,22 @@ pub fn with_fork_prior(
         flags.push(' ');
         flags.push_str(ACCOUNT_SWITCH);
     }
-    let mut launch = resume_launch(def, id, prior, &flags);
+    let mut launch = resume_launch(def, id, prior, &flags, switch);
     if matches!(def.id.as_str(), "zsh" | "bash" | "fish") {
         launch.env = Some((RESUME_ENV.to_string(), format!("{FORK_MARK}{id}")));
     }
     Some(launch)
 }
 
-/// The launch both lines share: `flags` (each with a space before it) go behind the id of a Claude session's resume.
-fn resume_launch(def: &ShellDef, resume: &str, prior: Option<&str>, flags: &str) -> Launch {
+/// The launch both lines share: `flags` (each with a space before it) go behind the id of a Claude session's resume. A
+/// Mac's line is the plain shell, so there `switch` rides with the id.
+fn resume_launch(
+    def: &ShellDef,
+    resume: &str,
+    prior: Option<&str>,
+    flags: &str,
+    switch: bool,
+) -> Launch {
     let restore = match prior {
         Some(v) if plain_switch_value(v) => format!("set {NO_CWD_EXE}={v}"),
         _ => format!("set {NO_CWD_EXE}="),

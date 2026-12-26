@@ -1691,8 +1691,12 @@ fn the_second_shells_output_merged_with_a_background_tabs_is_drawn() {
     let w = world();
     let behind = w.f.ctl.borrow_mut().open_folder("C:\\b");
     w.f.wait_made("C:\\b");
-    w.f.ctl.borrow_mut().activate_tab(&w.id);
     assert_ne!(behind, w.id);
+    {
+        let mut c = w.f.ctl.borrow_mut();
+        c.model.pick(&w.id);
+        c.refresh();
+    }
     w.open();
     for _ in 0..20 {
         std::thread::sleep(Duration::from_millis(10)); // sync-ok: test code only
