@@ -4371,18 +4371,20 @@ mod tests {
             self.s.calls.borrow().iter().filter(|c| *c == what).count()
         }
 
-        /// Delivers every message the workers posted, as the event loop would.
+        /// Delivers every message the workers posted, as the event loop would, until none has come for `QUIET`. A
+        /// worker is a real thread: on a busy PC its answer can take many times the 5 ms this once waited.
         fn pump(&mut self) {
-            for _ in 0..50 {
+            const QUIET: Duration = Duration::from_millis(150);
+            let mut last = Instant::now();
+            let end = last + Duration::from_secs(5);
+            while last.elapsed() < QUIET && Instant::now() < end {
                 let m = self.inbox.lock().unwrap().pop_front();
                 match m {
-                    Some(m) => self.d.on_msg(m),
-                    None => {
-                        std::thread::sleep(Duration::from_millis(5)); // test: let a worker thread post
-                        if self.inbox.lock().unwrap().is_empty() {
-                            return;
-                        }
+                    Some(m) => {
+                        self.d.on_msg(m);
+                        last = Instant::now();
                     }
+                    None => std::thread::sleep(Duration::from_millis(5)), // test: let a worker thread post
                 }
             }
         }
