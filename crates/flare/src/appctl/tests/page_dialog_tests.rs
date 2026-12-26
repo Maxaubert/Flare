@@ -509,6 +509,42 @@ fn the_persons_input_on_the_page_takes_a_dialog_held_for_the_agent() {
     assert_eq!(answers(&slot).len(), 1);
 }
 
+/// The page as a picture (macOS, CEF): the person's press or key over the page box is the window's own input, not a
+/// mouse poll. A press or a typed key on the page frozen by the agent's dialog hands the dialog over, as on Windows.
+#[test]
+fn the_persons_press_or_key_on_the_live_picture_takes_a_dialog_held_for_the_agent() {
+    for key in [false, true] {
+        let (f, _h, _) = live(Opts::default());
+        let slot = with_fake(&f);
+        let id = up(&f, &slot);
+        // The backend draws the page (macOS): the window shows its picture and hands the box's input over.
+        f.h.advance(0);
+        fake(&slot).state.borrow_mut().frame = Some(flare_web::ViewFrame {
+            width: 4,
+            height: 2,
+            bgra: std::sync::Arc::new([0xcc, 0x66, 0x33, 0xff].repeat(8)),
+            serial: 1,
+        });
+        fake(&slot).say(WebEvent::Pump);
+        f.pump();
+        assert!(f.h.comp.get_panel_web_live(), "the picture is shown");
+        let wait = running_wait(&f, &id);
+        dialog(&slot, &id, 91, DialogKind::Confirm, "Pay now?");
+        f.pump();
+        assert!(wait.try_recv().unwrap().is_err(), "the call ended");
+        assert!(!f.h.comp.get_dialog_open(), "the agent's");
+        if key {
+            f.h.comp.invoke_panel_web_key(true, "a".into(), 0, false);
+        } else {
+            f.h.comp.invoke_panel_web_pointer(0, 10.0, 20.0, 0, 0);
+        }
+        f.pump();
+        assert!(f.h.comp.get_dialog_open(), "the person's now (key: {key})");
+        let e = press(&f, &id, "Enter").try_recv().unwrap().unwrap_err();
+        assert_eq!(e.message, crate::web_ctl::dialogs::PERSON_DIALOG);
+    }
+}
+
 #[test]
 fn the_persons_step_in_the_browser_bar_makes_the_page_theirs_even_right_after_the_agent() {
     let (f, _h, _) = live(Opts::default());
