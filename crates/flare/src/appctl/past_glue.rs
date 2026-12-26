@@ -62,7 +62,19 @@ impl AppCtl {
 
     /// Puts what runs in this window now on a row, which says more than its files: a session in a tab here can be gone
     /// to whatever became of its folder.
+    /// A row can be given again later: what an earlier look at the tabs said goes first.
     pub(super) fn past_now(&self, s: &mut PastSession) {
+        let was_here = match s.machine {
+            None => true,
+            // The host's own word comes with a reason; a tab of this window has none.
+            Some(_) => s.held == Held::Tab && s.why.is_none(),
+        };
+        if was_here {
+            (s.held, s.working) = (Held::None, false);
+            if s.why == Some(Why::HiddenHere) {
+                s.why = None;
+            }
+        }
         let tab = match &s.machine {
             Some(machine) => self.far_holder(machine, &s.id),
             None => match self.holder_of(&s.id) {
@@ -140,24 +152,28 @@ impl AppCtl {
         if !self.model.restore_done() {
             return Err(Why::NotThere);
         }
-        let mut s = s.clone();
-        self.past_now(&mut s);
-        if let Some(why) = s.why {
-            return Err(why);
-        }
-        let folder = s.folder.as_deref().ok_or(Why::FolderUnknown)?;
+        let folder = || s.folder.as_deref().ok_or(Why::FolderUnknown);
         let Some(machine) = &s.machine else {
-            if let Some(Holder::Tab(tab)) = self.holder_of(&s.id) {
-                self.go_to_tab(&tab);
-                return Ok(tab);
+            match self.holder_of(&s.id) {
+                Some(Holder::Tab(tab)) => {
+                    self.go_to_tab(&tab);
+                    return Ok(tab);
+                }
+                Some(Holder::Hidden(_)) => return Err(Why::HiddenHere),
+                None => {}
             }
-            let env = self.past_env(s.account.as_deref())?;
+            // The row's own reason is from when it was listed; the check right before is newer.
+            let (folder, env) = (folder()?, self.past_env(s.account.as_deref())?);
             return Ok(self.open_resuming(folder, Some(&s.id), usize::MAX, env));
         };
         if let Some(tab) = self.far_holder(machine, &s.id) {
             self.go_to_tab(&tab);
             return Ok(tab);
         }
+        if let Some(why) = &s.why {
+            return Err(why.clone());
+        }
+        let folder = folder()?;
         let pick = PastPick {
             account: s.account.clone(),
         };
@@ -264,7 +280,7 @@ impl AppCtl {
     /// Starts a hidden session for another computer (rule 1302): never a strip tab, so nothing in front moves and
     /// nothing shows here.
     pub(super) fn open_for_viewer(&mut self, ask: ForViewer) -> Result<Value, CtlError> {
-        // Max 2026-11-19: one machine holds at most 50 hidden sessions.
+        // One machine holds at most 50 hidden sessions.
         if self.model.hidden().len() >= MAX_HIDDEN {
             return Err(CtlError::new(
                 code::BUSY,

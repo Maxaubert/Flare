@@ -1739,6 +1739,12 @@ impl Worker {
         }
         match answer {
             Ok(v) => v["tab"].as_str().map(str::to_string).ok_or(Step::Down),
+            // The host brings its saved tabs back: this open goes again in a moment, with the same id.
+            Err(LinkError::Refused(e))
+                if e.code == code::UNAVAILABLE && e.message == crate::remote_silence::RESTORING =>
+            {
+                Err(Step::Down)
+            }
             Err(LinkError::Refused(e)) => {
                 self.say(&format!(
                     "Could not open {} on {}: {}",

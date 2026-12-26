@@ -3307,6 +3307,9 @@ impl AppCtl {
                             gone.extend(crate::accounts::gone_picks(&store, &t.accounts));
                             t.accounts = crate::accounts::settled_picks(&store, &t.accounts);
                         }
+                        for h in &mut saved.hidden {
+                            h.accounts = crate::accounts::settled_picks(&store, &h.accounts);
+                        }
                         // A list that is lost or broken proves no removal, and is not written over here.
                         gone.retain(|(ai, _)| io.list_reads(ai));
                         post(UiMsg::Accounts(crate::accounts_page::AccountsMsg::Stored(

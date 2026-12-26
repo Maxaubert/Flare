@@ -7,8 +7,7 @@
 //! No path or name is logged.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long [`here`] waits on this computer. Explorer's list takes about a third of a second.
@@ -79,73 +78,93 @@ pub struct Place {
     pub kind: PlaceKind,
 }
 
-/// A part of the list sends what it has, and sends it again when it knows more.
-type Work = fn(&Sender<Vec<Place>>);
+/// A part of the list says what it has, and says it again when it knows more.
+type Work = fn(&dyn Fn(Vec<Place>));
 
-static PINS_BUSY: AtomicBool = AtomicBool::new(false);
-static DRIVES_BUSY: AtomicBool = AtomicBool::new(false);
+#[derive(Default)]
+struct Look {
+    running: bool,
+    /// What the newest look that said something said last.
+    list: Option<Vec<Place>>,
+}
+
+/// One part of the list. Its looks never overlap: a dead drive holds one thread, never one more for each time the list
+/// is asked for, and who asks meanwhile waits for the look under way and takes its answer.
+struct Part {
+    look: Mutex<Look>,
+    over: Condvar,
+}
+
+impl Part {
+    const fn new() -> Part {
+        Part {
+            look: Mutex::new(Look {
+                running: false,
+                list: None,
+            }),
+            over: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Look> {
+        self.look.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a look on a thread of its own when none is under way.
+    fn start(&'static self, work: Work) {
+        struct Over(&'static Part);
+        impl Drop for Over {
+            fn drop(&mut self) {
+                self.0.lock().running = false;
+                self.0.over.notify_all();
+            }
+        }
+        let mut look = self.lock();
+        if std::mem::replace(&mut look.running, true) {
+            return;
+        }
+        drop(look);
+        let over = Over(self);
+        // Without a thread the look is over at once: `over` goes with the closure.
+        let _ = std::thread::Builder::new()
+            .name("flare-places".into())
+            .spawn(move || {
+                // The whole of it moves in here: its drop says that the look is over.
+                let over: Over = over;
+                work(&|places| over.0.lock().list = Some(places));
+            });
+    }
+
+    /// Waits until the look is over or the time runs out: what it said last by then.
+    fn answer_by(&self, end: Instant) -> Option<Vec<Place>> {
+        let left = end.saturating_duration_since(Instant::now());
+        // sync-ok: the places' caller is a worker, and the wait ends with its time limit
+        let (look, out) = (self.over)
+            .wait_timeout_while(self.lock(), left, |l| l.running)
+            .unwrap_or_else(PoisonError::into_inner);
+        if out.timed_out() {
+            log::info!("places: a part of the list did not answer in time");
+        }
+        look.list.clone()
+    }
+}
+
+static PINS: Part = Part::new();
+static DRIVES: Part = Part::new();
 
 /// BLOCKING, at most `limit`: a worker's call. The places of this computer now. Without the pinned folders (no answer
 /// in time) the usual ones stand in their place; a drive that does not answer keeps its letter.
 pub fn here(limit: Duration) -> Vec<Place> {
     let end = Instant::now() + limit;
-    gather(
-        start(&PINS_BUSY, pinned),
-        start(&DRIVES_BUSY, drives),
-        usual,
-        end,
-    )
+    PINS.start(pinned);
+    DRIVES.start(drives);
+    gather(&PINS, &DRIVES, usual, end)
 }
 
-fn gather(
-    pins: Option<Receiver<Vec<Place>>>,
-    drives: Option<Receiver<Vec<Place>>>,
-    usual: fn() -> Vec<Place>,
-    end: Instant,
-) -> Vec<Place> {
-    let mut all = pins.and_then(|rx| last(&rx, end)).unwrap_or_else(usual);
-    all.extend(drives.and_then(|rx| last(&rx, end)).unwrap_or_default());
+fn gather(pins: &Part, drives: &Part, usual: fn() -> Vec<Place>, end: Instant) -> Vec<Place> {
+    let mut all = pins.answer_by(end).unwrap_or_else(usual);
+    all.extend(drives.answer_by(end).unwrap_or_default());
     all
-}
-
-/// Runs `work` on a thread of its own. `None` while an earlier one is still stuck: a dead drive holds one thread, never
-/// one more for each time the list is asked for.
-fn start(busy: &'static AtomicBool, work: Work) -> Option<Receiver<Vec<Place>>> {
-    struct Done(&'static AtomicBool);
-    impl Drop for Done {
-        fn drop(&mut self) {
-            self.0.store(false, Ordering::SeqCst);
-        }
-    }
-    if busy.swap(true, Ordering::SeqCst) {
-        log::info!("places: an earlier look is still under way");
-        return None;
-    }
-    let done = Done(busy);
-    let (tx, rx) = channel();
-    let spawned = std::thread::Builder::new()
-        .name("flare-places".into())
-        .spawn(move || {
-            let _done = done;
-            work(&tx);
-        });
-    spawned.ok().map(|_| rx)
-}
-
-/// The last thing a part sent before it was over or the time ran out; `None` when it sent nothing.
-fn last(rx: &Receiver<Vec<Place>>, end: Instant) -> Option<Vec<Place>> {
-    let mut got = None;
-    loop {
-        // sync-ok: the places' caller is a worker, and the wait ends with its time limit
-        match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            Ok(places) => got = Some(places),
-            Err(RecvTimeoutError::Disconnected) => return got,
-            Err(RecvTimeoutError::Timeout) => {
-                log::info!("places: a part of the list did not answer in time");
-                return got;
-            }
-        }
-    }
 }
 
 /// The last part of a path, or the path when it has none.
@@ -170,7 +189,6 @@ use win::{drives, pinned, usual};
 mod win {
     use super::{Place, PlaceKind, folder};
     use std::path::PathBuf;
-    use std::sync::mpsc::Sender;
 
     use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE};
     use windows::Win32::System::Com::{
@@ -274,17 +292,17 @@ mod win {
     }
 
     /// Explorer's Quick access: the pinned folders only, in their order, by the names Explorer shows.
-    pub(super) fn pinned(tx: &Sender<Vec<Place>>) {
+    pub(super) fn pinned(say: &dyn Fn(Vec<Place>)) {
         let Some(_com) = Com::open() else {
             return;
         };
-        if let Err(e) = read_pins(tx) {
+        if let Err(e) = read_pins(say) {
             log::info!("places: Quick access not read: {:#010x}", e.code().0);
         }
     }
 
     /// Sends the list again with each pin, so one that hangs keeps those before it.
-    fn read_pins(tx: &Sender<Vec<Place>>) -> windows::core::Result<()> {
+    fn read_pins(say: &dyn Fn(Vec<Place>)) -> windows::core::Result<()> {
         let kinds = known_kinds();
         let mut out = Vec::new();
         let mut is_pinned = PROPERTYKEY::default();
@@ -324,10 +342,10 @@ mod win {
                     place.name = name;
                 }
                 out.push(place);
-                let _ = tx.send(out.clone());
+                say(out.clone());
             }
         }
-        let _ = tx.send(out);
+        say(out);
         Ok(())
     }
 
@@ -340,7 +358,7 @@ mod win {
     }
 
     /// The drives by letter. First with no drive looked at, then again with the names of those that answer.
-    pub(super) fn drives(tx: &Sender<Vec<Place>>) {
+    pub(super) fn drives(say: &dyn Fn(Vec<Place>)) {
         // SAFETY: a drive with no disk in it must not ask the person for one; this thread only, and it ends here.
         unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, std::ptr::null_mut()) };
         // SAFETY: no arguments.
@@ -354,7 +372,7 @@ mod win {
             .iter()
             .filter_map(|&(letter, kind)| drive(letter, kind, None))
             .collect();
-        let _ = tx.send(sure);
+        say(sure);
         let named = found
             .iter()
             .filter_map(|&(letter, kind)| {
@@ -363,7 +381,7 @@ mod win {
                 drive(letter, kind, label)
             })
             .collect();
-        let _ = tx.send(named);
+        say(named);
     }
 
     fn root(letter: char) -> [u16; 4] {
@@ -419,8 +437,8 @@ mod win {
 }
 
 #[cfg(not(windows))]
-fn pinned(tx: &Sender<Vec<Place>>) {
-    let _ = tx.send(usual());
+fn pinned(say: &dyn Fn(Vec<Place>)) {
+    say(usual());
 }
 
 #[cfg(not(windows))]
@@ -432,8 +450,8 @@ fn usual() -> Vec<Place> {
 }
 
 #[cfg(not(windows))]
-fn drives(tx: &Sender<Vec<Place>>) {
-    let _ = tx.send(volumes_in(Path::new("/Volumes")));
+fn drives(say: &dyn Fn(Vec<Place>)) {
+    say(volumes_in(Path::new("/Volumes")));
 }
 
 /// The usual folders of a home, and the home. None of them is looked at.
@@ -487,6 +505,7 @@ fn volumes_in(dir: &Path) -> Vec<Place> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn place(name: &str) -> Place {
         folder(PathBuf::from(name), PlaceKind::Folder)
@@ -506,42 +525,62 @@ mod tests {
 
     #[test]
     fn a_part_that_hangs_leaves_what_it_said_and_the_other_part() {
-        static STUCK: AtomicBool = AtomicBool::new(false);
-        static FINE: AtomicBool = AtomicBool::new(false);
-        let hang: Work = |tx| {
-            let _ = tx.send(vec![place("C")]);
-            std::thread::sleep(Duration::from_secs(2));
+        static HANGS: Part = Part::new();
+        static FINE: Part = Part::new();
+        static GATE: Mutex<()> = Mutex::new(());
+        let shut = GATE.lock().expect("the gate");
+        let hang: Work = |say| {
+            say(vec![place("C")]);
+            drop(GATE.lock());
+            say(vec![place("Games (C:)")]);
         };
-        let quick: Work = |tx| {
-            let _ = tx.send(vec![place("pin")]);
+        // The second ask comes while the first look still hangs, and has the drives too.
+        for _ in 0..2 {
+            FINE.start(|say| say(vec![place("pin")]));
+            HANGS.start(hang);
+            let end = Instant::now() + Duration::from_millis(200);
+            assert_eq!(
+                gather(&FINE, &HANGS, Vec::new, end),
+                [place("pin"), place("C")]
+            );
+        }
+        drop(shut);
+        assert_eq!(HANGS.answer_by(soon()), Some(vec![place("Games (C:)")]));
+    }
+
+    #[test]
+    fn who_asks_during_a_look_waits_for_it_and_starts_no_other() {
+        static PART: Part = Part::new();
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        static GATE: Mutex<()> = Mutex::new(());
+        let shut = GATE.lock().expect("the gate");
+        let work: Work = |say| {
+            LOOKS.fetch_add(1, Ordering::SeqCst);
+            drop(GATE.lock());
+            say(vec![place("C")]);
         };
-        let begun = Instant::now();
-        let got = gather(
-            start(&FINE, quick),
-            start(&STUCK, hang),
-            Vec::new,
-            begun + Duration::from_millis(200),
-        );
-        assert!(begun.elapsed() < Duration::from_secs(2));
-        assert_eq!(got, [place("pin"), place("C")]);
-        // The stuck thread is the only one.
-        assert!(start(&STUCK, hang).is_none());
+        PART.start(work);
+        PART.start(work);
+        let other = std::thread::spawn(|| PART.answer_by(soon()));
+        drop(shut);
+        assert_eq!(PART.answer_by(soon()), Some(vec![place("C")]));
+        assert_eq!(other.join().expect("the other"), Some(vec![place("C")]));
+        assert_eq!(LOOKS.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn no_pins_in_time_gives_the_usual_folders_and_an_empty_list_stays_empty() {
-        static A: AtomicBool = AtomicBool::new(false);
-        static B: AtomicBool = AtomicBool::new(false);
+        static NOTHING: Part = Part::new();
+        static UNPINNED: Part = Part::new();
+        static NO_DRIVES: Part = Part::new();
         let usual = || vec![place("usual")];
-        let nothing: Work = |_| {};
+        NOTHING.start(|_| {});
         assert_eq!(
-            gather(start(&A, nothing), None, usual, soon()),
+            gather(&NOTHING, &NO_DRIVES, usual, soon()),
             [place("usual")]
         );
-        let unpinned: Work = |tx| {
-            let _ = tx.send(Vec::new());
-        };
-        assert!(gather(start(&B, unpinned), None, usual, soon()).is_empty());
+        UNPINNED.start(|say| say(Vec::new()));
+        assert!(gather(&UNPINNED, &NO_DRIVES, usual, soon()).is_empty());
     }
 
     #[test]

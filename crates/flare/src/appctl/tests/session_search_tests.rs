@@ -150,7 +150,7 @@ pub(super) fn with_profile(f: &Fx, prep: impl FnOnce(&FakeIo)) -> (Arc<FakeIo>, 
     (io, profile)
 }
 
-fn relinks(io: &FakeIo) -> usize {
+pub(super) fn relinks(io: &FakeIo) -> usize {
     let wanted = format!("relink claude {LISTED}");
     io.calls().iter().filter(|c| **c == wanted).count()
 }

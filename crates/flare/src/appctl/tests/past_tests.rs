@@ -8,7 +8,7 @@ use flare_ctl::code;
 use serde_json::Value;
 
 use super::session_search_tests::{
-    LISTED, REMOVED, WORK, claude_dir, opts, said, said_in, started, with_profile,
+    LISTED, REMOVED, WORK, claude_dir, opts, relinks, said, said_in, started, with_profile,
 };
 use super::*;
 use crate::accounts::{CLAUDE_VAR, account_dir};
@@ -224,4 +224,76 @@ fn a_desk_is_only_for_a_linked_computer() {
     desk.ask(FarAsk::Places);
     let m = rx.recv_timeout(Duration::from_secs(30)).expect("an answer");
     assert!(matches!(m.answer, FarAnswer::Places(_)));
+}
+
+/// What a row says of the running sessions is new each time, and an old reason never keeps a session shut.
+#[test]
+fn a_row_forgets_a_holder_that_is_gone_and_a_folder_that_is_back() {
+    let (f, _kp) = started(opts(&[SESSION_B]));
+    let v = resume(&f, SESSION_B, None, "o-1").expect("it opens");
+    f.pump_until("its shell", |f| f.made_with(WORK).len() == 1);
+    let mut s = PastSession::named(SESSION_B, WORK, None);
+    f.ctl.borrow().past_now(&mut s);
+    assert_eq!((s.held, &s.why), (Held::Hidden, &Some(Why::HiddenHere)));
+    assert_eq!(f.ctl.borrow_mut().open_past(&s), Err(Why::HiddenHere));
+    let tab = v["tab"].as_str().unwrap().to_string();
+    remote(&f, CtlOp::RemoteClose { tab }).expect("closed");
+    f.ctl.borrow().past_now(&mut s);
+    assert_eq!((s.held, &s.why), (Held::None, &None));
+    s.why = Some(Why::FolderGone);
+    assert!(f.ctl.borrow_mut().open_past(&s).is_ok());
+    f.pump_until("the new tab", |f| f.made_with(WORK).len() == 2);
+
+    let mut there = far(SESSION_A);
+    let tab = f.ctl.borrow_mut().open_past(&there).expect("a tab");
+    f.ctl.borrow().past_now(&mut there);
+    assert_eq!(there.held, Held::Tab);
+    f.ctl.borrow_mut().far_sessions.remove(&tab);
+    f.ctl.borrow().past_now(&mut there);
+    assert_eq!(there.held, Held::None);
+    (there.held, there.why) = (Held::Tab, Some(Why::OpenThere));
+    f.ctl.borrow().past_now(&mut there);
+    assert_eq!(there.held, Held::Tab, "the host's own word stays");
+}
+
+/// A hidden session saved under an account comes back under it with nothing linked again; one whose account was
+/// removed meanwhile does not start in that account's folder.
+#[test]
+fn a_restored_hidden_session_runs_under_its_account_when_it_is_still_listed() {
+    let f = fx_with(opts(&[SESSION_A, SESSION_B]));
+    let (io, profile) = with_profile(&f, |_| {});
+    let hidden = |cwd: &str, id: &str, account: &str| flare_tabs::restore::SavedHidden {
+        cwd: cwd.into(),
+        agent: Some(AgentKind::Claude),
+        session: Some(id.into()),
+        opener: "Laptop".into(),
+        open_id: None,
+        size: None,
+        accounts: vec![("claude".into(), account.into())],
+    };
+    f.ctl.borrow_mut().boot_saved.hidden = vec![
+        hidden(WORK, SESSION_A, LISTED),
+        hidden("C:\\left", SESSION_B, REMOVED),
+    ];
+    let before = relinks(&io);
+    f.start_restore_and_wait();
+    f.pump_until("both shells", |f| {
+        f.made_with(WORK).len() + f.made_with("C:\\left").len() == 2
+    });
+    let own = |id: &str| {
+        let dir = account_dir(&profile, "claude", id).unwrap();
+        Some(dir.to_string_lossy().into_owned())
+    };
+    let listed = &f.made_with(WORK)[0];
+    assert_eq!(env_of(listed, CLAUDE_VAR), own(LISTED));
+    assert_eq!(
+        env_of(listed, "FLARE_RESUME_ID").as_deref(),
+        Some(SESSION_A)
+    );
+    assert_ne!(
+        env_of(&f.made_with("C:\\left")[0], CLAUDE_VAR),
+        own(REMOVED)
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(relinks(&io), before);
 }

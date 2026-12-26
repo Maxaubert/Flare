@@ -27,6 +27,8 @@ struct HostState {
     /// Links made before this epoch are broken.
     epoch: u64,
     refuse: bool,
+    /// How many opens are refused because the host still brings its saved tabs back.
+    restoring: u32,
     closed: Vec<String>,
     /// The host's state word of each tab (remote sessions PR 4); None: an older host with no remote.status.
     states: Option<HashMap<String, String>>,
@@ -168,6 +170,13 @@ impl FakeHost {
         match m {
             Method::RemoteOpen => {
                 st.opens.push(p.clone());
+                if st.restoring > 0 {
+                    st.restoring -= 1;
+                    return Err(CtlError::new(
+                        code::UNAVAILABLE,
+                        crate::remote_silence::RESTORING,
+                    ));
+                }
                 let open_id = p["open_id"].as_str().map(str::to_string);
                 if open_id.is_some() && st.no_open_id {
                     return Err(CtlError::new(
@@ -3145,4 +3154,18 @@ fn an_open_says_past_only_for_a_picked_session() {
         account: Some("3fa9c2d1".into()),
     });
     assert_eq!(open_params(&spec, None)["account"], "3fa9c2d1");
+}
+
+/// An open that reaches a host which still brings its saved tabs back goes again with the same id, and does not end the
+/// viewer's tab.
+#[test]
+fn an_open_a_restoring_host_refuses_goes_again_with_its_id() {
+    let host = FakeHost::default();
+    lk(&host).restoring = 1;
+    let r = rig_with(host, None);
+    r.live_on();
+    let opens = lk(&r.host).opens.clone();
+    assert_eq!(opens.len(), 2);
+    assert_eq!(opens[0]["open_id"], opens[1]["open_id"]);
+    assert_eq!(lk(&r.host).tabs.len(), 1);
 }
