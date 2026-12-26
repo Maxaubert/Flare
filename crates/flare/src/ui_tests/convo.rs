@@ -716,6 +716,39 @@ fn a_selected_line_is_lit_on_every_row_it_has_and_only_there() {
     }
 }
 
+/// On the selection a removed line's sign and the line numbers would be lost in their own inks: they wear the text's.
+#[test]
+fn a_selected_lines_sign_and_number_can_be_read() {
+    for s in SCALES2 {
+        let h = open_sources(s, 600.0);
+        show_lines(&h, &[row(RowKind::Removed, 7, 0, "old")], true);
+        h.comp.set_panel_convo_sel_a(0);
+        h.comp.set_panel_convo_sel_b(0);
+        h.advance(0);
+        let f = h.render();
+        let c = &h.comp;
+        let (x, y, row_h) = (
+            c.get_panel_body_x(),
+            row_at(&h, 0.0).1,
+            c.get_panel_convo_diff_row_h(),
+        );
+        let ground = at(&h, &f, x + 3.0, y);
+        let light = |p: [u8; 4]| p[..3].iter().map(|c| i32::from(*c)).sum::<i32>();
+        // The brightest pixel between two css px across the row, over the ground.
+        let brightest = |from: f32, to: f32| {
+            let mut best = 0;
+            for px in ((x + from) * s) as u32..((x + to) * s) as u32 {
+                for py in ((y - row_h / 2.0) * s) as u32 + 1..((y + row_h / 2.0) * s) as u32 - 1 {
+                    best = best.max(light(f.px(px, py)));
+                }
+            }
+            best - light(ground)
+        };
+        assert!(brightest(8.0, 38.0) > 120, "scale {s}: the number");
+        assert!(brightest(80.0, 98.0) > 120, "scale {s}: the sign");
+    }
+}
+
 #[test]
 fn the_note_strips_fit_the_panel_and_their_buttons_call_once() {
     for s in SCALES2 {
