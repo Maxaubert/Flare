@@ -634,7 +634,7 @@ export component ContextMenu inherits Rectangle {
                         index: i;
                         keyed: root.kb-shown && root.kb == i;
                         nests: r.flyout;
-                            label-cap: root.calm ? 190px : 320px;
+                        label-cap: root.calm ? 190px : 320px;
                         expanded: root.open-sub2 == i;
                         picked(n) => { root.pick(n); }
                         hovered(n, y, x) => { root.row-hovered(n, y, x); }
