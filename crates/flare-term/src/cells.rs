@@ -78,6 +78,15 @@ pub struct ScratchCell {
     pub width: u8,
 }
 
+impl ScratchCell {
+    /// Back to ("", 1), keeping the buffer (perf 2026-12-23: a fresh `ScratchCell` per cell
+    /// dropped it, so every cell read allocated).
+    pub fn reset(&mut self) {
+        self.chars.clear();
+        self.width = 1;
+    }
+}
+
 impl Default for ScratchCell {
     fn default() -> Self {
         Self {
@@ -92,6 +101,138 @@ pub trait LineLike {
     fn is_wrapped(&self) -> bool;
     /// Loads cell `x` into `into`; false when the line has no such cell.
     fn load_cell(&self, x: usize, into: &mut ScratchCell) -> bool;
+    /// Appends an exact, self-delimiting signature of everything `load_cell` reads of cells
+    /// `0..cols` AND of their hyperlinks to `out`, so two lines with equal signatures read the same
+    /// (perf 2026-12-23). It is compared word for word, never by a hash alone: terminal output is
+    /// untrusted, and a crafted hash collision must not make a cached link stand for other text.
+    /// False, the default, when the line cannot give one cheaply (`out` is then left as it was):
+    /// the reader builds the line instead.
+    fn content_sig(&self, _cols: usize, _out: &mut Vec<u64>) -> bool {
+        false
+    }
+    /// Appends the text of cells `0..cols` as `logical_line` joins it (an empty cell as a space, a
+    /// spacer as nothing) and, per cell, how many chars it gave (0 only for a spacer).
+    fn push_text(
+        &self,
+        cols: usize,
+        out: &mut String,
+        counts: &mut Vec<u32>,
+        scratch: &mut ScratchCell,
+    ) {
+        for x in 0..cols {
+            scratch.reset();
+            // A missing cell reads as ("", 1), as `buffer_row_cells` reads it.
+            self.load_cell(x, scratch);
+            if scratch.width == 0 {
+                counts.push(0);
+            } else if scratch.chars.is_empty() {
+                out.push(' ');
+                counts.push(1);
+            } else {
+                out.push_str(&scratch.chars);
+                counts.push(scratch.chars.chars().count() as u32);
+            }
+        }
+    }
+    /// Whether some cell of `0..cols` reads as text starting with `c`, without copying any cell.
+    fn starts_any_cell_with(&self, cols: usize, c: char, scratch: &mut ScratchCell) -> bool {
+        (0..cols).any(|x| {
+            scratch.reset();
+            self.load_cell(x, scratch) && scratch.chars.starts_with(c)
+        })
+    }
+}
+
+/// Appends `s` to a signature: its length, then its bytes in words (`LineLike::content_sig`).
+pub fn sig_str(out: &mut Vec<u64>, s: &str) {
+    out.push(s.len() as u64);
+    for chunk in s.as_bytes().chunks(8) {
+        let mut w = [0u8; 8];
+        w[..chunk.len()].copy_from_slice(chunk);
+        out.push(u64::from_le_bytes(w));
+    }
+}
+
+/// Values by the exact signature of raw rows (`LineLike::content_sig`): a bucket per seeded 64-bit hash
+/// (`sig_hash`), and in it the whole signature, compared word for word before a hit counts, so a crafted
+/// collision only shares a bucket (security 2026-12-23).
+pub struct SigMap<V> {
+    map: std::collections::HashMap<u64, SigBucket<V>>,
+}
+
+/// The entries of one `SigMap` hash: each whole signature and its value.
+type SigBucket<V> = Vec<(Box<[u64]>, V)>;
+
+impl<V> Default for SigMap<V> {
+    fn default() -> Self {
+        Self::with_capacity(0)
+    }
+}
+
+impl<V> SigMap<V> {
+    pub fn with_capacity(n: usize) -> Self {
+        Self {
+            map: std::collections::HashMap::with_capacity(n),
+        }
+    }
+
+    pub fn get(&self, h: u64, sig: &[u64]) -> Option<&V> {
+        self.map
+            .get(&h)?
+            .iter()
+            .find(|(k, _)| &k[..] == sig)
+            .map(|(_, v)| v)
+    }
+
+    /// Takes the entry out, its signature with it (moved on, never copied).
+    pub fn take(&mut self, h: u64, sig: &[u64]) -> Option<(Box<[u64]>, V)> {
+        let bucket = self.map.get_mut(&h)?;
+        let i = bucket.iter().position(|(k, _)| &k[..] == sig)?;
+        let hit = bucket.swap_remove(i);
+        if bucket.is_empty() {
+            self.map.remove(&h);
+        }
+        Some(hit)
+    }
+
+    pub fn insert(&mut self, h: u64, sig: Box<[u64]>, v: V) {
+        self.map.entry(h).or_default().push((sig, v));
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+/// A per-process seed for `sig_hash`, so a bucket cannot be aimed at from outside.
+fn sig_seed() -> u64 {
+    static SEED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SEED.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(0x5EED);
+        h.finish() | 1
+    })
+}
+
+/// A fast seeded hash of a signature: it only picks the `SigMap` bucket; equality is always checked.
+pub fn sig_hash(sig: &[u64]) -> u64 {
+    let seed = sig_seed();
+    let k = u128::from(seed | 0x9E37_79B9_7F4A_7C15);
+    let mut h = seed;
+    for &w in sig {
+        let x = u128::from(h ^ w) * k;
+        h = (x as u64) ^ ((x >> 64) as u64);
+    }
+    h
 }
 
 /// A buffer of lines.
@@ -113,7 +254,7 @@ pub fn buffer_row_cells(
     let line = line?;
     let mut out = Vec::with_capacity(cols);
     for x in 0..cols {
-        *scratch = ScratchCell::default();
+        scratch.reset();
         line.load_cell(x, scratch);
         out.push(CellInfo {
             chars: scratch.chars.clone(),
@@ -181,30 +322,34 @@ pub fn by_hand_rows(
     if cols < 2 || row.is_wrapped() {
         return false;
     }
-    // The cell's chars, or None for a wide character's spacer (skipped, as PT's width 0 "").
-    let mut at = |line: &dyn LineLike, x: usize| -> Option<String> {
-        *scratch = ScratchCell::default();
+    // The cell as (pathish, holds a separator), or None for a wide character's spacer (skipped, as
+    // PT's width 0 ""). Read through the one scratch, nothing copied (perf 2026-12-23).
+    let mut at = |line: &dyn LineLike, x: usize| -> Option<(bool, bool)> {
+        scratch.reset();
         line.load_cell(x, scratch);
-        (!(scratch.chars.is_empty() && scratch.width == 0)).then(|| scratch.chars.clone())
+        (!(scratch.chars.is_empty() && scratch.width == 0))
+            .then(|| (pathish(&scratch.chars), scratch.chars.contains(['\\', '/'])))
     };
-    let edge_ok = |c: Option<String>| c.is_some_and(|c| pathish(&c));
+    let edge_ok = |c: Option<(bool, bool)>| c.is_some_and(|c| c.0);
     if !edge_ok(at(above, cols - 1)) || !edge_ok(at(row, 0)) {
         return false;
     }
     let mut sep = false;
     for x in (0..cols).rev() {
-        let Some(c) = at(above, x) else { continue };
-        if !pathish(&c) {
+        let Some((ok, s)) = at(above, x) else {
+            continue;
+        };
+        if !ok {
             break;
         }
-        sep |= c.contains(['\\', '/']);
+        sep |= s;
     }
     for x in 0..cols {
-        let Some(c) = at(row, x) else { continue };
-        if !pathish(&c) {
+        let Some((ok, s)) = at(row, x) else { continue };
+        if !ok {
             break;
         }
-        sep |= c.contains(['\\', '/']);
+        sep |= s;
     }
     sep
 }
@@ -234,6 +379,28 @@ pub fn logical_line_win(
     floor: usize,
     reach: usize,
 ) -> LogicalLine {
+    let ext = line_extent(b, cols, y, hand, floor, reach);
+    logical_line_of(b, cols, &ext)
+}
+
+/// Where a logical line read by `logical_line_win` starts and ends, without reading its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineExtent {
+    pub first: usize,
+    pub last: usize,
+    pub cut_top: bool,
+    pub cut_bottom: bool,
+}
+
+/// The rows `logical_line_win` would read, and whether it cut the line at either edge.
+pub fn line_extent(
+    b: &dyn BufferLike,
+    cols: usize,
+    y: usize,
+    hand: bool,
+    floor: usize,
+    reach: usize,
+) -> LineExtent {
     let mut scratch = ScratchCell::default();
     let mut goes_on = |r: usize| {
         b.line(r).is_some_and(LineLike::is_wrapped) || (hand && by_hand(b, cols, r, &mut scratch))
@@ -250,20 +417,60 @@ pub fn logical_line_win(
     }
     let cut_top = first > 0 && first == lo && goes_on(first);
     let cut_bottom = last + 1 < b.len() && last >= hi && goes_on(last + 1);
-    let mut cells = Vec::new();
+    LineExtent {
+        first,
+        last,
+        cut_top,
+        cut_bottom,
+    }
+}
+
+/// The logical line over the rows of `ext`.
+pub fn logical_line_of(b: &dyn BufferLike, cols: usize, ext: &LineExtent) -> LogicalLine {
+    let LineExtent {
+        first,
+        last,
+        cut_top,
+        cut_bottom,
+    } = *ext;
+    let mut scratch = ScratchCell::default();
+    // The text, widths and index are built straight from the cells through the one scratch, as
+    // `cell_text` would from a `Vec<CellInfo>`, with no String per cell (perf 2026-12-23).
     let mut hand_rows = Vec::new();
+    let span = (last - first + 1).saturating_mul(cols);
+    let mut widths: Vec<u8> = Vec::with_capacity(span);
+    let mut index: Vec<usize> = Vec::with_capacity(span + 1);
+    let mut text = String::with_capacity(span);
+    let mut text_len = 0usize;
+    let mut text_end = 0usize;
     for i in first..=last {
-        if i > first && !b.line(i).is_some_and(LineLike::is_wrapped) {
+        let line = b.line(i);
+        if i > first && !line.is_some_and(LineLike::is_wrapped) {
             hand_rows.push(i - first);
         }
-        cells.extend(buffer_row_cells(b.line(i), cols, &mut scratch).unwrap_or_default());
+        let Some(line) = line else { continue };
+        for x in 0..cols {
+            scratch.reset();
+            line.load_cell(x, &mut scratch);
+            let k = widths.len();
+            let width = scratch.width;
+            widths.push(width);
+            if width == 0 {
+                index.push(if k > 0 { index[k - 1] } else { text_len });
+                continue;
+            }
+            index.push(text_len);
+            if scratch.chars.is_empty() {
+                text.push(' ');
+                text_len += 1;
+            } else {
+                text.push_str(&scratch.chars);
+                text_len += scratch.chars.chars().count();
+                text_end = k + usize::from(width.max(1));
+            }
+        }
     }
-    let widths = cells.iter().map(|c| c.width).collect();
-    let CellText {
-        text,
-        index,
-        text_end,
-    } = cell_text(&cells);
+    index.push(text_len);
     let joins = hand_rows
         .iter()
         .filter_map(|k| index.get(k * cols).copied())

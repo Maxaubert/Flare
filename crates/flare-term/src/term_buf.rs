@@ -15,6 +15,10 @@ use crate::cells::{BufferLike, LineLike, ScratchCell, by_hand_rows};
 /// How many rows a window grows over a wrapped line, each way.
 const EXTEND_MAX: usize = 200;
 
+/// The most words one row's `content_sig` may take before the row is left uncached
+/// (security 2026-12-23: a row of many different long OSC 8 addresses).
+const SIG_MAX_WORDS: usize = 4096;
+
 /// Absolute row to alacritty line. `hist` is `term.history_size()` at the call.
 pub fn abs_to_line(hist: usize, abs: usize) -> Line {
     Line(abs as i32 - hist as i32)
@@ -70,6 +74,107 @@ impl LineLike for RowRef<'_> {
             into.chars.extend(marks.iter());
         }
         true
+    }
+
+    /// Straight from the cells (perf 2026-12-23): what `load_cell` reads (the character, the
+    /// zero-width marks, the width flags) and each cell's hyperlink, with no copy. One word per plain
+    /// cell; a cell's word says whether marks and a hyperlink follow it, so the signature reads back
+    /// one way only.
+    fn content_sig(&self, cols: usize, out: &mut Vec<u64>) -> bool {
+        let cols = cols.min(self.cols);
+        let start = out.len();
+        out.push(cols as u64);
+        let shape = Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        out.reserve(cols + 1);
+        // A link is written out only where it differs from the cell before (security 2026-12-23):
+        // a row of one long OSC 8 address costs its words once, not once per cell.
+        let mut prev_link: Option<alacritty_terminal::term::cell::Hyperlink> = None;
+        for cell in &self.row[..Column(cols)] {
+            let c = if cell.c == '\0' { ' ' } else { cell.c };
+            let word = u64::from(c as u32) | (u64::from((cell.flags & shape).bits()) << 32);
+            if cell.extra.is_none() {
+                out.push(word);
+                prev_link = None;
+                continue;
+            }
+            let marks = cell.zerowidth();
+            let link = cell.hyperlink();
+            let same = link.is_some() && link == prev_link;
+            out.push(
+                word | (u64::from(marks.is_some()) << 48)
+                    | (u64::from(link.is_some()) << 49)
+                    | (u64::from(same) << 50),
+            );
+            if let Some(marks) = marks {
+                out.push(marks.len() as u64);
+                out.extend(marks.iter().map(|m| u64::from(*m as u32)));
+            }
+            if let Some(h) = &link
+                && !same
+            {
+                crate::cells::sig_str(out, h.id());
+                crate::cells::sig_str(out, h.uri());
+            }
+            // Past the cap the row is not cached at all (the caller reads it the slow way).
+            if out.len() - start > SIG_MAX_WORDS {
+                out.truncate(start);
+                return false;
+            }
+            prev_link = link;
+        }
+        true
+    }
+
+    fn push_text(
+        &self,
+        cols: usize,
+        out: &mut String,
+        counts: &mut Vec<u32>,
+        scratch: &mut ScratchCell,
+    ) {
+        for x in 0..cols {
+            if x >= self.cols {
+                // Past the row: the general reader says how a missing cell reads.
+                scratch.reset();
+                self.load_cell(x, scratch);
+                out.push(' ');
+                counts.push(1);
+                continue;
+            }
+            let cell = &self.row[Column(x)];
+            let flags = cell.flags;
+            if flags.contains(Flags::WIDE_CHAR_SPACER) && !flags.contains(Flags::WIDE_CHAR) {
+                counts.push(0);
+                continue;
+            }
+            if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) || cell.c == ' ' || cell.c == '\0' {
+                out.push(' ');
+                counts.push(1);
+                continue;
+            }
+            out.push(cell.c);
+            let mut n = 1;
+            if let Some(marks) = cell.zerowidth() {
+                out.extend(marks.iter());
+                n += marks.len() as u32;
+            }
+            counts.push(n);
+        }
+    }
+
+    fn starts_any_cell_with(&self, cols: usize, c: char, scratch: &mut ScratchCell) -> bool {
+        let cols = cols.min(self.cols);
+        if c == ' ' || c == '\0' {
+            // Blank cells read as nothing: the slow read says what they start with.
+            return (0..cols).any(|x| {
+                scratch.reset();
+                self.load_cell(x, scratch) && scratch.chars.starts_with(c)
+            });
+        }
+        (0..cols).any(|x| {
+            let cell = &self.row[Column(x)];
+            cell.c == c && !cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+        })
     }
 }
 
