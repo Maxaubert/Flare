@@ -278,6 +278,8 @@ export component ContextMenu inherits Rectangle {
     // Leaving a flyout row starts a grace period: the diagonal path into the flyout crosses the
     // rows below, so closing on the first touch would flicker the menu shut.
     property <bool> close-pending;
+    // The pointer crossed one more row toward the open flyout within the grace period: it gets another one.
+    property <bool> on-the-way;
     // The flyout row the pointer crossed on its way into the open flyout: its flyout replaces the open one only when the
     // pointer is not in that one by the end of the grace period. -1 for none.
     property <int> next-sub: -1;
@@ -339,6 +341,7 @@ export component ContextMenu inherits Rectangle {
                 root.close2-pending = true;
             }
         } else if root.rows[i].flyout {
+            root.on-the-way = root.close-pending && root.heads-in(x);
             if root.open-sub == i {
                 root.close-pending = false;
             } else if root.heads-in(x) {
@@ -350,6 +353,7 @@ export component ContextMenu inherits Rectangle {
                 root.open-row(i, y - root.absolute-position.y);
             }
         } else if root.open-sub >= 0 {
+            root.on-the-way = root.close-pending && root.heads-in(x);
             root.next-sub = -1;
             root.close-pending = true;
         }
@@ -420,6 +424,10 @@ export component ContextMenu inherits Rectangle {
         interval: 300ms;
         running: root.close-pending && root.open;
         triggered => {
+            if root.on-the-way {
+                root.on-the-way = false;
+                return;
+            }
             root.close-pending = false;
             root.close2-pending = false;
             if root.next-sub >= 0 {
@@ -481,6 +489,7 @@ export component ContextMenu inherits Rectangle {
         root.open-sub2 = -1;
         root.close-pending = false;
         root.next-sub = -1;
+        root.on-the-way = false;
         root.last-x = root.at-x;
         root.kb = -1;
         root.kb-shown = false;
@@ -492,6 +501,7 @@ export component ContextMenu inherits Rectangle {
         root.open-sub2 = -1;
         root.close-pending = false;
         root.next-sub = -1;
+        root.on-the-way = false;
         root.last-x = root.at-x;
         root.kb = -1;
         root.kb-shown = false;

@@ -278,7 +278,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 60] = [
+pub const SCENES: [&str; 62] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
@@ -286,6 +286,8 @@ pub const SCENES: [&str; 60] = [
     "menu-places",
     "menu-tab",
     // The sidebar's menus, a name typed in place and the groups by computer (2026-12-26).
+    "menu-tab-copy",
+    "menu-tab-session",
     "menu-cloud",
     "menu-cloud-offline",
     "menu-empty",
@@ -1986,6 +1988,25 @@ impl Scene {
             "menu-tab" => {
                 let at = self.tab_centre(1)?;
                 self.click(at, PointerEventButton::Right);
+            }
+            "menu-tab-copy" | "menu-tab-session" => {
+                // The front tab runs Claude, so each flyout has its rows.
+                self.feed(&github("Atlas"), OSC_WORKING)?;
+                self.advance(300);
+                let at = self.tab_centre(0)?;
+                self.click(at, PointerEventButton::Right);
+                self.advance(200);
+                // New tab here, New worktree tab | Rename tab | Copy, Show in Explorer, Pin folder | Manage session.
+                let (rows, lines) = if name == "menu-tab-copy" {
+                    (3.0, 2.0)
+                } else {
+                    (6.0, 3.0)
+                };
+                self.hover(
+                    self.app.get_menu_panel_x() + 60.0,
+                    self.app.get_menu_panel_y() + 4.0 + 28.0 * rows + 9.0 * lines + 14.0,
+                );
+                self.advance(400);
             }
             "menu-cloud" | "menu-cloud-offline" => {
                 if name == "menu-cloud-offline" {

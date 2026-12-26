@@ -177,6 +177,19 @@ fn a_click_on_a_header_folds_the_group_and_is_remembered() {
     assert_eq!(folded_computers(&f.prefs), ["office"]);
 }
 
+/// Assistive technology folds a group with no press before it: the name typed in it is kept and gives the keys back.
+#[test]
+fn a_fold_ends_the_typing_of_a_name_in_the_group() {
+    let (f, ids) = grouped();
+    begin(&f, &ids[0]);
+    type_keys(&f, "Logs");
+    f.h.comp.invoke_side_head_fold("".into());
+    settle(&f);
+    assert_eq!(f.h.comp.get_rename_id(), "");
+    assert!(!f.h.comp.get_chrome_has_focus());
+    assert_eq!(label(&f, &ids[0]), "Logs");
+}
+
 #[test]
 fn a_folded_header_says_what_its_tabs_say_and_that_the_front_one_is_inside() {
     let (f, ids) = grouped();

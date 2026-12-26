@@ -170,6 +170,8 @@ impl AppCtl {
 
     /// Folds a computer's tabs, or opens them.
     pub(crate) fn fold_group(&mut self, key: &str) {
+        // A fold with no press before it (assistive technology): a field folded away would keep the keys unseen.
+        self.rename_done();
         let folded = folded_computers(&self.prefs).iter().any(|k| k == key);
         set_computer_folded(&self.prefs, key, !folded);
         if let Some(app) = self.app() {

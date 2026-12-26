@@ -1512,6 +1512,36 @@ fn a_slanted_way_to_a_flyout_keeps_it_open() {
     assert_eq!(h.comp.get_open_sub(), 4);
 }
 
+/// A slow pointer has as long as it needs, as long as it goes on toward the flyout; one that stops loses it.
+#[test]
+fn a_slow_slanted_way_to_a_flyout_keeps_it_open() {
+    let h = Harness::new(1.0, 700, 300, || MenusPreview::new().unwrap());
+    h.comp.set_menu_calm(true);
+    let mut rows = vec![MenuRow {
+        flyout: true,
+        ..row("First")
+    }];
+    rows.extend((0..5).map(|_| MenuRow {
+        parent: 0,
+        ..row("Child")
+    }));
+    rows.extend((0..4).map(|_| row("Other")));
+    open_menu(&h, rows, 40.0, 40.0);
+    h.render();
+    let (x, y) = calm_row(&h, 1.0, 0, 0);
+    hover_at(&h, (x, y));
+    h.advance(400);
+    assert_eq!(h.comp.get_open_sub(), 0);
+    // A row each 200 ms: the way takes 800 ms.
+    for step in 1..=4 {
+        h.move_to(x + 20.0 * step as f32, y + 28.0 * step as f32);
+        h.advance(200);
+        assert_eq!(h.comp.get_open_sub(), 0, "row {step}");
+    }
+    h.advance(700);
+    assert_eq!(h.comp.get_open_sub(), -1, "it stopped");
+}
+
 #[test]
 fn a_long_computer_name_is_cut_and_its_word_stays_in_the_window() {
     let h = Harness::new(1.0, 600, 300, || MenusPreview::new().unwrap());
