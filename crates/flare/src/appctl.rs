@@ -7515,6 +7515,7 @@ mod tests {
     mod claude_sessions_tests;
     mod open_claude_tests;
     mod past_tests;
+    mod folder_window_tests;
     mod remote_control_tests;
     mod review_tests;
     mod session_list_tests;

@@ -422,7 +422,7 @@ fn the_search_statement_says_nothing_is_kept_or_sent() {
         "in memory only",
         "writes nothing",
         "keeps no index",
-        "forgets the words and the results when you close the search",
+        "forgets the words and the results when you close the window",
         "Nothing you search for or find is written to the diagnostics log or given to an agent or a plugin",
         "it goes to no other computer but the ones you linked yourself",
         "over your own ssh link",

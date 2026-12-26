@@ -177,6 +177,12 @@ impl AppCtl {
         self.update_clock();
     }
 
+    pub(super) fn search_settled(&self) -> bool {
+        self.ssearch
+            .as_ref()
+            .is_none_or(|ui| !ui.waiting() && !ui.sheet.searching())
+    }
+
     /// Whether a ring turns in the sheet.
     pub(super) fn search_moves(&self) -> bool {
         self.ssearch
@@ -385,7 +391,10 @@ impl AppCtl {
         // With no linked computer there is nothing to tell apart.
         let label = (!ui.far.is_empty()).then(|| far.map_or(HERE, |f| (&*f.name, f.os)));
         let place = folder_name(&hit.folder_shown, rules);
-        let row = row_of(&hit, place, label, SystemTime::now());
+        let mut row = row_of(&hit, place, label, SystemTime::now());
+        if !ui.sheet.with_words() {
+            row.line = ModelRc::default();
+        }
         let Some(added) = ui.sheet.add(seq, hit) else {
             return;
         };

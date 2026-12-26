@@ -116,6 +116,16 @@ impl AppCtl {
         self.rfolder_rows_step();
     }
 
+    /// Whether the open one has every answer it waits for (`--scene`).
+    pub(crate) fn past_settled(&self) -> bool {
+        self.search_settled() && self.rfolder_settled()
+    }
+
+    /// Tab `tab` is in session `session` (`--scene`: no hook tells it there).
+    pub(crate) fn scene_session(&mut self, tab: &str, session: &str) {
+        self.hub.on_spawned(tab, "", Some(session));
+    }
+
     /// Whether something of those windows moves: a ring turns or the lines that stand for an answer pulse.
     pub(super) fn past_rows_move(&self) -> bool {
         self.search_moves() || self.rfolder_moves()

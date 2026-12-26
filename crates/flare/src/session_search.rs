@@ -299,6 +299,16 @@ impl Sheet {
         Want::with_words(&self.query, ROWS_MAX).unwrap_or_else(|| Want::latest(LATEST))
     }
 
+    /// This computer is still searched.
+    pub fn searching(&self) -> bool {
+        self.searching
+    }
+
+    /// The rows have the words that were found; the newest sessions have only their folder and their time.
+    pub fn with_words(&self) -> bool {
+        self.asked
+    }
+
     /// The word over the rows.
     pub fn heading(&self) -> &'static str {
         if self.asked { "" } else { "Latest" }
@@ -701,7 +711,71 @@ mod tests {
             Err(RecvTimeoutError::Disconnected)
         ));
         assert!(sheet.done(new.seq, false, false));
-        assert_eq!(sheet.note(), "No session has these words.");
+        assert_eq!(sheet.empty(true), "", "another computer is still asked");
+        assert_eq!(sheet.empty(false), "No session has these words.");
+        assert_eq!(sheet.note(), "");
+    }
+
+    #[test]
+    fn before_anything_is_typed_the_newest_sessions_are_listed() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        for n in 0..LATEST + 3 {
+            transcript(&tmp.path().join("projects"), n, CWD, "some words");
+        }
+        let mut sheet = Sheet::default();
+        let ask = sheet.latest();
+        assert!(sheet.want() == Want::latest(LATEST));
+        take_all(&mut sheet, &begin(ask, tmp.path(), &tmp.path().join("p")));
+        assert_eq!(sheet.rows().len(), LATEST);
+        assert_eq!((sheet.heading(), sheet.note()), ("Latest", ""));
+        // One letter is too little: they stay.
+        assert!(sheet.edit("s").is_none());
+        assert_eq!(sheet.rows().len(), LATEST);
+        // Words, then none again: the newest ones are looked for once more.
+        assert!(sheet.edit("so").is_some());
+        assert_eq!(sheet.heading(), "");
+        assert!(sheet.want() == Want::with_words("so", ROWS_MAX).expect("enough"));
+        let ask = sheet.edit("").expect("the newest again");
+        assert!(ask.query.is_none() && sheet.rows().is_empty());
+        assert!(sheet.done(ask.seq, false, false));
+        assert_eq!(sheet.empty(false), "No sessions yet.");
+    }
+
+    #[test]
+    fn the_foot_names_the_computers_that_are_missing() {
+        let foot = |far: &[(&str, Far)]| far_foot(far);
+        assert_eq!(foot(&[]), None);
+        assert_eq!(foot(&[("Mac mini", Far::Here)]), None);
+        let two = foot(&[("Mac mini", Far::Waiting), ("Office PC", Far::Waiting)]).expect("a line");
+        assert_eq!(two.text, "Getting sessions from Mac mini and Office PC");
+        assert!(two.waiting && !two.again);
+        let one = foot(&[("Mac mini", Far::Waiting), ("Office PC", Far::Silent)]).expect("a line");
+        assert_eq!(
+            one.text,
+            "Office PC did not answer. Its sessions are not in this list."
+        );
+        assert!(one.again && !one.waiting);
+        let old = foot(&[("Mac mini", Far::Older), ("B", Far::Older), ("C", Far::Older)]);
+        let old = old.expect("a line");
+        assert_eq!(
+            old.text,
+            "Mac mini, B and C have older Flares. Their sessions are not in this list."
+        );
+        assert!(!old.again && !old.waiting);
+    }
+
+    #[test]
+    fn the_same_id_on_two_computers_is_two_sessions() {
+        let mut sheet = Sheet::default();
+        let seq = sheet.latest().seq;
+        let mut there = hit(1, 2);
+        there.machine = Some("mac".into());
+        assert!(sheet.add(seq, hit(1, 1)).is_some());
+        assert!(sheet.add(seq, there).is_some());
+        assert_eq!(sheet.rows().len(), 2);
+        sheet.step(true);
+        assert_eq!(sheet.at(), Some(1));
+        assert_eq!(sheet.picked().and_then(|s| s.machine.clone()), None);
     }
 
     #[test]
@@ -713,7 +787,7 @@ mod tests {
         sheet.close();
         assert!(ask.stop.load(Ordering::Relaxed));
         assert!(sheet.rows().is_empty() && sheet.query().is_empty());
-        assert!(sheet.checked(ask.seq, &id(1), None).is_none());
+        assert!(sheet.checked(ask.seq, &(None, id(1)), None).is_none());
         // Dropped with no close, and the next sheet takes no answer meant for it.
         let ask = sheet.edit("needle").expect("enough typed");
         drop(sheet);
@@ -967,24 +1041,24 @@ mod tests {
         assert!(sheet.begin_open().is_some_and(|h| h.id == id(2)));
         assert!(sheet.begin_open().is_none());
         assert!(
-            sheet.checked(seq, &id(1), None).is_none(),
+            sheet.checked(seq, &(None, id(1)), None).is_none(),
             "another session"
         );
         assert!(matches!(
-            sheet.checked(seq, &id(2), Some(Why::FolderGone)),
+            sheet.checked(seq, &(None, id(2)), Some(Why::FolderGone)),
             Some(Answer::Stays(0))
         ));
         assert_eq!(sheet.rows()[0].why, Some(Why::FolderGone));
         // It is asked again: the folder can be back.
         assert!(sheet.begin_open().is_some());
         assert!(matches!(
-            sheet.checked(seq, &id(2), None),
+            sheet.checked(seq, &(None, id(2)), None),
             Some(Answer::Open(h)) if h.id == id(2)
         ));
         // A new text drops the answer.
         assert!(sheet.begin_open().is_some());
         sheet.edit("needles");
-        assert!(sheet.checked(seq, &id(2), None).is_none());
+        assert!(sheet.checked(seq, &(None, id(2)), None).is_none());
     }
 
     #[test]
@@ -996,9 +1070,9 @@ mod tests {
         assert!(sheet.begin_open().is_some_and(|h| h.id == id(2)));
         assert!(sheet.pick(1));
         assert!(sheet.begin_open().is_some_and(|h| h.id == id(1)));
-        assert!(sheet.checked(seq, &id(2), None).is_none(), "the first one");
+        assert!(sheet.checked(seq, &(None, id(2)), None).is_none(), "the first one");
         assert!(matches!(
-            sheet.checked(seq, &id(1), None),
+            sheet.checked(seq, &(None, id(1)), None),
             Some(Answer::Open(h)) if h.id == id(1)
         ));
     }
@@ -1019,7 +1093,7 @@ mod tests {
         assert_eq!(
             said(SearchMsg::Checked {
                 seq: 7,
-                id: id(1),
+                key: (None, id(1)),
                 why: None
             }),
             "SearchMsg::Checked"

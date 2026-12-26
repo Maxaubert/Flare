@@ -731,3 +731,300 @@ impl Sessions {
         Some(at)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote_folder::Entry;
+    use std::time::{Duration, SystemTime};
+
+    fn listing(path: &str, names: &[&str]) -> Listing {
+        Listing {
+            path: path.into(),
+            entries: names
+                .iter()
+                .map(|n| Entry {
+                    name: n.trim_end_matches('*').into(),
+                    dir: !n.ends_with('*'),
+                })
+                .collect(),
+            truncated: false,
+        }
+    }
+
+    fn place(name: &str, path: &str, kind: PlaceKind) -> Place {
+        Place {
+            name: name.into(),
+            path: path.into(),
+            kind,
+        }
+    }
+
+    /// A linked PC with two pinned folders and two drives, so its rules are the same on every computer that runs this.
+    fn pc() -> FolderWindow {
+        let mut w = FolderWindow::far("pc", "Office PC", Some(Os::Pc));
+        w.set_places(vec![
+            place("Projects", r"C:\Projects", PlaceKind::Folder),
+            place("Flare", r"C:\Projects\Flare", PlaceKind::Folder),
+            place("Local Disk (C:)", r"C:\", PlaceKind::Drive),
+            place("USB (D:)", r"D:\", PlaceKind::Drive),
+        ]);
+        w
+    }
+
+    fn at(w: &mut FolderWindow, path: &str, names: &[&str]) {
+        assert!(w.go(At::Folder(path.into())), "its names are asked for");
+        w.listed(listing(path, names));
+    }
+
+    fn labels(w: &FolderWindow) -> Vec<String> {
+        w.crumbs().into_iter().map(|c| c.label).collect()
+    }
+
+    fn session(n: usize, age: u64, folder: &str) -> PastSession {
+        PastSession {
+            modified: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 - age),
+            ..PastSession::named(&format!("{n:08x}-0000-4000-8000-000000000000"), folder, None)
+        }
+    }
+
+    #[test]
+    fn the_folder_asked_for_is_the_one_a_new_tab_opens() {
+        let mut w = pc();
+        assert_eq!(w.target().as_deref(), Some(crate::machines::HOST_HOME));
+        at(&mut w, r"C:\Projects", &["Atlas", "notes.txt*", "Flare"]);
+        assert_eq!(w.folders(), ["Atlas", "Flare"], "a file is no folder");
+        let to = w.enter(1).expect("a folder");
+        assert_eq!(to, At::Folder(r"C:\Projects\Flare".into()));
+        assert!(w.go(to));
+        assert!(w.loading() && w.folders().is_empty(), "the old names go");
+        assert_eq!(w.target().as_deref(), Some(r"C:\Projects\Flare"));
+        assert_eq!(w.enter(0), None);
+        w.failed("Office PC said: that folder cannot be read on the host");
+        assert_eq!(w.target(), None, "nothing opens in a folder that does not list");
+        assert!(w.retry() && w.loading());
+        assert!(!w.retry(), "only after a failure");
+    }
+
+    #[test]
+    fn this_computer_opens_a_folder_only_when_it_is_there() {
+        let mut w = FolderWindow::here("This PC", "/work", "/home");
+        assert_eq!(w.target(), None, "not before it is listed");
+        w.listed(listing("/work", &["a"]));
+        assert_eq!(w.target().as_deref(), Some("/work"));
+        w.go(At::Folder("/gone".into()));
+        w.failed("C:\\secret words of the system");
+        let fail = w.fail().expect("it says why");
+        assert_eq!(fail.title, "Flare cannot open this folder");
+        assert!(!fail.line.contains("secret") && !fail.line.contains(','));
+    }
+
+    #[test]
+    fn a_computer_that_does_not_answer_is_named() {
+        let mut w = pc();
+        w.failed(&unreachable_line("Office PC"));
+        assert_eq!(w.fail().expect("a line").title, "Office PC does not answer");
+        w.failed("Its identity changed. Pair again");
+        let fail = w.fail().expect("a line");
+        assert_eq!(fail.title, "Flare cannot open this folder");
+        assert_eq!(fail.line, "Its identity changed. Pair again");
+        // The names come late: they count.
+        w.listed(listing(r"C:\Users\me", &["a"]));
+        assert!(w.fail().is_none() && w.folders() == ["a"]);
+    }
+
+    #[test]
+    fn up_marks_the_folder_it_came_from_and_ends_at_the_drives() {
+        let mut w = pc();
+        at(&mut w, r"D:\work\Atlas", &[]);
+        assert_eq!(w.up(), Some(true));
+        w.listed(listing(r"D:\work", &["Aa", "Atlas", "Zz"]));
+        assert_eq!((w.area(), w.marked()), (Area::Folders, Some(1)));
+        assert_eq!(w.up(), Some(true));
+        w.listed(listing(r"D:\", &["$RECYCLE.BIN", "System Volume Information", "work"]));
+        assert_eq!(w.folders(), ["work"], "Windows' own folders are left out");
+        assert_eq!(w.marked(), Some(0));
+        // The drives need no answer.
+        assert_eq!(w.up(), Some(false));
+        assert_eq!(w.folders(), ["Local Disk (C:)", "USB (D:)"]);
+        assert_eq!(w.marked(), Some(1));
+        assert_eq!((w.can_up(), w.target()), (false, None));
+        assert_eq!(w.enter(1), Some(At::Folder(r"D:\".into())));
+    }
+
+    #[test]
+    fn a_folder_with_no_drives_known_ends_at_its_root() {
+        let mut w = FolderWindow::far("mac", "Mac mini", Some(Os::Mac));
+        w.listed(listing("/Users/me", &["Atlas"]));
+        assert_eq!(w.side(), [Side::Home, Side::Computer]);
+        assert_eq!(w.place(0), Some(At::Home));
+        assert_eq!(w.place(1), Some(At::Home), "no drives to show");
+        assert_eq!(labels(&w), ["Mac mini", "/", "Users", "me"]);
+        w.up();
+        w.up();
+        assert_eq!(w.path(), Some("/"));
+        assert_eq!(w.up(), None);
+    }
+
+    #[test]
+    fn the_path_starts_at_the_deepest_place_or_at_the_computer() {
+        let mut w = pc();
+        at(&mut w, r"c:\projects\flare\crates", &[]);
+        assert_eq!(labels(&w), ["Flare", "crates"]);
+        assert_eq!(w.side_on(), Some(Side::Place(1)));
+        at(&mut w, r"C:\Projects\Atlas", &[]);
+        assert_eq!(labels(&w), ["Projects", "Atlas"]);
+        at(&mut w, r"C:\Projects2", &[]);
+        assert_eq!(labels(&w), ["Office PC", "Local Disk (C:)", "Projects2"]);
+        assert_eq!(w.side_on(), Some(Side::Drive(0)));
+        let all = w.crumbs();
+        assert_eq!(all[0].go, Some(At::Drives));
+        assert_eq!(all[1].go, Some(At::Folder(r"C:\".into())));
+        assert_eq!(all[2].go, None, "the folder shown goes nowhere");
+        w.fold();
+        assert_eq!(w.side_on(), Some(Side::Computer), "its drive is folded away");
+        at(&mut w, r"D:\a\b\c\d\e", &[]);
+        assert_eq!(labels(&w), ["Office PC", "\u{2026}", "c", "d", "e"]);
+        assert_eq!(w.crumbs()[1].go, None);
+        assert_eq!(w.crumbs()[2].go, Some(At::Folder(r"D:\a\b\c".into())));
+    }
+
+    #[test]
+    fn tab_goes_through_the_parts_that_have_rows() {
+        let mut w = pc();
+        at(&mut w, r"C:\Projects\Flare", &["a", "b"]);
+        assert_eq!((w.area(), w.marked()), (Area::Folders, None));
+        w.next_area(true);
+        assert_eq!(
+            (w.area(), w.marked()),
+            (Area::Places, Some(1)),
+            "no sessions: on to the place it is in"
+        );
+        w.next_area(true);
+        assert_eq!((w.area(), w.marked()), (Area::Folders, Some(0)));
+        w.sessions.begin(r"C:\Projects\Flare");
+        w.sessions.add(session(1, 5, r"C:\Projects\Flare"));
+        w.next_area(true);
+        assert_eq!((w.area(), w.marked()), (Area::Sessions, Some(0)));
+        w.next_area(false);
+        w.next_area(false);
+        assert_eq!(w.area(), Area::Places);
+        // The rows under the mark change and it stays on its place.
+        w.set_places(vec![
+            place("Games", r"C:\Games", PlaceKind::Folder),
+            place("Flare", r"C:\Projects\Flare", PlaceKind::Folder),
+        ]);
+        assert_eq!(w.marked(), None, "another row is another place");
+    }
+
+    #[test]
+    fn the_arrows_stop_at_the_ends() {
+        let mut w = pc();
+        w.step(true);
+        assert_eq!(w.marked(), None, "nothing to mark yet");
+        at(&mut w, r"C:\Projects", &["a", "b"]);
+        w.step(false);
+        assert_eq!(w.marked(), Some(1));
+        w.step(true);
+        assert_eq!(w.marked(), Some(1));
+        w.step(false);
+        w.step(false);
+        assert_eq!(w.marked(), Some(0));
+    }
+
+    #[test]
+    fn folding_the_drives_keeps_the_mark_on_a_row() {
+        let mut w = pc();
+        at(&mut w, r"D:\", &[]);
+        w.next_area(false);
+        assert_eq!(w.marked(), Some(4), "the drive it is on");
+        w.fold();
+        assert_eq!(w.side().len(), 3);
+        assert_eq!(w.marked(), Some(2), "the computer");
+        w.fold();
+        assert_eq!(w.marked(), Some(2));
+    }
+
+    #[test]
+    fn letters_jump_to_a_name() {
+        let mut w = pc();
+        at(&mut w, r"C:\Projects", &["Atlas", "docs", "Dog house", "dogma"]);
+        w.letter("d", 1000);
+        assert_eq!(w.marked(), Some(1));
+        w.letter("d", 1100);
+        assert_eq!(w.marked(), Some(2), "the same letter goes on");
+        w.letter("a", 3000);
+        assert_eq!(w.marked(), Some(0), "after a rest a new name starts");
+        for (i, c) in ["d", "o", "g", " ", "h"].iter().enumerate() {
+            w.letter(c, 5000 + i as u64 * 100);
+        }
+        assert_eq!(w.marked(), Some(2));
+        w.letter("x", 9000);
+        w.letter("\u{f700}", 9100);
+        w.letter(" ", 12000);
+        assert_eq!(w.marked(), Some(2), "nothing has these");
+    }
+
+    #[test]
+    fn the_folders_own_sessions_come_first_then_those_inside() {
+        const HERE: &str = r"C:\Projects\Flare";
+        let mut w = pc();
+        at(&mut w, HERE, &[]);
+        let want = w.sessions.begin(HERE);
+        assert!(!want.inside && want.folder.as_deref() == Some(HERE));
+        assert!(w.sessions.loading());
+        w.sessions.add(session(1, 50, HERE));
+        let added = w.sessions.add(session(2, 5, HERE)).expect("a new one");
+        assert_eq!(added.at, 0, "newest first");
+        assert!(w.sessions.next(HERE).expect("those inside").inside);
+        let inside = session(3, 1, r"C:\Projects\Flare\docs\mockups");
+        assert_eq!(w.place_of(&inside), r"docs\mockups");
+        let added = w.sessions.add(inside).expect("a new one");
+        assert_eq!((added.at, w.sessions.own()), (2, 2), "under the others");
+        assert!(w.sessions.next(HERE).is_none());
+        w.sessions.over(End::Well);
+        assert!(!w.sessions.loading() && w.sessions.len() == 3);
+        assert!(w.sessions.add(session(4, 1, HERE)).is_none(), "it is over");
+        assert_eq!(w.session_note().0, "");
+        w.go(At::Drives);
+        assert_eq!(w.sessions.len(), 0, "another place has its own");
+        assert_eq!(w.session_note().0, "Open a drive to see its sessions");
+    }
+
+    #[test]
+    fn no_answer_with_sessions_is_a_quiet_line_and_a_late_one_counts() {
+        let mut w = pc();
+        at(&mut w, r"C:\a", &[]);
+        w.sessions.begin(r"C:\a");
+        w.sessions.over(End::Silent);
+        let (title, _, again) = w.session_note();
+        assert_eq!((title.as_str(), again), ("Office PC did not send its sessions", true));
+        w.sessions.late();
+        assert!(w.sessions.loading());
+        assert!(w.sessions.add(session(1, 1, r"C:\a")).is_some());
+        w.sessions.begin(r"C:\a");
+        w.sessions.over(End::Older);
+        let (title, line, again) = w.session_note();
+        assert_eq!((title.as_str(), again), ("Office PC has an older Flare", false));
+        assert_eq!(line, "Update Flare there to see its sessions.");
+        w.sessions.begin(r"C:\a");
+        w.sessions.over(End::Well);
+        assert_eq!(w.session_note().0, "No sessions here yet");
+    }
+
+    #[test]
+    fn a_session_opens_once_and_a_refused_one_says_why() {
+        let mut s = Sessions::default();
+        s.begin("/a");
+        s.add(session(1, 1, "/a"));
+        let hit = s.begin_open(0).expect("the first");
+        assert!(s.begin_open(0).is_none(), "a worker looks at it already");
+        assert!(s.checked(&(None, "another".into())).is_none());
+        let key = key_of(&hit);
+        assert!(s.checked(&key).is_some());
+        assert!(s.checked(&key).is_none(), "one answer");
+        assert_eq!(s.refuse(&key, Why::FolderGone), Some(0));
+        assert_eq!(s.get(0).and_then(|s| s.why.clone()), Some(Why::FolderGone));
+        assert!(s.begin_open(0).is_some(), "it can be back");
+    }
+}

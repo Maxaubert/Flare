@@ -356,6 +356,13 @@ impl AppCtl {
         self.rfolder = Some(ui);
     }
 
+    pub(super) fn rfolder_settled(&self) -> bool {
+        self.rfolder.as_ref().is_none_or(|ui| {
+            let w = &ui.win;
+            !w.loading() && !w.sessions.loading() && w.has_drives()
+        })
+    }
+
     /// Whether a ring turns, or the lines that stand for an answer pulse.
     pub(super) fn rfolder_moves(&self) -> bool {
         self.rfolder.as_ref().is_some_and(|ui| {

@@ -573,64 +573,52 @@ fn the_secret_fields_eye_and_the_chip_logo_draw_at_full_size_at_every_scale() {
     }
 }
 
-// --- The remote folder browser (rule 1282): Back and Home in its bar, 14 px; a file's glyph in its list, 14 px. ---
+// --- The folder window (rule 1282): the way up, 16 px, stroke 2, and a folder's row, 18 px, stroke 1.7. ---
 
-const HOME: &str = "M4 11l8-7 8 7M6 9.5V20h12V9.5M10 20v-5h4v5";
+/// `Glyphs.file`, which the Files view draws.
 const FILE: &str = "M7 3.5h7l4 4V20.5H7zM14 3.5V8h4";
-/// `Theme.dim2`: a file's ink.
-const DIM2: [f32; 3] = [113.0, 111.0, 106.0];
+const SIDE_UP: &str = "M12 19V5.5M6 11l6-6 6 6";
+const SIDE_FOLDER: &str = "M3.5 7.2A1.7 1.7 0 0 1 5.2 5.5h4.1l2.2 2.3h7.3a1.7 1.7 0 0 1 1.7 1.7v7.3a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7z";
 
-fn folder_browser(s: f32) -> Harness<crate::RemoteFolderPreview> {
-    use crate::RemoteFolderRow;
-    let h = Harness::new(s, 1000, 640, || crate::RemoteFolderPreview::new().unwrap());
-    h.comp.set_rows(ModelRc::new(VecModel::from(vec![
-        RemoteFolderRow {
-            name: "a".into(),
-            dir: true,
-        },
-        RemoteFolderRow {
-            name: "notes.txt".into(),
-            dir: false,
-        },
-    ])));
-    h.comp.set_can_back(true);
+fn rgb_of(c: slint::Color) -> [f32; 3] {
+    [c.red(), c.green(), c.blue()].map(f32::from)
+}
+
+fn folder_window(s: f32) -> Harness<crate::FolderWindowPreview> {
+    let h = Harness::new(s, 1280, 800, || crate::FolderWindowPreview::new().unwrap());
+    let one: Vec<slint::SharedString> = vec!["a".into()];
+    h.comp.set_folders(ModelRc::new(VecModel::from(one)));
     h.comp.set_open(true);
     h.advance(0);
     h.render();
-    h.advance(0);
+    h.advance(400);
     h
 }
 
-fn draw_bar_button(s: f32, home: bool) -> Drawn {
-    let h = folder_browser(s);
+fn draw_up(s: f32) -> Drawn {
+    let h = folder_window(s);
     let f = h.render();
-    let b = h.comp.get_button_size() / 2.0;
-    let (x, y) = if home {
-        (h.comp.get_home_x(), h.comp.get_home_y())
-    } else {
-        (h.comp.get_back_x(), h.comp.get_back_y())
-    };
-    let r = region_around(&f, (x + b) * s, (y + b) * s, 11.0 * s);
-    let want = if home {
-        expected_extent_px(HOME, 14.0, 24.0, 1.7 * 14.0 / 24.0, s)
-    } else {
-        expected_extent_px(CHEVRON_LEFT, 14.0, 24.0, 1.8 * 14.0 / 24.0, s)
-    };
-    (drawn(&f, r, TEXT_SOFT), want)
+    let (cx, cy) = (h.comp.get_up_x() + 14.0, h.comp.get_up_y() + 14.0);
+    let r = region_around(&f, cx * s, cy * s, 11.0 * s);
+    let ink = rgb_of(h.comp.global::<crate::Theme>().get_text());
+    (
+        drawn(&f, r, ink),
+        expected_extent_px(SIDE_UP, 16.0, 24.0, 2.0 * 16.0 / 24.0, s),
+    )
 }
 
-fn draw_file_glyph(s: f32) -> Drawn {
-    let h = folder_browser(s);
+fn draw_folder_row(s: f32) -> Drawn {
+    let h = folder_window(s);
     let f = h.render();
-    let hair = s.floor().max(1.0) / s;
     let (cx, cy) = (
-        h.comp.get_list_x() + hair + 10.0 + 7.0,
-        h.comp.get_list_y() + hair + 28.0 + 14.0,
+        h.comp.get_list_x() + 14.0 + 9.0,
+        h.comp.get_list_y() + 20.0,
     );
-    let r = region_around(&f, cx * s, cy * s, 10.0 * s);
+    let r = region_around(&f, cx * s, cy * s, 12.0 * s);
+    let ink = rgb_of(h.comp.global::<crate::SettingsInk>().get_sub());
     (
-        drawn(&f, r, DIM2),
-        expected_extent_px(FILE, 14.0, 24.0, 1.6 * 14.0 / 24.0, s),
+        drawn(&f, r, ink),
+        expected_extent_px(SIDE_FOLDER, 18.0, 24.0, 1.7 * 18.0 / 24.0, s),
     )
 }
 
