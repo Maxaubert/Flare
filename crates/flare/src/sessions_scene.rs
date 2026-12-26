@@ -184,9 +184,9 @@ pub fn write_sessions(claude: &Path) -> Result<(), String> {
         let path = dir.join(format!("{id}.jsonl"));
         // sync-ok: headless scene tooling, not the live window
         let write = || -> std::io::Result<()> {
-            std::fs::create_dir_all(&dir)?;
-            std::fs::write(&path, text)?;
-            let file = std::fs::File::options().write(true).open(&path)?;
+            std::fs::create_dir_all(&dir)?; // sync-ok: headless scene tooling
+            std::fs::write(&path, text)?; // sync-ok: headless scene tooling
+            let file = std::fs::File::options().write(true).open(&path)?; // sync-ok: headless scene tooling
             file.set_modified(now - Duration::from_secs(age))
         };
         write().map_err(|e| format!("cannot write a scene session: {e}"))?;

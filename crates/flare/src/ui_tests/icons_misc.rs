@@ -897,7 +897,8 @@ const SIZED: [(&str, usize); 19] = [
     // The loading ring of a row and the mark ring are both here.
     ("tabmark.slint", 9),
     // The fourth is the New tab arrow: `sidebar_new_tab_arrow_draws_at_full_size_at_every_scale`.
-    ("sidebar.slint", 4),
+    // The fifth is the arrow of a computer's header: `sidebar_group_arrow_draws_at_full_size_at_every_scale`.
+    ("sidebar.slint", 5),
     // One is the tick of a menu row's tick box (rule 1520): `menu_tick_draws_at_full_size_at_every_scale`.
     ("menus.slint", 4),
     ("start.slint", 1),

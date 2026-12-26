@@ -569,7 +569,11 @@ export component FolderWindow inherits Rectangle {
                         up-ta := TouchArea {
                             enabled: root.can-up;
                             changed has-hover => {
-                                root.tip(self.has-hover ? "Up one folder" : "", up-btn.absolute-position.x, up-btn.absolute-position.y, up-btn.width, up-btn.height, TipKind.icon);
+                                if self.has-hover {
+                                    root.tip("Up one folder", up-btn.absolute-position.x, up-btn.absolute-position.y, up-btn.width, up-btn.height, TipKind.icon);
+                                } else {
+                                    root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
+                                }
                             }
                             clicked => { root.up(); }
                         }

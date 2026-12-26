@@ -204,15 +204,17 @@ thread_local! {
 /// Hands the window the word's painter. Each window (and each test's preview) is wired once.
 pub fn wire(word: &StartWord<'_>) {
     word.on_frame(|step, scale, icon, ground, text, light| {
-        let key = (icon.to_string(), ground, text, light);
-        RAMP.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            if slot.as_ref().is_none_or(|(have, _)| *have != key) {
-                let ramp = Ramp::new(&ink_of(&key.0, ground, text, light));
-                *slot = Some((key, ramp));
-            }
-            let ramp = &slot.as_ref().expect("just filled").1;
-            Image::from_rgba8(paint(ramp, step, scale))
+        crate::diag_ctl::timed("start_word", || {
+            let key = (icon.to_string(), ground, text, light);
+            RAMP.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.as_ref().is_none_or(|(have, _)| *have != key) {
+                    let ramp = Ramp::new(&ink_of(&key.0, ground, text, light));
+                    *slot = Some((key, ramp));
+                }
+                let ramp = &slot.as_ref().expect("just filled").1;
+                Image::from_rgba8(paint(ramp, step, scale))
+            })
         })
     });
 }
