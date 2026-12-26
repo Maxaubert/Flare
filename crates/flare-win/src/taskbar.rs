@@ -566,8 +566,12 @@ impl TaskbarBadge {
             remember_description(&text);
             LAST_OVERLAY_PX.with(|p| p.set(size));
             self.last = Some((count, size));
-            self.cleared = false;
+        } else {
+            // An error is not proof that nothing was drawn (seen: a number that stayed after 0x80070008), so what
+            // the button shows is unknown and neither the next `set` nor the next `clear` may be skipped.
+            self.last = None;
         }
+        self.cleared = false;
         ok
     }
 
@@ -588,9 +592,10 @@ impl TaskbarBadge {
         if ok {
             remember_description("");
             LAST_OVERLAY_PX.with(|p| p.set(0));
-            self.last = None;
-            self.cleared = true;
         }
+        // Refused: the button may still show the number, so the next call asks the shell again.
+        self.last = None;
+        self.cleared = ok;
         ok
     }
 }
@@ -797,6 +802,56 @@ mod tests {
                 (None, String::new())
             ]
         );
+    }
+
+    /// A shell that takes a call only while `ok` says so; every call it got is kept.
+    struct Refusing {
+        ok: Rc<std::cell::Cell<bool>>,
+        log: Log,
+    }
+
+    impl OverlayShell for Refusing {
+        fn set_overlay(&mut self, icon: Option<&Disc>, text: &str) -> bool {
+            self.log
+                .borrow_mut()
+                .push((icon.map(|d| d.size), text.to_string()));
+            self.ok.get()
+        }
+    }
+
+    #[test]
+    fn a_refused_number_is_still_taken_away() {
+        let ok = Rc::new(std::cell::Cell::new(true));
+        let log: Log = Rc::new(RefCell::new(Vec::new()));
+        let mut b = TaskbarBadge::with_shell(Box::new(Refusing {
+            ok: ok.clone(),
+            log: log.clone(),
+        }));
+        assert!(b.clear());
+        ok.set(false);
+        assert!(!b.set(1, 1.0));
+        assert!(!b.clear(), "a refused clear says so");
+        ok.set(true);
+        assert!(b.clear());
+        assert!(b.clear(), "a taken clear is not asked for again");
+        let asked: Vec<_> = log.borrow().iter().map(|l| l.0).collect();
+        assert_eq!(asked, [None, Some(16), None, None]);
+    }
+
+    #[test]
+    fn the_number_before_a_refused_one_is_drawn_again() {
+        let ok = Rc::new(std::cell::Cell::new(true));
+        let log: Log = Rc::new(RefCell::new(Vec::new()));
+        let mut b = TaskbarBadge::with_shell(Box::new(Refusing {
+            ok: ok.clone(),
+            log: log.clone(),
+        }));
+        assert!(b.set(1, 1.0));
+        ok.set(false);
+        assert!(!b.set(2, 1.0));
+        ok.set(true);
+        assert!(b.set(1, 1.0));
+        assert_eq!(log.borrow().len(), 3, "the button may show 2 by now");
     }
 
     #[test]
