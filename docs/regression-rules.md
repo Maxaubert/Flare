@@ -8185,7 +8185,7 @@ two. The first notch goes at once. A key, a click or text never waits: the rows 
 counted as the last burst going on when that was under 45 ms ago (the Mac chains the two, so never more rows go than are
 owed), and the few no burst gives are dropped; what is turned after it waits for the next call. A motion neither waits nor hurries them. Only when all of this holds
 (`remote_wheel::applies`): this machine is a PC, the host's `remote.hello` says `mac`, and its `remote.status` names
-`claude` in the tab. Anything else (another program or agent, a PC host, a Mac viewer, an older host that does not say)
+`claude` in the tab. Anything else (another program or agent, a PC host, a Mac viewer (rule 1971 has its own), an older host that does not say)
 keeps one report a notch, as rule 1317 has it; a host without mouse intents still gets none; nothing on the host, in the
 protocol or in a local tab changes. What is owed is dropped when the link goes down. The shell's own history in a remote
 tab is this machine's view and always moved 3 lines a notch. The numbers are Claude Code 2.1.346's, measured on both
@@ -8790,8 +8790,8 @@ it: one that would wait is taken back and answered `busy`. Compact outcomes stay
 1723. **macOS has a Sessions menu in the menu bar.** The mark is hidden behind the traffic lights there, so the bar has
 "Sessions" between View and Window: "Compact All Sessions", "End All Sessions" and "Start Sessions in All Tabs"
 ("Close All Sessions" went with the mark's row, issue #440), each the mark's own pick (`mac_menu::session_pick`), no key. Their tags come after every older
-item's, so no tag moves. Settings stays in the Flare menu. The bar has no Remote Control item: on a Mac each tab's own
-tick (rule 1520) is the way. Held by `the_sessions_menu_runs_the_marks_picks` and
+item's, so no tag moves. Settings stays in the Flare menu. Since rule 1972 the menu shows the mark's counts, reasons and Remote Control
+submenu. Held by `the_sessions_menu_runs_the_marks_picks` and
 `the_bar_has_the_mac_menus_in_order`. Not checked on a Mac yet: `window.rs`'s `run_menu_cmd` is built on macOS only.
 Source: the 2026-12-18 task.
 
@@ -9909,6 +9909,44 @@ window feeds the page its pointer and keys (`web_live.rs`), so there is no mouse
 the Windows poll does, so `on_msg` shows the moved dialog at once), so Flare's dialog asks the person. Held by
 `the_persons_press_or_key_on_the_live_picture_takes_a_dialog_held_for_the_agent` (`page_dialog_tests.rs`).
 
+1971. **On a Mac, the wheel over a PC's Claude scrolls the rows it would scroll over a Claude here.** The reverse of
+rule 1616: Claude on the PC scrolls 3 rows for a wheel report, where one on the Mac scrolls 1 (reports under about 36 ms
+apart speed up, to 6), so a PC's session scrolled about 3 times too far from a Mac. The viewer's link worker turns the
+reports, by the time each was typed, into the rows of the Mac's curve (`MacCurve`), adds them up (up and down cancel
+out), and sends a burst only once 3 rows are owed: a PC's Claude scrolls 3 rows for a notch from rest and 1 for each
+read with it (under 5 ms, rule 1616's table: ten at once are 12 rows), so a burst of `n` reports in one `remote.input`
+scrolls `n + 2` rows (`pc_reports_for`, at most 100 reports), and the next burst goes at the earliest 100 ms after the
+answer to the last (`PC_CALL_GAP`, past the PC's 80 ms rest), so the PC never speeds one up. 1 or 2 rows wait for more.
+A key, a click or text never waits: the rows owed go before it when the PC is at rest, and are dropped when a burst went
+under 100 ms ago (the PC would speed them up by a time only it knows), so never more rows go than are owed. Only when
+this machine is a Mac, the host's `remote.hello` says `pc` and its `remote.status` names `claude` in the tab
+(`remote_wheel::pacing`); anything else keeps one report a report, and a PC viewer is exactly as rule 1616 has it.
+Native: `crates/flare/src/remote_wheel.rs`, `crates/flare/src/remote_link.rs` (`pump`). Held by
+`the_mac_curve_gives_the_rows_measured_on_a_mac`, `a_burst_for_a_pc_is_the_reports_its_curve_turns_into_the_rows`,
+`a_pcs_claude_scrolls_the_rows_one_on_this_mac_would`, `three_slow_reports_over_a_pcs_claude_are_one_notch`,
+`a_key_over_a_pcs_claude_never_scrolls_past_the_rows_owed`, `a_new_pacing_drops_what_the_old_one_owed` and
+`only_a_pc_showing_a_macs_claude_or_a_mac_a_pcs_turns_the_wheel` (`remote_wheel.rs`),
+`three_slow_reports_over_a_pcs_claude_are_one_notch_there` and `a_macs_reports_over_anything_else_stay_one_each`
+(`remote_link_tests.rs`). Not checked: a live Mac tab of a real PC (the curves are rule 1616's measurements). Source:
+the 2026-12-22 Mac catch-up plan, batch 9.
+
+1972. **The Mac's Sessions menu is the Flare mark's menu.** Rule 1723's Sessions menu is made again each time it opens
+(an `NSMenuDelegate`'s `menuNeedsUpdate:`, `menu_bar::make_live`) from the mark's own rows (`AppCtl::mark_menu_rows`,
+`claude_sessions::mark_rows`, rule 1721), through the pure `mac_menu::sessions_items`: each row with its count ("2",
+"1 now, 1 later") or greyed with its reason ("None running", "No idle shell"), as the item's subtitle on macOS 14.4 and
+later and in brackets after the title before it; the menu never enables its items itself. Then a "Remote Control" item
+(a rule above it) with a submenu: "All Sessions" (on, off or mixed, AppKit's states) and one ticked item per local
+Claude tab, each the mark's flyout row (rule 1520); with no session it is greyed "None running", with no submenu.
+Settings stays in the Flare menu. A pick runs on the next turn of the loop, as the mark's row would
+(`AppCtl::mac_session_picked`); "All Sessions" reaches the sessions listed at that moment, as the menu closed when it was
+picked (AppKit menus do not stay open as rule 1527's flyout does). When the window is busy as the menu opens, it shows
+what it showed before. Windows has no menu bar and is unchanged. Held by
+`the_sessions_menu_has_the_marks_counts_and_reasons`, `the_sessions_menu_has_the_remote_control_submenu` (`mac_menu.rs`),
+`a_hint_without_a_subtitle_follows_the_title` (`menu_spec.rs`) and
+`a_live_menu_is_filled_from_its_items_and_picks_reach_the_handler` (`flare-win/tests/appkit.rs`, never shown). Not
+checked: the menu opened by hand on a Mac with Claude tabs. Source: the 2026-12-22 Mac catch-up plan, batch 9 (issue
+#440's mark menu).
+
 1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
 and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group
 (`flare_proc::own_group`, `process_group(0)`); at the timeout the whole group gets SIGKILL (`killpg`) before the program
@@ -9924,11 +9962,13 @@ the background band (a check still answers within its timeout). The Mac match fo
 `a_mac_run_is_niced_and_a_timeout_ends_its_group` (`git_watch.rs`). Source: Mac catch-up batch 2, 2026-12-22.
 1913. **On macOS the git marks find `git` and `gh` when Flare starts from Finder or the Dock.** launchd gives the app
 `/usr/bin:/bin:/usr/sbin:/sbin`. On the marks worker, the first run reads the login shell's PATH once (`$SHELL -l -c`,
-`/bin/zsh` when unset, 5 s at most, its group killed after; the PATH is read after a mark line, so what a profile prints
+`/bin/zsh` when unset, 5 s at most, its group killed after; a job the profile left holding the pipes after the shell
+ended is killed with its group after 2 s, so the worker never waits for it; the PATH is read after a mark line, so what a profile prints
 is ignored), then searches it, Flare's own PATH, `/opt/homebrew/bin` and `/usr/local/bin`, in that order, once each. The
 program runs by its full path with that PATH. Not found: missing (no marks, no error). Held by
 `the_printed_path_is_read_after_its_mark_whatever_the_profile_printed` and
-`the_login_path_comes_first_then_flares_then_homebrew_once_each` (`git_watch/macos.rs`). Not held by a test: a real
+`the_login_path_comes_first_then_flares_then_homebrew_once_each` (`git_watch/macos.rs`) and
+`a_leftover_holding_the_pipes_after_a_normal_exit_is_ended` (`git_watch.rs`). Not held by a test: a real
 start from the Dock. Source: Mac catch-up batch 2, 2026-12-22.
 1914. **On macOS Apple's git shim never opens the Command Line Tools dialog.** `/usr/bin/git` is run only when
 `xcode-select -p` names a developer folder with an executable `usr/bin/git` (a yes is kept, a no asked again after 5
@@ -9941,3 +9981,56 @@ read counts as not local. The check runs on the marks worker, never the UI threa
 folder and again after a turn ends. Held by `only_a_volume_with_mnt_local_counts_as_local` (`git_watch/macos.rs`) and
 `a_folder_on_a_network_volume_runs_no_git` (`git_watch.rs`). Not held by a test: a real network mount. Source: Mac
 catch-up batch 2, 2026-12-22.
+
+1921. **On macOS an extra Claude account's login is its own keychain item, read by its attributes only.** Claude Code
+on a Mac keeps a login in the login keychain, not in `.credentials.json`: service "Claude Code-credentials" with no
+`CLAUDE_CONFIG_DIR`, else "Claude Code-credentials-" and the first 8 hex digits of the SHA-256 of the variable's text
+as given (a trailing slash makes another item). Measured on 2026-12-22 with Claude Code 2.1.356: the services its
+`security find-generic-password` calls named, `CLAUDE_CONFIG_DIR` unset, set, and set with a slash. An extra account's
+item is named after its folder, the text its tabs get; the default account's after the person's own
+`CLAUDE_CONFIG_DIR`. The account's login is there when its file is, else (macOS) when its own item is: a Security
+framework query for attributes only, with items that need the person's say skipped, so no secret and no prompt. The
+default account's item never stands in for an extra one. The plan comes from `.claude.json`; only when that has none,
+from the item's JSON through `/usr/bin/security -w`, the program Claude Code writes and reads the item with (so its
+access list already trusts it), and only the plan is kept. The status check counts the same item as a login file ("Login
+expired", not "Signed out"), the default account's included: it used to skip the default account's item, so a default
+login kept in the keychain alone read as Signed out when `claude auth status` printed no JSON, and a failed sign-out
+of it passed for a done one. Held by `the_service_is_claude_codes_own` (`claude_keychain.rs`),
+`an_extra_claude_accounts_login_is_its_own_keychain_item` and
+`the_default_accounts_keychain_item_counts_as_its_login_file` (`accounts.rs`, a fake keychain). Not checked: a real extra
+account's item on a Mac (none was signed in on the measuring Mac), and that `security -w` never prompts for an item
+another program wrote.
+
+1922. **The quick view on macOS reads the account in use's own keychain item, never another's.** The token and plan come
+from the item of the Claude account in use (an extra account's suffixed item, else the default account's), then from
+that account's `.credentials.json`. It used to read "Claude Code-credentials" first whatever account was in use, so an
+extra account showed the default account's limits. A login counts as gone only with neither the file nor the item.
+Held by `the_quick_view_reads_the_active_accounts_own_item` (`usage_api.rs`, a fake keychain).
+
+1923. **Removing an extra Claude account on macOS deletes its keychain item, and never the default account's.** Before
+its folder goes, `/usr/bin/security delete-generic-password -s <its service>` runs until the item is gone (at most 8
+items); only the service name is in the command line and the output is dropped unread. Only a suffixed service
+("Claude Code-credentials-" and 8 hex digits) is ever deleted; the default account's is refused in code. A failure, or
+items still left after 8 deletes, is logged (no secret is in it) and stops the removal: the folder stays, so no
+working login outlives a removed account. Held by `the_default_item_is_never_deleted` (`claude_keychain.rs`),
+`removing_a_claude_account_forgets_its_keychain_login_only` and
+`a_keychain_login_that_cannot_be_deleted_keeps_the_account` (`accounts.rs`). Not checked:
+the delete on a real item.
+
+1924. **On macOS the quick view sees a renewed login by its keychain item's mark.** After a 401 or an expired token the
+worker waits for the login to change. With the login in the keychain there is no file whose time moves, so the stamp
+is the item's attributes (account, creation and change times) hashed; the file's time is used only without an item.
+The mark is made a `SystemTime` of whole seconds (its low 32 bits) only to be compared: Windows keeps 100 ns steps, so nanoseconds made nearby marks one stamp there. Held by `a_renewed_keychain_login_changes_the_stamp`
+(`usage_api.rs`).
+
+1925. **The Accounts page says "this Mac" on a Mac.** The default account's Remove question ("This signs this Mac out of
+it") and agy's note ("agy keeps one login on this Mac for now.") follow the system; Windows keeps "this PC". Held by
+`a_mac_is_this_mac` (`flare-settings` `page/accounts.rs`, macOS only) and
+`the_default_accounts_question_says_it_signs_this_pc_out`.
+
+1926. **"Switch account at the limit" is greyed off Windows while the live switch is off.** Switching at the limit runs
+only with the live account switch (rules 1660 and 1733), which is Windows only so far, so on a Mac the row is greyed,
+cannot be flipped and says "Not on this Mac yet: Claude's live account switch is Windows only." Windows keeps the row
+as it was, also with the live switch off. Held by `the_auto_switch_row_is_greyed_without_a_live_switch`
+(`flare-settings` `page/accounts.rs`) and `the_auto_switch_row_is_greyed_only_off_windows_without_live`
+(`accounts_page.rs`).

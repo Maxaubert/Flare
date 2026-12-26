@@ -3780,7 +3780,7 @@ remove account, add new ones there too".
   animations are off, "Checked N min ago" under it), Login expired (amber, "Sign in again"), Signed out (red, "Sign
   in"), Checking… (a grey turning ring). Checks run only while the page shows (once when it opens, again after 5 min).
 - **Remove, also the account in use (2026-12-14).** The default Claude and Codex account can be removed too: the question
-  says it signs this PC out, also outside Flare, and "Remove and sign out" runs the AI's own sign-out. Chats and settings
+  says it signs this PC (or this Mac) out, also outside Flare, and "Remove and sign out" runs the AI's own sign-out. Chats and settings
   stay. The next account is in use and open Claude tabs move to it. With none left, Settings and the quick view say "No
   account" with "Add account", and new tabs still open. Signed in there again later, the account is listed again. agy has
   no Remove.
@@ -3800,7 +3800,14 @@ remove account, add new ones there too".
   setup screens, the folders you trusted are trusted, and your MCP servers and own themes are there (rule 1624). Claude's own "files changed" diff panel stays closed
   there too when you closed it in your own account, and the IDE auto-connect choice comes along (rule 1633).
   The quick view's numbers follow the account in use. agy keeps one
-  login on this PC for now, so it has no Add account.
+  login on this computer for now, so it has no Add account.
+- **On a Mac (2026-12-22, rules 1921 to 1926).** Claude Code keeps each login in the login keychain, not a file: the
+  default account's item is "Claude Code-credentials", an extra account's "Claude Code-credentials-" and 8 hex digits of
+  its folder's SHA-256. Flare tells an extra account is signed in from its own item's attributes (no secret, no prompt);
+  its plan comes from `.claude.json`, else from the item through `/usr/bin/security`. The quick view reads only the
+  account in use's own item, and sees a renewed login by the item's change time. Removing an extra account deletes its
+  item, never the default one's. "Switch account at the limit" is greyed with its reason until the Mac has the live
+  switch.
 - **Settings are shared by all Claude accounts (2026-12-15).** A theme, a `/config` choice or a user-level permission rule
   set in any account applies to all of them: Flare writes it into your `~/.claude/settings.json` when that Claude ends,
   its tab closes, a tab starts, you switch accounts or Flare starts. A Claude already running elsewhere may show it only
@@ -3851,7 +3858,10 @@ the PC showed the tabs as working.
   30, 30, 129, 170, 219, 249, through the real link worker over ssh to a small stand-in for the Mac's Flare (not yet a live tab
   between two Flares), three runs each, with calls of a few ms and 12 ms longer. One notch: 3, 1, now 3. Far up a long transcript Claude itself sometimes jumps hundreds of rows more or less
   while it loads older messages, on both systems, which this does not change.
-- **Not yet.** A PC's session shown on a Mac, or on another PC (there the link's bunching slows a quick spin); Codex and
+- **The reverse (rule 1971, 2026-12-22).** A PC's Claude shown on a Mac scrolled 3 rows a wheel report, about 3 times
+  a tab beside it. The Mac's Flare now counts the rows the Mac's Claude would scroll and sends a PC notch only for 3 of
+  them, a burst of reports read together (3 rows, then 1 each), calls 100 ms apart. Not measured live yet.
+- **Not yet.** A PC's session on another PC (there the link's bunching slows a quick spin); Codex and
   Antigravity were not measured. The numbers are one version's and need a new measurement when Claude changes its curve.
 
 ## Live account switch for Claude tabs, after Hats, 2026-12-16
@@ -3986,9 +3996,11 @@ compact that waits for the turn).
   has a "Sessions" tooltip, Tab reaches it like the title buttons (Space or Enter opens the menu), and screen readers
   see a button named "Flare menu". A double-click on the mark opens and closes the menu; in the sidebar's bar the rest
   of the bar still maximises the window.
-- **macOS** (rule 1723): the mark is hidden behind the traffic lights, so the menu bar has a Sessions menu with "Compact
+- **macOS** (rules 1723, 1972): the mark is hidden behind the traffic lights, so the menu bar has a Sessions menu with "Compact
   All Sessions", "End All Sessions" and "Start Sessions in All Tabs", the same picks as the
-  mark's rows (Settings is in the Flare menu already).
+  mark's rows (Settings is in the Flare menu already). It is made from the mark's rows each time it opens: their
+  counts, greyed rows with their reason (a subtitle on macOS 14.4 and later, else in brackets), and a "Remote Control"
+  submenu with "All Sessions" (mixed while some are on) and a ticked item per session.
 - **Tests.** `claude_sessions.rs` (rows by state, the compact queue), `appctl/tests/claude_sessions_tests.rs` (the
   picks in the window, the mark's click against a drag, Codex and agy on their recorded screens, the drawn menus), `ui_tests/menus.rs` (the keys),
   `mac_menu.rs` (the Sessions menu). Off-screen renders of both menus: set `FLARE_SAVE_SESSION_MENU_PNG` to a folder
