@@ -177,6 +177,7 @@ fn a_closed_claude_tab_never_used_comes_back_as_a_new_blank_claude() {
             session: None,
             unused: true,
             machine: None,
+            name: None,
         });
     f.key(shift_ctrl_key("T"));
     f.pump_until("the reopened tab", |f| !f.made_with("C:\\d").is_empty());
@@ -215,6 +216,7 @@ fn a_claude_tab_whose_session_was_never_named_takes_the_newest_session_no_open_t
             session: None,
             unused: false,
             machine: None,
+            name: None,
         });
     f.key(shift_ctrl_key("T"));
     f.pump_until("the reopened tab", |f| !f.made_with("C:\\d").is_empty());
@@ -248,6 +250,7 @@ fn a_named_session_an_open_tab_took_since_is_not_resumed_twice() {
             session: Some(SESSION_A.into()),
             unused: false,
             machine: None,
+            name: None,
         });
     f.key(shift_ctrl_key("T"));
     f.pump_until("the reopened tab", |f| !f.made_with("C:\\d").is_empty());
@@ -258,15 +261,28 @@ fn a_named_session_an_open_tab_took_since_is_not_resumed_twice() {
 }
 
 #[test]
-fn ctrl_shift_n_asks_for_a_folder_and_opens_a_tab_there() {
-    let f = fx_with(Opts {
-        pick_answer: Some(PathBuf::from("C:\\picked")),
-        ..Opts::default()
-    });
+fn ctrl_shift_n_opens_the_folder_window_and_new_tab_here_a_tab_there() {
+    let f = fx();
+    let ports = crate::folder_here::HerePorts {
+        list: Arc::new(|dir: &str| {
+            Ok(crate::remote_folder::Listing {
+                path: dir.to_string(),
+                entries: Vec::new(),
+                truncated: false,
+            })
+        }),
+        ..crate::folder_here::HerePorts::none()
+    };
+    f.ctl.borrow_mut().set_here_ports(ports);
+    flare_settings::new_tab::set_new_tab_folder(&f.prefs, "C:\\picked");
     f.start_restore_and_wait();
+    let before = f.cwds();
     assert_eq!(f.key(shift_ctrl_key("N")), KeyOutcome::Consumed);
-    f.pump_until("the picked tab", |f| f.cwds() == ["C:\\picked"]);
-    assert_eq!(f.log.borrow().picks.len(), 1, "the picker asked once");
+    assert!(f.h.comp.get_rfolder_open());
+    f.pump_until("the folder", |f| f.h.comp.get_rfolder_can_open());
+    f.h.comp.invoke_rfolder_open_here();
+    f.pump_until("the tab there", |f| f.cwds().len() == before.len() + 1);
+    assert_eq!(f.cwds().last().map(String::as_str), Some("C:\\picked"));
 }
 
 #[test]
@@ -308,8 +324,8 @@ fn menu_labels_now(f: &Fx) -> Vec<String> {
         .collect()
 }
 
-/// Rule 1236; rule 1282: a pick opens the folder browser on the machine (here no link answers: one line, nothing
-/// listed), and its Open here a tab there, in the host's home as before.
+/// Rule 1236; rule 1282: a pick opens the folder window on the machine (here no link answers: nothing is listed
+/// yet), and its New tab here a tab there, in the host's home as before.
 #[test]
 fn ctrl_shift_r_lists_the_linked_machines_and_a_pick_opens_a_tab_there() {
     let f = fx();
@@ -322,11 +338,15 @@ fn ctrl_shift_r_lists_the_linked_machines_and_a_pick_opens_a_tab_there() {
     f.ctl.borrow_mut().close_menu();
 
     f.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mini()]));
+    let silent = crate::sessions_scene::Told(Arc::new(|_, _, _| {
+        Err(crate::remote_link::LinkError::Down("no answer".into()))
+    }));
+    f.ctl.borrow_mut().set_far_links(Arc::new(silent));
     f.key(shift_ctrl_key("R"));
     assert_eq!(menu_labels_now(&f), ["Mac Mini"]);
     f.h.comp.invoke_menu_picked(0);
     assert!(!f.h.comp.get_menu_open());
-    assert!(f.h.comp.get_rfolder_open(), "the folder browser opens");
+    assert!(f.h.comp.get_rfolder_open(), "the folder window opens");
     f.h.comp.invoke_rfolder_open_here();
     assert!(!f.h.comp.get_rfolder_open());
     let front = f.ctl.borrow().front_id().unwrap();

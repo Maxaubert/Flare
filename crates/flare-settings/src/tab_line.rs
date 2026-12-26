@@ -33,6 +33,16 @@ impl TabLine {
     }
 }
 
+/// The words and what each is called, in order: the choices of Settings > Tabs and of the sidebar's menu.
+pub const TAB_LINE_CHOICES: [(&str, &str); 6] = [
+    ("path", "Path"),
+    ("context", "Context bar"),
+    ("model", "Model"),
+    ("effort", "Effort"),
+    ("branch", "Branch"),
+    ("hidden", "Hidden"),
+];
+
 pub fn tab_line(s: &PrefStore) -> TabLine {
     match PREF.get(s) {
         "context" => TabLine::Context,

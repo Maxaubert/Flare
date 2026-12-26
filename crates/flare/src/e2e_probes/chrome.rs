@@ -17,10 +17,10 @@ use crate::appctl::system_menu_requests;
 
 /// The words on the start screen's first row (a literal in `start.slint`).
 const NEW_ROW_LABEL: &str = "New terminal";
-/// The start screen's footer height, the mark block's parts and the row height, in css pixels
-/// (`start.slint`: `foot-h`, `84 + 16 + 28 + 40`, the nav's `168` offset, the 36 px row).
+/// The start screen's footer height, the word block's parts and the row height, in css pixels
+/// (`start.slint`: `foot-h`, `45 + 83 + 40`, the nav's `168` offset, the 36 px row).
 const FOOT_H: f32 = 36.0;
-const BLOCK_ABOVE_NAV: f32 = 84.0 + 16.0 + 28.0 + 40.0;
+const BLOCK_ABOVE_NAV: f32 = 45.0 + 83.0 + 40.0;
 const NAV_TOP: f32 = 168.0;
 const ROW_H: f32 = 36.0;
 
@@ -172,10 +172,6 @@ pub fn new_row_centre(x: f32, y: f32, w: f32, h: f32, places: usize, k: f32) -> 
     (x + w / 2.0, y + top + NAV_TOP + ROW_H / 2.0)
 }
 
-/// The icon's two flames at their first stops (assets/icon/flare-color.svg).
-const MARK_ORANGE: &str = "#ff4800";
-const MARK_GOLD: &str = "#ffc500";
-
 fn hex(r: u8, g: u8, b: u8) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
@@ -184,6 +180,7 @@ fn hex(r: u8, g: u8, b: u8) -> String {
 pub fn start_state_json(
     shown: bool,
     accent: (u8, u8, u8),
+    flame: (&str, &str),
     places: usize,
     rect: (f32, f32, f32, f32),
     k: f32,
@@ -192,11 +189,11 @@ pub fn start_state_json(
     let (cx, cy) = new_row_centre(x, y, w, h, places, k);
     json!({
         "shown": shown,
-        // The theme's accent (the start screen's mark is no longer drawn in it).
+        // The theme's accent (the start screen's word is not drawn in it).
         "accent": hex(accent.0, accent.1, accent.2),
-        // The mark is the icon's own two tones (owner, 2026-10-22): the orange flame and the golden one over it.
-        "mark_colour": MARK_ORANGE,
-        "mark_gold": MARK_GOLD,
+        // The feet of the word wear the app icon's two flame tones, as the theme lets them read (issue #59).
+        "mark_colour": flame.0,
+        "mark_gold": flame.1,
         "button_label": NEW_ROW_LABEL,
         "buttons": [NEW_ROW_LABEL],
         "places": places,
@@ -207,10 +204,18 @@ pub fn start_state_json(
 fn start_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     use slint::Model;
     let a = ctx.app;
-    let c = a.global::<Theme>().get_accent_solid();
+    let theme = a.global::<Theme>();
+    let c = theme.get_accent_solid();
+    let ink = crate::start_word::ink_of(
+        &a.global::<crate::StartWord>().get_icon(),
+        theme.get_ground_solid(),
+        theme.get_text(),
+        theme.get_light(),
+    );
     Ok(start_state_json(
         a.get_front_kind() == 2,
         (c.red(), c.green(), c.blue()),
+        (&ink.low, &ink.high),
         a.get_places().row_count(),
         (
             a.get_start_x(),
@@ -249,7 +254,7 @@ mod tests {
         // PT-free: the same sums as ui_tests/flows.rs `start_new_center` (no places).
         let (x, y) = new_row_centre(0.0, 36.0, 1000.0, 604.0, 0, 1.0);
         assert_eq!(x, 500.0);
-        let block = 84.0 + 16.0 + 28.0 + 40.0 + 93.0;
+        let block = 45.0 + 83.0 + 40.0 + 93.0;
         let top = ((604.0 - 36.0 - block) / 2.0_f32).round();
         assert_eq!(y, 36.0 + top + 168.0 + 18.0);
     }
@@ -266,7 +271,18 @@ mod tests {
 
     #[test]
     fn the_start_state_names_the_mark_colour_and_the_button() {
-        let v = start_state_json(true, (0xfe, 0x8f, 0x34), 0, (0.0, 36.0, 800.0, 500.0), 1.0);
+        // The shipped icon on Flare's own look: the flame keeps its orange and its gold (the e2e `lifecycle` reads them).
+        let rgb = slint::Color::from_rgb_u8;
+        let (ground, text) = (rgb(0x17, 0x17, 0x17), rgb(0xde, 0xda, 0xcf));
+        let ink = crate::start_word::ink_of("original", ground, text, false);
+        let v = start_state_json(
+            true,
+            (0xfe, 0x8f, 0x34),
+            (&ink.low, &ink.high),
+            0,
+            (0.0, 36.0, 800.0, 500.0),
+            1.0,
+        );
         assert_eq!(v["shown"], true);
         assert_eq!(v["accent"], "#fe8f34");
         assert_eq!(v["mark_colour"], "#ff4800");

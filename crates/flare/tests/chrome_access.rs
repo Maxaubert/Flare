@@ -65,6 +65,8 @@ fn menu_rows_and_the_start_screen_are_named_buttons() {
     assert!(s.contains("accessible-label: root.name;"));
     assert!(s.contains(r#"accessible-label: "GitHub";"#));
     assert!(s.matches("accessible-action-default").count() >= 2);
+    // The word is a picture of blocks: it says its name.
+    assert!(s.contains(r#"accessible-role: image; accessible-label: "Flare";"#));
 }
 
 /// The Files view of the side panel: a list with its count, rows that say what they are, where they are and whether they

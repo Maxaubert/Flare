@@ -93,12 +93,12 @@ pub fn spawn(ctx: &mut Ctx) -> Result<(), String> {
         "an empty launch lands on the start screen",
     );
 
-    // PT: run.mjs:479-490. Owner, 2026-10-12: the app's mark on the start page; 2026-10-22: the icon's own orange and gold flame, not the accent.
+    // PT: run.mjs:479-490. Owner, 2026-10-12: the app's mark on the start page; 2026-10-22: the icon's own orange and gold flame, not the accent; 2026-12-26: on the feet of the word.
     let colour = start["mark_colour"].as_str().unwrap_or("").to_string();
     let gold = start["mark_gold"].as_str().unwrap_or("").to_string();
     ctx.ok(
         colour == "#ff4800" && gold == "#ffc500",
-        format!("the start screen shows the icon's orange flame with the golden one over it ({colour}, {gold})"),
+        format!("the feet of the start screen's word wear the icon's orange and gold ({colour}, {gold})"),
     );
     ctx.shot(&mut app, "start-screen");
 
@@ -395,6 +395,7 @@ pub(super) fn write_tabs(profile: &Path, folders: &[PathBuf]) -> Result<(), Stri
         tabs: folders
             .iter()
             .map(|f| SavedTab {
+                name: None,
                 cwd: f.to_string_lossy().into_owned(),
                 agent: None,
                 remote: None,

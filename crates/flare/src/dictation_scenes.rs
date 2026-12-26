@@ -261,9 +261,9 @@ mod tests {
     }
 
     #[test]
-    fn the_scene_list_holds_the_fifteen_dictation_scenes_once_each() {
+    fn the_scene_list_holds_the_nineteen_dictation_scenes_once_each() {
         let names = dictation_scenes();
-        assert_eq!(names.len(), 15, "{names:?}");
+        assert_eq!(names.len(), 19, "{names:?}");
         let mut sorted = names.clone();
         sorted.sort_unstable();
         sorted.dedup();
@@ -277,7 +277,7 @@ mod tests {
         );
         assert_eq!(
             names.iter().filter(|s| is_dictation_page_scene(s)).count(),
-            4
+            8
         );
     }
 
@@ -448,42 +448,54 @@ mod tests {
         }
     }
 
-    /// The models card at a download in progress, the question, and the foot of the page.
+    /// The Voice models page and its drawer, step by step.
     #[test]
-    fn the_models_scenes_show_the_rows_their_state_and_the_question() {
+    fn the_voice_scenes_show_the_page_and_the_drawer_in_each_state() {
         for scale in SCALES {
-            let (scene, pixels) = staged("dictation-page-models", scale);
-            let sections = scene.app.global::<crate::SettingsBridge>().get_sections();
-            let models = (0..sections.row_count())
-                .map(|i| sections.row_data(i).unwrap())
-                .find(|s| s.id.as_str() == "models")
-                .expect("the models card");
-            let rows: Vec<_> = (0..models.rows.row_count())
-                .map(|r| models.rows.row_data(r).unwrap())
-                .collect();
-            assert!(rows.len() >= 5, "{} model rows", rows.len());
-            assert_eq!(rows[0].state.as_str(), "active");
-            assert_eq!(rows[1].state.as_str(), "downloading");
-            assert_eq!(rows[1].num, 50);
-            assert_eq!(rows[2].state.as_str(), "absent");
-            for r in &rows {
-                assert!(!r.label.is_empty() && !r.size_text.is_empty(), "{:?}", r.id);
+            let voice = |name: &str| {
+                let (scene, _) = staged(name, scale);
+                let title = scene.app.global::<crate::SettingsBridge>().get_page_title();
+                assert_eq!(title.as_str(), "Voice models", "{name} at {scale}");
+                scene
+            };
+            let s = voice("dictation-voice-empty");
+            let b = s.app.global::<crate::VoiceBridge>();
+            assert!(b.get_shown() && b.get_empty() && !b.get_drawer_open());
+
+            let s = voice("dictation-voice-models");
+            let b = s.app.global::<crate::VoiceBridge>();
+            let cards: Vec<_> = b.get_cards().iter().collect();
+            assert_eq!(cards.len(), 4, "at {scale}");
+            assert_eq!(cards.iter().filter(|c| c.ribbon).count(), 1);
+            assert!(cards.iter().any(|c| c.state == 1 && c.progress > 0.4));
+            assert!(b.get_page_h() > 400.0, "the page told its height");
+
+            let s = voice("dictation-voice-langs");
+            let b = s.app.global::<crate::VoiceBridge>();
+            assert!(b.get_drawer_open() && !b.get_drawer_models());
+            assert_eq!(
+                b.get_drawer_langs().row_count(),
+                flare_dictation::catalog::LANGUAGES.len()
+            );
+
+            for (name, state) in [
+                ("dictation-voice-choose", 0),
+                ("dictation-voice-download", 1),
+            ] {
+                let s = voice(name);
+                let b = s.app.global::<crate::VoiceBridge>();
+                assert!(b.get_drawer_open() && b.get_drawer_models());
+                let first = b.get_drawer_cards().row_data(0).unwrap();
+                assert_eq!(
+                    (first.id.as_str(), first.best, first.state),
+                    ("nb-whisper-large", true, state),
+                    "{name} at {scale}"
+                );
             }
-            let w = scene.phys.0;
-            let s = |css: f32| (css * scale).round() as u32;
-            // Every model row has its name and sub line: two bands of ink each, in the name column (the band reaches
-            // 60 px further down since While dictating gained the look row, rule 1690).
-            let runs = ink_runs(&pixels, w, (s(348.0), s(520.0)), (s(160.0), s(540.0)));
-            assert!(
-                runs >= 10,
-                "the models card holds {runs} lines of ink at {scale}"
-            );
-            let (ask, _) = staged("dictation-page-ask", scale);
-            let bridge = ask.app.global::<crate::SettingsBridge>();
-            assert!(
-                bridge.get_dict_ask_open(),
-                "the question is open at {scale}"
-            );
+
+            let s = voice("dictation-voice-ask");
+            assert!(s.app.global::<crate::SettingsBridge>().get_dict_ask_open());
+            assert!(s.app.global::<crate::VoiceBridge>().get_drawer_open());
         }
     }
 }

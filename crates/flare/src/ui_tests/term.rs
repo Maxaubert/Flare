@@ -594,6 +594,7 @@ mod flow {
 
     use flare_agent::keys::AgentView;
     use flare_agent::kinds::AgentKind;
+    use flare_ctl::Method;
     use flare_render::glyph::{FakeGlyphs, GlyphBitmap, GlyphKey, GlyphKind, GlyphSource};
     use flare_render::metrics::{BASE_FONT_PX, CellMetrics, FontUnits, cell_metrics_at};
     use flare_settings::kv::PrefStore;
@@ -764,6 +765,7 @@ mod flow {
             }
             let saved = SavedTabs {
                 tabs: vec![SavedTab {
+                    name: None,
                     accounts: Vec::new(),
                     cwd: work_s.clone(),
                     agent: None,
@@ -836,7 +838,6 @@ mod flow {
                     Rc::new(move || c.get())
                 },
                 post,
-                pick_folder: Rc::new(|_, done| done(None)),
                 clipboard: {
                     let c = clip.clone();
                     Rc::new(move |s| {
@@ -3610,21 +3611,41 @@ mod flow {
         (0..rows.row_count()).find(|&i| rows.row_data(i).is_some_and(|r| r.label == label))
     }
 
-    /// A host's folders in memory for the folder browser (rule 1282): each path's names, the home when no path is
-    /// asked, and every ask in order. A path not listed is a host that does not answer.
+    /// A host's folders in memory for the folder window (rule 1282): each path's names, the home when no path is
+    /// asked, and every folder asked for in order. A path not listed is a host that does not answer. It has no places
+    /// and no sessions.
     #[derive(Default)]
-    struct FakeLister {
+    struct FakeHost {
+        /// It does not answer now.
+        off: std::sync::atomic::AtomicBool,
         home: String,
         folders: std::collections::HashMap<String, Vec<(&'static str, bool)>>,
         asks: std::sync::Mutex<Vec<(String, Option<String>)>>,
     }
 
-    impl crate::remote_folder::FolderLister for FakeLister {
-        fn list(
+    impl FakeHost {
+        fn answer(
             &self,
             machine: &str,
-            path: Option<&str>,
+            method: Method,
+            params: &serde_json::Value,
         ) -> Result<serde_json::Value, crate::remote_link::LinkError> {
+            if self.off.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(crate::remote_link::LinkError::Down(
+                    "the link ended; ssh said: ssh: connect to host mini port 22: Connection refused"
+                        .into(),
+                ));
+            }
+            match method {
+                Method::RemotePlaces => return Ok(serde_json::json!({"places": []})),
+                Method::RemoteSessions => {
+                    return Ok(serde_json::json!(
+                        {"sessions": [], "more": false, "cut": false, "late": false}
+                    ));
+                }
+                _ => {}
+            }
+            let path = params["path"].as_str();
             self.asks
                 .lock()
                 .unwrap()
@@ -3645,13 +3666,31 @@ mod flow {
                 )),
             }
         }
+
+        fn asked(&self) -> Vec<Option<String>> {
+            self.asks
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|a| a.1.clone())
+                .collect()
+        }
     }
 
-    /// A Mac's home and two folders under it, the lister set on the window.
-    fn mac_lister(w: &Wx) -> Arc<FakeLister> {
-        let mut l = FakeLister {
+    /// The window's linked computers answer from `host`.
+    fn link_to(w: &Wx, host: Arc<FakeHost>) -> Arc<FakeHost> {
+        let to = host.clone();
+        let told =
+            crate::sessions_scene::Told(Arc::new(move |m, method, p| to.answer(m, method, p)));
+        w.ctl.borrow_mut().set_far_links(Arc::new(told));
+        host
+    }
+
+    /// A Mac's home and two folders under it, linked to the window.
+    fn mac_host(w: &Wx) -> Arc<FakeHost> {
+        let mut l = FakeHost {
             home: "/Users/max".into(),
-            ..FakeLister::default()
+            ..FakeHost::default()
         };
         l.folders.insert(
             "/Users/max".into(),
@@ -3659,12 +3698,10 @@ mod flow {
         );
         l.folders
             .insert("/Users/max/proj".into(), vec![("src", true)]);
-        let l = Arc::new(l);
-        w.ctl.borrow_mut().set_folder_lister(l.clone());
-        l
+        link_to(w, Arc::new(l))
     }
 
-    /// Waits until the folder browser has its answer.
+    /// Waits until the folder window has its answer.
     fn listed(w: &Wx) {
         w.pump_until("the folder list", |w| {
             w.h.comp.get_rfolder_open() && !w.h.comp.get_rfolder_loading()
@@ -3672,14 +3709,14 @@ mod flow {
     }
 
     /// Remote sessions PR 7 (owner pick): the + menu has one row per linked machine, its logo and its name. Rule 1282
-    /// (Max's pick of mockup B, 2026-11-17): its pick opens the folder browser at the host's home, and Open here opens a
+    /// (Max's pick of mockup B, 2026-11-17): its pick opens the folder window at the host's home, and New tab here opens a
     /// shell tab on that machine in that folder; the tab wears the machine's logo and name.
     #[test]
-    fn a_machines_row_in_the_plus_menu_opens_the_folder_browser_then_a_shell_there() {
-        use crate::menus_ui::{GLYPH_LOGO_MAC, MACHINE_HINT, glyph_path};
+    fn a_machines_row_in_the_plus_menu_opens_the_folder_window_then_a_shell_there() {
+        use crate::menus_ui::{CLOUD_COMPUTER, GLYPH_LOGO_MAC, glyph_path};
         let w = Wx::new(1.0);
         w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
-        let lister = mac_lister(&w);
+        let host = mac_host(&w);
         w.h.comp
             .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").expect("the machine's row");
@@ -3689,16 +3726,18 @@ mod flow {
             row.logo_icon && !row.filled_icon,
             "the logo in the label's ink, not the folder colour"
         );
-        assert_eq!(row.hint.as_str(), MACHINE_HINT);
+        assert_eq!(row.hint.as_str(), "", "nothing says it is offline");
+        let head = menu_row(&w, CLOUD_COMPUTER).expect("the flyout's row");
+        assert_eq!(row.parent, head as i32, "it stands in the flyout");
         assert_eq!(row.trailing_icon.as_str(), "", "no pin on a machine");
         w.h.comp.invoke_menu_picked(i as i32);
-        assert!(w.h.comp.get_rfolder_open(), "the browser opens at once");
+        assert!(w.h.comp.get_rfolder_open(), "the window opens at once");
         assert!(w.h.comp.get_rfolder_loading());
         assert!(w.h.comp.get_overlay_open() && w.h.comp.get_chrome_has_focus());
         assert!(w.remote.made().is_empty(), "no tab yet");
         listed(&w);
         assert_eq!(
-            *lister.asks.lock().unwrap(),
+            *host.asks.lock().unwrap(),
             [("mac".to_string(), None)],
             "the home is asked with no path"
         );
@@ -3740,7 +3779,7 @@ mod flow {
         );
     }
 
-    /// The crumbs the folder browser shows.
+    /// The crumbs the folder window shows.
     fn crumb_labels(w: &Wx) -> Vec<String> {
         let c = w.h.comp.get_rfolder_crumbs();
         (0..c.row_count())
@@ -3749,55 +3788,48 @@ mod flow {
             .collect()
     }
 
-    /// Rule 1282: Ctrl+Shift+R's machine row opens the same browser. A click picks a folder (never a file) and the
-    /// footer names it; a double-click goes in and the crumbs follow; Back comes back; Open here opens the remote tab
-    /// in the picked folder, which joins the remote recents with its machine (rule 1213).
+    fn folder_names(w: &Wx) -> Vec<String> {
+        let rows = w.h.comp.get_rfolder_rows();
+        rows.iter().map(|r| r.to_string()).collect()
+    }
+
+    /// Rule 1282: Ctrl+Shift+R's machine row opens the same window. It lists folders only; one click goes into one and
+    /// the crumbs follow; the arrow goes up and marks the folder it came from; New tab here opens the remote tab in the
+    /// folder shown, which joins the remote recents with its machine (rule 1213).
     #[test]
-    fn the_folder_browser_picks_enters_goes_back_and_opens_the_tab_in_the_folder() {
+    fn the_folder_window_enters_goes_up_and_opens_the_tab_in_the_folder() {
         use flare_settings::recent_roots::remote_roots;
         let w = Wx::new(1.0);
         w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
-        let lister = mac_lister(&w);
+        let host = mac_host(&w);
         w.ctl.borrow_mut().open_machine_menu();
         let i = menu_row(&w, "Mac Mini").expect("the machine's row");
         w.h.comp.invoke_menu_picked(i as i32);
         listed(&w);
-        assert_eq!(w.h.comp.get_rfolder_rows().row_count(), 3);
+        assert_eq!(folder_names(&w), ["Desktop", "proj"], "a file is no row");
         assert_eq!(crumb_labels(&w), ["Mac Mini", "/", "Users", "max"]);
-        assert!(!w.h.comp.get_rfolder_can_back());
-        w.h.comp.invoke_rfolder_pick(2);
-        assert_eq!(
-            w.h.comp.get_rfolder_selected(),
-            -1,
-            "a file is never picked"
-        );
-        w.h.comp.invoke_rfolder_pick(1);
-        assert_eq!(w.h.comp.get_rfolder_selected(), 1);
-        assert_eq!(w.h.comp.get_rfolder_path().as_str(), "/Users/max/proj");
         w.h.comp.invoke_rfolder_enter(1);
         assert!(w.h.comp.get_rfolder_loading());
         listed(&w);
         assert_eq!(crumb_labels(&w), ["Mac Mini", "/", "Users", "max", "proj"]);
-        assert!(w.h.comp.get_rfolder_can_back());
-        assert_eq!(w.h.comp.get_rfolder_selected(), -1);
-        w.h.comp.invoke_rfolder_back();
+        assert_eq!(w.h.comp.get_rfolder_path().as_str(), "/Users/max/proj");
+        assert!(w.h.comp.get_rfolder_can_up());
+        assert_eq!(w.h.comp.get_rfolder_at(), -1);
+        w.h.comp.invoke_rfolder_up();
         listed(&w);
         assert_eq!(w.h.comp.get_rfolder_path().as_str(), "/Users/max");
+        assert_eq!(w.h.comp.get_rfolder_at(), 1, "the folder it came from");
         assert_eq!(
-            lister
-                .asks
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|a| a.1.clone())
-                .collect::<Vec<_>>(),
+            host.asked(),
             [
                 None,
                 Some("/Users/max/proj".to_string()),
                 Some("/Users/max".to_string())
             ]
         );
-        w.h.comp.invoke_rfolder_pick(1);
+        // Enter goes into the marked one.
+        w.h.comp.invoke_rfolder_key(4);
+        listed(&w);
         w.h.comp.invoke_rfolder_open_here();
         w.pump_until("the remote pty", |w| !w.remote.made().is_empty());
         let spec = w.remote.made()[0].0.remote.clone().expect("a remote spec");
@@ -3814,11 +3846,10 @@ mod flow {
         assert!(!w.h.comp.get_rfolder_open());
     }
 
-    /// Rule 1299 (Max, 2026-11-18: "clicking Documents just reopens the Users folder, it doesn't go into Documents,
-    /// and it happens on single click"): with the real pointer in the window, one click picks the folder and nothing
-    /// else (no ask, the list neither scrolls back nor is built again), and a double-click goes into it.
+    /// Rule 1299: with the real pointer in the window, one click goes into the folder under it. The second press of a
+    /// double-click goes nowhere: it would go into the row that stands there in the new folder.
     #[test]
-    fn in_the_window_one_click_picks_and_a_double_click_goes_in() {
+    fn in_the_window_one_click_goes_in_and_a_double_click_goes_no_further() {
         const NAMES: [&str; 20] = [
             "Applications",
             "Desktop",
@@ -3843,18 +3874,16 @@ mod flow {
         ];
         let w = Wx::new(1.0);
         w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
-        let mut l = FakeLister {
+        let mut l = FakeHost {
             home: "/Users/max".into(),
-            ..FakeLister::default()
+            ..FakeHost::default()
         };
-        l.folders.insert(
-            "/Users/max".into(),
-            NAMES.iter().map(|n| (*n, true)).collect(),
-        );
-        l.folders
-            .insert("/Users/max/a3".into(), vec![("inside", true)]);
-        let lister = Arc::new(l);
-        w.ctl.borrow_mut().set_folder_lister(lister.clone());
+        // Every folder has the same folders in it, so a second step would show.
+        for at in ["/Users/max", "/Users/max/a3", "/Users/max/a3/a3"] {
+            l.folders
+                .insert(at.into(), NAMES.iter().map(|n| (*n, true)).collect());
+        }
+        let host = link_to(&w, Arc::new(l));
         w.h.comp
             .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").unwrap();
@@ -3867,77 +3896,66 @@ mod flow {
             w.h.comp.get_rfolder_list_w(),
         );
         let x = lx + lw / 2.0;
-        // Scrolled down three rows, so a list built again would show by jumping back to the top.
         w.h.wheel(x, ly + 60.0, 0.0, -84.0);
         w.run(400);
         let scrolled = w.h.comp.get_rfolder_scrolled();
         assert!(scrolled < -1.0, "the list scrolled: {scrolled}");
-        let row_y = |i: f32| ly + 1.0 + scrolled + i * 28.0 + 14.0;
-        let asks = |l: &FakeLister| {
-            l.asks
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|a| a.1.clone())
-                .collect::<Vec<_>>()
-        };
-        // One click on a3: picked, footer names it, nothing asked, the list where it was.
-        w.h.click(x, row_y(11.0));
-        w.run(600);
-        assert_eq!(w.h.comp.get_rfolder_selected(), 11, "one click picks");
-        assert_eq!(w.h.comp.get_rfolder_path().as_str(), "/Users/max/a3");
-        assert!(!w.h.comp.get_rfolder_loading(), "one click asks nothing");
-        assert_eq!(asks(&lister), [None], "one click asks nothing");
-        assert_eq!(
-            w.h.comp.get_rfolder_scrolled(),
-            scrolled,
-            "the list stays where it was"
-        );
-        // A double-click on it goes in.
-        w.h.click(x, row_y(11.0));
+        let y = ly + scrolled + 11.5 * 40.0;
+        let once = [None, Some("/Users/max/a3".to_string())];
+        w.h.click(x, y);
         w.h.advance(40);
-        w.h.click(x, row_y(11.0));
+        w.h.click(x, y);
         listed(&w);
-        assert_eq!(
-            asks(&lister),
-            [None, Some("/Users/max/a3".to_string())],
-            "a double-click goes in"
-        );
-        assert_eq!(w.h.comp.get_rfolder_path().as_str(), "/Users/max/a3");
+        w.h.click(x, y);
+        w.run(100);
+        assert_eq!(host.asked(), once, "a double-click goes in once");
         assert_eq!(crumb_labels(&w), ["Mac Mini", "/", "Users", "max", "a3"]);
+        assert_eq!(w.h.comp.get_rfolder_scrolled(), 0.0, "the new folder's top");
+        // Later a click goes on.
+        w.run(600);
+        w.h.click(x, ly + 11.5 * 40.0);
+        listed(&w);
+        assert_eq!(w.h.comp.get_rfolder_path().as_str(), "/Users/max/a3/a3");
+        assert_eq!(host.asked().len(), 3);
     }
 
-    /// Rule 1282: a machine that does not answer is one line in the dialog (Settings > Machines' words), and nothing
-    /// opens; Cancel closes it, and an answer that comes after is never taken.
+    /// Rule 1282: a machine that does not answer is named in the window with what to check, and nothing
+    /// opens; Escape closes it, and an answer that comes after is never taken.
     #[test]
     fn a_machine_that_does_not_answer_is_one_line_and_a_late_answer_is_dropped() {
         let w = Wx::new(1.0);
         w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
-        let off = Arc::new(FakeLister::default());
-        w.ctl.borrow_mut().set_folder_lister(off);
+        let host = mac_host(&w);
+        let off = |now| host.off.store(now, std::sync::atomic::Ordering::SeqCst);
+        off(true);
         w.h.comp
             .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").unwrap();
         w.h.comp.invoke_menu_picked(i as i32);
         listed(&w);
-        // Rule 1373: the whole line, with what to check.
+        // Rule 1373: it says what to check.
+        assert!(
+            w.h.comp
+                .get_rfolder_error_line()
+                .starts_with("Check that it is on")
+        );
         assert_eq!(
             w.h.comp.get_rfolder_error().as_str(),
-            "Cannot reach Mac Mini. Check that it is on and on this network."
+            "Mac Mini does not answer"
         );
         assert_eq!(w.h.comp.get_rfolder_rows().row_count(), 0);
         // Try again: the machine is back, and the same folder (its home) lists.
-        mac_lister(&w);
+        off(false);
         w.h.comp.invoke_rfolder_retry();
         assert!(w.h.comp.get_rfolder_loading());
         assert_eq!(w.h.comp.get_rfolder_error().as_str(), "");
         listed(&w);
-        assert_eq!(w.h.comp.get_rfolder_rows().row_count(), 3);
+        assert_eq!(w.h.comp.get_rfolder_rows().row_count(), 2);
         assert_eq!(w.h.comp.get_rfolder_path().as_str(), "/Users/max");
         w.h.comp.invoke_rfolder_cancel();
         assert!(!w.h.comp.get_rfolder_open());
-        // Opened again and cancelled before its answer: the answer finds no dialog.
-        mac_lister(&w);
+        // Opened again and cancelled before its answer: the answer finds no window.
+        mac_host(&w);
         w.h.comp
             .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").unwrap();
@@ -3949,29 +3967,27 @@ mod flow {
         assert_eq!(w.ctl.borrow().rfolder_state()["open"], false);
     }
 
-    /// A link that never answers (Max, 2026-11-25: the Mac had moved to another address).
-    struct HungLister;
-    impl crate::remote_folder::FolderLister for HungLister {
-        fn list(
-            &self,
-            _machine: &str,
-            _path: Option<&str>,
-        ) -> Result<serde_json::Value, crate::remote_link::LinkError> {
-            std::thread::sleep(std::time::Duration::from_secs(5)); // sync-ok: a test's link that hangs
-            Err(crate::remote_link::LinkError::Down("late".into()))
-        }
-    }
-
-    /// Rule 1373: a link that never answers never leaves the dialog on Loading: after the time limit it says the
+    /// Rule 1373: a link that never answers never leaves the window on loading: after the time limit it says the
     /// machine cannot be reached, with Try again, and nothing opens.
     #[test]
-    fn a_link_that_never_answers_ends_in_the_cannot_reach_line_not_loading_forever() {
+    fn a_link_that_never_answers_ends_in_the_no_answer_line_not_loading_forever() {
         let w = Wx::new(1.0);
         w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
-        w.ctl.borrow_mut().set_folder_lister(Arc::new(HungLister));
+        // Its first two links hang; it is back after them.
+        let (hang, back) = (std::sync::atomic::AtomicBool::new(true), mac_host(&w));
+        let hang = Arc::new(hang);
+        let hangs = hang.clone();
+        let hung = crate::sessions_scene::Told(Arc::new(move |m, method, p| {
+            if hangs.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_secs(1)); // sync-ok: a test's link that hangs
+                return Err(crate::remote_link::LinkError::Down("late".into()));
+            }
+            back.answer(m, method, p)
+        }));
+        w.ctl.borrow_mut().set_far_links(Arc::new(hung));
         w.ctl
             .borrow_mut()
-            .set_folder_limit(std::time::Duration::from_millis(100));
+            .set_far_limit(std::time::Duration::from_millis(100));
         w.h.comp
             .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").unwrap();
@@ -3980,24 +3996,25 @@ mod flow {
         listed(&w);
         assert_eq!(
             w.h.comp.get_rfolder_error().as_str(),
-            "Cannot reach Mac Mini. Check that it is on and on this network."
+            "Mac Mini does not answer"
         );
         assert_eq!(w.ctl.borrow().rfolder_state()["loading"], false);
-        // Try again with the machine back.
-        mac_lister(&w);
+        // Try again with the machine back: once a link that hung has ended there is room for a new one.
+        hang.store(false, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(1100)); // sync-ok: a test waits for the hung links
         w.h.comp.invoke_rfolder_retry();
         listed(&w);
-        assert_eq!(w.h.comp.get_rfolder_rows().row_count(), 3);
+        assert_eq!(w.h.comp.get_rfolder_rows().row_count(), 2);
         w.h.comp.invoke_rfolder_cancel();
         assert!(w.remote.made().is_empty(), "nothing opened");
     }
 
-    /// Rule 1282: while the dialog is up, a key is the dialog's (Escape, Enter, the arrows), never the shell's.
+    /// Rule 1282: while the window is up, a key is its own (Escape, Enter, the arrows), never the shell's.
     #[test]
-    fn the_folder_browser_has_the_keys_while_it_is_up() {
+    fn the_folder_window_has_the_keys_while_it_is_up() {
         let w = Wx::new(1.0);
         w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
-        mac_lister(&w);
+        mac_host(&w);
         w.h.comp
             .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").unwrap();
@@ -4191,7 +4208,11 @@ mod flow {
         );
         w.h.comp
             .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
-        assert_eq!(menu_row(&w, "Mac Mini"), Some(1), "the machine is second");
+        assert_eq!(
+            menu_row(&w, "Mac Mini"),
+            Some(1),
+            "the machine is first in the flyout of the first row"
+        );
         assert!(menu_row(&w, "proj").is_none(), "no remote folder's row");
         let rows = w.h.comp.get_menu_rows();
         assert!(
@@ -4216,13 +4237,15 @@ mod flow {
             flare_win::openers::REVEAL_LABEL,
             "New tab here",
             crate::menus_ui::NEW_WORKTREE,
-            "Copy branch name",
-            "Copy session ID",
+            "Branch name",
+            "Session ID",
+            "Pin folder",
         ] {
             assert_eq!(menu_row(&w, label), None, "{label}");
         }
         let c = menu_row(&w, "Close tab").expect("Close tab");
-        assert_eq!(c, 0);
+        let rows = w.h.comp.get_menu_rows().row_count();
+        assert_eq!(c, rows - 1, "the last row");
         w.h.comp.invoke_menu_picked(c as i32);
         w.pump();
         let io0 = w.remote.made()[0].1.clone();

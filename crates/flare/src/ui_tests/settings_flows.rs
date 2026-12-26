@@ -163,7 +163,7 @@ impl Fx {
         self.b().get_sections().iter().collect()
     }
 
-    fn row(&self, id: &str) -> Option<SetRow> {
+    pub(super) fn row(&self, id: &str) -> Option<SetRow> {
         self.sections()
             .iter()
             .flat_map(|s| s.rows.iter())

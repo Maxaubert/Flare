@@ -13,7 +13,7 @@ use crate::ui_harness::SCALES;
 use crate::{BlockKind, SetKind, SetRow};
 
 /// The focus item's box in the window (x, y, width, height), or None.
-fn focus_box(f: &Fx) -> Option<(f32, f32, f32, f32)> {
+pub(super) fn focus_box(f: &Fx) -> Option<(f32, f32, f32, f32)> {
     let inner = WindowInner::from_pub(f.h.comp.window());
     let item = inner.focus_item.borrow().upgrade()?;
     let g = item.geometry();

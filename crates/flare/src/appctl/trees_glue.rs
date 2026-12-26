@@ -388,15 +388,17 @@ impl AppCtl {
         }
     }
 
-    /// The folder menu's last row with its flyout ([`worktree_rows`]), after `rows`.
-    pub(super) fn add_worktree_rows(&self, rows: &mut Vec<(MenuRowData, String)>) {
+    /// The folder menu's "New worktree tab" with its flyout ([`worktree_rows`]), after `rows`. False: it has none.
+    pub(super) fn add_worktree_rows(&self, rows: &mut Vec<(MenuRowData, String)>) -> bool {
         let front = self
             .model
             .active_shell()
             .filter(|t| t.remote.is_none() && !t.cwd.is_empty())
             .map(|t| t.cwd.as_str());
         let more = worktree_rows(&self.prefs, front, rows);
+        let any = !more.is_empty();
         rows.extend(more);
+        any
     }
 
     /// "Worktree of <repo>" under the tooltip of a local tab in `<repo>/.claude/worktrees/<name>`. From the folder's

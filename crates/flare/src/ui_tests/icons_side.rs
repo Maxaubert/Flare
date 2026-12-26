@@ -233,6 +233,33 @@ fn draw_sidebar_arrow(s: f32) -> Drawn {
     )
 }
 
+const CHEVRON_RIGHT: &str = "M9 6l6 6-6 6";
+
+/// The arrow at the right of a computer's header over the first row: open (down) or folded (right).
+fn draw_group_arrow(s: f32, folded: bool) -> Drawn {
+    let h = sidebar(s);
+    let mut first = tab(0, "api", false);
+    first.head = 1;
+    first.head_first = true;
+    first.head_name = "Office".into();
+    first.head_folded = folded;
+    h.comp.set_rows(ModelRc::new(VecModel::from(vec![
+        first,
+        tab(1, "web", true),
+    ])));
+    h.advance(0);
+    let f = h.render();
+    // The header is css x 8..212 and y 50..80; its arrow is the first 11 px of the 12 px before the 4 px at its end.
+    let r = region_around(&f, 201.5 * s, 65.0 * s, 9.0 * s);
+    let bg = ground(&f, r);
+    let got = ink_edges(&f, r, &Ink::new(bg, TEXT_SOFT)).expect("the arrow is drawn");
+    let path = if folded { CHEVRON_RIGHT } else { CHEVRON_DOWN };
+    (
+        got,
+        expected_extent_px(path, 11.0, 24.0, 2.2 * 11.0 / 24.0, s),
+    )
+}
+
 fn draw_menu_icon(s: f32) -> Drawn {
     let mut r0 = row("One");
     r0.icon = MENU_ICON.into();
@@ -340,6 +367,14 @@ fn sidebar_search_glyph_draws_at_full_size_at_every_scale() {
 fn sidebar_new_tab_arrow_draws_at_full_size_at_every_scale() {
     for s in SCALES {
         assert_size("sidebar new tab arrow", s, draw_sidebar_arrow(s));
+    }
+}
+
+#[test]
+fn sidebar_group_arrow_draws_at_full_size_at_every_scale() {
+    for s in SCALES {
+        assert_size("group arrow, open", s, draw_group_arrow(s, false));
+        assert_size("group arrow, folded", s, draw_group_arrow(s, true));
     }
 }
 

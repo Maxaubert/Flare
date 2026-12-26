@@ -157,6 +157,8 @@ the ported cleaner. Held by `um_is_a_word_in_german_and_portuguese`, `the_other_
 `um_still_goes_in_every_other_language` (`flare-dictation` `clean.rs`), `a_german_recording_keeps_its_um`,
 `a_language_picked_while_it_transcribes_does_not_change_the_cleaning`, `a_german_partial_keeps_its_um` and
 `a_model_that_picks_its_own_language_drops_um_as_before` (`controller.rs`).
+Amended 2026-12-26: the Voice models page has no language picker, so Auto-detect is no longer shown disabled. The
+stored language is still not touched by a model that detects the language itself (rule 2006).
 99. **Engine binaries are official whisper.cpp builds, pinned, with the C++ runtime Authenticode-checked and the MIT notice shipped.** Native: the fetch script copies the four runtime DLLs only when the signature is Valid from Microsoft Corporation and fails loudly otherwise; notices go into THIRD-PARTY-NOTICES.md. Source: tools/fetch-whisper.mjs.
 100. **The shared model folder survives an uninstall.** Native: the Velopack uninstaller does not delete the models folder. Source: dictation design spec.
 
@@ -2509,6 +2511,8 @@ the Recommended pick is Large v3 Turbo (`gpu::gpu_ready`), and no model row says
 (`DictationData::gpu_built_in`). Windows is unchanged: `bundled_gpu` is false there. Held by the Metal tests of
 `tests/engine.rs`, `a_large_model_never_warns_where_the_engine_has_a_gpu_of_its_own`, the gpu and catalog tests and
 `the_shipped_catalogue_opens_and_the_failure_texts_are_the_parity_line`. Source: macOS port phase 7 (2026-11-09).
+Amended 2026-12-26: the test `a_large_model_never_warns_where_the_engine_has_a_gpu_of_its_own` is gone with the old
+row. The rule holds, now by `a_speed_word_comes_from_the_catalogue_and_the_gpu`.
 1083. **macOS: models live in `~/Library/Application Support/FlareDictation`, never in the temp folder.** With no
 `LOCALAPPDATA` the store used to fall back to the temp folder, which the system empties. On a Mac `default_root` is
 `flare_win::paths::local_app_data()` (`~/Library/Application Support`) plus the same folder name as on Windows, apart
@@ -4147,7 +4151,7 @@ shows the folder, H opens the session search, J opens the second shell.** They a
 Mac (Cmd+H still hides the app there). They do not need agent hotkeys or an agent: like Ctrl+Shift+P, O and K they are
 the app's in a plain shell and over a full-screen program too, because the same letter without Shift stays the shell's
 (Ctrl+E, Ctrl+L, Ctrl+R, Ctrl+N, Ctrl+H, Ctrl+J keep their meaning for readline and Claude Code). With Alt too (AltGr)
-the key is the shell's. Under a question or the search sheet they do nothing and the shell never hears them. Ctrl+T
+the key is the shell's. Under a question, the search sheet or the folder window they do nothing and the shell never hears them. Ctrl+T
 without Shift is still a new tab; Ctrl+Shift+T no longer is one. Ctrl+Shift+T opens the tab closed last again, in its
 old place in the list, in front: a list of the last 10 closed tabs is kept in memory for this run only (never saved), so
 more presses walk back. Settings and a placeholder are not kept. A Claude tab resumes the session the hooks named for
@@ -5230,6 +5234,8 @@ read, the crumbs on a PC and a Mac host, the browser's steps); `remote_ls_reads_
 (`ctl_app.rs`); `the_agent_never_lists_a_folder_on_another_machine` (`flare-ctl/src/grant.rs`); and the e2e
 `remoteUi` (it opens the browser and presses Open here). Source: Max, 2026-11-17;
 `research/flare/2026-11-17-remote-ui-issues-from-mac.md`, issue 2.
+Amended 2026-12-26: replaced by rule 2011. The folder window took the place of the folder browser, and its tests are
+in ui_tests/folder_window.rs and appctl/tests/folder_window_tests.rs.
 
 1284. **The sidebar row's X takes the pointer where it is drawn, past any ring.** Max, 2026-11-17: "thres no hover
 effects on the clsoe button on tabs when tehre workign on other tabs thers a hover effect on the clsoe button". In the
@@ -5292,6 +5298,7 @@ here opens the picked folder. Native: `appctl/remote_folder_glue.rs`; the window
 `in_the_window_one_click_picks_and_a_double_click_goes_in` (`ui_tests/term.rs`: the real pointer in the whole window,
 a fake lister that records each asked path: one click asks nothing and the list stays scrolled where it was, a
 double-click asks the child path and the crumbs follow). Source: Max, 2026-11-18.
+Amended 2026-12-26: replaced by rule 2012. One click goes in.
 
 1300. **An SSH host wears the system a link said, and one that answered nothing is asked again.** Max, 2026-11-18:
 "only the mac has an icon in the machine picker, the evo x2 doesnt have one, it should have a windows icon and that
@@ -5406,6 +5413,7 @@ retried open (rule 1210) never is. Native: `crates/flare-tabs/src/model.rs` (`Hi
 `a_hidden_session_whose_shell_never_starts_goes`,
 `a_restored_hidden_session_comes_back_hidden_at_its_size_and_resumed`) and the e2e
 `remoteViewer`, `remoteOpen` and `remoteUi`. Source: Max, 2026-11-19, plan `2026-11-19-remote-session-on-opener.md` PR 1.
+Amended 2026-12-26: a hidden session also saves the accounts it ran under (rule 2023).
 1303. **The remote ops answer only for hidden sessions.** `remote.status` and `remote.tabs` list only hidden sessions
 (`hidden_rows`, never `tab_facts`), and `remote.attach`, `input`, `resize`, `release` and `close` answer `no_tab` for a
 tab that is not one: a strip tab of the host and a remote tab the host shows alike. The ops the control channel's worker
@@ -5989,6 +5997,7 @@ was centred with no floor, so a short window with five places cut off the mark a
 Settings row at the bottom. `block-top` in `start.slint` is never under 0, and the nav is a Flickable that ends at
 the footer, so the wheel brings the Settings row into view. A window that fits the block looks and acts as before.
 Held by `a_short_window_keeps_the_mark_and_scrolls_the_nav` (`ui_tests/start.rs`).
+Amended 2026-12-26: the mark and the title it speaks of are now the word FLARE in blocks. The behaviour is unchanged.
 
 1347. **The find bar fits the narrowest terminal.** Audit #38 (issue #306): the bar is 344 px with its 52 px readout,
 wider than `MIN_GRID` (320), and its x had no floor, so the page clip cut off its left edge and the start of the input.
@@ -6001,6 +6010,7 @@ no-wrap row from the left in a clipped box, so a long path pushed the current fo
 out of reach. In `remote_folder.slint` the row is as wide as its crumbs and starts at `min(0, box width - row
 width)`: crumbs that fit start at the left as before, and a path too long keeps its end at the box's right edge and
 cuts the start. Held by `a_long_path_keeps_the_current_folder_in_view` (`ui_tests/remote_folder.rs`).
+Amended 2026-12-26: the folder window keeps this rule. Held by `a_long_path_keeps_the_current_folder_in_view`.
 
 1349. **A settings hover that asks for a tooltip takes it back on leave.** Audit #40 (issue #306): thirteen hover
 handlers in `ui/settings` (controls, row, dictation, colour, wall, plugin_sheet, app_icons) sent `tip(text)` on
@@ -6132,6 +6142,7 @@ menu is unchanged. Native: `menus_ui::{plus_menu_rows, folder_rows, machine_rows
 machine's row is second). Source: Max, 2026-11-21.
 Amended 2026-12-25 (issue #355): the + menu is the folder menu, and only the arrow beside the sidebar's New tab button
 opens it.
+Amended 2026-12-26: the order of the rows is now that of rule 1994.
 
 1323. **The device panel never opens Simulator.app, Device Hub or a permission prompt; simulators boot headless; Flare
 never boots a device on its own.** Max, 2026-11-16 and 2026-11-19 (issue #248; the plan's 1317, renumbered because open
@@ -6775,6 +6786,7 @@ machine with no pin. Held by `an_address_the_ssh_config_reaches_another_way_is_t
 `a_route_that_fails_still_looks_for_the_machine`, `the_saved_address_that_answers_never_asks_the_ssh_config`,
 `the_config_question_is_the_links_own_argv_and_runs_nothing`, `the_ssh_configs_way_is_read_plainly`,
 `the_config_question_ends_in_time` and `names_addresses_and_the_alias_are_read_plainly` (`machine_follow.rs`).
+Amended 2026-12-26: the folder browser it names is now the folder window, and its title says "<name> does not answer".
 
 1374. **The folder browser never shows "Loading..." forever.** Each listing runs on a link thread of its own; when no
 answer came within `remote_folder::LIST_LIMIT` (20 s) the dialog says "Cannot reach <name>. Check that it is on and on
@@ -6789,6 +6801,10 @@ button). Held by `an_ask_with_no_answer_in_time_is_the_cannot_reach_line_and_a_l
 `a_link_that_never_answers_ends_in_the_cannot_reach_line_not_loading_forever` and
 `a_machine_that_does_not_answer_is_one_line_and_a_late_answer_is_dropped` (`ui_tests/term.rs`). Source: Max,
 2026-11-25.
+Amended 2026-12-26: the words changed. In the folder window a computer that does not answer in time gives the title
+"<name> does not answer", what to check and Try again. The window never stays on loading. A late answer for the same
+folder still counts and one for another folder is dropped. A folder of this computer that does not open never shows
+the system's own error text.
 1389. **A web page's bar has one More button, a vertical three-dot menu, for "Open in browser", "Draw arrow", "Page
 size", "Rotate" and "Colours".** (The last three since 2026-12-25, rules 1873 and 1874.) Max,
 2026-11-28: "make the arrow in browser, the one used to draw arrows, a 3 dot menu, and inside that menu we have options
@@ -8101,6 +8117,7 @@ Held by `a_tabs_own_accounts_round_trip_and_the_default_writes_nothing` and
 `a_tabs_variables_name_its_accounts_and_nothing_else` (`accounts.rs`), `an_extra_accounts_session_is_looked_up_in_its_folder_then_the_shared_store`
 (`sessions.rs`), `a_restored_tab_runs_under_its_own_account_and_keeps_it` (`appctl.rs`) and
 `a_switch_reads_the_account_again_and_the_first_read_switches_nothing` (`accounts_page.rs`). Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"), spec `docs/superpowers/specs/2026-12-13-accounts-design.md`.
+Amended 2026-12-26: a hidden session does the same (rule 2023).
 
 1543. **Every account of an AI shares the user's conversations, and a Claude resume may cross accounts.** An extra
 Claude account's folder links `projects`, `todos` and `file-history` back to `~/.claude` as junctions (each only when
@@ -9266,6 +9283,7 @@ a usage limit (rule 1862), with the time as its hint once that is known, and end
 `no_fork_row_until_the_session_is_named`, `the_pull_request_tick_hangs_from_the_flyout`,
 `a_muted_tab_gets_nothing_and_can_be_ticked_again`, `the_cancel_continue_row_hangs_from_the_flyout` and
 `the_tooltip_and_the_menu_row_follow_the_wait_and_cancel_it`.
+Amended 2026-12-26: the order of the rows is now that of rule 1993.
 
 1721. **A click on the Flare mark opens the session menu; a drag on it still moves the window.** The mark (top left, the
 start screen's top row and the bar beside the sidebar) is a button inside the window's move area: a press released
@@ -9351,6 +9369,7 @@ by `a_tabs_own_rows_show_only_what_is_known` and `no_own_row_shares_a_path_with_
 `the_menu_opens_the_tabs_pull_request_in_the_browser`, `the_pull_request_row_is_there_only_when_one_is_known`,
 `copy_branch_name_copies_the_exact_name`, `a_menu_acts_on_what_it_showed_when_it_opened` and
 `a_tabs_menu_with_everything_known_has_its_own_rows_first` (`tab_git_tests.rs`). Source: owner, 2026-12-25.
+Amended 2026-12-26: the order of the rows is now that of rule 1993.
 1865. **"Fork session" opens a copy in a new tab and leaves the first session alone.** The row is in "Manage session"
 only for a local Claude, idle or working, whose current session its hooks or its resume named (never the session of a
 Claude that left the tab; after /clear or /resume the old id counts until the next prompt names the new one), in a shell
@@ -11201,6 +11220,8 @@ still cuts at 2,000 characters for plugins and remote sessions. Native: `flare_c
 by the tests in `flare-convo/tests/search.rs` and `session_search.rs`, `entries_of_still_cuts_at_its_own_length`
 (`flare-convo/tests/said.rs`) and `the_search_statement_says_nothing_is_kept_or_sent` (`tests/privacy.rs`). Source: the
 owner, 2026-12-25.
+Amended 2026-12-26: the newest sessions show before anything is typed (rule 2016), and a linked computer of the same
+person may ask for past sessions (rule 2018). The rest stands.
 1868. **A session the search finds is never opened in two tabs, and a row that cannot open says why.** Enter or a click
 goes to the tab that holds the session. A hidden session that serves another computer only gets its reason in the row.
 Else a worker (`check_open`) looks at the account, the folder, the transcript and the shell, the window looks at the
@@ -11214,6 +11235,7 @@ opened. An answer for an older text or a closed sheet is dropped. Native: `appct
 tests in `appctl/tests/session_search_tests.rs` and `session_search.rs` (`a_network_folder_is_never_looked_at`,
 `each_reason_has_its_own_words`, `a_session_in_two_stores_is_one_row_the_one_that_opens`). Source: the owner,
 2026-12-25.
+Amended 2026-12-26: it also holds between computers (rule 2017 and rule 2019).
 1869. **The search sheet's field has the keys from the moment it opens until it closes.** Ctrl+Shift+H (Cmd+Shift+H on a
 Mac), "Search sessions" in the Flare mark's menu and "Search Sessions..." in the Mac's Sessions menu open it, also over
 Settings and from a web page that holds the keys. While the sheet, the update window, the remote folder browser, the
@@ -11226,6 +11248,10 @@ at most 640 px wide, 640 px tall and 70 percent of the window, and its top stand
 `the_chord_opens_the_sheet_also_over_settings`, `the_chord_does_nothing_under_a_question_or_the_remote_folder_browser`
 and `the_rows_model_is_not_replaced_while_results_arrive` (`appctl/tests/session_search_tests.rs`). Source: the owner,
 2026-12-25.
+Amended 2026-12-26: the box is at most 640 px wide and 640 px tall with its top 24 to 96 px down (13 percent) and no
+70 percent limit. The list ends with a whole row. The computer label shows only with a linked computer. The foot names
+each computer that is still asked, did not answer or has an older Flare. As it closes the box keeps its size while it
+fades.
 
 ## Page sizes in the browser panel (2026-12-25)
 
@@ -11318,6 +11344,7 @@ sidebar gets no new mark; "Worktree of <repo>" in the tooltip comes from the pat
 `create_makes_one_worktree_from_the_picked_base_and_opens_one_tab_there`, `cancel_while_git_works_only_hides_the_sheet`
 and `a_failure_after_cancel_shows_the_sheet_again_with_only_cancel` (`appctl/tests/trees_tests.rs`). Source: the owner,
 2026-12-25.
+Amended 2026-12-26: History is now the last row of the arrow's menu (rule 1994).
 1878. **The worktree sheet never removes by accident, never leaks keys and never takes them from a question.** A
 removal opens on Cancel and is back on Cancel after every wait for git. Enter there cancels, Space cancels, and a held
 Enter or Space does nothing; only a press on Remove, or Tab and then Enter, says yes. The button is off while git is
@@ -11997,3 +12024,187 @@ that run failed with "The parameter is incorrect" until Flare was started again.
 (asked at each use, kept from the first real answer) and `window::any_window_handle`, which answers for a window that
 is there but not shown. Held by `a_host_made_before_the_window_finds_it_later`. Not held by a test: the real start with
 a plugin that has a page. Source: seen on Windows 11, 2026-12-26.
+
+## The start screen's word (design round, 2026-12-26)
+
+1989. **The start screen's word falls in once per opening and then costs nothing.** The timer stops at the last step
+and no frame is asked for at rest. A resize, another scale, theme or icon, and closing Settings do not play it again;
+opening the start screen anew after a tab does. Reduced motion shows the finished word at once. Held by
+`the_blocks_fall_in_once_and_then_nothing_is_drawn`, `only_an_opening_of_the_screen_plays_the_fall`,
+`with_reduced_motion_the_word_is_there_at_once` (ui_tests/start.rs) and
+`the_start_word_falls_once_an_opening_and_wears_the_picked_icon` (appctl.rs). Switching reduced motion off while the
+word is there does not play the fall.
+
+1990. **The word's colours come from the app icon through one pure function, word_ink, and each part is at least 3 to
+1 against the ground or has an edge in the text colour.** A new app icon needs its three colours in ICON_PARTS. Held
+by `every_part_reads_with_every_icon_on_every_theme`, `every_part_reads_on_any_picked_ground` (flare-theme word.rs)
+and `every_icon_of_the_picker_has_its_own_colours_from_its_artwork` (start_word.rs).
+
+1991. **The word is one picture painted in device pixels, never one element per block, and it stands outside the list
+so the list's rise and fade cannot blur it.** Held by `the_blocks_are_crisp_and_the_gaps_alike_at_every_scale` and
+`the_word_sits_over_the_list_in_whole_pixels_and_the_icons_colours`.
+
+
+## The sidebar's menus, tab names and computer groups (design round, 2026-12-26)
+
+1992. **The sidebar's three menus (a tab, the empty space, the arrow beside New tab) have a line only between groups
+and 4 px over the first and under the last row.** Other menus keep a hairline between any two rows. Held by
+`a_calm_menu_has_lines_between_its_groups_only`.
+
+1993. **A tab's menu is New tab here and New worktree tab, then Rename tab, then Copy (flyout), Show in Explorer, Pin
+folder and the pull request, then Manage session and plugin rows, then Close tab last.** A row whose value is not
+known is left out. A tab on another computer has only Rename tab, Copy with Folder path, its session rows and Close
+tab. Held by `a_tabs_own_rows_show_only_what_is_known` and `close_tab_is_the_last_row_with_its_key`. Replaces the row
+order in rules 1859 and 1720.
+
+1994. **The arrow's menu is Cloud computer (only with a linked computer), Choose a folder, then the folders, then New
+worktree tab and Reopen closed tab, then History last.** No menu lists sessions. Held by
+`the_plus_menu_is_the_machines_then_this_pc_then_a_rule_then_the_recents` and
+`the_folder_menus_foot_reopens_a_tab_and_ends_in_the_history`. Replaces the order in rule 1357, the 'choose folder'
+hint in rule 1282 and 'last in the folder menu' in rule 1877.
+
+1995. **A computer says Offline only when an open tab of it does not answer.** No computer is asked just because a
+menu opens. Held by `a_header_says_offline_while_its_computer_does_not_answer`.
+
+1996. **A flyout stays open while the pointer crosses other rows on its way to it.** A pointer that rests on another
+flyout row opens that one. A pointer that keeps crossing rows toward the flyout keeps it open however slow it is. Held
+by `a_slow_slanted_way_to_a_flyout_keeps_it_open` and `a_slanted_way_to_a_flyout_keeps_it_open`.
+
+1997. **A name typed for a tab wins over its folder, agent and program title, is one line of at most 80 characters,
+and is saved in tabs.json as name.** An empty name gives the automatic one back, and a name left unchanged stays
+automatic, also when the folder changed meanwhile. A quit or a sign-out keeps what the field holds
+(`a_name_still_in_its_field_is_saved_when_the_app_ends`). Enter, a click elsewhere or lost keys keep it; Escape does not. Folding its group ends the typing and keeps
+the name (`a_fold_ends_the_typing_of_a_name_in_the_group`). No typed key reaches the shell. Held by
+`a_name_is_typed_in_the_row_and_enter_keeps_it`, `escape_leaves_the_name_and_a_press_elsewhere_keeps_it`,
+`a_reopened_tab_has_its_name_and_a_closed_one_ends_the_typing` and
+`a_name_alone_is_written_to_the_file_and_found_by_find`.
+
+1998. **While tabs are on two or more computers, TabModel keeps each computer's tabs together with Settings last, so
+the sidebar, Ctrl+Tab, Ctrl+1 to 9 and tabs.json have one order.** A mixed saved order is grouped at start and each
+slot keeps its own saved tab. Held by `tabs_are_kept_together_by_computer_while_two_have_tabs`,
+`a_mixed_saved_order_is_grouped_and_each_slot_keeps_its_tab` and
+`a_mixed_saved_order_comes_back_grouped_with_each_tabs_agent`.
+
+1999. **A tab never leaves its computer's group by a drag, and a header drag moves the whole group and never folds
+it.** Held by `a_header_drag_moves_its_group_and_a_tab_stays_in_its_own`.
+
+2000. **No key opens a folded group: Ctrl+Tab still reaches its tabs and the header is tinted.** A new tab in front
+opens its group, a folder the app was started with too (`a_launch_folder_opens_its_folded_group`). Find shows the matches of folded groups. Held by
+`a_folded_header_says_what_its_tabs_say_and_that_the_front_one_is_inside` and
+`a_find_shows_the_matches_of_folded_groups`.
+
+2001. **The row places in tab_groups::slots and sidebar.slint are the same sums.** Change them together, or drags and
+presses miss their rows. Held by `the_slots_count_headers_lines_folds_and_hidden_rows` and the window tests in
+groups_tests.rs.
+
+
+## Voice models (design round, 2026-12-26)
+
+2002. **Only Use puts a voice model in use.** A finished download, a chip or a removed model never changes the model
+or the language. Held by `a_download_uses_nothing_and_only_use_changes_the_model` (dictation_ctl.rs) and
+`a_chip_only_shows_and_use_changes_model_and_language` (ui_tests/settings_voice.rs).
+
+2003. **A model counts as installed only when its size is right and the seal beside it (<id>.bin.sha256) names the
+catalogue's SHA-256.** The file is named by the model id. Only the models from before the seal (UNSEALED_BEFORE in
+store.rs) may miss it, and a new model is never added to that list. Held by
+`a_file_of_the_right_size_is_not_a_model_until_its_seal_says_so` and
+`a_model_from_before_the_seal_stays_installed_and_a_wrong_seal_does_not` (tests/store.rs) and
+`only_the_models_from_before_the_seal_may_miss_it` (store.rs).
+
+2004. **Somebody with a model and a language from before the Voice models page keeps both, sees that model in use with
+a chip for that language, and nothing is written for them.** Held by
+`a_language_and_a_whisper_model_are_kept_and_nothing_is_written`, `auto_detect_and_a_whisper_model_are_kept` and
+`parakeet_is_kept_under_auto_detect_with_the_picked_language_untouched` (voice_page_tests.rs).
+
+2005. **Use writes the language before the model, so the controller never reads a pair that nobody chose.** Held by
+`the_model_is_written_last` (voice_page_tests.rs).
+
+2006. **A model made for one language is only ever asked for that language, and shows only under All and that
+language.** A model that detects the language itself shows only under All and Auto-detect. Held by the language_for
+test in catalog.rs and `a_model_shows_only_where_it_can_be_used` (voice_tests.rs).
+
+2007. **The model in use cannot be uninstalled.** Changing the model while dictation listens keeps the recording, and
+the whole clip goes to the new model. Another model's download or uninstall never stops the engine under a dictation.
+Held by `a_model_changed_while_it_listens_hears_the_whole_clip` (controller.rs) and
+`only_a_good_download_of_the_picked_model_stops_the_engine` (dictation_ctl.rs).
+
+2008. **The In use ribbon is one path inside the card's own box that ends on the card's edges and leaves the rounded
+corner free.** Its words are outlines, because the renderer of a PC with no GPU does not turn text. Held by
+`the_ribbon_ends_on_the_cards_edges_at_every_scale` (settings_voice.rs).
+
+2009. **A download's progress never makes a card again, so a press on Cancel that began before a redraw still
+counts.** Held by `a_press_on_cancel_lasts_through_a_redraw` (settings_voice.rs).
+
+2010. **The speed words of a voice model come only from the catalogue and whether a GPU is ready, and they name the
+computer (this PC or this Mac, rule 1841).** Held by `a_speed_word_comes_from_the_catalogue_and_the_gpu` and
+`a_speed_word_names_this_computer` (voice_tests.rs).
+
+
+## The folder window and the history search (design round, 2026-12-26)
+
+2011. **"Choose a folder...", Ctrl+Shift+N and a linked computer's row open one Flare-drawn folder window, on this
+computer at the folder of a new tab and on a linked one at its home.** Places are at the left, folders in the middle,
+sessions at the right. Files are never listed. Only Settings and plugins still use the system picker. New tab here
+opens the folder shown, and does nothing for a folder that did not list. Held by appctl/tests/folder_window_tests.rs,
+ui_tests/folder_window.rs and folder_window.rs.
+
+2012. **One click goes into a folder.** The second press of a double-click (within 500 ms) goes nowhere, so it never
+lands on a row of the new folder. The card rows are one model as long as the window is open. Held by
+`a_double_click_goes_in_once` and `in_the_window_one_click_goes_in_and_a_double_click_goes_no_further`.
+
+2013. **A folder's own sessions come first, then those of the folders inside under their own heading with the path
+from the folder shown.** A card opens as a row of the history search does: never in two tabs, never before the saved
+tabs are back, and a card that cannot open says why. The key mark belongs to a session and not to a row number, so
+sessions that come in later never change what Enter opens.
+
+2014. **A linked computer with an older Flare still shows its folders.** Its sessions are one quiet line and never an
+error. Held by `an_older_flare_there_still_shows_its_folders`.
+
+2015. **Up marks the folder it came from.** Backspace and Left go up, Tab goes through the parts that have rows,
+letters jump, Ctrl+Enter opens a new tab here, and Enter with nothing marked takes the folder shown. On Windows
+capitals in a path do not matter for that mark. The places list starts at its top each time the window opens.
+
+2016. **The history search lists the newest 50 sessions before anything is typed, without their last words.** A search
+starts at two characters and one letter keeps the list. Every linked computer is asked the same question over a link
+that lives as long as the sheet. This computer's rows never wait for them. Titles and words are in no log line or
+probe.
+
+2017. **A session is known by its computer and its id, so the same id on two computers is two rows.** One of a linked
+computer opens as a tab there, and the Flare there looks at it.
+
+
+## Past sessions of linked computers (design round, 2026-12-26)
+
+2018. **Past sessions are given to a linked computer of the same person, only when it asks, through
+`remote.sessions`.** It is never given to an agent or a plugin and never logged, neither side keeps it, and an error
+text never repeats the words asked for. The types that hold titles and words have no `Debug`; `FarMsg` prints its kind
+only.
+
+2019. **A past session is never started a second time.** The viewer goes to its own tab that shows it. The host
+refuses it while a tab or a hidden session there holds it and says why in one line. The same open with the same open
+id is answered with the session it opened. A tab whose link ended shows the session no more, so it can be opened again.
+Held by `a_linked_computers_session_opens_in_one_tab_and_the_host_is_told_it_was_picked`.
+
+2020. **The host checks every input of `remote.sessions`, `remote.places` and `remote.open` with `past` itself.** A
+folder asked for is compared as text and never opened. A session id must be a session id. The account must have its
+form and be listed there. Count, bytes, time, looks at once and calls a second are bounded, and a newer search of the
+same window ends the older one, which then answers busy and never with half a list. An ask that is old by the time its
+link is up is not sent. Held by `a_look_that_a_newer_one_stopped_is_no_answer` and
+`an_ask_that_is_old_when_its_link_comes_up_is_not_sent`.
+
+2021. **An older Flare on a linked computer is a normal state.** A missing capability and `unknown_method` both give
+`FarAnswer::Older`, which a window shows as one quiet line and never as an error.
+
+2022. **What a linked computer answers is read and never trusted: ids, paths and account ids must have their form,
+text is cleaned and cut, counts are bounded, and the found words are marked on this side.**
+
+2023. **A hidden session saves the accounts it ran under and comes back under them, and that start does not link the
+account's folder again.** This also holds for a plain `remote.open` under an extra account. A session with none saved
+gets the accounts in use, as before. A removed account is dropped before anything starts.
+
+2024. **A `remote.open` that meets a host still restoring its tabs is sent again with the same open id.** It does not
+end the viewer's tab.
+
+2025. **The places come from worker threads within a time limit.** A pinned folder is never looked at, only its name
+and path are read. A drive that does not answer keeps its letter and holds one thread at most, and an ask that comes
+during a look waits for that look.

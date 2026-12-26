@@ -24,6 +24,7 @@ pub mod reports;
 pub mod resolve;
 pub mod retired;
 pub mod sidebar;
+pub mod word;
 
 #[cfg(test)]
 mod testutil;

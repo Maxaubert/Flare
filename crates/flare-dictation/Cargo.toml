@@ -17,6 +17,7 @@ ureq.workspace = true
 zip.workspace = true
 libloading.workspace = true
 log.workspace = true
+unicode-normalization.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

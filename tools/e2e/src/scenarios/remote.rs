@@ -919,13 +919,12 @@ fn open_menu_labels(ctx: &mut Ctx, app: &mut App) -> Vec<Value> {
     rows
 }
 
-/// Clicks the open menu's row at `idx`, as `menus.slint` lays it out: a hairline border, 28 px rows, a hairline between
-/// two rows of one group. Only for a row of the menu's first group: the gaps between groups are wider.
-fn click_row(app: &mut App, idx: usize) -> Result<(), String> {
-    let (x, y, w, _) = super::input_b::css(&probe(app, "ui.rect", json!({ "name": "menu" })))
-        .ok_or("no menu rectangle")?;
-    let at_y = y + 1.0 + idx as f64 * 29.0 + 14.0;
-    app.session.click((x + w / 2.0) as f32, at_y as f32)
+/// Types the keys that pick a row of the open menu (rule 1724).
+fn menu_keys(app: &mut App, keys: &[&str]) -> Result<(), String> {
+    for k in keys {
+        app.session.key(k)?;
+    }
+    Ok(())
 }
 
 fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
@@ -979,13 +978,13 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
             rows[idx]["logo_icon"] == json!(true),
             "the machine's logo fills in the label's ink",
         );
-        // Rule 1357: this PC's "Choose a folder…" first, the machine right under it, the recents after.
-        ctx.ok(idx == 1, "the machine's row is the menu's second");
         ctx.ok(
-            rows[idx]["hint"] == json!("choose folder"),
-            "the machine's row says it chooses a folder",
+            idx == 1
+                && rows[0]["label"] == json!("Cloud computer")
+                && rows[idx]["parent"] == json!(0),
+            "the machine is in the flyout of the menu's first row",
         );
-        click_row(&mut a, idx)?;
+        menu_keys(&mut a, &["ArrowDown", "ArrowRight", "Enter"])?;
         // Rule 1282: the pick opens the folder browser at the host's home, listed over the loopback link.
         let mut browser = Value::Null;
         let listed = ctx.until("the folder browser's list", 20_000, &mut || {
@@ -1063,7 +1062,8 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
             .iter()
             .position(|r| r["label"] == json!("Close tab"))
             .ok_or("no Close tab on the remote tab's menu")?;
-        click_row(&mut a, close)?;
+        ctx.ok(close + 1 == rows.len(), "Close tab is the menu's last row");
+        menu_keys(&mut a, &["ArrowUp", "Enter"])?;
         let mut left = 0;
         ctx.until("the remote tab gone from the viewer", 10_000, &mut || {
             left = a.session.state().map_or(usize::MAX, |s| s.tabs.len());

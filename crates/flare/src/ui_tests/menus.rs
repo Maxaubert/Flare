@@ -1423,3 +1423,147 @@ fn a_hover_takes_the_keys_row_over() {
         "the keys go on from the hovered row"
     );
 }
+
+/// A calm menu (the sidebar's three): the first row stands 4 px under the border, and a line with 4 px on each side
+/// parts two groups and nothing else.
+fn calm_row(h: &Harness<MenusPreview>, scale: f32, rows: usize, groups: usize) -> (f32, f32) {
+    let hair = hair(scale);
+    (
+        h.comp.get_panel_x() + 20.0,
+        h.comp.get_panel_y()
+            + hair
+            + 4.0
+            + rows as f32 * 28.0
+            + groups as f32 * (8.0 + hair)
+            + 14.0,
+    )
+}
+
+#[test]
+fn a_calm_menu_has_lines_between_its_groups_only() {
+    for scale in SCALES {
+        let h = harness(scale);
+        h.comp.set_menu_calm(true);
+        let rows = vec![
+            row("One"),
+            row("Two"),
+            MenuRow {
+                group: true,
+                ..row("Three")
+            },
+        ];
+        open_menu(&h, rows, 40.0, 40.0);
+        h.render();
+        let hair = hair(scale);
+        let want = 3.0 * 28.0 + 8.0 + hair + 2.0 * (4.0 + hair);
+        let got = h.comp.get_panel_h();
+        assert!((got - want).abs() <= 1.0 / scale, "{got} at {scale}");
+        for (i, groups) in [(0, 0), (1, 0), (2, 1)] {
+            h.comp.set_menu_open(true);
+            h.advance(0);
+            let (x, y) = calm_row(&h, scale, i, groups);
+            h.click(x, y);
+            assert_eq!(h.comp.get_picked_index(), i as i32, "at {scale}");
+        }
+    }
+}
+
+/// The pointer may cross the rows between a flyout's row and the flyout at an angle: the flyout stays. A pointer that
+/// stops on another flyout's row opens that one.
+#[test]
+fn a_slanted_way_to_a_flyout_keeps_it_open() {
+    let h = Harness::new(1.0, 700, 300, || MenusPreview::new().unwrap());
+    h.comp.set_menu_calm(true);
+    let fly = |label: &str| MenuRow {
+        flyout: true,
+        ..row(label)
+    };
+    let child = |label: &str, parent: i32| MenuRow {
+        parent,
+        ..row(label)
+    };
+    let rows = vec![
+        fly("First"),
+        child("One", 0),
+        child("Two", 0),
+        child("Three", 0),
+        fly("Second"),
+        child("Four", 4),
+    ];
+    open_menu(&h, rows, 40.0, 40.0);
+    h.render();
+    let (x, y) = calm_row(&h, 1.0, 0, 0);
+    hover_at(&h, (x, y));
+    h.advance(400);
+    assert_eq!(h.comp.get_open_sub(), 0);
+    // Down and to the right over "Second", then into the flyout.
+    let second = calm_row(&h, 1.0, 1, 0).1;
+    for step in 1..=6 {
+        h.move_to(x + 15.0 * step as f32, y + (second - y) * step as f32 / 6.0);
+        h.advance(16);
+    }
+    assert_eq!(h.comp.get_open_sub(), 0, "on the way");
+    h.move_to(h.comp.get_fly_x() + 30.0, h.comp.get_fly_y() + 70.0);
+    h.advance(400);
+    assert_eq!(h.comp.get_open_sub(), 0, "it is there");
+    // Resting on "Second" opens its own.
+    hover_at(&h, (x, second));
+    h.advance(400);
+    assert_eq!(h.comp.get_open_sub(), 4);
+}
+
+/// A slow pointer has as long as it needs, as long as it goes on toward the flyout; one that stops loses it.
+#[test]
+fn a_slow_slanted_way_to_a_flyout_keeps_it_open() {
+    let h = Harness::new(1.0, 700, 300, || MenusPreview::new().unwrap());
+    h.comp.set_menu_calm(true);
+    let mut rows = vec![MenuRow {
+        flyout: true,
+        ..row("First")
+    }];
+    rows.extend((0..5).map(|_| MenuRow {
+        parent: 0,
+        ..row("Child")
+    }));
+    rows.extend((0..4).map(|_| row("Other")));
+    open_menu(&h, rows, 40.0, 40.0);
+    h.render();
+    let (x, y) = calm_row(&h, 1.0, 0, 0);
+    hover_at(&h, (x, y));
+    h.advance(400);
+    assert_eq!(h.comp.get_open_sub(), 0);
+    // A row each 200 ms: the way takes 800 ms.
+    for step in 1..=4 {
+        h.move_to(x + 20.0 * step as f32, y + 28.0 * step as f32);
+        h.advance(200);
+        assert_eq!(h.comp.get_open_sub(), 0, "row {step}");
+    }
+    h.advance(700);
+    assert_eq!(h.comp.get_open_sub(), -1, "it stopped");
+}
+
+#[test]
+fn a_long_computer_name_is_cut_and_its_word_stays_in_the_window() {
+    let h = Harness::new(1.0, 600, 300, || MenusPreview::new().unwrap());
+    h.comp.set_menu_calm(true);
+    let rows = vec![
+        MenuRow {
+            flyout: true,
+            ..row("Cloud computer")
+        },
+        MenuRow {
+            parent: 0,
+            hint: "Offline".into(),
+            ..row("The office workstation upstairs beside the old printer")
+        },
+    ];
+    open_menu(&h, rows, 40.0, 40.0);
+    h.render();
+    hover_at(&h, calm_row(&h, 1.0, 0, 0));
+    h.advance(400);
+    h.render();
+    assert!(h.comp.get_fly_open());
+    let (x, w) = (h.comp.get_fly_x(), h.comp.get_fly_w());
+    assert!(w <= 320.5, "{w}");
+    assert!(x >= 0.0 && x + w <= 600.0, "{x} + {w}");
+}

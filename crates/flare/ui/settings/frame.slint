@@ -7,6 +7,7 @@ import { RailItem, SetHit } from "types.slint";
 import { SetRowFrame, SetPanel } from "row.slint";
 import { TipKind } from "../tip.slint";
 import { SetReveal } from "reveal.slint";
+import { VoiceBack } from "voice.slint";
 
 // Rail item: icon and label; chosen is a grey fill, never the accent.
 component RailButton inherits Rectangle {
@@ -104,6 +105,8 @@ component RailButton inherits Rectangle {
 export component SetFrame inherits Rectangle {
     in property <[RailItem]> rail;
     in property <string> page-title;
+    // A page inside another one: the outer page's name, on a row over the title that goes back to it. "" for none.
+    in property <string> back-label;
     in property <bool> narrow;
     in-out property <string> find-text;
     in property <bool> searching;
@@ -121,6 +124,7 @@ export component SetFrame inherits Rectangle {
     // A change of this flag asks for the focus in the Find field.
     in property <bool> find-focused-request;
     callback page-chosen(string);
+    callback back();
     callback find-edited(string);
     callback find-key(string, bool);
     callback hit-chosen(int);
@@ -134,11 +138,14 @@ export component SetFrame inherits Rectangle {
     out property <length> rail-w: root.narrow ? SettingsShape.rail-narrow-w : SettingsShape.rail-w;
     out property <length> pane-x: root.rail-w;
     out property <length> pane-w: root.width - root.rail-w;
-    out property <length> header-y: Px.snap(root.narrow ? 20px : 26px);
-    out property <length> header-h: Px.snap(root.narrow ? 20px + 27.6px : 26px + 27.6px) - root.header-y;
+    // The top of the page's words; the back row takes its own height there.
+    property <length> top-y: root.narrow ? 20px : 26px;
+    property <length> title-y: root.top-y + (root.back-label != "" && !root.searching ? 28px : 0px);
+    out property <length> header-y: Px.snap(root.title-y);
+    out property <length> header-h: Px.snap(root.title-y + 27.6px) - root.header-y;
     out property <length> content-x: Px.snap(root.narrow ? 20px : 44px);
     out property <length> content-w: max(0px, min(SettingsShape.column-max, root.pane-w) - 2 * (root.narrow ? 20px : 44px));
-    out property <length> content-top: Px.snap((root.narrow ? 20px : 26px) + 27.6px + 18px);
+    out property <length> content-top: Px.snap(root.title-y + 27.6px + 18px);
     // The rail's boxes.
     out property <length> side: root.narrow ? 8px : 12px;
     out property <length> item-x: root.side;
@@ -252,6 +259,12 @@ export component SetFrame inherits Rectangle {
         interactive: false;
         changed content-y => { root.scroll-y = -self.content-y; }
 
+        if root.back-label != "" && !root.searching: VoiceBack {
+            x: root.content-x;
+            y: Px.snap(root.top-y - 5px);
+            label: root.back-label;
+            clicked => { root.back(); }
+        }
         Text {
             x: root.content-x;
             y: root.header-y;

@@ -2208,7 +2208,7 @@ mod tests {
         for (m, tone) in [
             ("Cancelled", Tone::Quiet),
             ("Heard nothing", Tone::Quiet),
-            ("Choose a speech model in Settings", Tone::Warn),
+            ("Choose a voice model in Settings", Tone::Warn),
         ] {
             let mut s = serving();
             let fx = s.on(SvcEvent::Routed(RouteResult::Message(m.into())), 1.0);
@@ -2889,7 +2889,7 @@ mod tests {
         for m in [
             "Cancelled",
             "Heard nothing",
-            "Choose a speech model in Settings",
+            "Choose a voice model in Settings",
         ] {
             let mut s = serving();
             let fx = s.on(SvcEvent::Routed(RouteResult::Message(m.into())), 1.0);

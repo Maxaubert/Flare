@@ -32,6 +32,8 @@ pub struct TabModel {
     kept: HashMap<String, String>,
     /// Each local tab's extra accounts (rule 1542), as (ai, id): its shell's, saved so a restored tab runs under them.
     accounts: HashMap<String, Vec<(String, String)>>,
+    /// The names the user gave (2026-12-26), by tab id: an agent's or a program's title never writes here.
+    names: HashMap<String, String>,
     /// Each remote tab's live state (remote sessions PR 3): the host's id of the tab and the output it read, which
     /// `tabs.json` keeps so a restart attaches to the same session (rule 288).
     remotes: HashMap<String, RemoteLive>,
@@ -91,6 +93,7 @@ impl TabModel {
             sessions: HashMap::new(),
             kept: HashMap::new(),
             accounts: HashMap::new(),
+            names: HashMap::new(),
             remotes: HashMap::new(),
             hidden: Vec::new(),
             run: new_run(),
@@ -106,8 +109,20 @@ impl TabModel {
         m.boot_front = boot.state.active_id.clone();
         m.state = boot.state;
         m.slots = boot.slots;
+        // A placeholder keeps its id when the restore settles, so its name stays with it.
+        for (id, t) in m.slots.iter().zip(&saved.tabs) {
+            if let Some(name) = t.name.as_deref().and_then(crate::restore::tab_name) {
+                m.names.insert(id.clone(), name);
+            }
+        }
         m.after_change();
         m
+    }
+
+    /// The placeholders' ids in the order of the saved tabs. The strip itself may stand in another order: tabs saved
+    /// before the groups are put together by computer.
+    pub fn slots(&self) -> &[String] {
+        &self.slots
     }
 
     /// No placeholders (tests, and a fresh start before `settle` with an empty plan).
@@ -128,9 +143,13 @@ impl TabModel {
         self.state.tabs.iter().map(|t| t.id.clone()).collect()
     }
 
-    /// The mru effect: follow the strip, drop a walk that no longer holds, touch the front tab.
+    /// The tabs of one computer stay together while two or more have tabs, so the sidebar, Ctrl+Tab, Ctrl+1 to 9 and
+    /// `tabs.json` have one order. Then the mru effect: follow the strip, drop a walk that no longer holds, touch the
+    /// front tab.
     fn after_change(&mut self) {
+        self.state.tabs = tabs::group_tabs(std::mem::take(&mut self.state.tabs));
         let ids = self.ids();
+        self.names.retain(|id, _| ids.contains(id));
         let active = self.state.active_id.clone();
         self.mru = sync_mru(&self.mru, &ids, active.as_deref());
         if let Some(w) = &self.walk
@@ -204,8 +223,47 @@ impl TabModel {
     }
 
     pub fn reorder(&mut self, id: &str, to: usize) {
+        let Some(from) = self.state.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        // A tab moves among its own computer's.
+        let range = tabs::drop_range(&self.state.tabs, from);
+        let to = to.clamp(range.start, range.end);
         self.state.tabs = tabs::reorder_tabs(&self.state.tabs, id, to);
         self.after_change();
+    }
+
+    /// Whether the sidebar groups the tabs by computer.
+    pub fn grouped(&self) -> bool {
+        tabs::on_two_computers(&self.state.tabs)
+    }
+
+    /// Moves all tabs of a computer (None: this one) in front of the group at `to`.
+    pub fn move_group(&mut self, machine: Option<&str>, to: usize) {
+        self.state.tabs = tabs::move_group(std::mem::take(&mut self.state.tabs), machine, to);
+        self.after_change();
+    }
+
+    /// The name the user gave tab `id`.
+    pub fn name_of(&self, id: &str) -> Option<&str> {
+        self.names.get(id).map(String::as_str)
+    }
+
+    /// Names a shell tab; an empty name gives its automatic one back. False when nothing changed.
+    pub fn set_name(&mut self, id: &str, name: &str) -> bool {
+        let shell = |t: &Tab| t.id == id && t.kind == TabKind::Shell;
+        if !self.state.tabs.iter().any(shell) {
+            return false;
+        }
+        let new = crate::restore::tab_name(name);
+        if new.as_deref() == self.name_of(id) {
+            return false;
+        }
+        match new {
+            Some(n) => self.names.insert(id.to_string(), n),
+            None => self.names.remove(id),
+        };
+        true
     }
 
     /// A hidden session in `cwd` for the machine `opener` (rule 1302): never added to the strip, so nothing in front
@@ -497,7 +555,7 @@ impl TabModel {
             }
             let id = self.open_hidden(&h.cwd, &h.opener, h.open_id.as_deref(), h.size, clock);
             spawn.push(Spawn {
-                accounts: None,
+                accounts: h.accounts.clone(),
                 id,
                 cwd: h.cwd.clone(),
                 resume: h.resume.clone(),
@@ -534,6 +592,7 @@ impl TabModel {
                     Some(m) => {
                         let live = self.remotes.get(&t.id);
                         SavedTab {
+                            name: self.name_of(&t.id).map(str::to_string),
                             accounts: Vec::new(),
                             cwd: t.cwd.clone(),
                             agent: self.agent_kind(&t.id),
@@ -549,6 +608,7 @@ impl TabModel {
                     None => {
                         let (agent, session) = self.saved_agent_session(&t.id);
                         SavedTab {
+                            name: self.name_of(&t.id).map(str::to_string),
                             accounts: self.accounts_of(&t.id).to_vec(),
                             cwd: t.cwd.clone(),
                             agent,
@@ -574,14 +634,32 @@ impl TabModel {
                         opener: h.opener.clone(),
                         open_id: h.open_id.clone(),
                         size: h.size,
+                        accounts: self.accounts_of(&h.tab.id).to_vec(),
                     }
                 })
                 .collect(),
         }
     }
 
+    /// What each tab is called: the user's name, else the automatic one (weighed against the other automatic ones).
     pub fn labels(&self) -> Vec<String> {
-        tabs::tab_labels(&self.state.tabs)
+        if self.names.is_empty() {
+            return tabs::tab_labels(&self.state.tabs);
+        }
+        let own = |t: &Tab| self.names.get(&t.id).cloned();
+        let unnamed: Vec<Tab> = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| own(t).is_none())
+            .cloned()
+            .collect();
+        let mut automatic = tabs::tab_labels(&unnamed).into_iter();
+        self.state
+            .tabs
+            .iter()
+            .map(|t| own(t).unwrap_or_else(|| automatic.next().unwrap_or_default()))
+            .collect()
     }
 
     pub fn active(&self) -> Option<&Tab> {
@@ -620,6 +698,170 @@ mod tests {
 
     fn front(m: &TabModel) -> Option<&str> {
         m.state.active_id.as_deref()
+    }
+
+    fn tag(id: &str) -> MachineTag {
+        MachineTag::of_id(id)
+    }
+
+    fn far(m: &mut TabModel, machine: &str, cwd: &str) -> String {
+        m.open_remote_tab(tag(machine), cwd, RemoteLive::default())
+    }
+
+    fn order(m: &TabModel) -> Vec<&str> {
+        m.state.tabs.iter().map(|t| t.cwd.as_str()).collect()
+    }
+
+    #[test]
+    fn a_name_stays_with_its_tab_and_an_empty_one_gives_the_automatic_name_back() {
+        let (mut m, a, b, _c) = abc();
+        assert!(m.set_name(&b, "  Server  "));
+        assert!(!m.set_name(&b, "Server"), "the same name is no change");
+        assert_eq!(m.labels(), ["a", "Server", "c"]);
+        // The folder and the agent change: the name stays.
+        m.set_cwd(&b, r"C:\other");
+        m.set_agent(&b, Some(AgentKind::Claude));
+        m.reorder(&b, 0);
+        assert_eq!(m.labels(), ["Server", "a", "c"]);
+        assert_eq!(m.saved().tabs[0].name.as_deref(), Some("Server"));
+        assert!(m.set_name(&b, "   "));
+        assert_eq!(m.labels(), ["other", "a", "c"]);
+        assert_eq!(m.saved().tabs[0].name, None);
+        m.set_name(&a, "gone");
+        m.close(&a);
+        assert_eq!(m.name_of(&a), None);
+        m.open_settings();
+        assert!(!m.set_name(SETTINGS_ID, "x"));
+    }
+
+    #[test]
+    fn a_named_tab_no_longer_makes_its_twin_say_the_parent() {
+        let mut m = TabModel::empty(0);
+        let a = m.open_tab(r"C:\x\api");
+        m.open_tab(r"C:\y\api");
+        assert_eq!(m.labels(), ["api - x", "api - y"]);
+        m.set_name(&a, "mine");
+        assert_eq!(m.labels(), ["mine", "api"]);
+    }
+
+    #[test]
+    fn a_saved_name_is_there_from_the_first_frame_and_after_the_restore() {
+        let (mut m, a, _b, c) = abc();
+        m.set_name(&a, "one");
+        m.set_name(&c, "three");
+        m.restore_done = true;
+        let saved = m.saved();
+        let mut back = TabModel::boot(&saved, 9);
+        assert_eq!(back.labels(), ["one", "b", "three"]);
+        // The second folder is gone: its tab goes, the names stay with the right ones.
+        let r = crate::restore::plan_restore(&saved, &|p| p != r"C:\b", &|_| Vec::new());
+        back.settle(&r);
+        assert_eq!(back.labels(), ["one", "three"]);
+        assert_eq!(
+            back.saved().tabs.last().and_then(|t| t.name.clone()),
+            Some("three".into())
+        );
+    }
+
+    /// The tabs of a computer stand together from the moment a second computer has one, in every order there is.
+    #[test]
+    fn tabs_are_kept_together_by_computer_while_two_have_tabs() {
+        let mut m = TabModel::empty(0);
+        let a = m.open_tab("a");
+        assert!(!m.grouped());
+        let x = far(&mut m, "mini", "x");
+        assert!(m.grouped());
+        let b = m.open_tab("b");
+        assert_eq!(front(&m), Some(b.as_str()), "the new tab is in front");
+        assert_eq!(order(&m), ["a", "b", "x"]);
+        far(&mut m, "mini", "y");
+        m.open_settings();
+        m.open_tab("c");
+        assert_eq!(order(&m), ["a", "b", "c", "x", "y", ""], "Settings is last");
+        // Ctrl+4 and Ctrl+Tab go by the same order.
+        assert!(m.jump(4));
+        assert_eq!(front(&m), Some(x.as_str()));
+        m.step(-1, TabSwitch::Order);
+        assert_eq!(m.active().map(|t| t.cwd.as_str()), Some("c"));
+        let cwds: Vec<String> = m.saved().tabs.into_iter().map(|t| t.cwd).collect();
+        assert_eq!(cwds, ["a", "b", "c", "x", "y"]);
+        // A tab never leaves its computer's group.
+        m.reorder(&a, 99);
+        assert_eq!(order(&m), ["b", "c", "a", "x", "y", ""]);
+        m.reorder(&x, 0);
+        assert_eq!(order(&m), ["b", "c", "a", "x", "y", ""]);
+        m.reorder(SETTINGS_ID, 0);
+        assert_eq!(order(&m).last(), Some(&""));
+    }
+
+    #[test]
+    fn a_group_moves_as_one_and_the_last_tab_of_a_computer_ends_the_groups() {
+        let mut m = TabModel::empty(0);
+        m.open_tab("a");
+        let x = far(&mut m, "mini", "x");
+        far(&mut m, "office", "o");
+        let b = m.open_tab("b");
+        assert_eq!(order(&m), ["a", "b", "x", "o"]);
+        m.move_group(None, 3);
+        assert_eq!(order(&m), ["x", "o", "a", "b"]);
+        m.move_group(Some("office"), 0);
+        assert_eq!(order(&m), ["o", "x", "a", "b"]);
+        m.move_group(Some("gone"), 0);
+        assert_eq!(order(&m), ["o", "x", "a", "b"]);
+        assert_eq!(front(&m), Some(b.as_str()));
+        let o = m.state.tabs[0].id.clone();
+        m.close(&o);
+        assert!(m.grouped());
+        m.close(&x);
+        assert!(!m.grouped());
+        m.reorder(&b, 0);
+        assert_eq!(order(&m), ["b", "a"], "one computer: any order again");
+    }
+
+    /// Tabs saved in a mixed order (before the groups) come back together, and each slot still names its own saved tab.
+    #[test]
+    fn a_mixed_saved_order_is_grouped_and_each_slot_keeps_its_tab() {
+        let tab = |cwd: &str, machine: Option<&str>| SavedTab {
+            name: Some(format!("n-{cwd}")),
+            accounts: Vec::new(),
+            cwd: cwd.into(),
+            agent: None,
+            remote: machine.map(|m| SavedRemote {
+                machine: m.into(),
+                host_tab: None,
+                last_seq: 0,
+                open_id: None,
+            }),
+            session: None,
+        };
+        let saved = SavedTabs {
+            tabs: vec![
+                tab("a", None),
+                tab("x", Some("mini")),
+                tab("b", None),
+                tab("y", Some("mini")),
+            ],
+            active: 2,
+            hidden: Vec::new(),
+        };
+        let mut m = TabModel::boot(&saved, 0);
+        assert_eq!(order(&m), ["a", "b", "x", "y"]);
+        assert_eq!(m.labels(), ["n-a", "n-b", "n-x", "n-y"]);
+        assert_eq!(m.active().map(|t| t.cwd.as_str()), Some("b"));
+        for (id, s) in m.slots().iter().zip(&saved.tabs) {
+            let t = m.state.tabs.iter().find(|t| &t.id == id).unwrap();
+            assert_eq!(t.cwd, s.cwd);
+        }
+        let r = crate::restore::plan_restore(&saved, &|_| true, &|_| Vec::new());
+        let spawn = m.settle(&r);
+        assert_eq!(order(&m), ["a", "b", "x", "y"]);
+        for s in &spawn {
+            let t = m.state.tabs.iter().find(|t| t.id == s.id).unwrap();
+            assert_eq!(
+                (t.cwd.as_str(), t.remote.is_some()),
+                (s.cwd.as_str(), s.remote.is_some())
+            );
+        }
     }
 
     #[test]
@@ -706,6 +948,7 @@ mod tests {
             m.saved().tabs,
             vec![
                 SavedTab {
+                    name: None,
                     accounts: Vec::new(),
                     cwd: r"C:\a".into(),
                     agent: None,
@@ -713,6 +956,7 @@ mod tests {
                     session: None,
                 },
                 SavedTab {
+                    name: None,
                     accounts: Vec::new(),
                     cwd: r"C:\b".into(),
                     agent: Some(AgentKind::Claude),
@@ -818,6 +1062,7 @@ mod tests {
         let saved = SavedTabs {
             tabs: vec![
                 SavedTab {
+                    name: None,
                     accounts: Vec::new(),
                     cwd: r"C:\a".into(),
                     agent: Some(AgentKind::Claude),
@@ -825,6 +1070,7 @@ mod tests {
                     session: None,
                 },
                 SavedTab {
+                    name: None,
                     accounts: Vec::new(),
                     cwd: r"C:\b".into(),
                     agent: None,
@@ -874,6 +1120,7 @@ mod tests {
     fn saved_if_restored_is_none_until_the_restore_answered() {
         let saved = SavedTabs {
             tabs: vec![SavedTab {
+                name: None,
                 accounts: Vec::new(),
                 cwd: r"C:\a".into(),
                 agent: None,
@@ -1100,6 +1347,7 @@ mod hidden_tests {
                 opener: "Mac Mini".into(),
                 open_id: Some("o-1".into()),
                 size: Some((90, 30)),
+                accounts: Vec::new(),
             }]
         );
         let back = parse_tabs(&tabs_json(&s));
@@ -1125,6 +1373,7 @@ mod hidden_tests {
                 opener: "Mac Mini".into(),
                 open_id: Some("o-1".into()),
                 size: Some((90, 30)),
+                accounts: None,
             }],
         });
         assert_eq!(spawn.len(), 2);

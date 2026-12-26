@@ -175,7 +175,7 @@ pub const TERMINAL_OPTIONS: [RowDef; 9] = [
 ];
 
 /// The dictation rows. The GPU row is offered only with an NVIDIA adapter.
-pub const DICTATION_OPTIONS: [RowDef; 12] = [
+pub const DICTATION_OPTIONS: [RowDef; 11] = [
     RowDef {
         id: "dictation-enabled",
         label: "Use dictation",
@@ -228,19 +228,6 @@ pub const DICTATION_OPTIONS: [RowDef; 12] = [
         icon: "mic",
         keywords: "input device level headset",
         keys: &["flare.dictation.mic"],
-        kind: RowKind::Choice,
-        source: Source::Dictation,
-        only_nvidia: false,
-    },
-    RowDef {
-        id: "dictation-language",
-        label: "Spoken language",
-        sub: "The language you speak.",
-        section: "listening",
-        page: "dictation",
-        icon: "globe",
-        keywords: "locale english norwegian auto detect",
-        keys: &["flare.dictation.language"],
         kind: RowKind::Choice,
         source: Source::Dictation,
         only_nvidia: false,
@@ -300,18 +287,18 @@ pub const DICTATION_OPTIONS: [RowDef; 12] = [
     },
     RowDef {
         id: "dictation-model",
-        label: "Speech models",
-        sub: if cfg!(target_os = "macos") {
-            "Downloaded once and kept on this Mac."
-        } else {
-            "Downloaded once and kept on this PC."
-        },
+        label: "Voice models",
+        sub: "The language you speak and its model.",
         section: "models",
         page: "dictation",
-        icon: "download",
-        keywords: "whisper parakeet download model",
-        keys: &["flare.dictation.model"],
-        kind: RowKind::Manager,
+        icon: "globe",
+        keywords: "spoken language locale auto detect english norwegian swedish danish german french spanish speech voice whisper parakeet nb kb download model",
+        keys: &[
+            "flare.dictation.model",
+            "flare.dictation.language",
+            "flare.dictation.voices",
+        ],
+        kind: RowKind::Choice,
         source: Source::Dictation,
         only_nvidia: false,
     },
@@ -1169,7 +1156,7 @@ pub const APP_OPTIONS: [RowDef; 55] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 80] = [
+pub const ROW_ORDER: [&str; 79] = [
     "tab-switch",
     "window-edges",
     "app-icon",
@@ -1234,7 +1221,6 @@ pub const ROW_ORDER: [&str; 80] = [
     "dictation-mode",
     "dictation-hotkey",
     "dictation-mic",
-    "dictation-language",
     "dictation-words",
     "dictation-pause-media",
     "dictation-sounds",
@@ -1307,14 +1293,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 80);
+        assert_eq!(ids.len(), 79);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 80);
+        assert_eq!(distinct.len(), 79);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1356,17 +1342,21 @@ mod tests {
     }
 
     #[test]
-    fn dictation_has_one_key_per_option_under_flare_dictation_and_only_gpu_has_none() {
-        assert_eq!(DICTATION_OPTIONS.len(), 12);
+    fn dictation_keys_are_under_flare_dictation_each_named_once_and_only_gpu_has_none() {
+        assert_eq!(DICTATION_OPTIONS.len(), 11);
         let mut keys: Vec<&str> = Vec::new();
         for r in DICTATION_OPTIONS.iter() {
             if r.id == "dictation-gpu" {
                 assert!(r.keys.is_empty());
                 continue;
             }
-            assert_eq!(r.keys.len(), 1, "{}", r.id);
-            assert!(r.keys[0].starts_with("flare.dictation."), "{}", r.id);
-            keys.push(r.keys[0]);
+            // The voice models hold the model, its language and the added languages (one page, one choice).
+            let want = if r.id == "dictation-model" { 3 } else { 1 };
+            assert_eq!(r.keys.len(), want, "{}", r.id);
+            for k in r.keys {
+                assert!(k.starts_with("flare.dictation."), "{}", r.id);
+                keys.push(k);
+            }
         }
         let count = keys.len();
         keys.sort_unstable();
@@ -1411,12 +1401,11 @@ mod tests {
                 "dictation-mode=flare.dictation.mode",
                 "dictation-hotkey=flare.dictation.hotkey",
                 "dictation-mic=flare.dictation.mic",
-                "dictation-language=flare.dictation.language",
                 "dictation-words=flare.dictation.words",
                 "dictation-pause-media=flare.dictation.pauseMedia",
                 "dictation-sounds=flare.dictation.sounds",
                 "dictation-look=flare.dictation.look",
-                "dictation-model=flare.dictation.model",
+                "dictation-model=flare.dictation.model+flare.dictation.language+flare.dictation.voices",
                 "dictation-gpu=",
                 "dictation-anywhere=flare.dictation.anywhere",
                 "help-enabled=flare.help.enabled",
@@ -1425,7 +1414,7 @@ mod tests {
                 "diag-mark=",
             ]
         );
-        assert_eq!(core.len(), 25);
+        assert_eq!(core.len(), 24);
 
         let app: Vec<String> = APP_OPTIONS.iter().map(store_line).collect();
         assert_eq!(
@@ -1631,6 +1620,7 @@ mod tests {
         // The dictation keys are read by flare-dictation's prefs module (M8 Task 7).
         let sources = [
             include_str!("../../flare-dictation/src/prefs.rs"),
+            include_str!("../../flare-dictation/src/voice.rs"),
             include_str!("help_prefs.rs"),
             include_str!("term_prefs.rs"),
             include_str!("tab_line.rs"),

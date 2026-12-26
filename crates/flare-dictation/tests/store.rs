@@ -1015,7 +1015,7 @@ fn the_shipped_catalogue_opens_and_the_failure_texts_are_the_parity_line() {
     let s = Store::open(fx.root.clone(), Box::new(MemFetch(fx.mem.clone())));
     let ids: Vec<String> = status(&s).into_iter().map(|i| i.id).collect();
     // The pack is offered on Windows only (rule 1082): a Mac's engine has Metal in it.
-    assert_eq!(ids.len(), if cfg!(windows) { 8 } else { 7 });
+    assert_eq!(ids.len(), if cfg!(windows) { 15 } else { 14 });
     assert_eq!(ids.contains(&"gpu-pack".to_string()), cfg!(windows));
     assert_eq!(Failure::Network.text(), "The download failed.");
     assert_eq!(
@@ -1023,6 +1023,10 @@ fn the_shipped_catalogue_opens_and_the_failure_texts_are_the_parity_line() {
         "The file failed its check and was deleted."
     );
     assert_eq!(Failure::Disk.text(), "It could not be written to disk.");
+    assert_eq!(
+        Failure::NoSpace.text(),
+        "There is not enough space on the disk."
+    );
     assert_eq!(Failure::Unpack.text(), "It could not be unpacked.");
 }
 
@@ -1127,4 +1131,100 @@ fn a_fetched_model_carries_no_quarantine_flag_and_is_not_executable() {
     );
     let mode = fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o111, 0, "a model is never executable: {mode:o}");
+}
+
+// ---- the seal: models of one size class have the same byte count, so the size says nothing ----
+
+#[test]
+fn a_file_of_the_right_size_is_not_a_model_until_its_seal_says_so() {
+    let fx = Fx::new();
+    // Two models made for one language each: the same size, other bytes.
+    let mut other = fx.good.clone();
+    other[1000] ^= 0xff;
+    let nb = fx.model("nb-whisper-large", "/good");
+    let kb = fx.item("kb-whisper-large", "/corrupt", &other, Kind::Model);
+    assert_eq!(nb.bytes, kb.bytes);
+    let s = fx.store(vec![nb.clone(), kb.clone()]);
+    assert_eq!(end(s.download("nb-whisper-large", quiet())), Ok(()));
+    let models = fx.root.join("models");
+    assert_eq!(
+        fx.models(),
+        ["nb-whisper-large.bin", "nb-whisper-large.bin.sha256"]
+    );
+    assert_eq!(
+        fs::read_to_string(models.join("nb-whisper-large.bin.sha256")).unwrap(),
+        nb.sha256
+    );
+    // The Norwegian file under the Swedish name, with no seal and then with the Norwegian one: never installed.
+    fs::copy(
+        models.join("nb-whisper-large.bin"),
+        models.join("kb-whisper-large.bin"),
+    )
+    .unwrap();
+    assert_eq!(s.model_path("kb-whisper-large"), None);
+    fs::write(models.join("kb-whisper-large.bin.sha256"), &nb.sha256).unwrap();
+    assert_eq!(s.model_path("kb-whisper-large"), None);
+    // A download replaces it with the right one.
+    assert_eq!(end(s.download("kb-whisper-large", quiet())), Ok(()));
+    assert_eq!(
+        sha(&fs::read(models.join("kb-whisper-large.bin")).unwrap()),
+        kb.sha256
+    );
+    assert!(s.model_path("kb-whisper-large").is_some());
+}
+
+#[test]
+fn a_model_from_before_the_seal_stays_installed_and_a_wrong_seal_does_not() {
+    let fx = Fx::new();
+    let s = fx.store(vec![fx.model("base", "/good")]);
+    let models = fx.root.join("models");
+    fs::create_dir_all(&models).unwrap();
+    fs::write(models.join("base.bin"), &fx.good).unwrap();
+    assert_eq!(status(&s), vec![st("base", ItemState::Installed)]);
+    assert_eq!(end(s.download("base", quiet())), Ok(()));
+    assert_eq!(fx.mem.hits("/good"), 0, "it is not downloaded again");
+    fs::write(models.join("base.bin.sha256"), "0".repeat(64)).unwrap();
+    assert_eq!(status(&s), vec![st("base", ItemState::Absent)]);
+}
+
+#[test]
+fn a_remove_takes_the_seal_too_and_a_failed_check_leaves_neither() {
+    let fx = Fx::new();
+    let s = fx.store(vec![
+        fx.model("nb-whisper-small", "/good"),
+        fx.model("kb-whisper-small", "/corrupt"),
+    ]);
+    assert_eq!(end(s.download("nb-whisper-small", quiet())), Ok(()));
+    s.remove("nb-whisper-small")
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        end(s.download("kb-whisper-small", quiet())),
+        Err(Failure::Checksum)
+    );
+    assert!(fx.models().is_empty(), "{:?}", fx.models());
+}
+
+/// Flare closed in the middle of a download: the half file is no model, the sweep takes it, and a new download works.
+#[test]
+fn a_half_file_from_an_app_that_closed_is_never_a_model() {
+    let fx = Fx::new();
+    let later = Arc::new(AtomicU64::new(epoch_ms() + 10 * 60_000));
+    let clock = {
+        let later = later.clone();
+        Arc::new(move || later.load(Ordering::SeqCst)) as Arc<dyn Fn() -> u64 + Send + Sync>
+    };
+    let s = fx.store_with(
+        vec![fx.model("nb-whisper-large", "/good")],
+        Some(clock),
+        None,
+    );
+    let models = fx.root.join("models");
+    fs::create_dir_all(&models).unwrap();
+    fs::write(models.join("nb-whisper-large.bin.part"), &fx.good[..4096]).unwrap();
+    assert_eq!(status(&s), vec![st("nb-whisper-large", ItemState::Absent)]);
+    assert!(fx.models().is_empty());
+    assert_eq!(end(s.download("nb-whisper-large", quiet())), Ok(()));
+    assert!(s.model_path("nb-whisper-large").is_some());
 }

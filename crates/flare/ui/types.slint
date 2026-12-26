@@ -58,6 +58,26 @@ export struct TabRow {
     line-kind: int,
     line: string,
     line-pct: int,
+    // The groups by computer (2026-12-26). `grouped`: the header says the computer, so the row wears no logo of it.
+    // `folded`: the row's group is folded. `away`: its computer does not answer. What stands over the row in its slot:
+    // 0 nothing, 1 its group's header, 2 the line alone. The header's group key, name, logo (as `machine`), whether the
+    // computer does not answer, whether it is folded, how many tabs it has, their marks (bits: 1 question, 2 working, 4
+    // finished, 8 failed), whether the front tab is among them, whether it is the first (no line above), and its carry
+    // offset.
+    grouped: bool,
+    folded: bool,
+    away: bool,
+    head: int,
+    head-key: string,
+    head-name: string,
+    head-logo: int,
+    head-offline: bool,
+    head-folded: bool,
+    head-count: int,
+    head-marks: int,
+    head-front: bool,
+    head-first: bool,
+    head-offset: length,
 }
 
 // One row of the plugins' sidebar sections (plugins phase 4), the sidebar's and the Plugins dropdown's alike:
@@ -101,9 +121,11 @@ export struct MenuRow { label: string, hint: string, icon: string, filled-icon: 
 
 export struct NoteSection { heading: string, entries: [string] }
 
-// The remote folder browser (rule 1282): a name in the host's folder, and a crumb of the bar (`live`: a click goes
-// there; `last`: the folder shown, in bold).
-export struct RemoteFolderRow { name: string, dir: bool }
+// The folder window: a row of its places (`kind` is its icon: 0 a folder, 1 home, 2 the desktop, 3 documents, 4 downloads,
+// 5 pictures, 6 music, 7 videos, 8 a drive, 9 the computer; `on` the folder shown is in it; `rule` a divider above it;
+// `child` a drive under the computer; `fold` the computer's arrow: 0 none, 1 open, 2 closed), and a crumb of the path
+// (`live`: a click goes there; `last`: the folder shown, in bold).
+export struct SidePlace { name: string, kind: int, pinned: bool, on: bool, rule: bool, child: bool, fold: int }
 export struct RemoteCrumb { label: string, live: bool, last: bool }
 
 // The worktree sheet (Git worktree tabs): a new worktree tab, or a worktree to remove (`removing`). `branch` is the name
@@ -147,9 +169,12 @@ export struct QuickLimitLine { head: bool, name: string, value: string, tone: in
 // "Also remove PawnIO" box (shown only when Flare installed PawnIO) and the primary button's word.
 export struct TempSheetLook { title: string, body: string, faceit: string, tick-shown: bool, ticked: bool, primary: string }
 
-// Session search: a piece of a line (`hit`: a typed word, drawn in bold), and one row of its list: the title and the line
-// that matched in pieces, when it was last used, the agent and the folder, whether a tab holds the session, and why it
-// cannot open ("" when it can). `name` is the title in one piece, for a screen reader.
+// A piece of a session's line (`hit`: a typed word, drawn in bold), and one past session as the history search and the
+// folder window list it: the title and the line in pieces, when it was last used, the agent's name and its icon (`kind` of
+// AgentIcon), the whole folder and the words that name it in the row (`place`), whether a tab holds the session and
+// whether its agent works, and why it cannot open ("" when it can). `computer` and `os` are its label, "" for none. `name`
+// is the title in one piece, for a screen reader.
 export struct SessionPart { text: string, hit: bool }
 export struct SessionSearchRow { title: [SessionPart], name: string, when: string, line: [SessionPart], agent: string,
-                                 folder: string, open: bool, why: string }
+                                 folder: string, open: bool, why: string, kind: int, place: string, working: bool,
+                                 computer: string, os: string }

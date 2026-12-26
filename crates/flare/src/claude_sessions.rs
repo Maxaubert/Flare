@@ -20,7 +20,9 @@ use flare_agent::kinds::{AgentKind, DetectedAgent};
 use flare_term::handle::FixedLine;
 use flare_term::prompt_keys::{BoxScreen, agent_prompt, agy_note, read_prompt};
 
-use crate::menus_ui::MenuRowData;
+use crate::menus_ui::{
+    GLYPH_CLOSE, GLYPH_COMPACT, GLYPH_END, GLYPH_FORK, GLYPH_SESSION, GLYPH_START, MenuRowData,
+};
 use crate::remote_control::{Check, RowView, Tone, all_target, all_view};
 
 /// What the window knows of one tab, read fresh at every step.
@@ -314,6 +316,7 @@ fn row(label: &str, hint: &str, disabled: bool, pick: Pick) -> (MenuRowData, Str
 /// made, whose head is row `head` of the menu. `hint`: when it goes on, or nothing.
 pub fn cancel_continue_row(hint: &str, head: usize) -> (MenuRowData, String) {
     let (mut r, path) = row(CANCEL_CONTINUE, hint, false, Pick::CancelContinue);
+    r.icon = GLYPH_CLOSE;
     r.parent = i32::try_from(head).unwrap_or(i32::MAX);
     (r, path)
 }
@@ -400,11 +403,19 @@ pub fn tab_rows(
     }
     let parent = i32::try_from(first_index).unwrap_or(i32::MAX);
     let mut head = MenuRowData::labelled(MANAGE);
+    head.icon = GLYPH_SESSION;
     head.flyout = true;
     head.group = true;
     let mut rows = vec![(head, String::new())];
     for (mut r, path) in children {
         r.parent = parent;
+        r.icon = match Pick::of_path(&path) {
+            Some(Pick::CompactTab | Pick::CancelCompact) => GLYPH_COMPACT,
+            Some(Pick::EndTab) => GLYPH_END,
+            Some(Pick::ForkTab) => GLYPH_FORK,
+            Some(Pick::StartTab) => GLYPH_START,
+            _ => r.icon,
+        };
         rows.push((r, path));
     }
     rows

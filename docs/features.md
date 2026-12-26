@@ -712,6 +712,7 @@ the planner's decisions D1 to D16 are in the M9 plan and summarised as O28 to O4
   `assets/icon/app-windows.svg` (a gold flame on a dark rounded square), the Mac's from the Icon Composer icon
   `assets/icon/app-macos.icon` (Liquid Glass, compiled by `actool` into `Assets.car` plus a fallback `Flare.icns`).
   `flare-color.svg` stays the in-app mark.
+  2026-12-26: the start screen shows the word FLARE in blocks and no longer the two-toned flame (rules 1989 to 1991).
   2026-11-13 (owner: "the app icon should stay the same as default, no new default, just a picker so the user can
   change their look"): the original icon is the shipped app icon on both systems again (rule 1230): `build/icon.ico`
   and the Mac's `Flare.icns` both come from `assets/icon/flare-color.svg`. The new designs are choices instead:
@@ -2949,7 +2950,7 @@ Contract: `docs/surfaces/protocol.md` (`remote.hello`'s `os`, `remote.status`'s 
   protocol 0, here 1. Update it there."). Every machine is checked once a run when the page opens. Find a setting finds
   it ("ssh", "add a machine"). Rule 1194. Held by `ui_tests::settings_machines::*`, `machines_page::tests`,
   `ssh_config::tests`, `machines::tests` and the `flare-settings` page tests.
-- **The + menu.** One row per linked machine right under "Choose a folder…" (rule 1357, 2026-11-21; before, after the
+- **The + menu.** (Changed 2026-12-26: see "The design round" at the end.) One row per linked machine right under "Choose a folder…" (rule 1357, 2026-11-21; before, after the
   folders), its logo and its name; a pick opens the folder browser on that machine (rule 1282). No
   submenu. Held by `menus_ui::tests::each_linked_machine_is_one_row_under_choose_with_its_logo_and_name`,
   `ui_tests::term::flow::a_machines_row_in_the_plus_menu_opens_a_shell_there_wearing_its_logo` and the e2e `remoteUi`.
@@ -3655,7 +3656,7 @@ Maxs-Mac-Mini" stayed on "Loading..." with nothing to say. Rules 1373 and 1374.
   only then is the new address pinned and saved in `machines.json`. A computer there with another key is never used:
   "Its identity changed. Pair again". Every remote tab, its reconnects and the folder browser go through it
   (`machine_follow`).
-- **The folder browser always ends.** After 20 s with no answer, or when the machine cannot be reached, the dialog says
+- **The folder browser always ends.** (Since 2026-12-26 it is the folder window, with the same time limit.) After 20 s with no answer, or when the machine cannot be reached, the dialog says
   "Cannot reach <name>. Check that it is on and on this network." under the list, with a Try again button. A listing
   that comes later is still shown.
 - **Not yet.** Settings > Machines' Test and the Preview tunnel still use the saved address as it is (they follow once
@@ -4368,7 +4369,8 @@ only, and not in WSL or remote tabs.
 
 ## Session search, 2026-12-25
 
-Rules 1867 to 1869. Ctrl+Shift+H (Cmd+Shift+H on a Mac) finds any Claude session on this computer, open or past, by words
+Changed on 2026-12-26: the newest sessions show at once and linked computers are searched too (see "The design round" at
+the end). Rules 1867 to 1869. Ctrl+Shift+H (Cmd+Shift+H on a Mac) finds any Claude session on this computer, open or past, by words
 said in it. "Search sessions" in the Flare mark's menu and "Search Sessions..." in the Mac's Sessions menu do the same.
 
 - **What it finds.** From two typed characters it lists the sessions where one message, yours or Claude's, or the title
@@ -4489,3 +4491,58 @@ Rules 1891 to 1899. Ctrl+Shift+J (Cmd+Shift+J on a Mac) opens a plain shell unde
   while any tab has a second shell. Not measured.
 - **Tests.** `shell_drawer.rs`, `drawer_paint.rs`, `appctl/tests/drawer_tests.rs`, `ui_tests/drawer.rs`. There is no e2e
   scenario yet; the probe is `drawer.state` (`docs/e2e.md`).
+
+## The design round, 2026-12-26
+
+Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-26.
+
+### Start screen
+
+- The start screen shows the word FLARE built from blocks that fall in and pile up once when it opens (issue #59). Its
+  letters wear the app icon's background colour and its feet the icon's two flame colours, kept readable on every theme.
+  Another icon or theme colours it at once. This replaces the 2026-10-22 entry about the two-toned flame on the start
+  screen.
+
+### Sidebar
+
+- Calmer menus in the sidebar. A tab's menu, the arrow beside New tab and the new menu of the empty space have short
+  groups with a line between them.
+- Right-click the empty part of the sidebar for New tab, Choose a folder, Reopen closed tab, Second line, Hide sidebar
+  and Settings.
+- Cloud computer in the arrow's menu lists the linked computers and says Offline when one does not answer. A click
+  opens the folder window there.
+- History is the last row of the arrow's menu and opens the session search.
+- Rename tab. Type the name in the sidebar. Enter keeps it and Escape does not. An empty name gives the automatic one
+  back. The name is saved with the tab.
+- Copy in a tab's menu holds the folder path, the branch name and the session ID. Pin folder is there too.
+- Tabs are grouped by computer when they are on two or more. A click on a header folds the group, and it then shows
+  what its tabs say and how many they are. Drag a header to move the group.
+
+### Voice models
+
+- Voice models page: Settings > Dictation > Voice models shows the models on this PC as cards with a chip for each
+  language you added. The one in use has a ribbon.
+- Setup drawer: choose your language and then a model. The best one for this PC is first, and the download goes on
+  when you close the drawer.
+- Models made for Norwegian (NB-Whisper Large, Medium, Small and Base) and for Swedish (KB-Whisper Large, Medium and
+  Small), checked by SHA-256.
+- The model in use also sets the spoken language: Auto-detect listens for any language, a language chip only for that
+  one.
+- A failed download says why (no connection, no space on the disk, a failed check) with Retry and Dismiss.
+- Find a setting finds the page by language names and by the old words Spoken language and Speech models.
+
+### Past sessions, history search and folder window
+
+- History search: shows your latest sessions as soon as it opens and searches this computer and every linked one
+  together. Each row shows the folder, the time or Working or Open now, and the computer when one is linked. A computer
+  that does not answer is one line with Try again.
+- Folder window: "Choose a folder..." and a linked computer's row open the same window. Your places and drives are at
+  the left, the folders in the middle and the sessions of that folder at the right. One click goes into a folder, a card
+  opens its session and New tab here opens a tab.
+- Folder window keys: arrows, Enter, Backspace for one folder up, letters to jump, Tab for the next part, Ctrl+Enter
+  for a new tab and Escape to close.
+- A linked computer lists its past sessions and its places for your other computers. An older Flare there is told in
+  one quiet line.
+- A past session on a linked computer can be resumed there from here, under its own account, and never twice.
+- The side places of a folder window: the pinned folders of Windows Quick access in their order and the drives. On a
+  Mac the usual folders and the volumes.

@@ -978,8 +978,7 @@ fn the_remote_control_rows_are_drawn_in_both_menus() {
     f.ctl.borrow_mut().open_tab_menu(&api, 120.0, 30.0);
     f.h.advance(0);
     let _ = f.h.render();
-    let my = f.h.comp.get_menu_panel_y();
-    let shot = hovered(my + 1.0 + index_of(&f, MANAGE) as f32 * 29.0 + 14.0);
+    let shot = hovered(calm_row_top(&f, MANAGE) + 14.0);
     save(&shot, "manage-session-remote-control.png");
     assert_eq!(row_of(&f, RC_HEAD).2, 2, "this tab's tick");
     assert!(f.h.comp.get_menu_open_sub() >= 0, "the flyout is up");

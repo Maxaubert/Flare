@@ -379,9 +379,7 @@ pub fn dictate_anywhere(ctx: &mut Ctx) -> Result<(), String> {
     // PT: run.mjs:3239
     let keyed = widget_text(&mut app);
     ctx.ok(
-        keyed.contains("Listening")
-            || keyed.contains("speech model")
-            || keyed.contains("Speak now"),
+        keyed.contains("Listening") || keyed.contains("voice model") || keyed.contains("Speak now"),
         format!(
             "Ctrl+Win from another app opens the widget ({})",
             keyed.chars().take(80).collect::<String>()

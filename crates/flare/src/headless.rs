@@ -16,6 +16,7 @@ use flare_render::grid::Grid;
 use flare_render::raster::{DEFAULT_FAMILIES, Rasterizer};
 use flare_settings::kv::PrefStore;
 use flare_settings::look::{AgentIndicator, LookStore};
+use flare_settings::new_tab::set_new_tab_folder;
 use flare_settings::quick_view::set_quickview_on;
 use flare_settings::recent_roots::{remember_root, toggle_pin};
 use flare_settings::sidebar::{SidebarMode, set_sidebar_mode_stored};
@@ -45,6 +46,7 @@ use crate::e2e_probes::vertical;
 use crate::host::{GridHost, GridPainter, GridSource, SampleSource};
 use crate::live::{Live, LiveSource, shutdown};
 use crate::memory::process_memory;
+use crate::sessions_scene;
 use crate::settings_ctl::SettingsCtl;
 use crate::settings_scene;
 use crate::shell_drawer::{DrawerParts, DrawerView, drawer_options};
@@ -278,13 +280,27 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 53] = [
+pub const SCENES: [&str; 82] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
     "start",
+    "start-fall",
+    "start-yellow",
+    "start-empty",
+    "start-long",
     "menu-places",
     "menu-tab",
+    // The sidebar's menus, a name typed in place and the groups by computer (2026-12-26).
+    "menu-tab-copy",
+    "menu-tab-session",
+    "menu-cloud",
+    "menu-cloud-offline",
+    "menu-empty",
+    "menu-space",
+    "tab-rename",
+    "sidebar-groups",
+    "sidebar-groups-folded",
     "dialog-close",
     "tip",
     "term-selection",
@@ -308,6 +324,19 @@ pub const SCENES: [&str; 53] = [
     "marks-skeleton",
     "marks-close",
     "badge",
+    // The history search and the folder window (`sessions_scene.rs`).
+    "history",
+    "history-words",
+    "history-none",
+    "history-silent",
+    "history-long",
+    "folder-window",
+    "folder-window-far",
+    "folder-window-long",
+    "folder-window-many",
+    "folder-window-none",
+    "folder-window-fail",
+    "folder-window-loading",
     "settings",
     "update-chip",
     "update-chip-notice",
@@ -324,9 +353,14 @@ pub const SCENES: [&str; 53] = [
     "dictation-pill-message",
     "dictation-mark-sidebar",
     "dictation-page-top",
-    "dictation-page-models",
-    "dictation-page-ask",
     "dictation-page-end",
+    // Settings > Dictation > Voice models: nothing yet, the cards, and the setup drawer's steps.
+    "dictation-voice-empty",
+    "dictation-voice-models",
+    "dictation-voice-langs",
+    "dictation-voice-choose",
+    "dictation-voice-download",
+    "dictation-voice-ask",
     "dictation-widget-listening",
     "dictation-widget-starting",
     "dictation-widget-pick",
@@ -415,6 +449,7 @@ fn saved(cwds: &[String], active: usize) -> SavedTabs {
         tabs: cwds
             .iter()
             .map(|cwd| SavedTab {
+                name: None,
                 accounts: Vec::new(),
                 cwd: cwd.clone(),
                 agent: None,
@@ -452,6 +487,18 @@ fn start_places(p: &PrefStore) {
     remember_root(p, &github("notes"));
 }
 
+/// The start screen with the yellow and black app icon.
+fn start_yellow(p: &PrefStore) {
+    start_places(p);
+    flare_settings::app_icon::set_app_icon_word(p, "hazard-reverse");
+}
+
+/// The start screen with folder names longer than its list is wide.
+fn start_long(p: &PrefStore) {
+    toggle_pin(p, &github(&"a-very-long-folder-name-".repeat(4)));
+    remember_root(p, &github(&"another-long-folder-name-".repeat(4)));
+}
+
 /// Two pinned places and three recent ones: the menu of the New tab button's arrow lists them.
 fn menu_places(p: &PrefStore) {
     cards(p);
@@ -460,6 +507,49 @@ fn menu_places(p: &PrefStore) {
     remember_root(p, &github("Sonara"));
     remember_root(p, &github("notes"));
     remember_root(p, &github("Docs"));
+}
+
+/// Tabs on three computers: three here, two on a Mac and one on a PC that does not answer.
+fn grouped_tabs() -> SavedTabs {
+    let mut s = saved(
+        &[
+            github("Flare"),
+            github("web"),
+            github("notes"),
+            "/Users/me/site".into(),
+            "/Users/me/api".into(),
+            r"D:\work\reports".into(),
+        ],
+        0,
+    );
+    for (i, machine) in [(3, "mini"), (4, "mini"), (5, "office")] {
+        s.tabs[i].remote = Some(flare_tabs::restore::SavedRemote {
+            machine: machine.into(),
+            host_tab: None,
+            last_seq: 0,
+            open_id: None,
+        });
+        s.tabs[i].agent = (i == 3).then_some(AgentKind::Claude);
+    }
+    s
+}
+
+/// The computers the scenes know; the second has a long name.
+fn scene_machines() -> Vec<crate::machines::Machine> {
+    use flare_tabs::tabs::Os;
+    [
+        ("mini", "Mac Mini", Os::Mac),
+        ("office", "The office workstation upstairs", Os::Pc),
+    ]
+    .map(|(id, name, kind)| crate::machines::Machine {
+        id: id.into(),
+        name: name.into(),
+        kind: Some(kind),
+        ssh: id.into(),
+        flare: "flare".into(),
+        ..Default::default()
+    })
+    .into()
 }
 
 /// The tabs a scene restores and the preferences it sets before the window is made.
@@ -477,8 +567,16 @@ pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
     match name {
         "sidebar-open" | "sidebar-find" => (saved(&side, 1), pinned),
         "sidebar-collapsed" => (saved(&side, 1), collapsed),
-        "start" => (saved(&[], 0), start_places),
-        "menu-places" => (saved(&three, 0), menu_places),
+        "start" | "start-fall" => (saved(&[], 0), start_places),
+        "start-yellow" => (saved(&[], 0), start_yellow),
+        "start-empty" => (saved(&[], 0), |_| {}),
+        "start-long" => (saved(&[], 0), start_long),
+        "menu-places" | "menu-cloud" => (saved(&three, 0), menu_places),
+        "sidebar-groups" | "sidebar-groups-folded" | "menu-cloud-offline" => {
+            (grouped_tabs(), cards)
+        }
+        // Settings is the only tab and no folder is known: the arrow's menu has a note in their place.
+        "menu-empty" => (saved(&[], 0), cards),
         "dialog-close" => (saved(&three, 0), collapsed),
         // The Settings tab alone, as a fresh Prism Terminal profile shows it, in a fixed store
         // (M7, Task 51).
@@ -492,6 +590,7 @@ pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
         name if is_mark_scene(name) => marks_setup(name),
         // The update scenes: one tab; the update controller is made over it when the scene stages.
         name if is_update_scene(name) => (saved(&[github("Flare")], 0), collapsed),
+        name if sessions_scene::is_sessions_scene(name) => (saved(&three, 0), cards),
         // A tab's own menu and tooltip: over its card.
         _ => (saved(&three, 0), cards),
     }
@@ -521,7 +620,51 @@ pub(crate) fn scene_args(name: &str, args: &Args) -> Args {
 
 /// The scenes that draw the Dictation page through the real Settings frame.
 pub(crate) fn is_dictation_page_scene(name: &str) -> bool {
-    name.starts_with("dictation-page-")
+    name.starts_with("dictation-page-") || is_dictation_voice_scene(name)
+}
+
+/// Those of them that show the Voice models page.
+pub(crate) fn is_dictation_voice_scene(name: &str) -> bool {
+    name.starts_with("dictation-voice-")
+}
+
+/// What a Dictation page scene has on this PC and in its preferences.
+fn stage_dictation(scene: &str, prefs: &PrefStore) {
+    use flare_dictation::catalog::GPU_PACK;
+    let pack = GPU_PACK.id;
+    match scene {
+        "dictation-voice-empty"
+        | "dictation-voice-langs"
+        | "dictation-voice-choose"
+        | "dictation-voice-ask" => {
+            prefs.set("flare.dictation.model", "");
+            crate::dictation_ctl::scene_page(&[pack], None);
+        }
+        "dictation-voice-download" => {
+            // A download adds its language's chip at once.
+            prefs.set("flare.dictation.model", "");
+            prefs.set(
+                flare_dictation::voice::VOICES_KEY,
+                r#"{"added":["no"],"from":{"nb-whisper-large":"no"}}"#,
+            );
+            crate::dictation_ctl::scene_page(&[pack], Some(("nb-whisper-large", 42)));
+        }
+        "dictation-voice-models" => {
+            // Made for Norwegian and in use, one that knows every language, and one on its way.
+            prefs.set("flare.dictation.model", "nb-whisper-large");
+            prefs.set("flare.dictation.language", "no");
+            prefs.set(
+                flare_dictation::voice::VOICES_KEY,
+                r#"{"added":["auto","no"],"from":{}}"#,
+            );
+            crate::dictation_ctl::scene_page(
+                &[pack, "nb-whisper-large", "nb-whisper-small", "parakeet-v3"],
+                Some(("large-v3-turbo", 50)),
+            );
+        }
+        // Base in use.
+        _ => crate::dictation_ctl::scene_page(&["base"], None),
+    }
 }
 
 /// The scenes that draw the pill over the front tab's terminal, in the real window.
@@ -529,8 +672,6 @@ pub(crate) fn is_dictation_pill_scene(name: &str) -> bool {
     name.starts_with("dictation-pill-")
 }
 
-/// How far the Dictation page is scrolled (css px) when the scene shows the models card.
-pub(crate) const DICTATION_MODELS_SCROLL: f32 = 633.5;
 /// More than the page is tall: the view clamps it to the foot.
 pub(crate) const DICTATION_END_SCROLL: f32 = 5000.0;
 
@@ -566,6 +707,7 @@ fn is_mark_scene(name: &str) -> bool {
 /// comes back (its saved agent resumes a session, so it shows the loading ring).
 fn mark_tab(folder: &str, agent: Option<AgentKind>) -> SavedTab {
     SavedTab {
+        name: None,
         accounts: Vec::new(),
         cwd: github(folder),
         agent,
@@ -994,9 +1136,6 @@ impl Scene {
             home: HOME.to_string(),
             clock: Rc::new(scene_now),
             post,
-            pick_folder: Rc::new(|_, done: Arc<dyn Fn(Option<PathBuf>) + Send + Sync>| {
-                done(None);
-            }),
             clipboard: Rc::new(|_: &str| {}),
             open_url: Rc::new(|_: &str| {}),
             // A terminal scene draws its front shell with the controller's decoration; every other
@@ -1126,8 +1265,7 @@ impl Scene {
         let row = rows
             .get(index)
             .ok_or_else(|| format!("the scene has no tab {index}"))?;
-        let kept: Vec<bool> = rows.iter().map(|r| r.kept).collect();
-        let top = vertical::row_tops(&kept)[index];
+        let top = vertical::card_tops(&rows, self.scale)[index];
         let (x, y, w, h) = vertical::card_rect(top, self.app.get_sidebar_width());
         Ok((x, y + row.offset, w, h))
     }
@@ -1215,12 +1353,7 @@ impl Scene {
             }
         }
         if is_dictation_page_scene(scene) {
-            // Base in use, Small at half its download, the rest not downloaded; the question open on the third scene.
-            crate::dictation_ctl::scene_page(
-                &["base"],
-                Some(("small", 50)),
-                (scene == "dictation-page-ask").then_some("parakeet-v3"),
-            );
+            stage_dictation(scene, &self.prefs);
         }
         let post: Post = {
             let queue = self.queue.clone();
@@ -1377,13 +1510,29 @@ impl Scene {
             }
             SettingsOpen::Help => self.term_key("F1", "F1", false),
         }
-        match scene {
-            "dictation-page-models" | "dictation-page-ask" => {
-                bridge.set_scroll_y(DICTATION_MODELS_SCROLL)
+        // Past the end: the view stops at its foot, with the GPU card and From any app.
+        if scene == "dictation-page-end" {
+            bridge.set_scroll_y(DICTATION_END_SCROLL);
+        }
+        if is_dictation_voice_scene(scene) {
+            let voice = self.app.global::<crate::VoiceBridge>();
+            let row = flare_settings::page::dictation::VOICE_ROW;
+            bridge.invoke_row_button(row.into(), "open".into());
+            match scene {
+                "dictation-voice-langs" => voice.invoke_open_drawer("setup".into()),
+                "dictation-voice-choose" | "dictation-voice-download" => {
+                    voice.invoke_open_drawer("setup".into());
+                    voice.invoke_drawer_pressed("no".into());
+                }
+                "dictation-voice-ask" => {
+                    voice.invoke_open_drawer("setup".into());
+                    voice.invoke_drawer_pressed("auto".into());
+                    voice.invoke_drawer_pressed("parakeet-v3".into());
+                }
+                _ => {}
             }
-            // Past the end: the view stops at its foot, with the GPU card and From any app.
-            "dictation-page-end" => bridge.set_scroll_y(DICTATION_END_SCROLL),
-            _ => {}
+            // Rust hears the page's own size a turn later.
+            self.settle(2);
         }
         // Long enough for the help panel's slide (460 ms) and the flashes to be over.
         self.settle(30);
@@ -1854,6 +2003,112 @@ impl Scene {
         Ok(())
     }
 
+    /// Tabs on three computers with their marks; the folded scene has two groups folded, the front one's among them.
+    fn stage_groups(&self, name: &str) -> Result<(), String> {
+        self.feed(&github("web"), OSC_WORKING)?;
+        self.feed(&github("notes"), OSC_QUESTION)?;
+        let state = |i: usize| self.app.get_tab_rows().row_data(i).map(|r| r.mark_state);
+        let until = Instant::now() + Duration::from_secs(5);
+        while state(1) != Some(1) || state(2) != Some(2) {
+            if Instant::now() >= until {
+                return Err("the agent states did not reach the window".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(5)); // sync-ok: scene tooling, waits for the shells' output
+            self.pump();
+        }
+        let office = self.tab_id(5)?;
+        let mut ctl = self.ctl.borrow_mut();
+        ctl.on_msg(UiMsg::Machines(scene_machines()));
+        let live = flare_term::remote_pty::RemoteLive::default();
+        live.set_silent(true);
+        ctl.model_mut().set_remote_live(&office, live);
+        if name == "sidebar-groups-folded" {
+            ctl.fold_group("");
+            ctl.fold_group("mini");
+        }
+        ctl.refresh();
+        drop(ctl);
+        self.advance(300);
+        Ok(())
+    }
+
+    /// The history search and the folder window, opened as a person does, over made-up sessions and folders.
+    fn stage_sessions(&self, name: &str) -> Result<(), String> {
+        let claude = self.dir.join("claude");
+        sessions_scene::write_sessions(&claude)?;
+        set_new_tab_folder(&self.prefs, sessions_scene::start_folder(name));
+        for (i, session) in sessions_scene::OPEN.iter().enumerate() {
+            let id = self.tab_id(i)?;
+            let mut c = self.ctl.borrow_mut();
+            c.model_mut().set_agent(&id, Some(AgentKind::Claude));
+            c.scene_session(&id, session);
+        }
+        {
+            let mut c = self.ctl.borrow_mut();
+            c.set_convo_claude_dir(Some(claude));
+            c.set_here_ports(sessions_scene::here_ports());
+            c.set_far_links(Arc::new(sessions_scene::computers(name)));
+            c.set_machines(sessions_scene::machines());
+            if matches!(name, "folder-window-far" | sessions_scene::LOADING) {
+                c.open_remote_folder(sessions_scene::MAC);
+            } else if name.starts_with("folder-window") {
+                c.choose_folder();
+            } else {
+                c.open_session_search();
+            }
+        }
+        self.win
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        if name == sessions_scene::LOADING {
+            return self.wait_places(name);
+        }
+        self.wait_past(name)?;
+        let words = match name {
+            "history-words" => "test",
+            "history-none" => "invoice",
+            "history-long" => "visits",
+            _ => "",
+        };
+        if !words.is_empty() {
+            self.type_text(words);
+            self.wait_past(name)?;
+        }
+        self.advance(400);
+        self.pump();
+        Ok(())
+    }
+
+    /// The folder window has its places and the computer is still asked for the rest.
+    fn wait_places(&self, name: &str) -> Result<(), String> {
+        let until = Instant::now() + Duration::from_secs(5);
+        while self.app.get_rfolder_places().row_count() < 5 {
+            if Instant::now() >= until {
+                return Err(format!("the scene {name} did not get its places"));
+            }
+            std::thread::sleep(Duration::from_millis(5)); // sync-ok: scene tooling, waits for the workers
+            self.pump();
+        }
+        self.advance(200);
+        self.advance(400);
+        self.pump();
+        Ok(())
+    }
+
+    /// Waits until the open window of the past sessions has all its answers.
+    fn wait_past(&self, name: &str) -> Result<(), String> {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            self.pump();
+            if self.ctl.borrow().past_settled() {
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err(format!("the scene {name} did not get its sessions"));
+            }
+            std::thread::sleep(Duration::from_millis(5)); // sync-ok: scene tooling, waits for the workers
+        }
+    }
+
     pub(crate) fn stage(&self, name: &str) -> Result<(), String> {
         // The first paint lays the window out, so the pointer and the focus find their targets.
         self.render();
@@ -1869,7 +2124,20 @@ impl Scene {
         if is_dictation_pill_scene(name) {
             return self.stage_pill(name);
         }
+        if sessions_scene::is_sessions_scene(name) {
+            return self.stage_sessions(name);
+        }
         match name {
+            // The word's blocks fall in, a step each 33 ms: halfway, or to the finished word.
+            name if name.starts_with("start") => {
+                let steps = match name {
+                    "start-fall" => 30,
+                    _ => crate::start_word::LAST_STEP,
+                };
+                for _ in 0..steps {
+                    self.advance(33);
+                }
+            }
             "sidebar-find" => {
                 self.app.invoke_focus_sidebar_find();
                 self.type_text("pri");
@@ -1885,7 +2153,14 @@ impl Scene {
                 self.ctl.borrow_mut().on_cursor(8.0, 120.0);
                 self.advance(240);
             }
-            "menu-places" => {
+            "menu-places" | "menu-empty" => {
+                if name == "menu-empty" {
+                    let mut ctl = self.ctl.borrow_mut();
+                    ctl.model_mut().open_settings();
+                    ctl.refresh();
+                    drop(ctl);
+                    self.advance(300);
+                }
                 // The places menu opens from the arrow of the New tab button.
                 let at = self.folder_arrow();
                 self.click(at, PointerEventButton::Left);
@@ -1894,6 +2169,60 @@ impl Scene {
                 let at = self.tab_centre(1)?;
                 self.click(at, PointerEventButton::Right);
             }
+            "menu-tab-copy" | "menu-tab-session" => {
+                // The front tab works, but its shell is made up: the session rows are greyed.
+                self.feed(&github("Atlas"), OSC_WORKING)?;
+                self.advance(300);
+                let at = self.tab_centre(0)?;
+                self.click(at, PointerEventButton::Right);
+                self.advance(200);
+                // New tab here, New worktree tab | Rename tab | Copy, Show in Explorer, Pin folder | Manage session.
+                let (rows, lines) = if name == "menu-tab-copy" {
+                    (3.0, 2.0)
+                } else {
+                    (6.0, 3.0)
+                };
+                self.hover(
+                    self.app.get_menu_panel_x() + 60.0,
+                    self.app.get_menu_panel_y() + 4.0 + 28.0 * rows + 9.0 * lines + 14.0,
+                );
+                self.advance(400);
+            }
+            "menu-cloud" | "menu-cloud-offline" => {
+                if name == "menu-cloud-offline" {
+                    self.stage_groups(name)?;
+                } else {
+                    self.ctl
+                        .borrow_mut()
+                        .on_msg(UiMsg::Machines(scene_machines()));
+                }
+                let at = self.folder_arrow();
+                self.click(at, PointerEventButton::Left);
+                self.advance(200);
+                // On its first row, whose flyout opens.
+                self.hover(
+                    self.app.get_menu_panel_x() + 60.0,
+                    self.app.get_menu_panel_y() + 18.0,
+                );
+                self.advance(400);
+            }
+            "menu-space" => {
+                let (x, y) = self.tab_centre(2)?;
+                self.click((x, y + 120.0), PointerEventButton::Right);
+                self.advance(200);
+                self.hover(
+                    self.app.get_menu_panel_x() + 60.0,
+                    self.app.get_menu_panel_y() + 4.0 + 28.0 * 3.0 + 9.0 + 14.0,
+                );
+                self.advance(400);
+            }
+            "tab-rename" => {
+                let id = self.tab_id(1)?;
+                self.ctl.borrow_mut().begin_rename(&id);
+                self.advance(100);
+                self.type_text("Server logs");
+            }
+            "sidebar-groups" | "sidebar-groups-folded" => self.stage_groups(name)?,
             "dialog-close" => {
                 // A Claude tab mid-answer: closing it asks first.
                 let id = self.tab_id(0)?;

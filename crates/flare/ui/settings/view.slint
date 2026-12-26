@@ -19,9 +19,10 @@ import { SetSelect, SelectMenu } from "select.slint";
 import { ColourField, ColourPopover } from "colour.slint";
 import { AboutCard, SlintBadge } from "about.slint";
 import { HelpPanel } from "help_panel.slint";
-import { DictKeyField, DictMicField, DictLimitedMark, DictModelRow, DictAsk } from "dictation.slint";
+import { DictKeyField, DictMicField, DictModelRow, DictAsk } from "dictation.slint";
 import { SetMachineHead, SetMachineRow, MachineAddDialog, SharingAskDialog } from "machines.slint";
 import { WordDialog } from "words.slint";
+import { VoicePage, VoiceBridge, VoiceDrawer } from "voice.slint";
 import { SetAccountHead, SetAccountRow } from "accounts.slint";
 import { AppIconStrip } from "app_icons.slint";
 import { SetNotice } from "notice.slint";
@@ -303,14 +304,6 @@ component RowControls inherits HorizontalLayout {
             chosen(id) => { SettingsBridge.row-choose(root.data.id, id); }
         }
     }
-    // The language picker while the model picks its own language: the globe says why (its tooltip is the row's).
-    if root.data.kind == SetKind.select && root.data.limited: VerticalLayout {
-        alignment: center;
-        DictLimitedMark {
-            text: root.data.row-tip;
-            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
-        }
-    }
     if root.data.kind == SetKind.key: VerticalLayout {
         alignment: center;
         property <bool> want: root.wants;
@@ -400,8 +393,8 @@ component RowControls inherits HorizontalLayout {
             width: root.data.options.length > 0 && root.data.options[0].dot != 0 ? SettingsShape.colour-menu-w : SettingsShape.select-min-w;
             options: root.data.options;
             value: root.data.value;
-            disabled: root.data.off || root.data.limited;
-            row-dimmed: root.data.off && !root.data.limited;
+            disabled: root.data.off;
+            row-dimmed: root.data.off;
             label: root.data.label;
             sub: root.data.sub;
             open: SettingsBridge.select-open && SettingsBridge.select-row == root.data.id;
@@ -695,6 +688,7 @@ export component SettingsView inherits Rectangle {
         height: parent.height;
         rail: SettingsBridge.rail;
         page-title: SettingsBridge.page-title;
+        back-label: VoiceBridge.shown ? "Dictation" : "";
         narrow: SettingsBridge.narrow;
         find-text <=> SettingsBridge.find-text;
         searching: SettingsBridge.searching;
@@ -706,9 +700,10 @@ export component SettingsView inherits Rectangle {
         hits: SettingsBridge.hits;
         hits-h: SettingsBridge.hits-h;
         hit-cursor: SettingsBridge.hit-cursor;
-        content-h: SettingsBridge.content-h;
+        content-h: VoiceBridge.shown && !SettingsBridge.searching ? fr.content-top + VoiceBridge.page-h + 40px : SettingsBridge.content-h;
         scroll-y <=> SettingsBridge.scroll-y;
         page-chosen(id) => { SettingsBridge.page-chosen(id); }
+        back => { VoiceBridge.back(); }
         find-edited(t) => { SettingsBridge.find-edited(t); }
         find-key(k, s) => { SettingsBridge.find-key(k, s); }
         hit-chosen(i) => { SettingsBridge.hit-chosen(i); }
@@ -720,6 +715,13 @@ export component SettingsView inherits Rectangle {
         }
         escape-unhandled => { SettingsBridge.escape-unhandled(); }
         tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
+
+        if VoiceBridge.shown && !SettingsBridge.searching: VoicePage {
+            x: fr.content-x;
+            y: fr.content-top;
+            width: fr.content-w;
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
+        }
 
         for section in SettingsBridge.sections: Rectangle {
             x: 0px;
@@ -976,6 +978,13 @@ export component SettingsPreview inherits Window {
         query <=> SettingsBridge.keys-query;
         close => { SettingsBridge.keys-close(); }
         query-edited(q) => { SettingsBridge.keys-query-edited(q); }
+    }
+    VoiceDrawer {
+        width: parent.width;
+        height: parent.height;
+        open: VoiceBridge.drawer-open;
+        asking: SettingsBridge.dict-ask-open;
+        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
     }
     DictAsk {
         width: parent.width;

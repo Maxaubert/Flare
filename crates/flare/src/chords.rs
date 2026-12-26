@@ -21,7 +21,7 @@ pub enum Dispatch {
 
 /// What a chord does, implemented by the window controller.
 pub trait ChordTarget {
-    /// A close question, the update window or the session search is up.
+    /// A close question, the update window, the session search or the folder window is up.
     fn blocked(&self) -> bool;
     fn toggle_fullscreen(&mut self);
     fn toggle_help(&mut self);

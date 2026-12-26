@@ -3159,6 +3159,7 @@ mod remote_tests {
             machine: machine.into(),
             folder: "/Users/max/proj".into(),
             resume: None,
+            past: None,
             live: RemoteLive::default(),
         }
     }

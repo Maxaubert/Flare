@@ -6,6 +6,7 @@
 #![allow(dead_code)] // the controller (Task 30) is the caller
 
 use crate::mark_colours::{UiMarks, colour_of};
+use crate::tab_groups::Over;
 use crate::usage_feed::About;
 use flare_agent::icon::{IconKind, icon_kind};
 use flare_agent::icon_motion::MotionPicks;
@@ -22,10 +23,6 @@ use flare_tabs::tabs::{Pending, TabKind};
 use slint::Model;
 use std::collections::{HashMap, HashSet};
 
-/// The pitch and height of a sidebar row, in css pixels.
-const SIDE_PITCH: f64 = 50.0;
-const SIDE_ROW_H: f64 = 46.0;
-
 /// What a sidebar row draws under its name (rule 1819).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum RowLine {
@@ -39,7 +36,7 @@ pub enum RowLine {
 }
 
 /// One tab as the sidebar draws it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RowData {
     pub id: String,
     pub label: String,
@@ -75,6 +72,8 @@ pub struct RowData {
     pub git: crate::git_marks::RowMarks,
     /// The sidebar's second line ([`wear_line`] fills it; the folder until then).
     pub line: RowLine,
+    /// Its part in the groups by computer ([`crate::tab_groups::wear_groups`] fills it; no groups until then).
+    pub group: crate::tab_groups::RowGroup,
 }
 
 /// What a row carries of its decor, as the flat fields of the Slint row.
@@ -208,6 +207,7 @@ pub fn build_view(inp: &ViewInput) -> View {
             hover: Vec::new(),
             git: Default::default(),
             line: RowLine::Folder,
+            group: Default::default(),
         });
     }
 
@@ -385,6 +385,12 @@ pub fn to_slint_row(row: &RowData) -> crate::TabRow {
         RowLine::Bar(pct) => (2, "", i32::from(*pct)),
         RowLine::Hidden => (3, "", 0),
     };
+    let none = crate::tab_groups::Header::default();
+    let (head, header) = match &row.group.over {
+        Over::Nothing => (0, &none),
+        Over::Header(h) => (1, h),
+        Over::Line => (2, &none),
+    };
     crate::TabRow {
         id: row.id.as_str().into(),
         label: row.label.as_str().into(),
@@ -429,6 +435,20 @@ pub fn to_slint_row(row: &RowData) -> crate::TabRow {
         line_kind,
         line: line.into(),
         line_pct,
+        grouped: row.group.grouped,
+        folded: row.group.folded,
+        away: row.group.away,
+        head,
+        head_key: header.key.as_str().into(),
+        head_name: header.name.as_str().into(),
+        head_logo: header.logo,
+        head_offline: header.offline,
+        head_folded: header.folded,
+        head_count: header.count,
+        head_marks: header.marks,
+        head_front: header.front,
+        head_first: header.first,
+        head_offset: header.offset,
     }
 }
 
@@ -474,32 +494,19 @@ impl SideDrag {
         }
     }
 
-    /// Lanes are `first_row_top + i * 50`, 46 high; the container is `rows_top..rows_bottom`.
-    /// `refuse` (the find query is typed) starts nothing.
-    #[allow(clippy::too_many_arguments)]
+    /// `lanes`: every row's card where it stands ([`crate::tab_groups::card_lanes`]); `container`: how far the carried
+    /// card may go. `refuse` (the find query is typed) starts nothing.
     pub fn press(
         &mut self,
         id: &str,
         index: usize,
         pointer_y: f64,
-        first_row_top: f64,
-        rows_top: f64,
-        rows_bottom: f64,
-        count: usize,
+        lanes: Vec<Lane>,
+        container: (f64, f64),
         refuse: bool,
     ) -> bool {
-        let lanes: Vec<Lane> = (0..count)
-            .map(|i| {
-                let top = first_row_top + i as f64 * SIDE_PITCH;
-                Lane {
-                    left: top,
-                    width: SIDE_ROW_H,
-                    mid: top + SIDE_ROW_H / 2.0,
-                }
-            })
-            .collect();
         self.drag
-            .press(id, index, pointer_y, lanes, (rows_top, rows_bottom), refuse)
+            .press(id, index, pointer_y, lanes, container, refuse)
     }
 
     pub fn moved(&mut self, pointer_y: f64) {
@@ -759,6 +766,7 @@ mod tests {
         SavedTabs {
             tabs: vec![
                 SavedTab {
+                    name: None,
                     accounts: Vec::new(),
                     cwd: r"C:\a".into(),
                     agent: Some(AgentKind::Claude),
@@ -766,6 +774,7 @@ mod tests {
                     session: None,
                 },
                 SavedTab {
+                    name: None,
                     accounts: Vec::new(),
                     cwd: r"C:\b".into(),
                     agent: None,
@@ -822,10 +831,19 @@ mod tests {
         assert_eq!(view_of(&three(), "").front_kind, 0);
     }
 
+    /// Four rows from 100 down, as the list draws them.
+    fn four_rows() -> Vec<Lane> {
+        let row = crate::tab_groups::SlotIn {
+            kept: true,
+            ..Default::default()
+        };
+        crate::tab_groups::card_lanes(&crate::tab_groups::slots(&[row; 4], 100.0, 1.0))
+    }
+
     #[test]
     fn dragging_the_second_tab_up_past_the_first_drops_in_slot_zero() {
         let mut d = SideDrag::new();
-        assert!(d.press("b", 1, 160.0, 100.0, 100.0, 300.0, 4, false));
+        assert!(d.press("b", 1, 160.0, four_rows(), (100.0, 300.0), false));
         // Row 1 is at 150: 60 px up it stops at the list's top (100), past the first row's middle (123).
         d.moved(100.0);
         assert_eq!(d.carried().as_deref(), Some("b"));
@@ -842,9 +860,9 @@ mod tests {
     #[test]
     fn a_press_without_travel_is_a_pick_and_a_two_pixel_wobble_too() {
         let mut d = SideDrag::new();
-        d.press("b", 1, 160.0, 100.0, 100.0, 300.0, 4, false);
+        d.press("b", 1, 160.0, four_rows(), (100.0, 300.0), false);
         assert_eq!(d.release(), Release::Pick);
-        d.press("b", 1, 160.0, 100.0, 100.0, 300.0, 4, false);
+        d.press("b", 1, 160.0, four_rows(), (100.0, 300.0), false);
         d.moved(162.0);
         assert!(!d.carrying());
         assert_eq!(d.carried(), None);
@@ -854,7 +872,7 @@ mod tests {
     #[test]
     fn sidebar_lanes_step_by_fifty() {
         let mut d = SideDrag::new();
-        assert!(d.press("b", 1, 160.0, 100.0, 100.0, 300.0, 4, false));
+        assert!(d.press("b", 1, 160.0, four_rows(), (100.0, 300.0), false));
         d.moved(220.0);
         assert!(d.carrying());
         // 60 px down puts the row's lower edge (256) past the next row's middle (223) and short of
@@ -878,7 +896,7 @@ mod tests {
     #[test]
     fn a_sidebar_drag_is_refused_while_the_find_query_is_typed() {
         let mut d = SideDrag::new();
-        assert!(!d.press("b", 1, 160.0, 100.0, 100.0, 300.0, 4, true));
+        assert!(!d.press("b", 1, 160.0, four_rows(), (100.0, 300.0), true));
         assert!(!d.carrying());
         assert_eq!(d.release(), Release::Nothing);
     }
@@ -906,6 +924,7 @@ mod tests {
             hover: Vec::new(),
             git: Default::default(),
             line: RowLine::Folder,
+            group: Default::default(),
         }
     }
 
