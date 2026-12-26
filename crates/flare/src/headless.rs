@@ -34,10 +34,7 @@ use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::{
-    ComponentHandle, Image, LogicalPosition, Model, PhysicalSize, Rgba8Pixel, SharedPixelBuffer,
-    SharedString,
-};
+use slint::{ComponentHandle, Image, LogicalPosition, Model, PhysicalSize, SharedString};
 
 use crate::appctl::{AppCtl, Deps, Post, TermPorts, UiMsg};
 use crate::chrome_apply::{apply_chrome, apply_to_host};
@@ -142,15 +139,12 @@ fn headless_with(
         let grid = host
             .render_rgba()
             .ok_or_else(|| format!("the grid has no area at {width}x{height}"))?;
-        let buffer =
-            SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&grid.data, grid.width, grid.height);
+        let buffer = flare_soft_frame::rgba8_buffer(&grid.data, grid.width, grid.height);
         app.set_grid_image(Image::from_rgba8(buffer));
         win.request_redraw();
-        let mut pixels = vec![PremultipliedRgbaColor::default(); (width * height) as usize];
-        win.draw_if_needed(|r| {
-            r.render(&mut pixels, width as usize);
-        });
-        Ok(pixels.iter().flat_map(straight_rgba).collect())
+        let mut pixels = flare_soft_frame::blank((width * height) as usize);
+        flare_soft_frame::draw(&win, &mut pixels, width as usize);
+        Ok(straight_rgba(&pixels))
     };
 
     // The shell starts only now, after every fallible window step, so no error leaves one behind.
@@ -255,21 +249,9 @@ fn marked_rows(grid: &Grid) -> usize {
         .count()
 }
 
-/// One premultiplied pixel as straight RGBA bytes.
-pub(crate) fn straight_rgba(p: &PremultipliedRgbaColor) -> [u8; 4] {
-    let unpremultiply = |c: u8| -> u8 {
-        if p.alpha == 0 {
-            0
-        } else {
-            (u32::from(c) * 255 / u32::from(p.alpha)).min(255) as u8
-        }
-    };
-    [
-        unpremultiply(p.red),
-        unpremultiply(p.green),
-        unpremultiply(p.blue),
-        p.alpha,
-    ]
+/// A premultiplied software frame as straight RGBA bytes (flare-soft-frame, optimised in the test profile).
+pub(crate) fn straight_rgba(pixels: &[PremultipliedRgbaColor]) -> Vec<u8> {
+    flare_soft_frame::unpremultiply(pixels)
 }
 
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
@@ -1221,12 +1203,10 @@ impl Scene {
     /// The grid image is premultiplied, as the live window declares it.
     pub(crate) fn render(&self) -> Vec<u8> {
         let (w, h) = self.phys;
-        let mut pixels = vec![PremultipliedRgbaColor::default(); (w * h) as usize];
+        let mut pixels = flare_soft_frame::blank((w * h) as usize);
         self.frame();
         self.win.request_redraw();
-        self.win.draw_if_needed(|r| {
-            r.render(&mut pixels, w as usize);
-        });
+        flare_soft_frame::draw(&self.win, &mut pixels, w as usize);
         {
             let mut host = self.host.borrow_mut();
             host.resize(
@@ -1235,20 +1215,14 @@ impl Scene {
                 self.app.get_scale(),
             );
             if let Some(grid) = host.render_rgba() {
-                let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                    &grid.data,
-                    grid.width,
-                    grid.height,
-                );
+                let buffer = flare_soft_frame::rgba8_buffer(&grid.data, grid.width, grid.height);
                 self.app
                     .set_grid_image(Image::from_rgba8_premultiplied(buffer));
             }
         }
         self.win.request_redraw();
-        self.win.draw_if_needed(|r| {
-            r.render(&mut pixels, w as usize);
-        });
-        pixels.iter().flat_map(straight_rgba).collect()
+        flare_soft_frame::draw(&self.win, &mut pixels, w as usize);
+        straight_rgba(&pixels)
     }
 
     /// Puts the window into the scene's state: pointer, keys, the clock and the controller's timers.

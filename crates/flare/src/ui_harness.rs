@@ -4,13 +4,10 @@
 #![allow(dead_code)]
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::platform::software_renderer::{
-    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
-};
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize, SharedString};
 
@@ -258,130 +255,19 @@ impl<C: ComponentHandle> Harness<C> {
     pub fn render(&self) -> Frame {
         let w = self.phys(self.css.0 as f32);
         let h = self.phys(self.css.1 as f32);
-        let mut buf = vec![PremultipliedRgbaColor::default(); (w * h) as usize];
+        // The render and the pixel work run in flare-soft-frame, which the test profile optimises.
+        let mut buf = flare_soft_frame::blank((w * h) as usize);
         self.win.request_redraw();
-        self.win.draw_if_needed(|r| {
-            r.render(&mut buf, w as usize);
-        });
+        flare_soft_frame::draw(&self.win, &mut buf, w as usize);
         Frame {
             w,
             h,
-            rgba: buf.iter().flat_map(straight_rgba).collect(),
+            rgba: flare_soft_frame::unpremultiply(&buf),
         }
     }
 }
 
-fn straight_rgba(p: &PremultipliedRgbaColor) -> [u8; 4] {
-    let un = |c: u8| -> u8 {
-        if p.alpha == 0 {
-            0
-        } else {
-            (u32::from(c) * 255 / u32::from(p.alpha)).min(255) as u8
-        }
-    };
-    [un(p.red), un(p.green), un(p.blue), p.alpha]
-}
-
-/// A rendered frame as straight RGBA8.
-pub struct Frame {
-    pub w: u32,
-    pub h: u32,
-    pub rgba: Vec<u8>,
-}
-
-impl Frame {
-    pub fn px(&self, x: u32, y: u32) -> [u8; 4] {
-        let i = ((y * self.w + x) * 4) as usize;
-        [
-            self.rgba[i],
-            self.rgba[i + 1],
-            self.rgba[i + 2],
-            self.rgba[i + 3],
-        ]
-    }
-
-    /// Counts matching pixels in the half-open box.
-    pub fn count_where(
-        &self,
-        x0: u32,
-        y0: u32,
-        x1: u32,
-        y1: u32,
-        f: impl Fn([u8; 4]) -> bool,
-    ) -> usize {
-        let mut n = 0;
-        for y in y0..y1.min(self.h) {
-            for x in x0..x1.min(self.w) {
-                if f(self.px(x, y)) {
-                    n += 1;
-                }
-            }
-        }
-        n
-    }
-
-    /// Consecutive matching pixels along row `y` from `x_from`.
-    pub fn run_len_h(&self, y: u32, x_from: u32, f: impl Fn([u8; 4]) -> bool) -> u32 {
-        let mut n = 0;
-        let mut x = x_from;
-        while x < self.w && f(self.px(x, y)) {
-            n += 1;
-            x += 1;
-        }
-        n
-    }
-
-    /// Consecutive matching pixels along column `x` from `y_from`.
-    pub fn run_len_v(&self, x: u32, y_from: u32, f: impl Fn([u8; 4]) -> bool) -> u32 {
-        let mut n = 0;
-        let mut y = y_from;
-        while y < self.h && f(self.px(x, y)) {
-            n += 1;
-            y += 1;
-        }
-        n
-    }
-
-    /// Min x, min y, max x, max y of the matching pixels in the half-open box.
-    pub fn bbox_where(
-        &self,
-        x0: u32,
-        y0: u32,
-        x1: u32,
-        y1: u32,
-        f: impl Fn([u8; 4]) -> bool,
-    ) -> Option<(u32, u32, u32, u32)> {
-        let mut out: Option<(u32, u32, u32, u32)> = None;
-        for y in y0..y1.min(self.h) {
-            for x in x0..x1.min(self.w) {
-                if f(self.px(x, y)) {
-                    out = Some(match out {
-                        None => (x, y, x, y),
-                        Some((a, b, c, d)) => (a.min(x), b.min(y), c.max(x), d.max(y)),
-                    });
-                }
-            }
-        }
-        out
-    }
-
-    /// Every channel within `tol`.
-    pub fn near(a: [u8; 4], b: [u8; 4], tol: u8) -> bool {
-        a.iter().zip(b.iter()).all(|(p, q)| p.abs_diff(*q) <= tol)
-    }
-
-    pub fn save_png(&self, path: &Path) -> Result<(), String> {
-        let file = std::fs::File::create(path) // sync-ok: test and screenshot tooling
-            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), self.w, self.h);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header().map_err(|e| e.to_string())?;
-        writer
-            .write_image_data(&self.rgba)
-            .map_err(|e| e.to_string())
-    }
-}
+pub use flare_soft_frame::Frame;
 
 #[cfg(test)]
 mod tests {
@@ -462,25 +348,6 @@ mod tests {
         let f = h.render();
         assert_eq!((f.w, f.h), (450, 225));
         assert!(Frame::near(f.px(300, 20), [0x10, 0x20, 0x30, 255], 1));
-    }
-
-    #[test]
-    fn frame_helpers_measure_runs_and_boxes() {
-        let (w, h) = (30u32, 20u32);
-        let mut rgba = vec![0u8; (w * h * 4) as usize];
-        for y in 4..9 {
-            for x in 10..13 {
-                let i = ((y * w + x) * 4) as usize;
-                rgba[i..i + 4].copy_from_slice(&[9, 9, 9, 255]);
-            }
-        }
-        let f = Frame { w, h, rgba };
-        let is = |p: [u8; 4]| p[3] == 255;
-        assert_eq!(f.run_len_h(5, 10, is), 3);
-        assert_eq!(f.run_len_v(11, 4, is), 5);
-        assert_eq!(f.bbox_where(0, 0, w, h, is), Some((10, 4, 12, 8)));
-        assert_eq!(f.count_where(0, 0, w, h, is), 15);
-        assert_eq!(f.bbox_where(0, 10, w, h, is), None);
     }
 
     #[test]

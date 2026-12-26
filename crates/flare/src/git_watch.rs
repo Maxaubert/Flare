@@ -75,6 +75,10 @@ impl Runner for ProcRunner {
     }
 }
 
+/// How long the output of a program that ended is waited for before what it left behind is ended (macOS).
+#[cfg(target_os = "macos")]
+const READ_GRACE: Duration = Duration::from_secs(2);
+
 impl ProcRunner {
     /// Runs `prog` as it is named, with `path` as its PATH when given.
     fn run_at(
@@ -121,14 +125,17 @@ impl ProcRunner {
         #[cfg(windows)]
         let mut tree = flare_proc::job::guard_child(&child).ok();
         // Both pipes drain on threads of their own, so a chatty program never blocks on a full pipe.
+        // Each reader hands its text over a channel, so a read that never ends can be given up on (macOS below).
         let drain = |r: Option<Box<dyn Read + Send>>| {
+            let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let mut s = Vec::new();
                 if let Some(mut r) = r {
                     let _ = r.read_to_end(&mut s);
                 }
-                String::from_utf8_lossy(&s).into_owned()
-            })
+                let _ = tx.send(String::from_utf8_lossy(&s).into_owned());
+            });
+            rx
         };
         let out = drain(
             child
@@ -143,6 +150,9 @@ impl ProcRunner {
                 .map(|o| Box::new(o) as Box<dyn Read + Send>),
         );
         let start = Instant::now();
+        // The first looks come soon and often (a `git status` of a small repo ends in a few ms): every few ms for
+        // the first quarter second, then every 40 ms.
+        let mut nap = Duration::from_millis(1);
         let status = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break Some(s),
@@ -157,12 +167,39 @@ impl ProcRunner {
                     let _ = child.wait(); // sync-ok: the git marks worker, after a kill
                     break None;
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(40)), // sync-ok: the git marks worker
+                Ok(None) => {
+                    std::thread::sleep(nap); // sync-ok: the git marks worker
+                    let cap = if start.elapsed() < Duration::from_millis(250) {
+                        4
+                    } else {
+                        40
+                    };
+                    nap = (nap * 2).min(Duration::from_millis(cap));
+                }
                 Err(_) => break None,
             }
         };
-        let out = out.join().unwrap_or_default(); // sync-ok: the git marks worker
-        let err = err.join().unwrap_or_default(); // sync-ok: the git marks worker
+        // macOS (audit 2026-12-23): a program that ended on its own can leave something in its group holding the
+        // pipes (a login shell's `agent &` from the profile), and the reads would wait for it for good. After
+        // READ_GRACE the group is killed; a leftover that left the group too is given up on (timed out).
+        #[cfg(target_os = "macos")]
+        let read = |rx: &std::sync::mpsc::Receiver<String>| {
+            use std::sync::mpsc::RecvTimeoutError;
+            match rx.recv_timeout(READ_GRACE) {
+                // sync-ok: the git marks worker, bounded by READ_GRACE
+                Ok(s) => Some(s),
+                Err(RecvTimeoutError::Disconnected) => Some(String::new()),
+                Err(RecvTimeoutError::Timeout) => {
+                    flare_proc::signal_group(child.id(), flare_proc::Signal::Kill);
+                    rx.recv_timeout(READ_GRACE).ok() // sync-ok: the git marks worker, bounded by READ_GRACE
+                }
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let read = |rx: &std::sync::mpsc::Receiver<String>| Some(rx.recv().unwrap_or_default()); // sync-ok: the git marks worker
+        let (Some(out), Some(err)) = (read(&out), read(&err)) else {
+            return RunOut::TimedOut;
+        };
         match status {
             None => RunOut::TimedOut,
             Some(s) if s.success() => RunOut::Ok(out),
@@ -630,6 +667,40 @@ mod tests {
         assert_eq!(failed_text("plain".into(), String::new()), "plain");
     }
 
+    /// The runner's wall time for a quick program (docs/perf/2026-12-23-app-idle.md):
+    /// `cargo test --release -p flare --bin flare bench_proc_runner -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_proc_runner() {
+        let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let status: Vec<String> = ["status", "--porcelain=v2", "--branch", "-uno"]
+            .map(String::from)
+            .into();
+        let median = |what: &str, f: &dyn Fn() -> RunOut| {
+            let mut ms: Vec<f64> = (0..31)
+                .map(|_| {
+                    let t = Instant::now();
+                    assert!(matches!(f(), RunOut::Ok(_)), "{what} ran");
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            eprintln!("{what}: median {:.2} ms, min {:.2} ms", ms[15], ms[0]);
+        };
+        median("/bin/echo", &|| {
+            ProcRunner::run_at(
+                Path::new("/bin/echo"),
+                &["x".into()],
+                None,
+                Duration::from_secs(5),
+                None,
+            )
+        });
+        median("git status", &|| {
+            ProcRunner.run("git", &status, Some(&here), Duration::from_secs(10))
+        });
+    }
+
     /// One real read of this worktree through the real runner (git and gh as installed). Run by hand:
     /// `cargo nextest run -p flare --run-ignored only -E 'test(a_real_read_of_this_repo)'`.
     #[test]
@@ -785,6 +856,35 @@ mod tests {
         let nice = ["-c".to_string(), "/bin/ps -o nice= -p $$".to_string()];
         let got = ProcRunner::run_at(sh, &nice, None, Duration::from_secs(10), None);
         assert_eq!(got, RunOut::Ok("10\n".into()), "{got:?}");
+    }
+
+    /// Rule 1913 (audit 2026-12-23): a program that exits on its own but leaves a job holding its pipes (a login
+    /// shell's profile starting `agent &`) does not hang the worker: its group is ended after the read grace.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_leftover_holding_the_pipes_after_a_normal_exit_is_ended() {
+        let t = tempfile::tempdir().unwrap();
+        let pid_file = t.path().join("pid");
+        let script = format!(
+            "/bin/sleep 60 & echo $! > '{}'; printf PATH=/x",
+            pid_file.display()
+        );
+        let args = ["-c".to_string(), script];
+        let sh = Path::new("/bin/sh");
+        let start = Instant::now();
+        let got = ProcRunner::run_at(sh, &args, None, Duration::from_secs(5), None);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(got, RunOut::Ok("PATH=/x".into()), "{got:?}");
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(flare_proc::wait_for_exit(pid, Duration::from_secs(5)));
     }
 
     #[test]
