@@ -472,6 +472,8 @@ export component ContextMenu inherits Rectangle {
     // click closes this menu and opens the next (a scrim swallows the press, so the surface
     // beneath never saw it).
     TouchArea {
+        // What is under the menu stays still (rule 2026).
+        scroll-event(e) => { return accept; }
         pointer-event(e) => {
             if e.button == PointerEventButton.right {
                 if e.kind == PointerEventKind.up {

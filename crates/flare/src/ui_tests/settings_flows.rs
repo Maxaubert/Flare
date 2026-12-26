@@ -903,6 +903,161 @@ fn a_dropdown_opens_with_its_pick_highlighted_at(f: &Fx) {
     }
 }
 
+/// Rule 2026: while something of Settings lies over the page, the wheel never turns the page, over the overlay or beside
+/// it, and a list that is at its end keeps the turn too.
+#[test]
+fn the_page_stays_still_under_every_overlay() {
+    // One scale: the wheel's way has nothing to do with it.
+    let f = &fx_at(1.0);
+    let turned_under = RefCell::new(Vec::new());
+    f.page("appearance");
+    f.h.advance(0);
+    f.h.render();
+    let turn = |x: f32, y: f32| {
+        f.h.wheel(x, y, 0.0, -60.0);
+        f.h.advance(0);
+    };
+    let at = || f.b().get_scroll_y();
+    turn(500.0, 400.0);
+    assert!(at() > 0.0, "with nothing open the wheel turns the page");
+    let still = |what: &str| {
+        // A row that takes the keys as something opens or closes may show itself first: only the wheel is measured.
+        for _ in 0..3 {
+            f.pump();
+            f.h.advance(100);
+            f.h.render();
+        }
+        let start = at();
+        // Beside the overlay and in the middle of it. Ten turns pass the end of the longest list here.
+        for (x, y) in [(300.0, 600.0), (640.0, 300.0)] {
+            for _ in 0..10 {
+                turn(x, y);
+            }
+            if at() != start {
+                turned_under
+                    .borrow_mut()
+                    .push(format!("{what} at {x}, {y}"));
+                f.b().set_scroll_y(start);
+                f.h.advance(0);
+            }
+        }
+    };
+    let b = f.b();
+    b.invoke_select_open_request("window-background".into(), 540.0, 200.0, 200.0, 32.0);
+    f.h.advance(0);
+    let first = f.h.render();
+    turn(640.0, 300.0);
+    let turned = f.h.render();
+    assert!(
+        (0..first.h).any(|y| (0..first.w).any(|x| first.px(x, y) != turned.px(x, y))),
+        "the list itself turns"
+    );
+    still("a drop-down");
+    b.invoke_select_dismissed();
+    f.h.advance(0);
+    f.open_swatch("window-secondary");
+    assert!(b.get_picker_open());
+    still("the colour picker");
+    b.invoke_picker_outside();
+    f.h.advance(0);
+    b.set_row_menu_x(700.0);
+    b.set_row_menu_y(200.0);
+    b.set_row_menu_foot(232.0);
+    b.set_row_menu_open(true);
+    f.h.advance(0);
+    still("the row menu");
+    b.set_row_menu_open(false);
+    b.set_machine_add_open(true);
+    f.h.advance(0);
+    still("the Add a machine dialog");
+    b.set_machine_add_open(false);
+    b.set_sheet_open(true);
+    f.h.advance(0);
+    still("the plugin sheet");
+    b.set_sheet_open(false);
+    b.set_keys_open(true);
+    f.h.advance(0);
+    still("the shortcuts sheet");
+    b.set_keys_open(false);
+    b.set_word_edit_open(true);
+    f.h.advance(0);
+    still("the word dialog");
+    b.set_word_edit_open(false);
+    b.set_sharing_ask_open(true);
+    f.h.advance(0);
+    still("the sharing question");
+    b.set_sharing_ask_open(false);
+    b.set_dict_ask_open(true);
+    f.h.advance(0);
+    still("the dictation question");
+    b.set_dict_ask_open(false);
+    b.set_notice_open(true);
+    f.h.advance(0);
+    still("a notice");
+    b.set_notice_open(false);
+    f.h.advance(0);
+    let before = at();
+    turn(500.0, 400.0);
+    assert!(at() > before, "closed, the wheel turns the page again");
+    assert_eq!(
+        turned_under.into_inner(),
+        Vec::<String>::new(),
+        "the page turned"
+    );
+}
+
+/// Rule 2027: the picker that Custom opened under the menu stays there while a colour is adjusted, though the first change
+/// draws the code field and its swatch left of the menu, and while the format changes the field's width.
+fn the_picker_stays_where_custom_opened_it_at(f: &Fx) {
+    let row = "window-secondary";
+    f.page("appearance");
+    f.h.advance(0);
+    f.h.render();
+    // A pick leaves the keys on the menu, so Space opens it at the place where the page draws it.
+    f.b()
+        .invoke_select_open_request(row.into(), 600.0, 200.0, 200.0, 32.0);
+    let first = f.b().get_select_options().row_data(1).expect("a name").id;
+    f.b().invoke_select_chosen(first);
+    f.pump();
+    f.h.advance(0);
+    f.h.render();
+    f.h.key_text(" ");
+    f.pump();
+    f.h.advance(0);
+    assert!(f.b().get_select_open(), "Space opens the menu");
+    f.b().invoke_select_chosen("custom".into());
+    f.pump();
+    f.h.advance(0);
+    f.h.render();
+    assert!(f.b().get_picker_open());
+    let place = || (f.b().get_picker_x(), f.b().get_picker_y());
+    let opened = place();
+    let settle = || {
+        for _ in 0..3 {
+            f.pump();
+            f.h.advance(20);
+            f.h.render();
+        }
+    };
+    drag_square_to_vivid(f);
+    settle();
+    assert_eq!(f.row(row).expect("the row").value.as_str(), "custom");
+    assert_eq!(place(), opened, "the first change moved the picker");
+    f.b().invoke_picker_hue_moved(0.6, true);
+    settle();
+    assert_eq!(place(), opened, "a later change moved it");
+    for _ in 0..3 {
+        f.b().invoke_picker_format_clicked();
+        settle();
+        assert_eq!(place(), opened, "the format moved it");
+    }
+}
+
+#[test]
+fn the_picker_stays_where_custom_opened_it() {
+    every_scale(the_picker_stays_where_custom_opened_it_at);
+}
+
 #[test]
 fn a_dropdown_opens_with_its_pick_highlighted() {
     every_scale(a_dropdown_opens_with_its_pick_highlighted_at);
