@@ -71,12 +71,12 @@ portable-pty = "=0.9.0"
 # portable-pty's error type, read for the OS error behind a failed shell start.
 anyhow = "1"
 # The macOS process table (libproc, sysctl, kqueue) and signals; the same version portable-pty pulls in.
-libc = "=0.2.191"
+libc = "=0.2.192"
 regex = "=1.13.2"
 memchr = "=2.8.4"
 base64 = "=0.23.1"
 url = "=2.5.9"
-uuid = { version = "=1.29.3", features = ["v4"] }
+uuid = { version = "=1.30.0", features = ["v4"] }
 sha2 = "=0.10.9"
 tempfile = "=3.27.0"
 serde = { version = "=1.0.230", features = ["derive"] }
@@ -110,7 +110,7 @@ objc2-metal = { version = "=0.3.2", default-features = false, features = ["std"]
 objc2-io-surface = "=0.3.2"
 velopack = "=1.2.161"
 embed-resource = "=3.0.12"
-ureq = "=3.5.2"
+ureq = "=3.6.0"
 # The web host probe's HTTPS server with a self-signed certificate (macOS tests only); the same rustls ureq uses.
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std"] }
 libloading = "=0.8.9"
@@ -127,7 +127,7 @@ webview2-com = "=0.39.1"
 # RUSTSEC-2026-0414 (>= 0.13.5) and RUSTSEC-2026-0433 (>= 0.13.6); it is 11 days old on 2026-11-10, so the age rule
 # gives way to the advisory rule, as for zip below. Slint's i-slint-common shares this copy.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
-zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+zip = { version = "=9.10.1", default-features = false, features = ["deflate"] }
 # Android setup (Android plan PR A2b, rule 1361): Google's package lists are read with roxmltree, the copy usvg already
 # brings into flare.exe (Cargo.lock). Its default options refuse a DOCTYPE, so no entity is ever expanded. The SHA-1 of
 # each download (the lists give only SHA-1) and of the licence text: sha1_smol, already in the lockfile (download-cef).
