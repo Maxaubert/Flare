@@ -12258,3 +12258,15 @@ thing, and "History" beside "Recent folders" says the same. Held by
 `the_recent_folders_stand_in_one_flyout_and_the_pins_in_the_menu`,
 `the_folder_menus_foot_reopens_a_tab_and_ends_in_the_session_search` and
 `thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden`.
+
+2033. **A computer's name and icon are the person's to choose, in its header's menu, and they show wherever that computer
+is shown.** Max, 2026-12-26: "I want to be able to rename the device and it should rename it in settings as well." A
+right-click on a computer's header in the sidebar has "Rename", which makes the name a field in place, and "Change icon",
+a side list: Automatic (the system's logo), the three logos and six devices. A linked machine's name and icon are in
+`machines.json`; only Settings > Machines writes them, under the list's lock, so a change is not lost to an add, a
+remove or a pairing. This computer's are preferences: the system's own computer name never changes. The name a machine
+came with is kept (`own_name`): an emptied field gives it back, a machine that moved is still looked for by it, and a new
+pairing keeps what was typed. Never read the icon from `kind` where a computer is drawn: ask `Machine::look`. Held by
+`a_computer_is_renamed_in_its_header`, `this_computer_is_renamed_too`,
+`a_computers_icon_is_picked_in_its_headers_menu`, `a_new_name_and_icon_are_saved_and_shown_on_the_page` and
+`a_name_that_cannot_be_saved_goes_back_with_a_notice`.

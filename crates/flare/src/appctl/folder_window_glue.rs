@@ -15,7 +15,7 @@ use flare_tabs::tabs::Os;
 use serde_json::json;
 use slint::{ModelRc, SharedString, VecModel};
 
-use super::session_rows::{HERE, row_of, show_now};
+use super::session_rows::{row_of, show_now};
 use super::{AppCtl, UiMsg};
 use crate::folder_here::{self, HereMsg, HerePorts};
 use crate::folder_window::{Area, At, End, FolderWindow, Side};
@@ -89,7 +89,7 @@ impl AppCtl {
 
     /// "Choose a folder...": the window on this computer, at the folder of a new tab.
     pub(crate) fn choose_folder(&mut self) {
-        let win = FolderWindow::here(HERE.0, &self.new_tab_dir(), &self.deps.home);
+        let win = FolderWindow::here(&self.here_label().0, &self.new_tab_dir(), &self.deps.home);
         self.open_folder_window(win, None);
     }
 

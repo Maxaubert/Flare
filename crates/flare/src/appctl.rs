@@ -1737,6 +1737,12 @@ impl AppCtl {
         bind!(app, rc, on_side_head_released, |c| c.head_released());
         bind!(app, rc, on_side_head_fold, |c, key: SharedString| c
             .fold_group(&key));
+        bind!(
+            app,
+            rc,
+            on_side_head_menu,
+            |c, key: SharedString, x: f32, y: f32| c.open_computer_menu(&key, x, y)
+        );
         bind!(app, rc, on_side_empty_menu, |c, x: f32, y: f32| c
             .open_space_menu(x, y));
         bind!(app, rc, on_rename_done, |c, entered: bool| c
@@ -4171,7 +4177,7 @@ impl AppCtl {
         self.rename_done();
         let calm = matches!(
             kind,
-            MenuKind::Plus | MenuKind::Space | MenuKind::Tab { .. }
+            MenuKind::Plus | MenuKind::Space | MenuKind::Computer { .. } | MenuKind::Tab { .. }
         );
         self.menu = Some(MenuState { kind, rows });
         if let Some(app) = self.app() {
@@ -4262,6 +4268,7 @@ impl AppCtl {
         };
         match &m.kind {
             MenuKind::Plus | MenuKind::Space => self.place_picked(path),
+            MenuKind::Computer { key } => self.computer_menu_picked(key, path),
             MenuKind::Tab { id, .. } if self.claude_menu_picked(&id.clone(), &path.clone()) => {}
             MenuKind::Sessions => {
                 self.claude_menu_picked("", &path.clone());

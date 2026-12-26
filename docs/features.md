@@ -4512,12 +4512,15 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
   and Settings.
 - Cloud computer in the arrow's menu lists the linked computers and says Offline when one does not answer. A click
   opens the folder window there.
-- History is the last row of the arrow's menu and opens the session search.
+- Find a session is the last row of the arrow's menu and opens the session search.
 - Rename tab. Type the name in the sidebar. Enter keeps it and Escape does not. An empty name gives the automatic one
   back. The name is saved with the tab.
 - Copy in a tab's menu holds the folder path, the branch name and the session ID. Pin folder is there too.
 - Tabs are grouped by computer when they are on two or more. A click on a header folds the group, and it then shows
   what its tabs say and how many they are. Drag a header to move the group.
+- Right-click a computer's header to rename it or change its icon: its system's logo, Windows, Apple, Linux, Desktop,
+  Laptop, Mini PC, Server, Cloud or Home. The name and icon also show in Settings > Machines, the menus and the session
+  search. An empty name gives the computer's own one back. This PC can have a name too, and Windows keeps its own.
 
 ### Voice models
 

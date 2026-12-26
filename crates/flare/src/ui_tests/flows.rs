@@ -1235,6 +1235,8 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
     assert!(f.h.comp.get_menu_open(), "the menu stays open");
     assert_eq!(labels(&f)[1], last_name, "the pinned row climbs");
     assert_eq!(pinned_roots(&f.prefs).len(), 1);
+    // The menu grew by the pin's row: it is drawn before it is measured.
+    f.h.render();
     // Clicking the second row (the first folder, after the group's 9 px gap) opens a tab there.
     let rows_before = f.rows();
     let c = &f.h.comp;
@@ -1264,7 +1266,8 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
 
 /// Rule 1470 (Max, 2026-12-05): with "Recent folders shown" at 30 the folder menu lists 30 recents, the ones with an
 /// open tab among them while "Hide folders open in a tab" is off (the default). They stand in the flyout of "Recent
-/// folders" (rule 2032), which is taller than the window, so it is capped. At 100% and 150%. `FLARE_SAVE_RECENT_PNG=<dir>` saves the menu.
+/// folders" (rule 2032), which is taller than the window, so it is capped. At 100% and 150%.
+/// `FLARE_SAVE_RECENT_PNG=<dir>` saves the menu.
 #[test]
 fn thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden() {
     for s in [1.0_f32, 1.5] {
@@ -1337,7 +1340,11 @@ fn thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden() {
         assert_eq!(pinned_roots(&f.prefs).len(), 1, "scale {s}");
         assert!(c.get_menu_open());
         assert!(c.get_menu_h() > before, "scale {s}: the pin has a row");
-        assert_eq!(c.get_menu_open_sub(), 2, "scale {s}: the flyout moved along");
+        assert_eq!(
+            c.get_menu_open_sub(),
+            2,
+            "scale {s}: the flyout moved along"
+        );
         save("pinned");
         flare_settings::recent_roots::toggle_pin(&f.prefs, &pinned_roots(&f.prefs)[0]);
         f.h.leave();

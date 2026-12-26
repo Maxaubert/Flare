@@ -9,7 +9,10 @@ use super::*;
 use crate::TabRow;
 use crate::e2e_probes::vertical::{card_rect, card_tops, group_slots};
 use crate::machines::Machine;
-use crate::menus_ui::{FIND_SESSION, HIDE_SIDEBAR, REOPEN_TAB, SECOND_LINE, SETTINGS, TAB_RENAME};
+use crate::menus_ui::{
+    COMPUTER_ICON_PREFIX, COMPUTER_RENAME, FIND_SESSION, HIDE_SIDEBAR, REOPEN_TAB, SECOND_LINE,
+    SETTINGS, TAB_RENAME,
+};
 use flare_settings::quick_view::set_quickview_on;
 use flare_settings::sidebar::{folded_computers, set_computer_folded};
 use flare_tabs::tabs::Os;
@@ -633,4 +636,136 @@ fn a_launch_folder_opens_its_folded_group() {
     let folded = folded_computers(&f.prefs);
     assert!(!folded.iter().any(|k| k.is_empty()), "{folded:?}");
     assert_eq!(folded.len(), 1, "the other group stays folded");
+}
+
+/// A right-click on the header of `name`, and the pick of `action` in its menu.
+fn head_pick(f: &Fx, name: &str, action: &str) {
+    let (x, y) = head_centre(f, name);
+    f.h.right_click(x, y);
+    settle(f);
+    assert!(f.h.comp.get_menu_open() && f.h.comp.get_menu_calm());
+    pick_path(f, action);
+}
+
+fn logo(f: &Fx, name: &str) -> i32 {
+    let r = rows(f).into_iter().find(|r| r.head_name == name);
+    r.expect(name).head_logo
+}
+
+/// `FLARE_SAVE_RECENT_PNG=<dir>` saves the window.
+fn save(f: &Fx, what: &str) {
+    if let Ok(dir) = std::env::var("FLARE_SAVE_RECENT_PNG") {
+        let path = std::path::Path::new(&dir).join(format!("computer-{what}.png"));
+        f.h.render().save_png(&path).unwrap();
+    }
+}
+
+/// Max, 2026-12-26: "I want to be able to rename the device".
+#[test]
+fn a_computer_is_renamed_in_its_header() {
+    let (f, ids) = grouped();
+    head_pick(&f, "Mac Mini", COMPUTER_RENAME);
+    assert_eq!(f.h.comp.get_rename_id(), "computer:mac");
+    assert_eq!(f.h.comp.get_rename_text(), "Mac Mini");
+    assert!(f.h.comp.get_chrome_has_focus(), "the keys are the field's");
+    save(&f, "rename");
+    type_keys(&f, "Studio\n");
+    settle(&f);
+    let names = |f: &Fx| -> Vec<String> { heads(f).into_iter().map(|h| h.0).collect() };
+    assert_eq!(names(&f), [here(), "Studio", "Office"]);
+    assert_eq!(f.h.comp.get_rename_id(), "");
+    assert!(!f.h.comp.get_chrome_has_focus(), "the terminal has them");
+    // Its tabs, and the machine the menus and Settings read, say the same.
+    {
+        let c = f.ctl.borrow();
+        assert_eq!(c.model().remote_of(&ids[2]).unwrap().name, "Studio");
+        assert_eq!(c.machines()[0].own_name.as_deref(), Some("Mac Mini"));
+    }
+    assert_eq!(front(&f), ids[1], "no tab came to the front");
+    assert!(folded_computers(&f.prefs).is_empty(), "and nothing folded");
+    // Escape leaves it; an emptied name gives its own one back.
+    head_pick(&f, "Studio", COMPUTER_RENAME);
+    type_keys(&f, "nope");
+    type_keys(&f, &escape());
+    settle(&f);
+    assert_eq!(names(&f)[1], "Studio");
+    head_pick(&f, "Studio", COMPUTER_RENAME);
+    type_keys(&f, "\u{8}\n");
+    settle(&f);
+    assert_eq!(names(&f)[1], "Mac Mini");
+}
+
+/// This computer too: the name is kept in the preferences. A press elsewhere keeps what was typed, one in the field does
+/// not end it.
+#[test]
+fn this_computer_is_renamed_too() {
+    let (f, _) = grouped();
+    head_pick(&f, here(), COMPUTER_RENAME);
+    type_keys(&f, "Desk");
+    let (_, y) = head_centre(&f, here());
+    f.ctl.borrow_mut().on_cursor(100.0, y);
+    f.ctl.borrow_mut().on_pointer_down();
+    assert_eq!(f.h.comp.get_rename_id(), "computer:");
+    f.ctl.borrow_mut().on_cursor(700.0, 400.0);
+    f.ctl.borrow_mut().on_pointer_down();
+    settle(&f);
+    assert_eq!(heads(&f)[0].0, "Desk");
+    assert_eq!(flare_settings::sidebar::here_name(&f.prefs), "Desk");
+    assert_eq!(f.ctl.borrow().here_label().0, "Desk");
+    // Its own name typed again is no name of its own.
+    head_pick(&f, "Desk", COMPUTER_RENAME);
+    type_keys(&f, here());
+    type_keys(&f, "\n");
+    settle(&f);
+    assert_eq!(heads(&f)[0].0, here());
+    assert_eq!(flare_settings::sidebar::here_name(&f.prefs), "");
+}
+
+#[test]
+fn a_computers_icon_is_picked_in_its_headers_menu() {
+    use crate::computer_look::ComputerIcon;
+    let (f, ids) = grouped();
+    let pick = |name: &str, i: Option<ComputerIcon>| {
+        let word = i.map_or("", ComputerIcon::word);
+        head_pick(&f, name, &format!("{COMPUTER_ICON_PREFIX}{word}"));
+    };
+    let own = crate::tab_groups::here().1;
+    assert_eq!((logo(&f, here()), logo(&f, "Mac Mini")), (own, 1));
+    pick("Mac Mini", Some(ComputerIcon::MiniPc));
+    pick("Office", Some(ComputerIcon::Server));
+    pick(here(), Some(ComputerIcon::Desktop));
+    assert_eq!(logo(&f, "Mac Mini"), ComputerIcon::MiniPc.code());
+    assert_eq!(logo(&f, "Office"), ComputerIcon::Server.code());
+    assert_eq!(logo(&f, here()), ComputerIcon::Desktop.code());
+    assert_eq!(f.ctl.borrow().here_label().1, "desktop");
+    let row = |f: &Fx| rows(f).into_iter().find(|r| r.id == ids[2]).unwrap();
+    assert_eq!(row(&f).machine, ComputerIcon::MiniPc.code());
+    // The menu with its list of icons, for the eye.
+    let (x, y) = head_centre(&f, "Office");
+    f.h.right_click(x, y);
+    settle(&f);
+    let (mx, my) = (f.h.comp.get_menu_x(), f.h.comp.get_menu_y());
+    f.h.move_to(mx + 40.0, my + 45.0);
+    settle(&f);
+    assert_eq!(f.h.comp.get_menu_open_sub(), 1, "the icons are beside it");
+    save(&f, "icons");
+    f.ctl.borrow_mut().close_menu();
+    // Automatic is the system's logo again.
+    pick("Mac Mini", None);
+    pick(here(), None);
+    assert_eq!((logo(&f, here()), logo(&f, "Mac Mini")), (own, 1));
+}
+
+/// A machine taken out of the list keeps its open tabs, and has no menu: there is nothing left to name.
+#[test]
+fn a_header_of_a_removed_machine_has_no_menu() {
+    let (f, _) = grouped();
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::Machines(vec![machine("office", "Office", Os::Pc)]));
+    settle(&f);
+    let (x, y) = head_centre(&f, "Mac Mini");
+    f.h.right_click(x, y);
+    settle(&f);
+    assert!(!f.h.comp.get_menu_open());
 }

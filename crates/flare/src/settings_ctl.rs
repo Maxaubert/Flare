@@ -706,7 +706,11 @@ pub fn to_slint_machine(m: &flare_settings::page::machines::MachineRow, y: f64, 
         state: m.status.word().into(),
         badge: m.status.text().into(),
         sub: m.sub_line().into(),
-        vendor: os_word(m.os).into(),
+        vendor: if m.icon.is_empty() {
+            os_word(m.os).into()
+        } else {
+            m.icon.into()
+        },
         ..block_row(
             &format!("{MACHINE_PREFIX}{}", m.id),
             SlintBlock::Machine,

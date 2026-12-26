@@ -4,6 +4,7 @@
 //! (Task 30) turns the rows into Slint structs and shows the panels.
 #![allow(dead_code)] // the controller (Task 30) is the caller
 
+use crate::computer_look::ComputerIcon;
 use crate::git_marks::PrLink;
 use crate::remote_control::Check;
 use flare_settings::kv::PrefStore;
@@ -31,6 +32,12 @@ pub const GLYPH_FIND: &str = "menu-find";
 pub const GLYPH_HELP: &str = "menu-help";
 /// The sidebar's menus (2026-12-26).
 pub const GLYPH_CLOUD: &str = "menu-cloud";
+/// A computer's icons beside the logos and the cloud (`computer_look`).
+pub const GLYPH_DESKTOP: &str = "menu-desktop";
+pub const GLYPH_LAPTOP: &str = "menu-laptop";
+pub const GLYPH_MINI_PC: &str = "menu-mini-pc";
+pub const GLYPH_SERVER: &str = "menu-server";
+pub const GLYPH_HOME: &str = "menu-home";
 pub const GLYPH_HISTORY: &str = "menu-history";
 pub const GLYPH_RENAME: &str = "menu-rename";
 pub const GLYPH_REOPEN: &str = "menu-reopen";
@@ -106,6 +113,11 @@ pub fn glyph_path(name: &str) -> &'static str {
         GLYPH_HELP => {
             "M12 3.8a8.2 8.2 0 1 0 0 16.4 8.2 8.2 0 0 0 0-16.4zM9.6 9.4a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.3 1-1.3 1.9M12 16.6v.01"
         }
+        GLYPH_DESKTOP => "M3.5 4.5h17v11.5h-17zM12 16v4M8 20h8",
+        GLYPH_LAPTOP => "M5 5.5h14v10H5zM2.5 19h19",
+        GLYPH_MINI_PC => "M4 8h16v8H4zM7.5 12h4M16.5 12v.01M6.5 16v2.5M17.5 16v2.5",
+        GLYPH_SERVER => "M4 4h16v7H4zM4 13h16v7H4zM7.5 7.5v.01M7.5 16.5v.01",
+        GLYPH_HOME => "M3.5 11.5L12 4l8.5 7.5M6 9.5V20h12V9.5M10 20v-5.5h4V20",
         GLYPH_CLOUD => "M7 18.5h10a4 4 0 0 0 .7-7.94A6 6 0 0 0 6.2 9.6 4.5 4.5 0 0 0 7 18.5z",
         GLYPH_HISTORY => "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 7.5V12l3.2 2",
         GLYPH_RENAME => {
@@ -241,6 +253,10 @@ pub enum MenuKind {
     },
     /// The sidebar's empty space (2026-12-26). Each row carries its `SPACE_*` action.
     Space,
+    /// A computer's header in the sidebar: its machine's id, "" for this computer.
+    Computer {
+        key: String,
+    },
     /// The terminal's menu; its rows and picks belong to `TermUi`.
     Term {
         tab: String,
@@ -487,23 +503,60 @@ pub fn machine_of_row(path: &str) -> Option<&str> {
     path.strip_prefix(MACHINE_ROW)
 }
 
-/// The logo glyph of a machine's system (remote sessions PR 7); none for a system not known.
-pub fn machine_logo(kind: Option<flare_tabs::tabs::Os>) -> Option<&'static str> {
-    kind.map(|k| match k {
-        flare_tabs::tabs::Os::Mac => GLYPH_LOGO_MAC,
-        flare_tabs::tabs::Os::Pc => GLYPH_LOGO_PC,
-    })
+/// Puts a computer's icon on its row: a logo filled, a device in lines.
+fn wear_computer(row: &mut MenuRowData, icon: ComputerIcon) {
+    row.icon_cmd = glyph_path(icon.glyph()).to_string();
+    row.logo_icon = icon.is_logo();
 }
 
-/// One row for each linked computer: its system's logo and its name. A pick opens the folder window on it (rule 1282).
+/// What each row of a computer's menu does (2026-12-26); an icon's row carries the prefix and the icon's word, none for
+/// Automatic.
+pub const COMPUTER_RENAME: &str = "computer-rename";
+pub const COMPUTER_ICON_PREFIX: &str = "computer-icon:";
+
+/// The menu of a computer's header in the sidebar. `picked` is the icon chosen for it, `system` the logo of its system.
+pub fn computer_menu_rows(
+    picked: Option<ComputerIcon>,
+    system: Option<ComputerIcon>,
+) -> Vec<(MenuRowData, String)> {
+    let mut rename = MenuRowData::plain("Rename");
+    rename.icon = GLYPH_RENAME;
+    let mut head = MenuRowData::plain("Change icon");
+    match picked.or(system) {
+        Some(i) => wear_computer(&mut head, i),
+        None => head.icon = GLYPH_DESKTOP,
+    }
+    let mut rows = vec![(rename, COMPUTER_RENAME.to_string())];
+    let choices: Vec<(&str, bool, String)> = std::iter::once((
+        "Automatic",
+        picked.is_none(),
+        COMPUTER_ICON_PREFIX.to_string(),
+    ))
+    .chain(ComputerIcon::ALL.map(|i| {
+        let action = format!("{COMPUTER_ICON_PREFIX}{}", i.word());
+        (i.label(), picked == Some(i), action)
+    }))
+    .collect();
+    push_choice(&mut rows, head, &choices, false);
+    let icons = std::iter::once(system).chain(ComputerIcon::ALL.map(Some));
+    for ((row, _), icon) in rows.iter_mut().skip(2).zip(icons) {
+        match icon {
+            Some(i) => wear_computer(row, i),
+            // Its system is not known: nothing is drawn for it.
+            None => row.icon = GLYPH_HELP,
+        }
+    }
+    rows
+}
+
+/// One row for each linked computer: its icon and its name. A pick opens the folder window on it (rule 1282).
 fn machine_rows(machines: &[crate::machines::Machine]) -> Vec<(MenuRowData, String)> {
     machines
         .iter()
         .map(|m| {
             let mut row = MenuRowData::plain(&m.name);
-            if let Some(g) = machine_logo(m.kind) {
-                row.icon_cmd = glyph_path(g).to_string();
-                row.logo_icon = true;
+            if let Some(i) = m.look() {
+                wear_computer(&mut row, i);
             } else {
                 row.icon = GLYPH_LINK;
             }
@@ -1416,13 +1469,20 @@ mod tests {
             top.map(|(r, _)| r.label.clone()).collect()
         };
         let rows = plus_menu_rows(&prefs, &[], "", &[office_mac()], &[]);
-        assert_eq!(level(&rows), [CLOUD_COMPUTER, CHOOSE_FOLDER, RECENT_FOLDERS]);
+        assert_eq!(
+            level(&rows),
+            [CLOUD_COMPUTER, CHOOSE_FOLDER, RECENT_FOLDERS]
+        );
         let (head, path) = &rows[3];
         assert!(head.flyout && head.group && head.trailing_icon.is_none() && path.is_empty());
         assert_eq!(head.icon, GLYPH_HISTORY);
         assert_eq!(rows[4..].len(), 30);
         assert!(rows[4..].iter().all(|(r, _)| r.parent == 3 && !r.group));
-        assert!(rows[4..].iter().all(|(r, _)| r.trailing_icon == Some(GLYPH_PIN)));
+        assert!(
+            rows[4..]
+                .iter()
+                .all(|(r, _)| r.trailing_icon == Some(GLYPH_PIN))
+        );
         // A pin leaves the flyout and stands above it, and an older folder takes its spot.
         let mut rows = rows;
         toggle_pin_in_menu(&prefs, &mut rows, 6, &[], "", &[office_mac()], &[]);
@@ -1432,7 +1492,11 @@ mod tests {
         );
         assert!(rows[3].0.group && !rows[4].0.group);
         assert_eq!(rows[5..].len(), 30);
-        assert!(rows[5..].iter().all(|(r, p)| r.parent == 4 && p != "C:/r/f02"));
+        assert!(
+            rows[5..]
+                .iter()
+                .all(|(r, p)| r.parent == 4 && p != "C:/r/f02")
+        );
         // Only pins: no empty flyout.
         let pins = PrefStore::memory();
         toggle_pin(&pins, "C:/p");
@@ -1887,6 +1951,8 @@ mod tests {
             known_hosts: None,
             host_key: None,
             hostname: None,
+            own_name: None,
+            icon: None,
         };
         let rows = flat_rows(&prefs, &[], "", std::slice::from_ref(&mac), &open);
         assert_eq!(
@@ -2011,13 +2077,7 @@ mod tests {
         let only = PrefStore::memory();
         remember_remote_root(&only, "mac", "/Users/me/proj", false);
         assert_eq!(
-            labels(&flat_rows(
-                &only,
-                &[],
-                "",
-                std::slice::from_ref(&mac),
-                &[]
-            )),
+            labels(&flat_rows(&only, &[], "", std::slice::from_ref(&mac), &[])),
             [
                 CLOUD_COMPUTER,
                 "Office-Mac-Mini",
@@ -2025,6 +2085,48 @@ mod tests {
                 "No recent folders"
             ]
         );
+    }
+
+    #[test]
+    fn a_computers_menu_renames_it_and_ticks_the_icon_in_use() {
+        let of = |picked, system| computer_menu_rows(picked, system);
+        let rows = of(None, Some(ComputerIcon::Windows));
+        let labels: Vec<&str> = rows.iter().map(|(r, _)| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Rename",
+                "Change icon",
+                "Automatic",
+                "Windows",
+                "Apple",
+                "Linux",
+                "Desktop",
+                "Laptop",
+                "Mini PC",
+                "Server",
+                "Cloud",
+                "Home"
+            ]
+        );
+        let ticked = |rows: &[(MenuRowData, String)]| -> Vec<String> {
+            let on = rows.iter().filter(|(r, _)| r.check == Check::Ticked);
+            on.map(|(_, a)| a.clone()).collect()
+        };
+        assert_eq!(ticked(&rows), [COMPUTER_ICON_PREFIX]);
+        assert!(rows[1].0.flyout && rows[2..].iter().all(|(r, _)| r.parent == 1));
+        // Automatic wears what it would be; the logos are filled and the devices are not.
+        assert_eq!(rows[2].0.icon_cmd, glyph_path(GLYPH_LOGO_PC));
+        assert!(rows[2..6].iter().all(|(r, _)| r.logo_icon));
+        assert!(
+            rows[6..]
+                .iter()
+                .all(|(r, _)| !r.logo_icon && !r.icon_cmd.is_empty())
+        );
+        let rows = of(Some(ComputerIcon::Home), None);
+        assert_eq!(ticked(&rows), ["computer-icon:home"]);
+        assert_eq!(rows[1].0.icon_cmd, glyph_path(GLYPH_HOME));
+        assert_eq!(rows[2].0.icon, GLYPH_HELP);
     }
 
     #[test]
@@ -2062,6 +2164,11 @@ mod tests {
             GLYPH_LOGO_PC,
             GLYPH_LOGO_LINUX,
             GLYPH_CLOUD,
+            GLYPH_DESKTOP,
+            GLYPH_LAPTOP,
+            GLYPH_MINI_PC,
+            GLYPH_SERVER,
+            GLYPH_HOME,
             GLYPH_HISTORY,
             GLYPH_RENAME,
             GLYPH_REOPEN,
