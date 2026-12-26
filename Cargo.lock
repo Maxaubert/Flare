@@ -2169,6 +2169,8 @@ version = "0.1.0"
 dependencies = [
  "flare-ctl",
  "flare-mods",
+ "flare-proc",
+ "libc",
  "serde_json",
  "tempfile",
  "windows-sys 0.61.2",

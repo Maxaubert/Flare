@@ -286,6 +286,17 @@ pub(crate) fn hook_wanted(
     Some(want)
 }
 
+/// Flare's agy status line state file, in this Flare's profile folder: `%APPDATA%\Flare` (or a renamed copy's) on
+/// Windows, `~/Library/Application Support/Flare` on macOS (rule 1901; it read `APPDATA`, unset on a Mac, and landed
+/// in `$TMPDIR`). BLOCKING (one path lookup): a worker only.
+fn agy_state_file() -> std::path::PathBuf {
+    let profile = crate::startup::profile_dir(
+        crate::startup::effective_user_data_dir(None).as_deref(),
+        flare_win::paths::roaming_app_data().as_deref(),
+    );
+    flare_agent::agy_hook::state_file(&profile)
+}
+
 /// Puts Flare's agy status line helper in, or takes it out (rules 1466 to 1468). BLOCKING (file reads and writes): a
 /// worker only. The state file lives in this Flare's profile folder; the helper is `flare-mcp` beside this exe.
 fn apply_agy_hook(install: bool) {
@@ -293,11 +304,7 @@ fn apply_agy_hook(install: bool) {
         return;
     };
     let settings = crate::agy_usage::settings_file(&home);
-    let profile = crate::startup::profile_dir(
-        crate::startup::effective_user_data_dir(None).as_deref(),
-        std::env::var("APPDATA").ok().as_deref(),
-    );
-    let state = flare_agent::agy_hook::state_file(&profile);
+    let state = agy_state_file();
     let exe = std::env::current_exe()
         .ok()
         .and_then(|e| crate::ctl_app::mcp_exe_beside(&e));
@@ -1327,5 +1334,19 @@ impl AppCtl {
         {
             s.temp_helper_changed();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Rule 1901: on a Mac the agy state file is in Flare's profile folder, never in `$TMPDIR`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_agy_state_file_is_in_the_mac_profile_folder() {
+        let home = flare_win::paths::home().expect("HOME");
+        assert_eq!(
+            super::agy_state_file(),
+            home.join("Library/Application Support/Flare/agy-statusline.json")
+        );
     }
 }
