@@ -3677,7 +3677,7 @@ mod flow {
     /// shell tab on that machine in that folder; the tab wears the machine's logo and name.
     #[test]
     fn a_machines_row_in_the_plus_menu_opens_the_folder_browser_then_a_shell_there() {
-        use crate::menus_ui::{GLYPH_LOGO_MAC, MACHINE_HINT, glyph_path};
+        use crate::menus_ui::{CLOUD_COMPUTER, GLYPH_LOGO_MAC, glyph_path};
         let w = Wx::new(1.0);
         w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
         let lister = mac_lister(&w);
@@ -3690,7 +3690,9 @@ mod flow {
             row.logo_icon && !row.filled_icon,
             "the logo in the label's ink, not the folder colour"
         );
-        assert_eq!(row.hint.as_str(), MACHINE_HINT);
+        assert_eq!(row.hint.as_str(), "", "nothing says it is offline");
+        let head = menu_row(&w, CLOUD_COMPUTER).expect("the flyout's row");
+        assert_eq!(row.parent, head as i32, "it stands in the flyout");
         assert_eq!(row.trailing_icon.as_str(), "", "no pin on a machine");
         w.h.comp.invoke_menu_picked(i as i32);
         assert!(w.h.comp.get_rfolder_open(), "the browser opens at once");
@@ -4192,7 +4194,11 @@ mod flow {
         );
         w.h.comp
             .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
-        assert_eq!(menu_row(&w, "Mac Mini"), Some(1), "the machine is second");
+        assert_eq!(
+            menu_row(&w, "Mac Mini"),
+            Some(1),
+            "the machine is first in the flyout of the first row"
+        );
         assert!(menu_row(&w, "proj").is_none(), "no remote folder's row");
         let rows = w.h.comp.get_menu_rows();
         assert!(
@@ -4217,13 +4223,15 @@ mod flow {
             flare_win::openers::REVEAL_LABEL,
             "New tab here",
             crate::menus_ui::NEW_WORKTREE,
-            "Copy branch name",
-            "Copy session ID",
+            "Branch name",
+            "Session ID",
+            "Pin folder",
         ] {
             assert_eq!(menu_row(&w, label), None, "{label}");
         }
         let c = menu_row(&w, "Close tab").expect("Close tab");
-        assert_eq!(c, 0);
+        let rows = w.h.comp.get_menu_rows().row_count();
+        assert_eq!(c, rows - 1, "the last row");
         w.h.comp.invoke_menu_picked(c as i32);
         w.pump();
         let io0 = w.remote.made()[0].1.clone();

@@ -176,8 +176,8 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
     let c = plain_shell(&f, "C:\\c");
     let a = idle_claude(&f, "C:\\a");
     let rows = tab_menu(&f, &a);
-    assert_eq!(rows[0].0, "Close tab", "the tab's own rows stay first");
-    assert_eq!(rows[1].0, "Copy folder path");
+    assert_eq!(rows[0].0, "New tab here", "the tab's own rows stay first");
+    assert_eq!(rows.last().unwrap().0, "Close tab");
     assert_eq!(
         manage_rows(&f, &a)[..4],
         [

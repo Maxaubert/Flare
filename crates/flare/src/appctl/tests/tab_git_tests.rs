@@ -1,4 +1,4 @@
-//! The two rows of a tab's menu that come from the git worker: "Open pull request #N" and "Copy branch name". What the
+//! The two rows of a tab's menu that come from the git worker: "Open pull request #N" and "Branch name". What the
 //! worker read is handed to the controller as its own message; nothing here pumps after that, so the real worker of the
 //! fixture (which has no git) cannot take it away again.
 
@@ -13,7 +13,7 @@ use flare_settings::sidebar::{set_git_on, set_git_tick};
 use flare_settings::tab_line::{TabLine, set_tab_line};
 use flare_win::openers::REVEAL_LABEL;
 
-const COPY_BRANCH: &str = "Copy branch name";
+const COPY_BRANCH: &str = "Branch name";
 
 /// The sidebar with Git info on.
 fn sidebar() -> Fx {
@@ -192,19 +192,22 @@ fn a_tabs_menu_with_everything_known_has_its_own_rows_first() {
     read(&f, &[("C:\\a", git(Some("feat/x"), Some(77)))]);
     let rows = menu(&f, &a);
     assert_eq!(
-        rows[..9],
+        rows[..11],
         [
-            "Close tab",
-            "Copy folder path",
-            REVEAL_LABEL,
             "New tab here",
             crate::menus_ui::NEW_WORKTREE,
-            "Open pull request #77",
+            "Rename tab",
+            "Copy",
+            "Folder path",
             COPY_BRANCH,
-            "Copy session ID",
+            "Session ID",
+            REVEAL_LABEL,
+            "Unpin folder",
+            "Open pull request #77",
             MANAGE,
         ]
     );
-    pick(&f, "Copy session ID");
+    assert_eq!(rows.last().map(String::as_str), Some("Close tab"));
+    pick(&f, "Session ID");
     assert_eq!(f.log.borrow().clipboard, [SID]);
 }

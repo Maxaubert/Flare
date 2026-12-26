@@ -20,6 +20,7 @@ pub const BAR_H: f32 = 36.0;
 pub const FIND_H: f32 = 50.0;
 /// One card, and the gap under it.
 pub const ROW_H: f32 = 46.0;
+#[cfg(test)]
 pub const ROW_GAP: f32 = 4.0;
 /// A card is this far in from each side of the sidebar.
 pub const CARD_INSET: f32 = 8.0;

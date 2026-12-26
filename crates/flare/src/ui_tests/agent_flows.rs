@@ -596,7 +596,7 @@ impl Fx {
     /// Tab `i`'s card in the sidebar, in css px (x, y, w, h).
     fn card(&self, i: usize) -> (f32, f32, f32, f32) {
         let rows: Vec<TabRow> = (0..self.rows()).map(|k| self.row(k)).collect();
-        let k = self.h.comp.window().scale_factor();
+        let k = self.h.comp.get_scale();
         card_rect(card_tops(&rows, k)[i], self.h.comp.get_sidebar_width())
     }
 

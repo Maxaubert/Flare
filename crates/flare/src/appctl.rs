@@ -8288,7 +8288,16 @@ mod tests {
         let labels: Vec<String> = (0..rows.row_count())
             .map(|i| rows.row_data(i).unwrap().label.to_string())
             .collect();
-        assert_eq!(labels, [CHOOSE_FOLDER, "Documents", "home"]);
+        assert_eq!(
+            labels,
+            [
+                CHOOSE_FOLDER,
+                "Documents",
+                "home",
+                crate::menus_ui::REOPEN_TAB,
+                crate::menus_ui::HISTORY
+            ]
+        );
         assert_eq!(rows.row_data(2).unwrap().hint.as_str(), "user folder");
         f.h.comp.invoke_menu_picked(1);
         f.pump_until("the tab", |f| f.rows() == 1);
@@ -8935,7 +8944,9 @@ mod tests {
         let id = f.ctl.borrow_mut().open_folder("C:\\a");
         f.ctl.borrow_mut().open_tab_menu(&id, 10.0, 10.0);
         assert!(f.h.comp.get_menu_open());
-        f.h.comp.invoke_menu_picked(1); // Copy folder path
+        let rows = f.ctl.borrow().menu.as_ref().unwrap().rows.clone();
+        let copy = rows.iter().position(|(_, p)| p == TAB_PATH).unwrap();
+        f.h.comp.invoke_menu_picked(copy as i32);
         assert_eq!(f.log.borrow().clipboard, ["C:\\a"]);
         assert!(!f.h.comp.get_menu_open());
         // C:\a has a tab, so the menu leaves it out while hiding is on (rules 1269 and 1470); the older recent C:\b is
@@ -8956,7 +8967,7 @@ mod tests {
             .filter(|(r, _)| !r.flyout && r.parent < 0)
             .map(|(_, p)| p.clone())
             .collect();
-        assert_eq!(listed, ["", "C:\\b"]);
+        assert_eq!(listed, [ROW_CHOOSE, "C:\\b", ROW_REOPEN, ROW_HISTORY]);
         f.h.comp.invoke_menu_picked(1); // the recent folder C:\b, under "Choose a folder…"
         assert_eq!(f.rows(), 2);
         assert_eq!(f.cwds(), ["C:\\a", "C:\\b"]);

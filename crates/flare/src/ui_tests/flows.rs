@@ -393,7 +393,7 @@ impl Fx {
 
     /// The card of tab `i` in the sidebar, in css px (x, y, w, h).
     fn card(&self, i: usize) -> (f32, f32, f32, f32) {
-        let k = self.h.comp.window().scale_factor();
+        let k = self.h.comp.get_scale();
         card_rect(
             card_tops(&self.all_rows(), k)[i],
             self.h.comp.get_sidebar_width(),
@@ -1365,11 +1365,7 @@ fn a_right_click_outside_an_open_menu_opens_the_menu_of_the_tab_under_it() {
         assert!((f.h.comp.get_menu_y() - by).abs() < 1.0, "scale {s}");
         // The menu belongs to tab B: its folder is what Copy folder path would copy.
         let rows = f.h.comp.get_menu_rows();
-        assert_eq!(
-            rows.row_data(1).unwrap().label,
-            "Copy folder path",
-            "scale {s}"
-        );
+        assert_eq!(rows.row_data(0).unwrap().label, "New tab here", "scale {s}");
         // The New tab button has no menu of its own: the one click only closes.
         let (px, py) = f.plus_center();
         f.h.right_click(px, py);

@@ -67,6 +67,9 @@ pub struct RowGroup {
     pub over: Over,
 }
 
+/// A machine's name and system by its id.
+pub type MachineOf<'a> = dyn Fn(&str) -> Option<(String, Option<Os>)> + 'a;
+
 /// What the headers need to know besides the tabs.
 pub struct GroupFacts<'a> {
     /// The keys of the folded groups.
@@ -74,7 +77,7 @@ pub struct GroupFacts<'a> {
     /// The ids of the machines that do not answer.
     pub offline: &'a [String],
     /// A machine's name and system as they are known now.
-    pub machine: &'a dyn Fn(&str) -> Option<(String, Option<Os>)>,
+    pub machine: &'a MachineOf<'a>,
     /// The find box holds a word: every group is open and one with no match has no header.
     pub searching: bool,
 }
