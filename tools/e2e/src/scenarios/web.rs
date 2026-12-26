@@ -156,7 +156,7 @@ pub(super) fn int(v: &Value) -> i64 {
     v.as_i64().unwrap_or(i64::MIN)
 }
 
-fn same_rect(a: &Value, b: &Value, slack: i64) -> bool {
+pub(super) fn same_rect(a: &Value, b: &Value, slack: i64) -> bool {
     ["x", "y", "w", "h"]
         .iter()
         .all(|k| (int(&a[*k]) - int(&b[*k])).abs() <= slack)

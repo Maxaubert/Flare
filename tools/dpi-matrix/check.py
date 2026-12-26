@@ -53,6 +53,7 @@ SCENE_SIZE = {
     "dictation-widget-pick": (312, 224),
     "dictation-widget-sent": (80, 72),
     "dictation-widget-warning": (320, 112),
+    "dictation-widget-failed": (420, 112),
 }
 # `badge` is a contact sheet of every taskbar disc at its own scales, not a window: --scale does not apply.
 NOT_WINDOWS = {"badge"}

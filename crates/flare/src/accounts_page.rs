@@ -7,15 +7,18 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use flare_settings::page::accounts::{AccountRow, AccountsInfo, checked_text};
+use flare_settings::page::accounts::{AccountRow, AccountsInfo, NEW_ACCOUNT, checked_text};
 
+use crate::account_limits::{AccountUse, MAIN, Unread, Who};
 use crate::account_moves::Why;
 use crate::accounts::{
-    AccountRead, Accounts, AccountsIo, DEFAULT_ID, Io, Login, Status, initial, multi,
+    AccountRead, Accounts, AccountsIo, DEFAULT_ID, Email, Io, Login, Status, initial, multi,
 };
 use crate::appctl::{Post, UiMsg};
 use crate::auto_switch::{Decision, Facts, Reading};
 use crate::live_switch::{Done, Fail, Watch, Watched};
+use crate::usage_api::{EVERY_S, FRESH_S, Failure, Held, Pacer};
+use crate::usage_feed::{AgentKind, AiUsage};
 
 /// How often the live login is looked at for a refresh of another account's (rule 1665), in seconds.
 pub const WATCH_S: i64 = 15;
@@ -66,6 +69,16 @@ pub fn avatar_image(path: &str) -> Option<slint::Image> {
     })
 }
 
+/// What the usage call of an account not in use gave.
+#[derive(Debug)]
+pub struct UseAnswer {
+    ai: &'static str,
+    id: String,
+    /// The account's email when it was asked: another one by now is another login's answer.
+    email: Option<Email>,
+    result: Result<AccountUse, Unread>,
+}
+
 /// What a worker says.
 #[derive(Debug)]
 pub enum AccountsMsg {
@@ -80,7 +93,9 @@ pub enum AccountsMsg {
     /// The live-file watch looked (rule 1665).
     LiveWatched(Watched),
     /// The use of the accounts not in use, read with their own logins (rule 1666).
-    Usages(Vec<(String, Option<Reading>)>),
+    Usages(Vec<UseAnswer>),
+    /// The use of one account not in use, asked for the open popover.
+    Limits(UseAnswer),
     /// The store, read at start, and whether agy is on this PC.
     Loaded(Accounts, bool),
     /// The store, read by the restore's worker before any tab is spawned (rule 1609), and the saved tabs' accounts that
@@ -227,6 +242,11 @@ pub enum Effect {
     LiveRestored,
     /// At the limit and no account has room (rule 1666): said once.
     AllAtLimit,
+    /// The use of accounts not in use was read, or could not be: only the quick view is drawn again.
+    Limits,
+    /// The same, and one of them came into use while it was asked: the quick view's own source takes over what the
+    /// answer says ([`AccountsHub::limits_known`]).
+    LimitsInUse(&'static str),
     Nothing,
 }
 
@@ -247,6 +267,60 @@ struct AutoState {
     /// When the live login last changed: calls still under way then run on the old login, so for
     /// [`READINGS_WAIT_S`] what they say of the use is not the account in use's.
     moved_at: Option<i64>,
+}
+
+/// An account's last good reading, kept while Flare runs.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub used: AccountUse,
+    /// When it came (Unix seconds).
+    pub at: i64,
+    /// The account's email then.
+    email: Option<Email>,
+}
+
+/// The use of the accounts, as the popover and the automatic switch both read it: one pace per account (rule 1410),
+/// whoever asks. In memory only.
+#[derive(Debug, Default)]
+struct LimitsState {
+    pacers: HashMap<Key, Pacer>,
+    kept: HashMap<Key, Kept>,
+    /// Why the last try of an account gave nothing, and its earliest next try (Unix seconds).
+    failed: HashMap<Key, (Unread, i64)>,
+    /// The account asked now for the popover, one at a time.
+    asking: Option<Key>,
+    /// The account of each AI the window's own usage source asks.
+    in_use: HashMap<&'static str, String>,
+}
+
+/// What is known of an account that is in use from now on ([`AccountsHub::limits_moved`]).
+#[derive(Debug)]
+pub struct Moved {
+    pub held: Held,
+    pub kept: Option<Kept>,
+    /// Why its last try failed, while the wait after it lasts, and until when (Unix seconds).
+    pub failed: Option<(Failure, i64)>,
+}
+
+/// The two emails are of two logins. An email that is not known says nothing.
+fn other_login(a: Option<&Email>, b: Option<&Email>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if !a.same(b))
+}
+
+/// The account at `i` has the login of the account in use or of an earlier row (rule 1606): one account to its AI. Never
+/// so for the account in use itself.
+fn same_login(a: &flare_settings::accounts::AiAccounts, i: usize) -> bool {
+    a.list[i].id != a.active
+        && a.list.iter().enumerate().any(|(j, b)| {
+            (b.id == a.active || j < i)
+                && matches!((&a.list[i].email, &b.email), (Some(x), Some(y)) if x.same(y))
+        })
+}
+
+/// Seconds on a clock that never steps, for the pace of the usage calls.
+fn steady_clock() -> Arc<dyn Fn() -> i64 + Send + Sync> {
+    let start = std::time::Instant::now();
+    Arc::new(move || start.elapsed().as_secs() as i64)
 }
 
 /// How long after a switch the use a tab or the usage call reports is not taken for the account in use (rules 1671
@@ -342,6 +416,8 @@ pub struct AccountsHub {
     login_asks: HashSet<String>,
     pick: Option<PickImage>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// The usage calls' own clock ([`steady_clock`]).
+    pace_clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// The agy program is on this PC (its row and note show).
     agy_here: bool,
     /// The saves asked for so far, and the newest one written: two save workers never write an older store over a newer
@@ -364,6 +440,7 @@ pub struct AccountsHub {
     /// Until when the watch looks every [`WATCH_FAST_S`] (rule 1732).
     watch_fast_until: i64,
     auto: AutoState,
+    limits: LimitsState,
 }
 
 pub type Hub = std::rc::Rc<std::cell::RefCell<AccountsHub>>;
@@ -398,6 +475,7 @@ impl AccountsHub {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs() as i64)
             }),
+            pace_clock: steady_clock(),
             agy_here: false,
             saves: Arc::new((
                 std::sync::atomic::AtomicU64::new(0),
@@ -412,6 +490,7 @@ impl AccountsHub {
             watched_at: i64::MIN / 2,
             watch_fast_until: i64::MIN / 2,
             auto: AutoState::default(),
+            limits: LimitsState::default(),
         }
     }
 
@@ -642,8 +721,290 @@ impl AccountsHub {
             .is_some_and(|t| now - t < READINGS_WAIT_S)
     }
 
+    /// The popover opened, or shows another AI now: an account whose reading is missing or over [`FRESH_S`] old is
+    /// asked again as soon as its floor and any back-off allow (rule 1410).
+    pub fn limits_opened(&mut self, ai: &str) {
+        self.limits_prune(ai);
+        let (now, wall) = ((self.pace_clock)(), (self.clock)());
+        for ((of, id), pacer) in &mut self.limits.pacers {
+            let kept = self.limits.kept.get(&(of.clone(), id.clone()));
+            let fresh = kept.is_some_and(|k| (0..=FRESH_S).contains(&(wall - k.at)));
+            if of == ai && !fresh {
+                pacer.now_please(now);
+            }
+        }
+    }
+
+    /// Asks the next account of `ai` that is not in use and is due, while the popover shows them (`open`): one at a
+    /// time, each answer starting the next through the window's draw.
+    pub fn limits_step(&mut self, ai: &str, open: bool) {
+        let Some(ai) = ai_static(ai).filter(|a| multi(a)) else {
+            return;
+        };
+        // During a switch the logins are on the move, and the account asked could be the one in use a moment later.
+        if !open
+            || !self.loaded
+            || self.limits.asking.is_some()
+            || self.auto.reading
+            || (ai == CLAUDE && self.live_busy)
+            || self.store.of(ai).is_none_or(|a| a.list.len() < 2)
+            || !self.io.reads_others(ai)
+        {
+            return;
+        }
+        self.limits_prune(ai);
+        let now = (self.pace_clock)();
+        let Some((id, email)) = self.limits_next(ai, now) else {
+            return;
+        };
+        let key = (ai.to_string(), id.clone());
+        self.limits
+            .pacers
+            .entry(key.clone())
+            .or_default()
+            .claim(now, None);
+        self.limits.asking = Some(key);
+        let started = self.work("limits", move |io, post| {
+            let result = io.usage_of(ai, &id);
+            Self::say(
+                post,
+                AccountsMsg::Limits(UseAnswer {
+                    ai,
+                    id,
+                    email,
+                    result,
+                }),
+            );
+        });
+        if !started {
+            self.limits.asking = None;
+        }
+    }
+
+    /// The first listed account of `ai` that is due: never the one in use (the quick view's own source asks it), nor
+    /// one with the login of the account in use or of an earlier row.
+    fn limits_next(&self, ai: &str, now: i64) -> Option<(String, Option<Email>)> {
+        let of = self.store.of(ai)?;
+        of.list
+            .iter()
+            .enumerate()
+            .filter(|(i, a)| a.id != of.active && !same_login(of, *i))
+            .find(|(_, a)| {
+                self.limits
+                    .pacers
+                    .get(&(ai.to_string(), a.id.clone()))
+                    .is_none_or(|p| p.due(now, None))
+            })
+            .map(|(_, a)| (a.id.clone(), a.email.clone()))
+    }
+
+    /// Every listed account of `ai` with what is known of its limits, in the list's order, for the popover's block.
+    /// `active` is what the quick view's own source read of the account in use and `active_failed` why its last try gave
+    /// nothing; with no reading there, the last one kept of that account stands in. Empty with fewer than two accounts,
+    /// and where the others cannot be read.
+    pub fn limits_of_all(
+        &self,
+        ai: &str,
+        active: &AiUsage,
+        active_failed: Option<Unread>,
+    ) -> Vec<Who> {
+        let kind = AgentKind::parse(ai).filter(|_| multi(ai));
+        let of = self.store.of(ai).filter(|a| a.list.len() >= 2);
+        let (Some(kind), Some(of)) = (kind, of) else {
+            return Vec::new();
+        };
+        if !self.loaded || !self.io.reads_others(ai) {
+            return Vec::new();
+        }
+        let now = (self.clock)();
+        let one = |(i, a): (usize, &flare_settings::accounts::Account)| {
+            let key = (ai.to_string(), a.id.clone());
+            let in_use = a.id == of.active;
+            let kept = self
+                .limits
+                .kept
+                .get(&key)
+                .filter(|k| !other_login(a.email.as_ref(), k.email.as_ref()));
+            let own = in_use.then_some(active).filter(|u| u.at.is_some());
+            let used = MAIN.into_iter().filter_map(|w| {
+                let last = kept.and_then(|k| k.used.main(w, k.at));
+                match own {
+                    // The source leaves out a limit whose reset has passed: its row stays, with the dash.
+                    Some(u) => u
+                        .main(w)
+                        .cloned()
+                        .or(last.filter(|l| l.resets_at.is_some_and(|t| t <= now))),
+                    None => last,
+                }
+            });
+            let at = own.map_or(kept.map(|k| k.at), |u| u.at);
+            let failed = if in_use {
+                active_failed
+            } else {
+                self.limits.failed.get(&key).map(|(why, _)| *why)
+            };
+            // The Accounts page's own check said so, and nothing was read of the account since.
+            let checked_out = self.status.get(&key).is_some_and(|(s, t)| {
+                *s == Status::SignedOut && at.is_none_or(|at| t.is_some_and(|t| at < t))
+            });
+            Who {
+                name: a
+                    .email
+                    .as_ref()
+                    .map_or(NEW_ACCOUNT, |e| e.as_str())
+                    .to_string(),
+                in_use,
+                same_login: same_login(of, i),
+                signed_out: checked_out
+                    || failed.is_some_and(|u| u.gone && u.failure == Failure::NoLogin),
+                used: used.collect(),
+                at,
+                failed,
+                ai: kind,
+            }
+        };
+        of.list.iter().enumerate().map(one).collect()
+    }
+
+    /// Forgets what is kept of `ai`'s accounts that are not listed any more, and a reading of a login that another one
+    /// took the place of.
+    fn limits_prune(&mut self, ai: &str) {
+        let Some(a) = self.store.of(ai) else {
+            return;
+        };
+        let l = &mut self.limits;
+        let gone = |k: &Key| k.0 == ai && a.find(&k.1).is_none();
+        l.pacers.retain(|k, _| !gone(k));
+        l.failed.retain(|k, _| !gone(k));
+        l.kept.retain(|k, r| {
+            let now = a.find(&k.1).and_then(|x| x.email.as_ref());
+            !gone(k) && (k.0 != ai || !other_login(now, r.email.as_ref()))
+        });
+    }
+
+    /// An answer about an account not in use: its pace and its reading, or why there is none. A failure keeps the last
+    /// reading for the popover alone: the automatic switch tries an unreadable account last (rule 1666).
+    fn limits_answer(&mut self, a: UseAnswer) {
+        let Some(listed) = self.store.of(a.ai).and_then(|x| x.find(&a.id)) else {
+            return;
+        };
+        let changed = other_login(listed.email.as_ref(), a.email.as_ref());
+        let (now, wall) = ((self.pace_clock)(), (self.clock)());
+        let key = (a.ai.to_string(), a.id);
+        let pacer = self.limits.pacers.entry(key.clone()).or_default();
+        pacer.tried(now, a.result.as_ref().map(|_| ()).map_err(|u| u.failure));
+        let retry = wall + (pacer.next_at() - now);
+        if key.0 == CLAUDE && (changed || a.result.is_err()) {
+            self.auto.readings.remove(&key.1);
+        }
+        if changed {
+            return;
+        }
+        match a.result {
+            Ok(used) => self.limits_keep(key, used, wall, a.email),
+            Err(why) => {
+                self.limits.failed.insert(key, (why, retry));
+            }
+        }
+    }
+
+    fn limits_keep(&mut self, key: Key, used: AccountUse, at: i64, email: Option<Email>) {
+        if key.0 == CLAUDE {
+            self.auto.readings.insert(key.1.clone(), used.reading());
+        }
+        self.limits.failed.remove(&key);
+        self.limits.kept.insert(key, Kept { used, at, email });
+    }
+
+    /// A good answer of the quick view's own source, read at `at`: the account in use's, kept for when it is not in use
+    /// any more.
+    pub fn limits_seen(&mut self, ai: &str, used: AccountUse, at: i64) {
+        // Right after a live switch it may still be the old login's.
+        if ai == CLAUDE && self.readings_stale() {
+            return;
+        }
+        // A removal in Settings changes the account in use before the source hears of it: the answer is the old one's.
+        if self.limits.in_use.get(ai).map(String::as_str) != Some(self.store.active_id(ai)) {
+            return;
+        }
+        let Some(a) = self.store.of(ai).and_then(|x| x.active()) else {
+            return;
+        };
+        let (key, email) = ((ai.to_string(), a.id.clone()), a.email.clone());
+        self.limits_keep(key, used, at, email);
+    }
+
+    /// The account in use of `ai` changed: the pace goes over both ways (rule 1410). `left` is the pace of the source
+    /// that asked the account left behind and `failed` why its last try gave nothing; the answer is what is known of
+    /// the one in use now. None when it is the same account.
+    pub fn limits_moved(&mut self, ai: &str, left: Held, failed: Option<Failure>) -> Option<Moved> {
+        let ai = ai_static(ai)?;
+        let to = self.store.active_id(ai).to_string();
+        let known = self.limits.in_use.insert(ai, to.clone());
+        let from = known.clone().unwrap_or_else(|| DEFAULT_ID.to_string());
+        if from == to {
+            return None;
+        }
+        let (now, wall) = ((self.pace_clock)(), (self.clock)());
+        let key = (ai.to_string(), from);
+        let mut pacer = Pacer::from_held(left, now, EVERY_S);
+        if known.is_none() {
+            // Which login the source read before the accounts were is not sure: the default account counts as asked.
+            pacer = Pacer::default();
+            pacer.claim(now, None);
+        } else if let Some(failure) = failed {
+            if ai == CLAUDE {
+                self.auto.readings.remove(&key.1);
+            }
+            let why = Unread {
+                failure,
+                gone: false,
+            };
+            self.limits
+                .failed
+                .insert(key.clone(), (why, wall + (pacer.next_at() - now)));
+        }
+        self.limits.pacers.insert(key, pacer);
+        self.limits_prune(ai);
+        Some(self.limits_known(ai))
+    }
+
+    /// What is known of the account in use of `ai` from the time it was not.
+    pub fn limits_known(&self, ai: &str) -> Moved {
+        let (now, wall) = ((self.pace_clock)(), (self.clock)());
+        let l = &self.limits;
+        let key = (ai.to_string(), self.store.active_id(ai).to_string());
+        Moved {
+            held: l
+                .pacers
+                .get(&key)
+                .map_or_else(|| Pacer::default().held(now), |p| p.held(now)),
+            kept: l.kept.get(&key).cloned(),
+            failed: l
+                .failed
+                .get(&key)
+                .filter(|(_, retry)| *retry > wall)
+                .map(|(why, retry)| (why.failure, *retry)),
+        }
+    }
+
+    /// The quick view's own source asks this account now.
+    fn source_asks(&self, a: &UseAnswer) -> bool {
+        a.id == self.store.active_id(a.ai) && self.limits.in_use.get(a.ai) == Some(&a.id)
+    }
+
+    /// The store was read: with a default account in use, the usage source asked that one from the start.
+    fn limits_loaded(&mut self) {
+        for ai in crate::accounts::AIS.into_iter().filter(|a| multi(a)) {
+            if self.store.active_id(ai) == DEFAULT_ID {
+                self.limits.in_use.insert(ai, DEFAULT_ID.to_string());
+            }
+        }
+    }
+
     /// Switching by itself, on the window's timer (rule 1666): the other accounts' use is read every
-    /// [`crate::auto_switch::PARKED_EVERY_S`] while it is on, and the policy decides.
+    /// [`crate::auto_switch::PARKED_EVERY_S`] while it is on, and the policy decides. An account its pace holds back is
+    /// left out and keeps its last reading.
     pub fn auto_step(&mut self, on: bool) -> Effect {
         if !on || !self.live_mode() || !self.loaded {
             self.auto.rejected = false;
@@ -674,20 +1035,24 @@ impl AccountsHub {
             .read_at
             .is_none_or(|t| now - t >= crate::auto_switch::PARKED_EVERY_S);
         if due && !self.auto.reading {
-            self.auto.reading = true;
-            self.auto.read_at = Some(now);
-            let ids: Vec<String> = order.iter().filter(|id| **id != live).cloned().collect();
-            let l = live.clone();
-            self.work("usage", move |io, post| {
-                let got = ids.into_iter().map(|id| {
-                    let r = io.usage_of(&id, &l);
-                    (id, r)
+            let ask = self.auto_due(&order, &live);
+            // With none to ask now, it is looked at again on the next step.
+            if !ask.is_empty() {
+                self.auto.read_at = Some(now);
+                self.auto.reading = self.work("usage", move |io, post| {
+                    let got = ask.into_iter().map(|(id, email)| UseAnswer {
+                        ai: CLAUDE,
+                        result: io.usage_of(CLAUDE, &id),
+                        id,
+                        email,
+                    });
+                    Self::say(post, AccountsMsg::Usages(got.collect()));
                 });
-                Self::say(post, AccountsMsg::Usages(got.collect()));
-            });
+            }
         }
-        // A decision waits for the other accounts' readings it asked for, and for a switch under way.
-        if self.live_busy || self.auto.reading {
+        // A decision waits for the other accounts' readings asked for, and for a switch under way.
+        let asking = self.limits.asking.as_ref().is_some_and(|k| k.0 == CLAUDE);
+        if self.live_busy || self.auto.reading || asking {
             return Effect::Nothing;
         }
         let d = crate::auto_switch::decide(&Facts {
@@ -715,10 +1080,39 @@ impl AccountsHub {
         }
     }
 
-    /// The clock (seconds), for the tests.
+    /// The accounts of `order` the automatic switch may ask now, each claimed: not `live`, not one asked right now for
+    /// the popover, and none its floor or back-off holds.
+    fn auto_due(&mut self, order: &[String], live: &str) -> Vec<(String, Option<Email>)> {
+        let now = (self.pace_clock)();
+        let mut out = Vec::new();
+        for id in order.iter().filter(|id| *id != live) {
+            let key = (CLAUDE.to_string(), id.clone());
+            if self.limits.asking.as_ref() == Some(&key) {
+                continue;
+            }
+            let pacer = self.limits.pacers.entry(key).or_default();
+            pacer.now_please(now);
+            if pacer.due(now, None) {
+                pacer.claim(now, None);
+                let email = self.store.claude.find(id).and_then(|a| a.email.clone());
+                out.push((id.clone(), email));
+            }
+        }
+        out
+    }
+
+    /// Both clocks (seconds), for the tests.
     #[cfg(test)]
     pub fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> AccountsHub {
+        self.pace_clock = Arc::clone(&clock);
         self.clock = clock;
+        self
+    }
+
+    /// The usage calls' own clock (seconds), for the tests: it never steps back.
+    #[cfg(test)]
+    pub fn with_pace_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> AccountsHub {
+        self.pace_clock = clock;
         self
     }
 
@@ -726,14 +1120,16 @@ impl AccountsHub {
         self.pick = Some(pick);
     }
 
-    fn work(&self, name: &str, job: impl FnOnce(&dyn AccountsIo, &Post) + Send + 'static) {
+    /// Runs `job` on a worker; false when none started (no answer comes then).
+    fn work(&self, name: &str, job: impl FnOnce(&dyn AccountsIo, &Post) + Send + 'static) -> bool {
         let (io, post) = (Arc::clone(&self.io), Arc::clone(&self.post));
         let started = std::thread::Builder::new()
             .name(format!("flare-accounts-{name}"))
             .spawn(move || job(&*io, &post));
-        if let Err(e) = started {
+        if let Err(e) = &started {
             log::warn!("accounts: a worker did not start: {e}");
         }
+        started.is_ok()
     }
 
     fn say(post: &Post, m: AccountsMsg) {
@@ -1717,17 +2113,26 @@ impl AccountsHub {
             }
             AccountsMsg::Usages(got) => {
                 self.auto.reading = false;
-                for (id, r) in got {
-                    match r {
-                        Some(r) => {
-                            self.auto.readings.insert(id, r);
-                        }
-                        None => {
-                            self.auto.readings.remove(&id);
-                        }
-                    }
+                let mut in_use = false;
+                for a in got {
+                    in_use |= self.source_asks(&a);
+                    self.limits_answer(a);
                 }
-                Effect::Nothing
+                if in_use {
+                    Effect::LimitsInUse(CLAUDE)
+                } else {
+                    Effect::Limits
+                }
+            }
+            AccountsMsg::Limits(a) => {
+                self.limits.asking = None;
+                let (ai, in_use) = (a.ai, self.source_asks(&a));
+                self.limits_answer(a);
+                if in_use {
+                    Effect::LimitsInUse(ai)
+                } else {
+                    Effect::Limits
+                }
             }
             AccountsMsg::Loaded(a, agy) => {
                 self.agy_here = agy;
@@ -1737,6 +2142,7 @@ impl AccountsHub {
                 }
                 self.store = a;
                 self.loaded = true;
+                self.limits_loaded();
                 self.publish_active_dirs();
                 self.live_sync();
                 Effect::Loaded
@@ -1746,6 +2152,7 @@ impl AccountsHub {
                 if first {
                     self.store = a;
                     self.loaded = true;
+                    self.limits_loaded();
                     self.publish_active_dirs();
                 }
                 // A saved tab that names an account not listed any more proves a removal, also one by a Flare that did
@@ -2018,7 +2425,9 @@ impl AccountsHub {
 mod tests {
     use super::*;
     use crate::accounts::FakeIo;
+    use crate::usage_feed::{NamedLimit, Report, Window};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicI64, Ordering};
 
     type Seen = Arc<Mutex<Vec<UiMsg>>>;
 
@@ -3246,11 +3655,15 @@ mod tests {
     /// than their own time.
     #[test]
     fn a_clock_that_steps_back_holds_nothing_for_longer_than_its_interval() {
-        use std::sync::atomic::{AtomicI64, Ordering};
         let now = Arc::new(AtomicI64::new(1_000_000));
         let n = Arc::clone(&now);
+        // The usage calls' own clock never steps back.
+        let steady = Arc::new(AtomicI64::new(0));
+        let s = Arc::clone(&steady);
         let (h, io, seen) = hub();
-        let mut h = h.with_clock(Arc::new(move || n.load(Ordering::SeqCst)));
+        let mut h = h
+            .with_clock(Arc::new(move || n.load(Ordering::SeqCst)))
+            .with_pace_clock(Arc::new(move || s.load(Ordering::SeqCst)));
         h.set_live(true);
         h.start();
         settle(&mut h, &seen);
@@ -3276,6 +3689,7 @@ mod tests {
             crate::auto_switch::PARKED_EVERY_S - READINGS_WAIT_S,
             Ordering::SeqCst,
         );
+        steady.fetch_add(crate::auto_switch::PARKED_EVERY_S, Ordering::SeqCst);
         h.auto_step(true);
         settle(&mut h, &seen);
         assert_eq!(reads(&io), 2);
@@ -3286,11 +3700,453 @@ mod tests {
         );
     }
 
+    // ---- the other accounts' limits (rule 1410) ----
+
+    const T: i64 = 1_000_000;
+    const WORK: &str = "3fa9c2d1";
+    const SIDE: &str = "5be0a7c4";
+
+    /// The sample's accounts, all signed in, on a clock the test moves; both extra ones at 10% and 20%.
+    fn timed_hub(live: bool) -> (AccountsHub, Arc<FakeIo>, Seen, Arc<AtomicI64>) {
+        let now = Arc::new(AtomicI64::new(T));
+        let n = Arc::clone(&now);
+        let (h, io, seen) = hub();
+        let mut h = h.with_clock(Arc::new(move || n.load(Ordering::SeqCst)));
+        for id in [WORK, SIDE] {
+            set_use(&io, id, 10);
+        }
+        h.set_live(live);
+        h.start();
+        settle(&mut h, &seen);
+        signed_in_all(&mut h);
+        (h, io, seen, now)
+    }
+
+    fn set_use(io: &FakeIo, id: &str, five: u8) {
+        let mut u = io.usages.lock().unwrap();
+        u.retain(|(i, _)| i != id);
+        u.push((
+            id.into(),
+            Reading {
+                five_hour: Some(five),
+                weekly: Some(20),
+            },
+        ));
+    }
+
+    fn fail(io: &FakeIo, id: &str, failure: Failure) {
+        io.use_fails.lock().unwrap().push((
+            (CLAUDE.into(), id.into()),
+            Unread {
+                failure,
+                gone: false,
+            },
+        ));
+    }
+
+    /// How often account `id` was asked for its use.
+    fn asked(io: &FakeIo, id: &str) -> usize {
+        let want = format!("usage claude {id}");
+        io.calls().iter().filter(|c| **c == want).count()
+    }
+
+    /// The popover opens and asks every account that is due.
+    fn open_round(h: &mut AccountsHub, seen: &Seen) {
+        h.limits_opened(CLAUDE);
+        loop {
+            h.limits_step(CLAUDE, true);
+            if h.limits.asking.is_none() {
+                return;
+            }
+            settle(h, seen);
+        }
+    }
+
+    fn claude_key(id: &str) -> Key {
+        (CLAUDE.to_string(), id.to_string())
+    }
+
+    fn kept_at(h: &AccountsHub, id: &str) -> Option<i64> {
+        h.limits.kept.get(&claude_key(id)).map(|k| k.at)
+    }
+
+    /// Rule 1410: the popover and the automatic switch share one pace per account, and the readings too.
+    #[test]
+    fn an_account_is_never_asked_twice_in_a_minute_whoever_asks() {
+        let (mut h, io, seen, now) = timed_hub(true);
+        for id in [WORK, SIDE] {
+            set_use(&io, id, 100);
+        }
+        open_round(&mut h, &seen);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (1, 1));
+        now.store(T + 59, Ordering::SeqCst);
+        h.limit_seen();
+        assert_eq!(
+            h.auto_step(true),
+            Effect::AllAtLimit,
+            "decided from what the popover read"
+        );
+        assert!(!h.auto.reading && asked(&io, WORK) == 1);
+        now.store(T + 60, Ordering::SeqCst);
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (2, 2));
+        // The other way round.
+        now.store(T + 119, Ordering::SeqCst);
+        open_round(&mut h, &seen);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (2, 2));
+        now.store(T + 120, Ordering::SeqCst);
+        open_round(&mut h, &seen);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (3, 3));
+    }
+
+    /// Rule 1410: a busy answer holds that account alone for ten minutes, against the popover and the automatic switch.
+    #[test]
+    fn a_busy_answer_holds_an_account_for_ten_minutes() {
+        let (mut h, io, seen, now) = timed_hub(true);
+        fail(&io, WORK, Failure::Busy);
+        open_round(&mut h, &seen);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (1, 1));
+        now.store(T + 300, Ordering::SeqCst);
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (1, 2));
+        now.store(T + 599, Ordering::SeqCst);
+        open_round(&mut h, &seen);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (1, 3));
+        now.store(T + 600, Ordering::SeqCst);
+        open_round(&mut h, &seen);
+        assert_eq!(asked(&io, WORK), 2);
+    }
+
+    /// Rule 1410: closed, no call at all; open, one account at a time, never the one in use, and each again only after
+    /// two minutes.
+    #[test]
+    fn the_others_are_asked_only_while_the_popover_is_open_one_at_a_time() {
+        let (mut h, io, seen, now) = timed_hub(false);
+        h.limits_opened(CLAUDE);
+        h.limits_step(CLAUDE, false);
+        h.limits_step("agy", true);
+        h.limits_step("codex", true);
+        assert!(h.limits.asking.is_none(), "closed, or one account alone");
+        h.limits_step(CLAUDE, true);
+        h.limits_step(CLAUDE, true);
+        assert_eq!(h.limits.asking, Some(claude_key(WORK)));
+        assert_eq!(settle(&mut h, &seen), [Effect::Limits]);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (1, 0));
+        // Closed after the first answer: the run stops there.
+        h.limits_step(CLAUDE, false);
+        assert!(h.limits.asking.is_none());
+        h.limits_step(CLAUDE, true);
+        settle(&mut h, &seen);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (1, 1));
+        assert_eq!(asked(&io, DEFAULT_ID), 0);
+        // Left open.
+        now.store(T + EVERY_S - 1, Ordering::SeqCst);
+        h.limits_step(CLAUDE, true);
+        assert!(h.limits.asking.is_none());
+        now.store(T + EVERY_S, Ordering::SeqCst);
+        h.limits_step(CLAUDE, true);
+        assert!(h.limits.asking.is_some());
+        settle(&mut h, &seen);
+        assert_eq!(asked(&io, WORK), 2);
+    }
+
+    /// Rule 1666: an account the automatic switch may not ask yet keeps what was last read of it, and a failed try
+    /// keeps the popover's last reading with its own time.
+    #[test]
+    fn an_account_skipped_by_its_pace_keeps_its_reading() {
+        let (mut h, io, seen, now) = timed_hub(true);
+        open_round(&mut h, &seen);
+        now.store(T + 10, Ordering::SeqCst);
+        assert_eq!(h.auto_step(true), Effect::Nothing);
+        assert!(!h.auto.reading, "none is due: no worker");
+        let read = h.auto.readings.get(WORK).and_then(|r| r.five_hour);
+        assert_eq!(read, Some(10));
+        fail(&io, WORK, Failure::Network);
+        now.store(T + 200, Ordering::SeqCst);
+        open_round(&mut h, &seen);
+        assert_eq!(asked(&io, WORK), 2);
+        assert_eq!(kept_at(&h, WORK), Some(T));
+        assert_eq!(kept_at(&h, SIDE), Some(T + 200));
+        let why = h.limits.failed.get(&claude_key(WORK));
+        assert_eq!(why.map(|(u, _)| u.failure), Some(Failure::Network));
+    }
+
+    /// Rule 1666: an account whose last try failed is tried last, whoever asked it: the popover, or the source of the
+    /// account in use before a switch.
+    #[test]
+    fn a_failed_try_takes_an_old_reading_from_the_automatic_switch() {
+        let (mut h, io, seen, now) = timed_hub(true);
+        open_round(&mut h, &seen);
+        assert!(h.auto.readings.contains_key(WORK));
+        fail(&io, WORK, Failure::Refused);
+        now.store(T + 200, Ordering::SeqCst);
+        open_round(&mut h, &seen);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (2, 2));
+        assert!(!h.auto.readings.contains_key(WORK));
+        assert_eq!(kept_at(&h, WORK), Some(T), "the popover still has it");
+        h.limit_seen();
+        h.auto_step(true);
+        settle(&mut h, &seen);
+        assert_eq!(h.store().active_id(CLAUDE), SIDE);
+
+        let (mut h, _io, seen, _) = timed_hub(false);
+        open_round(&mut h, &seen);
+        let none = || Pacer::default().held(0);
+        h.switch(CLAUDE, WORK);
+        assert!(h.limits_moved(CLAUDE, none(), None).is_some());
+        assert!(h.auto.readings.contains_key(WORK));
+        h.switch(CLAUDE, SIDE);
+        assert!(
+            h.limits_moved(CLAUDE, none(), Some(Failure::Busy))
+                .is_some()
+        );
+        assert!(!h.auto.readings.contains_key(WORK));
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// Two rows with one login are one account to the endpoint: only the first is asked, and none when it is the one
+    /// in use.
+    #[test]
+    fn two_rows_with_one_login_are_asked_once() {
+        for same in ["Work@company.com", "Name@example.com"] {
+            let (mut h, io, seen) = hub();
+            io.set_read(CLAUDE, SIDE, same, "Pro");
+            h.start();
+            settle(&mut h, &seen);
+            open_round(&mut h, &seen);
+            assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (1, 0), "{same}");
+        }
+    }
+
+    /// Rule 1410: a switch gives the account left behind the pace of the source that asked it, and that source the pace
+    /// and the last reading of the account in use now.
+    #[test]
+    fn a_switch_hands_the_pace_over_both_ways() {
+        let (mut h, io, seen, now) = timed_hub(false);
+        open_round(&mut h, &seen);
+        now.store(T + 20, Ordering::SeqCst);
+        assert_eq!(h.switch(CLAUDE, WORK), Effect::Switched(CLAUDE));
+        settle(&mut h, &seen);
+        // The default account was asked 10 s ago and was busy, on the source's own clock.
+        let mut source = Pacer::default();
+        source.claim(500, None);
+        source.tried(500, Err(Failure::Busy));
+        let moved = h
+            .limits_moved(CLAUDE, source.held(510), Some(Failure::Busy))
+            .expect("another account");
+        assert_eq!(moved.kept.as_ref().map(|k| k.at), Some(T));
+        assert_eq!(moved.failed, None);
+        let mut source = Pacer::from_held(moved.held, 0, EVERY_S);
+        source.now_please(0);
+        assert!(!source.due(39, None) && source.due(40, None));
+        assert!(
+            h.limits_moved(CLAUDE, source.held(0), None).is_none(),
+            "the same account"
+        );
+        now.store(T + 609, Ordering::SeqCst);
+        open_round(&mut h, &seen);
+        assert_eq!(asked(&io, DEFAULT_ID), 0, "its back-off went with it");
+        assert_eq!(asked(&io, WORK), 1, "in use now");
+        now.store(T + 610, Ordering::SeqCst);
+        open_round(&mut h, &seen);
+        assert_eq!(asked(&io, DEFAULT_ID), 1);
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// Rule 1536: an answer that comes between the removal of the account in use and the source's own switch is the
+    /// removed account's, never kept as the new one's.
+    #[test]
+    fn an_answer_after_a_removal_is_not_the_new_accounts() {
+        let (mut h, _io, seen, _) = timed_hub(false);
+        let none = || Pacer::default().held(0);
+        let used = || AccountUse::Claude(Report::default());
+        h.switch(CLAUDE, WORK);
+        settle(&mut h, &seen);
+        assert!(h.limits_moved(CLAUDE, none(), None).is_some());
+        h.limits_seen(CLAUDE, used(), T);
+        assert_eq!(kept_at(&h, WORK), Some(T));
+        assert_eq!(h.remove(CLAUDE, WORK), Effect::Removed(CLAUDE, true));
+        assert_eq!(h.store().active_id(CLAUDE), DEFAULT_ID);
+        h.limits_seen(CLAUDE, used(), T);
+        assert_eq!(kept_at(&h, DEFAULT_ID), None);
+        assert!(!h.auto.readings.contains_key(DEFAULT_ID));
+        assert!(h.limits_moved(CLAUDE, none(), None).is_some());
+        h.limits_seen(CLAUDE, used(), T);
+        assert_eq!(kept_at(&h, DEFAULT_ID), Some(T));
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// Rule 1410: an account that came into use while it was asked gives its source the pace that answer ends with.
+    #[test]
+    fn an_answer_under_way_at_a_switch_goes_to_the_source() {
+        let (mut h, io, seen, _) = timed_hub(false);
+        fail(&io, WORK, Failure::Busy);
+        h.limits_opened(CLAUDE);
+        h.limits_step(CLAUDE, true);
+        assert_eq!(h.limits.asking, Some(claude_key(WORK)));
+        h.switch(CLAUDE, WORK);
+        let moved = h
+            .limits_moved(CLAUDE, Pacer::default().held(0), None)
+            .expect("another account");
+        assert!(moved.failed.is_none(), "not known yet");
+        assert!(settle(&mut h, &seen).contains(&Effect::LimitsInUse(CLAUDE)));
+        let known = h.limits_known(CLAUDE);
+        assert_eq!(known.failed, Some((Failure::Busy, T + 600)));
+        let source = Pacer::from_held(known.held, 0, EVERY_S);
+        assert!(!source.due(599, None) && source.due(600, None));
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// What each account's limits are drawn from: the source's own reading for the account in use, the last one kept
+    /// for the others, with why there is none.
+    #[test]
+    fn every_account_gives_its_own_limits_and_state() {
+        let (mut h, io, seen, now) = timed_hub(false);
+        let active = AiUsage {
+            limits: vec![NamedLimit::pct(
+                None,
+                Window::FiveHour,
+                "5-hour",
+                55.0,
+                Some(T + 60),
+            )],
+            at: Some(T),
+            ..AiUsage::default()
+        };
+        let all = h.limits_of_all(CLAUDE, &active, None);
+        let names: Vec<&str> = all.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "name@example.com",
+                "work@company.com",
+                "side.project@example.com"
+            ]
+        );
+        assert_eq!(all.iter().position(|w| w.in_use), Some(0));
+        assert_eq!((all[0].at, all[0].used[0].used), (Some(T), Some(55.0)));
+        assert!(all[1].at.is_none() && all[1].used.is_empty() && !all[1].signed_out);
+        assert!(h.limits_of_all("codex", &active, None).is_empty(), "one");
+        assert!(h.limits_of_all("agy", &active, None).is_empty());
+
+        io.use_fails.lock().unwrap().push((
+            (CLAUDE.into(), SIDE.into()),
+            Unread {
+                failure: Failure::NoLogin,
+                gone: true,
+            },
+        ));
+        open_round(&mut h, &seen);
+        let all = h.limits_of_all(CLAUDE, &active, None);
+        assert_eq!((all[1].at, all[1].used[0].used), (Some(T), Some(10.0)));
+        assert_eq!(all[1].used.len(), 2);
+        assert!(all[2].signed_out && all[2].used.is_empty());
+
+        // A check of the Accounts page counts until a later reading says otherwise.
+        let out = |t| (Status::SignedOut, Some(t));
+        h.status.insert(claude_key(WORK), out(T));
+        assert!(!h.limits_of_all(CLAUDE, &active, None)[1].signed_out);
+        h.status.insert(claude_key(WORK), out(T + 1));
+        assert!(h.limits_of_all(CLAUDE, &active, None)[1].signed_out);
+
+        // The source has nothing of the account in use: its last kept reading, with the failure.
+        let kept = |five| {
+            AccountUse::Claude(Report {
+                five_hour: Some(crate::usage_feed::Limit {
+                    used: five,
+                    resets_at: T + 600,
+                }),
+                ..Report::default()
+            })
+        };
+        h.limits_seen(CLAUDE, kept(33.0), T);
+        let why = Unread {
+            failure: Failure::Busy,
+            gone: false,
+        };
+        let first = |h: &AccountsHub, u: &AiUsage| h.limits_of_all(CLAUDE, u, Some(why)).remove(0);
+        let w = first(&h, &AiUsage::default());
+        assert_eq!((w.at, w.used[0].used), (Some(T), Some(33.0)));
+        assert_eq!(w.failed, Some(why));
+        // It has a reading and leaves out a limit that has reset: the row stays; one it never gave is not made up.
+        let bare = AiUsage {
+            at: Some(T),
+            ..AiUsage::default()
+        };
+        assert!(first(&h, &bare).used.is_empty());
+        now.store(T + 600, Ordering::SeqCst);
+        assert_eq!(first(&h, &bare).used.len(), 1);
+    }
+
+    /// The rows with a login already shown say so, and a reading of another login is not this account's.
+    #[test]
+    fn a_twin_is_named_and_a_reading_of_another_login_is_left_out() {
+        let (mut h, _io, seen, _) = timed_hub(false);
+        open_round(&mut h, &seen);
+        let read = |id: &str, email: &str| AccountsMsg::Read {
+            ai: CLAUDE,
+            id: id.into(),
+            read: AccountRead {
+                email: Email::new(email),
+                plan: None,
+                login: true,
+            },
+        };
+        h.on_msg(read(WORK, "other@example.com"));
+        h.on_msg(read(SIDE, "Name@example.com"));
+        let all = h.limits_of_all(CLAUDE, &AiUsage::default(), None);
+        assert_eq!((all[1].at, all[1].used.len()), (None, 0));
+        let same: Vec<bool> = all.iter().map(|w| w.same_login).collect();
+        assert_eq!(same, [false, false, true]);
+    }
+
+    /// On a Mac another Claude account's login may be in the keychain: no block, rather than a false "Signed out".
+    #[test]
+    fn a_mac_claude_draws_no_block() {
+        let (mut h, io, seen, _) = timed_hub(false);
+        assert_eq!(h.limits_of_all(CLAUDE, &AiUsage::default(), None).len(), 3);
+        io.hides_others.lock().unwrap().push(CLAUDE);
+        assert!(
+            h.limits_of_all(CLAUDE, &AiUsage::default(), None)
+                .is_empty()
+        );
+        open_round(&mut h, &seen);
+        assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (0, 0));
+    }
+
+    /// Another login took an account's place: the old one's reading goes, also one still under way.
+    #[test]
+    fn a_changed_login_drops_the_old_reading() {
+        let (mut h, _io, seen, _) = timed_hub(false);
+        open_round(&mut h, &seen);
+        assert_eq!(kept_at(&h, WORK), Some(T));
+        h.on_msg(AccountsMsg::Read {
+            ai: CLAUDE,
+            id: WORK.into(),
+            read: AccountRead {
+                email: Email::new("other@example.com"),
+                plan: None,
+                login: true,
+            },
+        });
+        h.limits_opened(CLAUDE);
+        assert_eq!(kept_at(&h, WORK), None);
+        assert!(kept_at(&h, SIDE).is_some());
+        h.on_msg(AccountsMsg::Limits(UseAnswer {
+            ai: CLAUDE,
+            id: WORK.into(),
+            email: Email::new("work@company.com"),
+            result: Ok(AccountUse::Claude(Report::default())),
+        }));
+        assert_eq!(kept_at(&h, WORK), None);
+    }
+
     /// Rules 1665 and 1732: a clock that steps back never holds the live-login watch for longer than its interval, nor
     /// keeps it fast for longer than its time after a switch.
     #[test]
     fn a_clock_that_steps_back_never_holds_the_watch() {
-        use std::sync::atomic::{AtomicI64, Ordering};
         let now = Arc::new(AtomicI64::new(1_000_000));
         let n = Arc::clone(&now);
         let (h, io, seen) = hub();

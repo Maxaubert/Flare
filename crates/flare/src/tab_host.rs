@@ -652,6 +652,17 @@ impl TabHost {
         out
     }
 
+    /// What a worktree removal calls on its worker (BLOCKING, a few seconds at most) before git deletes the folder: it
+    /// ends Flare's own spare shells there, which no tab has.
+    pub fn warm_release(&self) -> Arc<dyn Fn(&str) + Send + Sync> {
+        let mgr = Arc::clone(&self.mgr);
+        Arc::new(move |folder: &str| {
+            if !mgr.drop_warm_under(&|spare| crate::trees::is_inside(spare, folder)) {
+                log::warn!("a spare shell was still ending when its folder was to be removed");
+            }
+        })
+    }
+
     /// The session manager, for the agent poll (live pids, output ticks) and the tab tokens.
     pub fn manager(&self) -> Arc<SessionManager> {
         Arc::clone(&self.mgr)
@@ -1137,6 +1148,21 @@ mod tests {
             started
         });
         assert_eq!(sp.made().len(), 1);
+    }
+
+    #[test]
+    fn a_removed_folders_spare_shells_end_and_the_one_beside_it_stays() {
+        let (h, sp, _p) = host();
+        h.prewarm(r"C:\r\w\src");
+        wait_until("the first spare", || sp.made().len() == 1);
+        h.prewarm(r"C:\r\w2");
+        wait_until("the second spare", || sp.made().len() == 2);
+        // A spare counts only once it is kept, which is just after its start.
+        wait_until("the spare to end", || {
+            (h.warm_release())("C:/R/W");
+            sp.made()[0].killed()
+        });
+        assert!(!sp.made()[1].killed());
     }
 
     #[test]

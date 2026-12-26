@@ -98,6 +98,7 @@ pub mod visual {
 pub mod web;
 pub mod web_engine;
 pub mod web_logins;
+pub mod web_size;
 
 use crate::ctx::Scenario;
 
@@ -702,6 +703,12 @@ pub const ALL: &[Scenario] = &[
         group: "web",
         run: web_logins::web_logins,
         limit_secs: 300,
+    },
+    Scenario {
+        name: "webPageSize",
+        group: "web",
+        run: web_size::web_page_size,
+        limit_secs: 420,
     },
     Scenario {
         name: "webNoRuntime",

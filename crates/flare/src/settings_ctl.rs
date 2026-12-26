@@ -32,7 +32,7 @@ use flare_settings::layout::{
 };
 use flare_settings::look::LookStore;
 use flare_settings::page::appearance::say_gh_trouble;
-use flare_settings::page::dictation::{GpuRow, ModelRow, ModelState, Vendor};
+use flare_settings::page::dictation::{GpuRow, ModelRow, ModelState, Vendor, WordRow};
 use flare_settings::page::{
     BlockModel, Control, DiagInfo, DictationPage, PageEnv, PageModel, RowModel, SectionModel,
     build_page,
@@ -220,6 +220,10 @@ pub struct SettingsCtl {
     machines: Option<crate::machines_page::MachinesPage>,
     /// The CPU temperature helper (rule 1485), shared with the window; none until the window hands it over.
     temp: Option<Rc<RefCell<crate::temp_helper::TempHelper>>>,
+    /// The git worktrees at the end of the Tabs page, as the window last said; none before it looked.
+    worktrees: Option<flare_settings::page::worktrees::WorktreesInfo>,
+    /// The window was told that the Tabs page shows: it looks for worktrees only then.
+    worktrees_on: bool,
     /// Settings > Accounts (rules 1533 to 1541): shared with the quick view, which switches the account in use.
     accounts: Option<crate::accounts_page::Hub>,
     /// The App icon row's shell restart (rule 1263): one runs on a worker now (the button is off).
@@ -528,6 +532,19 @@ pub fn to_slint_row(r: &RowModel, y: f64, h: f64, ctx: &RowCtx<'_>) -> SetRow {
     out
 }
 
+/// One of the person's own words: a row like any other, with its two icon buttons.
+pub fn to_slint_word(w: &WordRow, y: f64, h: f64) -> SetRow {
+    SetRow {
+        icon: icon_path("font").unwrap_or("").into(),
+        label: w.word.as_str().into(),
+        sub: w.sub.as_str().into(),
+        sub_tip: w.sub.as_str().into(),
+        off: w.off,
+        buttons: row_buttons(&w.buttons, false),
+        ..block_row(&w.id, SlintBlock::Row, y, h)
+    }
+}
+
 /// A model row's or the pack's buttons as the view draws them. A download that failed offers Retry in place of
 /// Download or Enable (PT ModelRow); the failure itself is already the row's note.
 fn model_buttons(buttons: &[flare_settings::page::Button], failed: bool) -> ModelRc<SetButton> {
@@ -652,6 +669,7 @@ pub fn to_slint_section(s: &SectionModel, l: &SectionLayout, ctx: &RowCtx<'_>) -
                 },
                 BlockModel::SlintBadge => block_row("slint", SlintBlock::Slint, y, rl.h),
                 BlockModel::Model(m) => to_slint_model(m, y, rl.h),
+                BlockModel::Word(w) => to_slint_word(w, y, rl.h),
                 BlockModel::Gpu(g) => to_slint_gpu(g, y, rl.h),
                 BlockModel::Note(text) => SetRow {
                     note: text.as_str().into(),
@@ -835,6 +853,16 @@ pub fn machine_add_look(
     }
 }
 
+/// The look of the word dialog: Add a word, or Edit word when the form has a word's row.
+pub fn word_edit_look(form: &crate::dictation_ctl::WordForm) -> crate::WordEditLook {
+    crate::WordEditLook {
+        editing: form.id.is_some(),
+        word: form.word.as_str().into(),
+        sounds: form.sounds.as_str().into(),
+        error: form.error.unwrap_or_default().into(),
+    }
+}
+
 /// The sharing dialog's look (rules 1254 and 1255): its title, its line (a spinner before it while Flare waits for
 /// Remote Login), and its buttons ("" leaves the left one out).
 pub fn sharing_ask_look(ask: &crate::sharing::SharingAsk) -> crate::SharingAskLook {
@@ -1005,6 +1033,8 @@ impl SettingsCtl {
             mods: None,
             machines: None,
             temp: None,
+            worktrees: None,
+            worktrees_on: false,
             accounts: None,
             restarting: false,
             gh_trouble: None,
@@ -1255,6 +1285,7 @@ impl SettingsCtl {
             crate::dictation_ctl::page_shown();
         }
         self.mods_page_shown();
+        self.tell_worktrees();
         self.temp_helper_look();
         self.rebuild();
         self.picker_do(|p, ctx| p.recall(ctx));
@@ -1263,6 +1294,7 @@ impl SettingsCtl {
     /// Another tab came to the front: keep the page, close the overlays.
     pub fn hide(&mut self) {
         self.visible = false;
+        self.tell_worktrees();
         // A key field that waits, a microphone test and an open question end with the page.
         crate::dictation_ctl::page_left();
         self.close_select();
@@ -1278,6 +1310,7 @@ impl SettingsCtl {
             let b = app.global::<SettingsBridge>();
             b.set_picker_open(false);
             b.set_machine_add_open(false);
+            b.set_word_edit_open(false);
             b.set_sharing_ask_open(false);
         }
     }
@@ -1289,6 +1322,7 @@ impl SettingsCtl {
         }
         crate::dictation_ctl::page_left();
         self.page = DEFAULT_PAGE;
+        self.tell_worktrees();
         // The Add a machine dialog ends with the tab (a check that runs keeps its form until it answers), and so does
         // the sharing dialog (Cancel, Keep it, OK).
         if let Some(m) = self.machines.as_mut() {
@@ -1308,6 +1342,7 @@ impl SettingsCtl {
             let b = app.global::<SettingsBridge>();
             b.set_find_text("".into());
             b.set_scroll_y(0.0);
+            b.set_word_edit_open(false);
             b.set_select_open(false);
             b.set_picker_open(false);
         }
@@ -1479,6 +1514,27 @@ impl SettingsCtl {
         }
     }
 
+    /// What the window knows of the git worktrees: the Tabs page draws them again when that changed.
+    pub fn set_worktrees(&mut self, info: flare_settings::page::worktrees::WorktreesInfo) {
+        if self.worktrees.as_ref() == Some(&info) {
+            return;
+        }
+        self.worktrees = Some(info);
+        if self.page == "tabs" {
+            self.refresh_if_visible();
+        }
+    }
+
+    /// Tells the window when the Tabs page comes to the front and when it goes: git is asked for the worktrees only
+    /// while their list shows.
+    fn tell_worktrees(&mut self) {
+        let on = self.visible && self.page == "tabs";
+        if on != self.worktrees_on {
+            self.worktrees_on = on;
+            (self.deps.post)(UiMsg::Trees(crate::trees_work::TreesMsg::Page(on)));
+        }
+    }
+
     /// The window hands over the accounts (startup), the quick view's own.
     pub fn set_accounts(&mut self, hub: crate::accounts_page::Hub) {
         self.accounts = Some(hub);
@@ -1554,7 +1610,8 @@ impl SettingsCtl {
     fn accounts_effect(&mut self, e: crate::accounts_page::Effect) {
         use crate::accounts_page::Effect;
         match e {
-            Effect::Nothing => {}
+            // The page shows no limits.
+            Effect::Nothing | Effect::Limits | Effect::LimitsInUse(_) => {}
             Effect::Redraw => self.rebuild(),
             Effect::Removed(ai, in_use) => {
                 (self.deps.post)(UiMsg::AccountRemoved(ai, in_use));
@@ -1812,6 +1869,10 @@ impl SettingsCtl {
             self.machines_button(flare_settings::page::machines::CANCEL_BUTTON);
             return true;
         }
+        if b.get_word_edit_open() {
+            self.row_button(flare_settings::page::dictation::WORDS_ROW, "cancel");
+            return true;
+        }
         if b.get_sharing_ask_open() {
             if let Some(m) = self.machines.as_mut() {
                 m.sharing_dismiss();
@@ -1913,6 +1974,7 @@ impl SettingsCtl {
                     warn: r.warn,
                 }),
             accounts: accounts_info.as_ref(),
+            worktrees: self.worktrees.as_ref().filter(|_| self.page == "tabs"),
         };
         let mut model = build_page(self.page, &env, &*self.deps.dictation);
         self.mark_restart(&mut model);
@@ -2102,6 +2164,7 @@ impl SettingsCtl {
         b.set_dict_ask_open(crate::dictation_ctl::page_snap().ask.is_some());
         b.set_dict_ask_text(flare_dictation::catalog::LIMITED_LANGUAGES_TEXT.into());
         self.push_machine_add(app);
+        self.push_word_form(app);
         self.push_sharing_ask(app);
         self.push_pair_code(app);
         b.set_notice_open(self.notice.is_some());
@@ -2141,6 +2204,34 @@ impl SettingsCtl {
             &machine_choice_opts(&info.nearby, &info.ssh_hosts, &mono),
         ));
         b.set_machine_add_open(info.add.open && self.visible && self.page == "machines");
+    }
+
+    /// The word dialog into the bridge: open while the Dictation page has its form, and what it shows. A keystroke in
+    /// its fields pushes only this, so the field keeps its caret. It draws only over that page while Settings is in front.
+    fn push_word_form(&self, app: &AppWindow) {
+        let b = app.global::<SettingsBridge>();
+        let form = crate::dictation_ctl::page_snap()
+            .word_form
+            .filter(|_| self.visible && self.page == "dictation");
+        if let Some(form) = &form {
+            b.set_word_edit(word_edit_look(form));
+            b.set_keys_back("".into());
+        }
+        b.set_word_edit_open(form.is_some());
+    }
+
+    /// After a button of the Your words card or its dialog: the keys go to the row dictation names, once the page is
+    /// drawn again. A Remove moves them only when the button had them, so a press by mouse moves no keys.
+    fn words_keys_back(&self, button: &str) {
+        let Some(row) = crate::dictation_ctl::page_take_keys() else {
+            return;
+        };
+        if let Some(app) = self.weak.upgrade() {
+            let b = app.global::<SettingsBridge>();
+            if button != flare_settings::page::dictation::WORD_REMOVE || b.get_button_keys() {
+                b.set_keys_back(row.into());
+            }
+        }
     }
 
     fn find_query_trimmed(&self) -> String {
@@ -2199,6 +2290,7 @@ impl SettingsCtl {
             crate::dictation_ctl::page_left();
         }
         self.mods_page_shown();
+        self.tell_worktrees();
         self.temp_helper_look();
         crate::diag_ctl::crumb(
             "settings-page",
@@ -2367,6 +2459,13 @@ impl SettingsCtl {
         if row == flare_settings::page::mods::URL_ROW {
             self.plugin_url = text.to_string();
         }
+        // The word dialog's fields: "dictation-words:word" and "dictation-words:sounds".
+        if crate::dictation_ctl::page_text(row, text) {
+            if let Some(app) = self.weak.upgrade() {
+                self.push_word_form(&app);
+            }
+            return;
+        }
         // The Add a machine dialog's fields (rule 1251): "machines-add:address" and "machines-add:user".
         if let Some(field) = row
             .strip_prefix(flare_settings::page::machines::ADD_ROW)
@@ -2421,6 +2520,15 @@ impl SettingsCtl {
             ));
             return;
         }
+        // A worktree's Remove: the window checks it and asks first.
+        if let Some(path) = row.strip_prefix(flare_settings::page::worktrees::ROW_PREFIX) {
+            if button == flare_settings::page::worktrees::REMOVE_BUTTON {
+                (self.deps.post)(UiMsg::Trees(crate::trees_work::TreesMsg::Press(
+                    path.to_string(),
+                )));
+            }
+            return;
+        }
         if row == flare_settings::page::mods::FOLDER_ROW && button == "open" {
             if let Some(m) = &self.mods {
                 (self.deps.open_path)(&m.dir());
@@ -2461,6 +2569,7 @@ impl SettingsCtl {
             if crate::dictation_ctl::page_button(row, button) {
                 self.refresh_if_visible();
             }
+            self.words_keys_back(button);
             return;
         }
         if row == "app-icon" && button == flare_settings::app_icon::RESTART_BUTTON {
@@ -3006,6 +3115,7 @@ impl SettingsCtl {
             return;
         };
         self.page = page_static(&chosen.page);
+        self.tell_worktrees();
         if let Some(app) = self.weak.upgrade() {
             let b = app.global::<SettingsBridge>();
             b.set_find_text("".into());
@@ -4117,7 +4227,14 @@ mod tests {
             let (f, _dir, _calls) = fx_dict(scale, ["a", "b", "c"]);
             let sections = f.sections();
             let ids: Vec<String> = sections.iter().map(|s| s.id.to_string()).collect();
-            for want in ["dictation", "listening", "while", "models", "anywhere"] {
+            for want in [
+                "dictation",
+                "listening",
+                "words",
+                "while",
+                "models",
+                "anywhere",
+            ] {
                 assert!(
                     ids.iter().any(|i| i == want),
                     "scale {scale}: no {want} card in {ids:?}"
@@ -4255,6 +4372,41 @@ mod tests {
         f.b().invoke_select_chosen("mic-1".into());
         assert_eq!(f.prefs.get("flare.dictation.mic").as_deref(), Some("mic-1"));
         assert_eq!(f.row("dictation-mic").unwrap().value, "mic-1");
+    }
+
+    #[test]
+    fn a_stored_word_is_a_row_with_two_named_buttons_and_remove_takes_it_away() {
+        const KEY: &str = "flare.dictation.words";
+        for scale in SCALES {
+            let (f, _dir, _calls) = fx_dict(scale, ["a", "b", "c"]);
+            switch_dictation_on(&f);
+            f.prefs.set(
+                KEY,
+                r#"[{"word":"GitHub","sounds":["git hub"]},{"word":"Åse","sounds":[]}]"#,
+            );
+            f.pump();
+            let row = f.row("dictation-word:github").expect("the word's row");
+            assert_eq!((row.block, row.kind), (SlintBlock::Row, SetKind::None));
+            assert_eq!((row.label.as_str(), row.off), ("GitHub", false));
+            assert_eq!(row.sub, "Sounds like git hub");
+            assert!(row.h > 0.0 && !row.icon.is_empty(), "scale {scale}");
+            let tips: Vec<String> = row
+                .buttons
+                .iter()
+                .inspect(|b| assert!(b.label.is_empty() && !b.icon.is_empty() && !b.off))
+                .map(|b| b.tip.to_string())
+                .collect();
+            assert_eq!(tips, ["Edit GitHub", "Remove GitHub"]);
+            f.b()
+                .invoke_row_button("dictation-word:github".into(), "remove".into());
+            assert!(f.row("dictation-word:github").is_none(), "gone at once");
+            assert!(f.row("dictation-word:åse").is_some());
+            assert_eq!(
+                f.prefs.get(KEY).as_deref(),
+                Some(r#"[{"word":"Åse","sounds":[]}]"#)
+            );
+            assert!(!f.row("dictation-words").expect("the add row").off);
+        }
     }
 
     #[test]
@@ -4508,6 +4660,92 @@ mod tests {
             id,
             "a pick hands the keys back too"
         );
+    }
+
+    /// The window hears once that the Tabs page came to the front and once that it went, on every way there.
+    #[test]
+    fn the_worktrees_are_asked_for_only_while_the_tabs_page_shows() {
+        use crate::trees_work::TreesMsg;
+        let f = fx();
+        let told = || -> Vec<bool> {
+            let mut q = f.q.lock().unwrap();
+            let all: Vec<UiMsg> = q.drain(..).collect();
+            all.iter()
+                .filter_map(|m| match m {
+                    UiMsg::Trees(TreesMsg::Page(on)) => Some(*on),
+                    _ => None,
+                })
+                .collect()
+        };
+        f.page("terminal");
+        assert!(told().is_empty(), "another page");
+        f.page("tabs");
+        f.page("tabs");
+        assert_eq!(told(), [true]);
+        f.page("agents");
+        assert_eq!(told(), [false]);
+        // From a result of Find a setting.
+        assert_eq!(first_hit_row(&f, "git worktrees"), "worktrees-list");
+        f.b().invoke_hit_chosen(0);
+        assert_eq!(f.ctl.borrow().current_page(), "tabs");
+        assert_eq!(told(), [true]);
+        // Another tab in front, and back.
+        f.ctl.borrow_mut().hide();
+        f.ctl.borrow_mut().show();
+        assert_eq!(told(), [false, true]);
+        f.ctl.borrow_mut().on_settings_tab(false);
+        assert_eq!(told(), [false]);
+    }
+
+    #[test]
+    fn the_worktrees_are_drawn_on_the_tabs_page_and_remove_names_its_row() {
+        use crate::trees_work::TreesMsg;
+        use flare_settings::page::worktrees::{RepoTrees, TreeRow, WorktreesInfo};
+        let f = fx();
+        f.page("tabs");
+        let tree = |name: &str, removable: bool| TreeRow {
+            path: format!("C:/r/{name}"),
+            name: name.into(),
+            sub: "feat/x".into(),
+            removable,
+        };
+        let info = WorktreesInfo {
+            repos: vec![RepoTrees {
+                key: "C:/r/app".into(),
+                name: "app".into(),
+                rows: vec![tree("a", true), tree("b", false)],
+            }],
+            ..WorktreesInfo::default()
+        };
+        let before = f.ctl.borrow().rebuilds;
+        f.ctl.borrow_mut().set_worktrees(info.clone());
+        f.ctl.borrow_mut().set_worktrees(info);
+        assert_eq!(f.ctl.borrow().rebuilds, before + 1, "drawn once a change");
+        let card = f.sections().into_iter().next_back().expect("a section");
+        assert_eq!(card.title, "Worktrees of app");
+        let row = f.row("wtree:C:/r/a").expect("the row");
+        assert_eq!((row.label.as_str(), row.sub.as_str()), ("a", "feat/x"));
+        let remove = row.buttons.row_data(0).expect("a button");
+        assert!(remove.label == "Remove" && !remove.off);
+        let other = f.row("wtree:C:/r/b").expect("the row");
+        assert!(other.buttons.row_data(0).expect("a button").off);
+        f.q.lock().unwrap().clear();
+        f.b().invoke_row_button(row.id.clone(), remove.id.clone());
+        let asked: Vec<String> =
+            f.q.lock()
+                .unwrap()
+                .iter()
+                .filter_map(|m| match m {
+                    UiMsg::Trees(TreesMsg::Press(path)) => Some(path.clone()),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(asked, ["C:/r/a"]);
+        // On another page a change draws nothing.
+        f.page("terminal");
+        let before = f.ctl.borrow().rebuilds;
+        f.ctl.borrow_mut().set_worktrees(WorktreesInfo::default());
+        assert_eq!(f.ctl.borrow().rebuilds, before);
     }
 
     #[test]

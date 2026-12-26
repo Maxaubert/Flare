@@ -292,7 +292,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 51] = [
+pub const SCENES: [&str; 52] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
@@ -345,6 +345,7 @@ pub const SCENES: [&str; 51] = [
     "dictation-widget-pick",
     "dictation-widget-sent",
     "dictation-widget-warning",
+    "dictation-widget-failed",
 ];
 
 /// The folder the scenes' tabs sit in. Inert: nothing is spawned in it and nothing is read from it.
@@ -542,7 +543,7 @@ pub(crate) fn is_dictation_pill_scene(name: &str) -> bool {
 }
 
 /// How far the Dictation page is scrolled (css px) when the scene shows the models card.
-pub(crate) const DICTATION_MODELS_SCROLL: f32 = 520.0;
+pub(crate) const DICTATION_MODELS_SCROLL: f32 = 633.5;
 /// More than the page is tall: the view clamps it to the foot.
 pub(crate) const DICTATION_END_SCROLL: f32 = 5000.0;
 

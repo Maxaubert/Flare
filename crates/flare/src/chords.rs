@@ -21,7 +21,7 @@ pub enum Dispatch {
 
 /// What a chord does, implemented by the window controller.
 pub trait ChordTarget {
-    /// A close question or the update window is up.
+    /// A close question, the update window or the session search is up.
     fn blocked(&self) -> bool;
     fn toggle_fullscreen(&mut self);
     fn toggle_help(&mut self);
@@ -56,6 +56,8 @@ pub trait ChordTarget {
     fn open_browser(&mut self);
     /// Ctrl+Shift+E: the front tab's folder in Explorer (Finder on a Mac); nothing for a remote tab.
     fn open_tab_folder(&mut self);
+    /// Ctrl+Shift+H: the search over every session, open or past.
+    fn search_sessions(&mut self);
 }
 
 /// Does a held key run this chord once? Its autorepeats then do nothing. The chords that step (the tabs, the zoom) go on
@@ -83,7 +85,8 @@ fn acts_once(id: ChordId) -> bool {
         | ChordId::NewTabIn
         | ChordId::RemoteTab
         | ChordId::Browser
-        | ChordId::OpenFolder => true,
+        | ChordId::OpenFolder
+        | ChordId::SearchSessions => true,
     }
 }
 
@@ -159,6 +162,7 @@ pub fn dispatch(ev: &KeyEvent, ctx: &KeyContext, t: &mut dyn ChordTarget) -> Dis
         ChordId::RemoteTab => t.remote_tab(),
         ChordId::Browser => t.open_browser(),
         ChordId::OpenFolder => t.open_tab_folder(),
+        ChordId::SearchSessions => t.search_sessions(),
     }
     Dispatch::Taken
 }
@@ -247,6 +251,9 @@ mod tests {
         fn open_tab_folder(&mut self) {
             self.calls.push("open_tab_folder".into());
         }
+        fn search_sessions(&mut self) {
+            self.calls.push("search_sessions".into());
+        }
     }
 
     fn on() -> KeyContext {
@@ -289,7 +296,7 @@ mod tests {
     }
 
     /// The chords of Windows that act once a press, each with its action.
-    fn one_shots() -> [(KeyEvent, &'static str); 14] {
+    fn one_shots() -> [(KeyEvent, &'static str); 15] {
         [
             (k("t", "KeyT").ctrl(), "new_tab"),
             (k("w", "KeyW").ctrl(), "close_tab"),
@@ -305,6 +312,7 @@ mod tests {
             (k("R", "KeyR").ctrl().shift(), "remote_tab"),
             (k("L", "KeyL").ctrl().shift(), "open_browser"),
             (k("E", "KeyE").ctrl().shift(), "open_tab_folder"),
+            (k("H", "KeyH").ctrl().shift(), "search_sessions"),
         ]
     }
 
@@ -377,7 +385,7 @@ mod tests {
 
     #[test]
     fn the_app_keys_are_taken_in_a_plain_shell_and_a_full_screen_program_and_ctrl_t_still_opens() {
-        // Rule 1236: no agent, no agent hotkeys, vim in front: the five keys are still the app's.
+        // Rule 1236: no agent, no agent hotkeys, vim in front: the six keys are still the app's.
         let c = KeyContext {
             agent_here: false,
             agent_keys: false,
@@ -390,6 +398,7 @@ mod tests {
             ("R", "remote_tab"),
             ("L", "open_browser"),
             ("E", "open_tab_folder"),
+            ("H", "search_sessions"),
         ] {
             let (d, calls) = run(&k(key, &format!("Key{key}")).ctrl().shift(), &c);
             assert_eq!(d, Dispatch::Taken, "{call}");
@@ -594,6 +603,7 @@ mod tests {
             (k("R", "KeyR").meta().shift(), "remote_tab"),
             (k("L", "KeyL").meta().shift(), "open_browser"),
             (k("E", "KeyE").meta().shift(), "open_tab_folder"),
+            (k("H", "KeyH").meta().shift(), "search_sessions"),
         ];
         for (ev, call) in cases {
             let (d, calls) = run(&ev, &c);

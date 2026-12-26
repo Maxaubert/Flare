@@ -255,6 +255,7 @@ pub(super) mod tests {
             machines: None,
             temp_helper: None,
             accounts: None,
+            worktrees: None,
         };
         f(&env)
     }

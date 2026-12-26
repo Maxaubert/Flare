@@ -23,13 +23,13 @@ fn focus_box(f: &Fx) -> Option<(f32, f32, f32, f32)> {
 
 /// One place the keys stopped: the row it is in ("action:<section>" for a heading's action, such as Reset all) and where it is drawn.
 #[derive(Clone, Debug, PartialEq)]
-struct Stop {
-    row: String,
-    x: i32,
+pub(super) struct Stop {
+    pub(super) row: String,
+    pub(super) x: i32,
     y: i32,
 }
 
-fn tab(f: &Fx, back: bool) {
+pub(super) fn tab(f: &Fx, back: bool) {
     if back {
         f.h.key_with(true, false, &char::from(Key::Tab).to_string());
     } else {
@@ -41,7 +41,7 @@ fn tab(f: &Fx, back: bool) {
 
 /// Where the Settings frame sits in the window. The Find field's Tab goes to the rail's first page, whose box starts
 /// at x 12 and at the rail item's y.
-fn origin(f: &Fx) -> (f32, f32) {
+pub(super) fn origin(f: &Fx) -> (f32, f32) {
     f.h.comp.invoke_settings_focus_find();
     f.h.advance(0);
     tab(f, false);
@@ -55,7 +55,7 @@ fn origin(f: &Fx) -> (f32, f32) {
 }
 
 /// The pane's stop the keys are at, or None when they are outside the pane (the rail, the Find field, the window).
-fn stop(f: &Fx, o: (f32, f32)) -> Option<Stop> {
+pub(super) fn stop(f: &Fx, o: (f32, f32)) -> Option<Stop> {
     let (x, y, w, h) = focus_box(f)?;
     let (px, py) = (x - o.0, y - o.1);
     let pane_x = 1000.0 - f.b().get_pane_w();
@@ -150,7 +150,7 @@ fn runs(stops: &[Stop]) -> Vec<(String, usize)> {
 }
 
 /// Puts the keys on the rail's last page (About), just before the pane in the window's Tab order.
-fn to_rail_end(f: &Fx, o: (f32, f32)) {
+pub(super) fn to_rail_end(f: &Fx, o: (f32, f32)) {
     let last = f.b().get_rail().row_count() - 1;
     f.h.comp.invoke_settings_focus_rail(last as i32);
     f.h.advance(0);
@@ -158,7 +158,7 @@ fn to_rail_end(f: &Fx, o: (f32, f32)) {
 }
 
 /// Tabs from the rail's end into the pane and on until the keys leave it; the stops met in the pane.
-fn walk_forward(f: &Fx, o: (f32, f32)) -> Vec<Stop> {
+pub(super) fn walk_forward(f: &Fx, o: (f32, f32)) -> Vec<Stop> {
     to_rail_end(f, o);
     let mut stops: Vec<Stop> = Vec::new();
     for _ in 0..400 {
@@ -249,7 +249,21 @@ fn tab_walks_every_page_in_row_order_at(f: &Fx) {
             && want.iter().any(|(r, _)| r == "git-push"),
         "a lit Reset all and the tick lines were walked: {want:?}"
     );
+    // The person's own words: two buttons a word, then the row that adds one while dictation is on.
+    f.prefs.set("flare.dictation.words", TWO_WORDS);
+    for (on, add) in [("0", 0), ("1", 1)] {
+        f.prefs.set("flare.dictation.enabled", on);
+        f.pump();
+        check_page(f, o, "dictation");
+        let want = expected(f);
+        let stops = |row: &str| want.iter().find(|(r, _)| r == row).map_or(0, |(_, n)| *n);
+        assert_eq!(stops("dictation-word:github"), 2, "{want:?}");
+        assert_eq!(stops("dictation-word:kari"), 2, "{want:?}");
+        assert_eq!(stops("dictation-words"), add, "{want:?}");
+    }
 }
+
+const TWO_WORDS: &str = r#"[{"word":"GitHub","sounds":["git hub"]},{"word":"Kari","sounds":[]}]"#;
 
 #[test]
 fn tab_walks_every_page_in_row_order() {
@@ -485,4 +499,8 @@ fn every_stop_tab_reaches_draws_its_focus() {
         option: "blue".into(),
     });
     check_looks(&f, o, "appearance");
+    f.prefs.set("flare.dictation.words", TWO_WORDS);
+    f.prefs.set("flare.dictation.enabled", "1");
+    f.pump();
+    check_looks(&f, o, "dictation");
 }

@@ -5,8 +5,10 @@
 use flare_dictation::catalog::{self, LANGUAGES, ModelEntry, Runner};
 use flare_dictation::hotkey::DictMode;
 use flare_dictation::hotkey::format_hotkey_here;
+use flare_dictation::words::MAX_WORDS;
 use flare_settings::page::dictation::{
     self as page, Ask, DictationData, GPU_PACK_ID, ItemInfo, ItemState, ModelInfo, Prefs, Vendor,
+    WordInfo,
 };
 use flare_settings::page::{DictationPage, PageEnv, SectionModel};
 
@@ -112,6 +114,15 @@ pub fn page_data(env: &PageEnv<'_>) -> DictationData {
             anywhere: dp.anywhere,
             look: dp.look.id().to_string(),
         },
+        words_full: dp.words.len() >= MAX_WORDS,
+        words: dp
+            .words
+            .into_iter()
+            .map(|w| WordInfo {
+                word: w.word,
+                sounds: w.sounds,
+            })
+            .collect(),
         stored_limited,
         capturing: snap.capturing,
         mic_testing: snap.mic_testing,

@@ -35,6 +35,7 @@ pub const GATED: &[(&str, &str)] = &[
     ("devPreview", WEB),
     ("model", WEB),
     ("webLogins", WEB),
+    ("webPageSize", WEB),
     ("webBotChecks", WEB),
     ("updateWindow", UPDATE),
     ("updateGuard", UPDATE),

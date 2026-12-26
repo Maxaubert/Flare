@@ -930,6 +930,8 @@ fn set_overlay(c: &AppWindow, which: Overlay, on: bool) {
         Overlay::Dialog => c.set_dialog_open(on),
         Overlay::PluginAsk => c.set_pask_open(on),
         Overlay::RemoteFolder => c.set_rfolder_open(on),
+        Overlay::SessionSearch => c.set_ssearch_open(on),
+        Overlay::WorktreeSheet => c.set_wtree_open(on),
         Overlay::UpdateWindow => c.set_update_open(on),
         Overlay::UpdateNotice => c.set_update_notice(if on { "A new version" } else { "" }.into()),
         Overlay::StagedToast => {
@@ -954,6 +956,7 @@ fn set_overlay(c: &AppWindow, which: Overlay, on: bool) {
         Overlay::SettingsRowMenu => c.global::<SettingsBridge>().set_row_menu_open(on),
         Overlay::DictationAsk => c.global::<SettingsBridge>().set_dict_ask_open(on),
         Overlay::MachineAdd => c.global::<SettingsBridge>().set_machine_add_open(on),
+        Overlay::WordEdit => c.global::<SettingsBridge>().set_word_edit_open(on),
         Overlay::SharingAsk => c.global::<SettingsBridge>().set_sharing_ask_open(on),
         Overlay::PairCode => c.global::<SettingsBridge>().set_pair_code_open(on),
         Overlay::SettingsNotice => c.global::<SettingsBridge>().set_notice_open(on),
@@ -1053,6 +1056,8 @@ fn overlay_open_is_read_only_for_rust_and_computed_in_the_window_file() {
         "root.dialog-open",
         "root.pask-open",
         "root.rfolder-open",
+        "root.ssearch-open",
+        "root.wtree-open",
         "root.update-open",
         "root.update-notice",
         "root.plugin-notices.length > 0",
@@ -1061,6 +1066,7 @@ fn overlay_open_is_read_only_for_rust_and_computed_in_the_window_file() {
         "SettingsBridge.row-menu-open",
         "SettingsBridge.dict-ask-open",
         "SettingsBridge.machine-add-open",
+        "SettingsBridge.word-edit-open",
         "SettingsBridge.sharing-ask-open",
         "SettingsBridge.pair-code-open",
         "SettingsBridge.notice-open",
@@ -1482,10 +1488,10 @@ fn draw_arrow_is_offered_on_a_page_only_with_an_agent_and_room() {
     }
 }
 
-/// Rule 1389: the bar has one More button for "Open in browser" and "Draw arrow", shown only while its menu has a
-/// row; neither has a button of its own in the bar any more.
+/// Rule 1389: the bar has one More button on every plain web page, a blank one too (its size and colours are always
+/// there to pick), and on nothing else; "Open in browser" and "Draw arrow" have no button of their own in the bar.
 #[test]
-fn the_more_button_shows_only_while_its_menu_has_a_row() {
+fn the_more_button_shows_on_every_plain_web_page() {
     let panel = include_str!("../../ui/panel.slint");
     assert!(panel.contains("more-btn := WebButton"));
     assert!(!panel.contains(" draw-btn := WebButton"));
@@ -1494,9 +1500,18 @@ fn the_more_button_shows_only_while_its_menu_has_a_row() {
         let h = window(s);
         open_web(&h);
         assert!(
-            !h.comp.get_panel_web_more_visible(),
-            "nothing to offer, scale {s}"
+            h.comp.get_panel_web_more_visible(),
+            "no address and no agent, scale {s}"
         );
+        assert!(!h.comp.get_panel_draw_visible(), "no agent, scale {s}");
+        assert!(!h.comp.get_panel_open_in_visible(), "no address, scale {s}");
+        h.comp.set_panel_web_app(true);
+        h.advance(0);
+        assert!(
+            !h.comp.get_panel_web_more_visible(),
+            "a mini-app or a plugin's page, scale {s}"
+        );
+        h.comp.set_panel_web_app(false);
         h.comp.set_panel_draw_on(true);
         h.advance(0);
         assert!(h.comp.get_panel_web_more_visible(), "draw, scale {s}");
@@ -1527,13 +1542,8 @@ fn the_address_field_gives_up_only_the_more_buttons_room() {
             h.comp.set_panel_share(share);
             open_web(&h);
             let close_x = h.comp.get_panel_web_close_x();
-            let field_end = h.comp.get_panel_web_field_x() + h.comp.get_panel_web_field_w();
-            // No agent: the field runs to the close button.
-            assert!(
-                (close_x - 4.0 - field_end).abs() <= 1.0,
-                "{css_w} at scale {s}: {field_end} {close_x}"
-            );
-            // Both rows offered: still one button.
+            let bare_end = h.comp.get_panel_web_field_x() + h.comp.get_panel_web_field_w();
+            // Every row offered: still one button, and the field as it was.
             h.comp.set_panel_draw_on(true);
             h.comp.set_panel_open_in("Open in browser".into());
             h.advance(0);
@@ -1545,6 +1555,7 @@ fn the_address_field_gives_up_only_the_more_buttons_room() {
                 "left of close, {css_w} at scale {s}"
             );
             let field_end = h.comp.get_panel_web_field_x() + h.comp.get_panel_web_field_w();
+            assert_eq!(field_end, bare_end, "{css_w} at scale {s}");
             assert!(
                 (more_x - 4.0 - field_end).abs() <= 1.0,
                 "the field ends just left of it, {css_w} at scale {s}"
@@ -1584,6 +1595,14 @@ fn the_more_button_gives_way_in_a_very_narrow_panel() {
                 assert!(
                     h.comp.get_panel_web_more_x() > field_x,
                     "{css_w} at scale {s}"
+                );
+            } else {
+                // The field has its room.
+                let field_end = h.comp.get_panel_web_field_x() + h.comp.get_panel_web_field_w();
+                let close_x = h.comp.get_panel_web_close_x();
+                assert!(
+                    (close_x - 4.0 - field_end).abs() <= 1.0,
+                    "{css_w} at scale {s}: {field_end} {close_x}"
                 );
             }
         }

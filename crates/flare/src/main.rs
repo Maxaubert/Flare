@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account_limits;
 mod account_moves;
 mod account_settings;
 mod accounts;
@@ -116,6 +117,7 @@ mod remote_wheel;
 mod scrollbar;
 mod serve_remote;
 mod session_list;
+mod session_search;
 mod sessions;
 mod settings_ctl;
 mod settings_models;
@@ -137,6 +139,8 @@ mod term_preview;
 mod term_ui;
 mod thumbs;
 mod timer_registry;
+mod trees;
+mod trees_work;
 mod ui_clock;
 mod ui_font;
 #[cfg(windows)]

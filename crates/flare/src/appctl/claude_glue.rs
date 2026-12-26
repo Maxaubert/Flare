@@ -313,6 +313,7 @@ impl AppCtl {
             &all,
             &self.claude_run.queued_compacts(),
             &self.rc_sessions(&all),
+            self.key_label_of(ChordId::SearchSessions),
             self.key_label_of(ChordId::Settings),
         );
         self.show_menu(MenuKind::Sessions, rows, MARK_MENU_X, BAR_H);
@@ -375,6 +376,7 @@ impl AppCtl {
                 let acts = Runner::start(&all);
                 self.claude_acts(acts);
             }
+            Pick::Search => self.open_session_search(),
             Pick::Settings => {
                 // Opens Settings, or brings it in front; never closes it.
                 let front = self.model.state.active_id.as_deref();

@@ -175,7 +175,7 @@ pub const TERMINAL_OPTIONS: [RowDef; 9] = [
 ];
 
 /// The dictation rows. The GPU row is offered only with an NVIDIA adapter.
-pub const DICTATION_OPTIONS: [RowDef; 11] = [
+pub const DICTATION_OPTIONS: [RowDef; 12] = [
     RowDef {
         id: "dictation-enabled",
         label: "Use dictation",
@@ -241,6 +241,20 @@ pub const DICTATION_OPTIONS: [RowDef; 11] = [
         icon: "globe",
         keywords: "locale english norwegian auto detect",
         keys: &["flare.dictation.language"],
+        kind: RowKind::Choice,
+        source: Source::Dictation,
+        only_nvidia: false,
+    },
+    // The last row of the Your words card; the words above it are the person's, so they are in no table.
+    RowDef {
+        id: "dictation-words",
+        label: "Add a word",
+        sub: "Names and words that dictation gets wrong.",
+        section: "words",
+        page: "dictation",
+        icon: "plus",
+        keywords: "vocabulary names spelling dictionary custom",
+        keys: &["flare.dictation.words"],
         kind: RowKind::Choice,
         source: Source::Dictation,
         only_nvidia: false,
@@ -392,7 +406,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 54] = [
+pub const APP_OPTIONS: [RowDef; 55] = [
     RowDef {
         id: "tab-switch",
         label: "Tab switch order",
@@ -895,6 +909,20 @@ pub const APP_OPTIONS: [RowDef; 54] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Git worktree tabs: the row over the list of worktrees, last on the Tabs page.
+    RowDef {
+        id: "worktrees-list",
+        label: "Git worktrees",
+        sub: "Extra folders of your repositories.",
+        section: "worktrees",
+        page: "tabs",
+        icon: "branch",
+        keywords: "worktree git branch folder remove clean disk size",
+        keys: &[],
+        kind: RowKind::Action,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "quickview-on",
         label: "Usage in the sidebar",
@@ -1141,7 +1169,7 @@ pub const APP_OPTIONS: [RowDef; 54] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 78] = [
+pub const ROW_ORDER: [&str; 80] = [
     "tab-switch",
     "window-edges",
     "app-icon",
@@ -1189,6 +1217,7 @@ pub const ROW_ORDER: [&str; 78] = [
     "agent-color",
     "agent-done-color",
     "agent-question-color",
+    "worktrees-list",
     "quickview-on",
     "quickview-ai-claude",
     "quickview-ai-codex",
@@ -1206,6 +1235,7 @@ pub const ROW_ORDER: [&str; 78] = [
     "dictation-hotkey",
     "dictation-mic",
     "dictation-language",
+    "dictation-words",
     "dictation-pause-media",
     "dictation-sounds",
     "dictation-look",
@@ -1277,14 +1307,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 78);
+        assert_eq!(ids.len(), 80);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 78);
+        assert_eq!(distinct.len(), 80);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1327,7 +1357,7 @@ mod tests {
 
     #[test]
     fn dictation_has_one_key_per_option_under_flare_dictation_and_only_gpu_has_none() {
-        assert_eq!(DICTATION_OPTIONS.len(), 11);
+        assert_eq!(DICTATION_OPTIONS.len(), 12);
         let mut keys: Vec<&str> = Vec::new();
         for r in DICTATION_OPTIONS.iter() {
             if r.id == "dictation-gpu" {
@@ -1382,6 +1412,7 @@ mod tests {
                 "dictation-hotkey=flare.dictation.hotkey",
                 "dictation-mic=flare.dictation.mic",
                 "dictation-language=flare.dictation.language",
+                "dictation-words=flare.dictation.words",
                 "dictation-pause-media=flare.dictation.pauseMedia",
                 "dictation-sounds=flare.dictation.sounds",
                 "dictation-look=flare.dictation.look",
@@ -1394,7 +1425,7 @@ mod tests {
                 "diag-mark=",
             ]
         );
-        assert_eq!(core.len(), 24);
+        assert_eq!(core.len(), 25);
 
         let app: Vec<String> = APP_OPTIONS.iter().map(store_line).collect();
         assert_eq!(
@@ -1437,6 +1468,7 @@ mod tests {
                 "agent-moves=flare.window.agentMoves",
                 "taskbar-badge=flare.window.taskbarBadge",
                 "tab-line=flare.window.tabLine",
+                "worktrees-list=",
                 "quickview-on=flare.quickview.on+flare.quickview.items+flare.quickview.look",
                 "quickview-ai-claude=flare.quickview.hidden_ais",
                 "quickview-ai-codex=flare.quickview.hidden_ais",
@@ -1456,7 +1488,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 54);
+        assert_eq!(app.len(), 55);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
@@ -1574,6 +1606,7 @@ mod tests {
                     "term-colours",
                     "marks",
                     "tab-line",
+                    "worktrees",
                     "notify",
                     "agent-messages",
                     "sleep",

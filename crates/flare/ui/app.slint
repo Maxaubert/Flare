@@ -10,9 +10,11 @@ import { ThumbBubble } from "thumb.slint";
 import { Dialog, DialogPreview } from "dialog.slint";
 import { PluginAsk } from "plugin_ask.slint";
 import { RemoteFolder } from "remote_folder.slint";
+import { SessionSearch } from "session_search.slint";
+import { WorktreeSheet } from "worktree_sheet.slint";
 import { PluginLook } from "plugin_look.slint";
 import { PluginNotices, PluginNoticeRow } from "plugin_notice.slint";
-import { TabRow, Place, MenuRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount } from "types.slint";
+import { TabRow, Place, MenuRow, NoteSection, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount, QuickLimitLine, SessionPart, SessionSearchRow, WorktreeLook } from "types.slint";
 import { PluginChip, DecorGlyph } from "decor.slint";
 import { PluginsDropdown } from "plugin_sections.slint";
 import { QuickViewPopover, TempHelperSheet, QuickAccountMenu } from "quick_view.slint";
@@ -29,6 +31,7 @@ import { ColourPopover } from "settings/colour.slint";
 import { TermPreview } from "settings/preview.slint";
 import { DictAsk } from "settings/dictation.slint";
 import { MachineAddDialog, SharingAskDialog, PairCodeDialog } from "settings/machines.slint";
+import { WordDialog } from "settings/words.slint";
 // Settings > Accounts' rows (rules 1533 to 1541), drawn by the Settings view.
 import { SetAccountRow } from "settings/accounts.slint";
 import { SetNotice } from "settings/notice.slint";
@@ -59,14 +62,16 @@ export { StartScreenPreview } from "start.slint";
 export { MenusPreview, LogoPreview } from "menus.slint";
 export { DialogPreview } from "dialog.slint";
 export { RemoteFolderPreview } from "remote_folder.slint";
-export { TabRow, Place, MenuRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook } from "types.slint";
+export { WorktreeSheetPreview } from "worktree_sheet.slint";
+export { SessionSearchPreview } from "session_search.slint";
+export { TabRow, Place, MenuRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickLimitLine, SessionPart, SessionSearchRow, WorktreeLook } from "types.slint";
 export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
 export { DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
 
 // The Settings tab (M7 Task 1): every file is listed so the compiler checks it, and the
 // previews, the real components and the two globals are reachable from Rust.
-export { SetKind, BlockKind, SetOption, SetButton, SetRow, SetSection, RailItem, SetHit, HelpRowData, HelpChip, RowLook, MachineAddLook, SharingAskLook, PairCodeLook, PreviewRun, PreviewLine } from "settings/types.slint";
+export { SetKind, BlockKind, SetOption, SetButton, SetRow, SetSection, RailItem, SetHit, HelpRowData, HelpChip, RowLook, MachineAddLook, WordEditLook, SharingAskLook, PairCodeLook, PreviewRun, PreviewLine } from "settings/types.slint";
 export { ControlsPreview } from "settings/controls.slint";
 export { SliderPreview } from "settings/slider.slint";
 export { SelectPreview } from "settings/select.slint";
@@ -77,6 +82,7 @@ export { AboutPreview } from "settings/about.slint";
 export { HelpPanelPreview, HelpBridge } from "settings/help_panel.slint";
 export { SettingsPreview, SettingsBridge } from "settings/view.slint";
 export { MachinesPreview, MachineAddPreview, SharingAskPreview, PairCodePreview } from "settings/machines.slint";
+export { WordDialogPreview } from "settings/words.slint";
 export { AppIconsPreview } from "settings/app_icons.slint";
 export { SetReveal } from "settings/reveal.slint";
 export { UpdateBridge, UpdateChipPreview, UpdateWindowPreview } from "update.slint";
@@ -686,6 +692,12 @@ export component AppWindow inherits Window {
     in property <image> panel-web-still;
     in property <bool> panel-web-has-still;
     in property <bool> panel-web-missing-runtime;
+    // Where a page with a size of its own is in the panel's box (see the panel's `web-sized`).
+    in property <bool> panel-web-sized;
+    in property <length> panel-web-page-x;
+    in property <length> panel-web-page-y;
+    in property <length> panel-web-page-w;
+    in property <length> panel-web-page-h;
     // macOS (CEF): the page's picture and the input over it (see the panel's `web-live`).
     in property <image> panel-web-frame;
     in property <bool> panel-web-live;
@@ -818,7 +830,7 @@ export component AppWindow inherits Window {
     // The collapsed sidebar, out on a hover (or sliding), reaches over the panel's slot (a wide sidebar beside a
     // wide panel): it is drawn over the page, so a web panel hides under it like under any overlay.
     property <bool> sidebar-over-slot: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding) && root.panel-slot-w > 0px && root.sidebar-width > page.width - root.panel-slot-w;
-    out property <bool> overlay-open: root.menu-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
+    out property <bool> overlay-open: root.menu-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.ssearch-open || root.wtree-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.word-edit-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
     changed overlay-open => { root.overlay-changed(); }
 
     // ---- tabs ----
@@ -888,6 +900,9 @@ export component AppWindow inherits Window {
     in property <bool> quick-open;
     in property <[QuickPick]> quick-picks;
     in property <length> quick-list-h;
+    // Every account's limits over the popover's list, and the block's height (0: no block).
+    in property <[QuickLimitLine]> quick-accounts;
+    in property <length> quick-accounts-h;
     in property <int> quick-phase;
     in property <length> quick-drag-dy;
     in property <length> quick-lift-y;
@@ -1123,6 +1138,23 @@ export component AppWindow inherits Window {
     out property <length> rfolder-list-y: rfolder.list-y;
     out property <length> rfolder-list-w: rfolder.list-w;
     out property <length> rfolder-scrolled: rfolder.scrolled;
+    // Session search: the sheet's rows, the picked one (-1 for none) and the line at its foot, from `session_search.rs`.
+    in property <bool> ssearch-open;
+    in-out property <string> ssearch-query;
+    in property <[SessionSearchRow]> ssearch-rows;
+    in property <int> ssearch-at: -1;
+    in property <string> ssearch-note;
+    // Where the sheet and its list are, and whether its field holds the keys (the tests).
+    out property <length> ssearch-box-x: ssearch.box-x;
+    out property <length> ssearch-box-y: ssearch.box-y;
+    out property <length> ssearch-box-w: ssearch.box-w;
+    out property <length> ssearch-box-h: ssearch.box-h;
+    out property <length> ssearch-list-y: ssearch.list-y;
+    out property <length> ssearch-row-h: ssearch.row-h;
+    out property <bool> ssearch-field-focused: ssearch.field-focused;
+    // The worktree sheet (Git worktree tabs): a new worktree tab, or a worktree to remove.
+    in property <bool> wtree-open;
+    in property <WorktreeLook> wtree-look;
     // A secret ask with `verify` (rule 1274): 0 the field, 1 checking, 2 right (a green check), 3 ended by the plugin;
     // the checking line, and a result's heading and line.
     in property <int> pask-stage;
@@ -1154,16 +1186,21 @@ export component AppWindow inherits Window {
     out property <length> thumb-w: thumbbox.bubble-w;
     out property <length> thumb-h: thumbbox.bubble-h;
     // ---- focus ----
-    out property <bool> chrome-has-focus: sb.find-has-focus || root.dialog-open || root.pask-open || root.rfolder-open || root.update-open || root.popup-shown;
+    out property <bool> chrome-has-focus: sb.find-has-focus || root.dialog-open || root.pask-open || root.rfolder-open || root.wtree-open || root.update-open || root.popup-shown;
     // The popups that hold the keys over a terminal (rule 1825), each only while it is drawn: a flag left on with
     // nothing on screen would keep every key from the shell.
     property <bool> quick-account-shown: root.quick-account-open && root.quick-visible;
     property <bool> plugins-shown: root.plugins-open && !root.side-mode;
-    out property <bool> popup-shown: root.quick-pop-open || root.quick-account-shown || root.temp-sheet-open || root.plugins-shown;
+    out property <bool> popup-shown: root.quick-pop-open || root.quick-account-shown || root.temp-sheet-open || root.plugins-shown || root.ssearch-open;
     // The keys go back to the terminal, or to the popup that is open over it (a new tab by its chord, a question
-    // closed): with the keys nowhere, neither would hear them.
+    // closed): with the keys nowhere, neither would hear them. The worktree sheet keeps them the same way: what is typed
+    // at it must not reach the shell under it.
     public function focus-terminal() {
-        if root.temp-sheet-open {
+        if root.ssearch-open {
+            ssearch.focus-me();
+        } else if root.wtree-open {
+            wtree.focus-me();
+        } else if root.temp-sheet-open {
             temp-sheet.focus-me();
         } else if root.quick-account-shown {
             qaccount.focus-me();
@@ -1318,10 +1355,17 @@ export component AppWindow inherits Window {
     in property <bool> dict-leaving: false;
     in property <string> dict-label;
     in property <string> dict-live-text;
-    // The in-tab toast above the chip ("" hides it), and its close button (used by "Wait, then send").
+    // The in-tab toast above the chip ("" hides it), and its close button (used by "Wait, then send" and by a failed
+    // recording). `dict-note-action` is the labelled button of a failed recording ("Try again"; "" for none).
     in property <string> dict-note;
     in property <bool> dict-note-closable: false;
+    in property <string> dict-note-action;
     callback dict-note-close();
+    callback dict-note-action-clicked();
+    // The middles of the toast's two buttons in the window, for the tests.
+    out property <length> dict-note-action-mx: dict-note-box.absolute-position.x + dict-note-box.action-x + dict-note-box.action-w / 2;
+    out property <length> dict-note-action-my: dict-note-box.absolute-position.y + dict-note-box.action-y + dict-note-box.action-h / 2;
+    out property <length> dict-note-close-mx: dict-note-box.absolute-position.x + dict-note-box.close-x + 8px;
     // The theme's failed agent colour (mark_colours), for the chip's error face.
     in property <color> dict-failed: Theme.failed;
     out property <length> scroll-strip-x: scroll-bar.strip-x;
@@ -1377,6 +1421,16 @@ export component AppWindow inherits Window {
     callback rfolder-open-here();
     callback rfolder-cancel();
     callback rfolder-retry();
+    callback ssearch-edited(string);
+    callback ssearch-step(bool);
+    callback ssearch-accepted();
+    callback ssearch-picked(int);
+    callback ssearch-close();
+    // The worktree sheet: the name was typed in, a base was picked, Create or Remove, Cancel.
+    callback wtree-branch(string);
+    callback wtree-base(string);
+    callback wtree-go();
+    callback wtree-cancel();
     callback tip-request(string, length, length, length, length, TipKind);
     callback bar-double-clicked();
     callback title-pressed();
@@ -1782,8 +1836,11 @@ export component AppWindow inherits Window {
                             x: Px.snap((parent.width - self.width) / 2);
                             y: Px.snap(parent.height - root.dict-lift - root.dict-reach - 8px - self.height);
                             text: root.dict-note;
+                            action: root.dict-note-action;
                             closable: root.dict-note-closable;
+                            close-label: root.dict-note-action != "" ? "Dismiss" : "Cancel and copy";
                             close => { root.dict-note-close(); }
+                            action-clicked => { root.dict-note-action-clicked(); }
                         }
                         // A remote tab's fitted conversation view, over the terminal (remote sessions PR 7).
                         rconvo := RemoteConvoView {
@@ -1956,6 +2013,11 @@ export component AppWindow inherits Window {
                         web-still: root.panel-web-still;
                         web-has-still: root.panel-web-has-still;
                         web-missing-runtime: root.panel-web-missing-runtime;
+                        web-sized: root.panel-web-sized;
+                        web-page-x: root.panel-web-page-x;
+                        web-page-y: root.panel-web-page-y;
+                        web-page-w: root.panel-web-page-w;
+                        web-page-h: root.panel-web-page-h;
                         web-frame: root.panel-web-frame;
                         web-live: root.panel-web-live;
                         web-pointer(k, x, y, b, m) => { root.panel-web-pointer(k, x, y, b, m); }
@@ -2309,6 +2371,8 @@ export component AppWindow inherits Window {
             open: root.quick-pop-open;
             picks: root.quick-picks;
             list-h: root.quick-list-h;
+            accounts: root.quick-accounts;
+            accounts-h: root.quick-accounts-h;
             phase: root.quick-phase;
             drag-dy: root.quick-drag-dy;
             lift-y: root.quick-lift-y;
@@ -2426,6 +2490,19 @@ export component AppWindow inherits Window {
             code-edited(t) => { SettingsBridge.row-text("machines-add:code", t); }
             cancel => { SettingsBridge.row-button("machines-add", "cancel"); }
             add => { SettingsBridge.row-button("machines-add", "add"); }
+        }
+        // The Dictation page's Add a word or Edit word dialog (its Your words card): a Settings dialog like DictAsk.
+        word-edit := WordDialog {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: SettingsBridge.word-edit-open;
+            look: SettingsBridge.word-edit;
+            word-edited(t) => { SettingsBridge.row-text("dictation-words:word", t); }
+            sounds-edited(t) => { SettingsBridge.row-text("dictation-words:sounds", t); }
+            cancel => { SettingsBridge.row-button("dictation-words", "cancel"); }
+            save => { SettingsBridge.row-button("dictation-words", "save"); }
         }
         // The Computer sharing dialog (machine pairing PR 2, rules 1254 and 1255): Turn on Remote Login, Stop the SSH
         // server too?, or a failure's line. A Settings dialog like DictAsk.
@@ -2603,6 +2680,38 @@ export component AppWindow inherits Window {
             cancel => { root.rfolder-cancel(); }
             retry => { root.rfolder-retry(); }
             tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
+        }
+        // Session search: a modal like the hotkeys sheet, over any tab and the Settings overlays, under a plugin's question
+        // and the close question.
+        ssearch := SessionSearch {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: root.ssearch-open;
+            rows: root.ssearch-rows;
+            at: root.ssearch-at;
+            note: root.ssearch-note;
+            query <=> root.ssearch-query;
+            edited(t) => { root.ssearch-edited(t); }
+            step(d) => { root.ssearch-step(d); }
+            accepted => { root.ssearch-accepted(); }
+            picked(i) => { root.ssearch-picked(i); }
+            close => { root.ssearch-close(); }
+        }
+        // The worktree sheet: a modal like the folder browser, under a plugin's question and the close question.
+        wtree := WorktreeSheet {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: root.wtree-open;
+            covered: root.dialog-open || root.pask-open || root.update-open;
+            look: root.wtree-look;
+            branch-edited(t) => { root.wtree-branch(t); }
+            base-chosen(id) => { root.wtree-base(id); }
+            go => { root.wtree-go(); }
+            cancel => { root.wtree-cancel(); }
         }
         // A plugin's question sits under the close question: that one is answered first.
         pask := PluginAsk {

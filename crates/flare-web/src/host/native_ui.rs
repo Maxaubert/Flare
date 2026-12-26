@@ -19,6 +19,8 @@
 //!   (another site's, a sandboxed one), and `Target.setAutoAttach` to find those.
 //! - **Screen share** (`getDisplayMedia`): cancelled unless the window allows the browser's own, as the file picker.
 //!
+//! The page's size and colours (`WebHost::emulate`) go to the same frame sessions, so they are here too.
+//!
 //! A plugin's view, a background page and a bar get the same refusals without asking anyone.
 
 use flare_surfaces::web::site_of;
@@ -86,7 +88,12 @@ pub(super) fn marked_ask(args: &ICoreWebView2ScriptDialogOpeningEventArgs) -> Op
 
 /// Calls a DevTools method on `webview`, in the frame session `session` or the page's own, and lets the answer go (a
 /// failure is logged; a frame may go at any time, so its is no warning).
-fn cdp_quiet(webview: &ICoreWebView2, session: Option<&str>, method: &'static str, params: &str) {
+pub(super) fn cdp_quiet(
+    webview: &ICoreWebView2,
+    session: Option<&str>,
+    method: &'static str,
+    params: &str,
+) {
     let framed = session.is_some();
     let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |err, _json| {
         if let Err(e) = err {
@@ -163,6 +170,20 @@ fn hear_frames(webview: &ICoreWebView2, session: Option<&str>) {
     );
 }
 
+/// The part of a page's emulation each frame with a process of its own must be told as well: that it has a touch
+/// screen and its colours. The size is the whole page's.
+fn frame_calls(old: PageAsk, new: PageAsk) -> Vec<(&'static str, serde_json::Value)> {
+    emulation_calls(old, new, false)
+        .into_iter()
+        .filter(|(method, _)| {
+            matches!(
+                *method,
+                "Emulation.setTouchEmulationEnabled" | "Emulation.setEmulatedMedia"
+            )
+        })
+        .collect()
+}
+
 /// The session a `Target.attachedToTarget` or `Target.detachedFromTarget` event names.
 fn session_of(json: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
@@ -210,11 +231,22 @@ impl WebHost {
             .borrow_mut()
             .insert((slot.clone(), popup), Rc::clone(&frames));
         let gone = Rc::clone(&frames);
+        // A pop-up's frames get none of the page's size and colours, as the pop-up itself.
+        let page: Rc<Cell<PageAsk>> = self
+            .state
+            .views
+            .get(slot)
+            .filter(|_| popup.is_none())
+            .map(|v| Rc::clone(&v.page))
+            .unwrap_or_default();
         on_cdp_event(webview, "Target.attachedToTarget", move |w, json| {
             let Some(s) = session_of(json) else { return };
             cdp_quiet(w, Some(&s), "Page.enable", "{}");
             intercept_files(w, Some(&s), take());
             hear_frames(w, Some(&s));
+            for (method, params) in frame_calls(PageAsk::default(), page.get()) {
+                cdp_quiet(w, Some(&s), method, &params.to_string());
+            }
             frames.borrow_mut().push(s);
         });
         on_cdp_event(webview, "Target.detachedFromTarget", move |_w, json| {
@@ -249,6 +281,21 @@ impl WebHost {
                 popup,
             });
         });
+    }
+
+    /// Takes the page of `slot` from `old` to `new` (its size and colours), its frames with a process of their own
+    /// included. Nothing changed sends nothing.
+    pub(super) fn emulate(&self, webview: &ICoreWebView2, slot: &Slot, old: PageAsk, new: PageAsk) {
+        for (method, params) in emulation_calls(old, new, false) {
+            cdp_quiet(webview, None, method, &params.to_string());
+        }
+        if let Some(f) = self.frame_sessions.borrow().get(&(slot.clone(), None)) {
+            for (method, params) in frame_calls(old, new) {
+                for s in f.borrow().iter() {
+                    cdp_quiet(webview, Some(s), method, &params.to_string());
+                }
+            }
+        }
     }
 
     /// Holds the site's sign-in for the window (`WebEvent::Dialog`, `DialogKind::SignIn`), or cancels it at once.
@@ -501,6 +548,44 @@ fn guard_certificates(webview: &ICoreWebView2, sink: ViewSink, popup: Option<u64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame of another site is told of the touch screen and the colours, never of the size, and a page that asks
+    /// for nothing tells its frames nothing.
+    #[test]
+    fn a_frame_is_told_of_touch_and_colours_only() {
+        use flare_surfaces::page_look::{PageLook, PageSize, Scheme, ask, place};
+        let slot = PhysRect {
+            x: 0,
+            y: 0,
+            w: 500,
+            h: 500,
+        };
+        let of = |size, scheme| {
+            let look = PageLook {
+                size,
+                scheme,
+                ..PageLook::default()
+            };
+            ask(look, place(look, slot, 1.0).1)
+        };
+        let names = |old, new| -> Vec<&'static str> {
+            frame_calls(old, new).into_iter().map(|(m, _)| m).collect()
+        };
+        let none = PageAsk::default();
+        let phone = of(PageSize::Phone, Scheme::Dark);
+        let both = [
+            "Emulation.setTouchEmulationEnabled",
+            "Emulation.setEmulatedMedia",
+        ];
+        assert_eq!(names(none, none), [""; 0]);
+        assert_eq!(names(none, phone), both);
+        assert_eq!(names(phone, none), both, "taken away again");
+        assert_eq!(
+            names(none, of(PageSize::Desktop, Scheme::App)),
+            [""; 0],
+            "a desktop size is the page's alone"
+        );
+    }
 
     #[test]
     fn only_the_scripts_marked_alert_asks_flare() {

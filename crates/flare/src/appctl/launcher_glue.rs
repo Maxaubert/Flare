@@ -494,7 +494,8 @@ impl AppCtl {
     // ---- the web bar's More menu (rule 1389) ----
 
     /// The rows the web bar's More menu has for the tab's page now: "Open in browser" for a web address (the rules of
-    /// "Open in", rule 1388), "Draw arrow" while it is offered (rule 256, with the window's room rule).
+    /// "Open in", rule 1388), "Draw arrow" while it is offered (rule 256, with the window's room rule), then the page's
+    /// size and colours, greyed while a pop-up is open over it.
     fn web_more_rows(
         &self,
         app: &AppWindow,
@@ -504,21 +505,16 @@ impl AppCtl {
         let open_in = matches!(launcher::open_in(snap.as_ref()), Some(OpenIn::Url(_)));
         let draw = (self.draw_arrow_offered(tab) && app.get_panel_draw_visible())
             .then(|| self.web.drawing(tab));
-        crate::menus_ui::web_more_rows(open_in, draw)
-            .into_iter()
-            .map(|(r, action)| (r, action.to_string()))
-            .collect()
+        let look = self.panels.page_look(tab);
+        crate::menus_ui::web_more_rows(open_in, draw, look, self.web.popup_open(tab))
     }
 
     /// A click on the web bar's More button: the window's shared menu drops from it (its right edge on the button's,
-    /// under its foot first), with the rows the page has now. With no row there is nothing to show.
+    /// under its foot first), with the rows the page has now.
     pub(super) fn web_more_clicked(&mut self, right: f32, top: f32, foot: f32) {
         let Some(tab) = self.front_id() else { return };
         let Some(app) = self.app() else { return };
         let rows = self.web_more_rows(&app, &tab);
-        if rows.is_empty() {
-            return;
-        }
         self.show_menu_from(
             crate::menus_ui::MenuKind::WebMore { tab },
             rows,
@@ -554,7 +550,28 @@ impl AppCtl {
             WEB_MORE_STOP_DRAW if self.web.drawing(tab) => {
                 self.web.toggle_draw(tab);
             }
-            _ => {}
+            _ => self.page_look_picked(tab, action),
         }
+    }
+
+    /// A size, "Rotate" or colours picked for the page in front; the refresh after the pick lays the page out and keeps
+    /// the choice. Only a plain web page takes one, and none while a pop-up is open over it (rule 251: it may have opened
+    /// under the menu). A new layout is the person's hand on the page: an agent call that runs there ends, `interrupted`.
+    fn page_look_picked(&mut self, tab: &str, action: &str) {
+        if self.panels.web_target(tab).is_none()
+            || self.panels.is_app(tab)
+            || self.web.popup_open(tab)
+        {
+            return;
+        }
+        let old = self.panels.page_look(tab);
+        let Some(new) = crate::menus_ui::web_more_look(old, action) else {
+            return;
+        };
+        let moves = (new.size, new.rotated) != (old.size, old.rotated);
+        if moves && self.web.agent_op(tab).is_some() {
+            self.web.user_input();
+        }
+        self.panels.set_page_look(tab, new);
     }
 }

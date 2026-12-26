@@ -282,11 +282,11 @@ mod tests {
         // The device panel's row is drawn on macOS only, the Explorer menu's on Windows only.
         // Rule 1470 added the two recent folder rows. Rule 1807 (2026-12-21) put the 17 Colours rows where the Theme
         // menu, four window colours and Edit all colours were. Rule 1819 added the second line, rule 296 the keep-awake
-        // switch; the three ways an agent stops came with it. 2026-12-25 added Open web links in. The two
-        // automatic messages came the same day, and Tab position went with the tab bar (issue #355).
+        // switch; the three ways an agent stops came with it. 2026-12-25 added Open web links in, Git worktrees
+        // and Add a word. The two automatic messages came the same day, and Tab position went with the tab bar (issue #355).
         assert_eq!(
             n,
-            75 + usize::from(crate::page::agents::device_section_drawn())
+            77 + usize::from(crate::page::agents::device_section_drawn())
                 + usize::from(cfg!(windows))
         );
         assert!(
@@ -592,9 +592,19 @@ mod tests {
         };
         assert_eq!(count(true, false), 0);
         assert_eq!(count(false, false), 0);
-        // Nine dictation rows (the look since 2026-12-17), From any app (N12, N31), and the GPU row with NVIDIA.
-        assert_eq!(count(false, true), 10);
-        assert_eq!(count(true, true), 11);
+        // Ten dictation rows (the look since 2026-12-17, Add a word since 2026-12-25), From any app (N12, N31), and the GPU row with NVIDIA.
+        assert_eq!(count(false, true), 11);
+        assert_eq!(count(true, true), 12);
+    }
+
+    #[test]
+    fn the_word_list_is_found_by_what_it_is_for() {
+        let index = index_all();
+        for q in ["your words", "vocabulary", "spelling", "add a word"] {
+            let found = search_settings(&index, q, &page_names());
+            let hit = found.iter().find(|e| e.id == "dictation-words");
+            assert_eq!(hit.map(|e| e.page.as_str()), Some("dictation"), "{q}");
+        }
     }
 
     #[test]
@@ -701,6 +711,19 @@ mod tests {
             let found = search_settings(&index, query, &page_names());
             let hit = found.first().map(|r| (r.id.as_str(), r.section.as_str()));
             assert_eq!(hit, Some((id, "Automatic messages")), "{query}");
+        }
+    }
+
+    #[test]
+    fn the_worktrees_are_found_by_their_name_and_what_can_be_done() {
+        let index = index_all();
+        let names = page_names();
+        for q in ["worktree", "git worktrees", "remove worktree"] {
+            let found = search_settings(&index, q, &names);
+            let first = found.first().unwrap_or_else(|| panic!("{q} found nothing"));
+            assert_eq!(first.id, "worktrees-list", "{q}");
+            assert_eq!(first.page, "tabs", "{q}");
+            assert_eq!(first.section, "Worktrees", "{q}");
         }
     }
 

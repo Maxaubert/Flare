@@ -93,6 +93,9 @@ pub fn checked_text(ago_s: i64) -> String {
     }
 }
 
+/// The name of an account whose email is not known.
+pub const NEW_ACCOUNT: &str = "New account";
+
 /// One account's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountRow {
@@ -205,7 +208,7 @@ impl AccountRow {
         if self.empty {
             "No account"
         } else if self.email.is_empty() {
-            "New account"
+            NEW_ACCOUNT
         } else {
             &self.email
         }

@@ -487,6 +487,7 @@ fn menu_tick_box_draws_each_state_at_every_scale() {
             checked("Failed", 5),
             // No label, so nothing but a box could draw in the slot.
             row(""),
+            checked("Not picked", 6),
         ];
         let (h, px, py, _) = menu(s, rows);
         let f = h.render();
@@ -514,6 +515,11 @@ fn menu_tick_box_draws_each_state_at_every_scale() {
         assert!(has(&f, at(4), ERROR_EDGE, 30) > 0, "failed edge at {s}");
         // A plain row has no box.
         assert_eq!(has(&f, at(5), TRACK, 24), 0, "plain at {s}");
+        // Not the picked one of several: the slot is there (its label starts after it) and nothing is drawn in it.
+        let (x0, y0, x1, y1) = at(6);
+        let ground = f.px(x0, y0);
+        let inked = f.count_where(x0, y0, x1, y1, |p| !Frame::near(p, ground, 8));
+        assert_eq!(inked, 0, "an empty slot at {s}");
     }
 }
 

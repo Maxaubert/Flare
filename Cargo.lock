@@ -1965,6 +1965,7 @@ name = "flare-convo"
 version = "0.1.0"
 dependencies = [
  "flare-agent",
+ "flare-ctl",
  "log",
  "regex",
  "serde_json",

@@ -12,6 +12,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("colours", "Mark colours"),
     ("dictation", ""),
     ("listening", "Listening"),
+    ("words", "Your words"),
     ("while", "While dictating"),
     ("models", "Speech models"),
     ("gpu", "GPU acceleration"),
@@ -32,6 +33,8 @@ pub const APP_SECTIONS: &[(&str, &str)] = &[
     ("links", "Links and previews"),
     // Rule 1819: what a sidebar row shows under its name, on the Tabs page after the marks.
     ("tab-line", "Sidebar rows"),
+    // Git worktree tabs: the list of worktrees, last on the Tabs page.
+    ("worktrees", "Worktrees"),
     // Surfaces stage 7: the notification switch, on the Agents page after the quick view.
     // Provider tabs (issue #354): the quick view's switch and its AIs, first on the Agents page.
     ("quickview", "Quick view"),
@@ -78,6 +81,7 @@ mod tests {
                 ("colours", "Mark colours"),
                 ("dictation", ""),
                 ("listening", "Listening"),
+                ("words", "Your words"),
                 ("while", "While dictating"),
                 ("models", "Speech models"),
                 ("gpu", "GPU acceleration"),

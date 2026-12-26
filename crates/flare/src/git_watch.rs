@@ -82,7 +82,50 @@ impl Runner for ProcRunner {
     }
 }
 
+/// The variables that tell git to use another repository, index or object store than the folder it runs in. A Flare
+/// started from a shell that set one must never read or change that other repository.
+const GIT_PLACE_VARS: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+];
+
 impl ProcRunner {
+    /// `prog` with its arguments, closed input and the variables every run gets. Nothing is started here.
+    fn command(
+        prog: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+        path: Option<std::ffi::OsString>,
+    ) -> std::process::Command {
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new(prog); // sync-ok: the git marks and worktree workers, never the UI thread
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_NO_UPDATE_NOTIFIER", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            // A partial clone never fetches what a read is missing.
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("NO_COLOR", "1");
+        for name in GIT_PLACE_VARS {
+            cmd.env_remove(name);
+        }
+        if let Some(d) = cwd {
+            cmd.current_dir(d);
+        }
+        if let Some(p) = path {
+            cmd.env("PATH", p);
+        }
+        cmd
+    }
+
     /// Runs `prog` as it is named, with `path` as its PATH when given.
     fn run_at(
         prog: &Path,
@@ -92,22 +135,7 @@ impl ProcRunner {
         path: Option<std::ffi::OsString>,
     ) -> RunOut {
         use std::io::Read;
-        use std::process::{Command, Stdio};
-        let mut cmd = Command::new(prog); // sync-ok: the git marks worker, never the UI thread
-        cmd.args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("NO_COLOR", "1");
-        if let Some(d) = cwd {
-            cmd.current_dir(d);
-        }
-        if let Some(p) = path {
-            cmd.env("PATH", p);
-        }
+        let mut cmd = Self::command(prog, args, cwd, path);
         #[cfg(target_os = "macos")]
         flare_proc::own_group(&mut cmd, true);
         #[cfg(windows)]
@@ -388,9 +416,9 @@ struct Worker {
 }
 
 #[cfg(target_os = "macos")]
-const ON_LOCAL_VOLUME: fn(&Path) -> bool = macos::on_local_volume;
+pub(crate) const ON_LOCAL_VOLUME: fn(&Path) -> bool = macos::on_local_volume;
 #[cfg(not(target_os = "macos"))]
-const ON_LOCAL_VOLUME: fn(&Path) -> bool = |_| true;
+pub(crate) const ON_LOCAL_VOLUME: fn(&Path) -> bool = |_| true;
 
 impl Worker {
     fn new(runner: Arc<dyn Runner>, post: Arc<dyn Fn(News) + Send + Sync>) -> Self {
@@ -759,6 +787,21 @@ mod tests {
         assert_eq!(failed_text(json.clone(), gh_err.clone()), json);
         assert_eq!(failed_text("".into(), gh_err.clone()), gh_err);
         assert_eq!(failed_text("plain".into(), String::new()), "plain");
+    }
+
+    #[test]
+    fn no_run_is_sent_to_another_repository_or_to_the_network() {
+        let args = ["status".to_string()];
+        let cmd = ProcRunner::command(Path::new("git"), &args, None, None);
+        // `None` is a variable taken away.
+        let vars: HashMap<_, _> = cmd.get_envs().collect();
+        for name in GIT_PLACE_VARS {
+            assert_eq!(vars.get(std::ffi::OsStr::new(name)), Some(&None), "{name}");
+        }
+        for name in ["GIT_NO_LAZY_FETCH", "GIT_TERMINAL_PROMPT"] {
+            let set = vars.get(std::ffi::OsStr::new(name)).copied().flatten();
+            assert!(set.is_some(), "{name}");
+        }
     }
 
     /// One real read of this worktree through the real runner (git and gh as installed). Run by hand:

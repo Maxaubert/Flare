@@ -382,6 +382,50 @@ fn the_sleep_sentence_names_the_keep_awake_switch() {
     }
 }
 
+/// The statement on usage limits says that the accounts not in use are read too, when, and with whose login, and the
+/// one on accounts does not deny it.
+#[test]
+fn the_usage_limits_item_names_the_other_accounts() {
+    let text = privacy_text();
+    let item = |name: &str| {
+        text.lines()
+            .find(|l| l.starts_with(&format!("- **{name}**")))
+            .unwrap_or_else(|| panic!("PRIVACY.md has the item {name}"))
+    };
+    let limits = item("Usage limits");
+    for part in [
+        "also reads the other accounts' limits",
+        "only while the quick view's popover is open",
+        "each with that account's own saved login",
+        "never refreshes or changes that login",
+    ] {
+        assert!(limits.contains(part), "Usage limits lacks: {part}");
+    }
+    assert!(
+        item("Accounts").contains("reading their limits does, as \"Usage limits\" above says"),
+        "Accounts names the exception"
+    );
+}
+
+/// The session search reads what was said: its section says that nothing of it is kept or sent.
+#[test]
+fn the_search_statement_says_nothing_is_kept_or_sent() {
+    let text = privacy_text();
+    let section = text
+        .split("## ")
+        .find(|s| s.starts_with("Searching your sessions"))
+        .expect("PRIVACY.md has a section on the session search");
+    for part in [
+        "in memory only",
+        "writes nothing",
+        "keeps no index",
+        "forgets the words and the results when you close the search",
+        "Nothing you search for or find is sent anywhere, written to the diagnostics log, or given to an agent, a plugin or a linked computer",
+    ] {
+        assert!(section.contains(part), "the section lacks {part}");
+    }
+}
+
 #[test]
 fn no_telemetry_words() {
     let lock = std::fs::read_to_string(workspace_root().join("Cargo.lock")).expect("Cargo.lock");

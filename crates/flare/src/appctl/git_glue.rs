@@ -89,7 +89,7 @@ impl GitMarks {
 }
 
 /// Puts one more line under the row's tooltip (the name comes first when there was none).
-fn add_tip_line(r: &mut RowData, line: &str) {
+pub(super) fn add_tip_line(r: &mut RowData, line: &str) {
     if r.tip.is_empty() {
         r.tip.clone_from(&r.label);
     }
@@ -110,9 +110,9 @@ pub fn ticks_of(prefs: &flare_settings::kv::PrefStore) -> Ticks {
 }
 
 impl AppCtl {
-    /// The program runner of the git marks: the real one, but never in the app's own tests or under `--e2e` (nothing
+    /// The program runner of the git marks and the worktrees: the real one, but never in the app's own tests or under `--e2e` (nothing
     /// there may start a process or reach the network).
-    fn git_runner(&self) -> Arc<dyn Runner> {
+    pub(super) fn git_runner(&self) -> Arc<dyn Runner> {
         if cfg!(test) || self.deps.e2e {
             Arc::new(NoRunner)
         } else {

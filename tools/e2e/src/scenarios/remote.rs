@@ -920,16 +920,11 @@ fn open_menu_labels(ctx: &mut Ctx, app: &mut App) -> Vec<Value> {
 }
 
 /// Clicks the open menu's row at `idx`, as `menus.slint` lays it out: a hairline border, 28 px rows, a hairline between
-/// two rows of one group. `last` clicks the menu's last row from its foot instead (the folder menu's machine row, under the
-/// wider gaps of its groups).
-fn click_row(app: &mut App, idx: usize, last: bool) -> Result<(), String> {
-    let (x, y, w, h) = super::input_b::css(&probe(app, "ui.rect", json!({ "name": "menu" })))
+/// two rows of one group. Only for a row of the menu's first group: the gaps between groups are wider.
+fn click_row(app: &mut App, idx: usize) -> Result<(), String> {
+    let (x, y, w, _) = super::input_b::css(&probe(app, "ui.rect", json!({ "name": "menu" })))
         .ok_or("no menu rectangle")?;
-    let at_y = if last {
-        y + h - 15.0
-    } else {
-        y + 1.0 + idx as f64 * 29.0 + 14.0
-    };
+    let at_y = y + 1.0 + idx as f64 * 29.0 + 14.0;
     app.session.click((x + w / 2.0) as f32, at_y as f32)
 }
 
@@ -944,8 +939,7 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
             .to_string(),
     )
     .map_err(|e| e.to_string())?;
-    // Open folders stay in the folder menu unless this is on, and they would come after the machine: the click below takes
-    // the menu's last row.
+    // The menu without the folders that are open: only the rows this scenario is about.
     std::fs::write(
         world.profile.join("settings.json"),
         json!({"flare.newtab.hideOpen": "1"}).to_string(),
@@ -991,7 +985,7 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
             rows[idx]["hint"] == json!("choose folder"),
             "the machine's row says it chooses a folder",
         );
-        click_row(&mut a, idx, true)?;
+        click_row(&mut a, idx)?;
         // Rule 1282: the pick opens the folder browser at the host's home, listed over the loopback link.
         let mut browser = Value::Null;
         let listed = ctx.until("the folder browser's list", 20_000, &mut || {
@@ -1069,7 +1063,7 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
             .iter()
             .position(|r| r["label"] == json!("Close tab"))
             .ok_or("no Close tab on the remote tab's menu")?;
-        click_row(&mut a, close, false)?;
+        click_row(&mut a, close)?;
         let mut left = 0;
         ctx.until("the remote tab gone from the viewer", 10_000, &mut || {
             left = a.session.state().map_or(usize::MAX, |s| s.tabs.len());

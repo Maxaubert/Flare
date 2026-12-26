@@ -313,6 +313,8 @@ fn app_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
                 "logo": !r.logo.is_empty(),
                 "logo_icon": r.logo_icon,
                 "disabled": r.disabled,
+                // The row this one's flyout belongs to, -1 for a row of the menu itself.
+                "parent": r.parent,
             })
         })
         .collect();
@@ -348,7 +350,8 @@ fn app_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
             "w": app.get_sidebar_width(),
         },
         "dialog": dialog,
-        "menu": { "open": app.get_menu_open(), "rows": menu_rows },
+        // `sub`: the row whose flyout is open, -1 for none.
+        "menu": { "open": app.get_menu_open(), "sub": app.get_menu_open_sub(), "rows": menu_rows },
         // The remote folder browser (rule 1282).
         "remote_folder": {
             "open": app.get_rfolder_open(),
@@ -1136,6 +1139,10 @@ mod tests {
         assert_eq!(s["menu"]["open"], false);
         assert_eq!(s["find"]["open"], false);
 
+        // No web page is up, so its More button is not there to click.
+        let w = f.probe("web.state", Value::Null).unwrap();
+        assert_eq!(w["more"]["shown"], false);
+
         // The dialog: the close question for a tab the app has to ask about is not needed here,
         // the window's own properties are what the probe reads.
         f.h.comp.set_dialog_title("Close?".into());
@@ -1157,6 +1164,8 @@ mod tests {
         let s = f.probe("app.state", Value::Null).unwrap();
         assert_eq!(s["menu"]["open"], true);
         assert!(!s["menu"]["rows"].as_array().unwrap().is_empty());
+        assert_eq!(s["menu"]["rows"][0]["parent"], -1);
+        assert_eq!(s["menu"]["sub"], -1);
         let m = f.probe("ui.rect", json!({ "name": "menu" })).unwrap();
         assert!(m["w"].as_f64().unwrap() > 0.0 && m["h"].as_f64().unwrap() > 0.0);
 
