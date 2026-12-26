@@ -141,8 +141,21 @@ impl ClearWatch {
 
     /// Reads a chunk of the program's output.
     pub fn feed(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.byte(b);
+        // Perf 2026-12-23: in Ground only ESC matters and in a string only BEL and ESC, so the runs
+        // between them are skipped with memchr.
+        let mut i = 0;
+        while i < bytes.len() {
+            let rest = &bytes[i..];
+            match self.mode {
+                Mode::Ground => i += memchr::memchr(0x1b, rest).unwrap_or(rest.len()),
+                Mode::Str => i += memchr::memchr2(0x07, 0x1b, rest).unwrap_or(rest.len()),
+                _ => {}
+            }
+            if i == bytes.len() {
+                break;
+            }
+            self.byte(bytes[i]);
+            i += 1;
         }
     }
 
@@ -216,6 +229,37 @@ impl ClearWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The skipping feed hears what the byte-by-byte machine hears, split anywhere (perf 2026-12-23).
+    #[test]
+    fn the_fast_feed_matches_the_byte_machine() {
+        const ALPHABET: &[u8] = b"\x1b\x1b\x1b[[]?2J3Jc;47h1049l\x07\\ab \x00\r\nP_ (";
+        for seed in 0..400u64 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let bytes: Vec<u8> = (0..64)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    ALPHABET[(x % ALPHABET.len() as u64) as usize]
+                })
+                .collect();
+            let mut slow = ClearWatch::new();
+            for &b in &bytes {
+                slow.byte(b);
+            }
+            for cut in [0, 1, 7, 31, 63, 64] {
+                let mut fast = ClearWatch::new();
+                fast.feed(&bytes[..cut]);
+                fast.feed(&bytes[cut..]);
+                assert_eq!(
+                    (fast.mode, fast.clears, fast.alt, &fast.csi),
+                    (slow.mode, slow.clears, slow.alt, &slow.csi),
+                    "seed {seed} cut {cut}"
+                );
+            }
+        }
+    }
 
     fn url(text: &str) -> Option<String> {
         local_server_in(text).map(|s| s.url)

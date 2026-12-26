@@ -14,11 +14,16 @@
 //!
 //! Calls refuse (false, none) off the main thread.
 
-use crate::menu_spec::{Entry, ItemAction, MenuRole, MenuSpec, Mods};
+use crate::menu_spec::{
+    Entry, ItemAction, LiveItem, MenuRole, MenuSpec, Mods, Tick, title_with_hint,
+};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, Sel};
+use objc2::runtime::{AnyObject, NSObject, ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_app_kit::{
+    NSApplication, NSControlStateValueMixed, NSControlStateValueOff, NSControlStateValueOn,
+    NSEventModifierFlags, NSMenu, NSMenuDelegate, NSMenuItem,
+};
 use objc2_foundation::{NSObjectProtocol, NSString};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -26,9 +31,16 @@ use std::rc::Rc;
 /// What an app item calls, with its tag.
 pub type MenuHandler = Rc<dyn Fn(isize)>;
 
+/// A live menu's items as they are now (rule 1972); None leaves the items it shows.
+pub type LiveSource = Rc<dyn Fn() -> Option<Vec<LiveItem>>>;
+/// What a live item calls, with its id.
+pub type LiveHandler = Rc<dyn Fn(usize)>;
+
 thread_local! {
     static HANDLER: RefCell<Option<MenuHandler>> = const { RefCell::new(None) };
     static TARGET: RefCell<Option<Retained<MenuTarget>>> = const { RefCell::new(None) };
+    static LIVE: RefCell<Option<(LiveSource, LiveHandler)>> = const { RefCell::new(None) };
+    static LIVE_DELEGATE: RefCell<Option<Retained<LiveDelegate>>> = const { RefCell::new(None) };
 }
 
 define_class!(
@@ -48,10 +60,135 @@ define_class!(
                 h(tag);
             }
         }
+
+        #[unsafe(method(flareLiveItem:))]
+        fn flare_live_item(&self, sender: &NSMenuItem) {
+            let Ok(id) = usize::try_from(sender.tag()) else {
+                return;
+            };
+            let h = LIVE.with(|l| l.borrow().as_ref().map(|(_, h)| h.clone()));
+            if let Some(h) = h {
+                h(id);
+            }
+        }
     }
 
     unsafe impl NSObjectProtocol for MenuTarget {}
 );
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and `LiveDelegate` has no `Drop`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FlareLiveMenuDelegate"]
+    struct LiveDelegate;
+
+    unsafe impl NSObjectProtocol for LiveDelegate {}
+
+    unsafe impl NSMenuDelegate for LiveDelegate {
+        /// The menu is about to open: its items are made again from the source.
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            let source = LIVE.with(|l| l.borrow().as_ref().map(|(s, _)| s.clone()));
+            if let Some(items) = source.and_then(|s| s())
+                && let Some(mtm) = MainThreadMarker::new()
+            {
+                fill_live(mtm, menu, &items);
+            }
+        }
+    }
+);
+
+impl LiveDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSObject's plain init on a freshly allocated object.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// The selector every live item sends.
+pub fn live_item_selector() -> Sel {
+    sel!(flareLiveItem:)
+}
+
+/// AppKit's state for a tick.
+pub fn tick_state(t: Tick) -> isize {
+    match t {
+        Tick::Off => NSControlStateValueOff,
+        Tick::On => NSControlStateValueOn,
+        Tick::Mixed => NSControlStateValueMixed,
+    }
+}
+
+/// Puts `items` in `menu` in place of what it holds: greyed items stay greyed (the menu does not enable its items
+/// itself), a hint is the subtitle where AppKit has one (macOS 14.4) and follows the title elsewhere.
+pub fn fill_live(mtm: MainThreadMarker, menu: &NSMenu, items: &[LiveItem]) {
+    menu.setAutoenablesItems(false);
+    menu.removeAllItems();
+    let target = target(mtm);
+    for i in items {
+        if i.separator_before && menu.numberOfItems() > 0 {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        let action = i.id.map(|_| live_item_selector());
+        // SAFETY: a menu item made on the main thread; the action is one the target answers with one object argument.
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                mtm.alloc(),
+                &NSString::from_str(&i.title),
+                action,
+                &NSString::from_str(""),
+            )
+        };
+        if !i.hint.is_empty() {
+            if item.respondsToSelector(sel!(setSubtitle:)) {
+                item.setSubtitle(Some(&NSString::from_str(&i.hint)));
+            } else {
+                item.setTitle(&NSString::from_str(&title_with_hint(&i.title, &i.hint)));
+            }
+        }
+        if let Some(id) = i.id {
+            item.setTag(isize::try_from(id).unwrap_or(isize::MAX));
+            let obj: &AnyObject = &target;
+            // SAFETY: the target lives for the thread (`TARGET`), so the weak reference AppKit keeps never dangles.
+            unsafe { item.setTarget(Some(obj)) };
+        }
+        item.setState(tick_state(i.tick));
+        item.setEnabled(i.enabled);
+        if !i.children.is_empty() {
+            let sub = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(&i.title));
+            fill_live(mtm, &sub, &i.children);
+            item.setSubmenu(Some(&sub));
+        }
+        menu.addItem(&item);
+    }
+}
+
+/// Makes the main menu's menu `title` a live one: each time it opens its items are made again from `source`, and a
+/// chosen item calls `handler` with its id. One live menu per thread; a second call replaces it. False off the main
+/// thread or with no such menu.
+pub fn make_live(title: &str, source: LiveSource, handler: LiveHandler) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let Some(menu) = NSApplication::sharedApplication(mtm)
+        .mainMenu()
+        .and_then(|bar| bar.itemWithTitle(&NSString::from_str(title)))
+        .and_then(|top| top.submenu())
+    else {
+        return false;
+    };
+    LIVE.with(|l| *l.borrow_mut() = Some((source, handler)));
+    let delegate = LIVE_DELEGATE.with(|d| {
+        d.borrow_mut()
+            .get_or_insert_with(|| LiveDelegate::new(mtm))
+            .clone()
+    });
+    menu.setAutoenablesItems(false);
+    menu.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    true
+}
 
 impl MenuTarget {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
