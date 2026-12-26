@@ -78,6 +78,12 @@ pub struct Place {
     pub kind: PlaceKind,
 }
 
+impl Place {
+    pub fn is_drive(&self) -> bool {
+        matches!(self.kind, PlaceKind::Drive | PlaceKind::NetworkDrive)
+    }
+}
+
 /// A part of the list says what it has, and says it again when it knows more.
 type Work = fn(&dyn Fn(Vec<Place>));
 

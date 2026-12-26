@@ -8,7 +8,6 @@
 //!
 //! The titles and the words of the sessions are here only while the window is open (`crate::past_sessions`).
 
-use flare_convo::search::Part;
 use flare_tabs::sidebar_rows::PathRules;
 use flare_tabs::tabs::Os;
 
@@ -275,7 +274,7 @@ impl FolderWindow {
     }
 
     /// Where folder `i` of the list leads.
-    pub fn into(&self, i: usize) -> Option<At> {
+    pub fn enter(&self, i: usize) -> Option<At> {
         let name = self.folders.get(i)?;
         match &self.at {
             At::Folder(p) => Some(At::Folder(child(p, name, self.rules_of(p)))),
@@ -731,10 +730,4 @@ impl Sessions {
         }
         Some(at)
     }
-}
-
-/// The words of a line, for the tests.
-#[cfg(test)]
-fn plain(parts: &[Part]) -> String {
-    parts.iter().map(|p| p.text.as_str()).collect()
 }

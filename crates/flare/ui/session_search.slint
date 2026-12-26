@@ -6,6 +6,7 @@ import { Theme, Px, SettingsInk, SettingsFixed } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { SessionPart, SessionSearchRow } from "types.slint";
 import { AgentIcon, LoadingRing } from "tabmark.slint";
+import { ViewThumb } from "scrollbar.slint";
 import { MarkedLine, ComputerLabel, SessionState, AgainLink, BoxMotion } from "session_parts.slint";
 
 component Dot inherits Text {
@@ -160,6 +161,14 @@ export component SessionSearch inherits Rectangle {
     property <length> list-room: max(0px, root.room - 2 * root.pad - root.heading-h);
     property <length> list-fit: root.rows-h <= root.list-room ? root.rows-h
         : root.list-room >= root.row-h ? floor(root.list-room / root.row-h) * root.row-h : root.list-room;
+    property <length> tall: root.head-h + Px.hair() + root.body-h + root.foot-h;
+    // The rows are gone as soon as it closes; the box fades out at the size it had.
+    property <length> held;
+    changed tall => {
+        if root.open {
+            root.held = root.tall;
+        }
+    }
     property <length> body-h: root.rows.length > 0 ? root.list-fit + root.heading-h + 2 * root.pad : root.empty != "" ? min(46px, root.room) : 0px;
 
     public function focus-me() { input.focus(); }
@@ -206,7 +215,7 @@ export component SessionSearch inherits Rectangle {
 
     box := Rectangle {
         width: Px.snap(root.full-w * (0.96 + 0.04 * moves.t));
-        height: root.head-h + Px.hair() + root.body-h + root.foot-h;
+        height: root.open ? root.tall : max(root.held, root.head-h);
         x: Px.snap((root.width - self.width) / 2);
         y: root.top + Px.snap(moves.lift);
         opacity: moves.t;
@@ -324,6 +333,13 @@ export component SessionSearch inherits Rectangle {
                     clicked => { root.picked(i); }
                 }
             }
+        }
+        ViewThumb {
+            x: parent.width - self.width - 2px;
+            y: flick.y;
+            view-h: flick.height;
+            content-h: flick.content-height;
+            scrolled: flick.content-y;
         }
         if root.rows.length == 0 && root.empty != "": Text {
             x: 20px;

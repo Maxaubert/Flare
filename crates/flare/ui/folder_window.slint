@@ -9,6 +9,7 @@ import { DialogButton } from "dialog.slint";
 import { SessionSearchRow, SidePlace, RemoteCrumb } from "types.slint";
 import { AgentIcon } from "tabmark.slint";
 import { TipKind } from "tip.slint";
+import { ViewThumb } from "scrollbar.slint";
 import { MarkedLine, SessionState, AgainLink, WaitLine, BoxMotion } from "session_parts.slint";
 
 // A stroked glyph of 24 units in a box of `size`: grown by one stroke and centred, so its units cover the box.
@@ -621,8 +622,7 @@ export component FolderWindow inherits Rectangle {
                         width: open-word.preferred-width + 40px;
                         height: 36px;
                         border-radius: 8px;
-                        background: open-ta.has-hover && root.can-open ? Theme.accent.brighter(0.1) : Theme.accent;
-                        opacity: root.can-open ? 1 : 0.4;
+                        background: !root.can-open ? Theme.hover-hi : open-ta.has-hover ? Theme.accent.brighter(0.1) : Theme.accent;
                         accessible-role: button;
                         accessible-label: "New tab here";
                         accessible-enabled: root.can-open;
@@ -640,7 +640,7 @@ export component FolderWindow inherits Rectangle {
                             font-family: Theme.font-ui;
                             font-size: 14px;
                             font-weight: 600;
-                            color: Theme.on-accent;
+                            color: root.can-open ? Theme.on-accent : SettingsInk.sub;
                             wrap: no-wrap;
                         }
                         open-ta := TouchArea {
@@ -726,6 +726,14 @@ export component FolderWindow inherits Rectangle {
                 }
             }
 
+            if !root.failed: ViewThumb {
+                x: root.folders-w - self.width - 2px;
+                y: folder-list.y;
+                view-h: folder-list.height;
+                content-h: folder-list.content-height;
+                scrolled: folder-list.content-y;
+            }
+
             // ---- the sessions in it
             card-list := Flickable {
                 x: root.folders-w + 13px;
@@ -756,6 +764,13 @@ export component FolderWindow inherits Rectangle {
                     key-mark: root.part == 2 && root.at == i;
                     clicked => { root.session(i); }
                 }
+            }
+            if !root.failed: ViewThumb {
+                x: parent.width - self.width - 4px;
+                y: card-list.y;
+                view-h: card-list.height;
+                content-h: card-list.content-height;
+                scrolled: card-list.content-y;
             }
             if !root.failed && root.sessions.length == 0 && !root.sessions-loading && root.note-title != "": VerticalLayout {
                 x: root.folders-w + 17px;

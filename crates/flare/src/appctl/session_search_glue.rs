@@ -4,8 +4,9 @@
 //!
 //! Nothing here waits (rule 34): one worker searches this computer (`session_search::start`), each linked one is asked over
 //! a [`FarDesk`] that lives as long as the sheet, and another worker looks at the picked session of this computer once
-//! more before its tab opens (`check_open`). A session a tab holds is never opened a second time: Enter goes to that tab. Any other opens through the path of Ctrl+Shift+T (`open_resuming`), so its id is checked by
-//! `valid_resume` as every resume is. What was said in a session is on the window only while the sheet is open, and no
+//! more before its tab opens (`check_open`). A session a tab holds is never opened a second time: Enter goes to that tab.
+//! Any other opens through the path of Ctrl+Shift+T (`open_resuming`), so its id is checked by `valid_resume` as every
+//! resume is. What was said in a session is on the window only while the sheet is open, and no
 //! probe, crumb or log line has a word of it.
 
 use std::path::Path;

@@ -498,7 +498,7 @@ impl AppCtl {
     }
 
     pub(super) fn rfolder_enter(&mut self, i: i32) {
-        self.rfolder_click(|w| w.into(usize::try_from(i).ok()?));
+        self.rfolder_click(|w| w.enter(usize::try_from(i).ok()?));
     }
 
     /// The arrow before the computer.
@@ -526,7 +526,7 @@ impl AppCtl {
                 let at = ui.win.marked();
                 let to = match (ui.win.area(), at) {
                     (Area::Places, Some(i)) => ui.win.place(i),
-                    (Area::Folders, Some(i)) => ui.win.into(i),
+                    (Area::Folders, Some(i)) => ui.win.enter(i),
                     (Area::Sessions, Some(i)) if k == 4 => return self.rfolder_session(count(i)),
                     // Nothing is marked: Enter takes the folder shown.
                     (_, None) if k == 4 => return self.rfolder_open_here(),
