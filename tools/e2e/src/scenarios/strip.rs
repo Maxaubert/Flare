@@ -680,6 +680,9 @@ pub fn tooltips(ctx: &mut Ctx) -> Result<(), String> {
             shown && ms < 400,
             format!("the ? shows its tip at once (after {ms} ms)"),
         );
+        // Flare settles hover changes once a round. An enter and a leave in one round read as a move from the last item
+        // to a new one, which keeps the tip; a hand's next move clears it (rule 1774), but this pointer makes no more.
+        hold(ctx, 100);
         move_to(&mut app, rest.0, rest.1);
         ctx.until("the tip to go", 2_000, &mut || {
             tip_state(&mut app)["visible"] != json!(true)
