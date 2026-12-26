@@ -48,6 +48,7 @@ fn settle(f: &Fx) {
 /// Two tabs here, two on the Mac Mini, one on Office; the last local one in front.
 fn grouped() -> (Fx, Vec<String>) {
     let f = sidebar(Opts::default(), |_| {});
+    f.start_restore_and_wait();
     let mut ids = f.open_tabs(&["C:\\a", "C:\\b"]);
     for (m, cwd) in [("mac", "/x"), ("mac", "/y"), ("office", "C:\\o")] {
         ids.push(f.ctl.borrow_mut().open_remote(m, cwd, None, false));
