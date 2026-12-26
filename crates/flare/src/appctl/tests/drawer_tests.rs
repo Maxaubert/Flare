@@ -455,6 +455,13 @@ fn it_wears_the_looks_colours_from_the_start_and_follows_them() {
     LookCtl::uninstall();
 }
 
+/// Waits until a new shell has had the size its start sends once more from a helper thread, so that one is not counted
+/// later. It is born at `fits` already, so its size alone does not tell.
+fn fitted_after_the_start(w: &World, shell: &FakeState, fits: (u16, u16)) {
+    w.f.pump_until("the size after the start", |_| shell.resize_calls() > 0);
+    assert_eq!((shell.size(), shell.resize_calls()), (fits, 1));
+}
+
 /// The columns and rows that fit the drawer on the screen, in the fixture's cells.
 fn drawer_cells(f: &Fx) -> (u16, u16) {
     let c = &f.h.comp;
@@ -498,7 +505,7 @@ fn the_window_shows_the_drawer_and_its_shell_fits_it_once_after_a_drag() {
     assert_eq!(c.get_drawer_slot_h(), 240.0);
     assert_eq!(c.get_grid_phys_height(), whole - 240);
     let fits = drawer_cells(&w.f);
-    w.f.pump_until("the shell to fit", |_| shell.size() == fits);
+    fitted_after_the_start(&w, &shell, fits);
     let calls = shell.resize_calls();
     let at = take_edge(&w.f, -100.0);
     w.f.ctl.borrow_mut().refresh();
@@ -674,7 +681,7 @@ fn a_hidden_second_shell_is_never_squeezed() {
     let shell = w.open();
     w.f.h.advance(0);
     let fits = drawer_cells(&w.f);
-    w.f.pump_until("the shell to fit", |_| shell.size() == fits);
+    fitted_after_the_start(&w, &shell, fits);
     let calls = shell.resize_calls();
     let handle = w.shown().unwrap();
     press(&w.f);
