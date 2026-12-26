@@ -142,11 +142,12 @@ fn it_opens_in_the_tabs_folder_with_the_default_shell_and_takes_the_keys() {
 #[test]
 fn without_the_windows_part_nothing_opens() {
     let (f, _h, _main) = live(Opts::default());
-    let before = f.sp.made().len();
+    // The shells in the tab's folder, where a second one would be: the restore also warms a spare elsewhere, late.
+    let before = f.made_with("C:\\a").len();
     press(&f);
     f.pump();
     assert!(!f.ctl.borrow().drawer_open_for_front());
-    assert_eq!(f.sp.made().len(), before);
+    assert_eq!(f.made_with("C:\\a").len(), before);
 }
 
 #[test]
