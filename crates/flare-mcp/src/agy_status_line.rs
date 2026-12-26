@@ -140,10 +140,15 @@ pub fn run_original(cmd: &str, input: &[u8], budget: Duration) -> Vec<u8> {
                 }
             })
     });
+    // Looks soon first (a quick original ends in a few ms), then every 10 ms: agy waits on this exit to draw.
+    let mut nap = Duration::from_millis(1);
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if Instant::now() < until => {
+                std::thread::sleep(nap);
+                nap = (nap * 2).min(Duration::from_millis(10));
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -157,8 +162,10 @@ pub fn run_original(cmd: &str, input: &[u8], budget: Duration) -> Vec<u8> {
             .saturating_duration_since(Instant::now())
             .max(Duration::from_millis(50));
         let start = Instant::now();
+        let mut nap = Duration::from_micros(250);
         while !h.is_finished() && start.elapsed() < left {
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(nap);
+            nap = (nap * 2).min(Duration::from_millis(5));
         }
     }
     got.lock()
@@ -226,8 +233,10 @@ pub fn agy_status_line_main(state: Option<&str>) -> i32 {
     let _ = stdout.flush();
     // The send has its own 250 ms budget; it never holds the exit past it.
     if let Some(h) = sender {
+        let mut nap = Duration::from_micros(250);
         while !h.is_finished() && start.elapsed() < status_line::STATUS_BUDGET {
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(nap);
+            nap = (nap * 2).min(Duration::from_millis(5));
         }
     }
     0
@@ -324,6 +333,28 @@ mod tests {
     }
 
     /// Rule 1467: the original's stdout passes through byte for byte, with its stdin.
+    /// Wall time of one quick original (docs/perf/2026-12-23-app-idle.md):
+    /// `cargo test --release -p flare-mcp --lib bench_run_original -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing, run by hand"]
+    fn bench_run_original() {
+        let mut ms: Vec<f64> = (0..101)
+            .map(|_| {
+                let t = Instant::now();
+                assert_eq!(
+                    run_original("printf x", b"{}", Duration::from_secs(4)),
+                    b"x"
+                );
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        eprintln!(
+            "run_original(printf x): median {:.2} ms, min {:.2} ms",
+            ms[50], ms[0]
+        );
+    }
+
     #[test]
     fn the_original_output_passes_through() {
         let cmd = if cfg!(windows) {

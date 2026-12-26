@@ -22,6 +22,12 @@ pub trait Wire {
     fn wait_ready(&self, max: Duration) {
         std::thread::sleep(max); // sync-ok: a channel worker thread, never the UI thread
     }
+    /// The longest nap the reader takes between probes. A wire whose `wait_ready` wakes on data (and,
+    /// on a server, on a queued event) may nap longer, so an idle connection wakes a few times a second
+    /// instead of a hundred. It also bounds how late a raised stop flag is noticed.
+    fn nap_cap(&self) -> Duration {
+        POLL_MAX
+    }
 }
 
 #[derive(Debug)]
@@ -49,14 +55,17 @@ impl std::fmt::Display for ReadError {
     }
 }
 
-/// How long an idle reader sleeps between probes.
-const POLL_MAX: Duration = Duration::from_millis(10);
+/// How long an idle reader sleeps between probes (the default `Wire::nap_cap`).
+pub const POLL_MAX: Duration = Duration::from_millis(10);
 const CHUNK: usize = 64 * 1024;
 
 /// Splits a byte stream into lines, keeping what it has read past the last newline for next time.
 pub struct LineReader {
     buf: Vec<u8>,
-    /// Bytes at the front of `buf` already searched for a newline (none found), so a long line that
+    /// Where the unread part of `buf` starts: lines are taken by moving this, not by shifting the
+    /// buffer, so a read that holds hundreds of lines costs one pass, not one memmove per line.
+    head: usize,
+    /// Bytes after `head` already searched for a newline (none found), so a long line that
     /// arrives in pieces is scanned once, not once per piece.
     scanned: usize,
     /// Reused read scratch, so an idle poll does not zero-fill a fresh chunk.
@@ -69,6 +78,7 @@ impl LineReader {
     pub fn new(cap: usize) -> Self {
         Self {
             buf: Vec::new(),
+            head: 0,
             scanned: 0,
             scratch: vec![0u8; CHUNK].into_boxed_slice(),
             cap,
@@ -78,19 +88,33 @@ impl LineReader {
     /// Whether part of a line has been read but not its end. The server holds queued events back
     /// while this is true, so a big request is never interleaved with a big write of its own.
     pub fn has_partial(&self) -> bool {
-        !self.buf.is_empty()
+        self.buf.len() > self.head
+    }
+
+    /// Bytes read and not yet taken as a line.
+    fn pending(&self) -> usize {
+        self.buf.len() - self.head
+    }
+
+    /// Appends freshly read bytes, first dropping the lines already taken (one move per read).
+    fn append(&mut self, got: usize) {
+        if self.head > 0 {
+            self.buf.drain(..self.head);
+            self.head = 0;
+        }
+        self.buf.extend_from_slice(&self.scratch[..got]);
     }
 
     /// Takes what is ready without waiting and keeps it for the next read: the server calls this while a call
     /// runs, so it can notice the client going away. False once the peer has closed (or the pipe broke). A line
     /// over the cap is left for `read_line` to refuse, so this never grows past it.
     pub fn pump(&mut self, wire: &impl Wire) -> bool {
-        if self.buf.len() > self.cap {
+        if self.pending() > self.cap {
             return true;
         }
         match wire.poll_read(&mut self.scratch) {
             Ok(Some(got)) => {
-                self.buf.extend_from_slice(&self.scratch[..got]);
+                self.append(got);
                 true
             }
             Ok(None) | Err(_) => false,
@@ -119,10 +143,18 @@ impl LineReader {
     ) -> Result<Vec<u8>, ReadError> {
         let mut nap = Duration::from_millis(1);
         loop {
-            while let Some(off) = self.buf[self.scanned..].iter().position(|b| *b == b'\n') {
-                let pos = self.scanned + off;
-                let mut line: Vec<u8> = self.buf.drain(..=pos).collect();
+            while let Some(off) = self.buf[self.head + self.scanned..]
+                .iter()
+                .position(|b| *b == b'\n')
+            {
+                let pos = self.head + self.scanned + off;
+                let mut line: Vec<u8> = self.buf[self.head..=pos].to_vec();
+                self.head = pos + 1;
                 self.scanned = 0;
+                if self.head == self.buf.len() {
+                    self.buf.clear();
+                    self.head = 0;
+                }
                 line.pop();
                 if line.last() == Some(&b'\r') {
                     line.pop();
@@ -134,8 +166,8 @@ impl LineReader {
                     return Ok(line);
                 }
             }
-            self.scanned = self.buf.len();
-            if self.buf.len() > self.cap {
+            self.scanned = self.pending();
+            if self.pending() > self.cap {
                 return Err(ReadError::TooLong);
             }
             if stop.load(Ordering::SeqCst) {
@@ -153,11 +185,15 @@ impl LineReader {
                     if !self.has_partial() {
                         idle().map_err(ReadError::Io)?;
                     }
-                    wire.wait_ready(nap);
-                    nap = (nap * 2).min(POLL_MAX);
+                    // Never past the deadline, so a timeout is as exact as before with a longer nap.
+                    let now = Instant::now();
+                    wire.wait_ready(
+                        deadline.map_or(nap, |d| nap.min(d.saturating_duration_since(now))),
+                    );
+                    nap = (nap * 2).min(wire.nap_cap());
                 }
                 Ok(Some(got)) => {
-                    self.buf.extend_from_slice(&self.scratch[..got]);
+                    self.append(got);
                     nap = Duration::from_millis(1);
                 }
             }
@@ -425,6 +461,73 @@ mod tests {
         b.write_all(b"\n").unwrap();
         r.read_line(&a, soon(), &stop()).unwrap();
         assert!(!r.has_partial());
+    }
+
+    /// Hands out `lines` short lines, a 64 KB read at a time (a pipelined burst).
+    struct Burst {
+        data: Vec<u8>,
+        at: std::cell::Cell<usize>,
+    }
+
+    impl Burst {
+        fn new(lines: usize) -> Burst {
+            let mut data = Vec::new();
+            for i in 0..lines {
+                data.extend_from_slice(format!("{{\"n\":{i:<90}}}\n").as_bytes());
+            }
+            Burst {
+                data,
+                at: std::cell::Cell::new(0),
+            }
+        }
+    }
+
+    impl Wire for Burst {
+        fn poll_read(&self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+            let at = self.at.get();
+            if at == self.data.len() {
+                return Ok(None);
+            }
+            let n = (self.data.len() - at).min(buf.len());
+            buf[..n].copy_from_slice(&self.data[at..at + n]);
+            self.at.set(at + n);
+            Ok(Some(n))
+        }
+        fn write_all(&self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn read_burst(lines: usize) -> Duration {
+        let w = Burst::new(lines);
+        let mut r = LineReader::new(1 << 20);
+        let t = Instant::now();
+        for i in 0..lines {
+            let line = r.read_line(&w, None, &stop()).unwrap();
+            assert!(line.starts_with(format!("{{\"n\":{i} ").as_bytes()));
+        }
+        let took = t.elapsed();
+        assert!(matches!(
+            r.read_line(&w, None, &stop()),
+            Err(ReadError::Closed)
+        ));
+        took
+    }
+
+    #[test]
+    fn a_burst_of_lines_comes_out_whole_and_in_order() {
+        read_burst(20_000);
+    }
+
+    /// `cargo test --release -p flare-ctl --lib bench_line_burst -- --ignored --nocapture`
+    #[test]
+    #[ignore = "timing, run by hand"]
+    fn bench_line_burst() {
+        let mut ms: Vec<f64> = (0..7)
+            .map(|_| read_burst(100_000).as_secs_f64() * 1e3)
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        eprintln!("100k lines of 100 B (9.6 MB): median {:.2} ms", ms[3]);
     }
 
     #[test]
