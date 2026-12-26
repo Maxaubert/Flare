@@ -473,7 +473,12 @@ pub mod tests {
         let gate = Arc::new(Mutex::new(()));
         let shut = gate.lock().expect("the gate");
         let waits = Arc::clone(&gate);
-        host.set(deps(move |_| waits.lock().is_ok()));
+        let hung = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hangs = Arc::clone(&hung);
+        host.set(deps(move |_| {
+            hangs.fetch_add(1, Ordering::SeqCst);
+            waits.lock().is_ok()
+        }));
         let ask = |search: Option<&str>| {
             host.sessions(
                 Want::latest(9),
@@ -482,8 +487,14 @@ pub mod tests {
                 Duration::from_millis(50),
             )
         };
-        for _ in 0..SESSIONS_AT_ONCE {
-            assert_eq!(ask(None).expect("what there is")["late"], true);
+        // On a busy computer a look can be out of time before it reads anything: it gives its place back, and is no
+        // look that hangs.
+        let end = Instant::now() + LONG;
+        while hung.load(Ordering::SeqCst) < SESSIONS_AT_ONCE {
+            assert!(Instant::now() < end, "the looks never got to read");
+            if let Ok(what) = ask(None) {
+                assert_eq!(what["late"], true);
+            }
         }
         let e = ask(None).expect_err("no room");
         assert_eq!(e.code, code::BUSY);
