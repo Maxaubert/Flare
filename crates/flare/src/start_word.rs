@@ -389,7 +389,7 @@ mod tests {
         }
     }
 
-    /// `FLARE_SAVE_START_WORD=<dir>`: how long one step takes to paint (a look, not a limit a slow machine could fail).
+    /// One step is painted well inside its 33 ms, even in a debug build at 200 percent (it prints the time).
     #[test]
     fn a_step_paints_fast() {
         let r = ramp("original");

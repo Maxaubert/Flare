@@ -2150,9 +2150,8 @@ mod tests {
             let (saved, prep) = setup(name);
             let scene = Scene::build_with(&args, saved, prep, false).expect("the scene builds");
             scene.stage(name).expect("the scene stages");
-            // Settle: whatever the restore started (a slide, a fade, the start screen's falling word) has four seconds
-            // to end.
-            for _ in 0..250 {
+            // Settle: whatever the restore started (a slide, a fade) has a second to end.
+            for _ in 0..60 {
                 scene.advance(16);
                 scene.pump();
                 scene.win.draw_if_needed(|_| {});
