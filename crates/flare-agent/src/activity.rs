@@ -62,6 +62,11 @@ impl Activity {
         self.touched.contains(id)
     }
 
+    /// When the last key went into this session (`mark_touched`'s clock).
+    pub fn last_input(&self, id: &str) -> Option<u64> {
+        self.last_input.get(id).copied()
+    }
+
     /// A shell prompt was seen (the shell reports it), at `now`.
     pub fn mark_prompt(&mut self, id: &str, now: u64) {
         self.last_prompt.insert(id.to_string(), now);
@@ -176,7 +181,9 @@ mod tests {
     fn forget_clears_the_echo_and_touched() {
         let mut a = Activity::new();
         a.mark_touched("s1", 1_000_000);
+        assert_eq!(a.last_input("s1"), Some(1_000_000));
         a.forget("s1");
+        assert_eq!(a.last_input("s1"), None);
         assert!(!a.is_touched("s1"));
         assert!(!a.input_echo("s1", 1_000_000, ECHO_MS));
     }

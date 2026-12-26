@@ -369,6 +369,16 @@ impl WebCtl {
         }
     }
 
+    /// What an agent is told when a dialog is up on `tab`'s page and its call cannot answer it. None: no dialog.
+    pub fn dialog_refusal(&self, tab: &str) -> Option<String> {
+        let d = self.tabs.get(tab)?.dialogs.first()?;
+        Some(if d.agent {
+            dialog_words(d)
+        } else {
+            PERSON_DIALOG.to_string()
+        })
+    }
+
     /// An agent call on a page with a dialog up: answered here at once, never sent to the page (which answers
     /// nothing until the dialog is). True when it was.
     pub(super) fn agent_meets_dialog(

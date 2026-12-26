@@ -1,17 +1,19 @@
 //! Wrapping in the text preview (Surfaces, 2026-10-22), headless: the view reports the columns that fit, the controller
 //! wraps to them (rows and line numbers handed over as the glue does), a long line takes several rows, the gutter
 //! shows a number on a line's first row only, the rows stay virtual and the wrap button calls back. At 100% and 225%.
+//! And the coloured rows of a code file: the pieces stand where the plain text would, and only the ones in view are made.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Color, Global, Model, ModelRc, ModelTracker, SharedString, VecModel};
 
-use crate::AppWindow;
 use crate::appctl::AppCtl;
 use crate::panel_ctl::wrap_lines;
-use crate::ui_harness::Harness;
+use crate::ui_harness::{Frame, Harness};
+use crate::{AppWindow, CodeInk, CodeRun};
 
 const SCALES2: [f32; 2] = [1.0, 2.25];
 const W: u32 = 1000;
@@ -357,5 +359,171 @@ fn the_wrap_button_is_on_a_text_files_header_only_and_calls_back() {
         h.advance(0);
         h.click(x + w / 2.0, y + w / 2.0);
         assert_eq!(pressed.get(), 1, "scale {s}: only a text file wraps");
+    }
+}
+
+// ---- code in colours ----
+
+/// Shows `lines` unwrapped, with these pieces for each row (none: the plain text).
+fn show_code(h: &Harness<AppWindow>, lines: &[&str], code: ModelRc<ModelRc<CodeRun>>) {
+    h.comp.set_panel_open(true);
+    h.comp.set_panel_kind(2);
+    h.comp.set_panel_lines(model(
+        lines.iter().map(|l| SharedString::from(*l)).collect(),
+    ));
+    h.comp.set_panel_max_cols(200);
+    h.comp.set_panel_code_rows(code);
+    h.advance(0);
+}
+
+fn run(col: i32, text: &str, ink: i32) -> CodeRun {
+    CodeRun {
+        col,
+        text: text.into(),
+        ink,
+    }
+}
+
+/// The pixels of row `n` right of the gutter that `ink` takes, as the box they fill, and how many they are.
+fn row_ink(
+    h: &Harness<AppWindow>,
+    f: &Frame,
+    n: u32,
+    ink: impl Fn([u8; 4]) -> bool,
+) -> (Option<(u32, u32)>, usize) {
+    let s = h.scale();
+    let row_h = h.comp.get_panel_text_row_h() * s;
+    let y0 = h.comp.get_panel_body_y() * s + n as f32 * row_h;
+    let x0 = (h.comp.get_panel_body_x() + h.comp.get_panel_gutter_w() - 2.0) * s;
+    let x1 = (h.comp.get_panel_body_x() + h.comp.get_panel_body_w() - 8.0) * s;
+    let (y0, y1) = (y0.round() as u32, (y0 + row_h).round() as u32);
+    let mut span: Option<(u32, u32)> = None;
+    let mut count = 0;
+    for x in x0.round() as u32..x1 as u32 {
+        for y in y0..y1 {
+            if ink(f.px(x, y)) {
+                count += 1;
+                span = Some(span.map_or((x, x), |(from, _)| (from, x)));
+            }
+        }
+    }
+    (span, count)
+}
+
+#[test]
+fn a_coloured_row_draws_its_inks_and_no_plain_text_under_them() {
+    for s in SCALES2 {
+        let h = window(s);
+        let ink = CodeInk::get(&h.comp);
+        ink.set_keyword(Color::from_rgb_u8(255, 0, 0));
+        ink.set_string(Color::from_rgb_u8(0, 0, 255));
+        let runs = model(vec![
+            model(vec![run(0, "let ", 1), run(4, "'text'", 2)]),
+            ModelRc::default(),
+        ]);
+        show_code(&h, &["let 'text'", "let 'text'"], runs);
+        let f = h.render();
+        let red = |p: [u8; 4]| p[0] > 120 && p[1] < 60 && p[2] < 60;
+        let blue = |p: [u8; 4]| p[2] > 120 && p[0] < 60 && p[1] < 60;
+        // The plain ink is a light grey: every channel is high.
+        let grey = |p: [u8; 4]| p[0] > 90 && p[1] > 90 && p[2] > 90;
+        assert!(row_ink(&h, &f, 0, red).1 > 5, "scale {s}: the keyword");
+        assert!(row_ink(&h, &f, 0, blue).1 > 5, "scale {s}: the string");
+        assert_eq!(row_ink(&h, &f, 0, grey).1, 0, "scale {s}: no text under it");
+        // A row with no pieces draws its plain text.
+        assert!(row_ink(&h, &f, 1, grey).1 > 5, "scale {s}: the plain row");
+        assert_eq!(row_ink(&h, &f, 1, red).1, 0, "scale {s}");
+        // The colours go: the row is its plain text again.
+        h.comp.set_panel_code_rows(ModelRc::default());
+        h.advance(0);
+        let f = h.render();
+        assert!(row_ink(&h, &f, 0, grey).1 > 5, "scale {s}: plain again");
+    }
+}
+
+#[test]
+fn a_piece_far_into_a_row_stands_where_the_plain_text_has_it() {
+    // A column is a fraction of a pixel wide: a step rounded to whole pixels would put the last piece characters away.
+    for s in SCALES2 {
+        let h = window(s);
+        h.comp.set_panel_share(0.6);
+        h.advance(0);
+        let line = "x".repeat(50);
+        let pieces: Vec<CodeRun> = (0..50).map(|i| run(i, "x", 0)).collect();
+        let runs = model(vec![ModelRc::default(), model(pieces)]);
+        show_code(&h, &[line.as_str(), line.as_str()], runs);
+        let f = h.render();
+        let ink = |p: [u8; 4]| p[0] > 90 && p[1] > 90 && p[2] > 90;
+        let (plain, _) = row_ink(&h, &f, 0, ink);
+        let (coloured, _) = row_ink(&h, &f, 1, ink);
+        let (plain, coloured) = (plain.expect("plain ink"), coloured.expect("coloured ink"));
+        let right = (h.comp.get_panel_body_x() + h.comp.get_panel_body_w() - 24.0) * s;
+        assert!((plain.1 as f32) < right, "scale {s}: the row ends in view");
+        assert!(
+            plain.0.abs_diff(coloured.0) <= 2 && plain.1.abs_diff(coloured.1) <= 2,
+            "scale {s}: plain {plain:?}, coloured {coloured:?}"
+        );
+    }
+}
+
+/// Coloured rows that count how often each one is asked for.
+struct Asked {
+    rows: usize,
+    seen: Rc<RefCell<BTreeMap<usize, usize>>>,
+}
+
+impl Model for Asked {
+    type Data = ModelRc<CodeRun>;
+
+    fn row_count(&self) -> usize {
+        self.rows
+    }
+
+    fn row_data(&self, row: usize) -> Option<Self::Data> {
+        *self.seen.borrow_mut().entry(row).or_default() += 1;
+        (row < self.rows).then(|| model(vec![run(0, "let", 1), run(3, " x", 0)]))
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &()
+    }
+}
+
+#[test]
+fn coloured_rows_stay_virtual() {
+    for s in SCALES2 {
+        let h = window(s);
+        let seen = Rc::new(RefCell::new(BTreeMap::new()));
+        let code = ModelRc::new(Asked {
+            rows: 10_000,
+            seen: seen.clone(),
+        });
+        show_code(&h, &vec!["let x"; 10_000], code);
+        h.render();
+        let in_view = (H as f32 / 18.0) as usize + 4;
+        let last = |seen: &BTreeMap<usize, usize>| seen.keys().next_back().copied().unwrap_or(0);
+        assert!(!seen.borrow().is_empty(), "scale {s}: rows are coloured");
+        assert!(
+            last(&seen.borrow()) < in_view,
+            "scale {s}: {:?}",
+            seen.borrow()
+        );
+        // Far down: the rows there and no row between.
+        seen.borrow_mut().clear();
+        h.comp.invoke_panel_scroll_to_row(8_000);
+        h.advance(0);
+        let f = h.render();
+        assert_eq!(h.comp.get_panel_first_line(), 8_000, "scale {s}");
+        let made: Vec<usize> = seen.borrow().keys().copied().collect();
+        assert!(made.len() <= in_view, "scale {s}: {made:?}");
+        assert!(
+            made.iter().all(|r| (8_000..8_000 + in_view).contains(r)),
+            "scale {s}: {made:?}"
+        );
+        // Every row of the view is drawn, whichever element it landed on.
+        let any = |p: [u8; 4]| !Frame::near(p, f.px(f.w - (40.0 * s) as u32, f.h - 4), 40);
+        for n in [0, 1, 7, 20] {
+            assert!(row_ink(&h, &f, n, any).1 > 5, "scale {s}: row {n}");
+        }
     }
 }

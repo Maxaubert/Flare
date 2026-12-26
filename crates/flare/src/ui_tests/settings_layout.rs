@@ -80,6 +80,7 @@ pub(super) fn build(page: &str, prefs: &PrefStore, look: &LookStore) -> PageMode
         machines: None,
         temp_helper: None,
         accounts: None,
+        worktrees: None,
     };
     build_page(page, &env, &crate::dictation_page::DictationPageProvider)
 }
@@ -803,16 +804,18 @@ fn the_section_and_header_rhythm_matches() {
                 .sum();
             // Prism Terminal's Tab marks panel also holds the four mark switches (finished, rainbow,
             // asks, fails) that Flare removed on 2026-12-04 (the marks are always on): each was a
-            // switch row as tall as the taskbar badge row.
-            let gone: f64 = if page == "tabs" {
-                4.0 * first
-                    .rows
-                    .iter()
-                    .find(|r| r.id == "taskbar-badge")
-                    .map_or(0.0, |r| r.h)
-            } else {
-                0.0
+            // switch row as tall as the taskbar badge row. Its Window panel also holds Tab position, which went
+            // with the tab bar on 2026-12-25 (issue #355): one row as tall as the tab switch order row.
+            let (rows_gone, like) = match page {
+                "tabs" => (4.0, "taskbar-badge"),
+                "appearance" => (1.0, "tab-switch"),
+                _ => (0.0, ""),
             };
+            let gone: f64 = first
+                .rows
+                .iter()
+                .find(|r| r.id == like)
+                .map_or(0.0, |r| rows_gone * r.h);
             assert!(
                 within(first.panel_h - badge + gone, panel.3, 1.0),
                 "{page} @{key}: first panel h {} vs {}",

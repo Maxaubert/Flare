@@ -310,7 +310,7 @@ fn the_ssh_folder_and_config_are_checked_before_flare_writes_there() {
     let off = windows_off_script(false, true);
     let check = off.find("Assert-AdminOnly $f").unwrap();
     assert!(off.find("Assert-AdminOnly $dir").unwrap() < check);
-    assert!(check < off.find("Set-Content -LiteralPath $f").unwrap());
+    assert!(check < off.find("Write-KeyLines $f").unwrap());
     assert!(off.contains("function Assert-AdminOnly"));
     assert!(!windows_off_script(true, false).contains("Assert-AdminOnly"));
 }
@@ -336,12 +336,10 @@ fn the_elevated_scripts_report_through_their_exit_code_and_write_no_file() {
         ] {
             assert!(!s.contains(gone), "{gone}\n{s}");
         }
-        // Set-Content appears only for the admin keys file, inside `%ProgramData%\ssh`, after its check.
-        assert!(
-            s.matches("Set-Content").count() <= 1
-                && !s.contains("Set-Content -LiteralPath $result"),
-            "{s}"
-        );
+        // Write-KeyLines writes only the admin keys file, inside `%ProgramData%\ssh`, after its check.
+        assert!(!s.contains("Set-Content"), "{s}");
+        assert!(s.matches("WriteAllBytes").count() <= 1, "{s}");
+        assert!(s.matches("Write-KeyLines $f $keep").count() <= 1, "{s}");
         for want in [
             "$fail = 0",
             "$fail = [array]::IndexOf(@('install', 'start', 'config', 'passwords', 'firewall', 'keys', 'stop', 'addkey'), $step) + 1",
@@ -363,9 +361,32 @@ fn the_elevated_scripts_report_through_their_exit_code_and_write_no_file() {
     // would take another computer's line out.
     let add = windows_add_key_script("ssh-ed25519 AAAA flare-pair:Mini", "AAAA");
     let remove = windows_remove_key_script("AAAA");
-    assert!(add.contains("if ((-split $l)[1] -cne 'AAAA')"), "{add}");
+    assert!(add.contains("(-split $_)[1] -cne 'AAAA'"), "{add}");
     assert!(remove.contains("(-split $_)[1] -cne 'AAAA'"), "{remove}");
     assert!(!add.contains(" -ne 'AAAA'") && !remove.contains(" -ne 'AAAA'"));
+}
+
+/// Rule 1255: the scripts that rewrite the admin keys file keep every byte of the other lines: read and written as bytes,
+/// one letter each (Latin-1), never through `Get-Content` and an ASCII `Set-Content`, which turned `é` into `?`.
+#[test]
+fn the_key_scripts_keep_every_byte_of_the_other_lines() {
+    for s in [
+        windows_off_script(false, true),
+        windows_add_key_script("ssh-ed25519 AAAA flare-pair:Mini", "AAAA"),
+        windows_remove_key_script("AAAA"),
+    ] {
+        assert!(!s.contains("Get-Content") && !s.contains("ascii"), "{s}");
+        for want in [
+            "[System.IO.File]::ReadAllBytes($path)",
+            "GetEncoding(28591).GetString($bytes) -split '(?<=\\n)'",
+            "[System.IO.File]::WriteAllBytes($path, [System.Text.Encoding]::GetEncoding(28591).GetBytes($lines -join ''))",
+            "$keep = @(Read-KeyLines $f | ",
+            "Write-KeyLines $f $keep",
+        ] {
+            assert!(s.contains(want), "{want}\n{s}");
+        }
+    }
+    assert!(!windows_off_script(true, false).contains("KeyLines"));
 }
 
 /// Rule 1253: the exit code is read strictly. Every report goes there and back; PowerShell's own codes, a code below or
@@ -594,7 +615,8 @@ fn the_mac_runs_systemsetup_through_the_administrator_prompt() {
         "/bin/mkdir -p /etc/ssh/sshd_config.d && /usr/bin/printf '%s\\n' '# Flare Computer sharing: keys only' \
          'PasswordAuthentication no' 'KbdInteractiveAuthentication no' > /etc/ssh/sshd_config.d/000-flare.conf \
          && /usr/sbin/systemsetup -setremotelogin on; /usr/sbin/systemsetup -getremotelogin \
-         | /usr/bin/grep -q 'Remote Login: On' || /bin/rm -f /etc/ssh/sshd_config.d/000-flare.conf"
+         | /usr/bin/grep -q 'Remote Login: On' && /bin/echo flare-remote-login-on \
+         || /bin/rm -f /etc/ssh/sshd_config.d/000-flare.conf"
     );
     let file = on.find(&format!("> {MAC_KEYS_FILE}")).unwrap();
     assert!(
@@ -631,6 +653,12 @@ fn the_mac_runs_systemsetup_through_the_administrator_prompt() {
     assert!(!mac_declined(
         "Turning Remote Login on or off requires Full Disk Access privileges."
     ));
+    for failed in [
+        "execution error: something failed. (-1281)",
+        "sh: /Volumes/disk-128/x: No such file or directory (1)",
+    ] {
+        assert!(!mac_declined(failed), "{failed}");
+    }
 }
 
 /// Rule 1254: `socketfilterfw --getblockall` is read in each wording macOS has used.
@@ -918,6 +946,27 @@ fn a_mac_asks_for_the_password_and_cancel_puts_the_switch_back() {
     r.sharing.switch(true);
     r.settle(|s| s.phase() == Phase::Off);
     assert_eq!(r.sharing.ask(), None);
+}
+
+/// Rule 1254: when macOS says Remote Login is on, a server that is slow to answer on port 22 is waited for and is
+/// Flare's, so turning sharing off offers to stop it; with no such word the wait stays short.
+#[test]
+fn a_remote_login_that_starts_slowly_is_still_flares() {
+    let exe = Path::new("/Applications/Flare.app/Contents/MacOS/flare");
+    let mut slow = [false; 12];
+    slow[11] = true;
+    let os = FakeOs::new(Platform::Mac).ports(&slow);
+    *os.admin.lock().unwrap() = Ok(format!("{MAC_ON_MARK}\n"));
+    assert_eq!(
+        turn_on(&os, exe),
+        OnResult::On {
+            by_flare: true,
+            firewall: false,
+            note: None,
+        }
+    );
+    let os = FakeOs::new(Platform::Mac).ports(&slow);
+    assert_eq!(turn_on(&os, exe), OnResult::NeedsSettings);
 }
 
 /// Rule 1254: when macOS refuses (no Full Disk Access), the "Turn on Remote Login" dialog is up with its spinner line;

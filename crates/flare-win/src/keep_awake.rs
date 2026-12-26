@@ -1,5 +1,7 @@
 //! Keep-awake (remote sessions PR 4, rule 296): the machine that runs a remote session stays awake while that session
-//! works, and sleeps as usual once none does (owner decision 2026-11-12).
+//! works, and sleeps as usual once none does (owner decision 2026-11-12). With "Keep the PC awake while agents work" on
+//! (Settings > Agents > Sleep, off by default, owner 2026-12-25) an agent at work in any tab of this machine holds it
+//! too. Who asks is `AppCtl::sync_keep_awake`; here is only the hold.
 //!
 //! [`KeepAwake::hold`] gives a [`Hold`]; the system is held awake while any hold lives, and let go when the last one is
 //! dropped. Every exit path lets go: a drop, the window's end (the hold goes with it), and the process's end, which the

@@ -82,7 +82,6 @@ pub fn spawn(ctx: &mut Ctx) -> Result<(), String> {
             "FLARE_E2E_PICK".to_string(),
             chosen.to_string_lossy().into_owned(),
         )],
-        tabs_along_the_top: true,
         ..Launch::default()
     })?;
     let home = crate::world::user_home(ctx);
@@ -147,7 +146,7 @@ pub fn spawn(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(second, "Ctrl+T opens a tab over a focused shell");
 
     // PT: run.mjs:500-505 (ask mode). Flare has no ask mode (2026-10-27): the folder menu's first
-    // row, "Choose a folder…", asks instead. A right-click on the strip's + opens the menu, and the
+    // row, "Choose a folder…", asks instead. A click on the arrow of the New tab button opens the menu, and the
     // row opens the folder the chooser answered: the FLARE_E2E_PICK seam answers at once, with no
     // dialog.
     let before = tab_count(&mut app);
@@ -159,7 +158,7 @@ pub fn spawn(ctx: &mut Ctx) -> Result<(), String> {
         ))
     }) {
         Some((x, y)) => {
-            app.session.right_click(x as f32, y as f32)?;
+            app.session.click(x as f32, y as f32)?;
             ctx.until("the folder menu", 5_000, &mut || {
                 app.session
                     .probe_str("app.state")

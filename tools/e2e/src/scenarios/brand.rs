@@ -286,8 +286,8 @@ pub fn plugin_brand(ctx: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// `web::launch_with` with the tabs along the top (the tab menu is opened on the first tab's rectangle, which a tab in
-/// the sidebar does not have), and a light Background (Paper, #f6f4ee) when asked.
+/// `web::launch_with` with a light Background (Paper, #f6f4ee) when asked. The sidebar stays open: the tab menu is
+/// opened on the first tab's card.
 fn launch(ctx: &mut Ctx, web: &Path, dpi: u32, light: bool) -> Result<App, String> {
     let alpha = ctx.ensure_world().alpha.clone();
     ctx.launch(Launch {
@@ -303,7 +303,6 @@ fn launch(ctx: &mut Ctx, web: &Path, dpi: u32, light: bool) -> Result<App, Strin
         } else {
             Vec::new()
         },
-        tabs_along_the_top: true,
         ..Launch::default()
     })
 }

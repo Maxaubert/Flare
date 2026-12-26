@@ -1562,9 +1562,13 @@ fn help_b(ctx: &mut Ctx, app: &mut App, started: Instant) -> Result<(), String> 
     });
     // PT: run.mjs:4998
     check!(ctx, menu_has, "the right-click menu has a Command help row");
-    // Command help is the menu's last row: the click lands on the bottom row of the menu's box.
-    if let Some(m) = rect_of(&probe(app, "ui.rect", json!({ "name": "menu" }))) {
-        click_at(app, m.0 + m.2 / 2.0, m.1 + m.3 - 18.0);
+    // Its place in the menu's box: the row about the folder's changes is below it.
+    let labels = menu_labels(app);
+    let row = labels.iter().position(|l| l == "Command help");
+    let menu = rect_of(&probe(app, "ui.rect", json!({ "name": "menu" })));
+    if let (Some(i), Some(m)) = (row, menu) {
+        let y = m.1 + (i as f64 + 0.5) * m.3 / labels.len() as f64;
+        click_at(app, m.0 + m.2 / 2.0, y);
     }
     // PT: run.mjs:5000
     check!(ctx, opened(ctx, app), "which opens it");

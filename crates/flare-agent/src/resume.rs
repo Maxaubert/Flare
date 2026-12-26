@@ -331,6 +331,9 @@ mod tests {
             "claude",
             " claude:new",
             "claude:new\n",
+            // A fork's mark is the shell integration's alone: no saved tab and no request may carry one.
+            "claude:fork:",
+            "claude:fork:3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f",
         ] {
             assert_eq!(valid_resume(Some(bad)), None, "{bad:?}");
         }

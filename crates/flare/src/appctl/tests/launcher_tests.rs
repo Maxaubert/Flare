@@ -316,6 +316,51 @@ fn browser_after_a_hidden_page_goes_to_an_empty_page() {
     assert_eq!(last_nav.as_deref(), Some("about:blank"), "{calls:?}");
 }
 
+/// Rule 1386: Files is offered on every shell tab, a remote one too (the panel says there why it lists nothing), and
+/// opens the tab's panel on it.
+#[test]
+fn files_opens_the_files_panel_and_a_remote_tab_has_the_row_too() {
+    let (f, _h, _) = live(Opts::default());
+    f.ctl.borrow_mut().refresh();
+    let id = f.ctl.borrow().front_id().unwrap();
+    f.h.comp.invoke_launcher_clicked();
+    let i = index_of(&f, "Files");
+    assert!(i < index_of(&f, "Open a file\u{2026}"));
+    f.h.comp.invoke_launcher_picked(i as i32);
+    f.h.advance(0);
+    let snap = f.ctl.borrow().panels.snap(&id).expect("a panel");
+    assert!(snap.open);
+    assert_eq!((snap.kind.as_str(), snap.path), ("files", None));
+    assert!(!open(&f), "a pick closes the menu");
+    // A remote tab: the row, and no Open dialog.
+    let mac = crate::machines::Machine {
+        id: "mac".into(),
+        name: "Mac Mini".into(),
+        kind: Some(flare_tabs::tabs::Os::Mac),
+        ssh: "mini".into(),
+        user: None,
+        flare: "flare".into(),
+        host: None,
+        port: None,
+        key: None,
+        known_hosts: None,
+        host_key: None,
+        hostname: None,
+    };
+    f.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac]));
+    f.ctl
+        .borrow_mut()
+        .open_remote("mac", "/Users/me/proj", None, true);
+    f.ctl.borrow_mut().refresh();
+    assert_ne!(f.ctl.borrow().front_id(), Some(id));
+    let rows = labels(&f);
+    assert!(rows.contains(&"Files".to_string()), "{rows:?}");
+    assert!(
+        !rows.contains(&"Open a file\u{2026}".to_string()),
+        "{rows:?}"
+    );
+}
+
 /// Rule 1386: Open a file... starts the Open dialog in the tab's folder; a picture picked there shows in the panel the
 /// way a file link's "Show in side panel" shows it; a file the panel cannot show is said in the panel; a cancel does
 /// nothing.
@@ -470,12 +515,28 @@ fn open_in_takes_only_the_room_the_title_can_spare() {
 
 // ---- the web bar's More menu (rule 1389) ----
 
+/// The open menu's own rows, without the rows of its flyouts.
 fn menu_labels(f: &Fx) -> Vec<String> {
     let rows = f.h.comp.get_menu_rows();
     (0..rows.row_count())
         .filter_map(|i| rows.row_data(i))
+        .filter(|r| r.parent < 0)
         .map(|r| r.label.to_string())
         .collect()
+}
+
+/// The middle of the open menu's own row with these words (rows are 28 px with a hairline between).
+fn more_row(f: &Fx, label: &str) -> (f32, f32) {
+    let labels = menu_labels(f);
+    let i = labels
+        .iter()
+        .position(|l| l == label)
+        .unwrap_or_else(|| panic!("no {label} row in {labels:?}"));
+    let c = &f.h.comp;
+    (
+        c.get_menu_panel_x() + c.get_menu_w() / 2.0,
+        c.get_menu_panel_y() + 1.0 + i as f32 * 29.0 + 14.0,
+    )
 }
 
 /// The More button's middle, in window coordinates.
@@ -501,16 +562,34 @@ pub(super) fn open_more(f: &Fx) -> Vec<String> {
     menu_labels(f)
 }
 
-/// A real click on the open menu's row with these words (rows are 28 px with a hairline between).
+/// A real click on the open menu's row with these words.
 pub(super) fn pick_more(f: &Fx, label: &str) {
-    let labels = menu_labels(f);
-    let i = labels
-        .iter()
-        .position(|l| l == label)
-        .unwrap_or_else(|| panic!("no {label} row in {labels:?}"));
+    let (x, y) = more_row(f, label);
+    f.h.click(x, y);
+    f.h.advance(0);
+    f.pump();
+}
+
+/// The pointer on the menu's row `head`, which opens its flyout, then a real click on the flyout's row `label`.
+pub(super) fn pick_more_under(f: &Fx, head: &str, label: &str) {
+    let (x, y) = more_row(f, head);
+    f.h.move_to(x, y);
+    f.h.advance(0);
+    let _ = f.h.render();
     let c = &f.h.comp;
-    let y = c.get_menu_panel_y() + 1.0 + i as f32 * 29.0 + 14.0;
-    f.h.click(c.get_menu_panel_x() + c.get_menu_w() / 2.0, y);
+    let open = c.get_menu_open_sub();
+    let rows = c.get_menu_rows();
+    let at = usize::try_from(open).unwrap_or_else(|_| panic!("{head} opened no flyout"));
+    assert_eq!(rows.row_data(at).unwrap().label.as_str(), head);
+    let i = (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .filter(|r| r.parent == open)
+        .position(|r| r.label.as_str() == label)
+        .unwrap_or_else(|| panic!("no {label} row under {head}"));
+    f.h.click(
+        c.get_menu_fly_x() + 20.0,
+        c.get_menu_fly_y() + 1.0 + i as f32 * 29.0 + 14.0,
+    );
     f.h.advance(0);
     f.pump();
 }
@@ -529,12 +608,16 @@ pub(super) fn web_page(f: &Fx, url: &str) -> String {
 
 /// Rule 1389: the web bar's More button drops the window's menu under itself, right edges together, pressed while it
 /// is open and never lighting the sidebar's New tab arrow; "Open in browser" there sends the page to the default
-/// browser (rule 1388) and closes the menu. An empty page with no agent has no row, so no button.
+/// browser (rule 1388) and closes the menu. An empty page with no agent has only its size and colours there.
 #[test]
 fn the_more_menu_drops_under_its_button_and_opens_the_page_in_the_browser() {
     let (f, _h, _) = live(Opts::default());
     let _ = web_page(&f, "about:blank");
-    assert!(!f.h.comp.get_panel_web_more_visible(), "nothing to offer");
+    assert_eq!(open_more(&f), ["Page size", "Colours"]);
+    f.h.key_text(slint::SharedString::from(slint::platform::Key::Escape).as_str());
+    f.h.advance(0);
+    f.pump();
+    assert!(!f.h.comp.get_menu_open());
     let url = "https://flare-test.local/index.html";
     let id = f.ctl.borrow().front_id().unwrap();
     assert!(f.ctl.borrow_mut().browser_open(&id, url).is_ok());
@@ -542,7 +625,7 @@ fn the_more_menu_drops_under_its_button_and_opens_the_page_in_the_browser() {
     f.h.advance(0);
     assert_eq!(
         open_more(&f),
-        ["Open in browser"],
+        ["Open in browser", "Page size", "Colours"],
         "no agent: no Draw arrow"
     );
     let c = &f.h.comp;
@@ -640,7 +723,7 @@ fn open_in_follows_a_page_the_browser_went_to() {
         f.h.comp.get_panel_open_in().as_str() == "Open in browser"
     });
     f.h.advance(0);
-    assert_eq!(open_more(&f), ["Open in browser"]);
+    assert_eq!(open_more(&f), ["Open in browser", "Page size", "Colours"]);
     pick_more(&f, "Open in browser");
     assert_eq!(f.log.borrow().urls.last().map(String::as_str), Some(url));
 }
@@ -666,7 +749,7 @@ fn open_in_browser_sends_the_page_address() {
     f.pump();
     f.h.advance(0);
     assert_eq!(f.h.comp.get_panel_open_in().as_str(), "Open in browser");
-    assert_eq!(open_more(&f), ["Open in browser"]);
+    assert_eq!(open_more(&f), ["Open in browser", "Page size", "Colours"]);
     pick_more(&f, "Open in browser");
     assert_eq!(
         f.log.borrow().urls.last().map(String::as_str),

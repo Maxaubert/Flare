@@ -113,11 +113,26 @@ pub struct Args {
     /// `flare open --on <machine> <folder> [--resume <id>]` (remote sessions PR 5): ask the running Flare (started
     /// with `--start-hidden` when none runs) to open a tab that shows a session on that machine, then exit.
     pub open_on: Option<OpenOn>,
+    /// `flare open <folder> --claude [--message <text>] [--no-remote-control]` (rule 1827): ask the running Flare (a
+    /// normal launch starts one when none runs) for a tab in a folder here with a new Claude in it, then exit.
+    pub open_claude: Option<OpenClaude>,
+    /// `flare open --help`: print how `flare open` is used and exit.
+    pub open_help: bool,
     /// `flare --install-staged [--check]` (rule 1326): ask the running Flare to install its staged build once every
     /// agent is idle (or with `--check` only say where the stage stands), print the answer and exit. `Some(check)`.
     pub install_staged: Option<bool>,
+    /// `flare sessions [--json]` (issue #61): print the running Flare's tabs and exit.
+    pub sessions: Option<SessionsCmd>,
     /// Bare arguments (folders or files), in order.
     pub positional: Vec<String>,
+}
+
+/// What `flare sessions` prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionsCmd {
+    Table,
+    Json,
+    Help,
 }
 
 /// What `flare open --on` asks for: the machine's id in `machines.json`, a folder on it, a session to resume there.
@@ -126,6 +141,25 @@ pub struct OpenOn {
     pub machine: String,
     pub folder: String,
     pub resume: Option<String>,
+}
+
+/// What `flare open <folder> --claude` asks for. The folder is as it was typed; the message is free text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OpenClaude {
+    pub folder: String,
+    pub message: Option<String>,
+    pub remote_control: bool,
+}
+
+/// The message never reaches a log.
+impl std::fmt::Debug for OpenClaude {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenClaude")
+            .field("folder", &self.folder)
+            .field("message", &self.message.as_ref().map(String::len))
+            .field("remote_control", &self.remote_control)
+            .finish()
+    }
 }
 
 /// Flags: --renderer gpu|software, --screenshot <path>, --scale <f32> (default 1.0, allowed
@@ -161,14 +195,21 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
         no_start: false,
         start_hidden: false,
         open_on: None,
+        open_claude: None,
+        open_help: false,
         install_staged: None,
+        sessions: None,
         positional: Vec::new(),
     };
     let mut install_check = false;
+    let mut sessions_json = false;
     // `--on` and `--resume` take values: read here, so a value never reaches the positional list or the hand-off's
     // path parsing (rule 300).
     let mut on: Option<String> = None;
     let mut resume: Option<String> = None;
+    // `flare open <folder> --claude`'s flags (rule 1827); the message is a value like the two above.
+    let mut claude = ClaudeFlags::default();
+    let mut help = false;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -214,6 +255,19 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
             "--check" => install_check = true,
             "--on" => on = Some(value(args, &mut i, flag)?.to_string()),
             "--resume" => resume = Some(value(args, &mut i, flag)?.to_string()),
+            "--claude" => claude.on = true,
+            "--message" => claude.message = Some(value(args, &mut i, flag)?.to_string()),
+            "--no-remote-control" => claude.no_remote_control = true,
+            "--json" => sessions_json = true,
+            // Only `flare open --help` and `flare sessions --help`: any other `--help` is an unknown argument, as ever.
+            "--help"
+                if out
+                    .positional
+                    .first()
+                    .is_some_and(|w| w == "open" || w == "sessions") =>
+            {
+                help = true;
+            }
             "--preview-update" => out.preview_update = true,
             "--scene" => out.scene = Some(value(args, &mut i, flag)?.to_string()),
             "--live-tabs" => {
@@ -315,9 +369,35 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
     if out.start_hidden && other_mode {
         return Err("--start-hidden is a launch of the app; it takes no other mode".to_string());
     }
+    if help {
+        if out.positional.first().is_some_and(|w| w == "sessions") {
+            out.sessions = Some(SessionsCmd::Help);
+        } else {
+            out.open_help = true;
+        }
+        out.positional.clear();
+        return Ok(out);
+    }
+    if claude.any() && on.is_some() {
+        return Err("--claude opens a tab on this computer; it does not go with --on".to_string());
+    }
+    out.open_claude = open_claude(claude, &mut out.positional)?;
+    if out.open_claude.is_some()
+        && (other_mode || out.start_hidden || out.serve_remote || resume.is_some())
+    {
+        return Err(
+            "flare open <folder> --claude takes no other mode; only --user-data-dir".to_string(),
+        );
+    }
     out.open_on = open_on(on, resume, &mut out.positional)?;
     if out.open_on.is_some() && (other_mode || out.start_hidden) {
         return Err("flare open --on takes no other mode; only --user-data-dir".to_string());
+    }
+    out.sessions = sessions(sessions_json, &mut out.positional)?;
+    if out.sessions.is_some()
+        && (other_mode || out.start_hidden || out.serve_remote || out.install_staged.is_some())
+    {
+        return Err("flare sessions takes no other mode; only --user-data-dir".to_string());
     }
     if install_check && out.install_staged.is_none() {
         return Err("--check goes with --install-staged".to_string());
@@ -327,6 +407,7 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
             || out.start_hidden
             || out.serve_remote
             || out.open_on.is_some()
+            || out.open_claude.is_some()
             || !out.positional.is_empty()
         {
             return Err(
@@ -351,6 +432,61 @@ pub fn parse_args(args: &[String], env_renderer: Option<&str>) -> Result<Args, S
         (None, None) => RendererChoice::Gpu,
     };
     Ok(out)
+}
+
+/// The flags of `flare open <folder> --claude` as they were read.
+#[derive(Default)]
+struct ClaudeFlags {
+    on: bool,
+    message: Option<String>,
+    no_remote_control: bool,
+}
+
+impl ClaudeFlags {
+    fn any(&self) -> bool {
+        self.on || self.message.is_some() || self.no_remote_control
+    }
+}
+
+/// `flare open <folder> --claude [--message <text>] [--no-remote-control]`: with `--claude`, the bare words must be
+/// `open` and one folder, and they are taken out of `positional` so no launch opens them. Without it every command line
+/// reads as before, and the two other flags are refused.
+fn open_claude(
+    flags: ClaudeFlags,
+    positional: &mut Vec<String>,
+) -> Result<Option<OpenClaude>, String> {
+    if !flags.any() {
+        return Ok(None);
+    }
+    const USAGE: &str = "use: flare open <folder> --claude [--message <text>] [--no-remote-control]; flare open --help says more";
+    let folder = match positional.as_slice() {
+        [verb, folder] if flags.on && verb == "open" && !folder.trim().is_empty() => folder.clone(),
+        _ => return Err(USAGE.to_string()),
+    };
+    positional.clear();
+    Ok(Some(OpenClaude {
+        folder,
+        message: flags.message,
+        remote_control: !flags.no_remote_control,
+    }))
+}
+
+/// `flare sessions [--json]`: only as the one bare word, which is taken out of `positional` so no launch opens it. A
+/// folder of that name opens as `./sessions`, and with another word beside it `sessions` is a folder like any other.
+fn sessions(json: bool, positional: &mut Vec<String>) -> Result<Option<SessionsCmd>, String> {
+    if !matches!(positional.as_slice(), [word] if word == "sessions") {
+        return if json {
+            Err("use: flare sessions [--json]".to_string())
+        } else {
+            Ok(None)
+        };
+    }
+    positional.clear();
+    Ok(Some(if json {
+        SessionsCmd::Json
+    } else {
+        SessionsCmd::Table
+    }))
 }
 
 /// `flare open --on <machine> <folder> [--resume <id>]`: with `--on`, the bare words must be `open` and one folder
@@ -472,6 +608,79 @@ mod tests {
         assert_eq!(plain.open_on, None);
     }
 
+    /// Rule 1827: `flare open <folder> --claude` reads its message as a value whatever it holds, and leaves no folder for a
+    /// launch to open. Without `--claude`, `flare open <folder>` is what it was.
+    #[test]
+    fn open_claude_reads_its_message_as_a_value() {
+        let args = parse_args(
+            &a(&[
+                "open",
+                "proj",
+                "--claude",
+                "--message",
+                "--print \"x\"",
+                "--no-remote-control",
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            args.open_claude,
+            Some(OpenClaude {
+                folder: "proj".into(),
+                message: Some("--print \"x\"".into()),
+                remote_control: false,
+            })
+        );
+        assert!(args.positional.is_empty());
+        assert!(!format!("{:?}", args.open_claude).contains("print"));
+        let args = parse_args(&a(&["--claude", "open", "."]), None).unwrap();
+        let o = args.open_claude.unwrap();
+        assert_eq!(
+            (o.folder.as_str(), o.message, o.remote_control),
+            (".", None, true)
+        );
+
+        let plain = parse_args(&a(&["open", "proj"]), None).unwrap();
+        assert_eq!(plain.positional, ["open", "proj"]);
+        assert_eq!(plain.open_claude, None);
+        assert!(parse_args(&a(&["open", "--help"]), None).unwrap().open_help);
+        for bad in [
+            &["--help"][..],
+            &["proj", "--help"],
+            &["open", "--claude"],
+            &["open", " ", "--claude"],
+            &["open", "a", "b", "--claude"],
+            &["proj", "--claude"],
+            &["open", "proj", "--message", "hi there"],
+            &["open", "proj", "--no-remote-control"],
+            // Windows PowerShell 5.1 splits 'say "hi there" now' so: refused, never sent cut short.
+            &[
+                "open",
+                "proj",
+                "--claude",
+                "--message",
+                "say hi",
+                "there now",
+            ],
+            &["open", "proj", "--claude", "--message"],
+            &["open", "proj", "--claude", "--on", "mac"],
+            &[
+                "open",
+                "proj",
+                "--claude",
+                "--resume",
+                "3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f",
+            ],
+            &["open", "proj", "--claude", "--start-hidden"],
+            &["open", "proj", "--claude", "--serve-remote"],
+            &["open", "proj", "--claude", "--install-staged"],
+            &["open", "proj", "--claude", "--scene", "sidebar-open"],
+        ] {
+            assert!(parse_args(&a(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
     /// Rule 1326: `--install-staged` is a command of its own; `--check` only goes with it, and it takes no folder.
     #[test]
     fn install_staged_reads_its_check_and_refuses_anything_else() {
@@ -500,6 +709,62 @@ mod tests {
         }
     }
 
+    /// Issue #61: the one bare word `sessions` is the command; every other spelling is a folder, as before.
+    #[test]
+    fn sessions_is_a_command_only_as_the_one_bare_word() {
+        let commands: [(&[&str], SessionsCmd); 6] = [
+            (&["sessions"], SessionsCmd::Table),
+            (&["sessions", "--json"], SessionsCmd::Json),
+            (&["--json", "sessions"], SessionsCmd::Json),
+            (&["sessions", "--help"], SessionsCmd::Help),
+            (&["--e2e", "sessions"], SessionsCmd::Table),
+            (&["sessions", "--user-data-dir=/tmp/p"], SessionsCmd::Table),
+        ];
+        for (line, want) in commands {
+            let args = parse_args(&a(line), None).unwrap();
+            assert_eq!(args.sessions, Some(want), "{line:?}");
+            assert!(args.positional.is_empty() && !args.open_help, "{line:?}");
+        }
+        for folders in [
+            &["./sessions"][..],
+            &[".\\sessions"],
+            &["sessions", "other"],
+            &["open", "sessions"],
+            &[],
+        ] {
+            let args = parse_args(&a(folders), None).unwrap();
+            assert_eq!(args.sessions, None, "{folders:?}");
+            assert_eq!(args.positional, folders, "{folders:?}");
+        }
+        let help = parse_args(&a(&["open", "--help"]), None).unwrap();
+        assert!(help.open_help && help.sessions.is_none());
+    }
+
+    #[test]
+    fn sessions_refuses_other_modes_and_a_stray_json() {
+        for bad in [
+            &["--json"][..],
+            &["proj", "--json"],
+            &["./sessions", "--json"],
+            &["sessions", "other", "--json"],
+            &["open", "proj", "--claude", "--json"],
+            &["--on", "mac", "open", "/p", "--json"],
+            &["--install-staged", "--json"],
+            &["sessions", "--start-hidden"],
+            &["sessions", "--serve-remote"],
+            &["sessions", "--install-staged"],
+            &["sessions", "--check"],
+            &["sessions", "--scene", "sidebar-open"],
+            &["sessions", "--instance-probe"],
+            &["sessions", "--claude"],
+            &["sessions", "--on", "mac"],
+        ] {
+            assert!(parse_args(&a(bad), None).is_err(), "{bad:?}");
+        }
+        let e = parse_args(&a(&["proj", "--json"]), None).unwrap_err();
+        assert_eq!(e, "use: flare sessions [--json]");
+    }
+
     #[test]
     fn open_on_refuses_what_it_cannot_use_with_its_usage() {
         for bad in [
@@ -511,7 +776,7 @@ mod tests {
             &["--on", "mac", "open", "/p", "--resume", "x; rm"],
             &["--resume", "3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f"],
             &["--on", "mac", "open", "/p", "--start-hidden"],
-            &["--on", "mac", "open", "/p", "--scene", "strip"],
+            &["--on", "mac", "open", "/p", "--scene", "sidebar-open"],
             &["--on", "mac"],
         ] {
             assert!(parse_args(&a(bad), None).is_err(), "{bad:?}");
@@ -525,7 +790,7 @@ mod tests {
         let args = parse_args(&a(&["--start-hidden", "--user-data-dir=C:\\p"]), None).unwrap();
         assert!(args.start_hidden && !args.e2e);
         assert!(args.positional.is_empty());
-        assert!(parse_args(&a(&["--start-hidden", "--scene", "strip"]), None).is_err());
+        assert!(parse_args(&a(&["--start-hidden", "--scene", "sidebar-open"]), None).is_err());
         assert!(parse_args(&a(&["--serve-remote", "--start-hidden"]), None).is_err());
         assert!(
             parse_args(&a(&["--serve-remote", "--no-start"]), None)
@@ -544,7 +809,7 @@ mod tests {
         for extra in ["C:\\work", "--instance-probe", "--scene"] {
             let mut v = vec!["--serve-remote", extra];
             if extra == "--scene" {
-                v.push("strip");
+                v.push("sidebar-open");
             }
             assert!(parse_args(&a(&v), None).is_err(), "{extra}");
         }
@@ -686,11 +951,17 @@ mod tests {
     #[test]
     fn scene_live_tabs_and_probe_flags() {
         let args = parse_args(
-            &a(&["--scene", "strip-3", "--live-tabs", "3", "--instance-probe"]),
+            &a(&[
+                "--scene",
+                "sidebar-open",
+                "--live-tabs",
+                "3",
+                "--instance-probe",
+            ]),
             None,
         )
         .unwrap();
-        assert_eq!(args.scene.as_deref(), Some("strip-3"));
+        assert_eq!(args.scene.as_deref(), Some("sidebar-open"));
         assert_eq!(args.live_tabs, Some(3));
         assert!(args.instance_probe);
         assert!(parse_args(&a(&["--live-tabs"]), None).is_err());

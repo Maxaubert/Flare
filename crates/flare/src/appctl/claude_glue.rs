@@ -6,12 +6,12 @@
 use flare_agent::kinds::DetectedAgent;
 use flare_tabs::keymap::ChordId;
 use flare_tabs::tabs::TabKind;
-use flare_term::handle::SessionKey;
+use flare_term::handle::{FixedLine, SessionKey};
 
 use super::{AppCtl, BAR_H};
 use crate::claude_sessions::{
-    Act, Outcome, Pick, Press, Runner, TabFacts, ask_words, box_text, busy_among, end_targets,
-    mark_rows, tab_rows,
+    Act, Outcome, Pick, Press, Runner, TabFacts, ask_words, box_text, busy_among,
+    cancel_continue_row, end_targets, mark_rows, pr_messages_row, tab_rows,
 };
 use crate::menus_ui::{MenuKind, MenuRowData};
 
@@ -42,16 +42,42 @@ impl AppCtl {
         if self.hub.is_remote(id) {
             return false;
         }
-        if self.hub.question_up(id) || self.flare_types_in(id) {
-            return true;
+        self.flare_types_in(id) || self.claude_screen_asks(id)
+    }
+
+    /// The part of [`AppCtl::claude_asks_on_screen`] that is on the screen or in the mark, whatever Flare types there.
+    fn claude_screen_asks(&self, id: &str) -> bool {
+        self.hub.question_up(id)
+            || self.handle_of(id).is_some_and(|h| {
+                flare_agent::remote_control::screen_up(&h.screen_rows())
+                    || flare_agent::question::account_mismatch_dialog(
+                        &h.screen_tail(ACCOUNT_DIALOG_ROWS),
+                    )
+                    || flare_agent::question::looks_like_question(&h.question_rows())
+            })
+    }
+
+    /// [`AppCtl::claude_facts`] with what only a line of Flare's own needs: the whole screen asks nothing, and no
+    /// account move has the tab. Read only for such a line, since it reads the screen again.
+    fn line_facts(&self, id: &str) -> TabFacts {
+        let mut f = self.claude_facts(id);
+        if f.claude_here() {
+            f.held = self.account_moves.has(id);
+            f.asks_nothing = !self.claude_screen_asks(id);
         }
-        self.handle_of(id).is_some_and(|h| {
-            flare_agent::remote_control::screen_up(&h.screen_rows())
-                || flare_agent::question::account_mismatch_dialog(
-                    &h.screen_tail(ACCOUNT_DIALOG_ROWS),
-                )
-                || flare_agent::question::looks_like_question(&h.question_rows())
-        })
+        f
+    }
+
+    /// Flare types `line` into the idle Claude of this tab by itself (rule 2's exception for the automatic messages):
+    /// true when the job started. Nothing is typed yet then; `Runner::take_lines_done` says what became of it.
+    pub(super) fn claude_say(&mut self, tab: &str, line: FixedLine) -> bool {
+        let f = self.line_facts(tab);
+        let now = self.now();
+        let acts = self.claude_run.say(&f, line, now);
+        let started = !acts.is_empty();
+        self.claude_acts(acts);
+        self.kick();
+        started
     }
 
     /// What the rows know of one tab, read now.
@@ -120,6 +146,9 @@ impl AppCtl {
             let kind = read.filter(|_| !busy)?;
             box_text(kind, &h.with_emu_quiet(|e| e.prompt_screen()))
         });
+        let (looks, look_claude) = self.hub.looks(id);
+        // A key counts from the moment it went to the shell, not from the drain that comes with its echo.
+        let waiting = h.typed_waiting();
         TabFacts {
             id: id.to_string(),
             local: true,
@@ -138,6 +167,19 @@ impl AppCtl {
             at_prompt: self.hub.at_prompt(id),
             shell: h.shell_id(),
             session: self.hub.last_claude_session(id).map(str::to_string),
+            // Looked up by `fork_facts` only: this runs on every drained batch of terminal output.
+            fork: None,
+            session_now: self.hub.claude_session(id).map(str::to_string),
+            typed: self.hub.typed_count(id) + waiting,
+            typed_ago: if waiting > 0 {
+                Some(0)
+            } else {
+                self.hub.typed_ago(id)
+            },
+            prompt_hooks: self.hub.prompt_hooks(id),
+            looks,
+            look_claude,
+            asks_nothing: false,
             prompts: self.hub.prompts_seen(id),
             context: claude.then(|| self.usage.context_of(id)).flatten(),
             remote_compact: false,
@@ -182,12 +224,78 @@ impl AppCtl {
             .collect()
     }
 
+    /// [`AppCtl::claude_facts`] with the session "Fork session" copies: the last session its hooks or its resume named;
+    /// after /clear or /resume that is the old one until the next prompt. Never the session of a Claude that left the
+    /// tab. None on a removed account whose folder is gone (rule 1602): the new tab would run under another account,
+    /// which cannot read that conversation.
+    fn fork_facts(&self, tab: &str) -> TabFacts {
+        let gone = || {
+            self.accounts
+                .as_ref()
+                .is_some_and(|h| h.borrow().claude_gone(&self.tab_claude_account(tab)))
+        };
+        let fork = self
+            .hub
+            .claude_session(tab)
+            .filter(|s| flare_agent::signal::is_session_id(s) && !gone())
+            .map(str::to_string);
+        TabFacts {
+            fork,
+            ..self.claude_facts(tab)
+        }
+    }
+
+    /// "Fork session": a new tab in front, in the folder the session started in (where Claude keeps its conversation),
+    /// in the first tab's own kind of shell and under its own accounts, whose Claude starts as a copy of the session.
+    /// An account that was removed gives way to the account in use, as in a restored tab (rule 1609).
+    /// Nothing is typed in the first tab. Read again now: Claude may have left, or changed its session, since the menu
+    /// opened.
+    fn fork_tab(&mut self, tab: &str) {
+        let facts = self.fork_facts(tab);
+        if !facts.can_fork() {
+            return;
+        }
+        let (Some(session), Some(shell)) = (facts.fork, facts.shell) else {
+            return;
+        };
+        let start = self.hub.agent_start_folder(tab).map(str::to_string);
+        let own = |t: &&flare_tabs::tabs::Tab| t.id == tab;
+        let Some(cwd) = start.or_else(|| {
+            self.model
+                .state
+                .tabs
+                .iter()
+                .find(own)
+                .map(|t| t.cwd.clone())
+        }) else {
+            return;
+        };
+        let picks = crate::accounts::picks_of_env(&self.deps.host.tab_env_of(tab));
+        let env = self.restored_account_env(&picks);
+        let id = self.model.open_tab(&cwd);
+        self.deps.host.spawn_fork(&id, &cwd, &session, env, &shell);
+        self.note_new_claude(&id, &cwd);
+        self.refresh();
+        self.focus_terminal();
+    }
+
     /// The "Manage session" row and its flyout for `tab`'s menu (rule 1720).
     pub(super) fn claude_menu_rows(&self, tab: &str, rows: &mut Vec<(MenuRowData, String)>) {
-        let this = self.claude_facts(tab);
+        let this = self.fork_facts(tab);
         let queued = self.claude_run.compact_queued(tab);
         let rc = self.rc_sessions(std::slice::from_ref(&this));
-        rows.extend(tab_rows(Some(&this), queued, rc.first(), rows.len()));
+        let head = rows.len();
+        rows.extend(tab_rows(Some(&this), queued, rc.first(), head));
+        // Not in WSL: a Claude there is never told.
+        if this.claude_here()
+            && self.tab_runs_here(tab)
+            && flare_settings::agent_prefs::pr_tell_on(&self.prefs)
+        {
+            rows.push(pr_messages_row(!self.auto_msg.pulls.muted(tab), head));
+        }
+        if let Some(hint) = self.auto_continue_hint(tab) {
+            rows.push(cancel_continue_row(&hint, head));
+        }
     }
 
     /// The Flare mark was clicked (rule 1721): its menu opens under the mark, or closes when it is up.
@@ -200,12 +308,12 @@ impl AppCtl {
             self.close_menu();
             return;
         }
-        self.close_overflow_quietly();
         let all = self.claude_all_facts();
         let rows = mark_rows(
             &all,
             &self.claude_run.queued_compacts(),
             &self.rc_sessions(&all),
+            self.key_label_of(ChordId::SearchSessions),
             self.key_label_of(ChordId::Settings),
         );
         self.show_menu(MenuKind::Sessions, rows, MARK_MENU_X, BAR_H);
@@ -240,6 +348,14 @@ impl AppCtl {
                 self.claude_run.cancel_compact(tab);
                 self.claude_note_done();
             }
+            Pick::CancelContinue => {
+                self.auto_msg.limits.cancel(tab);
+                self.auto_msg_step();
+            }
+            Pick::PrMessages => {
+                self.auto_msg.pulls.flip_mute(tab);
+                self.auto_msg_step();
+            }
             Pick::EndTab => {
                 let ids: Vec<String> = all
                     .iter()
@@ -253,12 +369,14 @@ impl AppCtl {
                 let acts = Runner::start(&one);
                 self.claude_acts(acts);
             }
+            Pick::ForkTab => self.fork_tab(tab),
             Pick::CompactAll => self.claude_compact(&all),
             Pick::EndAll => self.claude_end(end_targets(&all)),
             Pick::StartAll => {
                 let acts = Runner::start(&all);
                 self.claude_acts(acts);
             }
+            Pick::Search => self.open_session_search(),
             Pick::Settings => {
                 // Opens Settings, or brings it in front; never closes it.
                 let front = self.model.state.active_id.as_deref();
@@ -379,7 +497,6 @@ impl AppCtl {
         let Some(app) = self.app() else { return };
         self.clear_tip();
         self.close_menu_quietly();
-        self.close_overflow_quietly();
         app.set_dialog_title(w.title.as_str().into());
         app.set_dialog_body(slint::StyledText::from_plain_text(w.body));
         app.set_dialog_primary(w.primary.into());
@@ -434,6 +551,8 @@ impl AppCtl {
         self.account_moves_step();
         // The live login's watch and switching by itself (rules 1665 and 1666).
         self.live_step();
+        // The automatic messages, after the account switch: it goes first.
+        self.auto_msg_step();
         if !self.claude_run.active() {
             return;
         }
@@ -441,8 +560,11 @@ impl AppCtl {
         let mut run = std::mem::take(&mut self.claude_run);
         // A hidden session's Compact (rule 1581) is stepped with its own facts; every other job with a strip tab's.
         let compacting = run.compact_tabs();
+        let lines = run.line_tabs();
         let acts = run.step(now, &|id| {
-            Some(if compacting.iter().any(|c| c == id) {
+            Some(if lines.iter().any(|l| l == id) {
+                self.line_facts(id)
+            } else if compacting.iter().any(|c| c == id) {
                 self.claude_facts_of(id)
             } else {
                 self.claude_facts(id)
@@ -461,7 +583,9 @@ impl AppCtl {
     }
 
     /// The tabs the runner let go are written to the log (a kept or given-up tab is the person's to look at).
-    fn claude_note_done(&mut self) {
+    pub(super) fn claude_note_done(&mut self) {
+        let lines = self.claude_run.take_lines_done();
+        self.auto_lines_done(lines);
         let ends = self.claude_run.take_done().into_iter();
         let compacts = self.claude_run.take_compacts_done();
         for (tab, why) in &compacts {
@@ -478,21 +602,11 @@ impl AppCtl {
             if name == "claude-session-end" {
                 self.account_move_ended(&tab, &why);
             }
-            let word = match why {
-                Outcome::Done => "done",
-                Outcome::KeptDraft => "kept-draft",
-                Outcome::NoPrompt => "no-prompt",
-                Outcome::GaveUp => "gave-up",
-                Outcome::NotBack => "not-back",
-                Outcome::Gone => "gone",
-                Outcome::Sent => "sent",
-                Outcome::Dropped => "dropped",
-            };
             crate::diag_ctl::crumb(
                 name,
                 &[
                     ("tab", serde_json::Value::from(tab)),
-                    ("outcome", serde_json::Value::from(word)),
+                    ("outcome", serde_json::Value::from(why.word())),
                 ],
             );
         }
@@ -510,6 +624,7 @@ impl AppCtl {
                             Press::AccountExit => SessionKey::AccountExit,
                             Press::Enter => SessionKey::Enter,
                             Press::Interrupt => SessionKey::Interrupt,
+                            Press::Line(l) => SessionKey::Line(l),
                         });
                     }
                 }
@@ -523,6 +638,7 @@ impl AppCtl {
                     }
                 }
                 Act::LookSoon => self.hub.look_soon(),
+                Act::Look { tab } => self.hub.ask_look(&tab),
             }
         }
     }

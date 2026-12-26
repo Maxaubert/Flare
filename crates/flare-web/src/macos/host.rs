@@ -40,6 +40,7 @@ use flare_cef::macos::view::{
 use flare_cef::status::{self, flags};
 use flare_surfaces::app::AppSpec;
 use flare_surfaces::modview;
+use flare_surfaces::page_look::{PageAsk, emulation_calls};
 use flare_surfaces::web::{
     AppLinkDedupe, ExternalScheme, PhysRect, PopupPlan, PopupRefusal, external_scheme, host_label,
     load_failure_logged, navigation_allowed, own_blob, pdf_view, permission_word, popup_plan,
@@ -55,6 +56,7 @@ use crate::backend::{
 use crate::page_guard::{GUARD_SCRIPT, ask_of};
 use crate::popups::PopupBook;
 use crate::seal::{DownloadWall, plugin_seal};
+use crate::sized;
 use crate::walls::{self, BINDING, DEAD_PROXY, Decision, Kind, NO_BYPASS};
 
 /// How soon the host turns again while a view waits for CEF ([`WebHost::retry_while_waiting`]).
@@ -302,8 +304,18 @@ enum EngineState {
 
 /// What a caller's DevTools call is for, by the id CEF knows it under.
 enum Call {
-    Agent { slot: Slot, id: u64 },
-    Script { id: u64 },
+    Agent {
+        slot: Slot,
+        id: u64,
+    },
+    Script {
+        id: u64,
+    },
+    /// The host's own, for the page's size and colours: a refusal is only logged.
+    Page {
+        slot: Slot,
+        method: &'static str,
+    },
 }
 
 struct Live {
@@ -322,6 +334,20 @@ struct Slotted {
     /// The profile this view runs in (the key of `WebHost::contexts`).
     profile: (Kind, String),
     paints: u64,
+    /// The size and the colours its page was asked for (`set_page`). Always the default for a mini-app's or a
+    /// plugin's page.
+    page: PageAsk,
+}
+
+impl Slotted {
+    /// The page's size in CSS pixels and its device scale: the size it was asked for, else its rectangle's on a
+    /// window at `scale`. A page with a size of its own is drawn at that size and the window fits the picture.
+    fn view_size(&self, scale: f64) -> (i32, i32, f64) {
+        sized::own_size(self.page, scale).unwrap_or_else(|| {
+            let (w, h) = status::css_size(self.bounds.w, self.bounds.h, scale);
+            (w, h, scale)
+        })
+    }
 }
 
 /// A download held for the person's yes.
@@ -1216,7 +1242,8 @@ impl WebHost {
             return;
         };
         v.profile = key;
-        let (css_w, css_h) = status::css_size(v.bounds.w, v.bounds.h, self.scale);
+        let (css_w, css_h, css_scale) = v.view_size(self.scale);
+        let page = v.page;
         let seal = app
             .as_ref()
             .filter(|a| a.module.is_some())
@@ -1260,7 +1287,7 @@ impl WebHost {
             size: ViewSize {
                 width: css_w,
                 height: css_h,
-                scale: self.scale as f32,
+                scale: css_scale as f32,
             },
             walls,
             events: Some(events),
@@ -1282,10 +1309,39 @@ impl WebHost {
                 if let Some(v) = self.views.get_mut(slot) {
                     v.live = Some(Live { view, armed: false });
                 }
+                // Before the view navigates (it does once its setup answered).
+                self.emulate(slot, PageAsk::default(), page);
             }
             Err(why) => {
                 self.views.remove(slot);
                 self.fail(slot, &why, false);
+            }
+        }
+    }
+
+    /// Tells the page of `slot` what changed from `old` to `new`: the phone or tablet flag, touch and the colours (the
+    /// size is the view's own, [`Slotted::view_size`]). Nothing changed sends nothing.
+    fn emulate(&mut self, slot: &Slot, old: PageAsk, new: PageAsk) {
+        for (method, params) in emulation_calls(old, new, true) {
+            let id = self.next_call(Call::Page {
+                slot: slot.clone(),
+                method,
+            });
+            let sent = self
+                .views
+                .get(slot)
+                .and_then(|v| v.live.as_ref())
+                .map(|l| l.view.cdp_send(id, method, &params));
+            match sent {
+                Some(Ok(())) => {}
+                Some(Err(e)) => {
+                    self.calls.remove(&id);
+                    log::warn!("{method} failed: {e}");
+                }
+                // No browser yet: `make_browser` sends it.
+                None => {
+                    self.calls.remove(&id);
+                }
             }
         }
     }
@@ -1307,8 +1363,10 @@ impl WebHost {
             for id in held {
                 self.downloads.remove(&id);
             }
-            self.calls
-                .retain(|_, c| !matches!(c, Call::Agent { slot: s, .. } if s == slot));
+            self.calls.retain(|_, c| match c {
+                Call::Agent { slot: s, .. } | Call::Page { slot: s, .. } => s != slot,
+                Call::Script { .. } => true,
+            });
             if let Some(l) = v.live {
                 l.view.close();
                 self.closing.push(l.view);
@@ -1362,6 +1420,7 @@ impl WebHost {
                 visible,
                 live: None,
                 paints: 0,
+                page: PageAsk::default(),
             },
         );
         self.ensure_engine();
@@ -1689,6 +1748,20 @@ impl WebHost {
                     Route::Sheet => {}
                 }
                 let page = page_origin(v.bounds, self.scale);
+                // A menu's place is in the page's CSS pixels, which on a page with a size of its own are not the
+                // window's points.
+                let ask = match (ask, sized::px_per_css(v.page, v.bounds)) {
+                    (Ask::Menu { x, y, items }, Some((kx, ky))) => {
+                        let points =
+                            |at: i32, k: f64| (f64::from(at) * k / self.scale).round() as i32;
+                        Ask::Menu {
+                            x: points(x, kx),
+                            y: points(y, ky),
+                            items,
+                        }
+                    }
+                    (ask, _) => ask,
+                };
                 let (replies, wake, k) = (Arc::clone(&self.replies), self.wake(), key.clone());
                 let done = Box::new(move |r: Reply| {
                     lock(&replies).push((k, r));
@@ -1717,6 +1790,11 @@ impl WebHost {
                     id,
                     result: script_result(result),
                 }),
+                Some(Call::Page { method, .. }) => {
+                    if let Err(e) = result {
+                        log::warn!("{method} failed: {e}");
+                    }
+                }
                 None => {}
             },
             ViewEvent::Binding { payload, url } => self.mod_message(slot, payload, &url),
@@ -2043,6 +2121,7 @@ impl WebBackend for WebHost {
         if let Some(v) = self.views.get_mut(slot) {
             v.bounds = bounds;
             if let Some(l) = &v.live {
+                let (w, h, scale) = v.view_size(scale);
                 let _ = l.view.resize_scaled(w, h, scale as f32);
             }
         }
@@ -2056,6 +2135,25 @@ impl WebBackend for WebHost {
             if let Some(p) = self.popup_views.get(&id) {
                 let _ = p.view.resize_scaled(w, h, scale as f32);
             }
+        }
+    }
+
+    /// Changes what the plain web page is told and how large its view is, never its rectangle (`set_view_bounds`). A
+    /// view CEF has not made yet gets it from `make_browser`.
+    fn set_page(&mut self, tab: &str, ask: PageAsk) {
+        let slot = Slot::panel(tab);
+        let scale = self.scale;
+        let Some(v) = self.views.get_mut(&slot).filter(|v| v.app.is_none()) else {
+            return;
+        };
+        let was = v.view_size(scale);
+        let old = std::mem::replace(&mut v.page, ask);
+        let now = v.view_size(scale);
+        self.emulate(&slot, old, ask);
+        if now != was
+            && let Some(l) = self.views.get(&slot).and_then(|v| v.live.as_ref())
+        {
+            let _ = l.view.resize_scaled(now.0, now.1, now.2 as f32);
         }
     }
 
@@ -2362,7 +2460,15 @@ impl WebBackend for WebHost {
 
     fn pointer(&mut self, slot: &Slot, p: Pointer) {
         let Some(v) = self.front(slot) else { return };
-        let (x, y) = status::css_point(f64::from(p.x), f64::from(p.y), self.scale);
+        // A page with a size of its own fills its rectangle at another scale than the window's; a pop-up never does.
+        let own = self
+            .views
+            .get(slot)
+            .filter(|_| self.top_popup(slot).is_none())
+            .and_then(|v| sized::px_per_css(v.page, v.bounds));
+        let (kx, ky) = own.unwrap_or((self.scale, self.scale));
+        let x = status::css_point(f64::from(p.x), 0.0, kx).0;
+        let y = status::css_point(0.0, f64::from(p.y), ky).1;
         let mods = mod_flags(p.mods);
         match p.act {
             PointerAct::Move => v.mouse_move(x, y, mods, false),
@@ -2377,10 +2483,11 @@ impl WebBackend for WebHost {
             }
             PointerAct::Wheel { dx, dy } => {
                 let k = self.scale.max(1.0);
+                let (kx, ky) = own.unwrap_or((k, k));
                 // CEF's positive delta scrolls toward the top, a wheel's positive dy toward the bottom.
                 let (cx, cy) = (
-                    (-f64::from(dx) / k).round() as i32,
-                    (-f64::from(dy) / k).round() as i32,
+                    (-f64::from(dx) / kx).round() as i32,
+                    (-f64::from(dy) / ky).round() as i32,
                 );
                 v.wheel(x, y, cx, cy, mods);
             }

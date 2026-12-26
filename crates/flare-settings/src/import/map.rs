@@ -31,7 +31,6 @@ use crate::look::{AgentColourState, AgentIndicator, LookStore};
 use crate::new_tab::new_tab_folder;
 use crate::recent_roots::{pinned_roots, recent_roots};
 use crate::sidebar::{SidebarMode, sidebar_width, valid_sidebar_mode, valid_sidebar_width_num};
-use crate::tab_layout::{TabLayout, tab_layout};
 use crate::tab_switch::{TabSwitch, tab_switch};
 use crate::term_prefs::{agent_keys, saved_shell_id};
 use crate::window_colours::{ACCENT, BACKGROUND, SECONDARY, window_edges};
@@ -131,11 +130,6 @@ pub const RULES: &[Rule] = &[
         from: "prism.term.shell",
         to: "flare.term.shell",
         check: Check::ShellId,
-    },
-    Rule {
-        from: "prism.window.tabLayout",
-        to: "flare.window.tabLayout",
-        check: Check::Enum(&["horizontal", "vertical"]),
     },
     Rule {
         from: "prism.window.tabSwitch",
@@ -278,7 +272,7 @@ pub const RETIRED_KEYS: [(&str, &str); 3] = [
 ];
 
 /// Keys dropped on purpose, with the reason.
-pub const DROPPED_KEYS: [(&str, &str); 10] = [
+pub const DROPPED_KEYS: [(&str, &str); 11] = [
     ("prism.term.theme", NO_THEMES),
     ("prism.term.custom", NO_THEMES),
     ("prism.window.customColours", NO_THEMES),
@@ -295,6 +289,7 @@ pub const DROPPED_KEYS: [(&str, &str); 10] = [
         "prism.term.agentHooks",
         "Flare's exact status from Claude Code is always on: its switch was removed (2026-12-04)",
     ),
+    ("prism.window.tabLayout", TABS_IN_THE_SIDEBAR),
 ];
 
 /// Why the theme, the Custom theme and the window colours it kept are not imported.
@@ -304,6 +299,10 @@ const NO_THEMES: &str =
 /// Why the four tab mark switches are not imported.
 const TAB_MARKS_ALWAYS_ON: &str =
     "Flare's tab marks are always on: their switches were removed (2026-12-04)";
+
+/// Why the tab position is not imported: either choice comes to the sidebar, which has its own mode and width.
+const TABS_IN_THE_SIDEBAR: &str =
+    "Flare's tabs are always in the sidebar: the tab bar was removed (2026-12-25)";
 
 /// What one source key comes to.
 #[derive(Debug, PartialEq, Eq)]
@@ -431,13 +430,6 @@ fn read_back(to: &str, s: &PrefStore) -> Option<String> {
             .to_string(),
         ),
         "flare.term.shell" => saved_shell_id(s),
-        "flare.window.tabLayout" => Some(
-            match tab_layout(s) {
-                TabLayout::Horizontal => "horizontal",
-                TabLayout::Vertical => "vertical",
-            }
-            .to_string(),
-        ),
         "flare.window.tabSwitch" => Some(
             match tab_switch(s) {
                 TabSwitch::Order => "order",
@@ -543,9 +535,10 @@ mod tests {
 
     /// The table as Appendix D lists its source keys, in order (less `prism.term.seeThrough`, dropped with
     /// the see-through window on 2026-11-28, the four tab mark switches, dropped when the marks
-    /// became always on on 2026-12-04, and `prism.term.agentHooks`, dropped when the exact status
-    /// from Claude Code became always on the same day).
-    const APPENDIX_D: [&str; 34] = [
+    /// became always on on 2026-12-04, `prism.term.agentHooks`, dropped when the exact status
+    /// from Claude Code became always on the same day, and `prism.window.tabLayout`, dropped with the tab bar
+    /// on 2026-12-25).
+    const APPENDIX_D: [&str; 33] = [
         "prism.term.font",
         "prism.term.fontPct",
         "prism.term.agentIndicator",
@@ -554,7 +547,6 @@ mod tests {
         "prism.term.agentQuestionColor",
         "prism.term.colourFormat",
         "prism.term.shell",
-        "prism.window.tabLayout",
         "prism.window.tabSwitch",
         "prism.window.edges",
         "prism.window.background",
@@ -604,7 +596,7 @@ mod tests {
     #[test]
     fn the_rule_table_is_appendix_d() {
         let froms: Vec<&str> = RULES.iter().map(|r| r.from).collect();
-        assert_eq!(RULES.len(), 34);
+        assert_eq!(RULES.len(), 33);
         assert_eq!(froms, APPENDIX_D.to_vec());
     }
 
@@ -698,22 +690,11 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_and_edges_and_tab_words() {
+    fn sidebar_and_edges_and_tab_switch_words() {
         assert_eq!(
             written("prism.window.sidebar", "collapsed").as_deref(),
             Some("collapsed")
         );
-        assert_eq!(
-            written("prism.window.tabLayout", "vertical").as_deref(),
-            Some("vertical")
-        );
-        // Vertical is Flare's default (2026-11-11), so a Prism Terminal that chose horizontal must
-        // still carry that choice across.
-        assert_eq!(
-            written("prism.window.tabLayout", "horizontal").as_deref(),
-            Some("horizontal")
-        );
-        assert!(skipped("prism.window.tabLayout", "diagonal"));
         assert_eq!(
             written("prism.window.tabSwitch", "recent").as_deref(),
             Some("recent")
@@ -733,6 +714,28 @@ mod tests {
             Some("420")
         );
         assert!(skipped("prism.window.sidebarWidth", "soup"));
+    }
+
+    /// Issue #355: the tab bar along the top was removed on 2026-12-25. Either choice of an imported profile comes to
+    /// the sidebar, so the key is dropped whatever it says, and the sidebar's own mode and width still import.
+    #[test]
+    fn the_tab_position_is_dropped_and_not_written() {
+        for raw in ["horizontal", "vertical", "diagonal", ""] {
+            assert_eq!(
+                map_one("prism.window.tabLayout", raw),
+                Mapped::Dropped(TABS_IN_THE_SIDEBAR),
+                "{raw:?}"
+            );
+        }
+        assert!(RULES.iter().all(|r| r.to != "flare.window.tabLayout"));
+        assert_eq!(
+            written("prism.window.sidebar", "collapsed").as_deref(),
+            Some("collapsed")
+        );
+        assert_eq!(
+            written("prism.window.sidebarWidth", "265").as_deref(),
+            Some("265")
+        );
     }
 
     #[test]

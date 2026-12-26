@@ -541,6 +541,11 @@ fn toasts(app: &mut App) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// The tabs whose notification was taken back.
+fn withdrawn(app: &mut App) -> Value {
+    probe(app, "notify.log", Value::Null)["withdrawn"].clone()
+}
+
 /// A stand-in agent in the tab in front: ready, then working until `go1` exists, then asking, then (after `go2`) working
 /// and asking again.
 fn asker(go1: &Path, go2: &Path) -> String {
@@ -611,6 +616,12 @@ fn toast_on(ctx: &mut Ctx, app: &mut App, root: &Path, alpha: &Path) -> Result<(
         ),
     );
 
+    let back = withdrawn(app);
+    ctx.ok(
+        back == json!([]),
+        format!("and it stays while the question is open ({back})"),
+    );
+
     // ---- a click on it brings the tab up ----
     ctx.ok(front_tab(app) == b, "the person is still in tab 2");
     app.session.call(&Request::ToastClick { tab: a.clone() })?;
@@ -621,6 +632,10 @@ fn toast_on(ctx: &mut Ctx, app: &mut App, root: &Path, alpha: &Path) -> Result<(
         there,
         "a click on the notification brings that tab to the front",
     );
+    let gone = ctx.until("the notification to be taken back", 5_000, &mut || {
+        withdrawn(app) == json!([a])
+    });
+    ctx.ok(gone, "and the notification is taken back");
 
     // ---- none while that tab is in view ----
     fs::write(&go2, "go").map_err(|e| e.to_string())?;
@@ -636,6 +651,11 @@ fn toast_on(ctx: &mut Ctx, app: &mut App, root: &Path, alpha: &Path) -> Result<(
             "and the person looking at it is told nothing ({})",
             toasts(app).len()
         ),
+    );
+    let back = withdrawn(app);
+    ctx.ok(
+        back == json!([a]),
+        format!("and nothing more is taken back ({back})"),
     );
     let _ = b;
     Ok(())

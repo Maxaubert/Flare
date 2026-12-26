@@ -20,7 +20,9 @@ pub struct FindMatch {
 }
 
 impl FindMatch {
-    /// The pieces of the match per row: `(row, col, width)`; the first from `col`, later ones from 0.
+    /// The pieces of the match per row: `(row, col, width)`; the first from `col`, later ones from 0. Empty for a
+    /// match that starts at or past `cols`: one kept from before the terminal narrowed, until the next count replaces
+    /// it.
     pub fn pieces(&self, cols: usize) -> Vec<(usize, usize, usize)> {
         let mut out = Vec::new();
         if cols == 0 {
@@ -30,7 +32,10 @@ impl FindMatch {
         let mut row = self.row;
         let mut col = self.col;
         while left > 0 {
-            let w = left.min(cols - col);
+            let w = left.min(cols.saturating_sub(col));
+            if w == 0 {
+                break;
+            }
             out.push((row, col, w));
             left -= w;
             row += 1;
@@ -584,6 +589,19 @@ mod tests {
     use crate::cells::ScratchCell;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+
+    /// Audit 475-43: a match kept while the terminal narrows past its column has no pieces, and does not panic.
+    #[test]
+    fn a_match_past_the_last_column_has_no_pieces() {
+        let m = FindMatch {
+            row: 0,
+            col: 10,
+            size: 3,
+        };
+        assert!(m.pieces(8).is_empty());
+        assert!(m.pieces(10).is_empty());
+        assert_eq!(m.pieces(11), [(0, 10, 1), (1, 0, 2)]);
+    }
 
     struct Row {
         cells: Vec<(String, u8)>,

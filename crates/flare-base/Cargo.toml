@@ -1,0 +1,24 @@
+[package]
+name = "flare-base"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+log.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+# macOS: the socket and process tables, and the loopback probe (`tcp_owner`).
+[target.'cfg(not(windows))'.dependencies]
+flare-proc = { path = "../flare-proc" }
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -63,6 +63,13 @@ window.addEventListener('beforeunload', function (e) { e.preventDefault(); e.ret
 
 pub const PAGE2: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Page two</title></head><body><h1>Page two</h1></body></html>"#;
 
+/// A page written for phones (its viewport is the device's width), with a box in the middle that counts its clicks.
+pub const SIZED: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Sized</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>html,body{margin:0;height:100%} #hit{position:absolute;left:50%;top:50%;width:80px;height:40px;margin:-20px 0 0 -40px;background:#3366cc}</style>
+<script>window.__clicks = 0;</script>
+</head><body><div id="hit" onclick="window.__clicks++"></div></body></html>"#;
+
 /// A known colour in a known place.
 pub const PAINT: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Paint</title>
 <style>html,body{margin:0;background:#ffffff} #sq{position:absolute;left:0;top:0;width:200px;height:100px;background:#3366cc}</style>
@@ -369,6 +376,7 @@ fn route(path: &str) -> (&'static str, Vec<(&'static str, String)>, String) {
         "/applink" => html(APPLINK),
         "/applink-inner" => html(APPLINK_INNER),
         "/paint" => html(PAINT),
+        "/sized" => html(SIZED),
         "/agent" => {
             let port = PORT.load(std::sync::atomic::Ordering::SeqCst);
             html(&agent(port))

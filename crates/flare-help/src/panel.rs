@@ -69,9 +69,10 @@ pub enum PanelOut {
 }
 
 /// The list in the order it is drawn. A search is the shell's best entries; browsing is every
-/// entry of the shell grouped by category, in the panel's category order.
-fn rows_for(shell: HelpShellChoice, query: &str) -> Vec<HelpRow> {
-    let entries: Vec<&'static HelpEntry> = if query.trim().is_empty() {
+/// entry of the shell grouped by category, in the panel's category order. Also whether the search
+/// had more than `MAX_RESULTS` entries, so some are not in the list.
+fn rows_for(shell: HelpShellChoice, query: &str) -> (Vec<HelpRow>, bool) {
+    let mut entries: Vec<&'static HelpEntry> = if query.trim().is_empty() {
         let mine = help_for(shell);
         let mut out = Vec::new();
         for (category, _) in HELP_CATEGORIES {
@@ -82,13 +83,17 @@ fn rows_for(shell: HelpShellChoice, query: &str) -> Vec<HelpRow> {
         let opts = HelpSearchOptions {
             shell: Some(help_shell_of(shell)),
             category: None,
-            limit: Some(MAX_RESULTS),
+            limit: Some(MAX_RESULTS + 1),
         };
         search_help(crate::entries::all_help(), query, &opts)
             .into_iter()
             .map(|h| h.entry)
             .collect()
     };
+    let capped = !query.trim().is_empty() && entries.len() > MAX_RESULTS;
+    if capped {
+        entries.truncate(MAX_RESULTS);
+    }
     let mut rows = Vec::new();
     for entry in entries {
         let names: Vec<&str> = entry.placeholders.keys().map(String::as_str).collect();
@@ -109,7 +114,7 @@ fn rows_for(shell: HelpShellChoice, query: &str) -> Vec<HelpRow> {
             }
         }
     }
-    rows
+    (rows, capped)
 }
 
 fn help_shell_of(shell: HelpShellChoice) -> HelpShell {
@@ -133,10 +138,13 @@ pub struct PanelState {
     copied: Option<(String, bool, u64)>,
     said: String,
     rows: Vec<HelpRow>,
+    /// The search had more entries than the list holds.
+    capped: bool,
 }
 
 impl PanelState {
     pub fn new(shell: HelpShellChoice) -> Self {
+        let (rows, capped) = rows_for(shell, "");
         Self {
             chip: shell,
             query: String::new(),
@@ -145,7 +153,8 @@ impl PanelState {
             limit: FIRST_PAGE,
             copied: None,
             said: String::new(),
-            rows: rows_for(shell, ""),
+            rows,
+            capped,
         }
     }
 
@@ -172,7 +181,7 @@ impl PanelState {
         self.active = 0;
         self.marked = false;
         self.limit = FIRST_PAGE;
-        self.rows = rows_for(self.chip, &self.query);
+        (self.rows, self.capped) = rows_for(self.chip, &self.query);
     }
 
     /// Keys. Chords (Ctrl, Alt or Meta held) are the host's and are left untouched.
@@ -281,14 +290,14 @@ impl PanelState {
         self.limit += NEXT_PAGE;
     }
 
-    /// The count beside the chips.
+    /// The count beside the chips: the rows, with a "+" when the search had more entries than the list holds.
     pub fn count_text(&self) -> String {
         if self.searching() {
             let n = self.rows.len();
             if n == 0 {
                 return "No results".to_string();
             }
-            let plus = if n == MAX_RESULTS { "+" } else { "" };
+            let plus = if self.capped { "+" } else { "" };
             let word = if n == 1 { "result" } else { "results" };
             format!("{n}{plus} {word}")
         } else {

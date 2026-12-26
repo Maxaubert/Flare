@@ -1,7 +1,9 @@
 //! flare-win: the Windows glue of the window: command-line folders, window state, monitors, the
 //! single-instance lock and hand-off, the session-end watcher, the cursor at the edge, the
 //! clipboard write and read, the folder picker, the shell open, the path openers and the
-//! double-click metrics.
+//! double-click metrics. `paths` and `tcp_owner` live in flare-base.
+
+pub use flare_base::{paths, tcp_owner};
 
 pub mod agent_cursor;
 pub mod app_nap;
@@ -50,7 +52,6 @@ pub mod page_overlay;
 #[cfg(target_os = "macos")]
 #[path = "macos/pasteboard.rs"]
 pub mod pasteboard;
-pub mod paths;
 pub mod pick;
 pub mod private_file;
 pub mod procs;
@@ -65,6 +66,8 @@ pub mod shell_open;
 pub mod shell_restart;
 pub mod single_instance;
 #[cfg(windows)]
+pub mod still_picture;
+#[cfg(windows)]
 pub mod sysmenu;
 #[cfg(not(windows))]
 #[path = "macos/sysmenu.rs"]
@@ -72,7 +75,6 @@ pub mod sysmenu;
 pub mod system_caret;
 pub mod taskbar;
 pub mod taskbar_flash;
-pub mod tcp_owner;
 pub mod toast;
 pub mod window_app_id;
 pub mod window_edge;
@@ -103,6 +105,9 @@ pub mod thread_stack;
 #[cfg(target_os = "macos")]
 #[path = "macos/thread_stack.rs"]
 pub mod thread_stack;
+#[cfg(windows)]
+pub mod uia_terminal;
+pub mod uia_text;
 pub mod verb;
 pub mod verb_keys;
 pub mod verb_switch;

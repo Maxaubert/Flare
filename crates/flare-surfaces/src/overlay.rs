@@ -13,9 +13,7 @@
 pub enum Overlay {
     /// A right-click menu.
     Menu,
-    /// The tab list (overflow) popup.
-    Overflow,
-    /// The Plugins dropdown of the horizontal layout (plugins phase 4).
+    /// The Plugins dropdown of the start screen (plugins phase 4).
     PluginsDropdown,
     /// The close question and the other dialogs.
     Dialog,
@@ -23,6 +21,10 @@ pub enum Overlay {
     PluginAsk,
     /// The remote folder browser: a machine's folders, from its row in the + menu (rule 1282).
     RemoteFolder,
+    /// Session search: the sheet that finds a session by the words said in it.
+    SessionSearch,
+    /// The worktree sheet: a new worktree tab, or a worktree to remove (Git worktree tabs).
+    WorktreeSheet,
     /// The update window.
     UpdateWindow,
     /// The notice hung under the update chip.
@@ -43,6 +45,8 @@ pub enum Overlay {
     DictationAsk,
     /// The Machines page's Add a machine dialog (machine pairing PR 1).
     MachineAdd,
+    /// The Dictation page's Add a word or Edit word dialog.
+    WordEdit,
     /// The Machines page's Computer sharing dialog (machine pairing PR 2).
     SharingAsk,
     /// The host's pairing code dialog, over any tab (machine pairing PR 3).
@@ -75,13 +79,14 @@ pub enum Overlay {
 
 impl Overlay {
     /// All of them.
-    pub const ALL: [Overlay; 30] = [
+    pub const ALL: [Overlay; 32] = [
         Overlay::Menu,
-        Overlay::Overflow,
         Overlay::PluginsDropdown,
         Overlay::Dialog,
         Overlay::PluginAsk,
         Overlay::RemoteFolder,
+        Overlay::SessionSearch,
+        Overlay::WorktreeSheet,
         Overlay::UpdateWindow,
         Overlay::UpdateNotice,
         Overlay::StagedToast,
@@ -92,6 +97,7 @@ impl Overlay {
         Overlay::SettingsRowMenu,
         Overlay::DictationAsk,
         Overlay::MachineAdd,
+        Overlay::WordEdit,
         Overlay::SharingAsk,
         Overlay::PairCode,
         Overlay::SettingsNotice,

@@ -201,6 +201,17 @@ impl HostConvoView {
         false
     }
 
+    /// [`HostConvoView::take`] for a read whose tab may have closed while the worker read (`open`: it is still there): a
+    /// closed tab's words are dropped, and the feed the late read made again goes too.
+    pub(crate) fn take_if_open(&mut self, r: &HostConvoRead, open: bool) -> bool {
+        if !open {
+            self.reading = false;
+            self.forget(&r.tab);
+            return false;
+        }
+        self.take(r)
+    }
+
     /// The tab closed: its viewer, its words and its feed go.
     pub(crate) fn forget(&mut self, tab: &str) {
         self.viewers.remove(tab);
@@ -519,14 +530,33 @@ impl AppCtl {
     /// Rules 296 and 1302: this host holds the system awake while a hidden session (followed or not: nobody here sees
     /// it, and its opener cannot reach a sleeping host) or a tab a remote viewer follows has an agent at work, and lets
     /// go once none does or the window ends (the hold is dropped with it).
+    ///
+    /// With "Keep the PC awake while agents work" on (rule 296 as amended 2026-12-25) an agent at work in any tab this
+    /// machine runs holds it too, and for a minute after the last of them ([`crate::awake_grace`]). A remote tab's work
+    /// is its own host's: it never holds this machine.
     pub(crate) fn sync_keep_awake(&mut self) {
         let at_work = |t: &str| self.hub.working(t) && self.hub.agent_here(t);
-        let want = self.model.hidden().iter().any(|h| at_work(&h.tab.id))
+        let hidden_work = self.model.hidden().iter().any(|h| at_work(&h.tab.id));
+        let remote_want = hidden_work
             || self
                 .remote_host
                 .as_ref()
                 .is_some_and(|h| h.followed_tabs().iter().any(|t| at_work(t)));
-        match (want, self.awake_hold.is_some()) {
+        let busy = hidden_work
+            || self
+                .model
+                .state
+                .tabs
+                .iter()
+                .any(|t| t.remote.is_none() && at_work(&t.id));
+        let on = flare_settings::agent_prefs::keep_awake_on(&self.prefs);
+        // Stepped every time, a remote session at work or not: the grace counts from the last work it saw.
+        let now = self.now();
+        let local_want = self.awake.step(on, busy, now);
+        if self.awake.next_due().is_some() {
+            self.kick();
+        }
+        match (remote_want || local_want, self.awake_hold.is_some()) {
             (true, false) => {
                 self.awake_hold = self.keep_awake.as_ref().map(|k| k.hold());
                 if self.awake_hold.is_some() {
@@ -570,7 +600,7 @@ impl AppCtl {
         }
     }
 
-    /// The keep-awake the host holds while a remote session works (startup; a test gives a fake).
+    /// What holds the system awake while an agent works (startup; a test gives a fake).
     pub fn set_keep_awake(&mut self, k: Arc<dyn flare_win::keep_awake::KeepAwake>) {
         self.keep_awake = Some(k);
     }
@@ -881,6 +911,8 @@ impl AppCtl {
         if self.hconvo.reading || self.hconvo.due.is_some_and(|d| now < d) {
             return;
         }
+        // Set before the returns below, so a turn that reads nothing does not come due again at once.
+        self.hconvo.due = Some(now + HOST_CONVO_EVERY_MS);
         let Some(dir) = self.convo.claude_dir() else {
             return;
         };
@@ -892,7 +924,6 @@ impl AppCtl {
         else {
             return;
         };
-        self.hconvo.due = Some(now + HOST_CONVO_EVERY_MS);
         self.hconvo.reading = true;
         let since = self.hconvo.since(&tab, &session);
         let feeds = Arc::clone(&self.hconvo.feeds);
@@ -917,7 +948,8 @@ impl AppCtl {
 
     /// A worker's read for the host's own fitted view (rule 1211): taken, and the window shows it while it stands.
     pub(crate) fn on_host_convo(&mut self, read: HostConvoRead) {
-        if self.hconvo.take(&read) {
+        let open = self.is_shell_tab(&read.tab);
+        if self.hconvo.take_if_open(&read, open) {
             self.push_remote_convo();
         }
         self.kick();
@@ -1035,6 +1067,25 @@ mod tests {
         v.forget("t1");
         assert_eq!(v.viewer("t1"), "");
         assert_eq!(v.shown_for("t1", "s2"), None);
+    }
+
+    /// Rule 1211: a read that comes back after its tab closed is dropped, and the next read can start.
+    #[test]
+    fn a_read_for_a_closed_tab_is_dropped() {
+        let mut v = HostConvoView {
+            reading: true,
+            ..HostConvoView::default()
+        };
+        let late = read(
+            "gone",
+            "s",
+            json!({"entries": [said(1, "late")], "reset": false}),
+        );
+        assert!(!v.take_if_open(&late, false));
+        assert!(v.read.is_none(), "nothing of the closed tab is held");
+        assert!(!v.reading, "the next read can start");
+        assert!(v.take_if_open(&late, true), "an open tab's read is taken");
+        assert_eq!(texts(&v, "gone", "s"), ["late"]);
     }
 
     /// The viewer's machine as its resize named it; a bridge that named none leaves the line without a machine.

@@ -6,7 +6,8 @@ use flare_help::panel::{
     COPIED_MS, DRAG_PX, EMPTY_TEXT, FIRST_PAGE, MAX_RESULTS, NEXT_PAGE, PLACEHOLDER, PanelKey,
     PanelOut, PanelState, SEARCH_LABEL, front_shell,
 };
-use flare_help::types::HelpShellChoice;
+use flare_help::search::{HelpSearchOptions, search_help};
+use flare_help::types::{HelpShell, HelpShellChoice};
 use regex::Regex;
 use std::collections::HashSet;
 
@@ -214,15 +215,33 @@ fn the_count_says_commands_results_no_results_and_fifty_plus() {
     p.set_query("zzqxnomatchzzq");
     assert_eq!(p.count_text(), "No results");
     p.set_query("file");
+    // The cap is on entries; the variants are rows of their own, so a cut list has more than 50 rows.
+    let entries: HashSet<&str> = p.rows().iter().map(|r| r.entry.id.as_str()).collect();
+    assert_eq!(entries.len(), MAX_RESULTS, "the question reaches the cap");
     let n = p.rows().len();
-    let expected = format!(
-        "{}{} {}",
-        n,
-        if n == MAX_RESULTS { "+" } else { "" },
-        if n == 1 { "result" } else { "results" }
-    );
-    assert_eq!(p.count_text(), expected);
+    assert!(n > MAX_RESULTS, "{n} rows");
+    assert_eq!(p.count_text(), format!("{n}+ results"));
     assert_eq!(MAX_RESULTS, 50);
+}
+
+#[test]
+fn a_search_that_was_not_cut_shows_no_plus() {
+    let mut p = PanelState::new(ps());
+    p.set_query("Get-ChildItem");
+    let all = search_help(
+        all_help(),
+        "Get-ChildItem",
+        &HelpSearchOptions {
+            shell: Some(HelpShell::Powershell),
+            category: None,
+            limit: None,
+        },
+    );
+    assert_eq!(p.count_text().contains('+'), all.len() > MAX_RESULTS);
+    p.set_query("file");
+    assert!(p.count_text().contains('+'));
+    p.set_query("");
+    assert!(!p.count_text().contains('+'), "browsing is never cut");
 }
 
 #[test]

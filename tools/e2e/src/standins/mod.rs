@@ -2,6 +2,7 @@
 
 pub mod agent_cmd;
 pub mod agent_proc;
+pub mod claude_exe;
 pub mod flood;
 pub mod hooklines;
 pub mod progs;

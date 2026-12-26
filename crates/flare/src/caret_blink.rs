@@ -61,6 +61,10 @@ impl CaretBlink {
         self.enabled
     }
 
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
     /// The window gained or lost the focus. Gaining it lights the caret at once. Returns whether it changed.
     pub fn set_focused(&mut self, on: bool, now: Instant) -> bool {
         if on == self.focused {

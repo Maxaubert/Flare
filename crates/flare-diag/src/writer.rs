@@ -570,7 +570,7 @@ impl Inner {
             } else {
                 "{\"verbose\":false}"
             };
-            flare_settings::atomic::write_atomic(&self.state_file, text)
+            flare_base::atomic::write_atomic(&self.state_file, text)
         };
         if let Err(e) = attempt() {
             self.fail(&e.to_string());

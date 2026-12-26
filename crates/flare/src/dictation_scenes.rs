@@ -1,5 +1,5 @@
 //! The dictation scenes that are not the main window (M8 Task 35): the widget card, which is a window of its own, and
-//! the tab mark on the real strip and sidebar geometry. `--scene <name>` draws them like every other scene (the
+//! the tab mark on the real sidebar geometry. `--scene <name>` draws them like every other scene (the
 //! DPI matrix, `tools/dpi-matrix`, reads the names from `--scene list`), through the same scene platform and clock, so
 //! the matrix makes one image per scene, scaling and renderer. They are windows of their own size, not 1000 x 640:
 //! `tools/dpi-matrix/check.py` keeps the same sizes in `SCENE_SIZE`, and a test here holds the two together.
@@ -21,17 +21,16 @@ use crate::{DictationTabMarkScene, DictationWidget, WidgetItem};
 
 /// The scenes this file draws, in `SCENES` order.
 pub const COMPONENT_SCENES: [&str; 7] = [
-    "dictation-mark-strip",
     "dictation-mark-sidebar",
     "dictation-widget-listening",
     "dictation-widget-starting",
     "dictation-widget-pick",
     "dictation-widget-sent",
     "dictation-widget-warning",
+    "dictation-widget-failed",
 ];
 
-/// The strip and the sidebar column of the mark scenes, in css px (the scene component's own size).
-pub const STRIP_CSS: (u32, u32) = (400, 36);
+/// The sidebar column of the mark scene, in css px (the scene component's own size).
 pub const SIDEBAR_CSS: (u32, u32) = (260, 148);
 
 /// The words the widget scenes dictate.
@@ -57,6 +56,8 @@ fn row(id: &str, n: u8, label: &str, agent: &str, group: &str) -> OverlayRow {
 
 /// The warning scene's window: wide and tall enough for its toast over the chip.
 const WARNING_CSS: (u32, u32) = (320, 112);
+/// The failed scene's: its toast has two buttons as well.
+const FAILED_CSS: (u32, u32) = (420, 112);
 
 /// The widget's state in a widget scene.
 fn widget_state(name: &str) -> Option<OverlayState> {
@@ -93,17 +94,20 @@ fn widget_state(name: &str) -> Option<OverlayState> {
             message: "No agent tab to send to, copied".into(),
             tone: Tone::Warn,
         },
+        "dictation-widget-failed" => OverlayState::Failed {
+            message: "The speech engine stopped. Try again.".into(),
+        },
         _ => return None,
     })
 }
 
-/// The scene's window size in css px: the widget's window for its face (`widget_size`; the warning's toast is
-/// measured by the card, so its scene has a fixed size that holds it).
+/// The scene's window size in css px: the widget's window for its face (`widget_size`; the toasts of the
+/// warning and of a failed recording are measured by the card, so their scenes have a fixed size that holds them).
 pub fn css_size(name: &str) -> Option<(u32, u32)> {
     match name {
-        "dictation-mark-strip" => Some(STRIP_CSS),
         "dictation-mark-sidebar" => Some(SIDEBAR_CSS),
         "dictation-widget-warning" => Some(WARNING_CSS),
+        "dictation-widget-failed" => Some(FAILED_CSS),
         _ => widget_state(name).map(|s| {
             let picker = match &s {
                 OverlayState::Pick { rows, .. } => Some(picker_h(&items_of(rows))),
@@ -164,7 +168,6 @@ pub fn render_with(
     } else {
         let comp = DictationTabMarkScene::new()
             .map_err(|e| format!("cannot create the mark scene: {e}"))?;
-        comp.set_sidebar(name == "dictation-mark-sidebar");
         comp.set_active(mark);
         place(&win);
         comp.show()
@@ -324,41 +327,38 @@ mod tests {
         }
     }
 
-    /// The mark: with it and without it the strip and the sidebar differ only in the target's end box, which is
-    /// 18 css px square, and the difference is accent ink.
+    /// The mark: with it and without it the sidebar differs only in the target's end box, which is 18 css px square,
+    /// and the difference is accent ink.
     #[test]
-    fn the_mark_is_a_microphone_in_the_target_end_box_on_the_strip_and_the_sidebar() {
-        // (scene, the end box's left and top in css px, the size of the box)
-        for (name, (bx, by)) in [
-            ("dictation-mark-strip", (222.0, 9.0)),
-            ("dictation-mark-sidebar", (226.0, 65.0)),
-        ] {
-            for scale in SCALES {
-                let (w, h, on) = render_with(name, scale, true, None).unwrap();
-                let (_, _, off) = render_with(name, scale, false, None).unwrap();
-                let (mut count, mut inside) = (0, true);
-                let (x0, y0) = (((bx - 1.0) * scale) as u32, ((by - 1.0) * scale) as u32);
-                let (x1, y1) = (
-                    ((bx + 19.0) * scale).ceil() as u32,
-                    ((by + 19.0) * scale).ceil() as u32,
-                );
-                for y in 0..h {
-                    for x in 0..w {
-                        if far(px(&on, w, x, y), px(&off, w, x, y), 8) {
-                            count += 1;
-                            inside &= x >= x0 && x < x1 && y >= y0 && y < y1;
-                        }
+    fn the_mark_is_a_microphone_in_the_target_end_box_in_the_sidebar() {
+        let name = "dictation-mark-sidebar";
+        // The end box's left and top in css px.
+        let (bx, by) = (226.0, 65.0);
+        for scale in SCALES {
+            let (w, h, on) = render_with(name, scale, true, None).unwrap();
+            let (_, _, off) = render_with(name, scale, false, None).unwrap();
+            let (mut count, mut inside) = (0, true);
+            let (x0, y0) = (((bx - 1.0) * scale) as u32, ((by - 1.0) * scale) as u32);
+            let (x1, y1) = (
+                ((bx + 19.0) * scale).ceil() as u32,
+                ((by + 19.0) * scale).ceil() as u32,
+            );
+            for y in 0..h {
+                for x in 0..w {
+                    if far(px(&on, w, x, y), px(&off, w, x, y), 8) {
+                        count += 1;
+                        inside &= x >= x0 && x < x1 && y >= y0 && y < y1;
                     }
                 }
-                assert!(
-                    inside,
-                    "{name} at {scale}: the mark drew outside its end box"
-                );
-                assert!(
-                    count as f32 > 12.0 * scale * scale,
-                    "{name} at {scale}: only {count} marked pixels"
-                );
             }
+            assert!(
+                inside,
+                "{name} at {scale}: the mark drew outside its end box"
+            );
+            assert!(
+                count as f32 > 12.0 * scale * scale,
+                "{name} at {scale}: only {count} marked pixels"
+            );
         }
     }
 
@@ -388,7 +388,7 @@ mod tests {
                     }
                 }
                 assert!(n > 0, "{name} at {scale}: no pill");
-                // Centred on the terminal area (the strip is horizontal: the area is the whole width).
+                // Centred on the terminal area (the sidebar is collapsed: the area is the whole width).
                 let centre = (x0 + x1) as f32 / 2.0;
                 assert!(
                     (centre - w as f32 / 2.0).abs() <= 2.0 * scale,
@@ -420,7 +420,7 @@ mod tests {
                 .map(|i| sections.row_data(i).unwrap().id.to_string())
                 .collect();
             let nvidia = flare_dictation::gpu::has_nvidia();
-            let mut want = vec!["dictation", "listening", "while", "models"];
+            let mut want = vec!["dictation", "listening", "words", "while", "models"];
             if nvidia {
                 want.push("gpu");
             }

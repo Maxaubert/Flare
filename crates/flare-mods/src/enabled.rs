@@ -26,8 +26,8 @@
 
 use crate::grants::Choices;
 use crate::manifest::valid_id;
+use flare_base::atomic::{Opened, open_text, write_atomic};
 use flare_ctl::Permission;
-use flare_settings::atomic::{Opened, open_text, write_atomic};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -197,6 +197,21 @@ impl EnabledStore {
             hash: hash.map(str::to_string),
             ..Identity::default()
         };
+        self.put(id, entry)
+    }
+
+    /// Forgets the person's choices of the plugin (another maker took its id), and saves. The rest of its entry stays.
+    /// An entry with no choices is not written.
+    pub fn clear_choices(&mut self, id: &str) -> Result<(), String> {
+        let Some(mut entry) = self
+            .mods
+            .get(id)
+            .filter(|e| !e.choices.is_default())
+            .cloned()
+        else {
+            return Ok(());
+        };
+        entry.choices = Choices::default();
         self.put(id, entry)
     }
 

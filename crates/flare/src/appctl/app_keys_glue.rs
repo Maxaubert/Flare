@@ -142,7 +142,7 @@ impl AppCtl {
                 self.find_session_then_reopen(t, held);
             }
             Ok(resume) => {
-                self.open_resuming(&t.cwd, resume.as_deref(), t.at);
+                self.open_resuming(&t.cwd, resume.as_deref(), t.at, None);
             }
             Err(()) => self.find_session_then_reopen(t, held),
         }
@@ -176,22 +176,34 @@ impl AppCtl {
             });
         if let Err(e) = spawned {
             log::warn!("could not start the reopen worker: {e}");
-            self.open_resuming(&t.cwd, Some(CLAUDE_NEW), t.at);
+            self.open_resuming(&t.cwd, Some(CLAUDE_NEW), t.at, None);
         }
     }
 
     /// The worker's answer: the tab opens, resuming what it found.
     pub(super) fn reopened(&mut self, r: Reopen) {
-        self.open_resuming(&r.cwd, r.resume.as_deref(), r.at);
+        self.open_resuming(&r.cwd, r.resume.as_deref(), r.at, None);
     }
 
-    /// A local tab in `dir` at strip place `at`, its shell starting the agent `resume` names (as the restore does).
-    fn open_resuming(&mut self, dir: &str, resume: Option<&str>, at: usize) -> String {
+    /// A local tab in `dir` at strip place `at` (past the end: the end), its shell starting the agent `resume` names (as
+    /// the restore does). It runs under the accounts in use, or with the account variables `own`: a session kept in
+    /// that account's own folder (session search), which is then not linked again.
+    pub(super) fn open_resuming(
+        &mut self,
+        dir: &str,
+        resume: Option<&str>,
+        at: usize,
+        own: Option<Vec<(String, String)>>,
+    ) -> String {
         // Only an id that passed the check is a resume; the rest is a plain shell.
         let resume = valid_resume(resume);
         let id = self.model.open_tab(dir);
-        self.deps.host.spawn(&id, dir, resume);
-        self.note_spawn(&id, dir, resume.is_some());
+        let link = own.is_none();
+        match own {
+            Some(env) => self.deps.host.spawn_with(&id, dir, resume, env),
+            None => self.deps.host.spawn(&id, dir, resume),
+        }
+        self.note_spawn_in(&id, dir, resume.is_some(), link);
         self.hub.on_spawned(&id, dir, resume);
         if let Some(k) = resume.map(agent_of_resume) {
             self.model.set_agent(&id, Some(k));
@@ -216,7 +228,6 @@ impl AppCtl {
     /// Ctrl+Shift+R: the linked machines as a menu under the bar; a pick opens the folder browser there. With none
     /// linked the menu says so.
     pub(crate) fn open_machine_menu(&mut self) {
-        self.close_overflow_quietly();
         let rows = machine_menu_rows(&self.machines);
         self.show_menu(MenuKind::Machines, rows, MACHINE_MENU_X, BAR_H);
     }
@@ -261,8 +272,8 @@ impl AppCtl {
         app.invoke_focus_address();
     }
 
-    /// Ctrl+Shift+E: the front tab's folder in Explorer (Finder on a Mac), on a worker: the process start can wait on
-    /// a slow disk. A remote tab's folder is on another machine: nothing opens.
+    /// Ctrl+Shift+E: the front tab's folder in Explorer (Finder on a Mac). A remote tab's folder is on another machine:
+    /// nothing opens.
     pub(crate) fn open_front_folder(&mut self) {
         let Some(tab) = self.model.active_shell() else {
             return;
@@ -270,7 +281,11 @@ impl AppCtl {
         if tab.remote.is_some() || tab.cwd.is_empty() {
             return;
         }
-        let cwd = tab.cwd.clone();
+        self.open_folder_of(tab.cwd.clone());
+    }
+
+    /// Shows `cwd` in Explorer (Finder on a Mac), on a worker: the process start can wait on a slow disk.
+    pub(super) fn open_folder_of(&self, cwd: String) {
         let openers = Arc::clone(&self.deps.term.openers);
         let spawned = std::thread::Builder::new()
             .name("flare-open-folder".into())

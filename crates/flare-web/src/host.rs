@@ -57,6 +57,7 @@ use flare_mods::serve as modserve;
 use flare_surfaces::app::{self, AppSpec};
 use flare_surfaces::modview::{self, Route};
 use flare_surfaces::netproxy;
+use flare_surfaces::page_look::{PageAsk, emulation_calls};
 use flare_surfaces::web::{
     AppLinkDedupe, ExternalScheme, Failure, PhysRect, PopupPlan, PopupRefusal, external_scheme,
     failure_of_kind, host_label, load_failure_logged, navigation_allowed, own_blob, pdf_view,
@@ -97,6 +98,7 @@ use crate::popups::PopupBook;
 
 mod native_ui;
 use crate::seal::{DownloadWall, Seal, plugin_seal};
+use crate::sized::scaled_mouse;
 
 /// The longest still kept (a PNG of a very large panel).
 const STILL_MAX: usize = 48 * 1024 * 1024;
@@ -395,6 +397,8 @@ struct PopupAsk {
     deferral: ICoreWebView2Deferral,
     /// The site the strip names first: the address's, or the opener's for a blank pop-up the page writes into.
     site: String,
+    /// When the page asked: past `engines::START_LIMIT` with no view the request is let go.
+    asked: Instant,
 }
 
 impl Drop for PopupAsk {
@@ -427,6 +431,9 @@ struct View {
     url: String,
     bounds: PhysRect,
     visible: bool,
+    /// The size and the colours its page was asked for, shared with the handler that hears its new frames. Always the
+    /// default for a mini-app's or a plugin's page.
+    page: Rc<Cell<PageAsk>>,
 }
 
 impl View {
@@ -1081,7 +1088,7 @@ impl WebHost {
     }
 
     /// What has run out of time: a browser start past `START_LIMIT` fails its views, so does a view whose controller
-    /// never came; a folder that waited is tried now.
+    /// never came, and a pop-up's request whose view never came is let go; a folder that waited is tried now.
     fn check_times(&mut self) {
         remember_sink(&self.sink);
         let now = Instant::now();
@@ -1140,6 +1147,16 @@ impl WebHost {
                 false,
             );
         }
+        // A pop-up whose view never came: its request is completed (nothing opens) and counts no more (rule 249). A
+        // view that still comes is closed by `adopt_popup`.
+        let late = self
+            .popups
+            .borrow_mut()
+            .take_where(|ask| start_overdue(ask.asked, now));
+        if !late.is_empty() {
+            log::info!("{} pop-up view(s) were not made in time", late.len());
+        }
+        drop(late);
         let _ = sweep_engines();
     }
 
@@ -1357,6 +1374,13 @@ impl WebHost {
         unsafe {
             let _ = live.controller.SetBounds(to_rect(view.bounds));
             let _ = live.controller.SetIsVisible(view.visible);
+        }
+        // The page's size and colours are in before its first document.
+        for (method, params) in emulation_calls(PageAsk::default(), view.page.get(), false) {
+            native_ui::cdp_quiet(&live.webview, None, method, &params.to_string());
+        }
+        // SAFETY: as above.
+        unsafe {
             let _ = live.webview.Navigate(PCWSTR(url.as_ptr()));
         }
         view.live = Some(live);
@@ -2657,6 +2681,7 @@ fn take_new_windows(webview: &ICoreWebView2, cx: PopupCtx, links: AppLinks) {
                 } else {
                     site_of(&uri)
                 },
+                asked: Instant::now(),
             });
             let id = held.and_then(|ask| {
                 cx.book
@@ -3082,7 +3107,9 @@ impl WebHost {
         // sync-ok: WebView2 objects are thread-affine to the UI STA; one call per pop-up
         if unsafe { env.CreateCoreWebView2Controller(self.parent, &handler) }.is_err() {
             self.let_go_popup(id);
+            return;
         }
+        wake_after(&self.sink, START_LIMIT);
     }
 
     /// A pop-up's controller arrived: it is set up, handed to the browser for the page's window, and shown over the
@@ -3211,6 +3238,7 @@ impl WebHost {
                 url: url.to_string(),
                 bounds,
                 visible,
+                page: Rc::default(),
             },
         );
         // A browser the swapped-out view alone used goes now (a different kind of view was put in).
@@ -3274,6 +3302,19 @@ impl WebBackend for WebHost {
         if let Some(l) = self.front(slot) {
             // SAFETY: `controller` is a live COM object.
             let _ = unsafe { l.controller.SetBounds(to_rect(bounds)) };
+        }
+    }
+
+    /// Changes the plain web page's emulation and never its rectangle (`set_view_bounds`). A view not live yet gets it
+    /// from `go_live`.
+    fn set_page(&mut self, tab: &str, ask: PageAsk) {
+        let slot = Slot::panel(tab);
+        let Some(v) = self.state.views.get(&slot).filter(|v| v.app.is_none()) else {
+            return;
+        };
+        let old = v.page.replace(ask);
+        if let Some(l) = &v.live {
+            self.emulate(&l.webview, &slot, old, ask);
         }
     }
 
@@ -3516,7 +3557,14 @@ impl WebBackend for WebHost {
             });
             Ok(())
         }));
-        let (m, p) = (wide(method), wide(params));
+        // The one call whose place is not in the page's own pixels when the page is scaled down to fit.
+        let k = self
+            .state
+            .views
+            .get(&Slot::panel(tab))
+            .and_then(|v| v.page.get().size)
+            .map_or(1.0, |s| s.k);
+        let (m, p) = (wide(method), wide(&scaled_mouse(method, params, k)));
         // SAFETY: `webview` and the handler are live COM objects; both strings are NUL-terminated and
         // outlive the call.
         let r = unsafe {

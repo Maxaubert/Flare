@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use flare_cef::macos::{app, screen};
 use flare_surfaces::app::{AppSpec, app_host, app_url};
 use flare_surfaces::modview::{mod_spec, plugin_spec};
+use flare_surfaces::page_look::{self, PageAsk, PageLook, PageSize, Scheme};
 use flare_surfaces::web::PhysRect;
 use objc2::MainThreadMarker;
 use serde_json::{Value, json};
@@ -1731,6 +1732,8 @@ fn panel(rep: &mut Report, data: &Path) -> Result<(), String> {
         json!({"centre": [cx, cy], "clicks": format!("{zoomed_clicks:?}")}),
     );
 
+    page_size(rep, &mut h, tab, &srv.url("/sized"));
+
     // ---- DevTools, a crashed page, closing
     let two = h.eval(tab, "1 + 1");
     rep.check(
@@ -1791,6 +1794,105 @@ fn panel(rep: &mut Report, data: &Path) -> Result<(), String> {
     rep.set("requests", json!(srv.requests()));
     h.host.close_all();
     Ok(())
+}
+
+/// What a page says of its size, screen and colours.
+const SIZE_JS: &str = "({w: innerWidth, h: innerHeight, dpr: devicePixelRatio, touch: navigator.maxTouchPoints, \
+     dark: matchMedia('(prefers-color-scheme: dark)').matches, light: matchMedia('(prefers-color-scheme: light)').matches, \
+     ua: navigator.userAgent})";
+
+/// Asks for what `SIZE_JS` reads until `want` is content or 5 s pass (the browser's calls are not waited for); the
+/// last answer.
+fn size_becomes(h: &mut H, tab: &str, want: impl Fn(&Value) -> bool) -> Value {
+    let t = Instant::now();
+    loop {
+        let v = h.eval(tab, SIZE_JS).unwrap_or(Value::Null);
+        if want(&v) || t.elapsed() > Duration::from_secs(5) {
+            return v;
+        }
+        h.wait(50);
+    }
+}
+
+/// The panel's page at a phone's size and with dark colours, then as it was: what the page sees, the picture, a press
+/// the window forwards and an agent's click.
+fn page_size(rep: &mut Report, h: &mut H, tab: &str, url: &str) {
+    let slot = Slot::panel(tab);
+    let from = h.mark();
+    h.host.navigate(tab, url);
+    let opened = h.opened(from, tab, "Sized");
+    let before = size_becomes(h, tab, |v| v["w"] == 983 && v["h"] == 700);
+
+    // The rectangle the window gives a phone's page in this panel: the panel's height, scaled down.
+    let look = PageLook {
+        size: PageSize::Phone,
+        scheme: Scheme::Dark,
+        ..PageLook::default()
+    };
+    let (rect, laid) = page_look::place(look, BOUNDS, 2.0);
+    h.host.set_page(tab, page_look::ask(look, laid));
+    h.host.set_bounds(tab, rect);
+    let phone = size_becomes(h, tab, |v| {
+        v["w"] == 390 && v["h"] == 844 && v["dpr"] == 3 && v["dark"] == true
+    });
+    rep.check(
+        "panel.page-size",
+        opened
+            && phone["w"] == 390
+            && phone["h"] == 844
+            && phone["dpr"] == 3
+            && phone["touch"] == 5
+            && phone["dark"] == true
+            && before["ua"].is_string()
+            && phone["ua"] == before["ua"],
+        "a phone's size lays the page out at 390 by 844 at 3x with a touch screen and dark colours, and the user agent \
+         stays the same",
+        json!({"before": before, "phone": phone}),
+    );
+    let t = Instant::now();
+    let mut size = None;
+    while t.elapsed() < Duration::from_secs(10) && size != Some((1170, 2532)) {
+        h.wait(50);
+        size = h.host.frame(&slot).map(|f| (f.width, f.height));
+    }
+    rep.check(
+        "panel.page-size-picture",
+        size == Some((1170, 2532)),
+        "the picture is the whole page at its own size, for the window to fit into the rectangle",
+        json!({"size": size, "rect": format!("{rect:?}")}),
+    );
+
+    // The middle of the rectangle is the middle of the page, where the box is.
+    let _ = h.script(tab, "window.__clicks = 0; 1");
+    h.click(&slot, rect.w as f32 / 2.0, rect.h as f32 / 2.0);
+    let pressed = h.script(tab, "window.__clicks");
+    // The agent's place is the page's own, never the rectangle's.
+    for kind in ["mousePressed", "mouseReleased"] {
+        let _ = h.eval_cdp(
+            tab,
+            "Input.dispatchMouseEvent",
+            json!({"type": kind, "x": 195, "y": 422, "button": "left", "clickCount": 1}),
+        );
+    }
+    let both = h.script(tab, "window.__clicks");
+    rep.check(
+        "panel.page-size-clicks",
+        pressed.as_deref() == Ok("1") && both.as_deref() == Ok("2"),
+        "on a page scaled down to fit, a press the window forwards and an agent's click each land once where they were \
+         made",
+        json!({"press": format!("{pressed:?}"), "then_agent": format!("{both:?}")}),
+    );
+
+    h.host.set_page(tab, PageAsk::default());
+    h.host.set_bounds(tab, BOUNDS);
+    let same = |v: &Value| *v == before;
+    let after = size_becomes(h, tab, same);
+    rep.check(
+        "panel.page-size-back",
+        same(&after),
+        "the default gives the page back exactly what it saw before",
+        json!({"before": before, "after": after}),
+    );
 }
 
 /// The real window's way of turning (`app_loop`): AppKit's run loop turns on its own (winit's), and the host is

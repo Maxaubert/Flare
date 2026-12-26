@@ -123,6 +123,29 @@ fn every_value_control_is_named_by_its_row_label_and_described_by_its_subtext() 
     }
 }
 
+/// The dialog of the Your words card: a named group, two named fields that say the red line as their description, and two
+/// buttons that hold the keys themselves, so a screen reader hears each one. Labelled controls have no tooltip.
+#[test]
+fn the_word_dialogs_fields_and_buttons_are_named_and_hold_the_keys() {
+    let d = squash(&component(&ui("settings/words.slint"), "WordDialog"));
+    for want in [
+        "accessible-role: groupbox; accessible-label: title.text;",
+        "label: \"Word\"; sub: root.look.error;",
+        "label: \"Sounds like\"; sub: root.look.error != \"\" ? root.look.error : hint.text;",
+        "label: \"Cancel\"; takes-keys: true;",
+        "label: root.look.editing ? \"Save\" : \"Add\"; is-primary: true; takes-keys: true;",
+    ] {
+        assert!(d.contains(want), "the word dialog has {want}");
+    }
+    assert!(!d.contains("tip("), "no tooltip");
+    let button = squash(&component(&ui("dialog.slint"), "DialogButton"));
+    assert!(button.contains("accessible-role: button; accessible-label: root.label;"));
+    assert!(
+        button.contains("enabled: root.takes-keys && root.enabled;"),
+        "only a button that asks for them takes the keys"
+    );
+}
+
 #[test]
 fn the_row_hands_its_label_and_subtext_to_each_control() {
     let view = ui("settings/view.slint");

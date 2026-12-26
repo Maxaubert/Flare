@@ -486,6 +486,8 @@ fn a_title_a_helper_sets_over_the_pipe_is_what_the_tab_menu_says() {
         Some(Arc::clone(&w.hub)),
         None,
         Arc::new(crate::machines::FileMachines::new(f.dir.path())),
+        Arc::new(|| Err("no shell in this test".into())),
+        None,
     )
     .expect("the app's server starts on the pipe");
     let (tx, rx) = std::sync::mpsc::channel();
@@ -773,9 +775,11 @@ fn sections_and_buttons_are_capped_and_the_persons_order_and_folds_are_kept() {
     assert!(!f.ctl.borrow().plugin_rows()[0].folded);
 }
 
+/// The dropdown is the start screen's: with a tab open the sections are in the sidebar.
 #[test]
 fn the_plugins_dropdown_opens_from_the_top_bar_only_while_a_section_is_drawn() {
-    let (f, _a, _b) = two_tabs();
+    let f = fx();
+    f.start_restore_and_wait();
     let _slot = with_fake(&f);
     let _w = world(&f, |r| {
         surface_plugin(
@@ -801,4 +805,43 @@ fn the_plugins_dropdown_opens_from_the_top_bar_only_while_a_section_is_drawn() {
     f.ctl.borrow_mut().plugins_clicked();
     turn(&f, "lister", false);
     assert!(!f.h.comp.get_plugins_open());
+    // Open, and a tab opens: it closes, and its button does nothing beside the sidebar.
+    turn(&f, "lister", true);
+    f.ctl.borrow_mut().plugins_clicked();
+    assert!(f.h.comp.get_plugins_open());
+    f.ctl.borrow_mut().open_folder("C:\\a");
+    assert!(!f.h.comp.get_plugins_open(), "a tab closes it");
+    f.ctl.borrow_mut().plugins_clicked();
+    assert!(!f.h.comp.get_plugins_open());
+}
+
+/// Rule 1825: the open dropdown has the keys on the start screen: a letter, an arrow and Tab leave it open, and Escape
+/// closes it.
+#[test]
+fn the_plugins_dropdown_has_the_keys_on_the_start_screen() {
+    use super::super::key_release_tests::{key_path, named, tap};
+    use super::super::popup_keys_tests::keys;
+    let f = fx();
+    f.start_restore_and_wait();
+    let _slot = with_fake(&f);
+    let _w = world(&f, |r| {
+        surface_plugin(
+            r,
+            "lister",
+            &["sidebar"],
+            r#"{"sidebar":[{"key":"todos","title":"To-dos"}]}"#,
+        );
+    });
+    turn(&f, "lister", true);
+    f.h.activate();
+    let kp = key_path(&f, None);
+    f.ctl.borrow_mut().plugins_clicked();
+    f.h.advance(0);
+    assert!(f.h.comp.get_plugins_open());
+    for k in keys() {
+        tap(&f, &kp, k.clone());
+        assert!(f.h.comp.get_plugins_open(), "{} keeps it open", k.key);
+    }
+    tap(&f, &kp, named("Escape", true));
+    assert!(!f.h.comp.get_plugins_open(), "Escape closes it");
 }

@@ -13,9 +13,11 @@ use crate::pty::{PtyProcess, PtySpawner, SpawnSpec};
 use crate::spare_opening::{OPENING_CURSOR_REPLY, Opening, scan_opening};
 use flare_shells::cwd::cd_command;
 use flare_shells::env::{CtlEnv, PluginEnv, plugin_key, pty_env};
+use flare_shells::first::{FirstStart, with_first};
 use flare_shells::list::{ShellDef, shell_by_id};
-use flare_shells::resume::{Launch, with_resume_switch};
+use flare_shells::resume::{Launch, with_fork, with_resume_switch};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -33,6 +35,18 @@ pub trait SessionSink: Send + Sync {
 /// The shells a tab can start. May block (a cold detection): only ever called from a spawn worker.
 pub trait ShellSource: Send + Sync {
     fn shells(&self) -> Vec<ShellDef>;
+}
+
+/// This process's environment as text. `std::env::vars` panics on a name or value that is not valid Unicode, which one
+/// odd variable of the user's is enough for: here only its bad part is replaced, and the variable (PATH may be the
+/// one) stays.
+pub fn process_env() -> Vec<(String, String)> {
+    text_env(std::env::vars_os())
+}
+
+fn text_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(String, String)> {
+    let text = |s: OsString| s.to_string_lossy().into_owned();
+    vars.into_iter().map(|(k, v)| (text(k), text(v))).collect()
 }
 
 pub struct RealShells;
@@ -81,6 +95,9 @@ pub struct SessionOptions {
     /// told about the channel only while this reads true, so a server that failed to start (the name is
     /// taken by another process) leaves no tab holding a secret that anyone else could be listening for.
     pub ctl_up: Option<Arc<AtomicBool>>,
+    /// Leaves the public tab id (`FLARE_TAB_ID`) out of every shell's environment. False for the tabs' own shells; true
+    /// for a tab's second shell, which must not pass for the tab.
+    pub hide_tab_id: bool,
 }
 
 /// What every shell of one Flare instance shares about the control channel.
@@ -146,6 +163,7 @@ impl Default for SessionOptions {
             base_env: None,
             ctl: None,
             ctl_up: None,
+            hide_tab_id: false,
         }
     }
 }
@@ -234,6 +252,9 @@ struct Session {
 
 /// The most bytes queued for a child that has stopped reading; past it a write is dropped.
 pub const WRITE_BACKLOG_MAX: usize = 4 << 20;
+
+/// The longest `drop_warm_under` waits for the shells it ends.
+const WARM_GONE_WAIT: Duration = Duration::from_secs(3);
 
 fn append_capped(buf: &mut Vec<u8>, bytes: &[u8], cap: usize) {
     let room = cap.saturating_sub(buf.len());
@@ -388,6 +409,17 @@ struct Counts {
 
 pub struct SessionManager {
     sh: Arc<Shared>,
+}
+
+/// The agent a new shell starts by itself.
+#[derive(Clone, Copy)]
+enum AgentStart<'a> {
+    None,
+    /// A session id or a marker `valid_resume` took.
+    Resume(&'a str),
+    First(&'a FirstStart),
+    /// The session a fork copies; `with_fork` checks it.
+    Fork(&'a str),
 }
 
 /// Counts a spawn or prewarm in flight, so the quit wait also covers a shell that is still being
@@ -827,21 +859,30 @@ impl SessionManager {
         def: &ShellDef,
         root: &str,
         size: (usize, usize),
-        resume: Option<&str>,
+        start: AgentStart<'_>,
         plugin: Option<&PluginEnv>,
         tokens: &ShellTokens,
-    ) -> SpawnSpec {
-        let launch = match resume {
-            Some(r) => with_resume_switch(def, r, plugin.is_some_and(|p| p.account_switch)),
-            None => Launch {
-                exe: def.exe.clone(),
-                args: def.args.clone(),
-                env: None,
-            },
+    ) -> Option<SpawnSpec> {
+        let (exe, args, vars) = match start {
+            AgentStart::First(first) => {
+                let l = with_first(def, first)?;
+                (def.exe.clone(), l.args, l.env)
+            }
+            AgentStart::Fork(id) => {
+                let Launch { exe, args, env } =
+                    with_fork(def, id, plugin.is_some_and(|p| p.account_switch))?;
+                (exe, args, env.into_iter().collect())
+            }
+            AgentStart::Resume(r) => {
+                let Launch { exe, args, env } =
+                    with_resume_switch(def, r, plugin.is_some_and(|p| p.account_switch));
+                (exe, args, env.into_iter().collect())
+            }
+            AgentStart::None => (def.exe.clone(), def.args.clone(), Vec::new()),
         };
         let from: Vec<(String, String)> = match &self.sh.opts.base_env {
             Some(b) => b.clone(),
-            None => std::env::vars().collect(),
+            None => process_env(),
         };
         let up = self
             .sh
@@ -860,21 +901,19 @@ impl SessionManager {
             Some(def.id.as_str()),
             plugin,
             Some(&*self.sh.opts.is_ours.0),
-            Some(&tokens.tab_id),
+            (!self.sh.opts.hide_tab_id).then_some(tokens.tab_id.as_str()),
             ctl.as_ref(),
         );
-        if let Some(pair) = launch.env {
-            env.push(pair);
-        }
-        SpawnSpec {
-            exe: launch.exe,
-            args: launch.args,
+        env.extend(vars);
+        Some(SpawnSpec {
+            exe,
+            args,
             cwd: root.to_string(),
             env,
             cols: size.0.min(u16::MAX as usize) as u16,
             rows: size.1.min(u16::MAX as usize) as u16,
             remote: None,
-        }
+        })
     }
 
     fn size_for(st: &State, id: &str) -> (usize, usize) {
@@ -939,7 +978,49 @@ impl SessionManager {
                 resume.map_or(0, str::len)
             );
         }
-        let resume = valid;
+        let start = valid.map_or(AgentStart::None, AgentStart::Resume);
+        self.spawn_started(id, root, shell_id, sink, start, plugin)
+    }
+
+    /// `spawn_reserved` for a new Claude with a first message (rule 1827). False, and no shell, when the shell is one
+    /// that cannot take it (`pick_shell` never names one).
+    pub fn spawn_first_reserved(
+        &self,
+        id: &str,
+        root: &str,
+        shell_id: Option<&str>,
+        sink: Arc<dyn SessionSink>,
+        first: &FirstStart,
+        plugin: Option<&PluginEnv>,
+    ) -> bool {
+        let start = AgentStart::First(first);
+        self.spawn_started(id, root, shell_id, sink, start, plugin)
+    }
+
+    /// `spawn_reserved` for a new Claude that starts as a fork of the session `fork`. False, and no shell, when that is
+    /// no session id or the shell has no fork line: never a plain resume, which would put two Claudes on one session.
+    pub fn spawn_fork_reserved(
+        &self,
+        id: &str,
+        root: &str,
+        shell_id: Option<&str>,
+        sink: Arc<dyn SessionSink>,
+        fork: &str,
+        plugin: Option<&PluginEnv>,
+    ) -> bool {
+        let start = AgentStart::Fork(fork);
+        self.spawn_started(id, root, shell_id, sink, start, plugin)
+    }
+
+    fn spawn_started(
+        &self,
+        id: &str,
+        root: &str,
+        shell_id: Option<&str>,
+        sink: Arc<dyn SessionSink>,
+        start: AgentStart<'_>,
+        plugin: Option<&PluginEnv>,
+    ) -> bool {
         let _guard = PendingGuard { sh: &self.sh, id };
         // Declared after the pending guard, so it drops first: a kill made below is counted in
         // `dying` before this spawn stops counting as `starting`.
@@ -957,7 +1038,7 @@ impl SessionManager {
             if st.killed_pending.contains_key(id) {
                 return false;
             }
-            if resume.is_none()
+            if matches!(start, AgentStart::None)
                 && let Some(i) = st.warm.iter().position(|(k, w)| {
                     *k == key
                         && !w.exited.load(Ordering::SeqCst)
@@ -978,7 +1059,13 @@ impl SessionManager {
             size = Self::size_for(&st, id);
         }
         let tokens = ShellTokens::fresh();
-        let spec = self.spec_for(&def, root, size, resume, plugin, &tokens);
+        let Some(spec) = self.spec_for(&def, root, size, start, plugin, &tokens) else {
+            log::warn!(
+                "{} cannot start this new Claude (a first message or a fork)",
+                def.name
+            );
+            return false;
+        };
         let fresh = Fresh {
             spec: &spec,
             def_id: &def.id,
@@ -998,6 +1085,12 @@ impl SessionManager {
                 return false;
             }
         };
+        self.register_launched(id, s, size)
+    }
+
+    /// The end of a start: the launched session is the tab's, at the size asked for meanwhile, unless the tab was ended
+    /// while it started. Returns whether the tab now has a session.
+    fn register_launched(&self, id: &str, s: Arc<Session>, size: (usize, usize)) -> bool {
         let mut st = lk(&self.sh.st);
         if let Some(&leave) = st.killed_pending.get(id) {
             // Ended while it started: the quit (or "Hide here only") lets a remote tab go and leaves its host session
@@ -1066,24 +1159,7 @@ impl SessionManager {
                 return false;
             }
         };
-        let mut st = lk(&self.sh.st);
-        if let Some(&leave) = st.killed_pending.get(id) {
-            // Ended while it started: the quit (or "Hide here only") lets a remote tab go and leaves its host session
-            // running (rule 288); only a close closes it.
-            drop(st);
-            end_pty(&self.sh, s, leave);
-            return false;
-        }
-        if s.reported.load(Ordering::SeqCst) {
-            return true;
-        }
-        st.sessions.insert(id.to_string(), Arc::clone(&s));
-        let want = st.desired.get(id).copied().filter(|w| *w != size);
-        drop(st);
-        if let Some((c, r)) = want {
-            self.apply_resize(&s, id, c, r);
-        }
-        true
+        self.register_launched(id, s, size)
     }
 
     /// Hands a warm spare to a tab: its banner first, then the live output.
@@ -1119,6 +1195,11 @@ impl SessionManager {
         };
     }
 
+    /// BLOCKING on the first look at this machine: the shells a tab can open in.
+    pub fn shells(&self) -> Vec<ShellDef> {
+        self.sh.shells.shells()
+    }
+
     /// BLOCKING, best effort, never panics: keeps a started shell ready for the next tab in `root`.
     pub fn prewarm(&self, root: &str, shell_id: Option<&str>, plugin: Option<&PluginEnv>) {
         let _starting = StartGuard::new(&self.sh);
@@ -1149,7 +1230,9 @@ impl SessionManager {
             self.dispose(v);
         }
         let tokens = ShellTokens::fresh();
-        let spec = self.spec_for(&def, root, size, None, plugin, &tokens);
+        let Some(spec) = self.spec_for(&def, root, size, AgentStart::None, plugin, &tokens) else {
+            return;
+        };
         let fresh = Fresh {
             spec: &spec,
             def_id: &def.id,
@@ -1386,6 +1469,31 @@ impl SessionManager {
         }
     }
 
+    /// BLOCKING, at most [`WARM_GONE_WAIT`]: ends every spare whose folder (as `prewarm` was given it, in lower case)
+    /// `in_folder` takes, and waits until its shell is gone. On Windows a running shell holds the folder it is in, so
+    /// that folder could not be deleted. False when the time ran out; the shell of a tab closed just before counts too.
+    pub fn drop_warm_under(&self, in_folder: &dyn Fn(&str) -> bool) -> bool {
+        let gone: Vec<Arc<Session>> = {
+            let mut st = lk(&self.sh.st);
+            let (out, keep): (Vec<_>, Vec<_>) = st.warm.drain(..).partition(|(k, _)| in_folder(k));
+            st.warm = keep;
+            out.into_iter().map(|(_, s)| s).collect()
+        };
+        if gone.is_empty() {
+            return true;
+        }
+        for s in gone {
+            self.dispose(s);
+        }
+        let dying = lk(&self.sh.dying);
+        let (left, _) = self
+            .sh
+            .dying_cv
+            .wait_timeout_while(dying, WARM_GONE_WAIT, |n| n.dying > 0) // sync-ok: a worker about to delete the folder, with a cap
+            .unwrap_or_else(|p| p.into_inner());
+        left.dying == 0
+    }
+
     /// The leader of the job in the tab's terminal foreground: the shell itself while it waits at
     /// its prompt, the program it runs otherwise ("is a program running in this tab"). None when the
     /// tab is gone, and on Windows, where ConPTY cannot say.
@@ -1541,6 +1649,32 @@ mod tests {
 
     fn mgr(spawner: &Arc<FakeSpawner>) -> Arc<SessionManager> {
         mgr_with(spawner, FakeShells::new(), fast())
+    }
+
+    /// Audit 475-2: a variable that is not valid Unicode neither panics nor goes missing.
+    #[test]
+    fn an_environment_that_is_not_unicode_is_read_and_kept() {
+        #[cfg(windows)]
+        let bad = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[0x61, 0xD800, 0x62])
+        };
+        #[cfg(not(windows))]
+        let bad = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![b'a', 0xff, b'b'])
+        };
+        assert!(bad.to_str().is_none(), "the value is not text");
+        let env = text_env([
+            (OsString::from("PATH"), bad.clone()),
+            (bad, OsString::from("x")),
+            (OsString::from("HOME"), OsString::from("h")),
+        ]);
+        assert_eq!(env.len(), 3);
+        assert_eq!(env[0].0, "PATH");
+        assert!(env[0].1.starts_with('a') && env[0].1.ends_with('b'));
+        assert_eq!(env[1].1, "x");
+        assert_eq!(env[2], ("HOME".to_string(), "h".to_string()));
     }
 
     struct NullSink;
@@ -2253,6 +2387,76 @@ mod tests {
         assert!(sp.made()[0].written().is_empty());
     }
 
+    /// Rule 1827: a new Claude with a first message starts a shell of its own (never the warm spare, whose environment is
+    /// set), its message in the environment and nowhere else. A shell that cannot take it starts nothing.
+    #[test]
+    fn a_first_message_starts_its_own_shell_and_travels_in_the_environment() {
+        let sp = FakeSpawner::new();
+        let def = |id: &str| ShellDef {
+            id: id.into(),
+            name: id.into(),
+            exe: format!("{id}.exe"),
+            args: vec!["-NoLogo".into(), "-Command".into(), "hook".into()],
+        };
+        let m = mgr_with(
+            &sp,
+            FakeShells::with(vec![def("pwsh"), def("wsl-x")]),
+            fast(),
+        );
+        m.prewarm("C:\\home", Some("pwsh"), None);
+        let first = FirstStart::new("C:\\home", true, Some("say \"hi\" & go")).unwrap();
+        assert!(m.reserve("tab"));
+        assert!(m.spawn_first_reserved("tab", "C:\\home", Some("pwsh"), null(), &first, None));
+        assert_eq!(sp.made().len(), 2);
+        let spec = sp.made()[1].spec();
+        assert!(!spec.args.join(" ").contains("say"), "{:?}", spec.args);
+        let has = |k: &str| spec.env.iter().filter(|(n, _)| n == k).count();
+        assert_eq!(
+            (has("FLARE_FIRST_MESSAGE"), has("FLARE_FIRST_NAME")),
+            (1, 1)
+        );
+        assert!(m.reserve("other"));
+        assert!(!m.spawn_first_reserved("other", "C:\\x", Some("wsl-x"), null(), &first, None));
+        assert_eq!(sp.made().len(), 2);
+    }
+
+    /// A fork starts a shell of its own (never the warm spare), the id in the environment only, and types nothing. A bad
+    /// id or a shell with no fork line starts nothing at all, and leaves the tab's id free.
+    #[test]
+    fn a_fork_starts_its_own_shell_and_a_bad_id_starts_none() {
+        let sp = FakeSpawner::new();
+        let def = |id: &str| ShellDef {
+            id: id.into(),
+            name: id.into(),
+            exe: format!("{id}.exe"),
+            args: vec!["-NoLogo".into(), "-Command".into(), "hook".into()],
+        };
+        let m = mgr_with(
+            &sp,
+            FakeShells::with(vec![def("pwsh"), def("wsl-x")]),
+            fast(),
+        );
+        m.prewarm("C:\\home", Some("pwsh"), None);
+        let id = "5a1d0c2e-1111-4222-8333-94445555a666";
+        let fork = |tab: &str, shell: &str, of: &str| {
+            assert!(m.reserve(tab), "{tab} {of:?}");
+            m.spawn_fork_reserved(tab, "C:\\home", Some(shell), null(), of, None)
+        };
+        for bad in ["", "x; calc", "codex:last", "abcdef01"] {
+            assert!(!fork("bad", "pwsh", bad), "{bad:?}");
+        }
+        assert!(!fork("bad", "wsl-x", id));
+        assert_eq!(sp.made().len(), 1, "only the spare");
+        assert!(fork("tab", "pwsh", id));
+        assert_eq!(sp.made().len(), 2);
+        assert!(!sp.made()[0].killed());
+        let line = sp.made()[1].spec().args.join(" ");
+        assert!(line.contains("claude --resume $r --fork-session"), "{line}");
+        assert!(!line.contains(id), "{line}");
+        assert_eq!(env_of(&sp, 1, "FLARE_RESUME_ID").as_deref(), Some(id));
+        assert!(sp.made()[1].written().is_empty());
+    }
+
     #[test]
     fn a_warm_shell_is_never_adopted_for_a_resume() {
         let sp = FakeSpawner::new();
@@ -2302,6 +2506,23 @@ mod tests {
         assert!(wait_until(|| sp.made().iter().all(|f| f.killed())));
     }
 
+    #[test]
+    fn the_spares_in_a_folder_end_and_the_others_stay() {
+        let sp = FakeSpawner::new();
+        let m = mgr(&sp);
+        m.prewarm("C:\\r\\W", Some("pwsh"), None);
+        m.prewarm("C:\\r\\w2", Some("pwsh"), None);
+        assert!(m.drop_warm_under(&|f| f == "c:\\r\\w"));
+        // It waited: the shell is gone when the call answers.
+        assert!(sp.made()[0].killed());
+        assert_eq!(m.shells_dying(), 0);
+        assert!(m.drop_warm_under(&|_| false));
+        assert!(!sp.made()[1].killed());
+        // The other one is still a spare: asking for it again starts nothing.
+        m.prewarm("C:\\r\\w2", Some("pwsh"), None);
+        assert_eq!(sp.made().len(), 2);
+    }
+
     fn tab_id_of(f: &crate::fake::FakeState) -> String {
         f.spec()
             .env
@@ -2327,6 +2548,25 @@ mod tests {
         let warm_token = tab_id_of(&sp.made()[2]);
         assert!(m.spawn("tab", "C:\\home", Some("pwsh"), null(), None, None));
         assert_eq!(m.tab_token("tab"), Some(warm_token));
+    }
+
+    /// A tab's shell is always told its id; only a manager asked to hide it leaves it out, an inherited one too.
+    #[test]
+    fn the_tab_id_is_left_out_only_when_asked() {
+        assert!(!SessionOptions::default().hide_tab_id);
+        for hide in [false, true] {
+            let sp = FakeSpawner::new();
+            let opts = SessionOptions {
+                hide_tab_id: hide,
+                base_env: Some(vec![("FLARE_TAB_ID".into(), "outer".into())]),
+                ..fast()
+            };
+            let m = mgr_with(&sp, FakeShells::new(), opts);
+            assert!(m.spawn("a", "C:\\x", Some("pwsh"), null(), None, None));
+            let told = env_value(&sp.made()[0], "FLARE_TAB_ID");
+            assert_ne!(told.as_deref(), Some("outer"));
+            assert_eq!(told.is_none(), hide);
+        }
     }
 
     fn ctl_opts() -> SessionOptions {

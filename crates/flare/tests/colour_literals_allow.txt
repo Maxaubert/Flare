@@ -71,3 +71,5 @@ crates/flare/src/plugin_chrome.rs | #ffffff | the last-resort ink on a tint when
 crates/flare/src/plugin_chrome.rs | #000000 | the last-resort ink on a tint, and the backdrop an alpha ground is composited on
 crates/flare/src/appctl/tests/mods_tests/plugin_chrome.rs | #ff8800 | a hex a plugin sends to chrome.tint, which the test checks is refused (a tint is a theme colour by name)
 crates/flare/src/ui_tests/settings_tab.rs | #123456 | a working colour the walk picks so Save lights (the module is cfg(test) from ui_tests/mod.rs, which the file scan does not see)
+crates/flare/src/appctl/tests/drawer_tests.rs | #203040 | a background a person picked, a fixture of the test of the second shell's colours (the module is cfg(test) from appctl.rs, which the file scan does not see)
+crates/flare/src/appctl/tests/drawer_tests.rs | #f6f4ee | a background a person picked, a fixture of the test of the second shell's colours (the module is cfg(test) from appctl.rs, which the file scan does not see)

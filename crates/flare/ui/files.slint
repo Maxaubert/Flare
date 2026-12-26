@@ -1,0 +1,348 @@
+// The Files view (kind 7 of the panel): a bar with a filter field and the switch for what git ignores, and under it the
+// folder of the tab as one flat list of rows. The controller makes the rows and keeps the picked one; this draws them.
+// Only the rows in view are instantiated, and a closed panel holds no rows at all.
+//
+// Whole device pixels everywhere (`Px.snap`), as the rest of the chrome. Nothing here moves on its own.
+
+import { Theme, Px } from "theme.slint";
+import { Glyphs } from "glyphs.slint";
+import { ViewThumb } from "scrollbar.slint";
+import { TipKind } from "tip.slint";
+
+// One row: a folder, a file, or a line of plain words (`note`).
+export struct FilesRow {
+    name: string,      // as it is drawn: hidden characters are marks already
+    dir: string,       // the folder of a file a search found, else ""
+    depth: int,
+    folder: bool,
+    open: bool,        // a folder that shows what is in it
+    dim: bool,         // git ignores it, or Flare does not open it
+    note: bool,
+    label: string,     // what a screen reader says; "" says the name
+    live: bool,        // it can be picked (a note cannot)
+}
+
+// The switch for what git ignores: an icon-only button in the look of the panel's other ones, lit while it hides.
+component HideButton inherits Rectangle {
+    in property <bool> on;
+    callback activated();
+    callback tip(string, length, length, length, length, TipKind);
+    property <string> words: root.on ? "Hide files that git ignores: on" : "Hide files that git ignores: off";
+    // Empty while the pointer is elsewhere, so the words follow a press that flips them.
+    property <string> tip-now: ta.has-hover ? root.words : "";
+    changed tip-now => {
+        if (root.tip-now != "") {
+            root.tip(root.tip-now, root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.icon);
+        } else {
+            root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
+        }
+    }
+    width: Px.snap(24px);
+    height: Px.snap(24px);
+    border-radius: Theme.radius-button;
+    background: ta.has-hover ? (root.on ? Theme.hover-hi : Theme.hover) : (root.on ? Theme.hover : transparent);
+    accessible-role: button;
+    accessible-label: root.words;
+    accessible-action-default => { root.activated(); }
+    Path {
+        x: (parent.width - 14px) / 2 - self.stroke-width / 2;
+        y: (parent.height - 14px) / 2 - self.stroke-width / 2;
+        width: 14px + self.stroke-width;
+        height: 14px + self.stroke-width;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: Glyphs.eye-off;
+        fill: transparent;
+        stroke: ta.has-hover || root.on ? Theme.text : Theme.icon;
+        stroke-width: 1.7 * 14px / 24;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    ta := TouchArea {
+        clicked => { root.activated(); }
+    }
+}
+
+export component FilesView inherits Rectangle {
+    in property <[FilesRow]> rows;
+    in property <int> selected: -1;       // the picked row, -1 for none
+    in-out property <string> query;
+    in property <bool> hide-on;
+    in property <bool> can-hide;          // git said what it ignores: the switch is offered
+    in property <int> item-count;         // the files and folders in the list, for a screen reader
+    in property <string> empty;           // the words in place of a list with no row
+    callback edited(string);              // every edit of the filter
+    callback row-clicked(int);
+    callback row-menu(int, length, length);   // the row, and where its menu goes, in the window
+    callback hide-toggled();
+    callback pressed();
+    callback filter-escape();             // Escape in a filter that is empty already
+    callback to-list();                   // Down, Enter or Tab in the filter: the keys go to the list
+    callback tip(string, length, length, length, length, TipKind);
+
+    out property <length> bar-h: Px.snap(30px);
+    out property <length> row-h: Px.snap(28px);
+    out property <int> built: min(root.rows.length, ceil(list.height / root.row-h) + 2);
+    out property <int> first: max(0, floor(-flick.content-y / root.row-h + 0.01));
+    out property <length> scroll-y: flick.content-y;
+    // The whole rows that fit, for Page Up and Page Down.
+    out property <int> page-rows: max(1, floor(list.height / root.row-h));
+    out property <bool> filter-focused: input.has-focus;
+    // Where things are in the window, for ui.rect and the tests.
+    out property <length> list-x: list.absolute-position.x;
+    out property <length> list-y: list.absolute-position.y;
+    out property <length> list-h: list.height;
+    out property <length> filter-x: field.absolute-position.x;
+    out property <length> filter-y: field.absolute-position.y;
+    out property <length> filter-w: field.width;
+    out property <length> filter-h: field.height;
+    out property <length> hide-x: hide-btn.absolute-position.x;
+    out property <length> hide-y: hide-btn.absolute-position.y;
+    out property <length> hide-w: hide-btn.width;
+
+    property <int> count: root.rows.length;
+
+    public function focus-filter() {
+        input.focus();
+        input.select-all();
+    }
+    // Puts the list back where it was (`scroll-y`), kept inside the rows there are now.
+    public function scroll-to-y(y: length) {
+        flick.content-y = min(0px, max(list.height - flick.content-height, y));
+    }
+    // Scrolls just enough to show row `row`.
+    public function reveal(row: int) {
+        if (row >= 0) {
+            if (row * root.row-h < -flick.content-y) {
+                root.scroll-to-y(-row * root.row-h);
+            } else if ((row + 1) * root.row-h > -flick.content-y + list.height) {
+                root.scroll-to-y(list.height - (row + 1) * root.row-h);
+            }
+        }
+    }
+    // The picked row's menu, under its name (Shift+F10 and the menu key).
+    public function menu-at-selected() {
+        if (root.selected >= 0 && root.rows[root.selected].live) {
+            root.reveal(root.selected);
+            root.row-menu(root.selected, list.absolute-position.x + Px.snap(34px), list.absolute-position.y + flick.content-y + (root.selected + 1) * root.row-h);
+        }
+    }
+    // Fewer rows than before: the list never stays scrolled past its end.
+    changed count => { root.scroll-to-y(flick.content-y); }
+
+    clip: true;
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.bar-h;
+        background: Theme.side-flat;
+        field := Rectangle {
+            x: Px.snap(6px);
+            y: Px.snap((parent.height - self.height) / 2);
+            width: max(0px, (root.can-hide ? hide-btn.x - Px.snap(4px) : parent.width - Px.snap(8px)) - self.x);
+            height: Px.snap(22px);
+            background: Theme.ground;
+            border-radius: Theme.radius-sm;
+            border-width: Px.hair();
+            border-color: input.has-focus ? Theme.dim : Theme.divider;
+            clip: true;
+            FocusScope {
+                x: Px.snap(8px);
+                width: max(0px, parent.width - Px.snap(16px));
+                height: parent.height;
+                capture-key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        if (input.text != "") {
+                            root.query = "";
+                            root.edited("");
+                        } else {
+                            root.filter-escape();
+                        }
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow || event.text == Key.Return || event.text == Key.Tab || event.text == Key.Backtab) {
+                        root.to-list();
+                        return accept;
+                    }
+                    reject
+                }
+                input := TextInput {
+                    width: parent.width;
+                    height: parent.height;
+                    text <=> root.query;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accessible-role: text-input;
+                    accessible-label: "Find a file";
+                    edited => { root.edited(self.text); }
+                }
+                if input.text == "": Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "Find a file";
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    color: Theme.dim2;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+            }
+        }
+        hide-btn := HideButton {
+            x: parent.width - self.width - Px.snap(8px);
+            y: Px.snap((parent.height - self.height) / 2);
+            visible: root.can-hide;
+            on: root.hide-on;
+            activated => { root.hide-toggled(); }
+            tip(s, x, y, w, h, tk) => { root.tip(s, x, y, w, h, tk); }
+        }
+        Rectangle {
+            y: parent.height - Px.hair();
+            height: Px.hair();
+            background: Theme.divider;
+        }
+    }
+    list := Rectangle {
+        x: 0px;
+        y: root.bar-h;
+        width: parent.width;
+        height: max(0px, parent.height - root.bar-h);
+        clip: true;
+        accessible-role: AccessibleRole.list;
+        accessible-label: "Files";
+        accessible-item-count: root.item-count;
+        flick := Flickable {
+            width: parent.width;
+            height: parent.height;
+            content-width: self.width;
+            content-height: max(root.count * root.row-h, self.height);
+            for k in root.built: Rectangle {
+                property <int> n: root.first + k;
+                property <FilesRow> r: root.rows[self.n];
+                property <bool> picked: self.r.live && self.n == root.selected;
+                // A deep folder keeps at least half of the row for the name.
+                property <length> in-x: Px.snap(min(10px + self.r.depth * 14px, self.width / 2));
+                y: self.n * root.row-h;
+                height: root.row-h;
+                width: flick.width;
+                visible: self.n < root.count;
+                background: self.picked ? Theme.accent.with-alpha(0.15) : (row-ta.has-hover && self.r.live ? Theme.hover : transparent);
+                accessible-role: list-item;
+                accessible-label: self.r.label != "" ? self.r.label : self.r.name;
+                accessible-enabled: self.r.live;
+                accessible-item-index: self.n;
+                accessible-item-selectable: self.r.live;
+                accessible-item-selected: self.picked;
+                accessible-expandable: self.r.folder && self.r.live;
+                accessible-expanded: self.r.open;
+                accessible-action-default => {
+                    if (self.r.live) {
+                        root.row-clicked(self.n);
+                    }
+                }
+                if self.r.folder && self.r.live: Path {
+                    x: parent.in-x - self.stroke-width / 2;
+                    y: Px.snap((parent.height - 10px) / 2) - self.stroke-width / 2;
+                    width: 10px + self.stroke-width;
+                    height: 10px + self.stroke-width;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: parent.r.open ? Glyphs.chevron-down : Glyphs.chevron-right;
+                    fill: transparent;
+                    stroke: parent.r.dim ? Theme.dim2 : Theme.icon;
+                    stroke-width: 2.2 * 10px / 24;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+                if self.r.folder && !self.r.note: Path {
+                    x: parent.in-x + Px.snap(16px);
+                    y: Px.snap((parent.height - 14px) / 2);
+                    width: 14px;
+                    height: 14px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: Glyphs.folder-fill;
+                    fill: Theme.tree-folder;
+                    opacity: parent.r.dim ? 0.4 : 0.85;
+                }
+                if !self.r.folder && !self.r.note: Path {
+                    x: parent.in-x + Px.snap(16px) - self.stroke-width / 2;
+                    y: Px.snap((parent.height - 14px) / 2) - self.stroke-width / 2;
+                    width: 14px + self.stroke-width;
+                    height: 14px + self.stroke-width;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: Glyphs.file;
+                    fill: transparent;
+                    stroke: parent.r.dim ? Theme.dim2 : Theme.icon;
+                    stroke-width: 1.6 * 14px / 24;
+                    stroke-line-join: round;
+                }
+                name-text := Text {
+                    x: parent.in-x + (parent.r.note ? Px.snap(16px) : Px.snap(38px));
+                    width: min(self.preferred-width, max(0px, parent.width - self.x - Px.snap(10px)));
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: parent.r.name;
+                    font-family: Theme.font-ui;
+                    font-size: parent.r.note ? 11.5px : 12.5px;
+                    color: parent.r.note ? Theme.dim : (parent.r.dim ? Theme.dim2 : (parent.picked ? Theme.text : Theme.text-soft));
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                Text {
+                    x: name-text.x + name-text.width + Px.snap(8px);
+                    width: max(0px, parent.width - self.x - Px.snap(10px));
+                    height: parent.height;
+                    visible: parent.r.dir != "";
+                    vertical-alignment: center;
+                    text: parent.r.dir;
+                    font-family: Theme.font-ui;
+                    font-size: 11px;
+                    color: Theme.dim2;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                row-ta := TouchArea {
+                    mouse-cursor: parent.r.live ? MouseCursor.pointer : MouseCursor.default;
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.down) {
+                            root.pressed();
+                        } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right && parent.r.live) {
+                            root.row-menu(parent.n, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                    clicked => {
+                        if (parent.r.live) {
+                            root.row-clicked(parent.n);
+                        }
+                    }
+                }
+            }
+        }
+        if root.count == 0 && root.empty != "": Text {
+            x: Px.snap(16px);
+            width: parent.width - Px.snap(32px);
+            height: parent.height;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            text: root.empty;
+            font-family: Theme.font-ui;
+            font-size: 12.5px;
+            color: Theme.dim;
+        }
+        ViewThumb {
+            x: parent.width - self.width;
+            y: 0px;
+            view-h: parent.height;
+            content-h: flick.content-height;
+            scrolled: flick.content-y;
+        }
+    }
+}

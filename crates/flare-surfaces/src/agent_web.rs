@@ -661,6 +661,35 @@ fn punctuation(c: char) -> Option<(&'static str, u32)> {
     })
 }
 
+/// The character Shift makes of a digit or punctuation on the US layout ([`punctuation`]'s key codes are that
+/// layout's too).
+fn shifted(c: char) -> char {
+    match c {
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        '-' => '_',
+        '=' => '+',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        ';' => ':',
+        '\'' => '"',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        '`' => '~',
+        c => c,
+    }
+}
+
 /// Reads `Enter`, `Control+a`, `Shift+Tab`, `Alt+ArrowLeft`, `F5`, `a` into a [`KeySpec`].
 pub fn parse_key(spec: &str) -> Result<KeySpec, String> {
     let spec = spec.trim();
@@ -711,14 +740,15 @@ pub fn parse_key(spec: &str) -> Result<KeySpec, String> {
         return Err(format!("{key_part} is not a key I know; use {KEY_NAMES}"));
     };
     let shift = modifiers & MOD_SHIFT != 0;
+    let shown = if shift { shifted(c) } else { c };
     let (key_c, code, vk) = if c.is_ascii_alphabetic() {
         let up = c.to_ascii_uppercase();
         let shown = if shift { up } else { c.to_ascii_lowercase() };
         (shown, format!("Key{up}"), u32::from(up))
     } else if c.is_ascii_digit() {
-        (c, format!("Digit{c}"), u32::from(c))
+        (shown, format!("Digit{c}"), u32::from(c))
     } else if let Some((code, vk)) = punctuation(c) {
-        (c, code.to_string(), vk)
+        (shown, code.to_string(), vk)
     } else if c.is_control() || invisible(c) {
         return Err(format!("{key_part} is not a key I know; use {KEY_NAMES}"));
     } else {
@@ -1293,6 +1323,27 @@ mod tests {
         ] {
             assert!(parse_key(named).is_ok(), "{named}");
         }
+    }
+
+    #[test]
+    fn shift_with_a_digit_or_punctuation_types_the_shifted_character() {
+        let k = parse_key("Shift+1").unwrap();
+        assert_eq!(
+            (k.key.as_str(), k.code.as_str(), k.vk, k.modifiers),
+            ("!", "Digit1", 49, MOD_SHIFT)
+        );
+        assert_eq!(k.text.as_deref(), Some("!"));
+        let k = parse_key("Shift+/").unwrap();
+        assert_eq!(
+            (k.key.as_str(), k.code.as_str(), k.vk, k.text.as_deref()),
+            ("?", "Slash", 191, Some("?"))
+        );
+        let k = parse_key("Shift++").unwrap();
+        assert_eq!(k.text.as_deref(), Some("+"), "plus is shifted already");
+        let k = parse_key("Shift+é").unwrap();
+        assert_eq!(k.text.as_deref(), Some("é"), "not on the layout");
+        let k = parse_key("Control+Shift+1").unwrap();
+        assert_eq!((k.key.as_str(), k.text), ("!", None));
     }
 
     #[test]

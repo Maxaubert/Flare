@@ -61,6 +61,7 @@ pub fn run(o: &OpenOn, user_data_dir: Option<&Path>, e2e: bool) -> i32 {
         pipe: Some(pipe.clone()),
         user_data_dir: user_data_dir.map(Path::to_path_buf),
         e2e,
+        hidden: true,
     };
     if let Err(e) = crate::hidden_start::ensure_running(
         &starter,

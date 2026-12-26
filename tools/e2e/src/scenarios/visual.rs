@@ -7,11 +7,11 @@
 //!   process creation (before the pipe exists), each changed picture is kept with its time, and the app's own
 //!   `startup.trace` phases and per-frame series are read once the pipe opens. Native scale only: the app starts
 //!   at the monitor's scale and a `DpiChange` can only follow the connection.
-//! - `resume`: a saved session (three tabs, the vertical sidebar open, the middle tab in front) coming back.
+//! - `resume`: a saved session (three tabs, the sidebar open, the middle tab in front) coming back.
 //! - `sidebar`: the pinned sidebar collapsing and expanding (Ctrl+Shift+B): the per-frame series of the slot
 //!   width and the panel x (frames, longest gap, the curve against the declared ease) and snapshots at fixed
 //!   offsets into the slide.
-//! - `general`: the tab strip, the tab menu, Settings, the command help and a theme switch; and
+//! - `general`: the window with its sidebar collapsed, the tab menu, Settings, the command help and a theme switch; and
 //!   `dictation`: the pill while a clip is heard.
 //!
 //! Output: `<out>/<surface>/<pct>-<renderer>/` holds `frames/NN-*.png`, `numbers.json` and (made by
@@ -122,11 +122,11 @@ fn cfg() -> Cfg {
 // ---- small tools -----------------------------------------------------------------------------------
 
 /// Writes `settings.json` into a closed profile (a JSON object of strings). The tour's shots sit
-/// beside Prism Terminal's, whose tabs are along the top, so the layout is Horizontal unless `pairs`
-/// name it (Flare's own default is vertical since 2026-11-11).
+/// beside Prism Terminal's, whose tabs are along the top, so the terminal gets the full width: the sidebar
+/// is stored collapsed unless `pairs` name it (Flare's own default is open).
 fn seed(profile: &Path, pairs: &[(&str, &str)]) -> Result<(), String> {
     fs::create_dir_all(profile).map_err(|e| e.to_string())?;
-    let map: serde_json::Map<String, Value> = [("flare.window.tabLayout", "horizontal")]
+    let map: serde_json::Map<String, Value> = [("flare.window.sidebar", "collapsed")]
         .iter()
         .chain(pairs.iter())
         .map(|(k, v)| ((*k).to_string(), json!(v)))
@@ -299,13 +299,7 @@ fn sidebar_cell(
     let dir = cfg.dir("sidebar", pct, renderer);
     let _ = fs::remove_dir_all(dir.join("frames"));
     let w = ctx.new_world();
-    seed(
-        &w.profile,
-        &[
-            ("flare.window.tabLayout", "vertical"),
-            ("flare.window.sidebar", "open"),
-        ],
-    )?;
+    seed(&w.profile, &[("flare.window.sidebar", "open")])?;
     // Like Prism Terminal's sidebar cell: a saved session of alpha, beta and gamma with the middle tab
     // selected (its `prepResume` writes `active: 1`), so both apps show the same tab in front.
     let g = gamma(&w);
@@ -506,7 +500,6 @@ fn startup_cell(
     let g = gamma(&w);
     let mut settings: Vec<(&str, &str)> = Vec::new();
     if surface == "resume" {
-        settings.push(("flare.window.tabLayout", "vertical"));
         settings.push(("flare.window.sidebar", "open"));
     }
     seed(&w.profile, &settings)?;
@@ -650,7 +643,7 @@ fn startup_cell(
         let churn = all_three.map_or(0, |i| watch.timeline.len() - 1 - i);
         ctx.ok(
             churn <= 1,
-            format!("resume {pct}-{renderer}: after the tabs were all there the strip changed {churn} more time(s)"),
+            format!("resume {pct}-{renderer}: after the tabs were all there the tabs changed {churn} more time(s)"),
         );
     }
     let out = json!({
@@ -684,7 +677,6 @@ fn startup_timing(
         let g = gamma(&w);
         let mut settings: Vec<(&str, &str)> = Vec::new();
         if surface == "resume" {
-            settings.push(("flare.window.tabLayout", "vertical"));
             settings.push(("flare.window.sidebar", "open"));
         }
         seed(&w.profile, &settings)?;
@@ -808,7 +800,8 @@ fn general_cell(
     };
     take(ctx, &mut app, &mut n, "tabs-strip", &mut notes);
 
-    // The tab menu: a right click on the first tab.
+    // The tab menu: a right click on the first tab, whose card needs the sidebar open for the moment.
+    toggle(ctx, &mut app, true)?;
     let tabs = Tabs::read(&mut app);
     if let Some((x, y)) = tabs.as_ref().and_then(|t| t.centre(0)) {
         // A pointer is on a whole device pixel. The tab's centre can be a half pixel (17.5), which
@@ -823,6 +816,7 @@ fn general_cell(
         let _ = app.session.key("Escape");
         pause(200);
     }
+    toggle(ctx, &mut app, false)?;
 
     // The command help.
     let _ = app.session.key("F1");
@@ -883,15 +877,9 @@ fn general_cell(
             );
             ctx.ok(picked, format!("{label}: the {theme} theme was picked"));
         }
-        // Back to a terminal.
-        let shell = Tabs::read(&mut app).and_then(|t| {
-            let i = t.list.iter().position(|x| x["kind"] == json!("shell"))?;
-            t.centre(i)
-        });
-        if let Some((x, y)) = shell {
-            let _ = app.session.click(x, y);
-            pause(400);
-        }
+        // Back to a terminal: the key that opened Settings closes it.
+        let _ = app.session.key("Ctrl+Comma");
+        pause(400);
     }
     let problems = park_problems(&probe(&mut app, "window.park", Value::Null));
     ctx.ok(

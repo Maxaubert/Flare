@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account_limits;
 mod account_moves;
 mod account_settings;
 mod accounts;
@@ -11,7 +12,9 @@ mod app_facts;
 mod app_icon;
 mod appctl;
 mod ask_agent;
+mod auto_msg;
 mod auto_switch;
+mod awake_grace;
 mod backend;
 mod badge;
 mod caret_blink;
@@ -19,9 +22,12 @@ mod chords;
 mod chrome_apply;
 mod claude_relay;
 mod claude_sessions;
+mod cli_claude;
 mod cli_install;
 mod cli_open;
+mod cli_sessions;
 mod clip_flow;
+mod code_rows;
 mod codex_usage;
 mod config;
 mod convo_ctl;
@@ -37,15 +43,22 @@ mod dictation_page;
 mod dictation_scenes;
 mod dictation_widget;
 mod download_ask;
+mod drawer_paint;
 mod drop_flow;
 mod e2e;
 mod e2e_glue;
 mod e2e_hook;
 mod e2e_probes;
+mod files_ctl;
 mod font_ctl;
 mod frame_ctl;
 mod git_marks;
+mod git_review;
 mod git_watch;
+#[cfg(windows)]
+mod gpu_recovery;
+#[cfg(any(windows, target_os = "macos"))]
+mod gpu_resize;
 mod headless;
 mod help_ctl;
 mod hidden_start;
@@ -89,6 +102,7 @@ mod plugin_refused;
 mod plugin_safe;
 mod plugin_sessions;
 mod plugin_ui;
+mod pr_news;
 mod pulse_watch;
 mod quick_drag;
 mod quick_items;
@@ -104,13 +118,17 @@ mod remote_status;
 mod remote_timing;
 mod remote_tunnel;
 mod remote_wheel;
+mod review_notes;
 mod scrollbar;
 mod serve_remote;
+mod session_list;
+mod session_search;
 mod sessions;
 mod settings_ctl;
 mod settings_models;
 mod settings_scene;
 mod sharing;
+mod shell_drawer;
 mod ship_ctl;
 mod side_slide;
 mod sidebar_ui;
@@ -127,8 +145,12 @@ mod term_preview;
 mod term_ui;
 mod thumbs;
 mod timer_registry;
+mod trees;
+mod trees_work;
 mod ui_clock;
 mod ui_font;
+#[cfg(windows)]
+mod uia_glue;
 mod update_ctl;
 mod usage_api;
 mod usage_feed;
@@ -199,11 +221,33 @@ fn main() {
         std::process::exit(cli_open::run(open, args.user_data_dir.as_deref(), args.e2e));
     }
 
+    // `flare open <folder> --claude` (rule 1827): a command like the one above, for a folder here.
+    if args.open_help {
+        attach_parent_console();
+        println!("{}", cli_claude::HELP);
+        std::process::exit(0);
+    }
+    if let Some(open) = &args.open_claude {
+        attach_parent_console();
+        std::process::exit(cli_claude::run(
+            open,
+            args.user_data_dir.as_deref(),
+            args.e2e,
+        ));
+    }
+
     // `flare --install-staged [--check]` (rule 1326): a command, not a launch. It asks the running Flare to install its
     // staged build once every agent is idle and exits; it takes no lock, starts no Flare and opens no window.
     if let Some(check) = args.install_staged {
         attach_parent_console();
         std::process::exit(cli_install::run(check, args.user_data_dir.as_deref()));
+    }
+
+    // `flare sessions [--json]` (issue #61): a command, not a launch. It prints the running Flare's tabs and exits; it
+    // takes no lock, starts no Flare and opens no window.
+    if let Some(cmd) = args.sessions {
+        attach_parent_console();
+        std::process::exit(cli_sessions::run(cmd, args.user_data_dir.as_deref()));
     }
 
     // macOS: the shared application is CEF's kind before winit makes it, so the web panel's engine can start
@@ -351,7 +395,7 @@ fn main() {
             }
             Err(message) => {
                 attach_parent_console();
-                eprintln!("flare: {message}");
+                show_fatal("Flare cannot start", &message, !args.start_hidden);
                 std::process::exit(1);
             }
         }
@@ -361,8 +405,14 @@ fn main() {
     let outcome = match backend::select_backend_with(args.renderer, born_parked, prewarm) {
         Ok(outcome) => outcome,
         Err(e) => {
+            // The box blocks: a second launch must start by itself, not hand its folders to this dead run.
+            drop(instance);
             attach_parent_console();
-            eprintln!("flare: backend selection failed: {e}");
+            show_fatal(
+                "Flare cannot start",
+                &format!("backend selection failed: {e}"),
+                !args.start_hidden,
+            );
             std::process::exit(1);
         }
     };
@@ -384,15 +434,47 @@ fn main() {
     // ConPTY is Windows-only; the macOS pty needs no bundle (port plan phase 2).
     #[cfg(windows)]
     if let Err(e) = flare_term::conpty::verify_bundled() {
-        show_fatal("Flare cannot start", &e.to_string(), true);
+        drop(instance); // as above: the box must not hold the lock
+        show_fatal("Flare cannot start", &e.to_string(), !args.start_hidden);
         std::process::exit(3);
     }
     if let Err(e) = window::run_window(outcome, start, &args, instance) {
         attach_parent_console();
-        eprintln!("flare: {e}");
+        show_fatal("Flare cannot start", &e.to_string(), !args.start_hidden);
         std::process::exit(1);
     }
+    #[cfg(windows)]
+    if gpu_recovery::no_start() {
+        restart_on_software(&argv, &args);
+    }
     end_process_clean();
+}
+
+/// The GPU gave no picture at start (rule 1824): the same start once more, with the software renderer. By now the tabs
+/// are saved and the instance lock is free.
+#[cfg(windows)]
+fn restart_on_software(argv: &[String], args: &config::Args) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let args = software_args(argv, args, gpu_recovery::raise_waits());
+    appctl::staged_glue::spawn_exe()(&exe, &args, app_facts::home());
+}
+
+/// The arguments of [`restart_on_software`]. The last `--renderer` wins, and folders are not repeated: their tabs come
+/// back. A hidden start that was asked forward meanwhile (`raised`) comes up on show.
+#[cfg(windows)]
+fn software_args(argv: &[String], args: &config::Args, raised: bool) -> Vec<String> {
+    let mut out = flare_update::handoff::restart_args_keeping(args.user_data_dir.as_deref(), argv);
+    if args.start_hidden && !raised {
+        out.push("--start-hidden".into());
+    }
+    if args.sample {
+        out.push("--sample".into());
+    }
+    out.extend(["--renderer".into(), "software".into()]);
+    out.extend(["--after-pid".into(), std::process::id().to_string()]);
+    out
 }
 
 /// Ends a quit that finished cleanly with exit code 0. By now the shells are gone, the settings are
@@ -441,8 +523,7 @@ fn attach_parent_console() {}
 
 /// Says why Flare cannot start: always on stderr, and in a message box when `dialog` is set and
 /// this run has no console (the release build, or a window started from Explorer). A test run
-/// never passes `dialog`, so no box can block it.
-#[cfg_attr(not(windows), allow(dead_code))] // only the ConPTY check calls it so far
+/// never passes `dialog`, and neither does a `--start-hidden` one (rule 301), so no box can block it.
 fn show_fatal(title: &str, message: &str, dialog: bool) {
     eprintln!("flare: {message}");
     if fatal_dialog_shows(
@@ -457,7 +538,6 @@ fn show_fatal(title: &str, message: &str, dialog: bool) {
 
 /// Whether a fatal error is also shown in a message box: never under --e2e (no window is ever
 /// shown to the owner), and not in a debug run that has a console to print to.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn fatal_dialog_shows(dialog: bool, debug: bool, console: bool, e2e: bool) -> bool {
     dialog && !e2e && (!debug || !console)
 }
@@ -471,7 +551,6 @@ fn console_attached() -> bool {
 }
 
 #[cfg(not(windows))]
-#[allow(dead_code)]
 fn console_attached() -> bool {
     true
 }
@@ -495,7 +574,6 @@ fn message_box(title: &str, message: &str) {
 }
 
 #[cfg(not(windows))]
-#[allow(dead_code)]
 fn message_box(_title: &str, _message: &str) {}
 
 #[cfg(test)]
@@ -542,6 +620,25 @@ mod serve_order_tests {
         }
     }
 
+    /// Issue #61: `flare sessions` is a command that exits before the lock, the hand-off and the window.
+    #[test]
+    fn sessions_branches_before_the_hand_off_and_the_window() {
+        let src = include_str!("main.rs");
+        let at = |s: &str| src.find(s).unwrap_or_else(|| panic!("{s} is in main.rs"));
+        let sessions = at("if let Some(cmd) = args.sessions {");
+        for later in [
+            "flare_web::host::prepare_app()",
+            "e2e::init(args.e2e)",
+            "startup::launch(&profile",
+            "window::run_window(",
+        ] {
+            assert!(
+                sessions < at(later),
+                "the sessions branch must come before {later}"
+            );
+        }
+    }
+
     /// Rule 300: `flare open --on` is a command that exits before the lock, the hand-off (which reads the command line
     /// for folders) and the window, so its values never reach path parsing and it never opens a window itself.
     #[test]
@@ -556,6 +653,8 @@ mod serve_order_tests {
             "window::run_window(",
         ] {
             assert!(open < at(later), "the open branch must come before {later}");
+            // Rule 1827: its message and folder never reach the hand-off either.
+            assert!(at("if let Some(open) = &args.open_claude {") < at(later));
         }
     }
 }
@@ -563,6 +662,34 @@ mod serve_order_tests {
 #[cfg(test)]
 mod fatal_tests {
     use super::fatal_dialog_shows;
+
+    /// The Windows release build has no console, so a start that fails must not only print: every such arm goes
+    /// through `show_fatal`, and a hidden start (rule 301) shows no box.
+    #[test]
+    fn a_start_that_fails_says_so_in_the_fatal_message_box() {
+        let src = include_str!("main.rs");
+        for start in [
+            "match startup::launch(&profile",
+            "match backend::select_backend_with(",
+            "= window::run_window(",
+        ] {
+            let arm = &src[src.find(start).expect(start)..];
+            let arm = &arm[..arm.find("std::process::exit(1)").expect(start)];
+            assert!(arm.contains("show_fatal("), "{start}");
+            assert!(arm.contains("!args.start_hidden"), "{start}");
+        }
+        // The two arms that run while this process holds the instance lock let go of it before the box blocks.
+        let backend = &src[src.find("match backend::select_backend_with(").unwrap()..];
+        let backend = &backend[..backend.find("std::process::exit(1)").unwrap()];
+        let before_window = &src[..src.find("= window::run_window(").unwrap()];
+        let conpty = &before_window[before_window.rfind("verify_bundled()").unwrap()..];
+        let conpty = &conpty[..conpty.find("std::process::exit(3)").unwrap()];
+        assert!(conpty.contains("!args.start_hidden"));
+        for arm in [backend, conpty] {
+            let freed = arm.find("drop(instance)").expect("the lock is let go");
+            assert!(freed < arm.find("show_fatal(").unwrap());
+        }
+    }
 
     #[test]
     fn an_e2e_run_never_shows_the_fatal_message_box() {
@@ -573,5 +700,34 @@ mod fatal_tests {
         assert!(!fatal_dialog_shows(true, true, true, false));
         assert!(fatal_dialog_shows(true, true, false, false));
         assert!(!fatal_dialog_shows(false, false, false, false));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod software_restart_tests {
+    use crate::config::{RendererChoice, parse_args};
+
+    #[test]
+    fn the_start_after_a_gpu_that_shows_nothing_is_the_same_one_in_software() {
+        let argv: Vec<String> = ["--renderer", "gpu", "--e2e", "--start-hidden", "C:\\a"]
+            .map(String::from)
+            .to_vec();
+        let args = parse_args(&argv, None).unwrap();
+        let again = parse_args(&super::software_args(&argv, &args, false), Some("gpu")).unwrap();
+        assert_eq!(again.renderer, RendererChoice::Software);
+        assert!(again.e2e && again.start_hidden && again.positional.is_empty());
+        assert!(!again.sample);
+        assert_eq!(again.after_pid, Some(std::process::id()));
+        let raised = parse_args(&super::software_args(&argv, &args, true), None).unwrap();
+        assert!(!raised.start_hidden, "somebody asked for the window");
+    }
+
+    #[test]
+    fn the_sample_window_stays_the_sample_window_in_software() {
+        let argv = vec!["--sample".to_string()];
+        let args = parse_args(&argv, None).unwrap();
+        let again = parse_args(&super::software_args(&argv, &args, false), None).unwrap();
+        assert!(again.sample);
+        assert_eq!(again.renderer, RendererChoice::Software);
     }
 }

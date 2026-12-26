@@ -87,7 +87,9 @@ pub fn page_of_section(section_id: &str) -> Option<&'static str> {
         "shell" | "text" | "help" => Some("terminal"),
         "claude" => Some("agents"),
         "marks" | "colours" => Some("tabs"),
-        "dictation" | "listening" | "while" | "models" | "gpu" | "anywhere" => Some("dictation"),
+        "dictation" | "listening" | "words" | "while" | "models" | "gpu" | "anywhere" => {
+            Some("dictation")
+        }
         "diagnostics" => Some("diagnostics"),
         _ => None,
     }
@@ -149,6 +151,7 @@ mod tests {
         assert_eq!(page_of_section("theme"), None);
         assert_eq!(page_of_section("colours"), Some("tabs"));
         assert_eq!(page_of_section("gpu"), Some("dictation"));
+        assert_eq!(page_of_section("words"), Some("dictation"));
         assert_eq!(page_of_section("diagnostics"), Some("diagnostics"));
     }
 
