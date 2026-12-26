@@ -1303,3 +1303,53 @@ mod tests {
         ));
     }
 }
+
+/// Flare's own window, which every view sits in. It is asked for when a view needs it and kept from the first real
+/// answer: a plugin's view can start the host before the window has a handle, and a "no window" kept from then made
+/// every later page of that run fail (rule 1987).
+pub struct Parent {
+    ask: Box<dyn Fn() -> Option<isize>>,
+    held: std::cell::Cell<isize>,
+}
+
+impl Parent {
+    pub fn new(ask: impl Fn() -> Option<isize> + 'static) -> Self {
+        Self {
+            ask: Box::new(ask),
+            held: std::cell::Cell::new(0),
+        }
+    }
+
+    /// The window's handle (its content view on a Mac); 0 while there is none.
+    pub fn get(&self) -> isize {
+        if self.held.get() == 0 {
+            self.held.set((self.ask)().unwrap_or(0));
+        }
+        self.held.get()
+    }
+}
+
+#[cfg(test)]
+mod parent_tests {
+    use super::Parent;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// Rule 1987: no window yet is never the last answer, and a window once found is not asked for again.
+    #[test]
+    fn a_host_made_before_the_window_finds_it_later() {
+        let window = Rc::new(Cell::new(None));
+        let asked = Rc::new(Cell::new(0));
+        let parent = {
+            let (window, asked) = (Rc::clone(&window), Rc::clone(&asked));
+            Parent::new(move || {
+                asked.set(asked.get() + 1);
+                window.get()
+            })
+        };
+        assert_eq!((parent.get(), parent.get()), (0, 0));
+        window.set(Some(7));
+        assert_eq!((parent.get(), parent.get()), (7, 7));
+        assert_eq!(asked.get(), 3);
+    }
+}

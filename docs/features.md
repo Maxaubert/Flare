@@ -3950,8 +3950,8 @@ remove account, add new ones there too".
   its folder's SHA-256. Flare tells an extra account is signed in from its own item's attributes (no secret, no prompt);
   its plan comes from `.claude.json`, else from the item through `/usr/bin/security`. The quick view reads only the
   account in use's own item, and sees a renewed login by the item's change time. Removing an extra account deletes its
-  item, never the default one's. "Switch account at the limit" is greyed with its reason until the Mac has the live
-  switch.
+  item, never the default one's. "Switch account at the limit" is greyed with its reason while the live
+  switch is off (rule 1926).
 - **Settings are shared by all Claude accounts (2026-12-15).** A theme, a `/config` choice or a user-level permission rule
   set in any account applies to all of them: Flare writes it into your `~/.claude/settings.json` when that Claude ends,
   its tab closes, a tab starts, you switch accounts or Flare starts. A Claude already running elsewhere may show it only

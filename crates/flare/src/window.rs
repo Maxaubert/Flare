@@ -373,6 +373,18 @@ pub(crate) fn hwnd_of(app: &AppWindow) -> Option<isize> {
         .flatten()
 }
 
+/// The window's own handle, shown or not (its content view on a Mac): what the web views sit in. A child window minds
+/// none of the styles winit writes at the first show, so it does not wait for it as [`hwnd_of`] does (rule 1987).
+pub(crate) fn any_window_handle(app: &AppWindow) -> Option<isize> {
+    app.window()
+        .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr() as isize),
+            _ => None,
+        })
+        .flatten()
+}
+
 /// The geometry of the frame about to be presented (rule 1324, the pulse watch).
 fn present_geom(app: &AppWindow) -> crate::pulse_watch::PresentGeom {
     let win = app.window().size();
@@ -414,13 +426,7 @@ pub(crate) fn native_view_of(app: &AppWindow) -> Option<isize> {
     if crate::gpu_recovery::main_is_unshown() {
         return None;
     }
-    app.window()
-        .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
-            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
-            RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr() as isize),
-            _ => None,
-        })
-        .flatten()
+    any_window_handle(app)
 }
 
 /// Where the window is put before its first show: the parking spot under `--e2e`, else nowhere

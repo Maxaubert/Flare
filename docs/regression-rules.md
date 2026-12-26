@@ -11987,3 +11987,13 @@ tabs get the account's `CLAUDE_CONFIG_DIR` (whose own item holds its login) and 
 (Windows) is always made and never gives this answer. Held by
 `a_live_slot_that_is_never_made_refuses_a_switch_with_nobody_live`,
 `with_no_live_login_to_change_a_pick_moves_the_old_way` and, on a Mac, `with_no_live_item_a_switch_fails_and_makes_none`.
+
+## The web panel and a window not shown yet (2026-12-26)
+
+1987. **The browser host asks for Flare's window until it has one, and never keeps "no window".** Since rule 1824 the
+window is made hidden and shown once it has its GPU device, and `hwnd_of` answers None until then. A plugin's view can
+need the browser before that. The host read the handle once and kept 0, so every web page, mini-app and plugin page of
+that run failed with "The parameter is incorrect" until Flare was started again. Native: `flare_web::backend::Parent`
+(asked at each use, kept from the first real answer) and `window::any_window_handle`, which answers for a window that
+is there but not shown. Held by `a_host_made_before_the_window_finds_it_later`. Not held by a test: the real start with
+a plugin that has a page. Source: seen on Windows 11, 2026-12-26.

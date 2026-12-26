@@ -99,7 +99,7 @@ pub fn prepare_app() -> Result<(), String> {
 
 /// What the host is told at the start (the same fields as on Windows).
 pub struct HostConfig {
-    pub parent: isize,
+    pub parent: crate::backend::Parent,
     pub data_dir: PathBuf,
     pub sink: Sink,
     pub runtime: RuntimeCheck,
@@ -816,7 +816,7 @@ impl WebHost {
             },
             started: HashMap::new(),
             serial: 0,
-            asker: Sheets::for_view(cfg.parent),
+            asker: Sheets::for_view(cfg.parent.get()),
             replies: Arc::default(),
             dialogs: HashMap::new(),
             dialog_seq: 0,

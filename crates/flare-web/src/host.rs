@@ -129,7 +129,7 @@ pub fn installed_runtime() -> Result<String, String> {
 /// What the host is told at the start: the window it sits in, where its profile is, and (the e2e
 /// only) which host names map to which folders.
 pub struct HostConfig {
-    pub parent: isize,
+    pub parent: crate::backend::Parent,
     pub data_dir: PathBuf,
     pub sink: Sink,
     pub runtime: RuntimeCheck,
@@ -537,7 +537,7 @@ struct State {
 }
 
 pub struct WebHost {
-    parent: HWND,
+    parent: crate::backend::Parent,
     data_dir: PathBuf,
     sink: Sink,
     runtime: RuntimeCheck,
@@ -664,7 +664,7 @@ impl WebHost {
         // SAFETY: plain COM initialisation of the calling thread.
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         Self {
-            parent: HWND(cfg.parent as *mut std::ffi::c_void),
+            parent: cfg.parent,
             data_dir: cfg.data_dir,
             sink: cfg.sink,
             runtime: cfg.runtime,
@@ -1273,7 +1273,13 @@ impl WebHost {
         }
     }
 
+    /// Flare's window; null while it has none, which every call that needs it refuses.
+    fn parent(&self) -> HWND {
+        HWND(self.parent.get() as *mut std::ffi::c_void)
+    }
+
     fn start_controller(&mut self, slot: &Slot) {
+        let parent = self.parent();
         let Some(view) = self.state.views.get_mut(slot) else {
             return;
         };
@@ -1312,11 +1318,11 @@ impl WebHost {
         // SAFETY: `parent` is Flare's own live window on this thread; the handler is a live COM object.
         // sync-ok: WebView2 objects are thread-affine to the UI STA; one call per web panel
         let r = if is_app {
-            create_app_controller(env, self.parent, &handler, module.as_deref())
+            create_app_controller(env, parent, &handler, module.as_deref())
         } else {
             // SAFETY: as above.
             // sync-ok: WebView2 objects are thread-affine to the UI STA; one call per web panel
-            unsafe { env.CreateCoreWebView2Controller(self.parent, &handler) }
+            unsafe { env.CreateCoreWebView2Controller(parent, &handler) }
         };
         if let Err(e) = r {
             let why = e.message();
@@ -2410,13 +2416,13 @@ impl WebHost {
             BOOL(1)
         }
         let mut acc = Acc {
-            parent: self.parent,
+            parent: self.parent(),
             out: Vec::new(),
         };
         // SAFETY: `acc` outlives the call and the callback only runs inside it, on this thread.
         let _ = unsafe {
             EnumChildWindows(
-                Some(self.parent),
+                Some(self.parent()),
                 Some(each),
                 LPARAM(std::ptr::addr_of_mut!(acc) as isize),
             )
@@ -3105,7 +3111,7 @@ impl WebHost {
         ));
         // SAFETY: `parent` is Flare's own live window on this thread; the handler is a live COM object.
         // sync-ok: WebView2 objects are thread-affine to the UI STA; one call per pop-up
-        if unsafe { env.CreateCoreWebView2Controller(self.parent, &handler) }.is_err() {
+        if unsafe { env.CreateCoreWebView2Controller(self.parent(), &handler) }.is_err() {
             self.let_go_popup(id);
             return;
         }

@@ -22,8 +22,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSControlStateValueMixed, NSControlStateValueOff, NSControlStateValueOn, NSEvent,
-    NSEventModifierFlags, NSEventType, NSMenu, NSMenuDelegate, NSMenuItem,
+    NSApplication, NSControlStateValueMixed, NSControlStateValueOff, NSControlStateValueOn,
+    NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuDelegate, NSMenuItem,
 };
 use objc2_foundation::{NSObjectProtocol, NSString};
 use std::cell::RefCell;

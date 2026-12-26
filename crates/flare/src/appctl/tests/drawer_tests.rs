@@ -1713,5 +1713,8 @@ fn the_second_shells_output_merged_with_a_background_tabs_is_drawn() {
         w.f.ctl.borrow().wake_redraws() - before
     };
     assert_eq!(wake(false), 0, "only the tab behind printed");
-    assert!(wake(true) > 0, "the second shell changed: its frame is asked for");
+    assert!(
+        wake(true) > 0,
+        "the second shell changed: its frame is asked for"
+    );
 }

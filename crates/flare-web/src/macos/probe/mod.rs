@@ -185,7 +185,7 @@ impl H {
     ) -> H {
         let q = Arc::clone(&queue);
         let host = WebHost::new(HostConfig {
-            parent: 0,
+            parent: crate::backend::Parent::new(|| None),
             data_dir: data.to_path_buf(),
             sink: Arc::new(move |e| q.lock().unwrap_or_else(|e| e.into_inner()).push(e)),
             runtime: Arc::new(installed_runtime),

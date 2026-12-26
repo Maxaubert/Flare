@@ -4453,17 +4453,11 @@ pub fn production_factory(
     limits: Option<std::sync::Arc<flare_mods::limit::Limits>>,
 ) -> WebFactory {
     Box::new(move |sink| {
-        // The window's HWND on Windows; on a Mac its content view, where the page's sheets and menu go.
-        let parent = window
-            .upgrade()
-            .and_then(|a| {
-                if cfg!(target_os = "macos") {
-                    crate::window::native_view_of(&a)
-                } else {
-                    crate::window::hwnd_of(&a)
-                }
-            })
-            .unwrap_or(0);
+        // Asked again until there is one: a plugin's view can need the browser before the window was shown.
+        let window = window.clone();
+        let parent = flare_web::backend::Parent::new(move || {
+            crate::window::any_window_handle(&window.upgrade()?)
+        });
         let (data_dir, moved, error) =
             web::settle_webview_folder(old_dir.as_deref(), &web::webview_folder(&profile_dir));
         log_web_move((moved, error));

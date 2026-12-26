@@ -30,7 +30,7 @@ pub fn installed_runtime() -> Result<String, String> {
 
 /// What the host is told at the start (the same fields as on Windows).
 pub struct HostConfig {
-    pub parent: isize,
+    pub parent: crate::backend::Parent,
     pub data_dir: PathBuf,
     pub sink: Sink,
     pub runtime: RuntimeCheck,
