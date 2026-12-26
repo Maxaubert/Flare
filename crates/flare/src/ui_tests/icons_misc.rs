@@ -732,6 +732,31 @@ fn draw_notice_close(s: f32) -> Drawn {
     )
 }
 
+/// `Glyphs.search` before the field of the history search: 18 px, stroke 2 of 24 units.
+fn draw_search_glass(s: f32) -> Drawn {
+    const GLASS: &str = "M17.5 11a6.5 6.5 0 1 0-13 0a6.5 6.5 0 1 0 13 0zM16 16l4 4";
+    let h = Harness::new(s, 1000, 640, || crate::SessionSearchPreview::new().unwrap());
+    h.comp.set_open(true);
+    h.advance(0);
+    h.render();
+    h.advance(400);
+    let f = h.render();
+    let (cx, cy) = (h.comp.get_box_x() + 27.0, h.comp.get_box_y() + 27.0);
+    let r = region_around(&f, cx * s, cy * s, 12.0 * s);
+    let ink = rgb_of(h.comp.global::<crate::Theme>().get_accent_ink());
+    (
+        drawn(&f, r, ink),
+        expected_extent_px(GLASS, 18.0, 24.0, 2.0 * 18.0 / 24.0, s),
+    )
+}
+
+#[test]
+fn the_history_searchs_glass_draws_at_full_size_at_every_scale() {
+    for s in SCALES {
+        assert_size("history search", s, draw_search_glass(s));
+    }
+}
+
 #[test]
 fn the_folder_windows_glyphs_draw_at_full_size_at_every_scale() {
     for s in SCALES {
@@ -859,7 +884,9 @@ fn the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale() {
 /// Stroked paths per top-level `ui/*.slint` file that are glyphs with a size test (the test files named in each
 /// file's comment). `tabmark.slint`, `sidebar.slint` and `menus.slint` are covered by `icons_tabs.rs`
 /// and `icons_side.rs`; the rest by this file.
-const SIZED: [(&str, usize); 18] = [
+const SIZED: [(&str, usize); 19] = [
+    // `the_history_searchs_glass_draws_at_full_size_at_every_scale`.
+    ("session_search.slint", 1),
     // `the_folder_windows_glyphs_draw_at_full_size_at_every_scale`: every icon of the window is one `LineIcon`.
     ("folder_window.slint", 1),
     // `the_secret_fields_eye_and_the_chip_logo_draw_at_full_size_at_every_scale`, and the check and the spinner:

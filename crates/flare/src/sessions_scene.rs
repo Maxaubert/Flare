@@ -20,7 +20,7 @@ use crate::remote_link::{Connector, Link, LinkError};
 /// The linked computer the folder window opens on, and the other one.
 pub const MAC: &str = "mac";
 const OFFICE: &str = "office";
-/// The sessions the scene's first two tabs are in; the first one works.
+/// The sessions the scene's first two tabs are in.
 pub const OPEN: [&str; 2] = [
     "11111111-0000-4000-8000-000000000001",
     "11111111-0000-4000-8000-000000000002",

@@ -247,6 +247,7 @@ export component SessionSearch inherits Rectangle {
         }
         input := TextInput {
             x: 48px;
+            y: 0px;
             width: max(0px, parent.width - 48px - 18px);
             height: root.head-h;
             text <=> root.query;
@@ -283,6 +284,7 @@ export component SessionSearch inherits Rectangle {
         }
         if input.text == "": Text {
             x: input.x;
+            y: input.y;
             width: input.width;
             height: input.height;
             text: "Search your sessions";

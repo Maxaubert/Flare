@@ -182,6 +182,14 @@ fn the_three_parts_stand_apart_at_every_scale_in_both_looks() {
                 (by + bh / 2.0 - 400.0).abs() <= 1.0,
                 "{what}: in the middle"
             );
+            // The path and New tab here stand over the folders and the cards.
+            let head = c.get_open_y() + c.get_open_h() / 2.0;
+            assert!((c.get_up_y() + 14.0 - head).abs() <= 1.0, "{what}");
+            assert!(c.get_open_y() > by + 10.0, "{what}");
+            assert!(
+                c.get_open_y() + c.get_open_h() < c.get_list_y() - 9.0,
+                "{what}"
+            );
             // The parts, left to right: the places, the folders, the cards.
             let (px0, lx, cx) = (c.get_places_x(), c.get_list_x(), c.get_cards_x());
             assert!(px0 > bx && lx > px0 + c.get_places_w(), "{what}");

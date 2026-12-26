@@ -391,6 +391,27 @@ fn an_empty_answer_is_one_line() {
     }
 }
 
+/// The words stand beside the glass, over the rows.
+#[test]
+fn the_field_is_at_the_top_of_the_box() {
+    for s in SCALES2 {
+        let h = sheet(s, Vec::new());
+        h.comp.set_empty("x".into());
+        settle(&h);
+        // The hint is drawn in the head and in no other place.
+        let (x, y) = (h.comp.get_box_x(), h.comp.get_box_y());
+        let (x0, y0) = (h.phys(x + 48.0), h.phys(y + 4.0));
+        let (x1, y1) = (h.phys(x + 300.0), h.phys(y + HEAD - 4.0));
+        let f = h.render();
+        assert!(f.count_where(x0, y0, x1, y1, |p| p != GROUND) > 0, "{s}");
+        h.comp
+            .set_rows(ModelRc::new(VecModel::from(vec![bare(&[]); 6])));
+        settle(&h);
+        let list = part_of(&h, 60.0, 300.0, 0.0, 6.0 * ROW);
+        assert_eq!(count(&h, list, ink), 0, "{s}: nothing over the rows");
+    }
+}
+
 /// The rows are emptied as it closes; the box keeps its size until it is gone, so it does not jump.
 #[test]
 fn the_box_fades_out_at_the_size_it_had() {

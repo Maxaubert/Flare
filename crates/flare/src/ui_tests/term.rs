@@ -3615,6 +3615,8 @@ mod flow {
     /// and no sessions.
     #[derive(Default)]
     struct FakeHost {
+        /// It does not answer now.
+        off: std::sync::atomic::AtomicBool,
         home: String,
         folders: std::collections::HashMap<String, Vec<(&'static str, bool)>>,
         asks: std::sync::Mutex<Vec<(String, Option<String>)>>,
@@ -3627,6 +3629,9 @@ mod flow {
             method: Method,
             params: &serde_json::Value,
         ) -> Result<serde_json::Value, crate::remote_link::LinkError> {
+            if self.off.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(crate::remote_link::LinkError::Down("no route".into()));
+            }
             match method {
                 Method::RemotePlaces => return Ok(serde_json::json!({"places": []})),
                 Method::RemoteSessions => {
@@ -3914,7 +3919,9 @@ mod flow {
     fn a_machine_that_does_not_answer_is_one_line_and_a_late_answer_is_dropped() {
         let w = Wx::new(1.0);
         w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
-        link_to(&w, Arc::new(FakeHost::default()));
+        let host = mac_host(&w);
+        let off = |now| host.off.store(now, std::sync::atomic::Ordering::SeqCst);
+        off(true);
         w.h.comp
             .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
         let i = menu_row(&w, "Mac Mini").unwrap();
@@ -3932,7 +3939,7 @@ mod flow {
         );
         assert_eq!(w.h.comp.get_rfolder_rows().row_count(), 0);
         // Try again: the machine is back, and the same folder (its home) lists.
-        mac_host(&w);
+        off(false);
         w.h.comp.invoke_rfolder_retry();
         assert!(w.h.comp.get_rfolder_loading());
         assert_eq!(w.h.comp.get_rfolder_error().as_str(), "");
@@ -3960,9 +3967,16 @@ mod flow {
     fn a_link_that_never_answers_ends_in_the_no_answer_line_not_loading_forever() {
         let w = Wx::new(1.0);
         w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
-        let hung = crate::sessions_scene::Told(Arc::new(|_, _, _| {
-            std::thread::sleep(std::time::Duration::from_secs(5)); // sync-ok: a test's link that hangs
-            Err(crate::remote_link::LinkError::Down("late".into()))
+        // Its first two links hang; it is back after them.
+        let (hang, back) = (std::sync::atomic::AtomicBool::new(true), mac_host(&w));
+        let hang = Arc::new(hang);
+        let hangs = hang.clone();
+        let hung = crate::sessions_scene::Told(Arc::new(move |m, method, p| {
+            if hangs.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_secs(1)); // sync-ok: a test's link that hangs
+                return Err(crate::remote_link::LinkError::Down("late".into()));
+            }
+            back.answer(m, method, p)
         }));
         w.ctl.borrow_mut().set_far_links(Arc::new(hung));
         w.ctl
@@ -3979,8 +3993,9 @@ mod flow {
             "Mac Mini does not answer"
         );
         assert_eq!(w.ctl.borrow().rfolder_state()["loading"], false);
-        // Try again with the machine back.
-        mac_host(&w);
+        // Try again with the machine back: once a link that hung has ended there is room for a new one.
+        hang.store(false, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(1100)); // sync-ok: a test waits for the hung links
         w.h.comp.invoke_rfolder_retry();
         listed(&w);
         assert_eq!(w.h.comp.get_rfolder_rows().row_count(), 2);

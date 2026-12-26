@@ -1875,7 +1875,6 @@ impl Scene {
             let mut c = self.ctl.borrow_mut();
             c.model_mut().set_agent(&id, Some(AgentKind::Claude));
             c.scene_session(&id, session);
-            c.set_working(&id, (i == 0).then(scene_now));
         }
         {
             let mut c = self.ctl.borrow_mut();

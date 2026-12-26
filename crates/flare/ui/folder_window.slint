@@ -102,11 +102,13 @@ component PlaceRow inherits Rectangle {
     // The arrow folds the drives away; the rest of the row goes to them.
     fold-ta := TouchArea {
         enabled: root.place.fold != 0;
+        x: 0px;
         width: root.place.fold != 0 ? 26px : 0px;
         height: parent.height;
         clicked => { root.folded(); }
     }
     if root.place.fold != 0: Rectangle {
+        x: 0px;
         width: 26px;
         accessible-role: button;
         accessible-label: root.place.fold == 1 ? "Hide the drives" : "Show the drives";
@@ -521,6 +523,9 @@ export component FolderWindow inherits Rectangle {
             clip: true;
 
             HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
                 height: root.head-h;
                 padding-left: 18px;
                 padding-right: 24px;

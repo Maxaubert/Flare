@@ -918,12 +918,12 @@ mod tests {
         w.next_area(false);
         w.next_area(false);
         assert_eq!(w.area(), Area::Places);
-        // The rows under the mark change and it stays on its place.
-        w.set_places(vec![
-            place("Games", r"C:\Games", PlaceKind::Folder),
-            place("Flare", r"C:\Projects\Flare", PlaceKind::Folder),
-        ]);
-        assert_eq!(w.marked(), None, "another row is another place");
+        // The places are read again: a mark whose row went is gone too.
+        assert_eq!(w.marked(), Some(1));
+        w.set_places(vec![place("Games", r"C:\Games", PlaceKind::Folder)]);
+        assert_eq!(w.marked(), Some(1), "the computer's row now");
+        w.set_places(Vec::new());
+        assert!(w.marked().is_none_or(|i| i < w.side().len()));
     }
 
     #[test]

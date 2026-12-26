@@ -328,7 +328,8 @@ impl Sheet {
         if seq != self.seq {
             return None;
         }
-        let added = add_newest(&mut self.rows, hit, ROWS_MAX)?;
+        let max = if self.asked { ROWS_MAX } else { LATEST };
+        let added = add_newest(&mut self.rows, hit, max)?;
         // The picked row fell off: the last one is the nearest.
         if self.picked.is_some() && self.at_picked().is_none() {
             self.picked = self.rows.last().map(key_of);
