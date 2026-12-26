@@ -11872,3 +11872,55 @@ Codex's hooks cannot tell their tab, so with an empty text Sonara takes the only
 stays silent when two have. Not checked: a recorded later page (the tests
 change the header of page 1), the spoken result with a real Sonara, Codex on a Mac, a tab under 28 columns, and a header with a countdown ("auto-resolves in", in the program's
 strings but never seen; it reads as nothing). Codex refuses a question without options, so there is no such form.
+1921. **On macOS an extra Claude account's login is its own keychain item, read by its attributes only.** Claude Code
+on a Mac keeps a login in the login keychain, not in `.credentials.json`: service "Claude Code-credentials" with no
+`CLAUDE_CONFIG_DIR`, else "Claude Code-credentials-" and the first 8 hex digits of the SHA-256 of the variable's text
+as given (a trailing slash makes another item). Measured on 2026-12-22 with Claude Code 2.1.356: the services its
+`security find-generic-password` calls named, `CLAUDE_CONFIG_DIR` unset, set, and set with a slash. An extra account's
+item is named after its folder, the text its tabs get; the default account's after the person's own
+`CLAUDE_CONFIG_DIR`. The account's login is there when its file is, else (macOS) when its own item is: a Security
+framework query for attributes only, with items that need the person's say skipped, so no secret and no prompt. The
+default account's item never stands in for an extra one. The plan comes from `.claude.json`; only when that has none,
+from the item's JSON through `/usr/bin/security -w`, the program Claude Code writes and reads the item with (so its
+access list already trusts it), and only the plan is kept. The status check counts the same item as a login file ("Login
+expired", not "Signed out"), the default account's included: it used to skip the default account's item, so a default
+login kept in the keychain alone read as Signed out when `claude auth status` printed no JSON, and a failed sign-out
+of it passed for a done one. Held by `the_service_is_claude_codes_own` (`claude_keychain.rs`),
+`an_extra_claude_accounts_login_is_its_own_keychain_item` and
+`the_default_accounts_keychain_item_counts_as_its_login_file` (`accounts.rs`, a fake keychain). Not checked: a real extra
+account's item on a Mac (none was signed in on the measuring Mac), and that `security -w` never prompts for an item
+another program wrote.
+
+1922. **The quick view on macOS reads the account in use's own keychain item, never another's.** The token and plan come
+from the item of the Claude account in use (an extra account's suffixed item, else the default account's), then from
+that account's `.credentials.json`. It used to read "Claude Code-credentials" first whatever account was in use, so an
+extra account showed the default account's limits. A login counts as gone only with neither the file nor the item.
+Held by `the_quick_view_reads_the_active_accounts_own_item` (`usage_api.rs`, a fake keychain).
+
+1923. **Removing an extra Claude account on macOS deletes its keychain item, and never the default account's.** Before
+its folder goes, `/usr/bin/security delete-generic-password -s <its service>` runs until the item is gone (at most 8
+items); only the service name is in the command line and the output is dropped unread. Only a suffixed service
+("Claude Code-credentials-" and 8 hex digits) is ever deleted; the default account's is refused in code. A failure, or
+items still left after 8 deletes, is logged (no secret is in it) and stops the removal: the folder stays, so no
+working login outlives a removed account. Held by `the_default_item_is_never_deleted` (`claude_keychain.rs`),
+`removing_a_claude_account_forgets_its_keychain_login_only` and
+`a_keychain_login_that_cannot_be_deleted_keeps_the_account` (`accounts.rs`). Not checked:
+the delete on a real item.
+
+1924. **On macOS the quick view sees a renewed login by its keychain item's mark.** After a 401 or an expired token the
+worker waits for the login to change. With the login in the keychain there is no file whose time moves, so the stamp
+is the item's attributes (account, creation and change times) hashed; the file's time is used only without an item.
+The mark is made a `SystemTime` of whole seconds (its low 32 bits) only to be compared: Windows keeps 100 ns steps, so nanoseconds made nearby marks one stamp there. Held by `a_renewed_keychain_login_changes_the_stamp`
+(`usage_api.rs`).
+
+1925. **The Accounts page says "this Mac" on a Mac.** The default account's Remove question ("This signs this Mac out of
+it") and agy's note ("agy keeps one login on this Mac for now.") follow the system; Windows keeps "this PC". Held by
+`a_mac_is_this_mac` (`flare-settings` `page/accounts.rs`, macOS only) and
+`the_default_accounts_question_says_it_signs_this_pc_out`.
+
+1926. **"Switch account at the limit" is greyed off Windows while the live switch is off.** Switching at the limit runs
+only with the live account switch (rules 1660 and 1733), which is Windows only so far, so on a Mac the row is greyed,
+cannot be flipped and says "Not on this Mac yet: Claude's live account switch is Windows only." Windows keeps the row
+as it was, also with the live switch off. Held by `the_auto_switch_row_is_greyed_without_a_live_switch`
+(`flare-settings` `page/accounts.rs`) and `the_auto_switch_row_is_greyed_only_off_windows_without_live`
+(`accounts_page.rs`).

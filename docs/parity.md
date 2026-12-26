@@ -1870,3 +1870,15 @@ helper, pipe and process facts; the protocol is the same.
 
 Not checked on a Mac: the plugin installed and turned on in the running app with a real tunnel, and a `tunnel-client`
 started from Terminal, iTerm or ssh being served live.
+
+## Mac catch-up, batch 3: Claude accounts on the keychain (2026-12-22)
+
+Plan: `docs/superpowers/specs/2026-12-22-mac-catch-up.md`. Regression rules 1921 to 1926.
+
+- [x] An extra Claude account's login and plan read from its own keychain item ("Claude Code-credentials-<8 hex>", the SHA-256 of its folder), attributes only for the login. Stands in for `.credentials.json`. (an_extra_claude_accounts_login_is_its_own_keychain_item, crates/flare/src/accounts.rs; the_service_is_claude_codes_own, crates/flare/src/claude_keychain.rs)
+- [x] The quick view's limits use the account in use's own item, never the default one's; a renewed login is seen by the item's mark. (the_quick_view_reads_the_active_accounts_own_item, a_renewed_keychain_login_changes_the_stamp, crates/flare/src/usage_api.rs)
+- [x] Removing an extra Claude account deletes its item; the default item is never deleted. (the_default_item_is_never_deleted, removing_a_claude_account_forgets_its_keychain_login_only)
+- [x] The Accounts page says "this Mac". (macOS: a_mac_is_this_mac, crates/flare-settings/src/page/accounts.rs)
+- [x] "Switch account at the limit" greyed with its reason until the live switch is ported (batch 4). (the_auto_switch_row_is_greyed_without_a_live_switch, the_auto_switch_row_is_greyed_only_off_windows_without_live)
+
+The live account switch itself on the keychain is batch 4.

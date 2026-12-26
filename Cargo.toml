@@ -127,6 +127,9 @@ objc2-core-foundation = "=0.3.2"
 # versions wgpu-hal already pulls in (Cargo.lock), so the build adds no copy of either.
 objc2-metal = { version = "=0.3.2", default-features = false, features = ["std"] }
 objc2-io-surface = "=0.3.2"
+# Claude accounts on the macOS keychain (rules 1921 to 1929): an item's attributes only (whether it is there, when it
+# changed), never its secret. macOS only.
+security-framework = { version = "=3.7.0", default-features = false }
 velopack = "=1.2.161"
 embed-resource = "=3.0.12"
 ureq = "=3.5.2"

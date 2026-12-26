@@ -20,6 +20,7 @@ mod badge;
 mod caret_blink;
 mod chords;
 mod chrome_apply;
+mod claude_keychain;
 mod claude_relay;
 mod claude_sessions;
 mod cli_claude;

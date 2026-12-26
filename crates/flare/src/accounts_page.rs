@@ -373,6 +373,12 @@ struct SignInTab {
 /// An account: its AI and its id.
 type Key = (String, String);
 
+/// Whether "Switch account at the limit" is greyed (rule 1926): off Windows while the live switch is not on, where it
+/// can do nothing. Windows keeps the row as it was.
+pub fn auto_switch_off(windows: bool, live: bool) -> bool {
+    !windows && !live
+}
+
 /// What [`AccountsHub::sign_in_step`] compares: it grows with each prompt of the tab's shell, and once when a Claude
 /// there names its session (a login made inside Claude shows no prompt).
 pub fn sign_in_mark(prompts: u64, session: bool) -> u64 {
@@ -1415,6 +1421,9 @@ impl AccountsHub {
         AccountsInfo {
             rows,
             agy_note: self.agy_here,
+            // Switching at the limit runs only with the live switch (rule 1926), which this system lacks so far.
+            // Windows keeps the row as it was.
+            auto_off: auto_switch_off(cfg!(windows), self.live_mode()),
         }
     }
 
@@ -2428,6 +2437,15 @@ mod tests {
     use crate::usage_feed::{NamedLimit, Report, Window};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicI64, Ordering};
+
+    /// Rule 1926: off Windows the auto-switch row is greyed while the live switch is off; Windows keeps it.
+    #[test]
+    fn the_auto_switch_row_is_greyed_only_off_windows_without_live() {
+        assert!(auto_switch_off(false, false));
+        assert!(!auto_switch_off(false, true));
+        assert!(!auto_switch_off(true, false));
+        assert!(!auto_switch_off(true, true));
+    }
 
     type Seen = Arc<Mutex<Vec<UiMsg>>>;
 

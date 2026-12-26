@@ -159,10 +159,11 @@ Two sources. The newest reading wins, whichever source it came from.
   reading over 30 seconds old, Flare sends one request: `GET https://api.anthropic.com/api/oauth/usage` with
   `Authorization: Bearer <token>` and `anthropic-beta: oauth-2025-04-20`. The token is Claude Code's own login:
   `claudeAiOauth.accessToken` in `~/.claude/.credentials.json` (or under `CLAUDE_CONFIG_DIR`); on macOS the login
-  keychain item "Claude Code-credentials" first. From the answer Flare reads the 5-hour and weekly limits, the weekly
-  limit of each model that has its own (at most 8 besides Fable) and your extra usage (Credits). Fable is always shown,
-  "–" when the answer never gave it. The plan (`subscriptionType`, `rateLimitTier`) is read from the same credentials
-  file; no extra request is made for it, and it shows even when the request fails (rule 1529).
+  keychain item of the account in use first ("Claude Code-credentials" for the default account, its own suffixed item
+  for an extra one, never another account's; rule 1922). From the answer Flare reads the 5-hour and weekly limits, the
+  weekly limit of each model that has its own (at most 8 besides Fable) and your extra usage (Credits). Fable is always
+  shown, "–" when the answer never gave it. The plan (`subscriptionType`, `rateLimitTier`) is read from the same
+  credentials file; no extra request is made for it, and it shows even when the request fails (rule 1529).
 - **The status line feed** (optional): Claude Code gives its numbers to a status line command. Pipe them on to Flare
   with one line (below). It is live only while a Claude Code session runs in a Flare tab.
 

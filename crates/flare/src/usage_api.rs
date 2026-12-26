@@ -4,8 +4,8 @@
 //!
 //! Always on while the quick view card shows (rule 1408, no switch since 2026-12-04). One GET to `https://api.anthropic.com/api/oauth/usage` with Claude
 //! Code's own login: `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json` (`claudeAiOauth.accessToken`, with
-//! `expiresAt` in Unix ms); on macOS the login keychain item "Claude Code-credentials" first (the same JSON), then the
-//! file. The endpoint is undocumented; a real call answered 200 on 2026-11-30 (the fixture
+//! `expiresAt` in Unix ms); on macOS the login keychain item of the account in use first (the same JSON, rule 1922,
+//! `claude_keychain`), then the file. The endpoint is undocumented; a real call answered 200 on 2026-11-30 (the fixture
 //! `tests/fixtures/usage_api_sample.json`). Only `five_hour` and `seven_day` are read, each null or
 //! `{utilization: 0 to 100, resets_at: ISO-8601}`, and the entries of `limits` for one model
 //! alone (rule 1419, `tests/fixtures/usage_api_fable.json`, 2026-12-01: Fable; no other model was seen yet, so the same
@@ -13,7 +13,8 @@
 //!
 //! The token is read-only and short-lived here (rule 1409): it is never refreshed, never written, never logged, never
 //! put in an error or a `Debug`, and is held only for the one request, in its header. An expired token is not sent:
-//! the worker waits until the credentials file changes (Claude Code renews it when it runs) or 5 minutes pass.
+//! the worker waits until the credentials change (the file's time, or on macOS the keychain item's mark; Claude Code
+//! renews them when it runs) or 5 minutes pass.
 //!
 //! Pace (rule 1410): every 2 minutes while the card shows; at once when the switch goes on or the card appears; when
 //! the popover opens on a reading over 30 s old. 429 or 5xx: 10 minutes. 401, 403, no login or an expired one: the
@@ -220,46 +221,78 @@ pub fn creds_file() -> Option<PathBuf> {
     Some(dir.join(".credentials.json"))
 }
 
-/// When the credentials file last changed (none without one, as on a Mac that keeps the login in the keychain).
-pub fn creds_stamp() -> Option<SystemTime> {
-    // sync-ok: the account source's worker, never the UI thread
-    std::fs::metadata(creds_file()?)
-        .and_then(|m| m.modified())
-        .ok()
-}
-
-/// The credentials JSON: on macOS the keychain item first, then the file.
-fn read_creds() -> Option<String> {
-    if cfg!(target_os = "macos")
-        && let Some(s) = keychain_creds()
-    {
-        return Some(s);
-    }
-    // sync-ok: the account source's worker, never the UI thread
-    std::fs::read_to_string(creds_file()?).ok()
-}
-
-/// `security find-generic-password -s "Claude Code-credentials" -w` (macOS; not tested on this PC). Its error output
-/// is dropped unread.
-fn keychain_creds() -> Option<String> {
-    // sync-ok: the account source's worker, never the UI thread
-    let out = std::process::Command::new("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-w",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output() // sync-ok: the account source's worker, never the UI thread
-        .ok()?;
-    if !out.status.success() {
+/// The keychain item of the Claude account in use (macOS, rule 1922): an extra account's own, else the default
+/// account's (named after the person's own `CLAUDE_CONFIG_DIR`, if any). Never another account's. None off macOS.
+pub fn active_service() -> Option<String> {
+    if !crate::claude_keychain::USED {
         return None;
     }
-    String::from_utf8(out.stdout)
-        .ok()
-        .map(|s| s.trim().to_string())
+    Some(match crate::accounts::active_dir("claude") {
+        Some(d) => crate::claude_keychain::service_for(Some(d.as_os_str())),
+        None => {
+            crate::claude_keychain::service_for(std::env::var_os("CLAUDE_CONFIG_DIR").as_deref())
+        }
+    })
+}
+
+/// When the login last changed: the keychain item's mark on macOS (rule 1924), else the credentials file's time. None
+/// without either.
+pub fn creds_stamp() -> Option<SystemTime> {
+    stamp_with(
+        crate::claude_keychain::system(),
+        active_service().as_deref(),
+        creds_file(),
+    )
+}
+
+/// [`creds_stamp`] over `kc`: `service`'s item's mark when it is there, else `file`'s time. The mark is made a
+/// [`SystemTime`] (whole seconds, on every system the same) only to be compared for a change; it is no time.
+pub fn stamp_with(
+    kc: &dyn crate::claude_keychain::Keychain,
+    service: Option<&str>,
+    file: Option<PathBuf>,
+) -> Option<SystemTime> {
+    if let Some(s) = service
+        && let Ok(Some(mark)) = kc.mark(s)
+    {
+        // Whole seconds (the mark's low 32 bits): a `SystemTime` keeps only 100 ns steps on Windows, so nanoseconds
+        // would make nearby marks one stamp.
+        return Some(SystemTime::UNIX_EPOCH + Duration::from_secs(mark & u64::from(u32::MAX)));
+    }
+    // sync-ok: the account source's worker, never the UI thread
+    std::fs::metadata(file?).and_then(|m| m.modified()).ok()
+}
+
+/// The credentials JSON: on macOS the keychain item of the account in use first, then its file.
+fn read_creds() -> Option<String> {
+    read_creds_with(
+        crate::claude_keychain::system(),
+        active_service().as_deref(),
+        creds_file(),
+    )
+}
+
+/// [`read_creds`] over `kc`: `service`'s item, else `file`. Only that one item is ever asked (rule 1922).
+pub fn read_creds_with(
+    kc: &dyn crate::claude_keychain::Keychain,
+    service: Option<&str>,
+    file: Option<PathBuf>,
+) -> Option<String> {
+    if let Some(s) = service
+        && let Some(t) = kc.secret(s)
+    {
+        return Some(t);
+    }
+    // sync-ok: the account source's worker, never the UI thread
+    std::fs::read_to_string(file?).ok()
+}
+
+/// The login of the account in use is kept somewhere: its file, or on macOS its keychain item.
+fn creds_there() -> bool {
+    // sync-ok: the account source's worker, never the UI thread
+    creds_file().is_some_and(|p| p.exists())
+        || active_service()
+            .is_some_and(|s| crate::claude_keychain::present(crate::claude_keychain::system(), &s))
 }
 
 /// The limits in a 200 answer as of `now_unix`: `five_hour` and `seven_day` (as weekly), each checked like a status
@@ -497,10 +530,7 @@ pub fn fetch_full_with(
 /// The real try with the plan and credits (the window's poller).
 pub fn fetch_live_full(now_unix: i64) -> Result<ClaudeReading, Failure> {
     let creds = read_creds();
-    let gone = login_gone(creds.as_deref(), || {
-        // sync-ok: the account source's worker, never the UI thread
-        creds_file().is_some_and(|p| p.exists())
-    });
+    let gone = login_gone(creds.as_deref(), creds_there);
     let got =
         only_a_gone_login_signs_out(fetch_full_with(creds, now_unix, |t| http_get(URL, t)), gone);
     with_display_plan(got, display_plan())
@@ -1815,5 +1845,60 @@ mod tests {
             ),
             Err(f) => panic!("no reading: {f:?}"),
         }
+    }
+
+    /// Rule 1922: on macOS the quick view reads the account in use's own keychain item only, never the default
+    /// account's, then its file.
+    #[test]
+    fn the_quick_view_reads_the_active_accounts_own_item() {
+        use crate::claude_keychain::{FakeKeychain, SERVICE};
+        let mine = "Claude Code-credentials-d2658428";
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "DEFAULT")]);
+        assert_eq!(read_creds_with(&kc, Some(mine), None), None);
+        assert_eq!(*kc.secret_reads.lock().unwrap(), [mine]);
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "DEFAULT"), (mine, 2, "MINE")]);
+        assert_eq!(
+            read_creds_with(&kc, Some(mine), None).as_deref(),
+            Some("MINE")
+        );
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join(".credentials.json");
+        std::fs::write(&file, "FILE").unwrap();
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "DEFAULT")]);
+        assert_eq!(
+            read_creds_with(&kc, Some(mine), Some(file.clone())).as_deref(),
+            Some("FILE")
+        );
+        assert_eq!(
+            read_creds_with(&kc, None, Some(file)).as_deref(),
+            Some("FILE")
+        );
+    }
+
+    /// Rule 1924: on macOS a renewed login is seen by the keychain item's mark, with no file at all.
+    #[test]
+    fn a_renewed_keychain_login_changes_the_stamp() {
+        use crate::claude_keychain::FakeKeychain;
+        let mine = "Claude Code-credentials-d2658428";
+        let kc = FakeKeychain::with(&[(mine, 7, "{}")]);
+        let a = stamp_with(&kc, Some(mine), None);
+        assert!(a.is_some(), "an item with no file still stamps");
+        assert_eq!(
+            stamp_with(&kc, Some(mine), None),
+            a,
+            "the same item, the same stamp"
+        );
+        kc.items.lock().unwrap()[0].1 = 8;
+        let b = stamp_with(&kc, Some(mine), None);
+        assert!(b.is_some() && b != a, "a renewed item is a change");
+        assert_eq!(
+            stamp_with(&kc, Some("Claude Code-credentials-00000000"), None),
+            None
+        );
+        let mut p = Pacer::default();
+        p.claim(0, a);
+        p.tried(0, Err(Failure::Expired));
+        assert!(!p.due(90, a));
+        assert!(p.due(90, b));
     }
 }
