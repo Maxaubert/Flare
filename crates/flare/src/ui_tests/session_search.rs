@@ -7,7 +7,7 @@ use std::rc::Rc;
 use slint::platform::Key;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use crate::ui_harness::{Frame, Harness};
+use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::{AppWindow, SessionPart, SessionSearchPreview, SessionSearchRow};
 
 const SCALES2: [f32; 2] = [1.0, 2.25];
@@ -369,6 +369,26 @@ fn a_long_title_and_line_stay_inside_the_row() {
             assert!(a + 1 >= x0 && b <= right, "{s}, line {line}: {a} to {b}");
         }
         assert_eq!(line_ink(&h, 0).map(|(_, b)| b), Some(end), "{s}: the time");
+    }
+}
+
+/// An elided text is cut at its own box: the last line's is tall enough for a letter with a foot.
+#[test]
+fn the_last_line_of_a_row_is_not_cut_at_its_foot() {
+    for s in SCALES {
+        let foot = |why: &str| {
+            let r = SessionSearchRow {
+                why: why.into(),
+                ..bare(&[])
+            };
+            let h = sheet(s, vec![r]);
+            let (x0, y0, x1, y1) = part_of(&h, 16.0, 300.0, 36.0, 58.0);
+            let ink_box = h.render().bbox_where(x0, y0, x1, y1, ink);
+            ink_box.expect("the line is drawn").3
+        };
+        let down = foot("gone") - foot("none");
+        // A foot of Segoe UI at 11 px is 2.4 px; the software renderer's edge row may stay under the ink's limit.
+        assert!(down as f32 >= 2.0 * s, "{s}: the foot is {down} px");
     }
 }
 
