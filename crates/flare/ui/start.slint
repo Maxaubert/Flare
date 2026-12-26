@@ -160,8 +160,10 @@ component BlockWord inherits Rectangle {
 
     Timer {
         interval: 33ms;
-        running: root.shown && !Motion.reduced && root.step < StartWord.last;
-        triggered => { root.step += 1; }
+        running: root.shown && root.step < StartWord.last;
+        // Reduced motion ends it in one step, which paints nothing (the finished word is there already): with motion on
+        // again the word that was there does not fall.
+        triggered => { root.step = Motion.reduced ? StartWord.last : root.step + 1; }
     }
 
     // Its first three rows are room above the word: what falls is seen there.
@@ -172,6 +174,8 @@ component BlockWord inherits Rectangle {
         height: self.source.height * 1px / Px.scale;
         image-fit: fill;
         image-rendering: pixelated;
+        // The word around it has the name.
+        accessible-role: none;
         source: StartWord.frame(Motion.reduced ? StartWord.last : root.step, Px.scale, StartWord.icon, Theme.ground-solid, Theme.text, Theme.light);
     }
 }

@@ -479,8 +479,26 @@ fn with_reduced_motion_the_word_is_there_at_once() {
     h.advance(0);
     let first = word_of(&h);
     assert_eq!(first.iter().filter(|p| **p != GROUND).count(), 124 * 9 * 11);
-    steps(&h, 5);
-    assert_eq!(h.comp.get_word_step(), 0, "no timer runs");
+    // One step ends the fall, and it paints nothing.
+    h.advance(500);
+    let _ = h.render();
+    let _ = h.wants_frame();
+    for i in 0..30 {
+        h.advance(33);
+        assert!(!h.wants_frame(), "a frame was asked for, tick {i}");
+    }
+    assert_eq!(h.comp.get_word_step(), LAST_STEP);
+    // Motion comes back while the word is there: it does not fall. The next opening does.
+    h.comp.global::<Motion>().set_reduced(false);
+    steps(&h, 3);
+    assert_eq!(h.comp.get_word_step(), LAST_STEP, "the word stays");
+    assert_eq!(word_of(&h), first);
+    h.comp.set_shown(false);
+    h.advance(33);
+    h.comp.set_shown(true);
+    h.advance(0);
+    steps(&h, 3);
+    assert!(h.comp.get_word_step() <= 3, "the next opening falls");
 }
 
 /// The word is 339 by 83 css px over the list's left edge, its blocks flat colours on whole device pixels: the letters
