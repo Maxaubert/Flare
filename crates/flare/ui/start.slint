@@ -1,12 +1,11 @@
 // The start screen (Task 22). PT EmptyState.tsx and index.css (.p-start-in): the window with no
-// tab open. The mark and the name, a short list (New terminal, the folders last used, Settings)
+// tab open. The word FLARE built from blocks, a short list (New terminal, the folders last used, Settings)
 // and a quiet footer. No greeting, no explanation.
 //
 // Every row and divider sits at a whole device pixel (Px.snap), so the hover fill and the
 // dividers stay crisp at 100 to 300 percent: the nav's spacing is written out, not a layout's.
-import { Theme, Px, Motion } from "theme.slint";
+import { Theme, Px, Motion, StartWord } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
-import { AppMarkColor } from "mark.slint";
 import { Place } from "types.slint";
 import { TipKind } from "tip.slint";
 
@@ -139,12 +138,55 @@ component NavDivider inherits Rectangle {
     }
 }
 
+// The word FLARE from blocks of 9 x 11 px on a 10 x 12 grid, 339 px wide (issue #59). The blocks fall in and pile up once
+// when the start screen opens; then the timer stops and nothing is drawn. Rust paints each step (`start_word`).
+component BlockWord inherits Rectangle {
+    in property <bool> shown;
+    in property <bool> aside;
+    // The start screen closed: a tab opened. Settings in front of it does not close it, so coming back plays nothing.
+    property <bool> gone: !root.shown && !root.aside;
+    out property <int> step: 0;
+
+    width: 339px;
+    height: 83px;
+    accessible-role: image;
+    accessible-label: "Flare";
+
+    changed gone => {
+        if (self.gone) {
+            self.step = 0;
+        }
+    }
+
+    Timer {
+        interval: 33ms;
+        running: root.shown && root.step < StartWord.last;
+        // Reduced motion ends it in one step, which paints nothing (the finished word is there already): with motion on
+        // again the word that was there does not fall.
+        triggered => { root.step = Motion.reduced ? StartWord.last : root.step + 1; }
+    }
+
+    // Its first three rows are room above the word: what falls is seen there.
+    Image {
+        x: 0;
+        y: -Px.snap(36px);
+        width: self.source.width * 1px / Px.scale;
+        height: self.source.height * 1px / Px.scale;
+        image-fit: fill;
+        image-rendering: pixelated;
+        // The word around it has the name.
+        accessible-role: none;
+        source: StartWord.frame(Motion.reduced ? StartWord.last : root.step, Px.scale, StartWord.icon, Theme.ground-solid, Theme.text, Theme.light);
+    }
+}
+
 export component StartScreen inherits Rectangle {
     in property <[Place]> places;
     in property <string> version-text;          // "Version 0.1.0" or ""
     in property <string> new-key;               // from the chord table, e.g. Ctrl+T
     in property <string> settings-key;          // from the chord table, e.g. Ctrl+,
     in property <bool> shown;                   // rising edge plays the entrance
+    in property <bool> aside;                   // Settings is in front of it: the word does not fall again after it
     callback new-terminal();
     callback place-picked(string);
     callback settings();
@@ -159,9 +201,9 @@ export component StartScreen inherits Rectangle {
     property <length> foot-h: 36px;
     property <length> nav-w: min(340px, root.width - 48px);
     property <length> nav-h: root.places.length > 0 ? 112px + root.places.length * 38px : 93px;
-    // mark (84) + 16 + title (28) + 40 + nav
-    property <length> block-h: 84px + 16px + 28px + 40px + root.nav-h;
-    // Never above the top (rule 1346): a window too short for the block keeps the mark and the title, and the nav
+    // room for the fall (45) + the word (83) + 40 + nav
+    property <length> block-h: 45px + 83px + 40px + root.nav-h;
+    // Never above the top (rule 1346): a window too short for the block keeps the word, and the nav
     // scrolls in the room left above the footer.
     property <length> block-top: Px.snap(max(0px, (root.height - root.foot-h - root.block-h) / 2));
     out property <length> nav-view-h: nav.height;
@@ -170,34 +212,23 @@ export component StartScreen inherits Rectangle {
     property <float> t: root.shown ? 1 : 0;
     animate t { duration: Motion.d(420ms); easing: cubic-bezier(0.16, 1, 0.3, 1); }
 
-    // Everything above the footer: it rises 6 px and fades in with t.
+    out property <int> word-step: word.step;
+
+    // Beside the list, not in it: the list's rise and fade would take the blocks off the pixels.
+    word := BlockWord {
+        x: Px.snap((root.width - root.nav-w) / 2);
+        y: Px.snap(root.block-top + 45px);
+        shown: root.shown;
+        aside: root.aside;
+    }
+
+    // The list: it rises 6 px and fades in with t.
     content := Rectangle {
         x: 0;
         y: (1 - root.t) * 6px;
         width: root.width;
         height: root.height - root.foot-h;
         opacity: root.t;
-
-        AppMarkColor {
-            x: Px.snap((root.width - 84px) / 2);
-            y: root.block-top;
-            size: 84px;
-        }
-
-        Text {
-            x: 0;
-            y: root.block-top + 100px;
-            width: root.width;
-            height: 28px;
-            text: "Flare";
-            color: Theme.text;
-            font-size: 22px;
-            font-weight: 600;
-            letter-spacing: -0.22px;
-            font-family: Theme.font-ui;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
 
         nav := Flickable {
             x: Px.snap((root.width - root.nav-w) / 2);
@@ -313,6 +344,8 @@ export component StartScreenPreview inherits Window {
     in property <string> new-key;               // the tests set it from the chord table
     in property <string> settings-key;
     in property <bool> shown: true;
+    in property <bool> aside;
+    out property <int> word-step: sc.word-step;
     out property <length> new-y: sc.new-y;
     out property <length> nav-view-h: sc.nav-view-h;
     out property <length> nav-scroll: sc.nav-scroll;
@@ -331,6 +364,7 @@ export component StartScreenPreview inherits Window {
         new-key: root.new-key;
         settings-key: root.settings-key;
         shown: root.shown;
+        aside: root.aside;
         new-terminal => { root.new-terminal(); }
         place-picked(p) => { root.place-picked(p); }
         settings => { root.settings(); }

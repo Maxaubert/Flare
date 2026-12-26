@@ -278,11 +278,15 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 53] = [
+pub const SCENES: [&str; 57] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
     "start",
+    "start-fall",
+    "start-yellow",
+    "start-empty",
+    "start-long",
     "menu-places",
     "menu-tab",
     "dialog-close",
@@ -452,6 +456,18 @@ fn start_places(p: &PrefStore) {
     remember_root(p, &github("notes"));
 }
 
+/// The start screen with the yellow and black app icon.
+fn start_yellow(p: &PrefStore) {
+    start_places(p);
+    flare_settings::app_icon::set_app_icon_word(p, "hazard-reverse");
+}
+
+/// The start screen with folder names longer than its list is wide.
+fn start_long(p: &PrefStore) {
+    toggle_pin(p, &github(&"a-very-long-folder-name-".repeat(4)));
+    remember_root(p, &github(&"another-long-folder-name-".repeat(4)));
+}
+
 /// Two pinned places and three recent ones: the menu of the New tab button's arrow lists them.
 fn menu_places(p: &PrefStore) {
     cards(p);
@@ -477,7 +493,10 @@ pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
     match name {
         "sidebar-open" | "sidebar-find" => (saved(&side, 1), pinned),
         "sidebar-collapsed" => (saved(&side, 1), collapsed),
-        "start" => (saved(&[], 0), start_places),
+        "start" | "start-fall" => (saved(&[], 0), start_places),
+        "start-yellow" => (saved(&[], 0), start_yellow),
+        "start-empty" => (saved(&[], 0), |_| {}),
+        "start-long" => (saved(&[], 0), start_long),
         "menu-places" => (saved(&three, 0), menu_places),
         "dialog-close" => (saved(&three, 0), collapsed),
         // The Settings tab alone, as a fresh Prism Terminal profile shows it, in a fixed store
@@ -1870,6 +1889,16 @@ impl Scene {
             return self.stage_pill(name);
         }
         match name {
+            // The word's blocks fall in, a step each 33 ms: halfway, or to the finished word.
+            name if name.starts_with("start") => {
+                let steps = match name {
+                    "start-fall" => 30,
+                    _ => crate::start_word::LAST_STEP,
+                };
+                for _ in 0..steps {
+                    self.advance(33);
+                }
+            }
             "sidebar-find" => {
                 self.app.invoke_focus_sidebar_find();
                 self.type_text("pri");

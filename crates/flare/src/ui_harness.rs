@@ -252,6 +252,11 @@ impl<C: ComponentHandle> Harness<C> {
         slint::platform::update_timers_and_animations();
     }
 
+    /// Whether the window asked for a frame since the last one (it is drawn and dropped).
+    pub fn wants_frame(&self) -> bool {
+        self.win.draw_if_needed(|_| {})
+    }
+
     pub fn render(&self) -> Frame {
         let w = self.phys(self.css.0 as f32);
         let h = self.phys(self.css.1 as f32);

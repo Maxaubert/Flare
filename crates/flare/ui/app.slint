@@ -48,7 +48,7 @@ import { PreviewChip } from "devchip.slint";
 import { PanelLauncher, LauncherRow } from "launcher.slint";
 import { UpdateChip, UpdateNotice, UpdateWindow, UpdateBridge, UpdateChipPreview, UpdateWindowPreview, StagedToast } from "update.slint";
 
-export { Theme, Px, Motion, SettingsFixed } from "theme.slint";
+export { Theme, Px, Motion, SettingsFixed, StartWord } from "theme.slint";
 export { BarTint } from "bar_tint.slint";
 export { MarkMotion, MarkPreview, DictationTabMarkPreview, DictationTabMarkScene } from "tabmark.slint";
 export { TapeChipPreview, ChipBlob } from "tape_chip.slint";
@@ -1398,6 +1398,7 @@ export component AppWindow inherits Window {
     out property <length> start-y: start-screen.absolute-position.y;
     out property <length> start-w: start-screen.width;
     out property <length> start-h: start-screen.height;
+    out property <int> start-word-step: start-screen.word-step;
     out property <length> menu-panel-x: menu.panel-x;
     out property <length> menu-panel-y: menu.panel-y;
     out property <length> menu-w: menu.panel-w;
@@ -2310,6 +2311,7 @@ export component AppWindow inherits Window {
                         height: parent.height;
                         visible: root.front-kind == 2;
                         shown: root.front-kind == 2;
+                        aside: root.front-kind == 1;
                         places: root.places;
                         version-text: root.version-text;
                         new-key: root.new-key;

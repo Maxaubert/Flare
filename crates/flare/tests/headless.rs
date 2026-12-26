@@ -273,11 +273,15 @@ fn a_missing_bundle_fails_loudly_and_exits_three() {
 }
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-const SCENE_NAMES: [&str; 8] = [
+const SCENE_NAMES: [&str; 12] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
     "start",
+    "start-fall",
+    "start-yellow",
+    "start-empty",
+    "start-long",
     "menu-places",
     "menu-tab",
     "dialog-close",
@@ -753,9 +757,9 @@ fn scene_list_prints_every_scene_and_exits_0() {
     );
     let text = String::from_utf8_lossy(&out.stdout);
     let names: Vec<&str> = text.lines().collect();
-    // SCENES holds 53 names (30 scenes of the window, the 8 update scenes and the 15 dictation scenes; the tab bar's
+    // SCENES holds 57 names (34 scenes of the window, the 8 update scenes and the 15 dictation scenes; the tab bar's
     // scenes went with it on 2026-12-25, issue #355); the list prints all of them.
-    assert_eq!(names.len(), 53, "listed: {names:?}");
+    assert_eq!(names.len(), 57, "listed: {names:?}");
     for want in [
         "sidebar-open",
         "term-copied",

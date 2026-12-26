@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 use crate::side_slide::{SideSlide, SlideAim};
 use crate::ui_harness::{Frame, Harness, SCALES};
@@ -369,14 +369,17 @@ fn front_kind_selects_the_page() {
     let f = h.render();
     assert_eq!(f.count_where(a, b, c, d, is_red), 0);
     assert!(f.count_where(a, b, c, d, bright) > 0, "the word Settings");
-    // 2: the start screen's mark, the icon's own orange flame.
+    // 2: the start screen's word, once its blocks have fallen in: its feet wear the icon's own orange.
+    crate::start_word::wire(&h.comp.global::<crate::StartWord>());
     h.comp.set_front_kind(2);
     h.advance(0);
-    h.advance(450);
+    for _ in 0..crate::start_word::LAST_STEP {
+        h.advance(33);
+    }
     let f = h.render();
     assert_eq!(f.count_where(a, b, c, d, is_red), 0);
     let orange = |p: [u8; 4]| Frame::near(p, [0xff, 0x48, 0x00, 255], 12);
-    assert!(f.count_where(a, b, c, d, orange) > 0, "the mark");
+    assert!(f.count_where(a, b, c, d, orange) > 0, "the word");
     // 3: bare ground.
     h.comp.set_front_kind(3);
     h.advance(0);
@@ -400,7 +403,7 @@ fn popups_are_pointer_transparent_while_closed() {
         h.comp.on_start_new(move || c.set(c.get() + 1));
     }
     // The page is 604 high with a 36 footer: the block (261) is centred above it, New is its 4th piece.
-    let new_y = 36.0 + ((604.0_f32 - 36.0 - 261.0) / 2.0).round() + 84.0 + 16.0 + 28.0 + 40.0;
+    let new_y = 36.0 + ((604.0_f32 - 36.0 - 261.0) / 2.0).round() + 45.0 + 83.0 + 40.0;
     h.click(500.0, new_y + 18.0);
     assert_eq!(hits.get(), 1);
 }
