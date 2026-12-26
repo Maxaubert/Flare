@@ -886,6 +886,9 @@ Scope is v0.55.6 dictation: Parakeet, warm-up and the GPU pack are in; dictate-a
 
 ### Models and store
 
+Changed on 2026-12-26: the Voice models page replaced the manager list and the language picker (rules 2002 to 2010).
+The rows below say what was ported first. Some tests they name were renamed or removed with the old page.
+
 - [x] Engine pin: whisper.cpp tag b5130, asset `whisper-bin-x64.zip`, 8573270 bytes, sha256 f9ec6c52a2e949b62ab51fa21d0d497958f9e41c3010c157c4e42932d5316f3c; files copied flat (15): whisper-server.exe, whisper.dll, ggml.dll, ggml-base.dll, nine ggml-cpu-*.dll (alderlake, cannonlake, cascadelake, haswell, icelake, sandybridge, skylakex, sse42, x64), parakeet-cli.exe, parakeet.dll; all nine CPU variants kept (core/shared/dictationCatalog.ts). (M8: engine_is_the_pinned_official_cpu_build, engine_files_are_flat_unique_and_include_parakeets_runner, takes_the_gpu_pack_from_the_same_pinned_release_as_the_engine, crates/flare-dictation/src/catalog.rs; fetch_whisper_pins_match_the_catalogue, crates/flare-dictation/tests/fetch_whisper.rs)
 - [x] Models pinned to a Hugging Face commit, never `main`: Whisper 5359861c739e955e79d9a303bcbc70fb988958b1 (ggerganov/whisper.cpp), Parakeet 35156454d1a39de06863303dd209fd2bed6ee079 (ggml-org/parakeet-GGUF); a test enforces it (dictationCatalog.test). (M8: pins_every_whisper_model_to_a_commit_of_the_hugging_face_repo_never_main, pins_parakeet_v3_to_a_commit_of_ggml_org_parakeet_gguf_with_the_files_read_from_its_api, crates/flare-dictation/src/catalog.rs)
 - [x] base "Whisper Base" 147951465 B sha 60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe, Recommended on CPU, "Fast live text on any PC." (M8: gives_every_entry_an_https_url_an_exact_size_and_a_lowercase_checksum, holds_the_seven_models_and_the_one_gpu_pack_the_design_names, crates/flare-dictation/src/catalog.rs)
