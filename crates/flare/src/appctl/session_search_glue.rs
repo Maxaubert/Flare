@@ -244,6 +244,7 @@ impl AppCtl {
         let mut found = Vec::new();
         far.state = match m.answer {
             FarAnswer::Sessions(s) => {
+                ui.sheet.far_done(s.cut, s.more || s.late);
                 found = s.sessions;
                 Far::Here
             }

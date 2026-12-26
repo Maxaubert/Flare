@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use slint::platform::Key;
-use slint::{ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::{FolderWindowPreview, RemoteCrumb, SessionPart, SessionSearchRow, SidePlace};
@@ -170,9 +170,18 @@ fn the_three_parts_stand_apart_at_every_scale_in_both_looks() {
             let c = &h.comp;
             let theme = c.global::<crate::Theme>();
             let (bx, by, bw, bh) = (c.get_box_x(), c.get_box_y(), c.get_box_w(), c.get_box_h());
-            assert!((bw - 1072.0).abs() < 1.0 && (bh - 668.0).abs() < 1.0, "{what}: {bw} {bh}");
-            assert!((bx + bw / 2.0 - 640.0).abs() <= 1.0, "{what}: in the middle");
-            assert!((by + bh / 2.0 - 400.0).abs() <= 1.0, "{what}: in the middle");
+            assert!(
+                (bw - 1072.0).abs() < 1.0 && (bh - 668.0).abs() < 1.0,
+                "{what}: {bw} {bh}"
+            );
+            assert!(
+                (bx + bw / 2.0 - 640.0).abs() <= 1.0,
+                "{what}: in the middle"
+            );
+            assert!(
+                (by + bh / 2.0 - 400.0).abs() <= 1.0,
+                "{what}: in the middle"
+            );
             // The parts, left to right: the places, the folders, the cards.
             let (px0, lx, cx) = (c.get_places_x(), c.get_list_x(), c.get_cards_x());
             assert!(px0 > bx && lx > px0 + c.get_places_w(), "{what}");
@@ -181,7 +190,10 @@ fn the_three_parts_stand_apart_at_every_scale_in_both_looks() {
             // The folders are on their own ground, the places on another.
             let foot = by + bh - 30.0;
             let main = px(&h, &f, lx + 40.0, foot);
-            assert!(near(main, rgb(theme.get_side_flat()), 3.0), "{what}: {main:?}");
+            assert!(
+                near(main, rgb(theme.get_side_flat()), 3.0),
+                "{what}: {main:?}"
+            );
             let side = px(&h, &f, px0 + 40.0, foot);
             assert_ne!(side, main, "{what}: the places are on another ground");
             // A line stands between the folders and the cards all the way down.
@@ -197,9 +209,17 @@ fn the_three_parts_stand_apart_at_every_scale_in_both_looks() {
             let y = c.get_cards_y() + 6.0;
             let band = px(&h, &f, cx + 8.0, y);
             let ground = px(&h, &f, cx + c.get_cards_w() - 20.0, y);
-            assert!(ground != main && band != ground, "{what}: {band:?} {ground:?} {main:?}");
+            assert!(
+                ground != main && band != ground,
+                "{what}: {band:?} {ground:?} {main:?}"
+            );
             // New tab here is the accent.
-            let word = px(&h, &f, c.get_open_x() + 8.0, c.get_open_y() + c.get_open_h() / 2.0);
+            let word = px(
+                &h,
+                &f,
+                c.get_open_x() + 8.0,
+                c.get_open_y() + c.get_open_h() / 2.0,
+            );
             assert!(near(word, rgb(theme.get_accent()), 4.0), "{what}: {word:?}");
         }
     }
@@ -233,7 +253,11 @@ fn the_pointer_reaches_every_part_and_never_what_is_behind() {
         let (x, y) = (c.get_up_x() + 14.0, c.get_up_y() + 14.0);
         h.move_to(x, y);
         h.advance(16);
-        assert_eq!(c.get_tip_text(), "Up one folder", "{s}: only an icon, so a tip");
+        assert_eq!(
+            c.get_tip_text(),
+            "Up one folder",
+            "{s}: only an icon, so a tip"
+        );
         h.click(x, y);
         assert_eq!(said(&h), "open-here,up,", "{s}");
         h.move_to(600.0, c.get_box_y() + 4.0);
@@ -258,7 +282,13 @@ fn the_pointer_reaches_every_part_and_never_what_is_behind() {
 fn the_keys_are_the_windows_from_the_moment_it_opens() {
     let h = open(1.0);
     assert!(h.comp.get_keys_held());
-    for k in [Key::UpArrow, Key::DownArrow, Key::RightArrow, Key::LeftArrow, Key::Return] {
+    for k in [
+        Key::UpArrow,
+        Key::DownArrow,
+        Key::RightArrow,
+        Key::LeftArrow,
+        Key::Return,
+    ] {
         key(&h, k);
     }
     assert_eq!(said(&h), "key 0,key 1,key 2,key 3,key 4,");
@@ -292,7 +322,10 @@ fn a_folder_that_does_not_open_shows_why_and_try_again() {
         let h = open(s);
         let c = &h.comp;
         let middle = |c: &FolderWindowPreview| {
-            (c.get_retry_x() + c.get_retry_w() / 2.0, c.get_retry_y() + c.get_retry_h() / 2.0)
+            (
+                c.get_retry_x() + c.get_retry_w() / 2.0,
+                c.get_retry_y() + c.get_retry_h() / 2.0,
+            )
         };
         let (x, y) = middle(c);
         h.click(x, y);
@@ -304,8 +337,14 @@ fn a_folder_that_does_not_open_shows_why_and_try_again() {
         c.set_fail_line("Check that it is on and connected to your network.".into());
         settle(&h);
         let (x, y) = middle(c);
-        assert!(x > c.get_list_x() && x < c.get_box_x() + c.get_box_w(), "{s}");
-        assert!(y > c.get_box_y() && y < c.get_box_y() + c.get_box_h(), "{s}");
+        assert!(
+            x > c.get_list_x() && x < c.get_box_x() + c.get_box_w(),
+            "{s}"
+        );
+        assert!(
+            y > c.get_box_y() && y < c.get_box_y() + c.get_box_h(),
+            "{s}"
+        );
         h.click(x, y);
         assert_eq!(said(&h), "retry,", "{s}");
         // The places stay, so the person can go elsewhere.
@@ -343,7 +382,10 @@ fn a_long_path_keeps_the_current_folder_in_view() {
     for s in SCALES {
         let h = open(s);
         let (bx, bw) = (h.comp.get_crumbs_x(), h.comp.get_crumbs_w());
-        assert!((h.comp.get_crumb_row_x() - bx).abs() < 0.5, "scale {s}: short crumbs moved");
+        assert!(
+            (h.comp.get_crumb_row_x() - bx).abs() < 0.5,
+            "scale {s}: short crumbs moved"
+        );
         assert!(h.comp.get_crumb_row_w() < bw, "scale {s}");
         h.comp.set_crumbs(crumbs(&[
             "Office PC",
@@ -354,14 +396,20 @@ fn a_long_path_keeps_the_current_folder_in_view() {
         ]));
         settle(&h);
         let (x, w) = (h.comp.get_crumb_row_x(), h.comp.get_crumb_row_w());
-        assert!(w > bw, "scale {s}: the path should be too long ({w} in {bw})");
+        assert!(
+            w > bw,
+            "scale {s}: the path should be too long ({w} in {bw})"
+        );
         assert!(
             (x + w - (bx + bw)).abs() < 0.5,
             "scale {s}: the row ends at {} but the box at {}",
             x + w,
             bx + bw
         );
-        assert!(bx + bw <= h.comp.get_open_x(), "scale {s}: New tab here is free");
+        assert!(
+            bx + bw <= h.comp.get_open_x(),
+            "scale {s}: New tab here is free"
+        );
     }
 }
 
@@ -373,7 +421,9 @@ fn the_marked_row_is_kept_in_sight_and_a_new_folder_starts_at_its_top() {
         let many: Vec<String> = (0..300).map(|i| format!("folder {i}")).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         c.set_folders(names(&many));
-        c.set_sessions(model((0..40).map(|_| card("A title", "A line", "")).collect()));
+        c.set_sessions(model(
+            (0..40).map(|_| card("A title", "A line", "")).collect(),
+        ));
         c.set_own(30);
         settle(&h);
         let seen = |i: f32| {
@@ -390,17 +440,27 @@ fn the_marked_row_is_kept_in_sight_and_a_new_folder_starts_at_its_top() {
         c.set_part(2);
         c.set_at(35);
         settle(&h);
-        assert!(c.get_cards_scrolled() < -20.0 * CARD, "{s}: the cards have their own");
+        assert!(
+            c.get_cards_scrolled() < -20.0 * CARD,
+            "{s}: the cards have their own"
+        );
         // A click on a row that was scrolled there is that row.
         c.set_part(1);
         c.set_at(200);
         settle(&h);
-        h.click(c.get_list_x() + 60.0, c.get_list_y() + c.get_scrolled() + 199.5 * ROW);
+        h.click(
+            c.get_list_x() + 60.0,
+            c.get_list_y() + c.get_scrolled() + 199.5 * ROW,
+        );
         assert_eq!(said(&h), "enter 199,", "{s}");
         c.set_at(-1);
         c.set_folders(names(&["one", "two"]));
         settle(&h);
-        assert_eq!((c.get_scrolled(), c.get_cards_scrolled()), (0.0, 0.0), "{s}");
+        assert_eq!(
+            (c.get_scrolled(), c.get_cards_scrolled()),
+            (0.0, 0.0),
+            "{s}"
+        );
     }
 }
 
@@ -417,14 +477,28 @@ fn long_names_stay_in_their_part() {
             let end = cx + c.get_cards_w();
             let box_of = |x0: f32, x1: f32, y0: f32, y1: f32| {
                 let g = f.px(h.phys(x0), h.phys(y0));
-                f.count_where(h.phys(x0), h.phys(y0), h.phys(x1), h.phys(y1), |p| !Frame::near(p, g, 6))
+                f.count_where(h.phys(x0), h.phys(y0), h.phys(x1), h.phys(y1), |p| {
+                    !Frame::near(p, g, 6)
+                })
             };
-            box_of(l + c.get_list_w() - 9.0, l + c.get_list_w(), c.get_list_y() + 2.0, c.get_list_y() + 36.0)
-                + box_of(end - 14.0, end - 2.0, c.get_cards_y() + 12.0, c.get_cards_y() + 48.0)
+            box_of(
+                l + c.get_list_w() - 9.0,
+                l + c.get_list_w(),
+                c.get_list_y() + 2.0,
+                c.get_list_y() + 36.0,
+            ) + box_of(
+                end - 14.0,
+                end - 2.0,
+                c.get_cards_y() + 12.0,
+                c.get_cards_y() + 48.0,
+            )
         };
         assert_eq!(gaps(&h.render()), 0, "{s}: short names");
         c.set_folders(names(&[&long, "b"]));
-        c.set_sessions(model(vec![card(&long, &long, &long), card(&long, &long, "")]));
+        c.set_sessions(model(vec![
+            card(&long, &long, &long),
+            card(&long, &long, ""),
+        ]));
         c.set_own(1);
         settle(&h);
         assert_eq!(gaps(&h.render()), 0, "{s}: long names");
@@ -441,9 +515,15 @@ fn the_window_fits_a_small_one() {
             assert!(c.get_box_x() >= 15.0, "{what}");
             assert!(c.get_box_x() + c.get_box_w() <= w as f32 - 15.0, "{what}");
             assert!(c.get_box_y() >= 23.0, "{what}");
-            assert!(c.get_box_y() + c.get_box_h() <= tall as f32 - 23.0, "{what}");
+            assert!(
+                c.get_box_y() + c.get_box_h() <= tall as f32 - 23.0,
+                "{what}"
+            );
             assert!(c.get_list_h() >= 100.0, "{what}: some folders show");
-            assert!(c.get_open_x() + c.get_open_w() <= c.get_box_x() + c.get_box_w(), "{what}");
+            assert!(
+                c.get_open_x() + c.get_open_w() <= c.get_box_x() + c.get_box_w(),
+                "{what}"
+            );
         }
     }
 }

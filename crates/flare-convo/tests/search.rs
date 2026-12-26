@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use flare_agent::resume::encode_cwd;
 use flare_convo::search::{
-    Caps, Event, Found, HEAD, LINE_MAX, Match, Outcome, Part, Query, RESULTS_MAX, SNIPPET_MAX,
-    Of, Store, THREADS_MAX, Want, list, newest_match, newest_match_with, run, snippet, transcripts,
+    Caps, Event, Found, HEAD, LINE_MAX, Match, Of, Outcome, Part, Query, RESULTS_MAX, SNIPPET_MAX,
+    Store, THREADS_MAX, Want, list, newest_match, newest_match_with, run, snippet, transcripts,
 };
 use serde_json::{Value, json};
 

@@ -12,10 +12,13 @@ use crate::places::Place;
 use crate::remote_folder::{LIST_LIMIT, Listing, listing_here};
 use crate::session_search::Key;
 
+/// Reads the names in a folder.
+type List = Arc<dyn Fn(&str) -> Result<Listing, String> + Send + Sync>;
+
 /// What reads this computer's disk for the window. Both BLOCK and run on workers only.
 #[derive(Clone)]
 pub struct HerePorts {
-    pub list: Arc<dyn Fn(&str) -> Result<Listing, String> + Send + Sync>,
+    pub list: List,
     pub places: Arc<dyn Fn() -> Vec<Place> + Send + Sync>,
     /// How long the window waits for the names of a folder before it says that the folder does not open.
     pub limit: Duration,
@@ -42,11 +45,24 @@ impl HerePorts {
 
 /// What the workers of this computer answer, each with the number of its ask.
 pub enum HereMsg {
-    Places { seq: u64, places: Vec<Place> },
-    Listed { seq: u64, answer: Result<Listing, String> },
-    Found { seq: u64, found: Found },
+    Places {
+        seq: u64,
+        places: Vec<Place>,
+    },
+    Listed {
+        seq: u64,
+        answer: Result<Listing, String>,
+    },
+    Found {
+        seq: u64,
+        found: Found,
+    },
     /// Whether the picked session opens: `why` when it does not.
-    Checked { seq: u64, key: Key, why: Option<Why> },
+    Checked {
+        seq: u64,
+        key: Key,
+        why: Option<Why>,
+    },
 }
 
 /// It prints its kind only: a message holds folders, titles and what was said.

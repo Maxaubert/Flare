@@ -258,15 +258,28 @@ fn a_named_session_an_open_tab_took_since_is_not_resumed_twice() {
 }
 
 #[test]
-fn ctrl_shift_n_asks_for_a_folder_and_opens_a_tab_there() {
-    let f = fx_with(Opts {
-        pick_answer: Some(PathBuf::from("C:\\picked")),
-        ..Opts::default()
-    });
+fn ctrl_shift_n_opens_the_folder_window_and_new_tab_here_a_tab_there() {
+    let f = fx();
+    let ports = crate::folder_here::HerePorts {
+        list: Arc::new(|dir: &str| {
+            Ok(crate::remote_folder::Listing {
+                path: dir.to_string(),
+                entries: Vec::new(),
+                truncated: false,
+            })
+        }),
+        ..crate::folder_here::HerePorts::none()
+    };
+    f.ctl.borrow_mut().set_here_ports(ports);
+    flare_settings::new_tab::set_new_tab_folder(&f.prefs, "C:\\picked");
     f.start_restore_and_wait();
+    let before = f.cwds();
     assert_eq!(f.key(shift_ctrl_key("N")), KeyOutcome::Consumed);
-    f.pump_until("the picked tab", |f| f.cwds() == ["C:\\picked"]);
-    assert_eq!(f.log.borrow().picks.len(), 1, "the picker asked once");
+    assert!(f.h.comp.get_rfolder_open());
+    f.pump_until("the folder", |f| f.h.comp.get_rfolder_can_open());
+    f.h.comp.invoke_rfolder_open_here();
+    f.pump_until("the tab there", |f| f.cwds().len() == before.len() + 1);
+    assert_eq!(f.cwds().last().map(String::as_str), Some("C:\\picked"));
 }
 
 #[test]

@@ -4845,8 +4845,7 @@ impl AppCtl {
         &self.convo
     }
 
-    /// Reads a Claude folder of the test's own instead of the profile's.
-    #[cfg(test)]
+    /// Reads this Claude folder instead of the profile's (a test's, a scene's).
     pub(crate) fn set_convo_claude_dir(&mut self, dir: Option<PathBuf>) {
         self.convo.set_claude_dir(dir);
     }
@@ -7513,9 +7512,9 @@ mod tests {
     mod ask_tests;
     mod auto_msg_tests;
     mod claude_sessions_tests;
+    mod folder_window_tests;
     mod open_claude_tests;
     mod past_tests;
-    mod folder_window_tests;
     mod remote_control_tests;
     mod review_tests;
     mod session_list_tests;
@@ -8171,7 +8170,7 @@ mod tests {
     }
 
     /// The folders this computer has, for the folder window: each with the names of those in it.
-    pub(super) fn disk(f: &Fx, folders: &[(&str, &[&str])]) {
+    fn disk(f: &Fx, folders: &[(&str, &[&str])]) {
         let all: HashMap<String, Vec<String>> = folders
             .iter()
             .map(|(p, n)| (p.to_string(), n.iter().map(|n| n.to_string()).collect()))
@@ -8196,7 +8195,7 @@ mod tests {
         f.ctl.borrow_mut().set_here_ports(ports);
     }
 
-    pub(super) fn folder_listed(f: &Fx, path: &str) {
+    fn folder_listed(f: &Fx, path: &str) {
         f.pump_until("the folder", |f| {
             let w = &f.h.comp;
             w.get_rfolder_open() && !w.get_rfolder_loading() && w.get_rfolder_path() == path

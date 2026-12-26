@@ -56,20 +56,17 @@ pub fn is_sessions_scene(name: &str) -> bool {
 }
 
 pub fn machines() -> Vec<Machine> {
-    [
-        (MAC, "Mac mini", Os::Mac),
-        (OFFICE, "Office PC", Os::Pc),
-    ]
-    .into_iter()
-    .map(|(id, name, os)| Machine {
-        id: id.into(),
-        name: name.into(),
-        kind: Some(os),
-        ssh: id.into(),
-        flare: "flare".into(),
-        ..Machine::default()
-    })
-    .collect()
+    [(MAC, "Mac mini", Os::Mac), (OFFICE, "Office PC", Os::Pc)]
+        .into_iter()
+        .map(|(id, name, os)| Machine {
+            id: id.into(),
+            name: name.into(),
+            kind: Some(os),
+            ssh: id.into(),
+            flare: "flare".into(),
+            ..Machine::default()
+        })
+        .collect()
 }
 
 // ---- this computer ----
@@ -79,7 +76,8 @@ const MANY: &str = r"C:\Projects\old projects";
 const LONG: &str = r"C:\Projects\Customer research";
 const NONE: &str = r"C:\Projects\New plan";
 const GONE: &str = r"C:\Projects\Archive";
-const LONG_INSIDE: &str = "Interviews and field notes from the second round of user visits in autumn";
+const LONG_INSIDE: &str =
+    "Interviews and field notes from the second round of user visits in autumn";
 
 /// Where the folder window of the scene opens.
 pub fn start_folder(name: &str) -> &'static str {
@@ -100,17 +98,72 @@ const DAY: u64 = 24 * HOUR;
 fn sessions() -> Vec<(String, u64, &'static str, &'static str)> {
     let at = |f: &str| f.to_string();
     vec![
-        (at(PROJECT), MINUTE, "Make the folder window calmer", "The list has more room now. I am checking the long names."),
-        (at(PROJECT), 9 * MINUTE, "Run the tests without a window", "They run hidden now. Two tests still open a window."),
-        (at(PROJECT), 5 * HOUR, "Keep the window size after a restart", "The size and the place are saved when you close it."),
-        (at(PROJECT), DAY, "Put the icons in one file", "All 48 icons are in one file. The old ones are gone."),
-        (format!(r"{PROJECT}\crates\flare-theme"), 2 * DAY, "Make the light theme easier to read", "The small text is darker now. Please look at the menus and at the test page."),
-        (format!(r"{PROJECT}\docs\mockups"), 4 * DAY, "Try three ways to show the tabs", "All three are on one page. I like the second one."),
-        (at(r"C:\Projects\Atlas"), 2 * HOUR, "Zoom the map with two fingers", "Both directions work. The test for it is new."),
-        (at(LONG), 5 * DAY, "Read all the notes from the user visits and write one page about what people asked for most often", "I read 31 notes. The same three problems come back in most of them and I put them at the top of the page."),
-        (format!(r"{LONG}\{LONG_INSIDE}"), 5 * DAY + HOUR, "Find every place where someone talks about the search", "There are 14 places in 9 notes."),
-        (format!(r"{MANY}\weather-map"), 14 * DAY, "Make the old map run again", "It runs. I had to change two lines for the new version of the map library."),
-        (format!(r"{MANY}\recipe-box"), 22 * DAY, "Save the recipes as text files", "There are 212 files now. One for each recipe."),
+        (
+            at(PROJECT),
+            MINUTE,
+            "Make the folder window calmer",
+            "The list has more room now. I am checking the long names.",
+        ),
+        (
+            at(PROJECT),
+            9 * MINUTE,
+            "Run the tests without a window",
+            "They run hidden now. Two tests still open a window.",
+        ),
+        (
+            at(PROJECT),
+            5 * HOUR,
+            "Keep the window size after a restart",
+            "The size and the place are saved when you close it.",
+        ),
+        (
+            at(PROJECT),
+            DAY,
+            "Put the icons in one file",
+            "All 48 icons are in one file. The old ones are gone.",
+        ),
+        (
+            format!(r"{PROJECT}\crates\flare-theme"),
+            2 * DAY,
+            "Make the light theme easier to read",
+            "The small text is darker now. Please look at the menus and at the test page.",
+        ),
+        (
+            format!(r"{PROJECT}\docs\mockups"),
+            4 * DAY,
+            "Try three ways to show the tabs",
+            "All three are on one page. I like the second one.",
+        ),
+        (
+            at(r"C:\Projects\Atlas"),
+            2 * HOUR,
+            "Zoom the map with two fingers",
+            "Both directions work. The test for it is new.",
+        ),
+        (
+            at(LONG),
+            5 * DAY,
+            "Read all the notes from the user visits and write one page about what people asked for most often",
+            "I read 31 notes. The same three problems come back in most of them and I put them at the top of the page.",
+        ),
+        (
+            format!(r"{LONG}\{LONG_INSIDE}"),
+            5 * DAY + HOUR,
+            "Find every place where someone talks about the search",
+            "There are 14 places in 9 notes.",
+        ),
+        (
+            format!(r"{MANY}\weather-map"),
+            14 * DAY,
+            "Make the old map run again",
+            "It runs. I had to change two lines for the new version of the map library.",
+        ),
+        (
+            format!(r"{MANY}\recipe-box"),
+            22 * DAY,
+            "Save the recipes as text files",
+            "There are 212 files now. One for each recipe.",
+        ),
     ]
 }
 
@@ -144,12 +197,37 @@ pub fn write_sessions(claude: &Path) -> Result<(), String> {
 fn folders_here(dir: &str) -> Option<Vec<&'static str>> {
     Some(match dir {
         PROJECT => vec![
-            "assets", "crates", "design", "docs", "examples", "installer", "plugins", "scripts", "tools",
+            "assets",
+            "crates",
+            "design",
+            "docs",
+            "examples",
+            "installer",
+            "plugins",
+            "scripts",
+            "tools",
         ],
         MANY => vec![
-            "alarm-clock", "audio-lab", "backup-tool", "bike-routes", "book-list", "budget-sheet", "camera-test",
-            "chess-clock", "color-mixer", "file-sorter", "font-viewer", "game-timer", "garden-plan", "home-lights",
-            "image-cutter", "keyboard-map", "music-shelf", "photo-frame", "recipe-box", "weather-map",
+            "alarm-clock",
+            "audio-lab",
+            "backup-tool",
+            "bike-routes",
+            "book-list",
+            "budget-sheet",
+            "camera-test",
+            "chess-clock",
+            "color-mixer",
+            "file-sorter",
+            "font-viewer",
+            "game-timer",
+            "garden-plan",
+            "home-lights",
+            "image-cutter",
+            "keyboard-map",
+            "music-shelf",
+            "photo-frame",
+            "recipe-box",
+            "weather-map",
         ],
         LONG => vec![
             LONG_INSIDE,
@@ -205,15 +283,51 @@ pub fn here_ports() -> HerePorts {
 fn sessions_there(machine: &str) -> Vec<(&'static str, u64, &'static str, &'static str, bool)> {
     if machine == MAC {
         vec![
-            ("/Users/me/Flare", 30, "Fix the crash when the lid closes", "The test for the lid is green. I am running all of them again.", true),
-            ("/Users/me/Sonara", 40 * MINUTE, "Make the voice list load faster", "The list is there at once now.", false),
-            ("/Users/me/Atlas", 2 * HOUR + MINUTE, "Why does the login test fail on macOS", "It waits for a window that never comes.", false),
-            ("/Users/me/Flare", 6 * HOUR, "Write the release notes", "The notes are ready to read.", false),
+            (
+                "/Users/me/Flare",
+                30,
+                "Fix the crash when the lid closes",
+                "The test for the lid is green. I am running all of them again.",
+                true,
+            ),
+            (
+                "/Users/me/Sonara",
+                40 * MINUTE,
+                "Make the voice list load faster",
+                "The list is there at once now.",
+                false,
+            ),
+            (
+                "/Users/me/Atlas",
+                2 * HOUR + MINUTE,
+                "Why does the login test fail on macOS",
+                "It waits for a window that never comes.",
+                false,
+            ),
+            (
+                "/Users/me/Flare",
+                6 * HOUR,
+                "Write the release notes",
+                "The notes are ready to read.",
+                false,
+            ),
         ]
     } else {
         vec![
-            (r"D:\work\Atlas", HOUR, "Speed up the import of large files", "Ten times faster in the test.", false),
-            (r"D:\work\Flare", 3 * HOUR, "Draw the settings page again", "The page has one column now.", false),
+            (
+                r"D:\work\Atlas",
+                HOUR,
+                "Speed up the import of large files",
+                "Ten times faster in the test.",
+                false,
+            ),
+            (
+                r"D:\work\Flare",
+                3 * HOUR,
+                "Draw the settings page again",
+                "The page has one column now.",
+                false,
+            ),
         ]
     }
 }
@@ -234,9 +348,18 @@ pub fn computers(name: &str) -> Told {
                 {"name": "me", "path": "/Users/me", "kind": "home"},
                 {"name": "Macintosh HD", "path": "/", "kind": "drive"},
             ]}),
-            _ => json!({"path": "/Users/me", "truncated": false, "entries":
-                ["Atlas", "Desktop", "Documents", "Downloads", "Flare", "Sonara"]
-                    .map(|n| json!({"name": n, "dir": true}))}),
+            _ => {
+                let names = [
+                    "Atlas",
+                    "Desktop",
+                    "Documents",
+                    "Downloads",
+                    "Flare",
+                    "Sonara",
+                ];
+                let entries = names.map(|n| json!({"name": n, "dir": true}));
+                json!({"path": "/Users/me", "truncated": false, "entries": entries})
+            }
         })
     }))
 }

@@ -130,7 +130,6 @@ fn make_on(inst: (tempfile::TempDir, Layout), prep: impl FnOnce(&Layout) -> Star
             Rc::new(move || c.get())
         },
         post: post.clone(),
-        pick_folder: Rc::new(|_, done| done(None)),
         clipboard: Rc::new(|_| {}),
         open_url: Rc::new(|_| {}),
         set_grid_source: Rc::new(|_| {}),

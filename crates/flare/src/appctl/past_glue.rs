@@ -155,7 +155,10 @@ impl AppCtl {
                 None => self.past_env(s.account.as_deref()).err(),
             },
             Some(machine) if self.far_holder(machine, &s.id).is_some() => None,
-            Some(_) => s.why.clone().or(s.folder.is_none().then_some(Why::FolderUnknown)),
+            Some(_) => s
+                .why
+                .clone()
+                .or(s.folder.is_none().then_some(Why::FolderUnknown)),
         }
     }
 

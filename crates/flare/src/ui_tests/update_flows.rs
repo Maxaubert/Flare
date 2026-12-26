@@ -106,7 +106,6 @@ fn make(mode: Mode, feed: Arc<dyn Feed>, probe: FakeFeed, current: &str) -> Fx {
             Rc::new(move || c.get())
         },
         post: post.clone(),
-        pick_folder: Rc::new(|_, done| done(None)),
         clipboard: Rc::new(|_| {}),
         open_url: Rc::new(|_| {}),
         set_grid_source: Rc::new(|_| {}),

@@ -1,10 +1,12 @@
 //! Session search through the real controller and window: made-up transcripts in the test's own folder, fake shells, and
 //! the keys as winit reports them with a live shell in front that writes down what it was sent.
 
+use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
 use flare_agent::resume::encode_cwd;
+use flare_tabs::tabs::Os;
 use serde_json::json;
 
 use super::key_release_tests::{key_path, letter, named, tap, type_text};
@@ -13,7 +15,9 @@ use super::*;
 use crate::accounts::{CLAUDE_VAR, FakeIo, account_dir};
 use crate::claude_sessions::SEARCH;
 use crate::past_sessions::Why;
+use crate::remote_link::LinkError;
 use crate::session_search::{SearchMsg, SearchMsgBox};
+use crate::sessions_scene::Told;
 use crate::window::KeyPath;
 
 const FRONT: &str = "C:\\a";
@@ -242,7 +246,10 @@ fn opening_lists_the_newest_sessions() {
     found(&f, 2);
     assert_eq!(f.h.comp.get_ssearch_heading(), "Latest");
     let first = row(&f, 0);
-    assert_eq!((first.name.as_str(), first.place.as_str()), ("something else", "a"));
+    assert_eq!(
+        (first.name.as_str(), first.place.as_str()),
+        ("something else", "a")
+    );
     assert_eq!(first.line.row_count(), 0);
     assert_eq!(first.computer, "", "no computer is linked");
     type_text(&f, &kp, "n");
@@ -619,11 +626,11 @@ pub(super) fn linked(id: &str, name: &str) -> crate::machines::Machine {
     }
 }
 
-type Told = crate::sessions_scene::Told;
-use crate::remote_link::LinkError;
-
 /// Two linked computers: `mac` answers with one session of the asked words, `office` as `office` says.
-fn link_two(f: &Fx, office: impl Fn() -> Result<serde_json::Value, LinkError> + Send + Sync + 'static) {
+fn link_two(
+    f: &Fx,
+    office: impl Fn() -> Result<serde_json::Value, LinkError> + Send + Sync + 'static,
+) {
     let machines = vec![linked("mac", "Mac mini"), linked("office", "Office PC")];
     let mut c = f.ctl.borrow_mut();
     c.on_msg(UiMsg::Machines(machines));
@@ -650,7 +657,11 @@ fn the_sessions_of_linked_computers_join_with_their_label() {
     let wait = Mutex::new(wait);
     link_two(&f, move || {
         let _ = wait.lock().unwrap().recv();
-        Ok(sessions_answer(vec![far_session(SESSION_B, "a needle in the office", 5)]))
+        Ok(sessions_answer(vec![far_session(
+            SESSION_B,
+            "a needle in the office",
+            5,
+        )]))
     });
     open_sheet(&f);
     f.pump_until("two computers", |f| row_count(f) == 2);
@@ -673,7 +684,11 @@ fn the_sessions_of_linked_computers_join_with_their_label() {
     f.pump_until("the words", |f| {
         f.ctl.borrow().past_settled() && row_count(f) == 3
     });
-    assert_eq!(row(&f, 2).name, "there needle", "they were asked for the words");
+    assert_eq!(
+        row(&f, 2).name,
+        "there needle",
+        "they were asked for the words"
+    );
     // Enter opens it in a tab on its computer.
     f.h.comp.invoke_ssearch_picked(2);
     assert!(!f.h.comp.get_ssearch_open());
@@ -681,7 +696,10 @@ fn the_sessions_of_linked_computers_join_with_their_label() {
     let c = f.ctl.borrow();
     let tag = c.model().remote_of(&front).cloned().expect("a remote tab");
     assert_eq!(tag.id, "mac");
-    assert_eq!(c.model().active().map(|t| t.cwd.clone()).as_deref(), Some("/Users/me/proj"));
+    assert_eq!(
+        c.model().active().map(|t| t.cwd.clone()).as_deref(),
+        Some("/Users/me/proj")
+    );
 }
 
 #[test]
@@ -692,7 +710,11 @@ fn a_computer_that_does_not_answer_is_one_line_with_try_again() {
     let is_up = up.clone();
     link_two(&f, move || {
         if is_up.load(Ordering::SeqCst) {
-            Ok(sessions_answer(vec![far_session(SESSION_B, "from the office", 5)]))
+            Ok(sessions_answer(vec![far_session(
+                SESSION_B,
+                "from the office",
+                5,
+            )]))
         } else {
             Err(LinkError::Down("no route".into()))
         }

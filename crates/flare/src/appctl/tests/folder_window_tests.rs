@@ -93,14 +93,25 @@ fn it_opens_at_the_folder_of_a_new_tab_with_its_sessions() {
     at_work(&f);
     let c = &f.h.comp;
     assert!(c.get_rfolder_open() && c.get_chrome_has_focus());
-    assert_eq!((path(&f).as_str(), folders(&f)), (WORK, vec!["app".into(), "docs".into()]));
+    assert_eq!(
+        (path(&f).as_str(), folders(&f)),
+        (WORK, vec!["app".into(), "docs".into()])
+    );
     // Its own first, then those of the folders inside, which say where.
     assert_eq!(names(&f), ["the new one", "the old one", "one inside"]);
     assert_eq!(c.get_rfolder_own(), 2);
     assert_eq!(cards(&f)[2].place, "app\\src");
     assert_eq!(cards(&f)[0].place, "");
-    let places: Vec<String> = c.get_rfolder_places().iter().map(|p| p.name.to_string()).collect();
-    assert_eq!(places.len(), 4, "a place, the computer, its drives: {places:?}");
+    let places: Vec<String> = c
+        .get_rfolder_places()
+        .iter()
+        .map(|p| p.name.to_string())
+        .collect();
+    assert_eq!(
+        places.len(),
+        4,
+        "a place, the computer, its drives: {places:?}"
+    );
     // New tab here.
     c.invoke_rfolder_open_here();
     assert!(!c.get_rfolder_open());
@@ -280,14 +291,19 @@ fn a_linked_computer_shows_its_places_folders_and_sessions() {
             Method::RemoteSessions if p["inside"].as_bool() == Some(true) => {
                 sessions_answer(vec![there(SESSION_B, "inside", "/Users/me/proj/app")])
             }
-            Method::RemoteSessions => sessions_answer(vec![there(SESSION_A, "its own", "/Users/me")]),
+            Method::RemoteSessions => {
+                sessions_answer(vec![there(SESSION_A, "its own", "/Users/me")])
+            }
             _ => home(),
         })
     });
     settled(&f);
     let c = &f.h.comp;
     assert_eq!(c.get_rfolder_title(), "Choose a folder on Mac mini");
-    assert_eq!((path(&f).as_str(), folders(&f)), ("/Users/me", vec!["proj".into()]));
+    assert_eq!(
+        (path(&f).as_str(), folders(&f)),
+        ("/Users/me", vec!["proj".into()])
+    );
     assert_eq!(names(&f), ["its own", "inside"]);
     assert_eq!(cards(&f)[1].place, "proj/app");
     assert!(cards(&f)[0].working, "what runs there");
@@ -344,7 +360,10 @@ fn a_late_answer_for_another_folder_is_dropped() {
     go.send(()).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     f.pump();
-    assert_eq!((path(&f).as_str(), folders(&f)), ("/Users/me", vec!["proj".into()]));
+    assert_eq!(
+        (path(&f).as_str(), folders(&f)),
+        ("/Users/me", vec!["proj".into()])
+    );
 }
 
 /// One window at a time, and none under a question.

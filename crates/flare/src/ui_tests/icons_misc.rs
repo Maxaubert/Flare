@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
 
-use slint::{ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::icons_tabs::{
     CHEVRON_DOWN, CLOSE, COG, ICON, Ink, expected_extent_px, ink_edges, region_around,
@@ -610,12 +610,12 @@ fn draw_up(s: f32) -> Drawn {
 fn draw_folder_row(s: f32) -> Drawn {
     let h = folder_window(s);
     let f = h.render();
-    let (cx, cy) = (
-        h.comp.get_list_x() + 14.0 + 9.0,
-        h.comp.get_list_y() + 20.0,
-    );
+    let (cx, cy) = (h.comp.get_list_x() + 14.0 + 9.0, h.comp.get_list_y() + 20.0);
     let r = region_around(&f, cx * s, cy * s, 12.0 * s);
-    let ink = rgb_of(h.comp.global::<crate::SettingsInk>().get_sub());
+    // `SettingsInk.sub`: 72 percent of the dim ink over the text's.
+    let t = h.comp.global::<crate::Theme>();
+    let (dim, text) = (rgb_of(t.get_dim()), rgb_of(t.get_text()));
+    let ink = std::array::from_fn(|c| dim[c] * 0.72 + text[c] * 0.28);
     (
         drawn(&f, r, ink),
         expected_extent_px(SIDE_FOLDER, 18.0, 24.0, 1.7 * 18.0 / 24.0, s),
@@ -733,11 +733,10 @@ fn draw_notice_close(s: f32) -> Drawn {
 }
 
 #[test]
-fn the_folder_browsers_back_home_and_file_glyphs_draw_at_full_size_at_every_scale() {
+fn the_folder_windows_glyphs_draw_at_full_size_at_every_scale() {
     for s in SCALES {
-        assert_size("folder browser Back", s, draw_bar_button(s, false));
-        assert_size("folder browser Home", s, draw_bar_button(s, true));
-        assert_size("folder browser file", s, draw_file_glyph(s));
+        assert_size("folder window up", s, draw_up(s));
+        assert_size("folder window folder", s, draw_folder_row(s));
     }
 }
 
@@ -861,8 +860,8 @@ fn the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale() {
 /// file's comment). `tabmark.slint`, `sidebar.slint` and `menus.slint` are covered by `icons_tabs.rs`
 /// and `icons_side.rs`; the rest by this file.
 const SIZED: [(&str, usize); 18] = [
-    // `the_folder_browsers_back_home_and_file_glyphs_draw_at_full_size_at_every_scale`: Back and Home share one.
-    ("remote_folder.slint", 2),
+    // `the_folder_windows_glyphs_draw_at_full_size_at_every_scale`: every icon of the window is one `LineIcon`.
+    ("folder_window.slint", 1),
     // `the_secret_fields_eye_and_the_chip_logo_draw_at_full_size_at_every_scale`, and the check and the spinner:
     // `the_checked_secrets_check_and_spinner_draw_at_full_size_at_every_scale`.
     ("plugin_ask.slint", 3),

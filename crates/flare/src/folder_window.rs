@@ -223,10 +223,6 @@ impl FolderWindow {
         });
     }
 
-    pub fn at(&self) -> &At {
-        &self.at
-    }
-
     /// The folder shown, once it has a name.
     pub fn path(&self) -> Option<&str> {
         match &self.at {
@@ -568,9 +564,7 @@ impl FolderWindow {
             return Default::default();
         }
         match self.sessions.end {
-            _ if self.at == At::Drives => {
-                ("Open a drive to see its sessions".into(), "", false)
-            }
+            _ if self.at == At::Drives => ("Open a drive to see its sessions".into(), "", false),
             End::Older => (
                 format!("{} has an older Flare", self.name),
                 "Update Flare there to see its sessions.",
@@ -784,7 +778,11 @@ mod tests {
     fn session(n: usize, age: u64, folder: &str) -> PastSession {
         PastSession {
             modified: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 - age),
-            ..PastSession::named(&format!("{n:08x}-0000-4000-8000-000000000000"), folder, None)
+            ..PastSession::named(
+                &format!("{n:08x}-0000-4000-8000-000000000000"),
+                folder,
+                None,
+            )
         }
     }
 
@@ -801,7 +799,11 @@ mod tests {
         assert_eq!(w.target().as_deref(), Some(r"C:\Projects\Flare"));
         assert_eq!(w.enter(0), None);
         w.failed("Office PC said: that folder cannot be read on the host");
-        assert_eq!(w.target(), None, "nothing opens in a folder that does not list");
+        assert_eq!(
+            w.target(),
+            None,
+            "nothing opens in a folder that does not list"
+        );
         assert!(w.retry() && w.loading());
         assert!(!w.retry(), "only after a failure");
     }
@@ -841,7 +843,10 @@ mod tests {
         w.listed(listing(r"D:\work", &["Aa", "Atlas", "Zz"]));
         assert_eq!((w.area(), w.marked()), (Area::Folders, Some(1)));
         assert_eq!(w.up(), Some(true));
-        w.listed(listing(r"D:\", &["$RECYCLE.BIN", "System Volume Information", "work"]));
+        w.listed(listing(
+            r"D:\",
+            &["$RECYCLE.BIN", "System Volume Information", "work"],
+        ));
         assert_eq!(w.folders(), ["work"], "Windows' own folders are left out");
         assert_eq!(w.marked(), Some(0));
         // The drives need no answer.
@@ -882,7 +887,11 @@ mod tests {
         assert_eq!(all[1].go, Some(At::Folder(r"C:\".into())));
         assert_eq!(all[2].go, None, "the folder shown goes nowhere");
         w.fold();
-        assert_eq!(w.side_on(), Some(Side::Computer), "its drive is folded away");
+        assert_eq!(
+            w.side_on(),
+            Some(Side::Computer),
+            "its drive is folded away"
+        );
         at(&mut w, r"D:\a\b\c\d\e", &[]);
         assert_eq!(labels(&w), ["Office PC", "\u{2026}", "c", "d", "e"]);
         assert_eq!(w.crumbs()[1].go, None);
@@ -948,7 +957,11 @@ mod tests {
     #[test]
     fn letters_jump_to_a_name() {
         let mut w = pc();
-        at(&mut w, r"C:\Projects", &["Atlas", "docs", "Dog house", "dogma"]);
+        at(
+            &mut w,
+            r"C:\Projects",
+            &["Atlas", "docs", "Dog house", "dogma"],
+        );
         w.letter("d", 1000);
         assert_eq!(w.marked(), Some(1));
         w.letter("d", 1100);
@@ -998,14 +1011,20 @@ mod tests {
         w.sessions.begin(r"C:\a");
         w.sessions.over(End::Silent);
         let (title, _, again) = w.session_note();
-        assert_eq!((title.as_str(), again), ("Office PC did not send its sessions", true));
+        assert_eq!(
+            (title.as_str(), again),
+            ("Office PC did not send its sessions", true)
+        );
         w.sessions.late();
         assert!(w.sessions.loading());
         assert!(w.sessions.add(session(1, 1, r"C:\a")).is_some());
         w.sessions.begin(r"C:\a");
         w.sessions.over(End::Older);
         let (title, line, again) = w.session_note();
-        assert_eq!((title.as_str(), again), ("Office PC has an older Flare", false));
+        assert_eq!(
+            (title.as_str(), again),
+            ("Office PC has an older Flare", false)
+        );
         assert_eq!(line, "Update Flare there to see its sessions.");
         w.sessions.begin(r"C:\a");
         w.sessions.over(End::Well);

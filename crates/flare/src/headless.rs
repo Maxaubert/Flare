@@ -46,8 +46,8 @@ use crate::e2e_probes::vertical;
 use crate::host::{GridHost, GridPainter, GridSource, SampleSource};
 use crate::live::{Live, LiveSource, shutdown};
 use crate::memory::process_memory;
-use crate::settings_ctl::SettingsCtl;
 use crate::sessions_scene;
+use crate::settings_ctl::SettingsCtl;
 use crate::settings_scene;
 use crate::shell_drawer::{DrawerParts, DrawerView, drawer_options};
 use crate::tab_host::TabHost;
@@ -505,9 +505,7 @@ pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
         name if is_mark_scene(name) => marks_setup(name),
         // The update scenes: one tab; the update controller is made over it when the scene stages.
         name if is_update_scene(name) => (saved(&[github("Flare")], 0), collapsed),
-        name if sessions_scene::is_sessions_scene(name) => {
-            (saved(&three, 0), cards)
-        }
+        name if sessions_scene::is_sessions_scene(name) => (saved(&three, 0), cards),
         // A tab's own menu and tooltip: over its card.
         _ => (saved(&three, 0), cards),
     }
@@ -1893,8 +1891,9 @@ impl Scene {
                 c.open_session_search();
             }
         }
-        self.win.dispatch_event(WindowEvent::WindowActiveChanged(true));
-        self.settle(name)?;
+        self.win
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        self.wait_past(name)?;
         let words = match name {
             "history-words" => "test",
             "history-none" => "invoice",
@@ -1902,7 +1901,7 @@ impl Scene {
         };
         if !words.is_empty() {
             self.type_text(words);
-            self.settle(name)?;
+            self.wait_past(name)?;
         }
         self.advance(400);
         self.pump();
@@ -1910,7 +1909,7 @@ impl Scene {
     }
 
     /// Waits until the open window of the past sessions has all its answers.
-    fn settle(&self, name: &str) -> Result<(), String> {
+    fn wait_past(&self, name: &str) -> Result<(), String> {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             self.pump();

@@ -302,17 +302,33 @@ fn the_computers_label_is_at_the_right_and_only_with_linked_ones() {
         let mut r = bare(&[]);
         r.title = parts(&[(&long, false)]);
         let h = sheet(s, vec![r.clone()]);
-        let label = part_of(&h, 640.0 - PAD - 12.0 - 96.0, 640.0 - PAD - 12.0, 12.0, 16.0);
+        let label = part_of(
+            &h,
+            640.0 - PAD - 12.0 - 96.0,
+            640.0 - PAD - 12.0,
+            12.0,
+            16.0,
+        );
         assert!(count(&h, label, ink) > 0, "{s}: the title goes there");
         r.computer = "A computer with a very long name".into();
         r.os = "mac".into();
         h.comp.set_rows(ModelRc::new(VecModel::from(vec![r])));
         settle(&h);
         // The label's own ground, and a gap before it.
-        assert_eq!(count(&h, label, ink), 0, "{s}: nothing over the label's top");
+        assert_eq!(
+            count(&h, label, ink),
+            0,
+            "{s}: nothing over the label's top"
+        );
         let (x, y) = (label.0 + h.phys(48.0), label.1 + h.phys(1.0));
         assert_ne!(h.render().px(x, y), GROUND, "{s}: the label has a ground");
-        let gap = part_of(&h, 640.0 - PAD - 12.0 - 96.0 - 9.0, 640.0 - PAD - 12.0 - 98.0, 4.0, 40.0);
+        let gap = part_of(
+            &h,
+            640.0 - PAD - 12.0 - 96.0 - 9.0,
+            640.0 - PAD - 12.0 - 98.0,
+            4.0,
+            40.0,
+        );
         assert_eq!(count(&h, gap, ink), 0, "{s}: the title stops before it");
     }
 }
@@ -330,12 +346,22 @@ fn the_foots_try_again_answers_a_click_only_while_it_is_there() {
             c.get_again_x() + c.get_again_w() / 2.0,
             c.get_again_y() + c.get_again_h() / 2.0,
         );
-        assert!(x < c.get_box_x() + c.get_box_w() && y > c.get_list_y() + ROW, "{s}");
+        assert!(
+            x < c.get_box_x() + c.get_box_w() && y > c.get_list_y() + ROW,
+            "{s}"
+        );
         h.click(x, y);
-        assert_eq!((c.get_agains(), c.get_closes(), c.get_picked()), (1, 0, -1), "{s}");
+        assert_eq!(
+            (c.get_agains(), c.get_closes(), c.get_picked()),
+            (1, 0, -1),
+            "{s}"
+        );
         assert!(c.get_field_focused(), "{s}");
         // A name too long for the line leaves it in the box.
-        let long = format!("{} did not answer.", "A computer with a long name ".repeat(9));
+        let long = format!(
+            "{} did not answer.",
+            "A computer with a long name ".repeat(9)
+        );
         c.set_note(long.as_str().into());
         settle(&h);
         let end = c.get_again_x() + c.get_again_w();
@@ -358,7 +384,10 @@ fn an_empty_answer_is_one_line() {
         assert!((h.comp.get_box_h() - bare - 46.0).abs() < 0.5, "{s}");
         h.comp.set_rows(ModelRc::new(VecModel::from(vec![row(1)])));
         settle(&h);
-        assert!((h.comp.get_box_h() - bare - ROW - 2.0 * PAD).abs() < 0.5, "{s}");
+        assert!(
+            (h.comp.get_box_h() - bare - ROW - 2.0 * PAD).abs() < 0.5,
+            "{s}"
+        );
     }
 }
 
@@ -444,7 +473,10 @@ fn the_box_fits_a_narrow_and_a_low_window() {
         let bh = h.comp.get_box_h();
         assert!(bh <= 640.5 && bh > 640.0 - ROW, "{s}: {bh}");
         let rows = h.comp.get_list_h() / ROW;
-        assert!((rows - rows.round()).abs() < 0.01, "{s}: whole rows, {rows}");
+        assert!(
+            (rows - rows.round()).abs() < 0.01,
+            "{s}: whole rows, {rows}"
+        );
     }
 }
 
@@ -462,8 +494,14 @@ fn a_long_title_and_line_stay_inside_the_row() {
         let end = h.phys(h.comp.get_box_x() + 640.0 - PAD - 12.0);
         for line in 0..2 {
             let (a, b) = line_ink(&h, line).expect("the line is drawn");
-            assert!(a + 1 >= x0 && b <= end, "{s}, line {line}: {a} to {b}, {end}");
-            assert!(b > end - h.phys(40.0), "{s}, line {line}: it reaches {b} of {end}");
+            assert!(
+                a + 1 >= x0 && b <= end,
+                "{s}, line {line}: {a} to {b}, {end}"
+            );
+            assert!(
+                b > end - h.phys(40.0),
+                "{s}, line {line}: it reaches {b} of {end}"
+            );
         }
     }
 }

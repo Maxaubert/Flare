@@ -287,6 +287,8 @@ impl Sheet {
         self.query = text.to_string();
         self.asked = query.is_some();
         self.searching = true;
+        self.cut = false;
+        self.capped = false;
         Ask {
             seq: self.seq,
             stop: Arc::clone(&self.stop),
@@ -340,9 +342,18 @@ impl Sheet {
             return false;
         }
         self.searching = false;
-        self.cut = cut;
-        self.capped = capped;
+        self.cut |= cut;
+        self.capped |= capped;
         true
+    }
+
+    /// A linked computer answered: whether it left the start of long sessions out, and whether it has older ones. That
+    /// says something only about words that were looked for.
+    pub fn far_done(&mut self, cut: bool, capped: bool) {
+        if self.with_words() {
+            self.cut |= cut;
+            self.capped |= capped;
+        }
     }
 
     fn at_picked(&self) -> Option<usize> {
@@ -398,7 +409,11 @@ impl Sheet {
     /// is then a late one.
     pub fn begin_open(&mut self) -> Option<PastSession> {
         let hit = self.picked()?.clone();
-        if self.opening.as_ref().is_some_and(|h| key_of(h) == key_of(&hit)) {
+        if self
+            .opening
+            .as_ref()
+            .is_some_and(|h| key_of(h) == key_of(&hit))
+        {
             return None;
         }
         self.opening = Some(Box::new(hit.clone()));
@@ -441,7 +456,7 @@ impl Sheet {
         }
     }
 
-    /// This computer's line at the foot; empty when there is nothing to say.
+    /// The line at the foot about what was searched; empty when there is nothing to say.
     pub fn note(&self) -> &'static str {
         if !self.asked {
             if self.query.trim().is_empty() {
@@ -742,6 +757,23 @@ mod tests {
     }
 
     #[test]
+    fn what_a_linked_computer_left_out_is_said_for_words_only() {
+        let mut sheet = Sheet::default();
+        let seq = sheet.latest().seq;
+        sheet.far_done(true, true);
+        assert!(sheet.done(seq, false, false));
+        assert_eq!(sheet.note(), "");
+        let seq = sheet.edit("words").expect("enough").seq;
+        // It can answer before this computer is through.
+        sheet.far_done(false, true);
+        assert!(sheet.done(seq, true, false));
+        assert_eq!(sheet.note(), "Older sessions were not searched.");
+        let seq = sheet.edit("other words").expect("enough").seq;
+        assert!(sheet.done(seq, false, false));
+        assert_eq!(sheet.note(), "", "a new search starts without it");
+    }
+
+    #[test]
     fn the_foot_names_the_computers_that_are_missing() {
         let foot = |far: &[(&str, Far)]| far_foot(far);
         assert_eq!(foot(&[]), None);
@@ -755,7 +787,11 @@ mod tests {
             "Office PC did not answer. Its sessions are not in this list."
         );
         assert!(one.again && !one.waiting);
-        let old = foot(&[("Mac mini", Far::Older), ("B", Far::Older), ("C", Far::Older)]);
+        let old = foot(&[
+            ("Mac mini", Far::Older),
+            ("B", Far::Older),
+            ("C", Far::Older),
+        ]);
         let old = old.expect("a line");
         assert_eq!(
             old.text,
@@ -1070,7 +1106,10 @@ mod tests {
         assert!(sheet.begin_open().is_some_and(|h| h.id == id(2)));
         assert!(sheet.pick(1));
         assert!(sheet.begin_open().is_some_and(|h| h.id == id(1)));
-        assert!(sheet.checked(seq, &(None, id(2)), None).is_none(), "the first one");
+        assert!(
+            sheet.checked(seq, &(None, id(2)), None).is_none(),
+            "the first one"
+        );
         assert!(matches!(
             sheet.checked(seq, &(None, id(1)), None),
             Some(Answer::Open(h)) if h.id == id(1)

@@ -3671,7 +3671,8 @@ mod flow {
     /// The window's linked computers answer from `host`.
     fn link_to(w: &Wx, host: Arc<FakeHost>) -> Arc<FakeHost> {
         let to = host.clone();
-        let told = crate::sessions_scene::Told(Arc::new(move |m, method, p| to.answer(m, method, p)));
+        let told =
+            crate::sessions_scene::Told(Arc::new(move |m, method, p| to.answer(m, method, p)));
         w.ctl.borrow_mut().set_far_links(Arc::new(told));
         host
     }

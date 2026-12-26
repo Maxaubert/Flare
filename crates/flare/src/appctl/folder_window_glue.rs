@@ -88,7 +88,7 @@ impl AppCtl {
     }
 
     /// "Choose a folder...": the window on this computer, at the folder of a new tab.
-    pub(super) fn choose_folder(&mut self) {
+    pub(crate) fn choose_folder(&mut self) {
         let win = FolderWindow::here(HERE.0, &self.new_tab_dir(), &self.deps.home);
         self.open_folder_window(win, None);
     }
@@ -288,7 +288,8 @@ impl AppCtl {
             }
             (0, FarAnswer::Older) => {
                 let title = format!("{name} has an older Flare");
-                ui.win.failed_with(title, "Update Flare there to see its folders.");
+                ui.win
+                    .failed_with(title, "Update Flare there to see its folders.");
                 self.push_rfolder();
             }
             (0, FarAnswer::Busy) => {
@@ -517,7 +518,11 @@ impl AppCtl {
     }
 
     pub(super) fn rfolder_up(&mut self) {
-        if self.rfolder.as_mut().is_some_and(|ui| ui.win.up().is_some()) {
+        if self
+            .rfolder
+            .as_mut()
+            .is_some_and(|ui| ui.win.up().is_some())
+        {
             self.rfolder_ask();
         }
     }
@@ -574,7 +579,9 @@ impl AppCtl {
     pub(super) fn rfolder_open_here(&mut self) {
         let target = self.rfolder.as_ref().and_then(|ui| ui.win.target());
         let Some(target) = target else { return };
-        let Some(ui) = self.drop_rfolder() else { return };
+        let Some(ui) = self.drop_rfolder() else {
+            return;
+        };
         match &ui.win.machine {
             Some(machine) => {
                 self.open_remote(machine, &target, None, true);

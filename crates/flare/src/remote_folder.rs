@@ -351,7 +351,11 @@ mod tests {
         let paths: Vec<&str> = c.iter().map(|c| c.path.as_str()).collect();
         assert_eq!(
             paths,
-            [r"\\server\share", r"\\server\share\a", r"\\server\share\a\b"]
+            [
+                r"\\server\share",
+                r"\\server\share\a",
+                r"\\server\share\a\b"
+            ]
         );
         let c = crumbs(r"\\server\share", PathRules::Windows);
         assert_eq!(c.len(), 1);
@@ -379,7 +383,10 @@ mod tests {
         let dir = tmp.path().to_string_lossy().into_owned();
         let l = listing_here(&dir).expect("it lists");
         assert_eq!(l.path, dir);
-        assert_eq!(l.entries, listing("", &[("inner", true), ("a.txt", false)]).entries);
+        assert_eq!(
+            l.entries,
+            listing("", &[("inner", true), ("a.txt", false)]).entries
+        );
         assert!(listing_here(&format!("{dir}/gone")).is_err());
     }
 
@@ -392,7 +399,9 @@ mod tests {
             "Cannot reach Mac Mini. Check that it is on and on this network."
         );
         assert_eq!(
-            down("the link ended; ssh said: ssh: Could not resolve hostname mini: No such host is known."),
+            down(
+                "the link ended; ssh said: ssh: Could not resolve hostname mini: No such host is known."
+            ),
             unreachable_line("Mac Mini")
         );
         // Another key there is not "cannot reach": it is the identity line.
