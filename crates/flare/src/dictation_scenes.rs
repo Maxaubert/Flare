@@ -175,19 +175,10 @@ pub fn render_with(
         Box::new(comp)
     };
     advance_scene_clock(500);
-    let mut pixels = vec![
-        slint::platform::software_renderer::PremultipliedRgbaColor::default();
-        (phys.0 * phys.1) as usize
-    ];
+    let mut pixels = flare_soft_frame::blank((phys.0 * phys.1) as usize);
     win.request_redraw();
-    win.draw_if_needed(|r| {
-        r.render(&mut pixels, phys.0 as usize);
-    });
-    Ok((
-        phys.0,
-        phys.1,
-        pixels.iter().flat_map(straight_rgba).collect(),
-    ))
+    flare_soft_frame::draw(&win, &mut pixels, phys.0 as usize);
+    Ok((phys.0, phys.1, straight_rgba(&pixels)))
 }
 
 #[cfg(test)]
@@ -250,7 +241,8 @@ mod tests {
     }
 
     fn far(a: [u8; 3], b: [u8; 3], by: u8) -> bool {
-        a.iter().zip(b).any(|(x, y)| x.abs_diff(y) > by)
+        // Spelled out: the zip of two array iterators is slow unoptimised, and the scenes call this per pixel.
+        a[0].abs_diff(b[0]) > by || a[1].abs_diff(b[1]) > by || a[2].abs_diff(b[2]) > by
     }
 
     /// The rows of `y0..y1` that hold ink (a pixel far from the region's ground) in the columns `x0..x1`, as runs.

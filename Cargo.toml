@@ -30,6 +30,7 @@ members = [
     "crates/flare-convo",
     "crates/flare-mods",
     "crates/flare-proc",
+    "crates/flare-soft-frame",
     "crates/flare-e2e-proto",
     "tools/e2e",
 ]
@@ -181,3 +182,17 @@ femtovg = { path = "third_party/femtovg" }
 # element of its own as the root's last child, for the terminal (issue #70). It must follow the version Slint uses. Drop
 # this patch when AccessKit takes an element from outside its tree (`crates/flare-win/tests/uia_embed.rs` holds it).
 accesskit_windows = { path = "third_party/accesskit_windows" }
+
+# Test speed (docs/perf/2026-12-23-tests-build.md). The dev and test profile optimises the dependencies (font
+# parsing and shaping, png, resvg), flare-render (the CPU painter every headless scene draws its grid with) and
+# flare-soft-frame (the scene tests' software frames: Slint's renderer instantiated for them, the unpremultiply and
+# the pixel queries). Debug assertions and overflow checks stay on. The other workspace crates keep opt-level 0, so
+# an edit to them rebuilds as fast as before. Release builds are unchanged.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.flare-soft-frame]
+opt-level = 2
+
+[profile.dev.package.flare-render]
+opt-level = 2
