@@ -1,246 +1,43 @@
-//! Session search, the part between the reader (`flare_convo::search`) and the sheet: which folders are searched, the
-//! rows as they arrive, and whether a session can be opened again.
+//! The history search, the part between the past sessions (`crate::past_sessions`) and the sheet: the newest sessions
+//! before anything is typed, the search the typed text starts, and the rows of this computer and of the linked ones as
+//! they arrive.
 //!
 //! What was said in a session is in these rows only, and only while the sheet is open: nothing here writes, logs a
 //! word, a folder or a title of it, or hands it on, and the types that hold it have no `Debug`. The file system is read
 //! on the search's own threads, never on the UI thread (rule 34).
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use flare_convo::search::{self, Event, Match, Part, Query, RESULTS_MAX, Store};
-use flare_shells::list::{ShellDef, shell_by_id};
-use flare_shells::resume::with_fork;
-use flare_tabs::restore::{SessionLookup, is_unsafe_restore_folder};
+use flare_convo::search::{Query, RESULTS_MAX};
 
-use crate::accounts::{OWN_SUFFIX, account_dir, is_link};
+use crate::past_sessions::{self, Added, Found, PastSession, Sources, Want, Why, add_newest};
 
 /// The rows the sheet keeps: the newest ones.
 pub const ROWS_MAX: usize = RESULTS_MAX;
+/// The sessions of each computer that stand there before anything is typed.
+pub const LATEST: usize = 50;
 /// How long the keys must rest before a search reads anything.
 const REST: Duration = Duration::from_millis(150);
 /// The rest is slept in pieces this long, so a new keystroke ends the thread soon.
 const SLICE: Duration = Duration::from_millis(15);
 
-/// An extra Claude account Flare lists, as the window knows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Listed {
-    pub id: String,
-    /// A tab for this account gets the account's own folder in its environment. Not so while the accounts share one
-    /// live login (rule 1730): Claude then never looks in that folder.
-    pub reached: bool,
-}
-
-/// The `projects` folders to search: the user's own Claude folder, then every account folder of the profile. An
-/// account's `projects` counts only when it is a real folder: a link is the user's own store again (rule 1543). The
-/// folders kept aside there (`projects.own`, `projects.own-2`) are read too. BLOCKING (the search's worker).
-pub fn stores_of(claude_dir: Option<&Path>, profile: Option<&Path>) -> Vec<Store> {
-    let mut out: Vec<Store> = claude_dir
-        .map(|d| Store {
-            projects: d.join("projects"),
-            account: None,
-            aside: false,
-        })
-        .into_iter()
-        .collect();
-    let Some(profile) = profile else {
-        return out;
-    };
-    let aside = format!("projects{OWN_SUFFIX}");
-    for id in names_in(&profile.join("accounts").join("claude")) {
-        let Some(dir) = account_dir(profile, "claude", &id).filter(|d| is_real_dir(d)) else {
-            continue;
-        };
-        for name in names_in(&dir) {
-            let kept_aside = name
-                .strip_prefix(&aside)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'));
-            let projects = dir.join(&name);
-            if (name == "projects" || kept_aside) && is_real_dir(&projects) {
-                out.push(Store {
-                    projects,
-                    account: Some(id.clone()),
-                    aside: kept_aside,
-                });
-            }
-        }
-    }
-    out
-}
-
-/// The names in a folder, sorted; none when it cannot be read.
-fn names_in(dir: &Path) -> Vec<String> {
-    // sync-ok: runs on the session search's worker
-    let Ok(listing) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = listing
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
-    names.sort();
-    names
-}
-
-fn is_real_dir(p: &Path) -> bool {
-    !is_link(p) && p.is_dir()
-}
-
-/// Why a session cannot be opened again.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Why {
-    FolderGone,
-    FolderUnknown,
-    /// A folder on another computer is never looked at (`is_unsafe_restore_folder`).
-    FolderFar,
-    AccountRemoved,
-    /// It is in a folder Claude does not look in when it resumes.
-    Apart,
-    /// The shell new tabs open in (its name) has no resume line.
-    Shell(String),
-    /// A hidden session that serves another computer holds it (rule 1302).
-    HiddenHere,
-    /// Its transcript is gone, or holds no message of the person any more.
-    NotThere,
-}
-
-impl Why {
-    /// What the row says.
-    pub fn words(&self) -> String {
-        match self {
-            Why::FolderGone => "Its folder is gone.".into(),
-            Why::FolderUnknown => "Flare cannot tell its folder.".into(),
-            Why::FolderFar => "Its folder is on another computer.".into(),
-            Why::AccountRemoved => "Its account was removed from Flare.".into(),
-            Why::Apart => "It is in an old account folder where Claude cannot resume it.".into(),
-            Why::Shell(name) => {
-                format!("New tabs open in {name}. Flare cannot resume Claude there.")
-            }
-            Why::HiddenHere => "It is open in a session from another computer.".into(),
-            Why::NotThere => "Claude can no longer resume it.".into(),
-        }
-    }
-}
-
-/// A session of the list. `title`, `line` and `folder_shown` are clean and short, ready to draw.
-#[derive(Clone)]
-pub struct Hit {
-    pub id: String,
-    pub title: Vec<Part>,
-    pub line: Vec<Part>,
-    /// NOT cleaned: only to open the session in.
-    pub folder: Option<String>,
-    pub folder_shown: String,
-    pub modified: SystemTime,
-    /// The account whose own folder holds it, `None` for the store every account shares.
-    pub account: Option<String>,
-    pub aside: bool,
-    /// Set when it cannot be opened.
-    pub why: Option<Why>,
-}
-
-impl Hit {
-    fn new(m: Match, stores: &[Store]) -> Hit {
-        let store = stores.get(m.found.store);
-        Hit {
-            id: m.found.id,
-            title: m.title,
-            line: m.line,
-            folder: m.folder,
-            folder_shown: m.folder_shown,
-            modified: m.found.modified,
-            account: store.and_then(|s| s.account.clone()),
-            aside: store.is_some_and(|s| s.aside),
-            why: None,
-        }
-    }
-
-    /// When it was last written to, in words.
-    pub fn when(&self, now: SystemTime) -> String {
-        ago_words(
-            now.duration_since(self.modified)
-                .unwrap_or_default()
-                .as_secs(),
-        )
-    }
-}
-
-/// "just now", "5 min ago", "3 h ago", "2 days ago".
-pub fn ago_words(seconds: u64) -> String {
-    match seconds {
-        0..60 => "just now".into(),
-        60..3600 => format!("{} min ago", seconds / 60),
-        3600..86_400 => format!("{} h ago", seconds / 3600),
-        86_400..172_800 => "1 day ago".into(),
-        _ => format!("{} days ago", seconds / 86_400),
-    }
-}
-
-/// What the account and the folder of a session say against opening it. A folder that can be on another computer is
-/// never handed to `is_dir`. BLOCKING (a worker).
-fn why_not(hit: &Hit, accounts: &[Listed], is_dir: &dyn Fn(&str) -> bool) -> Option<Why> {
-    if let Some(id) = &hit.account {
-        match accounts.iter().find(|a| a.id == *id) {
-            None => return Some(Why::AccountRemoved),
-            Some(a) if hit.aside || !a.reached => return Some(Why::Apart),
-            Some(_) => {}
-        }
-    }
-    match hit.folder.as_deref() {
-        None | Some("") => Some(Why::FolderUnknown),
-        Some(f) if is_unsafe_restore_folder(f) => Some(Why::FolderFar),
-        Some(f) if !is_dir(f) => Some(Why::FolderGone),
-        Some(_) => None,
-    }
-}
-
-/// What [`check_open`] asks.
-pub struct Check<'a> {
-    pub accounts: &'a [Listed],
-    pub is_dir: &'a dyn Fn(&str) -> bool,
-    pub lookup: &'a dyn SessionLookup,
-    /// The shell new tabs open in, as the settings name it.
-    pub shell: Option<&'a str>,
-    pub shells: &'a [ShellDef],
-}
-
-/// Whether a new tab can resume the session, looked at again right before it opens. BLOCKING (a worker).
-pub fn check_open(hit: &Hit, by: &Check) -> Result<(), Why> {
-    if let Some(why) = why_not(hit, by.accounts, by.is_dir) {
-        return Err(why);
-    }
-    let folder = hit.folder.as_deref().unwrap_or_default();
-    if !by.lookup.used_in(folder, &hit.id, hit.account.as_deref()) {
-        return Err(Why::NotThere);
-    }
-    let shell = shell_by_id(by.shell, by.shells);
-    // A shell has a launch that forks a session exactly when it has one that resumes it; a plain resume launch comes
-    // without a word when the shell has none.
-    if shell.is_none_or(|s| with_fork(s, &hit.id, false).is_none()) {
-        let name = shell.map_or("an unknown shell", |s| s.name.as_str());
-        return Err(Why::Shell(name.to_string()));
-    }
-    Ok(())
-}
-
 /// What the workers answer. Each answer names the search it belongs to.
 pub enum SearchMsg {
     Hit {
         seq: u64,
-        hit: Box<Hit>,
+        hit: Box<PastSession>,
     },
     Done {
         seq: u64,
         cut: bool,
         capped: bool,
     },
-    /// The answer of [`check_open`] for session `id`: `why` when it cannot be opened.
+    /// The answer of [`check_open`] for a session: `why` when it cannot be opened.
     Checked {
         seq: u64,
-        id: String,
+        key: Key,
         why: Option<Why>,
     },
 }
@@ -262,26 +59,19 @@ impl std::fmt::Debug for SearchMsgBox {
 pub struct Ask {
     pub seq: u64,
     stop: Arc<AtomicBool>,
-    query: Query,
-}
-
-/// Where a search looks, and what it needs to say which sessions can be opened.
-pub struct Places {
-    pub claude_dir: Option<PathBuf>,
-    pub profile: Option<PathBuf>,
-    pub accounts: Vec<Listed>,
-    pub is_dir: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// `None`: the newest sessions, whatever is in them.
+    query: Option<Query>,
 }
 
 /// Runs the search on a worker once the keys have rested. `post` is called from its threads.
-pub fn start(ask: Ask, places: Places, post: Arc<dyn Fn(SearchMsg) + Send + Sync>) {
+pub fn start(ask: Ask, sources: Sources, post: Arc<dyn Fn(SearchMsg) + Send + Sync>) {
     let seq = ask.seq;
     let answer = Arc::clone(&post);
     let spawned = std::thread::Builder::new()
         .name("flare-session-search".into())
         .spawn(move || {
-            if rested(&ask.stop) {
-                look(&ask, &places, &*answer);
+            if ask.query.is_none() || rested(&ask.stop) {
+                look(&ask, &sources, &*answer);
             }
         });
     if let Err(e) = spawned {
@@ -306,51 +96,28 @@ fn rested(stop: &AtomicBool) -> bool {
     !stop.load(Ordering::Relaxed)
 }
 
-fn look(ask: &Ask, places: &Places, post: &(dyn Fn(SearchMsg) + Send + Sync)) {
+fn look(ask: &Ask, sources: &Sources, post: &(dyn Fn(SearchMsg) + Send + Sync)) {
     let seq = ask.seq;
-    let stores = stores_of(places.claude_dir.as_deref(), places.profile.as_deref());
-    // Many sessions share a folder, and one on a drive that is gone answers slowly: its answer is kept for this search.
-    let asked: Mutex<HashMap<String, bool>> = Mutex::new(HashMap::new());
-    let is_dir = |folder: &str| {
-        let answers = || asked.lock().unwrap_or_else(PoisonError::into_inner);
-        // The lock is let go before the folder is looked at: the other threads go on meanwhile.
-        let kept = answers().get(folder).copied();
-        if let Some(there) = kept {
-            return there;
-        }
-        let there = (places.is_dir)(folder);
-        answers().insert(folder.to_string(), there);
-        there
+    let want = past_sessions::Look {
+        query: ask.query.as_ref(),
+        folder: None,
+        limit: if ask.query.is_some() {
+            RESULTS_MAX
+        } else {
+            LATEST
+        },
     };
-    search::run(&stores, &ask.query, &ask.stop, &|event| {
-        post(match event {
-            Event::Hit(m) => {
-                let mut hit = Hit::new(*m, &stores);
-                hit.why = why_not(&hit, &places.accounts, &is_dir);
-                SearchMsg::Hit {
-                    seq,
-                    hit: Box::new(hit),
-                }
-            }
-            Event::Done { cut, capped } => SearchMsg::Done { seq, cut, capped },
+    past_sessions::look(&want, sources, &ask.stop, &|found| {
+        post(match found {
+            Found::Session(hit) => SearchMsg::Hit { seq, hit },
+            Found::Done { cut, capped } => SearchMsg::Done { seq, cut, capped },
         });
     });
 }
 
-/// How the list of rows changed: first a row went, then the new one came in, then the last one fell off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Added {
-    /// The place of a row for the same session that the new one takes over from.
-    pub removed: Option<usize>,
-    /// The new row's place (after `removed` went).
-    pub at: usize,
-    /// The last row went: there were more than [`ROWS_MAX`].
-    pub popped: bool,
-}
-
 /// What the window does with the answer of [`check_open`].
 pub enum Answer {
-    Open(Box<Hit>),
+    Open(Box<PastSession>),
     /// It cannot be opened: this row now says why.
     Stays(usize),
 }
@@ -361,22 +128,106 @@ fn next_seq() -> u64 {
     SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
+/// A session's name among those of every computer: the computer it is on and its id.
+pub type Key = (Option<String>, String);
+
+pub fn key_of(s: &PastSession) -> Key {
+    (s.machine.clone(), s.id.clone())
+}
+
+/// How far a linked computer is with its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Far {
+    Waiting,
+    Here,
+    /// It did not answer; a late answer still counts.
+    Silent,
+    /// The Flare there does not know the question.
+    Older,
+}
+
+/// The line at the foot of the sheet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Foot {
+    pub text: String,
+    /// Something is still to come: a ring stands before it.
+    pub waiting: bool,
+    /// "Try again" stands after it.
+    pub again: bool,
+}
+
+/// "Mac Mini", "Mac Mini and Office PC", "A, B and C".
+fn named(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [all @ .., last] => format!("{} and {last}", all.join(", ")),
+    }
+}
+
+/// What the foot says of the linked computers: those that did not answer first, then those still asked. `None` when
+/// there is nothing to say.
+pub fn far_foot(far: &[(&str, Far)]) -> Option<Foot> {
+    let of = |state: Far| -> Vec<&str> {
+        far.iter()
+            .filter(|(_, s)| *s == state)
+            .map(|(n, _)| *n)
+            .collect()
+    };
+    let its = |names: &[&str]| if names.len() > 1 { "Their" } else { "Its" };
+    let (silent, waiting, older) = (of(Far::Silent), of(Far::Waiting), of(Far::Older));
+    if !silent.is_empty() {
+        return Some(Foot {
+            text: format!(
+                "{} did not answer. {} sessions are not in this list.",
+                named(&silent),
+                its(&silent)
+            ),
+            waiting: false,
+            again: true,
+        });
+    }
+    if !waiting.is_empty() {
+        return Some(Foot {
+            text: format!("Getting sessions from {}", named(&waiting)),
+            waiting: true,
+            again: false,
+        });
+    }
+    if !older.is_empty() {
+        let has = if older.len() > 1 {
+            "have older Flares"
+        } else {
+            "has an older Flare"
+        };
+        return Some(Foot {
+            text: format!(
+                "{} {has}. {} sessions are not in this list.",
+                named(&older),
+                its(&older)
+            ),
+            ..Foot::default()
+        });
+    }
+    None
+}
+
 /// The sheet's state while it is open. Closing or dropping it stops its search.
 pub struct Sheet {
     query: String,
     seq: u64,
     stop: Arc<AtomicBool>,
     /// Newest first.
-    rows: Vec<Hit>,
+    rows: Vec<PastSession>,
     /// The session the person moved to; the top row until then.
-    picked: Option<String>,
-    /// Enough is typed to search for.
+    picked: Option<Key>,
+    /// Enough is typed to search for; else the newest sessions stand there.
     asked: bool,
     searching: bool,
     cut: bool,
     capped: bool,
     /// The session a worker looks at before it opens.
-    opening: Option<Box<Hit>>,
+    opening: Option<Box<PastSession>>,
 }
 
 impl Default for Sheet {
@@ -411,22 +262,58 @@ impl Sheet {
         self.seq
     }
 
-    pub fn rows(&self) -> &[Hit] {
+    pub fn rows(&self) -> &[PastSession] {
         &self.rows
     }
 
-    /// The typed text changed: the running search stops and its rows go. The search to start, when enough is typed.
+    /// The sheet opened: the newest sessions are looked for.
+    pub fn latest(&mut self) -> Ask {
+        self.begin("", None)
+    }
+
+    /// The typed text changed: the running search stops and its rows go. The search to start; `None` when too little is
+    /// typed and the newest sessions stand there already.
     pub fn edit(&mut self, text: &str) -> Option<Ask> {
+        let query = Query::new(text);
+        if query.is_none() && !self.asked {
+            self.query = text.to_string();
+            return None;
+        }
+        Some(self.begin(text, query))
+    }
+
+    fn begin(&mut self, text: &str, query: Option<Query>) -> Ask {
         self.close();
         self.query = text.to_string();
-        let query = Query::new(text)?;
-        self.asked = true;
+        self.asked = query.is_some();
         self.searching = true;
-        Some(Ask {
+        self.cut = false;
+        self.capped = false;
+        Ask {
             seq: self.seq,
             stop: Arc::clone(&self.stop),
             query,
-        })
+        }
+    }
+
+    /// What the linked computers are asked for the same rows.
+    pub fn want(&self) -> Want {
+        Want::with_words(&self.query, ROWS_MAX).unwrap_or_else(|| Want::latest(LATEST))
+    }
+
+    /// This computer is still searched.
+    pub fn searching(&self) -> bool {
+        self.searching
+    }
+
+    /// The rows have the words that were found; the newest sessions have only their folder and their time.
+    pub fn with_words(&self) -> bool {
+        self.asked
+    }
+
+    /// The word over the rows.
+    pub fn heading(&self) -> &'static str {
+        if self.asked { "" } else { "Latest" }
     }
 
     /// Stops the search, forgets everything and makes every answer still under way a late one.
@@ -437,39 +324,17 @@ impl Sheet {
 
     /// Puts a session at its place. `None` when nothing changed: a late answer, one older than a full list, or a
     /// session that is there already.
-    pub fn add(&mut self, seq: u64, hit: Hit) -> Option<Added> {
+    pub fn add(&mut self, seq: u64, hit: PastSession) -> Option<Added> {
         if seq != self.seq {
             return None;
         }
-        // A session can be in two stores: the row that can be opened stays, then the one of the store every account
-        // shares, then the newer one.
-        let rank = |h: &Hit| (h.why.is_none(), h.account.is_none(), h.modified);
-        let removed = self.rows.iter().position(|r| r.id == hit.id);
-        if removed.is_some_and(|i| rank(&self.rows[i]) >= rank(&hit)) {
-            return None;
-        }
-        if let Some(i) = removed {
-            self.rows.remove(i);
-        }
-        // Newest first; two of the same time stand in the order of their ids.
-        let at = self
-            .rows
-            .partition_point(|r| (hit.modified, &r.id) < (r.modified, &hit.id));
-        if at >= ROWS_MAX {
-            return None;
-        }
-        self.rows.insert(at, hit);
-        let popped = self.rows.len() > ROWS_MAX;
-        self.rows.truncate(ROWS_MAX);
+        let max = if self.asked { ROWS_MAX } else { LATEST };
+        let added = add_newest(&mut self.rows, hit, max)?;
         // The picked row fell off: the last one is the nearest.
         if self.picked.is_some() && self.at_picked().is_none() {
-            self.picked = self.rows.last().map(|r| r.id.clone());
+            self.picked = self.rows.last().map(key_of);
         }
-        Some(Added {
-            removed,
-            at,
-            popped,
-        })
+        Some(added)
     }
 
     /// The search is over. False for a late answer.
@@ -478,14 +343,28 @@ impl Sheet {
             return false;
         }
         self.searching = false;
-        self.cut = cut;
-        self.capped = capped;
+        self.cut |= cut;
+        self.capped |= capped;
         true
     }
 
+    /// A linked computer answered: whether it left the start of long sessions out, and whether it has older ones. That
+    /// says something only about words that were looked for.
+    pub fn far_done(&mut self, cut: bool, capped: bool) {
+        if self.with_words() {
+            self.cut |= cut;
+            self.capped |= capped;
+        }
+    }
+
     fn at_picked(&self) -> Option<usize> {
-        let id = self.picked.as_ref()?;
-        self.rows.iter().position(|r| r.id == *id)
+        self.place_of(self.picked.as_ref()?)
+    }
+
+    fn place_of(&self, key: &Key) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|r| r.id == key.1 && r.machine == key.0)
     }
 
     /// The place of the picked row: the top one until the person moves.
@@ -504,7 +383,7 @@ impl Sheet {
         } else {
             at.checked_sub(1).unwrap_or(self.rows.len() - 1)
         };
-        self.picked = Some(self.rows[to].id.clone());
+        self.picked = Some(key_of(&self.rows[to]));
     }
 
     /// The pick goes to row `at`. False when there is no such row.
@@ -512,20 +391,30 @@ impl Sheet {
         let Some(row) = self.rows.get(at) else {
             return false;
         };
-        self.picked = Some(row.id.clone());
+        self.picked = Some(key_of(row));
         true
     }
 
-    pub fn picked(&self) -> Option<&Hit> {
+    /// Every row once more through `f` (what the tabs hold changed). The places whose row is another one now.
+    pub fn again(&mut self, mut f: impl FnMut(&mut PastSession) -> bool) -> Vec<usize> {
+        let rows = self.rows.iter_mut().enumerate();
+        rows.filter_map(|(i, r)| f(r).then_some(i)).collect()
+    }
+
+    pub fn picked(&self) -> Option<&PastSession> {
         self.rows.get(self.at()?)
     }
 
     /// The picked session, for a worker that asks [`check_open`]. `None` with no row, and while a worker still looks at
     /// this one: Enter twice never opens two tabs. Another session takes the place of the one looked at, whose answer
     /// is then a late one.
-    pub fn begin_open(&mut self) -> Option<Hit> {
+    pub fn begin_open(&mut self) -> Option<PastSession> {
         let hit = self.picked()?.clone();
-        if self.opening.as_ref().is_some_and(|h| h.id == hit.id) {
+        if self
+            .opening
+            .as_ref()
+            .is_some_and(|h| key_of(h) == key_of(&hit))
+        {
             return None;
         }
         self.opening = Some(Box::new(hit.clone()));
@@ -539,28 +428,43 @@ impl Sheet {
     }
 
     /// The worker's answer. `None` for a late one, and when the row that cannot be opened is no longer in the list.
-    pub fn checked(&mut self, seq: u64, id: &str, why: Option<Why>) -> Option<Answer> {
-        if seq != self.seq || self.opening.as_ref().is_none_or(|h| h.id != id) {
+    pub fn checked(&mut self, seq: u64, key: &Key, why: Option<Why>) -> Option<Answer> {
+        if seq != self.seq || self.opening.as_ref().is_none_or(|h| key_of(h) != *key) {
             return None;
         }
         let hit = self.opening.take()?;
         match why {
             None => Some(Answer::Open(hit)),
-            Some(why) => self.refuse(id, why).map(Answer::Stays),
+            Some(why) => self.refuse(key, why).map(Answer::Stays),
         }
     }
 
-    /// The row of session `id` says why it cannot be opened. Its place.
-    pub fn refuse(&mut self, id: &str, why: Why) -> Option<usize> {
-        let at = self.rows.iter().position(|r| r.id == id)?;
+    /// The row of a session says why it cannot be opened. Its place.
+    pub fn refuse(&mut self, key: &Key, why: Why) -> Option<usize> {
+        let at = self.place_of(key)?;
         self.rows[at].why = Some(why);
         Some(at)
     }
 
-    /// The line at the foot; empty when there is nothing to say.
+    /// What stands in place of the rows when there are none. `waiting`: a linked computer is still asked.
+    pub fn empty(&self, waiting: bool) -> &'static str {
+        if self.searching || waiting || !self.rows.is_empty() {
+            ""
+        } else if self.asked {
+            "No session has these words."
+        } else {
+            "No sessions yet."
+        }
+    }
+
+    /// The line at the foot about what was searched; empty when there is nothing to say.
     pub fn note(&self) -> &'static str {
         if !self.asked {
-            "Type two characters or more."
+            if self.query.trim().is_empty() {
+                ""
+            } else {
+                "Type two characters or more."
+            }
         } else if self.searching {
             "Searching..."
         } else if self.rows.len() >= ROWS_MAX && self.capped {
@@ -569,8 +473,6 @@ impl Sheet {
             "Older sessions were not searched."
         } else if self.cut {
             "Only the newest part of very long sessions was searched."
-        } else if self.rows.is_empty() {
-            "No session has these words."
         } else {
             ""
         }
@@ -581,6 +483,15 @@ impl Sheet {
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
+    use flare_convo::search::{self, Part, Store};
+    use flare_shells::list::ShellDef;
+    use flare_tabs::restore::SessionLookup;
+
+    use crate::accounts::account_dir;
+    use crate::past_sessions::{Check, Listed, ago_words, check_open, stores_of, why_not};
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
@@ -600,23 +511,22 @@ mod tests {
     }
 
     /// Session `n`, last written at second `s`.
-    fn hit(n: usize, s: u64) -> Hit {
+    fn hit(n: usize, s: u64) -> PastSession {
         let part = |text: &str| {
             vec![Part {
                 text: text.into(),
                 hit: false,
             }]
         };
-        Hit {
+        PastSession {
             id: id(n),
             title: part("a secret title"),
             line: part("a secret line"),
             folder: Some(CWD.into()),
             folder_shown: CWD.into(),
+            branch: None,
             modified: at_second(s),
-            account: None,
-            aside: false,
-            why: None,
+            ..PastSession::named(&id(n), CWD, None)
         }
     }
 
@@ -660,7 +570,7 @@ mod tests {
         is_dir: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     ) -> Receiver<SearchMsg> {
         let (tx, rx) = channel();
-        let places = Places {
+        let sources = Sources {
             claude_dir: Some(claude.to_path_buf()),
             profile: Some(profile.to_path_buf()),
             accounts: listed(true),
@@ -668,7 +578,7 @@ mod tests {
         };
         start(
             ask,
-            places,
+            sources,
             Arc::new(move |m| {
                 let _ = tx.send(m);
             }),
@@ -817,7 +727,92 @@ mod tests {
             Err(RecvTimeoutError::Disconnected)
         ));
         assert!(sheet.done(new.seq, false, false));
-        assert_eq!(sheet.note(), "No session has these words.");
+        assert_eq!(sheet.empty(true), "", "another computer is still asked");
+        assert_eq!(sheet.empty(false), "No session has these words.");
+        assert_eq!(sheet.note(), "");
+    }
+
+    #[test]
+    fn before_anything_is_typed_the_newest_sessions_are_listed() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        for n in 0..LATEST + 3 {
+            transcript(&tmp.path().join("projects"), n, CWD, "some words");
+        }
+        let mut sheet = Sheet::default();
+        let ask = sheet.latest();
+        assert!(sheet.want() == Want::latest(LATEST));
+        take_all(&mut sheet, &begin(ask, tmp.path(), &tmp.path().join("p")));
+        assert_eq!(sheet.rows().len(), LATEST);
+        assert_eq!((sheet.heading(), sheet.note()), ("Latest", ""));
+        // One letter is too little: they stay.
+        assert!(sheet.edit("s").is_none());
+        assert_eq!(sheet.rows().len(), LATEST);
+        // Words, then none again: the newest ones are looked for once more.
+        assert!(sheet.edit("so").is_some());
+        assert_eq!(sheet.heading(), "");
+        assert!(sheet.want() == Want::with_words("so", ROWS_MAX).expect("enough"));
+        let ask = sheet.edit("").expect("the newest again");
+        assert!(ask.query.is_none() && sheet.rows().is_empty());
+        assert!(sheet.done(ask.seq, false, false));
+        assert_eq!(sheet.empty(false), "No sessions yet.");
+    }
+
+    #[test]
+    fn what_a_linked_computer_left_out_is_said_for_words_only() {
+        let mut sheet = Sheet::default();
+        let seq = sheet.latest().seq;
+        sheet.far_done(true, true);
+        assert!(sheet.done(seq, false, false));
+        assert_eq!(sheet.note(), "");
+        let seq = sheet.edit("words").expect("enough").seq;
+        // It can answer before this computer is through.
+        sheet.far_done(false, true);
+        assert!(sheet.done(seq, true, false));
+        assert_eq!(sheet.note(), "Older sessions were not searched.");
+        let seq = sheet.edit("other words").expect("enough").seq;
+        assert!(sheet.done(seq, false, false));
+        assert_eq!(sheet.note(), "", "a new search starts without it");
+    }
+
+    #[test]
+    fn the_foot_names_the_computers_that_are_missing() {
+        let foot = |far: &[(&str, Far)]| far_foot(far);
+        assert_eq!(foot(&[]), None);
+        assert_eq!(foot(&[("Mac mini", Far::Here)]), None);
+        let two = foot(&[("Mac mini", Far::Waiting), ("Office PC", Far::Waiting)]).expect("a line");
+        assert_eq!(two.text, "Getting sessions from Mac mini and Office PC");
+        assert!(two.waiting && !two.again);
+        let one = foot(&[("Mac mini", Far::Waiting), ("Office PC", Far::Silent)]).expect("a line");
+        assert_eq!(
+            one.text,
+            "Office PC did not answer. Its sessions are not in this list."
+        );
+        assert!(one.again && !one.waiting);
+        let old = foot(&[
+            ("Mac mini", Far::Older),
+            ("B", Far::Older),
+            ("C", Far::Older),
+        ]);
+        let old = old.expect("a line");
+        assert_eq!(
+            old.text,
+            "Mac mini, B and C have older Flares. Their sessions are not in this list."
+        );
+        assert!(!old.again && !old.waiting);
+    }
+
+    #[test]
+    fn the_same_id_on_two_computers_is_two_sessions() {
+        let mut sheet = Sheet::default();
+        let seq = sheet.latest().seq;
+        let mut there = hit(1, 2);
+        there.machine = Some("mac".into());
+        assert!(sheet.add(seq, hit(1, 1)).is_some());
+        assert!(sheet.add(seq, there).is_some());
+        assert_eq!(sheet.rows().len(), 2);
+        sheet.step(true);
+        assert_eq!(sheet.at(), Some(1));
+        assert_eq!(sheet.picked().and_then(|s| s.machine.clone()), None);
     }
 
     #[test]
@@ -829,7 +824,7 @@ mod tests {
         sheet.close();
         assert!(ask.stop.load(Ordering::Relaxed));
         assert!(sheet.rows().is_empty() && sheet.query().is_empty());
-        assert!(sheet.checked(ask.seq, &id(1), None).is_none());
+        assert!(sheet.checked(ask.seq, &(None, id(1)), None).is_none());
         // Dropped with no close, and the next sheet takes no answer meant for it.
         let ask = sheet.edit("needle").expect("enough typed");
         drop(sheet);
@@ -963,7 +958,11 @@ mod tests {
     }
 
     /// [`check_open`] where everything but the session's own facts is well.
-    fn check(hit: &Hit, accounts: &[Listed], is_dir: &dyn Fn(&str) -> bool) -> Result<(), Why> {
+    fn check(
+        hit: &PastSession,
+        accounts: &[Listed],
+        is_dir: &dyn Fn(&str) -> bool,
+    ) -> Result<(), Why> {
         check_open(
             hit,
             &Check {
@@ -1079,24 +1078,24 @@ mod tests {
         assert!(sheet.begin_open().is_some_and(|h| h.id == id(2)));
         assert!(sheet.begin_open().is_none());
         assert!(
-            sheet.checked(seq, &id(1), None).is_none(),
+            sheet.checked(seq, &(None, id(1)), None).is_none(),
             "another session"
         );
         assert!(matches!(
-            sheet.checked(seq, &id(2), Some(Why::FolderGone)),
+            sheet.checked(seq, &(None, id(2)), Some(Why::FolderGone)),
             Some(Answer::Stays(0))
         ));
         assert_eq!(sheet.rows()[0].why, Some(Why::FolderGone));
         // It is asked again: the folder can be back.
         assert!(sheet.begin_open().is_some());
         assert!(matches!(
-            sheet.checked(seq, &id(2), None),
+            sheet.checked(seq, &(None, id(2)), None),
             Some(Answer::Open(h)) if h.id == id(2)
         ));
         // A new text drops the answer.
         assert!(sheet.begin_open().is_some());
         sheet.edit("needles");
-        assert!(sheet.checked(seq, &id(2), None).is_none());
+        assert!(sheet.checked(seq, &(None, id(2)), None).is_none());
     }
 
     #[test]
@@ -1108,9 +1107,12 @@ mod tests {
         assert!(sheet.begin_open().is_some_and(|h| h.id == id(2)));
         assert!(sheet.pick(1));
         assert!(sheet.begin_open().is_some_and(|h| h.id == id(1)));
-        assert!(sheet.checked(seq, &id(2), None).is_none(), "the first one");
+        assert!(
+            sheet.checked(seq, &(None, id(2)), None).is_none(),
+            "the first one"
+        );
         assert!(matches!(
-            sheet.checked(seq, &id(1), None),
+            sheet.checked(seq, &(None, id(1)), None),
             Some(Answer::Open(h)) if h.id == id(1)
         ));
     }
@@ -1131,7 +1133,7 @@ mod tests {
         assert_eq!(
             said(SearchMsg::Checked {
                 seq: 7,
-                id: id(1),
+                key: (None, id(1)),
                 why: None
             }),
             "SearchMsg::Checked"

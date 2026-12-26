@@ -267,8 +267,7 @@ impl ConvoCtl {
         }
     }
 
-    /// Points the reader at a Claude folder of its own (a test's temp folder).
-    #[cfg(test)]
+    /// Points the reader at a Claude folder of its own (a test's or a scene's temp folder).
     pub fn set_claude_dir(&mut self, dir: Option<PathBuf>) {
         self.claude_dir = dir;
     }

@@ -382,17 +382,18 @@ fn app_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         "dialog": dialog,
         // `sub`: the row whose flyout is open, -1 for none.
         "menu": { "open": app.get_menu_open(), "sub": app.get_menu_open_sub(), "rows": menu_rows },
-        // The remote folder browser (rule 1282).
+        // The folder window (rule 1282).
         "remote_folder": {
             "open": app.get_rfolder_open(),
             "title": app.get_rfolder_title().to_string(),
             "path": app.get_rfolder_path().to_string(),
             "loading": app.get_rfolder_loading(),
             "error": app.get_rfolder_error().to_string(),
+            "sessions": app.get_rfolder_sessions().row_count(),
             "names": app
                 .get_rfolder_rows()
                 .iter()
-                .map(|r| r.name.to_string())
+                .map(|r| r.to_string())
                 .collect::<Vec<_>>(),
         },
         "find": {
@@ -638,7 +639,7 @@ fn ui_rect(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
             k,
         )),
         "dialog" => Err("ui.rect dialog: no dialog is open".into()),
-        // The remote folder browser's box and its Open here button (rule 1282).
+        // The folder window's box and its "New tab here" button (rule 1282).
         "remote-folder" if a.get_rfolder_open() => Ok(rect_json(
             a.get_rfolder_box_x(),
             a.get_rfolder_box_y(),
@@ -654,7 +655,7 @@ fn ui_rect(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
             k,
         )),
         "remote-folder" | "remote-folder-open" => {
-            Err(format!("ui.rect {name}: the folder browser is not open"))
+            Err(format!("ui.rect {name}: the folder window is not open"))
         }
         "start" if a.get_front_kind() == 2 => Ok(rect_json(
             a.get_start_x(),
@@ -903,7 +904,6 @@ mod tests {
                 home: "C:\\home".to_string(),
                 clock: Rc::new(move || clock.get()),
                 post,
-                pick_folder: Rc::new(|_, done| done(None)),
                 clipboard: Rc::new(|_| {}),
                 open_url: Rc::new(|_| {}),
                 set_grid_source: Rc::new(|_| {}),

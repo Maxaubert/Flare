@@ -16,6 +16,7 @@ use flare_render::grid::Grid;
 use flare_render::raster::{DEFAULT_FAMILIES, Rasterizer};
 use flare_settings::kv::PrefStore;
 use flare_settings::look::{AgentIndicator, LookStore};
+use flare_settings::new_tab::set_new_tab_folder;
 use flare_settings::quick_view::set_quickview_on;
 use flare_settings::recent_roots::{remember_root, toggle_pin};
 use flare_settings::sidebar::{SidebarMode, set_sidebar_mode_stored};
@@ -45,6 +46,7 @@ use crate::e2e_probes::vertical;
 use crate::host::{GridHost, GridPainter, GridSource, SampleSource};
 use crate::live::{Live, LiveSource, shutdown};
 use crate::memory::process_memory;
+use crate::sessions_scene;
 use crate::settings_ctl::SettingsCtl;
 use crate::settings_scene;
 use crate::shell_drawer::{DrawerParts, DrawerView, drawer_options};
@@ -278,7 +280,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 70] = [
+pub const SCENES: [&str; 82] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
@@ -322,6 +324,19 @@ pub const SCENES: [&str; 70] = [
     "marks-skeleton",
     "marks-close",
     "badge",
+    // The history search and the folder window (`sessions_scene.rs`).
+    "history",
+    "history-words",
+    "history-none",
+    "history-silent",
+    "history-long",
+    "folder-window",
+    "folder-window-far",
+    "folder-window-long",
+    "folder-window-many",
+    "folder-window-none",
+    "folder-window-fail",
+    "folder-window-loading",
     "settings",
     "update-chip",
     "update-chip-notice",
@@ -575,6 +590,7 @@ pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
         name if is_mark_scene(name) => marks_setup(name),
         // The update scenes: one tab; the update controller is made over it when the scene stages.
         name if is_update_scene(name) => (saved(&[github("Flare")], 0), collapsed),
+        name if sessions_scene::is_sessions_scene(name) => (saved(&three, 0), cards),
         // A tab's own menu and tooltip: over its card.
         _ => (saved(&three, 0), cards),
     }
@@ -1120,9 +1136,6 @@ impl Scene {
             home: HOME.to_string(),
             clock: Rc::new(scene_now),
             post,
-            pick_folder: Rc::new(|_, done: Arc<dyn Fn(Option<PathBuf>) + Send + Sync>| {
-                done(None);
-            }),
             clipboard: Rc::new(|_: &str| {}),
             open_url: Rc::new(|_: &str| {}),
             // A terminal scene draws its front shell with the controller's decoration; every other
@@ -2019,6 +2032,83 @@ impl Scene {
         Ok(())
     }
 
+    /// The history search and the folder window, opened as a person does, over made-up sessions and folders.
+    fn stage_sessions(&self, name: &str) -> Result<(), String> {
+        let claude = self.dir.join("claude");
+        sessions_scene::write_sessions(&claude)?;
+        set_new_tab_folder(&self.prefs, sessions_scene::start_folder(name));
+        for (i, session) in sessions_scene::OPEN.iter().enumerate() {
+            let id = self.tab_id(i)?;
+            let mut c = self.ctl.borrow_mut();
+            c.model_mut().set_agent(&id, Some(AgentKind::Claude));
+            c.scene_session(&id, session);
+        }
+        {
+            let mut c = self.ctl.borrow_mut();
+            c.set_convo_claude_dir(Some(claude));
+            c.set_here_ports(sessions_scene::here_ports());
+            c.set_far_links(Arc::new(sessions_scene::computers(name)));
+            c.set_machines(sessions_scene::machines());
+            if matches!(name, "folder-window-far" | sessions_scene::LOADING) {
+                c.open_remote_folder(sessions_scene::MAC);
+            } else if name.starts_with("folder-window") {
+                c.choose_folder();
+            } else {
+                c.open_session_search();
+            }
+        }
+        self.win
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        if name == sessions_scene::LOADING {
+            return self.wait_places(name);
+        }
+        self.wait_past(name)?;
+        let words = match name {
+            "history-words" => "test",
+            "history-none" => "invoice",
+            "history-long" => "visits",
+            _ => "",
+        };
+        if !words.is_empty() {
+            self.type_text(words);
+            self.wait_past(name)?;
+        }
+        self.advance(400);
+        self.pump();
+        Ok(())
+    }
+
+    /// The folder window has its places and the computer is still asked for the rest.
+    fn wait_places(&self, name: &str) -> Result<(), String> {
+        let until = Instant::now() + Duration::from_secs(5);
+        while self.app.get_rfolder_places().row_count() < 5 {
+            if Instant::now() >= until {
+                return Err(format!("the scene {name} did not get its places"));
+            }
+            std::thread::sleep(Duration::from_millis(5)); // sync-ok: scene tooling, waits for the workers
+            self.pump();
+        }
+        self.advance(200);
+        self.advance(400);
+        self.pump();
+        Ok(())
+    }
+
+    /// Waits until the open window of the past sessions has all its answers.
+    fn wait_past(&self, name: &str) -> Result<(), String> {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            self.pump();
+            if self.ctl.borrow().past_settled() {
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err(format!("the scene {name} did not get its sessions"));
+            }
+            std::thread::sleep(Duration::from_millis(5)); // sync-ok: scene tooling, waits for the workers
+        }
+    }
+
     pub(crate) fn stage(&self, name: &str) -> Result<(), String> {
         // The first paint lays the window out, so the pointer and the focus find their targets.
         self.render();
@@ -2033,6 +2123,9 @@ impl Scene {
         }
         if is_dictation_pill_scene(name) {
             return self.stage_pill(name);
+        }
+        if sessions_scene::is_sessions_scene(name) {
+            return self.stage_sessions(name);
         }
         match name {
             // The word's blocks fall in, a step each 33 ms: halfway, or to the finished word.

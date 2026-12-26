@@ -1339,9 +1339,24 @@ mod tests {
 
     /// Rule 1282 (amends S3): the folder browser's `remote.ls` is the viewer's own interface, over its link to the
     /// host; the agent never lists a folder on another machine, with or without the eval switch, and no plugin does
-    /// either. Only the link (the remote grant and the host's bridge) and the app reach it.
+    /// either. Only the link (the remote grant and the host's bridge) and the app reach it. The past sessions and the
+    /// places of a machine are behind the same gate.
     #[test]
     fn the_agent_never_lists_a_folder_on_another_machine() {
+        for m in [Method::RemoteSessions, Method::RemotePlaces] {
+            for g in [
+                Grant::agent(),
+                Grant::Agent { eval: true },
+                mod_with(&Permission::ALL),
+                v1_mod_with(&Permission::ALL),
+            ] {
+                let err = g.check(m).unwrap_err();
+                assert_eq!(err.code, code::FORBIDDEN, "{} {}", g.kind(), m.name());
+            }
+            for g in [Grant::Remote, Grant::Bridge, Grant::Ui] {
+                assert!(g.may_call(m), "{} {}", g.kind(), m.name());
+            }
+        }
         for g in [Grant::agent(), Grant::Agent { eval: true }] {
             let err = g.check(Method::RemoteLs).unwrap_err();
             assert_eq!(err.code, code::FORBIDDEN);

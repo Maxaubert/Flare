@@ -1,10 +1,12 @@
 //! Session search through the real controller and window: made-up transcripts in the test's own folder, fake shells, and
 //! the keys as winit reports them with a live shell in front that writes down what it was sent.
 
+use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
 use flare_agent::resume::encode_cwd;
+use flare_tabs::tabs::Os;
 use serde_json::json;
 
 use super::key_release_tests::{key_path, letter, named, tap, type_text};
@@ -12,17 +14,20 @@ use super::popup_keys_tests::typed;
 use super::*;
 use crate::accounts::{CLAUDE_VAR, FakeIo, account_dir};
 use crate::claude_sessions::SEARCH;
-use crate::session_search::{SearchMsg, SearchMsgBox, Why};
+use crate::past_sessions::Why;
+use crate::remote_link::LinkError;
+use crate::session_search::{SearchMsg, SearchMsgBox};
+use crate::sessions_scene::Told;
 use crate::window::KeyPath;
 
 const FRONT: &str = "C:\\a";
-const WORK: &str = "C:\\work";
+pub(super) const WORK: &str = "C:\\work";
 /// An account of the sample, and one that is not listed.
-const LISTED: &str = "3fa9c2d1";
-const REMOVED: &str = "ff3d02f9";
+pub(super) const LISTED: &str = "3fa9c2d1";
+pub(super) const REMOVED: &str = "ff3d02f9";
 
 /// A shell in front that can resume Claude, `ids` the sessions the lookup says can be resumed.
-fn opts(ids: &[&str]) -> Opts {
+pub(super) fn opts(ids: &[&str]) -> Opts {
     Opts {
         saved: vec![(FRONT, None)],
         lookup: lookup_of(&FixedSessions::new(ids)),
@@ -32,11 +37,11 @@ fn opts(ids: &[&str]) -> Opts {
 }
 
 /// The search reads this folder, never the person's own.
-fn claude_dir(f: &Fx) -> PathBuf {
+pub(super) fn claude_dir(f: &Fx) -> PathBuf {
     f.dir.path().join("claude")
 }
 
-fn started(opts: Opts) -> (Fx, KeyPath) {
+pub(super) fn started(opts: Opts) -> (Fx, KeyPath) {
     let f = fx_with(opts);
     f.ctl
         .borrow_mut()
@@ -50,7 +55,7 @@ fn started(opts: Opts) -> (Fx, KeyPath) {
 }
 
 /// A session of `cwd` under `projects` in which the person said `text`, last written `age` seconds ago.
-fn said_in(projects: &Path, id: &str, cwd: &str, text: &str, age: u64) {
+pub(super) fn said_in(projects: &Path, id: &str, cwd: &str, text: &str, age: u64) {
     let dir = projects.join(encode_cwd(cwd));
     std::fs::create_dir_all(&dir).unwrap();
     let line = json!({"type": "user", "entrypoint": "cli", "cwd": cwd,
@@ -62,7 +67,7 @@ fn said_in(projects: &Path, id: &str, cwd: &str, text: &str, age: u64) {
         .unwrap();
 }
 
-fn said(f: &Fx, id: &str, cwd: &str, text: &str, age: u64) {
+pub(super) fn said(f: &Fx, id: &str, cwd: &str, text: &str, age: u64) {
     said_in(&claude_dir(f).join("projects"), id, cwd, text, age);
 }
 
@@ -83,7 +88,7 @@ fn row_count(f: &Fx) -> usize {
 /// Waits until the search is over with `n` rows.
 fn found(f: &Fx, n: usize) {
     f.pump_until("the sessions", |f| {
-        f.h.comp.get_ssearch_note() != "Searching..." && row_count(f) == n
+        f.ctl.borrow().past_settled() && row_count(f) == n
     });
     f.h.advance(0);
 }
@@ -91,6 +96,8 @@ fn found(f: &Fx, n: usize) {
 /// Opens the sheet, types "needle" and waits for `n` rows.
 fn search(f: &Fx, kp: &KeyPath, n: usize) {
     open_sheet(f);
+    // The newest sessions, which it lists first.
+    f.pump_until("the newest", |f| f.ctl.borrow().past_settled());
     type_text(f, kp, "needle");
     found(f, n);
 }
@@ -130,7 +137,7 @@ fn slow_lookup() -> (Sender<()>, Option<Arc<dyn SessionLookup>>) {
 }
 
 /// The sample's accounts on the test's own profile, read at start through the window's queue.
-fn with_profile(f: &Fx, prep: impl FnOnce(&FakeIo)) -> (Arc<FakeIo>, PathBuf) {
+pub(super) fn with_profile(f: &Fx, prep: impl FnOnce(&FakeIo)) -> (Arc<FakeIo>, PathBuf) {
     let profile = f.dir.path().join("profile");
     let io = Arc::new(FakeIo::sample(profile.clone()));
     prep(&io);
@@ -149,7 +156,7 @@ fn with_profile(f: &Fx, prep: impl FnOnce(&FakeIo)) -> (Arc<FakeIo>, PathBuf) {
     (io, profile)
 }
 
-fn relinks(io: &FakeIo) -> usize {
+pub(super) fn relinks(io: &FakeIo) -> usize {
     let wanted = format!("relink claude {LISTED}");
     io.calls().iter().filter(|c| **c == wanted).count()
 }
@@ -204,14 +211,14 @@ fn the_chord_opens_the_sheet_also_over_settings() {
 
 /// The sheet would lie under these with the keys: what is typed for them, a password too, would go to its field.
 #[test]
-fn the_chord_does_nothing_under_a_question_or_the_remote_folder_browser() {
+fn the_chord_does_nothing_under_a_question_or_the_folder_window() {
     let (f, kp) = started(opts(&[]));
     let chord = shift_ctrl("H", "KeyH");
     type Show = fn(&AppWindow, bool);
     let dialogs: [(&str, Show); 3] = [
         ("a question", |w, up| w.set_dialog_open(up)),
         ("a plugin's question", |w, up| w.set_pask_open(up)),
-        ("the browser", |w, up| w.set_rfolder_open(up)),
+        ("the folder window", |w, up| w.set_rfolder_open(up)),
     ];
     for (name, show) in dialogs {
         show(&f.h.comp, true);
@@ -229,20 +236,33 @@ fn the_chord_does_nothing_under_a_question_or_the_remote_folder_browser() {
     holds_a_letter_and_closes(&f, &kp);
 }
 
+/// The newest sessions stand there before anything is typed, with no last words (mockup S1); one letter keeps them.
 #[test]
-fn opening_reads_nothing_until_two_characters_are_typed() {
+fn opening_lists_the_newest_sessions() {
     let (f, kp) = started(opts(&[]));
-    said(&f, SESSION_B, WORK, "a needle", 10);
+    said(&f, SESSION_A, WORK, "the old needle", 7200);
+    said(&f, SESSION_B, FRONT, "something else", 10);
     open_sheet(&f);
+    found(&f, 2);
+    assert_eq!(f.h.comp.get_ssearch_heading(), "Latest");
+    let first = row(&f, 0);
+    assert_eq!(
+        (first.name.as_str(), first.place.as_str()),
+        ("something else", "a")
+    );
+    assert_eq!(first.line.row_count(), 0);
+    assert_eq!(first.computer, "", "no computer is linked");
     type_text(&f, &kp, "n");
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(!answers(&f, |_| true), "no search ran");
-    f.pump();
-    assert_eq!(row_count(&f), 0);
-    assert_eq!(f.h.comp.get_ssearch_note(), "Type two characters or more.");
+    assert_eq!(row_count(&f), 2);
     type_text(&f, &kp, "e");
-    assert_eq!(f.h.comp.get_ssearch_note(), "Searching...");
+    assert_eq!(row_count(&f), 0);
+    assert_eq!(f.h.comp.get_ssearch_empty(), "", "it looks still");
     found(&f, 1);
+    assert_eq!(f.h.comp.get_ssearch_heading(), "");
+    assert!(row(&f, 0).line.row_count() > 0, "the words found");
+    type_text(&f, &kp, "zz");
+    found(&f, 0);
+    assert_eq!(f.h.comp.get_ssearch_empty(), "No session has these words.");
 }
 
 #[test]
@@ -444,6 +464,7 @@ fn nothing_opens_before_the_saved_tabs_are_back() {
         .set_convo_claude_dir(Some(claude_dir(&f)));
     said(&f, SESSION_B, WORK, "a needle", 10);
     open_sheet(&f);
+    f.pump_until("the newest", |f| f.ctl.borrow().past_settled());
     f.h.comp.invoke_ssearch_edited("needle".into());
     found(&f, 1);
     f.h.comp.invoke_ssearch_accepted();
@@ -461,7 +482,7 @@ fn escape_closes_stops_the_search_and_gives_the_keys_back() {
     search(&f, &kp, 1);
     // New words, which the session holds too: their search is still to come when the sheet closes.
     tap(&f, &kp, named("Backspace", true));
-    assert_eq!(f.h.comp.get_ssearch_note(), "Searching...");
+    assert!(!f.ctl.borrow().past_settled());
     let seq = f.ctl.borrow().search_seq().expect("the sheet is open");
     tap(&f, &kp, named("Escape", true));
     assert!(!f.h.comp.get_ssearch_open());
@@ -580,4 +601,164 @@ fn a_reopened_tab_still_starts_as_before() {
         Some(own.to_string_lossy().into_owned())
     );
     f.pump_until("the links", |_| relinks(&io) > before);
+}
+
+// ---- linked computers ----
+
+fn far_session(id: &str, title: &str, age: u64) -> serde_json::Value {
+    json!({"id": id, "agent": "claude", "title": title, "line": format!("said about {title}"),
+        "folder": "/Users/me/proj", "branch": "main", "age": age, "account": null, "why": null,
+        "held": null, "working": false})
+}
+
+pub(super) fn sessions_answer(rows: Vec<serde_json::Value>) -> serde_json::Value {
+    json!({"sessions": rows, "more": false, "cut": false, "late": false})
+}
+
+pub(super) fn linked(id: &str, name: &str) -> crate::machines::Machine {
+    crate::machines::Machine {
+        id: id.into(),
+        name: name.into(),
+        kind: Some(Os::Mac),
+        ssh: id.into(),
+        flare: "flare".into(),
+        ..Default::default()
+    }
+}
+
+/// Two linked computers: `mac` answers with one session of the asked words, `office` as `office` says.
+fn link_two(
+    f: &Fx,
+    office: impl Fn() -> Result<serde_json::Value, LinkError> + Send + Sync + 'static,
+) {
+    let machines = vec![linked("mac", "Mac mini"), linked("office", "Office PC")];
+    let mut c = f.ctl.borrow_mut();
+    c.on_msg(UiMsg::Machines(machines));
+    c.set_far_links(Arc::new(Told(Arc::new(move |machine, _, params| {
+        if machine == "office" {
+            return office();
+        }
+        let words = params["words"].as_str().unwrap_or("nothing yet");
+        Ok(sessions_answer(vec![far_session(
+            SESSION_A,
+            &format!("there {words}"),
+            60,
+        )]))
+    }))));
+}
+
+/// All computers are looked through together: this one's rows are there first, the linked ones join them by age, and each
+/// row says its computer.
+#[test]
+fn the_sessions_of_linked_computers_join_with_their_label() {
+    let (f, kp) = started(opts(&[]));
+    said(&f, SESSION_B, WORK, "a needle here", 10);
+    let (go, wait) = channel::<()>();
+    let wait = Mutex::new(wait);
+    link_two(&f, move || {
+        let _ = wait.lock().unwrap().recv();
+        Ok(sessions_answer(vec![far_session(
+            SESSION_B,
+            "a needle in the office",
+            5,
+        )]))
+    });
+    open_sheet(&f);
+    f.pump_until("two computers", |f| row_count(f) == 2);
+    assert_eq!(
+        (row(&f, 0).computer.as_str(), row(&f, 1).computer.as_str()),
+        (crate::appctl::session_rows::HERE.0, "Mac mini")
+    );
+    assert_eq!(
+        f.h.comp.get_ssearch_note(),
+        "Getting sessions from Office PC"
+    );
+    assert!(f.h.comp.get_ssearch_waiting() && !f.h.comp.get_ssearch_can_again());
+    // The same id on another computer is another session.
+    go.send(()).unwrap();
+    f.pump_until("the last one", |f| row_count(f) == 3);
+    assert_eq!(row(&f, 0).computer, "Office PC", "the newest first");
+    assert_eq!(f.h.comp.get_ssearch_note(), "");
+    go.send(()).unwrap();
+    type_text(&f, &kp, "needle");
+    f.pump_until("the words", |f| {
+        f.ctl.borrow().past_settled() && row_count(f) == 3
+    });
+    assert_eq!(
+        row(&f, 2).name,
+        "there needle",
+        "they were asked for the words"
+    );
+    // Enter opens it in a tab on its computer.
+    f.h.comp.invoke_ssearch_picked(2);
+    assert!(!f.h.comp.get_ssearch_open());
+    let front = f.ctl.borrow().front_id().unwrap();
+    let c = f.ctl.borrow();
+    let tag = c.model().remote_of(&front).cloned().expect("a remote tab");
+    assert_eq!(tag.id, "mac");
+    assert_eq!(
+        c.model().active().map(|t| t.cwd.clone()).as_deref(),
+        Some("/Users/me/proj")
+    );
+}
+
+#[test]
+fn a_computer_that_does_not_answer_is_one_line_with_try_again() {
+    let (f, _kp) = started(opts(&[]));
+    said(&f, SESSION_B, WORK, "a needle here", 10);
+    let up = Arc::new(AtomicBool::new(false));
+    let is_up = up.clone();
+    link_two(&f, move || {
+        if is_up.load(Ordering::SeqCst) {
+            Ok(sessions_answer(vec![far_session(
+                SESSION_B,
+                "from the office",
+                5,
+            )]))
+        } else {
+            Err(LinkError::Down("no route".into()))
+        }
+    });
+    open_sheet(&f);
+    found(&f, 2);
+    assert_eq!(
+        f.h.comp.get_ssearch_note(),
+        "Office PC did not answer. Its sessions are not in this list."
+    );
+    assert!(f.h.comp.get_ssearch_can_again() && !f.h.comp.get_ssearch_waiting());
+    up.store(true, Ordering::SeqCst);
+    f.h.comp.invoke_ssearch_again();
+    assert!(f.h.comp.get_ssearch_waiting());
+    assert_eq!(row_count(&f), 2, "what is there stays");
+    found(&f, 3);
+    assert_eq!(f.h.comp.get_ssearch_note(), "");
+    assert!(!f.h.comp.get_ssearch_can_again());
+}
+
+/// Closed and opened again: what the linked computers still say to the first sheet is not in the second.
+#[test]
+fn an_answer_for_a_closed_sheet_is_dropped() {
+    let (f, kp) = started(opts(&[]));
+    let (go, wait) = channel::<&'static str>();
+    let wait = Mutex::new(wait);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    link_two(&f, move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        let title = wait.lock().unwrap().recv().unwrap_or("none");
+        Ok(sessions_answer(vec![far_session(SESSION_B, title, 5)]))
+    });
+    open_sheet(&f);
+    f.pump_until("the first answer", |f| {
+        row_count(f) == 1 && asked.load(Ordering::SeqCst) == 1
+    });
+    tap(&f, &kp, named("Escape", true));
+    go.send("the first sheet's").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    f.pump();
+    assert!(!f.h.comp.get_ssearch_open());
+    open_sheet(&f);
+    go.send("the second sheet's").unwrap();
+    found(&f, 2);
+    assert_eq!(row(&f, 0).name, "the second sheet's");
 }

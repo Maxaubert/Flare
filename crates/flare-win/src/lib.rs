@@ -64,6 +64,7 @@ pub mod session_end;
 pub mod shell_link;
 pub mod shell_open;
 pub mod shell_restart;
+pub mod side_places;
 pub mod single_instance;
 #[cfg(windows)]
 pub mod still_picture;

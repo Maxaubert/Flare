@@ -127,7 +127,6 @@ pub enum UiMsg {
     /// What a worker found of a tab that is to leave a removed account (rule 1608).
     AccountTabChecked(accounts_glue::TabChecked),
     RestoreDone(Restored),
-    Picked(Option<PathBuf>),
     /// The starter folders of the folder menu (Documents, Downloads, Desktop, the user folder: those that exist),
     /// resolved by a worker.
     StarterFolders(Vec<String>),
@@ -206,8 +205,10 @@ pub enum UiMsg {
     /// Ctrl+Shift+T on a closed Claude tab whose session the hooks never named: a worker found the newest session of
     /// the folder no open tab holds (rule 1236).
     Reopen(app_keys_glue::Reopen),
-    /// A worker listed a folder on a machine for the remote folder browser (rule 1282), or said why not.
-    RemoteFolder(crate::remote_folder::FolderMsg),
+    /// A worker of this computer answered the folder window (rule 1282).
+    FolderHere(crate::folder_here::HereMsg),
+    /// A linked computer answered the folder window or the history search.
+    Far(crate::past_far::FarMsg),
     /// A session the search found, its end, or whether the picked one can be opened.
     SessionSearch(crate::session_search::SearchMsgBox),
     /// The device panel's source has events waiting, or a boot's second passed (issue #248).
@@ -254,21 +255,23 @@ mod claude_glue;
 mod device_glue;
 mod drawer_glue;
 mod files_glue;
+mod folder_window_glue;
 mod git_glue;
 mod groups_glue;
 mod install_glue;
 mod launcher_glue;
 mod mods_glue;
 mod notice_glue;
+mod past_glue;
 mod plugins_glue;
 pub(crate) mod quickview_glue;
 mod quiet_glue;
 mod rc_glue;
 mod remote_files_glue;
-mod remote_folder_glue;
 mod remote_glue;
 mod review_glue;
 mod session_list_glue;
+mod session_rows;
 mod session_search_glue;
 mod sessions_glue;
 pub mod staged_glue;
@@ -326,9 +329,6 @@ pub struct Deps {
     pub clock: Rc<dyn Fn() -> u64>,
     /// Worker threads answer the UI thread with a `UiMsg`.
     pub post: Post,
-    /// Production: `flare_win::pick::pick_folder` parented to the window; tests: a fake that
-    /// answers at once.
-    pub pick_folder: Rc<dyn Fn(Option<PathBuf>, PickAnswer)>,
     /// The folder menu's starter folders. Production: `flare_win::paths::starter_folders` on a worker, which then
     /// answers; tests: a fake that never answers (no starters), or one that does.
     pub starter_folders: Rc<dyn Fn(StarterAnswer)>,
@@ -629,13 +629,15 @@ pub struct AppCtl {
     /// Remote tabs opened in the host's home folder whose real folder has not joined the recent folders yet: the first
     /// folder the host's shell reports does (rule 1213).
     remote_home: std::collections::HashSet<String>,
-    /// The remote folder browser while it is open (rule 1282), the number its last ask took (every dialog's asks
-    /// count on, so an answer for a closed one is never taken by the next), and what lists a host's folder.
-    rfolder: Option<crate::remote_folder::Browser>,
-    rfolder_seq: u64,
-    rfolder_lister: Arc<dyn crate::remote_folder::FolderLister>,
-    /// How long one listing may take before the dialog says the machine cannot be reached (rule 1373).
-    rfolder_limit: Duration,
+    /// The folder window while it is open (rule 1282), and what reads this computer's folders for it.
+    rfolder: Option<folder_window_glue::FolderUi>,
+    here_ports: crate::folder_here::HerePorts,
+    /// What makes the links of the windows that show a linked computer's sessions and folders.
+    far_links: Option<Arc<dyn crate::remote_link::Connector>>,
+    /// The Claude session each remote tab shows, by tab: the one it was opened for, then what its host says.
+    far_sessions: std::collections::HashMap<String, String>,
+    /// How long a linked computer has for an answer; only a test sets one.
+    far_limit: Option<Duration>,
     /// The session search while its sheet is open. Dropping it stops the search.
     ssearch: Option<session_search_glue::SearchUi>,
     /// A remote tab's fitted conversation view (remote sessions PR 7).
@@ -1388,9 +1390,10 @@ impl AppCtl {
             machines: Vec::new(),
             remote_home: std::collections::HashSet::new(),
             rfolder: None,
-            rfolder_seq: 0,
-            rfolder_lister: Arc::new(crate::remote_folder::NoLister),
-            rfolder_limit: crate::remote_folder::LIST_LIMIT,
+            here_ports: crate::folder_here::HerePorts::none(),
+            far_links: None,
+            far_sessions: std::collections::HashMap::new(),
+            far_limit: None,
             ssearch: None,
             rconvo: remote_glue::RemoteConvoView::default(),
             hconvo: remote_glue::HostConvoView::default(),
@@ -1860,13 +1863,18 @@ impl AppCtl {
             on_pask_secret,
             |c, ok: bool, text: SharedString| c.answer_secret(ok, text)
         );
-        bind!(app, rc, on_rfolder_back, |c| c.rfolder_back());
-        bind!(app, rc, on_rfolder_home, |c| c.rfolder_home());
+        bind!(app, rc, on_rfolder_place, |c, i: i32| c.rfolder_place(i));
+        bind!(app, rc, on_rfolder_fold, |c| c.rfolder_fold());
+        bind!(app, rc, on_rfolder_up, |c| c.rfolder_up());
         bind!(app, rc, on_rfolder_crumb, |c, i: i32| c.rfolder_crumb(i));
-        bind!(app, rc, on_rfolder_pick, |c, i: i32| c.rfolder_pick(i));
         bind!(app, rc, on_rfolder_enter, |c, i: i32| c.rfolder_enter(i));
-        bind!(app, rc, on_rfolder_step, |c, down: bool| c
-            .rfolder_step(down));
+        bind!(app, rc, on_rfolder_session, |c, i: i32| c
+            .rfolder_session(i));
+        bind!(app, rc, on_rfolder_key, |c, k: i32| c.rfolder_key(k));
+        bind!(app, rc, on_rfolder_letter, |c, t: SharedString| c
+            .rfolder_letter(&t));
+        bind!(app, rc, on_rfolder_retry_sessions, |c| c
+            .rfolder_retry_sessions());
         bind!(app, rc, on_rfolder_open_here, |c| c.rfolder_open_here());
         bind!(app, rc, on_rfolder_cancel, |c| c.rfolder_cancel());
         bind!(app, rc, on_rfolder_retry, |c| c.rfolder_retry());
@@ -1877,6 +1885,7 @@ impl AppCtl {
         bind!(app, rc, on_ssearch_accepted, |c| c.session_search_open());
         bind!(app, rc, on_ssearch_picked, |c, i: i32| c
             .session_search_pick(i));
+        bind!(app, rc, on_ssearch_again, |c| c.session_search_again());
         bind!(app, rc, on_ssearch_close, |c| c.session_search_close());
         bind!(app, rc, on_wtree_branch, |c, t: SharedString| c
             .wtree_branch(&t));
@@ -2546,6 +2555,7 @@ impl AppCtl {
 
         self.push_term();
         self.update_skeleton(now);
+        self.past_rows_step();
         // The panel launcher and "Open in" follow the panel of the tab in front (2026-11-24), after the skeleton (the
         // launcher hides under it).
         self.sync_launcher(&app);
@@ -3094,7 +3104,7 @@ impl AppCtl {
             .collect();
         let loading = self.view.rows.iter().any(|r| r.loading) || self.skeleton.get();
         let sw = switches_of(&self.prefs);
-        needs_clock(&states, sw.indicator, sw.rainbow, loading)
+        needs_clock(&states, sw.indicator, sw.rainbow, loading) || self.past_rows_move()
     }
 
     /// Rule 1528: the watchdog runs while a mark would move (one beat every `WATCHDOG_MS`), and not at all
@@ -3331,6 +3341,9 @@ impl AppCtl {
                             gone.extend(crate::accounts::gone_picks(&store, &t.accounts));
                             t.accounts = crate::accounts::settled_picks(&store, &t.accounts);
                         }
+                        for h in &mut saved.hidden {
+                            h.accounts = crate::accounts::settled_picks(&store, &h.accounts);
+                        }
                         // A list that is lost or broken proves no removal, and is not written over here.
                         gone.retain(|(ai, _)| io.list_reads(ai));
                         post(UiMsg::Accounts(crate::accounts_page::AccountsMsg::Stored(
@@ -3372,7 +3385,7 @@ impl AppCtl {
                 // Rule 1390: the agent `tabs.json` saved for it (the boot put it on the placeholder) stays on the tab
                 // for its icon until the host's first status sets or drops it. Never a resume: the host owns that.
                 let saved = self.model.agent_kind(&s.id);
-                self.start_remote(&s.id, &r.machine, &s.cwd, None, live);
+                self.start_remote(&s.id, &r.machine, &s.cwd, None, None, live);
                 if let Some(k) = saved {
                     self.model.set_agent(&s.id, Some(k));
                     self.hub.seed_remote_agent(&s.id, DetectedAgent::from(k));
@@ -3382,9 +3395,11 @@ impl AppCtl {
             // A hidden session comes back hidden, at its opener's last size (rule 1302), resumed as a local tab is.
             match self.model.hidden_of(&s.id).map(|h| h.size) {
                 Some(size) => {
+                    // One of an account's own folder resumes under that account again.
+                    let env = s.accounts.as_ref().map(|a| self.restored_account_env(a));
                     self.deps
                         .host
-                        .spawn_hidden(&s.id, &s.cwd, s.resume.as_deref(), size);
+                        .spawn_hidden(&s.id, &s.cwd, s.resume.as_deref(), size, env);
                 }
                 // Rule 1542: a saved tab runs under its own accounts again (none saved: the default ones), never the
                 // accounts in use now; a new tab (a launch folder) gets those.
@@ -3398,7 +3413,9 @@ impl AppCtl {
                     None => self.deps.host.spawn(&s.id, &s.cwd, s.resume.as_deref()),
                 },
             }
-            self.note_spawn(&s.id, &s.cwd, s.resume.is_some());
+            // A hidden session keeps its accounts because it can be in one's own folder, which linking would set aside.
+            let link = s.accounts.is_none() || !self.model.is_hidden(&s.id);
+            self.note_spawn_in(&s.id, &s.cwd, s.resume.is_some(), link);
             self.hub.on_spawned(&s.id, &s.cwd, s.resume.as_deref());
             if self.model.is_hidden(&s.id) {
                 self.hub.on_hidden_tab(&s.id);
@@ -3444,6 +3461,18 @@ impl AppCtl {
         resume: Option<&str>,
         front: bool,
     ) -> String {
+        self.open_remote_past(machine, folder, resume, None, front)
+    }
+
+    /// [`AppCtl::open_remote`]; with `past`, `resume` was picked from the machine's past sessions.
+    fn open_remote_past(
+        &mut self,
+        machine: &str,
+        folder: &str,
+        resume: Option<&str>,
+        past: Option<flare_term::remote_pty::PastPick>,
+        front: bool,
+    ) -> String {
         // Rule 1307: the tab's open id is made with the tab and saved with it, so it finds its session again after the
         // host's Flare restarted.
         let live = flare_term::remote_pty::RemoteLive::new(
@@ -3458,7 +3487,7 @@ impl AppCtl {
         if !front && let Some(b) = before {
             self.model.pick(&b);
         }
-        self.start_remote(&id, machine, folder, resume, live);
+        self.start_remote(&id, machine, folder, resume, past, live);
         self.refresh();
         id
     }
@@ -3470,6 +3499,7 @@ impl AppCtl {
         machine: &str,
         folder: &str,
         resume: Option<&str>,
+        past: Option<flare_term::remote_pty::PastPick>,
         live: flare_term::remote_pty::RemoteLive,
     ) {
         self.deps.host.spawn_remote(
@@ -3478,6 +3508,7 @@ impl AppCtl {
                 machine: machine.to_string(),
                 folder: folder.to_string(),
                 resume: resume.map(str::to_string),
+                past,
                 live,
             },
         );
@@ -3686,15 +3717,6 @@ impl AppCtl {
         self.focus_terminal();
     }
 
-    /// The folder menu's "Choose a folder…": the folder picker, starting in the new-tab folder; the answer opens a
-    /// tab there ([`UiMsg::Picked`]), and the spawn remembers it as a recent. A cancel opens nothing.
-    fn choose_folder(&mut self) {
-        let default_dir = Some(PathBuf::from(self.new_tab_dir()));
-        let post = Arc::clone(&self.deps.post);
-        let answer: PickAnswer = Arc::new(move |p| post(UiMsg::Picked(p)));
-        (self.deps.pick_folder)(default_dir, answer);
-    }
-
     /// Closing asks first when the tab hosts an agent, else closes at once.
     pub fn request_close(&mut self, id: &str) {
         if !self.model.state.tabs.iter().any(|t| t.id == id) {
@@ -3758,6 +3780,7 @@ impl AppCtl {
         self.forget_remote_copies(id);
         self.remote_home.remove(id);
         self.remote_compact.remove(id);
+        self.far_sessions.remove(id);
     }
 
     fn toggle_settings(&mut self) {
@@ -4893,8 +4916,7 @@ impl AppCtl {
         &self.convo
     }
 
-    /// Reads a Claude folder of the test's own instead of the profile's.
-    #[cfg(test)]
+    /// Reads this Claude folder instead of the profile's (a test's, a scene's).
     pub(crate) fn set_convo_claude_dir(&mut self, dir: Option<PathBuf>) {
         self.convo.set_claude_dir(dir);
     }
@@ -5660,6 +5682,8 @@ impl AppCtl {
             CtlOp::FillPage { tab, own: _ } => self.ctl_fill_page(&tab),
             // Remote sessions (PR 2): checked on the worker, applied in `remote_glue`.
             op @ (CtlOp::RemoteOpen { .. }
+            | CtlOp::RemoteResume { .. }
+            | CtlOp::RemotePast
             | CtlOp::RemoteTabs
             | CtlOp::RemoteAttach { .. }
             | CtlOp::RemoteInput { .. }
@@ -7008,14 +7032,13 @@ impl AppCtl {
         }
         match m {
             UiMsg::RestoreDone(plan) => self.restored(plan),
-            UiMsg::Picked(Some(dir)) => {
-                let dir = dir.to_string_lossy().into_owned();
-                self.open_folder(&dir);
-                self.focus_terminal();
-            }
-            UiMsg::Picked(None) => {}
             UiMsg::Reopen(r) => self.reopened(r),
-            UiMsg::RemoteFolder(m) => self.rfolder_answered(m),
+            UiMsg::FolderHere(m) => self.folder_here_msg(m),
+            UiMsg::Far(m) => {
+                if let Err(m) = self.session_search_far(m) {
+                    self.folder_far_msg(m);
+                }
+            }
             UiMsg::SessionSearch(m) => self.session_search_msg(m.0),
             UiMsg::Device(m) => self.device_msg(m),
             UiMsg::Launcher(m) => self.launcher_msg(m),
@@ -7563,7 +7586,9 @@ mod tests {
     mod ask_tests;
     mod auto_msg_tests;
     mod claude_sessions_tests;
+    mod folder_window_tests;
     mod open_claude_tests;
+    mod past_tests;
     mod remote_control_tests;
     mod review_tests;
     mod session_list_tests;
@@ -7632,7 +7657,6 @@ mod tests {
         quit: usize,
         hidden: usize,
         sources: Vec<Option<String>>,
-        picks: Vec<Option<PathBuf>>,
     }
 
     #[derive(Default)]
@@ -7644,7 +7668,6 @@ mod tests {
         active: usize,
         launch: Vec<String>,
         real_fs: bool,
-        pick_answer: Option<PathBuf>,
         /// The window's display scale; 0 is 1.
         scale: f32,
         /// The restore's Claude session lookup (None: no sessions).
@@ -7763,7 +7786,6 @@ mod tests {
         } else {
             Arc::new(|p| !p.contains("gone"))
         };
-        let answer = opts.pick_answer.clone();
         let deps = Deps {
             prefs: prefs.clone(),
             tabs_store: Arc::new(TabsStore::new(
@@ -7783,13 +7805,6 @@ mod tests {
                 Rc::new(move || c.get())
             },
             post,
-            pick_folder: {
-                let log = log.clone();
-                Rc::new(move |_default, done| {
-                    log.borrow_mut().picks.push(_default);
-                    done(answer.clone());
-                })
-            },
             clipboard: {
                 let log = log.clone();
                 Rc::new(move |s| log.borrow_mut().clipboard.push(s.to_string()))
@@ -8187,7 +8202,7 @@ mod tests {
         assert_eq!(f.key(ctrl("t", "KeyT")), KeyOutcome::Consumed);
         f.wait_made("C:\\home");
         assert_eq!(f.cwds(), ["C:\\home"]);
-        assert!(f.log.borrow().picks.is_empty());
+        assert!(!f.h.comp.get_rfolder_open());
     }
 
     #[test]
@@ -8242,18 +8257,46 @@ mod tests {
         f.ctl.borrow_mut().new_tab();
         f.wait_made("D:\\stored");
         assert_eq!(f.cwds(), ["D:\\stored"]);
-        assert!(f.log.borrow().picks.is_empty(), "no picker");
+        assert!(!f.h.comp.get_rfolder_open(), "nothing is asked");
+    }
+
+    /// The folders this computer has, for the folder window: each with the names of those in it.
+    fn disk(f: &Fx, folders: &[(&str, &[&str])]) {
+        let all: HashMap<String, Vec<String>> = folders
+            .iter()
+            .map(|(p, n)| (p.to_string(), n.iter().map(|n| n.to_string()).collect()))
+            .collect();
+        let ports = crate::folder_here::HerePorts {
+            list: Arc::new(move |dir: &str| {
+                let names = all.get(dir).ok_or("gone")?;
+                Ok(crate::remote_folder::Listing {
+                    path: dir.to_string(),
+                    entries: names
+                        .iter()
+                        .map(|n| crate::remote_folder::Entry {
+                            name: n.clone(),
+                            dir: true,
+                        })
+                        .collect(),
+                    truncated: false,
+                })
+            }),
+            ..crate::folder_here::HerePorts::none()
+        };
+        f.ctl.borrow_mut().set_here_ports(ports);
+    }
+
+    fn folder_listed(f: &Fx, path: &str) {
+        f.pump_until("the folder", |f| {
+            let w = &f.h.comp;
+            w.get_rfolder_open() && !w.get_rfolder_loading() && w.get_rfolder_path() == path
+        });
     }
 
     #[test]
     fn choose_a_folder_in_the_folder_menu_asks_opens_there_and_remembers_it() {
-        let f = fx_with_prefs(
-            Opts {
-                pick_answer: Some(PathBuf::from("D:\\w")),
-                ..Opts::default()
-            },
-            |p| set_new_tab_folder(p, "D:\\stored"),
-        );
+        let f = fx_with_prefs(Opts::default(), |p| set_new_tab_folder(p, "D:\\stored"));
+        disk(&f, &[("D:\\stored", &["w"]), ("D:\\stored\\w", &[])]);
         f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         assert!(f.h.comp.get_menu_open());
         assert!(
@@ -8272,27 +8315,34 @@ mod tests {
         assert_eq!(first.label.as_str(), CHOOSE_FOLDER);
         f.h.comp.invoke_menu_picked(0);
         assert!(!f.h.comp.get_menu_open());
-        // The picker starts in the new-tab folder; its answer opens a tab and joins the recents.
-        assert_eq!(
-            f.log.borrow().picks,
-            vec![Some(PathBuf::from("D:\\stored"))]
-        );
+        // The window starts in the new-tab folder; one click goes in, and the folder shown opens in a tab and joins the
+        // recents.
+        assert!(f.h.comp.get_rfolder_open());
+        folder_listed(&f, "D:\\stored");
+        f.h.comp.invoke_rfolder_enter(0);
+        folder_listed(&f, "D:\\stored\\w");
+        assert_eq!(f.rows(), 0, "no tab yet");
+        f.h.comp.invoke_rfolder_open_here();
+        assert!(!f.h.comp.get_rfolder_open());
         f.pump_until("the tab", |f| f.rows() == 1);
-        assert_eq!(f.cwds(), ["D:\\w"]);
-        f.wait_made("D:\\w");
+        assert_eq!(f.cwds(), ["D:\\stored\\w"]);
+        f.wait_made("D:\\stored\\w");
         assert_eq!(
             flare_settings::recent_roots::recent_roots(&f.prefs)
                 .first()
                 .map(String::as_str),
-            Some("D:\\w")
+            Some("D:\\stored\\w")
         );
 
         // A cancel opens nothing.
         let g = fx();
         g.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         g.h.comp.invoke_menu_picked(0);
+        assert!(g.h.comp.get_rfolder_open());
+        assert_eq!(g.h.comp.get_rfolder_path(), "C:\\home");
+        g.h.comp.invoke_rfolder_cancel();
+        assert!(!g.h.comp.get_rfolder_open());
         g.pump();
-        assert_eq!(g.log.borrow().picks, vec![Some(PathBuf::from("C:\\home"))]);
         assert_eq!(g.rows(), 0);
     }
 
@@ -8337,7 +8387,7 @@ mod tests {
         f.h.comp.invoke_menu_picked(1);
         f.pump_until("the tab", |f| f.rows() == 1);
         assert_eq!(f.cwds(), [named.as_str()]);
-        assert!(f.log.borrow().picks.is_empty(), "no picker");
+        assert!(!f.h.comp.get_rfolder_open(), "nothing is asked");
     }
 
     /// Issue #355: the title row takes a dropped folder with no tab, with the sidebar collapsed and beside an open one
@@ -8857,9 +8907,6 @@ mod tests {
             args: vec!["flare.exe".to_string(), dir.clone()],
         }));
         f.ctl.borrow_mut().on_msg(UiMsg::Folders(vec![dir.clone()]));
-        f.ctl
-            .borrow_mut()
-            .on_msg(UiMsg::Picked(Some(PathBuf::from(&dir))));
         f.ctl.borrow_mut().on_msg(UiMsg::FolderResolved(dir));
         assert_eq!(f.rows(), 0);
         assert_eq!(f.log.borrow().raised, 0);

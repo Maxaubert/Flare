@@ -266,7 +266,7 @@ fn a_remote_tab_a_hidden_session_and_no_tab_have_none() {
     {
         let mut c = f.ctl.borrow_mut();
         let id = c.model.open_hidden("C:\\hid", "Mac Mini", None, None, 0);
-        c.deps.host.spawn_hidden(&id, "C:\\hid", None, None);
+        c.deps.host.spawn_hidden(&id, "C:\\hid", None, None, None);
     }
     f.wait_made("C:\\hid");
     press(&f);

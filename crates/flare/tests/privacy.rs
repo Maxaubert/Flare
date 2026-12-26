@@ -409,7 +409,8 @@ fn the_usage_limits_item_names_the_other_accounts() {
     );
 }
 
-/// The session search reads what was said: its section says that nothing of it is kept or sent.
+/// The session search reads what was said: its section says that nothing of it is kept, and that it goes to no computer
+/// but the person's own linked ones.
 #[test]
 fn the_search_statement_says_nothing_is_kept_or_sent() {
     let text = privacy_text();
@@ -421,8 +422,12 @@ fn the_search_statement_says_nothing_is_kept_or_sent() {
         "in memory only",
         "writes nothing",
         "keeps no index",
-        "forgets the words and the results when you close the search",
-        "Nothing you search for or find is sent anywhere, written to the diagnostics log, or given to an agent, a plugin or a linked computer",
+        "forgets the words and the results when you close the window",
+        "Nothing you search for or find is written to the diagnostics log or given to an agent or a plugin",
+        "it goes to no other computer but the ones you linked yourself",
+        "over your own ssh link",
+        "In the same way a computer you linked can ask this one",
+        "neither side keeps the words or the answer",
     ] {
         assert!(section.contains(part), "the section lacks {part}");
     }

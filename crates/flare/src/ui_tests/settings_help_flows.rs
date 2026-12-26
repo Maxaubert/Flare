@@ -101,7 +101,6 @@ fn fx(opts: Opts) -> Fx {
         home: "C:\\home".to_string(),
         clock: Rc::new(|| 0u64),
         post,
-        pick_folder: Rc::new(|_default, done| done(None)),
         clipboard: {
             let copied = Rc::clone(&copied);
             Rc::new(move |s| copied.borrow_mut().push(s.to_string()))

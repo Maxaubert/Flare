@@ -27,6 +27,8 @@ struct HostState {
     /// Links made before this epoch are broken.
     epoch: u64,
     refuse: bool,
+    /// How many opens are refused because the host still brings its saved tabs back.
+    restoring: u32,
     closed: Vec<String>,
     /// The host's state word of each tab (remote sessions PR 4); None: an older host with no remote.status.
     states: Option<HashMap<String, String>>,
@@ -168,6 +170,13 @@ impl FakeHost {
         match m {
             Method::RemoteOpen => {
                 st.opens.push(p.clone());
+                if st.restoring > 0 {
+                    st.restoring -= 1;
+                    return Err(CtlError::new(
+                        code::UNAVAILABLE,
+                        crate::remote_silence::RESTORING,
+                    ));
+                }
                 let open_id = p["open_id"].as_str().map(str::to_string);
                 if open_id.is_some() && st.no_open_id {
                     return Err(CtlError::new(
@@ -588,6 +597,7 @@ fn rig_seen_on(
             machine: "mac".into(),
             folder: "/Users/max/proj".into(),
             resume: None,
+            past: None,
             live: live.clone(),
         }),
     };
@@ -1825,6 +1835,7 @@ fn the_hosts_status_of_the_tab_reaches_the_window_on_change_and_wakes_it() {
             machine: "mac".into(),
             folder: "/Users/max/proj".into(),
             resume: None,
+            past: None,
             live: live.clone(),
         }),
     };
@@ -3121,4 +3132,40 @@ fn what_the_link_says_after_a_silence_stays_on_the_screen() {
     let drawn = text.rfind("\x1b[2J").expect("a screen drawn anew");
     assert!(drawn > text.find("is not responding").unwrap());
     assert!(text.rfind("was not sent").unwrap() > drawn, "{text:?}");
+}
+
+/// Only a session picked from the host's past sessions says so: an older host refuses a param it does not know.
+#[test]
+fn an_open_says_past_only_for_a_picked_session() {
+    let mut spec = RemoteSpec {
+        machine: "mac".into(),
+        folder: "/work".into(),
+        resume: Some("3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f".into()),
+        past: None,
+        live: flare_term::remote_pty::RemoteLive::default(),
+    };
+    let p = open_params(&spec, Some("o-1"));
+    assert!(p.get("past").is_none() && p.get("account").is_none());
+    spec.past = Some(flare_term::remote_pty::PastPick::default());
+    let p = open_params(&spec, Some("o-1"));
+    assert_eq!(p["past"], true);
+    assert!(p.get("account").is_none());
+    spec.past = Some(flare_term::remote_pty::PastPick {
+        account: Some("3fa9c2d1".into()),
+    });
+    assert_eq!(open_params(&spec, None)["account"], "3fa9c2d1");
+}
+
+/// An open that reaches a host which still brings its saved tabs back goes again with the same id, and does not end the
+/// viewer's tab.
+#[test]
+fn an_open_a_restoring_host_refuses_goes_again_with_its_id() {
+    let host = FakeHost::default();
+    lk(&host).restoring = 1;
+    let r = rig_with(host, None);
+    r.live_on();
+    let opens = lk(&r.host).opens.clone();
+    assert_eq!(opens.len(), 2);
+    assert_eq!(opens[0]["open_id"], opens[1]["open_id"]);
+    assert_eq!(lk(&r.host).tabs.len(), 1);
 }

@@ -143,6 +143,8 @@ pub struct RemoteHost {
     temp: PathBuf,
     /// The `remote.open` ids answered lately (rule 1210).
     opens: Mutex<OpenIds>,
+    /// This computer's past sessions and places for its viewers.
+    past: crate::past_host::PastHost,
 }
 
 impl RemoteHost {
@@ -171,7 +173,12 @@ impl RemoteHost {
             convo: crate::remote_convo::ConvoFeeds::new(),
             status: Mutex::new((0, Value::Null)),
             opens: Mutex::new(OpenIds::default()),
+            past: crate::past_host::PastHost::default(),
         })
+    }
+
+    pub fn past(&self) -> &crate::past_host::PastHost {
+        &self.past
     }
 
     fn opens(&self) -> MutexGuard<'_, OpenIds> {

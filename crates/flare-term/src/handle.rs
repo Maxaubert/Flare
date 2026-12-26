@@ -1575,6 +1575,7 @@ mod tests {
                 machine: "mac".into(),
                 folder: "/Users/max/proj".into(),
                 resume: None,
+                past: None,
                 live: crate::remote_pty::RemoteLive::default(),
             }),
             ..start_opts()

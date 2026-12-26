@@ -1326,6 +1326,7 @@ fn a_restored_hidden_session_comes_back_hidden_at_its_size_and_resumed() {
                 opener: "Mac Mini".into(),
                 open_id: Some("o-1".into()),
                 size: Some((61, 19)),
+                accounts: Vec::new(),
             }],
             lookup: Some(l),
             shells: Some(vec![resume_pwsh()]),

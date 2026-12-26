@@ -1,0 +1,1000 @@
+// The folder window (the owner, 2026-12-26, mockup W3): "Choose a folder..." opens it on this computer and a linked
+// computer's row opens it there. Darker places at the left, the folders in the middle, the sessions of the folder shown as
+// cards at the right, "New tab here" at the top right. One click goes into a folder. Keys: the arrows, Enter, Backspace
+// one folder up, letters jump, Ctrl+Enter a new tab, Tab the next part, Escape closes, and so does a press outside. Rust
+// holds the state (`folder_window.rs`) and the names; this draws them. Never the system's own window.
+import { Theme, Px, SettingsInk, SettingsFixed, SurfaceInk } from "theme.slint";
+import { Glyphs } from "glyphs.slint";
+import { DialogButton } from "dialog.slint";
+import { SessionSearchRow, SidePlace, RemoteCrumb } from "types.slint";
+import { AgentIcon } from "tabmark.slint";
+import { TipKind } from "tip.slint";
+import { ViewThumb } from "scrollbar.slint";
+import { MarkedLine, SessionState, AgainLink, WaitLine, BoxMotion } from "session_parts.slint";
+
+// A stroked glyph of 24 units in a box of `size`: grown by one stroke and centred, so its units cover the box.
+component LineIcon inherits Rectangle {
+    in property <string> commands;
+    in property <length> size: 18px;
+    in property <float> units: 1.7;
+    in property <color> ink: SettingsInk.sub;
+    width: root.size;
+    height: root.size;
+    Path {
+        x: -self.stroke-width / 2;
+        y: -self.stroke-width / 2;
+        width: root.size + self.stroke-width;
+        height: root.size + self.stroke-width;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.commands;
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: root.units * root.size / 24;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+component PlaceRow inherits Rectangle {
+    in property <SidePlace> place;
+    in property <bool> key-mark;
+    callback clicked();
+    callback folded();
+    // The icons of the places and of the computer stand in one column, with room for the arrow before them.
+    property <length> pad: root.place.child ? 44px : 26px;
+
+    pure function glyph(kind: int) -> string {
+        return kind == 1 ? Glyphs.side-home : kind == 2 ? Glyphs.side-desktop : kind == 3 ? Glyphs.side-documents
+            : kind == 4 ? Glyphs.side-downloads : kind == 5 ? Glyphs.side-pictures : kind == 6 ? Glyphs.side-music
+            : kind == 7 ? Glyphs.side-videos : kind == 8 ? Glyphs.side-drive : kind == 9 ? Glyphs.side-computer : Glyphs.side-folder;
+    }
+
+    height: 40px;
+    border-radius: 8px;
+    border-width: root.key-mark ? 1.5px : 0px;
+    border-color: Theme.accent;
+    background: root.place.on ? Theme.hover-hi : (ta.has-hover || fold-ta.has-hover ? Theme.hover : transparent);
+    accessible-role: list-item;
+    accessible-label: root.place.name;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.place.on;
+    accessible-action-default => { root.clicked(); }
+
+    LineIcon {
+        x: root.pad;
+        y: (parent.height - self.height) / 2;
+        commands: root.glyph(root.place.kind);
+        ink: Theme.secondary-icon;
+    }
+    Text {
+        x: root.pad + 18px + 14px;
+        width: max(0px, root.width - self.x - (root.place.pinned ? 34px : 12px));
+        height: parent.height;
+        text: root.place.name;
+        vertical-alignment: center;
+        font-family: Theme.font-ui;
+        font-size: 14px;
+        font-weight: root.place.on ? 600 : 400;
+        color: Theme.secondary-text;
+        wrap: no-wrap;
+        overflow: elide;
+    }
+    if root.place.pinned: LineIcon {
+        x: root.width - 14px - self.width;
+        y: (parent.height - self.height) / 2;
+        size: 12px;
+        commands: Glyphs.side-pinned;
+        ink: Theme.secondary-icon.with-alpha(0.7);
+    }
+    ta := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.clicked(); }
+    }
+    if root.place.fold != 0: LineIcon {
+        x: 8px;
+        y: (parent.height - self.height) / 2;
+        size: 10px;
+        units: 2.2;
+        commands: root.place.fold == 1 ? Glyphs.chevron-down : Glyphs.chevron-right;
+        ink: Theme.secondary-icon;
+    }
+    // The arrow folds the drives away; the rest of the row goes to them.
+    fold-ta := TouchArea {
+        enabled: root.place.fold != 0;
+        x: 0px;
+        width: root.place.fold != 0 ? 26px : 0px;
+        height: parent.height;
+        clicked => { root.folded(); }
+    }
+    if root.place.fold != 0: Rectangle {
+        x: 0px;
+        width: 26px;
+        accessible-role: button;
+        accessible-label: root.place.fold == 1 ? "Hide the drives" : "Show the drives";
+        accessible-action-default => { root.folded(); }
+    }
+}
+
+component FolderRow inherits Rectangle {
+    in property <string> name;
+    in property <bool> key-mark;
+    callback clicked();
+    height: 40px;
+    border-radius: 8px;
+    border-width: root.key-mark ? 1.5px : 0px;
+    border-color: Theme.accent;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.name;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.key-mark;
+    accessible-action-default => { root.clicked(); }
+    LineIcon {
+        x: 14px;
+        y: (parent.height - self.height) / 2;
+        commands: Glyphs.side-folder;
+    }
+    Text {
+        x: 46px;
+        width: max(0px, parent.width - self.x - 10px);
+        height: parent.height;
+        text: root.name;
+        vertical-alignment: center;
+        font-family: Theme.font-ui;
+        font-size: 14px;
+        color: Theme.text;
+        wrap: no-wrap;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SessionCard inherits Rectangle {
+    in property <SessionSearchRow> item;
+    in property <bool> key-mark;
+    callback clicked();
+    height: 60px;
+    border-radius: 8px;
+    clip: true;
+    background: ta.has-hover ? SurfaceInk.card-hover : SurfaceInk.card;
+    accessible-role: list-item;
+    accessible-label: root.item.name + (root.item.place != "" ? ", " + root.item.place : "")
+        + (root.item.why != "" ? ", " + root.item.why : root.item.working ? ", Working" : root.item.open ? ", Open now" : ", " + root.item.when);
+    accessible-item-selectable: true;
+    accessible-item-selected: root.key-mark;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        x: 0px;
+        width: 56px;
+        height: parent.height;
+        background: SurfaceInk.band;
+        AgentIcon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            kind: root.item.kind;
+            ink: Theme.text-soft;
+            size: 20px;
+        }
+    }
+    HorizontalLayout {
+        x: 72px;
+        width: max(0px, parent.width - 72px - 16px);
+        height: parent.height;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            MarkedLine {
+                height: 20px;
+                parts: root.item.title;
+                size: 14px;
+                weight: 600;
+                ink: Theme.text;
+            }
+            if root.item.why != "": Text {
+                height: 19px;
+                text: root.item.why;
+                vertical-alignment: center;
+                font-family: Theme.font-ui;
+                font-size: 13px;
+                color: SettingsInk.warn;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+            // The folder inside, when it is not a session of the folder shown itself, then what was said last.
+            if root.item.why == "": below := HorizontalLayout {
+                height: 19px;
+                spacing: 7px;
+                if root.item.place != "": Text {
+                    max-width: max(40px, root.width * 0.3);
+                    text: root.item.place;
+                    vertical-alignment: center;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    color: SettingsInk.sub;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+                if root.item.place != "" && root.item.line.length > 0: Text {
+                    text: "\u{b7}";
+                    vertical-alignment: center;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    color: SettingsInk.sub;
+                }
+                MarkedLine {
+                    horizontal-stretch: 1;
+                    parts: root.item.line;
+                    size: 13px;
+                    ink: SettingsInk.sub;
+                }
+            }
+        }
+        if root.item.why == "": SessionState {
+            working: root.item.working;
+            open: root.item.open;
+            when: root.item.when;
+            size: 13px;
+            ink: SettingsInk.sub;
+        }
+    }
+    ta := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.clicked(); }
+    }
+    // Over the band, so the mark goes all the way round.
+    if root.key-mark: Rectangle {
+        border-radius: 8px;
+        border-width: 1.5px;
+        border-color: Theme.accent;
+    }
+}
+
+export component FolderWindow inherits Rectangle {
+    in property <bool> open;
+    in property <string> title;
+    in property <[SidePlace]> places;
+    in property <[RemoteCrumb]> crumbs;
+    in property <[string]> folders;
+    // The host left names out.
+    in property <bool> truncated;
+    in property <bool> loading;
+    // What stands in place of the folders and the sessions: a heading, a line, and Try again.
+    in property <string> fail-title;
+    in property <string> fail-line;
+    // What stands in place of the folders when there are none.
+    in property <string> no-folders;
+    in property <[SessionSearchRow]> sessions;
+    // The first ones are the folder's own; the rest are of the folders inside.
+    in property <int> own;
+    in property <bool> sessions-loading;
+    in property <string> note-title;
+    in property <string> note-line;
+    in property <bool> note-again;
+    in property <bool> can-up;
+    in property <bool> can-open;
+    // Where the keys are: the part (0 the places, 1 the folders, 2 the sessions) and its marked row, -1 for none.
+    in property <int> part: 1;
+    in property <int> at: -1;
+    callback place(int);
+    callback fold();
+    callback up();
+    callback crumb(int);
+    callback enter(int);
+    callback session(int);
+    callback open-here();
+    // 0 up, 1 down, 2 into, 3 out, 4 Enter, 5 Tab, 6 Shift+Tab.
+    callback key(int);
+    callback letter(string);
+    callback retry();
+    callback retry-sessions();
+    callback cancel();
+    callback tip(string, length, length, length, length, TipKind);
+
+    // Where things are, for the tests and the e2e's pointer.
+    out property <length> box-x: box.x;
+    out property <length> box-y: box.y;
+    out property <length> box-w: root.full-w;
+    out property <length> box-h: box.height;
+    out property <length> list-x: folder-list.absolute-position.x;
+    out property <length> list-y: folder-list.absolute-position.y;
+    out property <length> list-w: folder-list.width;
+    out property <length> list-h: folder-list.height;
+    out property <length> scrolled: folder-list.content-y;
+    out property <length> places-x: place-list.absolute-position.x;
+    out property <length> places-y: place-list.absolute-position.y;
+    out property <length> places-w: place-list.width;
+    out property <length> places-scrolled: place-list.content-y;
+    out property <length> cards-x: card-list.absolute-position.x;
+    out property <length> cards-y: card-list.absolute-position.y;
+    out property <length> cards-w: card-list.width;
+    out property <length> cards-scrolled: card-list.content-y;
+    out property <length> up-x: up-btn.absolute-position.x;
+    out property <length> up-y: up-btn.absolute-position.y;
+    out property <length> up-w: up-btn.width;
+    out property <length> open-x: open-btn.absolute-position.x;
+    out property <length> open-y: open-btn.absolute-position.y;
+    out property <length> open-w: open-btn.width;
+    out property <length> open-h: open-btn.height;
+    out property <length> retry-x: retry-btn.absolute-position.x;
+    out property <length> retry-y: retry-btn.absolute-position.y;
+    out property <length> retry-w: retry-btn.width;
+    out property <length> retry-h: retry-btn.height;
+    out property <bool> keys-held: fs.has-focus;
+    // The crumbs' visible box and where the row of crumbs starts and ends, in the window.
+    out property <length> crumbs-x: crumb-box.absolute-position.x;
+    out property <length> crumbs-w: crumb-box.width;
+    out property <length> crumb-row-x: crumb-row.absolute-position.x;
+    out property <length> crumb-row-w: crumb-row.preferred-width;
+
+    property <length> full-w: max(0px, min(1072px, root.width - 32px));
+    property <length> side-w: max(130px, min(244px, root.full-w * 0.228));
+    property <length> folders-w: max(130px, min(236px, root.full-w * 0.22));
+    property <length> head-h: 76px;
+    property <length> row-h: 40px;
+    property <length> card-step: 68px;
+    property <length> group-h: 36px;
+    property <length> cards-h: root.sessions.length * root.card-step + (root.sessions.length > root.own ? root.group-h : 0px);
+    property <bool> failed: root.fail-title != "";
+    // Only a slow answer shows the lines that stand for it: a quick one would only flash them.
+    property <bool> slow;
+
+    public function focus-me() { fs.focus(); }
+    pure function card-y(i: int) -> length { return i * root.card-step + (i >= root.own ? root.group-h : 0px); }
+
+    visible: root.open || moves.t > 0;
+    width: 100%;
+    height: 100%;
+    changed open => {
+        if root.open {
+            place-list.content-y = 0px;
+            fs.focus();
+        }
+    }
+    // A new folder starts at its top, and so do its sessions.
+    changed folders => {
+        folder-list.content-y = 0px;
+        card-list.content-y = 0px;
+        root.show-mark();
+    }
+    property <int> marked: root.part * 100000 + root.at + 1;
+    changed marked => { root.show-mark(); }
+    // The marked row is kept in sight.
+    function show-mark() {
+        if root.at < 0 {
+            return;
+        }
+        if root.part == 0 {
+            let y = place-list.content-y + root.at * root.row-h;
+            if y < 0px {
+                place-list.content-y = -root.at * root.row-h;
+            } else if y + root.row-h + 25px > place-list.height {
+                place-list.content-y = min(0px, max(place-list.height - place-list.content-height, place-list.height - (root.at + 1) * root.row-h - 25px));
+            }
+        } else if root.part == 1 {
+            let row-top = root.at * root.row-h;
+            if row-top + folder-list.content-y < 0px {
+                folder-list.content-y = -row-top;
+            } else if row-top + root.row-h + folder-list.content-y > folder-list.height {
+                folder-list.content-y = folder-list.height - row-top - root.row-h;
+            }
+        } else {
+            let card-top = root.card-y(root.at);
+            if card-top + card-list.content-y < 0px {
+                card-list.content-y = root.at == 0 ? 0px : -card-top;
+            } else if card-top + root.card-step + card-list.content-y > card-list.height {
+                card-list.content-y = card-list.height - card-top - root.card-step;
+            }
+        }
+    }
+    Timer {
+        interval: 150ms;
+        running: root.open && (root.loading || root.sessions-loading) && !root.slow;
+        triggered => { root.slow = true; }
+    }
+    property <bool> busy: root.loading || root.sessions-loading;
+    changed busy => {
+        if !root.busy {
+            root.slow = false;
+        }
+    }
+
+    moves := BoxMotion { open: root.open; }
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.scrim;
+        opacity: moves.t;
+    }
+    if root.open: TouchArea {
+        width: root.width;
+        height: root.height;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.cancel();
+            }
+        }
+    }
+
+    fs := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            if e.text == Key.Return {
+                // A held Enter would open a tab in the folder it just went into.
+                if !e.repeat {
+                    if e.modifiers.control || e.modifiers.meta {
+                        root.open-here();
+                    } else {
+                        root.key(4);
+                    }
+                }
+                return accept;
+            }
+            if e.modifiers.control || e.modifiers.alt || e.modifiers.meta {
+                return reject;
+            }
+            if e.text == Key.UpArrow { root.key(0); return accept; }
+            if e.text == Key.DownArrow { root.key(1); return accept; }
+            if e.text == Key.RightArrow { root.key(2); return accept; }
+            if e.text == Key.LeftArrow || e.text == Key.Backspace { root.key(3); return accept; }
+            // Tab stays inside: the window has the keys until it closes.
+            if e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift) { root.key(6); return accept; }
+            if e.text == Key.Tab { root.key(5); return accept; }
+            root.letter(e.text);
+            return accept;
+        }
+    }
+
+    box := Rectangle {
+        width: Px.snap(root.full-w * (0.96 + 0.04 * moves.t));
+        height: Px.snap(max(0px, min(668px, root.height - 48px)));
+        x: Px.snap((root.width - self.width) / 2);
+        y: Px.snap((root.height - self.height) / 2 + moves.lift);
+        opacity: moves.t;
+        background: Theme.secondary;
+        border-radius: 10px;
+        border-width: Px.hair();
+        border-color: Theme.divider;
+        drop-shadow-offset-y: 24px;
+        drop-shadow-blur: 70px;
+        drop-shadow-color: SettingsFixed.modal-shadow;
+        clip: true;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        // Presses inside the box never reach the scrim.
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+        }
+
+        // ---- the places
+        place-list := Flickable {
+            x: 10px;
+            // The first place stands level with the path beside it.
+            y: 28px;
+            width: root.side-w - 20px;
+            height: max(0px, parent.height - self.y - 18px);
+            content-width: self.width;
+            content-height: places-col.preferred-height;
+            places-col := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                accessible-role: AccessibleRole.list;
+                accessible-label: "Places";
+                for p[i] in root.places: VerticalLayout {
+                    if p.rule: Rectangle {
+                        height: 25px;
+                        Rectangle {
+                            x: 14px;
+                            width: parent.width - 28px;
+                            height: Px.hair();
+                            background: Theme.line;
+                        }
+                    }
+                    PlaceRow {
+                        place: p;
+                        key-mark: root.part == 0 && root.at == i;
+                        clicked => { root.place(i); }
+                        folded => { root.fold(); }
+                    }
+                }
+            }
+        }
+
+        ViewThumb {
+            x: root.side-w - self.width - 2px;
+            y: place-list.y;
+            view-h: place-list.height;
+            content-h: place-list.content-height;
+            scrolled: place-list.content-y;
+        }
+
+        // ---- the folder shown
+        main := Rectangle {
+            x: root.side-w;
+            y: 10px;
+            width: max(0px, parent.width - root.side-w - 10px);
+            height: max(0px, parent.height - 20px);
+            background: Theme.side-flat;
+            border-radius: 8px;
+            border-width: Px.hair();
+            border-color: Theme.divider;
+            clip: true;
+
+            HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: root.head-h;
+                padding-left: 18px;
+                padding-right: 24px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    up-btn := Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 6px;
+                        background: up-ta.has-hover && root.can-up ? Theme.hover : transparent;
+                        opacity: root.can-up ? 1 : 0.35;
+                        accessible-role: button;
+                        accessible-label: "Up one folder";
+                        accessible-enabled: root.can-up;
+                        accessible-action-default => {
+                            if root.can-up {
+                                root.up();
+                            }
+                        }
+                        LineIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            size: 16px;
+                            units: 2;
+                            commands: Glyphs.side-up;
+                            ink: Theme.text;
+                        }
+                        up-ta := TouchArea {
+                            enabled: root.can-up;
+                            changed has-hover => {
+                                root.tip(self.has-hover ? "Up one folder" : "", up-btn.absolute-position.x, up-btn.absolute-position.y, up-btn.width, up-btn.height, TipKind.icon);
+                            }
+                            clicked => { root.up(); }
+                        }
+                    }
+                }
+                crumb-box := Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    clip: true;
+                    // From the left while they fit; a path too long for the row keeps its end (the current folder) in
+                    // view and cuts the start instead.
+                    crumb-row := HorizontalLayout {
+                        x: min(0px, parent.width - self.width);
+                        width: self.preferred-width;
+                        height: parent.height;
+                        alignment: start;
+                        for c[i] in root.crumbs: HorizontalLayout {
+                            if i > 0: Rectangle {
+                                width: 14px;
+                                LineIcon {
+                                    x: 2px;
+                                    y: (parent.height - self.height) / 2;
+                                    size: 10px;
+                                    units: 2.2;
+                                    commands: Glyphs.chevron-right;
+                                }
+                            }
+                            Rectangle {
+                                width: ct.preferred-width + 10px;
+                                accessible-role: button;
+                                accessible-enabled: c.live;
+                                accessible-label: c.label;
+                                accessible-action-default => {
+                                    if c.live {
+                                        root.crumb(i);
+                                    }
+                                }
+                                Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    height: 28px;
+                                    border-radius: 6px;
+                                    background: cta.has-hover && c.live ? Theme.hover : transparent;
+                                }
+                                ct := Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: c.label;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
+                                    font-family: Theme.font-ui;
+                                    font-size: 15px;
+                                    font-weight: c.last ? 600 : 400;
+                                    color: c.last ? Theme.text : SettingsInk.sub;
+                                    wrap: no-wrap;
+                                }
+                                cta := TouchArea {
+                                    enabled: c.live;
+                                    clicked => { root.crumb(i); }
+                                }
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    open-btn := Rectangle {
+                        width: open-word.preferred-width + 40px;
+                        height: 36px;
+                        border-radius: 8px;
+                        background: !root.can-open ? Theme.hover-hi : open-ta.has-hover ? Theme.accent.brighter(0.1) : Theme.accent;
+                        accessible-role: button;
+                        accessible-label: "New tab here";
+                        accessible-enabled: root.can-open;
+                        accessible-action-default => {
+                            if root.can-open {
+                                root.open-here();
+                            }
+                        }
+                        open-word := Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: "New tab here";
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                            font-family: Theme.font-ui;
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: root.can-open ? Theme.on-accent : SettingsInk.sub;
+                            wrap: no-wrap;
+                        }
+                        open-ta := TouchArea {
+                            enabled: root.can-open;
+                            clicked => { root.open-here(); }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                y: root.head-h;
+                width: parent.width;
+                height: Px.hair();
+                background: Theme.line;
+            }
+            if !root.failed: Rectangle {
+                x: root.folders-w;
+                y: root.head-h;
+                width: Px.hair();
+                height: parent.height - root.head-h;
+                background: Theme.line;
+            }
+
+            // ---- the folders in it
+            folder-list := Flickable {
+                x: 8px;
+                y: root.head-h + 9px;
+                width: max(0px, root.folders-w - 16px);
+                height: max(0px, parent.height - self.y - 1px);
+                visible: !root.failed;
+                content-width: self.width;
+                content-height: folders-col.preferred-height;
+                folders-col := VerticalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    padding-bottom: 8px;
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: "Folders";
+                    for f[i] in root.folders: FolderRow {
+                        name: f;
+                        key-mark: root.part == 1 && root.at == i;
+                        clicked => { root.enter(i); }
+                    }
+                    if root.truncated && !root.loading: HorizontalLayout {
+                        height: 32px;
+                        padding-left: 14px;
+                        padding-right: 10px;
+                        Text {
+                            text: "Only the first names are shown.";
+                            vertical-alignment: center;
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            color: SettingsInk.sub;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+            if !root.failed && !root.loading && root.folders.length == 0: Text {
+                x: 22px;
+                y: folder-list.y;
+                width: max(0px, root.folders-w - 34px);
+                height: root.row-h;
+                text: root.no-folders;
+                vertical-alignment: center;
+                font-family: Theme.font-ui;
+                font-size: 13px;
+                color: SettingsInk.sub;
+                overflow: elide;
+                accessible-role: AccessibleRole.text;
+            }
+            if root.loading && root.slow && !root.failed: Rectangle {
+                x: folder-list.x;
+                y: folder-list.y;
+                width: folder-list.width;
+                height: 5 * root.row-h;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Loading";
+                for w[i] in [0.62, 0.48, 0.7, 0.4, 0.55]: WaitLine {
+                    x: 14px;
+                    y: i * root.row-h + 15px;
+                    width: (parent.width - 28px) * w;
+                }
+            }
+
+            if !root.failed: ViewThumb {
+                x: root.folders-w - self.width - 2px;
+                y: folder-list.y;
+                view-h: folder-list.height;
+                content-h: folder-list.content-height;
+                scrolled: folder-list.content-y;
+            }
+
+            // ---- the sessions in it
+            card-list := Flickable {
+                x: root.folders-w + 13px;
+                y: root.head-h + 13px;
+                width: max(0px, parent.width - self.x - 12px);
+                height: max(0px, parent.height - self.y - 1px);
+                visible: !root.failed;
+                content-width: self.width;
+                content-height: max(self.height, root.cards-h + 6px);
+                accessible-role: AccessibleRole.list;
+                accessible-label: "Sessions";
+                if root.sessions.length > root.own: Text {
+                    x: 4px;
+                    y: root.own * root.card-step;
+                    width: max(0px, card-list.width - 8px);
+                    height: root.group-h - 6px;
+                    text: "In the folders inside";
+                    vertical-alignment: center;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    color: SettingsInk.sub;
+                    overflow: elide;
+                }
+                for s[i] in root.sessions: SessionCard {
+                    y: root.card-y(i);
+                    width: card-list.width;
+                    item: s;
+                    key-mark: root.part == 2 && root.at == i;
+                    clicked => { root.session(i); }
+                }
+            }
+            if !root.failed: ViewThumb {
+                x: parent.width - self.width - 4px;
+                y: card-list.y;
+                view-h: card-list.height;
+                content-h: card-list.content-height;
+                scrolled: card-list.content-y;
+            }
+            if !root.failed && root.sessions.length == 0 && !root.sessions-loading && root.note-title != "": VerticalLayout {
+                x: root.folders-w + 17px;
+                y: root.head-h + 18px;
+                width: max(0px, parent.width - self.x - 16px);
+                height: self.preferred-height;
+                alignment: start;
+                spacing: 3px;
+                Text {
+                    text: root.note-title;
+                    font-family: Theme.font-ui;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                    accessible-role: AccessibleRole.text;
+                }
+                if root.note-line != "": Text {
+                    text: root.note-line;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    color: SettingsInk.sub;
+                    wrap: word-wrap;
+                    accessible-role: AccessibleRole.text;
+                }
+                if root.note-again: HorizontalLayout {
+                    alignment: start;
+                    AgainLink {
+                        height: 24px;
+                        size: 13px;
+                        clicked => { root.retry-sessions(); }
+                    }
+                }
+            }
+            if root.sessions-loading && root.slow && root.sessions.length == 0 && !root.failed: Rectangle {
+                x: card-list.x;
+                y: card-list.y;
+                width: card-list.width;
+                height: card-list.height;
+                clip: true;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Loading";
+                for w[i] in [0.5, 0.62, 0.44, 0.56, 0.48, 0.6]: Rectangle {
+                    y: i * root.card-step;
+                    height: 60px;
+                    border-radius: 8px;
+                    background: SurfaceInk.card;
+                    WaitLine {
+                        x: 72px;
+                        y: 16px;
+                        width: (parent.width - 100px) * w;
+                    }
+                    WaitLine {
+                        x: 72px;
+                        y: 35px;
+                        width: (parent.width - 100px) * w * 0.7;
+                    }
+                }
+            }
+
+            // ---- no folder to show
+            fail := VerticalLayout {
+                visible: root.failed;
+                x: 24px;
+                y: root.head-h;
+                width: max(0px, parent.width - 48px);
+                height: max(0px, parent.height - root.head-h - 40px);
+                alignment: center;
+                Text {
+                    text: root.fail-title;
+                    horizontal-alignment: center;
+                    font-family: Theme.font-ui;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                    accessible-role: AccessibleRole.text;
+                }
+                Rectangle { height: 6px; }
+                Text {
+                    text: root.fail-line;
+                    horizontal-alignment: center;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    color: SettingsInk.sub;
+                    wrap: word-wrap;
+                    accessible-role: AccessibleRole.text;
+                }
+                Rectangle { height: 16px; }
+                HorizontalLayout {
+                    alignment: center;
+                    retry-btn := DialogButton {
+                        label: "Try again";
+                        enabled: root.failed;
+                        clicked => { root.retry(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The preview for the UI tests: a stand-in behind the window that must never be reached, and what the window reported.
+export component FolderWindowPreview inherits Window {
+    preferred-width: 1280px;
+    preferred-height: 740px;
+    background: Theme.ground;
+
+    in-out property <bool> open;
+    in-out property <[SidePlace]> places;
+    in-out property <[RemoteCrumb]> crumbs;
+    in-out property <[string]> folders;
+    in-out property <bool> truncated;
+    in-out property <bool> loading;
+    in-out property <string> fail-title;
+    in-out property <string> fail-line;
+    in-out property <string> no-folders: "No folders inside";
+    in-out property <[SessionSearchRow]> sessions;
+    in-out property <int> own;
+    in-out property <bool> sessions-loading;
+    in-out property <string> note-title;
+    in-out property <string> note-line;
+    in-out property <bool> note-again;
+    in-out property <bool> can-up: true;
+    in-out property <bool> can-open: true;
+    in-out property <int> part: 1;
+    in-out property <int> at: -1;
+    // What the window reported, in order: "enter 3,", "key 1,".
+    in-out property <string> said;
+    in-out property <string> tip-text;
+    in-out property <int> behind-clicks;
+    out property <length> box-x: win.box-x;
+    out property <length> box-y: win.box-y;
+    out property <length> box-w: win.box-w;
+    out property <length> box-h: win.box-h;
+    out property <length> list-x: win.list-x;
+    out property <length> list-y: win.list-y;
+    out property <length> list-w: win.list-w;
+    out property <length> list-h: win.list-h;
+    out property <length> scrolled: win.scrolled;
+    out property <length> places-x: win.places-x;
+    out property <length> places-y: win.places-y;
+    out property <length> places-w: win.places-w;
+    out property <length> places-scrolled: win.places-scrolled;
+    out property <length> cards-x: win.cards-x;
+    out property <length> cards-y: win.cards-y;
+    out property <length> cards-w: win.cards-w;
+    out property <length> cards-scrolled: win.cards-scrolled;
+    out property <length> up-x: win.up-x;
+    out property <length> up-y: win.up-y;
+    out property <length> up-w: win.up-w;
+    out property <length> open-x: win.open-x;
+    out property <length> open-y: win.open-y;
+    out property <length> open-w: win.open-w;
+    out property <length> open-h: win.open-h;
+    out property <length> retry-x: win.retry-x;
+    out property <length> retry-y: win.retry-y;
+    out property <length> retry-w: win.retry-w;
+    out property <length> retry-h: win.retry-h;
+    out property <bool> keys-held: win.keys-held;
+    out property <length> crumbs-x: win.crumbs-x;
+    out property <length> crumbs-w: win.crumbs-w;
+    out property <length> crumb-row-x: win.crumb-row-x;
+    out property <length> crumb-row-w: win.crumb-row-w;
+
+    out property <float> win-scale: 1px / 1phx;
+    changed win-scale => { Px.scale = self.win-scale; }
+    init => { Px.scale = self.win-scale; }
+
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.behind-clicks += 1; }
+    }
+    win := FolderWindow {
+        open: root.open;
+        title: "Choose a folder";
+        places: root.places;
+        crumbs: root.crumbs;
+        folders: root.folders;
+        truncated: root.truncated;
+        loading: root.loading;
+        fail-title: root.fail-title;
+        fail-line: root.fail-line;
+        no-folders: root.no-folders;
+        sessions: root.sessions;
+        own: root.own;
+        sessions-loading: root.sessions-loading;
+        note-title: root.note-title;
+        note-line: root.note-line;
+        note-again: root.note-again;
+        can-up: root.can-up;
+        can-open: root.can-open;
+        part: root.part;
+        at: root.at;
+        place(i) => { root.said += "place " + i + ","; }
+        fold => { root.said += "fold,"; }
+        up => { root.said += "up,"; }
+        crumb(i) => { root.said += "crumb " + i + ","; }
+        enter(i) => { root.said += "enter " + i + ","; }
+        session(i) => { root.said += "session " + i + ","; }
+        open-here => { root.said += "open-here,"; }
+        key(k) => { root.said += "key " + k + ","; }
+        letter(t) => { root.said += "letter " + t + ","; }
+        retry => { root.said += "retry,"; }
+        retry-sessions => { root.said += "retry-sessions,"; }
+        cancel => { root.said += "cancel,"; }
+        tip(t, x, y, w, h, k) => { root.tip-text = t; }
+    }
+}

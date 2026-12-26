@@ -405,13 +405,15 @@ impl TabHost {
 
     /// A hidden session (rule 1302): a local shell as `spawn` starts it, but sized by its remote opener from birth. It
     /// starts at `size` (the opener's last size, for a restored one) or this window's grid size until the opener's
-    /// first `remote.resize`, and the window's refits never touch it: nothing here hands its size back.
+    /// first `remote.resize`, and the window's refits never touch it: nothing here hands its size back. `env` holds its
+    /// own account variables; `None`: those of any new tab.
     pub fn spawn_hidden(
         &mut self,
         id: &str,
         cwd: &str,
         resume: Option<&str>,
         size: Option<(u16, u16)>,
+        env: Option<Vec<(String, String)>>,
     ) {
         if self.handles.contains_key(id) {
             return;
@@ -427,7 +429,10 @@ impl TabHost {
             .insert(id.to_string(), (cols, rows));
         // Born at that size: the handle and its shell start at it.
         let window = std::mem::replace(&mut self.dims, (cols, rows));
-        self.spawn(id, cwd, resume);
+        match env {
+            Some(env) => self.spawn_with(id, cwd, resume, env),
+            None => self.spawn(id, cwd, resume),
+        }
         self.dims = window;
     }
 
@@ -846,8 +851,8 @@ mod tests {
     fn a_hidden_session_is_remote_sized_from_birth_and_keeps_its_size() {
         let (mut h, sp, _p) = host();
         h.refit_all(100, 30);
-        h.spawn_hidden("t1", "C:\\a", None, Some((61, 19)));
-        h.spawn_hidden("t2", "C:\\b", None, None);
+        h.spawn_hidden("t1", "C:\\a", None, Some((61, 19)), None);
+        h.spawn_hidden("t2", "C:\\b", None, None, None);
         made(&sp, 2);
         assert_eq!(h.size_owner("t1"), SizeOwner::Remote);
         assert_eq!(h.size_owner("t2"), SizeOwner::Remote);
@@ -917,6 +922,7 @@ mod tests {
                 machine: "mac".into(),
                 folder: "/Users/max/proj".into(),
                 resume: None,
+                past: None,
                 live: flare_term::remote_pty::RemoteLive::default(),
             },
         );

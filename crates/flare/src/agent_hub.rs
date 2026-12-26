@@ -2205,6 +2205,7 @@ mod tests {
                     machine: "mac".into(),
                     folder: "/Users/max/proj".into(),
                     resume: None,
+                    past: None,
                     live: flare_term::remote_pty::RemoteLive::default(),
                 },
             );

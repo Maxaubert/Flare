@@ -7,7 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -53,7 +53,6 @@ const HOME: &str = "/Users/me";
 
 #[derive(Default)]
 struct Log {
-    picks: Vec<Option<PathBuf>>,
     raised: usize,
     quit: usize,
     hidden: usize,
@@ -69,7 +68,6 @@ struct Opts {
     saved: Vec<(String, Option<AgentKind>)>,
     active: usize,
     real_fs: bool,
-    pick_answer: Option<PathBuf>,
 }
 
 impl Opts {
@@ -162,7 +160,6 @@ impl Fx {
         } else {
             Arc::new(|p| !p.contains("gone"))
         };
-        let answer = opts.pick_answer.clone();
         let deps = Deps {
             prefs: prefs.clone(),
             tabs_store: Arc::new(TabsStore::new(
@@ -182,13 +179,6 @@ impl Fx {
                 Rc::new(move || c.get())
             },
             post,
-            pick_folder: {
-                let log = log.clone();
-                Rc::new(move |default, done| {
-                    log.borrow_mut().picks.push(default);
-                    done(answer.clone());
-                })
-            },
             clipboard: Rc::new(|_| {}),
             open_url: Rc::new(|_| {}),
             set_grid_source: {
@@ -1209,10 +1199,7 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
     f.h.click(px, py);
     f.pump_until("the tab", |f| f.rows() == 2);
     assert_eq!(f.cwds(), ["C:\\a", "D:\\w"]);
-    assert!(
-        f.log.borrow().picks.is_empty(),
-        "the picker was never called"
-    );
+    assert!(!f.h.comp.get_rfolder_open(), "the picker was never called");
 
     // The arrow beside it: the folder menu, "Choose a folder…" first, then the pins.
     let (ax, ay) = f.arrow_center();

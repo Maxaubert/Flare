@@ -23,7 +23,7 @@ rule 1275) adds `notice.show` under `actions`; game mode (2026-12-16, rules 1680
 and `limits.set` and `limits.clear` (`limits`). Remote sessions PR 1
 (2026-11-12) adds the remote link in `flare-ctl` only: the stdio transport, the `remote` grant and `remote.hello` (section
 1 "Remote link", section 4, section 5 `remote.hello`); remote sessions PR 2 (2026-11-12) adds `flare --serve-remote` (the
-host's bridge), the `bridge` grant and `remote.open`, `remote.ls`, `remote.tabs`, `remote.attach`, `remote.detach`,
+host's bridge), the `bridge` grant and `remote.open`, `remote.ls`, `remote.sessions`, `remote.places`, `remote.tabs`, `remote.attach`, `remote.detach`,
 `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot` and `remote.close` (section 1 "The serve process", section
 4, section 5 "remote.*"); remote sessions PR 3 (2026-11-12) adds the viewer, the client end of those methods (section 1 "The
 viewer"), with no new method; remote sessions PR 4 (2026-11-12) adds `remote.status` and `remote.convo` (section 5
@@ -146,7 +146,7 @@ Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control c
     connection or a new one, so a slow folder read never holds up typing or the polls (rule 286). A call's time counts
     from when the link handed it over, its wait for its turn included: a call whose turn comes too late is answered
     `timeout` and never sent, and a timeout keeps its connection. A connection that broke is opened again, and a call
-    that changes nothing (`remote.ls`, `tabs`, `attach`, `detach`, `resize`, `output`, `snapshot`, `status`, `convo`) is sent once more on
+    that changes nothing (`remote.ls`, `sessions`, `places`, `tabs`, `attach`, `detach`, `resize`, `output`, `snapshot`, `status`, `convo`) is sent once more on
     it. Typing, opening and closing are never sent twice. When the link closes the bridge's pipe connections close
     too, and the running Flare stops following that viewer's tabs (their shells go on, rule 280).
   - **The hidden start** (remote sessions PR 5, `crates/flare/src/hidden_start.rs`, rule 301). Before the serve process
@@ -314,7 +314,7 @@ can wait on them inside its quit cap.
 | Line size | 16 MB |
 | Clients | 64 at once. The 65th is accepted, sent `too_many_clients` (null id), and closed. |
 | First hello | 10 s (30 s for `remote.hello` on a remote link to arrive; its answer may wait up to 60 s for a hidden start, PR 5) |
-| Request timeout | 15 s; 60 s for `browser.*`, `remote.open` and `remote.ls`; 40 s for `mods.call` |
+| Request timeout | 15 s; 60 s for `browser.*`, `remote.open`, `remote.ls` and `remote.sessions`; 40 s for `mods.call` |
 | Rate | 100/s, burst 200, per connection |
 | Queued events per connection | 256, then the oldest is dropped |
 | Stuck handlers | 32 |
@@ -412,7 +412,7 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `mods.tools`, `mods.call` | yes | **no** | yes |
 | `shell.input`, `settings.set`, `mods.enable` | **no** | **no** | yes |
 | `remote.hello` (the `remote` grant's row: it is **no** in every other one, and for `bridge`) | **no** | **no** (no permission opens it) | yes |
-| `remote.open`, `remote.ls`, `remote.tabs`, `remote.attach`, `remote.detach`, `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot`, `remote.close`, `remote.status`, `remote.convo`, `remote.fetch`, `remote.put`, `remote.compact` (the `remote` and `bridge` grants' rows: **no** in every other one) | **no** | **no** (no permission opens it) | yes |
+| `remote.open`, `remote.ls`, `remote.sessions`, `remote.places`, `remote.tabs`, `remote.attach`, `remote.detach`, `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot`, `remote.close`, `remote.status`, `remote.convo`, `remote.fetch`, `remote.put`, `remote.compact` (the `remote` and `bridge` grants' rows: **no** in every other one) | **no** | **no** (no permission opens it) | yes |
 | `open.remote` (remote sessions PR 5; **no** for `remote` and `bridge`) | yes, with no prompt (owner decision); the tab it opens takes no typing from it (rule 299) | **no** (no permission opens it) | yes |
 | `open.claude` (2026-12-24; **no** for `remote` and `bridge`) | yes, through `flare open <folder> --claude`, which says hello with no token; no agent tool; only when the person asked, which Flare cannot check (rule 1827) | **no** (no permission opens it; a helper program that says hello without its token is the agent grant, as any program of this user) | yes |
 | `sessions.list` (2026-12-25, issue #61: the `lister` grant's row; **no** for `remote` and `bridge`) | **no** | **no** (no permission opens it) | **no** (the dispatcher answers `forbidden` to every grant but `lister`) |
@@ -1261,6 +1261,29 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   is the folder's real path (the viewer's folder browser builds its crumbs from it). `not_found` when it cannot be
   read. 60 s. The viewer's folder browser asks it over a short link of its own and asks the home with no `path`, so a
   host from before rule 1282 answers it too. Never the agent's: no pipe grant reaches `remote.*`.
+- `remote.open {folder, resume, past: true, account?}` opens a session a person picked from `remote.sessions`. `resume`
+  is then required and a session id, and `account` (the row's own) an account's id; either without `past`, or not of
+  its form, is `bad_params`. The host looks at the session again on the worker and opens it only when Claude can resume
+  it there and no tab and no hidden session holds it; else `not_found` with one plain line for the viewer's tab. It runs
+  under that account and is saved with it. `unavailable` while the host restores its tabs. Only for a host that lists
+  `remote.sessions`.
+- `remote.sessions {folder?, inside?, words?, limit?, search?}` -> `{sessions: [{id, agent, title, line, folder, branch, age,
+  account, why, held, working}], more, cut, late}`. The host's past Claude sessions, the newest first: what its own
+  session search reads. `folder` (absolute, compared as text, never opened) keeps those of one folder, or with `inside: true` those of
+  the folders in it at any depth and not its own; `words` (at most
+  200 characters, enough to search for) those that hold the words. `limit` is 1 to 100 (50). `line` is the newest
+  message with the words, else the last message. `age` is in seconds, since two clocks differ. `folder` is null when no
+  other computer may use it. `why` is null or a word for why it cannot be resumed; `held` is null, `open` (a tab of the
+  host) or `hidden`; `working` says that its agent works now. `more`: there can be older ones; `cut`: the start of a very
+  long session was not searched; `late`: 20 s ran out and some are missing. At most 256 KiB of rows. At most three
+  looks run at once, then `busy`; at most 10 calls a second (`rate_limited`). `search` (as an `open_id`) names one
+  viewer's search: a newer call with it ends the older one. 60 s. No word, title or message is logged or in an error.
+- `remote.places {}` -> `{places: [{name, path, kind}]}`. The folders a file window shows at its side: on Windows the
+  pinned folders of Explorer's Quick access in their order, on a Mac the usual folders of the home, then the drives. At
+  most 64, none on a server. `kind` is `folder`, `home`, `desktop`, `documents`, `downloads`, `pictures`, `music`,
+  `videos`, `drive` or `network-drive`; read an unknown one as `folder`. A drive that does not answer does not hold it
+  up (3 s). At most 5 calls a second. A host older than these two does not list them, or answers `unknown_method` when
+  only its program is new: the viewer says in one quiet line that the computer has an older Flare.
 - `remote.tabs {}` -> `{tabs: [{tab, cwd, title, state, session}]}`. `state` is `working`, `question`, `done`, `failed`
   or `idle`, as `tabs.list` tells a plugin. Only the host's hidden sessions (2026-11-19, rule 1303): never a tab of its
   strip, never a remote tab it shows.

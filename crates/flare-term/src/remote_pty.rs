@@ -442,8 +442,18 @@ pub struct RemoteSpec {
     /// The Claude session to resume in the host's new tab (remote sessions PR 5): sent with `remote.open` only, so a
     /// tab that already has its host tab never starts it again.
     pub resume: Option<String>,
+    /// Set when `resume` was picked from the host's past sessions: the host then looks at it again and resumes it once
+    /// only, under its own account.
+    pub past: Option<PastPick>,
     /// The tab's live state (the host's id of the tab, the output reached).
     pub live: RemoteLive,
+}
+
+/// A past session a person picked, as the host listed it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PastPick {
+    /// The account whose own folder holds it, by its id on the host.
+    pub account: Option<String>,
 }
 
 /// How a remote tab lets go of its host session.
