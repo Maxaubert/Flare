@@ -25,7 +25,6 @@ pub mod mac;
 #[cfg(windows)]
 pub mod regsandbox;
 pub mod report;
-pub mod rowpage;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod runner;
 #[cfg(any(windows, target_os = "macos"))]

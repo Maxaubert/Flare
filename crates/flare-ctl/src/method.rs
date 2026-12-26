@@ -172,6 +172,10 @@ pub enum Method {
     /// `machines.json`, a folder there and an optional Claude session to resume. The agent's (owner decision: no
     /// prompt) and the `flare open --on` command's. The opened tab takes no typing from either (rule 299).
     OpenRemoteSession,
+    /// Opens a tab in a folder of this computer with a new Claude in it, Remote Control on and a first message given
+    /// (rule 1827): the `flare open <folder> --claude` command's. No agent tool calls it, but the command says hello with
+    /// no token, so the agent grant reaches it. The opened tab takes no typing from the caller.
+    OpenClaudeHere,
     /// The devices this computer can run (device panel, issue #248, PR 5; Android emulators since Android plan PR A5),
     /// under `device`: the agent's only (rule 1322). Each with its `kind` ("iPhone", "iPad", "Android").
     DeviceList,
@@ -205,6 +209,10 @@ pub enum Method {
     /// "/login" was typed in the Claude tab (rule 1604): Flare opens "Sign in again" for that tab's account when its
     /// login does not work, else "Add account", and answers at once what it does. The agent's tab token only.
     AccountsLogin,
+    /// The tabs for the person's own tools (`flare sessions`, issue #61): each tab's name, folder, machine, agent, session
+    /// id, state and when that state last changed. Never a question's words, a prompt or a tab's secret. The lister grant's
+    /// only: `tabs.list` still gives the agent its own tab alone (S3).
+    SessionsList,
 }
 
 /// What a method belongs to, which decides which grants may call it.
@@ -253,8 +261,8 @@ pub enum Namespace {
     /// A remote link's methods (`remote.*`, remote sessions): only the remote grant, which only the serve stdio path
     /// issues, enters it. No permission opens it, so no mod or plugin can ask for it.
     Remote,
-    /// What a caller opens in this Flare for the person (`open.remote`, remote sessions PR 5): the agent's and the
-    /// app's. No permission opens it, so no mod or plugin reaches it, and neither does a remote link or the bridge.
+    /// What a caller opens in this Flare for the person (`open.remote`, remote sessions PR 5; `open.claude`, rule 1827):
+    /// the agent's and the app's. No permission opens it, so no mod or plugin reaches it, and neither does a remote link or the bridge.
     Open,
     /// The device panel's agent tools (`device.*`, issue #248 PR 5): the agent's only. No permission opens it, so no
     /// mod or plugin reaches it (rule 1322), and neither does a remote link, the bridge or the app's own UI.
@@ -269,11 +277,15 @@ pub enum Namespace {
     /// The accounts (`accounts.login`, rule 1604): the agent's tab only, and only to ask the person to sign in. No
     /// permission opens it, so no mod or plugin reaches it, and neither does a remote link or the bridge.
     Accounts,
+    /// The list of the tabs for the person's own tools (`sessions.list`, issue #61): only the lister grant, which only
+    /// the list key gives, enters it. No permission opens it, so no mod or plugin reaches it, and neither does the agent, a
+    /// remote link or the bridge. Not [`Namespace::Session`], which is what is said in a session.
+    SessionList,
 }
 
 impl Namespace {
     /// Every namespace.
-    pub const ALL: [Namespace; 27] = [
+    pub const ALL: [Namespace; 28] = [
         Namespace::Hello,
         Namespace::Tabs,
         Namespace::Decor,
@@ -301,6 +313,7 @@ impl Namespace {
         Namespace::Install,
         Namespace::Usage,
         Namespace::Accounts,
+        Namespace::SessionList,
     ];
 
     /// The one permission that opens this namespace to a plugin. `None` for the open ones (`hello`, `tabs.list`), for a
@@ -316,7 +329,10 @@ impl Namespace {
             | Namespace::Remote
             | Namespace::Open
             | Namespace::Device => None,
-            Namespace::Install | Namespace::Usage | Namespace::Accounts => None,
+            Namespace::Install
+            | Namespace::Usage
+            | Namespace::Accounts
+            | Namespace::SessionList => None,
             Namespace::Decor => Some(Permission::Decorate),
             Namespace::Panel => Some(Permission::Panel),
             Namespace::View => Some(Permission::View),
@@ -341,7 +357,7 @@ impl Namespace {
 
 impl Method {
     /// Every method, in documentation order.
-    pub const ALL: [Method; 87] = [
+    pub const ALL: [Method; 89] = [
         Method::Hello,
         Method::TabsList,
         Method::TabsBadgeSet,
@@ -414,6 +430,7 @@ impl Method {
         Method::RemoteFind,
         Method::RemoteCompact,
         Method::OpenRemoteSession,
+        Method::OpenClaudeHere,
         Method::DeviceList,
         Method::DeviceBoot,
         Method::DeviceShutdown,
@@ -429,6 +446,7 @@ impl Method {
         Method::InstallStaged,
         Method::UsageReport,
         Method::AccountsLogin,
+        Method::SessionsList,
     ];
 
     /// The wire name.
@@ -506,6 +524,7 @@ impl Method {
             Method::RemoteFind => "remote.find",
             Method::RemoteCompact => "remote.compact",
             Method::OpenRemoteSession => "open.remote",
+            Method::OpenClaudeHere => "open.claude",
             Method::DeviceList => "device.list",
             Method::DeviceBoot => "device.boot",
             Method::DeviceShutdown => "device.shutdown",
@@ -521,6 +540,7 @@ impl Method {
             Method::InstallStaged => "install.staged",
             Method::UsageReport => "usage.report",
             Method::AccountsLogin => "accounts.login",
+            Method::SessionsList => "sessions.list",
         }
     }
 
@@ -590,7 +610,7 @@ impl Method {
             | Method::RemotePut
             | Method::RemoteFind
             | Method::RemoteCompact => Namespace::Remote,
-            Method::OpenRemoteSession => Namespace::Open,
+            Method::OpenRemoteSession | Method::OpenClaudeHere => Namespace::Open,
             Method::DeviceList
             | Method::DeviceBoot
             | Method::DeviceShutdown
@@ -606,6 +626,7 @@ impl Method {
             Method::InstallStaged => Namespace::Install,
             Method::UsageReport => Namespace::Usage,
             Method::AccountsLogin => Namespace::Accounts,
+            Method::SessionsList => Namespace::SessionList,
         }
     }
 
@@ -694,6 +715,7 @@ mod tests {
                 Namespace::Install => prefix == "install",
                 Namespace::Usage => prefix == "usage",
                 Namespace::Accounts => prefix == "accounts",
+                Namespace::SessionList => prefix == "sessions",
             };
             assert!(ok, "{} is filed under the wrong namespace", m.name());
         }
@@ -739,8 +761,8 @@ mod tests {
 
     #[test]
     fn every_method_and_namespace_is_listed_once() {
-        assert_eq!(Method::ALL.len(), 87);
-        assert_eq!(Namespace::ALL.len(), 27);
+        assert_eq!(Method::ALL.len(), 89);
+        assert_eq!(Namespace::ALL.len(), 28);
         for (i, ns) in Namespace::ALL.iter().enumerate() {
             assert!(!Namespace::ALL[..i].contains(ns), "{ns:?} twice");
         }
@@ -796,6 +818,10 @@ mod tests {
         assert_eq!(Method::OpenRemoteSession.namespace(), Namespace::Open);
         assert_eq!(Method::OpenRemoteSession.timeout(), DEFAULT_TIMEOUT);
         assert_eq!(Namespace::Open.permission(), None);
+        // Rule 1827: `open.claude` is its sibling.
+        assert_eq!(Method::parse("open.claude"), Some(Method::OpenClaudeHere));
+        assert_eq!(Method::OpenClaudeHere.namespace(), Namespace::Open);
+        assert_eq!(Method::OpenClaudeHere.timeout(), DEFAULT_TIMEOUT);
     }
 
     /// Rule 1326: `install.staged` answers at once (it arms the install; it never waits for idle) and no permission
@@ -807,6 +833,19 @@ mod tests {
         assert_eq!(Method::InstallStaged.timeout(), DEFAULT_TIMEOUT);
         assert_eq!(Namespace::Install.permission(), None);
         assert_eq!(Method::parse("install"), None);
+    }
+
+    /// Issue #61: `sessions.list` is answered from what the window knows, so it is a short call, and no permission opens
+    /// it. It is filed apart from `session.read`, which `sessions` opens.
+    #[test]
+    fn sessions_list_is_a_short_call_of_its_own_namespace() {
+        assert_eq!(Method::parse("sessions.list"), Some(Method::SessionsList));
+        assert_eq!(Method::SessionsList.namespace(), Namespace::SessionList);
+        assert_eq!(Method::SessionsList.timeout(), DEFAULT_TIMEOUT);
+        assert_eq!(Namespace::SessionList.permission(), None);
+        for n in ["sessions", "session.list", "sessions.list.x"] {
+            assert_eq!(Method::parse(n), None, "{n:?}");
+        }
     }
 
     /// `notice.show` (2026-11-17) is a short call of its own namespace, opened by `actions`.

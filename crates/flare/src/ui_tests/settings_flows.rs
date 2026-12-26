@@ -7,22 +7,20 @@
 //! the steps that depend on it say so where they occur. The e2e scenario each test ports is named in
 //! the test's own doc line (Prism Terminal v0.55.6, `docs/parity.md`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flare_settings::actions::Event;
 use flare_settings::kv::PrefStore;
 use flare_settings::look::LookStore;
-use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
 use flare_settings::window_colours::{ACCENT, BACKGROUND, SURFACE, TERM_RED};
 use flare_theme::colour::{Rgba, parse_colour};
 use slint::{ComponentHandle, Model};
 
 use crate::appctl::{Post, UiMsg};
-use crate::settings_ctl::{SettingsCtl, SettingsDeps, SettingsMsg};
+use crate::settings_ctl::{SettingsCtl, SettingsDeps, SettingsMsg, test_deps};
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::{AppWindow, SetRow, SetSection, SettingsBridge};
 
@@ -57,33 +55,10 @@ pub(super) fn fx_sized(scale: f32, w: u32, h: u32) -> Fx {
     let h = Harness::new(scale, w, h, || AppWindow::new().unwrap());
     h.comp.set_front_kind(1);
     h.advance(0);
-    let opened: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
-    let clock = Rc::new(Cell::new(1_000_u64));
     let deps = SettingsDeps {
-        prefs: prefs.clone(),
         look: look.clone(),
-        diag: Rc::new(FakeDiag::new("C:/logs", false)),
-        verb: Arc::new(FakeVerb::new(VerbState::Off)),
-        shell_restart: Arc::new(flare_settings::app_icon::FakeShellRestart::new()),
-        dictation: Rc::new(crate::dictation_page::DictationPageProvider),
-        pick_folder: Rc::new(|_, done| done(None)),
-        open_path: {
-            let opened = Rc::clone(&opened);
-            Rc::new(move |p: &Path| opened.borrow_mut().push(p.to_path_buf()))
-        },
-        clipboard: Rc::new(|_: &str| {}),
-        shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
-        face_of: Rc::new(|_: &str| String::new()),
         agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
-        post,
-        version: "1.2.3".to_string(),
-        copyright: "Copyright 2026".to_string(),
-        e2e: true,
-        clock: {
-            let c = Rc::clone(&clock);
-            Rc::new(move || c.get())
-        },
-        still: Rc::new(|| false),
+        ..test_deps(&prefs, post)
     };
     let ctl = SettingsCtl::new(&h.comp, deps);
     ctl.borrow_mut().show();
@@ -850,4 +825,85 @@ fn down_walks_the_background_menu_without_a_click_at(f: &Fx) {
 #[test]
 fn down_walks_the_background_menu_without_a_click() {
     every_scale(down_walks_the_background_menu_without_a_click_at);
+}
+
+/// Rule 1825: in the whole window an open Settings dropdown has the keys: it opens on its pick, Down and End move the
+/// highlight, Escape closes it and Enter picks. (The hidden Add a machine dialog's own menu took the focus.)
+fn an_open_dropdown_takes_the_arrows_end_enter_and_escape_at(f: &Fx) {
+    use slint::platform::Key;
+    let row = "window-background";
+    f.page("appearance");
+    f.h.render();
+    let key = |k: Key| {
+        f.h.key_text(&String::from(char::from(k)));
+        f.pump();
+        f.h.advance(0);
+        f.h.render();
+    };
+    let open = || {
+        f.b()
+            .invoke_select_open_request(row.into(), 600.0, 200.0, 200.0, 32.0);
+        f.h.advance(0);
+        f.h.render();
+        assert!(f.b().get_select_open());
+    };
+    open();
+    let ids: Vec<String> = f
+        .b()
+        .get_select_options()
+        .iter()
+        .map(|o| o.id.to_string())
+        .collect();
+    let last = ids.len() as i32 - 1;
+    let at = || f.b().get_select_highlight();
+    key(Key::End);
+    assert_eq!(at(), last, "End goes to the last option");
+    key(Key::Home);
+    assert_eq!(at(), 0);
+    key(Key::DownArrow);
+    assert_eq!(at(), 1, "Down goes one on");
+    key(Key::Escape);
+    assert!(!f.b().get_select_open(), "Escape closes it");
+    assert_eq!(BACKGROUND.get(&f.prefs), None, "and picks nothing");
+    open();
+    key(Key::Home);
+    key(Key::DownArrow);
+    key(Key::Return);
+    assert!(!f.b().get_select_open());
+    assert_eq!(f.row(row).expect("the row").value.as_str(), ids[1]);
+}
+
+#[test]
+fn an_open_dropdown_takes_the_arrows_end_enter_and_escape() {
+    every_scale(an_open_dropdown_takes_the_arrows_end_enter_and_escape_at);
+}
+
+/// Rule 1825: a dropdown opens with its pick highlighted, on the first open and later ones. A frame is drawn before the
+/// change handlers run (the window may do either first): the menu's rows were then made under an open menu, and none
+/// of them saw it open.
+fn a_dropdown_opens_with_its_pick_highlighted_at(f: &Fx) {
+    let row = "window-background";
+    f.page("appearance");
+    f.h.render();
+    for step in [2, 4, 3] {
+        f.b()
+            .invoke_select_open_request(row.into(), 600.0, 200.0, 200.0, 32.0);
+        f.h.render();
+        f.h.advance(0);
+        f.h.render();
+        let options = f.b().get_select_options();
+        let value = f.b().get_select_value();
+        let pick = options.iter().position(|o| o.id == value).expect("a pick");
+        assert_eq!(f.b().get_select_highlight(), pick as i32, "opens on it");
+        let next = options.row_data(step).expect("an option").id;
+        f.b().invoke_select_chosen(next);
+        f.pump();
+        f.h.advance(0);
+        f.h.render();
+    }
+}
+
+#[test]
+fn a_dropdown_opens_with_its_pick_highlighted() {
+    every_scale(a_dropdown_opens_with_its_pick_highlighted_at);
 }

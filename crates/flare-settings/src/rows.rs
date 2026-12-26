@@ -175,11 +175,15 @@ pub const TERMINAL_OPTIONS: [RowDef; 9] = [
 ];
 
 /// The dictation rows. The GPU row is offered only with an NVIDIA adapter.
-pub const DICTATION_OPTIONS: [RowDef; 11] = [
+pub const DICTATION_OPTIONS: [RowDef; 12] = [
     RowDef {
         id: "dictation-enabled",
         label: "Use dictation",
-        sub: "Speech to text that stays on this PC.",
+        sub: if cfg!(target_os = "macos") {
+            "Speech to text that stays on this Mac."
+        } else {
+            "Speech to text that stays on this PC."
+        },
         section: "dictation",
         page: "dictation",
         icon: "mic",
@@ -241,6 +245,20 @@ pub const DICTATION_OPTIONS: [RowDef; 11] = [
         source: Source::Dictation,
         only_nvidia: false,
     },
+    // The last row of the Your words card; the words above it are the person's, so they are in no table.
+    RowDef {
+        id: "dictation-words",
+        label: "Add a word",
+        sub: "Names and words that dictation gets wrong.",
+        section: "words",
+        page: "dictation",
+        icon: "plus",
+        keywords: "vocabulary names spelling dictionary custom",
+        keys: &["flare.dictation.words"],
+        kind: RowKind::Choice,
+        source: Source::Dictation,
+        only_nvidia: false,
+    },
     RowDef {
         id: "dictation-pause-media",
         label: "Pause media while dictating",
@@ -283,7 +301,11 @@ pub const DICTATION_OPTIONS: [RowDef; 11] = [
     RowDef {
         id: "dictation-model",
         label: "Speech models",
-        sub: "Downloaded once and kept on this PC.",
+        sub: if cfg!(target_os = "macos") {
+            "Downloaded once and kept on this Mac."
+        } else {
+            "Downloaded once and kept on this PC."
+        },
         section: "models",
         page: "dictation",
         icon: "download",
@@ -354,7 +376,11 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
     RowDef {
         id: "diag-folder",
         label: "Log files",
-        sub: "Kept on this PC and never sent.",
+        sub: if cfg!(target_os = "macos") {
+            "Kept on this Mac and never sent."
+        } else {
+            "Kept on this PC and never sent."
+        },
         section: "diagnostics",
         page: "diagnostics",
         icon: "folder",
@@ -380,24 +406,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 48] = [
-    RowDef {
-        id: "tab-layout",
-        label: "Tab position",
-        sub: "Tabs along the top or down the side.",
-        section: "window",
-        page: "appearance",
-        icon: "sidebar",
-        keywords: "vertical horizontal sidebar side left strip top",
-        keys: &[
-            "flare.window.tabLayout",
-            "flare.window.sidebar",
-            "flare.window.sidebarWidth",
-        ],
-        kind: RowKind::Choice,
-        source: Source::App,
-        only_nvidia: false,
-    },
+pub const APP_OPTIONS: [RowDef; 55] = [
     RowDef {
         id: "tab-switch",
         label: "Tab switch order",
@@ -406,7 +415,13 @@ pub const APP_OPTIONS: [RowDef; 48] = [
         page: "appearance",
         icon: "key",
         keywords: "ctrl tab mru recent order cycle switch next previous last used",
-        keys: &["flare.window.tabSwitch"],
+        // The sidebar's mode and width have no row: the window and the page listen to the keys the rows name
+        // (`AppCtl::listen_to_rows`), so they are named here.
+        keys: &[
+            "flare.window.tabSwitch",
+            "flare.window.sidebar",
+            "flare.window.sidebarWidth",
+        ],
         kind: RowKind::Choice,
         source: Source::App,
         only_nvidia: false,
@@ -761,6 +776,20 @@ pub const APP_OPTIONS: [RowDef; 48] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Its sub names no key (the copy rules), so the click that opens the other place is not in it.
+    RowDef {
+        id: "open-links",
+        label: "Open web links in",
+        sub: "Where a clicked web link opens.",
+        section: "links",
+        page: "terminal",
+        icon: "viewer",
+        keywords: "web link url http https browser panel default system side open click",
+        keys: &["flare.window.openLinks"],
+        kind: RowKind::Choice,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "open-previews",
         label: "Open previews in Flare",
@@ -880,6 +909,20 @@ pub const APP_OPTIONS: [RowDef; 48] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // Git worktree tabs: the row over the list of worktrees, last on the Tabs page.
+    RowDef {
+        id: "worktrees-list",
+        label: "Git worktrees",
+        sub: "Extra folders of your repositories.",
+        section: "worktrees",
+        page: "tabs",
+        icon: "branch",
+        keywords: "worktree git branch folder remove clean disk size",
+        keys: &[],
+        kind: RowKind::Action,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "quickview-on",
         label: "Usage in the sidebar",
@@ -945,6 +988,91 @@ pub const APP_OPTIONS: [RowDef; 48] = [
         icon: "ask",
         keywords: "notification toast question alert agent claude codex asks windows banner",
         keys: &["flare.window.notifyAsk"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    // Owner, 2026-12-25: the ways an agent stops, each with its own switch.
+    RowDef {
+        id: "notify-done",
+        label: "Notify me when an agent finishes",
+        sub: "When its tab is out of sight.",
+        section: "notify",
+        page: "agents",
+        icon: "done",
+        keywords: "notification toast alert done finished complete ready turn claude codex banner",
+        keys: &["flare.window.notifyDone"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "notify-failed",
+        label: "Notify me when an agent fails",
+        sub: "When it stops with an error.",
+        section: "notify",
+        page: "agents",
+        icon: "fail",
+        keywords: "notification toast alert failed failure stopped problem claude codex banner",
+        keys: &["flare.window.notifyFailed"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "notify-limit",
+        label: "Notify me at a usage limit",
+        sub: "When Claude stops at its limit.",
+        section: "notify",
+        page: "agents",
+        icon: "warn",
+        keywords: "notification toast alert limits rate weekly 5-hour stopped banner",
+        keys: &["flare.window.notifyLimit"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    // The automatic messages (owner, 2026-12-25): the only settings that let Flare type by itself, both off by default.
+    RowDef {
+        id: "agent-continue-limit",
+        label: "Continue after a usage limit",
+        sub: "Tells Claude to continue after the limit resets.",
+        section: "agent-messages",
+        page: "agents",
+        icon: "flag",
+        keywords: "automatic auto resume continue usage limit reset five hour weekly rate claude message type",
+        keys: &["flare.agents.continueAfterLimit"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "agent-tell-pr",
+        label: "Tell the agent about its pull request",
+        sub: "Tells Claude about problems and new reviews.",
+        section: "agent-messages",
+        page: "agents",
+        icon: "branch",
+        keywords: "automatic auto pr github git ci checks failed merge conflict review comment claude message type",
+        keys: &["flare.agents.tellPullRequest"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    // Rule 296 (owner, 2026-12-25): the hold on the system's sleep while an agent works here.
+    RowDef {
+        id: "keep-awake",
+        label: if cfg!(target_os = "macos") {
+            "Keep the Mac awake while agents work"
+        } else {
+            "Keep the PC awake while agents work"
+        },
+        sub: "The screen can still turn off.",
+        section: "sleep",
+        page: "agents",
+        icon: "working",
+        keywords: "sleep awake keep running standby power battery laptop agent work night",
+        keys: &["flare.window.keepAwake"],
         kind: RowKind::Switch,
         source: Source::App,
         only_nvidia: false,
@@ -1041,8 +1169,7 @@ pub const APP_OPTIONS: [RowDef; 48] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 72] = [
-    "tab-layout",
+pub const ROW_ORDER: [&str; 80] = [
     "tab-switch",
     "window-edges",
     "app-icon",
@@ -1071,6 +1198,7 @@ pub const ROW_ORDER: [&str; 72] = [
     "explorer-verb",
     "agent-keys",
     "agent-guard",
+    "open-links",
     "open-previews",
     "wrap-previews",
     "hover-thumbs",
@@ -1089,17 +1217,25 @@ pub const ROW_ORDER: [&str; 72] = [
     "agent-color",
     "agent-done-color",
     "agent-question-color",
+    "worktrees-list",
     "quickview-on",
     "quickview-ai-claude",
     "quickview-ai-codex",
     "quickview-ai-agy",
     "notify-ask",
+    "notify-done",
+    "notify-failed",
+    "notify-limit",
+    "agent-continue-limit",
+    "agent-tell-pr",
+    "keep-awake",
     "device-shutdown",
     "dictation-enabled",
     "dictation-mode",
     "dictation-hotkey",
     "dictation-mic",
     "dictation-language",
+    "dictation-words",
     "dictation-pause-media",
     "dictation-sounds",
     "dictation-look",
@@ -1171,14 +1307,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 72);
+        assert_eq!(ids.len(), 80);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 72);
+        assert_eq!(distinct.len(), 80);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1209,9 +1345,19 @@ mod tests {
         }
     }
 
+    /// Issue #355: the tabs are always in the sidebar, so no row picks their place and no row names the old key.
+    #[test]
+    fn there_is_no_tab_position_row() {
+        assert!(row("tab-layout").is_none());
+        for r in all_rows() {
+            assert!(!r.keys.contains(&"flare.window.tabLayout"), "{}", r.id);
+            assert_ne!(r.label, "Tab position");
+        }
+    }
+
     #[test]
     fn dictation_has_one_key_per_option_under_flare_dictation_and_only_gpu_has_none() {
-        assert_eq!(DICTATION_OPTIONS.len(), 11);
+        assert_eq!(DICTATION_OPTIONS.len(), 12);
         let mut keys: Vec<&str> = Vec::new();
         for r in DICTATION_OPTIONS.iter() {
             if r.id == "dictation-gpu" {
@@ -1266,6 +1412,7 @@ mod tests {
                 "dictation-hotkey=flare.dictation.hotkey",
                 "dictation-mic=flare.dictation.mic",
                 "dictation-language=flare.dictation.language",
+                "dictation-words=flare.dictation.words",
                 "dictation-pause-media=flare.dictation.pauseMedia",
                 "dictation-sounds=flare.dictation.sounds",
                 "dictation-look=flare.dictation.look",
@@ -1278,14 +1425,13 @@ mod tests {
                 "diag-mark=",
             ]
         );
-        assert_eq!(core.len(), 24);
+        assert_eq!(core.len(), 25);
 
         let app: Vec<String> = APP_OPTIONS.iter().map(store_line).collect();
         assert_eq!(
             app,
             vec![
-                "tab-layout=flare.window.tabLayout+flare.window.sidebar+flare.window.sidebarWidth",
-                "tab-switch=flare.window.tabSwitch",
+                "tab-switch=flare.window.tabSwitch+flare.window.sidebar+flare.window.sidebarWidth",
                 "window-edges=flare.window.edges",
                 "app-icon=flare.window.appIcon",
                 "git-info=flare.sidebar.git+flare.sidebar.git.push+flare.sidebar.git.pull+flare.sidebar.git.pr+flare.sidebar.git.fail+flare.sidebar.git.merged",
@@ -1312,6 +1458,7 @@ mod tests {
                 "explorer-verb=registry",
                 "agent-keys=flare.window.agentKeys",
                 "agent-guard=flare.window.agentGuard",
+                "open-links=flare.window.openLinks",
                 "open-previews=flare.window.openPreviews",
                 "wrap-previews=flare.window.wrapPreviews",
                 "hover-thumbs=flare.window.hoverThumbs",
@@ -1321,11 +1468,18 @@ mod tests {
                 "agent-moves=flare.window.agentMoves",
                 "taskbar-badge=flare.window.taskbarBadge",
                 "tab-line=flare.window.tabLine",
+                "worktrees-list=",
                 "quickview-on=flare.quickview.on+flare.quickview.items+flare.quickview.look",
                 "quickview-ai-claude=flare.quickview.hidden_ais",
                 "quickview-ai-codex=flare.quickview.hidden_ais",
                 "quickview-ai-agy=flare.quickview.hidden_ais",
                 "notify-ask=flare.window.notifyAsk",
+                "notify-done=flare.window.notifyDone",
+                "notify-failed=flare.window.notifyFailed",
+                "notify-limit=flare.window.notifyLimit",
+                "agent-continue-limit=flare.agents.continueAfterLimit",
+                "agent-tell-pr=flare.agents.tellPullRequest",
+                "keep-awake=flare.window.keepAwake",
                 "device-shutdown=flare.device.shutdown_on_quit",
                 "machines-sharing=flare.machines.sharing",
                 "machines-add=",
@@ -1334,7 +1488,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 48);
+        assert_eq!(app.len(), 55);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
@@ -1452,7 +1606,10 @@ mod tests {
                     "term-colours",
                     "marks",
                     "tab-line",
+                    "worktrees",
                     "notify",
+                    "agent-messages",
+                    "sleep",
                     "claude",
                     "quickview",
                     "device",
@@ -1476,7 +1633,6 @@ mod tests {
             include_str!("../../flare-dictation/src/prefs.rs"),
             include_str!("help_prefs.rs"),
             include_str!("term_prefs.rs"),
-            include_str!("tab_layout.rs"),
             include_str!("tab_line.rs"),
             include_str!("tab_switch.rs"),
             include_str!("app_icon.rs"),

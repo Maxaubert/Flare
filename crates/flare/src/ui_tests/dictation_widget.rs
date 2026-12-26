@@ -10,11 +10,12 @@ use std::rc::Rc;
 
 use flare_dictation::route::OverlayRow;
 use flare_dictation::service::{OverlayState, Tone};
+use slint::platform::PointerEventButton;
 use slint::{ModelRc, VecModel};
 
 use crate::dictation_widget::{
-    ANCHOR, Bounds, WidgetSize, agent_kind, bar_scale, bounds_for, face_of, items_of, picker_h,
-    set_face, texts, wants_inks, widget_size,
+    ANCHOR, Bounds, Face, WidgetSize, agent_kind, bar_scale, bounds_for, face_of, items_of,
+    picker_h, set_face, texts, wants_inks, widget_size,
 };
 #[cfg(windows)]
 use crate::dictation_widget::{Display, win};
@@ -58,10 +59,19 @@ fn css_of(state: &OverlayState) -> WidgetSize {
         widget_size(None, None, false)
     } else {
         WidgetSize {
-            w: 320,
+            // The two buttons of a failed recording need more room.
+            w: if f.retry { 480 } else { 320 },
             h: 112,
             foot: 22,
         }
+    }
+}
+
+const STOPPED: &str = "The speech engine stopped. Try again.";
+
+fn failed() -> OverlayState {
+    OverlayState::Failed {
+        message: STOPPED.into(),
     }
 }
 
@@ -145,6 +155,12 @@ fn the_accessible_labels_keep_the_old_words() {
     assert_eq!(f.chip, ChipFace::Error);
     let f = note("Cancelled", Tone::Quiet);
     assert_eq!((f.chip, f.toast.as_str()), (ChipFace::Quiet, ""));
+    // A recording that can be sent again is drawn like a warning, with its buttons.
+    let f = face_of(&failed());
+    let warning = note(STOPPED, Tone::Warn);
+    assert!(f.retry && !warning.retry);
+    assert_eq!((f.chip, f.toast.as_str()), (ChipFace::Error, STOPPED));
+    assert_eq!(Face { retry: false, ..f }, warning);
     // The probe's meter number is unchanged (N19).
     assert_eq!(bar_scale(0.1), 0.3_f32.max(0.04));
     assert_eq!(bar_scale(f32::NAN), 0.04);
@@ -492,6 +508,99 @@ fn a_kept_note_shows_its_toast_8_px_above_the_chip() {
             f.px(dev(s, 160.0 - tw / 2.0 - 12.0).max(0) as u32, gap)[3] < 60,
             "scale {s}"
         );
+    }
+}
+
+/// A failed recording's face: "Try again" and the close button are drawn inside the window, for the longest message
+/// too, and a press on each answers once. The chip stays where a plain warning has it (rule 1395), and a plain warning
+/// has nothing to press.
+#[test]
+fn a_failed_recordings_buttons_fit_the_window_and_answer_at_all_eight_scales() {
+    let longest = "The speech engine is missing. Reinstall the app.";
+    for s in SCALES {
+        for message in [STOPPED, longest, "Choose a speech model in Settings"] {
+            let (h, _m) = card(
+                s,
+                &OverlayState::Failed {
+                    message: message.into(),
+                },
+            );
+            let c = &h.comp;
+            assert_eq!(c.get_action().as_str(), "Try again");
+            let (tw, th) = (c.get_toast_w(), c.get_toast_h());
+            // The window a real run takes: the whole toast with its shadow, under the widest it may be.
+            assert!(tw + 36.0 <= 480.0, "scale {s}: {message}: {tw} is too wide");
+            let z = widget_size(None, Some((tw.ceil() as u32, th.ceil() as u32)), false);
+            assert!(
+                z.w as f32 >= tw && z.h as f32 >= 22.0 + 38.0 + 8.0 + th,
+                "{z:?}"
+            );
+            let (x, y) = (c.get_toast_x(), c.get_toast_y());
+            let (ax, ay) = (c.get_action_x(), c.get_action_y());
+            let (aw, ah) = (c.get_action_w(), c.get_action_h());
+            assert!(ax > x && ay > y && ay + ah < y + th, "scale {s}: {message}");
+            assert!(ax + aw < c.get_close_x(), "scale {s}: {message}");
+            assert!(c.get_close_x() + 16.0 < x + tw, "scale {s}: {message}");
+            let f = h.render();
+            let mid = h.phys(ay + ah / 2.0);
+            let ground = f.px(h.phys(ax + 4.0), mid);
+            let ink = f.count_where(
+                h.phys(ax + 4.0),
+                h.phys(ay + 2.0),
+                h.phys(ax + aw - 4.0),
+                h.phys(ay + ah - 2.0),
+                |p| !Frame::near(p, ground, 60),
+            );
+            assert!(ink > 20, "scale {s}: the button has no label: {ink}");
+            let said = Rc::new(RefCell::new(Vec::<&str>::new()));
+            let sink = Rc::clone(&said);
+            c.on_action_clicked(move || sink.borrow_mut().push("again"));
+            let sink = Rc::clone(&said);
+            c.on_dismiss(move || sink.borrow_mut().push("dismiss"));
+            h.click(ax + aw / 2.0, ay + ah / 2.0);
+            h.click(c.get_close_x() + 8.0, c.get_close_y() + 8.0);
+            assert_eq!(*said.borrow(), ["again", "dismiss"], "scale {s}: {message}");
+            // The pointer over a button is told once, and not when it comes with the press.
+            h.leave();
+            h.advance(16);
+            let overs = Rc::new(std::cell::Cell::new(0));
+            let sink = Rc::clone(&overs);
+            c.on_button_hovered(move || sink.set(sink.get() + 1));
+            for (n, x, y) in [
+                (1, ax + aw / 2.0, ay + ah / 2.0),
+                (2, c.get_close_x() + 8.0, c.get_close_y() + 8.0),
+            ] {
+                h.move_to(x, y);
+                h.advance(16);
+                assert_eq!(overs.get(), n, "scale {s}: {message}");
+                h.leave();
+                h.advance(16);
+                h.move_to(x, y);
+                h.press(x, y, PointerEventButton::Left);
+                h.advance(16);
+                h.release(x, y, PointerEventButton::Left);
+                h.leave();
+                h.advance(16);
+                assert_eq!(overs.get(), n, "with the press, scale {s}: {message}");
+            }
+        }
+        let note = OverlayState::Note {
+            message: STOPPED.into(),
+            tone: Tone::Warn,
+        };
+        let (plain, _m) = card(s, &note);
+        let (with, _m) = card(s, &failed());
+        assert_eq!(plain.comp.get_action().as_str(), "");
+        assert_eq!(plain.comp.get_action_w(), 0.0);
+        let foot = |h: &Harness<DictationWidget>| {
+            (
+                h.comp.get_chip_x() - h.comp.get_win_w() / 2.0,
+                h.comp.get_win_h() - h.comp.get_chip_y(),
+            )
+        };
+        let (a, b) = (foot(&plain), foot(&with));
+        close(b.0, a.0, 0.01, "chip x from the middle");
+        close(b.1, a.1, 0.01, "chip y from the foot");
     }
 }
 
@@ -962,6 +1071,30 @@ fn the_window_never_takes_focus() {
     for bit in [WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST] {
         assert_ne!(ex & bit, 0, "style bit {bit:#x} lost on the pick toggle");
     }
+    // So does a failed recording's face, for its buttons. The next face lets clicks through again.
+    show(&listening("", 0.0));
+    assert_ne!(win::ex_style(rig.popup) & WS_EX_TRANSPARENT, 0);
+    show(&failed());
+    let ex = win::ex_style(rig.popup);
+    assert_eq!(ex & WS_EX_TRANSPARENT, 0, "\"Try again\" must be pressable");
+    for bit in [WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST] {
+        assert_ne!(ex & bit, 0, "style bit {bit:#x} lost on the failed face");
+    }
+    for state in [
+        OverlayState::Transcribing,
+        OverlayState::Note {
+            message: STOPPED.into(),
+            tone: Tone::Warn,
+        },
+    ] {
+        show(&state);
+        assert_ne!(
+            win::ex_style(rig.popup) & WS_EX_TRANSPARENT,
+            0,
+            "clicks must pass: {state:?}"
+        );
+    }
+    show(&pick(vec![row("a", 1, None), row("b", 2, None)]));
     // Something rewrote the style behind our back (winit does on a flag change): the next update puts it back.
     // SAFETY: sets the extended style of the rig's own window.
     unsafe {
@@ -1213,6 +1346,30 @@ fn the_frame_clock_stops_when_the_chip_has_left() {
     drop(rig);
 }
 
+/// A failed recording's face stays for up to three minutes: once its glyph is drawn nothing ticks, the chip and the
+/// button stay, and the next recording starts the clock again.
+#[test]
+#[cfg(windows)]
+fn a_failed_recordings_face_stands_still_after_its_glyph() {
+    use flare_dictation::tape::ChipFace;
+    let displays = Rc::new(RefCell::new(monitor(0, 1.0)));
+    let rig = Rig::new(0, displays);
+    show(&listening("", 0.4));
+    crate::dictation_widget::force_motion();
+    show(&failed());
+    assert!(crate::dictation_widget::clocks().0, "the glyph is drawn");
+    for _ in 0..200 {
+        crate::ui_harness::advance_clock(16);
+    }
+    assert_eq!(crate::dictation_widget::clocks(), (false, false, false));
+    let s = crate::dictation_widget::snapshot();
+    assert_eq!(s.chip, ChipFace::Error.number(), "{s:?}");
+    assert_eq!(s.toast, STOPPED);
+    show(&listening("", 0.4));
+    assert!(crate::dictation_widget::clocks().0);
+    drop(rig);
+}
+
 /// The card's window as Windows leaves it after a `place`: the hwnd's size, at the monitor's scale. The clock moves on
 /// by `ms` (a timer may place the window again: the window follows at once), then the parts are read.
 #[cfg(windows)]
@@ -1374,6 +1531,12 @@ fn one_spot_for_every_face(look: flare_dictation::tape::ChipLook) {
             check(&format!("note {i}"), steps);
             crate::dictation_widget::hide();
         }
+        // A failed recording: its toast is taller and wider, with two buttons.
+        show(&listening("", 0.2));
+        check("listening before a failure", steps);
+        show(&failed());
+        check("a failed recording", steps);
+        crate::dictation_widget::hide();
         // A show after a taller face: the chip does not slide in from where the last face had it.
         show(&listening("", 0.2));
         check("listening after a toast", steps);
@@ -1593,6 +1756,50 @@ mod mac_panel {
         let p = panel();
         assert_eq!(p.handed_back, vec![777]);
         assert!(!p.active);
+    }
+
+    /// A failed recording's face catches clicks for its buttons, but a click in another app leaves it there. A press
+    /// on a button gives the focus back like a row does.
+    #[test]
+    fn a_failed_recordings_face_catches_clicks_and_keeps_the_app_in_front() {
+        for press in [
+            crate::dictation_widget::on_retry_click as fn(),
+            crate::dictation_widget::on_dismiss_click,
+        ] {
+            let _rig = Rig::new(0);
+            win::with_stand_in(|s| s.front = Some(777));
+            show(&listening("", 0.0));
+            assert!(panel().through);
+            show(&failed());
+            let p = panel();
+            assert!(!p.through, "the buttons catch clicks: {p:?}");
+            assert!(!p.watching_away, "only the picker watches: {p:?}");
+            press();
+            assert!(panel().handed_back.is_empty(), "Flare was never active");
+            win::with_stand_in(|s| s.active = true);
+            press();
+            assert_eq!(panel().handed_back, vec![777]);
+            // The person went to Flare's own window meanwhile: the pointer over a button sees that, so the press
+            // leaves Flare in front.
+            win::with_stand_in(|s| {
+                s.front = None;
+                s.active = true;
+            });
+            crate::dictation_widget::on_button_hover();
+            press();
+            assert_eq!(panel().handed_back, vec![777], "Flare stays in front");
+            // Back in another app, and the click takes the focus: that app gets it.
+            win::with_stand_in(|s| {
+                s.front = Some(888);
+                s.active = false;
+            });
+            crate::dictation_widget::on_button_hover();
+            win::with_stand_in(|s| s.active = true);
+            press();
+            assert_eq!(panel().handed_back, vec![777, 888]);
+            show(&OverlayState::Transcribing);
+            assert!(panel().through);
+        }
     }
 }
 

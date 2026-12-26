@@ -63,7 +63,8 @@ pub fn profile_dir(user_data_dir: Option<&Path>, appdata: Option<&str>) -> PathB
 /// Pure (rule 1207): the profile a run with no `--user-data-dir` takes from its exe's name, as if the flag named it.
 /// `flare.exe` (any case) keeps the default profile (None); any other `<stem>.exe` is `<APPDATA>\<stem>`, so
 /// `FlareStable.exe --serve-remote` serves `%APPDATA%\FlareStable`, the profile the Stable copy's shortcut names, and
-/// never the Dev copy's. A given flag always wins. Windows only: `windows` is false on macOS, where nothing changes.
+/// never the Dev copy's. A stem of dots and spaces alone (`...exe` has the stem `..`) names no folder of its own and
+/// keeps the default too. A given flag always wins. Windows only: `windows` is false on macOS, where nothing changes.
 pub fn user_data_dir_of_exe(
     given: Option<PathBuf>,
     exe_stem: Option<&str>,
@@ -73,7 +74,8 @@ pub fn user_data_dir_of_exe(
     if given.is_some() || !windows {
         return given;
     }
-    let stem = exe_stem.filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("flare"))?;
+    let stem = exe_stem
+        .filter(|s| !s.trim_matches(['.', ' ']).is_empty() && !s.eq_ignore_ascii_case("flare"))?;
     let appdata = appdata.filter(|a| !a.is_empty())?;
     Some(PathBuf::from(appdata).join(stem))
 }
@@ -623,6 +625,7 @@ pub fn session_lookup_in(
 }
 
 /// `session_lookup` over a given home folder (the seam for the test).
+#[cfg(test)]
 pub fn session_lookup_at(
     e2e_on: bool,
     seam: Option<&str>,
@@ -632,6 +635,7 @@ pub fn session_lookup_at(
 }
 
 /// `session_lookup_at` with the store Claude was told to use (`CLAUDE_CONFIG_DIR`).
+#[cfg(test)]
 pub fn session_lookup_with(
     e2e_on: bool,
     seam: Option<&str>,
@@ -886,6 +890,13 @@ mod tests {
         assert_eq!(of(None, Some("FlareStable"), false), None, "macOS");
         assert_eq!(of(None, None, true), None);
         assert_eq!(of(None, Some(""), true), None);
+        for stem in [".", "..", " ", ".. "] {
+            assert_eq!(
+                of(None, Some(stem), true),
+                None,
+                "{stem:?} never leaves APPDATA"
+            );
+        }
         assert_eq!(
             user_data_dir_of_exe(None, Some("FlareStable"), None, true),
             None,

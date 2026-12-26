@@ -9,18 +9,22 @@
 //! - A set is answered at once and written on a worker of its own: the first write right away, later ones at most
 //!   every [`WRITE_EVERY`] (2 a second, design 13), each the newest state (sets in between are coalesced). A write
 //!   goes to a `.tmp` file that is renamed over the old one, so the file is always a whole object (rule 36). A quit
-//!   or a session end writes what still waits at once ([`Storage::flush_all`], rule 1328).
+//!   or a session end writes what still waits at once ([`Storage::flush_all`], rule 1328). A write that failed still
+//!   waits: the next set and that flush write it again.
 //! - A file that is not a JSON object (damaged, or edited by hand) reads as empty and is replaced by the next write.
+//!   One the disk would not give (a lock, a device error) is neither: the call is refused and the next one reads again,
+//!   so a set never replaces saved data nobody has read.
 //!
 //! The size is kept as the compact JSON the file holds, entry by entry, so a set never serialises the whole store.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use flare_base::atomic::write_atomic;
 use flare_ctl::{CtlError, code};
-use flare_settings::atomic::write_atomic;
 use serde_json::{Map, Value};
 
 /// The most a plugin's store may be, as the compact JSON written to its file (design 7).
@@ -44,7 +48,8 @@ pub struct Storage {
 struct Store {
     state: Mutex<Slot>,
     /// Held from taking the state to the end of its write, by the writer and by [`Storage::flush_all`], so the writes
-    /// land in the order they took the state and never share the `.tmp` file (rule 1328).
+    /// land in the order they took the state and never share the `.tmp` file (rule 1328). [`Storage::wipe`] holds it
+    /// too. Taken before `state`, never while `state` is held.
     io: Mutex<()>,
 }
 
@@ -107,47 +112,67 @@ fn too_large(bytes: usize) -> CtlError {
 }
 
 impl Slot {
-    /// Reads the store from `file` the first time it is needed (on the caller's thread, a worker).
-    fn load(&mut self, file: &Path) {
+    /// Reads the store from `file` the first time it is needed (on the caller's thread, a worker). Refused, with
+    /// nothing loaded, when the file is there and the disk does not give it.
+    fn load(&mut self, file: &Path) -> Result<(), CtlError> {
         if self.map.is_some() {
-            return;
+            return Ok(());
         }
-        let map = read_object(file);
+        let map = read_object(file).map_err(|e| {
+            log::warn!("a plugin's storage file could not be read: {e}");
+            CtlError::new(
+                code::INTERNAL,
+                format!("the plugin's storage could not be read: {e}"),
+            )
+        })?;
         self.sizes = map
             .iter()
             .map(|(k, v)| (k.clone(), entry_size(k, v)))
             .collect();
         self.bytes = object_size(self.sizes.len(), self.sizes.values().sum());
         self.map = Some(map);
+        Ok(())
     }
 }
 
-/// The object in `file`: empty when there is none, it is too big or it is not a JSON object.
-fn read_object(file: &Path) -> Map<String, Value> {
+/// Whether `e` says there is no file. macOS answers NotADirectory when the store's folder is a file.
+fn no_file(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// The object in `file`: empty when there is none, it is too big or it is not a JSON object. An error is the disk's:
+/// the file is there and was not read.
+fn read_object(file: &Path) -> io::Result<Map<String, Value>> {
     match std::fs::metadata(file) {
         // sync-ok: the control channel's worker, never the UI thread
         Ok(m) if m.len() > READ_MAX => {
             log::warn!("a plugin's storage file is too big to read; it starts empty");
-            return Map::new();
+            return Ok(Map::new());
         }
         Ok(_) => {}
-        Err(_) => return Map::new(),
+        Err(e) if no_file(&e) => return Ok(Map::new()),
+        Err(e) => return Err(e),
     }
     let text = match std::fs::read_to_string(file) {
         // sync-ok: the control channel's worker, never the UI thread
         Ok(t) => t,
-        Err(e) => {
-            log::warn!("a plugin's storage file could not be read: {e}");
-            return Map::new();
+        Err(e) if no_file(&e) => return Ok(Map::new()),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            log::warn!("a plugin's storage file is not text; it starts empty");
+            return Ok(Map::new());
         }
+        Err(e) => return Err(e),
     };
-    match serde_json::from_str::<Value>(&text) {
+    Ok(match serde_json::from_str::<Value>(&text) {
         Ok(Value::Object(m)) => m,
         _ => {
             log::warn!("a plugin's storage file is not a JSON object; it starts empty");
             Map::new()
         }
-    }
+    })
 }
 
 impl Storage {
@@ -186,7 +211,7 @@ impl Storage {
         }
         let slot = self.slot(id);
         let mut s = lock(&slot.state);
-        s.load(&self.file_of(id));
+        s.load(&self.file_of(id))?;
         let map = s.map.as_ref().expect("loaded");
         Ok(match key {
             Some(k) => map.get(k).cloned().unwrap_or(Value::Null),
@@ -204,7 +229,7 @@ impl Storage {
         let slot = self.slot(id);
         {
             let mut s = lock(&slot.state);
-            s.load(&self.file_of(id));
+            s.load(&self.file_of(id))?;
             match key {
                 Some(k) => {
                     let old = s.sizes.get(k).copied();
@@ -261,12 +286,15 @@ impl Storage {
         Ok(())
     }
 
-    /// The bytes the plugin's store takes now, as its file would hold it (tests and the probe).
+    /// The bytes the plugin's store takes now, as its file would hold it (tests and the probe); 0 when it cannot be
+    /// read.
     pub fn bytes_of(&self, id: &str) -> usize {
         let slot = self.slot(id);
         let mut s = lock(&slot.state);
-        s.load(&self.file_of(id));
-        s.bytes
+        match s.load(&self.file_of(id)) {
+            Ok(()) => s.bytes,
+            Err(_) => 0,
+        }
     }
 
     /// Whether every change of the plugin's store is on the disk (or failed to get there).
@@ -283,36 +311,41 @@ impl Storage {
         s.error.clone()
     }
 
-    /// The plugin's store is let go from memory (the next call reads its file again).
+    /// The plugin's store is let go from memory (the next call reads its file again), unless it holds a change that is
+    /// not on the disk.
     pub fn forget(&self, id: &str) {
         let slot = self.slot(id);
         let mut s = lock(&slot.state);
-        if !s.writing {
+        if !s.writing && !s.dirty {
             *s = Slot::default();
         }
     }
 
     /// Deletes the plugin's store, in memory and on disk (the plugin was removed, or its maker changed). A write in
-    /// flight is waited for first, at most two seconds, so it cannot bring the file back. Runs on a worker.
+    /// flight is waited for first, however slow, so it cannot bring the file back. A writer that sleeps out its spacing
+    /// keeps its turn and finds nothing to write. When the file cannot be deleted the store is empty all the same, and
+    /// the next write (a set's, or the quit's flush) replaces the old file. Runs on a worker.
     pub fn wipe(&self, id: &str) -> Result<(), String> {
         let slot = self.slot(id);
-        let t = Instant::now();
-        loop {
-            {
-                let mut s = lock(&slot.state);
-                if !s.writing || t.elapsed() > Duration::from_secs(2) {
-                    *s = Slot::default();
-                    break;
-                }
-                s.dirty = false;
-            }
-            std::thread::sleep(Duration::from_millis(20)); // sync-ok: runs on a worker (install or remove)
-        }
+        let _io = lock(&slot.io);
+        // Held until the file is gone, so no call reads the old file back in between.
+        let mut s = lock(&slot.state);
+        *s = Slot {
+            writing: s.writing,
+            last_write: s.last_write,
+            ..Slot::default()
+        };
         match std::fs::remove_file(self.file_of(id)) {
             // sync-ok: runs on a worker (install or remove)
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("its storage could not be deleted: {e}")),
+            Err(e) => {
+                // Empty and waiting to be written: a read must not fetch what the old file still holds.
+                s.map = Some(Map::new());
+                s.bytes = object_size(0, 0);
+                s.dirty = true;
+                Err(format!("its storage could not be deleted: {e}"))
+            }
         }
     }
 
@@ -365,9 +398,11 @@ impl Storage {
     }
 }
 
-/// Writes the store's newest state to `file` when it holds a change not on the disk yet; false when it holds none.
-/// The state is taken and written under the store's io lock. For its `writer`, finding nothing to write ends its
-/// turn (`writing` turns false under the same lock a set checks, so no change is left without a writer).
+/// Writes the store's newest state to `file` when it holds a change not on the disk yet; false when it holds none or
+/// the write failed. The state is taken and written under the store's io lock. For its `writer`, finding nothing to
+/// write ends its turn (`writing` turns false under the same lock a set checks, so no change is left without a writer).
+/// So does a failed write: the change stays `dirty`, for the writer the next set starts or the quit's flush, and no
+/// thread tries a full or blocked disk for ever.
 fn write_dirty(store: &Store, file: &Path, dir: &Path, writer: bool) -> bool {
     let _io = lock(&store.io);
     let data = {
@@ -385,10 +420,16 @@ fn write_dirty(store: &Store, file: &Path, dir: &Path, writer: bool) -> bool {
     let result = write_atomic(file, &data);
     let mut s = lock(&store.state);
     s.last_write = Some(Instant::now());
-    s.error = result.err().map(|e| {
+    if let Err(e) = result {
         log::warn!("a plugin's storage was not written: {e}");
-        e.to_string()
-    });
+        s.error = Some(e.to_string());
+        s.dirty = true;
+        if writer {
+            s.writing = false;
+        }
+        return false;
+    }
+    s.error = None;
     true
 }
 
@@ -559,6 +600,74 @@ mod tests {
     }
 
     #[test]
+    fn a_wipe_waits_for_a_write_in_flight_and_the_file_stays_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(dir.path());
+        let slot = s.slot("p");
+        std::thread::scope(|scope| {
+            // A slow write holds the store's io lock.
+            let io = lock(&slot.io);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let store = &s;
+            let wipe = scope.spawn(move || {
+                tx.send(()).unwrap();
+                store.wipe("p")
+            });
+            // The time counts from the wipe's thread running, not from its spawn.
+            rx.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            let early = wipe.is_finished();
+            // It lands now.
+            std::fs::write(s.file_of("p"), r#"{"old":1}"#).unwrap();
+            drop(io);
+            wipe.join().unwrap().unwrap();
+            assert!(!early, "the wipe did not wait for the write");
+        });
+        assert!(!s.file_of("p").exists());
+        assert_eq!(s.get("p", None).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn a_wipe_that_cannot_delete_the_file_still_gives_nothing_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(dir.path());
+        // A folder where the file is: it cannot be deleted as a file on any system.
+        std::fs::create_dir(s.file_of("p")).unwrap();
+        assert!(s.wipe("p").is_err());
+        assert_eq!(s.get("p", None).unwrap(), json!({}));
+        // The old file is there and readable again: it is not read, and the quit's flush replaces it.
+        std::fs::remove_dir(s.file_of("p")).unwrap();
+        std::fs::write(s.file_of("p"), r#"{"old":1}"#).unwrap();
+        assert_eq!(s.get("p", None).unwrap(), json!({}));
+        s.flush_all();
+        assert_eq!(on_disk(&s, "p"), json!({}));
+    }
+
+    #[test]
+    fn a_wipe_leaves_the_sleeping_writer_its_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(dir.path()).with_write_every(Duration::from_secs(60));
+        s.set("p", Some("n"), json!(1)).unwrap();
+        let t = Instant::now();
+        while !s.file_of("p").exists() {
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "the first write never landed"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The writer sleeps out its 60 s with this change.
+        s.set("p", Some("n"), json!(2)).unwrap();
+        s.wipe("p").unwrap();
+        assert!(!s.file_of("p").exists());
+        assert_eq!(s.get("p", None).unwrap(), json!({}));
+        assert!(!s.is_idle("p"), "no second writer may start beside it");
+        s.set("p", Some("m"), json!(3)).unwrap();
+        s.flush_all();
+        assert_eq!(on_disk(&s, "p"), json!({"m": 3}));
+    }
+
+    #[test]
     fn a_damaged_or_foreign_file_reads_as_empty_and_the_next_set_replaces_it_whole() {
         let dir = tempfile::tempdir().unwrap();
         let s = Storage::new(dir.path());
@@ -572,6 +681,28 @@ mod tests {
     }
 
     #[test]
+    fn a_file_the_disk_does_not_give_is_an_error_and_never_an_empty_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Storage::new(dir.path());
+        // A folder where the file is: it is there, and reading it fails on every system.
+        std::fs::create_dir(s.file_of("p")).unwrap();
+        assert_eq!(s.get("p", None).unwrap_err().code, code::INTERNAL);
+        assert_eq!(
+            s.set("p", Some("b"), json!(2)).unwrap_err().code,
+            code::INTERNAL
+        );
+        assert_eq!(s.bytes_of("p"), 0);
+        assert!(s.is_idle("p"), "a refused set writes nothing");
+        // The next call reads again, and a set then adds to what was saved.
+        std::fs::remove_dir(s.file_of("p")).unwrap();
+        std::fs::write(s.file_of("p"), r#"{"a":1}"#).unwrap();
+        assert_eq!(s.get("p", Some("a")).unwrap(), json!(1));
+        s.set("p", Some("b"), json!(2)).unwrap();
+        wait_idle(&s, "p");
+        assert_eq!(on_disk(&s, "p"), json!({"a": 1, "b": 2}));
+    }
+
+    #[test]
     fn a_failed_write_is_kept_as_the_last_error_and_the_store_in_memory_stays() {
         let dir = tempfile::tempdir().unwrap();
         // The store's folder is a file: no write can land.
@@ -582,5 +713,29 @@ mod tests {
         wait_idle(&s, "p");
         assert!(s.last_error("p").is_some());
         assert_eq!(s.get("p", Some("a")).unwrap(), json!(1));
+    }
+
+    #[test]
+    fn a_failed_write_is_written_by_the_flush_or_the_next_set_once_the_disk_allows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, "x").unwrap();
+        let s = Storage::new(&blocked).with_write_every(Duration::from_millis(20));
+        for id in ["p", "q"] {
+            s.set(id, Some("a"), json!(1)).unwrap();
+            wait_idle(&s, id);
+            // Letting it go would lose the change.
+            s.forget(id);
+            assert_eq!(s.get(id, Some("a")).unwrap(), json!(1));
+        }
+        std::fs::remove_file(&blocked).unwrap();
+        // The next set starts a writer again.
+        s.set("q", Some("b"), json!(2)).unwrap();
+        wait_idle(&s, "q");
+        assert_eq!(on_disk(&s, "q"), json!({"a": 1, "b": 2}));
+        // The quit writes what no set followed.
+        s.flush_all();
+        assert_eq!(on_disk(&s, "p"), json!({"a": 1}));
+        assert!(s.last_error("p").is_none());
     }
 }

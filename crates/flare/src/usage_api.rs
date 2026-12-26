@@ -4,20 +4,27 @@
 //!
 //! Always on while the quick view card shows (rule 1408, no switch since 2026-12-04). One GET to `https://api.anthropic.com/api/oauth/usage` with Claude
 //! Code's own login: `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json` (`claudeAiOauth.accessToken`, with
-//! `expiresAt` in Unix ms); on macOS the login keychain item "Claude Code-credentials" first (the same JSON), then the
-//! file. The endpoint is undocumented; a real call answered 200 on 2026-11-30 (the fixture
+//! `expiresAt` in Unix ms); on macOS the login keychain item of the account in use first (the same JSON, rule 1922,
+//! `claude_keychain`), then the file. The endpoint is undocumented; a real call answered 200 on 2026-11-30 (the fixture
 //! `tests/fixtures/usage_api_sample.json`). Only `five_hour` and `seven_day` are read, each null or
-//! `{utilization: 0 to 100, resets_at: ISO-8601}`, and the Fable entry of `limits` (rule 1419,
-//! `tests/fixtures/usage_api_fable.json`, 2026-12-01).
+//! `{utilization: 0 to 100, resets_at: ISO-8601}`, and the entries of `limits` for one model
+//! alone (rule 1419, `tests/fixtures/usage_api_fable.json`, 2026-12-01: Fable; no other model was seen yet, so the same
+//! shape is assumed for the others).
 //!
 //! The token is read-only and short-lived here (rule 1409): it is never refreshed, never written, never logged, never
 //! put in an error or a `Debug`, and is held only for the one request, in its header. An expired token is not sent:
-//! the worker waits until the credentials file changes (Claude Code renews it when it runs) or 5 minutes pass.
+//! the worker waits until the credentials change (the file's time, or on macOS the keychain item's mark; Claude Code
+//! renews them when it runs) or 5 minutes pass.
 //!
 //! Pace (rule 1410): every 2 minutes while the card shows; at once when the switch goes on or the card appears; when
 //! the popover opens on a reading over 30 s old. 429 or 5xx: 10 minutes. 401, 403, no login or an expired one: the
 //! next credentials change or 5 minutes. A network error: the next normal tick. Never twice within 60 s, whatever
-//! happens, also across a stop and a start (the pace is kept by the owner, not by the thread).
+//! happens, also across a stop and a start (the pace is kept by the owner, not by the thread). The floor and the waits
+//! are the account's: a switch of the account in use hands them over ([`Held`]).
+//!
+//! The accounts not in use are read by the same call ([`fetch_once`]), each with its own saved login, through
+//! `accounts::AccountsIo::usage_of`: while the popover is open, and for the automatic switch (rule 1666). One
+//! [`Pacer`] per account in `accounts_page` paces both.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
@@ -25,7 +32,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 
-use crate::usage_feed::{Limit, Report, in_window, pct, unix_now};
+use crate::usage_feed::{FABLE, Limit, ModelLimit, Report, in_window, pct, unix_now};
 
 /// The one address the token is ever sent to.
 pub const URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -47,6 +54,9 @@ pub const TIMEOUT: Duration = Duration::from_secs(10);
 const LOOK_EVERY_S: i64 = 15;
 /// The most of an answer that is read (the real one is under 1 KiB).
 const BODY_MAX: u64 = 256 * 1024;
+/// The most model limits kept besides Fable, and the most of a model's name (rule 1419).
+const MODELS_MAX: usize = 8;
+const MODEL_NAME_MAX: usize = 40;
 
 /// Why a try gave no reading. Unit variants only: nothing from the credentials or the answer is carried (rule 1409).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,46 +221,78 @@ pub fn creds_file() -> Option<PathBuf> {
     Some(dir.join(".credentials.json"))
 }
 
-/// When the credentials file last changed (none without one, as on a Mac that keeps the login in the keychain).
-pub fn creds_stamp() -> Option<SystemTime> {
-    // sync-ok: the account source's worker, never the UI thread
-    std::fs::metadata(creds_file()?)
-        .and_then(|m| m.modified())
-        .ok()
-}
-
-/// The credentials JSON: on macOS the keychain item first, then the file.
-fn read_creds() -> Option<String> {
-    if cfg!(target_os = "macos")
-        && let Some(s) = keychain_creds()
-    {
-        return Some(s);
-    }
-    // sync-ok: the account source's worker, never the UI thread
-    std::fs::read_to_string(creds_file()?).ok()
-}
-
-/// `security find-generic-password -s "Claude Code-credentials" -w` (macOS; not tested on this PC). Its error output
-/// is dropped unread.
-fn keychain_creds() -> Option<String> {
-    // sync-ok: the account source's worker, never the UI thread
-    let out = std::process::Command::new("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-w",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output() // sync-ok: the account source's worker, never the UI thread
-        .ok()?;
-    if !out.status.success() {
+/// The keychain item of the Claude account in use (macOS, rule 1922): an extra account's own, else the default
+/// account's (named after the person's own `CLAUDE_CONFIG_DIR`, if any). Never another account's. None off macOS.
+pub fn active_service() -> Option<String> {
+    if !crate::claude_keychain::USED {
         return None;
     }
-    String::from_utf8(out.stdout)
-        .ok()
-        .map(|s| s.trim().to_string())
+    Some(match crate::accounts::active_dir("claude") {
+        Some(d) => crate::claude_keychain::service_for(Some(d.as_os_str())),
+        None => {
+            crate::claude_keychain::service_for(std::env::var_os("CLAUDE_CONFIG_DIR").as_deref())
+        }
+    })
+}
+
+/// When the login last changed: the keychain item's mark on macOS (rule 1924), else the credentials file's time. None
+/// without either.
+pub fn creds_stamp() -> Option<SystemTime> {
+    stamp_with(
+        crate::claude_keychain::system(),
+        active_service().as_deref(),
+        creds_file(),
+    )
+}
+
+/// [`creds_stamp`] over `kc`: `service`'s item's mark when it is there, else `file`'s time. The mark is made a
+/// [`SystemTime`] (whole seconds, on every system the same) only to be compared for a change; it is no time.
+pub fn stamp_with(
+    kc: &dyn crate::claude_keychain::Keychain,
+    service: Option<&str>,
+    file: Option<PathBuf>,
+) -> Option<SystemTime> {
+    if let Some(s) = service
+        && let Ok(Some(mark)) = kc.mark(s)
+    {
+        // Whole seconds (the mark's low 32 bits): a `SystemTime` keeps only 100 ns steps on Windows, so nanoseconds
+        // would make nearby marks one stamp.
+        return Some(SystemTime::UNIX_EPOCH + Duration::from_secs(mark & u64::from(u32::MAX)));
+    }
+    // sync-ok: the account source's worker, never the UI thread
+    std::fs::metadata(file?).and_then(|m| m.modified()).ok()
+}
+
+/// The credentials JSON: on macOS the keychain item of the account in use first, then its file.
+fn read_creds() -> Option<String> {
+    read_creds_with(
+        crate::claude_keychain::system(),
+        active_service().as_deref(),
+        creds_file(),
+    )
+}
+
+/// [`read_creds`] over `kc`: `service`'s item, else `file`. Only that one item is ever asked (rule 1922).
+pub fn read_creds_with(
+    kc: &dyn crate::claude_keychain::Keychain,
+    service: Option<&str>,
+    file: Option<PathBuf>,
+) -> Option<String> {
+    if let Some(s) = service
+        && let Some(t) = kc.secret(s)
+    {
+        return Some(t);
+    }
+    // sync-ok: the account source's worker, never the UI thread
+    std::fs::read_to_string(file?).ok()
+}
+
+/// The login of the account in use is kept somewhere: its file, or on macOS its keychain item.
+fn creds_there() -> bool {
+    // sync-ok: the account source's worker, never the UI thread
+    creds_file().is_some_and(|p| p.exists())
+        || active_service()
+            .is_some_and(|s| crate::claude_keychain::present(crate::claude_keychain::system(), &s))
 }
 
 /// The limits in a 200 answer as of `now_unix`: `five_hour` and `seven_day` (as weekly), each checked like a status
@@ -265,31 +307,66 @@ pub fn parse_usage(body: &str, now_unix: i64) -> Result<Report, Failure> {
     Ok(Report {
         five_hour: o.get("five_hour").and_then(|l| account_limit(l, now_unix)),
         weekly: o.get("seven_day").and_then(|l| account_limit(l, now_unix)),
-        fable: o
+        models: o
             .get("limits")
             .and_then(Value::as_array)
-            .and_then(|all| all.iter().find_map(|l| fable_limit(l, now_unix))),
+            .map(|all| model_limits(all, now_unix)),
     })
 }
 
-/// The Fable limit in `limits` (rule 1419): the entry with `kind` "weekly_scoped" whose `scope.model.display_name` is
-/// "Fable" (any case), as `{percent, resets_at}`. Its `is_active` is not read: it was false on an account whose Fable
-/// use counted (2026-12-01), and its meaning is not known.
-fn fable_limit(v: &Value, now_unix: i64) -> Option<Limit> {
+/// The model limits in `limits` (rule 1419), in the answer's order: at most [`MODELS_MAX`] besides Fable, which always
+/// has a place. A model named twice (in any case) is one entry, with its first usable numbers.
+fn model_limits(all: &[Value], now_unix: i64) -> Vec<ModelLimit> {
+    let mut out: Vec<ModelLimit> = Vec::new();
+    for new in all.iter().filter_map(|v| model_limit(v, now_unix)) {
+        let id = new.id();
+        if let Some(had) = out.iter_mut().find(|m| m.id() == id) {
+            had.limit = had.limit.or(new.limit);
+        } else if id == FABLE || out.iter().filter(|m| m.id() != FABLE).count() < MODELS_MAX {
+            out.push(new);
+        }
+    }
+    out
+}
+
+/// One entry of `limits` with `kind` "weekly_scoped" and a `scope.model.display_name`, as `{percent, resets_at}`; with
+/// bad numbers it still names its model. Its `is_active` is not read: it was false on an account whose Fable use
+/// counted (2026-12-01), and its meaning is not known.
+fn model_limit(v: &Value, now_unix: i64) -> Option<ModelLimit> {
     if v.get("kind")?.as_str()? != "weekly_scoped" {
         return None;
     }
     let name = v.pointer("/scope/model/display_name")?.as_str()?;
-    if !name.eq_ignore_ascii_case("fable") {
+    let name = flare_ctl::text::clean_text(name, MODEL_NAME_MAX);
+    if name.is_empty() {
         return None;
     }
-    let used = pct(v.get("percent")?)?;
-    let resets_at = iso_unix(v.get("resets_at")?.as_str()?)?;
-    in_window(resets_at, now_unix).then_some(Limit { used, resets_at })
+    let limit = limit_at(v, "percent", now_unix);
+    Some(ModelLimit { name, limit })
+}
+
+/// Whether a 200 answer proves that the 5-hour and the weekly limit both have room: each is there, and null (not started
+/// again) or under 100%, whatever its reset time. [`parse_usage`] drops a limit it cannot read, so a limit missing from
+/// its report proves nothing.
+pub fn shows_room(body: &str) -> bool {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    ["five_hour", "seven_day"].iter().all(|key| {
+        v.get(key).is_some_and(|l| {
+            l.is_null()
+                || l.get("utilization")
+                    .and_then(pct)
+                    .is_some_and(|used| used.round() < f32::from(crate::auto_switch::LIMIT_PCT))
+        })
+    })
 }
 
 fn account_limit(v: &Value, now_unix: i64) -> Option<Limit> {
-    let used = pct(v.get("utilization")?)?;
+    limit_at(v, "utilization", now_unix)
+}
+
+/// The limit in `v`, its percent under `key`, checked.
+fn limit_at(v: &Value, key: &str, now_unix: i64) -> Option<Limit> {
+    let used = pct(v.get(key)?)?;
     let resets_at = iso_unix(v.get("resets_at")?.as_str()?)?;
     in_window(resets_at, now_unix).then_some(Limit { used, resets_at })
 }
@@ -400,6 +477,8 @@ pub fn fetch_live(now_unix: i64) -> Result<Report, Failure> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClaudeReading {
     pub report: Report,
+    /// The answer proves room in both limits ([`shows_room`]).
+    pub room: bool,
     pub plan: Option<String>,
     pub credits: Option<String>,
     pub failed: Option<Failure>,
@@ -422,16 +501,19 @@ pub fn fetch_full_with(
 ) -> Result<ClaudeReading, Failure> {
     let plan = creds.as_deref().and_then(plan_from);
     let mut credits = None;
+    let mut room = false;
     let got = fetch_with(creds, now_unix, |t| {
         let got = get(t)?;
         if got.0 == 200 {
             credits = parse_credits(&got.1);
+            room = shows_room(&got.1);
         }
         Ok(got)
     });
     match got {
         Ok(report) => Ok(ClaudeReading {
             report,
+            room,
             plan,
             credits,
             failed: None,
@@ -448,10 +530,7 @@ pub fn fetch_full_with(
 /// The real try with the plan and credits (the window's poller).
 pub fn fetch_live_full(now_unix: i64) -> Result<ClaudeReading, Failure> {
     let creds = read_creds();
-    let gone = login_gone(creds.as_deref(), || {
-        // sync-ok: the account source's worker, never the UI thread
-        creds_file().is_some_and(|p| p.exists())
-    });
+    let gone = login_gone(creds.as_deref(), creds_there);
     let got =
         only_a_gone_login_signs_out(fetch_full_with(creds, now_unix, |t| http_get(URL, t)), gone);
     with_display_plan(got, display_plan())
@@ -554,7 +633,7 @@ fn http_get(url: &str, token: &Token) -> Result<(u16, String), Failure> {
         .header("accept", "application/json")
         .call()
         .map_err(|_| Failure::Network)?;
-    let status = resp.status().as_u16();
+    let status = resp.status().as_u16(); // sync-ok: reads the answer's status code, no process
     if status != 200 {
         return Ok((status, String::new()));
     }
@@ -562,7 +641,7 @@ fn http_get(url: &str, token: &Token) -> Result<(u16, String), Failure> {
         .body_mut()
         .with_config()
         .limit(BODY_MAX)
-        .read_to_string()
+        .read_to_string() // sync-ok: a worker thread, bounded by TIMEOUT and BODY_MAX
         .map_err(|_| Failure::Network)?;
     Ok((status, body))
 }
@@ -662,6 +741,36 @@ impl Pacer {
         self.last_try
             .map_or(self.next, |t| self.next.max(t + FLOOR_S))
     }
+
+    /// The pace as of `now`, to go on with on another clock ([`Pacer::from_held`]).
+    pub fn held(&self, now: i64) -> Held {
+        Held {
+            asked_ago: self.last_try.map(|t| (now - t).max(0)),
+            next_in: (self.next - now).max(0),
+            wait: self.wait,
+        }
+    }
+
+    /// A pacer that goes on where `h` was, `now` on its own clock. The login's time at the last try is not known here,
+    /// so a wait for a new login ends after the floor once its file's time is seen.
+    pub fn from_held(h: Held, now: i64, every: i64) -> Self {
+        Self {
+            last_try: h.asked_ago.map(|ago| now - ago),
+            next: now + h.next_in,
+            wait: h.wait,
+            stamp: None,
+            every,
+        }
+    }
+}
+
+/// One account's pace (rule 1410), free of any clock: a switch of the account in use hands it from the source that
+/// asked the account to the one that asks it from then on.
+#[derive(Clone, Copy, Debug)]
+pub struct Held {
+    asked_ago: Option<i64>,
+    next_in: i64,
+    wait: Wait,
 }
 
 /// What a try gives: Claude's [`Report`], or a Codex or agy reading. A reading may still ask the pacer to wait like a
@@ -677,6 +786,8 @@ impl Reading for Report {}
 /// One try's result for the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ApiAnswer<R = Report> {
+    /// The poller's account number when its worker started ([`ApiPoller::account`]): another one is an old account's.
+    pub account: u64,
     /// When it came (Unix seconds).
     pub at_unix: i64,
     pub result: Result<R, Failure>,
@@ -702,6 +813,8 @@ pub struct ApiPoller<R: Reading = Report> {
     fetch: Fetch<R>,
     stamp: Stamp,
     pacer: Arc<Mutex<Pacer>>,
+    /// Counts the changes of the account in use, so an answer that was under way at one is told from the new account's.
+    account: u64,
     epoch: Instant,
     wake: Option<mpsc::Sender<()>>,
     running: bool,
@@ -739,6 +852,7 @@ impl<R: Reading> ApiPoller<R> {
             fetch,
             stamp,
             pacer: Arc::new(Mutex::new(Pacer::every(every))),
+            account: 0,
             epoch: Instant::now(),
             wake: None,
             running: false,
@@ -749,6 +863,11 @@ impl<R: Reading> ApiPoller<R> {
     /// Whether the window wants readings now.
     pub fn running(&self) -> bool {
         self.running
+    }
+
+    /// The number answers for the account in use carry (rule 1536).
+    pub fn account(&self) -> u64 {
+        self.account
     }
 
     fn now(&self) -> i64 {
@@ -785,28 +904,56 @@ impl<R: Reading> ApiPoller<R> {
         let fetch = Arc::clone(&self.fetch);
         let stamp = Arc::clone(&self.stamp);
         let post = Arc::clone(&self.post);
-        let epoch = self.epoch;
+        let (epoch, account) = (self.epoch, self.account);
         let spawned = std::thread::Builder::new()
             .name("flare-usage-api".into())
-            .spawn(move || work(&rx, &pacer, epoch, &fetch, &stamp, &post));
+            .spawn(move || work(&rx, &pacer, epoch, &fetch, &stamp, &post, account));
         if let Err(e) = spawned {
             log::warn!("the quick view's account source did not start: {e}");
             self.wake = None;
         }
     }
 
-    /// The account in use changed (rule 1536): the backoff and the floor of the old account are forgotten, and a
-    /// running worker tries the new one at once.
+    /// The pace of the account in use now.
+    pub fn held(&self) -> Held {
+        lock(&self.pacer).held(self.now())
+    }
+
+    /// [`ApiPoller::fresh_account_held`] for an account nothing is known of.
+    #[cfg(test)]
     pub fn fresh_account(&mut self) {
-        {
-            let mut p = lock(&self.pacer);
-            let every = p.every;
-            *p = Pacer::every(every);
-        }
+        self.fresh_account_held(None);
+    }
+
+    /// The account in use changed (rule 1536): the backoff and the floor of the old account hold no more, and a
+    /// running worker tries the new one at once, or when `held`, the new account's own pace so far, allows. A try
+    /// still under way keeps the old pacer and answers under the old number.
+    pub fn fresh_account_held(&mut self, held: Option<Held>) {
+        self.account += 1;
+        let every = lock(&self.pacer).every;
+        let now = self.now();
+        let pacer = held.map_or_else(|| Pacer::every(every), |h| Pacer::from_held(h, now, every));
+        self.pacer = Arc::new(Mutex::new(pacer));
         if self.running {
             self.set_running(false);
             self.set_running(true);
         }
+    }
+
+    /// Another source's try of the account in use, under way when the account came into use, has ended: its pace `h`
+    /// holds here too (rule 1410). False, and nothing changes, when this source has tried since.
+    pub fn take_held(&self, h: Held) -> bool {
+        let now = self.now();
+        let mut p = lock(&self.pacer);
+        // Two tries are at least the floor apart; the two clocks' whole seconds may differ by one.
+        let since = p
+            .held(now)
+            .asked_ago
+            .is_some_and(|own| h.asked_ago.is_none_or(|ago| own + FLOOR_S / 2 < ago));
+        if !since {
+            *p = Pacer::from_held(h, now, p.every);
+        }
+        !since
     }
 
     /// The popover opened on an old reading: try now if the floor and any backoff allow.
@@ -834,6 +981,7 @@ fn work<R: Reading>(
     fetch: &Fetch<R>,
     stamp: &Stamp,
     post: &PostAnswer<R>,
+    account: u64,
 ) {
     let secs = || epoch.elapsed().as_secs() as i64;
     loop {
@@ -861,12 +1009,14 @@ fn work<R: Reading>(
             };
             let at = unix_now();
             post(ApiAnswer {
+                account,
                 at_unix: at,
                 result,
                 retry_unix: at + after,
             });
         }
         let wait = (lock(pacer).next_at() - secs()).clamp(1, LOOK_EVERY_S);
+        // sync-ok: the usage worker's own wait
         match rx.recv_timeout(Duration::from_secs(wait as u64)) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -911,52 +1061,101 @@ mod tests {
     fn the_fable_fixture_reads_the_fable_limit_from_limits() {
         let r = parse_usage(include_str!("../tests/fixtures/usage_api_fable.json"), NOW).unwrap();
         assert_eq!(
-            r.fable,
-            Some(Limit {
-                used: 16.0,
-                resets_at: WEEKLY_RESET
-            })
+            r.models,
+            Some(vec![ModelLimit {
+                name: "Fable".into(),
+                limit: Some(Limit {
+                    used: 16.0,
+                    resets_at: WEEKLY_RESET
+                })
+            }])
         );
         assert_eq!(r.weekly.map(|l| l.used), Some(24.0));
         assert_eq!(
-            parse_usage(SAMPLE, NOW).unwrap().fable,
-            None,
-            "no Fable entry reads as none"
+            parse_usage(SAMPLE, NOW).unwrap().models,
+            Some(Vec::new()),
+            "no model entry reads as none"
         );
     }
 
+    /// The models an answer with these `limits` names, each with its percent.
+    fn models_of(limits: Value) -> Option<Vec<(String, Option<f32>)>> {
+        let body = serde_json::json!({"seven_day": null, "limits": limits}).to_string();
+        let models = parse_usage(&body, NOW).unwrap().models?;
+        Some(
+            models
+                .into_iter()
+                .map(|m| (m.name, m.limit.map(|l| l.used)))
+                .collect(),
+        )
+    }
+
+    /// One `weekly_scoped` entry of `limits` for the model `name`.
+    fn scoped(name: &str, percent: Value) -> Value {
+        serde_json::json!({"kind": "weekly_scoped", "percent": percent, "resets_at": "2026-12-06T01:00:00Z",
+            "scope": {"model": {"display_name": name}}, "is_active": false})
+    }
+
     #[test]
-    fn only_a_weekly_scoped_fable_entry_is_the_fable_limit() {
-        let at = "2026-12-06T01:00:00Z";
-        let entry = |kind: &str, name: &str| {
-            format!(
-                r#"{{"seven_day":null,"limits":[{{"kind":"{kind}","percent":40,"resets_at":"{at}","scope":{{"model":{{"display_name":"{name}"}}}}}}]}}"#
-            )
-        };
+    fn only_weekly_scoped_entries_with_a_model_are_model_limits() {
+        use serde_json::json;
+        let one = |name: &str, used: Option<f32>| Some(vec![(name.to_string(), used)]);
         assert_eq!(
-            parse_usage(&entry("weekly_scoped", "fable"), NOW)
-                .unwrap()
-                .fable
-                .map(|l| l.used),
-            Some(40.0)
+            models_of(json!([scoped("Opus", json!(40))])),
+            one("Opus", Some(40.0))
         );
-        for (kind, name) in [
-            ("weekly_all", "Fable"),
-            ("weekly_scoped", "Opus"),
-            ("weekly_scoped", ""),
-        ] {
-            assert_eq!(
-                parse_usage(&entry(kind, name), NOW).unwrap().fable,
-                None,
-                "{kind} {name}"
-            );
-        }
+        let mut all = scoped("Opus", json!(40));
+        all["kind"] = json!("weekly_all");
+        let mut no_model = scoped("Opus", json!(40));
+        no_model["scope"]["model"] = Value::Null;
+        let nothing = json!([
+            all,
+            no_model,
+            scoped("", json!(40)),
+            scoped("\u{200b} ", json!(40)),
+            7
+        ]);
+        assert_eq!(models_of(nothing), Some(Vec::new()));
+        // Bad numbers still name the model; its last reading is kept by the window (rule 1411).
+        let mut far = scoped("Opus", json!(40));
+        far["resets_at"] = json!("2027-01-30T14:00:00Z");
         for bad in [
-            r#"{"seven_day":null,"limits":"no"}"#,
-            r#"{"seven_day":null,"limits":[{"kind":"weekly_scoped","percent":"40","scope":{"model":{"display_name":"Fable"}}}]}"#,
+            scoped("Opus", json!("40")),
+            scoped("Opus", Value::Null),
+            far,
         ] {
-            assert_eq!(parse_usage(bad, NOW).unwrap().fable, None, "{bad}");
+            assert_eq!(models_of(json!([bad])), one("Opus", None), "{bad}");
         }
+        assert_eq!(models_of(json!("no")), None, "not a list: not said");
+        assert_eq!(models_of(Value::Null), None);
+    }
+
+    /// Rule 1419: every model is read, in the answer's order, under a clean name; one named twice is one; a long list
+    /// is cut, but never Fable.
+    #[test]
+    fn every_model_in_the_answer_is_read_and_fable_survives_the_cap() {
+        use serde_json::json;
+        let t = |n: &str, used: Option<f32>| (n.to_string(), used);
+        assert_eq!(
+            models_of(json!([
+                scoped("Op\u{200b}us\n5", Value::Null),
+                scoped("Fable", json!(16)),
+                scoped("OPUS 5", json!(30)),
+                scoped("opus 5", json!(99)),
+            ])),
+            Some(vec![t("Opus 5", Some(30.0)), t("Fable", Some(16.0))])
+        );
+        let mut many: Vec<Value> = (0..20)
+            .map(|i| scoped(&format!("Model {i}"), json!(i)))
+            .collect();
+        many.push(scoped("Fable", json!(16)));
+        let got = models_of(Value::Array(many)).unwrap();
+        assert_eq!(got.len(), MODELS_MAX + 1);
+        assert_eq!(got[0], t("Model 0", Some(0.0)));
+        assert_eq!(got[MODELS_MAX - 1], t("Model 7", Some(7.0)));
+        assert_eq!(got[MODELS_MAX], t("Fable", Some(16.0)));
+        let long = models_of(json!([scoped(&"x".repeat(500), json!(1))])).unwrap();
+        assert_eq!(long[0].0, format!("{}...", "x".repeat(MODEL_NAME_MAX)));
     }
 
     #[test]
@@ -1097,6 +1296,7 @@ mod tests {
             seen.push(format!(
                 "{:?}",
                 ApiAnswer {
+                    account: 0,
                     at_unix: NOW,
                     result: r,
                     retry_unix: NOW
@@ -1294,6 +1494,67 @@ mod tests {
         assert!(p.due(90, Some(t0)));
     }
 
+    /// Rule 1410: an account's floor and back-off go with it to another source, whatever that source's clock reads.
+    #[test]
+    fn a_held_pace_keeps_its_floor_and_back_off_on_another_clock() {
+        // Asked at 1000, handed over at 1020 to a clock that reads 5.
+        let mut p = Pacer::default();
+        p.claim(1_000, None);
+        p.tried(1_001, Ok(()));
+        let mut q = Pacer::from_held(p.held(1_020), 5, EVERY_S);
+        q.now_please(5);
+        assert!(!q.due(44, None), "39 more seconds of the floor");
+        assert!(q.due(45, None));
+        // A busy account stays left alone, even when asked for.
+        p.claim(1_100, None);
+        p.tried(1_100, Err(Failure::Busy));
+        let mut q = Pacer::from_held(p.held(1_200), 5, EVERY_S);
+        q.now_please(5);
+        assert!(!q.due(5 + BUSY_S - 101, None));
+        assert!(q.due(5 + BUSY_S - 100, None));
+        // A login problem: 5 minutes, or the floor once its file is seen.
+        let mut p = Pacer::default();
+        p.claim(0, None);
+        p.tried(0, Err(Failure::Expired));
+        let q = Pacer::from_held(p.held(10), 0, EVERY_S);
+        let file = Some(SystemTime::UNIX_EPOCH);
+        assert!(!q.due(49, file) && q.due(50, file));
+        assert!(!q.due(50, None) && q.due(LOGIN_S - 10, None));
+        // Never asked: at once.
+        assert!(Pacer::from_held(Pacer::default().held(500), 5, EVERY_S).due(5, None));
+        // A source takes the pace over and gives it back.
+        let (mut api, _, _) = counting(false);
+        let mut p = Pacer::default();
+        p.claim(0, None);
+        p.tried(0, Err(Failure::Busy));
+        api.set_running(true);
+        api.fresh_account_held(Some(p.held(0)));
+        assert!(api.held().asked_ago.is_some() && api.held().wait == Wait::Busy);
+        api.fresh_account_held(None);
+        assert_eq!((api.held().asked_ago, api.held().next_in), (None, 0));
+    }
+
+    /// Rule 1410: the pace of a try that ended after the switch holds for the source, unless it tried since.
+    #[test]
+    fn a_pace_that_comes_late_holds_unless_the_source_tried_since() {
+        let (mut api, _, _) = counting(false);
+        let mut p = Pacer::default();
+        p.claim(100, None);
+        api.fresh_account_held(Some(p.held(101)));
+        assert!(api.held().wait == Wait::Normal);
+        let account = api.account();
+        p.tried(102, Err(Failure::Busy));
+        assert!(api.take_held(p.held(102)));
+        let h = api.held();
+        assert!(h.wait == Wait::Busy && h.next_in > BUSY_S - 5);
+        assert_eq!(api.account(), account, "the same account goes on");
+        let mut old = Pacer::default();
+        old.claim(0, None);
+        old.tried(0, Ok(()));
+        assert!(!api.take_held(old.held(90)));
+        assert!(api.held().wait == Wait::Busy);
+    }
+
     fn counting(threads: bool) -> (ApiPoller, Arc<AtomicUsize>, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let answers = Arc::new(AtomicUsize::new(0));
@@ -1353,6 +1614,45 @@ mod tests {
         assert!(q.running());
     }
 
+    /// Rule 1536: a try under way when the account in use changes answers under the old number, and how it ended never
+    /// holds the new account's tries back.
+    #[test]
+    fn a_try_under_way_at_a_switch_answers_for_the_old_account() {
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let go_rx = Mutex::new(go_rx);
+        let (tx, rx) = mpsc::channel::<ApiAnswer>();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = Arc::clone(&calls);
+        let mut p: ApiPoller = ApiPoller::with(
+            Arc::new(move |a: ApiAnswer| {
+                let _ = tx.send(a);
+            }),
+            Arc::new(move |_| {
+                if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                    // The old account's try, held until the new account has answered.
+                    let _ = go_rx.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                    return Err(Failure::Busy);
+                }
+                Ok(Report::default())
+            }),
+            Arc::new(|| None),
+            true,
+        );
+        p.set_running(true);
+        wait_for(&calls, 1);
+        p.fresh_account();
+        let new = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((new.account, new.result), (1, Ok(Report::default())));
+        assert_eq!(new.account, p.account());
+        go_tx.send(()).unwrap();
+        let old = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((old.account, old.result), (0, Err(Failure::Busy)));
+        assert!(
+            lock(&p.pacer).wait == Wait::Normal,
+            "the old account's backoff"
+        );
+    }
+
     /// Provider tabs: Claude's plan from its login, never the token.
     #[test]
     fn the_plan_reads_from_the_login() {
@@ -1387,6 +1687,7 @@ mod tests {
         .unwrap();
         assert_eq!(r.plan.as_deref(), Some("Max 20x"));
         assert_eq!(r.credits.as_deref(), Some("Off"));
+        assert!(r.room);
         assert_eq!(r.failed, None);
         assert!(!format!("{r:?}").contains("SECRET"));
     }
@@ -1495,6 +1796,41 @@ mod tests {
         }
     }
 
+    /// The continued limit: only an answer that shows both limits under 100% is room; one that cannot be read is not.
+    #[test]
+    fn only_two_readable_limits_under_100_are_room() {
+        let body = |five: &str| format!(r#"{{"five_hour":{five},"seven_day":null}}"#);
+        for five in [
+            "null",
+            r#"{"utilization":0,"resets_at":null}"#,
+            r#"{"utilization":99.4,"resets_at":"2026-12-06T01:00:00Z"}"#,
+        ] {
+            assert!(shows_room(&body(five)), "{five}");
+        }
+        for five in [
+            "{}",
+            "7",
+            r#"{"resets_at":"2026-12-06T01:00:00Z"}"#,
+            r#"{"utilization":null}"#,
+            r#"{"utilization":"5"}"#,
+            r#"{"utilization":99.5}"#,
+            r#"{"utilization":100,"resets_at":null}"#,
+            r#"{"utilization":100,"resets_at":"2020-01-01T00:00:00Z"}"#,
+            r#"{"utilization":100,"resets_at":"tomorrow"}"#,
+        ] {
+            assert!(!shows_room(&body(five)), "{five}");
+        }
+        for junk in [
+            "",
+            "[]",
+            "{}",
+            r#"{"five_hour":null}"#,
+            r#"{"seven_day":null}"#,
+        ] {
+            assert!(!shows_room(junk), "{junk}");
+        }
+    }
+
     /// The one manual check against the real endpoint (`cargo test -p flare --bin flare usage_api -- --ignored
     /// --nocapture`): prints only the parsed percentages and reset times, never the token.
     #[test]
@@ -1502,12 +1838,67 @@ mod tests {
     fn the_real_endpoint_answers() {
         match fetch_live(unix_now()) {
             Ok(r) => eprintln!(
-                "five_hour {:?} weekly {:?} fable {:?}",
+                "five_hour {:?} weekly {:?} models {:?}",
                 r.five_hour.map(|l| (l.used, l.resets_at)),
                 r.weekly.map(|l| (l.used, l.resets_at)),
-                r.fable.map(|l| (l.used, l.resets_at))
+                r.models
             ),
             Err(f) => panic!("no reading: {f:?}"),
         }
+    }
+
+    /// Rule 1922: on macOS the quick view reads the account in use's own keychain item only, never the default
+    /// account's, then its file.
+    #[test]
+    fn the_quick_view_reads_the_active_accounts_own_item() {
+        use crate::claude_keychain::{FakeKeychain, SERVICE};
+        let mine = "Claude Code-credentials-d2658428";
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "DEFAULT")]);
+        assert_eq!(read_creds_with(&kc, Some(mine), None), None);
+        assert_eq!(*kc.secret_reads.lock().unwrap(), [mine]);
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "DEFAULT"), (mine, 2, "MINE")]);
+        assert_eq!(
+            read_creds_with(&kc, Some(mine), None).as_deref(),
+            Some("MINE")
+        );
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join(".credentials.json");
+        std::fs::write(&file, "FILE").unwrap();
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "DEFAULT")]);
+        assert_eq!(
+            read_creds_with(&kc, Some(mine), Some(file.clone())).as_deref(),
+            Some("FILE")
+        );
+        assert_eq!(
+            read_creds_with(&kc, None, Some(file)).as_deref(),
+            Some("FILE")
+        );
+    }
+
+    /// Rule 1924: on macOS a renewed login is seen by the keychain item's mark, with no file at all.
+    #[test]
+    fn a_renewed_keychain_login_changes_the_stamp() {
+        use crate::claude_keychain::FakeKeychain;
+        let mine = "Claude Code-credentials-d2658428";
+        let kc = FakeKeychain::with(&[(mine, 7, "{}")]);
+        let a = stamp_with(&kc, Some(mine), None);
+        assert!(a.is_some(), "an item with no file still stamps");
+        assert_eq!(
+            stamp_with(&kc, Some(mine), None),
+            a,
+            "the same item, the same stamp"
+        );
+        kc.items.lock().unwrap()[0].1 = 8;
+        let b = stamp_with(&kc, Some(mine), None);
+        assert!(b.is_some() && b != a, "a renewed item is a change");
+        assert_eq!(
+            stamp_with(&kc, Some("Claude Code-credentials-00000000"), None),
+            None
+        );
+        let mut p = Pacer::default();
+        p.claim(0, a);
+        p.tried(0, Err(Failure::Expired));
+        assert!(!p.due(90, a));
+        assert!(p.due(90, b));
     }
 }

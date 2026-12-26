@@ -1,8 +1,8 @@
 //! Interaction tests through the real window (Task 31): one `Harness<AppWindow>` plus an `AppCtl`
 //! over fakes per test (no real shell, no OS window), driven the way the winit filter drives it:
 //! pointer events go through Slint, keys go through `AppCtl::on_key` first and reach a Slint
-//! control only when it answers `Slint`. Pointer positions come from the rendered layout (the
-//! divider columns of the strip row, the sidebar's row grid), never from magic numbers.
+//! control only when it answers `Slint`. Pointer positions come from the sidebar's own geometry
+//! (`e2e_probes::vertical`, the numbers the e2e scenarios check against painted pixels), never from magic numbers.
 //! The test names carry the e2e scenario of `docs/parity.md` they port.
 
 use std::cell::{Cell, RefCell};
@@ -16,8 +16,7 @@ use flare_agent::kinds::AgentKind;
 use flare_settings::kv::PrefStore;
 use flare_settings::new_tab::{set_hide_open_folders, set_new_tab_folder, set_recent_shown};
 use flare_settings::recent_roots::{forget_root, pinned_roots, recent_roots, remember_root};
-use flare_settings::sidebar::{SidebarMode, sidebar_mode};
-use flare_settings::tab_layout::{TabLayout, set_tab_layout};
+use flare_settings::sidebar::{SidebarMode, set_sidebar_mode_stored, sidebar_mode};
 use flare_settings::tab_switch::{TabSwitch, set_tab_switch};
 use flare_tabs::restore::{NoSessions, SavedTab, SavedTabs, tabs_json};
 use flare_tabs::tabs_store::TabsStore;
@@ -25,10 +24,11 @@ use flare_term::fake::{FakeShells, FakeSpawner};
 use flare_term::keys::KeyEvent;
 use flare_win::single_instance::Handoff;
 use flare_win::window_state::WindowStateStore;
-use slint::platform::PointerEventButton;
+use slint::platform::{Key, PointerEventButton};
 use slint::{Image, Model, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::appctl::{AppCtl, Deps, KeyOutcome, Post, UiMsg};
+use crate::e2e_probes::vertical::{card_rect, new_tab_rect, row_tops};
 use crate::startup::{ask_view, tab_ask};
 use crate::tab_host::TabHost;
 use crate::ui_harness::{Frame, Harness, SCALES};
@@ -36,9 +36,10 @@ use crate::{AppWindow, TabRow};
 
 type Queue = Arc<Mutex<VecDeque<UiMsg>>>;
 
-/// `Theme.ground`, the strip's divider over it, the test grid image and the loading ring's ink.
+/// `Theme.ground`, `Theme.secondary` (the sidebar and the title row beside it), the test grid image and the loading
+/// ring's ink.
 const GROUND: [u8; 4] = [23, 23, 23, 255];
-const DIVIDER: [u8; 4] = [39, 39, 39, 255];
+const SIDE: [u8; 4] = [13, 13, 13, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
 const RING: [u8; 4] = [0xfe, 0x8f, 0x34, 255];
 
@@ -65,7 +66,6 @@ struct Log {
 #[derive(Default)]
 struct Opts {
     scale: Option<f32>,
-    size: Option<(u32, u32)>,
     saved: Vec<(String, Option<AgentKind>)>,
     active: usize,
     real_fs: bool,
@@ -79,10 +79,6 @@ impl Opts {
     }
     fn scale(mut self, s: f32) -> Self {
         self.scale = Some(s);
-        self
-    }
-    fn size(mut self, w: u32, h: u32) -> Self {
-        self.size = Some((w, h));
         self
     }
 }
@@ -124,7 +120,7 @@ impl Fx {
 
     fn with_prefs(opts: Opts, prep: impl FnOnce(&PrefStore)) -> Fx {
         let scale = opts.scale.unwrap_or(1.0);
-        let css = opts.size.unwrap_or((1000, 640));
+        let css = (1000, 640);
         let dir = tempfile::tempdir().unwrap();
         if !opts.saved.is_empty() {
             let saved = SavedTabs {
@@ -145,9 +141,7 @@ impl Fx {
             std::fs::write(dir.path().join("tabs.json"), tabs_json(&saved)).unwrap(); // sync-ok: test code only, never the app
         }
         let prefs = PrefStore::memory();
-        // The strip along the top: these tests were written for it. Vertical is the default
-        // since 2026-11-11; a test of the default clears the key in its `prep`.
-        set_tab_layout(&prefs, TabLayout::Horizontal);
+        // Nothing is stored for the sidebar: it is open at 220 px, as a fresh profile has it.
         prep(&prefs);
         let q: Queue = Arc::default();
         let post: Post = {
@@ -390,64 +384,34 @@ impl Fx {
         self.scale.floor().max(1.0) as u32
     }
 
-    fn strip_left_phys(&self) -> u32 {
-        (42.0 * self.scale).round() as u32 + self.hair_phys()
-    }
-
     fn park_pointer(&self) {
         self.h
             .move_to(self.css.0 as f32 - 5.0, self.css.1 as f32 - 5.0);
         self.h.advance(0);
     }
 
-    /// The end (exclusive, device px) of every full-height divider in the strip row: the first
-    /// is the mark cell's line, so tab `i` spans `edges[i] .. edges[i + 1]`.
-    fn divider_edges(&self, f: &Frame) -> Vec<u32> {
-        let y = self.h.phys(6.0);
-        let hair = self.hair_phys();
-        let is_div = |p: [u8; 4]| Frame::near(p, DIVIDER, 2);
-        let mut out = Vec::new();
-        let mut x = 0;
-        while x < f.w {
-            if is_div(f.px(x, y)) {
-                let run = f.run_len_h(y, x, is_div);
-                assert!(run >= hair, "a divider run of {run} device px at x {x}");
-                out.push(x + run);
-                x += run;
-            } else {
-                x += 1;
-            }
-        }
-        out
+    /// The card of tab `i` in the sidebar, in css px (x, y, w, h).
+    fn card(&self, i: usize) -> (f32, f32, f32, f32) {
+        let kept: Vec<bool> = self.all_rows().iter().map(|r| r.kept).collect();
+        card_rect(row_tops(&kept)[i], self.h.comp.get_sidebar_width())
     }
 
-    /// The css centre of tab `i`, found by scanning the strip row for divider columns.
+    /// The css centre of tab `i`: the middle of its card.
     fn tab_center(&self, i: usize) -> (f32, f32) {
-        self.park_pointer();
-        let f = self.h.render();
-        let e = self.divider_edges(&f);
-        assert!(e.len() > i + 1, "no divider after tab {i}: {e:?}");
-        let mid = (e[i] + e[i + 1]) as f32 / 2.0 / self.scale;
-        (mid, BAR_H / 2.0)
+        let (x, y, w, h) = self.card(i);
+        (x + w / 2.0, y + h / 2.0)
     }
 
-    /// The css centre of the + button.
+    /// The css centre of the sidebar's New tab button, without its arrow (the last 40 px).
     fn plus_center(&self) -> (f32, f32) {
-        let g = self.h.comp.get_strip_geom();
-        let x = self.strip_left_phys() as f32 + g.plus_x as f32 + g.plus_w as f32 / 2.0;
-        (x / self.scale, BAR_H / 2.0)
+        let (x, y, w, h) = new_tab_rect(self.h.comp.get_sidebar_width(), self.css.1 as f32);
+        (x + (w - 40.0) / 2.0, y + h / 2.0)
     }
 
-    /// The css centre of the +N button.
-    fn more_center(&self) -> (f32, f32) {
-        let g = self.h.comp.get_strip_geom();
-        let x = self.strip_left_phys() as f32 + g.more_x as f32 + g.more_w as f32 / 2.0;
-        (x / self.scale, BAR_H / 2.0)
-    }
-
-    /// The sidebar's row `i`: 36 bar + 50 find box, then 46 tall cards 4 apart.
-    fn side_row_center(&self, i: usize) -> (f32, f32) {
-        (110.0, BAR_H + 50.0 + 50.0 * i as f32 + 23.0)
+    /// The css centre of the arrow beside New tab, which opens the folder menu.
+    fn arrow_center(&self) -> (f32, f32) {
+        let (x, y, w, h) = new_tab_rect(self.h.comp.get_sidebar_width(), self.css.1 as f32);
+        (x + w - 20.0, y + h / 2.0)
     }
 
     fn start_new_center(&self, places: usize) -> (f32, f32) {
@@ -478,10 +442,6 @@ impl Fx {
 
 fn ctrl(key: &str, code: &str) -> KeyEvent {
     KeyEvent::new(key, code).ctrl()
-}
-
-fn is_divider(p: [u8; 4]) -> bool {
-    Frame::near(p, DIVIDER, 2)
 }
 
 fn is_ground(p: [u8; 4]) -> bool {
@@ -529,121 +489,6 @@ fn the_start_screen_footer_says_version_in_words() {
         f.h.comp.get_version_text().as_str(),
         format!("Version {}", env!("CARGO_PKG_VERSION"))
     );
-}
-
-#[test]
-fn every_tab_is_one_width_and_picking_moves_no_tab() {
-    for s in [1.0_f32, 1.5, 2.25] {
-        let f = Fx::new(
-            Opts::default()
-                .scale(s)
-                .size(800, 600)
-                .saved(&["C:\\a", "C:\\b", "C:\\c", "C:\\d", "C:\\e"]),
-        );
-        f.restore();
-        let rows = f.all_rows();
-        assert_eq!(rows.len(), 5, "scale {s}");
-        let w0 = rows[0].w;
-        for r in &rows {
-            assert!((r.w - w0).abs() <= 1, "scale {s}: widths {} vs {w0}", r.w);
-            let css = r.w as f32 / s;
-            assert!(
-                (84.0 - 1.0 / s..=150.0 + 1.0 / s).contains(&css),
-                "scale {s}: a tab is {css} css px wide"
-            );
-        }
-        let before: Vec<(i32, i32)> = rows.iter().map(|r| (r.x, r.w)).collect();
-        let (x, y) = f.tab_center(2);
-        f.h.click(x, y);
-        f.h.advance(0);
-        assert_eq!(f.front_cwd(), "C:\\c", "scale {s}");
-        let after: Vec<(i32, i32)> = f.all_rows().iter().map(|r| (r.x, r.w)).collect();
-        assert_eq!(before, after, "scale {s}: picking moved a tab");
-    }
-}
-
-#[test]
-fn a_faint_divider_at_every_right_edge_and_the_icons_are_18px() {
-    for s in [1.0_f32, 1.5, 2.25] {
-        let f = Fx::new(
-            Opts::default()
-                .scale(s)
-                .size(800, 600)
-                .saved(&["C:\\a", "C:\\b", "C:\\c"]),
-        );
-        f.restore();
-        f.park_pointer();
-        let fr = f.h.render();
-        let rows = f.all_rows();
-        let edges = f.divider_edges(&fr);
-        let left = f.strip_left_phys();
-        assert_eq!(
-            edges.len(),
-            4,
-            "scale {s}: mark line plus three tabs: {edges:?}"
-        );
-        assert_eq!(
-            edges[0], left,
-            "scale {s}: the strip starts after the mark's line"
-        );
-        for (i, r) in rows.iter().enumerate() {
-            assert_eq!(
-                edges[i + 1],
-                left + (r.x + r.w) as u32,
-                "scale {s}: tab {i}'s divider is at its right edge"
-            );
-            // No full border: the pixel row above the tab (its top edge) is ground or the rule.
-            let mid = left + r.x as u32 + (r.w as u32) / 2;
-            let top = fr.px(mid, 0);
-            assert!(
-                is_ground(top) || !is_divider(top),
-                "scale {s}: tab {i} has a top border"
-            );
-            // The icon: 18 css px box at 10 css px from the left edge.
-            let x0 = left + r.x as u32 + f.h.phys(6.0);
-            let x1 = left + r.x as u32 + f.h.phys(32.0);
-            let bb = fr
-                .bbox_where(x0, f.h.phys(4.0), x1, f.h.phys(32.0), |p| !is_ground(p))
-                .unwrap_or_else(|| panic!("scale {s}: tab {i} draws no icon"));
-            let w = (bb.2 - bb.0 + 1) as f32 / s;
-            let hgt = (bb.3 - bb.1 + 1) as f32 / s;
-            assert!((8.0..=19.0).contains(&w), "scale {s}: icon {w} css px wide");
-            assert!(
-                (8.0..=19.0).contains(&hgt),
-                "scale {s}: icon {hgt} css px tall"
-            );
-            let cy = (bb.1 + bb.3) as f32 / 2.0 / s;
-            assert!((cy - 17.5).abs() <= 2.0, "scale {s}: icon centred at {cy}");
-            // The name is centred between its icon and its end.
-            let t0 = left + r.x as u32 + f.h.phys(34.0);
-            let t1 = left + (r.x + r.w) as u32 - f.h.phys(32.0);
-            let tb = fr
-                .bbox_where(t0, f.h.phys(8.0), t1, f.h.phys(28.0), |p| !is_ground(p))
-                .unwrap_or_else(|| panic!("scale {s}: tab {i} draws no name"));
-            let centre = (tb.0 + tb.2) as f32 / 2.0;
-            let want = (t0 + t1) as f32 / 2.0;
-            assert!(
-                (centre - want).abs() <= 3.0 * s,
-                "scale {s}: name centre {centre} vs {want}"
-            );
-        }
-        // The + comes right after the last tab.
-        let g = f.h.comp.get_strip_geom();
-        let last = rows.last().unwrap();
-        assert!(
-            g.plus_x >= last.x + last.w,
-            "scale {s}: + after the last tab"
-        );
-        let px0 = left + g.plus_x as u32;
-        let drawn = fr.count_where(
-            px0,
-            f.h.phys(6.0),
-            px0 + g.plus_w as u32,
-            f.h.phys(30.0),
-            |p| !is_ground(p),
-        );
-        assert!(drawn > 0, "scale {s}: the + is drawn");
-    }
 }
 
 #[test]
@@ -790,80 +635,18 @@ fn dragging_the_first_tab_moves_it_and_not_the_window() {
     let (x, y) = f.tab_center(0);
     f.h.move_to(x, y);
     f.h.press(x, y, PointerEventButton::Left);
-    // The press reached the strip (not a window drag): moving carries the tab.
+    // The press reached the card (not a window drag): moving carries the tab.
     for i in 1..=6 {
-        f.h.move_to(x + 20.0 * i as f32, y);
+        f.h.move_to(x, y + 10.0 * i as f32);
         f.h.advance(0);
         if i == 3 {
             assert!(f.h.comp.get_carrying(), "the first tab is carried");
         }
     }
-    f.h.release(x + 120.0, y, PointerEventButton::Left);
+    f.h.release(x, y + 60.0, PointerEventButton::Left);
     f.h.advance(0);
     assert!(!f.h.comp.get_carrying());
-    assert_ne!(f.cwds(), ["C:\\a", "C:\\b", "C:\\c"], "the order changed");
-    assert_eq!(f.cwds()[0], "C:\\b");
-    // The strip stays a window handle only while no file drag is in flight.
-    assert!(!f.h.comp.get_drag_in_flight());
-}
-
-#[test]
-fn sixteen_tabs_icons_plus_n_and_the_list() {
-    let all = names(16);
-    let refs: Vec<&str> = all.iter().map(String::as_str).collect();
-    let f = Fx::new(Opts::default().size(700, 600).saved(&refs));
-    f.restore();
-    let rows = f.all_rows();
-    assert_eq!(rows.len(), 16);
-    let hidden = rows.iter().filter(|r| r.mode == 2).count() as i32;
-    let drawn = rows.iter().filter(|r| r.mode != 2).count() as i32;
-    let g = f.h.comp.get_strip_geom();
-    assert!(hidden > 0, "700 px cannot hold sixteen tabs");
-    assert_eq!(g.more_count, hidden, "the +N count is the hidden tabs");
-    assert_eq!(drawn + g.more_count, 16);
-    let named: Vec<&TabRow> = rows.iter().filter(|r| r.mode == 0).collect();
-    assert_eq!(named.len(), 1, "only the front keeps its name");
-    assert!(named[0].active);
-    assert!(rows.iter().any(|r| r.mode == 1), "the others are icons");
-
-    // The list: opens from the +N button, narrows by typing, Enter fronts the first kept.
-    let (mx, my) = f.more_center();
-    f.h.click(mx, my);
-    f.h.advance(0);
-    assert!(f.h.comp.get_overflow_open());
-    assert_eq!(f.h.comp.get_overflow_rows().row_count() as i32, hidden);
-    f.type_text("proj16");
-    assert_eq!(f.h.comp.get_overflow_rows().row_count(), 1);
-    f.type_text("\n");
-    assert!(!f.h.comp.get_overflow_open());
-    assert_eq!(f.front_cwd(), "C:\\w\\proj16");
-    // Ctrl+Shift+K lists every tab.
-    assert_eq!(
-        f.key(KeyEvent::new("K", "KeyK").ctrl().shift()),
-        KeyOutcome::Consumed
-    );
-    assert!(f.h.comp.get_overflow_open());
-    assert_eq!(f.h.comp.get_overflow_rows().row_count(), 16);
-}
-
-/// Port of the manyTabs scenario: Escape closes the list. It must work while the field has the
-/// keys, which is the only place the keys are once the list opens.
-#[test]
-fn escape_closes_the_plus_n_list_from_its_field() {
-    let all = names(16);
-    let refs: Vec<&str> = all.iter().map(String::as_str).collect();
-    let f = Fx::new(Opts::default().size(700, 600).saved(&refs));
-    f.restore();
-    let (mx, my) = f.more_center();
-    f.h.click(mx, my);
-    f.h.advance(0);
-    assert!(f.h.comp.get_overflow_open());
-    f.type_text("\u{1b}");
-    assert!(!f.h.comp.get_overflow_open(), "Escape closes the list");
-}
-
-fn vertical(p: &PrefStore) {
-    set_tab_layout(p, TabLayout::Vertical);
+    assert_eq!(f.cwds(), ["C:\\b", "C:\\a", "C:\\c"], "one card down");
 }
 
 /// CSS `cubic-bezier(0.16, 1, 0.3, 1)` at time fraction `t`, solved apart from the app's own code.
@@ -890,11 +673,10 @@ fn css_ease(t: f64) -> f64 {
 #[test]
 fn the_sidebar_slide_starts_at_its_first_frame_and_follows_the_curve() {
     for scale in [1.0, 1.5, 2.25, 3.0] {
-        let f = Fx::with_prefs(
+        let f = Fx::new(
             Opts::default()
                 .scale(scale)
                 .saved(&["C:\\w\\api", "C:\\w\\web"]),
-            vertical,
         );
         f.restore();
         for _ in 0..30 {
@@ -936,10 +718,7 @@ fn the_sidebar_slide_starts_at_its_first_frame_and_follows_the_curve() {
 /// (the e2e verticalTabs "the terminal keeps its width while they do").
 #[test]
 fn pinning_holds_the_terminals_width_from_the_key_on() {
-    let f = Fx::with_prefs(
-        Opts::default().saved(&["C:\\w\\api", "C:\\w\\web"]),
-        vertical,
-    );
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\api", "C:\\w\\web"]));
     f.restore();
     f.key(KeyEvent::new("B", "KeyB").ctrl().shift());
     for _ in 0..30 {
@@ -962,10 +741,7 @@ fn pinning_holds_the_terminals_width_from_the_key_on() {
 /// With reduced motion the slot takes its new width at once, with no slide.
 #[test]
 fn the_sidebar_jumps_with_reduced_motion() {
-    let f = Fx::with_prefs(
-        Opts::default().saved(&["C:\\w\\api", "C:\\w\\web"]),
-        vertical,
-    );
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\api", "C:\\w\\web"]));
     f.restore();
     slint::ComponentHandle::global::<crate::Motion>(&f.h.comp).set_reduced(true);
     for _ in 0..30 {
@@ -985,22 +761,18 @@ fn the_sidebar_jumps_with_reduced_motion() {
 #[cfg(windows)]
 #[test]
 fn vertical_tabs_show_a_sidebar_with_folders_find_and_a_collapse_key() {
-    let f = Fx::with_prefs(
-        Opts::default().saved(&[
-            "C:\\home\\mine",
-            "C:\\w\\api",
-            "C:\\w\\web",
-            "C:\\w\\docs",
-            "C:\\w\\site",
-            "C:\\w\\tools",
-        ]),
-        vertical,
-    );
+    let f = Fx::new(Opts::default().saved(&[
+        "C:\\home\\mine",
+        "C:\\w\\api",
+        "C:\\w\\web",
+        "C:\\w\\docs",
+        "C:\\w\\site",
+        "C:\\w\\tools",
+    ]));
     f.restore();
-    assert!(f.h.comp.get_layout_vertical());
     assert_eq!(f.rows(), 6, "a six-row sidebar");
     assert!(f.row(0).folder.as_str() == "~", "the home folder reads ~");
-    // The strip shows no tabs: the top row beside the buttons holds no divider but the bar.
+    // No tab is in the title row: between the mark and the buttons it is bare.
     f.park_pointer();
     let fr = f.h.render();
     assert!(
@@ -1009,9 +781,9 @@ fn vertical_tabs_show_a_sidebar_with_folders_find_and_a_collapse_key() {
             0,
             f.h.phys(800.0),
             f.h.phys(30.0),
-            |p| !is_ground(p) && !Frame::near(p, [13, 13, 13, 255], 2)
+            |p| !is_ground(p) && !Frame::near(p, SIDE, 2)
         ) == 0,
-        "no tab is drawn in the strip"
+        "no tab is drawn in the title row"
     );
 
     // Find: Ctrl+Shift+K focuses the box; typing filters; Enter fronts the first kept.
@@ -1098,22 +870,18 @@ fn vertical_tabs_show_a_sidebar_with_folders_find_and_a_collapse_key() {
 #[cfg(not(windows))]
 #[test]
 fn vertical_tabs_show_a_sidebar_with_folders_find_and_a_collapse_key_posix() {
-    let f = Fx::with_prefs(
-        Opts::default().saved(&[
-            "/Users/me/mine",
-            "/w/api",
-            "/w/web",
-            "/w/docs",
-            "/w/site",
-            "/w/tools",
-        ]),
-        vertical,
-    );
+    let f = Fx::new(Opts::default().saved(&[
+        "/Users/me/mine",
+        "/w/api",
+        "/w/web",
+        "/w/docs",
+        "/w/site",
+        "/w/tools",
+    ]));
     f.restore();
-    assert!(f.h.comp.get_layout_vertical());
     assert_eq!(f.rows(), 6, "a six-row sidebar");
     assert!(f.row(0).folder.as_str() == "~", "the home folder reads ~");
-    // The strip shows no tabs: the top row beside the buttons holds no divider but the bar.
+    // No tab is in the title row: between the mark and the buttons it is bare.
     f.park_pointer();
     let fr = f.h.render();
     assert!(
@@ -1122,9 +890,9 @@ fn vertical_tabs_show_a_sidebar_with_folders_find_and_a_collapse_key_posix() {
             0,
             f.h.phys(800.0),
             f.h.phys(30.0),
-            |p| !is_ground(p) && !Frame::near(p, [13, 13, 13, 255], 2)
+            |p| !is_ground(p) && !Frame::near(p, SIDE, 2)
         ) == 0,
-        "no tab is drawn in the strip"
+        "no tab is drawn in the title row"
     );
 
     // Find: Ctrl+Shift+K focuses the box; typing filters; Enter fronts the first kept.
@@ -1212,10 +980,7 @@ fn vertical_tabs_show_a_sidebar_with_folders_find_and_a_collapse_key_posix() {
 /// (PT TabSidebar.tsx: `setQuery('')` before `onPick`).
 #[test]
 fn enter_in_the_find_box_fronts_the_first_kept_and_clears() {
-    let f = Fx::with_prefs(
-        Opts::default().saved(&["C:\\w\\api", "C:\\w\\web", "C:\\w\\docs"]),
-        vertical,
-    );
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\api", "C:\\w\\web", "C:\\w\\docs"]));
     f.restore();
     f.key(KeyEvent::new("K", "KeyK").ctrl().shift());
     f.type_text("web");
@@ -1228,12 +993,85 @@ fn enter_in_the_find_box_fronts_the_first_kept_and_clears() {
     assert!(f.all_rows().iter().all(|r| r.kept), "every row is back");
 }
 
+/// The sidebar with one row the query "proj" hides and three it keeps, the find box with the keys.
+fn finding() -> Fx {
+    let f = Fx::new(Opts::default().saved(&[
+        "C:\\w\\docs",
+        "C:\\w\\proj-a",
+        "C:\\w\\proj-b",
+        "C:\\w\\proj-c",
+    ]));
+    f.restore();
+    f.key(KeyEvent::new("K", "KeyK").ctrl().shift());
+    f
+}
+
+/// The text of the Down arrow, or of Up.
+fn arrow(down: bool) -> String {
+    let key = if down { Key::DownArrow } else { Key::UpArrow };
+    char::from(key).to_string()
+}
+
+/// The row of the sidebar the find box marks.
+fn marked_row(f: &Fx) -> Option<usize> {
+    let id = f.h.comp.get_side_find_mark();
+    f.all_rows().iter().position(|r| r.id == id)
+}
+
+#[test]
+fn down_then_enter_opens_the_second_match() {
+    let f = finding();
+    assert_eq!(marked_row(&f), None, "an empty box marks nothing");
+    f.type_text("proj");
+    assert_eq!(marked_row(&f), Some(1), "what Enter would open");
+    f.type_text(&arrow(true));
+    assert_eq!(marked_row(&f), Some(2));
+    f.type_text("\n");
+    assert_eq!(f.front_cwd(), "C:\\w\\proj-b");
+    assert!(f.h.comp.get_sidebar_find().is_empty());
+    assert_eq!(marked_row(&f), None, "the next find starts anew");
+    // An empty box walks every row.
+    f.key(KeyEvent::new("K", "KeyK").ctrl().shift());
+    f.type_text(&arrow(false));
+    assert_eq!(marked_row(&f), Some(3));
+    f.type_text(&arrow(true));
+    assert_eq!(marked_row(&f), Some(0));
+    f.type_text("\u{1b}");
+    assert_eq!(marked_row(&f), None, "Escape clears it");
+    assert_eq!(f.front_cwd(), "C:\\w\\proj-b");
+}
+
+#[test]
+fn a_new_letter_puts_the_mark_back_on_the_first() {
+    let f = finding();
+    f.type_text("proj");
+    f.type_text(&arrow(true));
+    f.type_text(&arrow(true));
+    assert_eq!(marked_row(&f), Some(3));
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(marked_row(&f), Some(3), "a refresh keeps it");
+    f.type_text("-");
+    assert_eq!(marked_row(&f), Some(1));
+    f.type_text("\n");
+    assert_eq!(f.front_cwd(), "C:\\w\\proj-a");
+}
+
+#[test]
+fn up_from_the_first_wraps_to_the_last() {
+    let f = finding();
+    f.type_text("proj");
+    f.type_text(&arrow(false));
+    assert_eq!(marked_row(&f), Some(3));
+    f.type_text(&arrow(true));
+    assert_eq!(marked_row(&f), Some(1), "past the hidden row");
+    f.type_text(&arrow(false));
+    f.type_text("\n");
+    assert_eq!(f.front_cwd(), "C:\\w\\proj-c");
+}
+
 #[test]
 fn the_slide_holds_the_terminals_size_and_fits_once() {
-    let f = Fx::with_prefs(
-        Opts::default().saved(&["C:\\a", "C:\\b", "C:\\c"]),
-        vertical,
-    );
+    let f = Fx::new(Opts::default().saved(&["C:\\a", "C:\\b", "C:\\c"]));
     f.restore();
     let front = f.front_cwd();
     f.wait_made(&front);
@@ -1289,12 +1127,9 @@ fn the_slide_holds_the_terminals_size_and_fits_once() {
 
 #[test]
 fn a_row_dragged_over_the_next_swaps_and_a_filtered_list_refuses() {
-    let f = Fx::with_prefs(
-        Opts::default().saved(&["C:\\w\\a1", "C:\\w\\a2", "C:\\w\\a3", "C:\\w\\a4"]),
-        vertical,
-    );
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\a1", "C:\\w\\a2", "C:\\w\\a3", "C:\\w\\a4"]));
     f.restore();
-    let (x, y) = f.side_row_center(1);
+    let (x, y) = f.tab_center(1);
     f.h.move_to(x, y);
     f.h.press(x, y, PointerEventButton::Left);
     for i in 1..=6 {
@@ -1313,7 +1148,9 @@ fn a_row_dragged_over_the_next_swaps_and_a_filtered_list_refuses() {
     f.key(KeyEvent::new("K", "KeyK").ctrl().shift());
     f.type_text("a");
     let before = f.cwds();
-    let (x, y) = f.side_row_center(1);
+    let front = f.front_cwd();
+    assert_ne!(front, before[1], "the dragged row is not in front");
+    let (x, y) = f.tab_center(1);
     f.h.move_to(x, y);
     f.h.press(x, y, PointerEventButton::Left);
     for i in 1..=6 {
@@ -1324,6 +1161,33 @@ fn a_row_dragged_over_the_next_swaps_and_a_filtered_list_refuses() {
     f.h.release(x, y + 60.0, PointerEventButton::Left);
     f.h.advance(0);
     assert_eq!(f.cwds(), before);
+    assert_eq!(f.front_cwd(), front, "a refused drag picks nothing");
+    assert_eq!(f.h.comp.get_sidebar_find().as_str(), "a");
+}
+
+/// With a query typed, a click on any row that is left fronts that tab and empties the box, as Enter does for the first.
+#[test]
+fn a_click_on_a_found_row_fronts_it_and_clears_the_find_box() {
+    let f = Fx::new(Opts::default().saved(&["C:\\w\\web1", "C:\\w\\web2", "C:\\w\\docs"]));
+    f.restore();
+    assert_eq!(f.front_cwd(), "C:\\w\\web1");
+    f.key(KeyEvent::new("K", "KeyK").ctrl().shift());
+    f.type_text("web");
+    let kept = |f: &Fx| f.all_rows().iter().filter(|r| r.kept).count();
+    assert_eq!(kept(&f), 2);
+    f.type_text(&arrow(true));
+    assert_eq!(marked_row(&f), Some(1));
+    let (x, y) = f.tab_center(1);
+    f.h.click(x, y);
+    f.h.advance(0);
+    assert_eq!(f.front_cwd(), "C:\\w\\web2");
+    assert!(
+        f.h.comp.get_sidebar_find().is_empty(),
+        "the pick clears the find box"
+    );
+    assert_eq!(kept(&f), 3, "every row is back");
+    f.key(KeyEvent::new("K", "KeyK").ctrl().shift());
+    assert_eq!(marked_row(&f), None, "the next find starts anew");
 }
 
 #[test]
@@ -1346,15 +1210,18 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
         "the picker was never called"
     );
 
-    // Right click (the strip's + keeps it): the folder menu, "Choose a folder…" first, then the pins.
-    let (px, py) = f.plus_center();
-    f.h.right_click(px, py);
+    // The arrow beside it: the folder menu, "Choose a folder…" first, then the pins.
+    let (ax, ay) = f.arrow_center();
+    f.h.click(ax, ay);
     f.h.advance(0);
     assert!(f.h.comp.get_menu_open());
     let labels = |f: &Fx| -> Vec<String> {
         let rows = f.h.comp.get_menu_rows();
         (0..rows.row_count())
-            .map(|i| rows.row_data(i).unwrap().label.to_string())
+            .filter_map(|i| rows.row_data(i))
+            // The menu itself: "New worktree tab" and its flyout come after it.
+            .filter(|r| !r.flyout && r.parent < 0)
+            .map(|r| r.label.to_string())
             .collect()
     };
     let before = labels(&f);
@@ -1375,9 +1242,9 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
     assert_eq!(pinned_roots(&f.prefs).len(), 1);
     // Clicking the second row (the first folder, after the group's 9 px gap) opens a tab there.
     let rows_before = f.rows();
-    let panel_y = py.min(f.css.1 as f32);
-    let row_y = panel_y + f.hair_phys() as f32 / f.scale + 28.0 + 9.0 + 28.0 / 2.0;
-    f.h.click(px + 20.0, row_y);
+    let c = &f.h.comp;
+    let row_y = c.get_menu_panel_y() + f.hair_phys() as f32 / f.scale + 28.0 + 9.0 + 28.0 / 2.0;
+    f.h.click(c.get_menu_panel_x() + 20.0, row_y);
     f.pump_until("the menu tab", |f| f.rows() == rows_before + 1);
     assert!(!f.h.comp.get_menu_open());
 
@@ -1389,8 +1256,7 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
         forget_root(&f.prefs, &r);
         flare_settings::recent_roots::toggle_pin(&f.prefs, &r);
     }
-    let (px, py) = f.plus_center();
-    f.h.right_click(px, py);
+    f.h.click(ax, ay);
     f.h.advance(0);
     assert!(f.h.comp.get_menu_open());
     assert_eq!(
@@ -1421,11 +1287,14 @@ fn thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden() {
         let labels = |f: &Fx| -> Vec<String> {
             let rows = f.h.comp.get_menu_rows();
             (0..rows.row_count())
-                .map(|i| rows.row_data(i).unwrap().label.to_string())
+                .filter_map(|i| rows.row_data(i))
+                // The menu itself: "New worktree tab" and its flyout come after it.
+                .filter(|r| !r.flyout && r.parent < 0)
+                .map(|r| r.label.to_string())
                 .collect()
         };
-        let (px, py) = f.plus_center();
-        f.h.right_click(px, py);
+        let (ax, ay) = f.arrow_center();
+        f.h.click(ax, ay);
         f.h.advance(0);
         assert!(f.h.comp.get_menu_open(), "scale {s}");
         let shown = labels(&f);
@@ -1458,7 +1327,7 @@ fn thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden() {
         // Hiding on: the two open folders leave, older recents take their spots, still 30.
         set_hide_open_folders(&f.prefs, true);
         f.pump();
-        f.h.right_click(px, py);
+        f.h.click(ax, ay);
         f.h.advance(0);
         let hidden = labels(&f);
         assert_eq!(hidden.len(), 31, "scale {s}");
@@ -1475,13 +1344,13 @@ fn a_right_click_outside_an_open_menu_opens_the_menu_of_the_tab_under_it() {
     for s in [1.0_f32, 2.25] {
         let f = Fx::new(Opts::default().saved(&[r"C:\a", r"C:\b", r"C:\c"]).scale(s));
         f.restore();
-        // A is the last tab: its menu hangs right and down, away from tab B on its left.
+        // A is the last tab: its menu hangs right and down, away from tab B above it.
         let (ax, ay) = f.tab_center(2);
         let (bx, by) = f.tab_center(0);
         f.h.right_click(ax, ay);
         f.h.advance(0);
         assert!(f.h.comp.get_menu_open(), "scale {s}");
-        assert!((f.h.comp.get_menu_x() - ax).abs() < 1.0, "scale {s}");
+        assert!((f.h.comp.get_menu_y() - ay).abs() < 1.0, "scale {s}");
         // Another tab: the one click closes menu A and opens tab B's, hung at the new point.
         f.h.right_click(bx, by);
         f.pump();
@@ -1489,7 +1358,7 @@ fn a_right_click_outside_an_open_menu_opens_the_menu_of_the_tab_under_it() {
             f.h.comp.get_menu_open(),
             "scale {s}: reopened, not toggled shut"
         );
-        assert!((f.h.comp.get_menu_x() - bx).abs() < 1.0, "scale {s}");
+        assert!((f.h.comp.get_menu_y() - by).abs() < 1.0, "scale {s}");
         // The menu belongs to tab B: its folder is what Copy folder path would copy.
         let rows = f.h.comp.get_menu_rows();
         assert_eq!(
@@ -1497,62 +1366,22 @@ fn a_right_click_outside_an_open_menu_opens_the_menu_of_the_tab_under_it() {
             "Copy folder path",
             "scale {s}"
         );
-        // The + button is a different surface with its own menu: the places list.
+        // The New tab button has no menu of its own: the one click only closes.
         let (px, py) = f.plus_center();
         f.h.right_click(px, py);
         f.pump();
+        assert!(!f.h.comp.get_menu_open(), "scale {s}");
+        assert_eq!(f.rows(), 3, "scale {s}: it opened no tab");
+        // A left press outside only closes: tab 1 is above the last tab's menu.
+        f.h.right_click(ax, ay);
+        f.pump();
         assert!(f.h.comp.get_menu_open(), "scale {s}");
-        assert!((f.h.comp.get_menu_x() - px).abs() < 1.0, "scale {s}");
-        assert_ne!(
-            f.h.comp.get_menu_rows().row_data(0).unwrap().label,
-            "Close tab",
-            "scale {s}: the + menu, not a tab menu"
-        );
-        // A left press outside only closes.
-        let (cx, cy) = f.tab_center(2);
+        let (cx, cy) = f.tab_center(1);
         f.h.click(cx, cy);
         f.pump();
         assert!(!f.h.comp.get_menu_open(), "scale {s}");
         assert_eq!(f.front_cwd(), r"C:\a", "scale {s}: it picked no tab");
     }
-}
-
-#[test]
-fn a_right_click_outside_the_plus_n_list_closes_it_and_opens_the_tab_menu_under_it() {
-    let all = names(16);
-    let refs: Vec<&str> = all.iter().map(String::as_str).collect();
-    let f = Fx::new(Opts::default().size(700, 600).saved(&refs));
-    f.restore();
-    let (mx, my) = f.more_center();
-    f.h.click(mx, my);
-    f.h.advance(0);
-    assert!(f.h.comp.get_overflow_open());
-    let (tx, ty) = f.tab_center(0);
-    f.h.right_click(tx, ty);
-    f.pump();
-    assert!(!f.h.comp.get_overflow_open(), "the list closed");
-    assert!(f.h.comp.get_menu_open(), "the tab menu opened");
-    assert!((f.h.comp.get_menu_x() - tx).abs() < 1.0);
-}
-
-#[test]
-fn closing_the_plus_n_list_by_a_right_click_on_a_bare_spot_gives_the_keys_back() {
-    let all = names(16);
-    let refs: Vec<&str> = all.iter().map(String::as_str).collect();
-    let f = Fx::new(Opts::default().size(700, 600).saved(&refs));
-    f.restore();
-    let (mx, my) = f.more_center();
-    f.h.click(mx, my);
-    f.h.advance(0);
-    assert!(f.h.comp.get_overflow_open());
-    // The bar's far left, over no tab and no button.
-    f.h.right_click(1.0, 1.0);
-    f.pump();
-    assert!(!f.h.comp.get_overflow_open());
-    assert!(
-        !f.h.comp.get_chrome_has_focus(),
-        "no Slint control keeps the keys: they reach the terminal"
-    );
 }
 
 #[test]
@@ -1584,6 +1413,7 @@ fn a_right_click_outside_a_settings_dropdown_closes_it_and_opens_the_tab_menu() 
         "the tab menu opened under the pointer"
     );
     assert!((f.h.comp.get_menu_x() - tx).abs() < 1.0);
+    assert!((f.h.comp.get_menu_y() - ty).abs() < 1.0);
 }
 
 #[test]
@@ -1617,7 +1447,12 @@ fn two_saved_tabs_return_in_their_folders_in_order() {
         f.pump_until("a spawn", |f| f.made_with(want).len() == 1);
     }
     let rows = f.all_rows();
-    assert!(rows[0].x < rows[1].x, "the strip keeps the saved order");
+    let tips: Vec<&str> = rows.iter().map(|r| r.tip.as_str()).collect();
+    assert_eq!(
+        tips,
+        ["C:\\one", "C:\\two"],
+        "the sidebar keeps the saved order"
+    );
     assert!(rows[0].active, "the saved front is in front");
 }
 
@@ -1636,17 +1471,26 @@ fn the_first_frame_has_the_tabs_and_the_ring_on_agent_tabs() {
     let rows = f.all_rows();
     assert_eq!(rows.len(), 2);
     assert!(rows[1].loading && !rows[0].loading);
-    let edges = f.divider_edges(&fr);
-    assert_eq!(
-        edges.len(),
-        3,
-        "the tab dividers are drawn at the first render: {edges:?}"
-    );
+    // Two cards on the sidebar's ground, and nothing where a third would be.
+    let (x, y0, w, h) = f.card(0);
+    let drawn = |i: usize| {
+        let y = y0 + 50.0 * i as f32;
+        fr.count_where(
+            f.h.phys(x),
+            f.h.phys(y),
+            f.h.phys(x + w),
+            f.h.phys(y + h),
+            |p| !Frame::near(p, SIDE, 2),
+        )
+    };
+    assert!(drawn(0) > 0, "the first card at the first render");
+    assert!(drawn(1) > 0, "the second card at the first render");
+    assert_eq!(drawn(2), 0, "no third card");
     assert_eq!(f.h.comp.get_front_kind(), 3);
     assert_eq!(f.sp.made().len(), 0, "no shell yet");
     let page = |fr: &Frame| {
         fr.count_where(
-            f.h.phys(100.0),
+            f.h.phys(230.0),
             f.h.phys(100.0),
             f.h.phys(900.0),
             f.h.phys(600.0),
@@ -1654,17 +1498,19 @@ fn the_first_frame_has_the_tabs_and_the_ring_on_agent_tabs() {
         )
     };
     assert_eq!(page(&fr), 0, "the front shows the bare ground");
-    let ring = |fr: &Frame, r: &TabRow| {
-        let left = f.strip_left_phys();
+    // The end box: 18 px, 8 in from the card's right edge.
+    let ring = |fr: &Frame, i: usize| {
+        let (x, y, w, h) = f.card(i);
         fr.count_where(
-            left + (r.x + r.w) as u32 - f.h.phys(40.0),
-            f.h.phys(6.0),
-            left + (r.x + r.w) as u32 - f.h.phys(8.0),
-            f.h.phys(30.0),
+            f.h.phys(x + w - 26.0),
+            f.h.phys(y),
+            f.h.phys(x + w - 8.0),
+            f.h.phys(y + h),
             |p| Frame::near(p, RING, 40),
         )
     };
-    assert!(ring(&fr, &rows[1]) > 0, "the agent tab shows its ring");
+    assert_eq!(ring(&fr, 0), 0, "a plain tab has none");
+    assert!(ring(&fr, 1) > 0, "the agent tab shows its ring");
     f.restore();
     f.park_pointer();
     let fr = f.h.render();
@@ -1673,7 +1519,7 @@ fn the_first_frame_has_the_tabs_and_the_ring_on_agent_tabs() {
     // while Claude starts; the plain tab never had one.
     assert!(!rows[0].loading, "the plain tab has no ring");
     assert!(rows[1].loading, "the new blank Claude is still starting");
-    assert!(ring(&fr, &rows[1]) > 0);
+    assert!(ring(&fr, 1) > 0);
 }
 
 #[test]
@@ -1805,21 +1651,29 @@ fn ctrl_t_and_ctrl_tab_do_nothing_under_the_question() {
 }
 
 #[test]
-fn tabs_in_the_top_row_buttons_at_the_right_one_row_above_the_terminal() {
+fn the_buttons_are_at_the_right_one_row_above_the_terminal_with_the_tabs_beside_it() {
     for s in [1.0_f32, 1.5, 2.25] {
         let f = Fx::new(Opts::default().scale(s).saved(&["C:\\a", "C:\\b", "C:\\c"]));
         f.restore();
         f.pump_until("a shell", |f| !f.sp.made().is_empty());
         f.park_pointer();
         let fr = f.h.render();
-        // The terminal (the test's red page) starts one 36 css px row down.
+        // The terminal (the test's red page) starts one 36 css px row down, under the page's hairline, and right of
+        // the sidebar and its hairline.
         let page = fr
             .bbox_where(0, 0, fr.w, fr.h, |p| Frame::near(p, RED, 2))
             .expect("page pixels");
         assert_eq!(
             page.1,
-            (36.0 * s).round() as u32,
+            (36.0 * s).round() as u32 + f.hair_phys(),
             "scale {s}: the page is one row down"
+        );
+        // Its left hairline may be thinner beside the rounded corner, so the first red column is on or after it.
+        let side = (220.0 * s).round() as u32;
+        assert!(
+            (side..=side + f.hair_phys()).contains(&page.0),
+            "scale {s}: the page is beside the tabs ({} for {side})",
+            page.0
         );
         // The buttons are at the right end: close is the last 32 css px (+6 padding).
         let (cx, cy) = f.button_center(0);
@@ -1831,19 +1685,17 @@ fn tabs_in_the_top_row_buttons_at_the_right_one_row_above_the_terminal() {
         assert_eq!(f.log.borrow().close_clicks, 1, "scale {s}");
         assert_eq!(f.log.borrow().maximize_clicks, 1, "scale {s}");
         assert_eq!(f.log.borrow().minimize_clicks, 1, "scale {s}");
-        // Empty strip space is not a tab: a press there picks nothing and closes a menu.
+        // The free part of the title row is not a tab: a press there picks nothing and closes a menu.
         let (tx, ty) = f.tab_center(1);
         f.h.click(tx, ty);
         f.h.right_click(tx, ty);
         f.h.advance(0);
         assert!(f.h.comp.get_menu_open(), "scale {s}");
-        let g = f.h.comp.get_strip_geom();
-        let empty = (f.strip_left_phys() as f32 + (g.plus_x + g.plus_w) as f32) / s + 60.0;
-        f.h.click(empty, ty);
+        f.h.click(500.0, BAR_H / 2.0);
         f.h.advance(0);
         assert!(
             !f.h.comp.get_menu_open(),
-            "scale {s}: the empty strip space is the bar"
+            "scale {s}: the title row closes it"
         );
         assert_eq!(f.front_cwd(), "C:\\b", "scale {s}: it picked no tab");
         assert!(!f.h.comp.get_carrying());
@@ -1857,9 +1709,9 @@ fn tabs_in_the_top_row_buttons_at_the_right_one_row_above_the_terminal() {
     assert_eq!(f.log.borrow().close_clicks, 1);
 }
 
-/// Rule 1770: a tab's tip names its whole path, so it waits a short rest, then sits centred under the tab.
+/// Rule 1770: a tab's tip names its whole path, so it waits a short rest, then sits beside the tab, on its middle.
 #[test]
-fn a_name_tip_waits_its_rest_and_is_centred_under_the_tab() {
+fn a_name_tip_waits_its_rest_and_sits_beside_the_tab() {
     use flare_tabs::tip_place::TIP_SHOW_MS;
     for s in [1.0_f32, 2.25] {
         let f = Fx::new(
@@ -1869,10 +1721,7 @@ fn a_name_tip_waits_its_rest_and_is_centred_under_the_tab() {
         );
         f.restore();
         let (x, y) = f.tab_center(1);
-        let rows = f.all_rows();
-        let left = f.strip_left_phys() as f32;
-        let tab_mid = (left + rows[1].x as f32 + rows[1].w as f32 / 2.0) / s;
-        let tab_bottom = BAR_H - f.hair_phys() as f32 / s;
+        let (cx, _, cw, _) = f.card(1);
         f.h.move_to(x, y);
         f.h.advance(0);
         assert!(!f.h.comp.get_tip_visible(), "scale {s}: not at once");
@@ -1887,16 +1736,16 @@ fn a_name_tip_waits_its_rest_and_is_centred_under_the_tab() {
         f.ctl.borrow_mut().tick();
         assert!(f.h.comp.get_tip_visible(), "scale {s}: after its rest");
         assert_eq!(f.h.comp.get_tip_text().as_str(), "C:\\w\\bravo");
-        let centre = f.h.comp.get_tip_x() + f.h.comp.get_tip_w() / 2.0;
+        let centre = f.h.comp.get_tip_y() + f.h.comp.get_tip_h() / 2.0;
         assert!(
-            (centre - tab_mid).abs() <= 1.0,
-            "scale {s}: tip centre {centre} vs {tab_mid}"
+            (centre - y).abs() <= 1.0,
+            "scale {s}: tip centre {centre} vs {y}"
         );
-        assert_eq!(f.h.comp.get_tip_side(), 0, "below the tab");
-        let gap = f.h.comp.get_tip_y() - tab_bottom;
+        assert_eq!(f.h.comp.get_tip_side(), 2, "right of the tab");
+        let gap = f.h.comp.get_tip_x() - (cx + cw);
         assert!(
             (gap - 10.0).abs() <= 1.0,
-            "scale {s}: {gap} css px below the tab"
+            "scale {s}: {gap} css px beside the tab"
         );
         // A press clears it.
         f.h.click(x, y);
@@ -1908,8 +1757,8 @@ fn a_name_tip_waits_its_rest_and_is_centred_under_the_tab() {
     }
 }
 
-/// Rule 1770: the + button has no words, so its tip shows in the very frame the hover lands, with no tick of the
-/// controller's timer.
+/// Rule 1770: the New tab button's tip counts as an icon's, so it shows in the very frame the hover lands, with no tick
+/// of the controller's timer.
 #[test]
 fn an_icon_tip_shows_on_the_first_hover_frame() {
     for s in [1.0_f32, 1.5] {
@@ -1922,7 +1771,7 @@ fn an_icon_tip_shows_on_the_first_hover_frame() {
         assert!(f.h.comp.get_tip_visible(), "scale {s}: at once");
         assert_eq!(
             f.h.comp.get_tip_text(),
-            f.h.comp.get_new_tab_title(),
+            f.h.comp.get_new_tab_side_title(),
             "scale {s}"
         );
         // Leaving takes it away when the round of hover changes is over.
@@ -1939,25 +1788,25 @@ fn a_tip_follows_the_pointer_from_tab_to_tab_at_once() {
     use flare_tabs::tip_place::TIP_SHOW_MS;
     let f = Fx::new(Opts::default().saved(&["C:\\w\\a", "C:\\w\\bravo", "C:\\w\\c"]));
     f.restore();
-    let (x0, y) = f.tab_center(0);
-    let (x1, _) = f.tab_center(1);
-    let edges = f.divider_edges(&f.h.render());
+    let (x, y0) = f.tab_center(0);
+    let (_, y1) = f.tab_center(1);
+    let foot = f.card(0).1 + f.card(0).3;
+    let top = f.card(1).1;
     // The pointer rests on tab 0 until its tip shows.
-    f.h.move_to(x0, y);
+    f.h.move_to(x, y0);
     f.h.advance(0);
     f.clock.set(f.clock.get() + TIP_SHOW_MS);
     f.ctl.borrow_mut().tick();
     assert_eq!(f.h.comp.get_tip_text().as_str(), "C:\\w\\a");
-    // Then onto tab 1, through the shared edge: one move, no gap.
-    let edge = edges[1] as f32;
-    f.h.move_to(edge - 1.0, y);
+    // Then onto tab 1, from the foot of one card to the top of the next in one move.
+    f.h.move_to(x, foot - 1.0);
     f.h.advance(0);
-    f.h.move_to(edge + 1.0, y);
+    f.h.move_to(x, top + 1.0);
     f.h.advance(0);
     f.h.advance(0);
     assert!(f.h.comp.get_tip_visible(), "the next tab's tip is up");
     assert_eq!(f.h.comp.get_tip_text().as_str(), "C:\\w\\bravo");
-    f.h.move_to(x1, y);
+    f.h.move_to(x, y1);
     f.h.advance(0);
     f.h.advance(0);
     assert!(f.h.comp.get_tip_visible(), "and stays");
@@ -1986,7 +1835,7 @@ fn a_tip_never_moves_after_its_first_frame() {
     f.h.move_to(px, py);
     f.h.advance(0);
     assert!(f.h.comp.get_tip_visible());
-    still("the + button's tip");
+    still("the New tab button's tip");
     f.park_pointer();
     f.h.advance(500);
     f.h.move_to(tx, ty);
@@ -1999,8 +1848,8 @@ fn a_tip_never_moves_after_its_first_frame() {
     f.h.advance(0);
     f.h.advance(0);
     assert!(f.h.comp.get_tip_visible());
-    assert_eq!(f.h.comp.get_tip_text(), f.h.comp.get_new_tab_title());
-    still("the + button's tip again, straight from the tab's");
+    assert_eq!(f.h.comp.get_tip_text(), f.h.comp.get_new_tab_side_title());
+    still("the New tab button's tip again, straight from the tab's");
 }
 
 /// Rule 1773: moving over the same icon keeps its tip (the window tells the controller every move); the wheel takes it
@@ -2036,34 +1885,62 @@ fn a_move_keeps_a_tip_and_the_wheel_quiets_tips_until_the_next_move() {
 }
 
 #[test]
-fn the_strip_and_the_sidebar_work_at_every_scale() {
+fn the_sidebar_works_at_every_scale() {
     for s in SCALES {
-        // The strip: click the second tab, middle-click the third.
+        // Click the second tab, middle-click the third.
         let f = Fx::new(Opts::default().scale(s).saved(&["C:\\a", "C:\\b", "C:\\c"]));
         f.restore();
         let (x, y) = f.tab_center(1);
         f.h.click(x, y);
         f.h.advance(0);
-        assert_eq!(f.front_cwd(), "C:\\b", "strip, scale {s}");
+        assert_eq!(f.front_cwd(), "C:\\b", "scale {s}");
         let (x, y) = f.tab_center(2);
         f.h.middle_click(x, y);
         f.h.advance(0);
-        assert_eq!(f.cwds(), ["C:\\a", "C:\\b"], "strip, scale {s}");
-        assert_eq!(f.front_cwd(), "C:\\b");
-
-        // The sidebar: the same two gestures, by the row grid.
-        let g = Fx::with_prefs(
-            Opts::default().scale(s).saved(&["C:\\a", "C:\\b", "C:\\c"]),
-            vertical,
-        );
-        g.restore();
-        let (x, y) = g.side_row_center(1);
-        g.h.click(x, y);
-        g.h.advance(0);
-        assert_eq!(g.front_cwd(), "C:\\b", "sidebar, scale {s}");
-        let (x, y) = g.side_row_center(2);
-        g.h.middle_click(x, y);
-        g.h.advance(0);
-        assert_eq!(g.cwds(), ["C:\\a", "C:\\b"], "sidebar, scale {s}");
+        assert_eq!(f.cwds(), ["C:\\a", "C:\\b"], "scale {s}");
+        assert_eq!(f.front_cwd(), "C:\\b", "scale {s}");
     }
+}
+
+/// Ctrl+Shift+K with the sidebar collapsed: the find box has the keys at once and holds the sidebar out over the
+/// terminal; Enter fronts the match and the sidebar goes away again.
+#[test]
+fn ctrl_shift_k_shows_a_collapsed_sidebar_with_the_find_box() {
+    let f = Fx::with_prefs(
+        Opts::default().saved(&["C:\\w\\api", "C:\\w\\web", "C:\\w\\docs"]),
+        |p| set_sidebar_mode_stored(p, SidebarMode::Collapsed),
+    );
+    f.restore();
+    assert!(f.h.comp.get_sidebar_collapsed() && !f.h.comp.get_sidebar_revealed());
+    assert_eq!(
+        f.key(KeyEvent::new("K", "KeyK").ctrl().shift()),
+        KeyOutcome::Consumed
+    );
+    assert!(f.h.comp.get_chrome_has_focus(), "the find box has the keys");
+    f.step(100);
+    assert!(f.h.comp.get_sidebar_revealed(), "the sidebar slides out");
+    // The pointer is nowhere near: the box alone keeps it out. In small steps, as the frames of a window come: the
+    // slide starts at its first frame, and Slint takes the keys from a box that is still off the window's edge.
+    for _ in 0..10 {
+        f.step(100);
+    }
+    assert!(
+        f.h.comp.get_sidebar_revealed(),
+        "and stays while it is used"
+    );
+    f.type_text("web");
+    f.type_text("\n");
+    assert_eq!(f.front_cwd(), "C:\\w\\web");
+    assert!(
+        !f.h.comp.get_chrome_has_focus(),
+        "the terminal has the keys"
+    );
+    f.step(200);
+    assert!(!f.h.comp.get_sidebar_revealed(), "the sidebar goes away");
+    assert_eq!(
+        sidebar_mode(&f.prefs),
+        SidebarMode::Collapsed,
+        "still collapsed"
+    );
+    assert!(f.nothing_was_typed());
 }

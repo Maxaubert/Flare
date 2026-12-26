@@ -47,10 +47,14 @@ pub enum MenuCmd {
     CompactAllSessions,
     EndAllSessions,
     StartAllSessions,
+    /// The search over every session: a key, as the items at the top.
+    SearchSessions,
+    /// The second shell under the tab's terminal: a key item, as those at the top.
+    SecondShell,
 }
 
 /// Every app command, in menu order (the tag is the place in this list).
-pub const ALL: [MenuCmd; 34] = [
+pub const ALL: [MenuCmd; 36] = [
     MenuCmd::Settings,
     MenuCmd::Quit,
     MenuCmd::NewTab,
@@ -86,6 +90,8 @@ pub const ALL: [MenuCmd; 34] = [
     MenuCmd::CompactAllSessions,
     MenuCmd::EndAllSessions,
     MenuCmd::StartAllSessions,
+    MenuCmd::SearchSessions,
+    MenuCmd::SecondShell,
 ];
 
 /// The item's tag (its place in `ALL`, from 1: AppKit's default tag is 0).
@@ -127,6 +133,8 @@ pub fn key_event(cmd: MenuCmd) -> Option<KeyEvent> {
         MenuCmd::RemoteTab => cmd_key("R", "KeyR").shift(),
         MenuCmd::Browser => cmd_key("L", "KeyL").shift(),
         MenuCmd::OpenFolder => cmd_key("E", "KeyE").shift(),
+        MenuCmd::SearchSessions => cmd_key("H", "KeyH").shift(),
+        MenuCmd::SecondShell => cmd_key("J", "KeyJ").shift(),
         MenuCmd::Tab(n) => cmd_key(&n.to_string(), &format!("Digit{n}")),
         MenuCmd::Quit
         | MenuCmd::CommandHelp
@@ -145,6 +153,74 @@ pub fn session_pick(cmd: MenuCmd) -> Option<crate::claude_sessions::Pick> {
         MenuCmd::StartAllSessions => Pick::StartAll,
         _ => return None,
     })
+}
+
+/// The Mac's title for a mark row: its words in the menu bar's title case. A session's own title stays as it is.
+fn mac_title(label: &str) -> String {
+    use crate::claude_sessions as cs;
+    match label {
+        cs::COMPACT_ALL => "Compact All Sessions",
+        cs::END_ALL => "End All Sessions",
+        cs::START_ALL => "Start Sessions in All Tabs",
+        cs::RC_ALL => "All Sessions",
+        cs::SEARCH => "Search Sessions\u{2026}",
+        other => other,
+    }
+    .to_string()
+}
+
+/// Pure: the Sessions menu as it opens (rule 1972), from the Flare mark's rows (`claude_sessions::mark_rows`, rule
+/// 1721): each row with its count, greyed with its reason, and the "Remote Control" row a submenu with "All Sessions"
+/// (mixed when some are on) and one ticked item per session. Settings stays in the Flare menu. Each item's id is its
+/// place in the paths returned, which the pick hands back to `AppCtl::mac_session_picked`.
+pub fn sessions_items(
+    rows: &[(crate::menus_ui::MenuRowData, String)],
+) -> (Vec<flare_win::menu_spec::LiveItem>, Vec<String>) {
+    use crate::claude_sessions::{Pick, RC_HEAD, SEARCH};
+    use crate::remote_control::Check;
+    use flare_win::menu_spec::{LiveItem, Tick};
+    let mut paths = Vec::new();
+    let one = |r: &crate::menus_ui::MenuRowData, path: &str, paths: &mut Vec<String>| {
+        let id = (!r.flyout).then(|| {
+            paths.push(path.to_string());
+            paths.len() - 1
+        });
+        LiveItem {
+            title: mac_title(&r.label),
+            // The search row's hint is its key, not a count or a reason.
+            hint: if r.label == SEARCH {
+                String::new()
+            } else {
+                r.hint.clone()
+            },
+            enabled: !r.disabled,
+            tick: match r.check {
+                Check::Ticked => Tick::On,
+                Check::Half => Tick::Mixed,
+                _ => Tick::Off,
+            },
+            id,
+            separator_before: r.label == RC_HEAD || r.label == SEARCH,
+            children: Vec::new(),
+        }
+    };
+    let mut items = Vec::new();
+    for (n, (r, path)) in rows.iter().enumerate() {
+        if r.parent >= 0 || Pick::of_path(path) == Some(Pick::Settings) {
+            continue;
+        }
+        let mut item = one(r, path, &mut paths);
+        if r.flyout {
+            for (c, cpath) in rows
+                .iter()
+                .filter(|(c, _)| usize::try_from(c.parent) == Ok(n))
+            {
+                item.children.push(one(c, cpath, &mut paths));
+            }
+        }
+        items.push(item);
+    }
+    (items, paths)
 }
 
 /// The key equivalent AppKit shows and matches for a key press: the character (a letter in lower
@@ -269,6 +345,7 @@ pub fn main_menu() -> Vec<MenuSpec> {
                 app("Actual Size", MenuCmd::ZoomReset),
                 Entry::Separator,
                 app("Browser Panel", MenuCmd::Browser),
+                app("Second Shell", MenuCmd::SecondShell),
                 Entry::Separator,
                 app("Enter Full Screen", MenuCmd::FullScreen),
             ],
@@ -277,6 +354,8 @@ pub fn main_menu() -> Vec<MenuSpec> {
             "Sessions",
             MenuRole::Plain,
             vec![
+                app("Search Sessions\u{2026}", MenuCmd::SearchSessions),
+                Entry::Separator,
                 app("Compact All Sessions", MenuCmd::CompactAllSessions),
                 app("End All Sessions", MenuCmd::EndAllSessions),
                 app("Start Sessions in All Tabs", MenuCmd::StartAllSessions),
@@ -301,7 +380,6 @@ mod tests {
         KeyContext {
             os: KeyOs::Mac,
             help: true,
-            vertical: true,
             ..KeyContext::default()
         }
     }
@@ -321,6 +399,7 @@ mod tests {
             delete_selection: &mut d,
             host_owns: &h,
             agent_here: false,
+            program_selecting: false,
         };
         term_key_action_on(KeyOs::Mac, e, &mut s)
     }
@@ -340,7 +419,8 @@ mod tests {
         assert_eq!(bar[6].role, MenuRole::Help);
     }
 
-    /// Rule 1723: the Sessions menu holds the Flare mark's session rows, each the mark's own pick, with no key.
+    /// Rule 1723: the Sessions menu holds the search, by its key, and the Flare mark's session rows, each the mark's own
+    /// pick, with no key.
     #[test]
     fn the_sessions_menu_runs_the_marks_picks() {
         use crate::claude_sessions::Pick;
@@ -353,14 +433,16 @@ mod tests {
         assert_eq!(
             titles,
             [
+                "Search Sessions\u{2026}",
                 "Compact All Sessions",
                 "End All Sessions",
                 "Start Sessions in All Tabs"
             ]
         );
-        assert!(sessions.items().all(|i| i.key.is_empty()), "no key");
+        assert!(sessions.items().skip(1).all(|i| i.key.is_empty()), "no key");
         let picks: Vec<Option<Pick>> = sessions
             .items()
+            .skip(1)
             .map(|i| match i.action {
                 ItemAction::Tag(t) => from_tag(t).and_then(session_pick),
                 _ => None,
@@ -377,7 +459,134 @@ mod tests {
         assert!(titles.iter().all(|t| !t.contains("Claude")));
         // The older items keep their tags.
         assert_eq!(tag(MenuCmd::CommandHelp), 31);
+        assert_eq!(tag(MenuCmd::StartAllSessions), 34);
         assert_eq!(session_pick(MenuCmd::Quit), None);
+    }
+
+    fn facts(id: &str) -> crate::claude_sessions::TabFacts {
+        crate::claude_sessions::TabFacts {
+            id: id.into(),
+            shell_tab: true,
+            local: true,
+            ..Default::default()
+        }
+    }
+
+    /// Rule 1972: the Sessions menu shows the mark's counts, greys a row that does nothing with its reason, and leaves
+    /// Settings to the Flare menu; each item picks the mark's own row.
+    #[test]
+    fn the_sessions_menu_has_the_marks_counts_and_reasons() {
+        use crate::claude_sessions::{self as cs, Pick};
+        let mut a = facts("a");
+        a.claude = true;
+        a.polled = true;
+        a.at_prompt = true;
+        let mut b = a.clone();
+        b.id = "b".into();
+        b.busy = true;
+        let rows = cs::mark_rows(&[a, b], &[], &[], "\u{21e7}\u{2318}H", "\u{2318},");
+        let (items, paths) = sessions_items(&rows);
+        let shown: Vec<(&str, &str, bool)> = items
+            .iter()
+            .map(|i| (i.title.as_str(), i.hint.as_str(), i.enabled))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Compact All Sessions", "1 now, 1 later", true),
+                ("End All Sessions", "2", true),
+                ("Start Sessions in All Tabs", cs::NO_IDLE_SHELL, false),
+                ("Remote Control", cs::NONE_RUNNING, false),
+                ("Search Sessions\u{2026}", "", true),
+            ]
+        );
+        assert!(items[3].children.is_empty(), "no session, no submenu");
+        let picks: Vec<Option<Pick>> = items
+            .iter()
+            .map(|i| i.id.and_then(|n| Pick::of_path(&paths[n])))
+            .collect();
+        assert_eq!(
+            picks,
+            [
+                Some(Pick::CompactAll),
+                Some(Pick::EndAll),
+                Some(Pick::StartAll),
+                None,
+                Some(Pick::Search)
+            ]
+        );
+        let empty = cs::mark_rows(&[], &[], &[], "", "");
+        let (items, _) = sessions_items(&empty);
+        assert!(
+            items[..4].iter().all(|i| !i.enabled),
+            "nothing to do: all greyed but the search"
+        );
+        assert_eq!(items[0].hint, cs::NONE_RUNNING);
+    }
+
+    /// Rule 1972: the Remote Control row is a submenu: "All Sessions" mixed while some are on, and a ticked item per
+    /// session, each picking the mark's flyout row.
+    #[test]
+    fn the_sessions_menu_has_the_remote_control_submenu() {
+        use crate::claude_sessions::{self as cs, RcPick, RcSession};
+        use crate::remote_control::{Check, RowView, Tone};
+        use flare_win::menu_spec::Tick;
+        let view = |on: bool| RowView {
+            check: if on { Check::Ticked } else { Check::Empty },
+            on,
+            acts: true,
+            enabled: true,
+            word: if on { "On" } else { "" },
+            tone: Tone::Plain,
+        };
+        let rc = [
+            RcSession {
+                id: "a".into(),
+                title: "proj".into(),
+                view: view(true),
+            },
+            RcSession {
+                id: "b".into(),
+                title: "docs".into(),
+                view: view(false),
+            },
+        ];
+        let rows = cs::mark_rows(&[], &[], &rc, "", "");
+        let (items, paths) = sessions_items(&rows);
+        let head = items
+            .iter()
+            .find(|i| i.title == cs::RC_HEAD)
+            .expect("the Remote Control item");
+        assert!(head.separator_before);
+        assert_eq!(head.id, None, "it only opens its submenu");
+        assert!(head.enabled);
+        assert_eq!(head.hint, "1 of 2");
+        let kids: Vec<(&str, Tick)> = head
+            .children
+            .iter()
+            .map(|c| (c.title.as_str(), c.tick))
+            .collect();
+        assert_eq!(
+            kids,
+            [
+                ("All Sessions", Tick::Mixed),
+                ("proj", Tick::On),
+                ("docs", Tick::Off)
+            ]
+        );
+        let picks: Vec<Option<RcPick>> = head
+            .children
+            .iter()
+            .map(|c| c.id.and_then(|n| RcPick::of_path(&paths[n])))
+            .collect();
+        assert_eq!(
+            picks,
+            [
+                Some(RcPick::All),
+                Some(RcPick::Tab("a".into())),
+                Some(RcPick::Tab("b".into()))
+            ]
+        );
     }
 
     #[test]
@@ -410,6 +619,8 @@ mod tests {
             ("New Tab on Machine\u{2026}", "r", Mods::CMD_SHIFT),
             ("Browser Panel", "l", Mods::CMD_SHIFT),
             ("Show Folder in Finder", "e", Mods::CMD_SHIFT),
+            ("Search Sessions\u{2026}", "h", Mods::CMD_SHIFT),
+            ("Second Shell", "j", Mods::CMD_SHIFT),
         ];
         for (title, key, mods) in cases {
             let i = find(&bar, title);
@@ -437,6 +648,8 @@ mod tests {
             (MenuCmd::RemoteTab, ChordId::RemoteTab),
             (MenuCmd::Browser, ChordId::Browser),
             (MenuCmd::OpenFolder, ChordId::OpenFolder),
+            (MenuCmd::SearchSessions, ChordId::SearchSessions),
+            (MenuCmd::SecondShell, ChordId::Drawer),
         ];
         for (cmd, id) in chords {
             let e = key_event(cmd).expect("a key item");
@@ -466,7 +679,6 @@ mod tests {
         // The menu is Mac only; its Cmd keys mean nothing to the Windows table.
         let w = KeyContext {
             help: true,
-            vertical: true,
             ..KeyContext::default()
         };
         for cmd in ALL {
@@ -502,6 +714,11 @@ mod tests {
         );
         assert_eq!(shown("Browser Panel"), label(ChordId::Browser));
         assert_eq!(shown("Show Folder in Finder"), label(ChordId::OpenFolder));
+        assert_eq!(
+            shown("Search Sessions\u{2026}"),
+            label(ChordId::SearchSessions)
+        );
+        assert_eq!(shown("Second Shell"), label(ChordId::Drawer));
     }
 
     #[test]

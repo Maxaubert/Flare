@@ -22,7 +22,14 @@ edge sloped and left a sliver of stencil counts above every concave fill; the st
 fills there lost their anti-aliased edge (Clawd's hop drew other pixels for the same box). Held by
 `crates/flare-render/tests/femtovg_clawd_hop.rs` (fails against the upstream crate).
 
+## Change 3: a device lost inside a frame is no panic (regression rule 1824)
+
+`src/renderer/wgpu.rs`, `create_viewport_bind_group`: the viewport's uniform buffer is made with `create_buffer`
+(`mapped_at_creation`) and written only when its range is there. Upstream used wgpu's `create_buffer_init`, which panics
+when the buffer could not be made, and no error handler can stop that. Windows takes the device away at a driver update.
+Held by `crates/flare-render/tests/femtovg_device_loss.rs` (Windows; panics against the upstream crate).
+
 Text changes: em-dashes in comments were replaced (the repository's no-em-dash rule).
 
-Held by `crates/flare-render/tests/femtovg_pipelines.rs`. Drop this copy when Slint's femtovg stops evicting that way and fixes the cover quad (run both tests against the
-upstream crate: they fail while either is there).
+Held by `crates/flare-render/tests/femtovg_pipelines.rs`. Drop this copy when Slint's femtovg stops evicting that way, fixes the cover quad and survives the lost device (run the
+three tests against the upstream crate: they fail while any of these is there).

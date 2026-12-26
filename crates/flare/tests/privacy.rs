@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// (file suffix, PRIVACY.md keyword). A suffix matches a path ending in it, with forward slashes.
 /// Only the lines the scan really finds are listed; a hit is never silenced by deleting its row.
 pub const INVENTORY: &[(&str, &str)] = &[
-    // The update check and the install path. Off until the repository is public (docs/updater-flip.md).
+    // The update check and the install path. Off until the flip in docs/updater-flip.md is applied.
     ("flare-update/src/velopack_feed.rs", "update check"),
     // Sonara: the question and the tab id go to 127.0.0.1 only.
     ("flare-agent/src/sonara.rs", "Sonara"),
@@ -361,6 +361,71 @@ fn the_update_check_sentence_says_off() {
         privacy_text().contains("switched off"),
         "PRIVACY.md says the update check is switched off"
     );
+}
+
+/// Rule 296: the statement on sleep names the switch that widens the hold, where it is, that it is off, and its minute.
+#[test]
+fn the_sleep_sentence_names_the_keep_awake_switch() {
+    let text = privacy_text();
+    let sentence = text
+        .split(". ")
+        .find(|s| s.contains("holds off its own sleep"))
+        .expect("PRIVACY.md says when the machine holds off its sleep");
+    for part in [
+        "Keep the PC awake while agents work",
+        "Settings > Agents > Sleep",
+        "off by default",
+        "for a minute after",
+    ] {
+        assert!(
+            sentence.contains(part),
+            "the sentence on sleep lacks {part}: {sentence}"
+        );
+    }
+}
+
+/// The statement on usage limits says that the accounts not in use are read too, when, and with whose login, and the
+/// one on accounts does not deny it.
+#[test]
+fn the_usage_limits_item_names_the_other_accounts() {
+    let text = privacy_text();
+    let item = |name: &str| {
+        text.lines()
+            .find(|l| l.starts_with(&format!("- **{name}**")))
+            .unwrap_or_else(|| panic!("PRIVACY.md has the item {name}"))
+    };
+    let limits = item("Usage limits");
+    for part in [
+        "also reads the other accounts' limits",
+        "only while the quick view's popover is open",
+        "each with that account's own saved login",
+        "never refreshes or changes that login",
+    ] {
+        assert!(limits.contains(part), "Usage limits lacks: {part}");
+    }
+    assert!(
+        item("Accounts").contains("reading their limits does, as \"Usage limits\" above says"),
+        "Accounts names the exception"
+    );
+}
+
+/// The session search reads what was said: its section says that nothing of it is kept or sent.
+#[test]
+fn the_search_statement_says_nothing_is_kept_or_sent() {
+    let text = privacy_text();
+    let section = text
+        .split("## ")
+        .find(|s| s.starts_with("Searching your sessions"))
+        .expect("PRIVACY.md has a section on the session search");
+    for part in [
+        "in memory only",
+        "writes nothing",
+        "keeps no index",
+        "forgets the words and the results when you close the search",
+        "Nothing you search for or find is sent anywhere, written to the diagnostics log, or given to an agent, a plugin or a linked computer",
+    ] {
+        assert!(section.contains(part), "the section lacks {part}");
+    }
 }
 
 #[test]

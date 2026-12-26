@@ -78,6 +78,13 @@ fn web_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let using = v["agent"]["using"].as_str().unwrap_or("").to_string();
     v["using"] = json!({"shown": !using.is_empty(), "text": using});
     v["close"] = json!({"x": a.get_panel_web_close_x(), "w": a.get_panel_web_close_w()});
+    // The web bar's More button, for a click on it (css pixels, as high as it is wide).
+    v["more"] = json!({
+        "shown": a.get_panel_web_more_visible(),
+        "x": a.get_panel_web_more_x(),
+        "y": a.get_panel_web_more_y(),
+        "w": a.get_panel_web_more_w(),
+    });
     v["still"] = json!({
         "shown": a.get_panel_web_has_still(),
         "w": a.get_panel_web_still().size().width,

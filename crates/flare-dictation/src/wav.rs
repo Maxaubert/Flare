@@ -117,9 +117,14 @@ pub fn rms(samples: &[f32]) -> f32 {
     (sum / samples.len() as f64).sqrt() as f32
 }
 
-/// The level meter's number: rms times six, capped at one.
+/// The level meter's number: rms times six, capped at one. A frame with a NaN in it is silence, as in the file.
 pub fn level(samples: &[f32]) -> f32 {
-    (rms(samples) * 6.0).min(1.0)
+    let v = rms(samples) * 6.0;
+    if v.is_nan() {
+        0.0
+    } else {
+        v.min(1.0)
+    }
 }
 
 /// Half a second of silence at 16 kHz, as a WAV file: the pass that loads the model and compiles the kernels
@@ -416,5 +421,11 @@ mod tests {
         assert_eq!(level(&[]), 0.0);
         assert!(close(level(&[0.1; 100]), 0.6, 1e-6));
         assert_eq!(level(&sine(1000.0, 16000, 1.0, 1.0)), 1.0);
+    }
+
+    #[test]
+    fn level_of_a_frame_with_a_nan_is_zero_not_full_scale() {
+        assert_eq!(level(&[f32::NAN, 0.5]), 0.0);
+        assert_eq!(level(&[f32::INFINITY, 0.5]), 1.0);
     }
 }

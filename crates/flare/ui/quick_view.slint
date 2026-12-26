@@ -8,7 +8,7 @@
 // 2026-11-30-quick-view-cards.html (Blocks 04 "Fine ticks", Dials 01 "Classic").
 import { Theme, Px, Motion, SettingsFixed, AiInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
-import { QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount } from "types.slint";
+import { QuickRow, QuickPick, QuickAi, TempSheetLook, QuickAccount, QuickLimitLine } from "types.slint";
 import { DialogButton } from "dialog.slint";
 import { AccountAvatar } from "account_avatar.slint";
 import { TipKind } from "tip.slint";
@@ -659,16 +659,23 @@ export component QuickAccountMenu inherits Rectangle {
     if root.open: TouchArea {
         clicked => { root.dismissed(); }
     }
-    if root.open: fs := FocusScope {
-        init => { self.focus(); }
+    fs := FocusScope {
         key-pressed(e) => {
             if e.text == Key.Escape {
                 root.dismissed();
                 return accept;
             }
+            // Tab stays inside: the menu has the keys until it closes (rule 1825).
+            if e.text == Key.Tab || e.text == Key.Backtab {
+                return accept;
+            }
             return reject;
         }
     }
+    changed open => {
+        if root.open { fs.focus(); }
+    }
+    public function focus-me() { fs.focus(); }
     if root.open: Rectangle {
         x: Px.snap(max(4px, min(root.anchor-x, root.width - root.menu-w - 4px)));
         // Upward from the row, 4 px above it, never above the window's top.
@@ -762,6 +769,10 @@ export component QuickViewPopover inherits Rectangle {
     in property <[QuickPick]> picks;
     // The list's height (its headings and rows, from the glue).
     in property <length> list-h;
+    // Every account's limits, over the list and scrolling with it, and the block's height, its title included (0: no
+    // block). Only read: no grip, no box and no press. The rows' places come from the glue (`account_limits.rs`).
+    in property <[QuickLimitLine]> accounts;
+    in property <length> accounts-h;
     // The drag: 0 none, 1 following the pointer, 2 gliding to its slot. The lifted rows' offset, and the lifted
     // block's frozen top and height (its shadow).
     in property <int> phase;
@@ -838,6 +849,10 @@ export component QuickViewPopover inherits Rectangle {
                 root.dismissed();
                 return accept;
             }
+            // Tab stays inside: the popover has the keys until it closes (rule 1825).
+            if e.text == Key.Tab || e.text == Key.Backtab {
+                return accept;
+            }
             if e.text == Key.UpArrow || e.text == Key.DownArrow {
                 let down = e.text == Key.DownArrow;
                 if e.modifiers.alt {
@@ -851,6 +866,10 @@ export component QuickViewPopover inherits Rectangle {
                 let next = root.hi < 0 && !down ? -1 : root.hi + step;
                 let skip = next >= 0 && next < root.picks.length && root.picks[next].kind == 0;
                 let to = skip ? next + step : next;
+                // Up on the first item (or to it) shows what is over it too.
+                if !down && to <= 1 {
+                    list-view.content-y = 0px;
+                }
                 if to >= 0 && to < root.picks.length {
                     root.hi = to;
                 }
@@ -874,17 +893,31 @@ export component QuickViewPopover inherits Rectangle {
     changed open => {
         if root.open {
             root.hi = -1;
+            list-view.content-y = 0px;
             fs.focus();
+        }
+    }
+    // The highlighted row is kept in view when the list scrolls, but never under a drag or a glide.
+    changed hi => {
+        if root.phase == 0 && root.hi >= 0 && root.hi < root.picks.length {
+            let top = root.accounts-h + root.picks[root.hi].y;
+            let foot = top + root.picks[root.hi].h;
+            if top + list-view.content-y < 0px {
+                list-view.content-y = -top;
+            } else if foot + list-view.content-y > list-view.height {
+                list-view.content-y = list-view.height - foot;
+            }
         }
     }
     public function focus-list() { fs.focus(); }
     out property <bool> list-has-focus: fs.has-focus;
 
     card := Rectangle {
-        width: 360px;
+        // Wide enough for the longest limit with its countdown and its pace.
+        width: 456px;
         // Taller than the window allows, the list scrolls inside (the wheel); the drag works in the list's own
         // coordinates, so it is not affected.
-        height: Px.snap(min(12px + 24px + 8px + root.strip-h + root.list-h + root.foot-h + 12px, root.height - 16px));
+        height: Px.snap(min(12px + 24px + 8px + root.strip-h + root.accounts-h + root.list-h + root.foot-h + 12px, root.height - 16px));
         x: Px.snap(max(8px, min(root.anchor-left, root.width - self.width - 8px)));
         y: Px.snap(max(8px, min(root.anchor-bottom, root.height - 8px) - self.height));
         background: Theme.side-flat;
@@ -930,11 +963,67 @@ export component QuickViewPopover inherits Rectangle {
             width: parent.width - 12px;
             height: parent.height - self.y - root.foot-h - 12px;
             content-width: self.width;
-            content-height: root.list-h;
+            content-height: root.accounts-h + root.list-h;
             interactive: false;
-            list := Rectangle {
+            if root.accounts-h > 0px: Rectangle {
                 x: 6px;
                 y: 0px;
+                width: parent.width - 12px;
+                height: root.accounts-h;
+                Text {
+                    x: 14px;
+                    y: 0px;
+                    height: 28px;
+                    text: "ACCOUNTS";
+                    color: Theme.side-dim;
+                    font-size: 11.5px;
+                    font-weight: 600;
+                    letter-spacing: 0.2px;
+                    vertical-alignment: center;
+                }
+                for l in root.accounts: Rectangle {
+                    x: 0px;
+                    y: l.y;
+                    width: parent.width;
+                    height: l.h;
+                    accessible-role: text;
+                    accessible-label: l.value != "" ? l.name + ", " + l.value : l.name;
+                    // The value has its own width and is never cut; the name takes the rest.
+                    line-value := Text {
+                        x: parent.width - self.width;
+                        y: 0px;
+                        width: self.preferred-width;
+                        height: parent.height;
+                        text: l.value;
+                        color: l.dim ? Theme.dim2 : l.tone == 2 ? Theme.danger : l.tone == 1 ? Theme.warn : Theme.dim;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    Text {
+                        x: 14px;
+                        y: 0px;
+                        width: max(0px, line-value.x - 8px - self.x);
+                        height: parent.height;
+                        text: l.name;
+                        color: l.head ? Theme.text : Theme.dim;
+                        font-size: l.head ? 12.5px : 11.5px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+                Rectangle {
+                    x: 0px;
+                    y: parent.height - self.height;
+                    width: parent.width;
+                    height: Px.hair();
+                    background: Theme.divider;
+                }
+            }
+            list := Rectangle {
+                x: 6px;
+                y: root.accounts-h;
                 width: parent.width - 12px;
                 height: root.list-h;
                 // The lifted block's shadow and ground, under its rows and over the others.
@@ -1189,6 +1278,7 @@ export component TempHelperSheet inherits Rectangle {
             fs.focus();
         }
     }
+    public function focus-me() { fs.focus(); }
 
     fs := FocusScope {
         width: parent.width;
@@ -1196,6 +1286,10 @@ export component TempHelperSheet inherits Rectangle {
         key-pressed(e) => {
             if e.text == Key.Escape {
                 root.cancel();
+                return accept;
+            }
+            // Tab stays inside: the sheet has the keys until it closes (rule 1825).
+            if e.text == Key.Tab || e.text == Key.Backtab {
                 return accept;
             }
             if e.text == Key.Return {
@@ -1318,12 +1412,14 @@ export component TempHelperSheet inherits Rectangle {
 // The popover alone over a plain ground, for the component tests and the screenshots.
 export component QuickViewPopoverPreview inherits Window {
     title: "Flare quick view";
-    width: 640px;
+    width: 760px;
     height: 760px;
     background: Theme.ground;
     in property <bool> open: true;
     in property <[QuickPick]> picks;
     in property <length> list-h;
+    in property <[QuickLimitLine]> accounts;
+    in property <length> accounts-h;
     in property <int> phase;
     in property <length> drag-dy;
     in property <length> lift-y;
@@ -1366,6 +1462,8 @@ export component QuickViewPopoverPreview inherits Window {
         open: root.open;
         picks: root.picks;
         list-h: root.list-h;
+        accounts: root.accounts;
+        accounts-h: root.accounts-h;
         phase: root.phase;
         drag-dy: root.drag-dy;
         lift-y: root.lift-y;

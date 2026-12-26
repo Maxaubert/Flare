@@ -35,6 +35,7 @@ pub mod replies;
 pub mod resize;
 pub mod scan;
 pub mod scan_plan;
+pub mod screen_reader;
 pub mod sel_machine;
 pub mod sel_text;
 pub mod selection_edit;

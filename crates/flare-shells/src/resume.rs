@@ -1,5 +1,6 @@
 //! with_resume, RESUME_ENV.
 
+use crate::first::supported;
 use crate::list::ShellDef;
 
 /// The variable that carries the resume id into the shell (never written into the command line).
@@ -24,6 +25,13 @@ pub struct Launch {
 /// (rule 1543). Added to a Claude resume only while this PC has more than one Claude account, so with one account the
 /// command line stays exactly as it was (an older Claude Code may not know the flag).
 pub const ACCOUNT_SWITCH: &str = "--allow-account-switch";
+
+/// Claude Code's flag that makes a resume go on as a new session with its own id, so the resumed one stays as it is.
+pub const FORK_FLAG: &str = "--fork-session";
+
+/// What stands before the session id in [`RESUME_ENV`] when a zsh, bash or fish shall fork that session: the
+/// integration (`macos/scripts`) reads it. It is no resume id: `valid_resume` refuses it.
+pub const FORK_MARK: &str = "claude:fork:";
 
 /// The launch for a resumed tab; the id travels in the environment, so two resumes share one command line.
 pub fn with_resume(def: &ShellDef, resume: &str) -> Launch {
@@ -58,11 +66,53 @@ pub fn with_resume_prior_switch(
     prior: Option<&str>,
     switch: bool,
 ) -> Launch {
-    let flag = if switch {
+    let flags = if switch {
         format!(" {ACCOUNT_SWITCH}")
     } else {
         String::new()
     };
+    resume_launch(def, resume, prior, &flags, switch)
+}
+
+/// The launch for a new tab that forks the Claude session `id`: its resume line with [`FORK_FLAG`] (and
+/// [`ACCOUNT_SWITCH`] when `switch`, as a resume has it). None, never a plain resume, for anything but a session id and
+/// for a shell with no such line: two Claudes would write one session.
+pub fn with_fork(def: &ShellDef, id: &str, switch: bool) -> Option<Launch> {
+    let prior = std::env::var(NO_CWD_EXE).ok();
+    with_fork_prior(def, id, prior.as_deref(), switch)
+}
+
+/// [`with_fork`] with the shell's own value of `NoDefaultCurrentDirectoryInExePath` given.
+pub fn with_fork_prior(
+    def: &ShellDef,
+    id: &str,
+    prior: Option<&str>,
+    switch: bool,
+) -> Option<Launch> {
+    if !is_typed_session_id(id) || !(def.id == "cmd" || supported(def)) {
+        return None;
+    }
+    let mut flags = format!(" {FORK_FLAG}");
+    if switch {
+        flags.push(' ');
+        flags.push_str(ACCOUNT_SWITCH);
+    }
+    let mut launch = resume_launch(def, id, prior, &flags, switch);
+    if matches!(def.id.as_str(), "zsh" | "bash" | "fish") {
+        launch.env = Some((RESUME_ENV.to_string(), format!("{FORK_MARK}{id}")));
+    }
+    Some(launch)
+}
+
+/// The launch both lines share: `flags` (each with a space before it) go behind the id of a Claude session's resume. A
+/// Mac's line is the plain shell, so there `switch` rides with the id.
+fn resume_launch(
+    def: &ShellDef,
+    resume: &str,
+    prior: Option<&str>,
+    flags: &str,
+    switch: bool,
+) -> Launch {
     let restore = match prior {
         Some(v) if plain_switch_value(v) => format!("set {NO_CWD_EXE}={v}"),
         _ => format!("set {NO_CWD_EXE}="),
@@ -89,7 +139,7 @@ pub fn with_resume_prior_switch(
                 line.to_string()
             } else {
                 format!(
-                    "& {{ $r = $env:{RESUME_ENV}; Remove-Item Env:{RESUME_ENV}; claude --resume $r{flag} }}"
+                    "& {{ $r = $env:{RESUME_ENV}; Remove-Item Env:{RESUME_ENV}; claude --resume $r{flags} }}"
                 )
             };
             let mut args = def.args.clone();
@@ -106,7 +156,7 @@ pub fn with_resume_prior_switch(
                 format!("set {NO_CWD_EXE}=1& {line}& {restore}")
             } else {
                 format!(
-                    "set {NO_CWD_EXE}=1& set {RESUME_ENV}=& claude --resume %{RESUME_ENV}%{flag}& {restore}"
+                    "set {NO_CWD_EXE}=1& set {RESUME_ENV}=& claude --resume %{RESUME_ENV}%{flags}& {restore}"
                 )
             };
             (vec!["/K".to_string(), step], env)
@@ -468,6 +518,109 @@ mod tests {
             ]
         );
         assert_eq!(r.env, None);
+    }
+
+    /// A fork is the resume line with the fork flag, on every Windows shell: the id only in the environment, one command
+    /// line for every id, and cmd's search guard kept.
+    #[test]
+    fn a_fork_is_the_resume_line_with_the_fork_flag() {
+        for (switch, flags) in [
+            (false, "--fork-session"),
+            (true, "--fork-session --allow-account-switch"),
+        ] {
+            for d in [pwsh(), powershell()] {
+                let f = with_fork_prior(&d, A, None, switch).unwrap();
+                assert_eq!(f.exe, d.exe);
+                assert_eq!(
+                    f.args[3],
+                    format!(
+                        "boot; & {{ $r = $env:FLARE_RESUME_ID; Remove-Item Env:FLARE_RESUME_ID; claude --resume $r {flags} }}"
+                    ),
+                    "{}",
+                    d.id
+                );
+            }
+            for (prior, back) in [(None, ""), (Some("1"), "1"), (Some("x& calc"), "")] {
+                let f = with_fork_prior(&cmd(), A, prior, switch).unwrap();
+                assert_eq!(
+                    f.args,
+                    [
+                        "/K".to_string(),
+                        format!(
+                            "set {NO_CWD_EXE}=1& set FLARE_RESUME_ID=& claude --resume %FLARE_RESUME_ID% {flags}& set {NO_CWD_EXE}={back}"
+                        )
+                    ]
+                );
+            }
+            for d in [pwsh(), powershell(), cmd()] {
+                let fa = with_fork_prior(&d, A, None, switch).unwrap();
+                let fb = with_fork_prior(&d, B, None, switch).unwrap();
+                assert_eq!(fa.args, fb.args, "{}", d.id);
+                assert!(!fa.args.join(" ").contains(A), "{}", d.id);
+                assert_eq!(fa.env, Some((RESUME_ENV.to_string(), A.to_string())));
+                assert_eq!(fb.env, Some((RESUME_ENV.to_string(), B.to_string())));
+            }
+        }
+    }
+
+    /// Anything but a session id, and a shell with no resume line or without its integration, gets no launch at all: a
+    /// plain resume in its place would put two Claudes on one session.
+    #[test]
+    fn a_fork_takes_only_a_session_id_and_a_known_shell() {
+        let upper = A.to_uppercase();
+        let marked = format!("{FORK_MARK}{A}");
+        for d in [pwsh(), cmd(), def("zsh", "/bin/zsh", &["-l"])] {
+            for bad in [
+                "codex:last",
+                "claude:new",
+                "abcdef01",
+                "x; calc",
+                "",
+                &upper,
+                &marked,
+            ] {
+                assert_eq!(with_fork(&d, bad, false), None, "{} {bad:?}", d.id);
+            }
+        }
+        for d in [
+            def("wsl-Ubuntu", "wsl.exe", &["-d", "Ubuntu"]),
+            def("nu", "nu", &[]),
+            def("pwsh", "pwsh.exe", &[]),
+            def("bash", "/bin/bash", &["-l"]),
+        ] {
+            assert_eq!(with_fork(&d, A, false), None, "{}", d.id);
+        }
+    }
+
+    /// A Mac shell keeps its plain login line; the mark before the id tells the integration to fork, and all three
+    /// scripts know that mark and Claude's flag.
+    #[test]
+    fn a_mac_fork_rides_as_a_mark_in_the_environment() {
+        for d in [
+            def("zsh", "/bin/zsh", &["-l"]),
+            def("bash", "/bin/bash", &["--rcfile", "/si/bash/flare.bash"]),
+            def(
+                "fish",
+                "/opt/homebrew/bin/fish",
+                &["-l", "--init-command", "source '/si/fish/flare.fish'"],
+            ),
+        ] {
+            let f = with_fork(&d, A, false).unwrap();
+            assert_eq!((&f.exe, &f.args), (&d.exe, &d.args), "{}", d.id);
+            assert_eq!(
+                f.env,
+                Some((RESUME_ENV.to_string(), format!("claude:fork:{A}"))),
+                "{}",
+                d.id
+            );
+        }
+        for script in [
+            include_str!("macos/scripts/flare.zsh"),
+            include_str!("macos/scripts/flare.bash"),
+            include_str!("macos/scripts/flare.fish"),
+        ] {
+            assert!(script.contains(FORK_MARK) && script.contains(FORK_FLAG));
+        }
     }
 
     /// Rule 1133: a Mac tab that hosted Claude hands the id to its zsh, bash or fish, which the

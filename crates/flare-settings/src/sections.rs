@@ -12,6 +12,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("colours", "Mark colours"),
     ("dictation", ""),
     ("listening", "Listening"),
+    ("words", "Your words"),
     ("while", "While dictating"),
     ("models", "Speech models"),
     ("gpu", "GPU acceleration"),
@@ -32,10 +33,16 @@ pub const APP_SECTIONS: &[(&str, &str)] = &[
     ("links", "Links and previews"),
     // Rule 1819: what a sidebar row shows under its name, on the Tabs page after the marks.
     ("tab-line", "Sidebar rows"),
-    // Surfaces stage 7: the notification switch, last on the Agents page but for the macOS Device panel.
+    // Git worktree tabs: the list of worktrees, last on the Tabs page.
+    ("worktrees", "Worktrees"),
+    // Surfaces stage 7: the notification switch, on the Agents page after the quick view.
     // Provider tabs (issue #354): the quick view's switch and its AIs, first on the Agents page.
     ("quickview", "Quick view"),
     ("notify", "Notifications"),
+    // The automatic messages (owner, 2026-12-25): what Flare may type into an agent by itself, after Notifications.
+    ("agent-messages", "Automatic messages"),
+    // Rule 296: the keep-awake switch, last on the Agents page but for the macOS Device panel.
+    ("sleep", "Sleep"),
     // Device panel PR 4b (rule 1319): the shutdown at quit, last on the Agents page, macOS only.
     ("device", "Device panel"),
     // Machine pairing PR 2 (rule 1252): the Machines page's first section, the Computer sharing switch.
@@ -74,6 +81,7 @@ mod tests {
                 ("colours", "Mark colours"),
                 ("dictation", ""),
                 ("listening", "Listening"),
+                ("words", "Your words"),
                 ("while", "While dictating"),
                 ("models", "Speech models"),
                 ("gpu", "GPU acceleration"),

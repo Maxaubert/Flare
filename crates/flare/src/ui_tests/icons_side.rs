@@ -8,10 +8,11 @@ use std::collections::HashMap;
 use slint::{ModelRc, VecModel};
 
 use super::icons_tabs::{
-    CLOSE, ICON, Ink, TEXT, TEXT_SOFT, blend, expected_extent_px, ink_edges, region_around,
+    CLOSE, ICON, Ink, RING_TAB, TEXT, TEXT_SOFT, blend, expected_extent_px, ink_edges,
+    region_around,
 };
 use crate::ui_harness::{Frame, Harness, SCALES};
-use crate::{MenuRow, MenusPreview, OverflowRow, TabRow, TabSidebarPreview};
+use crate::{MenuRow, MenusPreview, TabRow, TabSidebarPreview};
 
 /// `Theme.dim2` (the menu's quiet ink).
 /// The sidebar X's stroke in css px: 2.4 units of its 10 px box (2.4 * 10 / 24 = 1, written out because clippy folds
@@ -23,7 +24,6 @@ const DIM2: [f32; 3] = [113.0, 111.0, 106.0];
 /// The glyph strings of `glyphs.slint` that the sidebar and the menus draw, and the menu's own test icon.
 const SEARCH: &str = "M17.5 11a6.5 6.5 0 1 0-13 0a6.5 6.5 0 1 0 13 0zM16 16l4 4";
 const PLUS_SIDE: &str = "M12 5v14m7-7H5";
-const SEARCH_SMALL: &str = "M17 11a6 6 0 1 0-12 0a6 6 0 1 0 12 0zM20 20l-4.5-4.5";
 const PIN: &str = "M15 3l6 6-3 1-4 4 .5 4.5L10 14l-6 6-1-1 6-6-4.5-4.5L9 8l4-4z";
 const MENU_ICON: &str = "M4 6h16v12H4z";
 
@@ -167,6 +167,23 @@ fn draw_sidebar_close(s: f32) -> Drawn {
     )
 }
 
+fn draw_sidebar_ring(s: f32) -> Drawn {
+    // A tab coming back, not in front: the 9 px ring in the middle of the end box (css x 186..204, y 114..132).
+    let h = sidebar(s);
+    let mut row = tab(1, "web", false);
+    row.loading = true;
+    h.comp
+        .set_rows(ModelRc::new(VecModel::from(vec![tab(0, "api", true), row])));
+    h.advance(0);
+    let f = h.render();
+    let r = region_around(&f, 195.0 * s, 123.0 * s, 9.0 * s);
+    let bg = f.px(r.0, r.1);
+    // The track is the text ink at 22 percent; the accent arc sits on the same circle.
+    let track = blend(bg, TEXT, 0.22);
+    let got = ink_edges(&f, r, &Ink::new(bg, track)).expect("the ring is drawn");
+    (got, expected_extent_px(RING_TAB, 9.0, 9.0, 1.5, s))
+}
+
 fn draw_sidebar_search(s: f32) -> Drawn {
     // The find box: 8 px margins, 10 px padding, the 14 px glyph at css x 18, y 17..31.
     let h = sidebar(s);
@@ -278,40 +295,6 @@ fn draw_menu_chevron(s: f32) -> Drawn {
     )
 }
 
-fn draw_search_small(s: f32) -> Drawn {
-    let orow = OverflowRow {
-        id: "t0".into(),
-        label: "tab t0".into(),
-        folder: "C:\\work".into(),
-        needs: true,
-        loading: false,
-        settings: false,
-        mark_state: 0,
-        mark_color: slint::Color::from_argb_u8(0, 0, 0, 0),
-        agent: 0,
-    };
-    let h = Harness::new(s, 400, 300, || MenusPreview::new().unwrap());
-    h.comp.set_ov_rows(ModelRc::new(VecModel::from(vec![orow])));
-    h.comp.set_ov_right(450.0);
-    h.comp.set_ov_bottom(36.0);
-    h.comp.set_ov_open(true);
-    h.advance(0);
-    let (bx, by) = (h.comp.get_ov_box_x(), h.comp.get_ov_box_y());
-    let f = h.render();
-    // The list's search row: 12 px padding in, 8 px down; the 13 px glyph sits inside the header.
-    let r = (
-        ((bx + 8.0) * s) as u32,
-        ((by + 4.0) * s) as u32,
-        ((bx + 40.0) * s) as u32,
-        ((by + 24.0) * s) as u32,
-    );
-    let got = draw_left_glyph(&f, r, DIM2, (4.0 * s) as u32);
-    (
-        got,
-        expected_extent_px(SEARCH_SMALL, 13.0, 24.0, 2.0 * 13.0 / 24.0, s),
-    )
-}
-
 /// The drawn ink is the expected size within one device pixel.
 fn assert_size(what: &str, s: f32, d: Drawn) {
     let (got, want) = d;
@@ -336,6 +319,13 @@ fn centre_of(got: (f32, f32, f32, f32)) -> (f32, f32) {
 fn sidebar_close_x_draws_at_full_size_at_every_scale() {
     for s in SCALES {
         assert_size("sidebar close X", s, draw_sidebar_close(s));
+    }
+}
+
+#[test]
+fn sidebar_loading_ring_draws_at_full_size_at_every_scale() {
+    for s in SCALES {
+        assert_size("sidebar loading ring", s, draw_sidebar_ring(s));
     }
 }
 
@@ -381,26 +371,18 @@ fn menu_flyout_chevron_draws_at_full_size_at_every_scale() {
     }
 }
 
-#[test]
-fn overflow_search_glyph_draws_at_full_size_at_every_scale() {
-    for s in SCALES {
-        assert_size("overflow search", s, draw_search_small(s));
-    }
-}
-
-/// The six glyphs keep the centre they had before their boxes grew: the centres are device pixels recorded from
+/// The five glyphs keep the centre they had before their boxes grew: the centres are device pixels recorded from
 /// the build before the change, in `SCALES` order, each within half a pixel.
 #[test]
 fn centre_of_the_glyph_is_unchanged() {
     type Measure = fn(f32) -> Drawn;
     type Centres = [(f32, f32); 8];
-    let before: [(&str, Measure, Centres); 6] = [
+    let before: [(&str, Measure, Centres); 5] = [
         ("sidebar close X", draw_sidebar_close, CENTRES_CLOSE),
         ("sidebar search", draw_sidebar_search, CENTRES_SEARCH),
         ("sidebar plus", draw_sidebar_plus, CENTRES_PLUS),
         ("menu icon", draw_menu_icon, CENTRES_MENU_ICON),
         ("menu trailing pin", draw_menu_trailing, CENTRES_PIN),
-        ("overflow search", draw_search_small, CENTRES_SEARCH_SMALL),
     ];
     for (what, draw, centres) in before {
         for (s, want) in SCALES.into_iter().zip(centres) {
@@ -465,16 +447,6 @@ const CENTRES_PIN: [(f32, f32); 8] = [
     (399.55, 86.43),
     (480.0, 104.28),
 ];
-const CENTRES_SEARCH_SMALL: [(f32, f32); 8] = [
-    (70.61, 57.22),
-    (88.3, 71.29),
-    (106.05, 85.59),
-    (123.76, 99.75),
-    (141.42, 114.42),
-    (159.11, 128.64),
-    (176.82, 142.81),
-    (212.16, 171.71),
-];
 
 /// Rule 1520: the colours the tick box and the hint tones are drawn in (the dark theme's defaults).
 const ACCENT: [u8; 4] = [0xfe, 0x8f, 0x34, 0xff];
@@ -515,6 +487,7 @@ fn menu_tick_box_draws_each_state_at_every_scale() {
             checked("Failed", 5),
             // No label, so nothing but a box could draw in the slot.
             row(""),
+            checked("Not picked", 6),
         ];
         let (h, px, py, _) = menu(s, rows);
         let f = h.render();
@@ -542,6 +515,11 @@ fn menu_tick_box_draws_each_state_at_every_scale() {
         assert!(has(&f, at(4), ERROR_EDGE, 30) > 0, "failed edge at {s}");
         // A plain row has no box.
         assert_eq!(has(&f, at(5), TRACK, 24), 0, "plain at {s}");
+        // Not the picked one of several: the slot is there (its label starts after it) and nothing is drawn in it.
+        let (x0, y0, x1, y1) = at(6);
+        let ground = f.px(x0, y0);
+        let inked = f.count_where(x0, y0, x1, y1, |p| !Frame::near(p, ground, 8));
+        assert_eq!(inked, 0, "an empty slot at {s}");
     }
 }
 

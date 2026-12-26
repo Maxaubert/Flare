@@ -609,3 +609,31 @@ fn an_install_waits_for_a_check_already_in_flight() {
     assert!(!r.feed.files_left());
     assert_eq!(r.engine.offer().expect("offer").version, "1.3.0");
 }
+
+/// A check that never answers (a stalled connection) does not hold a cancelled install.
+#[test]
+fn a_cancel_ends_an_install_that_waits_for_a_stalled_check() {
+    let latch = Latch::new();
+    let r = live(offered("1.2.0"));
+    r.engine.tick();
+    let token = r.engine.offer().expect("offer").token;
+    r.feed.hold_checks(&latch);
+    let checker = {
+        let engine = r.engine.clone();
+        thread::spawn(move || engine.tick())
+    };
+    wait_until("the second check to start", || r.feed.checks() == 2);
+    let installer = {
+        let engine = r.engine.clone();
+        thread::spawn(move || engine.install(Some(token), &|| {}))
+    };
+    // Asked again each time: a cancel before the run is current does nothing.
+    wait_until("the cancelled install to return", || {
+        r.engine.cancel();
+        installer.is_finished()
+    });
+    assert!(!installer.join().expect("installer"));
+    assert_eq!(r.feed.downloads(), 0);
+    latch.open();
+    checker.join().expect("checker");
+}

@@ -552,9 +552,11 @@ pub enum SnapPick {
     PrintWindow,
 }
 
-/// The `Auto` chooser: Slint's snapshot unless it failed or came back all one value.
-pub fn pick_snapshot(slint: &Result<Snap, String>) -> SnapPick {
+/// The `Auto` chooser: Slint's snapshot unless it failed or came back all one value. Where there is no `PrintWindow`
+/// (macOS) Slint's own answer always stands, its error included.
+pub fn pick_snapshot(slint: &Result<Snap, String>, has_print_window: bool) -> SnapPick {
     match slint {
+        _ if !has_print_window => SnapPick::UseSlint,
         Ok(s) if !s.is_blank() => SnapPick::UseSlint,
         _ => SnapPick::PrintWindow,
     }
@@ -960,6 +962,7 @@ pub fn event_from_chord(chord: &str, down: bool) -> Result<KeyEvent, String> {
         shift,
         alt,
         meta,
+        repeat: false,
     })
 }
 
@@ -982,6 +985,7 @@ pub fn event_from_char(c: char, down: bool) -> KeyEvent {
             shift,
             alt: false,
             meta: false,
+            repeat: false,
         },
         None => KeyEvent {
             pressed: down,
@@ -992,6 +996,7 @@ pub fn event_from_char(c: char, down: bool) -> KeyEvent {
             shift: false,
             alt: false,
             meta: false,
+            repeat: false,
         },
     }
 }
@@ -1223,30 +1228,23 @@ pub fn drag_events(from: (f32, f32), to: (f32, f32), steps: u32, b: Button) -> V
 
 // ---- drops ---------------------------------------------------------------------------------
 
-/// What a file drop calls: winit's `HoveredFile` and `DroppedFile` end in these two.
+/// What a file drop calls: winit's `HoveredFile` and `DroppedFile`.
 pub trait DropTarget {
     fn hovered(&mut self);
     fn dropped(&mut self, path: PathBuf, at: (f32, f32));
 }
 
 impl DropTarget for AppCtl {
-    fn hovered(&mut self) {
-        self.on_hovered_file();
-    }
+    /// The window does nothing while a file hovers it: only the drop counts.
+    fn hovered(&mut self) {}
     fn dropped(&mut self, path: PathBuf, at: (f32, f32)) {
         self.on_dropped_path(path, at);
     }
 }
 
-/// A file hovers the window and nothing is dropped (winit's `HoveredFile` alone): a drag in flight.
+/// A file hovers the window and nothing is dropped (winit's `HoveredFile` alone).
 pub fn hover_files(target: &mut dyn DropTarget) {
     target.hovered();
-}
-
-/// Whether the controller hears the injected cursor: a collapsed sidebar is revealed by it, and a
-/// file drag in flight ends on the next move (the real window tells it with every `CursorMoved`).
-pub fn cursor_listening(sidebar_collapsed: bool, drag_in_flight: bool) -> bool {
-    sidebar_collapsed || drag_in_flight
 }
 
 /// Hovered, then each path dropped at `at`.
@@ -1362,13 +1360,7 @@ impl GlueCtx {
     fn dispatch(&self, events: Vec<WindowEvent>) -> Result<(), String> {
         let app = self.app.upgrade().ok_or("the window is gone")?;
         for e in events {
-            let in_flight = self
-                .ctl
-                .upgrade()
-                .and_then(|rc| rc.try_borrow().ok().map(|c| c.drag_in_flight()))
-                .unwrap_or(false);
-            if let Some(told) =
-                cursor_forward(&e, cursor_listening(app.get_sidebar_collapsed(), in_flight))
+            if let Some(told) = cursor_forward(&e, app.get_sidebar_collapsed())
                 && let Some(rc) = self.ctl.upgrade()
                 && let Ok(mut c) = rc.try_borrow_mut()
             {
@@ -1483,7 +1475,7 @@ impl GlueCtx {
         Ok(())
     }
 
-    /// `Snapshot`: Slint's own snapshot first, then `PrintWindow`; the PNG is in device pixels.
+    /// `Snapshot`: Slint's own snapshot first, then `PrintWindow` (Windows); the PNG is in device pixels.
     fn snapshot(&self, path: &str, mode: Option<SnapMode>) -> Reply {
         let Some(app) = self.app.upgrade() else {
             return err("the window is gone");
@@ -1497,7 +1489,7 @@ impl GlueCtx {
             SnapMode::PrintWindow => via_print(),
             SnapMode::Auto => {
                 let first = slint_snapshot(app.window());
-                match pick_snapshot(&first) {
+                match pick_snapshot(&first, cfg!(windows)) {
                     SnapPick::UseSlint => {
                         log::info!("e2e: snapshot mode auto used the Slint snapshot");
                         first
@@ -2066,6 +2058,15 @@ fn handle(ctx: &GlueCtx, req: Request, resp: Responder) {
         Request::DeviceUserInput => ctx.device_user_input(),
         Request::WebZoom { factor } => ctx.web_zoom(factor),
         Request::ToastClick { tab } => ctx.toast_click(&tab),
+        #[cfg(windows)]
+        Request::GpuLose {
+            in_frame,
+            fail,
+            refuse,
+            cpu,
+        } => crate::gpu_recovery::e2e_lose(in_frame, fail, refuse, cpu),
+        #[cfg(not(windows))]
+        Request::GpuLose { .. } => Err("Windows only: a Mac cannot remove its device".into()),
     };
     resp.reply(match result {
         Ok(()) => Reply::Ok,
@@ -2420,19 +2421,6 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_in_flight_makes_the_controller_hear_the_cursor() {
-        let at = LogicalPosition::new(40.0, 10.0);
-        let mv = WindowEvent::PointerMoved { position: at };
-        assert!(cursor_listening(false, true));
-        assert!(cursor_listening(true, false));
-        assert!(!cursor_listening(false, false));
-        assert_eq!(
-            cursor_forward(&mv, cursor_listening(false, true)),
-            Some(Some((40.0, 10.0)))
-        );
-    }
-
-    #[test]
     fn block_ui_replies_before_it_blocks() {
         let (resp, rx) = crate::e2e_hook::responder();
         let order = std::cell::RefCell::new(Vec::new());
@@ -2544,32 +2532,20 @@ mod tests {
 
     #[test]
     fn a_click_reaches_the_slint_component_at_every_scale() {
+        use crate::TabSidebarPreview;
         use crate::ui_harness::{Harness, SCALES};
-        use crate::{StripGeom, TabStripPreview};
-        use slint::ModelRc;
         for s in SCALES {
-            let h = Harness::new(s, 400, 36, || {
-                let c = TabStripPreview::new().expect("the strip builds");
-                c.set_rows(ModelRc::default());
-                c.set_geom(StripGeom {
-                    more_x: 0,
-                    more_w: 0,
-                    plus_x: 100,
-                    plus_w: 28,
-                    more_count: 0,
-                    dots: ModelRc::default(),
-                });
-                c.set_strip_x(0.0);
-                c.set_new_tab_title("New tab".into());
-                c
+            let h = Harness::new(s, 700, 500, || {
+                TabSidebarPreview::new().expect("the sidebar builds")
             });
+            h.advance(0);
             let news = Rc::new(RefCell::new(0));
             let n = news.clone();
             h.comp.on_new_tab(move || *n.borrow_mut() += 1);
-            // The strip's geometry is in device pixels: the button's centre is 114 of them.
+            // The New tab button is the last 34 px over the sidebar's 8 px foot: css 458..492, its middle 475.
             for e in pointer_events(
-                114.0 / s,
-                18.0,
+                60.0,
+                475.0,
                 &PointerAction::Click {
                     button: Button::Left,
                     count: 1,
@@ -2770,14 +2746,19 @@ mod frame_tests {
             h: 2,
             rgba: vec![7; 16],
         };
-        assert_eq!(pick_snapshot(&Ok(blank)), SnapPick::PrintWindow);
-        assert_eq!(pick_snapshot(&Err("no".into())), SnapPick::PrintWindow);
+        let blank = Ok(blank);
+        assert_eq!(pick_snapshot(&blank, true), SnapPick::PrintWindow);
+        let failed = Err("no".into());
+        assert_eq!(pick_snapshot(&failed, true), SnapPick::PrintWindow);
+        // With no PrintWindow to fall back to, Slint's own picture or error is the answer.
+        assert_eq!(pick_snapshot(&blank, false), SnapPick::UseSlint);
+        assert_eq!(pick_snapshot(&failed, false), SnapPick::UseSlint);
         let empty = Snap {
             w: 0,
             h: 0,
             rgba: vec![],
         };
-        assert_eq!(pick_snapshot(&Ok(empty)), SnapPick::PrintWindow);
+        assert_eq!(pick_snapshot(&Ok(empty), true), SnapPick::PrintWindow);
         let mut varied = vec![7u8; 16];
         varied[12] = 9;
         let ok = Snap {
@@ -2785,7 +2766,7 @@ mod frame_tests {
             h: 2,
             rgba: varied,
         };
-        assert_eq!(pick_snapshot(&Ok(ok)), SnapPick::UseSlint);
+        assert_eq!(pick_snapshot(&Ok(ok), true), SnapPick::UseSlint);
     }
 
     slint::slint! {

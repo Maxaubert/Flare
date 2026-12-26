@@ -727,6 +727,29 @@ fn resume_reaches_the_agent(shell: &str) {
         live.probe.screen("c1")
     );
 
+    // A fork: the same id with Claude's fork flag, and the variable gone too.
+    live.mgr.resize("f1", COLS, ROWS);
+    assert!(live.mgr.reserve("f1"));
+    let sink: Arc<dyn SessionSink> = live.probe.clone();
+    let root = home.path.to_string_lossy();
+    assert!(
+        live.mgr
+            .spawn_fork_reserved("f1", &root, Some(shell), sink, SAMPLE_ID, None),
+        "{shell} did not start the fork"
+    );
+    let want = format!("ARGS:--resume {SAMPLE_ID} --fork-session");
+    assert!(
+        wait_until(40_000, || live.probe.has_row("f1", |r| r.contains(&want))),
+        "{shell}: the agent never got the fork; screen {:?}",
+        live.probe.screen("f1")
+    );
+    std::thread::sleep(Duration::from_millis(800)); // sync-ok: test
+    assert!(
+        !live.probe.text("f1").contains("LEAK"),
+        "{shell}: FLARE_RESUME_ID leaked into the fork; screen {:?}",
+        live.probe.screen("f1")
+    );
+
     live.spawn("x1", &home.path, shell, Some("codex:last"), None);
     assert!(
         wait_until(40_000, || live

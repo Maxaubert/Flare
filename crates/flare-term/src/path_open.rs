@@ -52,10 +52,9 @@ const OPENABLE: &[&str] = &[
     "scss", "sql", "slint", "vue", "svelte",
 ];
 
-/// The extension (lower case) of a file name Windows would read the way it is shown, or None for a
-/// name it would read differently (a trailing dot or space on any segment, a `:` stream) or one with
-/// no extension.
-fn plain_extension(file: &str) -> Option<String> {
+/// The last segment of a path Windows would read the way it is shown, or None for one it would read
+/// differently (a trailing dot or space on any segment, a `:` stream).
+fn plain_last(file: &str) -> Option<&str> {
     let body = file.strip_prefix(r"\\?\").unwrap_or(file);
     let rest = if has_drive_root(body) {
         &body[2..]
@@ -71,8 +70,20 @@ fn plain_extension(file: &str) -> Option<String> {
     {
         return None;
     }
-    let name = rest.rsplit(is_sep).next().unwrap_or(rest);
+    Some(rest.rsplit(is_sep).next().unwrap_or(rest))
+}
+
+/// The extension (lower case) of a [`plain_last`] name, or None for one with no extension.
+fn plain_extension(file: &str) -> Option<String> {
+    let name = plain_last(file)?;
     name.rfind('.').map(|i| name[i + 1..].to_lowercase())
+}
+
+/// True for a file name Windows would read the way it is shown: the name rules of [`may_open`]
+/// without its list, so a name with no extension (`Makefile`) passes too. It says nothing about the
+/// type: the caller asks that as well.
+pub fn plain_name(file: &str) -> bool {
+    plain_last(file).is_some_and(|name| !name.is_empty())
 }
 
 /// The extension of a clicked name for the diagnostics log: one from the allowlist as it is there,
@@ -362,15 +373,27 @@ pub fn resolve_file_of(
     home: &str,
     exts: &[&str],
 ) -> Option<(String, String)> {
+    resolve_file_by(cwd, text, home, &|name| may_show_as(name, exts))
+}
+
+/// A file `ok` agrees to, resolved again in the backend like [`resolve_openable_file`] (rule 13): `ok` is asked for the
+/// name as typed and for the name the file system gives it (rule 14), so a link called `a.py` that leads to `b.exe` is
+/// nothing. `ok` should also ask [`plain_name`].
+pub fn resolve_file_by(
+    cwd: &str,
+    text: &str,
+    home: &str,
+    ok: &dyn Fn(&str) -> bool,
+) -> Option<(String, String)> {
     let gate = StatGate::unmetered(Arc::new(FsStat));
     let hit = path_kinds(cwd, &[text.to_string()], &gate, home)
         .into_iter()
         .next()??;
-    if hit.kind != PathKind::File || !may_show_as(&hit.abs, exts) {
+    if hit.kind != PathKind::File || !ok(&hit.abs) {
         return None;
     }
     let real = canonical(&hit.abs)?;
-    may_show_as(&real, exts).then_some((hit.abs, real))
+    ok(&real).then_some((hit.abs, real))
 }
 
 pub trait PathOpeners {
@@ -531,6 +554,59 @@ mod tests {
         );
         assert!(resolve_file_of(&root, "c.glb", "", &exts).is_none());
         assert!(resolve_file_of(&root, r"\\server\share\a.glb", "", &exts).is_none());
+    }
+
+    #[test]
+    fn resolve_file_by_checks_both_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.py"), b"x").unwrap();
+        std::fs::create_dir(dir.path().join("d.py")).unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let asked = std::cell::Cell::new(0);
+        let up_to = |most: usize| {
+            asked.set(0);
+            resolve_file_by(&root, "a.py", "", &|name| {
+                assert!(name.ends_with("a.py"), "{name}");
+                asked.set(asked.get() + 1);
+                asked.get() <= most
+            })
+        };
+        let got = up_to(2).unwrap();
+        assert!(got.0.ends_with("a.py") && got.1.ends_with("a.py"));
+        assert_eq!(asked.get(), 2, "the typed name and the file system's");
+        assert!(up_to(1).is_none(), "the file system's name is refused");
+        assert!(up_to(0).is_none(), "the typed name is refused");
+        assert_eq!(asked.get(), 1, "a refused name is not looked at again");
+        let all = |_: &str| true;
+        assert!(resolve_file_by(&root, "d.py", "", &all).is_none(), "folder");
+        assert!(resolve_file_by(&root, "gone.py", "", &all).is_none());
+        assert!(resolve_file_by(&root, r"\\server\share\a.py", "", &all).is_none());
+    }
+
+    #[test]
+    fn a_plain_name_with_no_extension_passes_and_a_stream_or_trailing_dot_does_not() {
+        for f in [
+            "Makefile",
+            r"C:\x y\Dockerfile",
+            "/a/b/LICENSE",
+            ".gitignore",
+            "a.py",
+        ] {
+            assert!(plain_name(f), "{f}");
+        }
+        for f in [
+            "",
+            r"C:\x\",
+            "Makefile.",
+            "Makefile ",
+            "Makefile:x.exe",
+            r"C:\x.\Makefile",
+            r"C:\x \a.py",
+        ] {
+            assert!(!plain_name(f), "{f:?}");
+        }
+        // The name says nothing about the type: neither is on the click list.
+        assert!(!may_open("Makefile") && !may_open("a.py"));
     }
 
     #[test]

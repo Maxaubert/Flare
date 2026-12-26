@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flare_surfaces::app::AppSpec;
+use flare_surfaces::page_look::PageAsk;
 pub use flare_surfaces::slot::{Slot, ViewKind};
 use flare_surfaces::web::{PhysRect, site_of};
 #[cfg(doc)]
@@ -734,6 +735,12 @@ pub trait WebBackend {
     }
     fn set_view_bounds(&mut self, slot: &Slot, bounds: PhysRect);
     fn set_view_visible(&mut self, slot: &Slot, visible: bool);
+    /// Lays the plain web page of the tab's panel out at a size of its own and asks it for a colour scheme
+    /// ([`flare_surfaces::page_look`]); the default asks for nothing and the browser is told nothing. `set_bounds`
+    /// then gives the rectangle the page's picture fills. Call it after `open`, also when the view was made again: a
+    /// view keeps it until it closes, over every navigation, and a tab with no view, a mini-app's or a plugin's page
+    /// takes none. A pop-up over the page is never sized.
+    fn set_page(&mut self, _tab: &str, _ask: PageAsk) {}
     /// The window the pages sit in moved (or changed monitor or size): the browser must be told, or the
     /// popups it draws (a select's list, the IME's candidates, its menus) keep the old screen position.
     fn parent_moved(&mut self) {}
@@ -972,6 +979,48 @@ mod tests {
             .count();
         assert_eq!(closes, 3, "{:?}", f.calls());
         assert_eq!(f.controllers(), 1);
+    }
+
+    /// A page's size and colours belong to its view: the same page opened again keeps them, a mini-app and a plugin
+    /// never get them, and a page made anew starts with none until it is asked.
+    #[test]
+    fn a_pages_size_stays_with_its_view_and_an_app_never_takes_one() {
+        use flare_surfaces::page_look::{PageLook, PageSize, Scheme, ask, place};
+        let (sink, _seen) = collecting();
+        let mut f = FakeWeb::new(sink);
+        let r = PhysRect {
+            x: 0,
+            y: 0,
+            w: 400,
+            h: 400,
+        };
+        let look = PageLook {
+            size: PageSize::Phone,
+            scheme: Scheme::Dark,
+            ..PageLook::default()
+        };
+        let phone = ask(look, place(look, r, 1.0).1);
+        let slot = Slot::panel("a");
+        let page = |f: &FakeWeb| f.view(&slot).map(|v| v.page);
+        f.set_page("a", phone);
+        assert_eq!(page(&f), None, "no view yet");
+        f.open("a", "https://a.example/", r, true);
+        assert_eq!(page(&f), Some(PageAsk::default()));
+        f.set_page("a", phone);
+        f.navigate("a", "https://b.example/");
+        f.open("a", "https://c.example/", r, true);
+        assert_eq!(page(&f), Some(phone));
+        f.open_app("a", notes(), r, true);
+        f.set_page("a", phone);
+        assert_eq!(page(&f), Some(PageAsk::default()));
+        f.open("a", "https://a.example/", r, true);
+        assert_eq!(page(&f), Some(PageAsk::default()), "a new view");
+        let asked = f
+            .calls()
+            .into_iter()
+            .filter(|c| *c == Call::Page("a".into(), phone))
+            .count();
+        assert_eq!(asked, 3, "every ask is recorded");
     }
 
     #[test]
@@ -1252,5 +1301,55 @@ mod tests {
                 ..
             })
         ));
+    }
+}
+
+/// Flare's own window, which every view sits in. It is asked for when a view needs it and kept from the first real
+/// answer: a plugin's view can start the host before the window has a handle, and a "no window" kept from then made
+/// every later page of that run fail (rule 1987).
+pub struct Parent {
+    ask: Box<dyn Fn() -> Option<isize>>,
+    held: std::cell::Cell<isize>,
+}
+
+impl Parent {
+    pub fn new(ask: impl Fn() -> Option<isize> + 'static) -> Self {
+        Self {
+            ask: Box::new(ask),
+            held: std::cell::Cell::new(0),
+        }
+    }
+
+    /// The window's handle (its content view on a Mac); 0 while there is none.
+    pub fn get(&self) -> isize {
+        if self.held.get() == 0 {
+            self.held.set((self.ask)().unwrap_or(0));
+        }
+        self.held.get()
+    }
+}
+
+#[cfg(test)]
+mod parent_tests {
+    use super::Parent;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// Rule 1987: no window yet is never the last answer, and a window once found is not asked for again.
+    #[test]
+    fn a_host_made_before_the_window_finds_it_later() {
+        let window = Rc::new(Cell::new(None));
+        let asked = Rc::new(Cell::new(0));
+        let parent = {
+            let (window, asked) = (Rc::clone(&window), Rc::clone(&asked));
+            Parent::new(move || {
+                asked.set(asked.get() + 1);
+                window.get()
+            })
+        };
+        assert_eq!((parent.get(), parent.get()), (0, 0));
+        window.set(Some(7));
+        assert_eq!((parent.get(), parent.get()), (7, 7));
+        assert_eq!(asked.get(), 3);
     }
 }

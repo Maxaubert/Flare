@@ -4,7 +4,8 @@
 //! What is done to Whisper's text before it is pasted. Deterministic only (owner's decision: no second
 //! model), and deliberately timid: text typed into a prompt cannot be taken back, so every rule here
 //! removes something that is certainly not speech, and anything that MIGHT be what the user said is kept.
-//! Whisper's own punctuation and capitalisation are never rewritten.
+//! Whisper's own punctuation and capitalisation are never rewritten here. The person's own words are put right in
+//! the step after this one (`words.rs`), which rewrites nothing while the list is empty.
 //!
 //! ONE RULE IS NOT ABOUT TIDINESS: the result never carries a line break or any other control character.
 //! The text travels as a bracketed paste, which an ESC in the text could close early, so control characters
@@ -229,7 +230,8 @@ fn replace_brackets(s: &str, open: char, close: char) -> String {
 }
 
 /// FILLER (um, uh, erm, hm in any case) at `p`, with NOT_BEFORE checked: returns the index just past it.
-fn filler_end(c: &[char], p: usize) -> Option<usize> {
+/// With `keep_um` the exact word "um" is speech; a longer run ("umm") is a filler in every language.
+fn filler_end(c: &[char], p: usize, keep_um: bool) -> Option<usize> {
     'alts: for alt in FILLER_ALTS {
         let mut k = p;
         for &(letter, min) in alt.iter() {
@@ -242,10 +244,18 @@ fn filler_end(c: &[char], p: usize) -> Option<usize> {
             }
         }
         if !c.get(k).is_some_and(|&ch| is_glued(ch)) {
+            if keep_um && is_um(&c[p..k]) {
+                return None;
+            }
             return Some(k);
         }
     }
     None
+}
+
+/// The exact word "um", in any case.
+fn is_um(word: &[char]) -> bool {
+    matches!(word, ['u' | 'U', 'm' | 'M'])
 }
 
 fn is_leading_punct(c: char) -> bool {
@@ -258,7 +268,7 @@ fn is_tail_punct(c: char) -> bool {
 
 /// `(^\s*|[.!?…]\s+)FILLER(?!glued)[,.!?…]*\s*(\p{L})?` at `p`: returns the lead text kept, the letter
 /// to capitalise (if any), and the index just past the match.
-fn leading_filler_at(c: &[char], p: usize) -> Option<(String, Option<char>, usize)> {
+fn leading_filler_at(c: &[char], p: usize, keep_um: bool) -> Option<(String, Option<char>, usize)> {
     let n = c.len();
     let mut candidates = Vec::new();
     if p == 0 {
@@ -278,7 +288,7 @@ fn leading_filler_at(c: &[char], p: usize) -> Option<(String, Option<char>, usiz
         }
     }
     for q in candidates {
-        if let Some(fe) = filler_end(c, q) {
+        if let Some(fe) = filler_end(c, q, keep_um) {
             let mut r = fe;
             while r < n && is_tail_punct(c[r]) {
                 r += 1;
@@ -300,12 +310,12 @@ fn leading_filler_at(c: &[char], p: usize) -> Option<(String, Option<char>, usiz
 
 /// A filler that LEADS a sentence goes with whatever punctuation hung off it, and hands its capital to
 /// the word that now leads instead.
-fn lead_filler_pass(s: &str) -> String {
+fn lead_filler_pass(s: &str, keep_um: bool) -> String {
     let c: Vec<char> = s.chars().collect();
     let mut out = String::new();
     let mut i = 0;
     while i < c.len() {
-        match leading_filler_at(&c, i) {
+        match leading_filler_at(&c, i, keep_um) {
             Some((lead, letter, end)) => {
                 out.push_str(&lead);
                 if let Some(l) = letter {
@@ -323,7 +333,7 @@ fn lead_filler_pass(s: &str) -> String {
 }
 
 /// Anywhere else a filler goes with a comma that directly follows it, and nothing more.
-fn filler_word_pass(s: &str) -> String {
+fn filler_word_pass(s: &str, keep_um: bool) -> String {
     let c: Vec<char> = s.chars().collect();
     let n = c.len();
     let mut out = String::new();
@@ -331,7 +341,7 @@ fn filler_word_pass(s: &str) -> String {
     while i < n {
         let not_after = i == 0 || !is_glued(c[i - 1]);
         if not_after {
-            if let Some(fe) = filler_end(&c, i) {
+            if let Some(fe) = filler_end(&c, i, keep_um) {
                 let mut e = fe;
                 if e < n && c[e] == ',' {
                     e += 1;
@@ -351,8 +361,8 @@ fn same_letter_ignoring_case(a: char, b: char) -> bool {
 }
 
 /// `NOT_AFTER (\p{L}[\p{L}'’]*)\s+\1 NOT_BEFORE`, global: the second word goes, unless the pair is one
-/// people say on purpose.
-fn doubled_pass(s: &str) -> String {
+/// people say on purpose ("um um" too, where "um" is a word).
+fn doubled_pass(s: &str, keep_um: bool) -> String {
     let c: Vec<char> = s.chars().collect();
     let n = c.len();
     let mut out = String::new();
@@ -379,7 +389,9 @@ fn doubled_pass(s: &str) -> String {
                 && !c.get(after).is_some_and(|&ch| is_glued(ch))
             {
                 let word_text: String = word.iter().collect();
-                if DELIBERATE_PAIRS.contains(&word_text.to_lowercase().as_str()) {
+                if DELIBERATE_PAIRS.contains(&word_text.to_lowercase().as_str())
+                    || (keep_um && is_um(word))
+                {
                     out.extend(&c[i..after]);
                 } else {
                     out.push_str(&word_text);
@@ -517,7 +529,7 @@ fn strip_leading_marks(s: &str) -> String {
 }
 
 /// Apply one global pass until nothing changes (the JavaScript loops `for (prev = ''; prev !== text;)`).
-fn to_standstill(mut text: String, pass: fn(&str) -> String) -> String {
+fn to_standstill(mut text: String, pass: impl Fn(&str) -> String) -> String {
     loop {
         let next = pass(&text);
         if next == text {
@@ -527,7 +539,7 @@ fn to_standstill(mut text: String, pass: fn(&str) -> String) -> String {
     }
 }
 
-fn pass(input: &str) -> String {
+fn pass(input: &str, keep_um: bool) -> String {
     let text: String = input
         .chars()
         .map(|c| if is_note(c) { ' ' } else { c })
@@ -536,10 +548,10 @@ fn pass(input: &str) -> String {
     let text = replace_brackets(&text, '[', ']');
     let text = replace_brackets(&text, '(', ')');
     // One at a time from the front: each removal can put the NEXT filler at the head of the sentence.
-    let text = to_standstill(text, lead_filler_pass);
-    let text = filler_word_pass(&text);
+    let text = to_standstill(text, |t| lead_filler_pass(t, keep_um));
+    let text = filler_word_pass(&text, keep_um);
     // To a standstill, since a global pass pairs "I I I" as (I I) I and stops.
-    let text = to_standstill(text, doubled_pass);
+    let text = to_standstill(text, |t| doubled_pass(t, keep_um));
     let text = to_standstill(text, stranded_pass);
     let text = space_before_mark_pass(&text);
     let text = strip_leading_marks(&text);
@@ -548,12 +560,16 @@ fn pass(input: &str) -> String {
 
 /// Whisper's raw text in, the text to paste out. Returns "" when nothing that was said is left (silence,
 /// a lone "[BLANK_AUDIO]", a lone "Um."), which the caller shows as "Heard nothing" and pastes nothing for.
-pub fn clean_transcript(raw: &str) -> String {
+///
+/// `language` is the one the recording was sent with (`catalog::language_for`): a code, or "auto".
+pub fn clean_transcript(raw: &str, language: &str) -> String {
+    // In German and Portuguese "um" is a normal word ("um acht Uhr", "um carro").
+    let keep_um = matches!(language, "de" | "pt");
     let mut text = squash(&without_controls(raw));
     // A removal can uncover the next one, so run to a standstill. The cap is only there so a bug cannot
     // hang a paste.
     for _ in 0..8 {
-        let next = pass(&text);
+        let next = pass(&text, keep_um);
         if next == text {
             break;
         }
@@ -568,7 +584,10 @@ pub fn clean_transcript(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    /// The cleaner as English gets it; a test about another language calls `super::clean_transcript`.
+    fn clean_transcript(raw: &str) -> String {
+        super::clean_transcript(raw, "en")
+    }
 
     /// The PT list of `[ ]`, `( )` and `* *` contents that are engine noise, as Whisper writes them.
     const ARTIFACT_CASES: &[&str] = &[
@@ -772,6 +791,46 @@ mod tests {
     }
 
     #[test]
+    fn um_is_a_word_in_german_and_portuguese() {
+        for (language, said) in [
+            ("de", "Es geht um das Fenster."),
+            ("de", "Um acht Uhr geht es los."),
+            ("de", "Fertig. Um acht geht es weiter."),
+            ("de", "Es geht um um acht."),
+            ("pt", "Eu quero um carro."),
+            ("pt", "Um, dois, tr\u{ea}s."),
+        ] {
+            assert_eq!(super::clean_transcript(said, language), said, "{language}");
+        }
+    }
+
+    #[test]
+    fn the_other_fillers_still_go_in_german() {
+        for (raw, clean) in [
+            (
+                "Es geht, uh, um das Fenster hmm.",
+                "Es geht, um das Fenster.",
+            ),
+            ("Das ist ummm gut.", "Das ist gut."),
+            ("Uhm, um acht Uhr.", "Um acht Uhr."),
+            ("Umm, erm, ja.", "Ja."),
+        ] {
+            assert_eq!(super::clean_transcript(raw, "de"), clean, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn um_still_goes_in_every_other_language() {
+        for language in ["en", "no", "auto", ""] {
+            assert_eq!(
+                super::clean_transcript("So um we ship it.", language),
+                "So we ship it.",
+                "{language:?}"
+            );
+        }
+    }
+
+    #[test]
     fn does_not_touch_words_that_contain_them() {
         let s = "The umbrella will hum; Uhura hummed, the drummer erred.";
         assert_eq!(clean_transcript(s), s);
@@ -900,16 +959,24 @@ mod tests {
         inputs.push(PIECES.join("\n"));
         inputs.extend(generated(3000));
         for raw in &inputs {
-            let out = clean_transcript(raw);
-            assert_no_breaks_or_controls(&out, raw);
+            for language in ["en", "de"] {
+                let out = super::clean_transcript(raw, language);
+                assert_no_breaks_or_controls(&out, raw);
+            }
         }
     }
 
     #[test]
     fn is_stable_cleaning_a_cleaned_text_changes_nothing() {
         for raw in generated(1500) {
-            let once = clean_transcript(&raw);
-            assert_eq!(clean_transcript(&once), once, "{raw:?}");
+            for language in ["en", "de"] {
+                let once = super::clean_transcript(&raw, language);
+                assert_eq!(
+                    super::clean_transcript(&once, language),
+                    once,
+                    "{language} {raw:?}"
+                );
+            }
         }
     }
 

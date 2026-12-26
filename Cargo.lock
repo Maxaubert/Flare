@@ -100,8 +100,6 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.34.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "106c2b961215864d1c2e703ee63269c25c4e80a577ffb2c1017b9c17dcdf83a1"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -1133,6 +1131,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-foundation"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1145,7 +1153,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c07782be35f9e1140080c6b96f0d44b739e2278479f64e02fdab4e32dfd8b081"
 dependencies = [
  "bitflags 1.3.2",
- "core-foundation",
+ "core-foundation 0.9.4",
  "core-graphics-types",
  "foreign-types",
  "libc",
@@ -1158,7 +1166,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "45390e6114f68f718cc7a830514a96f903cccd70d02a8f6d9f643ac4ba45afaf"
 dependencies = [
  "bitflags 1.3.2",
- "core-foundation",
+ "core-foundation 0.9.4",
  "libc",
 ]
 
@@ -1857,6 +1865,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
+ "core-foundation 0.10.1",
  "ed25519-dalek",
  "embed-resource",
  "env_logger",
@@ -1875,6 +1884,7 @@ dependencies = [
  "flare-render",
  "flare-settings",
  "flare-shells",
+ "flare-soft-frame",
  "flare-surfaces",
  "flare-tabs",
  "flare-temp-helper",
@@ -1886,6 +1896,8 @@ dependencies = [
  "getrandom 0.2.17",
  "hkdf 0.13.0",
  "hmac 0.12.1",
+ "i-slint-core",
+ "i-slint-renderer-femtovg",
  "image",
  "libc",
  "log",
@@ -1901,6 +1913,7 @@ dependencies = [
  "pollster",
  "raw-window-handle",
  "resvg",
+ "security-framework",
  "serde_json",
  "sha2 0.10.9",
  "sha2 0.11.1",
@@ -1921,10 +1934,22 @@ name = "flare-agent"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "flare-win",
+ "flare-base",
  "log",
  "regex",
  "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "flare-base"
+version = "0.1.0"
+dependencies = [
+ "flare-proc",
+ "libc",
+ "log",
  "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
@@ -1953,6 +1978,7 @@ name = "flare-convo"
 version = "0.1.0"
 dependencies = [
  "flare-agent",
+ "flare-ctl",
  "log",
  "regex",
  "serde_json",
@@ -2003,7 +2029,7 @@ name = "flare-diag"
 version = "0.1.0"
 dependencies = [
  "flare-agent",
- "flare-settings",
+ "flare-base",
  "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
@@ -2120,9 +2146,9 @@ dependencies = [
 name = "flare-mods"
 version = "0.1.0"
 dependencies = [
+ "flare-base",
  "flare-ctl",
  "flare-proc",
- "flare-settings",
  "libc",
  "log",
  "objc2 0.6.5",
@@ -2159,6 +2185,7 @@ dependencies = [
  "ttf-parser",
  "unicode-width",
  "wgpu",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
@@ -2179,6 +2206,7 @@ dependencies = [
 name = "flare-settings"
 version = "0.1.0"
 dependencies = [
+ "flare-base",
  "flare-theme",
  "log",
  "rusty-leveldb",
@@ -2198,11 +2226,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "flare-soft-frame"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "png",
+ "slint",
+]
+
+[[package]]
 name = "flare-surfaces"
 version = "0.1.0"
 dependencies = [
+ "flare-base",
  "flare-ctl",
- "flare-settings",
  "flare-shells",
  "image",
  "log",
@@ -2224,6 +2261,7 @@ dependencies = [
  "flare-win",
  "serde_json",
  "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -2309,9 +2347,12 @@ dependencies = [
 name = "flare-win"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
+ "accesskit_windows",
  "base64 0.23.1",
  "block2 0.6.2",
  "dispatch2",
+ "flare-base",
  "flare-proc",
  "flare-settings",
  "flare-shells",
@@ -2330,6 +2371,7 @@ dependencies = [
  "tempfile",
  "uuid",
  "windows",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 
@@ -5612,6 +5654,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "security-framework"
+version = "3.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
+dependencies = [
+ "bitflags 2.13.2",
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
+ "libc",
+ "security-framework-sys",
+]
+
+[[package]]
+name = "security-framework-sys"
+version = "2.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
 name = "self_cell"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7754,7 +7819,7 @@ dependencies = [
  "calloop 0.13.0",
  "cfg_aliases 0.2.2",
  "concurrent-queue",
- "core-foundation",
+ "core-foundation 0.9.4",
  "core-graphics",
  "cursor-icon",
  "dpi",

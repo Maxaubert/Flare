@@ -2,6 +2,10 @@
 //! `ui/scrollbar.slint` draws. Pure geometry here; `place` hands the front shell's history to the
 //! window after every rendered frame.
 
+use std::sync::Arc;
+
+use flare_term::handle::TermHandle;
+
 use crate::AppWindow;
 use crate::window::FrontCell;
 
@@ -35,19 +39,36 @@ pub fn place(app: &AppWindow, front: &FrontCell) {
         app.set_scroll_on(false);
         return;
     };
-    let (history, rows, offset) =
-        handle.with_emu_quiet(|e| (e.history_size(), e.rows(), e.display_offset()));
-    let scale = app.get_scale().max(0.01);
-    let track = app.get_grid_phys_height() as f32 / scale;
-    match thumb(history, rows, offset, track) {
-        Some(t) => {
+    match thumb_of(app, &handle, app.get_grid_phys_height()) {
+        Some((t, back)) => {
             app.set_scroll_top(t.top);
             app.set_scroll_len(t.len);
-            app.set_scroll_back(offset > 0);
+            app.set_scroll_back(back);
             app.set_scroll_on(true);
         }
         None => app.set_scroll_on(false),
     }
+}
+
+/// The same for the second shell's drawer; None once no drawer shows.
+pub fn place_drawer(app: &AppWindow, shell: Option<&Arc<TermHandle>>) {
+    match shell.and_then(|h| thumb_of(app, h, app.get_drawer_phys_height())) {
+        Some((t, back)) => {
+            app.set_drawer_scroll_top(t.top);
+            app.set_drawer_scroll_len(t.len);
+            app.set_drawer_scroll_back(back);
+            app.set_drawer_scroll_on(true);
+        }
+        None => app.set_drawer_scroll_on(false),
+    }
+}
+
+/// A shell's thumb on a grid `track_phys` device pixels high, and whether its view is scrolled back.
+fn thumb_of(app: &AppWindow, handle: &TermHandle, track_phys: i32) -> Option<(Thumb, bool)> {
+    let (history, rows, offset) =
+        handle.with_emu_quiet(|e| (e.history_size(), e.rows(), e.display_offset()));
+    let track = track_phys as f32 / app.get_scale().max(0.01);
+    thumb(history, rows, offset, track).map(|t| (t, offset > 0))
 }
 
 #[cfg(test)]

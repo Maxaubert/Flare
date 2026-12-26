@@ -596,6 +596,63 @@ fn a_dialog_held_for_the_agent_is_answered_before_the_persons_step() {
     assert_eq!(navs(&slot), before, "the step waits for the answer");
 }
 
+/// A clicked web link is the person's step too: it never answers a dialog that is up. The page stays, the dialog is the
+/// person's now, and the link opens in the system browser.
+#[test]
+fn a_clicked_link_leaves_a_page_with_a_dialog_up_alone() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    let wait = running_wait(&f, &id);
+    dialog(&slot, &id, 97, DialogKind::Confirm, "Discard?");
+    f.pump();
+    assert!(wait.try_recv().unwrap().is_err());
+    assert!(!f.h.comp.get_dialog_open());
+    f.ctl.borrow_mut().open_web_link(&id, TWO);
+    f.pump();
+    assert!(f.h.comp.get_dialog_open(), "the person's now");
+    assert!(answers(&slot).is_empty(), "nobody answered it for them");
+    assert_eq!(f.log.borrow().urls, [TWO]);
+    assert_eq!(f.ctl.borrow().panels.web_target(&id).as_deref(), Some(PAGE));
+}
+
+/// The same for a mini-app: its dialog is not answered with Cancel, and the app stays in the panel.
+#[test]
+fn a_clicked_link_leaves_a_mini_app_with_a_dialog_up_alone() {
+    use flare_surfaces::app;
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = f.ctl.borrow().front_id().unwrap();
+    let root = f.dir.path().join("apps");
+    f.ctl.borrow_mut().set_apps_root(root.clone());
+    let html = app::wrap_html("<p>hello</p>", false);
+    let spec = app::write_app(&root, 1, &[(app::PAGE, html.as_bytes())], false).unwrap();
+    let rx = ask(
+        &f,
+        CtlOp::ShowApp {
+            tab: id.clone(),
+            spec: spec.clone(),
+            title: "Chart".into(),
+            diagram: false,
+        },
+    );
+    finish(&fake(&slot), &id, &spec.url, 1);
+    f.pump();
+    assert!(rx.try_recv().unwrap().is_ok());
+    f.ctl.borrow_mut().refresh();
+    f.pump();
+    dialog(&slot, &id, 98, DialogKind::Confirm, "Discard?");
+    f.pump();
+    f.ctl.borrow_mut().open_web_link(&id, TWO);
+    f.pump();
+    assert!(f.h.comp.get_dialog_open(), "the person's now");
+    assert!(answers(&slot).is_empty(), "nobody answered it for them");
+    assert_eq!(f.log.borrow().urls, [TWO]);
+    let c = f.ctl.borrow();
+    assert!(c.panels.is_app(&id));
+    assert_eq!(c.panels.web_target(&id), Some(spec.url));
+}
+
 // ---- the browser's other windows: sign-in, client certificate, file picker, print, Save As (rule 1781) ----
 
 fn withheld(slot: &Slot, tab: &str, kind: DialogKind) {

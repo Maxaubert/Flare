@@ -430,6 +430,7 @@ pub fn run(user_data_dir: Option<&Path>, e2e: bool, may_start: bool) -> i32 {
         pipe: pipe.clone(),
         user_data_dir: user_data_dir.map(Path::to_path_buf),
         e2e,
+        hidden: true,
     };
     let ready: ReadyCheck = Box::new(move || {
         if !may_start {

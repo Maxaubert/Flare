@@ -314,7 +314,7 @@ fn launch_with_tab(ctx: &mut Ctx) -> Result<App, String> {
     ctx.launch(Launch {
         folders: vec![alpha],
         renderer: Some("software"),
-        tabs_along_the_top: true,
+        sidebar_collapsed: true,
         marks_as_bar: true,
         ..Launch::default()
     })
@@ -763,7 +763,8 @@ pub fn settings_search(ctx: &mut Ctx) -> Result<(), String> {
     ctx.until("one tab open", 15_000, &mut || tabs(&mut app) == 1);
     resize_settled(ctx, &mut app, 1600.0, 1000.0);
     // The index: every row of the catalogue that is findable on this PC (the NVIDIA-only row is not
-    // indexed here; the Dictation page is wired, M8 Task 24, so its rows are).
+    // indexed here; the Dictation page is wired, M8 Task 24, so its rows are). The catalogue holds the
+    // rows of every OS: the Device panel's is drawn on macOS only, the Explorer menu's on Windows only.
     let cat = probe(&mut app, "settings.rows", json!({ "catalogue": true }));
     let indexed: Vec<(String, String)> = cat["rows"]
         .as_array()
@@ -771,6 +772,11 @@ pub fn settings_search(ctx: &mut Ctx) -> Result<(), String> {
         .unwrap_or_default()
         .iter()
         .filter(|r| !r["only_nvidia"].as_bool().unwrap_or(false))
+        .filter(|r| match str_of(r, "id") {
+            "device-shutdown" => cfg!(target_os = "macos"),
+            "explorer-verb" => cfg!(windows),
+            _ => true,
+        })
         .map(|r| (str_of(r, "id").to_string(), str_of(r, "label").to_string()))
         .collect();
     ctx.ok(
@@ -862,8 +868,13 @@ pub fn settings_search(ctx: &mut Ctx) -> Result<(), String> {
 
     // KEYBOARD ONLY: the field, Down, Enter. The focus itself is not probed (Slint exposes no focus
     // query), so the row being on screen and flashed on the page it lives on stands for it.
+    let (query, target) = if cfg!(windows) {
+        ("explorer", "explorer-verb")
+    } else {
+        ("hide folders", "recent-hide-open")
+    };
     focus_find(&mut app);
-    let _ = app.session.type_text("explorer");
+    let _ = app.session.type_text(query);
     let counted = ctx.until("a status line says how many", 3_000, &mut || {
         str_of(&search_now(&mut app), "status").contains("result")
     });
@@ -876,7 +887,7 @@ pub fn settings_search(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(at_first, "Down moves to the first result");
     let _ = app.session.key("Enter");
     let opened = ctx.until("Enter opens the row", 4_000, &mut || {
-        row_landed(&mut app, "explorer-verb")
+        row_landed(&mut app, target)
     });
     ctx.ok(
         opened,

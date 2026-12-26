@@ -5,6 +5,7 @@
 use flare_agent::mark_motion::{ClockHeal, WATCHDOG_MS};
 
 use super::*;
+use flare_settings::term_prefs::set_dev_preview;
 
 /// A tab whose agent is working, with the mark clock running at controller time 1000.
 fn working() -> Fx {
@@ -198,4 +199,127 @@ fn the_watchdog_runs_only_while_something_would_move_and_leaves_a_good_clock_alo
         !f.ctl.borrow().mark_watchdog_running(),
         "nothing moves: the watchdog stops too"
     );
+}
+
+/// macOS: a window wholly covered (or on another Space) draws no mark frames, and the watchdog does not "heal" the
+/// standing clock. The marks move again when the window shows.
+#[test]
+fn a_covered_window_draws_no_mark_frames_and_moves_again_when_shown() {
+    let f = working();
+    let before = f.ctl.borrow().mark_frames();
+    for _ in 0..50 {
+        f.step(20);
+    }
+    let open = f.ctl.borrow().mark_frames() - before;
+    eprintln!("mark frames in one second: shown {open}");
+    assert!(open > 20, "{open} frames in a second while shown");
+    // Ignored under `--e2e`, as these windows are: the clock goes on.
+    f.ctl.borrow_mut().on_occluded(true);
+    assert!(f.clock_running());
+    f.occlude(true);
+    assert!(!f.clock_running());
+    let before = f.ctl.borrow().mark_frames();
+    for _ in 0..(3 * WATCHDOG_MS / 100) {
+        f.step(100);
+    }
+    assert_eq!(
+        f.ctl.borrow().mark_frames(),
+        before,
+        "no frames while covered"
+    );
+    eprintln!("mark frames in {} ms covered: 0", 3 * WATCHDOG_MS);
+    assert!(
+        f.ctl.borrow().mark_heals().is_empty(),
+        "a covered window is no stall"
+    );
+    f.occlude(false);
+    assert!(f.clock_running());
+    assert!(f.turns_within(1000), "the marks move again once shown");
+}
+
+/// Output from a tab behind the front one asks for no whole-window frame; the front tab's own output still does
+/// (docs/perf/2026-12-23-app-idle.md).
+#[test]
+fn output_behind_the_front_tab_asks_for_no_window_frame() {
+    // What opening the tabs reported (their folders, titles) is drained first, and the front grid is drawn.
+    let f = two_tabs_drawn();
+    let wakes = |cwd: &str| {
+        let before = f.ctl.borrow().wake_redraws();
+        for i in 0..40 {
+            f.say(cwd, &format!("line {i}\r\n"));
+            std::thread::sleep(std::time::Duration::from_millis(12)); // sync-ok: test code only
+            f.pump();
+        }
+        f.ctl.borrow().wake_redraws() - before
+    };
+    let behind = wakes("C:\\a");
+    let front = wakes("C:\\b");
+    eprintln!("whole-window redraws from 40 output batches: behind {behind}, front {front}");
+    assert_eq!(
+        behind, 0,
+        "the tab behind printed: nothing on screen changed"
+    );
+    assert!(front > 0, "the front tab printed: its grid is drawn");
+}
+
+/// Two tabs (the second in front) with what opening them reported drained, and the front grid drawn.
+fn two_tabs_drawn() -> Fx {
+    let f = fx();
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(10)); // sync-ok: test code only
+        f.pump();
+    }
+    if let Some(h) = f.ctl.borrow().front_handle() {
+        h.snapshot();
+    }
+    f
+}
+
+/// Folds every queued shell wake into one, as the window's wake gate does when several land before it runs.
+pub(super) fn merge_wakes(f: &Fx) {
+    let mut q = f.q.lock().unwrap();
+    q.retain(|m| !matches!(m, UiMsg::HostWake));
+    q.push_back(UiMsg::HostWake);
+}
+
+/// The front grid changed with no output event of its own (a synchronized update's release, a selection cleared)
+/// and its wake merged with a background tab's output: the window still draws it.
+#[test]
+fn a_front_grid_change_merged_with_background_output_is_drawn() {
+    let f = two_tabs_drawn();
+    let before = f.ctl.borrow().wake_redraws();
+    let front = f.ctl.borrow().front_handle().expect("a front shell");
+    front.with_emu(|_| ());
+    f.say("C:\\a", "line\r\n");
+    std::thread::sleep(std::time::Duration::from_millis(50)); // sync-ok: test code only
+    merge_wakes(&f);
+    f.pump();
+    assert!(
+        f.ctl.borrow().wake_redraws() > before,
+        "the front grid changed: its frame is asked for"
+    );
+}
+
+/// Output behind the front tab arms the question watch: the controller's timer runs it, so a question a background
+/// session prints is read without other input (dev preview off, which used to start the timer by chance).
+#[test]
+fn background_output_starts_the_timer_for_the_question_watch() {
+    let f = two_tabs_drawn();
+    set_dev_preview(&f.prefs, false);
+    for _ in 0..100 {
+        if !f.ctl.borrow().timer_running() {
+            break;
+        }
+        f.clock.set(f.clock.get() + 100);
+        f.h.advance(100);
+    }
+    assert!(!f.ctl.borrow().timer_running(), "the tick went idle");
+    f.say("C:\\a", "line\r\n");
+    std::thread::sleep(std::time::Duration::from_millis(50)); // sync-ok: test code only
+    merge_wakes(&f);
+    f.pump();
+    let c = f.ctl.borrow();
+    assert!(c.hub().next_due().is_some(), "the watch is armed");
+    assert!(c.timer_running(), "the timer runs the armed watch");
 }

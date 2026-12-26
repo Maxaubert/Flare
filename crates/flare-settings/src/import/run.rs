@@ -591,11 +591,12 @@ mod tests {
                 ("prism.window.tabWidth", "1"),
                 ("prism.window.titleBar", "1"),
                 ("prism.dictation.mic", "{}"),
+                ("prism.window.tabLayout", "horizontal"),
             ],
         );
         let prefs = PrefStore::memory();
         let r = run_once(&prefs, &paths(a.path(), t.path()), CEILING);
-        assert_eq!(r.retired, 4);
+        assert_eq!(r.retired, 5);
         assert!(
             r.written
                 .iter()

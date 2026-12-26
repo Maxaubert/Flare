@@ -10,9 +10,10 @@ use serde_json::Value;
 use crate::catalog::valid_language;
 use crate::hotkey::{default_hotkey, usable_hotkey_here, DictMode, Hotkey};
 use crate::tape::ChipLook;
+use crate::words::{read_words, Word};
 
 /// Flare's stored dictation keys, in the order of the Dictation page (the import writes them too).
-pub const KEYS: [&str; 10] = [
+pub const KEYS: [&str; 11] = [
     "flare.dictation.enabled",
     "flare.dictation.mode",
     "flare.dictation.hotkey",
@@ -23,6 +24,7 @@ pub const KEYS: [&str; 10] = [
     "flare.dictation.model",
     "flare.dictation.anywhere",
     "flare.dictation.look",
+    "flare.dictation.words",
 ];
 
 /// The dictation preferences as this copy reads them.
@@ -44,6 +46,8 @@ pub struct DictPrefs {
     pub anywhere: bool,
     /// The chip's look (rule 1690): the swelling blob unless another look was chosen.
     pub look: ChipLook,
+    /// The person's own words (`words.rs`): none until some are added. Never logged.
+    pub words: Vec<Word>,
 }
 
 /// Reads every dictation key through `kv` (the stored text, or None). `app_keys` are the keys this
@@ -65,6 +69,7 @@ pub fn read(kv: &dyn Fn(&str) -> Option<String>, app_keys: &[Hotkey]) -> DictPre
         model: get(KEYS[7]).unwrap_or_default(),
         anywhere: get(KEYS[8]).as_deref() != Some("0"),
         look: ChipLook::of_id(get(KEYS[9]).as_deref().unwrap_or("")),
+        words: read_words(get(KEYS[10]).as_deref()),
     }
 }
 
@@ -129,6 +134,7 @@ mod tests {
                 model: String::new(),
                 anywhere: true,
                 look: ChipLook::Blob,
+                words: Vec::new(),
             }
         );
     }
@@ -240,8 +246,19 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_word_list_leaves_the_other_preferences_alone() {
+        let kv = |key: &str| match key {
+            "flare.dictation.words" => Some("[{\"word\":".to_string()),
+            "flare.dictation.enabled" => Some("1".to_string()),
+            _ => None,
+        };
+        let p = read(&kv, &[]);
+        assert!(p.enabled && p.words.is_empty());
+    }
+
+    #[test]
     fn every_dictation_key_has_a_reader() {
-        let cases: [(&str, &str); 10] = [
+        let cases: [(&str, &str); 11] = [
             ("flare.dictation.enabled", "1"),
             ("flare.dictation.mode", "toggle"),
             (
@@ -255,6 +272,7 @@ mod tests {
             ("flare.dictation.model", "parakeet-v3"),
             ("flare.dictation.anywhere", "0"),
             ("flare.dictation.look", "lava"),
+            ("flare.dictation.words", r#"[{"word":"GitHub"}]"#),
         ];
         assert_eq!(KEYS.len(), cases.len());
         let base = read(&none, &[]);

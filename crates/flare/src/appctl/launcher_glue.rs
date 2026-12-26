@@ -1,7 +1,7 @@
 //! The panel launcher and the panel header's "Open in" in the window (2026-11-24, rules 1384 to 1388). The rules live
 //! in `crate::launcher` (pure, with its tests); this file feeds them the pointer, the keys and the grace timer, pushes
 //! what they say into the window, and does what a row or the button asks with the calls that already exist: the web
-//! panel's `browser_open`, the device panel's `device_open`, the path a file link's "Show in side panel" takes
+//! panel's `browser_open`, the device panel's `device_open`, `files_open`, the path a file link's "Show in side panel" takes
 //! (`show_preview_asked`), `PanelCtl::reopen`, the path openers and `open_url`. The web bar's More menu (rule 1389)
 //! lives here too: its "Open in browser" is the page's "Open in".
 
@@ -15,6 +15,7 @@ use flare_term::path_open::{OpenMode, open_term_path};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{AppCtl, KeyOutcome, PickAnswer, TermMsgBox, UiMsg};
+use crate::files_ctl::{FilesMsg, FilesMsgBox};
 use crate::launcher::{self, Hover, Item, Offer, OpenIn, Where};
 use crate::term_ui::TermMsg;
 use crate::{AppWindow, LauncherRow};
@@ -106,6 +107,7 @@ impl AppCtl {
         let snap = tab.as_deref().and_then(|t| self.panels.snap(t));
         self.launcher.items = launcher::items(Offer {
             device: self.device.offered(),
+            files: true,
             file: !remote,
             // Only a kind this build draws comes back (as for Ctrl+Shift+P).
             last: tab.as_deref().is_some_and(|t| self.panels.has_built(t))
@@ -392,6 +394,7 @@ impl AppCtl {
             Item::Device => {
                 self.device_open(&tab, None);
             }
+            Item::Files => self.files_open(&tab),
             Item::File => self.launcher_pick_file(&tab),
             Item::Last => {
                 if self.panels.reopen(&tab) {
@@ -405,7 +408,8 @@ impl AppCtl {
 
     /// "Open a file...": the system's Open dialog, starting in the tab's folder. The file picked goes the way a file
     /// link's "Show in side panel" goes: a worker resolves and vets it again (rules 13, 14) and the panel shows it as
-    /// what it is; a file the panel cannot show is said in the panel. A cancel does nothing.
+    /// what it is, a script or code file as text only; a file the panel cannot show is said in the panel. A cancel does
+    /// nothing.
     fn launcher_pick_file(&mut self, tab: &str) {
         let Some(pick) = self.launcher.pick_file.clone() else {
             log::info!("no file picker in this run");
@@ -436,6 +440,8 @@ impl AppCtl {
                     let shown = base
                         .zip(name)
                         .and_then(|(b, n)| crate::term_ui::previewable(&b, &n, &home));
+                    // The person picked this file itself: a script is shown as text (never run), by both its names.
+                    let source = || crate::files_ctl::source_file(p.to_str()?, &home);
                     match shown {
                         Some((kind, abs)) => post(UiMsg::Term(TermMsgBox(TermMsg::Preview {
                             tab,
@@ -444,7 +450,12 @@ impl AppCtl {
                             line: None,
                             asked: true,
                         }))),
-                        None => post(UiMsg::Launcher(LauncherMsg::Refused { tab })),
+                        None => post(match source() {
+                            Some(abs) => {
+                                UiMsg::Files(FilesMsgBox(FilesMsg::OpenSource { tab, abs }))
+                            }
+                            None => UiMsg::Launcher(LauncherMsg::Refused { tab }),
+                        }),
                     }
                 });
             if let Err(e) = spawned {
@@ -494,7 +505,8 @@ impl AppCtl {
     // ---- the web bar's More menu (rule 1389) ----
 
     /// The rows the web bar's More menu has for the tab's page now: "Open in browser" for a web address (the rules of
-    /// "Open in", rule 1388), "Draw arrow" while it is offered (rule 256, with the window's room rule).
+    /// "Open in", rule 1388), "Draw arrow" while it is offered (rule 256, with the window's room rule), then the page's
+    /// size and colours, greyed while a pop-up is open over it.
     fn web_more_rows(
         &self,
         app: &AppWindow,
@@ -504,22 +516,16 @@ impl AppCtl {
         let open_in = matches!(launcher::open_in(snap.as_ref()), Some(OpenIn::Url(_)));
         let draw = (self.draw_arrow_offered(tab) && app.get_panel_draw_visible())
             .then(|| self.web.drawing(tab));
-        crate::menus_ui::web_more_rows(open_in, draw)
-            .into_iter()
-            .map(|(r, action)| (r, action.to_string()))
-            .collect()
+        let look = self.panels.page_look(tab);
+        crate::menus_ui::web_more_rows(open_in, draw, look, self.web.popup_open(tab))
     }
 
     /// A click on the web bar's More button: the window's shared menu drops from it (its right edge on the button's,
-    /// under its foot first), with the rows the page has now. With no row there is nothing to show.
+    /// under its foot first), with the rows the page has now.
     pub(super) fn web_more_clicked(&mut self, right: f32, top: f32, foot: f32) {
         let Some(tab) = self.front_id() else { return };
         let Some(app) = self.app() else { return };
         let rows = self.web_more_rows(&app, &tab);
-        if rows.is_empty() {
-            return;
-        }
-        self.close_overflow_quietly();
         self.show_menu_from(
             crate::menus_ui::MenuKind::WebMore { tab },
             rows,
@@ -555,7 +561,28 @@ impl AppCtl {
             WEB_MORE_STOP_DRAW if self.web.drawing(tab) => {
                 self.web.toggle_draw(tab);
             }
-            _ => {}
+            _ => self.page_look_picked(tab, action),
         }
+    }
+
+    /// A size, "Rotate" or colours picked for the page in front; the refresh after the pick lays the page out and keeps
+    /// the choice. Only a plain web page takes one, and none while a pop-up is open over it (rule 251: it may have opened
+    /// under the menu). A new layout is the person's hand on the page: an agent call that runs there ends, `interrupted`.
+    fn page_look_picked(&mut self, tab: &str, action: &str) {
+        if self.panels.web_target(tab).is_none()
+            || self.panels.is_app(tab)
+            || self.web.popup_open(tab)
+        {
+            return;
+        }
+        let old = self.panels.page_look(tab);
+        let Some(new) = crate::menus_ui::web_more_look(old, action) else {
+            return;
+        };
+        let moves = (new.size, new.rotated) != (old.size, old.rotated);
+        if moves && self.web.agent_op(tab).is_some() {
+            self.web.user_input();
+        }
+        self.panels.set_page_look(tab, new);
     }
 }

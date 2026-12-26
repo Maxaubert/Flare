@@ -11,6 +11,7 @@ use flare_settings::kv::PrefStore;
 use flare_settings::recent_roots::remember_root;
 use flare_settings::term_prefs::saved_shell_id;
 use flare_shells::env::PluginEnv;
+use flare_shells::first::FirstStart;
 use flare_term::emulator::TermEvent;
 use flare_term::handle::{StartOptions, TermHandle, Typist};
 use flare_term::pty::PtySpawner;
@@ -24,12 +25,12 @@ use std::time::Duration;
 /// run names in `FLARE_E2E_SHELL` (the Mac E2E runs its PowerShell scenarios in pwsh, rule 1106); the
 /// variable reads as absent without the flag, and Windows never looks.
 #[cfg(not(target_os = "macos"))]
-fn shell_id_of(prefs: &PrefStore) -> Option<String> {
+pub(crate) fn shell_id_of(prefs: &PrefStore) -> Option<String> {
     saved_shell_id(prefs)
 }
 
 #[cfg(target_os = "macos")]
-fn shell_id_of(prefs: &PrefStore) -> Option<String> {
+pub(crate) fn shell_id_of(prefs: &PrefStore) -> Option<String> {
     saved_shell_id(prefs).or_else(|| {
         crate::e2e::global()
             .env(&["FLARE_E2E", "_SHELL"].concat())
@@ -38,7 +39,7 @@ fn shell_id_of(prefs: &PrefStore) -> Option<String> {
 }
 
 /// How long the quit waits for the shells (rule 28).
-const QUIT_WAIT: Duration = Duration::from_secs(3);
+pub(crate) const QUIT_WAIT: Duration = Duration::from_secs(3);
 
 /// What a tab's shell reported, tagged with the tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +111,25 @@ pub enum SizeOwner {
     Remote,
 }
 
+/// The agent a new shell starts by itself: a resume (a session id or a marker), a fork of a session, or a new Claude's
+/// first message.
+#[derive(Default)]
+struct AgentStart<'a> {
+    resume: Option<&'a str>,
+    /// `resume` names the session a fork copies.
+    fork: bool,
+    first: Option<FirstStart>,
+}
+
+impl<'a> AgentStart<'a> {
+    fn resume(resume: Option<&'a str>) -> Self {
+        AgentStart {
+            resume,
+            ..AgentStart::default()
+        }
+    }
+}
+
 pub struct TabHost {
     mgr: Arc<SessionManager>,
     handles: HashMap<String, Arc<TermHandle>>,
@@ -120,7 +140,10 @@ pub struct TabHost {
     /// its first message, so only there does "no session named" mean "nothing was sent". A tab started before the
     /// setting was switched on is not in it.
     hooked: std::collections::HashSet<String>,
+    /// The grid area of a tab with no second shell on the screen: every tab is born at it.
     dims: (usize, usize),
+    /// The tab in front and its own, lower size while its second shell is open under it.
+    front_size: Option<(String, (usize, usize))>,
     waker: Arc<dyn Fn() + Send + Sync>,
     prefs: PrefStore,
     /// Where the Claude plugin lives, found once at startup. None: no shell's environment is
@@ -177,6 +200,7 @@ impl TabHost {
             shell_ids: HashMap::new(),
             hooked: std::collections::HashSet::new(),
             dims: (80, 24),
+            front_size: None,
             waker,
             prefs,
             plugin_dir,
@@ -244,7 +268,7 @@ impl TabHost {
         };
         let at = self.order.iter().position(|x| x == id);
         self.kill(id);
-        self.spawn_in(id, cwd, resume, env, Some(shell));
+        self.spawn_in(id, cwd, AgentStart::resume(resume), env, Some(shell));
         // The tab keeps its place among the live ones.
         if let Some(at) = at {
             self.order.retain(|x| x != id);
@@ -294,7 +318,37 @@ impl TabHost {
         env: Vec<(String, String)>,
     ) {
         let shell_id = shell_id_of(&self.prefs);
-        self.spawn_in(id, cwd, resume, env, shell_id);
+        self.spawn_in(id, cwd, AgentStart::resume(resume), env, shell_id);
+    }
+
+    /// A new Claude with its first message (rule 1827), in the shell the worker picked for it (`pick_shell`) and under
+    /// the accounts any new tab gets. The message goes to that one shell: it is kept nowhere, so no respawn and no
+    /// restored tab sends it again.
+    pub fn spawn_first(&mut self, id: &str, cwd: &str, first: FirstStart, shell_id: &str) {
+        let env = self.account_env();
+        let start = AgentStart {
+            first: Some(first),
+            ..AgentStart::default()
+        };
+        self.spawn_in(id, cwd, start, env, Some(shell_id.to_string()));
+    }
+
+    /// A new Claude that forks the session `session`, in the shell kind `shell_id` and under the account variables `env`:
+    /// the first tab's own. A session id that is none starts no shell, never a plain resume of it.
+    pub fn spawn_fork(
+        &mut self,
+        id: &str,
+        cwd: &str,
+        session: &str,
+        env: Vec<(String, String)>,
+        shell_id: &str,
+    ) {
+        let start = AgentStart {
+            resume: Some(session),
+            fork: true,
+            ..AgentStart::default()
+        };
+        self.spawn_in(id, cwd, start, env, Some(shell_id.to_string()));
     }
 
     /// [`TabHost::spawn_with`] in the shell `shell_id` (None: the default).
@@ -302,7 +356,11 @@ impl TabHost {
         &mut self,
         id: &str,
         cwd: &str,
-        resume: Option<&str>,
+        AgentStart {
+            resume,
+            fork,
+            first,
+        }: AgentStart<'_>,
         env: Vec<(String, String)>,
         shell_id: Option<String>,
     ) {
@@ -335,6 +393,8 @@ impl TabHost {
             root: cwd.to_string(),
             shell_id: shell_id.clone(),
             resume: valid.map(str::to_string),
+            fork,
+            first,
             plugin,
             remote: None,
         });
@@ -474,7 +534,22 @@ impl TabHost {
             return;
         }
         if let Some(h) = self.handles.get(id) {
-            h.resize(self.dims.0, self.dims.1);
+            let (cols, rows) = self.size_here(id);
+            h.resize(cols, rows);
+        }
+    }
+
+    /// The tab in front has this size of its own, lower than the others', while its second shell is open under it (None:
+    /// it has the whole area). The next fit uses it; nothing is resized here.
+    pub fn set_front_size(&mut self, front: Option<(String, (usize, usize))>) {
+        self.front_size = front;
+    }
+
+    /// The size this window gives the tab.
+    fn size_here(&self, id: &str) -> (usize, usize) {
+        match &self.front_size {
+            Some((front, size)) if front == id => *size,
+            _ => self.dims,
         }
     }
 
@@ -484,7 +559,7 @@ impl TabHost {
 
     /// A size or family change, or the shared zoom (rule 1154): every open tab, visible or not,
     /// takes the new grid size through the same resize path as a window resize, so each shell
-    /// reflows.
+    /// reflows. A front tab with a size of its own (`set_front_size`) takes that one.
     pub fn refit_all(&mut self, cols: usize, rows: usize) {
         if cols < 2 || rows < 1 {
             return;
@@ -497,6 +572,7 @@ impl TabHost {
                 continue;
             }
             if let Some(h) = self.handles.get(id) {
+                let (cols, rows) = self.size_here(id);
                 h.resize(cols, rows);
             }
         }
@@ -517,7 +593,8 @@ impl TabHost {
     }
 
     /// The grid area changed: tabs born from now on start at this size, and the front tab's
-    /// handle (if any) resizes. Hidden tabs keep their size until `activate`.
+    /// handle (if any) resizes, to its own size when it has one (`set_front_size`). Hidden tabs keep
+    /// their size until `activate`.
     pub fn set_dims(&mut self, cols: usize, rows: usize, front: Option<&str>) {
         if cols < 2 || rows < 1 {
             return;
@@ -528,6 +605,7 @@ impl TabHost {
         if let Some(f) = front.filter(|f| self.local_owned(f))
             && let Some(h) = self.handles.get(f)
         {
+            let (cols, rows) = self.size_here(f);
             h.resize(cols, rows);
         }
     }
@@ -542,7 +620,8 @@ impl TabHost {
             return;
         }
         if let Some(h) = self.handles.get(id) {
-            h.resize(self.dims.0, self.dims.1);
+            let (cols, rows) = self.size_here(id);
+            h.resize(cols, rows);
         }
     }
 
@@ -594,6 +673,17 @@ impl TabHost {
             self.take_size_back(&id);
         }
         out
+    }
+
+    /// What a worktree removal calls on its worker (BLOCKING, a few seconds at most) before git deletes the folder: it
+    /// ends Flare's own spare shells there, which no tab has.
+    pub fn warm_release(&self) -> Arc<dyn Fn(&str) + Send + Sync> {
+        let mgr = Arc::clone(&self.mgr);
+        Arc::new(move |folder: &str| {
+            if !mgr.drop_warm_under(&|spare| crate::trees::is_inside(spare, folder)) {
+                log::warn!("a spare shell was still ending when its folder was to be removed");
+            }
+        })
     }
 
     /// The session manager, for the agent poll (live pids, output ticks) and the tab tokens.
@@ -1084,6 +1174,21 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_folders_spare_shells_end_and_the_one_beside_it_stays() {
+        let (h, sp, _p) = host();
+        h.prewarm(r"C:\r\w\src");
+        wait_until("the first spare", || sp.made().len() == 1);
+        h.prewarm(r"C:\r\w2");
+        wait_until("the second spare", || sp.made().len() == 2);
+        // A spare counts only once it is kept, which is just after its start.
+        wait_until("the spare to end", || {
+            (h.warm_release())("C:/R/W");
+            sp.made()[0].killed()
+        });
+        assert!(!sp.made()[1].killed());
+    }
+
+    #[test]
     fn shutdown_kills_every_shell_and_waits() {
         let (mut h, sp, _p) = host();
         for (i, n) in ["a", "b", "c"].iter().enumerate() {
@@ -1340,6 +1445,39 @@ mod tests {
         let m = &sp.made()[1];
         assert_eq!(m.spec().exe, "cmd.exe");
         assert_eq!(env_of(m, "FLARE_RESUME_ID").as_deref(), Some(SESSION));
+    }
+
+    /// A fork starts in the shell and under the accounts it is given, never the default ones, with the fork's flag and
+    /// nothing typed. An id that is no session starts no shell at all.
+    #[test]
+    fn a_fork_keeps_the_given_accounts_and_shell_and_types_nothing() {
+        let (mut h, sp, prefs) = host_with(FakeShells::with(vec![cmd_def(), pwsh_def()]));
+        prefs.set("flare.term.shell", "cmd");
+        h.set_account_env(vec![("CLAUDE_CONFIG_DIR".into(), "C:\\other".into())]);
+        h.set_account_switch(true);
+        let own = vec![("CLAUDE_CONFIG_DIR".to_string(), "C:\\own".to_string())];
+        h.spawn_fork("f", "C:\\a", SESSION, own.clone(), "pwsh");
+        made(&sp, 1);
+        let m = &sp.made()[0];
+        assert_eq!(m.spec().exe, "pwsh.exe");
+        assert_eq!(h.shell_id_of("f"), Some(Some("pwsh".to_string())));
+        assert_eq!(env_of(m, "CLAUDE_CONFIG_DIR").as_deref(), Some("C:\\own"));
+        assert_eq!(h.tab_env_of("f"), own);
+        assert_eq!(env_of(m, "FLARE_RESUME_ID").as_deref(), Some(SESSION));
+        let last = m.spec().args.last().cloned().unwrap_or_default();
+        assert!(
+            last.ends_with("claude --resume $r --fork-session --allow-account-switch }"),
+            "{last}"
+        );
+        assert!(m.written().is_empty(), "nothing is typed");
+        for bad in ["codex:last", "x; calc", ""] {
+            h.spawn_fork("bad", "C:\\a", bad, Vec::new(), "pwsh");
+            events_until(&h, |e| {
+                e.contains(&HostEvent::StartFailed { id: "bad".into() })
+            });
+            assert_eq!(sp.made().len(), 1, "{bad:?}");
+            h.kill("bad");
+        }
     }
 
     #[test]

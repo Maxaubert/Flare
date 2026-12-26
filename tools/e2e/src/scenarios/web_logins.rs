@@ -28,15 +28,16 @@ use crate::session::Session;
 const READ: &str = "document.cookie.split('; ').filter(function(c){return c.indexOf('flare_')===0;}).sort().join(',') + '|' + String(localStorage.getItem('flare_ls'))";
 
 /// The scenario's site: `/login` signs in (a cookie for a year, a cookie for the session, and `localStorage`), every
-/// other path is a plain page that sets nothing. It answers until it is dropped.
-struct Site {
+/// other path is a plain page that sets nothing. It answers until it is dropped. A page is as wide as the device it is
+/// on, for `webPageSize`, whose other site this is.
+pub(super) struct Site {
     port: u16,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Site {
-    fn start() -> Result<Site, String> {
+    pub(super) fn start() -> Result<Site, String> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("bind: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -65,7 +66,7 @@ impl Site {
         })
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(super) fn url(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}{path}", self.port)
     }
 }
@@ -101,7 +102,7 @@ fn reply(path: &str) -> String {
         _ => ("Home", "", ""),
     };
     let body = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h1>{title}</h1>{script}</body></html>"
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title}</title></head><body><h1>{title}</h1>{script}</body></html>"
     );
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n{cookies}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",

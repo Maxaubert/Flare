@@ -17,11 +17,21 @@ use crate::ime::CaretFollower;
 use crate::window::{KeyPath, handle_focus, handle_key, release_outcome};
 
 /// The key path the window builds, over the fixture's controller and window.
-fn key_path(f: &Fx, front: Option<Arc<TermHandle>>) -> KeyPath {
+pub(super) fn key_path(f: &Fx, front: Option<Arc<TermHandle>>) -> KeyPath {
+    key_path_with(f, front, Rc::default())
+}
+
+/// The same with the window's part of the second shell's drawer.
+pub(super) fn key_path_with(
+    f: &Fx,
+    front: Option<Arc<TermHandle>>,
+    drawer: Rc<crate::shell_drawer::DrawerView>,
+) -> KeyPath {
     KeyPath::new(
         Rc::downgrade(&f.ctl),
         Rc::new(RefCell::new(front)),
         Rc::new(RefCell::new(CaretFollower::new())),
+        drawer,
         f.h.comp.as_weak(),
         Rc::new(RefCell::new(GridHost::new(
             Box::new(FakeGlyphs::new(8, 16)),
@@ -53,7 +63,7 @@ fn select_all_mod() -> (&'static str, &'static str) {
 }
 
 /// A character key; with the select-all modifier (`ctrl`) held winit's text is dropped (`key_event_from_parts`).
-fn letter(c: &str, pressed: bool, ctrl: bool, shift: bool) -> KeyEvent {
+pub(super) fn letter(c: &str, pressed: bool, ctrl: bool, shift: bool) -> KeyEvent {
     let code = format!("Key{}", c.to_ascii_uppercase());
     let mut ev = KeyEvent::new(c, &code);
     ev.pressed = pressed;
@@ -70,7 +80,7 @@ fn letter(c: &str, pressed: bool, ctrl: bool, shift: bool) -> KeyEvent {
 }
 
 /// A named key (Backspace, ArrowLeft) with no modifier.
-fn named(key: &str, pressed: bool) -> KeyEvent {
+pub(super) fn named(key: &str, pressed: bool) -> KeyEvent {
     let mut ev = KeyEvent::new(key, key);
     ev.pressed = pressed;
     ev
@@ -91,7 +101,7 @@ fn slint_text(ev: &KeyEvent) -> Option<slint::SharedString> {
 }
 
 /// One winit key event through the window: `handle_key`, then Slint when the window lets it through.
-fn winit_key(f: &Fx, kp: &KeyPath, ev: &KeyEvent) -> EventResult {
+pub(super) fn winit_key(f: &Fx, kp: &KeyPath, ev: &KeyEvent) -> EventResult {
     let result = handle_key(kp, ev);
     if matches!(result, EventResult::Propagate)
         && let Some(text) = slint_text(ev)
@@ -108,14 +118,14 @@ fn winit_key(f: &Fx, kp: &KeyPath, ev: &KeyEvent) -> EventResult {
 }
 
 /// A key pressed and let go.
-fn tap(f: &Fx, kp: &KeyPath, down: KeyEvent) {
+pub(super) fn tap(f: &Fx, kp: &KeyPath, down: KeyEvent) {
     let mut up = down.clone();
     up.pressed = false;
     winit_key(f, kp, &down);
     winit_key(f, kp, &up);
 }
 
-fn type_text(f: &Fx, kp: &KeyPath, s: &str) {
+pub(super) fn type_text(f: &Fx, kp: &KeyPath, s: &str) {
     for c in s.chars() {
         tap(f, kp, letter(&c.to_string(), true, false, false));
     }
@@ -253,6 +263,24 @@ fn to_find_bar(f: &Fx) {
     f.h.advance(0);
     assert!(f.h.comp.get_find_open());
     assert!(f.h.comp.get_find_input_focused());
+}
+
+/// What a screen reader or a magnifier is told on both systems (rule 1187, issue #70): the terminal has the keyboard
+/// only while nothing else in the window does.
+#[test]
+fn the_terminal_gives_the_keys_up_for_a_menu_a_field_and_the_panel() {
+    let (f, _kp) = panel_focused();
+    let terminal = || crate::window::terminal_has_keys(&f.h.comp);
+    assert!(!terminal(), "the panel has them");
+    to_find_bar(&f);
+    assert!(!terminal(), "the find bar has them");
+    f.h.comp.invoke_focus_terminal();
+    f.h.advance(0);
+    assert!(terminal());
+    f.h.comp.set_menu_open(true);
+    assert!(!terminal(), "a menu is open");
+    f.h.comp.set_menu_open(false);
+    assert!(terminal());
 }
 
 #[test]

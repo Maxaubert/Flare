@@ -541,6 +541,44 @@ fn a_call_made_after_the_mod_is_turned_off_is_refused_unauthorized() {
     assert_eq!(r["error"]["code"], "unauthorized");
 }
 
+/// A page's size is part of navigation: a mod without the browser permission is refused it, and a mod's own page is
+/// never sized by the agent.
+#[test]
+fn a_mod_without_browser_sets_no_page_size_and_its_own_page_takes_none() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let w = world(&f, |r| mod_with(r, "plain", &["panel", "tools"]));
+    turn(&f, "plain", true);
+    let tab = page_up(&f, &w, &slot, "plain");
+    page_says(
+        &slot,
+        &tab,
+        &json!({"t":"call","id":1,"method":"browser.navigate","params":{"size":"phone"}})
+            .to_string(),
+    );
+    f.pump();
+    let answers = posts(&slot, &tab);
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["error"]["code"], "forbidden", "{}", answers[0]);
+    let rx = call_on_thread(
+        &w.dispatcher,
+        agent_in(&tab),
+        Method::BrowserNavigate,
+        json!({"size": "phone"}),
+    );
+    assert_eq!(answer_of(&f, &rx).unwrap_err().code, code::UNAVAILABLE);
+    let rx = call_on_thread(&w.dispatcher, agent_in(&tab), Method::PanelState, json!({}));
+    let v = answer_of(&f, &rx).unwrap();
+    assert!(v.get("page_size").is_none(), "{v}");
+    assert!(
+        !fake(&slot)
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::Page(..))),
+        "the browser is told nothing"
+    );
+}
+
 #[test]
 fn turning_a_mod_off_closes_its_panel_ends_its_page_and_publishes_the_change() {
     let (f, _h, _) = live(Opts::default());

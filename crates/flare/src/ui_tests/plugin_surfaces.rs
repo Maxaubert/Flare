@@ -9,9 +9,7 @@ use slint::{ModelRc, VecModel};
 
 use crate::menus_ui::{GLYPH_BADGE_PLUS, glyph_path};
 use crate::ui_harness::{Frame, Harness, SCALES};
-use crate::{
-    AppWindow, PluginButton, PluginRow, StripGeom, TabRow, TabSidebarPreview, TabStripPreview,
-};
+use crate::{AppWindow, PluginButton, PluginRow, TabRow, TabSidebarPreview};
 
 /// `Theme.accent-hi`: a ticked checkbox and a ticked button wear it.
 const ACCENT: [u8; 4] = [246, 162, 91, 255];
@@ -168,12 +166,12 @@ fn the_sections_never_crowd_out_the_tab_list() {
     assert!(h.comp.get_sections_h() > 200.0);
 }
 
-fn window(vertical: bool) -> Harness<AppWindow> {
+/// The window with tabs (the bar beside the sidebar) or without (the start screen's top row).
+fn window(has_tabs: bool) -> Harness<AppWindow> {
     let h = Harness::new(1.0, 1000, 640, || {
         AppWindow::new().expect("the window builds")
     });
-    h.comp.set_layout_vertical(vertical);
-    h.comp.set_has_tabs(true);
+    h.comp.set_has_tabs(has_tabs);
     h.advance(0);
     h
 }
@@ -197,8 +195,8 @@ fn top(n: usize) -> Vec<PluginButton> {
 
 #[test]
 fn the_plugins_corner_keeps_its_gap_from_the_window_buttons_in_both_bars() {
-    for vertical in [false, true] {
-        let h = window(vertical);
+    for has_tabs in [false, true] {
+        let h = window(has_tabs);
         assert_eq!(
             h.comp.get_plugin_bar_w(),
             0.0,
@@ -211,16 +209,16 @@ fn the_plugins_corner_keeps_its_gap_from_the_window_buttons_in_both_bars() {
         let w = h.comp.get_plugin_bar_w();
         assert!(
             (w - (3.0 * 26.0 + 2.0 * 4.0 + 10.0)).abs() <= 1.0,
-            "{vertical}: {w}"
+            "{has_tabs}: {w}"
         );
         let end = h.comp.get_plugin_bar_x() + w;
         let buttons = h.comp.get_title_buttons_x();
         assert!(
             end <= buttons + 0.5,
-            "{vertical}: the corner ends at {end}, the buttons start at {buttons}"
+            "{has_tabs}: the corner ends at {end}, the buttons start at {buttons}"
         );
         // What is drawn ends at least 18 px before the first window button's box (the gap and the buttons' padding).
-        let bare = window(vertical).render();
+        let bare = window(has_tabs).render();
         let f = h.render();
         let mut right = 0;
         for y in 0..36 {
@@ -230,16 +228,16 @@ fn the_plugins_corner_keeps_its_gap_from_the_window_buttons_in_both_bars() {
                 }
             }
         }
-        assert!(right > 0, "{vertical}: the chips are drawn");
+        assert!(right > 0, "{has_tabs}: the chips are drawn");
         assert!(
             (right as f32) < buttons + 8.0 - 18.0 + 1.0,
-            "{vertical}: ink at {right}, buttons at {buttons}"
+            "{has_tabs}: ink at {right}, buttons at {buttons}"
         );
     }
 }
 
 #[test]
-fn the_plugins_button_shows_in_the_horizontal_bar_only_and_opens_the_dropdown_under_it() {
+fn the_plugins_button_shows_on_the_start_screen_only_and_opens_the_dropdown_under_it() {
     let h = window(false);
     let clicked = Rc::new(RefCell::new(0));
     {
@@ -288,7 +286,7 @@ fn the_plugins_button_shows_in_the_horizontal_bar_only_and_opens_the_dropdown_un
     }
     h.click(100.0, 400.0);
     assert_eq!(*dismissed.borrow(), 1);
-    // In the vertical layout the sections are in the sidebar: no Plugins button.
+    // With tabs the sections are in the sidebar: no Plugins button.
     let v = window(true);
     v.comp
         .set_plugin_rows(ModelRc::new(VecModel::from(todo_rows())));
@@ -296,8 +294,8 @@ fn the_plugins_button_shows_in_the_horizontal_bar_only_and_opens_the_dropdown_un
     assert_eq!(v.comp.get_plugin_bar_w(), 0.0);
 }
 
-/// Three named tabs of 150 css px with a ring on tab 1; its hover buttons as given.
-fn strip_rows(hov: i32) -> Vec<TabRow> {
+/// Three tabs with a ring on tab 1; its hover buttons as given.
+fn three_rows(hov: i32) -> Vec<TabRow> {
     (0..3)
         .map(|i| {
             let mut r = TabRow {
@@ -305,9 +303,6 @@ fn strip_rows(hov: i32) -> Vec<TabRow> {
                 label: "".into(),
                 tip: format!("C:\\t{i}").into(),
                 kept: true,
-                mode: 0,
-                x: i * 150,
-                w: 150,
                 prog: -1.0,
                 ..TabRow::default()
             };
@@ -323,21 +318,6 @@ fn strip_rows(hov: i32) -> Vec<TabRow> {
             r
         })
         .collect()
-}
-
-fn strip(rows: Vec<TabRow>) -> Harness<TabStripPreview> {
-    let h = Harness::new(1.0, 600, 36, move || {
-        let c = TabStripPreview::new().unwrap();
-        c.set_rows(ModelRc::new(VecModel::from(rows)));
-        c.set_geom(StripGeom {
-            plus_x: 460,
-            plus_w: 36,
-            ..StripGeom::default()
-        });
-        c
-    });
-    h.advance(0);
-    h
 }
 
 /// Where two frames differ: the box of every pixel that is not the same.
@@ -356,25 +336,46 @@ fn diff(a: &Frame, b: &Frame) -> Option<(u32, u32, u32, u32)> {
     out
 }
 
+/// The middle of row 1: the second 46 px card under the 50 px find box (4 px apart).
+const ROW_1: f32 = 50.0 + 46.0 + 4.0 + 23.0;
+
+/// The 220 px sidebar with the three tabs, each named.
+fn hover_side(hov: i32) -> Harness<TabSidebarPreview> {
+    let h = Harness::new(1.0, 700, 500, move || {
+        let c = TabSidebarPreview::new().expect("the preview builds");
+        let rows: Vec<TabRow> = three_rows(hov)
+            .into_iter()
+            .map(|mut r| {
+                r.label = "api".into();
+                r
+            })
+            .collect();
+        c.set_rows(ModelRc::new(VecModel::from(rows)));
+        c
+    });
+    h.advance(0);
+    h
+}
+
 #[test]
-fn hover_buttons_show_on_a_hovered_tab_left_of_its_end_and_never_over_the_ring() {
-    let hovered = |hov: i32| {
-        let h = strip(strip_rows(hov));
-        h.move_to(150.0 + 40.0, 18.0);
-        h.advance(400);
+fn a_sidebar_row_draws_its_hover_buttons_left_of_the_ring() {
+    let drawn = |hov: i32, hovered: bool| {
+        let h = hover_side(hov);
+        if hovered {
+            h.move_to(100.0, ROW_1);
+            h.advance(400);
+        }
         h.render()
     };
-    let (none, two, one) = (hovered(0), hovered(2), hovered(1));
+    let (none, two, one) = (drawn(0, true), drawn(2, true), drawn(1, true));
     let (x0, y0, x1, y1) = diff(&none, &two).expect("the buttons are drawn");
-    // Two 22 px chips 3 apart: 47 px, 20 px tall on the tab's middle.
+    // Two 22 px chips 3 apart: 47 px.
     assert!((x1 + 1 - x0).abs_diff(47) <= 2, "{x0}..{x1}");
-    assert!(y0 >= 7 && y1 <= 28, "{y0}..{y1}");
-    // The end box (the ring, and the X that slides in on hover: 34 px) starts 10 + 34 px from the tab's right
-    // edge; the buttons end 4 px before it.
-    let end_left = 150 + 150 - 10 - 34;
+    // The row's end box (ring and X) starts 8 + 38 px from the card's right edge (the card is 8 px in from 220).
+    let end_left = 220 - 8 - 8 - 38;
     assert!(
-        x1 < end_left - 2,
-        "a button reaches {x1}, the end box starts at {end_left}"
+        x1 < end_left,
+        "a button reaches {x1}, the end starts at {end_left}"
     );
     // One: one chip.
     let (a0, _, a1, _) = diff(&none, &one).expect("one button");
@@ -382,41 +383,12 @@ fn hover_buttons_show_on_a_hovered_tab_left_of_its_end_and_never_over_the_ring()
     // The ticked one wears the accent.
     assert!(two.count_where(x0, y0, x1 + 1, y1 + 1, |p| Frame::near(p, ACCENT, 30)) > 10);
     // Not hovered: nothing.
-    let rest = |hov: i32| strip(strip_rows(hov)).render();
-    assert_eq!(diff(&rest(0), &rest(2)), None);
+    assert_eq!(diff(&drawn(0, false), &drawn(2, false)), None);
 }
 
 #[test]
-fn hover_buttons_are_never_drawn_on_a_narrow_or_an_icon_tab_and_a_click_names_the_tab_and_place() {
-    let mut rows = strip_rows(2);
-    rows[1].w = 100;
-    rows[2].x = 250;
-    let narrow = |rows: Vec<TabRow>| {
-        let h = strip(rows);
-        h.move_to(150.0 + 30.0, 18.0);
-        h.advance(400);
-        h.render()
-    };
-    let mut bare = rows.clone();
-    bare[1].hov_count = 0;
-    assert_eq!(
-        diff(&narrow(bare), &narrow(rows)),
-        None,
-        "under 110 px: none"
-    );
-    let mut icon = strip_rows(2);
-    icon[1].mode = 1;
-    icon[1].w = 40;
-    icon[2].x = 190;
-    let mut icon_bare = icon.clone();
-    icon_bare[1].hov_count = 0;
-    assert_eq!(
-        diff(&narrow(icon_bare), &narrow(icon)),
-        None,
-        "an icon tab: none"
-    );
-
-    let h = strip(strip_rows(2));
+fn a_click_on_a_hover_button_names_the_tab_and_the_place_and_starts_no_carry() {
+    let h = hover_side(2);
     let got: Rc<RefCell<Vec<(String, i32)>>> = Rc::default();
     let pressed = Rc::new(RefCell::new(0));
     {
@@ -424,13 +396,14 @@ fn hover_buttons_are_never_drawn_on_a_narrow_or_an_icon_tab_and_a_click_names_th
         h.comp
             .on_hover_action(move |id, i| g.borrow_mut().push((id.to_string(), i)));
         let p = pressed.clone();
-        h.comp.on_press(move |_, _, _, _| *p.borrow_mut() += 1);
+        h.comp
+            .on_press(move |_, _, _, _, _, _| *p.borrow_mut() += 1);
     }
-    h.move_to(150.0 + 40.0, 18.0);
+    h.move_to(100.0, ROW_1);
     h.advance(400);
-    // The chips end 4 px before the 34 px end box: the second at 150+102-22 .. 150+102, the first 25 px before.
-    h.click(150.0 + 102.0 - 11.0, 18.0);
-    h.click(150.0 + 102.0 - 25.0 - 11.0, 18.0);
+    // The chips end 6 px before the end box (166): the second is 138..160, the first 113..135.
+    h.click(149.0, ROW_1);
+    h.click(124.0, ROW_1);
     assert_eq!(
         *got.borrow(),
         [("t1".to_string(), 1), ("t1".to_string(), 0)]
@@ -442,43 +415,12 @@ fn hover_buttons_are_never_drawn_on_a_narrow_or_an_icon_tab_and_a_click_names_th
     );
 }
 
-#[test]
-fn a_sidebar_row_draws_its_hover_buttons_left_of_the_ring() {
-    let make = |hov: i32| {
-        let h = Harness::new(1.0, 700, 500, move || {
-            let c = TabSidebarPreview::new().expect("the preview builds");
-            let rows: Vec<TabRow> = strip_rows(hov)
-                .into_iter()
-                .map(|mut r| {
-                    r.label = "api".into();
-                    r
-                })
-                .collect();
-            c.set_rows(ModelRc::new(VecModel::from(rows)));
-            c
-        });
-        h.advance(0);
-        // Row 1 is the second 46 px card under the 50 px find box (4 px apart).
-        h.move_to(100.0, 50.0 + 46.0 + 4.0 + 23.0);
-        h.advance(400);
-        h.render()
-    };
-    let (x0, _, x1, _) = diff(&make(0), &make(2)).expect("the buttons are drawn");
-    assert!((x1 + 1 - x0).abs_diff(47) <= 2, "{x0}..{x1}");
-    // The row's end box (ring and X) starts 8 + 38 px from the card's right edge (the card is 8 px in from 220).
-    let end_left = 220 - 8 - 8 - 38;
-    assert!(
-        x1 < end_left,
-        "a button reaches {x1}, the end starts at {end_left}"
-    );
-}
-
 /// Finding 21 (audit 2026-11-18, issue #273): a hovered sidebar row with a ring, progress and two badges. Row 1 of
 /// three, with `hov` hover buttons, in a sidebar `side_w` wide.
 fn crowded_side(side_w: f32, hov: i32) -> Frame {
     let h = Harness::new(1.0, 700, 500, move || {
         let c = TabSidebarPreview::new().expect("the preview builds");
-        let rows: Vec<TabRow> = strip_rows(hov)
+        let rows: Vec<TabRow> = three_rows(hov)
             .into_iter()
             .map(|mut r| {
                 // No name: the frames differ only where a button is drawn.

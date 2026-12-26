@@ -15,13 +15,13 @@ pub enum Dispatch {
     NotAChord,
     /// Consumed: it never reaches the shell.
     Taken,
-    /// F11 acted and the shell hears it as well.
+    /// F11: the shell hears it as well. It acted, unless this was a held key's repeat.
     ActedShellToo,
 }
 
 /// What a chord does, implemented by the window controller.
 pub trait ChordTarget {
-    /// A close question or the update window is up.
+    /// A close question, the update window or the session search is up.
     fn blocked(&self) -> bool;
     fn toggle_fullscreen(&mut self);
     fn toggle_help(&mut self);
@@ -56,10 +56,46 @@ pub trait ChordTarget {
     fn open_browser(&mut self);
     /// Ctrl+Shift+E: the front tab's folder in Explorer (Finder on a Mac); nothing for a remote tab.
     fn open_tab_folder(&mut self);
+    /// Ctrl+Shift+H: the search over every session, open or past.
+    fn search_sessions(&mut self);
+    /// Ctrl+Shift+J: opens the second shell under the tab's terminal, or hides it. The key is the app's either way.
+    fn toggle_drawer(&mut self);
+}
+
+/// Does a held key run this chord once? Its autorepeats then do nothing. The chords that step (the tabs, the zoom) go on
+/// with every repeat; the agent guard has no action to repeat. A new chord has to choose here.
+fn acts_once(id: ChordId) -> bool {
+    match id {
+        ChordId::NextTab
+        | ChordId::JumpTab
+        | ChordId::ZoomIn
+        | ChordId::ZoomOut
+        | ChordId::ZoomReset
+        | ChordId::AgentGuard => false,
+        ChordId::Help
+        | ChordId::Fullscreen
+        | ChordId::Settings
+        | ChordId::FindTab
+        | ChordId::Sidebar
+        | ChordId::NewTab
+        | ChordId::CloseTab
+        | ChordId::Find
+        | ChordId::SystemMenu
+        | ChordId::Panel
+        | ChordId::PanelFocus
+        | ChordId::ReopenTab
+        | ChordId::NewTabIn
+        | ChordId::RemoteTab
+        | ChordId::Browser
+        | ChordId::OpenFolder
+        | ChordId::SearchSessions
+        | ChordId::Drawer => true,
+    }
 }
 
 /// App.tsx `onKey`, in order: a Ctrl chord that is not Tab, Control or Shift ends a Most recent walk;
-/// then the chord is looked up; a swallowed chord does nothing while a question is up; then it acts.
+/// then the chord is looked up; a swallowed chord does nothing while a question is up; the repeat
+/// of a held key does nothing for a chord that acts once; then it acts.
 /// macOS: a Cmd key ends a walk too (the walk is Ctrl+Tab's on both systems).
 pub fn dispatch(ev: &KeyEvent, ctx: &KeyContext, t: &mut dyn ChordTarget) -> Dispatch {
     if !ev.pressed {
@@ -78,6 +114,13 @@ pub fn dispatch(ev: &KeyEvent, ctx: &KeyContext, t: &mut dyn ChordTarget) -> Dis
     };
     if t.blocked() && chord(id).under_modal == UnderModal::Swallow {
         return Dispatch::Taken;
+    }
+    if ev.repeat && acts_once(id) {
+        // F11's repeats still reach the shell, as its press does; any other stays the app's.
+        return match id {
+            ChordId::Fullscreen => Dispatch::ActedShellToo,
+            _ => Dispatch::Taken,
+        };
     }
     match id {
         ChordId::AgentGuard => {}
@@ -122,6 +165,8 @@ pub fn dispatch(ev: &KeyEvent, ctx: &KeyContext, t: &mut dyn ChordTarget) -> Dis
         ChordId::RemoteTab => t.remote_tab(),
         ChordId::Browser => t.open_browser(),
         ChordId::OpenFolder => t.open_tab_folder(),
+        ChordId::SearchSessions => t.search_sessions(),
+        ChordId::Drawer => t.toggle_drawer(),
     }
     Dispatch::Taken
 }
@@ -210,13 +255,18 @@ mod tests {
         fn open_tab_folder(&mut self) {
             self.calls.push("open_tab_folder".into());
         }
+        fn search_sessions(&mut self) {
+            self.calls.push("search_sessions".into());
+        }
+        fn toggle_drawer(&mut self) {
+            self.calls.push("toggle_drawer".into());
+        }
     }
 
     fn on() -> KeyContext {
         KeyContext {
             os: KeyOs::Windows,
             help: true,
-            vertical: true,
             full_screen: false,
             agent_keys: false,
             agent_guard: true,
@@ -252,10 +302,9 @@ mod tests {
         (d, t.calls)
     }
 
-    #[test]
-    fn every_chord_calls_its_action() {
-        let c = on();
-        let cases = [
+    /// The chords of Windows that act once a press, each with its action.
+    fn one_shots() -> [(KeyEvent, &'static str); 16] {
+        [
             (k("t", "KeyT").ctrl(), "new_tab"),
             (k("w", "KeyW").ctrl(), "close_tab"),
             (k(",", "Comma").ctrl(), "settings"),
@@ -270,8 +319,15 @@ mod tests {
             (k("R", "KeyR").ctrl().shift(), "remote_tab"),
             (k("L", "KeyL").ctrl().shift(), "open_browser"),
             (k("E", "KeyE").ctrl().shift(), "open_tab_folder"),
-        ];
-        for (ev, call) in cases {
+            (k("H", "KeyH").ctrl().shift(), "search_sessions"),
+            (k("J", "KeyJ").ctrl().shift(), "toggle_drawer"),
+        ]
+    }
+
+    #[test]
+    fn every_chord_calls_its_action() {
+        let c = on();
+        for (ev, call) in one_shots() {
             let (d, calls) = run(&ev, &c);
             assert_eq!(d, Dispatch::Taken, "{call}");
             assert!(calls.contains(&call.to_string()), "{call}: {calls:?}");
@@ -279,8 +335,65 @@ mod tests {
     }
 
     #[test]
+    fn a_held_one_shot_chord_acts_once_and_is_still_taken() {
+        let system_menu = (k(" ", "Space").alt(), "system_menu");
+        for (ev, call) in one_shots().into_iter().chain([system_menu]) {
+            assert!(run(&ev, &on()).1.contains(&call.to_string()), "{call}");
+            let (d, calls) = run(&ev.held(), &on());
+            assert_eq!(d, Dispatch::Taken, "{call}: the shell never hears it");
+            assert!(!calls.contains(&call.to_string()), "{call}: {calls:?}");
+        }
+        // Under a question too: a held Ctrl+W asks once and never closes the next tab behind it.
+        let mut t = FakeTarget {
+            blocked: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            dispatch(&k("w", "KeyW").ctrl().held(), &on(), &mut t),
+            Dispatch::Taken
+        );
+        assert!(!t.calls.contains(&"close_tab".to_string()));
+    }
+
+    #[test]
+    fn a_held_f11_toggles_nothing_and_the_shell_still_hears_it() {
+        let (d, calls) = run(&k("F11", "F11").held(), &on());
+        assert_eq!(d, Dispatch::ActedShellToo);
+        assert!(calls.is_empty(), "{calls:?}");
+    }
+
+    #[test]
+    fn a_held_tab_step_jump_and_mac_zoom_keep_repeating() {
+        let agent = KeyContext {
+            agent_keys: true,
+            ..on()
+        };
+        for (ev, ctx, call) in [
+            (k("Tab", "Tab").ctrl(), on(), "next_tab(1)"),
+            (k("Tab", "Tab").ctrl().shift(), on(), "next_tab(-1)"),
+            (k("PageDown", "PageDown").ctrl(), agent, "next_tab(1)"),
+            (k("2", "Digit2").ctrl(), on(), "jump_tab(2)"),
+            (k("}", "BracketRight").meta().shift(), mac(), "next_tab(1)"),
+            (k("+", "Equal").meta().shift(), mac(), "zoom(1)"),
+            (k("-", "Minus").meta(), mac(), "zoom(-1)"),
+        ] {
+            let (d, calls) = run(&ev.held(), &ctx);
+            assert_eq!(d, Dispatch::Taken, "{call}");
+            assert!(calls.contains(&call.to_string()), "{call}: {calls:?}");
+        }
+        // No such tab, or no chord at all: the shell gets the repeats as it gets the press.
+        for ev in [
+            k("9", "Digit9").ctrl(),
+            k("a", "KeyA"),
+            k("ArrowUp", "ArrowUp"),
+        ] {
+            assert_eq!(run(&ev.held(), &on()).0, Dispatch::NotAChord);
+        }
+    }
+
+    #[test]
     fn the_app_keys_are_taken_in_a_plain_shell_and_a_full_screen_program_and_ctrl_t_still_opens() {
-        // Rule 1236: no agent, no agent hotkeys, vim in front: the five keys are still the app's.
+        // Rule 1236: no agent, no agent hotkeys, vim in front: the six keys are still the app's.
         let c = KeyContext {
             agent_here: false,
             agent_keys: false,
@@ -293,6 +406,8 @@ mod tests {
             ("R", "remote_tab"),
             ("L", "open_browser"),
             ("E", "open_tab_folder"),
+            ("H", "search_sessions"),
+            ("J", "toggle_drawer"),
         ] {
             let (d, calls) = run(&k(key, &format!("Key{key}")).ctrl().shift(), &c);
             assert_eq!(d, Dispatch::Taken, "{call}");
@@ -497,6 +612,8 @@ mod tests {
             (k("R", "KeyR").meta().shift(), "remote_tab"),
             (k("L", "KeyL").meta().shift(), "open_browser"),
             (k("E", "KeyE").meta().shift(), "open_tab_folder"),
+            (k("H", "KeyH").meta().shift(), "search_sessions"),
+            (k("J", "KeyJ").meta().shift(), "toggle_drawer"),
         ];
         for (ev, call) in cases {
             let (d, calls) = run(&ev, &c);

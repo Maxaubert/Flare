@@ -40,6 +40,22 @@ fn reads_only_what_was_appended_since_the_last_poll() {
     assert_eq!(tail.poll().unwrap().lines, vec!["{\"a\":3}"]);
 }
 
+/// A folder at the path makes the skip fail; the file that takes its place holds old lines, which are never news.
+#[test]
+fn a_failed_skip_to_the_end_is_tried_again_before_anything_is_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("s.jsonl");
+    fs::create_dir(&path).expect("a folder at the path");
+    let mut tail = Tail::new(&path);
+    assert!(tail.skip_to_end().is_err());
+    assert!(tail.poll().is_err(), "still no file to skip in");
+    fs::remove_dir(&path).expect("remove the folder");
+    append(&path, b"{\"old\":1}\n{\"old\":2}\n");
+    assert!(tail.poll().unwrap().lines.is_empty(), "old lines stay old");
+    append(&path, b"{\"new\":1}\n");
+    assert_eq!(tail.poll().unwrap().lines, vec!["{\"new\":1}"]);
+}
+
 #[test]
 fn a_partial_last_line_waits_for_its_newline() {
     let dir = tempfile::tempdir().expect("tempdir");

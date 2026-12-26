@@ -1,0 +1,39 @@
+{
+  "data": {
+    "p0": {"pullRequests": {"nodes": [
+      {"number": 386, "state": "OPEN", "isDraft": false, "isCrossRepository": false,
+       "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}}
+    ]}},
+    "p1": {"pullRequests": {"nodes": []}},
+    "p2": {"pullRequests": {"nodes": []}},
+    "p3": null,
+    "w0": {"pullRequests": {"nodes": [
+      {"number": 386, "isCrossRepository": false, "isDraft": false,
+       "headRefOid": "0123456789abcdef0123456789abcdef01234567", "mergeable": "CONFLICTING",
+       "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+       "reviews": {"nodes": [
+         {"submittedAt": "2026-12-25T10:00:00Z", "state": "APPROVED", "authorAssociation": "MEMBER", "viewerDidAuthor": false},
+         {"submittedAt": "2026-12-25T10:01:00Z", "state": "COMMENTED", "authorAssociation": "CONTRIBUTOR", "viewerDidAuthor": false},
+         {"submittedAt": null, "state": "PENDING", "authorAssociation": "OWNER", "viewerDidAuthor": true},
+         {"submittedAt": "2026-12-25T10:02:00Z", "state": "DISMISSED", "authorAssociation": "OWNER", "viewerDidAuthor": false}
+       ]},
+       "comments": {"nodes": [
+         {"createdAt": "2026-12-25T10:03:00Z", "authorAssociation": "NONE", "viewerDidAuthor": false},
+         {"createdAt": "2026-12-25T10:04:00Z", "authorAssociation": "OWNER", "viewerDidAuthor": true}
+       ]}},
+      {"number": 301, "isCrossRepository": false, "isDraft": false,
+       "headRefOid": "89abcdef0123456789abcdef0123456789abcdef", "mergeable": "MERGEABLE",
+       "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]},
+       "reviews": {"nodes": []}, "comments": {"nodes": []}}
+    ]}},
+    "w1": {"pullRequests": {"nodes": [
+      {"number": 77, "isCrossRepository": true, "isDraft": false,
+       "headRefOid": "0123456789abcdef0123456789abcdef01234567", "mergeable": "CONFLICTING",
+       "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+       "reviews": {"nodes": []}, "comments": {"nodes": []}}
+    ]}},
+    "w2": {"pullRequests": {"nodes": []}},
+    "w3": null
+  },
+  "errors": [{"type": "NOT_FOUND", "path": ["p3"], "message": "Could not resolve to a Repository with the name 'owner/gone'."}]
+}

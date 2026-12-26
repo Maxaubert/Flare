@@ -1,8 +1,9 @@
 //! Grants: who a connection is, and the pure rule that decides whether it may call a method.
 //!
-//! Three kinds. The **agent** grant is what a caller with no token gets (Claude Code through
+//! Six kinds. The **agent** grant is what a caller with no token gets (Claude Code through
 //! `flare-mcp`): it can show content, drive its own tab's browser panel and put a badge or a progress
-//! chip on its own tab, and open a tab that shows a session on another machine (`open.remote`, rule 299), and nothing
+//! chip on its own tab, open a tab that shows a session on another machine (`open.remote`, rule 299) or a new Claude
+//! in a folder here with a first message (`open.claude`, rule 1827: the command line's, no agent tool), and nothing
 //! else (rule S3): it never types into a shell, that tab's included, reads a session or keeps a store.
 //! A **mod** grant is exactly the permissions its manifest declared and the user accepted (S5), plus its own store.
 //! The **ui** grant is the app's own code, called in-process; it is never issued over the pipe, so
@@ -10,6 +11,8 @@
 //! The **remote** grant is the other machine's Flare on a remote link (remote sessions, 2026-11-12): it is issued
 //! only to a connection that came in on `flare --serve-remote`'s own stdio and said `remote.hello`, never on the
 //! pipe, never from a token and never for "no token" (rule 276). It enters the `remote` namespace and nothing else.
+//! The **bridge** grant (rule 284) and the **lister** grant (issue #61) are each issued for one secret of the running
+//! Flare's own profile, never for "no token": the first relays a remote link, the second reads the list of the tabs.
 
 use crate::method::{Method, Namespace};
 use crate::proto::{CtlError, code};
@@ -136,6 +139,10 @@ pub enum Grant {
     /// into its own profile at start (owner-only, new every start), never for "no token" (rule 284). It reaches the
     /// `remote.*` methods but `remote.hello` (the link's greeting is the serve process's own) and nothing else.
     Bridge,
+    /// The person's own `flare sessions` command (issue #61). Issued only for the list key, a secret the running Flare
+    /// writes into its own profile at start (owner-only, new every start), never for "no token": that is the agent's way
+    /// in, and the agent reads no other tab (S3). It reaches `hello` and `sessions.list` and nothing else.
+    Lister,
 }
 
 impl Grant {
@@ -151,6 +158,7 @@ impl Grant {
             Grant::Ui => "ui",
             Grant::Remote => "remote",
             Grant::Bridge => "bridge",
+            Grant::Lister => "lister",
         }
     }
 
@@ -172,6 +180,8 @@ impl Grant {
                 .collect(),
             // Not a manifest permission: a name for the `remote` namespace, which no mod can ask for.
             Grant::Remote | Grant::Bridge => vec!["remote"],
+            // No manifest permission either: a name for the `sessions.list` namespace.
+            Grant::Lister => vec!["session-list"],
         }
     }
 
@@ -182,7 +192,7 @@ impl Grant {
     pub fn may_act_on_any_tab(&self) -> bool {
         match self {
             Grant::Ui => true,
-            Grant::Agent { .. } | Grant::Remote | Grant::Bridge => false,
+            Grant::Agent { .. } | Grant::Remote | Grant::Bridge | Grant::Lister => false,
             Grant::Mod { permissions, .. } => permissions.contains(&Permission::Tabs),
         }
     }
@@ -194,7 +204,7 @@ impl Grant {
     pub fn may_read_questions(&self) -> bool {
         match self {
             Grant::Ui => true,
-            Grant::Agent { .. } | Grant::Remote | Grant::Bridge => false,
+            Grant::Agent { .. } | Grant::Remote | Grant::Bridge | Grant::Lister => false,
             Grant::Mod { permissions, .. } => {
                 permissions.contains(&Permission::Tabs)
                     && permissions.contains(&Permission::Sessions)
@@ -210,7 +220,7 @@ impl Grant {
     pub fn may_answer(&self) -> bool {
         match self {
             Grant::Ui => true,
-            Grant::Agent { .. } | Grant::Remote | Grant::Bridge => false,
+            Grant::Agent { .. } | Grant::Remote | Grant::Bridge | Grant::Lister => false,
             Grant::Mod { permissions, .. } => {
                 [Permission::Input, Permission::Tabs, Permission::Sessions]
                     .iter()
@@ -225,7 +235,7 @@ impl Grant {
             Grant::Ui => true,
             Grant::Agent { eval } => *eval,
             Grant::Mod { permissions, .. } => permissions.contains(&Permission::Eval),
-            Grant::Remote | Grant::Bridge => false,
+            Grant::Remote | Grant::Bridge | Grant::Lister => false,
         };
         // The bridge relays a link that already said `remote.hello` to its own serve process: it never greets.
         if *self == Grant::Bridge && method == Method::RemoteHello {
@@ -254,6 +264,8 @@ impl Grant {
             Grant::Remote => ns == N::Remote,
             // The bridge says `hello` on the pipe (with its key) and then relays `remote.*`: nothing else (rule 284).
             Grant::Bridge => matches!(ns, N::Hello | N::Remote),
+            // `flare sessions` says `hello` with its key and reads the list: nothing else, not even `tabs.list`.
+            Grant::Lister => matches!(ns, N::Hello | N::SessionList),
             // `hello` and `tabs.list` are open to every connection; the rest depends on the grant.
             _ if matches!(ns, N::Hello | N::Tabs) => true,
             // Nothing in the Ui namespace (shell input, settings, mod management) is reachable
@@ -261,6 +273,8 @@ impl Grant {
             _ if ns == N::Ui => false,
             // A remote link's methods are the remote grant's and the bridge's only, whatever another pipe caller holds.
             _ if ns == N::Remote => false,
+            // The list of every tab is the lister's only, whatever another pipe caller holds (S3, issue #61).
+            _ if ns == N::SessionList => false,
             Grant::Agent { .. } => match ns {
                 // Decorating is for the caller's own tab only: the dispatcher holds it to that.
                 N::Panel | N::View | N::Convo | N::Decor | N::Browser => true,
@@ -300,7 +314,9 @@ impl Grant {
                 // Flare's top bar and the limits on the tabs' programs are a plugin's, never the agent's.
                 | N::Chrome
                 | N::Limits => false,
-                N::Hello | N::Tabs | N::Ui | N::Remote => unreachable!("handled above"),
+                N::Hello | N::Tabs | N::Ui | N::Remote | N::SessionList => {
+                    unreachable!("handled above")
+                }
             },
             Grant::Mod {
                 permissions,
@@ -439,6 +455,7 @@ mod tests {
             Method::ViewAudio,
             Method::ViewModel,
             Method::OpenRemoteSession,
+            Method::OpenClaudeHere,
         ] {
             assert!(g.may_call(m), "agent should call {}", m.name());
         }
@@ -675,6 +692,8 @@ mod tests {
         assert_eq!(Permission::parse("root"), None);
         // The remote grant's name is no manifest permission: a mod.json cannot ask for it.
         assert_eq!(Permission::parse("remote"), None);
+        // Nor is the lister's.
+        assert_eq!(Permission::parse("session-list"), None);
         assert_eq!(Permission::ALL.len(), 19);
         assert_eq!(Permission::parse("fill"), Some(P::Fill));
         assert_eq!(Permission::parse("agent-looks"), Some(P::AgentLooks));
@@ -800,6 +819,12 @@ mod tests {
                         );
                         continue;
                     }
+                    // The app reaches it by its general rule; of the grants here nobody else does (issue #61).
+                    Namespace::SessionList => {
+                        assert_eq!(g.may_call(m), g == Grant::Ui, "{} {}", g.kind(), m.name());
+                        assert!(!names.contains(&"session-list"), "{}", g.kind());
+                        continue;
+                    }
                     // The remote link and the app reach it; no manifest permission stands for it.
                     Namespace::Remote => {
                         assert_eq!(
@@ -843,7 +868,10 @@ mod tests {
                     | Namespace::Remote
                     | Namespace::Open
                     | Namespace::Device => false,
-                    Namespace::Install | Namespace::Usage | Namespace::Accounts => false,
+                    Namespace::Install
+                    | Namespace::Usage
+                    | Namespace::Accounts
+                    | Namespace::SessionList => false,
                     _ => ns.permission() == Some(p),
                 };
                 assert_eq!(g.may_enter(ns), want, "{ns:?} with {}", p.name());
@@ -904,6 +932,7 @@ mod tests {
             Namespace::Install,
             Namespace::Usage,
             Namespace::Accounts,
+            Namespace::SessionList,
         ] {
             assert!(!all.may_enter(ns), "{ns:?}");
         }
@@ -935,6 +964,7 @@ mod tests {
                 Namespace::Chrome,
                 Namespace::Limits,
                 Namespace::Remote,
+                Namespace::SessionList,
             ] {
                 assert!(!g.may_enter(ns), "{ns:?}");
             }
@@ -1169,6 +1199,33 @@ mod tests {
         assert!(!Grant::Remote.may_call(Method::Hello));
     }
 
+    /// Issue #61: the list key's grant reads the list of the tabs and does nothing else, and nobody else on the pipe reads
+    /// it: not the agent (S3), no plugin with every permission, no remote link and no bridge.
+    #[test]
+    fn only_the_list_key_s_grant_lists_the_sessions() {
+        let g = Grant::Lister;
+        for m in Method::ALL {
+            let want = matches!(m, Method::Hello | Method::SessionsList);
+            assert_eq!(g.may_call(m), want, "{}", m.name());
+        }
+        assert_eq!(g.check(Method::TabsList).unwrap_err().code, code::FORBIDDEN);
+        assert!(!g.may_act_on_any_tab() && !g.may_read_questions() && !g.may_answer());
+        assert_eq!(g.kind(), "lister");
+        assert_eq!(g.permission_names(), ["session-list"]);
+        for other in [
+            Grant::agent(),
+            Grant::Agent { eval: true },
+            mod_with(&Permission::ALL),
+            v1_mod_with(&Permission::ALL),
+            Grant::Remote,
+            Grant::Bridge,
+        ] {
+            let e = other.check(Method::SessionsList).unwrap_err();
+            assert_eq!(e.code, code::FORBIDDEN, "{}", other.kind());
+            assert!(e.message.contains("sessions.list"), "{}", e.message);
+        }
+    }
+
     /// Rule 299 (amends S3, rule 188): the agent may open a session on another machine, with no prompt, and may not
     /// type into it or any other tab: no `remote.*` (the input, the attach, the output), no `shell.input`, no
     /// `tabs.input`. No mod, remote link or bridge opens one.
@@ -1201,6 +1258,28 @@ mod tests {
             assert!(!g.may_call(Method::OpenRemoteSession), "{}", g.kind());
         }
         assert!(Grant::Ui.may_call(Method::OpenRemoteSession));
+    }
+
+    /// Rule 1827: `flare open <folder> --claude` says hello with no token, so the agent grant opens a new Claude here. It
+    /// still types into no tab afterwards, and no mod, plugin, remote machine or session bridge opens one, whatever it holds.
+    #[test]
+    fn a_new_claude_is_opened_by_the_command_and_the_app_only() {
+        for g in [Grant::agent(), Grant::Agent { eval: true }] {
+            assert!(g.check(Method::OpenClaudeHere).is_ok());
+            for m in [Method::ShellInput, Method::TabsInput, Method::RemoteInput] {
+                assert_eq!(g.check(m).unwrap_err().code, code::FORBIDDEN);
+            }
+        }
+        assert!(Grant::Ui.may_call(Method::OpenClaudeHere));
+        for g in [
+            mod_with(&Permission::ALL),
+            v1_mod_with(&Permission::ALL),
+            Grant::Remote,
+            Grant::Bridge,
+        ] {
+            let e = g.check(Method::OpenClaudeHere).unwrap_err();
+            assert_eq!(e.code, code::FORBIDDEN, "{}", g.kind());
+        }
     }
 
     /// Rule 1326: the agent may install the staged build (armed, it waits for every agent to be idle), as the person's

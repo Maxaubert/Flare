@@ -1,6 +1,6 @@
 // THE ORACLE (Task 2 of the M9 plan). Runs Prism Terminal's own TypeScript
 // (read from PT_REF, read-only) on a seeded corpus and writes the golden
-// fixtures the Flare tests compare against. Run: node tools/oracle-update/gen.mjs
+// fixtures the Flare tests compare against. Run: node tools/oracle-update/gen.mjs with PT_REF set
 // Idempotent: the seeds and sort orders are fixed, so a second run leaves git clean.
 
 import { execFileSync } from 'node:child_process'
@@ -14,10 +14,11 @@ import { readPtNames } from './names.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../..')
-const PT = resolve(
-  process.env.PT_REF ??
-    'C:/Users/Admin/AppData/Local/Temp/claude/C--Users-Admin-Documents-Claude-Github-Prism/43cf2307-096a-420d-ae97-1aa724ab8df6/scratchpad/pt-ref',
-)
+if (!process.env.PT_REF) {
+  console.error('gen.mjs: set PT_REF to the folder of a Prism Terminal checkout (v0.55.6)')
+  process.exit(1)
+}
+const PT = resolve(process.env.PT_REF)
 const load = (rel) => import(pathToFileURL(join(PT, rel)).href)
 
 const { parseReleaseNotes, MAX_ENTRIES, MAX_ENTRY_CHARS } = await load('core/shared/releaseNotes.ts')

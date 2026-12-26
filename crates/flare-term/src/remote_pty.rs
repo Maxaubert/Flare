@@ -162,6 +162,9 @@ pub struct FolderFile {
 pub enum ErrandFail {
     /// The host has no file by any spelling the link was given, or none it may send (rule 303 says nothing more).
     NoSuchFile,
+    /// The files are on the host, but a question is up in the tab there, so their paths were not pasted: a digit in one
+    /// could answer it.
+    Asking,
     /// The link is down, the host refused, or the file is too big: a line for the person.
     Failed(String),
 }
@@ -947,15 +950,22 @@ fn first_char(s: &[u8]) -> Option<(char, usize)> {
 }
 
 /// A mouse report in the default encoding at the start of `s` (`ESC [ M`, then the code + 32 and the 1-based column and
-/// row + 32, each one character): its mouse event, and the bytes it used. A report cut short uses the rest.
-fn legacy_mouse(s: &[u8]) -> (Option<RemoteIntent>, usize) {
+/// row + 32, each one character with `utf8` and one byte without, as this machine's `push_coord` writes them): its mouse
+/// event, and the bytes it used. A report cut short uses the rest.
+fn legacy_mouse(s: &[u8], utf8: bool) -> (Option<RemoteIntent>, usize) {
     let mut at = 3;
     let mut vals = [0u32; 3];
     for v in &mut vals {
-        let Some((c, len)) = first_char(&s[at.min(s.len())..]) else {
+        let rest = &s[at.min(s.len())..];
+        let read = if utf8 {
+            first_char(rest).map(|(c, len)| (u32::from(c), len))
+        } else {
+            rest.first().map(|b| (u32::from(*b), 1))
+        };
+        let Some((n, len)) = read else {
             return (None, s.len());
         };
-        *v = u32::from(c);
+        *v = n;
         at += len;
     }
     let ev = (|| {
@@ -991,8 +1001,9 @@ fn skip_string(s: &[u8], from: usize) -> usize {
     s.len()
 }
 
-/// One escape sequence at the start of `s` (`s[0]` is ESC): the intent it is, if any, and the bytes it used.
-fn decode_escape(s: &[u8]) -> (Option<RemoteIntent>, usize) {
+/// One escape sequence at the start of `s` (`s[0]` is ESC): the intent it is, if any, and the bytes it used. `utf8`: how
+/// a default-encoding mouse report names its cell (`legacy_mouse`).
+fn decode_escape(s: &[u8], utf8: bool) -> (Option<RemoteIntent>, usize) {
     let Some(&next) = s.get(1) else {
         return (Some(RemoteIntent::Key(named("Escape"))), 1);
     };
@@ -1012,7 +1023,7 @@ fn decode_escape(s: &[u8]) -> (Option<RemoteIntent>, usize) {
             }
             // A mouse report in the default encoding: `ESC [ M` and three characters (rule 1317).
             if s.get(2) == Some(&b'M') {
-                return legacy_mouse(s);
+                return legacy_mouse(s, utf8);
             }
             let mut j = 2;
             while j < s.len() && (0x20..=0x3f).contains(&s[j]) {
@@ -1106,6 +1117,11 @@ fn flush_text(text: &mut Vec<u8>, out: &mut Vec<RemoteIntent>) {
 /// every run of plain characters a text. Anything else (a focus report, a string sequence, an extra mouse button) is no
 /// typing and is left out. Each write is read on its own: a key never spans two.
 pub fn decode_typing(bytes: &[u8]) -> Vec<RemoteIntent> {
+    decode_typing_as(bytes, cfg!(windows))
+}
+
+/// `decode_typing` for default-encoding mouse reports written with `utf8` (this same machine's `encode_mouse` made them).
+fn decode_typing_as(bytes: &[u8], utf8: bool) -> Vec<RemoteIntent> {
     let mut out = Vec::new();
     let mut text = Vec::new();
     let mut i = 0;
@@ -1113,7 +1129,7 @@ pub fn decode_typing(bytes: &[u8]) -> Vec<RemoteIntent> {
         let b = bytes[i];
         if b == 0x1b {
             flush_text(&mut text, &mut out);
-            let (intent, used) = decode_escape(&bytes[i..]);
+            let (intent, used) = decode_escape(&bytes[i..], utf8);
             out.extend(intent);
             i += used.max(1);
         } else if b < 0x20 || b == 0x7f {
@@ -1142,9 +1158,10 @@ enum Strip {
     Ident {
         replay: bool,
     },
-    /// Inside a signal that is being taken out; `esc` after an ESC (an ST may follow).
+    /// Inside a signal that is being taken out; `esc` after an ESC (an ST may follow): whether the chunk that held
+    /// that ESC was replayed.
     Drop {
-        esc: bool,
+        esc: Option<bool>,
     },
 }
 
@@ -1172,6 +1189,21 @@ impl SignalStrip {
         Self::default()
     }
 
+    /// The byte after an ESC that no string holds; `r`: the ESC was in replayed output.
+    fn after_esc(&mut self, b: u8, r: bool, replay: bool, out: &mut Vec<u8>) -> Strip {
+        if b == b']' {
+            self.held = vec![0x1b, b']'];
+            return Strip::Ident { replay: r };
+        }
+        out.push(0x1b);
+        if b == 0x1b {
+            Strip::Esc { replay }
+        } else {
+            out.push(b);
+            Strip::Plain
+        }
+    }
+
     /// The chunk with the signals that began in replayed output taken out.
     pub fn feed(&mut self, bytes: &[u8], replay: bool) -> Vec<u8> {
         let mut out = Vec::with_capacity(bytes.len());
@@ -1185,20 +1217,7 @@ impl SignalStrip {
                         Strip::Plain
                     }
                 }
-                Strip::Esc { replay: r } => {
-                    if b == b']' {
-                        self.held = vec![0x1b, b']'];
-                        Strip::Ident { replay: r }
-                    } else {
-                        out.push(0x1b);
-                        if b == 0x1b {
-                            Strip::Esc { replay }
-                        } else {
-                            out.push(b);
-                            Strip::Plain
-                        }
-                    }
-                }
+                Strip::Esc { replay: r } => self.after_esc(b, r, replay, &mut out),
                 Strip::Ident { replay: r } => {
                     if b.is_ascii_digit() && self.held.len() < 8 {
                         self.held.push(b);
@@ -1207,7 +1226,7 @@ impl SignalStrip {
                         let ident = &self.held[2..];
                         if r && b == b';' && (ident == b"777" || ident == b"7501") {
                             self.held.clear();
-                            Strip::Drop { esc: false }
+                            Strip::Drop { esc: None }
                         } else {
                             out.append(&mut self.held);
                             if b == 0x1b {
@@ -1219,13 +1238,14 @@ impl SignalStrip {
                         }
                     }
                 }
-                Strip::Drop { esc } => {
-                    if b == 0x07 || (esc && b == b'\\') {
-                        Strip::Plain
-                    } else {
-                        Strip::Drop { esc: b == 0x1b }
-                    }
-                }
+                Strip::Drop { esc } => match (esc, b) {
+                    (_, 0x07) | (Some(_), b'\\') => Strip::Plain,
+                    // Any other ESC ends the string for the terminal too: a signal cut short in the middle must not
+                    // take the output after it along.
+                    (Some(r), _) => self.after_esc(b, r, replay, &mut out),
+                    (None, 0x1b) => Strip::Drop { esc: Some(replay) },
+                    (None, _) => Strip::Drop { esc: None },
+                },
             };
         }
         out
@@ -1547,7 +1567,7 @@ mod tests {
                 ctrl: true
             }
         );
-        // The default encoding: press, release (no button named), and a column past 94 as UTF-8.
+        // The default encoding: press, release (no button named), and a column past 94 as UTF-8 or as one byte.
         assert_eq!(
             decode_typing(b"\x1b[M %#\x1b[M#%#"),
             vec![
@@ -1556,7 +1576,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            decode_typing("\x1b[M \u{84}!".as_bytes()),
+            decode_typing_as("\x1b[M \u{84}!".as_bytes(), true),
+            vec![mouse(RemoteMouseAct::Press, Some(B::Left), 99, 0)]
+        );
+        assert_eq!(
+            decode_typing_as(b"\x1b[M \x84!", false),
             vec![mouse(RemoteMouseAct::Press, Some(B::Left), 99, 0)]
         );
         assert_eq!(
@@ -1575,8 +1599,10 @@ mod tests {
     fn every_mouse_report_round_trips_through_the_encoder() {
         use crate::click_caret::MouseTracking;
         use crate::handle::RemoteMouseAct as A;
-        use crate::mouse_report::{MouseButton as B, MouseEvt, MouseKind, MouseMods, encode_mouse};
-        for sgr in [true, false] {
+        use crate::mouse_report::{
+            MouseButton as B, MouseEvt, MouseKind, MouseMods, encode_mouse_as,
+        };
+        for (sgr, utf8) in [(true, true), (false, true), (false, false)] {
             for (kind, button) in [
                 (MouseKind::Press, Some(B::Left)),
                 (MouseKind::Press, Some(B::Middle)),
@@ -1597,8 +1623,8 @@ mod tests {
                             ctrl: m & 4 != 0,
                         },
                     };
-                    let bytes = encode_mouse(&e, MouseTracking::Any, sgr).unwrap();
-                    let back = decode_typing(&bytes);
+                    let bytes = encode_mouse_as(&e, MouseTracking::Any, sgr, utf8).unwrap();
+                    let back = decode_typing_as(&bytes, utf8);
                     let [RemoteIntent::Mouse(r)] = back.as_slice() else {
                         panic!("{bytes:?} -> {back:?}");
                     };
@@ -1615,7 +1641,7 @@ mod tests {
                         mods: r.mods,
                     };
                     assert_eq!(
-                        encode_mouse(&again, MouseTracking::Any, sgr).unwrap(),
+                        encode_mouse_as(&again, MouseTracking::Any, sgr, utf8).unwrap(),
                         bytes,
                         "{e:?}"
                     );
@@ -1803,6 +1829,24 @@ mod tests {
         assert_eq!(out, b"xy\x1b[31mz");
         let mut s = SignalStrip::new();
         assert_eq!(s.feed(b"\x1b]7777;x\x07", true), b"\x1b]7777;x\x07");
+    }
+
+    /// Audit 475-92: a replayed signal cut short ends at the next sequence, as it does for the terminal; what follows
+    /// is kept, and a signal that follows is taken out only when it was replayed too.
+    #[test]
+    fn a_replayed_signal_with_no_end_does_not_eat_what_follows() {
+        let mut s = SignalStrip::new();
+        assert_eq!(s.feed(b"\x1b]777;x\x1b[31mhi", true), b"\x1b[31mhi");
+        let mut s = SignalStrip::new();
+        assert_eq!(s.feed(b"\x1b]777;x\x1b]7501;y\x07hi", true), b"hi");
+        let mut s = SignalStrip::new();
+        assert_eq!(s.feed(b"\x1b]777;x", true), b"");
+        let live = b"\x1b]777;y\x07hi";
+        assert_eq!(s.feed(live, false), live);
+        // The ESC at the end of the replay, its byte live.
+        let mut s = SignalStrip::new();
+        assert_eq!(s.feed(b"\x1b]777;x\x1b", true), b"");
+        assert_eq!(s.feed(b"[1mhi", false), b"\x1b[1mhi");
     }
 
     #[test]

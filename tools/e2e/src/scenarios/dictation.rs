@@ -283,8 +283,6 @@ fn start(
     ctx.launch(Launch {
         folders: vec![alpha.to_path_buf()],
         env,
-        // `back_to_shell` clicks the shell tab by its strip box, which a vertical window does not have.
-        tabs_along_the_top: true,
         ..Launch::default()
     })
 }
@@ -651,8 +649,6 @@ fn start_page(ctx: &mut Ctx, dict_root: &Path, engine: &Path, alpha: &Path) -> R
     ctx.launch(Launch {
         folders: vec![alpha.to_path_buf()],
         env,
-        // `back_to_shell` clicks the shell tab by its strip box, which a vertical window does not have.
-        tabs_along_the_top: true,
         ..Launch::default()
     })
 }

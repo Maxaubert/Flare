@@ -132,8 +132,8 @@ fn drawn(row: &RowDef, env: &IndexEnv) -> bool {
     if row.id.starts_with("dictation-") && !env.dictation_wired {
         return false;
     }
-    // The device panel's row is drawn on macOS only (`page::agents::device_section_drawn`).
-    if row.section == "device" && !crate::page::agents::device_section_drawn() {
+    // The device panel's row is drawn on macOS only, the Explorer menu's on Windows only.
+    if !crate::page::agents::row_drawn_on_this_os(row.id) {
         return false;
     }
     true
@@ -279,12 +279,15 @@ mod tests {
             mark_colours: true,
         })
         .len();
-        // The device panel's row is drawn on macOS only.
+        // The device panel's row is drawn on macOS only, the Explorer menu's on Windows only.
         // Rule 1470 added the two recent folder rows. Rule 1807 (2026-12-21) put the 17 Colours rows where the Theme
-        // menu, four window colours and Edit all colours were. Rule 1819 added the second line.
+        // menu, four window colours and Edit all colours were. Rule 1819 added the second line, rule 296 the keep-awake
+        // switch; the three ways an agent stops came with it. 2026-12-25 added Open web links in, Git worktrees
+        // and Add a word. The two automatic messages came the same day, and Tab position went with the tab bar (issue #355).
         assert_eq!(
             n,
-            70 + usize::from(crate::page::agents::device_section_drawn())
+            77 + usize::from(crate::page::agents::device_section_drawn())
+                + usize::from(cfg!(windows))
         );
         assert!(
             settings_index(&IndexEnv {
@@ -413,6 +416,47 @@ mod tests {
             assert_eq!(hit.page, "agents", "{q}");
             assert_eq!(hit.section, "Quick view", "{q}");
         }
+    }
+
+    /// Rule 296: the keep-awake switch is found by the words people use for it, under Sleep on Agents.
+    #[test]
+    fn find_the_keep_awake_switch() {
+        let index = index_all();
+        let names = page_names();
+        for q in ["sleep", "awake", "standby", "laptop"] {
+            let found = search_settings(&index, q, &names);
+            let first = found.first().unwrap_or_else(|| panic!("{q} found nothing"));
+            assert_eq!(first.id, "keep-awake", "{q}");
+            assert_eq!(first.page, "agents", "{q}");
+            assert_eq!(first.section, "Sleep", "{q}");
+        }
+    }
+
+    /// Each notification switch is found by the words for what it tells, on Agents.
+    #[test]
+    fn find_the_notification_switches() {
+        let index = index_all();
+        let names = page_names();
+        for (q, id) in [
+            ("notification finished", "notify-done"),
+            ("agent failed", "notify-failed"),
+            ("agent error", "notify-failed"),
+            ("limit notification", "notify-limit"),
+        ] {
+            let found = search_settings(&index, q, &names);
+            let first = found.first().unwrap_or_else(|| panic!("{q} found nothing"));
+            assert_eq!(first.id, id, "{q}");
+            assert_eq!(first.page, "agents", "{q}");
+            assert_eq!(first.section, "Notifications", "{q}");
+        }
+        let all: Vec<&str> = search_settings(&index, "notify me", &names)
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            all,
+            ["notify-ask", "notify-done", "notify-failed", "notify-limit"]
+        );
     }
 
     #[test]
@@ -548,9 +592,19 @@ mod tests {
         };
         assert_eq!(count(true, false), 0);
         assert_eq!(count(false, false), 0);
-        // Nine dictation rows (the look since 2026-12-17), From any app (N12, N31), and the GPU row with NVIDIA.
-        assert_eq!(count(false, true), 10);
-        assert_eq!(count(true, true), 11);
+        // Ten dictation rows (the look since 2026-12-17, Add a word since 2026-12-25), From any app (N12, N31), and the GPU row with NVIDIA.
+        assert_eq!(count(false, true), 11);
+        assert_eq!(count(true, true), 12);
+    }
+
+    #[test]
+    fn the_word_list_is_found_by_what_it_is_for() {
+        let index = index_all();
+        for q in ["your words", "vocabulary", "spelling", "add a word"] {
+            let found = search_settings(&index, q, &page_names());
+            let hit = found.iter().find(|e| e.id == "dictation-words");
+            assert_eq!(hit.map(|e| e.page.as_str()), Some("dictation"), "{q}");
+        }
     }
 
     #[test]
@@ -588,25 +642,28 @@ mod tests {
     }
 
     #[test]
-    fn tab_switching_and_tab_position_are_found_by_what_they_do() {
+    fn tab_switching_is_found_by_what_it_does() {
         let index = index_all();
-        let pos = |id: &str| index.iter().position(|e| e.id == id).expect("indexed");
-        assert_eq!(pos("tab-switch"), pos("tab-layout") + 1);
-        let row = &index[pos("tab-switch")];
+        assert_eq!(index[0].id, "tab-switch", "the Window section's first row");
+        let row = &index[0];
         assert_eq!(format!("{}/{}", row.page, row.section), "appearance/Window");
         let kw = row.keywords.clone().unwrap_or_default();
         for word in ["recent", "ctrl", "mru", "order"] {
             assert!(kw.contains(word), "tab-switch keywords lack {word}");
         }
-        let layout = &index[pos("tab-layout")];
-        assert_eq!(
-            format!("{}/{}", layout.page, layout.section),
-            "appearance/Window"
-        );
-        assert_eq!(pos("tab-layout"), 0);
-        let kw = layout.keywords.clone().unwrap_or_default();
-        for word in ["vertical", "sidebar"] {
-            assert!(kw.contains(word), "tab-layout keywords lack {word}");
+    }
+
+    /// Issue #355: the tab bar along the top is gone, so Find never offers its row.
+    #[test]
+    fn no_search_finds_a_tab_position_row() {
+        let index = index_all();
+        for query in ["tab position", "vertical", "horizontal", "sidebar", "tabs"] {
+            let hits = search_settings(&index, query, &page_names());
+            assert!(
+                hits.iter()
+                    .all(|r| r.id != "tab-layout" && r.label != "Tab position"),
+                "{query}"
+            );
         }
     }
 
@@ -639,6 +696,34 @@ mod tests {
             let found = search_settings(&index, word, &page_names());
             let hit = found.iter().find(|r| r.id == "tab-line");
             assert_eq!(hit.map(|r| r.page.as_str()), Some("tabs"), "{word}");
+        }
+    }
+
+    #[test]
+    fn the_automatic_messages_are_found_by_what_they_do() {
+        let index = index_all();
+        for (query, id) in [
+            ("continue", "agent-continue-limit"),
+            ("resume", "agent-continue-limit"),
+            ("pull request", "agent-tell-pr"),
+            ("conflict", "agent-tell-pr"),
+        ] {
+            let found = search_settings(&index, query, &page_names());
+            let hit = found.first().map(|r| (r.id.as_str(), r.section.as_str()));
+            assert_eq!(hit, Some((id, "Automatic messages")), "{query}");
+        }
+    }
+
+    #[test]
+    fn the_worktrees_are_found_by_their_name_and_what_can_be_done() {
+        let index = index_all();
+        let names = page_names();
+        for q in ["worktree", "git worktrees", "remove worktree"] {
+            let found = search_settings(&index, q, &names);
+            let first = found.first().unwrap_or_else(|| panic!("{q} found nothing"));
+            assert_eq!(first.id, "worktrees-list", "{q}");
+            assert_eq!(first.page, "tabs", "{q}");
+            assert_eq!(first.section, "Worktrees", "{q}");
         }
     }
 

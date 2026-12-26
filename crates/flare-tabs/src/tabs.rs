@@ -243,7 +243,7 @@ pub fn reorder_tabs(tabs: &[Tab], id: &str, to_index: usize) -> Vec<Tab> {
 
 /// One folder however it was spelled: case, slash direction, trailing separator.
 fn folder_key(p: &str) -> String {
-    path_parts(p).join("\\").to_lowercase()
+    path_parts(p).join("/").to_lowercase()
 }
 
 /// The labels shown on the strip. A base name shared by tabs over different folders becomes
@@ -288,6 +288,13 @@ mod tests {
         let s = add_tab(&TabState::default(), "a", r"C:\w\api");
         let s = add_tab(&s, "b", r"C:\w\web");
         add_tab(&s, "c", r"D:\x\api")
+    }
+
+    #[test]
+    fn a_backslash_in_a_mac_folder_name_is_not_a_separator() {
+        let s = add_tab(&TabState::default(), "a", "/w/b\\c/src");
+        let s = add_tab(&s, "b", "/w/b/c/src");
+        assert_eq!(tab_labels(&s.tabs), vec!["src - b\\c", "src - c"]);
     }
 
     fn ids(tabs: &[Tab]) -> Vec<&str> {

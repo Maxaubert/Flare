@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
-# Flare's patched femtovg (regression rule 1181, third_party/femtovg/FLARE-PATCH.md): a path crate, never a member.
-exclude = ["third_party/femtovg"]
+# Flare's patched femtovg (regression rule 1181, third_party/femtovg/FLARE-PATCH.md) and accesskit_windows (issue #70,
+# third_party/accesskit_windows/FLARE-PATCH.md): path crates, never members.
+exclude = ["third_party/femtovg", "third_party/accesskit_windows"]
 members = [
     "crates/flare",
     "crates/flare-render",
@@ -13,6 +14,7 @@ members = [
     "crates/flare-dictation",
     "crates/flare-update",
     "crates/flare-win",
+    "crates/flare-base",
     "crates/flare-diag",
     "crates/flare-tabs",
     "crates/flare-help",
@@ -28,6 +30,7 @@ members = [
     "crates/flare-convo",
     "crates/flare-mods",
     "crates/flare-proc",
+    "crates/flare-soft-frame",
     "crates/flare-e2e-proto",
     "tools/e2e",
 ]
@@ -46,9 +49,19 @@ unsafe_code = "allow"
 # Pedantic stays off; the default set plus a check that every unsafe block is explained.
 undocumented_unsafe_blocks = "warn"
 
+# Smaller and faster programs for a longer build (audit 276-1). Never `panic = "abort"`: Flare catches panics
+# (`catch_unwind`), so a panic must keep unwinding.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
 [workspace.dependencies]
 slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-femtovg-wgpu", "renderer-software", "unstable-wgpu-30", "unstable-winit-030", "unstable-fontique-011", "accessibility"] }
 slint-build = "=1.18.1"
+# The inside of Slint, for one thing only: a new GPU device under a live window after a loss (rule 1824, Windows). Both
+# are already in the lockfile through slint, and both must stay at slint's exact version (`gpu_recovery.rs` says why).
+i-slint-core = { version = "=1.18.1", default-features = false }
+i-slint-renderer-femtovg = { version = "=1.18.1", default-features = false }
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "dx12", "metal", "wgsl", "parking_lot"] }
 cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash"] }
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
@@ -65,7 +78,13 @@ bytemuck = { version = "=1.25.2", features = ["derive"] }
 log = "=0.4.35"
 env_logger = "=0.11.13"
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_Security", "Win32_Security_Authorization", "Win32_System_RemoteDesktop", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Wdk_System_SystemServices", "Win32_System_SystemInformation", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Wdk_System_Threading", "Win32_System_Registry", "Win32_System_Time", "Win32_System_Diagnostics_Debug", "Win32_Media", "Win32_Media_Audio", "Win32_Security_Cryptography", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_NetworkManagement_Ndis", "Wdk_System_SystemInformation", "Win32_System_Performance", "Win32_System_Power"] }
-windows = { version = "=0.62.2", default-features = false, features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Media_Control", "Foundation", "Foundation_Collections", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Devices_FunctionDiscovery", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D12", "UI_Notifications", "Data_Xml_Dom", "Win32_System_Wmi"] }
+windows = { version = "=0.62.2", default-features = false, features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Media_Control", "Foundation", "Foundation_Collections", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Devices_FunctionDiscovery", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D12", "UI_Notifications", "Data_Xml_Dom", "Win32_System_Wmi", "Win32_UI_Accessibility"] }
+# The terminal as a UI Automation element (issue #70): the versions Slint and `windows` already pull in. accesskit_windows
+# is Flare's patched copy (below) and must stay at Slint's exact version; accesskit is for its tests only. The `implement`
+# macro of `windows` names windows-core by itself.
+accesskit_windows = "=0.34.0"
+accesskit = "=0.24.1"
+windows-core = "=0.62.2"
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 portable-pty = "=0.9.0"
 # portable-pty's error type, read for the OS error behind a failed shell start.
@@ -78,6 +97,8 @@ base64 = "=0.23.1"
 url = "=2.5.9"
 uuid = { version = "=1.29.3", features = ["v4"] }
 sha2 = "=0.10.9"
+# The live account switch's keychain items on macOS (rule 1931), beside security-framework below.
+core-foundation = "=0.10.1"
 tempfile = "=3.27.0"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
@@ -108,6 +129,9 @@ objc2-core-foundation = "=0.3.2"
 # versions wgpu-hal already pulls in (Cargo.lock), so the build adds no copy of either.
 objc2-metal = { version = "=0.3.2", default-features = false, features = ["std"] }
 objc2-io-surface = "=0.3.2"
+# Claude accounts on the macOS keychain (rules 1921 to 1929): an item's attributes only (whether it is there, when it
+# changed), never its secret; the live account switch (rule 1931) also reads and writes logins. macOS only.
+security-framework = { version = "=3.7.0", default-features = false }
 velopack = "=1.2.161"
 embed-resource = "=3.0.12"
 ureq = "=3.5.2"
@@ -151,10 +175,29 @@ getrandom = "=0.2.17"
 # newest release at least two weeks old on 2026-11-14. Pure Rust, Apache-2.0 or MIT.
 mdns-sd = "=0.21.6"
 
-# femtovg 0.27.0 with Flare's two changes (third_party/femtovg/FLARE-PATCH.md): its wgpu renderer keeps a GPU pipeline
+# femtovg 0.27.0 with Flare's three changes (third_party/femtovg/FLARE-PATCH.md): its wgpu renderer keeps a GPU pipeline
 # until 240 flushes in a row left it unused, instead of dropping every pipeline the last flush did not use (rule 1181),
 # and a concave fill's cover quad takes the fringe on all four corners, so no stencil is left for the next frame (rule
-# 1203). Drop this patch when Slint's femtovg has both (the canaries `crates/flare-render/tests/femtovg_pipelines.rs`
-# and `femtovg_clawd_hop.rs` say when).
+# 1203), and a GPU device lost inside a frame is no panic (rule 1824). Drop this patch when Slint's femtovg has all three
+# (the canaries `crates/flare-render/tests/femtovg_pipelines.rs`, `femtovg_clawd_hop.rs` and `femtovg_device_loss.rs`
+# say when).
 [patch.crates-io]
 femtovg = { path = "third_party/femtovg" }
+# accesskit_windows 0.34.0 with Flare's one change (third_party/accesskit_windows/FLARE-PATCH.md): a window may add one
+# element of its own as the root's last child, for the terminal (issue #70). It must follow the version Slint uses. Drop
+# this patch when AccessKit takes an element from outside its tree (`crates/flare-win/tests/uia_embed.rs` holds it).
+accesskit_windows = { path = "third_party/accesskit_windows" }
+
+# Test speed (docs/perf/2026-12-23-tests-build.md). The dev and test profile optimises the dependencies (font
+# parsing and shaping, png, resvg), flare-render (the CPU painter every headless scene draws its grid with) and
+# flare-soft-frame (the scene tests' software frames: Slint's renderer instantiated for them, the unpremultiply and
+# the pixel queries). Debug assertions and overflow checks stay on. The other workspace crates keep opt-level 0, so
+# an edit to them rebuilds as fast as before. Release builds are unchanged.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.flare-soft-frame]
+opt-level = 2
+
+[profile.dev.package.flare-render]
+opt-level = 2

@@ -31,7 +31,7 @@ const ASK_NOTE_MS: u64 = 4_000;
 
 impl AppCtl {
     /// Why this tab cannot be asked now, if it cannot: no live agent, or a question box a paste could answer.
-    fn ask_refusal(&self, tab: &str) -> Option<&'static str> {
+    pub(super) fn ask_refusal(&self, tab: &str) -> Option<&'static str> {
         use crate::ask_agent::{NOTE_NO_AGENT, NOTE_QUESTION_UP};
         let Some(h) = self
             .handle_of(tab)
@@ -49,7 +49,7 @@ impl AppCtl {
     }
 
     /// Says why nothing was sent, over the terminal, for a few seconds.
-    fn ask_note(&self, why: &str) {
+    pub(super) fn ask_note(&self, why: &str) {
         let Some(app) = self.app() else { return };
         app.set_ask_note(why.into());
         let weak = self.me.clone();
@@ -66,7 +66,7 @@ impl AppCtl {
     /// Types `text` at the tab's agent's prompt and gives the terminal the keys. It is never submitted: no Enter
     /// follows, and where the program did not ask for bracketed paste no CR is written at all. Checks the gates
     /// again, for an answer that arrives after the click.
-    fn deliver_ask(&mut self, tab: &str, text: &str) -> bool {
+    pub(super) fn deliver_ask(&mut self, tab: &str, text: &str) -> bool {
         if let Some(why) = self.ask_refusal(tab) {
             self.ask_note(why);
             return false;
@@ -75,6 +75,10 @@ impl AppCtl {
             return false;
         };
         h.paste_unsent(text);
+        // The next key is meant for the agent, not for the tab's second shell.
+        if self.front_id().as_deref() == Some(tab) {
+            self.keys_to_main();
+        }
         self.focus_terminal();
         true
     }

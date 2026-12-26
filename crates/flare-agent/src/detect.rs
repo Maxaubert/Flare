@@ -56,8 +56,13 @@ pub fn classify(cmd: &str) -> Option<DetectedAgent> {
         return Some(kind);
     }
     // A shim or exe in a later argument (`cmd /c C:\npm\claude.cmd`) counts only when it IS a
-    // program file of that name; a folder or a plain word never does.
-    if let Some(kind) = argv.iter().skip(1).find_map(|a| program_file(a)) {
+    // program file of that name; a folder, a plain word or an option's value never does.
+    if let Some(kind) = argv
+        .iter()
+        .skip(1)
+        .filter(|a| !is_option_value(a))
+        .find_map(|a| program_file(a))
+    {
         return Some(kind);
     }
     let m = PACKAGE_RE.captures(cmd)?;
@@ -246,6 +251,13 @@ fn agent_named(name: impl AsRef<str>) -> Option<DetectedAgent> {
         "aider" | "gemini" => Some(DetectedAgent::Other),
         _ => None,
     }
+}
+
+/// An option, or a `name=value` setting (`core.editor=C:\Tools\codex.exe`): the path in it is not what runs. A `=`
+/// inside a folder's name (`C:\a=b\claude.cmd`) is not one.
+fn is_option_value(arg: &str) -> bool {
+    let before_path = arg.split(['\\', '/']).next().unwrap_or(arg);
+    arg.starts_with('-') || before_path.contains('=')
 }
 
 /// An argument that is an agent's program file: a path ending `.exe`, `.cmd` or `.ps1`.
@@ -444,6 +456,8 @@ mod tests {
             r"node C:\src\codex\build.js",
             r"python C:\tools\aider\notes.py",
             r"npm run dev --prefix C:\work\claude-code-ui",
+            r"git -c core.editor=C:\Tools\codex.exe commit",
+            r"tool --editor=C:\x\claude.exe",
         ] {
             assert!(!looks_like_agent(cmd), "{cmd}");
             assert_eq!(classify(cmd), None, "{cmd}");
@@ -459,6 +473,10 @@ mod tests {
         assert_eq!(
             classify(r"pwsh -File C:\npm\codex.ps1"),
             Some(DetectedAgent::Codex)
+        );
+        assert_eq!(
+            classify(r"cmd.exe /c C:\a=b\claude.cmd"),
+            Some(DetectedAgent::Claude)
         );
     }
 

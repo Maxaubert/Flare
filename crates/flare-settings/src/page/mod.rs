@@ -12,6 +12,7 @@ pub mod misc;
 pub mod mods;
 pub mod tabs;
 pub mod terminal;
+pub mod worktrees;
 
 use crate::kv::PrefStore;
 use crate::look::LookStore;
@@ -155,6 +156,8 @@ pub enum BlockModel {
     Row(RowModel),
     /// One downloadable speech model in the Speech models card (M8 Task 24).
     Model(dictation::ModelRow),
+    /// One of the person's own words in the Your words card: a normal row whose id is the word's.
+    Word(dictation::WordRow),
     /// The NVIDIA GPU pack card (drawn only with an NVIDIA adapter).
     Gpu(dictation::GpuRow),
     AboutCard {
@@ -253,6 +256,8 @@ pub struct PageEnv<'a> {
     pub temp_helper: Option<agents::TempHelperRow>,
     /// What the Accounts page shows (rule 1533); `None` builds it with no account.
     pub accounts: Option<&'a accounts::AccountsInfo>,
+    /// The git worktrees at the end of the Tabs page; `None` (not looked for yet) draws their first row alone.
+    pub worktrees: Option<&'a worktrees::WorktreesInfo>,
 }
 
 /// The Dictation page's content. The app's provider (`flare`'s `dictation_page`, M8 Task 24) fills it.
@@ -294,9 +299,7 @@ pub fn all_row_ids(page: &PageModel) -> Vec<&'static str> {
         .collect()
 }
 
-// The page builders of Tasks 20 to 23 are the first callers; until then only the tests use these.
 /// A row from its table entry, with the given control. Not a tap row.
-#[allow(dead_code)]
 pub(crate) fn plain_row(def: &RowDef, control: Control) -> RowModel {
     RowModel {
         id: def.id,
@@ -315,7 +318,6 @@ pub(crate) fn plain_row(def: &RowDef, control: Control) -> RowModel {
 }
 
 /// A switch row. A press anywhere on the row flips it.
-#[allow(dead_code)]
 pub(crate) fn switch_row(def: &RowDef, on: bool) -> RowModel {
     RowModel {
         tap: true,
@@ -352,9 +354,9 @@ mod tests {
 
     #[test]
     fn plain_row_takes_label_sub_and_icon_from_the_table() {
-        let def = crate::rows::row("tab-layout").expect("tab-layout is a row");
+        let def = crate::rows::row("tab-switch").expect("tab-switch is a row");
         let r = plain_row(def, Control::None);
-        assert_eq!(r.id, "tab-layout");
+        assert_eq!(r.id, "tab-switch");
         assert_eq!(r.label, def.label);
         assert_eq!(r.sub, def.sub);
         assert_eq!(r.icon, def.icon);
@@ -451,6 +453,7 @@ pub(crate) mod test_env {
             machines: None,
             temp_helper: None,
             accounts: None,
+            worktrees: None,
         };
         f(&env)
     }
@@ -481,6 +484,7 @@ pub(crate) mod test_env {
             temp_helper: None,
             machines: None,
             accounts: None,
+            worktrees: None,
         };
         f(&env)
     }
@@ -514,6 +518,7 @@ pub(crate) mod test_env {
             mods: None,
             machines: Some(&info),
             accounts: None,
+            worktrees: None,
         };
         f(&env)
     }
@@ -547,6 +552,7 @@ pub(crate) mod test_env {
             machines: None,
             temp_helper: None,
             accounts: Some(&info),
+            worktrees: None,
         };
         f(&env)
     }
@@ -669,6 +675,7 @@ mod cross_page_tests {
                     .iter()
                     .copied()
                     .filter(|rid| !DICTATION_OPTIONS.iter().any(|d| d.id == *rid))
+                    .filter(|rid| agents::row_drawn_on_this_os(rid))
                     .filter(|rid| row(rid).is_some_and(|d| d.section == section.id))
                     .collect();
                 assert_eq!(drawn, expected, "section {} on page {id}", section.id);
@@ -716,6 +723,7 @@ mod sub_text_rule {
                 dictation::LIMITED_SUB,
                 dictation::GPU_FELL_BACK,
                 dictation::TOGGLE_SUB,
+                dictation::WORDS_FULL,
                 mods::INSTALL_SUB,
                 mods::INSTALLING,
                 mods::FOLDER_UNKNOWN,
@@ -723,6 +731,8 @@ mod sub_text_rule {
                 mods::NEEDS_APPROVAL,
                 mods::NONE_FOUND,
                 mods::LOOKING,
+                worktrees::LOOKING,
+                worktrees::NONE_FOUND,
             ]
             .map(str::to_string),
         );

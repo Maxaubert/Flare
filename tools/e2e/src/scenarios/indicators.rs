@@ -8,10 +8,10 @@
 //!
 //! The Bar style, the Finished switches and the theme are driven on the real Settings page by the
 //! pointer (`agent_misc::pick_seg`, `set_switch`, `driver::pick_background`); a mark's pixels (the front
-//! tab's rule, a ring's ink, a foot line's thickness and cover) are read off a snapshot
+//! tab's tint, a ring's ink, a foot line's thickness and cover) are read off a snapshot
 //! (`marks_px.rs` holds the maths), and a mark's pause under a minimised window comes from the probe.
 //! Where Flare differs, the assertion is listed as `DROPPED:` with its reason: the tab name's
-//! centring is a font fact (held on the component by `ui_tests::strip`), and the shared-bar DOM
+//! centring has no counterpart on a card of the sidebar, and the shared-bar DOM
 //! count has no counterpart in a model with one mark per tab row.
 
 use std::path::{Path, PathBuf};
@@ -22,12 +22,12 @@ use flare_e2e_proto::{PointerAction, Request};
 
 use super::agent_misc::{goto_row, open_settings, pick_seg, stored};
 use super::driver::pick_background;
-use super::marks_px::{best_ink, covered, dist, foot_thickness, hex_rgb, leading_run, thick_rows};
+use super::marks_px::{best_ink, covered, dist, foot_thickness, hex_rgb, thick_rows};
 use super::strip::{
     mark_strip, picture_breathe, read_png, snap, snap_full_breath, Snap, FULL_BREATH, MARK_FOLDERS,
 };
 use crate::ctx::{shot_file, App, Ctx, Launch};
-use crate::pixels::Rgb;
+use crate::pixels::{mix, Rgb};
 use crate::standins::agent_proc;
 use crate::world::{prompt_timeout, wait_for_prompt, Shell};
 
@@ -181,13 +181,12 @@ fn open(ctx: &mut Ctx, folders: Vec<PathBuf>) -> Result<App, String> {
         renderer: Some("software"),
         folders,
         scale_dpi: Some(run_dpi()),
-        tabs_along_the_top: true,
         ..Launch::default()
     })?;
     Ok(app)
 }
 
-// ---------------------------------------------------------------- the Bar style and the strip's pixels
+// ---------------------------------------------------------------- the Bar style and the cards' pixels
 
 /// The theme tokens the window paints with (`theme.tokens`).
 fn tokens(app: &mut App) -> Value {
@@ -209,7 +208,7 @@ fn scale(app: &mut App) -> f32 {
     }
 }
 
-/// Tab `i`'s box in css px (`ui.rect`), `None` when the strip does not draw it.
+/// Tab `i`'s card in css px (`ui.rect`), `None` when the sidebar does not show it.
 fn tab_rect(app: &mut App, i: usize) -> Option<(f32, f32, f32, f32)> {
     let r = probe(app, "ui.rect", json!({ "name": format!("tab:{i}") }));
     Some((
@@ -254,22 +253,16 @@ fn dev(css: f32, k: f32) -> u32 {
     (css * k).round().max(0.0) as u32
 }
 
-/// A tab's ground: a pixel in its left padding, before the icon.
+/// A card's ground: a pixel between its icon band (46 css px wide, a shade of its own) and its name (56 in).
 fn ground_of(s: &Snap, k: f32, r: (f32, f32, f32, f32)) -> Rgb {
-    s.at(dev(r.0 + 3.0, k), dev(r.1 + r.3 / 2.0, k))
+    s.at(dev(r.0 + 51.0, k), dev(r.1 + r.3 / 2.0, k))
 }
 
-/// The pixels down from a tab's top edge, in its left padding: where the front tab's rule runs.
-fn rule_column(s: &Snap, k: f32, r: (f32, f32, f32, f32)) -> Vec<Rgb> {
-    let x = dev(r.0 + 4.0, k);
-    let y0 = dev(r.1, k);
-    (0..dev(8.0, k)).map(|d| s.at(x, y0 + d)).collect()
-}
-
-/// The pixels of the row in the middle of a tab's foot bar, from its left to its right edge.
+/// The pixels of the row in the middle of a card's foot bar: from past the icon band, whose shade is not the
+/// ground's, to the card's round corner, where the bar ends.
 fn foot_row(s: &Snap, k: f32, r: (f32, f32, f32, f32)) -> Vec<Rgb> {
     let y = dev(r.1 + r.3, k).saturating_sub(thick_rows(1.5, k) as u32);
-    (dev(r.0 + 2.0, k)..dev(r.0 + r.2 - 3.0, k))
+    (dev(r.0 + 48.0, k)..dev(r.0 + r.2 - 8.0, k))
         .map(|x| s.at(x, y))
         .collect()
 }
@@ -281,7 +274,7 @@ fn foot_column(s: &Snap, k: f32, r: (f32, f32, f32, f32)) -> Vec<Rgb> {
     (0..dev(10.0, k)).map(|d| s.at(x, bottom - d)).collect()
 }
 
-/// The pixels of the box at a tab's end where its ring (or its icon-tab disc) sits.
+/// The pixels of the box at a card's end where its ring sits (18 css px, 8 from the card's edge).
 fn end_box(s: &Snap, k: f32, r: (f32, f32, f32, f32)) -> Vec<Rgb> {
     let (x0, x1) = (dev(r.0 + r.2 - 30.0, k), dev(r.0 + r.2 - 1.0, k));
     let (y0, y1) = (dev(r.1 + 2.0, k), dev(r.1 + r.3 - 4.0, k));
@@ -299,6 +292,11 @@ fn end_box(s: &Snap, k: f32, r: (f32, f32, f32, f32)) -> Vec<Rgb> {
 const RING_TOL: f32 = 30.0;
 const RING_MIN_T: f32 = 0.3;
 
+/// The share of the accent in the front card's ground, over the sidebar's (`sidebar.slint`).
+const FRONT_TINT: f64 = 0.14;
+/// How far (the sum of the channel gaps) a pixel may be from a colour worked out here and still be it.
+const TINT_TOL: i32 = 9;
+
 /// The launch folders PT's `markedFolders` opens: six, five of them marked.
 fn marked_folders(root: &Path) -> Vec<PathBuf> {
     MARK_FOLDERS.iter().map(|n| folder(root, n)).collect()
@@ -310,8 +308,8 @@ fn run_dpi() -> u32 {
     96
 }
 
-/// Launches the six marked folders at `dpi`, 1400 css px wide so every tab keeps its name, with the
-/// reduced-motion switch when asked, and brings the six tabs to their mockup states.
+/// Launches the six marked folders at `dpi`, 900 css px high so the six cards and Settings' all show above the
+/// quick view card, with the reduced-motion switch when asked, and brings the six tabs to their mockup states.
 fn launch_marked(ctx: &mut Ctx, still: bool) -> Result<App, String> {
     let (root, profile) = {
         let w = ctx.ensure_world();
@@ -329,12 +327,11 @@ fn launch_marked(ctx: &mut Ctx, still: bool) -> Result<App, String> {
         folders: marked_folders(&root),
         scale_dpi: Some(run_dpi()),
         env,
-        tabs_along_the_top: true,
         ..Launch::default()
     })?;
     let _ = app.session.call(&Request::Resize {
         w: 1400.0,
-        h: 700.0,
+        h: 900.0,
     });
     let (settled, got) = mark_strip(ctx, &mut app);
     ctx.ok(
@@ -474,10 +471,9 @@ pub fn attention(ctx: &mut Ctx) -> Result<(), String> {
     let bar = use_style(ctx, &mut app, "minimal");
     ctx.ok(bar, "the Bar style is on");
     click_tab(&mut app, 0);
-    // DROPPED: "tab names are centred" and "a one-letter tab is at least four characters wide": the
-    // tab label's text alignment and width are font facts; `ui_tests::strip` holds them on the
-    // component.
-    ctx.skip("tab name centring is a font fact (ui_tests::strip holds it on the component)");
+    // DROPPED: "tab names are centred" and "a one-letter tab is at least four characters wide": every tab is a
+    // card of the sidebar's width with its name at the left (issue #355), so neither has a counterpart.
+    ctx.skip("tab names are not centred: a tab is a card of the sidebar's width with its name at the left");
 
     // Three Claudes side by side, all working (each a real agent process, so no claim is taken back).
     for i in 0..4 {
@@ -683,14 +679,19 @@ pub fn indicator_styles(ctx: &mut Ctx) -> Result<(), String> {
             let tag = format!("{theme}, {style}");
             let k = scale(&mut app);
             let tok = tokens(&mut app);
-            let rule = token_rgb(&tok, "accent_hi");
-            let (text, dim) = (token_rgb(&tok, "text"), token_rgb(&tok, "dim"));
+            // The front card's ground: the accent's tint over the sidebar's own colour.
+            let tint = mix(
+                token_rgb(&tok, "secondary"),
+                token_rgb(&tok, "accent_hi"),
+                FRONT_TINT,
+            );
+            let ink = token_rgb(&tok, "side_text");
             let kinds: Vec<String> = marks(&mut app)
                 .iter()
                 .map(|m| m["kind"].as_str().unwrap_or("").to_string())
                 .collect();
             let Some(s) = snap(ctx, &mut app, &format!("marks-{style}-{theme}")) else {
-                ctx.ok(false, format!("{tag}: a snapshot of the strip"));
+                ctx.ok(false, format!("{tag}: a snapshot of the tabs"));
                 continue;
             };
             let rects: Vec<_> = (0..6).map(|i| tab_rect(&mut app, i)).collect();
@@ -702,15 +703,14 @@ pub fn indicator_styles(ctx: &mut Ctx) -> Result<(), String> {
             if rects.len() < 6 {
                 continue;
             }
-            let rows = leading_run(rule_column(&s, k, rects[0]), rule, 14);
-            let others = (1..6)
-                .filter(|&i| leading_run(rule_column(&s, k, rects[i]), rule, 14) > 0)
-                .count();
+            let grounds: Vec<Rgb> = rects.iter().map(|r| ground_of(&s, k, *r)).collect();
+            let tinted: Vec<usize> = (0..6)
+                .filter(|&i| dist(grounds[i], tint) <= TINT_TOL)
+                .collect();
             ctx.ok(
-                front_index(&mut app) == 0 && rows.abs_diff(thick_rows(2.0, k)) <= 1 && others == 0,
+                front_index(&mut app) == 0 && tinted == [0],
                 format!(
-                    "{tag}: the tab in front wears its rule ({rows} px, others {others}, want {})",
-                    thick_rows(2.0, k)
+                    "{tag}: the tab in front alone wears the accent's tint ({grounds:?}, want {tint:?} on the first)"
                 ),
             );
             if style == "ring" {
@@ -732,7 +732,7 @@ pub fn indicator_styles(ctx: &mut Ctx) -> Result<(), String> {
                 let fits: Vec<Option<f32>> = match &full {
                     Some(f) => marked
                         .iter()
-                        .map(|&i| ring_ink_fit(f, k, rects[i], if i == 0 { text } else { dim }))
+                        .map(|&i| ring_ink_fit(f, k, rects[i], ink))
                         .collect(),
                     None => vec![None; marked.len()],
                 };

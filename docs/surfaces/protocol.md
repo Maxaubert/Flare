@@ -34,7 +34,8 @@ viewer"), with no new method; remote sessions PR 4 (2026-11-12) adds `remote.sta
 PR 7 (2026-11-12) adds `os` to `remote.hello`'s answer, `sized` to `remote.status`'s tabs and `~` (the host's home) to
 `remote.open`, and the viewer's conversation poll and size takeover (section 1 "The viewer", section 5). The question
 bridge (2026-12-05) adds the pending `question` to the wide `tabs.list` and `convo.question` (phases 1 and 2), and
-`tabs.answer`, `tabs.send` and the question's `digest` and `answers` (session bridge phase 3). Each method below says which stage owns its behaviour;
+`tabs.answer`, `tabs.send` and the question's `digest` and `answers` (session bridge phase 3). The session list
+(2026-12-25, issue #61) adds `sessions.list` and the `lister` grant, for `flare sessions` only. Each method below says which stage owns its behaviour;
 the names, params and grants are fixed now.
 
 Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control channel").
@@ -84,7 +85,8 @@ Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control c
   still carry the user's SID), could create the predictable pipe name before the app starts, be handed the
   tab's secret and answer with any text that a tool result would carry to the model. `flare-mcp` requires
   `FLARE_CTL_PID`; without it, or with another process serving, it says Flare is not running and sends
-  nothing. A client outside a Flare tab (no pid) may still use the plain check. It opens the pipe
+  nothing. `flare open <folder> --claude` and `flare sessions` keep the same rule in a Flare tab (rule 186). A client
+  outside a Flare tab (no pid) may still use the plain check. It opens the pipe
   with `SECURITY_IDENTIFICATION`, so a server can learn who the client is but never act as it.
 - **Reading**: the server never parks in a blocking read: it asks the pipe how many bytes are ready
   (`PeekNamedPipe`) and sleeps a few milliseconds when none are. A Node port gets the same from its
@@ -159,9 +161,11 @@ Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control c
     waits up to **90 s** for the hello. `flare --serve-remote --no-start` (the process tests) never starts one: the hello
     answers at once and, with no Flare running, every relayed call is `unavailable`.
   - **The viewer** (remote sessions PR 3, `crates/flare/src/remote_link.rs`). Each remote tab has one link and one
-    worker thread. The link is the child `ssh -o BatchMode=yes -T [-l <user>] -- <host> <command>` (ssh by its absolute
-    path, no console window), every part an argv item of its own; `<host>` and `<user>` come from `machines.json` in the
-    profile and must be plain words that cannot be read as an option. `<command>` is the host's Flare path quoted for its
+    worker thread. The link is the child `ssh -o BatchMode=yes <options> -T [-l <user>] -- <host> <command>` (ssh by its
+    absolute path, no console window), every part an argv item of its own; `<options>` are `-o ConnectTimeout=15 -o
+    ServerAliveInterval=15 -o ServerAliveCountMax=3` and the machine's own key, known-hosts file, `HostKeyAlias` and port
+    where it has them (rule 1249), and all else (`HostName`, `ProxyJump`) comes from the user's ssh config; `<host>`
+    and `<user>` come from `machines.json` in the profile and must be plain words that cannot be read as an option. `<command>` is the host's Flare path quoted for its
     login shell (`'<path>' --serve-remote` for a Mac's sh; `cmd /c "<path>" --serve-remote` for a PC, no `&&`) and
     nothing else: no token, no environment (rule 290). A PC's sshd runs cmd or, often, PowerShell (its `DefaultShell`);
     PowerShell refuses a bare `"<path>" --serve-remote` and does not wait for the GUI-subsystem `flare.exe` behind `&`,
@@ -178,8 +182,10 @@ Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control c
     old and 64 KB in all, and sent as `remote.input` calls in the order typed right after the next attach and its
     catch-up; what is older or over the cap (and, once over it, the rest of that outage's typing) is dropped, and the
     tab shows one line saying so. A `no_tab` end drops the kept typing: it is never typed into another host tab. A tab that has shown nothing yet starts from `remote.snapshot`;
-    after a reconnect it calls `remote.output {since: <the number read>, max: 1048576}` until caught up (`gap: true`: a
-    snapshot instead), with the agent's signals taken out of what it catches up on (rule 289). Then, one call at a time:
+    after a reconnect it calls `remote.output {since: <the number read>, max: 262144}` until a piece is shorter than
+    that or 16 pieces were read (4 MB, all the ring holds; what is left is new output for the live polls), or the tab
+    is let go (`gap: true`: a snapshot instead), with the agent's signals taken out of what it catches up on (rule
+    289). Then, one call at a time:
     the typing as `remote.input` calls (each within 1024 intents and 64 KB, a long paste cut on character boundaries;
     a mouse motion right after a motion takes its place, a call of motion alone waits 40 ms after the last one, and a
     mouse event is never kept while the link is down, rule 1317; on a PC, over a tab where a `mac` host's
@@ -271,7 +277,8 @@ finishes; its answer has no reader.
 4. `hello` again: `already_hello` (stays). `hello` itself resolves the grant (below) and answers.
    Any other method before `hello`: `hello_required` (stays).
 5. **Re-resolve the grant and the tab**: a connection with a tab token asks the app which tab owns it
-   again (a closed tab's token stops resolving, and the connection then has no tab: `no_tab`). A
+   again (a closed tab's token stops resolving, and the connection then has no tab: `no_tab`; for the `lister` grant every
+   request is then `no_tab`, since to it a caller in no tab gets the whole list). A
    connection with a token asks the app for the token's grant again; a
    token that is gone or whose mod is disabled answers `unauthorized` and closes (rule S5: a disabled
    mod's token is dead, also for connections already open). A connection with no token takes the
@@ -279,7 +286,8 @@ finishes; its answer has no reader.
    kind `ui` from the app is never accepted over the pipe**: a token resolving to `ui` answers
    `unauthorized` (closes), an agent grant of `ui` answers `internal`. Belt and braces for S3: the
    library, not only the app, keeps the `ui` namespace off the pipe. **The same for `remote`** (rule 276): a token
-   resolving to `remote` answers `unauthorized` (closes), an agent grant of `remote` answers `internal`. A remote
+   resolving to `remote` answers `unauthorized` (closes), an agent grant of `remote` answers `internal`. The `bridge` and
+   `lister` grants come from a token only: an agent grant of either answers `internal`. A remote
    link asks the app for its grant again (`Dispatcher::remote_grant`): anything but `remote` answers `internal`, none
    at all `unavailable`.
 6. Grant allows the method? No: `forbidden` (stays). The reason text names the rule. A method in the
@@ -320,7 +328,7 @@ environment).
 
 ## 4. Grants (who may call what)
 
-Five kinds. A grant is decided at `hello` (or `remote.hello`) and re-read on every request (check 4).
+Six kinds. A grant is decided at `hello` (or `remote.hello`) and re-read on every request (check 4).
 
 | Grant | Who | How it is issued |
 |---|---|---|
@@ -328,6 +336,8 @@ Five kinds. A grant is decided at `hello` (or `remote.hello`) and re-read on eve
 | `mod` | A mod's helper or page | `hello` with the mod's token; the grant is the mod manifest's permissions |
 | `ui` | The app's own code | **in process only**, never over the pipe. No token can mean `ui`. |
 | `remote` | The other machine's Flare on a remote link (remote sessions) | `remote.hello` on `flare --serve-remote`'s own stdio **only**: never on the pipe, never from a token, never for "no token" (rule 276). Its `permissions` are `["remote"]`, a name no `mod.json` can ask for. |
+| `bridge` | The host's own `flare --serve-remote` | `hello` with the bridge key only (below) |
+| `lister` | The person's own `flare sessions` | `hello` with the list key only (below). Its `permissions` are `["session-list"]`, a name no `mod.json` can ask for. |
 
 The `remote` grant enters the `remote.*` methods and **nothing else**: not `hello` or `tabs.list`, no shell input
 (`shell.input`, `tabs.input`), no setting, no mod, no browser, no eval, no session. It names no other tab. No pipe grant,
@@ -340,6 +350,16 @@ remote link. It is issued for one token only, the bridge key the running Flare w
 `remote.hello`, and nothing else; its `permissions` are `["remote"]` (`bridge_grant_reaches_the_remote_methods_but_the_greeting_and_nothing_else`,
 `the_bridge_grant_comes_only_from_its_key_and_reaches_only_the_relayed_methods`). It is the remote grant's relay, so
 it holds what a remote link holds: typing as intents into the host's shell tabs (rule 279), never `shell.input`.
+
+The `lister` grant (rule 1848, issue #61, 2026-12-25) is `flare sessions` on the pipe. It is issued for one token only,
+the list key: a fresh secret the running Flare writes into its profile at every start (`session-list.key`, written whole
+by a rename; mode 0600 on macOS, on Windows the profile folder's own access rules), compared in constant time, never
+logged, and never for "no token" (an agent grant of `lister` answers `internal`). It enters `hello` and `sessions.list`
+and nothing else, not even `tabs.list` (`only_the_list_key_s_grant_lists_the_sessions`,
+`the_lister_grant_comes_only_from_its_key`). The bridge key does not open the list and the list key opens no `remote.*`.
+**The limit:** the key keeps the list from every caller that says `hello` without it (an agent's MCP server, a mod, a
+plugin's helper), not from a program of this user that reads the profile or runs `flare sessions` itself. An agent that
+drops its tab's variables first gets the full list that way too.
 
 Permissions of a `mod` grant: `panel`, `view`, `browser`, `eval`, `convo`, `tools`. The `agent` grant
 holds `panel`, `view`, `browser` and `convo`, plus `eval` only when the user has turned `browser_eval`
@@ -394,15 +414,19 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `remote.hello` (the `remote` grant's row: it is **no** in every other one, and for `bridge`) | **no** | **no** (no permission opens it) | yes |
 | `remote.open`, `remote.ls`, `remote.tabs`, `remote.attach`, `remote.detach`, `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot`, `remote.close`, `remote.status`, `remote.convo`, `remote.fetch`, `remote.put`, `remote.compact` (the `remote` and `bridge` grants' rows: **no** in every other one) | **no** | **no** (no permission opens it) | yes |
 | `open.remote` (remote sessions PR 5; **no** for `remote` and `bridge`) | yes, with no prompt (owner decision); the tab it opens takes no typing from it (rule 299) | **no** (no permission opens it) | yes |
+| `open.claude` (2026-12-24; **no** for `remote` and `bridge`) | yes, through `flare open <folder> --claude`, which says hello with no token; no agent tool; only when the person asked, which Flare cannot check (rule 1827) | **no** (no permission opens it; a helper program that says hello without its token is the agent grant, as any program of this user) | yes |
+| `sessions.list` (2026-12-25, issue #61: the `lister` grant's row; **no** for `remote` and `bridge`) | **no** | **no** (no permission opens it) | **no** (the dispatcher answers `forbidden` to every grant but `lister`) |
 | `device.list`, `device.boot`, `device.shutdown`, `device.look`, `device.ui`, `device.tap`, `device.swipe`, `device.type`, `device.press`, `device.launch`, `device.install`, `device.state` (device panel PR 5, rule 1322; **no** for `remote` and `bridge`) | yes (its own tab's device panel only) | **no** (no permission opens it, so plugins have no device access) | **no** (the person drives the panel directly) |
 | `install.staged` (2026-11-20; **no** for `remote` and `bridge`) | yes; it arms the install, which waits for every agent to be idle (rule 1326) | **no** (no permission opens it) | yes |
 | `usage.report` (2026-11-30, issue #354; **no** for `remote` and `bridge`) | yes, for its own tab only (a tab token; rule 1401) | **no** (no permission opens it; `decorate` does not) | **no** (the dispatcher answers `forbidden`: it has no tab) |
 | `accounts.login` (2026-12-14, issue #402; **no** for `remote` and `bridge`) | yes, for its own tab only (a tab token; rule 1604); it only opens a sign-in the person does | **no** (no permission opens it) | **no** (the dispatcher answers `forbidden`: it has no tab) |
 
 **Rule S3** is the last row and the `agent` column: the agent can show content and drive its panel
-browser, and open a tab that shows a session on another machine (`open.remote`, rule 299, amending rule 188). It
+browser, open a tab that shows a session on another machine (`open.remote`, rule 299, amending rule 188) and, through
+the command line, one with a new Claude in a folder here (`open.claude`, rule 1827). It
 cannot type into a shell, that tab's included (neither `shell.input` nor a plugin's `tabs.input`), change settings, enable
-mods, answer as a mod, read a session's conversation, keep a plugin's store, or read other tabs' screens. The three methods in the last row are reserved names that exist only so the grant table
+mods, answer as a mod, read a session's conversation, keep a plugin's store, or read other tabs' screens. Its grant does not
+reach the list of every tab either (`sessions.list`): `flare sessions` run in an agent's tab lists that tab only. The three methods in the last row are reserved names that exist only so the grant table
 can pin their refusal: nothing over the pipe reaches them, whatever token or permission is held, and
 the in-process UI path does not use the channel for them at all in v1.
 
@@ -420,17 +444,18 @@ makes a path absolute against **its own** working folder (the agent's, where Cla
 before it sends it, and its tool text says so; a client that wants the tab's folder sends the path as it
 is, from its own connection.
 
-`PanelInfo` is `{"kind": "image"|"text"|"web"|"app"|"changes"|"mod:<id>", "title": string, "path"?: string, "url"?: string, "network"?: bool}`
-(`changes`, stage 6, has neither a `path` nor a `url`).
-A file or text panel has `path` (text handed over has neither); a web panel has `url` and no `path`, and its
-`title` is the page's title, else the address's host. A **mini-app or diagram** (`kind` `"app"`, stage 5) has
-neither `path` nor `url` (its address is Flare's own and means nothing to a client), its `title` is the one the
-caller gave (the page cannot rename the panel), and `network` says whether its page may load `https:` content.
+`PanelInfo` is `{"kind": "image"|"text"|"web"|"app"|"changes"|"files"|"mod:<id>", "title": string, "path"?: string, "url"?: string, "network"?: bool}`
+(`changes`, stage 6, and `files`, the Files view, have neither a `path` nor a `url`; `panel.open` does not
+take `files`). A file or text panel has `path` (text handed over has neither); a web panel has `url` and no
+`path`, and its `title` is the page's title, else the address's host. A **mini-app or diagram** (`kind`
+`"app"`, stage 5) has neither `path` nor `url` (its address is Flare's own and means nothing to a client), its
+`title` is the one the caller gave (the page cannot rename the panel), and `network` says whether its page may
+load `https:` content.
 
 ### hello
 
 Params: `client` (string, required), `version` (string, required), `protocol` (number, optional, must
-be 1 if present), `token` (string, optional, a mod's token), `tab_token` (string, optional, the tab's secret
+be 1 if present), `token` (string, optional, a mod's token, the bridge key or the list key), `tab_token` (string, optional, the tab's secret
 from `FLARE_TAB_TOKEN`). A `tab` param, whatever its value, is refused with `bad_params`.
 
 Result:
@@ -457,14 +482,14 @@ mod token, unknown tab token; closes), `already_hello`.
 
 Params: none. Result: `{"tabs": [{"id": string, "title": string, "active": bool}]}`. Ids and titles
 only: never screen content (S3). The agent grant gets **its own tab only** (an empty list when the
-connection has no tab); a mod gets its own tab only too (2026-10-22: the `panel` permission no longer widens it). `title` is the label the
-tab strip shows, `active` is "in front". Stage 2.
+connection has no tab); a mod gets its own tab only too (2026-10-22: the `panel` permission no longer widens it).
+`title` is the label the sidebar shows, `active` is "in front". Stage 2.
 
-A plugin that holds `tabs` (plugins phase 3) gets every shell tab, in strip order, with more:
-`{"id", "title", "folder", "active", "agent": "claude"|"codex"|"agy"|null, "state": "working"|"question"|"done"|"failed"|"idle",
-"session": string|null, "panel": string|null}`. `panel` is what the tab's open panel shows: `browser` for the web
-panel, else its kind (`image`, `text`, `changes`, `app`, `mod:<id>`), null when none is open. The same object
-is the `tab` of every `tabs` event a plugin page hears (`plugins.md`, "Events").
+A plugin that holds `tabs` (plugins phase 3) gets every shell tab, in the sidebar's order, with more: `{"id", "title",
+"folder", "active", "agent": "claude"|"codex"|"agy"|null, "state": "working"|"question"|"done"|"failed"|"idle",
+"session": string|null, "panel": string|null}`. `panel` is what the tab's open panel shows: `browser` for the web panel,
+else its kind (`image`, `text`, `changes`, `app`, `mod:<id>`), null when none is open. The same object is the `tab` of
+every `tabs` event a plugin page hears (`plugins.md`, "Events").
 
 A plugin that holds `sessions` as well (question bridge, phase 1, 2026-12-05, rule 1440; `Grant::may_read_questions`)
 also gets, on each tab whose `state` is `question`, a `question` object. Never on a `tabs` or `agent` event, never for a
@@ -522,8 +547,8 @@ plugin without `sessions`, never for the agent (rule S3):
 
 ### tabs.badge.set, tabs.badge.clear, tabs.progress.set, tabs.progress.clear (plugins phase 1)
 
-What a caller draws on its own tab: badges (small glyphs) and one progress, in a bare chip (no ring) Flare draws before the
-tab's end (strip) or left of its ring (sidebar row). Never at the tab's foot, where the agent's bar mark is; nothing in
+What a caller draws on its own tab: badges (small glyphs) and one progress, in a bare chip (no ring) Flare draws left of
+the ring on the tab's sidebar row. Never at the tab's foot, where the agent's bar mark is; nothing in
 it moves. Namespace `Decor` (prefix `tabs`), permission `decorate`; the agent holds it, a protocol 1 mod cannot ask for
 it, a plugin can (phase 3: its pieces are its own source, `plugin:<id>`, and with `tabs` it may name any tab). Every
 param is checked on the channel's worker, and each change is spent from a limit of 10 a second per tab and caller, and
@@ -541,8 +566,7 @@ background page ends. The words: `flare_ctl::decor`; the model: `flare_tabs::dec
 
 Setting the same `(caller, key)` replaces; a caller keeps at most 4 badge keys on a tab and 200 in all (a fifth is
 `bad_params`). A tab has one progress, the last set; clearing takes it only for the key that set it. A tab draws at most
-2 chips: the progress first, then one badge per caller (the agent's newest before any plugin's), 2 on a named tab of
-150 css px or more, 1 from 110 px, none below or on an icon tab; every piece is listed in the tab's tooltip, each line
+2 chips: the progress first, then one badge per caller (the agent's newest before any plugin's); every piece is listed in the tab's tooltip, each line
 starting with who set it (`Claude: Call-me is on`; `Codex` on a Codex tab, `Antigravity` on an agy tab, `Agent` for any other agent). The agent's pieces go when the tab's Claude session changes from
 one id to another (a first id after none does not), when the agent leaves the tab (its kind is none; Codex too) and
 when the tab closes. They are not stored. Errors: `no_tab`, `forbidden` (another tab; or, for the agent's set, no agent in
@@ -797,7 +821,8 @@ when the run has a mods hub. A plugin's page calls it through `window.flare.call
 |---|---|---|
 | `notice.show` | `text` (at most 120 characters as sent; every control, line break and hidden formatting character is taken out and white space runs become one space; blank after that is `bad_params`), `kind?` (`"error"`: a red left edge, or `"info"`, the default) | `{"shown": true}` |
 
-One notice a plugin: a newer one takes its place and starts its 6 s again. Any other key is `bad_params`. Limit: 3 in
+One notice a plugin: a newer one takes its place and starts its 6 s again. The 6 s count only
+while Flare is in front. Any other key is `bad_params`. Limit: 3 in
 10 seconds per plugin (`rate_limited`, `at most 3 notices in 10 seconds for one plugin`; a refused call spends
 nothing). Errors: `bad_params`, `forbidden` (no `actions`, the agent), `rate_limited`, `unauthorized` (the plugin
 was turned off since the call was checked), `unavailable` (no mods hub). An older Flare answers `unknown_method`: a
@@ -837,10 +862,13 @@ moved the keys into the panel they go back to the terminal. Stage 2.
 
 ### panel.state
 
-Params: none. Result: `{"open": bool, "panel"?: PanelInfo, "width"?: number, "popup"?: true}` where `width` is the
+Params: none. Result: `{"open": bool, "panel"?: PanelInfo, "width"?: number, "popup"?: true, "page_size"?: PageSize}` where `width` is the
 slot's fraction of the page (the user's splitter position, else the default 0.4). Both are absent when
 `open` is false (a closed panel is not reported). `popup` is there while a pop-up the page opened is shown over a web
-page (regression rule 250): the agent's input calls wait for the person until it closes. Errors: `no_tab`. Stage 2.
+page (regression rule 250): the agent's input calls wait for the person until it closes. `page_size` is there for a plain
+web page only (never a mini-app or a mod's page): `{"name", "rotated": bool, "chosen_by": "person" | "agent" | "default",
+"width"?, "height"?}`, where `name` is one of the sizes of `browser.navigate` and the width and height are CSS pixels, left
+out for `fit`. Errors: `no_tab`. Stage 2.
 
 ### view.image
 
@@ -986,7 +1014,7 @@ question Leave by itself. When it is the person's, calls answer `unavailable` sa
 | Method | Params | Result |
 |---|---|---|
 | `browser.open` | `url` | `{"panel": PanelInfo, "url": string, "title": string, "loaded": bool, "status"?: string}` |
-| `browser.navigate` | `url`, or `action`: `back`, `forward`, `reload` | `{"panel", "url", "title", "loaded", "status"?}` |
+| `browser.navigate` | `url`, or `action`: `back`, `forward`, `reload`; or `size`: `fit`, `phone`, `phone-large`, `tablet`, `tablet-large`, `desktop`, `desktop-large`, with `rotated` (bool, not with `fit`) | `{"panel", "url", "title", "loaded", "status"?, "page_size"?}` (`page_size` as in `panel.state`) |
 | `browser.look` | none | `{"url", "title", "viewport": {"width", "height", "device_scale", "scroll": [x, y]}, "image"?: {"mime": "image/png", "data": base64, "width", "height", "scale"}, "image_error"?: string, "elements": [Element], "truncated": bool}` |
 | `browser.click` | `ref`, or `x` and `y` (CSS pixels); `button` (`left` default, `right`, `middle`); `double` (bool) | `{"clicked": {"x", "y"}}` |
 | `browser.type` | `text` (at most 20000 characters), `ref` (optional; focuses it first) | `{"typed": number}`; with a prompt dialog up, `{"typed", "dialog": "prompt"}` (the text is kept for the Enter that answers it) |
@@ -1077,8 +1105,11 @@ answered (`loaded` true) when the page's address becomes exactly that. The wait 
 page later. A second call on the same tab while one waits replaces it: the first is answered `unavailable`
 ("another call sent the page somewhere else"). `browser.navigate` with `back` or `forward` answers
 `unavailable` ("there is no earlier page" / "no later page") when the page has no such history, and
-`unavailable` when the tab has no web panel open ("`browser.open` opens one"); exactly one of `url` and
-`action` is allowed (`bad_params` otherwise, also for an action other than the three). For a tab that is
+`unavailable` when the tab has no web panel open ("`browser.open` opens one"); exactly one of `url`,
+`action` and `size` is allowed (`bad_params` otherwise, also for an action or a size not in the list, and for `rotated`
+without a size). A `size` sends the page nowhere: it lays the open page out at that size, answers at once and is kept with
+the panel. It is `unavailable` for a mini-app or a mod's page, while a pop-up, a dialog or another agent call is on the page,
+and once the person has picked a size in the More menu ("the person chose the page size (Phone 390 x 844); leave it"). For a tab that is
 **behind**, the panel is stored and the call answers at once with `loaded` false and the stored address; the
 browser is made when the tab comes to the front, and nothing switches tabs. No WebView2 Runtime: `unavailable`
 with the download link in the message (the panel shows it too). `panel.changed` follows every address the
@@ -1381,6 +1412,85 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   named `*.app`, `*.framework`, `*.bundle` and the like) in one line, copying nothing. A host whose disk ignores case
   merges two folders of a drop that differ only by case (`Src`, `src`) into one.
 
+### open.claude (2026-12-24)
+
+Opens a tab in **this** Flare, in a folder of this computer, whose shell starts a new Claude (rule 1827). Caller:
+`flare open <folder> --claude [--message <text>] [--no-remote-control]`, with its tab's token when it runs in a tab of this
+Flare, else with none (the agent grant); never a mod's or plugin's token, a remote link or the bridge. No tool of `flare-mcp`
+calls it. Any program of this user can say hello with no token, a plugin's helper program too, and is then the agent grant.
+
+Params: `folder` (string, required: an absolute path of a folder that exists, at most 4096 bytes, no control character),
+`message` (string, optional: at most 8000 UTF-16 units, line breaks and tabs the only control characters, not empty, not one
+bare word or flag), `remote_control` (bool, optional, default true), `front` (bool, optional, default false; never honoured
+for a caller with a tab token). Unknown params, refused values and a network folder are `bad_params`; a folder that is not there is
+`not_found`. More than five at once, then one every 12 seconds, is `rate_limited` (one limit for all callers).
+
+Result: `{tab, folder, shell, instead_of?}` as soon as the tab exists; it does not wait for Claude. `instead_of` names the
+person's shell when the tab opened in PowerShell in its place. `busy` while the saved tabs are still opening, or when the
+window did not take the ask in time: nothing was opened, ask again. `timeout` when the window took it and did not answer: the
+tab may have opened, so do not ask again. `unavailable` when no shell here can start Claude this way, or from a hidden
+session's agent that shows its tab's token. A Flare that was started hidden is raised when `front` holds. Timeout: the default.
+
+### sessions.list (2026-12-25)
+
+The tabs of **this** Flare for the person's own tools (rule 1848, issue #61). Read only. Caller: `flare sessions
+[--json]`, with the list key as `token` (the `lister` grant, section 4) and, in a tab of this Flare, that tab's
+`tab_token`; every other grant is `forbidden`. No tool of `flare-mcp` calls it. Listed in `capabilities` when this run
+wrote its list key. `flare sessions --json` prints the result as one line, unchanged.
+
+Params: none (any field is `bad_params`). Result:
+
+```json
+{"version": 1,
+ "scope": "all",
+ "tabs": [
+   {"name": "work", "folder": "C:\\work", "machine": null, "agent": "claude",
+    "session": "b44e954e-a9cf-4ba9-a3c0-99ec6795d1d9", "state": "working",
+    "changed_at": "2023-11-14T22:13:20.123Z"},
+   {"name": "p", "folder": "/Users/me/p", "machine": "mac", "agent": "codex",
+    "session": null, "state": "question", "changed_at": "2023-11-14T22:13:21.000Z"},
+   {"name": "notes", "folder": "C:\\notes", "machine": null, "agent": null,
+    "session": null, "state": "none", "changed_at": "2023-11-14T22:13:22.000Z"}]}
+```
+
+- `version`: the version of this shape, a number of its own beside `protocol`. Fields and state words may be added within 1,
+  so a reader ignores what it does not know. It is raised when a field goes or changes its meaning.
+- `scope`: `all` is every shell tab, in the sidebar's order. `own` is the caller's tab only: the call showed the secret
+  of a tab with an agent in it (a saved agent that is still coming back counts), and an agent reads no other tab here
+  either (S3).
+- `name`: the label the sidebar shows. `folder`: the tab's folder.
+- `machine`: null for a tab of this computer, else the id in `machines.json` of the machine a remote tab runs on. Its
+  `folder` and `session` belong to that machine.
+- `agent`: `claude`, `codex`, `agy` or null. Null with a `state` other than `none` is an agent Flare cannot name.
+- `session`: the Claude session's id when Flare knows it, else null. Always null for Codex and agy.
+- `state`: one word.
+
+  | Word | Meaning |
+  |---|---|
+  | `question` | the agent waits for an answer |
+  | `failed` | its turn ended in an error, and nobody has looked at the tab yet |
+  | `working` | it works |
+  | `finished` | its turn ended, and nobody has looked at the tab yet |
+  | `idle` | an agent is there and none of the above holds |
+  | `none` | no agent runs in the tab; `agent` and `session` are null |
+
+  `finished` and `failed` are Flare's own marks. They turn into `idle` when the person looks at the tab, and a turn that ends
+  on the tab the person is looking at goes straight to `idle`. So a tool that waits for the end of a turn waits for the state
+  to leave `working`, not for `finished`.
+- `changed_at`: when `state` last changed, in UTC with milliseconds. It starts when this Flare first sees the tab, so all
+  times start again when Flare restarts.
+
+Never in it: a transcript, a prompt, a question's words, a panel, a tab's id or its secret. A hidden session (one another
+computer opened, rule 1302) is no tab of this window and is not listed. Nothing is logged about what the list holds.
+
+Errors: `busy` while the saved tabs are still opening, `timeout` when the window did not answer in time (the command asks
+again on both, for up to 60 s), `no_tab` when the caller's tab is closed, `unavailable` from a hidden session's tab.
+Timeout: the default.
+
+The command never starts a Flare. Its exit codes: 0 the list was printed, 3 nothing listens on the profile's channel, 1
+anything else, a Flare too busy to connect included. In a tab of another Flare (another profile) it stops with one line and
+exit code 1.
+
 ### open.remote (remote sessions PR 5, 2026-11-12)
 
 Opens a tab in **this** Flare that shows a session on another machine. Callers: the agent (`open_remote_session` in
@@ -1585,10 +1695,10 @@ already read is still answered, and whatever is still running 5 s later is cance
 | `browser_press` | `key`, `modifiers` | `browser.press` |
 | `browser_scroll` | `dx`, `dy`, `ref` | `browser.scroll` |
 | `browser_wait` | one of `text`, `selector`, `ms`; `timeout_ms` | `browser.wait` |
-| `browser_navigate` | `url`, or `action` (`back`, `forward`, `reload`) | `browser.navigate` (opens the panel with `browser.open` when none is open and a `url` was given) |
+| `browser_navigate` | `url`, or `action` (`back`, `forward`, `reload`), or `size` with an optional `rotated` | `browser.navigate` (opens the panel with `browser.open` when none is open and a `url` was given) |
 | `browser_eval` | `expression` | `browser.eval` |
 | `browser_point` | `ref`, or `x` and `y`; `label`; or `clear` | `browser.point` (the tool text says it is for steps the person must do themselves and that it never clicks) |
-| `browser_state` | none | `panel.state` (says whether a panel is open and what kind; for a web page its title and address, cleaned, quoted and between the page-content markers like a look's) |
+| `browser_state` | none | `panel.state` (says whether a panel is open and what kind; for a web page its title and address, cleaned, quoted and between the page-content markers like a look's, and a line for its size when that is not `fit`) |
 | `set_tab_badge` | `key`, `icon` (an enum of the built-in badges), `tip` | `tabs.badge.set` |
 | `clear_tab_badge` | `key` | `tabs.badge.clear` |
 | `set_tab_progress` | `value` (0 to 1, optional), `label` | `tabs.progress.set` with `key` `progress` |

@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 
 use super::{ProbeCtx, ProbeRegistry};
+use crate::files_ctl::KIND_FILES;
 
 /// Adds this file's probes to `r`.
 pub fn register(r: &mut ProbeRegistry) {
@@ -81,6 +82,34 @@ pub fn rects(ctx: &ProbeCtx, name: &str) -> Result<Value, String> {
                 k,
             ))
         }
+        // A row of the Files view, where it is while the list is scrolled as it is now (it may lie outside the list).
+        n if n.starts_with("panel-files-row:") && a.get_panel_kind() == KIND_FILES => {
+            let i: u16 = n["panel-files-row:".len()..]
+                .parse()
+                .map_err(|_| format!("ui.rect {n}: not a row number"))?;
+            let h = a.get_panel_files_row_h();
+            Ok(rect_json(
+                a.get_panel_files_list_x(),
+                a.get_panel_files_list_y() + a.get_panel_files_scroll_y() + f32::from(i) * h,
+                a.get_panel_body_w(),
+                h,
+                k,
+            ))
+        }
+        "panel-files-filter" if a.get_panel_kind() == KIND_FILES => Ok(rect_json(
+            a.get_panel_files_filter_x(),
+            a.get_panel_files_filter_y(),
+            a.get_panel_files_filter_w(),
+            a.get_panel_files_filter_h(),
+            k,
+        )),
+        "panel-files-back" if a.get_panel_files_back_visible() => Ok(rect_json(
+            a.get_panel_files_back_x(),
+            a.get_panel_files_back_y(),
+            a.get_panel_files_back_w(),
+            a.get_panel_files_back_h(),
+            k,
+        )),
         "panel-image" if a.get_panel_kind() == 1 => Ok(rect_json(
             a.get_panel_image_x(),
             a.get_panel_image_y(),
@@ -112,15 +141,15 @@ pub fn rects(ctx: &ProbeCtx, name: &str) -> Result<Value, String> {
                 k,
             ))
         }
-        // The header's wrap button (a text file).
-        "panel-wrap" if a.get_panel_kind() == 2 => Ok(rect_json(
+        // The header's wrap button (a text file or a diff).
+        "panel-wrap" if a.get_panel_wrap_button_visible() => Ok(rect_json(
             a.get_panel_wrap_button_x(),
             a.get_panel_wrap_button_y(),
             a.get_panel_wrap_button_w(),
             a.get_panel_wrap_button_w(),
             k,
         )),
-        "panel-wrap" => Err("ui.rect panel-wrap: the panel shows no text".into()),
+        "panel-wrap" => Err("ui.rect panel-wrap: the panel shows no wrap button".into()),
         _ => Err(format!("ui.rect: no such rectangle: {name}")),
     }
 }
@@ -133,7 +162,8 @@ fn convo_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let files: Vec<Value> = a
         .get_panel_convo_files()
         .iter()
-        .map(|f| json!({"name": f.name.to_string(), "meta": f.meta.to_string(), "path": f.path.to_string()}))
+        .map(|f| json!({"name": f.name.to_string(), "meta": f.meta.to_string(), "path": f.path.to_string(),
+            "added": f.added.to_string(), "removed": f.removed.to_string(), "state": f.state.to_string()}))
         .collect();
     let rows = a.get_panel_convo_rows();
     let diff: Vec<Value> = rows
@@ -158,6 +188,8 @@ fn convo_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         "sub": a.get_panel_sub().to_string(),
         "note": a.get_panel_note().to_string(),
         "selected": a.get_panel_convo_selected().to_string(),
+        "source": a.get_panel_convo_source(),
+        "source_switch": a.get_panel_convo_sources_visible(),
         "files": files,
         "diff_rows": rows.row_count(),
         "diff": diff,

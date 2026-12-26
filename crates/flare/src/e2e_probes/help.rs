@@ -75,7 +75,7 @@ pub fn state_of(app: &AppWindow, slid: bool) -> Value {
     let size = app.window().size();
     let (win_w, win_h) = (size.width as f32 / k, size.height as f32 / k);
     // The page: under the title bar, to the right of the sidebar slot when there is one.
-    let side = if app.get_layout_vertical() && !app.get_sidebar_collapsed() {
+    let side = if !app.get_sidebar_collapsed() {
         app.get_sidebar_width()
     } else {
         0.0

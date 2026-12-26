@@ -10,14 +10,15 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use flare_agent::kinds::{AgentKind, DetectedAgent};
+use flare_render::cpu::RgbaImage;
 use flare_render::gpu::headless_device;
 use flare_render::grid::Grid;
 use flare_render::raster::{DEFAULT_FAMILIES, Rasterizer};
 use flare_settings::kv::PrefStore;
 use flare_settings::look::{AgentIndicator, LookStore};
+use flare_settings::quick_view::set_quickview_on;
 use flare_settings::recent_roots::{remember_root, toggle_pin};
 use flare_settings::sidebar::{SidebarMode, set_sidebar_mode_stored};
-use flare_settings::tab_layout::{TabLayout, set_tab_layout};
 use flare_tabs::restore::{SavedTab, SavedTabs, SessionLookup, tabs_json};
 use flare_tabs::tabs_store::TabsStore;
 use flare_term::emulator::TermEvent;
@@ -34,22 +35,23 @@ use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::{
-    ComponentHandle, Image, LogicalPosition, Model, PhysicalSize, Rgba8Pixel, SharedPixelBuffer,
-    SharedString,
-};
+use slint::{ComponentHandle, Image, LogicalPosition, Model, PhysicalSize, SharedString};
 
 use crate::appctl::{AppCtl, Deps, Post, TermPorts, UiMsg};
 use crate::chrome_apply::{apply_chrome, apply_to_host};
 use crate::config::{Args, LookOverrides, RendererChoice, SettingsOpen};
+use crate::drawer_paint::DrawerPaint;
+use crate::e2e_probes::vertical;
 use crate::host::{GridHost, GridPainter, GridSource, SampleSource};
 use crate::live::{Live, LiveSource, shutdown};
 use crate::memory::process_memory;
 use crate::settings_ctl::SettingsCtl;
 use crate::settings_scene;
+use crate::shell_drawer::{DrawerParts, DrawerView, drawer_options};
 use crate::tab_host::TabHost;
 use crate::term_ui::{DecorInputs, PointerIn};
 use crate::update_ctl::{PostEvents, UpdateCtl, UpdateDeps, UpdateMsg};
+use crate::window::sync_caret_shape;
 use crate::{AppWindow, MarkMotion, SetKind, SettingsBridge};
 use flare_settings::pages::DEFAULT_PAGE;
 use flare_settings::window_colours::{ACCENT, BACKGROUND, SECONDARY, SURFACE};
@@ -142,15 +144,12 @@ fn headless_with(
         let grid = host
             .render_rgba()
             .ok_or_else(|| format!("the grid has no area at {width}x{height}"))?;
-        let buffer =
-            SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&grid.data, grid.width, grid.height);
+        let buffer = flare_soft_frame::rgba8_buffer(&grid.data, grid.width, grid.height);
         app.set_grid_image(Image::from_rgba8(buffer));
         win.request_redraw();
-        let mut pixels = vec![PremultipliedRgbaColor::default(); (width * height) as usize];
-        win.draw_if_needed(|r| {
-            r.render(&mut pixels, width as usize);
-        });
-        Ok(pixels.iter().flat_map(straight_rgba).collect())
+        let mut pixels = flare_soft_frame::blank((width * height) as usize);
+        flare_soft_frame::draw(&win, &mut pixels, width as usize);
+        Ok(straight_rgba(&pixels))
     };
 
     // The shell starts only now, after every fallible window step, so no error leaves one behind.
@@ -203,6 +202,8 @@ fn start_shell_tab(shell_id: Option<&str>) -> Live {
         root: std::env::temp_dir().to_string_lossy().into_owned(),
         shell_id: shell_id.map(str::to_string),
         resume: None,
+        fork: false,
+        first: None,
         plugin: None,
         remote: None,
     });
@@ -255,21 +256,9 @@ fn marked_rows(grid: &Grid) -> usize {
         .count()
 }
 
-/// One premultiplied pixel as straight RGBA bytes.
-pub(crate) fn straight_rgba(p: &PremultipliedRgbaColor) -> [u8; 4] {
-    let unpremultiply = |c: u8| -> u8 {
-        if p.alpha == 0 {
-            0
-        } else {
-            (u32::from(c) * 255 / u32::from(p.alpha)).min(255) as u8
-        }
-    };
-    [
-        unpremultiply(p.red),
-        unpremultiply(p.green),
-        unpremultiply(p.blue),
-        p.alpha,
-    ]
+/// A premultiplied software frame as straight RGBA bytes (flare-soft-frame, optimised in the test profile).
+pub(crate) fn straight_rgba(pixels: &[PremultipliedRgbaColor]) -> Vec<u8> {
+    flare_soft_frame::unpremultiply(pixels)
 }
 
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
@@ -289,11 +278,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 59] = [
-    "strip-3",
-    "strip-hover",
-    "strip-many",
-    "strip-list",
+pub const SCENES: [&str; 53] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
@@ -314,13 +299,11 @@ pub const SCENES: [&str; 59] = [
     "term-menu-link",
     "term-menu-path",
     "term-copied",
+    "term-drawer",
     "marks-ring",
-    "marks-bar",
     "marks-bar-flow",
     "marks-sidebar",
     "marks-sidebar-bar",
-    "marks-icons",
-    "marks-overflow",
     "marks-tip",
     "marks-skeleton",
     "marks-close",
@@ -339,7 +322,6 @@ pub const SCENES: [&str; 59] = [
     "dictation-pill-starting",
     "dictation-pill-transcribing",
     "dictation-pill-message",
-    "dictation-mark-strip",
     "dictation-mark-sidebar",
     "dictation-page-top",
     "dictation-page-models",
@@ -350,15 +332,12 @@ pub const SCENES: [&str; 59] = [
     "dictation-widget-pick",
     "dictation-widget-sent",
     "dictation-widget-warning",
+    "dictation-widget-failed",
 ];
 
 /// The folder the scenes' tabs sit in. Inert: nothing is spawned in it and nothing is read from it.
 const GITHUB: &str = r"C:\Users\Admin\Documents\Claude\Github";
 const HOME: &str = r"C:\Users\Admin";
-/// Where the strip's first tab starts in css pixels: after the mark's column and its hairline.
-const STRIP_X: f32 = 42.0;
-/// The middle of the top row in css pixels.
-const BAR_MID_Y: f32 = 17.0;
 /// The debounce of the scene's state files (the window's own delay).
 const SAVE_DELAY: Duration = Duration::from_millis(30);
 
@@ -448,33 +427,34 @@ fn saved(cwds: &[String], active: usize) -> SavedTabs {
     }
 }
 
-/// The strip along the top. The scenes were drawn with it; vertical is the default since 2026-11-11,
-/// so a scene that wants the strip says so.
-fn horizontal(p: &PrefStore) {
-    set_tab_layout(p, TabLayout::Horizontal);
+/// The sidebar beside the terminal, as a fresh profile has it.
+fn pinned(p: &PrefStore) {
+    set_sidebar_mode_stored(p, SidebarMode::Open);
 }
 
-fn vertical(p: &PrefStore) {
-    set_tab_layout(p, TabLayout::Vertical);
+/// The sidebar with the tab cards alone. The quick view card is off: its readings are this PC's own, so two
+/// pictures of one scene would differ, and seven cards need its room.
+fn cards(p: &PrefStore) {
+    pinned(p);
+    set_quickview_on(p, false);
 }
 
+/// The sidebar takes no room: the terminal, or a page, has the whole width.
 fn collapsed(p: &PrefStore) {
-    vertical(p);
     set_sidebar_mode_stored(p, SidebarMode::Collapsed);
 }
 
 /// Two pinned places and two recent ones: the start screen.
 fn start_places(p: &PrefStore) {
-    horizontal(p);
     toggle_pin(p, &github("Atlas"));
     toggle_pin(p, &github("Flare"));
     remember_root(p, &github("Sonara"));
     remember_root(p, &github("notes"));
 }
 
-/// Two pinned places and three recent ones: the + button's right-click menu lists them.
+/// Two pinned places and three recent ones: the menu of the New tab button's arrow lists them.
 fn menu_places(p: &PrefStore) {
-    horizontal(p);
+    cards(p);
     toggle_pin(p, &github("Atlas"));
     toggle_pin(p, &github("Flare"));
     remember_root(p, &github("Sonara"));
@@ -485,8 +465,6 @@ fn menu_places(p: &PrefStore) {
 /// The tabs a scene restores and the preferences it sets before the window is made.
 pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
     let three = [github("Atlas"), github("Flare"), github("Sonara")];
-    // Thirty tabs: at 1000 px the strip shows icons and the +N control (sixteen all fit).
-    let many: Vec<String> = (1..=30).map(|i| github(&format!("Tab{i:02}"))).collect();
     // Two rows share the name "Flare" (two folders): the sidebar must show both.
     let side = [
         github("api"),
@@ -497,25 +475,25 @@ pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
         github("notes"),
     ];
     match name {
-        "strip-many" | "strip-list" => (saved(&many, 0), horizontal),
-        "sidebar-open" | "sidebar-find" => (saved(&side, 1), vertical),
+        "sidebar-open" | "sidebar-find" => (saved(&side, 1), pinned),
         "sidebar-collapsed" => (saved(&side, 1), collapsed),
         "start" => (saved(&[], 0), start_places),
         "menu-places" => (saved(&three, 0), menu_places),
-        "dialog-close" => (saved(&three, 0), horizontal),
+        "dialog-close" => (saved(&three, 0), collapsed),
         // The Settings tab alone, as a fresh Prism Terminal profile shows it, in a fixed store
         // (M7, Task 51).
         "settings" => (saved(&[], 0), crate::settings_scene::prep),
         // The Dictation page alone, with dictation on and the Base model in use (M8, Task 35).
         name if is_dictation_page_scene(name) => (saved(&[], 0), settings_scene::prep_dictation),
         // The pill over a Flare tab's terminal.
-        name if is_dictation_pill_scene(name) => (saved(&[github("Flare")], 0), horizontal),
+        name if is_dictation_pill_scene(name) => (saved(&[github("Flare")], 0), collapsed),
         // The terminal scenes: one live tab in the Flare folder, its shell fed with the text.
-        name if is_term_scene(name) => (saved(&[github("Flare")], 0), horizontal),
+        name if is_term_scene(name) => (saved(&[github("Flare")], 0), collapsed),
         name if is_mark_scene(name) => marks_setup(name),
         // The update scenes: one tab; the update controller is made over it when the scene stages.
-        name if is_update_scene(name) => (saved(&[github("Flare")], 0), horizontal),
-        _ => (saved(&three, 0), horizontal),
+        name if is_update_scene(name) => (saved(&[github("Flare")], 0), collapsed),
+        // A tab's own menu and tooltip: over its card.
+        _ => (saved(&three, 0), cards),
     }
 }
 
@@ -527,12 +505,9 @@ fn is_update_scene(name: &str) -> bool {
 }
 
 /// The arguments a scene is drawn with: the window size a scene needs is part of the scene, not of
-/// the command line (sixteen tabs overflow a 700 px strip; the small update window is 420 high).
+/// the command line (the small update window is 420 high).
 pub(crate) fn scene_args(name: &str, args: &Args) -> Args {
     let mut args = args.clone();
-    if name == "marks-overflow" {
-        args.size.0 = 700;
-    }
     if name == "update-window-small" {
         args.size = (1000, 420);
     }
@@ -555,7 +530,7 @@ pub(crate) fn is_dictation_pill_scene(name: &str) -> bool {
 }
 
 /// How far the Dictation page is scrolled (css px) when the scene shows the models card.
-pub(crate) const DICTATION_MODELS_SCROLL: f32 = 520.0;
+pub(crate) const DICTATION_MODELS_SCROLL: f32 = 633.5;
 /// More than the page is tall: the view clamps it to the foot.
 pub(crate) const DICTATION_END_SCROLL: f32 = 5000.0;
 
@@ -581,8 +556,8 @@ impl flare_update::preview::Waiter for SceneNoWait {
 }
 // ---- the marks scenes (M6, Task 33) -----------------------------------------------------------
 
-/// The scenes that show the agent marks: the strip, the sidebar, the +N list, the tooltip, the
-/// resume skeleton and the close question.
+/// The scenes that show the agent marks: the sidebar's cards, the tooltip, the resume skeleton and
+/// the close question.
 fn is_mark_scene(name: &str) -> bool {
     name.starts_with("marks-")
 }
@@ -599,23 +574,27 @@ fn mark_tab(folder: &str, agent: Option<AgentKind>) -> SavedTab {
     }
 }
 
-/// Sets the Bar mark (the stored word `minimal`) and nothing else.
-fn mark_bar(p: &PrefStore) {
-    horizontal(p);
+/// The scenes that show every agent icon beside every state: a Codex tab and the Settings tab stand among the cards.
+fn shows_every_icon(name: &str) -> bool {
+    matches!(
+        name,
+        "marks-sidebar" | "marks-sidebar-bar" | "marks-bar-flow"
+    )
+}
+
+/// The tab cards, with the Bar mark (the stored word `minimal`).
+fn cards_bar(p: &PrefStore) {
+    cards(p);
     LookStore::new(p.clone()).set_agent_indicator(AgentIndicator::Minimal);
 }
 
-fn mark_bar_vertical(p: &PrefStore) {
-    mark_bar(p);
-    vertical(p);
-}
-
-/// The saved strip and the preferences of each mark scene.
+/// The saved tabs and the preferences of each mark scene.
 fn marks_setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
     let claude = Some(AgentKind::Claude);
     let codex = Some(AgentKind::Codex);
     match name {
-        "marks-ring" | "marks-bar" | "marks-bar-flow" => {
+        "marks-ring" => {
+            // The front tab works too, and `site` comes back (the loading ring).
             let tabs = vec![
                 mark_tab("Atlas", claude),
                 mark_tab("Flare", None),
@@ -625,21 +604,18 @@ fn marks_setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
                 mark_tab("site", claude),
                 mark_tab("tools", None),
             ];
-            let prep: fn(&PrefStore) = if name == "marks-ring" {
-                horizontal
-            } else {
-                mark_bar
-            };
             (
                 SavedTabs {
                     tabs,
                     active: 6,
                     hidden: Vec::new(),
                 },
-                prep,
+                cards,
             )
         }
-        "marks-sidebar" | "marks-sidebar-bar" => {
+        name if shows_every_icon(name) => {
+            // Clawd, the OpenAI mark (Flare, a Codex tab), the prompt (the plain shells) and, staged, the
+            // cog of Settings.
             let tabs = vec![
                 mark_tab("Atlas", claude),
                 mark_tab("Flare", codex),
@@ -648,9 +624,9 @@ fn marks_setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
                 mark_tab("docs", None),
             ];
             let prep: fn(&PrefStore) = if name == "marks-sidebar" {
-                vertical
+                cards
             } else {
-                mark_bar_vertical
+                cards_bar
             };
             (
                 SavedTabs {
@@ -659,38 +635,6 @@ fn marks_setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
                     hidden: Vec::new(),
                 },
                 prep,
-            )
-        }
-        "marks-icons" => {
-            // Clawd, the OpenAI mark (Flare, a Codex tab), the prompt (docs, a plain shell) and,
-            // staged, the cog of Settings.
-            let tabs = vec![
-                mark_tab("Atlas", claude),
-                mark_tab("Flare", codex),
-                mark_tab("Sonara", None),
-                mark_tab("docs", None),
-            ];
-            (
-                SavedTabs {
-                    tabs,
-                    active: 0,
-                    hidden: Vec::new(),
-                },
-                horizontal,
-            )
-        }
-        "marks-overflow" => {
-            // Sixteen tabs at 700 px: the strip shows icons, one name and the +N control.
-            let tabs = (1..=16)
-                .map(|i| mark_tab(&format!("Tab{i:02}"), None))
-                .collect();
-            (
-                SavedTabs {
-                    tabs,
-                    active: 0,
-                    hidden: Vec::new(),
-                },
-                horizontal,
             )
         }
         "marks-tip" => {
@@ -706,7 +650,7 @@ fn marks_setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
                     active: 0,
                     hidden: Vec::new(),
                 },
-                horizontal,
+                cards,
             )
         }
         "marks-skeleton" => {
@@ -718,7 +662,7 @@ fn marks_setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
                     active: 1,
                     hidden: Vec::new(),
                 },
-                horizontal,
+                collapsed,
             )
         }
         // marks-close: one working Claude tab. Saved as a plain shell, so it is not coming back to
@@ -729,7 +673,7 @@ fn marks_setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
                 active: 0,
                 hidden: Vec::new(),
             },
-            horizontal,
+            collapsed,
         ),
     }
 }
@@ -742,38 +686,18 @@ fn mark_plan(name: &str) -> Vec<(String, &'static str)> {
     let done = OSC_DONE;
     let failed = OSC_FAILED;
     let plan: Vec<(&str, &'static str)> = match name {
-        "marks-ring" | "marks-bar" | "marks-bar-flow" => vec![
+        "marks-ring" => vec![
             ("Atlas", working),
             ("Flare", question),
             ("Sonara", done),
             ("api", failed),
             ("tools", working),
         ],
-        "marks-sidebar" | "marks-sidebar-bar" => vec![
+        name if shows_every_icon(name) => vec![
             ("Atlas", working),
             ("Flare", question),
             ("Sonara", done),
             ("api", failed),
-        ],
-        "marks-icons" => vec![("Atlas", working), ("Flare", question), ("Sonara", done)],
-        // The hidden tabs carry the states: the +N list shows them and the +N control shows a dot
-        // of each mark colour.
-        // More tabs need you than the strip has room for: the hidden ones are rows of the list and
-        // dots on the +N control, one per mark colour.
-        "marks-overflow" => vec![
-            ("Tab04", question),
-            ("Tab05", done),
-            ("Tab06", failed),
-            ("Tab07", question),
-            ("Tab08", done),
-            ("Tab09", failed),
-            ("Tab10", working),
-            ("Tab11", question),
-            ("Tab12", failed),
-            ("Tab13", question),
-            ("Tab14", done),
-            ("Tab15", failed),
-            ("Tab16", question),
         ],
         "marks-tip" => vec![("Atlas", working), ("Flare", question), ("api", failed)],
         "marks-close" => vec![("Atlas", working)],
@@ -885,6 +809,8 @@ pub(crate) struct Scene {
     front: Rc<RefCell<Option<Arc<TermHandle>>>>,
     /// Every fake shell the tabs spawned (the mark scenes feed them the agents' signals).
     spawner: Arc<FakeSpawner>,
+    /// The second shell's grid (the `term-drawer` scene).
+    drawer: RefCell<Option<DrawerPaint>>,
 }
 
 /// What `Scene::before_window` hands on to `Scene::around_window`, boxed so `build_with`'s frame stays small.
@@ -924,6 +850,15 @@ fn scene_font(o: &LookOverrides) -> (Vec<String>, i32) {
     let id = font_id_or_default(o.font.as_deref());
     let pct = o.font_pct.unwrap_or_else(|| font_pct_from(None));
     (font_families(id), base_font_px(pct))
+}
+
+/// A drawn grid as the window shows it: premultiplied, as the live window declares it.
+fn grid_picture(grid: &RgbaImage) -> Image {
+    Image::from_rgba8_premultiplied(flare_soft_frame::rgba8_buffer(
+        &grid.data,
+        grid.width,
+        grid.height,
+    ))
 }
 
 impl Scene {
@@ -1107,6 +1042,7 @@ impl Scene {
             update: RefCell::new(None),
             front,
             spawner,
+            drawer: RefCell::default(),
         };
         apply_chrome(&scene.app, &look);
         AppCtl::start_restore(&scene.ctl);
@@ -1184,18 +1120,21 @@ impl Scene {
         }
     }
 
-    /// A css x from the strip's device-pixel x.
-    fn strip_css(&self, phys: i32) -> f32 {
-        STRIP_X + 1.0 / self.scale + phys as f32 / self.scale
+    /// The card of tab `index` in the sidebar, in css px (x, y, w, h): the arithmetic the e2e probes use.
+    fn card(&self, index: usize) -> Result<(f32, f32, f32, f32), String> {
+        let rows: Vec<crate::TabRow> = self.app.get_tab_rows().iter().collect();
+        let row = rows
+            .get(index)
+            .ok_or_else(|| format!("the scene has no tab {index}"))?;
+        let kept: Vec<bool> = rows.iter().map(|r| r.kept).collect();
+        let top = vertical::row_tops(&kept)[index];
+        let (x, y, w, h) = vertical::card_rect(top, self.app.get_sidebar_width());
+        Ok((x, y + row.offset, w, h))
     }
 
     fn tab_centre(&self, index: usize) -> Result<(f32, f32), String> {
-        let row = self
-            .app
-            .get_tab_rows()
-            .row_data(index)
-            .ok_or_else(|| format!("the scene has no tab {index}"))?;
-        Ok((self.strip_css(row.x + row.w / 2), BAR_MID_Y))
+        let (x, y, w, h) = self.card(index)?;
+        Ok((x + w / 2.0, y + h / 2.0))
     }
 
     fn tab_id(&self, index: usize) -> Result<String, String> {
@@ -1207,26 +1146,27 @@ impl Scene {
         Ok(row.id.to_string())
     }
 
-    fn plus_centre(&self) -> (f32, f32) {
-        let g = self.app.get_strip_geom();
-        (self.strip_css(g.plus_x + g.plus_w / 2), BAR_MID_Y)
-    }
-
-    fn more_centre(&self) -> (f32, f32) {
-        let g = self.app.get_strip_geom();
-        (self.strip_css(g.more_x + g.more_w / 2), BAR_MID_Y)
+    /// The middle of the 40 px arrow at the right end of the New tab button.
+    fn folder_arrow(&self) -> (f32, f32) {
+        let (x, y, w, h) = vertical::new_tab_rect(
+            self.app.get_sidebar_width(),
+            self.phys.1 as f32 / self.scale,
+        );
+        (x + w - 20.0, y + h / 2.0)
     }
 
     /// Lays the window out and paints it: the grid is drawn into the box the layout gave it.
-    /// The grid image is premultiplied, as the live window declares it.
     pub(crate) fn render(&self) -> Vec<u8> {
         let (w, h) = self.phys;
-        let mut pixels = vec![PremultipliedRgbaColor::default(); (w * h) as usize];
+        let mut pixels = flare_soft_frame::blank((w * h) as usize);
         self.frame();
         self.win.request_redraw();
-        self.win.draw_if_needed(|r| {
-            r.render(&mut pixels, w as usize);
-        });
+        flare_soft_frame::draw(&self.win, &mut pixels, w as usize);
+        let drawer = self.drawer.borrow();
+        if drawer.is_some() {
+            // One of the two carets is solid, as in the live window.
+            sync_caret_shape(&self.app, &self.host);
+        }
         {
             let mut host = self.host.borrow_mut();
             host.resize(
@@ -1235,20 +1175,15 @@ impl Scene {
                 self.app.get_scale(),
             );
             if let Some(grid) = host.render_rgba() {
-                let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                    &grid.data,
-                    grid.width,
-                    grid.height,
-                );
-                self.app
-                    .set_grid_image(Image::from_rgba8_premultiplied(buffer));
+                self.app.set_grid_image(grid_picture(grid));
             }
         }
+        if let Some(drawer) = &*drawer {
+            drawer.draw_with(&self.app, |host| host.render_rgba().map(grid_picture));
+        }
         self.win.request_redraw();
-        self.win.draw_if_needed(|r| {
-            r.render(&mut pixels, w as usize);
-        });
-        pixels.iter().flat_map(straight_rgba).collect()
+        flare_soft_frame::draw(&self.win, &mut pixels, w as usize);
+        straight_rgba(&pixels)
     }
 
     /// Puts the window into the scene's state: pointer, keys, the clock and the controller's timers.
@@ -1504,6 +1439,7 @@ impl Scene {
             shift: false,
             alt: false,
             meta: false,
+            repeat: false,
         };
         self.ctl.borrow_mut().on_key(&ev);
     }
@@ -1608,9 +1544,59 @@ impl Scene {
                     std::thread::sleep(Duration::from_millis(5)); // sync-ok: scene tooling, waits for the copy worker
                 }
             }
+            "term-drawer" => {
+                self.settle(4);
+                self.open_drawer(&handle)?;
+                self.settle(4);
+            }
             _ => return Err(format!("no terminal scene '{name}'")),
         }
         self.settle(2);
+        Ok(())
+    }
+
+    /// Opens the second shell under the tab's terminal, `front`, over a fake shell of its own; it has the keyboard.
+    fn open_drawer(&self, front: &TermHandle) -> Result<(), String> {
+        let view: Rc<DrawerView> = Rc::default();
+        let queue = self.queue.clone();
+        self.ctl.borrow_mut().set_drawer(DrawerParts {
+            make_mgr: Box::new(|| {
+                SessionManager::new(
+                    FakeSpawner::new(),
+                    FakeShells::new(),
+                    drawer_options(Vec::new()),
+                )
+            }),
+            view: Rc::clone(&view),
+            waker: Arc::new(move || {
+                queue
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push_back(UiMsg::HostWake);
+            }),
+        });
+        // The drawer opens only beside a shell that runs.
+        let until = Instant::now() + Duration::from_secs(30);
+        while front.shell_id().is_none() {
+            if Instant::now() >= until {
+                return Err("the scene's tab has no shell".to_string());
+            }
+            self.pump();
+            self.ctl.borrow_mut().tick();
+            std::thread::sleep(Duration::from_millis(5)); // sync-ok: scene tooling, waits for the tab's shell
+        }
+        self.ctl.borrow_mut().toggle_drawer();
+        let shell = self.ctl.borrow().drawer_on_screen();
+        let shell = shell.ok_or_else(|| "the drawer did not open".to_string())?;
+        let text = format!("{PROMPT}git status --short\r\n M crates/flare/src/main.rs\r\n{PROMPT}");
+        shell.with_emu(|e| {
+            e.feed(text.as_bytes());
+        });
+        *self.drawer.borrow_mut() = Some(DrawerPaint::new(
+            view,
+            Rc::clone(&self.host),
+            Box::new(|| Box::new(Rasterizer::new(DEFAULT_FAMILIES, 1.0))),
+        ));
         Ok(())
     }
 
@@ -1654,7 +1640,7 @@ impl Scene {
     /// flow 0 or 57 px). Nothing advances the clock after that, so the phase holds.
     fn stage_marks(&self, name: &str) -> Result<(), String> {
         // The Codex tab is told by the process poll before its signal arrives, as a real one is.
-        if matches!(name, "marks-icons" | "marks-sidebar" | "marks-sidebar-bar") {
+        if shows_every_icon(name) {
             let codex = github("Flare");
             let rows = self.app.get_tab_rows();
             let id = (0..rows.row_count())
@@ -1688,14 +1674,10 @@ impl Scene {
             std::thread::sleep(Duration::from_millis(5)); // sync-ok: scene tooling, waits for the shells' output
         }
         match name {
-            "marks-icons" | "marks-sidebar" | "marks-sidebar-bar" => {
-                // The cog: the Settings tab sits in the strip beside the agent tabs.
+            name if shows_every_icon(name) => {
+                // The cog: the Settings tab stands under the agent tabs.
                 self.ctl.borrow_mut().model_mut().open_settings();
                 self.ctl.borrow_mut().refresh();
-            }
-            "marks-overflow" => {
-                let at = self.more_centre();
-                self.click(at, PointerEventButton::Left);
             }
             "marks-tip" => {
                 // The failed tab's tooltip: the delay passes and the tip fades in.
@@ -1888,16 +1870,6 @@ impl Scene {
             return self.stage_pill(name);
         }
         match name {
-            "strip-hover" => {
-                let (x, y) = self.tab_centre(1)?;
-                self.hover(x, y);
-            }
-            "strip-list" => {
-                let (x, y) = self.more_centre();
-                self.click((x, y), PointerEventButton::Left);
-                // "2" keeps the hidden Tab20..Tab29: the list shows rows, not its empty line.
-                self.type_text("2");
-            }
             "sidebar-find" => {
                 self.app.invoke_focus_sidebar_find();
                 self.type_text("pri");
@@ -1914,9 +1886,9 @@ impl Scene {
                 self.advance(240);
             }
             "menu-places" => {
-                // The places menu hangs from a right-click on the + button.
-                let at = self.plus_centre();
-                self.click(at, PointerEventButton::Right);
+                // The places menu opens from the arrow of the New tab button.
+                let at = self.folder_arrow();
+                self.click(at, PointerEventButton::Left);
             }
             "menu-tab" => {
                 let at = self.tab_centre(1)?;
@@ -2069,12 +2041,7 @@ mod tests {
             "--scale",
             &scale.to_string(),
             "--size",
-            // As `run_scene`: sixteen tabs overflow a 700 px strip.
-            if name == "marks-overflow" {
-                "700x640"
-            } else {
-                "1000x640"
-            },
+            "1000x640",
             "--renderer",
             "software",
         ]
@@ -2091,11 +2058,11 @@ mod tests {
 
     /// Task 33: on Bar, every marked tab's band (its line, not the rainbow) is round(3 * scale)
     /// device pixels thick, at every scaling. The band is the longest run of the line's colour
-    /// down the middle of the tab, read from the drawn frame.
+    /// down the middle of the tab's card, read from the drawn frame.
     #[test]
     fn the_bar_band_is_the_same_weight_on_every_marked_tab_at_every_scale() {
         for scale in MARK_BAR_SCALES {
-            let (scene, pixels) = staged_marks("marks-bar", scale);
+            let (scene, pixels) = staged_marks("marks-sidebar-bar", scale);
             let w = scene.phys.0 as usize;
             let rows = scene.app.get_tab_rows();
             let want = (3.0 * scale).round() as usize;
@@ -2106,7 +2073,8 @@ mod tests {
                 if row.mark_state == 0 || row.mark_kind == 0 || row.mark_rainbow {
                     continue;
                 }
-                let x = (scene.strip_css(row.x + row.w / 2) * scale).round() as usize;
+                let (cx, cy, cw, ch) = scene.card(i).expect("a card");
+                let x = ((cx + cw / 2.0) * scale).round() as usize;
                 let colour = [
                     row.mark_color.red(),
                     row.mark_color.green(),
@@ -2114,7 +2082,7 @@ mod tests {
                 ];
                 let mut longest = 0;
                 let mut run = 0;
-                for y in 0..(40.0 * scale) as usize {
+                for y in (cy * scale) as usize..((cy + ch) * scale).ceil() as usize {
                     let p = (y * w + x) * 4;
                     if pixels[p..p + 3] == colour {
                         run += 1;
@@ -2137,7 +2105,7 @@ mod tests {
     /// second of frames asks for no redraw at all, so the live window would present nothing new.
     #[test]
     fn an_idle_window_asks_for_no_frame() {
-        for name in ["strip-3", "sidebar-open"] {
+        for name in ["start", "sidebar-open"] {
             let argv: Vec<String> = [
                 "--scene",
                 name,
@@ -2184,32 +2152,35 @@ mod tests {
         c.iter().max().unwrap() - c.iter().min().unwrap()
     }
 
-    /// The columns (device px, counted back from the tab's right edge) in the last 28 css px of strip
-    /// tab `i` (its end box and padding, never its name) that hold any ink between the strip's
-    /// rows 8 and 28 css.
-    fn end_ink(scene: &Scene, pixels: &[u8], i: usize) -> Vec<usize> {
+    /// Where the ink at the end of tab `i`'s card starts and stops, in device px counted back from the card's right
+    /// edge: its last 34 css px. That is short of the name and folder, which end 36 px from the edge beside a ring
+    /// alone, and holds the start of a ring that an X has pushed left (28 px from the edge).
+    fn end_ink(scene: &Scene, pixels: &[u8], i: usize) -> (usize, usize) {
         let s = scene.scale;
-        let rows = scene.app.get_tab_rows();
-        let row = rows.row_data(i).expect("a row");
-        let right = (scene.strip_css(row.x + row.w) * s).round() as usize - 2;
-        let ground = rgb(scene, pixels, right - 1, (4.0 * s) as usize);
-        let mut cols = Vec::new();
-        for back in 0..(28.0 * s) as usize {
-            let x = right - back;
-            let inked = ((8.0 * s) as usize..(28.0 * s) as usize).any(|y| {
-                let c = rgb(scene, pixels, x, y);
-                c.iter().zip(ground).any(|(a, b)| a.abs_diff(b) > 24)
-            });
-            if inked {
-                cols.push(back);
-            }
-        }
-        cols
+        let (cx, cy, cw, ch) = scene.card(i).expect("a card");
+        let right = ((cx + cw) * s).round() as usize - 1;
+        // The 8 px padding after the end box is the card's bare ground.
+        let ground = rgb(
+            scene,
+            pixels,
+            right - (4.0 * s) as usize,
+            ((cy + ch / 2.0) * s) as usize,
+        );
+        let inked: Vec<usize> = (0..(34.0 * s) as usize)
+            .filter(|back| {
+                (((cy + 10.0) * s) as usize..((cy + ch - 10.0) * s) as usize).any(|y| {
+                    let c = rgb(scene, pixels, right - back, y);
+                    c.iter().zip(ground).any(|(a, b)| a.abs_diff(b) > 24)
+                })
+            })
+            .collect();
+        assert!(!inked.is_empty(), "tab {i} at {s} has no ink at its end");
+        (inked[0], inked[inked.len() - 1])
     }
 
     /// Task 34 (the screenshots showed the front `tools` tab with both its spinner and the close X):
-    /// a ringed tab hides its X until hovered, so the front working tab's end draws exactly what a
-    /// working tab behind it draws, at every scaling.
+    /// a ringed tab hides its X until hovered, so the front working tab's end holds its 12 px ring
+    /// alone, where a working tab behind it has its own, at every scaling.
     #[test]
     fn a_ringed_front_tab_shows_its_ring_and_no_close_at_every_scale() {
         for scale in MARK_BAR_SCALES {
@@ -2223,29 +2194,27 @@ mod tests {
                 1,
                 "the front tab works"
             );
-            // The same shape; a tab one device pixel wider may place it one pixel further in.
-            let shape = |cols: Vec<usize>| {
-                let first = cols.first().copied().unwrap_or(0);
-                (
-                    first,
-                    cols.into_iter().map(|c| c - first).collect::<Vec<_>>(),
-                )
-            };
-            let (at_front, front_shape) = shape(end_ink(&scene, &pixels, front));
-            let (at_back, back_shape) = shape(end_ink(&scene, &pixels, 0));
+            let (first, last) = end_ink(&scene, &pixels, front);
+            let (back_first, back_last) = end_ink(&scene, &pixels, 0);
+            // Two cards may stand on different fractions of a device pixel: one pixel of play. The X beside a ring
+            // would more than double the width.
             assert!(
-                front_shape == back_shape && at_front.abs_diff(at_back) <= 1,
-                "at scale {scale} the front tab's end is not the spinner alone: {at_front} {front_shape:?} vs {at_back} {back_shape:?}"
+                first.abs_diff(back_first) <= 1 && last.abs_diff(back_last) <= 1,
+                "at scale {scale} the front tab's end is not the spinner alone: {first}..{last} vs {back_first}..{back_last}"
+            );
+            assert!(
+                (last - first) as f32 <= 14.0 * scale,
+                "at scale {scale} the end holds more than a 12 px ring: {first}..{last}"
             );
         }
     }
 
-    /// Task 34 (the Codex tab wore Clawd and no shell tab was in the strip): `marks-icons` shows the
+    /// Task 34 (the Codex tab wore Clawd and no shell tab was shown): `marks-sidebar` shows the
     /// OpenAI mark in the ink on the Codex tab and the prompt on a shell tab, neither in Clawd's orange.
     #[test]
-    fn the_icons_scene_shows_clawd_openai_and_the_prompt() {
+    fn the_sidebar_scene_shows_clawd_openai_and_the_prompt() {
         for scale in [1.0, 1.5, 2.25] {
-            let (scene, pixels) = staged_marks("marks-icons", scale);
+            let (scene, pixels) = staged_marks("marks-sidebar", scale);
             let s = scene.scale;
             let rows = scene.app.get_tab_rows();
             let mut kinds = Vec::new();
@@ -2254,10 +2223,11 @@ mod tests {
                 if row.settings {
                     continue;
                 }
-                // The icon: 18 css px from the tab's 10 px padding, centred on the strip.
-                let x0 = ((scene.strip_css(row.x) + 9.0) * s) as usize;
+                // The icon: 18 css px in the middle of the 46 px band at the card's left.
+                let (cx, cy, _, _) = scene.card(i).expect("a card");
+                let x0 = ((cx + 13.0) * s) as usize;
                 let (mut orange, mut ink) = (0, 0);
-                for y in (8.0 * s) as usize..(28.0 * s) as usize {
+                for y in ((cy + 13.0) * s) as usize..((cy + 33.0) * s) as usize {
                     for x in x0..x0 + (20.0 * s) as usize {
                         let c = rgb(&scene, &pixels, x, y);
                         if c[0].abs_diff(0xd7) < 12
@@ -2282,67 +2252,6 @@ mod tests {
         }
     }
 
-    /// Task 34 (the +N button had no dots: every tab that needed you fitted in the strip): the
-    /// overflow scene hides tabs that need you, so the button shows the question's and the failed
-    /// tab's colours.
-    #[test]
-    fn the_overflow_button_shows_the_mark_colours_of_hidden_tabs() {
-        for scale in [1.0, 1.75, 3.0] {
-            let (scene, pixels) = staged_marks("marks-overflow", scale);
-            let s = scene.scale;
-            let g = scene.app.get_strip_geom();
-            let x0 = (scene.strip_css(g.more_x) * s) as usize;
-            let x1 = (scene.strip_css(g.more_x + g.more_w) * s) as usize;
-            let mut seen = Vec::new();
-            for y in (8.0 * s) as usize..(28.0 * s) as usize {
-                for x in x0..x1 {
-                    let c = rgb(&scene, &pixels, x, y);
-                    if saturation(c) > 120 {
-                        seen.push(c);
-                    }
-                }
-            }
-            let blue = seen.iter().any(|c| c[2] > 0xe0 && c[0] < 0x60);
-            let red = seen
-                .iter()
-                .any(|c| c[0] > 0xf0 && c[1] < 0x70 && c[2] < 0x70);
-            assert!(
-                blue && red,
-                "at {scale} the +N dots: blue {blue}, red {red}"
-            );
-        }
-    }
-
-    /// Task 34 (with four dots the +N button's count touched its left edge: the button kept the
-    /// plan's 72 px while Prism Terminal's grows to its content, `px-2`): the count and the chevron
-    /// keep at least 6 css px from the button's edges, at every scaling.
-    #[test]
-    fn the_overflow_button_keeps_its_padding_with_four_dots() {
-        for scale in MARK_BAR_SCALES {
-            let (scene, pixels) = staged_marks("marks-overflow", scale);
-            let s = scene.scale;
-            let g = scene.app.get_strip_geom();
-            assert_eq!(g.dots.row_count(), 4, "four dots");
-            let x0 = (scene.strip_css(g.more_x) * s).round() as usize;
-            let x1 = (scene.strip_css(g.more_x + g.more_w) * s).round() as usize;
-            let ground = rgb(&scene, &pixels, (x0 + x1) / 2, (6.0 * s) as usize);
-            let inked: Vec<usize> = (x0..x1)
-                .filter(|&x| {
-                    ((10.0 * s) as usize..(26.0 * s) as usize).any(|y| {
-                        let c = rgb(&scene, &pixels, x, y);
-                        c.iter().zip(ground).any(|(a, b)| a.abs_diff(b) > 40)
-                    })
-                })
-                .collect();
-            let (first, last) = (inked[0], inked[inked.len() - 1]);
-            let pad = (6.0 * s).floor() as usize;
-            assert!(
-                first - x0 >= pad && x1 - 1 - last >= pad,
-                "at {scale}: ink {first}..{last} in the button {x0}..{x1}"
-            );
-        }
-    }
-
     /// Task 34 (the close question stood over a resume skeleton while its tab already worked): the
     /// grid behind the dialog is the shell's, so the skeleton's first line is not drawn.
     #[test]
@@ -2360,20 +2269,16 @@ mod tests {
     }
 
     /// Task 34 (the sidebar's rainbow had a ground-coloured column at 175%): no device pixel
-    /// inside a Bar line is the ground, in the strip or the sidebar, at every scaling.
+    /// inside a Bar line is the ground, at every scaling and wherever the rainbow has slid to.
     #[test]
     fn the_rainbow_line_has_no_gap_at_any_scale() {
-        for name in ["marks-bar", "marks-bar-flow", "marks-sidebar-bar"] {
+        for name in ["marks-sidebar-bar", "marks-bar-flow"] {
             for scale in MARK_BAR_SCALES {
                 let (scene, pixels) = staged_marks(name, scale);
-                let (w, h) = (scene.phys.0 as usize, scene.phys.1 as usize);
+                let h = scene.phys.1 as usize;
                 let s = scene.scale as f64;
-                // The strip's rows, or the sidebar's column (the terminal's coloured text is not a mark).
-                let (xs, ys) = if name == "marks-sidebar-bar" {
-                    ((220.0 * s) as usize, (420.0 * s) as usize)
-                } else {
-                    (w, (40.0 * s) as usize)
-                };
+                // The sidebar's column (the page's own colours are not a mark).
+                let (xs, ys) = ((220.0 * s) as usize, (420.0 * s) as usize);
                 for y in 0..h.min(ys) {
                     let sat: Vec<u8> = (0..xs)
                         .map(|x| saturation(rgb(&scene, &pixels, x, y)))
@@ -2424,6 +2329,27 @@ mod tests {
     fn the_many_scene_reads_a_thousand_plus() {
         let scene = staged("term-find-many");
         assert_eq!(scene.app.get_find_readout().as_str(), "1000+");
+    }
+
+    #[test]
+    fn the_drawer_scene_shows_the_second_shell_with_the_keyboard() {
+        let scene = staged("term-drawer");
+        scene.render();
+        let app = &scene.app;
+        assert!(app.get_drawer_shown() && app.get_drawer_keys());
+        let picture = app.get_drawer_image();
+        assert_eq!(
+            (picture.size().width, picture.size().height),
+            (
+                app.get_drawer_phys_width() as u32,
+                app.get_drawer_phys_height() as u32
+            )
+        );
+        let pixels = picture.to_rgba8_premultiplied().expect("plain pixels");
+        let pixels = pixels.as_slice();
+        let ground = *pixels.last().expect("a picture");
+        let ink = pixels.iter().filter(|p| **p != ground).count();
+        assert!(ink > 500, "its text is drawn: {ink} pixels");
     }
 
     // ---- the update scenes (M9, Task 40) ----------------------------------------------------

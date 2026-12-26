@@ -35,6 +35,7 @@ fn window(scale: f32, w: u32) -> Harness<AppWindow> {
     AppCtl::push_panel_limits(&h.comp);
     h.comp.set_front_kind(0);
     h.comp.set_has_tabs(true);
+    h.comp.set_sidebar_collapsed(true);
     h.comp.set_rconvo_machine("Mac Mini".into());
     h.comp
         .set_rconvo_lines(ModelRc::new(VecModel::from(lines(30))));
