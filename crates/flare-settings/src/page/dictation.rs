@@ -3,8 +3,9 @@
 //! The page is DATA like every other page: the cards in Prism Terminal's order (master, listening,
 //! while, models, gpu, then "From any app") with Flare's own "Your words" after listening, each row
 //! built from the row table with its live control.
-//! What the page shows about the models and the GPU pack comes in as a `DictationData` that the app
-//! fills from the catalogue, the store and the stored preferences; this module reads nothing itself.
+//! The models themselves are on a page of their own, Voice models, that one row here opens (its content is
+//! `flare_dictation::voice`). What this page shows about them and the GPU pack comes in as a `DictationData` that the
+//! app fills from the catalogue, the store and the stored preferences; this module reads nothing itself.
 //! Source: Prism Terminal's `core/renderer/settings/sections/DictationPage.tsx` at `e5848cb`, with
 //! D13 (the models wording) and N12 (the From any app card).
 
@@ -12,17 +13,13 @@ use super::{
     BlockModel, Button, Control, Opt, PageEnv, RowModel, SectionModel, opts, plain_row, section,
     switch_row,
 };
-use crate::accounts::THIS_COMPUTER;
 use crate::rows::{RowDef, row};
 
-/// Said under the master row while no speech model is installed.
-pub const NO_MODEL: &str = "Needs a speech model before it works.";
-/// The sub of a large model's row (and its warn) while the GPU pack is not installed.
-pub const SLOW_NO_GPU: &str = "Slow without GPU acceleration.";
-/// The sub of a model that picks its own language.
-pub const LIMITED_SUB: &str = "This model detects the language itself.";
-/// The tooltip of the language row of such a model, and the one-line download question.
-pub const LIMITED_TEXT: &str = "This model doesn't support all languages.";
+/// Said under the master row while no voice model is in use.
+pub const NO_MODEL: &str = "Needs a voice model before it works.";
+/// The row that opens the Voice models page, and its button.
+pub const VOICE_ROW: &str = "dictation-model";
+pub const VOICE_OPEN: &str = "open";
 /// The title of the GPU row's Disable button.
 pub const GPU_OFF_TITLE: &str = "Turns GPU acceleration off and frees 675 MB of disk space.";
 /// The GPU row's note after the engine fell back to the CPU for this session.
@@ -47,20 +44,12 @@ pub const WORD_REMOVE: &str = "remove";
 /// The id of the GPU pack in the store's status list.
 pub const GPU_PACK_ID: &str = "gpu-pack";
 
-/// Whose mark a model wears: Whisper is OpenAI's, Parakeet and the GPU pack NVIDIA's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Vendor {
-    Openai,
-    Nvidia,
-}
-
-/// A model's or the pack's state as the page draws it (`Active` only for a model that is in use).
+/// The pack's state as the page draws it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ModelState {
+pub enum PackState {
     Absent,
     Downloading { pct: u32 },
     Installed,
-    Active,
 }
 
 /// What the store says of one catalogue entry (`Downloading` carries the percentage).
@@ -69,19 +58,6 @@ pub enum ItemState {
     Absent,
     Downloading { pct: u32 },
     Installed,
-}
-
-/// The fixed facts of one speech model, from the catalogue.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModelInfo {
-    pub id: &'static str,
-    pub name: &'static str,
-    /// "1.6 GB" or "148 MB" (the catalogue's `size_text`).
-    pub size_text: String,
-    pub vendor: Vendor,
-    pub needs_gpu: bool,
-    pub limited: bool,
-    pub note: &'static str,
 }
 
 /// One catalogue entry's state and the reason its last download failed (if it did).
@@ -101,12 +77,8 @@ pub struct Prefs {
     pub key_text: String,
     /// `""` is the system default microphone.
     pub mic: String,
-    /// `auto` or a language code.
-    pub language: String,
     pub pause_media: bool,
     pub sounds: bool,
-    /// The active model's id, `""` when none was chosen.
-    pub model: String,
     pub anywhere: bool,
     /// The chip's look: `blob`, `lava` or `pill` (rule 1690).
     pub look: String,
@@ -119,10 +91,8 @@ impl Default for Prefs {
             toggle: false,
             key_text: "Ctrl+Win".to_string(),
             mic: String::new(),
-            language: "auto".to_string(),
             pause_media: false,
             sounds: true,
-            model: String::new(),
             anywhere: true,
             look: "blob".to_string(),
         }
@@ -143,19 +113,23 @@ pub struct WordInfo {
     pub sounds: Vec<String>,
 }
 
+/// What the row that opens the Voice models page says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VoiceLine {
+    /// "NB-Whisper Large listens for Norwegian." or what is missing.
+    pub text: String,
+    /// A model is in use: dictation can work.
+    pub ready: bool,
+}
+
 /// Everything the Dictation page is drawn from besides the environment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DictationData {
-    /// The visible models, in the manager's order.
-    pub models: Vec<ModelInfo>,
-    /// The id Recommended is drawn on (`base`, or `large-v3-turbo` once the pack is installed).
-    pub recommended: &'static str,
-    /// The store's state by catalogue id (models and `gpu-pack`); a missing id is absent.
-    pub items: Vec<(String, ItemInfo)>,
+    pub voice: VoiceLine,
+    /// The GPU pack's state.
+    pub pack: ItemInfo,
     /// The microphones found, by id and name (the system default is added by the page).
     pub mics: Vec<(String, String)>,
-    /// The languages the picker offers, by code and name.
-    pub languages: Vec<(&'static str, &'static str)>,
     pub prefs: Prefs,
     /// The person's own words, in the order they were added.
     pub words: Vec<WordInfo>,
@@ -169,67 +143,11 @@ pub struct DictationData {
     /// The engine fell back to the CPU for this session (the GPU row's note).
     pub gpu_fell_back: bool,
     pub ask: Option<Ask>,
-    /// Whether the stored model picks its own language, as the catalogue says (e2e-only models included).
-    pub stored_limited: bool,
     /// Why the media pause cannot work on this system (macOS: no public API); the switch is then off and dimmed.
     pub pause_media_unavailable: Option<String>,
     /// What stops dictating from any app with this key (macOS: Input Monitoring for a modifier key); it replaces
     /// the row's sub. None on Windows.
     pub anywhere_problem: Option<String>,
-    /// The bundled engine has a GPU of its own (Metal on a Mac, rule 1082): no model is slow for want of the pack,
-    /// which is not offered there. False on Windows.
-    pub gpu_built_in: bool,
-}
-
-impl DictationData {
-    /// The state of one catalogue entry; a missing one is absent with no failure.
-    fn item(&self, id: &str) -> ItemInfo {
-        self.items
-            .iter()
-            .find(|(k, _)| k == id)
-            .map(|(_, v)| v.clone())
-            .unwrap_or(ItemInfo {
-                state: ItemState::Absent,
-                failure: None,
-            })
-    }
-
-    fn installed(&self, id: &str) -> bool {
-        self.item(id).state == ItemState::Installed
-    }
-
-    fn any_model_installed(&self) -> bool {
-        self.models.iter().any(|m| self.installed(m.id))
-    }
-
-    /// Whether the stored model is one that picks its own language (the caller's catalogue answer, or a
-    /// listed model that says so).
-    fn limited_model(&self) -> bool {
-        self.stored_limited
-            || self
-                .models
-                .iter()
-                .any(|m| m.id == self.prefs.model && m.limited)
-    }
-}
-
-/// A speech model's row in the Speech models card.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ModelRow {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub size_text: String,
-    pub vendor: Vendor,
-    pub recommended: bool,
-    /// "Active" (filled) for the model in use.
-    pub badge: Option<&'static str>,
-    pub sub: String,
-    pub warn: bool,
-    pub state: ModelState,
-    pub failure: Option<String>,
-    pub buttons: Vec<Button>,
-    /// The Uninstall button's title ("Delete <name> from this PC.", "this Mac" on macOS, D13).
-    pub uninstall_title: String,
 }
 
 /// One word's row in the Your words card: the word, what it may be heard as, and its two icon buttons.
@@ -247,7 +165,7 @@ pub struct WordRow {
 /// The NVIDIA GPU pack's row in the GPU card.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GpuRow {
-    pub state: ModelState,
+    pub state: PackState,
     pub failure: Option<String>,
     /// "Enabled" (filled) once the pack is installed.
     pub badge: Option<&'static str>,
@@ -271,10 +189,10 @@ fn button(id: &'static str, label: &str) -> Button {
     }
 }
 
-/// The master row: on or off, and the warning while it is on and no model is installed (PT's
-/// `noModelYet = d.enabled && d.noModel`: switched off, the row keeps its plain line).
+/// The master row: on or off, and the warning while it is on and no model is in use (switched off, the row keeps its
+/// plain line).
 fn master(d: &DictationData) -> RowModel {
-    let warn = d.prefs.enabled && !d.any_model_installed();
+    let warn = d.prefs.enabled && !d.voice.ready;
     RowModel {
         warn,
         sub: if warn {
@@ -348,50 +266,24 @@ fn listening_rows(d: &DictationData) -> Vec<BlockModel> {
             problem: d.mic_problem.clone(),
         },
     );
-    let limited = d.limited_model();
-    let language = RowModel {
-        sub: if limited {
-            LIMITED_SUB.to_string()
-        } else {
-            def("dictation-language").sub.to_string()
-        },
-        row_tip: if limited {
-            LIMITED_TEXT.to_string()
-        } else {
-            String::new()
-        },
-        ..plain_row(
-            def("dictation-language"),
-            Control::Select {
-                value: if limited {
-                    "auto".to_string()
-                } else {
-                    p.language.clone()
-                },
-                options: d
-                    .languages
-                    .iter()
-                    .map(|(code, name)| Opt {
-                        id: code.to_string(),
-                        name: name.to_string(),
-                        face: String::new(),
-                        vendor: String::new(),
-                        ..Default::default()
-                    })
-                    .collect(),
-            },
-        )
-    };
-    [mode, key, mic, language]
+    [mode, key, mic]
         .into_iter()
-        .map(|r| {
-            // A limited model picks its own language, so its picker is disabled (PT's `disabled={ownLanguage}`).
-            let pinned = limited && r.id == "dictation-language";
-            let mut row = dimmed(r, on);
-            row.off |= pinned;
-            BlockModel::Row(row)
-        })
+        .map(|r| BlockModel::Row(dimmed(r, on)))
         .collect()
+}
+
+/// The row that opens the Voice models page. It is live while dictation is off, so a model can be got first.
+fn voice_row(d: &DictationData) -> RowModel {
+    RowModel {
+        tap: true,
+        sub: d.voice.text.clone(),
+        warn: d.prefs.enabled && !d.voice.ready,
+        buttons: vec![button(
+            VOICE_OPEN,
+            if d.voice.ready { "Change" } else { "Set up" },
+        )],
+        ..plain_row(def(VOICE_ROW), Control::None)
+    }
 }
 
 /// The row id of a word. Two entries never differ in capitals alone, so it names one word.
@@ -512,64 +404,24 @@ fn pause_media_row(d: &DictationData) -> RowModel {
     }
 }
 
-/// One speech model's row: its state, its buttons, and the note that replaces its sub on a failure.
-pub fn model_row(m: &ModelInfo, d: &DictationData) -> ModelRow {
-    let item = d.item(m.id);
-    let pack = d.installed(GPU_PACK_ID);
-    let warn = m.needs_gpu && !pack && !d.gpu_built_in && item.failure.is_none();
-    let (state, buttons) = match &item.state {
-        ItemState::Downloading { pct } => (
-            ModelState::Downloading { pct: *pct },
-            vec![button("cancel", "Cancel")],
-        ),
-        ItemState::Installed if d.prefs.model == m.id => {
-            (ModelState::Active, vec![button("uninstall", "Uninstall")])
-        }
-        ItemState::Installed => (
-            ModelState::Installed,
-            vec![button("use", "Use"), button("uninstall", "Uninstall")],
-        ),
-        ItemState::Absent => (ModelState::Absent, vec![button("download", "Download")]),
-    };
-    let sub = match &item.failure {
-        Some(text) => text.clone(),
-        None if warn => SLOW_NO_GPU.to_string(),
-        None => m.note.to_string(),
-    };
-    ModelRow {
-        id: m.id,
-        name: m.name,
-        size_text: m.size_text.clone(),
-        vendor: m.vendor,
-        recommended: m.id == d.recommended,
-        badge: (state == ModelState::Active).then_some("Active"),
-        sub,
-        warn,
-        state,
-        failure: item.failure.clone(),
-        buttons,
-        uninstall_title: format!("Delete {} from {THIS_COMPUTER}.", m.name),
-    }
-}
-
 /// The GPU pack's row: Enable while absent, Enabled and Disable once installed.
 pub fn gpu_row(d: &DictationData) -> GpuRow {
-    let item = d.item(GPU_PACK_ID);
+    let item = &d.pack;
     let (state, badge, buttons) = match &item.state {
         ItemState::Downloading { pct } => (
-            ModelState::Downloading { pct: *pct },
+            PackState::Downloading { pct: *pct },
             None,
             vec![button("cancel", "Cancel")],
         ),
         ItemState::Installed => (
-            ModelState::Installed,
+            PackState::Installed,
             Some("Enabled"),
             vec![Button {
                 alt: Some(GPU_OFF_TITLE.to_string()),
                 ..button("disable", "Disable")
             }],
         ),
-        ItemState::Absent => (ModelState::Absent, None, vec![button("enable", "Enable")]),
+        ItemState::Absent => (PackState::Absent, None, vec![button("enable", "Enable")]),
     };
     let failure = item
         .failure
@@ -608,12 +460,7 @@ pub fn sections(env: &PageEnv<'_>, d: &DictationData) -> Vec<SectionModel> {
     out.push(section("listening", listening_rows(d)));
     out.push(section("words", words_rows(d)));
     out.push(section("while", while_rows(d)));
-    let models: Vec<BlockModel> = d
-        .models
-        .iter()
-        .map(|m| BlockModel::Model(model_row(m, d)))
-        .collect();
-    out.push(section("models", models));
+    out.push(section("models", vec![BlockModel::Row(voice_row(d))]));
     if env.nvidia {
         out.push(section("gpu", vec![BlockModel::Gpu(gpu_row(d))]));
     }
@@ -621,7 +468,6 @@ pub fn sections(env: &PageEnv<'_>, d: &DictationData) -> Vec<SectionModel> {
     out
 }
 
-/// The map from a catalogue id to its state, for callers that build `DictationData` from a store.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,45 +511,14 @@ mod tests {
         f(&env)
     }
 
-    fn models() -> Vec<ModelInfo> {
-        vec![
-            ModelInfo {
-                id: "base",
-                name: "Whisper Base",
-                size_text: "148 MB".to_string(),
-                vendor: Vendor::Openai,
-                needs_gpu: false,
-                limited: false,
-                note: "Fast live text on any PC.",
-            },
-            ModelInfo {
-                id: "large-v3-turbo",
-                name: "Whisper Large v3 Turbo",
-                size_text: "1.6 GB".to_string(),
-                vendor: Vendor::Openai,
-                needs_gpu: true,
-                limited: false,
-                note: "Close to Large v3 at half the download.",
-            },
-            ModelInfo {
-                id: "parakeet-v3",
-                name: "Parakeet v3",
-                size_text: "356 MB".to_string(),
-                vendor: Vendor::Nvidia,
-                needs_gpu: false,
-                limited: true,
-                note: "Very fast on an NVIDIA card.",
-            },
-        ]
-    }
-
     fn data(enabled: bool) -> DictationData {
         DictationData {
-            models: models(),
-            recommended: "base",
-            items: Vec::new(),
+            voice: VoiceLine {
+                text: "Whisper Base listens for English.".to_string(),
+                ready: true,
+            },
+            pack: absent(),
             mics: vec![("mic-1".to_string(), "Headset".to_string())],
-            languages: vec![("auto", "Auto-detect"), ("en", "English"), ("de", "German")],
             prefs: Prefs {
                 enabled,
                 ..Prefs::default()
@@ -716,21 +531,30 @@ mod tests {
             mic_problem: None,
             gpu_fell_back: false,
             ask: None,
-            stored_limited: false,
             pause_media_unavailable: None,
             anywhere_problem: None,
-            gpu_built_in: false,
         }
     }
 
-    fn installed(id: &str) -> (String, ItemInfo) {
-        (
-            id.to_string(),
-            ItemInfo {
-                state: ItemState::Installed,
-                failure: None,
-            },
-        )
+    fn absent() -> ItemInfo {
+        ItemInfo {
+            state: ItemState::Absent,
+            failure: None,
+        }
+    }
+
+    fn installed() -> ItemInfo {
+        ItemInfo {
+            state: ItemState::Installed,
+            failure: None,
+        }
+    }
+
+    fn no_voice() -> VoiceLine {
+        VoiceLine {
+            text: "Dictation needs a voice model.".to_string(),
+            ready: false,
+        }
     }
 
     fn ids_of(sections: &[SectionModel]) -> Vec<&'static str> {
@@ -773,7 +597,7 @@ mod tests {
             .collect()
     }
 
-    /// Every text the page says, except the uninstall and the pack's titles and the tip of a word's Remove (the
+    /// Every text the page says, except the pack's title and the tip of a word's Remove (the
     /// only words allowed to name a removal).
     fn texts(sections: &[SectionModel]) -> Vec<String> {
         let mut out = Vec::new();
@@ -786,12 +610,6 @@ mod tests {
                         out.push(r.sub.clone());
                         out.push(r.row_tip.clone());
                         out.extend(r.buttons.iter().map(|x| x.label.clone()));
-                    }
-                    BlockModel::Model(m) => {
-                        out.push(m.name.to_string());
-                        out.push(m.sub.clone());
-                        out.extend(m.buttons.iter().map(|x| x.label.clone()));
-                        out.extend(m.badge.map(str::to_string));
                     }
                     // Not the tips of its buttons: a word's Remove does say remove.
                     BlockModel::Word(w) => {
@@ -998,23 +816,15 @@ mod tests {
             let w = word_rows(&on)[0];
             assert!(!w.off && w.buttons.iter().all(|b| !b.off));
             for r in rows(&off) {
-                assert_eq!(r.off, r.id != "dictation-enabled", "{}", r.id);
-            }
-            for s in &off {
-                for b in &s.blocks {
-                    if let BlockModel::Model(m) = b {
-                        assert!(
-                            m.buttons.iter().all(|b| !b.off),
-                            "model {} buttons stay live while off (F2)",
-                            m.id
-                        );
-                    }
-                }
+                // The switch itself and the row that opens the models stay live while off (F2).
+                let live = ["dictation-enabled", VOICE_ROW].contains(&r.id);
+                assert_eq!(r.off, !live, "{}", r.id);
+                assert!(!live || r.buttons.iter().all(|b| !b.off), "{}", r.id);
             }
             // The GPU card is live too (PT's DictationPage disables only Listening and While).
             with_env(true, |env| {
                 let mut d = data(false);
-                d.items.push(installed(GPU_PACK_ID));
+                d.pack = installed();
                 let mut seen = 0;
                 for s in &sections(env, &d) {
                     for b in &s.blocks {
@@ -1037,13 +847,13 @@ mod tests {
     #[test]
     fn no_model_shows_the_warning() {
         with_env(false, |env| {
-            let none = sections(env, &data(true));
+            let mut d = data(true);
+            d.voice = no_voice();
+            let none = sections(env, &d);
             let master = rows(&none)[0];
             assert!(master.warn);
             assert_eq!(master.sub, NO_MODEL);
-            let mut d = data(true);
-            d.items.push(installed("base"));
-            let some = sections(env, &d);
+            let some = sections(env, &data(true));
             let master = rows(&some)[0];
             assert!(!master.warn);
             assert_eq!(master.sub, STAYS_HERE);
@@ -1054,7 +864,9 @@ mod tests {
     fn the_warning_waits_for_the_switch_as_pt_does() {
         // PT: `noModelYet = d.enabled && d.noModel`. Off with no model reads the plain line.
         with_env(false, |env| {
-            let off = sections(env, &data(false));
+            let mut d = data(false);
+            d.voice = no_voice();
+            let off = sections(env, &d);
             let master = rows(&off)[0];
             assert!(!master.warn);
             assert_eq!(master.sub, STAYS_HERE);
@@ -1062,49 +874,41 @@ mod tests {
     }
 
     #[test]
-    fn the_limited_language_row_keeps_the_stored_value() {
+    fn one_row_opens_the_voice_models_and_says_what_is_in_use() {
         with_env(false, |env| {
+            let row = |d: &DictationData| {
+                let s = sections(env, d);
+                let card = s.iter().find(|x| x.id == "models").expect("the card");
+                assert_eq!(card.title, "Voice model");
+                match &card.blocks[..] {
+                    [BlockModel::Row(r)] => r.clone(),
+                    other => panic!("not one row: {other:?}"),
+                }
+            };
+            let r = row(&data(true));
+            assert_eq!((r.id, r.label.as_str()), (VOICE_ROW, "Voice models"));
+            assert_eq!(r.sub, "Whisper Base listens for English.");
+            assert!(r.tap && !r.warn);
+            assert_eq!(
+                (r.buttons[0].id, r.buttons[0].label.as_str()),
+                (VOICE_OPEN, "Change")
+            );
             let mut d = data(true);
-            d.prefs.language = "de".to_string();
-            d.prefs.model = "parakeet-v3".to_string();
-            d.items.push(installed("parakeet-v3"));
-            let s = sections(env, &d);
-            let lang = rows(&s)
-                .into_iter()
-                .find(|r| r.id == "dictation-language")
-                .expect("language row");
-            assert_eq!(lang.sub, LIMITED_SUB);
-            assert_eq!(lang.row_tip, LIMITED_TEXT);
-            assert!(matches!(
-                &lang.control,
-                Control::Select { value, .. } if value == "auto"
-            ));
-            // The stored choice is not touched by the page, so a Whisper model brings it back.
-            assert_eq!(d.prefs.language, "de");
+            d.voice = no_voice();
+            let r = row(&d);
+            assert_eq!(r.buttons[0].label, "Set up");
+            assert!(r.warn);
+            // Switched off it is no warning, as the master row's is none.
+            d.prefs.enabled = false;
+            assert!(!row(&d).warn && !row(&d).off);
         });
     }
 
     #[test]
-    fn the_limited_language_picker_is_disabled_with_dictation_on() {
-        // PT's language select is `disabled={ownLanguage}` (M8 Task 29): a limited model picks its own language.
-        with_env(false, |env| {
-            let mut d = data(true);
-            d.prefs.model = "parakeet-v3".to_string();
-            d.items.push(installed("parakeet-v3"));
-            let s = sections(env, &d);
-            let lang = rows(&s)
-                .into_iter()
-                .find(|r| r.id == "dictation-language")
-                .expect("language row");
-            assert!(lang.off, "a limited model disables the picker");
-            // Another model leaves the picker on.
-            d.prefs.model = "base".to_string();
-            let s = sections(env, &d);
-            let lang = rows(&s)
-                .into_iter()
-                .find(|r| r.id == "dictation-language")
-                .expect("language row");
-            assert!(!lang.off);
+    fn no_row_asks_for_the_language_any_more() {
+        with_env(true, |env| {
+            let s = sections(env, &data(true));
+            assert!(rows(&s).iter().all(|r| r.label != "Spoken language"));
         });
     }
 
@@ -1144,7 +948,7 @@ mod tests {
         });
         with_env(true, |env| {
             let mut d = data(true);
-            d.items.push(installed(GPU_PACK_ID));
+            d.pack = installed();
             let s = sections(env, &d);
             let gpu: Vec<&GpuRow> = s
                 .iter()
@@ -1163,12 +967,10 @@ mod tests {
     }
 
     #[test]
-    fn nothing_says_delete_or_remove_but_the_uninstall_title() {
+    fn nothing_says_delete_or_remove() {
         with_env(true, |env| {
             let mut d = data(true);
-            d.items.push(installed("base"));
-            d.items.push(installed(GPU_PACK_ID));
-            d.prefs.model = "base".to_string();
+            d.pack = installed();
             d.words = vec![word("GitHub", &["git hub"])];
             let s = sections(env, &d);
             for t in texts(&s) {
@@ -1176,20 +978,6 @@ mod tests {
                 assert!(!lower.contains("delete"), "{t}");
                 assert!(!lower.contains("remove"), "{t}");
             }
-            let base = s
-                .iter()
-                .flat_map(|sec| sec.blocks.iter())
-                .find_map(|b| match b {
-                    BlockModel::Model(m) if m.id == "base" => Some(m),
-                    _ => None,
-                })
-                .expect("base row");
-            let want = if cfg!(target_os = "macos") {
-                "Delete Whisper Base from this Mac."
-            } else {
-                "Delete Whisper Base from this PC."
-            };
-            assert_eq!(base.uninstall_title, want);
         });
     }
 
@@ -1278,59 +1066,6 @@ mod tests {
                 .find(|r| r.id == "dictation-mode")
                 .expect("mode row");
             assert_eq!(mode.sub, TOGGLE_SUB);
-        });
-    }
-
-    #[test]
-    fn a_large_model_without_the_pack_warns_and_the_active_one_offers_uninstall() {
-        with_env(false, |env| {
-            let mut d = data(true);
-            d.items.push(installed("large-v3-turbo"));
-            d.prefs.model = "large-v3-turbo".to_string();
-            let s = sections(env, &d);
-            let turbo = s
-                .iter()
-                .flat_map(|sec| sec.blocks.iter())
-                .find_map(|b| match b {
-                    BlockModel::Model(m) if m.id == "large-v3-turbo" => Some(m),
-                    _ => None,
-                })
-                .expect("turbo row");
-            assert!(turbo.warn);
-            assert_eq!(turbo.sub, SLOW_NO_GPU);
-            assert_eq!(turbo.state, ModelState::Active);
-            assert_eq!(turbo.badge, Some("Active"));
-            assert_eq!(turbo.buttons.len(), 1);
-            assert_eq!(turbo.buttons[0].id, "uninstall");
-        });
-    }
-
-    #[test]
-    fn a_large_model_never_warns_where_the_engine_has_a_gpu_of_its_own() {
-        // macOS (rule 1082): Metal is in the bundled engine, there is no pack, and Turbo is not slow.
-        with_env(false, |env| {
-            let mut d = data(true);
-            d.gpu_built_in = true;
-            d.recommended = "large-v3-turbo";
-            let s = sections(env, &d);
-            let rows: Vec<&ModelRow> = s
-                .iter()
-                .flat_map(|sec| sec.blocks.iter())
-                .filter_map(|b| match b {
-                    BlockModel::Model(m) => Some(m),
-                    _ => None,
-                })
-                .collect();
-            let turbo = rows
-                .iter()
-                .find(|m| m.id == "large-v3-turbo")
-                .expect("turbo");
-            assert!(!turbo.warn);
-            assert_ne!(turbo.sub, SLOW_NO_GPU);
-            assert!(turbo.recommended);
-            assert!(rows.iter().all(|m| !m.warn), "no row warns");
-            // No NVIDIA card, so no GPU card.
-            assert!(s.iter().all(|sec| sec.id != "gpu"));
         });
     }
 }

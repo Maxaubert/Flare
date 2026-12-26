@@ -97,7 +97,7 @@ fn label_and_subtext_hold_4_5_the_icon_3_and_the_warning_4_5_on_a_dark_and_a_lig
 // ---- source scans -----------------------------------------------------------------------------
 
 /// Every `.slint` file of `ui/settings`, with its name.
-fn settings_sources() -> [(&'static str, &'static str); 10] {
+fn settings_sources() -> [(&'static str, &'static str); 11] {
     [
         ("about.slint", include_str!("../../ui/settings/about.slint")),
         (
@@ -124,6 +124,7 @@ fn settings_sources() -> [(&'static str, &'static str); 10] {
         ),
         ("types.slint", include_str!("../../ui/settings/types.slint")),
         ("view.slint", include_str!("../../ui/settings/view.slint")),
+        ("voice.slint", include_str!("../../ui/settings/voice.slint")),
     ]
 }
 
@@ -259,6 +260,19 @@ fn no_other_settings_file_uses_the_accent_except_the_help_marks() {
     const ALL_OK: [&str; 3] = ["help_panel.slint", "select.slint", "slider.slint"];
     // SetTickLine: a ticked box wears the accent as an ON switch does (rule 1532).
     const CONTROLS_OK: [&str; 3] = ["SetSwitch", "SetResetLink", "SetTickLine"];
+    // The voice models page marks what is in use (the ribbon, its card's edge, a chip's dot), the drawer's place in the
+    // list, a download's bar and a way back, never a button's fill.
+    const VOICE_OK: [&str; 9] = [
+        "VoiceBar",
+        "ChipButton",
+        "PlusChip",
+        "VoiceRibbon",
+        "ModelCard",
+        "LanguageItem",
+        "AddCard",
+        "DrawerCard",
+        "VoiceDrawer",
+    ];
     // Checked by their own tests: colour.slint (the picker) and row/frame (zero hits).
     const OWN_TEST: [&str; 3] = ["colour.slint", "row.slint", "frame.slint"];
     for (file, src) in settings_sources() {
@@ -270,7 +284,8 @@ fn no_other_settings_file_uses_the_accent_except_the_help_marks() {
                 continue;
             }
             assert!(
-                file == "controls.slint" && CONTROLS_OK.contains(&comp.as_str()),
+                (file == "controls.slint" && CONTROLS_OK.contains(&comp.as_str()))
+                    || (file == "voice.slint" && VOICE_OK.contains(&comp.as_str())),
                 "{file}:{line_no} ({comp}) wears the accent: {line}"
             );
         }

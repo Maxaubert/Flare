@@ -21,6 +21,8 @@ pub struct ModelEntry {
     pub runner: Runner,
     pub needs_gpu: bool,
     pub limited_languages: bool,
+    /// The one language the model was made for (`no`, `sv`), or `None` for a model that knows many.
+    pub made_for: Option<&'static str>,
     pub note: &'static str,
     pub test_only: bool,
 }
@@ -109,7 +111,9 @@ pub const GPU_PACK: PackEntry = PackEntry {
     note: "Large models answer in under a second.",
 };
 
-/// Every model, in Prism Terminal's order: the five the manager shows, then the two test-only ones.
+/// Every model: Prism Terminal's five that know many languages (smallest first), the ones made for one language, then
+/// the two test-only ones. The models made for one language share their file names and, within a size class, their byte
+/// size: only the SHA-256 tells them apart, so the store names a file by the model's id and seals it (`store.rs`).
 pub const MODELS: &[ModelEntry] = &[
     ModelEntry {
         id: "base",
@@ -120,7 +124,12 @@ pub const MODELS: &[ModelEntry] = &[
         runner: Runner::Whisper,
         needs_gpu: false,
         limited_languages: false,
-        note: "Fast live text on any PC.",
+        made_for: None,
+        note: if cfg!(target_os = "macos") {
+            "Fast live text on any Mac."
+        } else {
+            "Fast live text on any PC."
+        },
         test_only: false,
     },
     ModelEntry {
@@ -132,6 +141,7 @@ pub const MODELS: &[ModelEntry] = &[
         runner: Runner::Whisper,
         needs_gpu: false,
         limited_languages: false,
+        made_for: None,
         note: "More accurate but about three times slower.",
         test_only: false,
     },
@@ -144,6 +154,7 @@ pub const MODELS: &[ModelEntry] = &[
         runner: Runner::Parakeet,
         needs_gpu: false,
         limited_languages: true,
+        made_for: None,
         note: "Fast and accurate in fewer languages.",
         test_only: false,
     },
@@ -156,6 +167,7 @@ pub const MODELS: &[ModelEntry] = &[
         runner: Runner::Whisper,
         needs_gpu: true,
         limited_languages: false,
+        made_for: None,
         note: "Close to Large v3 at half the download.",
         test_only: false,
     },
@@ -168,7 +180,101 @@ pub const MODELS: &[ModelEntry] = &[
         runner: Runner::Whisper,
         needs_gpu: true,
         limited_languages: false,
+        made_for: None,
         note: "The most accurate.",
+        test_only: false,
+    },
+    // The National Library of Norway's models (Apache 2.0). They hear Norwegian and English.
+    ModelEntry {
+        id: "nb-whisper-base",
+        name: "NB-Whisper Base",
+        url: "https://huggingface.co/NbAiLab/nb-whisper-base/resolve/2ab372b6baa181a22f54f18030cae3703402c59e/ggml-model.bin",
+        bytes: 147_951_482,
+        sha256: "05fc04a7f16b634b99e0cbbe5e4e78a00469b834219e83df39ab4f8bca5c4b97",
+        runner: Runner::Whisper,
+        needs_gpu: false,
+        limited_languages: false,
+        made_for: Some("no"),
+        note: "The fastest model made for Norwegian.",
+        test_only: false,
+    },
+    ModelEntry {
+        id: "nb-whisper-small",
+        name: "NB-Whisper Small",
+        url: "https://huggingface.co/NbAiLab/nb-whisper-small/resolve/e9bb5cb83cb74c96239fd506163aa97cff2fce4c/ggml-model.bin",
+        bytes: 487_601_984,
+        sha256: "a0fc1555f5bd51044b0ea88bb9b7891e1ee331a8087eddb0afc3a05839db48ab",
+        runner: Runner::Whisper,
+        needs_gpu: false,
+        limited_languages: false,
+        made_for: Some("no"),
+        note: "A small model made for Norwegian.",
+        test_only: false,
+    },
+    ModelEntry {
+        id: "nb-whisper-medium",
+        name: "NB-Whisper Medium",
+        url: "https://huggingface.co/NbAiLab/nb-whisper-medium/resolve/0ed074d5985bd56ca4140159a9dbffbc3fb5117e/ggml-model-q5_0.bin",
+        bytes: 539_212_484,
+        sha256: "18733de634af639a43b0f8c5f5a2ea0920de4c5b32a5570ec130981581c0e5e7",
+        runner: Runner::Whisper,
+        needs_gpu: true,
+        limited_languages: false,
+        made_for: Some("no"),
+        note: "Half the download of NB-Whisper Large.",
+        test_only: false,
+    },
+    ModelEntry {
+        id: "nb-whisper-large",
+        name: "NB-Whisper Large",
+        url: "https://huggingface.co/NbAiLab/nb-whisper-large/resolve/8c6249fdeeb4dcd05e5735a4c39640607eb6e4ac/ggml-model-q5_0.bin",
+        bytes: 1_081_140_203,
+        sha256: "feb5951ae694a62cfeb81fb501f6cfa8cc50d96bcddb1e4e8215f7006bac23a2",
+        runner: Runner::Whisper,
+        needs_gpu: true,
+        limited_languages: false,
+        made_for: Some("no"),
+        note: "The most accurate for Norwegian.",
+        test_only: false,
+    },
+    // The National Library of Sweden's models (Apache 2.0).
+    ModelEntry {
+        id: "kb-whisper-small",
+        name: "KB-Whisper Small",
+        url: "https://huggingface.co/KBLab/kb-whisper-small/resolve/3564d61a42fc210ceaa55a22a96dd64478959c78/ggml-model.bin",
+        bytes: 487_601_984,
+        sha256: "de6911330cbdc131362f7a955682b65c8a5a2394caba73e7ea821a9822efb8c6",
+        runner: Runner::Whisper,
+        needs_gpu: false,
+        limited_languages: false,
+        made_for: Some("sv"),
+        note: "The fastest model made for Swedish.",
+        test_only: false,
+    },
+    ModelEntry {
+        id: "kb-whisper-medium",
+        name: "KB-Whisper Medium",
+        url: "https://huggingface.co/KBLab/kb-whisper-medium/resolve/0abe10b9d7f75d0902656e5c06c5c4d549604dc5/ggml-model-q5_0.bin",
+        bytes: 539_212_484,
+        sha256: "7f8762e0ade9e0073674c0d5acae942a0b1ea98add9baa008ee89c94eaba43d0",
+        runner: Runner::Whisper,
+        needs_gpu: true,
+        limited_languages: false,
+        made_for: Some("sv"),
+        note: "Half the download of KB-Whisper Large.",
+        test_only: false,
+    },
+    ModelEntry {
+        id: "kb-whisper-large",
+        name: "KB-Whisper Large",
+        url: "https://huggingface.co/KBLab/kb-whisper-large/resolve/d5d5984b4d8f7c4847a8ea203f1976285fb28300/ggml-model-q5_0.bin",
+        bytes: 1_081_140_203,
+        sha256: "6d2863812d7410322bb7d8647a5c7260761300fa946714c9ed66d22bb30bcb19",
+        runner: Runner::Whisper,
+        needs_gpu: true,
+        limited_languages: false,
+        made_for: Some("sv"),
+        note: "The most accurate for Swedish.",
         test_only: false,
     },
     ModelEntry {
@@ -180,6 +286,7 @@ pub const MODELS: &[ModelEntry] = &[
         runner: Runner::Whisper,
         needs_gpu: false,
         limited_languages: false,
+        made_for: None,
         note: "For the automated tests only.",
         test_only: true,
     },
@@ -192,6 +299,7 @@ pub const MODELS: &[ModelEntry] = &[
         runner: Runner::Parakeet,
         needs_gpu: false,
         limited_languages: true,
+        made_for: None,
         note: "For the automated tests only.",
         test_only: true,
     },
@@ -237,7 +345,7 @@ pub fn model(id: &str) -> Option<&'static ModelEntry> {
     MODELS.iter().find(|m| m.id == id)
 }
 
-/// What the model manager lists: models a user picks from, smallest first (no test-only models).
+/// What a person can pick from, in catalogue order (no test-only models).
 pub fn visible_models() -> Vec<&'static ModelEntry> {
     MODELS.iter().filter(|m| !m.test_only).collect()
 }
@@ -253,19 +361,34 @@ pub fn recommended_model(gpu_ready: bool) -> &'static str {
     }
 }
 
+/// The language a model was made for, or `None`.
+pub fn made_for(model_id: &str) -> Option<&'static str> {
+    model(model_id).and_then(|m| m.made_for)
+}
+
 /// Whether the model picks its own language and does not support every one.
 pub fn limited_languages(model_id: &str) -> bool {
     model(model_id).is_some_and(|m| m.limited_languages)
 }
 
-/// The language a pass is asked for: `auto` for a limited model, else the stored choice (validated).
-/// The stored choice is never touched, so going back to a Whisper model brings it back.
+/// The language a pass is asked for: `auto` for a limited model, its own language for a model made for one, else the
+/// stored choice (validated). The stored choice is never touched, so going back to a Whisper model brings it back.
 pub fn language_for(model_id: &str, stored: &str) -> &'static str {
     if limited_languages(model_id) {
         "auto"
+    } else if let Some(own) = made_for(model_id) {
+        own
     } else {
         valid_language(stored)
     }
+}
+
+/// The English name of a language code (`Auto-detect` for `auto` and for one nobody knows).
+pub fn language_name(code: &str) -> &'static str {
+    LANGUAGES
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map_or("Auto-detect", |(_, name)| *name)
 }
 
 /// A stored language code if it is `auto` or one of `LANGUAGES`, else `auto`.
@@ -377,15 +500,22 @@ mod tests {
     }
 
     #[test]
-    fn holds_the_seven_models_and_the_one_gpu_pack_the_design_names() {
+    fn holds_the_models_and_the_one_gpu_pack_the_design_names() {
         let mut ids: Vec<&str> = MODELS.iter().map(|m| m.id).collect();
         ids.sort_unstable();
         assert_eq!(
             ids,
             vec![
                 "base",
+                "kb-whisper-large",
+                "kb-whisper-medium",
+                "kb-whisper-small",
                 "large-v3",
                 "large-v3-turbo",
+                "nb-whisper-base",
+                "nb-whisper-large",
+                "nb-whisper-medium",
+                "nb-whisper-small",
                 "parakeet-v3",
                 "parakeet-v3-q4",
                 "small",
@@ -406,7 +536,7 @@ mod tests {
     fn pins_every_whisper_model_to_a_commit_of_the_hugging_face_repo_never_main() {
         let whisper: Vec<&ModelEntry> = MODELS
             .iter()
-            .filter(|m| m.runner == Runner::Whisper)
+            .filter(|m| m.runner == Runner::Whisper && m.made_for.is_none())
             .collect();
         assert_eq!(whisper.len(), 5);
         for m in whisper {
@@ -497,28 +627,73 @@ mod tests {
             .map(|m| m.id)
             .collect();
         needs.sort_unstable();
-        assert_eq!(needs, vec!["large-v3", "large-v3-turbo"]);
+        assert_eq!(
+            needs,
+            vec![
+                "kb-whisper-large",
+                "kb-whisper-medium",
+                "large-v3",
+                "large-v3-turbo",
+                "nb-whisper-large",
+                "nb-whisper-medium"
+            ]
+        );
     }
 
     #[test]
-    fn visible_models_is_the_manager_list_models_only_the_test_ones_left_out_smallest_first() {
+    fn visible_models_leaves_the_test_ones_out_and_keeps_each_family_smallest_first() {
         let visible = visible_models();
-        let ids: Vec<&str> = visible.iter().map(|m| m.id).collect();
-        assert_eq!(
-            ids,
-            vec!["base", "small", "parakeet-v3", "large-v3-turbo", "large-v3"]
-        );
-        for pair in visible.windows(2) {
-            assert!(
-                pair[1].bytes > pair[0].bytes,
-                "{} then {}",
-                pair[0].id,
-                pair[1].id
-            );
+        for family in [None, Some("no"), Some("sv")] {
+            let of: Vec<&&ModelEntry> = visible.iter().filter(|m| m.made_for == family).collect();
+            assert!(of.len() >= 3, "{family:?}");
+            for pair in of.windows(2) {
+                assert!(
+                    pair[1].bytes > pair[0].bytes,
+                    "{} then {}",
+                    pair[0].id,
+                    pair[1].id
+                );
+            }
         }
+        let ids: Vec<&str> = visible.iter().map(|m| m.id).collect();
+        assert_eq!(ids.len(), 12);
+        assert_eq!(
+            ids[..5],
+            ["base", "small", "parakeet-v3", "large-v3-turbo", "large-v3"]
+        );
         assert!(model("tiny").is_some_and(|m| m.test_only));
         assert!(!ids.contains(&"tiny"));
         assert!(!ids.contains(&"parakeet-v3-q4"));
+    }
+
+    #[test]
+    fn pins_the_models_made_for_one_language_to_a_commit_of_their_makers_repo() {
+        let own: Vec<&ModelEntry> = MODELS.iter().filter(|m| m.made_for.is_some()).collect();
+        assert_eq!(own.len(), 7);
+        for m in own {
+            let (maker, code) = if m.id.starts_with("nb-") {
+                ("NbAiLab", "no")
+            } else {
+                ("KBLab", "sv")
+            };
+            assert_eq!(m.made_for, Some(code), "{}", m.id);
+            assert_eq!(m.runner, Runner::Whisper, "{}", m.id);
+            assert!(!m.limited_languages, "{}", m.id);
+            // The model's id is its repo's name, so an entry can never point at another model's file.
+            let rest = m
+                .url
+                .strip_prefix(&format!("https://huggingface.co/{maker}/{}/resolve/", m.id))
+                .unwrap_or_else(|| panic!("{}: wrong repo", m.id));
+            let (commit, file) = rest.split_once('/').expect("a file");
+            assert!(is_hex(commit, 40), "{}: a commit, not a branch", m.id);
+            // The large and medium ones are the 5 bit files.
+            let want = if m.needs_gpu {
+                "ggml-model-q5_0.bin"
+            } else {
+                "ggml-model.bin"
+            };
+            assert_eq!(file, want, "{}", m.id);
+        }
     }
 
     #[test]
@@ -560,6 +735,10 @@ mod tests {
         assert_eq!(language_for("base", "no"), "no");
         assert_eq!(language_for("large-v3-turbo", "de"), "de");
         assert_eq!(language_for("", "sv"), "sv");
+        // A model made for one language is only ever asked for that one.
+        assert_eq!(language_for("nb-whisper-large", "auto"), "no");
+        assert_eq!(language_for("nb-whisper-base", "en"), "no");
+        assert_eq!(language_for("kb-whisper-small", "no"), "sv");
     }
 
     #[test]
@@ -602,6 +781,20 @@ mod tests {
         let before = names.len();
         names.dedup();
         assert_eq!(names.len(), before);
+    }
+
+    #[test]
+    fn names_a_language_by_its_code() {
+        assert_eq!(language_name("no"), "Norwegian");
+        assert_eq!(language_name("auto"), "Auto-detect");
+        assert_eq!(language_name("zz"), "Auto-detect");
+        for m in MODELS {
+            assert!(
+                m.made_for.is_none_or(|c| valid_language(c) == c),
+                "{}",
+                m.id
+            );
+        }
     }
 
     #[test]

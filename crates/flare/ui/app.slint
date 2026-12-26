@@ -33,6 +33,7 @@ import { TermPreview } from "settings/preview.slint";
 import { DictAsk } from "settings/dictation.slint";
 import { MachineAddDialog, SharingAskDialog, PairCodeDialog } from "settings/machines.slint";
 import { WordDialog } from "settings/words.slint";
+import { VoiceBridge, VoiceDrawer } from "settings/voice.slint";
 // Settings > Accounts' rows (rules 1533 to 1541), drawn by the Settings view.
 import { SetAccountRow } from "settings/accounts.slint";
 import { SetNotice } from "settings/notice.slint";
@@ -76,7 +77,7 @@ export { RemoteConvoLine } from "remote_convo.slint";
 
 // The Settings tab (M7 Task 1): every file is listed so the compiler checks it, and the
 // previews, the real components and the two globals are reachable from Rust.
-export { SetKind, BlockKind, SetOption, SetButton, SetRow, SetSection, RailItem, SetHit, HelpRowData, HelpChip, RowLook, MachineAddLook, WordEditLook, SharingAskLook, PairCodeLook, PreviewRun, PreviewLine } from "settings/types.slint";
+export { SetKind, BlockKind, SetOption, SetButton, SetRow, SetSection, RailItem, SetHit, HelpRowData, HelpChip, RowLook, MachineAddLook, WordEditLook, SharingAskLook, PairCodeLook, VoiceChip, VoiceCard, VoiceLang, PreviewRun, PreviewLine } from "settings/types.slint";
 export { ControlsPreview } from "settings/controls.slint";
 export { SliderPreview } from "settings/slider.slint";
 export { SelectPreview } from "settings/select.slint";
@@ -88,6 +89,7 @@ export { HelpPanelPreview, HelpBridge } from "settings/help_panel.slint";
 export { SettingsPreview, SettingsBridge } from "settings/view.slint";
 export { MachinesPreview, MachineAddPreview, SharingAskPreview, PairCodePreview } from "settings/machines.slint";
 export { WordDialogPreview } from "settings/words.slint";
+export { VoiceBridge } from "settings/voice.slint";
 export { AppIconsPreview } from "settings/app_icons.slint";
 export { SetReveal } from "settings/reveal.slint";
 export { UpdateBridge, UpdateChipPreview, UpdateWindowPreview } from "update.slint";
@@ -936,7 +938,7 @@ export component AppWindow inherits Window {
     // The collapsed sidebar, out on a hover (or sliding), reaches over the panel's slot (a wide sidebar beside a
     // wide panel): it is drawn over the page, so a web panel hides under it like under any overlay.
     property <bool> sidebar-over-slot: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding) && root.panel-slot-w > 0px && root.sidebar-width > page.width - root.panel-slot-w;
-    out property <bool> overlay-open: root.menu-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.ssearch-open || root.wtree-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.word-edit-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
+    out property <bool> overlay-open: root.menu-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.ssearch-open || root.wtree-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.word-edit-open || VoiceBridge.drawer-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
     changed overlay-open => { root.overlay-changed(); }
 
     // ---- tabs ----
@@ -2677,6 +2679,16 @@ export component AppWindow inherits Window {
         }
         // The Settings overlays (M7 Task 41), above the page and below the dialog. Each is
         // pointer-transparent while closed. The Command help panel joins them in Task 43.
+        // The Voice models page's setup drawer, under the one-line question it can lead to.
+        voice-drawer := VoiceDrawer {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: VoiceBridge.drawer-open;
+            asking: SettingsBridge.dict-ask-open;
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
+        }
         // The Dictation page's one-line question before a download (M8 Task 25).
         dict-ask := DictAsk {
             x: 0px;

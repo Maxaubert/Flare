@@ -416,16 +416,6 @@ pub fn options(ctx: &mut Ctx) -> Result<(), String> {
     }
 
     // The Dictation rows are on their page (M8 Task 24), so every core row is wanted, dictation's too.
-    // REPLACED: PT's `dictation-model` is one wrapper round the model rows; Flare draws each model as
-    // its own block, so the wrapper counts as shown when a model block is drawn.
-    let models_drawn = per_page.iter().any(|(_, v)| {
-        v["rows"]
-            .as_array()
-            .is_some_and(|rs| rs.iter().any(|r| str_of(r, "block") == "model"))
-    });
-    if models_drawn {
-        shown.insert("dictation-model".to_string());
-    }
     let terminal: Vec<&Value> = core.iter().collect();
     let wanted: Vec<String> = terminal
         .iter()
@@ -450,7 +440,6 @@ pub fn options(ctx: &mut Ctx) -> Result<(), String> {
             .iter()
             .filter(|r| str_of(r, "section") == s)
             .map(|r| str_of(r, "id").to_string())
-            .filter(|id| id != "dictation-model") // the models' wrapper: its blocks are the rows
             .collect();
         let drawn: Vec<&Value> = sections.iter().filter(|x| str_of(x, "id") == s).collect();
         ctx.ok(
@@ -521,16 +510,6 @@ pub fn options(ctx: &mut Ctx) -> Result<(), String> {
         "the GPU row is not offered without an NVIDIA card",
     );
 
-    // The model manager is laid out (PT's base row: padded, wider than 400px). REPLACED: the bridge
-    // carries a row's size only, not its padding, so the base row's height (at least 58px) stands in.
-    goto_page(ctx, &mut app, "dictation");
-    let base = probe(&mut app, "settings.row", json!({ "id": "base" }));
-    let base_w = base["rect"]["w"].as_f64().unwrap_or(0.0);
-    let base_h = base["rect"]["h"].as_f64().unwrap_or(0.0);
-    ctx.ok(
-        base_w > 400.0 && base_h >= 58.0,
-        format!("the model manager is laid out ({base_w:.0}x{base_h:.0}px)"),
-    );
     // Every row is at least 58px tall. The Flare bridge carries a row's height only: its padding
     // (PT's 8px) is not probed, so only the height is checked here.
     let heights: Vec<f64> = per_page
@@ -842,17 +821,9 @@ pub fn settings_search(ctx: &mut Ctx) -> Result<(), String> {
         }
         let _ = app.session.key("ArrowDown");
         let _ = app.session.key("Enter");
-        // REPLACED: the models' wrapper is no row (its model blocks are drawn), so the Dictation page
-        // it lives on is what must be on screen.
-        let landed = if id == "dictation-model" {
-            ctx.until(&format!("{id} is on its page"), 4_000, &mut || {
-                rows_now(&mut app)["page"] == json!("dictation")
-            })
-        } else {
-            ctx.until(&format!("{id} is flashed on screen"), 4_000, &mut || {
-                row_landed(&mut app, id)
-            })
-        };
+        let landed = ctx.until(&format!("{id} is flashed on screen"), 4_000, &mut || {
+            row_landed(&mut app, id)
+        });
         if !landed {
             misses.push(format!("{id}: not on screen and flashed"));
         }

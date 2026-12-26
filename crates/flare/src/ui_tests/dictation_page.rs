@@ -258,21 +258,6 @@ fn the_mic_row_draws_its_track_idle_and_fills_it_while_testing() {
 }
 
 #[test]
-fn the_limited_mark_is_24_square_and_says_the_line_on_hover() {
-    for scale in SCALES {
-        let h = harness(scale);
-        let c = &h.comp;
-        c.set_limited(true);
-        h.advance(0);
-        assert!((c.get_mark_w() - 24.0).abs() < 0.01 && (c.get_mark_h() - 24.0).abs() < 0.01);
-        h.move_to(c.get_mark_x() + 12.0, c.get_mark_y() + 12.0);
-        h.advance(0);
-        assert_eq!(c.get_tips(), 1, "scale {scale}: one tip on hover");
-        assert_eq!(c.get_tip_text(), LINE);
-    }
-}
-
-#[test]
 fn model_buttons_press_by_id_and_a_dimmed_row_presses_nothing() {
     let h = harness(2.0);
     let c = &h.comp;
