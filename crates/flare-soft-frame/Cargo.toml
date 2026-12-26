@@ -1,0 +1,18 @@
+[package]
+name = "flare-soft-frame"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+# Software frames for the headless scenes and the UI test harness: Slint's software renderer drawn into a
+# premultiplied buffer, turned into straight RGBA, and the pixel queries the tests run on it. A crate of its own so
+# the dev and test profile can optimise it (root Cargo.toml) while flare stays at opt-level 0
+# (docs/perf/2026-12-23-tests-build.md).
+[dependencies]
+slint.workspace = true
+bytemuck.workspace = true
+png.workspace = true
+
+[lints]
+workspace = true

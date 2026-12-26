@@ -20,11 +20,12 @@
 //! - **Busy server**: a client whose connect is refused while the socket is there and its lock is held
 //!   (a full backlog) waits and retries within its timeout, as for a busy pipe; a socket whose lock is
 //!   free is a dead one and fails at once.
-//! - **Reading**: a probe (`recv` with `MSG_DONTWAIT`) and short naps, never a parked read; writes block
+//! - **Reading**: a probe (`recv` with `MSG_DONTWAIT`) and naps in `poll(2)` that end when bytes come
+//!   (a server worker also polls a wake pair that a queued event writes to), never a parked read; writes block
 //!   and a stop shuts the socket down, which fails a write stuck on a client that never reads (the
 //!   Windows `CancelIoEx`). `SO_NOSIGPIPE` keeps a write to a gone client an error, not a signal.
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -185,13 +186,33 @@ fn no_sigpipe(fd: RawFd) {
     }
 }
 
-/// One end of a connected socket.
-pub struct PipeEnd(UnixStream);
+/// The longest idle nap of a socket reader. Bytes and a closing peer wake it at once, and a server
+/// worker is also woken for a queued event, so this only bounds how late a client notices its own
+/// raised stop flag.
+const SOCKET_NAP: Duration = Duration::from_millis(250);
+
+/// One end of a connected socket, on a server worker the read end of its event wake pair, and the
+/// longest idle nap of its reader.
+pub struct PipeEnd(UnixStream, Option<UnixStream>, Duration);
 
 impl PipeEnd {
     fn new(stream: UnixStream) -> PipeEnd {
         no_sigpipe(stream.as_raw_fd());
-        PipeEnd(stream)
+        PipeEnd(stream, None, SOCKET_NAP)
+    }
+
+    /// Reads (and drops) every wake byte that is waiting, so the next nap blocks again.
+    fn drain_wake(&self) {
+        let Some(w) = &self.1 else { return };
+        let mut sink = [0u8; 64];
+        // The read end is non-blocking: this stops at WouldBlock.
+        while matches!((&*w).read(&mut sink), Ok(n) if n > 0) {}
+    }
+
+    /// On a server's end: the process id of the client at the other end (`LOCAL_PEERPID`, the Windows
+    /// `GetNamedPipeClientProcessId`), or None.
+    pub fn client_process_id(&self) -> Option<u32> {
+        peer_pid(self.0.as_raw_fd())
     }
 }
 
@@ -232,6 +253,34 @@ impl Wire for PipeEnd {
 
     fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
         (&self.0).write_all(bytes)
+    }
+
+    /// Waits on the socket itself, so the reader wakes the moment bytes (or the close) arrive instead of
+    /// at the end of a sleep. Still returns within `max`, so the stop flag, the deadline and the server's
+    /// event flush keep their pace.
+    fn wait_ready(&self, max: Duration) {
+        let fd = |fd: RawFd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut fds = [
+            fd(self.0.as_raw_fd()),
+            fd(self.1.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
+        ];
+        let n: libc::nfds_t = if self.1.is_some() { 2 } else { 1 };
+        // Rounded up, so a sub-millisecond nap still waits instead of spinning.
+        let ms = libc::c_int::try_from(max.as_micros().div_ceil(1000)).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `n` live pollfds for fds this end owns. An error (EINTR) just ends the nap early, and
+        // the caller probes again.
+        unsafe { libc::poll(fds.as_mut_ptr(), n, ms) };
+        if fds[1].revents != 0 {
+            self.drain_wake();
+        }
+    }
+
+    fn nap_cap(&self) -> Duration {
+        self.2
     }
 }
 
@@ -736,10 +785,27 @@ fn admit(end: PipeEnd, shared: &Arc<Shared>, active: &Arc<AtomicUsize>) -> Optio
     }
     let (shared, active2) = (shared.clone(), active.clone());
     let raw = end.0.as_raw_fd();
+    // A wake pair, so a queued event ends the worker's idle nap. Without one (no fds left) the worker
+    // still flushes its events, at the short default nap.
+    let wake = UnixStream::pair().and_then(|(tx, rx)| {
+        tx.set_nonblocking(true)?;
+        rx.set_nonblocking(true)?;
+        Ok((tx, rx))
+    });
+    let (end, wake_tx) = match wake {
+        Ok((tx, rx)) => (PipeEnd(end.0, Some(rx), SOCKET_NAP), Some(tx)),
+        Err(_) => (PipeEnd(end.0, None, crate::framing::POLL_MAX), None),
+    };
     let spawned = std::thread::Builder::new()
         .name("flare-ctl-client".into())
         .spawn(move || {
             let handle = ConnHandle::new(NEXT_CONN.fetch_add(1, Ordering::SeqCst));
+            if let Some(tx) = wake_tx {
+                // A full pair already holds a wake, so a refused write loses nothing.
+                handle.set_wake(Some(Box::new(move || {
+                    let _ = (&tx).write(b"e");
+                })));
+            }
             shared.hub.add(handle.clone());
             handle.set_abort(Some(Box::new(move || {
                 // SAFETY: the hook is cleared (waiting for a running call) before `end` closes the fd,
@@ -749,6 +815,7 @@ fn admit(end: PipeEnd, shared: &Arc<Shared>, active: &Arc<AtomicUsize>) -> Optio
             })));
             serve_connection(&end, &shared, &handle);
             handle.set_abort(None);
+            handle.set_wake(None);
             shared.hub.remove(handle.id);
             active2.fetch_sub(1, Ordering::SeqCst);
         });
@@ -859,6 +926,85 @@ pub fn connect_default(timeout: Duration) -> Result<Client<PipeEnd>, ClientError
     connect(&name, timeout)
 }
 
+/// The file name of a local endpoint of a program of Flare's own (rule 1951): `local-<16 hex of FNV-1a(id)>-<8 hex of
+/// FNV-1a(tag)>.sock`, short enough for `sun_path` whatever the tag.
+pub fn local_socket_file_name(id: &str, tag: &str) -> String {
+    format!("local-{:016x}-{:08x}.sock", fnv1a(id), fnv1a(tag) as u32)
+}
+
+/// The path of a local endpoint of a program of Flare's own (the session bridge's helper), in this user's private
+/// socket folder beside the channel's socket, so each user has their own.
+pub fn local_pipe_name(tag: &str) -> Option<String> {
+    user_sid().map(|id| {
+        socket_dir()
+            .join(local_socket_file_name(&id, tag))
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// A local endpoint that serves one client at a time, with the channel's own guards (the Windows `LocalListener`'s
+/// match, rule 1951): the 0700 folder of this user's, the socket 0600, the first-instance lock (a second bind fails,
+/// so a socket of the same name made first by someone else is never handed the clients), and the client's uid read
+/// with `getpeereid` before a byte is read: another user is dropped. For a plugin helper that a program outside Flare
+/// must reach: it never carries the helper's token, only the few requests the helper itself chooses to serve.
+pub struct LocalListener {
+    listener: UnixListener,
+    path: PathBuf,
+    /// The bound socket's (device, inode): stopping removes the socket only while it is still this one.
+    id: (u64, u64),
+    /// Held for the listener's whole life; dropped after the socket is removed.
+    _lock: std::fs::File,
+}
+
+impl LocalListener {
+    /// Binds `name` for this user only.
+    pub fn bind(name: &str) -> io::Result<LocalListener> {
+        let path = PathBuf::from(name);
+        let (listener, id, lock) = bind_socket(&path, own_uid())?;
+        // The helper's own accept thread blocks here, as the Windows `ConnectNamedPipe` does.
+        listener.set_nonblocking(false)?;
+        Ok(LocalListener {
+            listener,
+            path,
+            id,
+            _lock: lock,
+        })
+    }
+
+    /// Waits for the next client (blocking) and gives its end. A client of another user, or one whose uid cannot be
+    /// read, is dropped unread and reported as an error.
+    pub fn accept(&mut self) -> io::Result<PipeEnd> {
+        let (stream, _) = self.listener.accept()?; // sync-ok: the helper's own accept thread
+        if !peer_allowed(own_uid(), peer_uid(stream.as_raw_fd())) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "a client of another user was dropped",
+            ));
+        }
+        stream.set_nonblocking(false)?;
+        Ok(PipeEnd::new(stream))
+    }
+}
+
+impl Drop for LocalListener {
+    fn drop(&mut self) {
+        // Still under the lock: remove the socket only while it is the one this listener bound.
+        // sync-ok: the helper's stop, a local stat and unlink
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == self.id) {
+            let _ = std::fs::remove_file(&self.path); // sync-ok: as above
+            // The lock file goes too, still under the lock, as the channel server's does.
+            let _ = std::fs::remove_file(lock_path(&self.path)); // sync-ok: as above
+        }
+    }
+}
+
+/// Opens a [`LocalListener`]'s socket as a client and checks, before a byte is sent, that the process serving it
+/// runs as this user.
+pub fn open_local(name: &str, timeout: Duration) -> Result<PipeEnd, ClientError> {
+    open_verified(name, timeout, None, own_uid())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -889,5 +1035,50 @@ mod tests {
         );
         assert!(p.len() <= MAX_PATH, "{p} is {} bytes", p.len());
         assert!(p.ends_with(".sock"));
+    }
+
+    /// Rule 1951: the bridge's socket fits in `sun_path` and sits in the private folder beside the channel's.
+    #[test]
+    fn a_local_socket_path_fits_in_sun_path_and_differs_per_tag() {
+        let a = local_pipe_name("session-bridge-a-very-long-test-tag-4294967295").unwrap();
+        let b = local_pipe_name("session-bridge").unwrap();
+        assert!(a.len() <= MAX_PATH, "{a} is {} bytes", a.len());
+        assert_ne!(a, b);
+        assert!(Path::new(&b).starts_with(socket_dir()));
+        assert_eq!(
+            local_socket_file_name("501", "session-bridge").len(),
+            "local-0123456789abcdef-01234567.sock".len()
+        );
+    }
+
+    /// Rule 1951: one listener per name, the client sees the server's uid, the server the client's pid, and the
+    /// socket goes with the listener.
+    #[test]
+    fn a_local_listener_is_first_and_only_and_knows_its_client() {
+        let name = local_pipe_name(&format!("ctl-local-test-{}", std::process::id())).unwrap();
+        let mut listener = LocalListener::bind(&name).unwrap();
+        assert!(LocalListener::bind(&name).is_err(), "a second bind fails");
+        let meta = std::fs::symlink_metadata(&name).unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o600);
+        let server = std::thread::spawn(move || {
+            let end = listener.accept().unwrap();
+            let pid = end.client_process_id();
+            end.write_all(b"hi\n").unwrap();
+            (pid, listener)
+        });
+        let client = open_local(&name, Duration::from_secs(2)).unwrap();
+        let (pid, listener) = server.join().unwrap();
+        assert_eq!(pid, Some(std::process::id()));
+        drop(client);
+        drop(listener);
+        assert!(
+            std::fs::symlink_metadata(&name).is_err(),
+            "the socket is gone"
+        );
+        match open_local(&name, Duration::from_millis(200)) {
+            Err(ClientError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::NotFound),
+            Err(e) => panic!("{e}"),
+            Ok(_) => panic!("nobody serves it"),
+        }
     }
 }

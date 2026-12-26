@@ -771,6 +771,9 @@ pub struct WebCtl {
     clock_skew: u64,
     /// The web kinds of the diagnostics log and their gate (rule 247).
     web_diag: WebDiag,
+    /// Ends the process's web engine at `close_all` and says how long its shutdown took, if it was up (rule 1964:
+    /// the Mac's; a test's own stands in for it).
+    end_engine: fn() -> Option<u64>,
     /// The arrows over the page and the person's draw mode (rules 254 to 256).
     arrows: arrows::Arrows,
     /// When each tab's page was last opened again by itself after its browser died (the agent's clock), kept apart
@@ -1020,6 +1023,20 @@ pub fn web_line(tab: &str, view: &'static str, note: &WebNote) -> Option<WebLine
     })
 }
 
+/// Ends the process's web engine, if it is up (only the Mac's outlives its host), and says how long its shutdown took:
+/// by the host's `close_all` just before, or here with no host left.
+fn end_engine_timed() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        flare_web::host::end_engine();
+        flare_web::host::take_engine_end()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 fn epoch_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1133,6 +1150,7 @@ impl WebCtl {
             scale: 1.0,
             clock_skew: 0,
             web_diag: WebDiag::new(crate::diag_ctl::agent_sink()),
+            end_engine: end_engine_timed,
             arrows: arrows::Arrows::default(),
             reopens: HashMap::new(),
         }
@@ -1314,9 +1332,14 @@ impl WebCtl {
         // A browser kept for reuse or still closing goes with the window (rule 1788).
         flare_web::host::drop_engines();
         // The Mac's engine is the process's and outlives an idle host: it shuts down here even with no host left
-        // (rule 1156).
-        #[cfg(target_os = "macos")]
-        flare_web::host::end_engine();
+        // (rule 1156). Its shutdown time is written into the log now, straight through the gate: a note sent on as a
+        // message would land after the log's last line (rule 1964).
+        if let Some(ms) = (self.end_engine)() {
+            let ended = WebNote::engine("ended", "engine", Some(ms));
+            if let Some(line) = web_line("", "web", &ended) {
+                self.web_diag.log(line, epoch_ms());
+            }
+        }
         self.shown_tab = None;
         self.phase = Phase::Hidden;
         self.still = None;
@@ -4727,6 +4750,37 @@ mod web_line_tests {
         );
         assert!(l.fields.contains(&("exit", DiagValue::Num(0xC000_0005))));
         assert!(l.fields.contains(&("view", DiagValue::Str("mod".into()))));
+    }
+
+    /// Rule 1964: the engine's shutdown time is in the log as `close_all` returns, not in a message handled later.
+    #[test]
+    fn close_all_writes_the_engines_end_into_the_log_at_once() {
+        let sink = Arc::new(MemorySink::default());
+        let mut c = WebCtl::new(Arc::new(|_| {}));
+        c.web_diag = WebDiag::new(sink.clone());
+        c.end_engine = || Some(42);
+        c.close_all();
+        let lines = sink.lines();
+        let l = lines
+            .iter()
+            .find(|l| l.k == "web-engine")
+            .expect("the engine's end is logged");
+        assert!(
+            l.fields
+                .contains(&("step".into(), DiagValue::Str("ended".into())))
+        );
+        assert!(
+            l.fields
+                .contains(&("site".into(), DiagValue::Str("engine".into())))
+        );
+        assert!(l.fields.contains(&("ms".into(), DiagValue::Num(42))));
+        // An engine that was not up has no end to log.
+        let sink = Arc::new(MemorySink::default());
+        let mut c = WebCtl::new(Arc::new(|_| {}));
+        c.web_diag = WebDiag::new(sink.clone());
+        c.end_engine = || None;
+        c.close_all();
+        assert!(sink.lines().iter().all(|l| l.k != "web-engine"));
     }
 
     /// Rule 110 and 247: whatever the address held, the line the log gets has the site and fixed words only.

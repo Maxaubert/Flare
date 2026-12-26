@@ -93,6 +93,8 @@ pub const INVENTORY: &[(&str, &str)] = &[
     // and the engine tests' probe serves its pages from a loopback server of its own.
     ("flare-cef/src/macos/bundle.rs", "Web panel"),
     ("flare-cef/src/macos/probe/server.rs", "Web panel"),
+    // The macOS view names the page's host in a client-certificate refusal (text for the agent, no request).
+    ("flare-cef/src/macos/view.rs", "Web panel"),
     // The macOS web host (CEF, port phase 5, step 2): a walled profile's proxy is the dead one or Flare's filtering
     // proxy on 127.0.0.1; the host tests' probe drives its pages from a loopback server and the network observers.
     ("flare-web/src/macos/host.rs", "Web panel"),

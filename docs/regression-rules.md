@@ -1776,7 +1776,8 @@ GPU helper was started with `--no-sandbox`; measured). The probe takes its scena
 reason. Held by the quiet scenario's own-switches-only check in
 `the_engine_takes_only_flares_switches_and_calls_no_one_on_its_own` (the probe is started with all four switches: the
 port does not answer, there is no `DevToolsActivePort`, no helper has any of them; the check fails with the setting
-at 0). Source: macOS port phase 5 review (2026-11-08).
+at 0). Source: macOS port phase 5 review (2026-11-08). The one switch beyond `SWITCHES` is the probe's trusted key
+(rule 1962, `trusted_spki_switch`), from `EngineConfig`, never from a command line.
 1031. **macOS: a held download's bytes wait in Flare's staging folder, never in `~/Downloads`.** Chromium writes a
 download's first part while CEF holds the before-download callback, into the profile's default download folder,
 which is `~/Downloads`: a held download left `.<bundle id>.XXXXXX` there before the person's answer (and the tests
@@ -6723,7 +6724,8 @@ from NVML loaded at run time from System32 only (none without NVIDIA's driver), 
 query made once, on the worker) with DXGI's total; disk `GetDiskFreeSpaceExW`; disk rates PDH; network `GetIfTable2`
 (hardware adapters that are up, no filter rows, no loopback); battery `GetSystemPowerStatus` (only with a battery);
 uptime `GetTickCount64`. macOS: cores `host_processor_info`, disk `statvfs`, network `getifaddrs` (`en` adapters),
-battery IOKit power sources, uptime `kern.boottime`; no GPU, VRAM, temperatures or disk rates. CPU temperature on Windows
+battery IOKit power sources, uptime `kern.boottime`, GPU, VRAM and disk rates from the I/O Registry (rules 1941 to
+1943); no temperatures. CPU temperature on Windows
 comes only from a hardware monitor the user runs, or the board's ACPI zone (rule 1460); never on macOS (private
 interfaces). No admin rights; under `cfg(test)` no thread starts (tests post readings and caps). Measured on the development PC 2026-11-30: every reader under 0.2 ms a tick, the network
 1.4 ms, all together 1.6 ms, the PDH GPU fallback 2.8 ms a tick. Held by `unreadable_items_are_left_out`,
@@ -7658,7 +7660,7 @@ lost), and a real history folder it made before the sharing is renamed aside ins
 then `.own-2`), never merged into the user's. sqlite files are never linked. Nothing in `~/.claude` or `~/.codex` is
 written, moved or removed, and removing an account never reaches through these links. While this PC has, or had, more than one
 Claude account (rule 1602), every Claude resume Flare starts (the restore's line in pwsh, Windows PowerShell and cmd, and the
-"Start Claude" typed line) carries `--allow-account-switch`; with one account every command line is exactly as before,
+"Start Claude" typed line, and on macOS zsh, bash and fish through the integration, rule 1902) carries `--allow-account-switch`; with one account every command line is exactly as before,
 and the markers (new Claude, sign-in, Codex, agy) never carry it. Held by `an_accounts_conversations_are_the_users_own`
 and `removing_an_account_never_reaches_through_its_links` (`accounts.rs`),
 `a_resume_lets_another_account_continue_only_when_asked` (`flare-shells` `resume.rs`) and
@@ -8183,7 +8185,7 @@ two. The first notch goes at once. A key, a click or text never waits: the rows 
 counted as the last burst going on when that was under 45 ms ago (the Mac chains the two, so never more rows go than are
 owed), and the few no burst gives are dropped; what is turned after it waits for the next call. A motion neither waits nor hurries them. Only when all of this holds
 (`remote_wheel::applies`): this machine is a PC, the host's `remote.hello` says `mac`, and its `remote.status` names
-`claude` in the tab. Anything else (another program or agent, a PC host, a Mac viewer, an older host that does not say)
+`claude` in the tab. Anything else (another program or agent, a PC host, a Mac viewer (rule 1971 has its own), an older host that does not say)
 keeps one report a notch, as rule 1317 has it; a host without mouse intents still gets none; nothing on the host, in the
 protocol or in a local tab changes. What is owed is dropped when the link goes down. The shell's own history in a remote
 tab is this machine's view and always moved 3 lines a notch. The numbers are Claude Code 2.1.346's, measured on both
@@ -8788,8 +8790,8 @@ it: one that would wait is taken back and answered `busy`. Compact outcomes stay
 1723. **macOS has a Sessions menu in the menu bar.** The mark is hidden behind the traffic lights there, so the bar has
 "Sessions" between View and Window: "Compact All Sessions", "End All Sessions" and "Start Sessions in All Tabs"
 ("Close All Sessions" went with the mark's row, issue #440), each the mark's own pick (`mac_menu::session_pick`), no key. Their tags come after every older
-item's, so no tag moves. Settings stays in the Flare menu. The bar has no Remote Control item: on a Mac each tab's own
-tick (rule 1520) is the way. Held by `the_sessions_menu_runs_the_marks_picks` and
+item's, so no tag moves. Settings stays in the Flare menu. Since rule 1972 the menu shows the mark's counts, reasons and Remote Control
+submenu. Held by `the_sessions_menu_runs_the_marks_picks` and
 `the_bar_has_the_mac_menus_in_order`. Not checked on a Mac yet: `window.rs`'s `run_menu_cmd` is built on macOS only.
 Source: the 2026-12-18 task.
 
@@ -9222,8 +9224,8 @@ with its `ms`, `reuse`, `keep`, `drop`, `wait` with its `ms`, `ended`, `timeout`
 letters, digits and `: . _ -`, 48 at most (`WebNote::described`). `FailedModule` is not in the bindings Flare uses
 (`webview2-com` 0.39.1) and is not logged. Held by `a_browser_step_and_a_failed_loads_status_and_a_processs_name_are_logged`,
 `no_line_holds_an_address_a_path_a_query_or_a_login` (`web_ctl.rs`) and
-`a_process_description_keeps_a_name_and_never_a_path_or_an_address` (`backend.rs`). Windows only (the CEF host logs as
-before). Source: crash report 2026-12-19, plan item 7.
+`a_process_description_keeps_a_name_and_never_a_path_or_an_address` (`backend.rs`). macOS: rule 1964. Source: crash
+report 2026-12-19, plan item 7.
 
 1797. **A page opened again after its browser died stays the agent's when the agent was using it.** `WebCtl::page_gone` reads,
 before it answers the waiting calls, whether an agent call was running on the tab or the agent's own open or navigate was
@@ -9761,6 +9763,190 @@ post nothing. Measured on 2026-12-22 on agy 1.6.1 at 120, 50 and 30 columns and 
 `agys_form_counts_in_an_agy_tab_only_and_claudes_form_not_there` (`agent_hub.rs`). Not checked: the spoken
 result with a real Sonara, that agy's hooks see `FLARE_TAB_ID`, agy on a Mac, a tab resized while the form is up,
 and a status line of more than two rows. Source: issue #385.
+1941. **A Mac reads GPU load and VRAM from each `IOAccelerator`'s "PerformanceStatistics".** Public IOKit
+(`IOServiceGetMatchingServices`, `IORegistryEntryCreateCFProperty`): no root, no entitlement. The keys are not
+documented. Measured with `ioreg -r -d 1 -w 0 -c IOAccelerator` on an M5 Pro, 2026-12-22: load "Device Utilization %",
+memory "In use system memory" (not "Alloc system memory", which counts reserved memory). Apple silicon shares the Mac's
+RAM, so VRAM is that figure of the installed RAM. Read but not measured (no such Mac here): "GPU Activity(%)" for the
+load, "vramUsedBytes" plus "vramFreeBytes" for a GPU with its own memory, which wins for VRAM; the load is the busiest
+GPU's. A GPU without these keys gives nothing and the item is left out (rule 1417). No Metal device is made, so a
+two-GPU MacBook does not wake its discrete GPU. Held by `apple_silicon_gpu_statistics_read_load_and_shared_memory`,
+`gpu_statistics_with_vram_the_busiest_gpu_and_odd_values` and `this_mac_reads_its_gpu_vram_and_disk_activity`
+(`pc_read.rs`). Source: the Mac catch-up plan, batch 5 (`docs/superpowers/specs/2026-12-22-mac-catch-up.md`).
+1942. **A Mac reads disk activity from each `IOBlockStorageDriver`'s "Statistics", as `iostat` does.** "Bytes (Read)"
+and "Bytes (Write)" (64-bit counters since boot) are summed over every driver; the rate is the change over the time
+between two readings, none on the first. A total that went back (a drive ejected) gives no rate for that tick. No
+driver with statistics (a bare VM): the item is left out. Held by `disk_activity_is_the_summed_counters_delta` and
+`this_mac_reads_its_gpu_vram_and_disk_activity` (`pc_read.rs`). Source: as rule 1941.
+1943. **On a Mac, GPU, VRAM and disk activity are found by the probe, not assumed.** `Caps::basic` still lists disk
+activity on Windows only; the Mac's probe (its own thread, rule 1417) sets `gpu`, `vram` and `disk_io` from a first
+read, and the sampler reads them only while wanted, the I/O Registry walked on the worker thread. Held by
+`this_mac_reads_its_gpu_vram_and_disk_activity` (strict on a real Mac; on CI's virtual Mac the probe and the readings
+must agree) and `unreadable_items_are_left_out` (`quick_items.rs`). GPU and CPU temperature stay out on macOS (private
+SMC and IOHID interfaces). Measured on the M5 Pro 2026-12-22: the probe 1.7 ms, each of the three under 0.25 ms a tick.
+Source: as rule 1941.
+
+## Mac catch-up: shell scripts and paths (2026-12-22)
+
+1901. **macOS: agy's status line state file is in Flare's profile folder, `~/Library/Application Support/Flare`.** The
+quick view's agy hook named its profile from `APPDATA`, which a Mac does not set, so `agy-statusline.json` (the user's
+original `statusLine`) landed in `$TMPDIR/Flare`, which the system may clear. It now takes the folder from
+`flare_win::paths::roaming_app_data()`, as `main.rs` does; on Windows that is `APPDATA` as before. `flare-mcp
+--agy-status-line` reads the path the hook line names, so the next install rewrites a line that still names the old
+file (its original comes from the line's `||` part). The old file in `$TMPDIR` is left there. Held by
+`the_agy_state_file_is_in_the_mac_profile_folder` (`quickview_glue.rs`, macOS only). Not checked: a real agy on a Mac.
+Source: Mac gap audit, 2026-12-22.
+
+1902. **macOS: a restored or moved Claude resume in zsh, bash or fish carries `--allow-account-switch` exactly when
+Windows does (rule 1543).** The command line there is the plain login shell, so the flag rides with the id:
+`FLARE_RESUME_ID` is `switch:<id>`, and `flare.zsh`, `flare.bash` and `flare.fish` take the prefix off and run `claude
+--resume <id> --allow-account-switch`. With one account the value and the line are exactly as before; the markers
+(new Claude, sign-in, Codex, agy) never get the prefix, and a value that is not an id after it still runs nothing. Held
+by `a_mac_resume_lets_another_account_continue_only_when_asked` (`flare-shells` `resume.rs`) and
+`a_switched_resume_lets_another_account_continue` (`macos/integration.rs`, real zsh and bash, macOS only). Not
+checked: fish (not installed on the test Mac), and a real cross-account resume. Source: Mac gap audit, 2026-12-22.
+
+## Session bridge on macOS (2026-12-22)
+
+The Mac catch-up plan, batch 7 (`docs/superpowers/specs/2026-12-22-mac-catch-up.md`). The bridge's helper and MCP side
+run on a Mac over Unix sockets, with the protocol of rules 1444 to 1452 unchanged. `docs/session-bridge.md`.
+
+1951. **macOS: a program of Flare's own gets a local endpoint with the channel's guards.** `flare_ctl::pipe` (`uds.rs`)
+has the Windows API: `local_pipe_name(tag)` is `<per-user temp folder>/flare-ctl/local-<16 hex of the uid>-<8 hex of the
+tag>.sock` (short enough for `sun_path` whatever the tag); `LocalListener::bind` takes the first-instance lock, makes the
+socket 0600 in the 0700 folder, so a second bind fails; `accept` blocks and drops a client of another user
+(`getpeereid`) unread; `PipeEnd::client_process_id` is `LOCAL_PEERPID`; `open_local` checks the server's uid before a
+byte is sent; dropping the listener removes the socket only while it is still the one it bound. The bridge's MCP side
+says the bridge is off for no socket and for a dead one (connect refused while the lock is free: a helper that was
+killed; the next helper removes it). Held by `a_local_socket_path_fits_in_sun_path_and_differs_per_tag`,
+`a_local_listener_is_first_and_only_and_knows_its_client` (`flare-ctl` `uds.rs`) and, now on macOS too,
+`the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it` and `a_client_running_under_flare_is_refused`
+(`flare-session-bridge/tests/bridge.rs`).
+1952. **macOS: an orphan adopted by launchd is no way around the "not under Flare" check.** launchd (pid 1) adopts every
+orphan and its start cannot be read by this user, so `client_refusal` (rule 1451) would walk an orphan up to launchd
+and serve it. `flare_session_bridge::macos` counts a parent of launchd as an ended starter, so the chain ends at the
+orphan, which is served only when it started before Flare or is the shell: the main program of a known terminal app
+(`TERMINALS`: Terminal, iTerm2, Ghostty, Warp; not WezTerm, whose config runs Lua, nor Alacritty, which has no
+Developer ID signature) in `/Applications` or `/System/Applications` whose running program meets its maker's code
+requirement (`signed_as`: Apple's anchor for Terminal, the Developer ID team for the others), never
+any `.app/Contents/MacOS/` program (Xcode's nested `Python.app` is what `/usr/bin/python3` runs, an Electron editor
+runs as `node`), or as another user's process only `sshd` or `sshd-session` (`SYSTEM_STARTERS`). Another user alone
+is not enough: setuid programs such as `login -f $USER` (no password for oneself) or `crontab` run as root for anyone,
+so a program in a tab can leave one behind as an orphan whose parent is launchd.
+Every start is read with sysctl `KERN_PROC_PID` (`kp_proc.p_starttime`), readable for root's processes too, so the walk
+goes on through `login` or `sudo` instead of being served there, and the table is one snapshot: a process whose start
+cannot be read is left out, so the walk never meets an unreadable parent. Flare is the helper's parent
+(`getppid`); a helper whose parent is already launchd (Flare had gone) does not serve. Still defence in depth, not a
+boundary: `open -a`, `osascript` or a launchd job can start a program for an agent, and a real terminal can be
+started with a command. `/Applications` is writable by an administrator account, which is why the path alone is not
+trusted: an app a program in a tab placed there lacks the terminal maker's signature. A tunnel in a terminal window,
+over ssh or started before Flare is served; one in a tmux server or launchd agent started after Flare is refused. Held
+by `a_parent_of_launchd_is_an_ended_starter`, `only_an_installed_terminal_counts_as_the_shell`,
+`only_sshd_of_another_user_counts_as_the_shell`, `a_terminal_counts_only_with_its_makers_signature`, `every_processs_start_is_readable` (`flare-session-bridge` `macos.rs`) and
+`real_children_and_orphans_are_refused_on_a_mac` (`tests/bridge.rs`, which fails without the launchd rule).
+1953. **The Mac plugin is its own manifest and zip.** `plugin/plugin.macos.json` is `plugin.json` with
+`helpers.macos` (`flare-session-bridge`, `--helper`) in place of the Windows `helper`, and `pack.sh` ships it as
+`plugin.json` beside the Mac program (`ditto`, no quarantine or extended attributes). One manifest with both would
+need both programs in each zip (discovery checks every system's helper exists, rule 1057), and a released Windows build
+refuses the `helpers` key. Held by `the_plugin_manifest_is_valid_and_asks_for_exactly_its_four_permissions`
+(`tests/bridge.rs`: both manifests load, name their own program and say the same apart from the helper).
+
+## Browser panel on the Mac: the page's other windows and the diagnostics (2026-12-22)
+
+The CEF host (`flare-web/src/macos/host.rs`, `flare-cef/src/macos/view.rs`) catches up with rules 1781 and 1790. The window's
+side (`web_ctl::dialogs`) is the same code on both systems, so these rules are about what the CEF host tells it. Held, besides
+the unit tests named, by the checks of `the_web_panel_on_cef_navigates_draws_takes_input_and_holds_its_walls_with_no_window`
+(`flare-web/tests/cef_macos.rs`, a headless dev bundle, the real CEF). Plan: `docs/superpowers/specs/2026-12-22-mac-catch-up.md`,
+batch 8.
+
+Not ported: a site's sign-in (HTTP basic authentication). CEF 156 never calls `RequestHandler::get_auth_credentials` for a
+page of a windowless Alloy-style view: a 401 page fails at once (`ERR_INVALID_AUTH_CREDENTIALS`) and an on-screen window of
+the app shows while it is up (measured 2026-12-22 by the probe on a loopback 401 page: `windows_of_self` 1, no ask reached
+the view). So on the Mac a sign-in page still puts a window on the screen, and Flare's sign-in dialog cannot be offered
+there. `answer_sign_in` keeps the backend's default (a cancel).
+
+1961. **macOS: a page's file chooser shows only while the person's page is on screen.** `WebBackend::allow_native_ui` keeps
+a set of tabs (`native_on`, off for every tab at first, never cleared by the host: the window says off in `forget_tab`). A
+chooser (`Ask::Files`) of a panel not in it is answered no at once (CEF's `FileDialogCallback` cancels), no sheet is asked
+for, and the window hears `WebEvent::Withheld` with `DialogKind::File` and the page's site; in it, the sheet is shown as
+before (rule 1166). `route_ask` decides. A pop-up's and a plugin's chooser was cancelled at once before and still is.
+Held by `a_pages_asks_go_where_the_windows_host_sends_them` (`macos/host.rs`) and `panel.file-chooser-kept`,
+`panel.file-chooser`.
+
+1962. **macOS: a client certificate is never picked.** `on_select_client_certificate` returns 1 and selects none at once for
+every view (CEF's default shows a picker when the keychain has a certificate), counts it (`Refused::certificates`) and
+sends `ViewEvent::ClientCertificate`; for a panel and its pop-ups the window hears `WebEvent::Withheld` with
+`DialogKind::Certificate` and the site. Held by `panel.client-certificate` (a loopback TLS server that asks for a
+certificate): its certificate is signed by itself, so the probe's engine trusts that one key
+(`EngineConfig::trusted_spki`, `--ignore-certificate-errors-spki-list`, set by `WebHost::set_trusted_spki` before the
+first view, only a base64 SHA-256 hash, `trusted_spki_switch`; Flare never sets one, and the probe's other TLS server
+still meets its certificate error) and CEF gets as far as the ask. The check needs the ask counted and told: with no
+`on_select_client_certificate` it fails, it is never skipped.
+
+1963. **macOS: print and a screen share are refused and told.** The web panel's page gets the Windows guard script
+(`page_guard::GUARD_SCRIPT`, moved out of `host::native_ui` unchanged) as its view's script before the page's own: its
+marked `alert` (`ask_of`) is answered at once and told as `WebEvent::Withheld` with `DialogKind::Print` or `File`, never a
+dialog. Printing stays off in every profile (rule 1034), so `show_print` does nothing on the Mac: the person's print
+prints nothing, as before. A media request with a desktop bit (`screen_share`: 4 or 8) is denied as every permission is
+and told as `DialogKind::Share`, also from a pop-up. Held by `only_a_desktop_capture_is_a_screen_share`,
+`only_the_scripts_marked_alert_asks_flare` (`page_guard.rs`), `panel.print-kept` and `panel.share-kept` (skipped, and said,
+when the page's call ends before CEF asks). Not covered: a pop-up's own print (pop-ups get no script).
+
+1964. **macOS: the diagnostics log says what CEF did (rule 1790).** `web-engine` lines: `create` and `ready` (with its ms)
+of the process's engine (site `engine`) and of each profile (site its kind's word, `walls::Kind::word`: `web`, `app`,
+`app-net`, `plugin`, `plugin-net`), `drop` of a mini-app's profile let go, and `ended` with the shutdown's ms at
+`close_all`. `ended` is written by `WebCtl::close_all` itself, straight through the gate, from the time `end_engine` keeps
+(`take_engine_end`), also with no host left: a note sent through the host's sink is a message handled after the quit's
+last line, so it never reached the log. Held by `close_all_writes_the_engines_end_into_the_log_at_once` (`web_ctl.rs`). `web-load-failed` carries `http`: `on_load_end`'s status, or for a failed load the main frame's last response
+status (`on_resource_response`, reset as each navigation begins), 0 with no answer. `web-process` for a page's end carries
+`described` from CEF's `error_string`, cut by `WebNote::described`. Held by `panel.diagnostics` (a 500 with no page) and
+`every_kind_of_view_has_the_browser_windows_gives_it` (`walls.rs`, the words). The helpers' ends were noted already (rule
+1158).
+
+1965. **macOS: the person's press or key on a page whose dialog is held for the agent hands the dialog over.** On the Mac the
+window feeds the page its pointer and keys (`web_live.rs`), so there is no mouse or key poll: `person_input` calls
+`user_input` when the agent works in the tab, and posts `WebMsg::UserInput` when the tab's first dialog is the agent's (as
+the Windows poll does, so `on_msg` shows the moved dialog at once), so Flare's dialog asks the person. Held by
+`the_persons_press_or_key_on_the_live_picture_takes_a_dialog_held_for_the_agent` (`page_dialog_tests.rs`).
+
+1971. **On a Mac, the wheel over a PC's Claude scrolls the rows it would scroll over a Claude here.** The reverse of
+rule 1616: Claude on the PC scrolls 3 rows for a wheel report, where one on the Mac scrolls 1 (reports under about 36 ms
+apart speed up, to 6), so a PC's session scrolled about 3 times too far from a Mac. The viewer's link worker turns the
+reports, by the time each was typed, into the rows of the Mac's curve (`MacCurve`), adds them up (up and down cancel
+out), and sends a burst only once 3 rows are owed: a PC's Claude scrolls 3 rows for a notch from rest and 1 for each
+read with it (under 5 ms, rule 1616's table: ten at once are 12 rows), so a burst of `n` reports in one `remote.input`
+scrolls `n + 2` rows (`pc_reports_for`, at most 100 reports), and the next burst goes at the earliest 100 ms after the
+answer to the last (`PC_CALL_GAP`, past the PC's 80 ms rest), so the PC never speeds one up. 1 or 2 rows wait for more.
+A key, a click or text never waits: the rows owed go before it when the PC is at rest, and are dropped when a burst went
+under 100 ms ago (the PC would speed them up by a time only it knows), so never more rows go than are owed. Only when
+this machine is a Mac, the host's `remote.hello` says `pc` and its `remote.status` names `claude` in the tab
+(`remote_wheel::pacing`); anything else keeps one report a report, and a PC viewer is exactly as rule 1616 has it.
+Native: `crates/flare/src/remote_wheel.rs`, `crates/flare/src/remote_link.rs` (`pump`). Held by
+`the_mac_curve_gives_the_rows_measured_on_a_mac`, `a_burst_for_a_pc_is_the_reports_its_curve_turns_into_the_rows`,
+`a_pcs_claude_scrolls_the_rows_one_on_this_mac_would`, `three_slow_reports_over_a_pcs_claude_are_one_notch`,
+`a_key_over_a_pcs_claude_never_scrolls_past_the_rows_owed`, `a_new_pacing_drops_what_the_old_one_owed` and
+`only_a_pc_showing_a_macs_claude_or_a_mac_a_pcs_turns_the_wheel` (`remote_wheel.rs`),
+`three_slow_reports_over_a_pcs_claude_are_one_notch_there` and `a_macs_reports_over_anything_else_stay_one_each`
+(`remote_link_tests.rs`). Not checked: a live Mac tab of a real PC (the curves are rule 1616's measurements). Source:
+the 2026-12-22 Mac catch-up plan, batch 9.
+
+1972. **The Mac's Sessions menu is the Flare mark's menu.** Rule 1723's Sessions menu is made again each time it opens
+(an `NSMenuDelegate`'s `menuNeedsUpdate:`, `menu_bar::make_live`) from the mark's own rows (`AppCtl::mark_menu_rows`,
+`claude_sessions::mark_rows`, rule 1721), through the pure `mac_menu::sessions_items`: each row with its count ("2",
+"1 now, 1 later") or greyed with its reason ("None running", "No idle shell"), as the item's subtitle on macOS 14.4 and
+later and in brackets after the title before it; the menu never enables its items itself. Then a "Remote Control" item
+(a rule above it) with a submenu: "All Sessions" (on, off or mixed, AppKit's states) and one ticked item per local
+Claude tab, each the mark's flyout row (rule 1520); with no session it is greyed "None running", with no submenu.
+Settings stays in the Flare menu. A pick runs on the next turn of the loop, as the mark's row would
+(`AppCtl::mac_session_picked`); "All Sessions" reaches the sessions listed at that moment, as the menu closed when it was
+picked (AppKit menus do not stay open as rule 1527's flyout does). When the window is busy as the menu opens, it shows
+what it showed before. Windows has no menu bar and is unchanged. Held by
+`the_sessions_menu_has_the_marks_counts_and_reasons`, `the_sessions_menu_has_the_remote_control_submenu` (`mac_menu.rs`),
+`a_hint_without_a_subtitle_follows_the_title` (`menu_spec.rs`) and
+`a_live_menu_is_filled_from_its_items_and_picks_reach_the_handler` (`flare-win/tests/appkit.rs`, never shown). Not
+checked: the menu opened by hand on a Mac with Claude tabs. Source: the 2026-12-22 Mac catch-up plan, batch 9 (issue
+#440's mark menu).
+
 1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
 and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group
 (`flare_proc::own_group`, `process_group(0)`); at the timeout the whole group gets SIGKILL (`killpg`) before the program
@@ -9776,11 +9962,13 @@ the background band (a check still answers within its timeout). The Mac match fo
 `a_mac_run_is_niced_and_a_timeout_ends_its_group` (`git_watch.rs`). Source: Mac catch-up batch 2, 2026-12-22.
 1913. **On macOS the git marks find `git` and `gh` when Flare starts from Finder or the Dock.** launchd gives the app
 `/usr/bin:/bin:/usr/sbin:/sbin`. On the marks worker, the first run reads the login shell's PATH once (`$SHELL -l -c`,
-`/bin/zsh` when unset, 5 s at most, its group killed after; the PATH is read after a mark line, so what a profile prints
+`/bin/zsh` when unset, 5 s at most, its group killed after; a job the profile left holding the pipes after the shell
+ended is killed with its group after 2 s, so the worker never waits for it; the PATH is read after a mark line, so what a profile prints
 is ignored), then searches it, Flare's own PATH, `/opt/homebrew/bin` and `/usr/local/bin`, in that order, once each. The
 program runs by its full path with that PATH. Not found: missing (no marks, no error). Held by
 `the_printed_path_is_read_after_its_mark_whatever_the_profile_printed` and
-`the_login_path_comes_first_then_flares_then_homebrew_once_each` (`git_watch/macos.rs`). Not held by a test: a real
+`the_login_path_comes_first_then_flares_then_homebrew_once_each` (`git_watch/macos.rs`) and
+`a_leftover_holding_the_pipes_after_a_normal_exit_is_ended` (`git_watch.rs`). Not held by a test: a real
 start from the Dock. Source: Mac catch-up batch 2, 2026-12-22.
 1914. **On macOS Apple's git shim never opens the Command Line Tools dialog.** `/usr/bin/git` is run only when
 `xcode-select -p` names a developer folder with an executable `usr/bin/git` (a yes is kept, a no asked again after 5

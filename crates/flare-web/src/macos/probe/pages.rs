@@ -379,6 +379,8 @@ fn route(path: &str) -> (&'static str, Vec<(&'static str, String)>, String) {
         "/pickers" => html(PICKERS),
         "/login" => html(LOGIN),
         "/asks" => html(ASKS),
+        // A server error with no page: Chromium's own error page, the load not ok, its status in the log.
+        "/empty500" => ("500 Internal Server Error", Vec::new(), String::new()),
         "/literals" => {
             let (lan, name) = lan_and_name();
             html(&literals(&lan, &name, "lit-ctl"))

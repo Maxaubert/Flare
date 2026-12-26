@@ -305,6 +305,10 @@ pub fn drive(launch: &Launch, script: &str) {
             continue;
         }
         let (verb, arg) = l.split_once(' ').unwrap_or((l, ""));
+        // FLARE_RECORD_AGENT_TRACE: each step as it runs, to find where a program stopped.
+        if std::env::var_os("FLARE_RECORD_AGENT_TRACE").is_some() {
+            eprintln!("step {nr}: {}", l.chars().take(80).collect::<String>());
+        }
         match verb {
             "save" => save(arg),
             // What is on the screen right now, not waiting for it to be still (while something runs).
@@ -374,7 +378,8 @@ pub fn drive(launch: &Launch, script: &str) {
                     &t,
                     held.as_ref(),
                     app_cursor,
-                    KeyOs::Windows,
+                    // The keys as Flare plans them on this system (macOS 2026-12-23: Codex's undo differs there).
+                    KeyOs::HOST,
                 );
                 send(p.send.as_bytes());
                 if let Some(c) = p.copy {
@@ -415,10 +420,15 @@ pub fn drive(launch: &Launch, script: &str) {
     let titles = lk(&rec.titles).clone();
     std::fs::write(out_dir.join("titles.txt"), titles.join("\n")).expect("titles");
     eprintln!("titles: {titles:?}");
-    // Clear the prompt and leave without sending anything: Ctrl+C twice.
-    send(b"\x03");
+    // Clear the prompt and leave without sending anything: Ctrl+C twice. The program may be gone after the first (Codex
+    // on a Mac), and a write to its closed pty fails there, so these two are not checked.
+    let quit = |b: &[u8]| {
+        let mut w = lk(&writer);
+        let _ = w.write_all(b).and_then(|()| w.flush());
+    };
+    quit(b"\x03");
     std::thread::sleep(Duration::from_millis(300)); // sync-ok: test
-    send(b"\x03");
+    quit(b"\x03");
     std::thread::sleep(Duration::from_millis(1500)); // sync-ok: test
     pty.kill();
     drop(pty);

@@ -15,8 +15,10 @@
 //! bounded by a timeout; rule 1461).
 //!
 //! macOS: RAM `host_statistics64`; CPU `host_statistics`; each core `host_processor_info`; the data volume `statvfs`;
-//! network `getifaddrs` (the `en` adapters); battery IOKit `IOPSCopyPowerSourcesInfo`; uptime `sysctl kern.boottime`.
-//! No GPU, VRAM or temperatures (only private interfaces read them) and no disk rates.
+//! network `getifaddrs` (the `en` adapters); battery IOKit `IOPSCopyPowerSourcesInfo`; uptime `sysctl kern.boottime`;
+//! GPU load and VRAM from each `IOAccelerator`'s "PerformanceStatistics" in the I/O Registry (rule 1941); disk rates
+//! from each `IOBlockStorageDriver`'s "Statistics", as `iostat` (rule 1942). No temperatures (only private interfaces
+//! read them).
 
 use crate::pc_stats::{Caps, PcReading, Reader};
 
@@ -1218,7 +1220,7 @@ mod mac {
     use std::time::Instant;
 
     use super::{Caps, PcReading, Reader};
-    use crate::pc_stats::{CpuTicks, bit, core_shares, cpu_share};
+    use crate::pc_stats::{CpuTicks, bit, core_shares, cpu_share, rate};
 
     /// RAM in use (app memory, wired and compressed, as Activity Monitor counts it) and installed, in bytes.
     fn ram() -> Option<(u64, u64)> {
@@ -1468,17 +1470,201 @@ mod mac {
         now.checked_sub(tv.tv_sec as u64)
     }
 
+    // ---- GPU and disk activity from the I/O Registry (public IOKit, no root, no entitlement) ----
+
+    type IoObject = u32;
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOServiceMatching(name: *const libc::c_char) -> CFTypeRef;
+        fn IOServiceGetMatchingServices(
+            main_port: u32,
+            matching: CFTypeRef,
+            existing: *mut IoObject,
+        ) -> i32;
+        fn IOIteratorNext(iterator: IoObject) -> IoObject;
+        fn IOObjectRelease(object: IoObject) -> i32;
+        fn IORegistryEntryCreateCFProperty(
+            entry: IoObject,
+            key: CFTypeRef,
+            allocator: CFTypeRef,
+            options: u32,
+        ) -> CFTypeRef;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFGetTypeID(cf: CFTypeRef) -> usize;
+        fn CFDictionaryGetTypeID() -> usize;
+        fn CFNumberGetTypeID() -> usize;
+    }
+    /// `kCFNumberSInt64Type`: the byte counters pass 2^31.
+    const I64: isize = 4;
+
+    /// A CF string for `s`, released when dropped.
+    struct CfStr(CFTypeRef);
+
+    impl CfStr {
+        fn new(s: &str) -> Option<Self> {
+            let c = CString::new(s).ok()?;
+            // SAFETY: `c` is NUL-terminated and UTF-8; the new string is owned here.
+            let k = unsafe { CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), UTF8) };
+            (!k.is_null()).then_some(CfStr(k))
+        }
+    }
+
+    impl Drop for CfStr {
+        fn drop(&mut self) {
+            // SAFETY: created in `new`, released once.
+            unsafe { CFRelease(self.0) };
+        }
+    }
+
+    /// For every registry entry of the IOKit `class`, its dictionary property `prop`, handed to `each` as a lookup of
+    /// integer values by key. False when no entry has the dictionary (a Mac or VM without that driver).
+    fn each_dict(
+        class: &str,
+        prop: &str,
+        mut each: impl FnMut(&dyn Fn(&str) -> Option<i64>),
+    ) -> bool {
+        let (Ok(cls), Some(prop)) = (CString::new(class), CfStr::new(prop)) else {
+            return false;
+        };
+        let mut found = false;
+        // SAFETY: the matching dictionary is consumed by IOServiceGetMatchingServices; each entry and the iterator are
+        // released once; the property is a copy released here, its values borrowed from it while it lives.
+        unsafe {
+            let matching = IOServiceMatching(cls.as_ptr());
+            if matching.is_null() {
+                return false;
+            }
+            let mut it: IoObject = 0;
+            // Port 0 is kIOMainPortDefault.
+            if IOServiceGetMatchingServices(0, matching, &mut it) != 0 {
+                return false;
+            }
+            loop {
+                let entry = IOIteratorNext(it);
+                if entry == 0 {
+                    break;
+                }
+                let d = IORegistryEntryCreateCFProperty(entry, prop.0, std::ptr::null(), 0);
+                if !d.is_null() {
+                    if CFGetTypeID(d) == CFDictionaryGetTypeID() {
+                        found = true;
+                        let get = |k: &str| {
+                            let k = CfStr::new(k)?;
+                            let v = CFDictionaryGetValue(d, k.0);
+                            if v.is_null() || CFGetTypeID(v) != CFNumberGetTypeID() {
+                                return None;
+                            }
+                            let mut n: i64 = 0;
+                            (CFNumberGetValue(v, I64, (&raw mut n).cast()) != 0).then_some(n)
+                        };
+                        each(&get);
+                    }
+                    CFRelease(d);
+                }
+                IOObjectRelease(entry);
+            }
+            IOObjectRelease(it);
+        }
+        found
+    }
+
+    /// One GPU's "PerformanceStatistics" (the keys are not documented; as `ioreg -c IOAccelerator` shows them).
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(super) struct GpuStat {
+        /// The load, 0 to 1.
+        load: Option<f32>,
+        /// Memory the GPU uses, in bytes.
+        used: Option<u64>,
+        /// Its own memory in all (a GPU with VRAM); none for one that shares the Mac's RAM.
+        total: Option<u64>,
+    }
+
+    /// Reads one GPU's statistics. Load: "Device Utilization %" (Apple silicon, measured), else "GPU Activity(%)".
+    /// Memory: "vramUsedBytes" with "vramFreeBytes" for a GPU with VRAM, else "In use system memory" (Apple silicon,
+    /// measured; unified memory, so the total is the Mac's RAM).
+    pub(super) fn gpu_stat(get: &dyn Fn(&str) -> Option<i64>) -> GpuStat {
+        let n = |k: &str| get(k).and_then(|v| u64::try_from(v).ok());
+        let load = n("Device Utilization %")
+            .or_else(|| n("GPU Activity(%)"))
+            .map(|p| (p.min(100) as f32) / 100.0);
+        let (used, total) = match (n("vramUsedBytes"), n("vramFreeBytes")) {
+            (Some(u), Some(f)) if u.saturating_add(f) > 0 => (Some(u), Some(u.saturating_add(f))),
+            _ => (n("In use system memory"), None),
+        };
+        GpuStat { load, used, total }
+    }
+
+    /// The busiest GPU's load, and VRAM: a GPU with its own memory first, else the first that shares `ram` (the Mac's
+    /// RAM in bytes).
+    pub(super) fn gpu_reading(
+        gpus: &[GpuStat],
+        ram: Option<u64>,
+    ) -> (Option<f32>, Option<(u64, u64)>) {
+        let load = gpus.iter().filter_map(|g| g.load).reduce(f32::max);
+        let own = gpus
+            .iter()
+            .find_map(|g| g.used.zip(g.total))
+            .map(|(u, t)| (u.min(t), t));
+        let shared = || {
+            let ram = ram.filter(|r| *r > 0)?;
+            gpus.iter().find_map(|g| g.used).map(|u| (u.min(ram), ram))
+        };
+        (load, own.or_else(shared))
+    }
+
+    /// Every GPU's statistics (IOAccelerator); none when no GPU has them.
+    fn gpus() -> Option<Vec<GpuStat>> {
+        let mut out = Vec::new();
+        each_dict("IOAccelerator", "PerformanceStatistics", |get| {
+            out.push(gpu_stat(get))
+        });
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// Bytes read and written since boot over every block storage driver (the "Statistics" `iostat` reads); none when
+    /// no driver has them.
+    pub(super) fn disk_bytes_of(drives: &[(Option<i64>, Option<i64>)]) -> Option<(u64, u64)> {
+        let n = |v: Option<i64>| v.and_then(|v| u64::try_from(v).ok()).unwrap_or(0);
+        (!drives.is_empty()).then(|| {
+            drives.iter().fold((0u64, 0u64), |(r, w), d| {
+                (r.saturating_add(n(d.0)), w.saturating_add(n(d.1)))
+            })
+        })
+    }
+
+    fn disk_bytes() -> Option<(u64, u64)> {
+        let mut drives = Vec::new();
+        each_dict("IOBlockStorageDriver", "Statistics", |get| {
+            drives.push((get("Bytes (Read)"), get("Bytes (Write)")))
+        });
+        disk_bytes_of(&drives)
+    }
+
+    /// Disk (read, write) bytes a second between two totals `secs` apart; none when a total went back (a drive was
+    /// ejected) or no time passed.
+    pub(super) fn disk_rates(before: (u64, u64), now: (u64, u64), secs: f64) -> Option<(f64, f64)> {
+        rate(before.0, now.0, secs).zip(rate(before.1, now.1, secs))
+    }
+
     #[derive(Default)]
     pub struct MacReader {
         cpu: Option<CpuTicks>,
         cores: Option<Vec<CpuTicks>>,
         net: Option<(u32, u32, Instant)>,
+        disk_io: Option<(u64, u64, Instant)>,
     }
 
     impl Reader for MacReader {
         fn caps(&mut self) -> Caps {
             let mut c = Caps::basic();
             c.battery = battery().is_some();
+            let (load, vram) =
+                gpu_reading(&gpus().unwrap_or_default(), flare_proc::installed_ram());
+            c.gpu = load.is_some();
+            c.vram = vram.is_some();
+            c.disk_io = disk_bytes().is_some();
             c
         }
 
@@ -1526,6 +1712,24 @@ mod mac {
             } else {
                 self.net = None;
             }
+            if want("pc.gpu") || want("pc.vram") {
+                let (load, vram) =
+                    gpu_reading(&gpus().unwrap_or_default(), flare_proc::installed_ram());
+                r.gpu = load.filter(|_| want("pc.gpu"));
+                r.vram = vram.filter(|_| want("pc.vram"));
+            }
+            if want("pc.disk_io") {
+                let now = disk_bytes().map(|(rd, wr)| (rd, wr, Instant::now()));
+                r.disk_io = match (self.disk_io, now) {
+                    (Some((r0, w0, t0)), Some((r1, w1, t1))) => {
+                        disk_rates((r0, w0), (r1, w1), t1.duration_since(t0).as_secs_f64())
+                    }
+                    _ => None,
+                };
+                self.disk_io = now;
+            } else {
+                self.disk_io = None;
+            }
             if want("pc.battery") {
                 r.battery = battery();
             }
@@ -1533,6 +1737,119 @@ mod mac {
                 r.uptime = uptime();
             }
             r
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::collections::HashMap;
+
+        use super::*;
+
+        /// A fixed "PerformanceStatistics" or "Statistics" dictionary.
+        fn dict(pairs: &[(&str, i64)]) -> impl Fn(&str) -> Option<i64> {
+            let m: HashMap<String, i64> = pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+            move |k| m.get(k).copied()
+        }
+
+        /// Rule 1941: Apple silicon's keys as `ioreg -c IOAccelerator` showed them on an M5 Pro (2026-12-22).
+        #[test]
+        fn apple_silicon_gpu_statistics_read_load_and_shared_memory() {
+            let g = gpu_stat(&dict(&[
+                ("Device Utilization %", 54),
+                ("Renderer Utilization %", 53),
+                ("In use system memory", 1_752_432_640),
+                ("Alloc system memory", 5_524_324_352),
+            ]));
+            assert_eq!(g.load, Some(0.54));
+            assert_eq!(g.used, Some(1_752_432_640));
+            assert_eq!(g.total, None, "unified memory has no VRAM total of its own");
+            let ram = 25_769_803_776;
+            let (load, vram) = gpu_reading(&[g], Some(ram));
+            assert_eq!(load, Some(0.54));
+            assert_eq!(vram, Some((1_752_432_640, ram)));
+            // No RAM figure: no VRAM, the load still.
+            assert_eq!(gpu_reading(&[g], None), (Some(0.54), None));
+        }
+
+        /// Rule 1941: a GPU with its own memory wins for VRAM; the busiest GPU gives the load; odd values are kept in
+        /// range, and a GPU without statistics gives nothing.
+        #[test]
+        fn gpu_statistics_with_vram_the_busiest_gpu_and_odd_values() {
+            let igpu = gpu_stat(&dict(&[
+                ("GPU Activity(%)", 5),
+                ("In use system memory", 100),
+            ]));
+            let dgpu = gpu_stat(&dict(&[
+                ("Device Utilization %", 140),
+                ("vramUsedBytes", 3 << 30),
+                ("vramFreeBytes", 5 << 30),
+            ]));
+            assert_eq!(igpu.load, Some(0.05));
+            assert_eq!(dgpu.load, Some(1.0), "a load past 100% is 100%");
+            assert_eq!(
+                gpu_reading(&[igpu, dgpu], Some(1 << 34)),
+                (Some(1.0), Some((3 << 30, 8 << 30)))
+            );
+            let none = gpu_stat(&dict(&[("Device Utilization %", -1)]));
+            assert_eq!(none, GpuStat::default());
+            assert_eq!(gpu_reading(&[none], Some(1 << 34)), (None, None));
+            assert_eq!(gpu_reading(&[], Some(1 << 34)), (None, None));
+        }
+
+        /// Rule 1942: the drives' byte counters are summed (one without statistics counts 0), and the rate is the
+        /// delta over the time; a counter that went back gives no rate.
+        #[test]
+        fn disk_activity_is_the_summed_counters_delta() {
+            let a = dict(&[
+                ("Bytes (Read)", 69_822_468_096),
+                ("Bytes (Write)", 41_884_295_168),
+            ]);
+            let b = dict(&[("Bytes (Read)", 0), ("Bytes (Write)", 0)]);
+            let c = dict(&[("Operations (Read)", 7)]);
+            let drives: Vec<_> = [&a as &dyn Fn(&str) -> Option<i64>, &b, &c]
+                .iter()
+                .map(|g| (g("Bytes (Read)"), g("Bytes (Write)")))
+                .collect();
+            let t0 = disk_bytes_of(&drives).unwrap();
+            assert_eq!(t0, (69_822_468_096, 41_884_295_168));
+            assert_eq!(
+                disk_bytes_of(&[]),
+                None,
+                "no driver: disk activity is left out"
+            );
+            let t1 = (t0.0 + 4_000_000, t0.1 + 1_000_000);
+            assert_eq!(disk_rates(t0, t1, 2.0), Some((2_000_000.0, 500_000.0)));
+            assert_eq!(
+                disk_rates(t1, t0, 2.0),
+                None,
+                "an ejected drive takes its bytes away"
+            );
+            assert_eq!(disk_rates(t0, t1, 0.0), None);
+        }
+
+        /// Rules 1941 and 1942 on this Mac: the probe finds GPU, VRAM and disk activity, and two readings give values.
+        /// On CI's virtual Mac a stat the VM lacks may be absent; the probe and the readings must still agree.
+        #[test]
+        fn this_mac_reads_its_gpu_vram_and_disk_activity() {
+            let mut r = MacReader::default();
+            let caps = r.caps();
+            if std::env::var_os("CI").is_none() {
+                assert!(caps.gpu && caps.vram && caps.disk_io, "{caps:?}");
+            }
+            let w = bit("pc.gpu") | bit("pc.vram") | bit("pc.disk_io");
+            let first = r.read(w);
+            assert_eq!(first.disk_io, None, "a rate needs two readings");
+            std::thread::sleep(std::time::Duration::from_millis(200)); // sync-ok: a test on the real machine
+            let next = r.read(w);
+            assert_eq!(next.gpu.is_some(), caps.gpu, "{next:?}");
+            assert_eq!(next.vram.is_some(), caps.vram, "{next:?}");
+            assert_eq!(next.disk_io.is_some(), caps.disk_io, "{next:?}");
+            assert!(next.gpu.is_none_or(|g| (0.0..=1.0).contains(&g)));
+            assert!(next.vram.is_none_or(|(u, t)| u <= t && t > 0));
+            // Only what is wanted is read.
+            let only = r.read(bit("pc.gpu"));
+            assert_eq!((only.vram, only.disk_io), (None, None));
         }
     }
 }
