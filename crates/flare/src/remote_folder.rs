@@ -112,7 +112,7 @@ pub struct Crumb {
 }
 
 /// Pure: a host path's crumbs by the host's rules, root first. A PC's root is its drive (`C:`, going to `C:\`); a Mac's
-/// or Linux's is `/`; a folder on a server starts at its share. `C:\Users\Admin` is `C:`, `Users`, `Admin`; `/Users/max` is `/`, `Users`, `max`.
+/// or Linux's is `/`; a folder on a server starts at its share. `C:\Users\me` is `C:`, `Users`, `me`; `/Users/me` is `/`, `Users`, `me`.
 pub fn crumbs(path: &str, rules: PathRules) -> Vec<Crumb> {
     let mut out = Vec::new();
     match rules {
