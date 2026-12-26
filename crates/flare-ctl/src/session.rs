@@ -273,6 +273,9 @@ pub struct ConnHandle {
     outbox: Mutex<VecDeque<Vec<u8>>>,
     /// Unblocks a worker stuck in a write to a client that never reads (set by the pipe code).
     abort: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Wakes the worker's idle reader when an event is queued (set by a transport whose reader can be
+    /// woken, so it may nap long between messages instead of polling the outbox).
+    wake: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 /// Events queued per connection before the oldest is dropped (a client that never reads).
@@ -287,7 +290,13 @@ impl ConnHandle {
             said_hello: AtomicBool::new(false),
             outbox: Mutex::new(VecDeque::new()),
             abort: Mutex::new(None),
+            wake: Mutex::new(None),
         })
+    }
+
+    /// Sets (or, with None, clears) the hook that wakes this connection's reader for a queued event.
+    pub fn set_wake(&self, f: Option<Box<dyn Fn() + Send + Sync>>) {
+        *self.wake.lock().unwrap_or_else(|e| e.into_inner()) = f;
     }
 
     /// Sets (or, with None, clears) the hook that cancels this connection's blocked I/O. Clearing
@@ -313,6 +322,10 @@ impl ConnHandle {
             q.pop_front();
         }
         q.push_back(line);
+        drop(q);
+        if let Some(f) = self.wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            f();
+        }
     }
 
     fn drain(&self) -> Vec<Vec<u8>> {

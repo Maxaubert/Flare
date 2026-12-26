@@ -706,6 +706,11 @@ pub struct AppCtl {
     animations: Rc<dyn Fn() -> bool>,
     /// The window is minimised: no mark moves.
     minimised: bool,
+    /// The window is wholly covered or on another Space (macOS `Occluded`, never under `--e2e`): nobody sees a
+    /// frame, so the mark clock stands, as when minimised, and goes on when the window shows again.
+    occluded: bool,
+    /// Whole-window redraws a shell wake asked for (tests count them).
+    wake_redraws: u64,
     /// The resume skeleton shows over the front tab (it pulses on the mark clock).
     skeleton: Rc<Cell<bool>>,
     /// Where the skeleton is in its life (shown, fading, gone).
@@ -1415,6 +1420,8 @@ impl AppCtl {
             clock: MarkClock::new(),
             animations: Rc::new(crate::e2e::animations_enabled),
             minimised: false,
+            occluded: false,
+            wake_redraws: 0,
             skeleton: Rc::new(Cell::new(false)),
             skel: Skel::Gone,
             skel_resumed: false,
@@ -2922,6 +2929,26 @@ impl AppCtl {
         self.minimised
     }
 
+    /// Frames the mark clock has drawn so far (tests count them).
+    #[cfg(test)]
+    pub(crate) fn mark_frames(&self) -> u64 {
+        self.clock.frames.get()
+    }
+
+    /// Whole-window redraws the shell wakes asked for so far (tests count them).
+    #[cfg(test)]
+    pub(crate) fn wake_redraws(&self) -> u64 {
+        self.wake_redraws
+    }
+
+    /// Records whether the window is wholly covered (macOS), and starts or stops the mark clock to match.
+    pub(crate) fn set_marks_occluded(&mut self, occluded: bool) {
+        if self.occluded != occluded {
+            self.occluded = occluded;
+            self.update_clock();
+        }
+    }
+
     /// Stops the frame timer behind the controller's back (a timer lost under load, rule 1528).
     #[cfg(test)]
     pub(crate) fn stop_mark_timer_for_test(&mut self) {
@@ -2968,7 +2995,7 @@ impl AppCtl {
             push_frame(&app, STILL, &ICON_STILL, 1.0);
             return;
         }
-        if self.minimised {
+        if self.minimised || self.occluded {
             // Frozen where they stood.
             self.clock.timer.stop();
             return;
@@ -3072,7 +3099,8 @@ impl AppCtl {
     fn mark_watchdog_beat(&mut self) {
         let Some(app) = self.app() else { return };
         let check = ClockCheck {
-            need: self.marks_would_move(),
+            // A covered window needs no frames: its clock standing is no stall to heal.
+            need: self.marks_would_move() && !self.occluded,
             animations: (self.animations)(),
             held_animations: self.clock.animations,
             live_minimised: crate::window::is_minimised(app.window()),
@@ -7144,6 +7172,19 @@ impl AppCtl {
     pub fn host_wake(&mut self) {
         flare_term::session::trace_key("wake");
         let events = self.deps.host.drain_events();
+        // Only tabs behind the front one printed: nothing on screen changed from it, so no whole-window frame (each
+        // one cost a full redraw, up to the batch rate per streaming tab). A hidden session's output may be shown in
+        // its opener's panel, and a wake with no events keeps the old redraw. A front grid changed with no event of
+        // its own (a synchronized update's release, a cleared selection) whose wake merged with this one is drawn.
+        // So is the second shell, which reports on its own channel.
+        let front = self.front_id();
+        let background_only = !events.is_empty()
+            && events.iter().all(|e| {
+                matches!(e, HostEvent::Output { id }
+                    if front.as_deref() != Some(id.as_str()) && !self.model.is_hidden(id))
+            })
+            && !self.front_handle().is_some_and(|h| h.is_dirty())
+            && !self.drawer.shown().is_some_and(|h| h.is_dirty());
         let mut changed = false;
         let mut terminal_news = false;
         if self.drawer_news() {
@@ -7256,7 +7297,7 @@ impl AppCtl {
         }
         // Output on the tab in front: the find refreshes after the last of it, and the drawn frame
         // may ask which printed paths exist (a few timer rounds pump those questions).
-        if let Some(front) = self.front_id() {
+        if let Some(front) = self.front_id().filter(|_| !background_only) {
             if front_printed {
                 self.term.on_output(&front);
             }
@@ -7265,7 +7306,10 @@ impl AppCtl {
         }
         if changed {
             self.refresh();
+        } else if background_only {
+            // Nothing shown changed.
         } else if let Some(app) = self.app() {
+            self.wake_redraws += 1;
             app.window().request_redraw();
         }
         if terminal_news {
@@ -7276,6 +7320,8 @@ impl AppCtl {
         // (rules 1522 to 1527), which go first (rule 1799).
         self.rc_step();
         self.claude_step();
+        // A question watch the output armed (a background tab's too, which wakes no terminal above) runs on the timer.
+        self.kick();
     }
 }
 

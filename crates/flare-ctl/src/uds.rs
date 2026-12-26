@@ -20,11 +20,12 @@
 //! - **Busy server**: a client whose connect is refused while the socket is there and its lock is held
 //!   (a full backlog) waits and retries within its timeout, as for a busy pipe; a socket whose lock is
 //!   free is a dead one and fails at once.
-//! - **Reading**: a probe (`recv` with `MSG_DONTWAIT`) and short naps, never a parked read; writes block
+//! - **Reading**: a probe (`recv` with `MSG_DONTWAIT`) and naps in `poll(2)` that end when bytes come
+//!   (a server worker also polls a wake pair that a queued event writes to), never a parked read; writes block
 //!   and a stop shuts the socket down, which fails a write stuck on a client that never reads (the
 //!   Windows `CancelIoEx`). `SO_NOSIGPIPE` keeps a write to a gone client an error, not a signal.
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -185,13 +186,27 @@ fn no_sigpipe(fd: RawFd) {
     }
 }
 
-/// One end of a connected socket.
-pub struct PipeEnd(UnixStream);
+/// The longest idle nap of a socket reader. Bytes and a closing peer wake it at once, and a server
+/// worker is also woken for a queued event, so this only bounds how late a client notices its own
+/// raised stop flag.
+const SOCKET_NAP: Duration = Duration::from_millis(250);
+
+/// One end of a connected socket, on a server worker the read end of its event wake pair, and the
+/// longest idle nap of its reader.
+pub struct PipeEnd(UnixStream, Option<UnixStream>, Duration);
 
 impl PipeEnd {
     fn new(stream: UnixStream) -> PipeEnd {
         no_sigpipe(stream.as_raw_fd());
-        PipeEnd(stream)
+        PipeEnd(stream, None, SOCKET_NAP)
+    }
+
+    /// Reads (and drops) every wake byte that is waiting, so the next nap blocks again.
+    fn drain_wake(&self) {
+        let Some(w) = &self.1 else { return };
+        let mut sink = [0u8; 64];
+        // The read end is non-blocking: this stops at WouldBlock.
+        while matches!((&*w).read(&mut sink), Ok(n) if n > 0) {}
     }
 
     /// On a server's end: the process id of the client at the other end (`LOCAL_PEERPID`, the Windows
@@ -238,6 +253,34 @@ impl Wire for PipeEnd {
 
     fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
         (&self.0).write_all(bytes)
+    }
+
+    /// Waits on the socket itself, so the reader wakes the moment bytes (or the close) arrive instead of
+    /// at the end of a sleep. Still returns within `max`, so the stop flag, the deadline and the server's
+    /// event flush keep their pace.
+    fn wait_ready(&self, max: Duration) {
+        let fd = |fd: RawFd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut fds = [
+            fd(self.0.as_raw_fd()),
+            fd(self.1.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
+        ];
+        let n: libc::nfds_t = if self.1.is_some() { 2 } else { 1 };
+        // Rounded up, so a sub-millisecond nap still waits instead of spinning.
+        let ms = libc::c_int::try_from(max.as_micros().div_ceil(1000)).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `n` live pollfds for fds this end owns. An error (EINTR) just ends the nap early, and
+        // the caller probes again.
+        unsafe { libc::poll(fds.as_mut_ptr(), n, ms) };
+        if fds[1].revents != 0 {
+            self.drain_wake();
+        }
+    }
+
+    fn nap_cap(&self) -> Duration {
+        self.2
     }
 }
 
@@ -742,10 +785,27 @@ fn admit(end: PipeEnd, shared: &Arc<Shared>, active: &Arc<AtomicUsize>) -> Optio
     }
     let (shared, active2) = (shared.clone(), active.clone());
     let raw = end.0.as_raw_fd();
+    // A wake pair, so a queued event ends the worker's idle nap. Without one (no fds left) the worker
+    // still flushes its events, at the short default nap.
+    let wake = UnixStream::pair().and_then(|(tx, rx)| {
+        tx.set_nonblocking(true)?;
+        rx.set_nonblocking(true)?;
+        Ok((tx, rx))
+    });
+    let (end, wake_tx) = match wake {
+        Ok((tx, rx)) => (PipeEnd(end.0, Some(rx), SOCKET_NAP), Some(tx)),
+        Err(_) => (PipeEnd(end.0, None, crate::framing::POLL_MAX), None),
+    };
     let spawned = std::thread::Builder::new()
         .name("flare-ctl-client".into())
         .spawn(move || {
             let handle = ConnHandle::new(NEXT_CONN.fetch_add(1, Ordering::SeqCst));
+            if let Some(tx) = wake_tx {
+                // A full pair already holds a wake, so a refused write loses nothing.
+                handle.set_wake(Some(Box::new(move || {
+                    let _ = (&tx).write(b"e");
+                })));
+            }
             shared.hub.add(handle.clone());
             handle.set_abort(Some(Box::new(move || {
                 // SAFETY: the hook is cleared (waiting for a running call) before `end` closes the fd,
@@ -755,6 +815,7 @@ fn admit(end: PipeEnd, shared: &Arc<Shared>, active: &Arc<AtomicUsize>) -> Optio
             })));
             serve_connection(&end, &shared, &handle);
             handle.set_abort(None);
+            handle.set_wake(None);
             shared.hub.remove(handle.id);
             active2.fetch_sub(1, Ordering::SeqCst);
         });

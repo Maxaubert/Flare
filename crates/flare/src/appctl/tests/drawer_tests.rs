@@ -1684,3 +1684,34 @@ fn its_code_names_nothing_that_types_or_reports_for_the_agent() {
     assert!(glue.contains("useflare_agent::keys::NoAgent;"));
     assert_eq!(glue.matches("agent:Rc::new(NoAgent),").count(), 1);
 }
+
+/// What the second shell printed is drawn although only a tab behind the front one is in the wake it merged with.
+#[test]
+fn the_second_shells_output_merged_with_a_background_tabs_is_drawn() {
+    let w = world();
+    let behind = w.f.ctl.borrow_mut().open_folder("C:\\b");
+    w.f.wait_made("C:\\b");
+    w.f.ctl.borrow_mut().activate_tab(&w.id);
+    assert_ne!(behind, w.id);
+    w.open();
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(10)); // sync-ok: test code only
+        w.f.pump();
+    }
+    let second = w.shown().expect("the second shell");
+    w.f.ctl.borrow().front_handle().unwrap().snapshot();
+    let wake = |changes: bool| {
+        second.snapshot();
+        let before = w.f.ctl.borrow().wake_redraws();
+        if changes {
+            second.with_emu(|_| ());
+        }
+        w.f.say("C:\\b", "line\r\n");
+        std::thread::sleep(Duration::from_millis(50)); // sync-ok: test code only
+        super::mark_heal_tests::merge_wakes(&w.f);
+        w.f.pump();
+        w.f.ctl.borrow().wake_redraws() - before
+    };
+    assert_eq!(wake(false), 0, "only the tab behind printed");
+    assert!(wake(true) > 0, "the second shell changed: its frame is asked for");
+}
