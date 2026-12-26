@@ -15,9 +15,6 @@ use crate::proc::{reap_by_profile, Child};
 use crate::session::{Rect, TabState};
 use crate::world::{prompt_showing, prompt_timeout, rows_text, wait_for_prompt, Shell};
 
-/// The folder the picker seam answers with in `spawn`'s ask-mode check.
-const ASK_FOLDER: &str = "ask-answer";
-
 /// How many tabs the app shows now (0 when the probe fails).
 fn tab_count(app: &mut App) -> usize {
     app.session.state().map(|s| s.tabs.len()).unwrap_or(0)
@@ -74,14 +71,8 @@ pub fn png_is_not_blank(path: &Path) -> bool {
 /// The reference port. PT: run.mjs:473-509. New terminal opens in the user's own folder with
 /// nothing asked, Ctrl+T does the same from inside a shell, and nothing writes the registry.
 pub fn spawn(ctx: &mut Ctx) -> Result<(), String> {
-    let chosen = ctx.ensure_world().root.join(ASK_FOLDER);
-    fs::create_dir_all(&chosen).map_err(|e| e.to_string())?;
     let mut app = ctx.launch(Launch {
         renderer: Some("software"),
-        env: vec![(
-            "FLARE_E2E_PICK".to_string(),
-            chosen.to_string_lossy().into_owned(),
-        )],
         ..Launch::default()
     })?;
     let home = crate::world::user_home(ctx);
@@ -146,9 +137,8 @@ pub fn spawn(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(second, "Ctrl+T opens a tab over a focused shell");
 
     // PT: run.mjs:500-505 (ask mode). Flare has no ask mode (2026-10-27): the folder menu's first
-    // row, "Choose a folder…", asks instead. A click on the arrow of the New tab button opens the menu, and the
-    // row opens the folder the chooser answered: the FLARE_E2E_PICK seam answers at once, with no
-    // dialog.
+    // row, "Choose a folder…", asks instead. A click on the arrow of the New tab button opens the menu, the
+    // row opens Flare's own folder window, and its "New tab here" opens the folder it shows.
     let before = tab_count(&mut app);
     let plus = app.session.probe("ui.rect", json!({ "name": "plus" })).ok();
     let menu_up = match plus.as_ref().and_then(|r| {
@@ -186,19 +176,44 @@ pub fn spawn(ctx: &mut Ctx) -> Result<(), String> {
             .is_ok(),
         None => false,
     };
-    let opened = ctx.until(
-        "a tab in the folder the chooser answered",
-        15_000,
-        &mut || tab_count(&mut app) == before + 1,
-    );
+    let mut window = serde_json::Value::Null;
+    let listed = picked
+        && ctx.until("the folder window's list", 15_000, &mut || {
+            window = app
+                .session
+                .probe_str("app.state")
+                .map(|s| s["remote_folder"].clone())
+                .unwrap_or_default();
+            window["open"] == json!(true) && window["loading"] == json!(false)
+        });
+    if let Some((x, y)) = app
+        .session
+        .probe("ui.rect", json!({ "name": "remote-folder-open" }))
+        .ok()
+        .and_then(|r| {
+            Some((
+                r["x"].as_f64()? + r["w"].as_f64()? / 2.0,
+                r["y"].as_f64()? + r["h"].as_f64()? / 2.0,
+            ))
+        })
+    {
+        app.session.click(x as f32, y as f32)?;
+    }
+    let opened = ctx.until("a tab in the folder the window shows", 15_000, &mut || {
+        tab_count(&mut app) == before + 1
+    });
     let last = tooltips(&mut app).pop().unwrap_or_default();
+    let shown = window["path"].as_str().unwrap_or("");
     ctx.ok(
         menu_up
             && first.starts_with("Choose a folder")
-            && picked
+            && listed
             && opened
-            && last.to_lowercase().contains(ASK_FOLDER),
-        format!("Choose a folder… opens the folder the chooser answered ({first:?}, {last:?})"),
+            && !shown.is_empty()
+            && last.eq_ignore_ascii_case(shown),
+        format!(
+            "Choose a folder… opens a tab in the folder its window shows ({first:?}, {last:?})"
+        ),
     );
 
     // PT: run.mjs:506

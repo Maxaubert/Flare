@@ -1548,8 +1548,9 @@ fn a_machines_menu_is_the_shared_menu_with_its_icons_at_every_scale_in_both_look
             let remove_y = c.get_row_menu_panel_y() + hair + 28.0 + hair + 14.0;
             f.h.click(c.get_row_menu_panel_x() + 60.0, remove_y);
             assert!(!f.b().get_row_menu_open(), "{what}: a pick closes");
-            f.settle("the remove", |f| f.row("machine:mac").is_none());
-            assert!(f.io.list().is_empty(), "{what}");
+            f.settle("the remove", |f| {
+                f.row("machine:mac").is_none() && f.io.list().is_empty()
+            });
         }
     }
 }

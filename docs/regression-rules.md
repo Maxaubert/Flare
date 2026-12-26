@@ -9348,6 +9348,9 @@ light. Each row carries its links (`nav-down`, `nav-up`, `nav-in`, the index plu
 `the_links_skip_greyed_rows_and_wrap_in_their_level`, `the_keys_walk_the_rows_open_the_flyout_and_pick`,
 `escape_steps_back_and_a_keyed_flyout_flips_at_the_edge` and `a_hover_takes_the_keys_row_over`. Source: the 2026-12-18
 task ("keyboard reachable and Esc closes").
+Amended 2026-12-26: also over a terminal. The arrows, Enter and Space went to the shell under an open menu, because
+only Escape was the menu's there; the harness tests press Slint's keys and did not see it, the Mac e2e `remoteUi` did.
+Held by `the_keys_of_an_open_menu_never_reach_the_shell`.
 1859. **A tab's menu offers only what is known about its folder and session.** After Close tab and Copy folder path a
 local shell tab can have, in this order: Show in Explorer (`REVEAL_LABEL`: Show in Finder on a Mac), New tab here, New
 worktree tab (rule 1877), Open pull request #N, Copy branch name and Copy session ID. A row whose value is not known is

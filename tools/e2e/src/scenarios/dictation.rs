@@ -752,6 +752,16 @@ pub fn dictation_page(ctx: &mut Ctx) -> Result<(), String> {
         .iter()
         .map(|r| r["name"].as_str().unwrap_or("").to_string())
         .collect();
+    // The voice models are cards of their own page since the design round (2026-12-26), so eight checks of PT's list of
+    // models on this page have nothing to read here. The page's own tests hold what the cards show and offer.
+    // DROPPED: "models carry their full names, smallest first". The models left this page.
+    // DROPPED: "every row leads with its vendor's mark". One card is left, and it is checked by name.
+    // DROPPED: "the model in use says Active". The voice models row says it in words, which is checked.
+    // DROPPED: "an installed model offers Uninstall". The card is on the Voice models page.
+    // DROPPED: "and it is a button like Download: same fill, border, radius and ink". As above.
+    // DROPPED: "with the GPU on, Turbo is the recommended model". The recommendation is made in the drawer.
+    // DROPPED: "and its Download button is the same as every other". The cards are pressed with the keys.
+    // DROPPED: "with the GPU off, Base is the recommended model again". The recommendation is made in the drawer.
     ctx.ok(
         names == ["NVIDIA GPU acceleration"],
         format!("only the GPU pack is a card of the page ({names:?})"),

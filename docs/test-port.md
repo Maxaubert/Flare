@@ -553,7 +553,7 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `reviewKeys` | 16 | `scenarios/input_d.rs`, `review_keys` | 15 | 2 | ok |
 | `dropAndMenu` | 6 | `scenarios/input_d.rs`, `drop_and_menu` | 7 | 0 | ok |
 | `helpPanel` | 89 | `scenarios/help.rs`, `help_panel` | 90 | 2 | ok |
-| `options` | 19 | `scenarios/settings_a.rs`, `options` | 16 | 4 | ok |
+| `options` | 19 | `scenarios/settings_a.rs`, `options` | 15 | 4 | ok |
 | `diagLog` | 26 | `scenarios/diag.rs`, `diag_log` | 24 | 2 | ok |
 | `settingsLook` | 16 | `scenarios/settings_a.rs`, `settings_look` | 12 | 5 | ok |
 | `settingsSearch` | 15 | `scenarios/settings_a.rs`, `settings_search` | 15 | 1 | ok |
@@ -573,7 +573,7 @@ checks or lists each drop with a reason in a `// DROPPED:` note in its scenario 
 | `updateNotes` | 9 | `scenarios/update.rs`, `update_notes` | 9 | 0 | ok |
 | `updateQuiet` | 6 | M9 out of process (Task 39) | - | 0 | elsewhere |
 | `dictation` | 21 | `scenarios/dictation.rs`, `dictation` | 21 | 0 | ok |
-| `dictationPage` | 36 | `scenarios/dictation.rs`, `dictation_page` | 36 | 0 | ok |
+| `dictationPage` | 36 | `scenarios/dictation.rs`, `dictation_page` | 28 | 8 | ok |
 | `dictationParakeet` | 11 | `scenarios/dictation.rs`, `dictation_parakeet` | 11 | 0 | ok |
 | `exitClosesTab` | 3 | `scenarios/lifecycle.rs`, `exit_closes_tab` | 3 | 0 | ok |
 | `promptLayout` | 2 | `scenarios/lifecycle.rs`, `prompt_layout` | 2 | 0 | ok |
