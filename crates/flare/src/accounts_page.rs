@@ -2451,8 +2451,8 @@ mod tests {
                 if !seen.lock().unwrap().is_empty() {
                     continue;
                 }
-                // A worker that a busy machine holds back still has its answer to give.
-                let waits = h.live_busy || h.watching;
+                // A worker that a busy machine holds back still has its answer to give: each one has a clone of `post`.
+                let waits = h.live_busy || h.watching || Arc::strong_count(&h.post) > 1;
                 if std::time::Instant::now() > end || (!out.is_empty() && !waits) {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                     if seen.lock().unwrap().is_empty() {
