@@ -213,8 +213,34 @@ const SCAN_PARAMS_MAX: usize = 32;
 
 impl RedrawScan {
     fn feed(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.step(b);
+        // Perf 2026-12-23: in Ground only ESC changes the state, and a printable byte only clears
+        // `erased`, so the run up to the next ESC is skipped with memchr (and looked at only while
+        // `erased` is set); in a string only BEL and ESC matter.
+        let mut i = 0;
+        while i < bytes.len() {
+            match self.state {
+                ScanState::Ground => {
+                    let rest = &bytes[i..];
+                    let n = memchr::memchr(0x1b, rest).unwrap_or(rest.len());
+                    if self.erased && rest[..n].iter().any(|&b| b >= 0x20 && b != 0x7f) {
+                        self.erased = false;
+                    }
+                    i += n;
+                    if i == bytes.len() {
+                        break;
+                    }
+                }
+                ScanState::Str => {
+                    let rest = &bytes[i..];
+                    i += memchr::memchr2(0x07, 0x1b, rest).unwrap_or(rest.len());
+                    if i == bytes.len() {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            self.step(bytes[i]);
+            i += 1;
         }
     }
 
@@ -277,6 +303,52 @@ impl RedrawScan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bytes a scan cares about, and plain text between them.
+    fn noise(seed: u64, len: usize) -> Vec<u8> {
+        const ALPHABET: &[u8] = b"\x1b\x1b\x1b[[]?25hlKJX2;\x07\\ab c\x7f\x00\r\nPq_^ (";
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                ALPHABET[(x % ALPHABET.len() as u64) as usize]
+            })
+            .collect()
+    }
+
+    /// The skipping feed ends in the state the byte-by-byte machine ends in, split anywhere.
+    #[test]
+    fn the_fast_scan_matches_the_byte_machine() {
+        for seed in 0..400 {
+            let bytes = noise(seed, 64);
+            let mut slow = RedrawScan::default();
+            for &b in &bytes {
+                slow.step(b);
+            }
+            for cut in [0, 1, 7, 31, 63, 64] {
+                let mut fast = RedrawScan::default();
+                fast.feed(&bytes[..cut]);
+                fast.feed(&bytes[cut..]);
+                assert_eq!(
+                    (
+                        fast.state,
+                        fast.caret_hidden,
+                        fast.erased,
+                        fast.half_drawn()
+                    ),
+                    (
+                        slow.state,
+                        slow.caret_hidden,
+                        slow.erased,
+                        slow.half_drawn()
+                    ),
+                    "seed {seed} cut {cut}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn coalesces_chunks_and_flushes_once_per_window() {

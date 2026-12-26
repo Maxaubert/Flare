@@ -548,6 +548,16 @@ fn link_under(tab: &TabInfo, hit: &Hit, row_c: usize) -> Option<LinkMark> {
         .with_emu_quiet(|em| em.link_at_view(row_c, hit.col))
 }
 
+/// `link_under` read again from the live cells with nothing cached (security 2026-12-23): what a release opens.
+/// The press keeps the frame's mark, so a cached mark that does not match the cells opens nothing.
+fn link_live_under(tab: &TabInfo, hit: &Hit, row_c: usize) -> Option<LinkMark> {
+    if !hit.inside {
+        return None;
+    }
+    tab.handle
+        .with_emu_quiet(|em| em.link_live_at_view(row_c, hit.col))
+}
+
 /// The menu's path for a file link (a path between marks): read from the tab's folder, a folder when the text ends in a
 /// separator. Nothing is statted: the row a person picks is vetted on a worker.
 fn marked_path_at(target: &LinkTarget, tab: &TabInfo, home: &str) -> Option<TermPathAt> {
@@ -1284,7 +1294,7 @@ impl TermUi {
                 if dragged {
                     return None;
                 }
-                let release = link_under(tab, hit, row_c);
+                let release = link_live_under(tab, hit, row_c);
                 match (&p.mark, &release) {
                     (Some(a), Some(b)) if a == b => self.click_link(tab, a),
                     // A press and a release on different links open neither, and send no arrows.

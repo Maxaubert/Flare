@@ -4,7 +4,9 @@
 
 use std::collections::VecDeque;
 
-use crate::cells::{BufferLike, LineLike, LogicalLine, logical_line};
+#[cfg(test)]
+use crate::cells::LogicalLine;
+use crate::cells::{BufferLike, LineExtent, LineLike, ScratchCell, line_extent};
 use crate::scan_plan::SLICE_MS;
 
 /// The most matches the bar highlights and counts (xterm `highlightLimit`).
@@ -58,6 +60,27 @@ fn fold(c: char, opts: FindOpts) -> char {
     }
 }
 
+/// `fold`, with ASCII folded without the Unicode tables (the same result).
+fn fold_fast(c: char, opts: FindOpts) -> char {
+    if opts.case_sensitive {
+        c
+    } else if c.is_ascii() {
+        c.to_ascii_lowercase()
+    } else {
+        fold(c, opts)
+    }
+}
+
+/// The first `p >= from` where `term` sits in `text`.
+fn find_at(text: &[char], term: &[char], from: usize) -> Option<usize> {
+    let m = term.len();
+    let first = *term.first()?;
+    if text.len() < m {
+        return None;
+    }
+    (from..=text.len() - m).find(|&p| text[p] == first && text[p + 1..p + m] == term[1..])
+}
+
 pub struct Finder {
     term: Vec<char>,
     opts: FindOpts,
@@ -75,18 +98,69 @@ impl Finder {
         })
     }
 
+    /// The logical line holding row `y` (as `logical_line` reads it) and its matches, read as text and
+    /// a char count per cell only, with no `LogicalLine` built (perf 2026-12-23).
+    fn read(&self, b: &dyn BufferLike, cols: usize, y: usize) -> (LineExtent, Vec<FindMatch>) {
+        let ext = line_extent(b, cols, y, false, 0, usize::MAX);
+        if cols == 0 {
+            return (ext, Vec::new());
+        }
+        let span = (ext.last - ext.first + 1).saturating_mul(cols);
+        let mut text = String::with_capacity(span);
+        let mut counts: Vec<u32> = Vec::with_capacity(span);
+        let mut scratch = ScratchCell::default();
+        for r in ext.first..=ext.last {
+            if let Some(line) = b.line(r) {
+                line.push_text(cols, &mut text, &mut counts, &mut scratch);
+            }
+        }
+        let folded: Vec<char> = text.chars().map(|c| fold_fast(c, self.opts)).collect();
+        let hits = self.collect(ext.first, cols, &folded, counts.len(), || {
+            let mut at = 0usize;
+            let mut starts = Vec::with_capacity(counts.len());
+            for (i, &n) in counts.iter().enumerate() {
+                if n > 0 {
+                    starts.push((i, at));
+                    at += n as usize;
+                }
+            }
+            starts
+        });
+        (ext, hits)
+    }
+
     /// Every non-overlapping match of one logical line, in reading order.
+    #[cfg(test)]
     fn line_matches(&self, ll: &LogicalLine, cols: usize) -> Vec<FindMatch> {
-        let text: Vec<char> = ll.text.chars().map(|c| fold(c, self.opts)).collect();
+        let text: Vec<char> = ll.text.chars().map(|c| fold_fast(c, self.opts)).collect();
+        self.collect(ll.first, cols, &text, ll.widths.len(), || {
+            (0..ll.widths.len())
+                .filter(|&i| ll.widths[i] != 0)
+                .map(|i| (i, ll.index[i]))
+                .collect()
+        })
+    }
+
+    /// The matches in a line starting at row `first` of `cells` cells, whose folded text is `text`.
+    /// `starts` gives each non-spacer cell and the char index where its text starts; it is only
+    /// asked for when there is a match.
+    fn collect(
+        &self,
+        first: usize,
+        cols: usize,
+        text: &[char],
+        cells: usize,
+        starts: impl FnOnce() -> Vec<(usize, usize)>,
+    ) -> Vec<FindMatch> {
         let m = self.term.len();
         if cols == 0 || text.len() < m {
             return Vec::new();
         }
+        let Some(mut p) = find_at(text, &self.term, 0) else {
+            return Vec::new();
+        };
         // Char index -> the cell holding it (spacers hold nothing).
-        let starts: Vec<(usize, usize)> = (0..ll.widths.len())
-            .filter(|&i| ll.widths[i] != 0)
-            .map(|i| (i, ll.index[i]))
-            .collect();
+        let starts = starts();
         let mut char_cell = vec![0usize; text.len()];
         for (k, &(cell, s)) in starts.iter().enumerate() {
             let e = starts.get(k + 1).map_or(text.len(), |n| n.1);
@@ -95,24 +169,18 @@ impl Finder {
             }
         }
         let mut out = Vec::new();
-        let mut p = 0;
-        while p + m <= text.len() {
-            if text[p..p + m] == self.term[..] {
-                let start = char_cell[p];
-                let q = p + m;
-                let end = if q < text.len() {
-                    char_cell[q]
-                } else {
-                    ll.widths.len()
-                };
-                out.push(FindMatch {
-                    row: ll.first + start / cols,
-                    col: start % cols,
-                    size: end.saturating_sub(start).max(1),
-                });
-                p = q;
-            } else {
-                p += 1;
+        loop {
+            let start = char_cell[p];
+            let q = p + m;
+            let end = if q < text.len() { char_cell[q] } else { cells };
+            out.push(FindMatch {
+                row: first + start / cols,
+                col: start % cols,
+                size: end.saturating_sub(start).max(1),
+            });
+            match find_at(text, &self.term, q) {
+                Some(n) => p = n,
+                None => break,
             }
         }
         out
@@ -133,8 +201,8 @@ impl Finder {
         let last = last.min(b.len() - 1);
         let mut y = first;
         while y <= last {
-            let ll = logical_line(b, cols, y);
-            out.extend(self.line_matches(&ll, cols));
+            let (ll, hits) = self.read(b, cols, y);
+            out.extend(hits);
             y = ll.last + 1;
         }
         out
@@ -155,12 +223,8 @@ impl Finder {
         }
         let mut y = from / cols;
         while y < b.len() && y <= last_row {
-            let ll = logical_line(b, cols, y);
-            if let Some(m) = self
-                .line_matches(&ll, cols)
-                .into_iter()
-                .find(|m| m.key(cols) >= from)
-            {
+            let (ll, hits) = self.read(b, cols, y);
+            if let Some(m) = hits.into_iter().find(|m| m.key(cols) >= from) {
                 return Some(m);
             }
             y = ll.last + 1;
@@ -182,13 +246,8 @@ impl Finder {
         }
         let mut y = (limit / cols).min(b.len() - 1);
         loop {
-            let ll = logical_line(b, cols, y);
-            if let Some(m) = self
-                .line_matches(&ll, cols)
-                .into_iter()
-                .rev()
-                .find(|m| m.key(cols) < limit)
-            {
+            let (ll, hits) = self.read(b, cols, y);
+            if let Some(m) = hits.into_iter().rev().find(|m| m.key(cols) < limit) {
                 return Some(m);
             }
             if ll.first == 0 || ll.first <= stop_row {
@@ -232,13 +291,9 @@ impl Finder {
             return self.last_before(b, cols, usize::MAX, 0);
         };
         if !same_term && !b.is_empty() && p.row < b.len() {
-            let ll = logical_line(b, cols, p.row);
+            let (_, hits) = self.read(b, cols, p.row);
             let k = p.key(cols);
-            if let Some(m) = self
-                .line_matches(&ll, cols)
-                .into_iter()
-                .find(|m| m.key(cols) >= k)
-            {
+            if let Some(m) = hits.into_iter().find(|m| m.key(cols) >= k) {
                 return Some(m);
             }
         }
@@ -479,13 +534,8 @@ impl StepJob {
                 if y >= b.len() || y > last_row {
                     return Unit::Exhausted;
                 }
-                let ll = logical_line(b, cols, y);
-                if let Some(m) = self
-                    .finder
-                    .line_matches(&ll, cols)
-                    .into_iter()
-                    .find(|m| m.key(cols) >= from)
-                {
+                let (ll, hits) = self.finder.read(b, cols, y);
+                if let Some(m) = hits.into_iter().find(|m| m.key(cols) >= from) {
                     return Unit::Found(m);
                 }
                 self.at = Some(ll.last + 1);
@@ -493,14 +543,8 @@ impl StepJob {
             }
             Walk::Backward { limit, stop_row } => {
                 let y = self.at.unwrap_or((limit / cols).min(b.len() - 1));
-                let ll = logical_line(b, cols, y);
-                if let Some(m) = self
-                    .finder
-                    .line_matches(&ll, cols)
-                    .into_iter()
-                    .rev()
-                    .find(|m| m.key(cols) < limit)
-                {
+                let (ll, hits) = self.finder.read(b, cols, y);
+                if let Some(m) = hits.into_iter().rev().find(|m| m.key(cols) < limit) {
                     return Unit::Found(m);
                 }
                 if ll.first == 0 || ll.first <= stop_row {
@@ -555,8 +599,8 @@ impl CountJob {
             self.at -= 1;
             let continuation = b.line(row).is_some_and(LineLike::is_wrapped);
             if !continuation {
-                let ll = logical_line(b, cols, row);
-                for m in self.finder.line_matches(&ll, cols).into_iter().rev() {
+                let (_, hits) = self.finder.read(b, cols, row);
+                for m in hits.into_iter().rev() {
                     self.found.push_front(m);
                 }
                 self.found.truncate(HIGHLIGHT_LIMIT);
@@ -582,6 +626,51 @@ impl CountJob {
 mod tests {
     use super::*;
     use crate::cells::ScratchCell;
+
+    /// The fast reader (text and a char count per cell, straight from the term's cells) finds what the
+    /// `LogicalLine` reader finds, on every row of a screen with wide, combining, emoji, blank and
+    /// wrapped text (perf 2026-12-23).
+    #[test]
+    fn the_fast_read_finds_what_the_logical_line_finds() {
+        use crate::cells::logical_line;
+        use crate::emulator::Emulator;
+        use crate::term_buf::TermBuf;
+        let mut emu = Emulator::new(17, 12);
+        let text = "Fox 日本語 fox e\u{301}fox \u{1F600}FOX\r\n\
+                    \tfoxfoxfox the long line wraps over the edge FoX again fox\r\n\
+                    \r\n\
+                    \u{2502} fox \u{2502} \u{27E6}/a/fox.rs\u{27E7}\r\n\
+                    \u{212A}elvin kelvin \u{0130}stanbul istanbul\r\n\
+                    end";
+        let _ = emu.feed(text.as_bytes());
+        let buf = TermBuf::all(emu.term());
+        let cols = emu.cols();
+        for (q, sensitive) in [
+            ("fox", false),
+            ("FOX", true),
+            ("e\u{301}", false),
+            ("日本", false),
+            ("x f", false),
+            ("kelvin", false),
+            ("i", false),
+            (" ", false),
+            ("zzz", false),
+        ] {
+            let f = Finder::new(
+                q,
+                FindOpts {
+                    case_sensitive: sensitive,
+                },
+            )
+            .unwrap();
+            for y in 0..buf.len() {
+                let ll = logical_line(&buf, cols, y);
+                let (ext, fast) = f.read(&buf, cols, y);
+                assert_eq!((ext.first, ext.last), (ll.first, ll.last), "{q:?} row {y}");
+                assert_eq!(fast, f.line_matches(&ll, cols), "{q:?} row {y}");
+            }
+        }
+    }
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
