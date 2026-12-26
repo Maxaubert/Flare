@@ -518,26 +518,29 @@ impl FolderLister for NoLister {
     }
 }
 
+/// The one line for a machine named `name` that gave no answer.
+pub fn failure_words(name: &str, e: &LinkError) -> String {
+    use crate::ssh_problem::{SshProblem, sort_down};
+    match e {
+        LinkError::Down(m)
+            if matches!(
+                sort_down(m),
+                Some(SshProblem::NotAnswering | SshProblem::NotFound)
+            ) =>
+        {
+            unreachable_line(name)
+        }
+        e => crate::machines::failure_line(name, e, flare_ctl::REMOTE_PROTOCOL),
+    }
+}
+
 /// BLOCKING: one ask answered: the listing, or the one line the dialog shows. A machine that cannot be reached (nothing
 /// answered, its name not found) is [`unreachable_line`] (rule 1373); anything else is `machines::failure_line`'s
 /// words, as on Settings > Machines.
 pub fn answer(lister: &dyn FolderLister, machine: &str, name: &str, ask: &Ask) -> FolderMsg {
-    use crate::ssh_problem::{SshProblem, sort_down};
     let answer = match lister.list(machine, ask.path.as_deref()) {
         Ok(v) => parse_listing(&v),
-        Err(LinkError::Down(m))
-            if matches!(
-                sort_down(&m),
-                Some(SshProblem::NotAnswering | SshProblem::NotFound)
-            ) =>
-        {
-            Err(unreachable_line(name))
-        }
-        Err(e) => Err(crate::machines::failure_line(
-            name,
-            &e,
-            flare_ctl::REMOTE_PROTOCOL,
-        )),
+        Err(e) => Err(failure_words(name, &e)),
     };
     FolderMsg {
         seq: ask.seq,

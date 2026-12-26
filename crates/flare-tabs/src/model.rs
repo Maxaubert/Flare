@@ -497,7 +497,7 @@ impl TabModel {
             }
             let id = self.open_hidden(&h.cwd, &h.opener, h.open_id.as_deref(), h.size, clock);
             spawn.push(Spawn {
-                accounts: None,
+                accounts: h.accounts.clone(),
                 id,
                 cwd: h.cwd.clone(),
                 resume: h.resume.clone(),
@@ -574,6 +574,7 @@ impl TabModel {
                         opener: h.opener.clone(),
                         open_id: h.open_id.clone(),
                         size: h.size,
+                        accounts: self.accounts_of(&h.tab.id).to_vec(),
                     }
                 })
                 .collect(),
@@ -1100,6 +1101,7 @@ mod hidden_tests {
                 opener: "Mac Mini".into(),
                 open_id: Some("o-1".into()),
                 size: Some((90, 30)),
+                accounts: Vec::new(),
             }]
         );
         let back = parse_tabs(&tabs_json(&s));
@@ -1125,6 +1127,7 @@ mod hidden_tests {
                 opener: "Mac Mini".into(),
                 open_id: Some("o-1".into()),
                 size: Some((90, 30)),
+                accounts: None,
             }],
         });
         assert_eq!(spawn.len(), 2);

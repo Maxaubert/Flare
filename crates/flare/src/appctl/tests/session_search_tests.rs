@@ -12,17 +12,18 @@ use super::popup_keys_tests::typed;
 use super::*;
 use crate::accounts::{CLAUDE_VAR, FakeIo, account_dir};
 use crate::claude_sessions::SEARCH;
-use crate::session_search::{SearchMsg, SearchMsgBox, Why};
+use crate::past_sessions::Why;
+use crate::session_search::{SearchMsg, SearchMsgBox};
 use crate::window::KeyPath;
 
 const FRONT: &str = "C:\\a";
-const WORK: &str = "C:\\work";
+pub(super) const WORK: &str = "C:\\work";
 /// An account of the sample, and one that is not listed.
-const LISTED: &str = "3fa9c2d1";
-const REMOVED: &str = "ff3d02f9";
+pub(super) const LISTED: &str = "3fa9c2d1";
+pub(super) const REMOVED: &str = "ff3d02f9";
 
 /// A shell in front that can resume Claude, `ids` the sessions the lookup says can be resumed.
-fn opts(ids: &[&str]) -> Opts {
+pub(super) fn opts(ids: &[&str]) -> Opts {
     Opts {
         saved: vec![(FRONT, None)],
         lookup: lookup_of(&FixedSessions::new(ids)),
@@ -32,11 +33,11 @@ fn opts(ids: &[&str]) -> Opts {
 }
 
 /// The search reads this folder, never the person's own.
-fn claude_dir(f: &Fx) -> PathBuf {
+pub(super) fn claude_dir(f: &Fx) -> PathBuf {
     f.dir.path().join("claude")
 }
 
-fn started(opts: Opts) -> (Fx, KeyPath) {
+pub(super) fn started(opts: Opts) -> (Fx, KeyPath) {
     let f = fx_with(opts);
     f.ctl
         .borrow_mut()
@@ -50,7 +51,7 @@ fn started(opts: Opts) -> (Fx, KeyPath) {
 }
 
 /// A session of `cwd` under `projects` in which the person said `text`, last written `age` seconds ago.
-fn said_in(projects: &Path, id: &str, cwd: &str, text: &str, age: u64) {
+pub(super) fn said_in(projects: &Path, id: &str, cwd: &str, text: &str, age: u64) {
     let dir = projects.join(encode_cwd(cwd));
     std::fs::create_dir_all(&dir).unwrap();
     let line = json!({"type": "user", "entrypoint": "cli", "cwd": cwd,
@@ -62,7 +63,7 @@ fn said_in(projects: &Path, id: &str, cwd: &str, text: &str, age: u64) {
         .unwrap();
 }
 
-fn said(f: &Fx, id: &str, cwd: &str, text: &str, age: u64) {
+pub(super) fn said(f: &Fx, id: &str, cwd: &str, text: &str, age: u64) {
     said_in(&claude_dir(f).join("projects"), id, cwd, text, age);
 }
 
@@ -130,7 +131,7 @@ fn slow_lookup() -> (Sender<()>, Option<Arc<dyn SessionLookup>>) {
 }
 
 /// The sample's accounts on the test's own profile, read at start through the window's queue.
-fn with_profile(f: &Fx, prep: impl FnOnce(&FakeIo)) -> (Arc<FakeIo>, PathBuf) {
+pub(super) fn with_profile(f: &Fx, prep: impl FnOnce(&FakeIo)) -> (Arc<FakeIo>, PathBuf) {
     let profile = f.dir.path().join("profile");
     let io = Arc::new(FakeIo::sample(profile.clone()));
     prep(&io);

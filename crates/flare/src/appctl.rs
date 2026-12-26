@@ -256,6 +256,7 @@ mod install_glue;
 mod launcher_glue;
 mod mods_glue;
 mod notice_glue;
+mod past_glue;
 mod plugins_glue;
 pub(crate) mod quickview_glue;
 mod quiet_glue;
@@ -628,6 +629,10 @@ pub struct AppCtl {
     rfolder: Option<crate::remote_folder::Browser>,
     rfolder_seq: u64,
     rfolder_lister: Arc<dyn crate::remote_folder::FolderLister>,
+    /// What makes the links of the windows that show a linked computer's sessions and folders.
+    far_links: Option<Arc<dyn crate::remote_link::Connector>>,
+    /// The Claude session each remote tab shows, by tab: the one it was opened for, then what its host says.
+    far_sessions: std::collections::HashMap<String, String>,
     /// How long one listing may take before the dialog says the machine cannot be reached (rule 1373).
     rfolder_limit: Duration,
     /// The session search while its sheet is open. Dropping it stops the search.
@@ -1382,6 +1387,8 @@ impl AppCtl {
             rfolder: None,
             rfolder_seq: 0,
             rfolder_lister: Arc::new(crate::remote_folder::NoLister),
+            far_links: None,
+            far_sessions: std::collections::HashMap::new(),
             rfolder_limit: crate::remote_folder::LIST_LIMIT,
             ssearch: None,
             rconvo: remote_glue::RemoteConvoView::default(),
@@ -3341,7 +3348,7 @@ impl AppCtl {
                 // Rule 1390: the agent `tabs.json` saved for it (the boot put it on the placeholder) stays on the tab
                 // for its icon until the host's first status sets or drops it. Never a resume: the host owns that.
                 let saved = self.model.agent_kind(&s.id);
-                self.start_remote(&s.id, &r.machine, &s.cwd, None, live);
+                self.start_remote(&s.id, &r.machine, &s.cwd, None, None, live);
                 if let Some(k) = saved {
                     self.model.set_agent(&s.id, Some(k));
                     self.hub.seed_remote_agent(&s.id, DetectedAgent::from(k));
@@ -3351,9 +3358,11 @@ impl AppCtl {
             // A hidden session comes back hidden, at its opener's last size (rule 1302), resumed as a local tab is.
             match self.model.hidden_of(&s.id).map(|h| h.size) {
                 Some(size) => {
+                    // One of an account's own folder resumes under that account again.
+                    let env = s.accounts.as_ref().map(|a| self.restored_account_env(a));
                     self.deps
                         .host
-                        .spawn_hidden(&s.id, &s.cwd, s.resume.as_deref(), size);
+                        .spawn_hidden(&s.id, &s.cwd, s.resume.as_deref(), size, env);
                 }
                 // Rule 1542: a saved tab runs under its own accounts again (none saved: the default ones), never the
                 // accounts in use now; a new tab (a launch folder) gets those.
@@ -3367,7 +3376,9 @@ impl AppCtl {
                     None => self.deps.host.spawn(&s.id, &s.cwd, s.resume.as_deref()),
                 },
             }
-            self.note_spawn(&s.id, &s.cwd, s.resume.is_some());
+            // A hidden session keeps its accounts because it can be in one's own folder, which linking would set aside.
+            let link = s.accounts.is_none() || !self.model.is_hidden(&s.id);
+            self.note_spawn_in(&s.id, &s.cwd, s.resume.is_some(), link);
             self.hub.on_spawned(&s.id, &s.cwd, s.resume.as_deref());
             if self.model.is_hidden(&s.id) {
                 self.hub.on_hidden_tab(&s.id);
@@ -3413,6 +3424,18 @@ impl AppCtl {
         resume: Option<&str>,
         front: bool,
     ) -> String {
+        self.open_remote_past(machine, folder, resume, None, front)
+    }
+
+    /// [`AppCtl::open_remote`]; with `past`, `resume` was picked from the machine's past sessions.
+    fn open_remote_past(
+        &mut self,
+        machine: &str,
+        folder: &str,
+        resume: Option<&str>,
+        past: Option<flare_term::remote_pty::PastPick>,
+        front: bool,
+    ) -> String {
         // Rule 1307: the tab's open id is made with the tab and saved with it, so it finds its session again after the
         // host's Flare restarted.
         let live = flare_term::remote_pty::RemoteLive::new(
@@ -3427,7 +3450,7 @@ impl AppCtl {
         if !front && let Some(b) = before {
             self.model.pick(&b);
         }
-        self.start_remote(&id, machine, folder, resume, live);
+        self.start_remote(&id, machine, folder, resume, past, live);
         self.refresh();
         id
     }
@@ -3439,6 +3462,7 @@ impl AppCtl {
         machine: &str,
         folder: &str,
         resume: Option<&str>,
+        past: Option<flare_term::remote_pty::PastPick>,
         live: flare_term::remote_pty::RemoteLive,
     ) {
         self.deps.host.spawn_remote(
@@ -3447,6 +3471,7 @@ impl AppCtl {
                 machine: machine.to_string(),
                 folder: folder.to_string(),
                 resume: resume.map(str::to_string),
+                past,
                 live,
             },
         );
@@ -3727,6 +3752,7 @@ impl AppCtl {
         self.forget_remote_copies(id);
         self.remote_home.remove(id);
         self.remote_compact.remove(id);
+        self.far_sessions.remove(id);
     }
 
     fn toggle_settings(&mut self) {
@@ -5589,6 +5615,8 @@ impl AppCtl {
             CtlOp::FillPage { tab, own: _ } => self.ctl_fill_page(&tab),
             // Remote sessions (PR 2): checked on the worker, applied in `remote_glue`.
             op @ (CtlOp::RemoteOpen { .. }
+            | CtlOp::RemoteResume { .. }
+            | CtlOp::RemotePast
             | CtlOp::RemoteTabs
             | CtlOp::RemoteAttach { .. }
             | CtlOp::RemoteInput { .. }
@@ -7490,6 +7518,7 @@ mod tests {
     mod auto_msg_tests;
     mod claude_sessions_tests;
     mod open_claude_tests;
+    mod past_tests;
     mod remote_control_tests;
     mod review_tests;
     mod session_list_tests;

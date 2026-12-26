@@ -14,14 +14,11 @@
 
 use std::sync::Arc;
 
-use flare_agent::resume::valid_resume;
-use flare_agent::reveal::agent_of_resume;
 use flare_ctl::{CtlError, code};
 use serde_json::{Value, json};
 
-use flare_tabs::restore::MAX_HIDDEN;
-
 use super::AppCtl;
+use super::past_glue::ForViewer;
 use crate::ctl_app::CtlOp;
 
 /// The opener's name when its link named none (an older bridge, rule 1211's `viewer_of`).
@@ -225,6 +222,7 @@ impl HostConvoView {
 impl AppCtl {
     /// The window hands over the remote host (startup, when the bridge key was written).
     pub fn set_remote_host(&mut self, host: Arc<crate::remote_host::RemoteHost>) {
+        host.past().set(self.past_deps());
         self.remote_host = Some(host);
     }
 
@@ -232,6 +230,13 @@ impl AppCtl {
     #[cfg(test)]
     pub(crate) fn remote_host(&self) -> Option<Arc<crate::remote_host::RemoteHost>> {
         self.remote_host.clone()
+    }
+
+    /// Rule 1210: what the open with this id was answered lately, while its session is still there.
+    fn opened_before(&self, open_id: Option<&str>) -> Option<Value> {
+        let o = self.remote_host.as_ref()?.opened(open_id?)?;
+        let there = self.model.is_hidden(&o.tab);
+        there.then(|| json!({"tab": o.tab, "session": o.session}))
     }
 
     /// One `remote.*` op on the UI thread. Only hidden sessions answer (rule 1303): an op that names any other tab (one
@@ -250,52 +255,30 @@ impl AppCtl {
             } => {
                 // Rule 1210: the same open sent again (its answer was lost to a broken link) gets the session the
                 // first one opened, while that session is still there; never a second one, and never refused.
-                if let (Some(oid), Some(host)) = (open_id.as_deref(), self.remote_host.as_ref())
-                    && let Some(o) = host.opened(oid)
-                    && self.model.is_hidden(&o.tab)
-                {
-                    return Ok(json!({"tab": o.tab, "session": o.session}));
+                if let Some(answer) = self.opened_before(open_id.as_deref()) {
+                    return Ok(answer);
                 }
-                // Max 2026-11-19: one machine holds at most 50 hidden sessions.
-                if self.model.hidden().len() >= MAX_HIDDEN {
-                    return Err(CtlError::new(
-                        code::BUSY,
-                        format!(
-                            "this machine already runs {MAX_HIDDEN} sessions for other machines; end one there first"
-                        ),
-                    ));
-                }
-                let opener = opener.unwrap_or_else(|| OPENER_UNNAMED.to_string());
-                let now = self.now();
-                // Rule 1302: a hidden session, never a strip tab: nothing in front moves, nothing shows here.
-                let id = self
-                    .model
-                    .open_hidden(&folder, &opener, open_id.as_deref(), None, now);
-                // Only an id that passed the check is a resume (the worker checked it, and the host checks it again).
-                let resume = valid_resume(resume.as_deref()).map(str::to_string);
-                if let (Some(oid), Some(host)) = (open_id.as_deref(), self.remote_host.as_ref()) {
-                    host.note_opened(
-                        oid,
-                        crate::remote_host::Opened {
-                            tab: id.clone(),
-                            session: resume.clone(),
-                        },
-                    );
-                }
-                // Remote-sized from birth: the opener's first resize sizes it, the window's refits never do.
-                self.deps
-                    .host
-                    .spawn_hidden(&id, &folder, resume.as_deref(), None);
-                self.note_spawn(&id, &folder, resume.is_some());
-                self.hub.on_spawned(&id, &folder, resume.as_deref());
-                self.hub.on_hidden_tab(&id);
-                let kind = resume.as_deref().map(agent_of_resume);
-                if kind.is_some() {
-                    self.model.set_agent(&id, kind);
-                }
-                self.refresh();
-                Ok(json!({"tab": id, "session": resume}))
+                self.open_for_viewer(ForViewer {
+                    folder,
+                    resume,
+                    open_id,
+                    opener,
+                    env: None,
+                })
             }
+            CtlOp::RemoteResume {
+                folder,
+                session,
+                account,
+                open_id,
+                opener,
+            } => match self.opened_before(open_id.as_deref()) {
+                Some(answer) => Ok(answer),
+                None => {
+                    self.resume_for_viewer(folder, &session, account.as_deref(), open_id, opener)
+                }
+            },
+            CtlOp::RemotePast => self.past_facts(),
             CtlOp::RemoteTabs => {
                 let tabs: Vec<Value> = self
                     .hidden_rows()
@@ -733,6 +716,10 @@ impl AppCtl {
         for (id, st) in news {
             self.rconvo.heard(&id, st.host_sized, st.session.is_some());
             self.hub.on_remote_status(&id, &st);
+            match &st.session {
+                Some(s) => self.far_sessions.insert(id.clone(), s.clone()),
+                None => self.far_sessions.remove(&id),
+            };
             let was = self.remote_compact.get(&id).copied().flatten();
             if st.compact {
                 self.remote_compact.insert(id.clone(), st.context);

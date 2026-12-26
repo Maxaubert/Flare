@@ -114,6 +114,8 @@ fn may_retry(m: Method) -> bool {
     matches!(
         m,
         Method::RemoteLs
+            | Method::RemoteSessions
+            | Method::RemotePlaces
             | Method::RemoteTabs
             | Method::RemoteAttach
             | Method::RemoteDetach

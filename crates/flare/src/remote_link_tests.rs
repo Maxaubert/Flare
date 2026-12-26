@@ -588,6 +588,7 @@ fn rig_seen_on(
             machine: "mac".into(),
             folder: "/Users/max/proj".into(),
             resume: None,
+            past: None,
             live: live.clone(),
         }),
     };
@@ -1825,6 +1826,7 @@ fn the_hosts_status_of_the_tab_reaches_the_window_on_change_and_wakes_it() {
             machine: "mac".into(),
             folder: "/Users/max/proj".into(),
             resume: None,
+            past: None,
             live: live.clone(),
         }),
     };
@@ -3121,4 +3123,26 @@ fn what_the_link_says_after_a_silence_stays_on_the_screen() {
     let drawn = text.rfind("\x1b[2J").expect("a screen drawn anew");
     assert!(drawn > text.find("is not responding").unwrap());
     assert!(text.rfind("was not sent").unwrap() > drawn, "{text:?}");
+}
+
+/// Only a session picked from the host's past sessions says so: an older host refuses a param it does not know.
+#[test]
+fn an_open_says_past_only_for_a_picked_session() {
+    let mut spec = RemoteSpec {
+        machine: "mac".into(),
+        folder: "/work".into(),
+        resume: Some("3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f".into()),
+        past: None,
+        live: flare_term::remote_pty::RemoteLive::default(),
+    };
+    let p = open_params(&spec, Some("o-1"));
+    assert!(p.get("past").is_none() && p.get("account").is_none());
+    spec.past = Some(flare_term::remote_pty::PastPick::default());
+    let p = open_params(&spec, Some("o-1"));
+    assert_eq!(p["past"], true);
+    assert!(p.get("account").is_none());
+    spec.past = Some(flare_term::remote_pty::PastPick {
+        account: Some("3fa9c2d1".into()),
+    });
+    assert_eq!(open_params(&spec, None)["account"], "3fa9c2d1");
 }

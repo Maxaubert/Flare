@@ -1,22 +1,17 @@
-//! Session search, the part between the reader (`flare_convo::search`) and the sheet: which folders are searched, the
-//! rows as they arrive, and whether a session can be opened again.
+//! Session search, the part between the past sessions (`crate::past_sessions`) and the sheet: the search the typed text
+//! starts, and the rows as they arrive.
 //!
 //! What was said in a session is in these rows only, and only while the sheet is open: nothing here writes, logs a
 //! word, a folder or a title of it, or hands it on, and the types that hold it have no `Debug`. The file system is read
 //! on the search's own threads, never on the UI thread (rule 34).
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use flare_convo::search::{self, Event, Match, Part, Query, RESULTS_MAX, Store};
-use flare_shells::list::{ShellDef, shell_by_id};
-use flare_shells::resume::with_fork;
-use flare_tabs::restore::{SessionLookup, is_unsafe_restore_folder};
+use flare_convo::search::{Query, RESULTS_MAX};
 
-use crate::accounts::{OWN_SUFFIX, account_dir, is_link};
+use crate::past_sessions::{self, Added, Found, PastSession, Sources, Why, add_newest};
 
 /// The rows the sheet keeps: the newest ones.
 pub const ROWS_MAX: usize = RESULTS_MAX;
@@ -25,212 +20,11 @@ const REST: Duration = Duration::from_millis(150);
 /// The rest is slept in pieces this long, so a new keystroke ends the thread soon.
 const SLICE: Duration = Duration::from_millis(15);
 
-/// An extra Claude account Flare lists, as the window knows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Listed {
-    pub id: String,
-    /// A tab for this account gets the account's own folder in its environment. Not so while the accounts share one
-    /// live login (rule 1730): Claude then never looks in that folder.
-    pub reached: bool,
-}
-
-/// The `projects` folders to search: the user's own Claude folder, then every account folder of the profile. An
-/// account's `projects` counts only when it is a real folder: a link is the user's own store again (rule 1543). The
-/// folders kept aside there (`projects.own`, `projects.own-2`) are read too. BLOCKING (the search's worker).
-pub fn stores_of(claude_dir: Option<&Path>, profile: Option<&Path>) -> Vec<Store> {
-    let mut out: Vec<Store> = claude_dir
-        .map(|d| Store {
-            projects: d.join("projects"),
-            account: None,
-            aside: false,
-        })
-        .into_iter()
-        .collect();
-    let Some(profile) = profile else {
-        return out;
-    };
-    let aside = format!("projects{OWN_SUFFIX}");
-    for id in names_in(&profile.join("accounts").join("claude")) {
-        let Some(dir) = account_dir(profile, "claude", &id).filter(|d| is_real_dir(d)) else {
-            continue;
-        };
-        for name in names_in(&dir) {
-            let kept_aside = name
-                .strip_prefix(&aside)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'));
-            let projects = dir.join(&name);
-            if (name == "projects" || kept_aside) && is_real_dir(&projects) {
-                out.push(Store {
-                    projects,
-                    account: Some(id.clone()),
-                    aside: kept_aside,
-                });
-            }
-        }
-    }
-    out
-}
-
-/// The names in a folder, sorted; none when it cannot be read.
-fn names_in(dir: &Path) -> Vec<String> {
-    // sync-ok: runs on the session search's worker
-    let Ok(listing) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = listing
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
-    names.sort();
-    names
-}
-
-fn is_real_dir(p: &Path) -> bool {
-    !is_link(p) && p.is_dir()
-}
-
-/// Why a session cannot be opened again.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Why {
-    FolderGone,
-    FolderUnknown,
-    /// A folder on another computer is never looked at (`is_unsafe_restore_folder`).
-    FolderFar,
-    AccountRemoved,
-    /// It is in a folder Claude does not look in when it resumes.
-    Apart,
-    /// The shell new tabs open in (its name) has no resume line.
-    Shell(String),
-    /// A hidden session that serves another computer holds it (rule 1302).
-    HiddenHere,
-    /// Its transcript is gone, or holds no message of the person any more.
-    NotThere,
-}
-
-impl Why {
-    /// What the row says.
-    pub fn words(&self) -> String {
-        match self {
-            Why::FolderGone => "Its folder is gone.".into(),
-            Why::FolderUnknown => "Flare cannot tell its folder.".into(),
-            Why::FolderFar => "Its folder is on another computer.".into(),
-            Why::AccountRemoved => "Its account was removed from Flare.".into(),
-            Why::Apart => "It is in an old account folder where Claude cannot resume it.".into(),
-            Why::Shell(name) => {
-                format!("New tabs open in {name}. Flare cannot resume Claude there.")
-            }
-            Why::HiddenHere => "It is open in a session from another computer.".into(),
-            Why::NotThere => "Claude can no longer resume it.".into(),
-        }
-    }
-}
-
-/// A session of the list. `title`, `line` and `folder_shown` are clean and short, ready to draw.
-#[derive(Clone)]
-pub struct Hit {
-    pub id: String,
-    pub title: Vec<Part>,
-    pub line: Vec<Part>,
-    /// NOT cleaned: only to open the session in.
-    pub folder: Option<String>,
-    pub folder_shown: String,
-    pub modified: SystemTime,
-    /// The account whose own folder holds it, `None` for the store every account shares.
-    pub account: Option<String>,
-    pub aside: bool,
-    /// Set when it cannot be opened.
-    pub why: Option<Why>,
-}
-
-impl Hit {
-    fn new(m: Match, stores: &[Store]) -> Hit {
-        let store = stores.get(m.found.store);
-        Hit {
-            id: m.found.id,
-            title: m.title,
-            line: m.line,
-            folder: m.folder,
-            folder_shown: m.folder_shown,
-            modified: m.found.modified,
-            account: store.and_then(|s| s.account.clone()),
-            aside: store.is_some_and(|s| s.aside),
-            why: None,
-        }
-    }
-
-    /// When it was last written to, in words.
-    pub fn when(&self, now: SystemTime) -> String {
-        ago_words(
-            now.duration_since(self.modified)
-                .unwrap_or_default()
-                .as_secs(),
-        )
-    }
-}
-
-/// "just now", "5 min ago", "3 h ago", "2 days ago".
-pub fn ago_words(seconds: u64) -> String {
-    match seconds {
-        0..60 => "just now".into(),
-        60..3600 => format!("{} min ago", seconds / 60),
-        3600..86_400 => format!("{} h ago", seconds / 3600),
-        86_400..172_800 => "1 day ago".into(),
-        _ => format!("{} days ago", seconds / 86_400),
-    }
-}
-
-/// What the account and the folder of a session say against opening it. A folder that can be on another computer is
-/// never handed to `is_dir`. BLOCKING (a worker).
-fn why_not(hit: &Hit, accounts: &[Listed], is_dir: &dyn Fn(&str) -> bool) -> Option<Why> {
-    if let Some(id) = &hit.account {
-        match accounts.iter().find(|a| a.id == *id) {
-            None => return Some(Why::AccountRemoved),
-            Some(a) if hit.aside || !a.reached => return Some(Why::Apart),
-            Some(_) => {}
-        }
-    }
-    match hit.folder.as_deref() {
-        None | Some("") => Some(Why::FolderUnknown),
-        Some(f) if is_unsafe_restore_folder(f) => Some(Why::FolderFar),
-        Some(f) if !is_dir(f) => Some(Why::FolderGone),
-        Some(_) => None,
-    }
-}
-
-/// What [`check_open`] asks.
-pub struct Check<'a> {
-    pub accounts: &'a [Listed],
-    pub is_dir: &'a dyn Fn(&str) -> bool,
-    pub lookup: &'a dyn SessionLookup,
-    /// The shell new tabs open in, as the settings name it.
-    pub shell: Option<&'a str>,
-    pub shells: &'a [ShellDef],
-}
-
-/// Whether a new tab can resume the session, looked at again right before it opens. BLOCKING (a worker).
-pub fn check_open(hit: &Hit, by: &Check) -> Result<(), Why> {
-    if let Some(why) = why_not(hit, by.accounts, by.is_dir) {
-        return Err(why);
-    }
-    let folder = hit.folder.as_deref().unwrap_or_default();
-    if !by.lookup.used_in(folder, &hit.id, hit.account.as_deref()) {
-        return Err(Why::NotThere);
-    }
-    let shell = shell_by_id(by.shell, by.shells);
-    // A shell has a launch that forks a session exactly when it has one that resumes it; a plain resume launch comes
-    // without a word when the shell has none.
-    if shell.is_none_or(|s| with_fork(s, &hit.id, false).is_none()) {
-        let name = shell.map_or("an unknown shell", |s| s.name.as_str());
-        return Err(Why::Shell(name.to_string()));
-    }
-    Ok(())
-}
-
 /// What the workers answer. Each answer names the search it belongs to.
 pub enum SearchMsg {
     Hit {
         seq: u64,
-        hit: Box<Hit>,
+        hit: Box<PastSession>,
     },
     Done {
         seq: u64,
@@ -265,23 +59,15 @@ pub struct Ask {
     query: Query,
 }
 
-/// Where a search looks, and what it needs to say which sessions can be opened.
-pub struct Places {
-    pub claude_dir: Option<PathBuf>,
-    pub profile: Option<PathBuf>,
-    pub accounts: Vec<Listed>,
-    pub is_dir: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-}
-
 /// Runs the search on a worker once the keys have rested. `post` is called from its threads.
-pub fn start(ask: Ask, places: Places, post: Arc<dyn Fn(SearchMsg) + Send + Sync>) {
+pub fn start(ask: Ask, sources: Sources, post: Arc<dyn Fn(SearchMsg) + Send + Sync>) {
     let seq = ask.seq;
     let answer = Arc::clone(&post);
     let spawned = std::thread::Builder::new()
         .name("flare-session-search".into())
         .spawn(move || {
             if rested(&ask.stop) {
-                look(&ask, &places, &*answer);
+                look(&ask, &sources, &*answer);
             }
         });
     if let Err(e) = spawned {
@@ -306,51 +92,24 @@ fn rested(stop: &AtomicBool) -> bool {
     !stop.load(Ordering::Relaxed)
 }
 
-fn look(ask: &Ask, places: &Places, post: &(dyn Fn(SearchMsg) + Send + Sync)) {
+fn look(ask: &Ask, sources: &Sources, post: &(dyn Fn(SearchMsg) + Send + Sync)) {
     let seq = ask.seq;
-    let stores = stores_of(places.claude_dir.as_deref(), places.profile.as_deref());
-    // Many sessions share a folder, and one on a drive that is gone answers slowly: its answer is kept for this search.
-    let asked: Mutex<HashMap<String, bool>> = Mutex::new(HashMap::new());
-    let is_dir = |folder: &str| {
-        let answers = || asked.lock().unwrap_or_else(PoisonError::into_inner);
-        // The lock is let go before the folder is looked at: the other threads go on meanwhile.
-        let kept = answers().get(folder).copied();
-        if let Some(there) = kept {
-            return there;
-        }
-        let there = (places.is_dir)(folder);
-        answers().insert(folder.to_string(), there);
-        there
+    let want = past_sessions::Look {
+        query: Some(&ask.query),
+        folder: None,
+        limit: RESULTS_MAX,
     };
-    search::run(&stores, &ask.query, &ask.stop, &|event| {
-        post(match event {
-            Event::Hit(m) => {
-                let mut hit = Hit::new(*m, &stores);
-                hit.why = why_not(&hit, &places.accounts, &is_dir);
-                SearchMsg::Hit {
-                    seq,
-                    hit: Box::new(hit),
-                }
-            }
-            Event::Done { cut, capped } => SearchMsg::Done { seq, cut, capped },
+    past_sessions::look(&want, sources, &ask.stop, &|found| {
+        post(match found {
+            Found::Session(hit) => SearchMsg::Hit { seq, hit },
+            Found::Done { cut, capped } => SearchMsg::Done { seq, cut, capped },
         });
     });
 }
 
-/// How the list of rows changed: first a row went, then the new one came in, then the last one fell off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Added {
-    /// The place of a row for the same session that the new one takes over from.
-    pub removed: Option<usize>,
-    /// The new row's place (after `removed` went).
-    pub at: usize,
-    /// The last row went: there were more than [`ROWS_MAX`].
-    pub popped: bool,
-}
-
 /// What the window does with the answer of [`check_open`].
 pub enum Answer {
-    Open(Box<Hit>),
+    Open(Box<PastSession>),
     /// It cannot be opened: this row now says why.
     Stays(usize),
 }
@@ -367,7 +126,7 @@ pub struct Sheet {
     seq: u64,
     stop: Arc<AtomicBool>,
     /// Newest first.
-    rows: Vec<Hit>,
+    rows: Vec<PastSession>,
     /// The session the person moved to; the top row until then.
     picked: Option<String>,
     /// Enough is typed to search for.
@@ -376,7 +135,7 @@ pub struct Sheet {
     cut: bool,
     capped: bool,
     /// The session a worker looks at before it opens.
-    opening: Option<Box<Hit>>,
+    opening: Option<Box<PastSession>>,
 }
 
 impl Default for Sheet {
@@ -411,7 +170,7 @@ impl Sheet {
         self.seq
     }
 
-    pub fn rows(&self) -> &[Hit] {
+    pub fn rows(&self) -> &[PastSession] {
         &self.rows
     }
 
@@ -437,39 +196,16 @@ impl Sheet {
 
     /// Puts a session at its place. `None` when nothing changed: a late answer, one older than a full list, or a
     /// session that is there already.
-    pub fn add(&mut self, seq: u64, hit: Hit) -> Option<Added> {
+    pub fn add(&mut self, seq: u64, hit: PastSession) -> Option<Added> {
         if seq != self.seq {
             return None;
         }
-        // A session can be in two stores: the row that can be opened stays, then the one of the store every account
-        // shares, then the newer one.
-        let rank = |h: &Hit| (h.why.is_none(), h.account.is_none(), h.modified);
-        let removed = self.rows.iter().position(|r| r.id == hit.id);
-        if removed.is_some_and(|i| rank(&self.rows[i]) >= rank(&hit)) {
-            return None;
-        }
-        if let Some(i) = removed {
-            self.rows.remove(i);
-        }
-        // Newest first; two of the same time stand in the order of their ids.
-        let at = self
-            .rows
-            .partition_point(|r| (hit.modified, &r.id) < (r.modified, &hit.id));
-        if at >= ROWS_MAX {
-            return None;
-        }
-        self.rows.insert(at, hit);
-        let popped = self.rows.len() > ROWS_MAX;
-        self.rows.truncate(ROWS_MAX);
+        let added = add_newest(&mut self.rows, hit, ROWS_MAX)?;
         // The picked row fell off: the last one is the nearest.
         if self.picked.is_some() && self.at_picked().is_none() {
             self.picked = self.rows.last().map(|r| r.id.clone());
         }
-        Some(Added {
-            removed,
-            at,
-            popped,
-        })
+        Some(added)
     }
 
     /// The search is over. False for a late answer.
@@ -516,14 +252,14 @@ impl Sheet {
         true
     }
 
-    pub fn picked(&self) -> Option<&Hit> {
+    pub fn picked(&self) -> Option<&PastSession> {
         self.rows.get(self.at()?)
     }
 
     /// The picked session, for a worker that asks [`check_open`]. `None` with no row, and while a worker still looks at
     /// this one: Enter twice never opens two tabs. Another session takes the place of the one looked at, whose answer
     /// is then a late one.
-    pub fn begin_open(&mut self) -> Option<Hit> {
+    pub fn begin_open(&mut self) -> Option<PastSession> {
         let hit = self.picked()?.clone();
         if self.opening.as_ref().is_some_and(|h| h.id == hit.id) {
             return None;
@@ -581,6 +317,15 @@ impl Sheet {
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
+    use flare_convo::search::{self, Part, Store};
+    use flare_shells::list::ShellDef;
+    use flare_tabs::restore::SessionLookup;
+
+    use crate::accounts::account_dir;
+    use crate::past_sessions::{Check, Listed, ago_words, check_open, stores_of, why_not};
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
@@ -600,23 +345,22 @@ mod tests {
     }
 
     /// Session `n`, last written at second `s`.
-    fn hit(n: usize, s: u64) -> Hit {
+    fn hit(n: usize, s: u64) -> PastSession {
         let part = |text: &str| {
             vec![Part {
                 text: text.into(),
                 hit: false,
             }]
         };
-        Hit {
+        PastSession {
             id: id(n),
             title: part("a secret title"),
             line: part("a secret line"),
             folder: Some(CWD.into()),
             folder_shown: CWD.into(),
+            branch: None,
             modified: at_second(s),
-            account: None,
-            aside: false,
-            why: None,
+            ..PastSession::named(&id(n), CWD, None)
         }
     }
 
@@ -660,7 +404,7 @@ mod tests {
         is_dir: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     ) -> Receiver<SearchMsg> {
         let (tx, rx) = channel();
-        let places = Places {
+        let sources = Sources {
             claude_dir: Some(claude.to_path_buf()),
             profile: Some(profile.to_path_buf()),
             accounts: listed(true),
@@ -668,7 +412,7 @@ mod tests {
         };
         start(
             ask,
-            places,
+            sources,
             Arc::new(move |m| {
                 let _ = tx.send(m);
             }),
@@ -963,7 +707,11 @@ mod tests {
     }
 
     /// [`check_open`] where everything but the session's own facts is well.
-    fn check(hit: &Hit, accounts: &[Listed], is_dir: &dyn Fn(&str) -> bool) -> Result<(), Why> {
+    fn check(
+        hit: &PastSession,
+        accounts: &[Listed],
+        is_dir: &dyn Fn(&str) -> bool,
+    ) -> Result<(), Why> {
         check_open(
             hit,
             &Check {

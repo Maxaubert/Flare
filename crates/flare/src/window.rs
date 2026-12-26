@@ -1251,6 +1251,7 @@ fn run_window_with(
         let folder_lister = Arc::new(crate::remote_folder::LinkLister::new(Arc::clone(
             &connector,
         )));
+        let far_links = Arc::clone(&connector);
         let remote_spawner = crate::remote_link::RemoteSpawner::new(
             connector,
             crate::remote_link::Timing::default(),
@@ -1763,6 +1764,7 @@ fn run_window_with(
         // Windows' notifications and the system's listening table (stage 7); under --e2e a recorder.
         crate::appctl::install_surfaces7(&rc, Arc::clone(&post), args.e2e);
         rc.borrow_mut().set_folder_lister(folder_lister);
+        rc.borrow_mut().set_far_links(far_links);
         // The sidebar's slide reads the curve at each frame's own moment, to the fraction of a ms.
         rc.borrow_mut()
             .set_frame_clock(Rc::new(crate::ui_clock::monotonic_ms_f64));

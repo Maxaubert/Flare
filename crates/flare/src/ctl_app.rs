@@ -441,6 +441,17 @@ pub enum CtlOp {
         open_id: Option<String>,
         opener: Option<String>,
     },
+    /// `remote.open` of a past session a person picked (`past`): the call's thread looked at it, and the window opens it
+    /// only when no tab and no hidden session holds it. `account` is the one whose own folder holds it.
+    RemoteResume {
+        folder: String,
+        session: String,
+        account: Option<String>,
+        open_id: Option<String>,
+        opener: Option<String>,
+    },
+    /// What the host's workers need to list past sessions (`past_host::Facts`). It never leaves this process.
+    RemotePast,
     /// `remote.tabs`: every hidden session (rule 1303) with its folder, title, the agent's state word and session.
     RemoteTabs,
     /// `remote.attach`: connection `conn` follows the hidden session (its handle and output tail go into the
@@ -622,6 +633,8 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::SecretResult { .. } => "CtlOp::SecretResult",
             CtlOp::NoticeShow { .. } => "CtlOp::NoticeShow",
             CtlOp::RemoteOpen { .. } => "CtlOp::RemoteOpen",
+            CtlOp::RemoteResume { .. } => "CtlOp::RemoteResume",
+            CtlOp::RemotePast => "CtlOp::RemotePast",
             CtlOp::RemoteTabs => "CtlOp::RemoteTabs",
             CtlOp::RemoteAttach { .. } => "CtlOp::RemoteAttach",
             CtlOp::RemoteInput { .. } => "CtlOp::RemoteInput",
@@ -3089,6 +3102,10 @@ pub fn agent_op(method: Method, params: &Value) -> Result<(AgentOp, Duration), C
 /// far fewer).
 pub const REMOTE_INPUT_RATE: f64 = 50.0;
 
+/// `remote.sessions` calls this host takes a second (a viewer asks once its keys rest) and `remote.places` calls.
+const REMOTE_SESSIONS_RATE: f64 = 10.0;
+const REMOTE_PLACES_RATE: f64 = 5.0;
+
 /// The tab a `remote.*` call names: a tab's public id, required.
 fn remote_tab(params: &Value) -> Result<String, CtlError> {
     match str_param(params, "tab")? {
@@ -3261,7 +3278,11 @@ impl AppDispatcher {
         };
         match method {
             Method::RemoteOpen => {
-                only_fields(params, &["folder", "resume", "open_id"], "remote.open")?;
+                only_fields(
+                    params,
+                    &["folder", "resume", "open_id", "past", "account"],
+                    "remote.open",
+                )?;
                 let folder = str_param(params, "folder")?
                     .ok_or_else(|| CtlError::new(code::BAD_PARAMS, "folder is required"))?;
                 // `~` alone is this host's home folder (remote sessions PR 7: the + menu's shell on a machine).
@@ -3299,6 +3320,35 @@ impl AppDispatcher {
                         ));
                     }
                 };
+                let bad = |m: &str| CtlError::new(code::BAD_PARAMS, m);
+                let past = match params.get("past") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err(bad("past is true or false")),
+                };
+                let account = match str_param(params, "account")? {
+                    None => None,
+                    Some(a) if past && crate::past_far::account_id(a) => Some(a.to_string()),
+                    Some(_) => return Err(bad("account is an account's id, for a past session")),
+                };
+                if past {
+                    // A session a person picked from this host's list: it is looked at again here, and the window
+                    // opens it only when nothing holds it.
+                    let session = resume
+                        .filter(|r| flare_agent::signal::is_session_id(r))
+                        .ok_or_else(|| bad("a past session needs its id in resume"))?;
+                    let folder = dir.to_string_lossy().into_owned();
+                    let facts = crate::past_host::Facts::parse(&self.ask(CtlOp::RemotePast)?);
+                    host.past()
+                        .check(&folder, &session, account.as_deref(), &facts)?;
+                    return self.ask(CtlOp::RemoteResume {
+                        folder,
+                        session,
+                        account,
+                        open_id,
+                        opener: viewer_of(ctx),
+                    });
+                }
                 self.ask(CtlOp::RemoteOpen {
                     folder: dir.to_string_lossy().into_owned(),
                     resume,
@@ -3315,6 +3365,16 @@ impl AppDispatcher {
                     _ => std::path::PathBuf::from(&self.home),
                 };
                 list_folder(&dir)
+            }
+            Method::RemoteSessions => self.remote_sessions(host, params),
+            Method::RemotePlaces => {
+                only_fields(params, &[], "remote.places")?;
+                self.spend_surface(
+                    "remote.places".into(),
+                    REMOTE_PLACES_RATE,
+                    "remote.places calls",
+                )?;
+                host.past().places()
             }
             Method::RemoteTabs => {
                 only_fields(params, &[], "remote.tabs")?;
@@ -3459,6 +3519,55 @@ impl AppDispatcher {
             Method::RemotePut => remote_put(host, params),
             _ => Err(CtlError::new(code::INTERNAL, "not a remote method")),
         }
+    }
+
+    /// `remote.sessions {folder?, words?, limit?, search?}`: this host's past sessions, the newest first. The window says
+    /// what is its own and what runs now; the transcripts are read on the call's threads (rule 34).
+    fn remote_sessions(
+        &self,
+        host: &Arc<crate::remote_host::RemoteHost>,
+        params: &Value,
+    ) -> Result<Value, CtlError> {
+        use flare_ctl::remote;
+        let bad = |m: &str| CtlError::new(code::BAD_PARAMS, m);
+        only_fields(
+            params,
+            &["folder", "words", "limit", "search"],
+            "remote.sessions",
+        )?;
+        let folder = match str_param(params, "folder")? {
+            None => None,
+            // It is compared with the sessions' own folders and never looked at.
+            Some(f) => {
+                host_folder(f)?;
+                Some(f.to_string())
+            }
+        };
+        let words = str_param(params, "words")?.map(str::to_string);
+        if (words.as_ref()).is_some_and(|w| w.chars().count() > remote::SESSIONS_WORDS_MAX) {
+            return Err(bad("words is too long"));
+        }
+        let search = str_param(params, "search")?.map(str::to_string);
+        if (search.as_ref()).is_some_and(|s| !remote::valid_open_id(s)) {
+            return Err(bad("search is 1 to 64 letters, digits, - or _"));
+        }
+        let limit = count_param(params, "limit", false)?
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(remote::SESSIONS_DEFAULT)
+            .clamp(1, remote::SESSIONS_MAX);
+        self.spend_surface(
+            "remote.sessions".into(),
+            REMOTE_SESSIONS_RATE,
+            "remote.sessions calls",
+        )?;
+        let facts = crate::past_host::Facts::parse(&self.ask(CtlOp::RemotePast)?);
+        let want = crate::past_sessions::Want {
+            folder,
+            words,
+            limit,
+        };
+        host.past()
+            .sessions(want, search, facts, remote::SESSIONS_TIME)
     }
 
     /// `remote.fetch {tab, path, chunk?}` (remote sessions PR 6, rule 303): one chunk of a file a followed tab's link
@@ -4160,6 +4269,8 @@ impl AppDispatcher {
             Method::ViewFile => self.view_file(ctx, PanelKind::Text, &params),
             Method::RemoteOpen
             | Method::RemoteLs
+            | Method::RemoteSessions
+            | Method::RemotePlaces
             | Method::RemoteTabs
             | Method::RemoteAttach
             | Method::RemoteDetach
@@ -8144,6 +8255,115 @@ mod tests {
                 "CtlOp::RemoteOpen",
                 "CtlOp::RemoteOpen"
             ]
+        );
+    }
+
+    /// A dispatcher whose window says what its workers need, with a Claude folder of the test's own.
+    fn past_rig(claude: &std::path::Path) -> (AppDispatcher, Arc<Mutex<Vec<String>>>) {
+        let facts = crate::past_host::tests::facts(claude).to_json();
+        let r = rig(
+            move |op| match op {
+                CtlOp::RemotePast => Ok(facts.clone()),
+                _ => Ok(json!({"ok": true})),
+            },
+            false,
+            &[],
+        );
+        let host = crate::remote_host::RemoteHost::with_key(BRIDGE_KEY.into());
+        host.past().set(crate::past_host::tests::deps(|_| true));
+        let mut d = r.d.with_remote(host);
+        d.clock = still;
+        (d, r.ops)
+    }
+
+    #[test]
+    fn remote_sessions_checks_every_param_and_never_repeats_the_words() {
+        use crate::past_host::tests::{id, transcript};
+        let tmp = tempfile::tempdir().unwrap();
+        transcript(tmp.path(), 1, "a needle in it");
+        let (d, ops) = past_rig(tmp.path());
+        let c = bridge(1);
+        for bad in [
+            json!({"folder": "relative"}),
+            json!({"folder": "C:\\a\nb"}),
+            json!({"folder": 7}),
+            json!({"words": "x".repeat(201)}),
+            json!({"words": 7}),
+            json!({"limit": "9"}),
+            json!({"search": "a b"}),
+            json!({"path": "C:\\a"}),
+        ] {
+            let e = d.call(&c, Method::RemoteSessions, bad.clone()).unwrap_err();
+            assert_eq!(e.code, code::BAD_PARAMS, "{bad}");
+        }
+        assert!(ops.lock().unwrap().is_empty(), "the window heard of none");
+        let e = d
+            .call(&c, Method::RemoteSessions, json!({"words": "q"}))
+            .unwrap_err();
+        assert_eq!(e.code, code::BAD_PARAMS);
+        assert!(!e.message.contains('q'));
+        let v = d
+            .call(
+                &c,
+                Method::RemoteSessions,
+                json!({"words": "needle", "limit": 1000}),
+            )
+            .unwrap();
+        assert_eq!(v["sessions"][0]["id"], id(1));
+        let v = d
+            .call(&c, Method::RemoteSessions, json!({"words": "nothing here"}))
+            .unwrap();
+        assert_eq!(v["sessions"], json!([]));
+        let mut limited = false;
+        for _ in 0..20 {
+            limited |= d
+                .call(&c, Method::RemoteSessions, json!({"limit": 1}))
+                .is_err_and(|e| e.code == code::RATE_LIMITED);
+        }
+        assert!(limited);
+        assert!(d.call(&c, Method::RemotePlaces, json!({})).is_ok());
+        assert_eq!(
+            code_of(d.call(&c, Method::RemotePlaces, json!({"path": "x"}))),
+            code::BAD_PARAMS
+        );
+        for m in [Method::RemoteSessions, Method::RemotePlaces] {
+            assert_eq!(Method::parse(m.name()), Some(m));
+            assert!(d.capabilities().contains(&m), "{}", m.name());
+        }
+    }
+
+    /// A picked past session is looked at on the worker before the window hears of it; a plain open is as it was.
+    #[test]
+    fn remote_open_of_a_past_session_is_checked_on_the_host() {
+        use crate::past_host::tests::id;
+        let tmp = tempfile::tempdir().unwrap();
+        let (d, ops) = past_rig(tmp.path());
+        let c = bridge(1);
+        let here = tmp.path().to_string_lossy().into_owned();
+        let open = |more: Value| {
+            let mut p = json!({"folder": here, "resume": id(1), "past": true});
+            for (k, v) in more.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            d.call(&c, Method::RemoteOpen, p)
+        };
+        for bad in [
+            json!({"resume": null}),
+            json!({"resume": "codex"}),
+            json!({"past": "yes"}),
+            json!({"account": "../../x"}),
+            json!({"account": "3fa9c2d1", "past": false}),
+        ] {
+            assert_eq!(code_of(open(bad.clone())), code::BAD_PARAMS, "{bad}");
+        }
+        assert!(ops.lock().unwrap().is_empty());
+        let e = open(json!({"account": "3fa9c2d1"})).unwrap_err();
+        assert_eq!(e.message, crate::past_sessions::Why::AccountRemoved.words());
+        assert_eq!(*ops.lock().unwrap(), ["CtlOp::RemotePast"]);
+        assert!(open(json!({})).is_ok());
+        assert_eq!(
+            ops.lock().unwrap()[1..],
+            ["CtlOp::RemotePast", "CtlOp::RemoteResume"]
         );
     }
 

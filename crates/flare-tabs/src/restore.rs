@@ -184,6 +184,8 @@ pub struct SavedHidden {
     pub open_id: Option<String>,
     /// The opener's last size, so a restored session comes back at it and never at this window's size.
     pub size: Option<(u16, u16)>,
+    /// As [`SavedTab::accounts`]: a session that is in an account's own folder resumes under that account only.
+    pub accounts: Vec<(String, String)>,
 }
 
 /// The opener name the file holds, or [`OPENER_UNNAMED`] when it holds none [`valid_opener`] passes.
@@ -282,6 +284,7 @@ pub fn parse_tabs(raw: &str) -> SavedTabs {
                         opener,
                         open_id,
                         size,
+                        accounts: parse_accounts(e.get("accounts")),
                     });
                 }
                 return None;
@@ -411,8 +414,9 @@ pub fn tabs_json(s: &SavedTabs) -> String {
                 .map(|(c, r)| format!(r#","cols":{c},"rows":{r}"#))
                 .unwrap_or_default();
             format!(
-                r#"{{"cwd":{}{agent}{session},"hidden":{{"opener":{}{open_id}{size}}}}}"#,
+                r#"{{"cwd":{}{agent}{session}{},"hidden":{{"opener":{}{open_id}{size}}}}}"#,
                 quote(&h.cwd),
+                accounts_key(&h.accounts),
                 quote(&h.opener),
             )
         }))
@@ -441,6 +445,8 @@ pub struct RestoredHidden {
     pub opener: String,
     pub open_id: Option<String>,
     pub size: Option<(u16, u16)>,
+    /// The accounts it runs under again; `None` (none were saved): those in use now.
+    pub accounts: Option<Vec<(String, String)>>,
 }
 
 /// What the restore decided.
@@ -584,12 +590,7 @@ pub fn plan_restore_in(
         if i == saved.active {
             active = tabs.len();
         }
-        let account = t
-            .accounts
-            .iter()
-            .find(|(ai, _)| ai == "claude")
-            .map(|(_, id)| id.as_str())
-            .filter(|_| here);
+        let account = claude_account(&t.accounts).filter(|_| here);
         let resume = resume_of(
             &t.cwd,
             t.agent.filter(|_| here),
@@ -612,10 +613,16 @@ pub fn plan_restore_in(
         .filter(|h| !h.cwd.is_empty() && local_folder_ok(&h.cwd, exists))
         .map(|h| RestoredHidden {
             cwd: h.cwd.clone(),
-            resume: resume_of(&h.cwd, h.agent, h.session.as_deref(), None),
+            resume: resume_of(
+                &h.cwd,
+                h.agent,
+                h.session.as_deref(),
+                claude_account(&h.accounts),
+            ),
             opener: h.opener.clone(),
             open_id: h.open_id.clone(),
             size: h.size,
+            accounts: (!h.accounts.is_empty()).then(|| h.accounts.clone()),
         })
         .collect();
     let active = active.min(tabs.len().saturating_sub(1));
@@ -624,6 +631,12 @@ pub fn plan_restore_in(
         active,
         hidden,
     }
+}
+
+/// The Claude account among a tab's accounts.
+fn claude_account(accounts: &[(String, String)]) -> Option<&str> {
+    let claude = accounts.iter().find(|(ai, _)| ai == "claude")?;
+    Some(&claude.1)
 }
 
 fn has_control(cwd: &str) -> bool {
@@ -1023,7 +1036,30 @@ mod tests {
             opener: "Mac Mini".into(),
             open_id: Some("o-1".into()),
             size: Some((90, 30)),
+            accounts: Vec::new(),
         }
+    }
+
+    /// A hidden session of an account's own folder resumes under that account after a restart; one with none saved
+    /// gets the accounts in use, as before.
+    #[test]
+    fn a_hidden_session_keeps_its_accounts_and_none_writes_no_key() {
+        const SID: &str = "3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f";
+        let mut own = hd("C:\\h", Some(AgentKind::Claude), Some(SID));
+        own.accounts = vec![("claude".into(), "3fa9c2d1".into())];
+        let s = SavedTabs {
+            tabs: Vec::new(),
+            active: 0,
+            hidden: vec![own.clone(), hd("C:\\g", None, None)],
+        };
+        let json = tabs_json(&s);
+        assert_eq!(json.matches("accounts").count(), 1, "{json}");
+        assert_eq!(parse_tabs(&json), s);
+        let used = |_: &str, _: &str, account: Option<&str>| account == Some("3fa9c2d1");
+        let plan = plan_restore_in(&s, &|_| true, &no_sessions, &used);
+        assert_eq!(plan.hidden[0].resume.as_deref(), Some(SID));
+        assert_eq!(plan.hidden[0].accounts, Some(own.accounts));
+        assert_eq!(plan.hidden[1].accounts, None);
     }
 
     /// Rule 1302: a hidden session is written after the strip as a tab with `hidden: {..}` (the agent and session keys

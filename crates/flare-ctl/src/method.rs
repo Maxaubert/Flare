@@ -133,6 +133,10 @@ pub enum Method {
     RemoteOpen,
     /// One host folder's names, bounded (the folder picker of a later PR).
     RemoteLs,
+    /// `remote.sessions`: the host's past agent sessions, newest first, by folder or by words.
+    RemoteSessions,
+    /// `remote.places`: the folders and drives the host's own file manager keeps at its side.
+    RemotePlaces,
     /// The host's shell tabs: id, folder, title, the agent's state word and session.
     RemoteTabs,
     /// Starts following a host tab's output: its size and the sequence number its output has reached.
@@ -357,7 +361,7 @@ impl Namespace {
 
 impl Method {
     /// Every method, in documentation order.
-    pub const ALL: [Method; 89] = [
+    pub const ALL: [Method; 91] = [
         Method::Hello,
         Method::TabsList,
         Method::TabsBadgeSet,
@@ -415,6 +419,8 @@ impl Method {
         Method::RemoteHello,
         Method::RemoteOpen,
         Method::RemoteLs,
+        Method::RemoteSessions,
+        Method::RemotePlaces,
         Method::RemoteTabs,
         Method::RemoteAttach,
         Method::RemoteDetach,
@@ -509,6 +515,8 @@ impl Method {
             Method::RemoteHello => "remote.hello",
             Method::RemoteOpen => "remote.open",
             Method::RemoteLs => "remote.ls",
+            Method::RemoteSessions => "remote.sessions",
+            Method::RemotePlaces => "remote.places",
             Method::RemoteTabs => "remote.tabs",
             Method::RemoteAttach => "remote.attach",
             Method::RemoteDetach => "remote.detach",
@@ -596,6 +604,8 @@ impl Method {
             Method::RemoteHello
             | Method::RemoteOpen
             | Method::RemoteLs
+            | Method::RemoteSessions
+            | Method::RemotePlaces
             | Method::RemoteTabs
             | Method::RemoteAttach
             | Method::RemoteDetach
@@ -653,7 +663,11 @@ impl Method {
             Namespace::Remote
                 if matches!(
                     self,
-                    Method::RemoteOpen | Method::RemoteLs | Method::RemoteFetch | Method::RemotePut
+                    Method::RemoteOpen
+                        | Method::RemoteLs
+                        | Method::RemoteSessions
+                        | Method::RemoteFetch
+                        | Method::RemotePut
                 ) =>
             {
                 REMOTE_CALL
@@ -782,12 +796,14 @@ mod tests {
         for m in [
             Method::RemoteOpen,
             Method::RemoteLs,
+            Method::RemoteSessions,
             Method::RemoteFetch,
             Method::RemotePut,
         ] {
             assert_eq!(m.timeout(), REMOTE_CALL, "{}", m.name());
         }
         for m in [
+            Method::RemotePlaces,
             Method::RemoteTabs,
             Method::RemoteAttach,
             Method::RemoteDetach,

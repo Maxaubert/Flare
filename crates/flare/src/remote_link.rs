@@ -98,6 +98,12 @@ pub trait Link: Send {
     fn host_os(&self) -> Option<Os> {
         None
     }
+
+    /// Whether the host's program knows `method`, as its `remote.hello` said; None when the link does not tell. The
+    /// Flare that runs there can still be older than its program, and then answers `unknown_method`.
+    fn can(&self, _method: Method) -> Option<bool> {
+        None
+    }
 }
 
 /// Starts links. BLOCKING (it starts ssh and waits for `remote.hello`): only a tab's worker calls it.
@@ -110,6 +116,8 @@ pub struct ClientLink<W: Wire> {
     client: Client<W>,
     child: Option<std::process::Child>,
     os: Option<Os>,
+    /// The names of the methods the host's program knows.
+    can: Vec<String>,
 }
 
 impl<W: Wire> ClientLink<W> {
@@ -118,13 +126,16 @@ impl<W: Wire> ClientLink<W> {
             client,
             child,
             os: None,
+            can: Vec::new(),
         }
     }
 
-    /// `remote.hello`: what the host answered, its system kept for [`Link::host_os`] (rule 1616).
+    /// `remote.hello`: what the host answered, its system kept for [`Link::host_os`] (rule 1616) and what it can do
+    /// for [`Link::can`].
     fn greet(&mut self) -> Result<RemoteHelloInfo, LinkError> {
         let info = hello_info(&mut self.client)?;
         self.os = crate::machines::os_of_hello(&info.os);
+        self.can.clone_from(&info.capabilities);
         Ok(info)
     }
 }
@@ -141,6 +152,10 @@ impl<W: Wire + Send> Link for ClientLink<W> {
 
     fn host_os(&self) -> Option<Os> {
         self.os
+    }
+
+    fn can(&self, method: Method) -> Option<bool> {
+        (!self.can.is_empty()).then(|| self.can.iter().any(|c| c == method.name()))
     }
 }
 
@@ -1247,6 +1262,10 @@ impl Link for Watched {
     fn host_os(&self) -> Option<Os> {
         self.link.host_os()
     }
+
+    fn can(&self, method: Method) -> Option<bool> {
+        self.link.can(method)
+    }
 }
 
 /// The most characters of one entry the fitted view shows (a long answer is cut, the view is for a glance).
@@ -1280,11 +1299,17 @@ pub fn entry_lines(
 }
 
 /// Pure: `remote.open`'s params for a tab: the host folder, the session to resume there when one was asked for (the
-/// host checks it again with `valid_resume`), and the tab's open id when the host takes one (rule 1210).
+/// host checks it again with `valid_resume`), whether it was picked from the host's past sessions, and the tab's open id when the host takes one (rule 1210).
 pub fn open_params(spec: &RemoteSpec, open_id: Option<&str>) -> Value {
     let mut p = json!({"folder": spec.folder});
     if let Some(r) = &spec.resume {
         p["resume"] = json!(r);
+    }
+    if let Some(past) = &spec.past {
+        p["past"] = json!(true);
+        if let Some(a) = &past.account {
+            p["account"] = json!(a);
+        }
     }
     if let Some(o) = open_id {
         p["open_id"] = json!(o);

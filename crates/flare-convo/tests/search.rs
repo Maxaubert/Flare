@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use flare_agent::resume::encode_cwd;
 use flare_convo::search::{
     Caps, Event, Found, HEAD, LINE_MAX, Match, Outcome, Part, Query, RESULTS_MAX, SNIPPET_MAX,
-    Store, THREADS_MAX, newest_match, newest_match_with, run, snippet, transcripts,
+    Store, THREADS_MAX, Want, list, newest_match, newest_match_with, run, snippet, transcripts,
 };
 use serde_json::{Value, json};
 
@@ -602,4 +602,145 @@ fn the_snippet_marks_the_words_and_holds_no_hidden_character() {
     let m = home.look("needle").unwrap();
     assert_eq!(text(&m.line), "xy needles");
     assert_eq!(text(&m.title), "xy needles");
+}
+
+/// What a list gives, newest first, and its end: (cut, capped).
+fn listed(home: &Home, want: Want) -> (Vec<Match>, Option<(bool, bool)>) {
+    let hits = Mutex::new(Vec::new());
+    let end = Mutex::new(None);
+    list(&home.stores(), &want, &GO, &|e| match e {
+        Event::Hit(m) => hits.lock().unwrap().push(*m),
+        Event::Done { cut, capped } => *end.lock().unwrap() = Some((cut, capped)),
+    });
+    let mut hits = hits.into_inner().unwrap();
+    hits.sort_by_key(|m| std::cmp::Reverse(m.found.modified));
+    (hits, end.into_inner().unwrap())
+}
+
+const NEWEST: Want = Want {
+    query: None,
+    folder: None,
+    limit: RESULTS_MAX,
+};
+
+/// A line of a session in `cwd` on `branch`.
+fn on_branch(cwd: &str, branch: &str, said: &str) -> String {
+    json!({"type": "user", "entrypoint": "cli", "cwd": cwd, "gitBranch": branch,
+        "message": {"role": "user", "content": said}})
+    .to_string()
+}
+
+#[test]
+fn a_list_without_words_shows_the_last_message_the_title_and_the_branch() {
+    let home = Home::new();
+    let first = home.session(
+        1,
+        &[
+            on_branch(CWD, "main", "fix the parser"),
+            json!({"type": "ai-title", "aiTitle": "Parser work"}).to_string(),
+            on_branch(CWD, "fix/parser", "and the\nlexer"),
+            reply("Both are done."),
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}})
+            .to_string(),
+            on_branch(CWD, "HEAD", "<command-name>/clear</command-name>"),
+        ],
+    );
+    changed(&first, 10);
+    changed(&home.session(2, &[user("only this")]), 20);
+    // Nobody typed into it, a tool started it, and it is no session at all.
+    home.session(3, &[json!({"type": "system", "content": "x"}).to_string()]);
+    home.session(4, &[user("sdk").replace("\"cli\"", "\"sdk-py\"")]);
+    let (all, end) = listed(&home, NEWEST);
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].found.id, id(2));
+    assert_eq!(
+        (text(&all[0].title), text(&all[0].line)),
+        ("only this".into(), "only this".into())
+    );
+    assert_eq!(all[0].branch, None);
+    assert_eq!(text(&all[1].title), "Parser work");
+    assert_eq!(text(&all[1].line), "Both are done.");
+    assert!(marked(&all[1].line).is_empty());
+    assert_eq!(all[1].folder.as_deref(), Some(CWD));
+    assert_eq!(all[1].branch, None, "a checkout with no branch");
+    assert_eq!(end, Some((false, false)));
+}
+
+#[test]
+fn the_branch_is_the_last_one_named() {
+    let home = Home::new();
+    home.session(
+        1,
+        &[
+            on_branch(CWD, "main", "needle"),
+            on_branch(CWD, "fix/\u{202e}parser", "then"),
+            reply("ok"),
+        ],
+    );
+    assert_eq!(
+        home.look("needle").unwrap().branch.as_deref(),
+        Some("fix/parser")
+    );
+    assert_eq!(
+        listed(&home, NEWEST).0[0].branch.as_deref(),
+        Some("fix/parser")
+    );
+}
+
+#[test]
+fn a_last_message_before_a_long_end_is_found() {
+    let home = Home::new();
+    let long = json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t", "content": "x".repeat(700 * 1024)}]}});
+    home.session(
+        1,
+        &[user("first"), reply("the last words"), long.to_string()],
+    );
+    assert_eq!(text(&listed(&home, NEWEST).0[0].line), "the last words");
+}
+
+/// `/work/a-b` and `/work/a/b` share one project folder.
+#[test]
+fn a_list_of_a_folder_holds_no_other_folders_sessions() {
+    let home = Home::new();
+    let (dash, slash) = ("/work/a-b", "/work/a/b");
+    assert_eq!(encode_cwd(dash), encode_cwd(slash));
+    for (n, cwd) in [(1, dash), (2, slash), (3, CWD)] {
+        let line = on_branch(cwd, "main", "needle") + "\n";
+        home.put(&format!("{}/{}.jsonl", encode_cwd(cwd), id(n)), &line);
+    }
+    let ids = |want: Want| -> Vec<String> {
+        listed(&home, want)
+            .0
+            .into_iter()
+            .map(|m| m.found.id)
+            .collect()
+    };
+    let of = |folder| Want {
+        folder: Some(folder),
+        ..NEWEST
+    };
+    assert_eq!(ids(of(dash)), [id(1)]);
+    assert_eq!(ids(of("/work/a/b/")), [id(2)]);
+    assert!(ids(of("/work")).is_empty());
+    let q = query("needle");
+    let want = Want {
+        query: Some(&q),
+        ..of(slash)
+    };
+    assert_eq!(ids(want), [id(2)]);
+}
+
+#[test]
+fn a_list_ends_at_its_limit_and_says_there_is_more() {
+    let home = Home::new();
+    for n in 0..40 {
+        changed(&home.session(n, &[user("hi")]), n as u64);
+    }
+    let (some, end) = listed(&home, Want { limit: 3, ..NEWEST });
+    assert!((3..3 + THREADS_MAX).contains(&some.len()), "{}", some.len());
+    let newest: Vec<String> = some.iter().take(3).map(|m| m.found.id.clone()).collect();
+    assert_eq!(newest, [id(39), id(38), id(37)]);
+    assert_eq!(end, Some((false, true)));
 }

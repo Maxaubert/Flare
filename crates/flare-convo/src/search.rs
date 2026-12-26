@@ -1,4 +1,4 @@
-//! Session search: finds sessions by the words said in them.
+//! Session search: finds sessions by the words said in them, or lists the newest ones ([`Want`]).
 //!
 //! There is no index. Each transcript is read from its end in windows, and a pattern on the raw bytes picks the lines
 //! that may hold the words; only those are parsed (`said::entries_of_max`). The first message from the end that holds
@@ -37,8 +37,11 @@ pub const FILE_MAX: u64 = 512 * 1024 * 1024;
 /// The bytes at the start of a transcript that give a match its first message and its folder. The line that crosses
 /// this is read whole (a pasted image makes a long one), and up to two [`LINE_MAX`] more while the folder is not known.
 pub const HEAD: u64 = 1024 * 1024;
-/// The bytes at the end of a transcript that give a session its title.
+/// The bytes at the end of a transcript that give a session its title, its branch and (in a list without words) its last
+/// message.
 pub const TITLE_TAIL: u64 = 512 * 1024;
+/// How far from its end a listed session's last message is looked for when [`TITLE_TAIL`] holds none.
+const LAST_TAIL: u64 = 8 * 1024 * 1024;
 /// The most characters of a message that are searched: all that fit in a line.
 pub const MESSAGE_MAX: usize = LINE_MAX;
 /// The most characters of the typed text that count.
@@ -53,6 +56,8 @@ pub const SNIPPET_MAX: usize = 160;
 const SNIPPET_LEAD: usize = 24;
 /// The most characters of a shown folder.
 const FOLDER_MAX: usize = 300;
+/// The most characters of a shown branch.
+const BRANCH_MAX: usize = 100;
 /// The most threads one search reads on.
 pub const THREADS_MAX: usize = 4;
 const DOTS: &str = "...";
@@ -178,19 +183,33 @@ pub struct Part {
     pub hit: bool,
 }
 
-/// A session that holds the words. `title`, `line` and `folder_shown` are clean and short, ready to draw.
+/// What a look through the stores is after. Newest first, always.
+#[derive(Clone, Copy)]
+pub struct Want<'a> {
+    /// The words a session must hold. `None`: every session a person used, with its last message.
+    pub query: Option<&'a Query>,
+    /// Only the sessions that resume in this folder. It is compared as text and never looked at.
+    pub folder: Option<&'a str>,
+    /// No further transcript is started once this many matched ([`RESULTS_MAX`] at most).
+    pub limit: usize,
+}
+
+/// A session that is listed: it holds the words, or no words were asked for. `title`, `line` and `folder_shown` are clean and short, ready to draw.
 #[derive(Clone)]
 pub struct Match {
     pub found: Found,
     /// The title the person gave, else Claude's, else the first message.
     pub title: Vec<Part>,
-    /// The newest message that holds the words, else (only the title holds them) the first message.
+    /// The newest message that holds the words, else (only the title holds them) the first message. Without words: the
+    /// last message.
     pub line: Vec<Part>,
     /// The session's folder as the transcript says it, NOT cleaned: only to open the session in. `None` when the
     /// transcript names no folder that belongs to its project folder.
     pub folder: Option<String>,
     /// The folder to draw (empty when it is not known).
     pub folder_shown: String,
+    /// The git branch the session was last on, clean and short.
+    pub branch: Option<String>,
 }
 
 /// What a look through one transcript gave.
@@ -205,8 +224,8 @@ pub enum Outcome {
 
 /// What [`run`] reports, from its threads.
 pub enum Event {
-    /// A session, in no exact order. A few more than [`RESULTS_MAX`] can come; the newest [`RESULTS_MAX`] of them are
-    /// the newest there are.
+    /// A session, in no exact order. A few more than the limit can come; the newest of them, up to the limit, are the
+    /// newest there are.
     Hit(Box<Match>),
     /// The search is over (never sent for one that was stopped).
     Done {
@@ -236,6 +255,11 @@ impl Caps {
 /// followed, and a subagent's file (deeper, or with another name) is not one. A store that is there twice is read once.
 /// Empty when stopped.
 pub fn transcripts(stores: &[Store], stop: &AtomicBool) -> Vec<Found> {
+    transcripts_of(stores, None, stop)
+}
+
+/// [`transcripts`] of one project folder when `folder` is given. Another folder can have the same project folder.
+fn transcripts_of(stores: &[Store], only: Option<&str>, stop: &AtomicBool) -> Vec<Found> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for (i, store) in stores.iter().enumerate() {
@@ -257,6 +281,9 @@ pub fn transcripts(stores: &[Store], stop: &AtomicBool) -> Vec<Found> {
             let Ok(slug) = folder.file_name().into_string() else {
                 continue;
             };
+            if only.is_some_and(|f| !is_slug_of(&slug, f) && !is_slug_of(&slug, no_end(f))) {
+                continue;
+            }
             let listing = std::fs::read_dir(folder.path()); // sync-ok: runs on the session search's worker
             let Ok(files) = listing else {
                 continue;
@@ -292,13 +319,87 @@ pub fn newest_match(found: &Found, query: &Query, stop: &AtomicBool) -> Outcome 
 
 /// [`newest_match`] with other limits.
 pub fn newest_match_with(found: &Found, query: &Query, stop: &AtomicBool, caps: &Caps) -> Outcome {
-    look(found, query, stop, caps).unwrap_or_else(|e| {
+    read_or_nothing(look(found, query, None, stop, caps))
+}
+
+/// A transcript that cannot be read is no session. Only the kind of the error is said.
+fn read_or_nothing(r: std::io::Result<Outcome>) -> Outcome {
+    r.unwrap_or_else(|e| {
         log::debug!("session search: a transcript was left out: {:?}", e.kind());
         Outcome::Nothing
     })
 }
 
-fn look(found: &Found, query: &Query, stop: &AtomicBool, caps: &Caps) -> std::io::Result<Outcome> {
+/// What the transcript of `found` gives for `want`.
+fn outcome_of(found: &Found, want: &Want, stop: &AtomicBool) -> Outcome {
+    read_or_nothing(match want.query {
+        Some(query) => look(found, query, want.folder, stop, &Caps::REAL),
+        None => newest_of(found, want.folder, stop),
+    })
+}
+
+/// A session as a list without words shows it: its title and its last message. One nobody typed into is none: Claude
+/// cannot resume it.
+fn newest_of(found: &Found, only: Option<&str>, stop: &AtomicBool) -> std::io::Result<Outcome> {
+    if stop.load(Ordering::Relaxed) {
+        return Ok(Outcome::Stopped);
+    }
+    let mut file = File::open(&found.path)?; // sync-ok: runs on a thread of the session search
+    let len = file.metadata()?.len(); // sync-ok: runs on a thread of the session search
+    let head = read_at(&mut file, 0, HEAD_BYTES as u64)?;
+    if !is_interactive_head(&String::from_utf8_lossy(&head)) {
+        return Ok(Outcome::Nothing);
+    }
+    let (first, folder) = start_of(&mut file, &found.slug, stop)?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(Outcome::Stopped);
+    }
+    if !in_folder(folder.as_deref(), only) {
+        return Ok(Outcome::Nothing);
+    }
+    let end = Tail::read(&mut file, len, TITLE_TAIL)?;
+    let mut last = end.last_said();
+    if last.is_none() && len > TITLE_TAIL {
+        last = Tail::read(&mut file, len, LAST_TAIL)?.last_said();
+    }
+    let (title, branch) = (end.title(), end.branch());
+    let Some(line) = last.as_deref().or(first.as_deref()) else {
+        return Ok(Outcome::Nothing);
+    };
+    let title = title.as_deref().or(first.as_deref()).unwrap_or(line);
+    Ok(Outcome::Match(Box::new(Match {
+        found: found.clone(),
+        title: marked(title, None),
+        line: marked(line, None),
+        folder_shown: clean_text(folder.as_deref().unwrap_or_default(), FOLDER_MAX),
+        folder,
+        branch,
+    })))
+}
+
+/// Whether a session of `folder` belongs in a list of `only`. Two folders can share a project folder, so the names are
+/// compared too.
+fn in_folder(folder: Option<&str>, only: Option<&str>) -> bool {
+    only.is_none_or(|o| folder.is_some_and(|f| same_folder(f, o)))
+}
+
+/// Whether two texts name one folder: by Windows' rules on Windows, a separator at the end or not. The disk is not asked.
+fn same_folder(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        let plain = |s: &str| no_end(s).replace('/', "\\").to_lowercase();
+        plain(a) == plain(b)
+    } else {
+        no_end(a) == no_end(b)
+    }
+}
+
+fn look(
+    found: &Found,
+    query: &Query,
+    only: Option<&str>,
+    stop: &AtomicBool,
+    caps: &Caps,
+) -> std::io::Result<Outcome> {
     if stop.load(Ordering::Relaxed) {
         return Ok(Outcome::Stopped);
     }
@@ -314,7 +415,8 @@ fn look(found: &Found, query: &Query, stop: &AtomicBool, caps: &Caps) -> std::io
         Scan::Nothing => None,
         Scan::Stopped => return Ok(Outcome::Stopped),
     };
-    let title = title_of(&mut file, len)?;
+    let end = Tail::read(&mut file, len, TITLE_TAIL)?;
+    let title = end.title();
     if said.is_none() && !title.as_deref().is_some_and(|t| query.holds(t)) {
         return Ok(if len > caps.file {
             Outcome::Cut
@@ -326,14 +428,18 @@ fn look(found: &Found, query: &Query, stop: &AtomicBool, caps: &Caps) -> std::io
     if stop.load(Ordering::Relaxed) {
         return Ok(Outcome::Stopped);
     }
+    if !in_folder(folder.as_deref(), only) {
+        return Ok(Outcome::Nothing);
+    }
     let line = said.as_deref().or(first.as_deref()).unwrap_or_default();
     let title = title.as_deref().or(first.as_deref()).unwrap_or(line);
     Ok(Outcome::Match(Box::new(Match {
         found: found.clone(),
-        title: parts(&clean_text(title, usize::MAX), 0, query),
+        title: marked(title, Some(query)),
         line: snippet(line, query),
         folder_shown: clean_text(folder.as_deref().unwrap_or_default(), FOLDER_MAX),
         folder,
+        branch: end.branch(),
     })))
 }
 
@@ -448,38 +554,84 @@ fn newest_in(block: &[u8], query: &Query, stop: &AtomicBool, line_max: usize) ->
     None
 }
 
-/// The session's title near the end of its transcript: the last one the person gave, else Claude's last one.
-fn title_of(file: &mut File, len: u64) -> std::io::Result<Option<String>> {
-    let start = len.saturating_sub(TITLE_TAIL);
-    let bytes = read_at(file, start, TITLE_TAIL)?;
-    let lines: Vec<&[u8]> = bytes
-        .split(|&b| b == b'\n')
-        .skip(usize::from(start > 0)) // a cut line
-        .collect();
-    let mut of_claude = None;
-    for line in lines.into_iter().rev() {
-        const MARK: &[u8] = b"-title\"";
-        if !line.windows(MARK.len()).any(|w| w == MARK) {
-            continue;
-        }
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
-        let text = |key: &str| {
-            let t = clean_text(v.get(key)?.as_str()?, usize::MAX);
-            (!t.is_empty()).then_some(t)
-        };
-        match v.get("type").and_then(Value::as_str) {
-            Some("custom-title") => {
-                if let Some(t) = text("customTitle") {
-                    return Ok(Some(t));
-                }
-            }
-            Some("ai-title") if of_claude.is_none() => of_claude = text("aiTitle"),
-            _ => {}
-        }
+/// The whole lines at the end of a transcript.
+struct Tail {
+    bytes: Vec<u8>,
+    /// The first line can be a cut one.
+    cut: bool,
+}
+
+impl Tail {
+    fn read(file: &mut File, len: u64, max: u64) -> std::io::Result<Tail> {
+        let start = len.saturating_sub(max);
+        Ok(Tail {
+            bytes: read_at(file, start, max)?,
+            cut: start > 0,
+        })
     }
-    Ok(of_claude)
+
+    /// The lines that hold `mark`, the last one first.
+    fn lines_with<'a>(&'a self, mark: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {
+        let lines: Vec<&[u8]> = self
+            .bytes
+            .split(|&b| b == b'\n')
+            .skip(usize::from(self.cut))
+            .collect();
+        lines
+            .into_iter()
+            .rev()
+            .filter(move |line| line.windows(mark.len()).any(|w| w == mark))
+    }
+
+    /// The session's title: the last one the person gave, else Claude's last one.
+    fn title(&self) -> Option<String> {
+        let mut of_claude = None;
+        for line in self.lines_with(b"-title\"") {
+            let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            let text = |key: &str| {
+                let t = clean_text(v.get(key)?.as_str()?, usize::MAX);
+                (!t.is_empty()).then_some(t)
+            };
+            match v.get("type").and_then(Value::as_str) {
+                Some("custom-title") => {
+                    if let Some(t) = text("customTitle") {
+                        return Some(t);
+                    }
+                }
+                Some("ai-title") if of_claude.is_none() => of_claude = text("aiTitle"),
+                _ => {}
+            }
+        }
+        of_claude
+    }
+
+    /// The branch of the last line that names one. A checkout with no branch says `HEAD`, which is none.
+    fn branch(&self) -> Option<String> {
+        self.lines_with(b"\"gitBranch\"")
+            .find_map(|line| {
+                let v: Value = serde_json::from_slice(line).ok()?;
+                Some(clean_text(v.get("gitBranch")?.as_str()?, BRANCH_MAX))
+            })
+            .filter(|b| !b.is_empty() && b != "HEAD")
+    }
+
+    /// The last thing the person or Claude said. Claude Code's own commands, which start with a tag, are not it.
+    fn last_said(&self) -> Option<String> {
+        self.lines_with(b"\"message\"").find_map(|line| {
+            entries_of_max(&String::from_utf8_lossy(line), MESSAGE_MAX)
+                .into_iter()
+                .rev()
+                .find(|e| match e.role {
+                    Role::User => !e.text.starts_with('<'),
+                    Role::Assistant => true,
+                    Role::Tool => false,
+                })
+                .map(|e| clean_text(&e.text, usize::MAX))
+                .filter(|t| !t.is_empty())
+        })
+    }
 }
 
 /// The first message a person typed and the session's folder, from the start of the transcript. The folder is the first
@@ -537,6 +689,15 @@ fn start_of(
     Ok((first, folder))
 }
 
+/// A folder's text without the separators at its end.
+fn no_end(folder: &str) -> &str {
+    folder.trim_end_matches(if cfg!(windows) {
+        &['/', '\\'][..]
+    } else {
+        &['/']
+    })
+}
+
 fn is_slug_of(slug: &str, cwd: &str) -> bool {
     let own = encode_cwd(cwd);
     if cfg!(windows) {
@@ -568,11 +729,18 @@ pub fn snippet(text: &str, query: &Query) -> Vec<Part> {
             .find(' ')
             .map_or(start, |i| start + i + 1);
     }
-    parts(&clean, start, query)
+    parts(&clean, start, &query.words)
+}
+
+/// `text` as one clean line of at most [`SNIPPET_MAX`] characters from its start, with the words of `query` marked. For
+/// a line another computer sent, too.
+pub fn marked(text: &str, query: Option<&Query>) -> Vec<Part> {
+    let words = query.map_or(&[][..], |q| &q.words);
+    parts(&clean_text(text, usize::MAX), 0, words)
 }
 
 /// Clean text from byte `start` on, cut at [`SNIPPET_MAX`] characters, in marked and plain pieces.
-fn parts(clean: &str, start: usize, query: &Query) -> Vec<Part> {
+fn parts(clean: &str, start: usize, words: &[Word]) -> Vec<Part> {
     let body = &clean[start..];
     let lead = if start > 0 { DOTS } else { "" };
     let room = SNIPPET_MAX - lead.len();
@@ -582,7 +750,7 @@ fn parts(clean: &str, start: usize, query: &Query) -> Vec<Part> {
         Some(_) => (byte_of(room - DOTS.len()).unwrap_or(body.len()), DOTS),
     };
     let mut hits: Vec<(usize, usize)> = Vec::new();
-    for w in &query.words {
+    for w in words {
         for m in w.clean.find_iter(body).take_while(|m| m.start() < end) {
             hits.push((m.start(), m.end().min(end)));
         }
@@ -616,7 +784,19 @@ fn parts(clean: &str, start: usize, query: &Query) -> Vec<Part> {
 /// Looks through the sessions of `stores`, newest first, and calls `on` (from several threads) for each that holds the
 /// words. Blocks until it is over; a set `stop` ends it soon.
 pub fn run(stores: &[Store], query: &Query, stop: &AtomicBool, on: &(dyn Fn(Event) + Sync)) {
-    let mut files = transcripts(stores, stop);
+    let want = Want {
+        query: Some(query),
+        folder: None,
+        limit: RESULTS_MAX,
+    };
+    list(stores, &want, stop, on);
+}
+
+/// Looks through the sessions of `stores`, newest first, and calls `on` (from several threads) for each that `want` is
+/// after. Blocks until it is over; a set `stop` ends it soon.
+pub fn list(stores: &[Store], want: &Want, stop: &AtomicBool, on: &(dyn Fn(Event) + Sync)) {
+    let limit = want.limit.min(RESULTS_MAX);
+    let mut files = transcripts_of(stores, want.folder, stop);
     let more_files = files.len() > FILES_MAX;
     files.truncate(FILES_MAX);
     let threads = std::thread::available_parallelism()
@@ -629,11 +809,11 @@ pub fn run(stores: &[Store], query: &Query, stop: &AtomicBool, on: &(dyn Fn(Even
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
-                while hits.load(Ordering::SeqCst) < RESULTS_MAX {
+                while hits.load(Ordering::SeqCst) < limit {
                     let Some(found) = files.get(next.fetch_add(1, Ordering::SeqCst)) else {
                         break;
                     };
-                    match newest_match(found, query, stop) {
+                    match outcome_of(found, want, stop) {
                         Outcome::Match(m) => {
                             hits.fetch_add(1, Ordering::SeqCst);
                             on(Event::Hit(m));
@@ -653,7 +833,7 @@ pub fn run(stores: &[Store], query: &Query, stop: &AtomicBool, on: &(dyn Fn(Even
     let left = next.load(Ordering::SeqCst) < files.len();
     on(Event::Done {
         cut: cut.load(Ordering::SeqCst),
-        capped: found > RESULTS_MAX || left || more_files,
+        capped: found > limit || left || more_files,
     });
 }
 

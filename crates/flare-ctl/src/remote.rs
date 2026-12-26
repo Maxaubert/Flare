@@ -31,6 +31,21 @@ pub const OUTPUT_DEFAULT: usize = 256 * 1024;
 pub const OUTPUT_MAX: usize = 1024 * 1024;
 /// The most entries `remote.ls` answers; past it the answer says `truncated`.
 pub const LS_MAX: usize = 500;
+/// The most sessions one `remote.sessions` answers, and what it answers when the viewer names no `limit`.
+pub const SESSIONS_MAX: usize = 100;
+pub const SESSIONS_DEFAULT: usize = 50;
+/// The longest `words` of a `remote.sessions`, in characters.
+pub const SESSIONS_WORDS_MAX: usize = 200;
+/// The most bytes of one `remote.sessions` answer's list: past it the older sessions are left out and `more` is true.
+pub const SESSIONS_BYTES: usize = 256 * 1024;
+/// How long a host looks for sessions before it answers with what it has.
+pub const SESSIONS_TIME: std::time::Duration = std::time::Duration::from_secs(20);
+/// The `remote.sessions` a host works on at a time.
+pub const SESSIONS_AT_ONCE: usize = 3;
+/// The most places one `remote.places` answers.
+pub const PLACES_MAX: usize = 64;
+/// The longest name of a place, in characters.
+pub const PLACE_NAME_MAX: usize = 100;
 /// The most lines of history and screen `remote.snapshot` sends.
 pub const SNAPSHOT_LINES: usize = 1000;
 /// The most entries one `remote.convo` answers, and the most the host keeps numbered for a tab (the last ones).

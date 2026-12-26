@@ -88,10 +88,15 @@ mod pair_wire;
 mod pairing;
 mod panel_ctl;
 mod panel_sel;
+#[allow(dead_code)] // the history search and the folder window stand on it
+mod past_far;
+mod past_host;
+mod past_sessions;
 mod pc_read;
 mod pc_stats;
 mod pending_question;
 mod picker_ctl;
+mod places;
 mod plugin_answer;
 mod plugin_ask;
 mod plugin_bar;

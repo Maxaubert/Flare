@@ -17,9 +17,8 @@ use slint::{Model, ModelRc, VecModel};
 
 use super::{AppCtl, UiMsg};
 use crate::accounts::{CLAUDE_VAR, DEFAULT_ID, account_dir, picks_of_env};
-use crate::session_search::{
-    Answer, Check, Hit, Listed, Places, SearchMsg, SearchMsgBox, Sheet, Why, check_open, start,
-};
+use crate::past_sessions::{Held, Listed, PastSession, Sources, Why};
+use crate::session_search::{Answer, SearchMsg, SearchMsgBox, Sheet, start};
 use crate::{SessionPart, SessionSearchRow};
 
 /// The open sheet: its state, and its rows as the window draws them. The rows are one model from the opening to the
@@ -30,11 +29,11 @@ pub(super) struct SearchUi {
 }
 
 /// Where a session runs now.
-enum Holder {
+pub(super) enum Holder {
     /// A tab of this window, by its id.
     Tab(String),
-    /// A hidden session that serves another computer (rule 1302).
-    Hidden,
+    /// A hidden session that serves another computer (rule 1302), by its id.
+    Hidden(String),
 }
 
 fn pieces(parts: &[Part]) -> ModelRc<SessionPart> {
@@ -48,7 +47,7 @@ fn pieces(parts: &[Part]) -> ModelRc<SessionPart> {
     ModelRc::new(VecModel::from(parts))
 }
 
-fn row_of(hit: &Hit, open: bool, now: SystemTime) -> SessionSearchRow {
+fn row_of(hit: &PastSession, open: bool, now: SystemTime) -> SessionSearchRow {
     let name: String = hit.title.iter().map(|p| p.text.as_str()).collect();
     SessionSearchRow {
         title: pieces(&hit.title),
@@ -62,7 +61,7 @@ fn row_of(hit: &Hit, open: bool, now: SystemTime) -> SessionSearchRow {
     }
 }
 
-fn words_of(hit: &Hit) -> String {
+fn words_of(hit: &PastSession) -> String {
     hit.why.as_ref().map(Why::words).unwrap_or_default()
 }
 
@@ -122,14 +121,14 @@ impl AppCtl {
             let post = Arc::clone(&self.deps.post);
             start(
                 ask,
-                self.search_places(),
+                self.past_sources(),
                 Arc::new(move |m| post(UiMsg::SessionSearch(SearchMsgBox(m)))),
             );
         }
     }
 
-    fn search_places(&self) -> Places {
-        Places {
+    pub(super) fn past_sources(&self) -> Sources {
+        Sources {
             claude_dir: self.convo.claude_dir(),
             profile: self.accounts.as_ref().map(|h| h.borrow().profile()),
             accounts: self.search_accounts(),
@@ -138,7 +137,7 @@ impl AppCtl {
     }
 
     /// The extra Claude accounts Flare lists.
-    fn search_accounts(&self) -> Vec<Listed> {
+    pub(super) fn search_accounts(&self) -> Vec<Listed> {
         let Some(hub) = &self.accounts else {
             return Vec::new();
         };
@@ -162,7 +161,7 @@ impl AppCtl {
     /// The variables of a new tab that runs under the Claude account `id`, every other AI's as in any new tab. `None`
     /// when they do not name that account's folder: it is not listed any more, or the accounts share one live login
     /// (rule 1730).
-    fn own_account_env(&self, id: &str) -> Option<Vec<(String, String)>> {
+    pub(super) fn own_account_env(&self, id: &str) -> Option<Vec<(String, String)>> {
         let profile = self.accounts.as_ref()?.borrow().profile();
         let dir = account_dir(&profile, "claude", id)?;
         let mut picks = picks_of_env(&self.deps.host.account_env());
@@ -231,22 +230,12 @@ impl AppCtl {
         }
     }
 
-    fn session_search_found(&mut self, seq: u64, mut hit: Hit) {
+    fn session_search_found(&mut self, seq: u64, mut hit: PastSession) {
         if self.ssearch.as_ref().is_none_or(|ui| ui.sheet.seq() != seq) {
             return;
         }
-        // What runs now says more than its files: a tab can be gone to whatever became of its folder.
-        let open = match self.holder_of(&hit.id) {
-            Some(Holder::Tab(_)) => {
-                hit.why = None;
-                true
-            }
-            Some(Holder::Hidden) => {
-                hit.why = Some(Why::HiddenHere);
-                false
-            }
-            None => false,
-        };
+        self.past_now(&mut hit);
+        let open = hit.held == Held::Tab;
         let row = row_of(&hit, open, SystemTime::now());
         let Some(ui) = self.ssearch.as_mut() else {
             return;
@@ -266,7 +255,7 @@ impl AppCtl {
 
     /// The tab or hidden session whose Claude is in session `session` now. The hub's word, or the id the tab would be
     /// saved with, which stays while the hub holds none for a moment (rule 1286).
-    fn holder_of(&self, session: &str) -> Option<Holder> {
+    pub(super) fn holder_of(&self, session: &str) -> Option<Holder> {
         let in_it = |tab: &str| {
             self.hub.claude_session(tab) == Some(session)
                 || self
@@ -277,8 +266,9 @@ impl AppCtl {
         if let Some(t) = self.model.state.tabs.iter().find(|t| in_it(&t.id)) {
             return Some(Holder::Tab(t.id.clone()));
         }
-        let hidden = self.model.hidden().iter().any(|h| in_it(&h.tab.id));
-        hidden.then_some(Holder::Hidden)
+        let mut hidden = self.model.hidden().iter();
+        let hidden = hidden.find(|h| in_it(&h.tab.id))?;
+        Some(Holder::Hidden(hidden.tab.id.clone()))
     }
 
     /// Session `session` runs already: its tab comes to the front and the sheet closes, or the row says that another
@@ -287,13 +277,10 @@ impl AppCtl {
         match self.holder_of(session) {
             Some(Holder::Tab(tab)) => {
                 self.drop_session_search();
-                self.model.pick(&tab);
-                self.tab_picked();
-                self.refresh();
-                self.focus_terminal();
+                self.go_to_tab(&tab);
                 true
             }
-            Some(Holder::Hidden) => {
+            Some(Holder::Hidden(_)) => {
                 self.refuse_session(session, Why::HiddenHere);
                 true
             }
@@ -314,11 +301,6 @@ impl AppCtl {
         if self.go_to_holder(&id) {
             return;
         }
-        let accounts = self.search_accounts();
-        let shell = crate::tab_host::shell_id_of(&self.prefs);
-        let shells = self.deps.host.manager();
-        let is_dir = Arc::clone(&self.deps.is_dir);
-        let lookup = Arc::clone(&self.deps.lookup);
         let post = Arc::clone(&self.deps.post);
         let Some(ui) = self.ssearch.as_mut() else {
             return;
@@ -327,24 +309,11 @@ impl AppCtl {
         let Some(hit) = ui.sheet.begin_open() else {
             return;
         };
-        let spawned = std::thread::Builder::new()
-            .name("flare-session-open".into())
-            .spawn(move || {
-                let shells = shells.shells();
-                let by = Check {
-                    accounts: &accounts,
-                    is_dir: &*is_dir,
-                    lookup: &*lookup,
-                    shell: shell.as_deref(),
-                    shells: &shells,
-                };
-                let why = check_open(&hit, &by).err();
-                post(UiMsg::SessionSearch(SearchMsgBox(SearchMsg::Checked {
-                    seq,
-                    id: hit.id,
-                    why,
-                })));
-            });
+        let of = id.clone();
+        let spawned = self.check_past(hit, move |why| {
+            let checked = SearchMsg::Checked { seq, id: of, why };
+            post(UiMsg::SessionSearch(SearchMsgBox(checked)));
+        });
         if let Err(e) = spawned {
             log::warn!("session search: no worker to open with: {:?}", e.kind());
             self.session_search_checked(seq, &id, Some(Why::NotThere));
@@ -364,21 +333,13 @@ impl AppCtl {
     }
 
     /// A new tab at the end resumes the session in its folder, unless a tab took it while the worker looked.
-    fn resume_found(&mut self, hit: &Hit) {
+    fn resume_found(&mut self, hit: &PastSession) {
         if self.go_to_holder(&hit.id) {
             return;
         }
-        let env = match &hit.account {
-            // The store every account shares: under the account in use, as any new tab.
-            None => None,
-            Some(account) => {
-                let env = self.own_account_env(account);
-                if env.is_none() {
-                    self.refuse_session(&hit.id, Why::Apart);
-                    return;
-                }
-                env
-            }
+        let env = match self.past_env(hit.account.as_deref()) {
+            Ok(env) => env,
+            Err(why) => return self.refuse_session(&hit.id, why),
         };
         let Some(folder) = hit.folder.as_deref() else {
             return;
