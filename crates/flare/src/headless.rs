@@ -547,7 +547,12 @@ fn stage_dictation(scene: &str, prefs: &PrefStore) {
             crate::dictation_ctl::scene_page(&[pack], None);
         }
         "dictation-voice-download" => {
+            // A download adds its language's chip at once.
             prefs.set("flare.dictation.model", "");
+            prefs.set(
+                flare_dictation::voice::VOICES_KEY,
+                r#"{"added":["no"],"from":{"nb-whisper-large":"no"}}"#,
+            );
             crate::dictation_ctl::scene_page(&[pack], Some(("nb-whisper-large", 42)));
         }
         "dictation-voice-models" => {

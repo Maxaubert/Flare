@@ -138,6 +138,13 @@ pub fn voice_use(id: &str, lang: &str) {
         return;
     }
     let lang = catalog::language_for(id, lang);
+    // An Uninstall that failed is over once the model is wanted again: its card in use has no button to clear the line.
+    {
+        let mut runs = runs();
+        if runs.get(id).is_some_and(|r| r.remove_failed && !r.active) {
+            runs.remove(id);
+        }
+    }
     put_voices(&now.voices_with(id, lang));
     // A model that detects the language itself leaves the picked one as it is, for the next model.
     if !catalog::limited_languages(id) {

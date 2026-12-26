@@ -884,7 +884,7 @@ impl Inner {
         if let Err(err) = sealed {
             log::warn!("dictation store: sealing {}: {err}", e.id);
             undo();
-            return Err(Failure::Disk);
+            return Err(write_failure(&err));
         }
         lock(&self.state).engine_dir = Some(server);
         self.sweep_packs(e, Some(&dir));

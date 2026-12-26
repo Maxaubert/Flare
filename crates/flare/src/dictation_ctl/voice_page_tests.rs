@@ -251,6 +251,18 @@ fn an_uninstalled_model_takes_its_language_when_no_other_model_has_it() {
     assert_eq!(voice_now().chips(), [AUTO]);
 }
 
+/// An Uninstall that failed says so on its card. Using that model ends the line: a card in use has no button for it.
+#[test]
+fn use_clears_the_line_of_an_uninstall_that_failed() {
+    let p = page(["a", "b", "c"], &[]);
+    p.have("base", "no");
+    super::super::finish_remove("base", Err(Failure::Disk));
+    assert_eq!(voice_now().failed["base"], REMOVE_FAILED);
+    assert!(voice_press("base", "use", ALL));
+    assert!(voice_now().failed.is_empty());
+    assert_eq!(in_use(), Some(("base", "no")));
+}
+
 #[test]
 fn an_unknown_model_or_verb_is_nobodys() {
     let _p = page(["a", "b", "c"], &[]);
