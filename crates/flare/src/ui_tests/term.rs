@@ -3630,7 +3630,10 @@ mod flow {
             params: &serde_json::Value,
         ) -> Result<serde_json::Value, crate::remote_link::LinkError> {
             if self.off.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(crate::remote_link::LinkError::Down("no route".into()));
+                return Err(crate::remote_link::LinkError::Down(
+                    "the link ended; ssh said: ssh: connect to host mini port 22: Connection refused"
+                        .into(),
+                ));
             }
             match method {
                 Method::RemotePlaces => return Ok(serde_json::json!({"places": []})),

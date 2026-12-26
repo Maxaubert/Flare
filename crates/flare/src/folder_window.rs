@@ -921,9 +921,7 @@ mod tests {
         // The places are read again: a mark whose row went is gone too.
         assert_eq!(w.marked(), Some(1));
         w.set_places(vec![place("Games", r"C:\Games", PlaceKind::Folder)]);
-        assert_eq!(w.marked(), Some(1), "the computer's row now");
-        w.set_places(Vec::new());
-        assert!(w.marked().is_none_or(|i| i < w.side().len()));
+        assert_eq!(w.marked(), None, "no other row takes it");
     }
 
     #[test]
