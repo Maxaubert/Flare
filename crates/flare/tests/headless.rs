@@ -273,11 +273,15 @@ fn a_missing_bundle_fails_loudly_and_exits_three() {
 }
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-const SCENE_NAMES: [&str; 8] = [
+const SCENE_NAMES: [&str; 12] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
     "start",
+    "start-fall",
+    "start-yellow",
+    "start-empty",
+    "start-long",
     "menu-places",
     "menu-tab",
     "dialog-close",

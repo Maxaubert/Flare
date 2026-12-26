@@ -37,18 +37,35 @@ pub fn to_lab(hex: &str) -> Lab {
     ]
 }
 
-/// OKLab back to a lower-case `#rrggbb`, each channel clipped to the screen (PT `fromLab`).
-pub fn from_lab([lightness, a, b]: Lab) -> String {
+/// OKLab to linear light, not clipped: a channel outside 0..1 is a colour the screen cannot show.
+fn linear([lightness, a, b]: Lab) -> [f64; 3] {
     let l = (lightness + 0.3963377774 * a + 0.2158037573 * b).powf(3.0);
     let m = (lightness - 0.1055613458 * a - 0.0638541728 * b).powf(3.0);
     let s = (lightness - 0.0894841775 * a - 1.291485548 * b).powf(3.0);
-    let rgb = [
+    [
         4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
         -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
         -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
-    ];
+    ]
+}
+
+/// OKLab back to a lower-case `#rrggbb`, each channel clipped to the screen (PT `fromLab`).
+pub fn from_lab(lab: Lab) -> String {
+    let rgb = linear(lab);
     let channel = |v: f64| hex_byte(clamp(unlin(v.max(0.0)), 0.0, 1.0) * 255.0);
     format!("#{}{}{}", channel(rgb[0]), channel(rgb[1]), channel(rgb[2]))
+}
+
+/// A colour of this lightness and hue (radians), as strong as the screen can show it and at most `chroma`.
+pub fn strongest(lightness: f64, chroma: f64, hue: f64) -> String {
+    let mut c = chroma.max(0.0);
+    loop {
+        let lab = [lightness, c * hue.cos(), c * hue.sin()];
+        if c <= 0.0 || linear(lab).iter().all(|v| *v > -0.002 && *v < 1.002) {
+            return from_lab(lab);
+        }
+        c = (c - 0.004).max(0.0);
+    }
 }
 
 /// OKLab lightness, 0 black to 1 white.

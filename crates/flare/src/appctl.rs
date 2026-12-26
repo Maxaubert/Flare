@@ -1502,6 +1502,7 @@ impl AppCtl {
         };
         let rc = Rc::new(RefCell::new(ctl));
         rc.borrow_mut().me = Rc::downgrade(&rc);
+        crate::start_word::wire(&app.global::<crate::StartWord>());
         Self::push_panel_limits(app);
         Self::push_drawer_limits(app);
         Self::bind_callbacks(app, &rc);
@@ -2413,6 +2414,9 @@ impl AppCtl {
         app.set_new_tab_side_title(format!("New tab ({new_key})").into());
         app.set_version_text(format!("Version {}", crate::app_facts::version()).into());
 
+        // The word on the start screen wears the app icon's colours (a pick posts `PrefsChanged`, so it is worn at once).
+        app.global::<crate::StartWord>()
+            .set_icon(flare_settings::app_icon::app_icon(&self.prefs).id.into());
         if view.front_kind == 2 {
             // The Recent folders shown setting counts here too (rule 1470).
             let shown = flare_settings::new_tab::recent_shown(&self.prefs) as usize;
