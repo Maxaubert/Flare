@@ -6723,7 +6723,8 @@ from NVML loaded at run time from System32 only (none without NVIDIA's driver), 
 query made once, on the worker) with DXGI's total; disk `GetDiskFreeSpaceExW`; disk rates PDH; network `GetIfTable2`
 (hardware adapters that are up, no filter rows, no loopback); battery `GetSystemPowerStatus` (only with a battery);
 uptime `GetTickCount64`. macOS: cores `host_processor_info`, disk `statvfs`, network `getifaddrs` (`en` adapters),
-battery IOKit power sources, uptime `kern.boottime`; no GPU, VRAM, temperatures or disk rates. CPU temperature on Windows
+battery IOKit power sources, uptime `kern.boottime`, GPU, VRAM and disk rates from the I/O Registry (rules 1941 to
+1943); no temperatures. CPU temperature on Windows
 comes only from a hardware monitor the user runs, or the board's ACPI zone (rule 1460); never on macOS (private
 interfaces). No admin rights; under `cfg(test)` no thread starts (tests post readings and caps). Measured on the development PC 2026-11-30: every reader under 0.2 ms a tick, the network
 1.4 ms, all together 1.6 ms, the PDH GPU fallback 2.8 ms a tick. Held by `unreadable_items_are_left_out`,
@@ -9761,6 +9762,28 @@ post nothing. Measured on 2026-12-22 on agy 1.6.1 at 120, 50 and 30 columns and 
 `agys_form_counts_in_an_agy_tab_only_and_claudes_form_not_there` (`agent_hub.rs`). Not checked: the spoken
 result with a real Sonara, that agy's hooks see `FLARE_TAB_ID`, agy on a Mac, a tab resized while the form is up,
 and a status line of more than two rows. Source: issue #385.
+1941. **A Mac reads GPU load and VRAM from each `IOAccelerator`'s "PerformanceStatistics".** Public IOKit
+(`IOServiceGetMatchingServices`, `IORegistryEntryCreateCFProperty`): no root, no entitlement. The keys are not
+documented. Measured with `ioreg -r -d 1 -w 0 -c IOAccelerator` on an M5 Pro, 2026-12-22: load "Device Utilization %",
+memory "In use system memory" (not "Alloc system memory", which counts reserved memory). Apple silicon shares the Mac's
+RAM, so VRAM is that figure of the installed RAM. Read but not measured (no such Mac here): "GPU Activity(%)" for the
+load, "vramUsedBytes" plus "vramFreeBytes" for a GPU with its own memory, which wins for VRAM; the load is the busiest
+GPU's. A GPU without these keys gives nothing and the item is left out (rule 1417). No Metal device is made, so a
+two-GPU MacBook does not wake its discrete GPU. Held by `apple_silicon_gpu_statistics_read_load_and_shared_memory`,
+`gpu_statistics_with_vram_the_busiest_gpu_and_odd_values` and `this_mac_reads_its_gpu_vram_and_disk_activity`
+(`pc_read.rs`). Source: the Mac catch-up plan, batch 5 (`docs/superpowers/specs/2026-12-22-mac-catch-up.md`).
+1942. **A Mac reads disk activity from each `IOBlockStorageDriver`'s "Statistics", as `iostat` does.** "Bytes (Read)"
+and "Bytes (Write)" (64-bit counters since boot) are summed over every driver; the rate is the change over the time
+between two readings, none on the first. A total that went back (a drive ejected) gives no rate for that tick. No
+driver with statistics (a bare VM): the item is left out. Held by `disk_activity_is_the_summed_counters_delta` and
+`this_mac_reads_its_gpu_vram_and_disk_activity` (`pc_read.rs`). Source: as rule 1941.
+1943. **On a Mac, GPU, VRAM and disk activity are found by the probe, not assumed.** `Caps::basic` still lists disk
+activity on Windows only; the Mac's probe (its own thread, rule 1417) sets `gpu`, `vram` and `disk_io` from a first
+read, and the sampler reads them only while wanted, the I/O Registry walked on the worker thread. Held by
+`this_mac_reads_its_gpu_vram_and_disk_activity` (strict on a real Mac; on CI's virtual Mac the probe and the readings
+must agree) and `unreadable_items_are_left_out` (`quick_items.rs`). GPU and CPU temperature stay out on macOS (private
+SMC and IOHID interfaces). Measured on the M5 Pro 2026-12-22: the probe 1.7 ms, each of the three under 0.25 ms a tick.
+Source: as rule 1941.
 
 ## Session bridge on macOS (2026-12-22)
 
