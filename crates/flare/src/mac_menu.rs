@@ -49,10 +49,12 @@ pub enum MenuCmd {
     StartAllSessions,
     /// The search over every session: a key, as the items at the top.
     SearchSessions,
+    /// The second shell under the tab's terminal: a key item, as those at the top.
+    SecondShell,
 }
 
 /// Every app command, in menu order (the tag is the place in this list).
-pub const ALL: [MenuCmd; 35] = [
+pub const ALL: [MenuCmd; 36] = [
     MenuCmd::Settings,
     MenuCmd::Quit,
     MenuCmd::NewTab,
@@ -89,6 +91,7 @@ pub const ALL: [MenuCmd; 35] = [
     MenuCmd::EndAllSessions,
     MenuCmd::StartAllSessions,
     MenuCmd::SearchSessions,
+    MenuCmd::SecondShell,
 ];
 
 /// The item's tag (its place in `ALL`, from 1: AppKit's default tag is 0).
@@ -131,6 +134,7 @@ pub fn key_event(cmd: MenuCmd) -> Option<KeyEvent> {
         MenuCmd::Browser => cmd_key("L", "KeyL").shift(),
         MenuCmd::OpenFolder => cmd_key("E", "KeyE").shift(),
         MenuCmd::SearchSessions => cmd_key("H", "KeyH").shift(),
+        MenuCmd::SecondShell => cmd_key("J", "KeyJ").shift(),
         MenuCmd::Tab(n) => cmd_key(&n.to_string(), &format!("Digit{n}")),
         MenuCmd::Quit
         | MenuCmd::CommandHelp
@@ -273,6 +277,7 @@ pub fn main_menu() -> Vec<MenuSpec> {
                 app("Actual Size", MenuCmd::ZoomReset),
                 Entry::Separator,
                 app("Browser Panel", MenuCmd::Browser),
+                app("Second Shell", MenuCmd::SecondShell),
                 Entry::Separator,
                 app("Enter Full Screen", MenuCmd::FullScreen),
             ],
@@ -421,6 +426,7 @@ mod tests {
             ("Browser Panel", "l", Mods::CMD_SHIFT),
             ("Show Folder in Finder", "e", Mods::CMD_SHIFT),
             ("Search Sessions\u{2026}", "h", Mods::CMD_SHIFT),
+            ("Second Shell", "j", Mods::CMD_SHIFT),
         ];
         for (title, key, mods) in cases {
             let i = find(&bar, title);
@@ -449,6 +455,7 @@ mod tests {
             (MenuCmd::Browser, ChordId::Browser),
             (MenuCmd::OpenFolder, ChordId::OpenFolder),
             (MenuCmd::SearchSessions, ChordId::SearchSessions),
+            (MenuCmd::SecondShell, ChordId::Drawer),
         ];
         for (cmd, id) in chords {
             let e = key_event(cmd).expect("a key item");
@@ -517,6 +524,7 @@ mod tests {
             shown("Search Sessions\u{2026}"),
             label(ChordId::SearchSessions)
         );
+        assert_eq!(shown("Second Shell"), label(ChordId::Drawer));
     }
 
     #[test]

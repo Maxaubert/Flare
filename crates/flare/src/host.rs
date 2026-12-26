@@ -229,6 +229,36 @@ impl GridHost {
         self.painter = GridPainter::Cpu;
     }
 
+    /// Draws as `main` does from now on: its palette, face and size, caret setting, focus, painter and GPU device.
+    /// Marks dirty only when one of them differs. The size in pixels and the caret's outline stay this host's own.
+    pub fn wear(&mut self, main: &GridHost) {
+        if self.palette != main.palette {
+            self.set_look(main.palette.clone());
+        }
+        let families: Vec<&str> = main.families.iter().map(String::as_str).collect();
+        self.set_font(&families, main.base_px);
+        self.set_caret(main.caret_shape, main.blink.enabled());
+        let now = (self.clock)();
+        self.set_window_focus(main.blink.focused(), now);
+        // What was asked for, not what `main` paints with: a painter that failed here is not tried on every frame.
+        if self.wanted != main.wanted {
+            self.wanted = main.wanted;
+            self.painter = if self.gpu.is_some() {
+                self.wanted
+            } else {
+                GridPainter::Cpu
+            };
+            self.dirty = true;
+        }
+        if let Some((device, queue)) = &main.readback {
+            if self.readback.as_ref().is_none_or(|(d, _)| d != device) {
+                self.attach_gpu(device, queue);
+            }
+        } else {
+            self.detach_gpu();
+        }
+    }
+
     /// Sets the palette (the grid paints its own ground: the window is solid); marks dirty only when it
     /// differs.
     #[allow(dead_code)] // used by the look controller (Task 23)

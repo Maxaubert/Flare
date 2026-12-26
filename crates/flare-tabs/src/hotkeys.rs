@@ -89,6 +89,7 @@ const ROWS: &[(&str, &str, Src)] = &[
     (TABS, "Search sessions", Src::Chord(ChordId::SearchSessions)),
     (APP, "Tab on a machine", Src::Chord(ChordId::RemoteTab)),
     (APP, "Browser panel", Src::Chord(ChordId::Browser)),
+    (APP, "Second shell", Src::Chord(ChordId::Drawer)),
     (APP, "Open the folder", Src::Chord(ChordId::OpenFolder)),
     (APP, "Show or hide the panel", Src::Chord(ChordId::Panel)),
     (
@@ -293,6 +294,7 @@ mod tests {
             ("Search sessions", "Ctrl+Shift+H", TABS),
             ("Tab on a machine", "Ctrl+Shift+R", APP),
             ("Browser panel", "Ctrl+Shift+L", APP),
+            ("Second shell", "Ctrl+Shift+J", APP),
             ("Open the folder", "Ctrl+Shift+E", APP),
             (
                 "Copy the selection",

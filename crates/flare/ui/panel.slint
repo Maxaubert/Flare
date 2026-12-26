@@ -8,7 +8,9 @@
 import { Theme, Px, SettingsFixed, SettingsInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
 import { ViewThumb } from "scrollbar.slint";
-import { ChangesView, ConvoFileRow, ConvoDiffRow } from "convo.slint";
+import { ChangesView, ConvoFileRow, ConvoDiffRow, ConvoNoteRow } from "convo.slint";
+import { CodeRun, CodeInk } from "code_ink.slint";
+import { FilesView, FilesRow } from "files.slint";
 import { FindBar } from "find.slint";
 import { TipKind } from "tip.slint";
 
@@ -202,6 +204,8 @@ component TextView inherits Rectangle {
     // keep these columns, so the view stays as wide as they need (a temporary sideways scroll) instead of cutting them.
     in property <int> wrapped-cols;
     in property <int> number-count;
+    // The coloured pieces of each row of a code file; empty (or a row with none) draws the row's plain text.
+    in property <[[CodeRun]]> code;
     // The selection the controller holds, as rows and columns: from column `sel-a-col` of row `sel-a-row` to column
     // `sel-b-col` of row `sel-b-row` (not included); the rows between are drawn whole.
     in property <bool> sel-on;
@@ -229,7 +233,11 @@ component TextView inherits Rectangle {
     // kept clear so a full row never runs under the scrollbar.
     out property <int> wrap-cols: root.char-w <= 0px ? 0 : max(8, floor((root.width - root.gutter-w - Px.snap(16px)) / root.char-w));
     property <int> first: max(0, floor(-flick.content-y / root.row-h + 0.01));
-    property <int> count: ceil(root.view-h / root.row-h) + 2;
+    property <int> count: max(1, ceil(root.view-h / root.row-h) + 2);
+    // The width of one column as the text itself draws it. `char-w` is rounded up to a whole pixel (every preferred
+    // width is), which over a long row is several characters: a coloured piece placed by it would stand away from the
+    // one before it.
+    property <length> step-w: ruler.preferred-width / 100;
     out property <int> first-line: root.first;
     out property <length> content-w: flick.content-width;
     out property <length> scroll-x: flick.content-x;
@@ -271,7 +279,18 @@ component TextView inherits Rectangle {
         flick.content-y = min(0px, max(root.view-h - flick.content-height, flick.content-y));
     }
 
+    pure function ink-of(ink: int) -> color {
+        return ink == 1 ? CodeInk.keyword : ink == 2 ? CodeInk.string : ink == 3 ? CodeInk.number : ink == 4 ? CodeInk.comment : ink == 5 ? CodeInk.name : Theme.text;
+    }
+
     clip: true;
+    // A hundred characters, to measure one to a hundredth of a pixel; never drawn.
+    ruler := Text {
+        visible: false;
+        text: "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";
+        font-family: SettingsFixed.font-mono;
+        font-size: 12px;
+    }
     // Measures one character; never drawn.
     probe := Text {
         visible: false;
@@ -288,7 +307,11 @@ component TextView inherits Rectangle {
         content-width: root.wrapped ? max(root.width, root.gutter-w + root.wrapped-cols * root.char-w + Px.snap(16px)) : max(root.width, root.gutter-w + (root.max-cols + 2) * root.char-w);
         content-height: max(root.content-h, root.view-h);
         for k in root.count: Rectangle {
-            property <int> n: root.first + k;
+            // In a coloured file an element keeps its row while the view scrolls (only the one that left the view takes a
+            // new row), so the coloured pieces of the other rows are not made again. The elements are then not in the
+            // order of the lines, which a screen reader that walks them hears; a plain file keeps the order.
+            property <int> n: root.code.length == 0 ? root.first + k : root.first + mod(k + root.count - mod(root.first, root.count), root.count);
+            property <[CodeRun]> runs: root.code[self.n];
             // The row's share of the selection, and whether a line ends on it (its break is drawn as half a column).
             property <bool> in-sel: root.sel-on && self.n >= root.sel-a-row && self.n <= root.sel-b-row;
             property <bool> ends-line: root.nums.length == 0 || self.n + 1 >= root.nums.length || root.nums[self.n + 1] > 0;
@@ -316,6 +339,7 @@ component TextView inherits Rectangle {
                 font-size: 12px;
                 color: Theme.dim2;
             }
+            // Under a coloured row it draws nothing: it stays the measure and what a screen reader reads.
             row-text := Text {
                 x: root.gutter-w;
                 height: parent.height;
@@ -324,7 +348,18 @@ component TextView inherits Rectangle {
                 wrap: no-wrap;
                 font-family: SettingsFixed.font-mono;
                 font-size: 12px;
-                color: Theme.text;
+                color: parent.runs.length == 0 ? Theme.text : transparent;
+            }
+            for run in self.runs: Text {
+                accessible-role: none;
+                x: root.gutter-w + run.col * root.step-w;
+                height: parent.height;
+                vertical-alignment: center;
+                text: run.text;
+                wrap: no-wrap;
+                font-family: SettingsFixed.font-mono;
+                font-size: 12px;
+                color: root.ink-of(run.ink);
             }
         }
         TouchArea {
@@ -467,14 +502,55 @@ component OpenInButton inherits Rectangle {
     }
 }
 
-// The view control over a markdown file (2026-11-10): Compiled, Markdown or Code, the one on show pressed. Flare's own
-// chrome in the header, drawn outside the page. Shorter words when the panel is narrow.
-component MdViewSwitch inherits Rectangle {
+// The way back from a file to the Files view it was opened from: a chevron and the word, as the way back in Changes.
+component FilesBackButton inherits Rectangle {
+    callback clicked();
+    width: Px.snap-up(words.preferred-width) + Px.snap(24px);
+    height: Px.snap(22px);
+    border-radius: Theme.radius-button;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: "Back to the files";
+    accessible-action-default => { root.clicked(); }
+    Path {
+        x: Px.snap(6px) - self.stroke-width / 2;
+        y: Px.snap((parent.height - 10px) / 2) - self.stroke-width / 2;
+        width: 10px + self.stroke-width;
+        height: 10px + self.stroke-width;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: Glyphs.chevron-left;
+        fill: transparent;
+        stroke: ta.has-hover ? Theme.text : Theme.icon;
+        stroke-width: 2.2 * 10px / 24;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    words := Text {
+        x: Px.snap(20px);
+        height: parent.height;
+        vertical-alignment: center;
+        text: "Files";
+        font-family: Theme.font-ui;
+        font-size: 12px;
+        color: ta.has-hover ? Theme.text : Theme.text-soft;
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A choice in the header, the one on show pressed: the views of a markdown file (2026-11-10) and the sources of the
+// Changes panel. Flare's own chrome, drawn outside the page. Shorter words when the panel is narrow.
+component ViewSwitch inherits Rectangle {
     in property <int> current;
     in property <bool> compact;
+    in property <[string]> names;
+    in property <[string]> compact-names;
+    in property <[string]> labels;
+    in property <length> pad: 14px;       // the room beside a word, both sides together
     callback picked(int);
-    property <[string]> names: root.compact ? ["Doc", "Md", "Code"] : ["Compiled", "Markdown", "Code"];
-    property <[string]> labels: ["Show compiled", "Show the markdown", "Show as code"];
     width: lay.preferred-width;
     height: Px.snap(22px);
     border-radius: Theme.radius-button;
@@ -483,8 +559,8 @@ component MdViewSwitch inherits Rectangle {
     lay := HorizontalLayout {
         padding: Px.hair();
         spacing: 0px;
-        for name[i] in root.names: Rectangle {
-            width: Px.snap(word.preferred-width + 14px);
+        for name[i] in root.compact ? root.compact-names : root.names: Rectangle {
+            width: Px.snap(word.preferred-width + root.pad);
             border-radius: Theme.radius-button;
             background: i == root.current ? Theme.hover-hi : (ta.has-hover ? Theme.hover : transparent);
             accessible-role: button;
@@ -802,7 +878,8 @@ export component PanelSlot inherits Rectangle {
     // The slot is drawn only while open. Everything else is set by app.slint from the controller.
     in property <bool> open;
     // 0 nothing yet (a note), 1 image, 2 text, 3 a web page (the browser's own window covers the box),
-    // 4 the Changes of the conversation (stage 6), 5 a device (a phone simulator, issue 248).
+    // 4 the Changes of the conversation (stage 6), 5 a device (a phone simulator, issue 248), 7 the files of the
+    // tab's folder.
     in property <int> kind;
     in property <string> title;
     in property <string> sub;
@@ -821,7 +898,25 @@ export component PanelSlot inherits Rectangle {
     in property <[ConvoFileRow]> convo-files;
     in property <[ConvoDiffRow]> convo-rows;
     in property <int> convo-max-cols;
+    in property <int> convo-num-chars;
+    // The diff's rows are wrapped to these columns (0: not wrapped), and the columns that fit now.
+    in property <int> convo-wrapped-cols;
+    out property <int> convo-wrap-cols: changes.diff-wrap-cols;
+    out property <length> convo-diff-content-w: changes.diff-content-w;
+    out property <length> convo-diff-scroll-x: changes.diff-scroll-x;
+    public function convo-diff-scroll-to-row(row: int) { changes.diff-scroll-to-row(row); }
+    public function convo-diff-reveal(first: int, last: int) { changes.diff-reveal(first, last); }
     in property <string> convo-selected;
+    in property <string> convo-selected-label;
+    // Where the changes come from (this session 0, not committed 1, this branch 2), and a pick. No switch on a remote tab.
+    in property <bool> convo-sources;
+    in property <int> convo-source;
+    callback convo-source-picked(int);
+    property <bool> sources-shown: root.convo-sources && root.kind == 4;
+    out property <bool> convo-sources-visible: root.open && root.sources-shown;
+    out property <length> convo-source-x: source-switch.absolute-position.x;
+    out property <length> convo-source-y: source-switch.absolute-position.y;
+    out property <length> convo-source-w: source-switch.width;
     public function convo-reset-scroll() {
         changes.reset-scroll();
     }
@@ -830,9 +925,94 @@ export component PanelSlot inherits Rectangle {
     out property <int> convo-diff-built: changes.diff-built;
     out property <int> convo-diff-first: changes.diff-first;
     out property <length> convo-diff-row-h: changes.diff-row-h;
+    out property <length> convo-diff-num-w: changes.diff-num-w;
     out property <length> convo-list-row-h: changes.list-row-h;
     callback convo-select(string);
     callback convo-open(string);
+    // The files of the tab's folder (kind 7): see `FilesView` for each. While a note is on show there is no list.
+    in property <[FilesRow]> files-rows;
+    in property <int> files-selected: -1;
+    in-out property <string> files-query;
+    in property <bool> files-hide-on;
+    in property <bool> files-can-hide;
+    in property <int> files-item-count;
+    in property <string> files-empty;
+    callback files-edited(string);
+    callback files-row-clicked(int);
+    callback files-row-menu(int, length, length);
+    callback files-hide-toggled();
+    // A key of the list: up, down, pageup, pagedown, home, end, left, right or enter.
+    callback files-key(string);
+    callback files-tip(string, length, length, length, length, TipKind);
+    // The filter took the keys (a click on it): they are the panel's, as after a press anywhere else in it. Slint takes
+    // them away when the list goes, so whoever changes `kind` asks for `focus-panel` again when the panel had them.
+    callback files-filter-taken();
+    public function files-focus-filter() { files.focus-filter(); }
+    public function files-scroll-to(y: length) { files.scroll-to-y(y); }
+    public function files-reveal(row: int) { files.reveal(row); }
+    property <bool> files-on: root.kind == 7 && root.note == "";
+    out property <bool> files-filter-focused: root.open && root.files-on && files.filter-focused;
+    changed files-filter-focused => {
+        if (root.files-filter-focused) {
+            root.files-filter-taken();
+        }
+    }
+    out property <int> files-built: files.built;
+    out property <int> files-first: files.first;
+    out property <int> files-page-rows: files.page-rows;
+    out property <length> files-scroll-y: files.scroll-y;
+    out property <length> files-row-h: files.row-h;
+    out property <length> files-list-x: files.list-x;
+    out property <length> files-list-y: files.list-y;
+    out property <length> files-list-h: files.list-h;
+    out property <length> files-filter-x: files.filter-x;
+    out property <length> files-filter-y: files.filter-y;
+    out property <length> files-filter-w: files.filter-w;
+    out property <length> files-filter-h: files.filter-h;
+    out property <length> files-hide-x: files.hide-x;
+    out property <length> files-hide-y: files.hide-y;
+    out property <length> files-hide-w: files.hide-w;
+    // The way back in the header, while the panel shows a file that was opened from the list.
+    in property <bool> files-back;
+    callback files-back-clicked();
+    out property <bool> files-back-visible: root.open && root.files-back && !root.bar-only;
+    out property <length> files-back-x: files-back-btn.absolute-position.x;
+    out property <length> files-back-y: files-back-btn.absolute-position.y;
+    out property <length> files-back-w: files-back-btn.width;
+    out property <length> files-back-h: files-back-btn.height;
+    // Where the header's title starts, and the room it has.
+    property <length> title-left: root.files-back ? files-back-btn.x + files-back-btn.width + Px.snap(6px) : Px.snap(12px);
+    out property <length> title-x: title-text.absolute-position.x;
+    out property <length> title-w: title-text.width;
+    // Notes on lines of a diff (`ChangesView`), on a local tab only.
+    in property <int> convo-sel-a: -1;
+    in property <int> convo-sel-b: -1;
+    in property <string> convo-note-label;
+    in-out property <string> convo-note-draft;
+    in property <[ConvoNoteRow]> convo-notes;
+    callback convo-line-down(int, bool);
+    callback convo-line-move(int);
+    // The keys: 0 selects the first line in view, 1 and -1 go to the next line and the one before; with Shift or without.
+    callback convo-line-step(int, bool);
+    in property <string> convo-line-said;
+    in-out property <int> convo-mark: -1;
+    callback convo-note-edited(string);
+    callback convo-note-add(string);
+    callback convo-note-remove(int);
+    callback convo-notes-send();
+    callback convo-tip(string, length, length, length, length, TipKind);
+    out property <bool> convo-note-shown: root.open && root.kind == 4 && changes.note-shown;
+    out property <bool> convo-notes-shown: root.open && root.kind == 4 && changes.notes-shown;
+    out property <length> convo-note-y: changes.note-y;
+    out property <length> convo-note-h: changes.note-h;
+    out property <length> convo-note-field-w: changes.note-field-w;
+    out property <length> convo-notes-y: changes.notes-y;
+    out property <length> convo-notes-h: changes.notes-h;
+    // The note's field has the keys. When it goes out of sight with them, the panel takes them.
+    out property <bool> note-focused: root.open && root.kind == 4 && changes.note-has-focus;
+    changed convo-note-shown => {
+        if (root.open && !root.convo-note-shown && changes.note-has-focus) { keys.focus(); }
+    }
     // A web page (kind 3): the bar, and the still drawn while an overlay hides the browser window.
     in property <string> web-url;
     // A mini-app: no bar (the address is Flare's own and the page cannot navigate).
@@ -1036,14 +1216,16 @@ export component PanelSlot inherits Rectangle {
     out property <length> wrap-button-y: wrap-btn.absolute-position.y;
     out property <length> wrap-button-w: wrap-btn.width;
     // The slot holds the keys (the controller moves them here on a click or the focus chord).
-    out property <bool> has-focus: root.open && (keys.has-focus || (root.kind == 5 && device-keys.has-focus));
+    out property <bool> has-focus: root.open && (keys.has-focus || root.note-focused || (root.kind == 5 && device-keys.has-focus) || root.files-filter-focused);
 
-    // The header's wrap button (a text file): the setting, and a press to flip it. `wrapped` says the rows are wrapped now.
+    // The header's wrap button (a text file, a diff): the setting, and a press to flip it. `wrapped` says the rows are wrapped now.
     in property <bool> wrap-on;
     in property <bool> wrapped;
     in property <int> wrapped-cols;
     in property <[int]> line-nums;
     in property <int> number-count;
+    // A code file's coloured pieces by row (`TextView`).
+    in property <[[CodeRun]]> code-rows;
     // "Draw arrow" (rule 256): a web page or a mini-app of a tab with an agent (the window says), gone when the panel is
     // too narrow for it. There is no "Ask agent" button (rule 1267): what the person marks reaches a Claude agent
     // quietly (rule 1268).
@@ -1074,8 +1256,11 @@ export component PanelSlot inherits Rectangle {
     out property <length> md-x: md-switch.absolute-position.x;
     out property <length> md-y: md-switch.absolute-position.y;
     out property <length> md-w: md-switch.width;
-    // The room the wrap button takes in the header (a text file only), and with "Draw arrow" and the view control beside it.
-    property <length> head-wrap: root.kind == 2 ? Px.snap(28px) : 0px;
+    // The room the wrap button takes in the header (a text file or a diff), and with "Draw arrow" and the view control
+    // beside it. In a panel too narrow for it beside the source switch it is not there (the setting is).
+    property <bool> wrap-shown: root.kind == 2 || (root.kind == 4 && root.convo-selected != "" && (!root.sources-shown || root.width - close-btn.width - Px.snap(8px) - Px.snap(4px) - Px.snap(28px) - Px.snap(2px) - source-switch.width >= Px.snap(4px)));
+    out property <bool> wrap-button-visible: root.open && root.wrap-shown;
+    property <length> head-wrap: root.wrap-shown ? Px.snap(28px) : 0px;
     property <length> head-md: root.md-file ? md-switch.width + Px.snap(6px) : 0px;
     property <length> head-draw: root.draw-shown ? Px.snap(24px + 4px) : 0px;
     // The device's buttons (Home, Lock, Rotate left, Rotate right, More, each 24 px with 2 px between, and the
@@ -1088,11 +1273,16 @@ export component PanelSlot inherits Rectangle {
     in property <string> open-in;
     in property <string> open-in-short;
     callback open-in-clicked();
+    property <length> head-source: root.sources-shown ? source-switch.width + Px.snap(6px) : 0px;
+    property <length> head-rest: root.head-wrap + root.head-draw + root.head-md + root.head-source + root.head-device + root.head-slow;
+    // Beside the source switch the count goes first, then the title: never half a word of either.
+    property <length> head-free: root.width - Px.snap(12px) - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-rest;
+    out property <bool> sub-visible: root.sub != "" && (!root.sources-shown || root.head-free >= title-text.preferred-width + Px.snap(sub-text.preferred-width + 10px));
+    out property <bool> title-visible: !root.sources-shown || root.head-free >= title-text.preferred-width;
     // The header's room decides its words: the full words when they fit beside the other controls with the title keeping
     // `head-title-min`, else the short word, else no button (the title always keeps its room).
-    property <length> head-rest: root.head-wrap + root.head-draw + root.head-md + root.head-device + root.head-slow;
     property <length> head-title-min: Px.snap(80px);
-    property <length> head-room: root.width - Px.snap(12px) - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-rest - (root.sub == "" ? 0px : Px.snap(sub-text.preferred-width + 10px)) - root.head-title-min;
+    property <length> head-room: root.width - root.title-left - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-rest - (root.sub == "" ? 0px : Px.snap(sub-text.preferred-width + 10px)) - root.head-title-min;
     property <int> head-open-mode: root.open-in == "" || root.bar-only ? 0
         : root.head-room >= Px.snap(36px + open-full-probe.preferred-width) + Px.snap(6px) ? 2
         : root.head-room >= Px.snap(36px + open-short-probe.preferred-width) + Px.snap(6px) ? 1
@@ -1120,8 +1310,30 @@ export component PanelSlot inherits Rectangle {
                 return reject;
             }
             if (event.text == Key.Escape) {
+                // Selected lines of a diff go first.
+                if (root.kind == 4 && changes.note-shown) {
+                    root.convo-line-down(-1, false);
+                    return accept;
+                }
                 root.escape();
                 return accept;
+            }
+            if (root.files-back-visible && event.text == Key.Backspace) {
+                root.files-back-clicked();
+                return accept;
+            }
+            if (root.files-on) {
+                if (event.text == Key.UpArrow) { root.files-key("up"); return accept; }
+                if (event.text == Key.DownArrow) { root.files-key("down"); return accept; }
+                if (event.text == Key.PageUp) { root.files-key("pageup"); return accept; }
+                if (event.text == Key.PageDown) { root.files-key("pagedown"); return accept; }
+                if (event.text == Key.Home) { root.files-key("home"); return accept; }
+                if (event.text == Key.End) { root.files-key("end"); return accept; }
+                if (event.text == Key.LeftArrow) { root.files-key("left"); return accept; }
+                if (event.text == Key.RightArrow) { root.files-key("right"); return accept; }
+                if (event.text == Key.Return) { root.files-key("enter"); return accept; }
+                if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) { files.menu-at-selected(); return accept; }
+                if (event.text == Key.Tab || event.text == Key.Backtab) { files.focus-filter(); return accept; }
             }
             if (root.kind == 2) {
                 if (event.text == Key.UpArrow) { txt.scroll-by(0px, txt.row-h); return accept; }
@@ -1134,15 +1346,58 @@ export component PanelSlot inherits Rectangle {
                 if (event.text == Key.RightArrow) { txt.scroll-by(-Px.snap(24px), 0px); return accept; }
             }
             if (root.kind == 4) {
+                // Ctrl+Enter, Cmd+Enter on a Mac (Slint calls both `control`, rule 1006).
+                if (event.text == Key.Return && event.modifiers.control) {
+                    if (changes.notes-shown && !event.modifiers.alt) {
+                        root.convo-notes-send();
+                        return accept;
+                    }
+                    return reject;
+                }
+                // The newest note, which is the one in view. A held key takes no more than one.
+                if (event.text == Key.Delete && changes.notes-shown) {
+                    if (!event.repeat) { root.convo-note-remove(root.convo-notes.length - 1); }
+                    return accept;
+                }
+                if (!changes.in-diff) {
+                    if (event.text == Key.UpArrow) { changes.list-step(-1); return accept; }
+                    if (event.text == Key.DownArrow) { changes.list-step(1); return accept; }
+                    if (event.text == Key.PageUp) { changes.list-page(-1); return accept; }
+                    if (event.text == Key.PageDown) { changes.list-page(1); return accept; }
+                    if (event.text == Key.Home) { changes.list-go(0); return accept; }
+                    if (event.text == Key.End) { changes.list-go(root.convo-files.length - 1); return accept; }
+                    if (event.text == Key.Return || event.text == " ") {
+                        if (changes.list-open()) { return accept; }
+                        return reject;
+                    }
+                    // Never the source on show: a pick of it reads again.
+                    if (event.text == Key.LeftArrow && root.sources-shown) {
+                        if (root.convo-source > 0) { root.convo-source-picked(root.convo-source - 1); }
+                        return accept;
+                    }
+                    if (event.text == Key.RightArrow && root.sources-shown) {
+                        if (root.convo-source < 2) { root.convo-source-picked(root.convo-source + 1); }
+                        return accept;
+                    }
+                    return reject;
+                }
+                if (changes.note-shown) {
+                    if (event.text == Key.UpArrow) { root.convo-line-step(-1, event.modifiers.shift); return accept; }
+                    if (event.text == Key.DownArrow) { root.convo-line-step(1, event.modifiers.shift); return accept; }
+                    if (event.text == Key.Return) { changes.focus-note(); return accept; }
+                } else if (event.text == " " && root.sources-shown) {
+                    root.convo-line-step(0, false);
+                    return accept;
+                }
                 if (event.text == Key.UpArrow) { changes.scroll-by(0px, changes.diff-row-h); return accept; }
                 if (event.text == Key.DownArrow) { changes.scroll-by(0px, -changes.diff-row-h); return accept; }
                 if (event.text == Key.PageUp) { changes.scroll-by(0px, changes.page()); return accept; }
                 if (event.text == Key.PageDown) { changes.scroll-by(0px, -changes.page()); return accept; }
                 if (event.text == Key.Home) { changes.scroll-to(true); return accept; }
                 if (event.text == Key.End) { changes.scroll-to(false); return accept; }
-                if (event.text == Key.LeftArrow && changes.in-diff) { changes.scroll-by(Px.snap(24px), 0px); return accept; }
-                if (event.text == Key.RightArrow && changes.in-diff) { changes.scroll-by(-Px.snap(24px), 0px); return accept; }
-                if (event.text == Key.Backspace && changes.in-diff) { changes.back(); return accept; }
+                if (event.text == Key.LeftArrow) { changes.scroll-by(Px.snap(24px), 0px); return accept; }
+                if (event.text == Key.RightArrow) { changes.scroll-by(-Px.snap(24px), 0px); return accept; }
+                if (event.text == Key.Backspace) { changes.back(); return accept; }
             }
             if (root.kind == 1) {
                 if (event.text == Key.UpArrow) { img.scroll-by(0px, Px.snap(24px)); return accept; }
@@ -1179,9 +1434,16 @@ export component PanelSlot inherits Rectangle {
             height: root.header-h;
             visible: !root.bar-only;
             background: Theme.tabs;
-            Text {
-                x: Px.snap(12px);
-                width: parent.width - Px.snap(12px) - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-extra - (root.sub == "" ? 0px : Px.snap(sub-text.preferred-width + 10px));
+            files-back-btn := FilesBackButton {
+                x: Px.snap(6px);
+                y: Px.snap((parent.height - self.height) / 2);
+                visible: root.files-back;
+                clicked => { root.files-back-clicked(); }
+            }
+            title-text := Text {
+                x: root.title-left;
+                width: max(0px, parent.width - root.title-left - Px.snap(8px) - close-btn.width - Px.snap(8px) - root.head-extra - (root.sub-visible ? Px.snap(sub-text.preferred-width + 10px) : 0px));
+                visible: root.title-visible;
                 height: parent.height;
                 vertical-alignment: center;
                 text: root.title;
@@ -1195,17 +1457,17 @@ export component PanelSlot inherits Rectangle {
                 x: parent.width - close-btn.width - Px.snap(8px) - Px.snap(8px) - root.head-extra - self.preferred-width;
                 height: parent.height;
                 vertical-alignment: center;
-                visible: root.sub != "";
+                visible: root.sub-visible;
                 text: root.sub;
                 font-family: Theme.font-ui;
                 font-size: 11.5px;
                 color: Theme.dim;
             }
-            // The wrap button sits left of the close button, on a text file only.
+            // The wrap button sits left of the close button, on a text file and a diff.
             wrap-btn := WebButton {
                 x: parent.width - close-btn.width - Px.snap(8px) - Px.snap(4px) - self.width;
                 y: (parent.height - self.height) / 2;
-                visible: root.kind == 2;
+                visible: root.wrap-shown;
                 path: Glyphs.wrap;
                 label: root.wrap-on ? "Wrap long lines: on" : "Wrap long lines: off";
                 on: root.wrap-on;
@@ -1220,13 +1482,29 @@ export component PanelSlot inherits Rectangle {
                 on: root.draw-active;
                 activated => { root.draw-arrow(); }
             }
-            md-switch := MdViewSwitch {
+            md-switch := ViewSwitch {
                 x: parent.width - close-btn.width - Px.snap(8px) - Px.snap(4px) - root.head-wrap - root.head-draw - Px.snap(2px) - self.width;
                 y: (parent.height - self.height) / 2;
                 visible: root.md-file;
                 current: root.md-view;
                 compact: root.width < 460px;
+                names: ["Compiled", "Markdown", "Code"];
+                compact-names: ["Doc", "Md", "Code"];
+                labels: ["Show compiled", "Show the markdown", "Show as code"];
                 picked(i) => { root.md-view-picked(i); }
+            }
+            // A press on the one on show reads again.
+            source-switch := ViewSwitch {
+                x: parent.width - close-btn.width - Px.snap(8px) - Px.snap(4px) - root.head-wrap - Px.snap(2px) - self.width;
+                y: (parent.height - self.height) / 2;
+                visible: root.sources-shown;
+                current: root.convo-source;
+                compact: root.width < 460px;
+                pad: self.compact ? 8px : 14px;
+                names: ["This session", "Not committed", "This branch"];
+                compact-names: ["Session", "Uncommitted", "Branch"];
+                labels: ["Show changes of this session", "Show changes not committed", "Show changes of this branch"];
+                picked(i) => { root.convo-source-picked(i); }
             }
             // The device's buttons, right to left from the close: a rule, More, Rotate right, Rotate left, Lock, Home.
             Rectangle {
@@ -1874,6 +2152,7 @@ export component PanelSlot inherits Rectangle {
                 max-cols: root.max-cols;
                 foot: root.foot;
                 nums: root.line-nums;
+                code: root.code-rows;
                 wrapped: root.wrapped;
                 wrapped-cols: root.wrapped-cols;
                 number-count: root.number-count;
@@ -1894,10 +2173,56 @@ export component PanelSlot inherits Rectangle {
                 files: root.convo-files;
                 rows: root.convo-rows;
                 max-cols: root.convo-max-cols;
+                num-chars: root.convo-num-chars;
+                wrapped-cols: root.convo-wrapped-cols;
                 selected: root.convo-selected;
+                selected-label: root.convo-selected-label;
                 select(p) => { root.convo-select(p); }
                 open(p) => { root.convo-open(p); }
+                keys-on: keys.has-focus;
+                mark <=> root.convo-mark;
+                line-said: root.convo-line-said;
+                notes-on: root.convo-sources;
+                sel-a: root.convo-sel-a;
+                sel-b: root.convo-sel-b;
+                note-label: root.convo-note-label;
+                note-draft <=> root.convo-note-draft;
+                notes: root.convo-notes;
+                line-down(line, shift) => { root.convo-line-down(line, shift); }
+                line-move(line) => { root.convo-line-move(line); }
+                note-edited(t) => { root.convo-note-edited(t); }
+                note-add(t) => { root.convo-note-add(t); }
+                note-remove(i) => { root.convo-note-remove(i); }
+                notes-send => { root.convo-notes-send(); }
+                note-leave => { keys.focus(); }
+                tip(s, x, y, w, h, tk) => { root.convo-tip(s, x, y, w, h, tk); }
                 pressed => { root.pressed(); }
+            }
+            files := FilesView {
+                width: parent.width;
+                height: parent.height;
+                visible: root.files-on;
+                rows: root.files-rows;
+                selected: root.files-selected;
+                query <=> root.files-query;
+                hide-on: root.files-hide-on;
+                can-hide: root.files-can-hide;
+                item-count: root.files-item-count;
+                empty: root.files-empty;
+                edited(q) => { root.files-edited(q); }
+                row-clicked(i) => { root.files-row-clicked(i); }
+                row-menu(i, x, y) => { root.files-row-menu(i, x, y); }
+                hide-toggled => { root.files-hide-toggled(); }
+                pressed => { root.pressed(); }
+                filter-escape => { root.escape(); }
+                to-list => {
+                    keys.focus();
+                    // With no row picked yet the list starts at its first one.
+                    if (root.files-selected < 0) {
+                        root.files-key("home");
+                    }
+                }
+                tip(s, x, y, w, h, tk) => { root.files-tip(s, x, y, w, h, tk); }
             }
             if root.note != "": PanelNote {
                 width: parent.width;

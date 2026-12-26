@@ -14,6 +14,11 @@ pub const ATTACH_FILES: &str = "Attach files\u{2026}";
 /// One folder, the same way.
 pub const ATTACH_FOLDER: &str = "Attach folder\u{2026}";
 
+/// The last row of the terminal's menu: the tab's second shell under it, or away. In the second shell's own menu the
+/// last row hides it.
+pub const OPEN_SECOND_SHELL: &str = "Open second shell";
+pub const HIDE_SECOND_SHELL: &str = "Hide second shell";
+
 /// Where the terminal's menu was opened and what lay under the pointer.
 pub struct TermMenuAt {
     pub tab: String,
@@ -151,6 +156,28 @@ pub fn term_menu_rows(
     rows
 }
 
+/// The second shell's rows: `term_menu_rows` without the rows that are about the tab's agent or its prompt (Attach) and
+/// without Command help, which is about the tab's own shell.
+pub fn plain_menu_rows(m: &TermMenuAt, find_label: &str) -> Vec<TermMenuRow> {
+    let mut rows = term_menu_rows(m, false, find_label, "");
+    rows.retain(|r| r.act != TermMenuAct::Attach);
+    rows
+}
+
+/// The row that opens or hides the tab's second shell, in a group of its own, with its key.
+pub fn second_shell_row(open: bool, key: &str) -> MenuRowData {
+    MenuRowData {
+        hint: key.to_string(),
+        icon: "menu-panel",
+        group: true,
+        ..MenuRowData::plain(if open {
+            HIDE_SECOND_SHELL
+        } else {
+            OPEN_SECOND_SHELL
+        })
+    }
+}
+
 fn row(label: &str, hint: &str, icon: &'static str, act: TermMenuAct) -> TermMenuRow {
     TermMenuRow {
         label: label.to_string(),
@@ -224,6 +251,25 @@ mod tests {
 
     fn labels(rows: &[TermMenuRow]) -> Vec<&str> {
         rows.iter().map(|r| r.label.as_str()).collect()
+    }
+
+    #[test]
+    fn the_second_shells_menu_has_no_row_about_the_tabs_agent_or_its_shell() {
+        let m = at("x", Some("https://a.b"), Some(file_path()));
+        let full = term_menu_rows(&m, true, FIND, HELP);
+        let plain = plain_menu_rows(&m, FIND);
+        let want: Vec<&str> = labels(&full)
+            .into_iter()
+            .filter(|l| ![ATTACH_FILES, ATTACH_FOLDER, "Command help"].contains(l))
+            .collect();
+        assert_eq!(labels(&plain), want);
+        assert_eq!(full.len(), plain.len() + 3);
+        let row = second_shell_row(true, "K");
+        assert_eq!(
+            (row.label.as_str(), row.hint.as_str()),
+            (HIDE_SECOND_SHELL, "K")
+        );
+        assert_eq!(second_shell_row(false, "K").label, OPEN_SECOND_SHELL);
     }
 
     #[test]

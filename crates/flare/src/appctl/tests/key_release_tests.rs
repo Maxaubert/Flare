@@ -18,10 +18,20 @@ use crate::window::{KeyPath, handle_focus, handle_key, release_outcome};
 
 /// The key path the window builds, over the fixture's controller and window.
 pub(super) fn key_path(f: &Fx, front: Option<Arc<TermHandle>>) -> KeyPath {
+    key_path_with(f, front, Rc::default())
+}
+
+/// The same with the window's part of the second shell's drawer.
+pub(super) fn key_path_with(
+    f: &Fx,
+    front: Option<Arc<TermHandle>>,
+    drawer: Rc<crate::shell_drawer::DrawerView>,
+) -> KeyPath {
     KeyPath::new(
         Rc::downgrade(&f.ctl),
         Rc::new(RefCell::new(front)),
         Rc::new(RefCell::new(CaretFollower::new())),
+        drawer,
         f.h.comp.as_weak(),
         Rc::new(RefCell::new(GridHost::new(
             Box::new(FakeGlyphs::new(8, 16)),

@@ -50,9 +50,50 @@ pub enum RunOut {
     TimedOut,
 }
 
+/// What a program printed, byte for byte (paths and file text need not be UTF-8), up to a limit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BytesOut {
+    /// `cut`: it had more to say than was asked for, so how it ended is not known.
+    Done {
+        out: Vec<u8>,
+        cut: bool,
+    },
+    /// It exited with code 1 and printed nothing at all, no error either: how git says that there is none.
+    Nothing,
+    /// It ran and failed in any other way: its error text, which may be empty.
+    Failed(String),
+    /// It is not installed.
+    Missing,
+    TimedOut,
+}
+
 /// Runs a program. The real one spawns; the tests' one answers from a table.
 pub trait Runner: Send + Sync {
     fn run(&self, prog: &str, args: &[String], cwd: Option<&Path>, timeout: Duration) -> RunOut;
+
+    /// Runs `git` for the Changes view (`git_review`): at most `max` bytes of what it prints. The real runner also
+    /// shuts it off from the network and from a repo named in Flare's own environment. A runner with text only knows no
+    /// exit code, so it never answers [`BytesOut::Nothing`].
+    fn run_bytes(
+        &self,
+        prog: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        timeout: Duration,
+        max: usize,
+    ) -> BytesOut {
+        match self.run(prog, args, cwd, timeout) {
+            RunOut::Ok(s) => {
+                let mut out = s.into_bytes();
+                let cut = out.len() > max;
+                out.truncate(max);
+                BytesOut::Done { out, cut }
+            }
+            RunOut::Failed(why) => BytesOut::Failed(why),
+            RunOut::Missing => BytesOut::Missing,
+            RunOut::TimedOut => BytesOut::TimedOut,
+        }
+    }
 }
 
 /// A runner that runs nothing: every program is missing. The app's own tests and `--e2e` use it.
@@ -69,16 +110,71 @@ pub struct ProcRunner;
 
 impl Runner for ProcRunner {
     fn run(&self, prog: &str, args: &[String], cwd: Option<&Path>, timeout: Duration) -> RunOut {
-        // macOS: found in the login shell's PATH or Homebrew, never Apple's git shim without the tools (rules 1913,
-        // 1914), and run with that PATH.
-        #[cfg(target_os = "macos")]
-        let (prog, path) = match macos::program(prog) {
-            Some(found) => (found, std::env::join_paths(macos::path()).ok()),
-            None => return RunOut::Missing,
+        match Self::found(prog) {
+            Some((prog, path)) => Self::run_at(&prog, args, cwd, timeout, path),
+            None => RunOut::Missing,
+        }
+    }
+
+    fn run_bytes(
+        &self,
+        prog: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        timeout: Duration,
+        max: usize,
+    ) -> BytesOut {
+        let Some((prog, path)) = Self::found(prog) else {
+            return BytesOut::Missing;
         };
-        #[cfg(not(target_os = "macos"))]
-        let (prog, path) = (PathBuf::from(prog), None);
-        Self::run_at(&prog, args, cwd, timeout, path)
+        match Self::run_raw(&prog, args, cwd, timeout, path, Some(max)) {
+            Ok(r) if r.ok || r.cut => BytesOut::Done {
+                out: r.out,
+                cut: r.cut,
+            },
+            Ok(r) => failed_bytes(&r),
+            Err(RunOut::Missing) => BytesOut::Missing,
+            Err(RunOut::TimedOut) => BytesOut::TimedOut,
+            Err(RunOut::Ok(why) | RunOut::Failed(why)) => BytesOut::Failed(why),
+        }
+    }
+}
+
+/// How a program that ran ended, and what it printed.
+struct Raw {
+    ok: bool,
+    /// `None` when a signal ended it.
+    code: Option<i32>,
+    out: Vec<u8>,
+    err: Vec<u8>,
+    /// `out` stopped at the limit.
+    cut: bool,
+}
+
+/// The most of a program's error text a limited run keeps.
+const ERR_MAX: usize = 64 * 1024;
+
+fn lossy(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+/// What a read for the Changes view adds to git's environment: nothing is fetched (a partial clone would fetch a
+/// missing file by itself, with a program its own config may name), nothing asks for a password, and the repo is the
+/// one the folder is in.
+fn review_env(cmd: &mut std::process::Command) {
+    cmd.env("GIT_ALLOW_PROTOCOL", "none")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ASKPASS", "");
+    for k in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_EXTERNAL_DIFF",
+        "GIT_CONFIG_PARAMETERS",
+    ] {
+        cmd.env_remove(k);
     }
 }
 
@@ -126,6 +222,19 @@ impl ProcRunner {
         cmd
     }
 
+    /// The program to start for `prog` and the PATH it gets. macOS: found in the login shell's PATH or Homebrew, never
+    /// Apple's git shim without the tools (rules 1913, 1914), and run with that PATH.
+    #[cfg(target_os = "macos")]
+    fn found(prog: &str) -> Option<(PathBuf, Option<std::ffi::OsString>)> {
+        let found = macos::program(prog)?;
+        Some((found, std::env::join_paths(macos::path()).ok()))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn found(prog: &str) -> Option<(PathBuf, Option<std::ffi::OsString>)> {
+        Some((PathBuf::from(prog), None))
+    }
+
     /// Runs `prog` as it is named, with `path` as its PATH when given.
     fn run_at(
         prog: &Path,
@@ -134,8 +243,29 @@ impl ProcRunner {
         timeout: Duration,
         path: Option<std::ffi::OsString>,
     ) -> RunOut {
+        match Self::run_raw(prog, args, cwd, timeout, path, None) {
+            Ok(r) if r.ok => RunOut::Ok(lossy(&r.out)),
+            Ok(r) => RunOut::Failed(failed_text(lossy(&r.out), lossy(&r.err))),
+            Err(e) => e,
+        }
+    }
+
+    /// Runs `prog` to its end. `review`: a read for the Changes view, with [`review_env`] and at most this many bytes
+    /// of what it prints; the pipe is dropped there, which ends git. The error is `Missing`, `Failed` (it did not
+    /// start) or `TimedOut`.
+    fn run_raw(
+        prog: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+        timeout: Duration,
+        path: Option<std::ffi::OsString>,
+        review: Option<usize>,
+    ) -> Result<Raw, RunOut> {
         use std::io::Read;
         let mut cmd = Self::command(prog, args, cwd, path);
+        if review.is_some() {
+            review_env(&mut cmd);
+        }
         #[cfg(target_os = "macos")]
         flare_proc::own_group(&mut cmd, true);
         #[cfg(windows)]
@@ -147,22 +277,34 @@ impl ProcRunner {
         }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RunOut::Missing,
-            Err(e) => return RunOut::Failed(e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(RunOut::Missing),
+            Err(e) => return Err(RunOut::Failed(e.to_string())),
         };
         // Git for Windows' `git.exe` is a launcher that starts the real one: a kill-on-close job ends the whole tree
         // when it is dropped (at a timeout, before the pipes are read, or when this call returns), so a hung program
         // never outlives its timeout.
         #[cfg(windows)]
         let mut tree = flare_proc::job::guard_child(&child).ok();
-        // Both pipes drain on threads of their own, so a chatty program never blocks on a full pipe.
-        let drain = |r: Option<Box<dyn Read + Send>>| {
+        // Both pipes drain on threads of their own, so a chatty program never blocks on a full pipe. Past `max` the
+        // pipe is dropped, or read on and thrown away (`rest`).
+        let drain = |r: Option<Box<dyn Read + Send>>, max: Option<usize>, rest: bool| {
             std::thread::spawn(move || {
                 let mut s = Vec::new();
+                let mut cut = false;
                 if let Some(mut r) = r {
-                    let _ = r.read_to_end(&mut s);
+                    let _ = match max {
+                        Some(max) => r.by_ref().take(max as u64 + 1).read_to_end(&mut s),
+                        None => r.read_to_end(&mut s),
+                    };
+                    if let Some(max) = max {
+                        cut = s.len() > max;
+                        s.truncate(max);
+                    }
+                    if rest {
+                        let _ = std::io::copy(&mut r, &mut std::io::sink());
+                    }
                 }
-                String::from_utf8_lossy(&s).into_owned()
+                (s, cut)
             })
         };
         let out = drain(
@@ -170,12 +312,16 @@ impl ProcRunner {
                 .stdout
                 .take()
                 .map(|o| Box::new(o) as Box<dyn Read + Send>),
+            review,
+            false,
         );
         let err = drain(
             child
                 .stderr
                 .take()
                 .map(|o| Box::new(o) as Box<dyn Read + Send>),
+            review.map(|_| ERR_MAX),
+            true,
         );
         let start = Instant::now();
         let status = loop {
@@ -196,12 +342,17 @@ impl ProcRunner {
                 Err(_) => break None,
             }
         };
-        let out = out.join().unwrap_or_default(); // sync-ok: the git marks worker
-        let err = err.join().unwrap_or_default(); // sync-ok: the git marks worker
+        let (out, cut) = out.join().unwrap_or_default(); // sync-ok: the git marks worker
+        let (err, _) = err.join().unwrap_or_default(); // sync-ok: the git marks worker
         match status {
-            None => RunOut::TimedOut,
-            Some(s) if s.success() => RunOut::Ok(out),
-            Some(_) => RunOut::Failed(failed_text(out, err)),
+            None => Err(RunOut::TimedOut),
+            Some(s) => Ok(Raw {
+                ok: s.success(),
+                code: s.code(),
+                out,
+                err,
+                cut,
+            }),
         }
     }
 }
@@ -213,6 +364,16 @@ fn failed_text(out: String, err: String) -> String {
         out
     } else {
         err
+    }
+}
+
+/// A failed run for the Changes view. Only a clean exit 1 with no output is [`BytesOut::Nothing`]: a crash or a kill
+/// prints nothing either.
+fn failed_bytes(r: &Raw) -> BytesOut {
+    if r.code == Some(1) && r.out.is_empty() && r.err.is_empty() {
+        BytesOut::Nothing
+    } else {
+        BytesOut::Failed(failed_text(lossy(&r.out), lossy(&r.err)))
     }
 }
 
@@ -419,6 +580,12 @@ struct Worker {
 pub(crate) const ON_LOCAL_VOLUME: fn(&Path) -> bool = macos::on_local_volume;
 #[cfg(not(target_os = "macos"))]
 pub(crate) const ON_LOCAL_VOLUME: fn(&Path) -> bool = |_| true;
+
+/// BLOCKING: whether a folder is on a disk of this computer. Windows names a network folder in its path, which the
+/// caller turns away; on a Mac a mounted server looks like any folder.
+pub fn on_local_disk(folder: &Path) -> bool {
+    ON_LOCAL_VOLUME(folder)
+}
 
 impl Worker {
     fn new(runner: Arc<dyn Runner>, post: Arc<dyn Fn(News) + Send + Sync>) -> Self {
@@ -801,6 +968,93 @@ mod tests {
         for name in ["GIT_NO_LAZY_FETCH", "GIT_TERMINAL_PROMPT"] {
             let set = vars.get(std::ffi::OsStr::new(name)).copied().flatten();
             assert!(set.is_some(), "{name}");
+        }
+    }
+
+    /// The Changes view's reads: no more than the limit is kept, and a full answer says it is whole. The program is this
+    /// test itself, listing its tests.
+    #[test]
+    fn a_limited_run_stops_at_its_limit_and_a_plain_one_does_not() {
+        let me = std::env::current_exe().unwrap();
+        let args = ["--list".to_string()];
+        let long = Duration::from_secs(60);
+        let RunOut::Ok(all) = ProcRunner::run_at(&me, &args, None, long, None) else {
+            panic!("the list failed");
+        };
+        assert!(all.len() > 2000, "{}", all.len());
+        let me = me.to_str().unwrap();
+        let BytesOut::Done { out, cut } = ProcRunner.run_bytes(me, &args, None, long, 100) else {
+            panic!("the limited list failed");
+        };
+        assert!(cut);
+        assert_eq!(out, &all.as_bytes()[..100]);
+        let whole = ProcRunner.run_bytes(me, &args, None, long, all.len());
+        let want = BytesOut::Done {
+            out: all.into_bytes(),
+            cut: false,
+        };
+        assert!(whole == want);
+    }
+
+    #[test]
+    fn only_a_silent_exit_1_says_that_there_is_nothing() {
+        let ended = |code: Option<i32>, out: &str, err: &str| {
+            failed_bytes(&Raw {
+                ok: false,
+                code,
+                out: out.as_bytes().to_vec(),
+                err: err.as_bytes().to_vec(),
+                cut: false,
+            })
+        };
+        let failed = |why: &str| BytesOut::Failed(why.into());
+        assert_eq!(ended(Some(1), "", ""), BytesOut::Nothing);
+        // A kill, git's own fatal exit and a crash on Windows, all with no word.
+        for code in [None, Some(2), Some(128), Some(-1_073_741_819)] {
+            assert_eq!(ended(code, "", ""), failed(""), "{code:?}");
+        }
+        assert_eq!(ended(Some(1), "", "warning: x"), failed("warning: x"));
+        assert_eq!(ended(Some(1), "x", ""), failed("x"));
+        assert_eq!(ended(Some(1), "", "\n"), failed(""));
+    }
+
+    /// The runners of the other tests answer a limited read from their text.
+    #[test]
+    fn a_runner_with_text_only_answers_in_bytes() {
+        let fake = Fake::default();
+        *fake.git.lock().unwrap() = "abcdef".into();
+        let ask = |max| fake.run_bytes("git", &[], None, GIT_TIMEOUT, max);
+        let done = |out: &str, cut| BytesOut::Done {
+            out: out.as_bytes().to_vec(),
+            cut,
+        };
+        assert_eq!(ask(4), done("abcd", true));
+        assert_eq!(ask(6), done("abcdef", false));
+        let none = NoRunner.run_bytes("git", &[], None, GIT_TIMEOUT, 4);
+        assert_eq!(none, BytesOut::Missing);
+    }
+
+    #[test]
+    fn a_review_read_cannot_fetch_and_takes_no_repo_from_the_environment() {
+        let mut cmd = std::process::Command::new("git");
+        review_env(&mut cmd);
+        let env: HashMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
+                (text(k), v.map(text))
+            })
+            .collect();
+        assert_eq!(env["GIT_ALLOW_PROTOCOL"].as_deref(), Some("none"));
+        assert_eq!(env["GIT_NO_LAZY_FETCH"].as_deref(), Some("1"));
+        assert_eq!(env["GIT_ASKPASS"].as_deref(), Some(""));
+        for gone in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_EXTERNAL_DIFF",
+        ] {
+            assert_eq!(env[gone], None, "{gone}");
         }
     }
 

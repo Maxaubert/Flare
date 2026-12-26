@@ -51,10 +51,13 @@ pub enum ChordId {
     OpenFolder,
     /// Ctrl+Shift+H: the search over every session, by the words said in it.
     SearchSessions,
+    /// Ctrl+Shift+J: the second shell, in a drawer under the tab's terminal. Plain Ctrl+J is a new line in agents and
+    /// shells and stays theirs.
+    Drawer,
 }
 
 /// Every chord, in search order.
-pub const ORDER: [ChordId; 20] = [
+pub const ORDER: [ChordId; 21] = [
     ChordId::Help,
     ChordId::Fullscreen,
     ChordId::NextTab,
@@ -75,6 +78,7 @@ pub const ORDER: [ChordId; 20] = [
     ChordId::Browser,
     ChordId::OpenFolder,
     ChordId::SearchSessions,
+    ChordId::Drawer,
 ];
 
 /// The chords only macOS has, searched after `ORDER` there.
@@ -257,6 +261,10 @@ fn open_folder_matches(e: &KeyEvent, c: &KeyContext) -> bool {
 
 fn search_sessions_matches(e: &KeyEvent, c: &KeyContext) -> bool {
     shift_letter(e, c, 'h')
+}
+
+fn drawer_matches(e: &KeyEvent, c: &KeyContext) -> bool {
+    shift_letter(e, c, 'j')
 }
 
 fn close_tab_matches(e: &KeyEvent, c: &KeyContext) -> bool {
@@ -509,6 +517,7 @@ static BROWSER: ChordDef = app_key("Ctrl+Shift+L", "\u{21e7}\u{2318}L", browser_
 static OPEN_FOLDER: ChordDef = app_key("Ctrl+Shift+E", "\u{21e7}\u{2318}E", open_folder_matches);
 static SEARCH_SESSIONS: ChordDef =
     app_key("Ctrl+Shift+H", "\u{21e7}\u{2318}H", search_sessions_matches);
+static DRAWER: ChordDef = app_key("Ctrl+Shift+J", "\u{21e7}\u{2318}J", drawer_matches);
 
 /// The definition of one chord.
 pub fn chord(id: ChordId) -> &'static ChordDef {
@@ -536,6 +545,7 @@ pub fn chord(id: ChordId) -> &'static ChordDef {
         ChordId::Browser => &BROWSER,
         ChordId::OpenFolder => &OPEN_FOLDER,
         ChordId::SearchSessions => &SEARCH_SESSIONS,
+        ChordId::Drawer => &DRAWER,
     }
 }
 
@@ -1002,6 +1012,8 @@ mod tests {
             (ru("\u{414}", "KeyL").shift(), Some(ChordId::Browser)),
             (ru("\u{423}", "KeyE").shift(), Some(ChordId::OpenFolder)),
             (ru("\u{420}", "KeyH").shift(), Some(ChordId::SearchSessions)),
+            (ru("\u{41e}", "KeyJ").shift(), Some(ChordId::Drawer)),
+            (ru("\u{43e}", "KeyJ"), None),
             (ru("\u{417}", "KeyP").shift(), Some(ChordId::Panel)),
             (ru("\u{429}", "KeyO").shift(), Some(ChordId::PanelFocus)),
             (ru("\u{432}", "KeyD"), Some(ChordId::AgentGuard)),
@@ -1040,13 +1052,14 @@ mod tests {
         assert_eq!(chord_of(&ru("o", "Comma"), &c), None);
     }
 
-    const APP_KEYS: [(ChordId, char); 6] = [
+    const APP_KEYS: [(ChordId, char); 7] = [
         (ChordId::ReopenTab, 't'),
         (ChordId::NewTabIn, 'n'),
         (ChordId::RemoteTab, 'r'),
         (ChordId::Browser, 'l'),
         (ChordId::OpenFolder, 'e'),
         (ChordId::SearchSessions, 'h'),
+        (ChordId::Drawer, 'j'),
     ];
 
     #[test]
@@ -1137,6 +1150,26 @@ mod tests {
             key_label_on(KeyOs::Mac, ChordId::SearchSessions, false),
             "\u{21e7}\u{2318}H"
         );
+    }
+
+    #[test]
+    fn the_second_shells_key_is_named_and_plain_j_is_no_chord() {
+        assert_eq!(
+            key_label_on(KeyOs::Windows, ChordId::Drawer, false),
+            "Ctrl+Shift+J"
+        );
+        assert_eq!(
+            key_label_on(KeyOs::Mac, ChordId::Drawer, false),
+            "\u{21e7}\u{2318}J"
+        );
+        // Ctrl+J is a new line in agents and shells; Cmd+J is no key of the app's either.
+        let j = KeyEvent::new("j", "KeyJ");
+        for c in [on(), mac()] {
+            for e in [j.clone(), j.clone().ctrl(), j.clone().meta()] {
+                assert_eq!(chord_of(&e, &c), None, "{e:?}");
+                assert!(!app_owns_key(&e, &c), "{e:?}");
+            }
+        }
     }
 
     #[test]

@@ -78,9 +78,10 @@ component SessionItem inherits Rectangle {
     // Who and where; or, in its place, why the session cannot open.
     Text {
         x: root.pad;
-        y: 39px;
+        y: 38px;
         width: max(0px, root.width - 2 * root.pad - (root.open-now ? tag.preferred-width + 12px : 0px));
-        height: 14px;
+        // An elided text is cut at its box: 14 px took the foot of a g.
+        height: 16px;
         text: root.item.why != "" ? root.item.why : (root.item.agent + "  \u{b7}  " + root.item.folder);
         vertical-alignment: center;
         font-family: Theme.font-ui;
@@ -92,9 +93,9 @@ component SessionItem inherits Rectangle {
     tag := Text {
         visible: root.open-now;
         x: root.width - root.pad - self.width;
-        y: 39px;
+        y: 38px;
         width: self.preferred-width;
-        height: 14px;
+        height: 16px;
         text: "Open now";
         vertical-alignment: center;
         font-family: Theme.font-ui;

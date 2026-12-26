@@ -80,6 +80,7 @@ use flare_win::window_state::{NormalBounds, Observed, WindowStateStore};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::agent_hub::{AgentHub, HubDeps, e2e_sonara_post, sonara_post};
+use crate::badge::BadgePhase;
 use crate::chords::{self, ChordTarget, Dispatch};
 use crate::convo_ctl::{ConvoCtl, ConvoMsg, ConvoMsgBox, Want};
 use crate::ctl_app::{CtlOp, CtlRequestBox};
@@ -98,7 +99,9 @@ use crate::sidebar_ui::{SidebarCtl, SidebarEvent};
 use crate::startup::{Ask, PendingFolders, ask_view, end_of_life, tab_ask, window_ask};
 use crate::tab_host::{HostEvent, TabHost};
 use crate::tabs_ui::{AgentRows, SideDrag, View, ViewInput, build_view, sync_rows};
-use crate::term_menu::{ATTACH_FILES, ATTACH_FOLDER, to_menu_row};
+use crate::term_menu::{
+    ATTACH_FILES, ATTACH_FOLDER, HIDE_SECOND_SHELL, OPEN_SECOND_SHELL, TermMenuRow, to_menu_row,
+};
 use crate::term_ui::{
     CursorKind, GridGeom, KeyDone, PointerIn, SetThumb, TabInfo, TermDeps, TermMsg, TermUi,
 };
@@ -133,6 +136,8 @@ pub enum UiMsg {
     HostWake,
     /// A worker's answer for the terminal controller (clipboard read, copy result, path stats).
     Term(TermMsgBox),
+    /// The same for the second shell's (the drawer's own `TermUi`), so an answer goes to the terminal that asked.
+    DrawerTerm(TermMsgBox),
     /// The theme, the indicator, a colour pick or an attention switch changed.
     LookChanged,
     /// A setting the tab view reads changed (the sidebar, the keys, the taskbar count...): the
@@ -206,6 +211,8 @@ pub enum UiMsg {
     Device(DeviceMsg),
     /// The panel launcher's workers (2026-11-24): a picked file the panel cannot show, a default app's name.
     Launcher(launcher_glue::LauncherMsg),
+    /// A worker's answer for the Files view of the side panel.
+    Files(crate::files_ctl::FilesMsgBox),
     /// The person picked files or a folder for this tab's prompt (Attach, issue #66).
     Attached {
         tab: String,
@@ -242,6 +249,8 @@ mod auto_msg_glue;
 mod bar_glue;
 mod claude_glue;
 mod device_glue;
+mod drawer_glue;
+mod files_glue;
 mod git_glue;
 mod install_glue;
 mod launcher_glue;
@@ -254,6 +263,7 @@ mod rc_glue;
 mod remote_files_glue;
 mod remote_folder_glue;
 mod remote_glue;
+mod review_glue;
 mod session_list_glue;
 mod session_search_glue;
 mod sessions_glue;
@@ -651,6 +661,8 @@ pub struct AppCtl {
     term_hot: u8,
     /// The find bar was shown at the last push (focus follows it opening and closing).
     find_shown: bool,
+    /// It stood over the second shell then.
+    find_was_drawers: bool,
     /// The agent indicator, the arm state, the poll and the question watches (Task 28).
     hub: AgentHub,
     /// The dictation key path (M8): offered every key first.
@@ -677,6 +689,10 @@ pub struct AppCtl {
     plugin_seen: Option<Vec<crate::appctl::mods_glue::TabFact>>,
     /// The hub's view of the host's handles, refreshed before every hub call.
     handles: Rc<RefCell<HashMap<String, Arc<TermHandle>>>>,
+    /// The tabs' second shells. Never in `handles` nor in the host: nothing of the agent's may name one.
+    drawer: crate::shell_drawer::DrawerCtl,
+    /// Its input controller, once the window has handed its part in.
+    drawer_term: Option<TermUi>,
     /// The colours the marks wear, from the look and the picks.
     marks: UiMarks,
     _look_subs: Vec<Subscription>,
@@ -758,6 +774,10 @@ pub struct AppCtl {
     quick: quickview_glue::QuickState,
     /// The conversation panels' transcript trackers (Surfaces stage 6; none run while no such panel is open).
     convo: ConvoCtl,
+    /// The Files view of the side panel (its worker runs only while it is on show).
+    files: crate::files_ctl::FilesCtl,
+    /// The Changes panel's git reads: what is on show, what runs, what waits.
+    review: review_glue::Review,
     /// The web panel's browser (made by the first web panel; nothing exists while none is open).
     web: WebCtl,
     /// The device panel (issue #248): offered only where a device source exists (the fake under `--e2e`).
@@ -851,9 +871,11 @@ pub struct AppCtl {
 /// The row the terminal's menu gains on a tab that runs Claude (Surfaces stage 6; reworded 2026-10-22 so the
 /// owner needs no explanation; the task list row was removed 2026-10-26). The row shows only on a tab that is
 /// Claude (a session or the detection), so it always names Claude. "Hide ..." is the same words while the panel
-/// is open.
+/// is open. Every other local tab gets the two about its folder (2026-12-25).
 const CONVO_SHOW_CHANGES: &str = "Show files Claude changed";
 const CONVO_HIDE_CHANGES: &str = "Hide files Claude changed";
+const FOLDER_SHOW_CHANGES: &str = "Show changes in this folder";
+const FOLDER_HIDE_CHANGES: &str = "Hide changes in this folder";
 /// The terminal menu's row that sends the grid selection to the tab's agent (#33).
 const ASK_AGENT_ROW: &str = "Ask agent about this selection";
 
@@ -1066,6 +1088,31 @@ fn cursor_of(k: CursorKind) -> slint::private_unstable_api::re_exports::MouseCur
     })
 }
 
+/// A terminal menu's rows for the window. The copy and paste hints are this system's keys (Cmd on a Mac).
+fn menu_rows_of(rows: &[TermMenuRow], os: KeyOs) -> Vec<(MenuRowData, String)> {
+    let (win_copy, win_paste) = copy_paste_labels(KeyOs::Windows);
+    let (copy, paste) = copy_paste_labels(os);
+    rows.iter()
+        .map(|r| {
+            let mut row = to_menu_row(r);
+            if row.hint == win_copy {
+                row.hint = copy.into();
+            } else if row.hint == win_paste {
+                row.hint = paste.into();
+            }
+            (row, String::new())
+        })
+        .collect()
+}
+
+/// The one Copied badge of the two terminals: the one that says more.
+fn later_badge(a: BadgePhase, b: BadgePhase) -> BadgePhase {
+    [BadgePhase::Shown, BadgePhase::Leaving]
+        .into_iter()
+        .find(|p| a == *p || b == *p)
+        .unwrap_or(BadgePhase::Gone)
+}
+
 /// Binds one callback of the window to a method of the controller.
 macro_rules! bind {
     ($app:expr, $rc:expr, $reg:ident, |$c:ident $(, $a:ident : $t:ty)*| $body:expr) => {{
@@ -1192,13 +1239,17 @@ impl AppCtl {
         let bar_chips_model: Rc<VecModel<crate::PluginButton>> = Rc::new(VecModel::default());
         app.set_bar_chips(ModelRc::from(bar_chips_model.clone()));
         let handles: Rc<RefCell<HashMap<String, Arc<TermHandle>>>> = Rc::default();
+        let drawer = crate::shell_drawer::DrawerCtl::default();
         {
-            // The look controller reaches every live tab (front and background) through this.
+            // The look controller reaches every live tab (front and background) through this, and the second shells.
             let live = Rc::clone(&handles);
+            let seconds = drawer.handles();
             crate::look_ctl::LookCtl::set_tab_source(Rc::new(move || {
                 live.borrow()
                     .values()
-                    .map(|h| Rc::new(Arc::clone(h)) as Rc<dyn crate::look_ctl::ThemePushTarget>)
+                    .cloned()
+                    .chain(seconds())
+                    .map(|h| Rc::new(h) as Rc<dyn crate::look_ctl::ThemePushTarget>)
                     .collect()
             }));
         }
@@ -1243,6 +1294,7 @@ impl AppCtl {
         let mut panels = PanelCtl::new(Arc::clone(&deps.post));
         panels.set_double_click(deps.term.dbl);
         let convo = ConvoCtl::new(Arc::clone(&deps.post));
+        let files = crate::files_ctl::FilesCtl::new(Arc::clone(&deps.post));
         let web = WebCtl::new(Arc::clone(&deps.post));
         // The device panel (PR 4a): the fake source under `--e2e` and in tests only, so a release shows nothing new.
         // `FLARE_E2E_DEVICE=android` makes it the Android fake (Android plan PR A5: the e2e's Android variants), and
@@ -1342,6 +1394,7 @@ impl AppCtl {
             term_due: None,
             term_hot: 0,
             find_shown: false,
+            find_was_drawers: false,
             hub,
             hub_known: HashSet::new(),
             decor: Decors::default(),
@@ -1353,6 +1406,8 @@ impl AppCtl {
             limiter: None,
             plugin_seen: None,
             handles,
+            drawer,
+            drawer_term: None,
             marks,
             _look_subs: look_subs,
             _prefs_subs: prefs_subs,
@@ -1394,6 +1449,8 @@ impl AppCtl {
             usage: crate::usage_feed::UsageState::default(),
             quick,
             convo,
+            files,
+            review: review_glue::Review::default(),
             web,
             device,
             device_gate: None,
@@ -1439,6 +1496,7 @@ impl AppCtl {
         let rc = Rc::new(RefCell::new(ctl));
         rc.borrow_mut().me = Rc::downgrade(&rc);
         Self::push_panel_limits(app);
+        Self::push_drawer_limits(app);
         Self::bind_callbacks(app, &rc);
         Self::make_help(app, &rc);
         rc.borrow_mut().refresh();
@@ -1866,6 +1924,23 @@ impl AppCtl {
             }
         );
         bind!(app, rc, on_grid_pointer_left, |c| c.grid_pointer_left());
+        bind!(
+            app,
+            rc,
+            on_drawer_pointer,
+            |c, kind: i32, button: i32, x: f32, y: f32, ctrl: bool, shift: bool, alt: bool| {
+                c.drawer_pointer(PointerIn {
+                    kind: kind.clamp(0, 3) as u8,
+                    button: button.clamp(0, 3) as u8,
+                    x_css: f64::from(x),
+                    y_css: f64::from(y),
+                    ctrl,
+                    shift,
+                    alt,
+                })
+            }
+        );
+        bind!(app, rc, on_drawer_pointer_left, |c| c.drawer_pointer_left());
         bind!(app, rc, on_find_edited, |c, q: SharedString| c
             .term_find_edited(&q));
         bind!(app, rc, on_find_next, |c| c.term_find_step(true));
@@ -1877,6 +1952,50 @@ impl AppCtl {
             .convo_select(path.as_str()));
         bind!(app, rc, on_panel_convo_open, |c, path: SharedString| c
             .convo_open(path.as_str()));
+        // The Files view (`files_glue`).
+        bind!(app, rc, on_panel_files_edited, |c, q: SharedString| c
+            .files_edited(&q));
+        bind!(app, rc, on_panel_files_row_clicked, |c, i: i32| c
+            .files_row_clicked(i));
+        bind!(
+            app,
+            rc,
+            on_panel_files_row_menu,
+            |c, i: i32, x: f32, y: f32| c.files_menu(i, x, y)
+        );
+        bind!(app, rc, on_panel_files_hide_toggled, |c| c
+            .files_hide_toggled());
+        bind!(app, rc, on_panel_files_key, |c, k: SharedString| c
+            .files_key(&k));
+        bind!(app, rc, on_panel_files_back_clicked, |c| c.files_back());
+        bind!(app, rc, on_panel_convo_source_picked, |c, i: i32| c
+            .review_source_picked(i));
+        bind!(app, rc, on_panel_convo_wrap_cols_changed, |c| c
+            .diff_wrap_moved());
+        bind!(
+            app,
+            rc,
+            on_panel_convo_line_down,
+            |c, line: i32, shift: bool| c.review_line_down(line, shift)
+        );
+        bind!(app, rc, on_panel_convo_line_move, |c, line: i32| c
+            .review_line_move(line));
+        bind!(
+            app,
+            rc,
+            on_panel_convo_line_step,
+            |c, by: i32, shift: bool| c.review_line_step(by, shift)
+        );
+        bind!(app, rc, on_panel_convo_note_edited, |c, t: SharedString| c
+            .review_draft_edited(t.as_str()));
+        bind!(app, rc, on_panel_convo_note_add, |c, t: SharedString| c
+            .review_note_written(t.as_str()));
+        bind!(app, rc, on_panel_convo_note_remove, |c, i: i32| {
+            if let Ok(i) = usize::try_from(i) {
+                c.review_note_remove(i);
+            }
+        });
+        bind!(app, rc, on_panel_convo_notes_send, |c| c.review_send());
         bind!(app, rc, on_panel_wrap_toggled, |c| c.panel_wrap_toggled());
         bind!(app, rc, on_panel_md_view_picked, |c, i: i32| c
             .panel_md_view_picked(i));
@@ -1923,6 +2042,10 @@ impl AppCtl {
         bind!(app, rc, on_panel_text_up, |c| c.panel_text_up());
         bind!(app, rc, on_panel_splitter_released, |c, share: f32| c
             .panel_splitter_released(share));
+        bind!(app, rc, on_drawer_resized, |c, w: i32, h: i32| c
+            .drawer_resized(w, h));
+        bind!(app, rc, on_drawer_released, |c, h: f32| c
+            .drawer_released(h));
         bind!(app, rc, on_panel_web_back, |c| c
             .web_nav(flare_web::Nav::Back));
         bind!(app, rc, on_panel_web_forward, |c| c
@@ -2263,6 +2386,7 @@ impl AppCtl {
         crate::tabs_ui::wear_motions(&mut view.rows, &self.motions);
         let working = self.hub.indicator().working_ids().clone();
         self.wear_git(&mut view.rows, &working);
+        self.review_turns(&working);
         self.wear_line(&mut view.rows);
         self.auto_tips(&mut view.rows);
         self.wear_worktrees(&mut view.rows);
@@ -2391,6 +2515,7 @@ impl AppCtl {
         self.update_badge();
         // What changed on the tabs since the last refresh goes to the plugins that listen (one round a refresh).
         self.plugin_events();
+        self.sync_drawer();
         app.window().request_redraw();
         self.kick();
     }
@@ -3081,6 +3206,14 @@ impl AppCtl {
         self.deps.host.handle(id)
     }
 
+    /// The person dictated words into tab `tab`'s own terminal just now, to send them by hand: in the tab in front that
+    /// terminal takes the keyboard from the second shell, so the next Enter goes where the words are.
+    pub(crate) fn dictated_into(&mut self, tab: &str) {
+        if self.model.active_shell().is_some_and(|t| t.id == tab) {
+            self.keys_to_main();
+        }
+    }
+
     /// The close question as the dialog shows it: title, body text and primary button.
     #[cfg(test)]
     pub(crate) fn ask_text(&self) -> Option<(String, String, String)> {
@@ -3545,6 +3678,7 @@ impl AppCtl {
         self.panels.forget(id);
         self.agent_panel_seen.remove(id);
         self.convo.forget(id);
+        self.files.forget(id);
         self.usage
             .context(id, crate::usage_feed::ContextNews::Forget);
         self.usage.about_gone(id);
@@ -3553,6 +3687,7 @@ impl AppCtl {
         self.withdraw_toasts();
         self.s7.ends.forget(id);
         self.web.close_tab(id);
+        self.drawer.drop_tab(id);
         // Its fitted conversation view, if any (remote sessions PR 7), and the host's own (rule 1211).
         self.rconvo.forget(id);
         self.hconvo.forget(id);
@@ -3922,8 +4057,13 @@ impl AppCtl {
     }
 
     fn close_menu(&mut self) {
+        let files = self.files_menu_open();
         self.close_menu_quietly();
         self.refresh();
+        if files {
+            // The menu had the keys of the list it was opened from.
+            self.keys_to_panel();
+        }
     }
 
     /// A right-click released outside an open menu or a Settings dropdown: both close, and
@@ -3985,6 +4125,7 @@ impl AppCtl {
                 let (tab, action) = (tab.clone(), path.clone());
                 self.web_more_picked(&tab, &action);
             }
+            MenuKind::Files { tab, rel, root } => self.files_menu_picked(tab, rel, root, path),
             MenuKind::Tab { id, own } => match (path.as_str(), row.label.as_str()) {
                 (TAB_SHOW, _) => self.open_folder_of(own.cwd.clone()),
                 (TAB_NEW, _) => self.open_recent(&own.cwd),
@@ -4028,6 +4169,16 @@ impl AppCtl {
                 // One of the conversation rows: the terminal's own menu state is let go, nothing else happens.
                 self.term.on_menu_pick(None, usize::MAX);
             }
+            MenuKind::Term { tab }
+                if matches!(row.label.as_str(), OPEN_SECOND_SHELL | HIDE_SECOND_SHELL) =>
+            {
+                self.term.on_menu_pick(None, usize::MAX);
+                self.drawer_row_picked(tab, &row.label);
+            }
+            MenuKind::Drawer { tab } => {
+                let idx = usize::try_from(i).unwrap_or(usize::MAX);
+                self.drawer_menu_picked(tab, &row.label, idx);
+            }
             MenuKind::Term { .. } => {
                 if row.label == "Command help" {
                     self.help_toggle();
@@ -4038,6 +4189,7 @@ impl AppCtl {
                     let idx = usize::try_from(i).unwrap_or(usize::MAX);
                     self.term.on_menu_pick(info.as_ref(), idx);
                 }
+                self.one_find(false);
                 self.push_term();
                 self.wake_term();
             }
@@ -4279,7 +4431,13 @@ impl AppCtl {
     /// Pushes the find bar, the badge and the focus that follows the bar to the window.
     fn push_term(&mut self) {
         let Some(app) = self.app() else { return };
-        let fs = self.term.find_state();
+        // One find bar for the tab's terminal and its second shell.
+        let second = self.drawer_term.as_ref().filter(|t| t.find_is_open());
+        let in_drawer = second.is_some();
+        let fs = second.unwrap_or(&self.term).find_state();
+        let moved = in_drawer != self.find_was_drawers;
+        self.find_was_drawers = in_drawer;
+        app.set_find_in_drawer(in_drawer);
         app.set_find_open(fs.open);
         // The panel launcher shares the find bar's corner and goes while it is open (rule 1384).
         self.launcher_find_changed(&app, fs.open);
@@ -4288,8 +4446,10 @@ impl AppCtl {
         }
         app.set_find_readout(fs.readout.as_str().into());
         app.set_find_can_step(fs.can_step);
-        app.set_copied_phase(self.term.badge_phase().code());
-        if fs.open && !self.find_shown {
+        let copied = self.drawer_term.as_ref().map(TermUi::badge_phase);
+        let copied = later_badge(self.term.badge_phase(), copied.unwrap_or(BadgePhase::Gone));
+        app.set_copied_phase(copied.code());
+        if fs.open && (!self.find_shown || moved) {
             app.invoke_focus_find();
         } else if !fs.open && self.find_shown {
             app.invoke_focus_terminal();
@@ -4313,7 +4473,8 @@ impl AppCtl {
             let info = front.as_ref().map(FrontTab::info);
             self.term.tick(info.as_ref(), &g)
         };
-        self.term_due = out.next_due_ms;
+        let second = self.drawer_tick();
+        self.term_due = [out.next_due_ms, second].into_iter().flatten().min();
         self.term_hot = self.term_hot.saturating_sub(1);
         // Start-up trace: the first tick in which the front grid shows a non-empty row.
         if !crate::startup_trace::is_marked(crate::startup_trace::Phase::FirstPrompt)
@@ -4321,7 +4482,9 @@ impl AppCtl {
         {
             crate::startup_trace::mark(crate::startup_trace::Phase::FirstPrompt);
         }
+        // Files let go over it were typed.
         if out.focus_terminal {
+            self.keys_to_main();
             self.focus_terminal();
         }
         self.push_term();
@@ -4339,6 +4502,7 @@ impl AppCtl {
             self.open_term_menu(at);
         }
         if out.focus_terminal {
+            self.keys_to_main();
             self.focus_terminal();
         }
         self.push_term();
@@ -4355,27 +4519,16 @@ impl AppCtl {
         let find_label = self.key_label_of(ChordId::Find);
         let help_label = self.key_label_of(ChordId::Help);
         let help_on = flare_settings::help_prefs::help_enabled(&self.prefs);
-        let mut rows: Vec<(MenuRowData, String)> = self
-            .term
-            .menu_rows(help_on, find_label, help_label)
-            .iter()
-            .map(|r| (to_menu_row(r), String::new()))
-            .collect();
-        // The copy and paste hints are this system's keys (Cmd on a Mac).
-        let (win_copy, win_paste) = copy_paste_labels(KeyOs::Windows);
-        let (copy, paste) = copy_paste_labels(self.key_os);
-        for (r, _) in &mut rows {
-            if r.hint == win_copy {
-                r.hint = copy.into();
-            } else if r.hint == win_paste {
-                r.hint = paste.into();
-            }
-        }
+        let mut rows = menu_rows_of(
+            &self.term.menu_rows(help_on, find_label, help_label),
+            self.key_os,
+        );
         if rows.is_empty() {
             return;
         }
         rows.extend(self.ask_menu_rows(&at.tab));
         rows.extend(self.convo_menu_rows(&at.tab));
+        rows.extend(self.drawer_menu_row(&at.tab));
         let (gx, gy) = self
             .app()
             .map_or((0.0, 0.0), |a| (a.get_grid_left(), a.get_grid_top()));
@@ -4385,16 +4538,23 @@ impl AppCtl {
     /// Ctrl+F: opens the find bar on the tab in front, or closes it there (a full-screen program
     /// keeps Ctrl+F; the chord table decided that already).
     fn toggle_find(&mut self) {
+        if self.drawer_has_keys() {
+            self.drawer_toggle_find();
+            return;
+        }
         let Some(front) = self.front_tab() else {
             return;
         };
         self.term.toggle_find(&front.info());
+        self.one_find(false);
         self.push_term();
         self.wake_term();
     }
 
     fn term_find_edited(&mut self, q: &str) {
-        if let Some(front) = self.front_tab() {
+        if !self.drawer_find(|t, tab| t.find_edited(tab, q))
+            && let Some(front) = self.front_tab()
+        {
             self.term.find_edited(&front.info(), q);
         }
         self.push_term();
@@ -4402,32 +4562,41 @@ impl AppCtl {
     }
 
     fn term_find_step(&mut self, forward: bool) {
-        if let Some(front) = self.front_tab() {
-            if forward {
-                self.term.find_next(&front.info());
-            } else {
-                self.term.find_prev(&front.info());
-            }
+        let step = if forward {
+            TermUi::find_next
+        } else {
+            TermUi::find_prev
+        };
+        if !self.drawer_find(step)
+            && let Some(front) = self.front_tab()
+        {
+            step(&mut self.term, &front.info());
         }
         self.push_term();
         self.wake_term();
     }
 
     fn term_find_close(&mut self) {
-        self.term.find_close();
+        if !self.drawer_find(|t, _| t.find_close()) {
+            self.term.find_close();
+        }
         self.push_term();
         self.focus_terminal();
+    }
+
+    /// Whether `ev` is still the held key whose press copied a selection (`copy_held`): it goes nowhere.
+    fn copy_key_held(&mut self, ev: &KeyEvent) -> bool {
+        if ev.pressed && !ev.repeat {
+            self.copy_held = None;
+        }
+        ev.pressed && self.copy_held.as_ref() == Some(&ev.code)
     }
 
     /// A key no chord took, for the shell in front: the terminal's rules decide (copy, delete over
     /// a selection, paste, the agent's newline), else the shell gets it.
     fn term_key(&mut self, ev: &KeyEvent, ctx: &KeyContext) -> KeyOutcome {
-        if ev.pressed {
-            if !ev.repeat {
-                self.copy_held = None;
-            } else if self.copy_held.as_ref() == Some(&ev.code) {
-                return KeyOutcome::Consumed;
-            }
+        if self.copy_key_held(ev) {
+            return KeyOutcome::Consumed;
         }
         let Some(front) = self.front_tab() else {
             return KeyOutcome::Consumed;
@@ -4553,6 +4722,7 @@ impl AppCtl {
         if self.panel_front_seen != front {
             self.panel_front_seen.clone_from(&front);
             app.set_panel_splitting(false);
+            app.set_drawer_splitting(false);
             // The keys were in the old tab's panel. The new tab may show a panel too (so `panel-shown` never
             // drops), and a panel takes no plain key: the keys are the terminal's now.
             if app.get_panel_has_focus() {
@@ -4576,7 +4746,12 @@ impl AppCtl {
         let kind = front
             .as_deref()
             .and_then(|t| self.panels.open_convo_kind(t).map(|k| (t, k)));
+        self.review_shown(app, kind.as_ref().map(|(t, _)| *t));
+        self.convo
+            .set_wrap(flare_settings::term_prefs::wrap_previews(&self.prefs));
         self.convo.push(app, kind.as_ref().map(|(t, k)| (*t, k)));
+        self.sync_files(app, front.as_deref());
+        self.diff_wrap_follow(app);
         self.sync_chip();
         self.sync_mods();
         self.prune_downloads();
@@ -4653,6 +4828,11 @@ impl AppCtl {
                     self.panel_changed(&tab);
                 }
             }
+            ConvoMsg::Git {
+                tab,
+                generation,
+                answer,
+            } => self.review_answer(&tab, generation, answer),
         }
     }
 
@@ -4662,6 +4842,7 @@ impl AppCtl {
         let pick = (!path.is_empty()).then(|| path.to_string());
         if self.convo.select(&id, pick) {
             self.refresh();
+            self.review_picked(&id);
         }
     }
 
@@ -4680,7 +4861,9 @@ impl AppCtl {
             .unwrap_or_default();
         let post = Arc::clone(&self.deps.post);
         let home = self.deps.home.clone();
-        let path = path.to_string();
+        let Some(path) = self.convo.open_path(&id, path) else {
+            return;
+        };
         let picked = self.convo.selected(&id);
         let spawned = std::thread::Builder::new()
             .name("flare-convo-open".into())
@@ -4703,24 +4886,25 @@ impl AppCtl {
         }
     }
 
-    /// The row the terminal's menu gains on a tab that runs Claude: one to show or hide the Changes panel. A tab
-    /// without Claude gets none, so the plain shell's menu does not change.
+    /// The row of the terminal's menu that shows or hides the Changes panel. It names Claude on a tab that runs Claude
+    /// and the folder on every other local tab, whatever runs there. A remote tab without Claude gets none: its files
+    /// are not here.
     pub(crate) fn convo_menu_rows(&self, tab: &str) -> Vec<(MenuRowData, String)> {
         let claude = self.hub.agent_here(tab)
             && (self.hub.claude_session(tab).is_some()
                 || self.hub.agent_kind(tab) == Some(flare_agent::kinds::DetectedAgent::Claude));
-        if !claude {
+        if !claude && !self.review_local(tab) {
             return Vec::new();
         }
         let open = self.panels.open_convo_kind(tab);
         let changes_open = open == Some(flare_surfaces::PanelKind::Changes);
-        // The gate above proves it is Claude (a session, or the detection), so the row always names Claude.
-        let changes = if changes_open {
-            CONVO_HIDE_CHANGES
-        } else {
-            CONVO_SHOW_CHANGES
+        let changes = match (claude, changes_open) {
+            (true, true) => CONVO_HIDE_CHANGES,
+            (true, false) => CONVO_SHOW_CHANGES,
+            (false, true) => FOLDER_HIDE_CHANGES,
+            (false, false) => FOLDER_SHOW_CHANGES,
         };
-        // Its own group, after a rule: it is about the agent, not the terminal.
+        // Its own group, after a rule: it is about what was done here, not the terminal.
         vec![agent_menu_row(changes, crate::menus_ui::GLYPH_CHANGES)]
     }
 
@@ -4733,16 +4917,26 @@ impl AppCtl {
         }
     }
 
-    /// A row of the convo part of the terminal's menu was picked. False for any other row.
+    /// A row of the convo part of the terminal's menu was picked. False for any other row. Each "Show" row shows what it
+    /// says: Claude's own edits, or what git says changed.
     pub(crate) fn convo_menu_picked(&mut self, tab: &str, label: &str) -> bool {
-        use flare_surfaces::PanelKind;
-        let (kind, show) = match label {
-            CONVO_SHOW_CHANGES => (PanelKind::Changes, true),
-            CONVO_HIDE_CHANGES => (PanelKind::Changes, false),
+        use crate::convo_ctl::Source;
+        let show = match label {
+            CONVO_SHOW_CHANGES => {
+                self.convo.set_source(tab, Source::Session);
+                true
+            }
+            FOLDER_SHOW_CHANGES => {
+                if self.review_local(tab) && self.convo.source(tab) == Source::Session {
+                    self.convo.set_source(tab, Source::Uncommitted);
+                }
+                true
+            }
+            CONVO_HIDE_CHANGES | FOLDER_HIDE_CHANGES => false,
             _ => return false,
         };
         if show {
-            self.open_convo_panel(tab, kind);
+            self.open_convo_panel(tab, flare_surfaces::PanelKind::Changes);
         } else if self.panels.close(tab) {
             self.refresh();
             self.panel_changed(tab);
@@ -5904,7 +6098,7 @@ impl AppCtl {
     /// The chord context (PT App.tsx onKey): command help is M7's, the agent fields are M6's.
     pub fn key_context(&self) -> KeyContext {
         let front = self.model.active_shell().map(|t| t.id.as_str());
-        KeyContext {
+        let ctx = KeyContext {
             os: self.key_os,
             help: flare_settings::help_prefs::help_enabled(&self.prefs),
             // A full-screen program owns Ctrl+F: the alternate screen or the mouse (PT focusedTermFullScreen).
@@ -5922,6 +6116,11 @@ impl AppCtl {
                 || self
                     .front_tab()
                     .is_some_and(|f| self.term.has_selection(&f.info())),
+        };
+        if self.drawer_has_keys() {
+            self.drawer_key_context(ctx)
+        } else {
+            ctx
         }
     }
 
@@ -5954,8 +6153,8 @@ impl AppCtl {
             flare_term::session::trace_key("key");
             self.term.hide_thumb();
             // A key on a remote tab's fitted conversation view takes the live terminal back here and goes on to it
-            // (remote sessions PR 7, rule 1193).
-            if self.remote_convo_shown() {
+            // (remote sessions PR 7, rule 1193). A key for the second shell is none of that terminal's.
+            if self.remote_convo_shown() && !self.drawer_has_keys() {
                 self.remote_convo_take_over();
             }
         }
@@ -5964,6 +6163,10 @@ impl AppCtl {
         if ev.pressed && ev.key == "Escape" && self.menu.is_some() {
             self.close_menu();
             return KeyOutcome::Consumed;
+        }
+        // The menu of a row of the Files view is the panel's: its keys walk it (rule 1724) and never reach the shell.
+        if ev.pressed && !ev.ctrl && !ev.meta && !ev.alt && self.files_menu_open() {
+            return KeyOutcome::Slint;
         }
         // The panel launcher's open menu (rule 1385): a keyed one holds its keys; Escape closes any.
         if let Some(out) = self.launcher_key(ev) {
@@ -5997,10 +6200,12 @@ impl AppCtl {
             ctx.agent_guard = false;
         }
         let d = chords::dispatch(ev, &ctx, &mut Target(self));
-        let shell_in_front = self.front_handle().is_some();
+        let second = self.drawer_has_keys();
+        let shell_in_front = second || self.front_handle().is_some();
         // Start-up trace: the first key that reaches a tab already showing a prompt row is the
         // usable mark, and the one place the phase line is logged.
         if shell_in_front
+            && !second
             && crate::startup_trace::is_marked(crate::startup_trace::Phase::FirstPrompt)
             && !crate::startup_trace::is_marked(crate::startup_trace::Phase::Usable)
             && self.front_shows_prompt()
@@ -6032,6 +6237,8 @@ impl AppCtl {
                     })
                 {
                     KeyOutcome::Slint
+                } else if second {
+                    self.drawer_key(ev, &ctx)
                 } else if shell_in_front {
                     self.term_key(ev, &ctx)
                 } else {
@@ -6156,7 +6363,9 @@ impl AppCtl {
             let over_panel = self.app().is_some_and(|a| {
                 a.get_panel_shown() && cursor_css.0 >= a.get_grid_left() + a.get_panel_slot_x()
             });
-            if !over_panel {
+            if !over_panel && self.drawer_is_at(cursor_css.1) {
+                self.drawer_dropped(&path);
+            } else if cursor_css.1 >= BAR_H && !over_panel {
                 let front = self.front_tab();
                 {
                     let info = front.as_ref().map(FrontTab::info);
@@ -6204,8 +6413,22 @@ impl AppCtl {
     pub fn on_grid_dims(&mut self, cols: usize, rows: usize) {
         self.grid_fits += 1;
         self.grid_dims = (cols, rows);
+        self.tell_front_size();
         let front = self.front_id();
+        let (cols, rows) = self.full_grid_dims(cols, rows);
         self.deps.host.set_dims(cols, rows, front.as_deref());
+    }
+
+    /// Tells the host which tab's grid is lower than the others' (the front one, over its open second shell) and its
+    /// size, so the others and the new ones get the whole page.
+    fn tell_front_size(&mut self) {
+        let size = self.grid_dims;
+        let front = if self.drawer_open_for_front() {
+            self.front_id()
+        } else {
+            None
+        };
+        self.deps.host.set_front_size(front.map(|id| (id, size)));
     }
 
     /// The window hands over the Settings controller (Task 41).
@@ -6270,8 +6493,12 @@ impl AppCtl {
             && rows >= 1
         {
             self.grid_dims = (cols, rows);
+            self.tell_front_size();
+            let (cols, rows) = self.full_grid_dims(cols, rows);
             self.deps.host.refit_all(cols, rows);
         }
+        // The second shell too, also when the tabs' own grid kept its columns and rows.
+        self.sync_drawer();
         if let Some(app) = self.app() {
             app.window().request_redraw();
         }
@@ -6511,11 +6738,16 @@ impl AppCtl {
         self.downloads.drain();
         self.app_asks.drain();
         (self.deps.hide)();
+        // The second shells end with the tabs', inside the one wait the quit has.
+        let quit = std::time::Instant::now();
+        self.drawer.kill_all();
         end_of_life(
             &self.deps.tabs_store,
             &self.deps.window_store,
             &mut self.deps.host,
         );
+        self.drawer
+            .shells_gone(crate::tab_host::QUIT_WAIT.saturating_sub(quit.elapsed()));
         // The shells are gone: the `quit` line is the last line of the log.
         crate::diag_ctl::quit();
     }
@@ -6686,6 +6918,7 @@ impl AppCtl {
             UiMsg::SessionSearch(m) => self.session_search_msg(m.0),
             UiMsg::Device(m) => self.device_msg(m),
             UiMsg::Launcher(m) => self.launcher_msg(m),
+            UiMsg::Files(crate::files_ctl::FilesMsgBox(m)) => self.files_msg(m),
             UiMsg::Attached { tab, paths } => self.attached(&tab, &paths.0),
             UiMsg::Pc(r) => self.quick_pc(r),
             UiMsg::PcCaps(caps) => self.quick_caps(caps),
@@ -6887,6 +7120,7 @@ impl AppCtl {
             UiMsg::Term(TermMsgBox(TermMsg::RemoteFileRefused { tab, text })) => {
                 self.say_in_panel(&tab, &text, &text, "Not done on the other machine");
             }
+            UiMsg::DrawerTerm(TermMsgBox(m)) => self.drawer_msg(m),
             UiMsg::Term(TermMsgBox(m)) => {
                 let front = self.front_tab();
                 {
@@ -6912,6 +7146,9 @@ impl AppCtl {
         let events = self.deps.host.drain_events();
         let mut changed = false;
         let mut terminal_news = false;
+        if self.drawer_news() {
+            changed = true;
+        }
         self.sync_hub();
         // A remote machine stopped answering (rule 1613): its tabs' old marks go before the line they show is heard.
         self.sync_remote_silence();
@@ -6938,6 +7175,12 @@ impl AppCtl {
         if self.sync_convo() {
             changed = true;
         }
+        // The find over the front tab counts again after this tab's own output or new size, not after another shell's.
+        let front = self.front_id();
+        let front_printed = events.iter().any(|ev| match ev {
+            HostEvent::Output { id } | HostEvent::Resized { id } => Some(id) == front.as_ref(),
+            _ => false,
+        });
         for ev in events {
             self.shell_crumb(&ev);
             match ev {
@@ -7014,7 +7257,9 @@ impl AppCtl {
         // Output on the tab in front: the find refreshes after the last of it, and the drawn frame
         // may ask which printed paths exist (a few timer rounds pump those questions).
         if let Some(front) = self.front_id() {
-            self.term.on_output(&front);
+            if front_printed {
+                self.term.on_output(&front);
+            }
             self.term_hot = 2;
             terminal_news = true;
         }
@@ -7149,6 +7394,10 @@ impl ChordTarget for Target<'_> {
     fn search_sessions(&mut self) {
         self.0.open_session_search();
     }
+
+    fn toggle_drawer(&mut self) {
+        self.0.toggle_drawer();
+    }
 }
 
 /// How many times the system menu was asked for (the `--e2e` hook reads it; a pointer event
@@ -7196,6 +7445,7 @@ mod tests {
     mod claude_sessions_tests;
     mod open_claude_tests;
     mod remote_control_tests;
+    mod review_tests;
     mod session_list_tests;
     mod session_search_tests;
     // Rule 1118: a timer steps the slide without an OS window and on a Mac under --e2e only.
@@ -7211,6 +7461,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     mod ctl_socket_tests;
     mod device_input_tests;
+    mod drawer_tests;
+    mod files_tests;
     mod key_release_tests;
     mod launcher_tests;
     mod live_switch_tests;
@@ -7222,6 +7474,7 @@ mod tests {
     mod page_size_tests;
     mod popup_keys_tests;
     mod quickview_tests;
+    mod source_tests;
     mod splitter_tests;
     mod tab_git_tests;
     mod text_sel_tests;
@@ -10109,6 +10362,20 @@ two",
     }
 
     #[test]
+    fn no_source_only_type_is_on_the_click_allowlist() {
+        // Many of these run when the system opens them: a click must never open one.
+        let exts = flare_surfaces::preview::SOURCE_EXTS
+            .iter()
+            .map(|e| format!("C:\\a\\x.{e}"));
+        let names = flare_surfaces::preview::SOURCE_NAMES
+            .iter()
+            .map(|n| format!("C:\\a\\{n}"));
+        for path in exts.chain(names) {
+            assert!(!flare_term::path_open::may_open(&path), "{path}");
+        }
+    }
+
+    #[test]
     fn the_panel_chord_does_nothing_for_a_kind_this_build_cannot_draw() {
         let f = fx_with(Opts {
             saved: vec![("C:\\a", None)],
@@ -10866,6 +11133,7 @@ two",
             cols: 5,
             bytes: 12,
             foot: String::new(),
+            inks: None,
         };
         f.ctl
             .borrow_mut()
@@ -13434,9 +13702,8 @@ two",
         f.ptr(1, 2, cell_css(2, 1, false));
         assert!(f.h.comp.get_menu_open());
         let rows = f.h.comp.get_menu_rows();
-        let last = rows.row_count() - 1;
-        assert_eq!(rows.row_data(last).unwrap().label, "Command help");
-        f.h.comp.invoke_menu_picked(last as i32);
+        let help = rows.iter().position(|r| r.label == "Command help").unwrap();
+        f.h.comp.invoke_menu_picked(help as i32);
         assert!(!f.h.comp.get_menu_open());
         assert!(help_open(&f));
     }

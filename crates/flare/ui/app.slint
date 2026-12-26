@@ -21,6 +21,7 @@ import { QuickViewPopover, TempHelperSheet, QuickAccountMenu } from "quick_view.
 import { FindBar } from "find.slint";
 import { CopiedBadge } from "badge.slint";
 import { TermScrollbar } from "scrollbar.slint";
+import { ShellDrawer } from "shell_drawer.slint";
 import { TapeChip, DictToast, ChipBlob, ChipGeo } from "tape_chip.slint";
 import { MarkMotion } from "tabmark.slint";
 import { ResumeSkeleton } from "skeleton.slint";
@@ -39,7 +40,9 @@ import { PluginSheet } from "settings/plugin_sheet.slint";
 import { HotkeySheet } from "settings/hotkey_sheet.slint";
 import { HelpPanel, HelpBridge } from "settings/help_panel.slint";
 import { PanelSlot, DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
-import { ConvoFileRow, ConvoDiffRow } from "convo.slint";
+import { ConvoFileRow, ConvoDiffRow, ConvoNoteRow } from "convo.slint";
+import { CodeRun } from "code_ink.slint";
+import { FilesRow } from "files.slint";
 import { RemoteConvoLine, RemoteConvoView } from "remote_convo.slint";
 import { PreviewChip } from "devchip.slint";
 import { PanelLauncher, LauncherRow } from "launcher.slint";
@@ -65,7 +68,9 @@ export { RemoteFolderPreview } from "remote_folder.slint";
 export { WorktreeSheetPreview } from "worktree_sheet.slint";
 export { SessionSearchPreview } from "session_search.slint";
 export { TabRow, Place, MenuRow, PluginRow, PluginButton, RemoteFolderRow, RemoteCrumb, QuickRow, QuickPick, QuickAi, TempSheetLook, QuickLimitLine, SessionPart, SessionSearchRow, WorktreeLook } from "types.slint";
-export { ConvoFileRow, ConvoDiffRow, ConvoInk } from "convo.slint";
+export { ConvoFileRow, ConvoDiffRow, ConvoInk, ConvoNoteRow } from "convo.slint";
+export { CodeRun, CodeInk } from "code_ink.slint";
+export { FilesRow } from "files.slint";
 export { DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
 
@@ -485,7 +490,7 @@ export component AppWindow inherits Window {
     // ---- the panel slot (Surfaces stage 1) ----
     // The front tab has an open panel. The slot shows only on a shell tab with room for it.
     in property <bool> panel-open;
-    // What it shows: 0 a note, 1 an image, 2 a text file.
+    // What it shows: 0 a note, 1 an image, 2 a text file (`PanelSlot.kind` has them all).
     in property <int> panel-kind;
     in property <string> panel-title;
     in property <string> panel-sub;
@@ -505,15 +510,107 @@ export component AppWindow inherits Window {
     in property <[ConvoFileRow]> panel-convo-files;
     in property <[ConvoDiffRow]> panel-convo-rows;
     in property <int> panel-convo-max-cols;
+    in property <int> panel-convo-num-chars;
+    // Wrapping a diff: the columns its rows were wrapped to (0: one row a line), the columns that fit now (the controller
+    // wraps once when they hold still), and a scroll that keeps the reader's line at the top.
+    in property <int> panel-convo-wrapped-cols;
+    out property <int> panel-convo-wrap-cols: panel-slot.convo-wrap-cols;
+    callback panel-convo-wrap-cols-changed();
+    changed panel-convo-wrap-cols => { root.panel-convo-wrap-cols-changed(); }
+    out property <length> panel-convo-diff-content-w: panel-slot.convo-diff-content-w;
+    out property <length> panel-convo-diff-scroll-x: panel-slot.convo-diff-scroll-x;
+    public function panel-convo-diff-scroll-to-row(row: int) { panel-slot.convo-diff-scroll-to-row(row); }
+    public function panel-convo-diff-reveal(first: int, last: int) { panel-slot.convo-diff-reveal(first, last); }
     in property <string> panel-convo-selected;
+    in property <string> panel-convo-selected-label;
+    // Its source switch (`appctl/review_glue.rs`): offered at all, the one on show, and a pick.
+    in property <bool> panel-convo-sources;
+    in property <int> panel-convo-source;
+    callback panel-convo-source-picked(int);
+    out property <bool> panel-convo-sources-visible: panel-slot.convo-sources-visible;
+    out property <length> panel-convo-source-x: panel-slot.convo-source-x;
+    out property <length> panel-convo-source-y: panel-slot.convo-source-y;
+    out property <length> panel-convo-source-w: panel-slot.convo-source-w;
+    out property <bool> panel-sub-visible: panel-slot.sub-visible;
+    out property <bool> panel-title-visible: panel-slot.title-visible;
     out property <int> panel-convo-list-built: panel-slot.convo-list-built;
     out property <int> panel-convo-list-first: panel-slot.convo-list-first;
     out property <int> panel-convo-diff-built: panel-slot.convo-diff-built;
     out property <int> panel-convo-diff-first: panel-slot.convo-diff-first;
     out property <length> panel-convo-diff-row-h: panel-slot.convo-diff-row-h;
+    out property <length> panel-convo-diff-num-w: panel-slot.convo-diff-num-w;
     out property <length> panel-convo-list-row-h: panel-slot.convo-list-row-h;
     callback panel-convo-select(string);
     callback panel-convo-open(string);
+    // The files of the tab's folder: kind 7 of panel-kind. See `FilesView` (files.slint) for each.
+    in property <[FilesRow]> panel-files-rows;
+    in property <int> panel-files-selected: -1;
+    in-out property <string> panel-files-query;
+    in property <bool> panel-files-hide-on;
+    in property <bool> panel-files-can-hide;
+    in property <int> panel-files-item-count;
+    in property <string> panel-files-empty;
+    callback panel-files-edited(string);
+    callback panel-files-row-clicked(int);
+    // The row, and where its menu goes, in the window.
+    callback panel-files-row-menu(int, length, length);
+    callback panel-files-hide-toggled();
+    // up, down, pageup, pagedown, home, end, left, right or enter.
+    callback panel-files-key(string);
+    public function panel-files-focus-filter() { panel-slot.files-focus-filter(); }
+    public function panel-files-scroll-to(y: length) { panel-slot.files-scroll-to(y); }
+    public function panel-files-reveal(row: int) { panel-slot.files-reveal(row); }
+    out property <int> panel-files-built: panel-slot.files-built;
+    out property <int> panel-files-first: panel-slot.files-first;
+    out property <int> panel-files-page-rows: panel-slot.files-page-rows;
+    out property <length> panel-files-scroll-y: panel-slot.files-scroll-y;
+    out property <length> panel-files-row-h: panel-slot.files-row-h;
+    out property <length> panel-files-list-x: panel-slot.files-list-x;
+    out property <length> panel-files-list-y: panel-slot.files-list-y;
+    out property <length> panel-files-list-h: panel-slot.files-list-h;
+    out property <bool> panel-files-filter-focused: panel-slot.files-filter-focused;
+    out property <length> panel-files-filter-x: panel-slot.files-filter-x;
+    out property <length> panel-files-filter-y: panel-slot.files-filter-y;
+    out property <length> panel-files-filter-w: panel-slot.files-filter-w;
+    out property <length> panel-files-filter-h: panel-slot.files-filter-h;
+    out property <length> panel-files-hide-x: panel-slot.files-hide-x;
+    out property <length> panel-files-hide-y: panel-slot.files-hide-y;
+    out property <length> panel-files-hide-w: panel-slot.files-hide-w;
+    // The header's way back to the files, over a file that was opened from them.
+    in property <bool> panel-files-back;
+    callback panel-files-back-clicked();
+    out property <bool> panel-files-back-visible: panel-slot.files-back-visible;
+    out property <length> panel-files-back-x: panel-slot.files-back-x;
+    out property <length> panel-files-back-y: panel-slot.files-back-y;
+    out property <length> panel-files-back-w: panel-slot.files-back-w;
+    out property <length> panel-files-back-h: panel-slot.files-back-h;
+    // The header's title, in the window.
+    out property <length> panel-title-x: panel-slot.title-x;
+    out property <length> panel-title-w: panel-slot.title-w;
+    // Notes on lines of a diff (`appctl/review_glue.rs`): the selected lines (`ConvoDiffRow.line`, -1 for none), what the
+    // note is on, the note being written, the tab's notes, and what the person does with them.
+    in property <int> panel-convo-sel-a: -1;
+    in property <int> panel-convo-sel-b: -1;
+    in property <string> panel-convo-note-label;
+    in-out property <string> panel-convo-note-draft;
+    in property <[ConvoNoteRow]> panel-convo-notes;
+    callback panel-convo-line-down(int, bool);
+    callback panel-convo-line-move(int);
+    // The keys of the panel: a step of the selected line, that line in words, and the marked row of the list (-1: none).
+    callback panel-convo-line-step(int, bool);
+    in property <string> panel-convo-line-said;
+    in-out property <int> panel-convo-mark: -1;
+    callback panel-convo-note-edited(string);
+    callback panel-convo-note-add(string);
+    callback panel-convo-note-remove(int);
+    callback panel-convo-notes-send();
+    out property <bool> panel-convo-note-shown: panel-slot.convo-note-shown;
+    out property <bool> panel-convo-notes-shown: panel-slot.convo-notes-shown;
+    out property <length> panel-convo-note-y: panel-slot.convo-note-y;
+    out property <length> panel-convo-note-h: panel-slot.convo-note-h;
+    out property <length> panel-convo-note-field-w: panel-slot.convo-note-field-w;
+    out property <length> panel-convo-notes-y: panel-slot.convo-notes-y;
+    out property <length> panel-convo-notes-h: panel-slot.convo-notes-h;
     // The panel launcher (2026-11-24, rules 1384 to 1386): the ghost button over the front tab's terminal while its
     // panel is closed, and its menu. The controller (`appctl/launcher_glue.rs`) sets all of it.
     in property <bool> launcher-shown;
@@ -600,6 +697,8 @@ export component AppWindow inherits Window {
     // line count for the gutter's width.
     out property <int> panel-wrap-cols: panel-slot.text-wrap-cols;
     in property <[int]> panel-line-nums;
+    // The coloured pieces of each row of a code file; empty for any other text.
+    in property <[[CodeRun]]> panel-code-rows;
     in property <bool> panel-wrapped;
     in property <int> panel-wrapped-cols;
     out property <length> panel-text-content-w: panel-slot.text-content-w;
@@ -623,6 +722,7 @@ export component AppWindow inherits Window {
     public function panel-text-reveal(row: int, col: int) { panel-slot.text-reveal(row, col); }
     in property <bool> panel-wrap-on: true;
     in property <int> panel-number-count;
+    out property <bool> panel-wrap-button-visible: panel-slot.wrap-button-visible;
     out property <length> panel-wrap-button-x: panel-slot.wrap-button-x;
     out property <length> panel-wrap-button-y: panel-slot.wrap-button-y;
     out property <length> panel-wrap-button-w: panel-slot.wrap-button-w;
@@ -677,6 +777,12 @@ export component AppWindow inherits Window {
         if (root.panel-splitting) {
             root.panel-splitting = false;
             root.panel-splitter-released(root.panel-drag-w / max(page.width, 1px));
+        }
+        // The drawer's edge the same. An edge that never moved reports nothing: on a low page the height on show is
+        // less than the kept one, and a mere press must not keep it.
+        if (root.drawer-splitting) {
+            root.drawer-splitting = false;
+            if (root.drawer-drag-h != root.drawer-slot-h) { root.drawer-released(root.drawer-drag-h); }
         }
     }
     callback panel-close();
@@ -889,6 +995,51 @@ export component AppWindow inherits Window {
     changed bar-web-y => { root.panel-web-moved(); }
     changed bar-web-w => { root.panel-web-moved(); }
     changed bar-web-h => { root.panel-web-moved(); }
+    // ---- the second shell's drawer ----
+    // The tab in front shows its second shell under its own terminal, above the plugin's bar. The controller
+    // (`appctl/drawer_glue.rs`) sets these; the height is the kept one, clamped to the page here, so a low page shows
+    // less and a higher one gives it back. The clamp is `shell_drawer::clamp_height`; a test pins the two.
+    in property <bool> drawer-open;
+    in property <length> drawer-h: 240px;
+    in property <length> drawer-min: 96px;
+    in property <length> drawer-main-min: 160px;
+    // The drawer has the keyboard: the line on its top edge says so.
+    in property <bool> drawer-keys;
+    in property <image> drawer-image;
+    in property <MouseCursor> drawer-cursor: MouseCursor.text;
+    in property <bool> drawer-scroll-on: false;
+    in property <float> drawer-scroll-top: 0;
+    in property <float> drawer-scroll-len: 1;
+    in property <bool> drawer-scroll-back: false;
+    // The height both terminals share, and what of it the drawer may take.
+    out property <length> drawer-page-h: page.height - root.bar-shown-h;
+    property <length> drawer-room: max(0px, root.drawer-page-h - root.drawer-main-min);
+    pure function drawer-fit(h: length) -> length { return Px.snap(min(max(h, root.drawer-min), root.drawer-room)); }
+    // The settled height (the main grid takes the rest) and what is drawn while the edge is dragged.
+    out property <length> drawer-slot-h: root.drawer-open && root.front-kind == 0 ? root.drawer-fit(root.drawer-h) : 0px;
+    out property <bool> drawer-shown: root.drawer-slot-h > 0px;
+    in-out property <bool> drawer-splitting: false;
+    in-out property <length> drawer-drag-h: 0px;
+    out property <length> drawer-visible-h: root.drawer-shown && root.drawer-splitting ? root.drawer-fit(root.drawer-drag-h) : root.drawer-slot-h;
+    // The drawer's grid in device pixels (no height while closed) and its corner in the window; the drawer's top edge.
+    out property <int> drawer-phys-width: round(drawer.grid-w / 1phx);
+    out property <int> drawer-phys-height: round(drawer.grid-h / 1phx);
+    out property <length> drawer-left: drawer.grid-x;
+    out property <length> drawer-top: drawer.grid-y;
+    out property <length> drawer-edge-y: drawer.edge-y;
+    out property <length> drawer-edge-h: drawer.edge-h;
+    callback drawer-resized(int, int);
+    // The edge was let go somewhere else: the height to keep.
+    callback drawer-released(length);
+    // As `grid-pointer` and `grid-pointer-left`, relative to the drawer's grid.
+    callback drawer-pointer(kind: int, button: int, x: length, y: length, ctrl: bool, shift: bool, alt: bool);
+    callback drawer-pointer-left();
+    changed drawer-phys-width => { root.drawer-resized(root.drawer-phys-width, root.drawer-phys-height); }
+    changed drawer-phys-height => { root.drawer-resized(root.drawer-phys-width, root.drawer-phys-height); }
+    // Hidden while its edge was held: let go, as for the panel's slot.
+    changed drawer-shown => {
+        if (!root.drawer-shown) { root.drawer-splitting = false; }
+    }
     // ---- the sidebar quick view (issue #354, rules 1403 to 1407 and 1412 to 1417) ----
     // The card's rows and their height, whether it shows and its accessible name; the popover's state, its list (and
     // the list's height), the drag (phase, offset and the lifted block's frozen place), the highlighted row, and the
@@ -1224,11 +1375,13 @@ export component AppWindow inherits Window {
     // The pointer is no longer over the grid (a plain leave sends no pointer-event).
     callback grid-pointer-left();
     in property <bool> find-open;
+    // The bar searches the second shell: it stands at the drawer's top.
+    in property <bool> find-in-drawer;
     in-out property <string> find-query;
     in property <string> find-readout;
     in property <bool> find-can-step;
     // A Slint text field has the keys: the find box or the Command help panel.
-    out property <bool> find-input-focused: find.input-has-focus || help-panel.focused || panel-slot.web-input-focused || panel-slot.web-find-focused;
+    out property <bool> find-input-focused: find.input-has-focus || help-panel.focused || panel-slot.web-input-focused || panel-slot.web-find-focused || panel-slot.files-filter-focused || panel-slot.note-focused;
     out property <length> help-sheet-w: help-panel.sheet-w;
     in-out property <length> help-viewport-y <=> help-panel.viewport-y;
     out property <length> title-buttons-w: top-buttons.width;
@@ -1444,6 +1597,8 @@ export component AppWindow inherits Window {
         Px.scale = root.scale;
         SettingsBridge.scale-changed();
         root.grid-resized(root.grid-phys-width, root.grid-phys-height, root.scale);
+        // After the grid: the drawer's cells are measured with the grid's.
+        root.drawer-resized(root.drawer-phys-width, root.drawer-phys-height);
         root.panel-web-moved();
     }
     changed grid-phys-width => { root.grid-resized(root.grid-phys-width, root.grid-phys-height, root.scale); }
@@ -1774,7 +1929,7 @@ export component AppWindow inherits Window {
                         x: 0px;
                         y: 0px;
                         width: root.grid-w;
-                        height: parent.height - root.bar-shown-h;
+                        height: root.drawer-page-h - root.drawer-slot-h;
                         clip: true;
                         visible: root.front-kind == 0;
                         Image {
@@ -1883,6 +2038,35 @@ export component AppWindow inherits Window {
                             picked(i) => { root.launcher-picked(i); }
                         }
                     }
+                    // The second shell's drawer, between the terminal and the plugin's bar, as wide as the terminal. While
+                    // its edge moves the drawer follows the pointer and both grids keep their size; one fit each follows
+                    // the release (rule 24).
+                    drawer := ShellDrawer {
+                        x: 0px;
+                        y: 0px;
+                        width: root.grid-w;
+                        height: root.drawer-page-h;
+                        shown: root.drawer-shown;
+                        rest-h: root.drawer-slot-h;
+                        drawn-h: root.drawer-visible-h;
+                        has-keys: root.drawer-keys;
+                        picture: root.drawer-image;
+                        cursor: root.drawer-cursor;
+                        scroll-on: root.drawer-scroll-on;
+                        scroll-top: root.drawer-scroll-top;
+                        scroll-len: root.drawer-scroll-len;
+                        scroll-back: root.drawer-scroll-back;
+                        grabbed => {
+                            root.drawer-drag-h = root.drawer-slot-h;
+                            root.drawer-splitting = true;
+                        }
+                        dragged(h) => {
+                            if (root.drawer-splitting) { root.drawer-drag-h = root.drawer-fit(h); }
+                        }
+                        let-go => { root.end-splitter(); }
+                        pointer(k, b, px, py, c, s, a) => { root.drawer-pointer(k, b, px, py, c, s, a); }
+                        pointer-left => { root.drawer-pointer-left(); }
+                    }
                     // The plugin's session bar under the terminal (plugins phase 6): a line, the plugin's page (a
                     // browser view placed over the row's left part) and, on the right, its `session-bar` actions in
                     // Flare's chips.
@@ -1936,6 +2120,7 @@ export component AppWindow inherits Window {
                         max-cols: root.panel-max-cols;
                         foot: root.panel-foot;
                         line-nums: root.panel-line-nums;
+                        code-rows: root.panel-code-rows;
                         wrapped: root.panel-wrapped;
                         wrapped-cols: root.panel-wrapped-cols;
                         wrap-on: root.panel-wrap-on;
@@ -1964,9 +2149,46 @@ export component AppWindow inherits Window {
                         convo-files: root.panel-convo-files;
                         convo-rows: root.panel-convo-rows;
                         convo-max-cols: root.panel-convo-max-cols;
+                        convo-num-chars: root.panel-convo-num-chars;
+                        convo-wrapped-cols: root.panel-convo-wrapped-cols;
                         convo-selected: root.panel-convo-selected;
+                        convo-selected-label: root.panel-convo-selected-label;
+                        convo-sources: root.panel-convo-sources;
+                        convo-source: root.panel-convo-source;
+                        convo-source-picked(i) => { root.panel-convo-source-picked(i); }
                         convo-select(p) => { root.panel-convo-select(p); }
                         convo-open(p) => { root.panel-convo-open(p); }
+                        files-rows: root.panel-files-rows;
+                        files-selected: root.panel-files-selected;
+                        files-query <=> root.panel-files-query;
+                        files-hide-on: root.panel-files-hide-on;
+                        files-can-hide: root.panel-files-can-hide;
+                        files-item-count: root.panel-files-item-count;
+                        files-empty: root.panel-files-empty;
+                        files-edited(q) => { root.panel-files-edited(q); }
+                        files-row-clicked(i) => { root.panel-files-row-clicked(i); }
+                        files-row-menu(i, x, y) => { root.panel-files-row-menu(i, x, y); }
+                        files-hide-toggled => { root.panel-files-hide-toggled(); }
+                        files-key(k) => { root.panel-files-key(k); }
+                        files-tip(s, x, y, w, h, tk) => { root.tip-request(s, x, y, w, h, tk); }
+                        files-filter-taken => { root.panel-pressed(); }
+                        files-back: root.panel-files-back;
+                        files-back-clicked => { root.panel-files-back-clicked(); }
+                        convo-sel-a: root.panel-convo-sel-a;
+                        convo-sel-b: root.panel-convo-sel-b;
+                        convo-note-label: root.panel-convo-note-label;
+                        convo-note-draft <=> root.panel-convo-note-draft;
+                        convo-notes: root.panel-convo-notes;
+                        convo-line-down(line, shift) => { root.panel-convo-line-down(line, shift); }
+                        convo-line-move(line) => { root.panel-convo-line-move(line); }
+                        convo-line-step(by, shift) => { root.panel-convo-line-step(by, shift); }
+                        convo-line-said: root.panel-convo-line-said;
+                        convo-mark <=> root.panel-convo-mark;
+                        convo-note-edited(t) => { root.panel-convo-note-edited(t); }
+                        convo-note-add(t) => { root.panel-convo-note-add(t); }
+                        convo-note-remove(i) => { root.panel-convo-note-remove(i); }
+                        convo-notes-send => { root.panel-convo-notes-send(); }
+                        convo-tip(s, x, y, w, h, tk) => { root.tip-request(s, x, y, w, h, tk); }
                         device-frame: root.panel-device-frame;
                         device-has-frame: root.panel-device-has-frame;
                         device-pt-w: root.panel-device-pt-w;
@@ -2112,9 +2334,9 @@ export component AppWindow inherits Window {
                     }
                     find := FindBar {
                         x: 0px;
-                        y: 0px;
+                        y: root.find-in-drawer && root.drawer-shown ? root.drawer-top - root.grid-top : 0px;
                         width: root.grid-w;
-                        height: parent.height;
+                        height: parent.height - self.y;
                         z: 2;
                         visible: root.front-kind == 0;
                         open: root.find-open;

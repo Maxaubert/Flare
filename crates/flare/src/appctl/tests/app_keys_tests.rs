@@ -283,7 +283,7 @@ fn the_folder_menu_shows_ctrl_shift_n_on_choose_a_folder() {
     assert_eq!(first.hint.as_str(), "Ctrl+Shift+N");
 }
 
-fn mini() -> crate::machines::Machine {
+pub(super) fn mini() -> crate::machines::Machine {
     crate::machines::Machine {
         id: "mac".into(),
         name: "Mac Mini".into(),

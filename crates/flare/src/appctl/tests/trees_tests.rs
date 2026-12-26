@@ -807,6 +807,68 @@ fn an_open_tab_an_agent_or_a_hidden_session_keeps_the_worktree() {
     assert_eq!(w.removes(), 0);
 }
 
+/// A tab's second shell counts by the folder it is in now, shown or hidden, wherever the tab itself is.
+#[test]
+fn a_second_shell_keeps_the_worktree_it_is_in() {
+    let open = "A tab or an agent is open there. Close it first.";
+    let away = "C:\\elsewhere";
+    for below in [None, Some("src")] {
+        let w = wt();
+        let at = text(&below.map_or(w.tree.clone(), |b| w.tree.join(b)));
+        let id = w.f.ctl.borrow_mut().open_folder(away);
+        let (sp, view) = super::drawer_tests::give_drawer(&w.f, vec![resume_pwsh()]);
+        w.f.pump_until("the tab's shell", |f| {
+            let h = f.ctl.borrow().front_handle();
+            h.is_some_and(|h| h.shell_id().is_some())
+        });
+        // The second shell starts in the worktree; then the tab is somewhere else.
+        w.f.ctl.borrow_mut().model_mut().set_cwd(&id, &at);
+        w.f.ctl.borrow_mut().toggle_drawer();
+        let second = view.front.borrow().clone().expect("the drawer opened");
+        w.f.pump_until("the second shell", |_| second.shell_id().is_some());
+        w.f.ctl.borrow_mut().model_mut().set_cwd(&id, away);
+        // Remove is pressed in Settings, with the tab behind it.
+        let refused = |when: &str| {
+            w.listed();
+            w.press();
+            let look = w.checked();
+            let got = (look.error.as_str(), look.can_go);
+            assert_eq!(got, (open, false), "{when}, below {below:?}");
+            w.f.h.comp.invoke_wtree_cancel();
+        };
+        let goes_to = |folder: &str| {
+            // A Mac's shell reports as a link.
+            let said = match folder.strip_prefix('/') {
+                Some(rest) => format!("\x1b]7;file:///{rest}\x07"),
+                None => format!("\x1b]9;9;{folder}\x07"),
+            };
+            sp.made()[0].feed(said.as_bytes());
+            w.f.pump_until("its folder", |f| {
+                let c = f.ctl.borrow();
+                c.drawer.read(&id, |d| d.cwd == folder) == Some(true)
+            });
+        };
+        refused("where it started");
+        {
+            let mut c = w.f.ctl.borrow_mut();
+            c.model_mut().pick(&id);
+            c.refresh();
+            assert!(c.drawer_open_for_front());
+            c.drawer_hide();
+        }
+        assert!(view.front.borrow().is_none());
+        refused("hidden");
+        // It leaves: the question comes. It is back before the yes: nothing is removed.
+        goes_to(away);
+        w.asked();
+        goes_to(&at);
+        w.f.h.comp.invoke_wtree_go();
+        let look = w.checked();
+        assert_eq!((look.error.as_str(), look.can_go), (open, false));
+        assert_eq!(w.removes(), 0);
+    }
+}
+
 #[test]
 fn what_changed_after_the_question_is_seen() {
     let w = wt();

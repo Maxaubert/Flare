@@ -66,3 +66,33 @@ fn menu_rows_and_the_start_screen_are_named_buttons() {
     assert!(s.contains(r#"accessible-label: "GitHub";"#));
     assert!(s.matches("accessible-action-default").count() >= 2);
 }
+
+/// The Files view of the side panel: a list with its count, rows that say what they are, where they are and whether they
+/// are open or picked, and can be opened by a screen reader; the filter, the switch and the way back are named.
+#[test]
+fn files_rows_and_the_filter_are_named() {
+    let f = squash(&ui("files.slint"));
+    assert!(f.contains(
+        r#"accessible-role: AccessibleRole.list; accessible-label: "Files"; accessible-item-count: root.item-count;"#
+    ));
+    let (_, row) = f
+        .split_once("accessible-role: list-item;")
+        .expect("a row is a list item");
+    for says in [
+        r#"accessible-label: self.r.label != "" ? self.r.label : self.r.name;"#,
+        "accessible-item-index: self.n;",
+        "accessible-item-selected: self.picked;",
+        "accessible-expandable: self.r.folder && self.r.live;",
+        "accessible-expanded: self.r.open;",
+        "accessible-action-default => { if (self.r.live) { root.row-clicked(self.n); } }",
+    ] {
+        assert!(row.contains(says), "a row lacks {says}");
+    }
+    assert!(f.contains(r#"accessible-role: text-input; accessible-label: "Find a file";"#));
+    assert!(f.contains("accessible-role: button; accessible-label: root.words;"));
+    assert!(
+        squash(&ui("panel.slint")).contains(
+            r#"accessible-role: button; accessible-label: "Back to the files"; accessible-action-default => { root.clicked(); }"#
+        )
+    );
+}
