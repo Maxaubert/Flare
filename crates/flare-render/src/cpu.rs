@@ -49,45 +49,61 @@ pub fn paint_scene(scene: &Scene, glyphs: &mut dyn GlyphSource, out: &mut RgbaIm
         let Some(bitmap) = glyphs.glyph(&draw.key) else {
             continue;
         };
-        let origin_x = i64::from(draw.pen_x) + i64::from(bitmap.left);
-        let origin_y = i64::from(draw.baseline_y) - i64::from(bitmap.top);
-        let w = bitmap.width as usize;
-        for j in 0..bitmap.height as usize {
-            for i in 0..w {
-                let x = origin_x + i as i64;
-                let y = origin_y + j as i64;
-                if !in_bounds(out, x, y) {
-                    continue;
-                }
-                let idx = pixel_index(out, x, y);
-                let dst = [
-                    out.data[idx],
-                    out.data[idx + 1],
-                    out.data[idx + 2],
-                    out.data[idx + 3],
-                ];
-                let px = match bitmap.kind {
-                    GlyphKind::Mask => {
-                        let cov = bitmap.data[j * w + i];
-                        blend_mask(dst, draw.color, cov)
-                    }
-                    GlyphKind::Color => {
-                        let s = (j * w + i) * 4;
-                        let src = [
-                            bitmap.data[s],
-                            bitmap.data[s + 1],
-                            bitmap.data[s + 2],
-                            bitmap.data[s + 3],
-                        ];
-                        blend_premul(dst, src)
-                    }
-                };
-                out.data[idx..idx + 4].copy_from_slice(&px);
-            }
-        }
+        blit(out, bitmap, draw.pen_x, draw.baseline_y, draw.color);
     }
     for overlay in &scene.overlays {
         fill_rect(out, overlay);
+    }
+}
+
+/// Draws one glyph bitmap with its pen at (`pen_x`, `baseline_y`), clipped to the image once and
+/// walked by row slices (perf 2026-12-23). A mask pixel of coverage 0 leaves the image as it is and
+/// one of 255 is the colour itself, exactly what `blend_mask` gives for them, so those skip the blend.
+fn blit(
+    out: &mut RgbaImage,
+    bitmap: &crate::glyph::GlyphBitmap,
+    pen_x: i32,
+    baseline_y: i32,
+    color: Rgba,
+) {
+    let w = bitmap.width as usize;
+    let h = bitmap.height as usize;
+    let origin_x = i64::from(pen_x) + i64::from(bitmap.left);
+    let origin_y = i64::from(baseline_y) - i64::from(bitmap.top);
+    let (ow, oh) = (i64::from(out.width), i64::from(out.height));
+    // The bitmap's columns and rows that land inside the image.
+    let i0 = (-origin_x).clamp(0, w as i64) as usize;
+    let i1 = (ow - origin_x).clamp(0, w as i64) as usize;
+    let j0 = (-origin_y).clamp(0, h as i64) as usize;
+    let j1 = (oh - origin_y).clamp(0, h as i64) as usize;
+    if i0 >= i1 || j0 >= j1 {
+        return;
+    }
+    let stride = out.width as usize * 4;
+    let solid = [color.r, color.g, color.b, 255];
+    for j in j0..j1 {
+        let y = (origin_y + j as i64) as usize;
+        let x = (origin_x + i0 as i64) as usize;
+        let row = &mut out.data[y * stride + x * 4..y * stride + (x + i1 - i0) * 4];
+        let dst = row.as_chunks_mut::<4>().0;
+        match bitmap.kind {
+            GlyphKind::Mask => {
+                let src = &bitmap.data[j * w + i0..j * w + i1];
+                for (d, &cov) in dst.iter_mut().zip(src) {
+                    match cov {
+                        0 => {}
+                        255 => *d = solid,
+                        _ => *d = blend_mask(*d, color, cov),
+                    }
+                }
+            }
+            GlyphKind::Color => {
+                let src = &bitmap.data[(j * w + i0) * 4..(j * w + i1) * 4];
+                for (d, s) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
+                    *d = blend_premul(*d, *s);
+                }
+            }
+        }
     }
 }
 
@@ -105,20 +121,17 @@ fn fill_rect(out: &mut RgbaImage, rect: &RectFill) {
     let y0 = i64::from(rect.y).max(0);
     let x1 = (i64::from(rect.x) + i64::from(rect.w)).min(i64::from(out.width));
     let y1 = (i64::from(rect.y) + i64::from(rect.h)).min(i64::from(out.height));
+    if x0 >= x1 {
+        return;
+    }
+    let stride = out.width as usize * 4;
     for y in y0..y1 {
-        for x in x0..x1 {
-            let idx = pixel_index(out, x, y);
-            out.data[idx..idx + 4].copy_from_slice(&px);
+        let start = y as usize * stride;
+        let row = &mut out.data[start + x0 as usize * 4..start + x1 as usize * 4];
+        for chunk in row.as_chunks_mut::<4>().0 {
+            *chunk = px;
         }
     }
-}
-
-fn in_bounds(out: &RgbaImage, x: i64, y: i64) -> bool {
-    x >= 0 && y >= 0 && x < i64::from(out.width) && y < i64::from(out.height)
-}
-
-fn pixel_index(out: &RgbaImage, x: i64, y: i64) -> usize {
-    (y as usize * out.width as usize + x as usize) * 4
 }
 
 #[cfg(test)]
