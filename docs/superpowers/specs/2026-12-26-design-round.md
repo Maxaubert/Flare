@@ -48,7 +48,7 @@ The owner picked these from mockups on 2026-12-26 and said "just start building 
 ## Plan
 1. Four lanes at the same time, each on its own branch: A = 3, then 4 and 5; B = 2 and 6; C = 7; D = 1. B calls two entry points that A fills: open the folder window on a computer, and open History.
 2. Every lane has unit and window tests, and a scene drawn off screen that is compared with the picked mockup: dark theme, light theme, long names, empty state.
-3. Join in one branch, rule numbers from 1988, every gate green, a review with fresh eyes, fixes.
+3. Join in one branch, rule numbers from 1989, every gate green, a review with fresh eyes, fixes.
 4. One pull request, a build for the owner to try, then the merge question.
 
 Not now: a page by day and computer, and reading a session before opening it (#493).
