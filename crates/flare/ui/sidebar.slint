@@ -34,11 +34,192 @@ component LineBar inherits Rectangle {
     }
 }
 
-// One 46 px slot of the column; the visible card moves inside it by the carry offset.
+// A computer's header over its tabs (2026-12-26): its system's logo and its name, "Offline" while it does not answer, and
+// an arrow at the right. Folded, it also shows what its tabs say (needs you, working, finished, failed) and how many they
+// are, in the front card's tint when the tab in front is among them. A click folds or opens; a carry moves the group.
+component GroupHeader inherits Rectangle {
+    in property <TabRow> tab;
+    in property <bool> carrying;
+    callback press(length /*pointer y, window*/);
+    callback drag-moved(length);
+    callback drag-released();
+    callback fold();
+    property <bool> left-held: false;
+    property <bool> lit: ta.has-hover || (root.tab.head-folded && root.tab.head-front);
+    pure function marked(bit: int) -> bool { return Math.mod(floor(root.tab.head-marks / bit), 2) == 1; }
+    height: 30px;
+    border-radius: 6px;
+    background: root.tab.head-folded && root.tab.head-front ? Theme.accent-hi.with-alpha(0.14)
+        : ta.has-hover ? SurfaceInk.card : transparent;
+    accessible-role: button;
+    accessible-label: root.tab.head-offline ? root.tab.head-name + ", Offline" : root.tab.head-name;
+    accessible-expandable: true;
+    accessible-expanded: !root.tab.head-folded;
+    accessible-action-default => { root.fold(); }
+    accessible-action-expand => { root.fold(); }
+
+    ta := TouchArea {
+        mouse-cursor: root.carrying ? MouseCursor.grabbing : MouseCursor.default;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.left-held = true;
+                root.press(self.mouse-y + self.absolute-position.y);
+            } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                root.left-held = false;
+                root.drag-released();
+            }
+        }
+        moved => {
+            if (root.left-held) { root.drag-moved(self.mouse-y + self.absolute-position.y); }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 4px;
+        spacing: 7px;
+        if root.tab.head-logo == 1 || root.tab.head-logo == 2: Rectangle {
+            width: 12px;
+            Path {
+                y: (parent.height - 12px) / 2;
+                width: 12px;
+                height: 12px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.tab.head-logo == 1 ? Glyphs.logo-mac : Glyphs.logo-pc;
+                fill: root.lit ? Theme.side-text : Theme.text-soft;
+                fill-rule: evenodd;
+            }
+        }
+        Text {
+            text: root.tab.head-name;
+            color: root.lit ? Theme.side-text : Theme.text-soft;
+            font-size: 12px;
+            font-weight: 600;
+            font-family: Theme.font-ui;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.tab.head-offline: Text {
+            text: "Offline";
+            color: Theme.side-dim;
+            font-size: 11.5px;
+            font-family: Theme.font-ui;
+            vertical-alignment: center;
+        }
+        Rectangle { min-width: 0px; horizontal-stretch: 1; }
+        if root.tab.head-folded: HorizontalLayout {
+            // Each mark 16 px wide, 7 px from the next one or the number.
+            for bit[k] in [1, 2, 4, 8]: Rectangle {
+                width: root.marked(bit) ? 23px : 0px;
+                if root.marked(bit): MarkRing {
+                    x: Px.snap((16px - self.width) / 2);
+                    y: Px.snap((parent.height - self.height) / 2);
+                    state: k == 0 ? 2 : k == 1 ? 1 : k + 1;
+                    ink: Theme.side-text;
+                }
+            }
+            Text {
+                text: root.tab.head-count;
+                color: Theme.side-dim;
+                font-size: 11.5px;
+                font-family: Theme.font-ui;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            width: 12px;
+            // The 11 px arrow; the path is grown by one stroke and moved back by half.
+            Path {
+                x: -(2.2 * 11px / 24) / 2;
+                y: Px.snap((parent.height - 11px) / 2) - (2.2 * 11px / 24) / 2;
+                width: 11px + 2.2 * 11px / 24;
+                height: 11px + 2.2 * 11px / 24;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.tab.head-folded ? Glyphs.chevron-right : Glyphs.chevron-down;
+                fill: transparent;
+                stroke: root.lit ? Theme.side-text : Theme.text-soft;
+                stroke-width: 2.2 * 11px / 24;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+    }
+}
+
+// The name typed in place of a tab's own (2026-12-26). It takes the keys when it is made, all of it selected; what is
+// typed is kept by the sidebar, so a row made anew under it (a tab above closed) goes on where it was.
+component NameField inherits Rectangle {
+    in-out property <string> text;
+    // Enter (true), or the field lost the keys (false).
+    callback done(bool);
+    callback cancel();
+    border-radius: 4px;
+    background: Theme.hover;
+    border-width: Px.hair();
+    border-color: Theme.accent-hi;
+    clip: true;
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        input := TextInput {
+            x: 5px;
+            width: parent.width - 10px;
+            height: parent.height;
+            text <=> root.text;
+            font-size: 13px;
+            font-family: Theme.font-ui;
+            color: Theme.side-text;
+            vertical-alignment: center;
+            single-line: true;
+            accessible-role: text-input;
+            accessible-label: "Tab name";
+            accepted => { root.done(true); }
+            key-pressed(e) => {
+                if e.text == Key.Escape {
+                    root.cancel();
+                    return accept;
+                }
+                return reject;
+            }
+            changed has-focus => {
+                // A click elsewhere, or anything else that takes the keys, keeps the name.
+                if !self.has-focus { root.done(false); }
+            }
+            init => {
+                self.focus();
+                self.select-all();
+            }
+        }
+    }
+}
+
+// One slot of the column: a group's header where one begins, then the 46 px card, which moves inside the slot by the
+// carry offset, and the 4 px under it. The sums are those of tab_groups::slots.
 component SideRow inherits Rectangle {
     in property <TabRow> tab;
+    // Its header's part of the slot, and the card's.
+    out property <length> head-h: root.tab.head == 1 ? (root.tab.head-first ? 32px : 40px + Px.hair())
+        : root.tab.head == 2 ? 8px + Px.hair() : 0px;
+    property <length> card-h: root.tab.folded ? 0px : root.tab.kept ? 50px : 4px;
+    // A group folds or opens now: only then does the row's height glide.
+    in property <bool> folding;
+    // The card is drawn: a folded one goes with the end of the fold.
+    property <bool> card-on: root.tab.kept && (!root.tab.folded || root.folding);
+    // How much of the card and of the header shows (the list's foot fades them).
+    in property <float> card-fade: 1;
+    in property <float> head-fade: 1;
+    // The name is being typed here.
+    in property <bool> renaming;
+    in-out property <string> rename-text;
+    callback rename-done(bool);
+    callback rename-cancel();
+    callback head-press(length);
+    callback head-moved(length);
+    callback head-released();
+    callback head-fold();
     // A remote tab's system has a logo: it stays when the second line is hidden (rule 1819).
-    property <bool> machine-logo: root.tab.machine == 1 || root.tab.machine == 2;
+    // Not under a header, which says the computer.
+    property <bool> machine-logo: !root.tab.grouped && (root.tab.machine == 1 || root.tab.machine == 2);
     in property <int> index;
     in property <bool> carrying;
     // The sidebar is collapsed (it slides over the terminal): no git marks (rule 1532).
@@ -86,7 +267,7 @@ component SideRow inherits Rectangle {
     property <length> w-pull: root.tab.git-pull != "" ? pull-probe.preferred-width + root.git-gap : 0px;
     property <length> w-pr: root.tab.git-pr != "" ? pr-probe.preferred-width + root.git-gap : 0px;
     property <int> pr-rank: root.tab.git-pr-rank;
-    property <bool> git-on: !root.collapsed && !root.tab.settings;
+    property <bool> git-on: !root.collapsed && !root.tab.settings && !root.renaming;
     out property <bool> push-shown: root.git-on && root.w-push > 0
         && root.w-push + (root.pr-rank >= 3 ? root.w-pr : 0px) <= root.git-room;
     out property <bool> pull-shown: root.git-on && root.w-pull > 0
@@ -95,11 +276,37 @@ component SideRow inherits Rectangle {
         && root.w-pr + (root.pr-rank <= 3 ? root.w-push : 0px) + (root.pr-rank <= 2 ? root.w-pull : 0px) <= root.git-room;
     property <float> inset-css: 8 - Math.sqrt(64 - Math.pow(8 - 0.5 / Px.scale, 2));
     property <length> bar-inset: Math.ceil(root.inset-css * Px.scale) / Px.scale * 1px;
-    height: 46px;
+    height: root.head-h + root.card-h;
+    clip: root.folding;
+    animate card-h { duration: root.folding ? Motion.d(160ms) : 0ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
+    // The line between two groups, and above Settings, over the sidebar's whole width.
+    if root.tab.head == 2 || (root.tab.head == 1 && !root.tab.head-first): Rectangle {
+        x: 0px;
+        y: 4px;
+        width: root.width;
+        height: Px.hair();
+        background: Theme.divider;
+        opacity: root.head-fade;
+    }
+    if root.tab.head == 1: GroupHeader {
+        x: 8px;
+        y: root.head-h - 32px + root.tab.head-offset;
+        width: root.width - 16px;
+        opacity: root.head-fade;
+        tab: root.tab;
+        carrying: root.carrying;
+        press(y) => { root.head-press(y); }
+        drag-moved(y) => { root.head-moved(y); }
+        drag-released => { root.head-released(); }
+        fold => { root.head-fold(); }
+    }
 
     card := Rectangle {
         x: 8px;
-        y: root.tab.offset;
+        y: root.head-h + root.tab.offset;
+        visible: root.card-on;
+        opacity: root.card-fade;
         width: parent.width - 16px;
         height: 46px;
         border-radius: 8px;
@@ -207,11 +414,13 @@ component SideRow inherits Rectangle {
             padding-bottom: 4px;
             // The name, then the git marks right after it (take A of the approved mockup, rule 1532): plain text in
             // the folder's dim ink, the pull request red when its checks failed and purple when merged.
-            HorizontalLayout {
+            name-row := HorizontalLayout {
                 alignment: start;
                 spacing: root.git-gap;
                 Text {
                     text: root.tab.label;
+                    // While it is typed the field stands over it.
+                    opacity: root.renaming ? 0 : 1;
                     color: Theme.side-text;
                     font-size: 13px;
                     font-weight: root.tab.active ? 600 : 400;
@@ -279,6 +488,16 @@ component SideRow inherits Rectangle {
                     horizontal-alignment: right;
                 }
             }
+        }
+
+        if root.renaming: NameField {
+            x: name-col.x - 6px;
+            y: Px.snap(name-col.y + name-row.y) - 2px;
+            width: name-col.width + 10px;
+            height: Px.snap(name-row.height) + 4px;
+            text <=> root.rename-text;
+            done(e) => { root.rename-done(e); }
+            cancel => { root.rename-cancel(); }
         }
 
         // The Bar mark along the row's foot, inside the card's rounded corners.
@@ -469,6 +688,22 @@ export component TabSidebar inherits Rectangle {
     callback find-step(bool);
     callback grip-moved(length);
     callback grip-released(length);
+    // The tab whose name is typed in place, "" for none, and what is typed.
+    in property <string> rename-id;
+    in-out property <string> rename-text;
+    callback rename-done(bool);
+    callback rename-cancel();
+    // A press on a group's header (its key), told as `press` tells one on a row; its moves, its release, and a fold from
+    // assistive technology.
+    callback head-press(string, length, length, length, length);
+    callback head-moved(length);
+    callback head-released();
+    callback head-fold(string);
+    // A right-click on the empty part of the list.
+    callback empty-menu(length, length);
+    // A group folds or opens now, so its rows glide.
+    out property <bool> folding;
+    public function fold-soon() { root.folding = Motion.d(160ms) > 0ms; }
     callback tip(string, length, length, length, length, TipKind);
     callback hover-action(string, int);
     callback plugin-fold(string);
@@ -489,6 +724,12 @@ export component TabSidebar inherits Rectangle {
     // they are the rest values: no slide.
     in property <length> slot-now: root.collapsed ? 0px : root.side-width;
     in property <length> slide-now: (root.collapsed && !root.revealed) ? -(root.side-width + 10px) : 0px;
+
+    Timer {
+        interval: 200ms;
+        running: root.folding;
+        triggered => { root.folding = false; }
+    }
 
     // The room it takes now.
     slot := Rectangle {
@@ -612,27 +853,50 @@ export component TabSidebar inherits Rectangle {
             flick := Flickable {
                 vertical-stretch: 1;
                 content-width: self.width;
-                content-height: rows-col.preferred-height + 8px;
+                // The last row's own gap is 4 px of the 8 under it.
+                content-height: rows-col.preferred-height + 4px;
                 interactive: false;
+                // The ground behind the rows, as high as the list shows: its right-click opens the sidebar's menu.
+                TouchArea {
+                    x: 0px;
+                    y: -flick.content-y;
+                    width: flick.width;
+                    height: flick.height;
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                            root.empty-menu(self.mouse-x + self.absolute-position.x, self.mouse-y + self.absolute-position.y);
+                        }
+                    }
+                }
                 rows-col := VerticalLayout {
-                    spacing: 4px;
                     alignment: start;
                     for row[i] in root.rows: SideRow {
                         tab: row;
                         index: i;
-                        visible: row.kept;
-                        height: row.kept ? 46px : 0px;
+                        // A header stays while its rows are folded away.
+                        visible: row.kept || row.head != 0;
+                        folding: root.folding;
                         // A row cut by the list's foot (it scrolls on under the quick view card, the plugin sections or
                         // the foot) fades out as it goes: fully drawn while it fits, gone once it is past the edge.
                         // Opacity, not a painted gradient, so a wallpaper behind the sidebar still shows through.
-                        opacity: self.height > 0
-                            ? clamp(1 + (flick.height - (self.y + flick.content-y + self.height)) / self.height, 0, 1)
-                            : 1;
+                        card-fade: clamp(1 + (flick.height - (self.y + self.head-h + flick.content-y + 46px)) / 46px, 0, 1);
+                        head-fade: clamp(1 + (flick.height - (self.y + flick.content-y + self.head-h)) / 30px, 0, 1);
+                        renaming: root.rename-id != "" && row.id == root.rename-id;
+                        rename-text <=> root.rename-text;
+                        rename-done(e) => { root.rename-done(e); }
+                        rename-cancel => { root.rename-cancel(); }
+                        head-press(y) => {
+                            root.head-press(row.head-key, y, rows-col.absolute-position.y,
+                                flick.absolute-position.y, flick.absolute-position.y + flick.height);
+                        }
+                        head-moved(y) => { root.head-moved(y); }
+                        head-released => { root.head-released(); }
+                        head-fold => { root.head-fold(row.head-key); }
                         carrying: root.carrying;
                         collapsed: root.collapsed;
                         marked: find-input.has-focus && row.id == root.find-mark;
                         changed marked => {
-                            if self.marked { root.reveal(self.y, self.height); }
+                            if self.marked { root.reveal(self.y + self.head-h, 46px); }
                         }
                         press(y) => {
                             root.press(row.id, i, y, rows-col.absolute-position.y,
@@ -970,6 +1234,16 @@ export component TabSidebarPreview inherits Window {
     callback find-step(bool);
     callback grip-moved(length);
     callback grip-released(length);
+    in-out property <string> rename-id;
+    in-out property <string> rename-text;
+    callback rename-done(bool);
+    callback rename-cancel();
+    callback head-press(string, length, length, length, length);
+    callback head-moved(length);
+    callback head-released();
+    callback head-fold(string);
+    callback empty-menu(length, length);
+    public function fold-soon() { sb.fold-soon(); }
     callback tip(string, length, length, length, length, TipKind);
     callback hover-action(string, int);
     callback plugin-fold(string);
@@ -1029,6 +1303,15 @@ export component TabSidebarPreview inherits Window {
         find-step(down) => { root.find-step(down); }
         grip-moved(w) => { root.grip-moved(w); }
         grip-released(w) => { root.grip-released(w); }
+        rename-id: root.rename-id;
+        rename-text <=> root.rename-text;
+        rename-done(e) => { root.rename-done(e); }
+        rename-cancel => { root.rename-cancel(); }
+        head-press(a, b, c, d, e) => { root.head-press(a, b, c, d, e); }
+        head-moved(y) => { root.head-moved(y); }
+        head-released => { root.head-released(); }
+        head-fold(k) => { root.head-fold(k); }
+        empty-menu(x, y) => { root.empty-menu(x, y); }
         tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
     }
 }

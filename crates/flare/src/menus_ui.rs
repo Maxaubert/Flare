@@ -29,6 +29,21 @@ pub const GLYPH_FOLDER: &str = "menu-folder";
 pub const GLYPH_FILE: &str = "menu-file";
 pub const GLYPH_FIND: &str = "menu-find";
 pub const GLYPH_HELP: &str = "menu-help";
+/// The sidebar's menus (2026-12-26).
+pub const GLYPH_CLOUD: &str = "menu-cloud";
+pub const GLYPH_HISTORY: &str = "menu-history";
+pub const GLYPH_RENAME: &str = "menu-rename";
+pub const GLYPH_REOPEN: &str = "menu-reopen";
+pub const GLYPH_SECOND_LINE: &str = "menu-second-line";
+pub const GLYPH_HIDE_SIDE: &str = "menu-hide-side";
+pub const GLYPH_SHOW_SIDE: &str = "menu-show-side";
+pub const GLYPH_SESSION: &str = "menu-session";
+pub const GLYPH_COMPACT: &str = "menu-compact";
+pub const GLYPH_FORK: &str = "menu-fork";
+pub const GLYPH_END: &str = "menu-end";
+pub const GLYPH_START: &str = "menu-start";
+pub const GLYPH_WORKTREE: &str = "menu-worktree";
+pub const GLYPH_COG: &str = "menu-cog";
 /// The Surfaces rows: a side pane and a diff page.
 pub const GLYPH_PANEL: &str = "menu-panel";
 pub const GLYPH_CHANGES: &str = "menu-changes";
@@ -90,6 +105,26 @@ pub fn glyph_path(name: &str) -> &'static str {
         GLYPH_FIND => "M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15 15l5 5",
         GLYPH_HELP => {
             "M12 3.8a8.2 8.2 0 1 0 0 16.4 8.2 8.2 0 0 0 0-16.4zM9.6 9.4a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.3 1-1.3 1.9M12 16.6v.01"
+        }
+        GLYPH_CLOUD => "M7 18.5h10a4 4 0 0 0 .7-7.94A6 6 0 0 0 6.2 9.6 4.5 4.5 0 0 0 7 18.5z",
+        GLYPH_HISTORY => "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 7.5V12l3.2 2",
+        GLYPH_RENAME => {
+            "M4.5 19.5l.9-3.8L15.8 5.3a1.6 1.6 0 0 1 2.3 0l.6.6a1.6 1.6 0 0 1 0 2.3L8.3 18.6zM13.8 7.3l2.9 2.9"
+        }
+        GLYPH_REOPEN => "M4 9.5h10.5a5 5 0 0 1 0 10H9M8 5.5l-4 4 4 4",
+        GLYPH_SECOND_LINE => "M4 8h16M4 15.5h9",
+        GLYPH_HIDE_SIDE => "M4.5 5h15v14h-15zM10.5 5v14M17 9.5L14.5 12l2.5 2.5",
+        GLYPH_SHOW_SIDE => "M4.5 5h15v14h-15zM10.5 5v14M14.5 9.5L17 12l-2.5 2.5",
+        GLYPH_SESSION => "M4 5h16v11h-8.5L7.5 20v-4H4z",
+        GLYPH_COMPACT => "M4.5 4.5l5.5 5.5M10 5.5V10H5.5M19.5 19.5L14 14M14 18.5V14h4.5",
+        GLYPH_FORK => "M7 4v16M7 13.5c6.5 0 10-1.5 10-8M13.5 8.5L17 5l3.5 3.5",
+        GLYPH_END => "M7 7h10v10H7z",
+        GLYPH_START => "M8 5.5l10.5 6.5L8 18.5z",
+        GLYPH_WORKTREE => {
+            "M7 7.5v9M17 9.5c0 4.5-10 2-10 7M9 5.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM9 18.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM19 7.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0z"
+        }
+        GLYPH_COG => {
+            "M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
         }
         GLYPH_PANEL => {
             "M4.5 5h15a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM14.5 5v14"
@@ -204,6 +239,8 @@ pub enum MenuKind {
         id: String,
         own: TabOwn,
     },
+    /// The sidebar's empty space (2026-12-26). Each row carries its `SPACE_*` action.
+    Space,
     /// The terminal's menu; its rows and picks belong to `TermUi`.
     Term {
         tab: String,
@@ -402,6 +439,29 @@ pub fn machine_action_rows(incoming: bool) -> Vec<(MenuRowData, &'static str)> {
 /// The folder menu's first row: the folder picker, then a tab there (2026-10-27).
 pub const CHOOSE_FOLDER: &str = "Choose a folder\u{2026}";
 
+/// The words of the row with the linked computers in its flyout, and of the other fixed rows of the sidebar's menus.
+pub const CLOUD_COMPUTER: &str = "Cloud computer";
+pub const REOPEN_TAB: &str = "Reopen closed tab";
+pub const HISTORY: &str = "History";
+pub const NEW_TAB: &str = "New tab";
+pub const SECOND_LINE: &str = "Second line";
+pub const HIDE_SIDEBAR: &str = "Hide sidebar";
+pub const SHOW_SIDEBAR: &str = "Show sidebar";
+pub const SETTINGS: &str = "Settings";
+/// A linked computer that does not answer.
+pub const OFFLINE: &str = "Offline";
+
+/// What the fixed rows of the folder menu and of the empty space's menu carry: a NUL first, as in [`MACHINE_ROW`], so no
+/// folder's path is ever read as one and a pick never goes by a row's place or words.
+pub const ROW_CHOOSE: &str = "\u{0}choose";
+pub const ROW_REOPEN: &str = "\u{0}reopen";
+pub const ROW_HISTORY: &str = "\u{0}history";
+pub const ROW_NEW_TAB: &str = "\u{0}new-tab";
+pub const ROW_SIDEBAR: &str = "\u{0}sidebar";
+pub const ROW_SETTINGS: &str = "\u{0}settings";
+/// Before the word of the second line's choice (`TabLine::word`).
+pub const ROW_LINE: &str = "\u{0}line:";
+
 /// What a machine's row in the + menu carries instead of a folder (remote sessions PR 7): this mark, then the machine's
 /// id. A NUL starts it, so no folder's path is ever read as one.
 pub const MACHINE_ROW: &str = "\u{0}machine:";
@@ -432,13 +492,7 @@ pub fn machine_logo(kind: Option<flare_tabs::tabs::Os>) -> Option<&'static str> 
     })
 }
 
-/// What a machine's row says on its right (rule 1282, mockup B): its pick opens the folder browser.
-pub const MACHINE_HINT: &str = "choose folder";
-
-/// The + menu's machine rows (owner pick, 2026-11-12): one a linked machine, its system's logo and its name, and
-/// "choose folder" on its right. A pick opens the folder browser on that machine (rule 1282, Max's pick of mockup B on
-/// 2026-11-17); there is no submenu. Only these rows wear the machine's logo. Rule 1357: in the + menu they sit right
-/// under "Choose a folder…", in its group, so they draw no rule of their own.
+/// One row for each linked computer: its system's logo and its name. A pick opens the folder window on it (rule 1282).
 fn machine_rows(machines: &[crate::machines::Machine]) -> Vec<(MenuRowData, String)> {
     machines
         .iter()
@@ -450,10 +504,107 @@ fn machine_rows(machines: &[crate::machines::Machine]) -> Vec<(MenuRowData, Stri
             } else {
                 row.icon = GLYPH_LINK;
             }
-            row.hint = MACHINE_HINT.to_string();
             (row, format!("{MACHINE_ROW}{}", m.id))
         })
         .collect()
+}
+
+/// The row "Cloud computer" with the linked computers in its flyout, to stand at `at` in its menu. None linked: no row.
+fn cloud_rows(machines: &[crate::machines::Machine], at: usize) -> Vec<(MenuRowData, String)> {
+    let mut rows = machine_rows(machines);
+    if rows.is_empty() {
+        return rows;
+    }
+    for (row, _) in &mut rows {
+        row.parent = i32::try_from(at).unwrap_or(i32::MAX);
+    }
+    let mut head = MenuRowData::plain(CLOUD_COMPUTER);
+    head.icon = GLYPH_CLOUD;
+    head.flyout = true;
+    rows.insert(0, (head, String::new()));
+    rows
+}
+
+/// Says "Offline" on the rows of the computers in `offline` (their ids).
+pub fn mark_offline(rows: &mut [(MenuRowData, String)], offline: &[String]) {
+    for (row, path) in rows {
+        if machine_of_row(path).is_some_and(|m| offline.iter().any(|o| o == m)) {
+            row.hint = OFFLINE.to_string();
+        }
+    }
+}
+
+/// A row with a glyph, a key's label and what its pick does.
+fn act_row(label: &str, icon: &'static str, hint: &str, path: &str) -> (MenuRowData, String) {
+    let mut row = MenuRowData::plain(label);
+    row.icon = icon;
+    row.hint = hint.to_string();
+    (row, path.to_string())
+}
+
+/// "Reopen closed tab", greyed while no tab was closed.
+fn reopen_row(any: bool, key: &str) -> (MenuRowData, String) {
+    let mut row = act_row(REOPEN_TAB, GLYPH_REOPEN, key, ROW_REOPEN);
+    row.0.disabled = !any;
+    row
+}
+
+/// The folder menu's foot after its "New worktree tab" row (`rows` so far): "Reopen closed tab" in that row's group, then
+/// "History", which opens the session search.
+pub fn add_plus_foot(
+    rows: &mut Vec<(MenuRowData, String)>,
+    worktrees: bool,
+    any_closed: bool,
+    reopen_key: &str,
+    history_key: &str,
+) {
+    let mut reopen = reopen_row(any_closed, reopen_key);
+    reopen.0.group = !worktrees;
+    rows.push(reopen);
+    let mut history = act_row(HISTORY, GLYPH_HISTORY, history_key, ROW_HISTORY);
+    history.0.group = true;
+    rows.push(history);
+}
+
+/// The keys the empty space's menu shows.
+pub struct SpaceKeys<'a> {
+    pub new_tab: &'a str,
+    pub choose: &'a str,
+    pub reopen: &'a str,
+    pub sidebar: &'a str,
+    pub settings: &'a str,
+}
+
+/// The menu of the sidebar's empty space: new tabs, then how the sidebar looks (the second line's choices are those of
+/// Settings > Tabs, the one in use ticked), then Settings. `pinned`: the sidebar stays open, so its row hides it.
+pub fn space_menu_rows(
+    prefs: &PrefStore,
+    any_closed: bool,
+    pinned: bool,
+    keys: &SpaceKeys<'_>,
+) -> Vec<(MenuRowData, String)> {
+    let mut rows = vec![
+        act_row(NEW_TAB, GLYPH_BADGE_PLUS, keys.new_tab, ROW_NEW_TAB),
+        act_row(CHOOSE_FOLDER, GLYPH_FOLDER, keys.choose, ROW_CHOOSE),
+        reopen_row(any_closed, keys.reopen),
+    ];
+    let mut line = MenuRowData::plain(SECOND_LINE);
+    line.icon = GLYPH_SECOND_LINE;
+    line.group = true;
+    let now = flare_settings::tab_line::tab_line(prefs).word();
+    let choices = flare_settings::tab_line::TAB_LINE_CHOICES
+        .map(|(word, label)| (label, word == now, format!("{ROW_LINE}{word}")));
+    push_choice(&mut rows, line, &choices, false);
+    let (label, icon) = if pinned {
+        (HIDE_SIDEBAR, GLYPH_HIDE_SIDE)
+    } else {
+        (SHOW_SIDEBAR, GLYPH_SHOW_SIDE)
+    };
+    rows.push(act_row(label, icon, keys.sidebar, ROW_SIDEBAR));
+    let mut settings = act_row(SETTINGS, GLYPH_COG, keys.settings, ROW_SETTINGS);
+    settings.0.group = true;
+    rows.push(settings);
+    rows
 }
 
 /// What a starter folder's row says on its right: "user folder" for the user's own, `~\Documents` for one inside
@@ -477,13 +628,13 @@ fn starter_hint(path: &str, home: &str) -> String {
     }
 }
 
-/// The folder menu (the sidebar's arrow), rule 1357 (Max, 2026-11-21: "1 this pc 2
-/// remote | recent folders"): "Choose a folder…" (this PC), then right under it one row per linked machine
-/// ([`machine_rows`]), then a rule and this PC's folders ([`folder_rows`]): the pins, then the newest unpinned recents.
+/// The folder menu (the sidebar's arrow), up to its folders: "Cloud computer" with the linked computers in its flyout
+/// (2026-12-26, only when there is one), "Choose a folder…" (this PC), then a line and this PC's folders
+/// ([`folder_rows`]): the pins, then the newest unpinned recents.
 /// While fewer recents than the menu shows are known, `starters` (Documents, Downloads, Desktop, the user folder: those
 /// that exist) fill the empty spots; a real recent pushes one out. Nothing to list at all: a disabled note after the
-/// rule. Each row comes with what it opens ("" for the first row and the note, [`MACHINE_ROW`] and the id for a
-/// machine). Remote tabs' folders are not listed here.
+/// line. Each row comes with what it opens: a folder, a `ROW_*` action, [`MACHINE_ROW`] and the id for a computer, ""
+/// for a row with a flyout and the note. Remote tabs' folders are not listed here.
 /// `open` holds the folders of the open local tabs (rule 1269). While "Hide folders open in a tab" is on (rule 1470; off
 /// by default) a folder among them is left out, a pin too (rule 1357), so the menu offers only folders that have no tab
 /// yet. A hidden folder's spot goes to the next older recent without a tab, then to a starter (rule 1298); no note
@@ -495,10 +646,8 @@ pub fn plus_menu_rows(
     machines: &[crate::machines::Machine],
     open: &[String],
 ) -> Vec<(MenuRowData, String)> {
-    let mut choose = MenuRowData::plain(CHOOSE_FOLDER);
-    choose.icon = GLYPH_FOLDER;
-    let mut rows = vec![(choose, String::new())];
-    rows.extend(machine_rows(machines));
+    let mut rows = cloud_rows(machines, 0);
+    rows.push(act_row(CHOOSE_FOLDER, GLYPH_FOLDER, "", ROW_CHOOSE));
     rows.extend(folder_rows(prefs, starters, home, open));
     rows
 }
@@ -602,7 +751,7 @@ fn folder_rows(
     rows
 }
 
-/// The folder menu's last row, "New worktree tab", with its flyout: the front tab's folder (`front`), then the pins and
+/// The folder menu's row "New worktree tab" with its flyout: the front tab's folder (`front`), then the pins and
 /// recents among `listed`, the rows before it, each folder once. The starters are left out, as they are no projects. A
 /// menu reads nothing (rule 34), so a folder outside git is listed too and the sheet says it. Nothing to offer: no row.
 pub fn worktree_rows(
@@ -625,7 +774,7 @@ pub fn worktree_rows(
         return Vec::new();
     }
     let mut head = MenuRowData::plain(NEW_WORKTREE);
-    head.icon = GLYPH_BADGE_PLUS;
+    head.icon = GLYPH_WORKTREE;
     head.group = true;
     head.flyout = true;
     let mut rows = vec![(head, String::new())];
@@ -654,26 +803,12 @@ pub fn toggle_pin_in_menu(
     let Some((_, path)) = rows.get(index) else {
         return;
     };
-    if path.is_empty() || machine_of_row(path).is_some() || worktree_of_row(path).is_some() {
+    // A NUL starts every path that is no folder.
+    if path.is_empty() || path.starts_with('\u{0}') {
         return;
     }
     toggle_pin(prefs, &path.clone());
     *rows = plus_menu_rows(prefs, starters, home, machines, open);
-}
-
-/// A tab's own menu: Close tab (with its key) and, for a folder tab only, Copy folder path.
-/// Settings has no folder, and copying "" would blank the clipboard.
-pub fn tab_menu_rows(cwd: &str, close_hint: &str) -> Vec<MenuRowData> {
-    let mut close = MenuRowData::plain("Close tab");
-    close.icon = GLYPH_CLOSE;
-    close.hint = close_hint.to_string();
-    let mut rows = vec![close];
-    if !cwd.is_empty() {
-        let mut copy = MenuRowData::plain("Copy folder path");
-        copy.icon = GLYPH_FOLDER;
-        rows.push(copy);
-    }
-    rows
 }
 
 /// What a tab's own menu rows act on, as it was when the menu opened: a pick acts on what the menu showed.
@@ -681,6 +816,10 @@ pub fn tab_menu_rows(cwd: &str, close_hint: &str) -> Vec<MenuRowData> {
 pub struct TabOwn {
     /// The tab's folder; "" for Settings.
     pub cwd: String,
+    /// A shell tab, here or on another computer; false for Settings.
+    pub shell: bool,
+    /// The folder is pinned in the folder menu.
+    pub pinned: bool,
     /// A shell tab on this machine: a remote tab's folder and session are on the other one.
     pub local: bool,
     /// The key of "Show in Explorer"; "" for a tab that is not in front, as the key acts on the front one.
@@ -693,44 +832,81 @@ pub struct TabOwn {
     pub session: Option<String>,
 }
 
-/// The paths of [`tab_own_rows`], so a pick never goes by a row's words.
+/// The paths of [`tab_own_rows`] and [`close_tab_row`], so a pick never goes by a row's words.
 pub const TAB_SHOW: &str = "tab-own\u{1f}show";
 pub const TAB_NEW: &str = "tab-own\u{1f}new";
 pub const TAB_WORKTREE: &str = "tab-own\u{1f}worktree";
+pub const TAB_RENAME: &str = "tab-own\u{1f}rename";
+pub const TAB_PATH: &str = "tab-own\u{1f}path";
+pub const TAB_PIN: &str = "tab-own\u{1f}pin";
 pub const TAB_PR: &str = "tab-own\u{1f}pr";
 pub const TAB_BRANCH: &str = "tab-own\u{1f}branch";
 pub const TAB_SESSION: &str = "tab-own\u{1f}session";
+pub const TAB_CLOSE: &str = "tab-own\u{1f}close";
 
-/// The rows after Close tab and Copy folder path: what this tab's folder and session offer. A row whose value is not
-/// known is left out, and a tab that is not local has none.
+/// The rows of a tab's menu before its session rows (2026-12-26): new tabs here; its name; its folder (what can be
+/// copied stands in one flyout), with its pull request. A row whose value is not known is left out: a tab on another
+/// computer has only its name and its folder's path, Settings has nothing.
 pub fn tab_own_rows(own: &TabOwn) -> Vec<(MenuRowData, String)> {
-    if !own.local {
-        return Vec::new();
-    }
-    let row = |label: &str, icon: &'static str, path: &str| {
-        let mut r = MenuRowData::plain(label);
-        r.icon = icon;
-        (r, path.to_string())
-    };
     let mut rows = Vec::new();
-    if !own.cwd.is_empty() {
-        let mut show = row(REVEAL_LABEL, GLYPH_OPEN, TAB_SHOW);
-        show.0.hint = own.show_hint.clone();
-        rows.push(show);
-        rows.push(row("New tab here", GLYPH_BADGE_PLUS, TAB_NEW));
-        rows.push(row(NEW_WORKTREE, GLYPH_BADGE_PLUS, TAB_WORKTREE));
+    if !own.shell {
+        return rows;
     }
-    if let Some(pr) = own.pr.as_ref().filter(|p| p.url().is_some()) {
+    let row = |label: &str, icon: &'static str, path: &str| act_row(label, icon, "", path);
+    let folder = own.local && !own.cwd.is_empty();
+    if folder {
+        rows.push(row("New tab here", GLYPH_BADGE_PLUS, TAB_NEW));
+        rows.push(row(NEW_WORKTREE, GLYPH_WORKTREE, TAB_WORKTREE));
+    }
+    let mut rename = row("Rename tab", GLYPH_RENAME, TAB_RENAME);
+    rename.0.group = !rows.is_empty();
+    rows.push(rename);
+    let place = rows.len();
+    let mut copies = Vec::new();
+    if !own.cwd.is_empty() {
+        copies.push(row("Folder path", GLYPH_FOLDER, TAB_PATH));
+    }
+    if own.local && own.branch.is_some() {
+        copies.push(row("Branch name", GLYPH_WORKTREE, TAB_BRANCH));
+    }
+    if own.local && own.session.is_some() {
+        copies.push(row("Session ID", GLYPH_SESSION, TAB_SESSION));
+    }
+    if !copies.is_empty() {
+        let mut head = row("Copy", GLYPH_COPY, "");
+        head.0.flyout = true;
+        rows.push(head);
+        for (r, _) in &mut copies {
+            r.parent = i32::try_from(place).unwrap_or(i32::MAX);
+        }
+        rows.extend(copies);
+    }
+    if folder {
+        rows.push(act_row(REVEAL_LABEL, GLYPH_OPEN, &own.show_hint, TAB_SHOW));
+        let label = if own.pinned {
+            "Unpin folder"
+        } else {
+            "Pin folder"
+        };
+        rows.push(row(label, GLYPH_PIN, TAB_PIN));
+    }
+    if own.local
+        && let Some(pr) = own.pr.as_ref().filter(|p| p.url().is_some())
+    {
         let label = format!("Open pull request #{}", pr.number);
         rows.push(row(&label, GLYPH_LINK, TAB_PR));
     }
-    if own.branch.is_some() {
-        rows.push(row("Copy branch name", GLYPH_COPY, TAB_BRANCH));
-    }
-    if own.session.is_some() {
-        rows.push(row("Copy session ID", GLYPH_COPY, TAB_SESSION));
+    if let Some((first, _)) = rows.get_mut(place) {
+        first.group = true;
     }
     rows
+}
+
+/// The last row of a tab's menu, in a group of its own when a row stands `above` it.
+pub fn close_tab_row(key: &str, above: bool) -> (MenuRowData, String) {
+    let mut close = act_row("Close tab", GLYPH_CLOSE, key, TAB_CLOSE);
+    close.0.group = above;
+    close
 }
 
 struct Pending {
@@ -1591,6 +1767,20 @@ mod tests {
             GLYPH_LOGO_MAC,
             GLYPH_LOGO_PC,
             GLYPH_LOGO_LINUX,
+            GLYPH_CLOUD,
+            GLYPH_HISTORY,
+            GLYPH_RENAME,
+            GLYPH_REOPEN,
+            GLYPH_SECOND_LINE,
+            GLYPH_HIDE_SIDE,
+            GLYPH_SHOW_SIDE,
+            GLYPH_SESSION,
+            GLYPH_COMPACT,
+            GLYPH_FORK,
+            GLYPH_END,
+            GLYPH_START,
+            GLYPH_WORKTREE,
+            GLYPH_COG,
         ] {
             let needle = format!("<string> {name}: \"{}\";", glyph_path(name));
             assert!(

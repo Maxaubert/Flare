@@ -415,6 +415,7 @@ fn saved(cwds: &[String], active: usize) -> SavedTabs {
         tabs: cwds
             .iter()
             .map(|cwd| SavedTab {
+                name: None,
                 accounts: Vec::new(),
                 cwd: cwd.clone(),
                 agent: None,
@@ -566,6 +567,7 @@ fn is_mark_scene(name: &str) -> bool {
 /// comes back (its saved agent resumes a session, so it shows the loading ring).
 fn mark_tab(folder: &str, agent: Option<AgentKind>) -> SavedTab {
     SavedTab {
+        name: None,
         accounts: Vec::new(),
         cwd: github(folder),
         agent,
@@ -1126,8 +1128,7 @@ impl Scene {
         let row = rows
             .get(index)
             .ok_or_else(|| format!("the scene has no tab {index}"))?;
-        let kept: Vec<bool> = rows.iter().map(|r| r.kept).collect();
-        let top = vertical::row_tops(&kept)[index];
+        let top = vertical::card_tops(&rows, self.scale)[index];
         let (x, y, w, h) = vertical::card_rect(top, self.app.get_sidebar_width());
         Ok((x, y + row.offset, w, h))
     }

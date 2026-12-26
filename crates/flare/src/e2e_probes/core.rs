@@ -225,11 +225,10 @@ fn tab_rects(ctx: &ProbeCtx, rows: &[crate::TabRow]) -> Vec<Value> {
     let shown = sidebar_shown(ctx.app);
     let k = scale_of(ctx);
     let side_w = ctx.app.get_sidebar_width();
-    let kept: Vec<bool> = rows.iter().map(|r| r.kept).collect();
     rows.iter()
-        .zip(vertical::row_tops(&kept))
+        .zip(vertical::card_tops(rows, k))
         .map(|(row, top)| {
-            if !shown || !row.kept {
+            if !shown || !row.kept || row.folded {
                 return Value::Null;
             }
             let (x, y, w, h) = vertical::card_rect(top, side_w);
@@ -858,6 +857,7 @@ mod tests {
             let saved = SavedTabs {
                 tabs: (1..=tabs)
                     .map(|i| SavedTab {
+                        name: None,
                         accounts: Vec::new(),
                         cwd: format!("C:\\w\\proj{i:02}"),
                         agent: None,

@@ -31,7 +31,7 @@ use flare_win::window_state::WindowStateStore;
 use slint::{Color, ComponentHandle, Model};
 
 use crate::appctl::{AppCtl, Deps, KeyOutcome, Post, TermPorts, UiMsg};
-use crate::e2e_probes::vertical::{ROW_H, card_rect, row_tops};
+use crate::e2e_probes::vertical::{ROW_H, card_rect, card_tops};
 use crate::sessions::FixedSessions;
 use crate::tab_host::TabHost;
 use crate::ui_harness::{Frame, Harness, SCALES};
@@ -197,6 +197,7 @@ impl Fx {
                     .saved
                     .iter()
                     .map(|(cwd, agent)| SavedTab {
+                        name: None,
                         accounts: Vec::new(),
                         cwd: (*cwd).to_string(),
                         agent: *agent,
@@ -594,8 +595,9 @@ impl Fx {
 
     /// Tab `i`'s card in the sidebar, in css px (x, y, w, h).
     fn card(&self, i: usize) -> (f32, f32, f32, f32) {
-        let kept: Vec<bool> = (0..self.rows()).map(|k| self.row(k).kept).collect();
-        card_rect(row_tops(&kept)[i], self.h.comp.get_sidebar_width())
+        let rows: Vec<TabRow> = (0..self.rows()).map(|k| self.row(k)).collect();
+        let k = self.h.comp.window().scale_factor();
+        card_rect(card_tops(&rows, k)[i], self.h.comp.get_sidebar_width())
     }
 
     /// The css centre of tab `i`: the middle of its card.

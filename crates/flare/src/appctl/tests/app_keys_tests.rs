@@ -177,6 +177,7 @@ fn a_closed_claude_tab_never_used_comes_back_as_a_new_blank_claude() {
             session: None,
             unused: true,
             machine: None,
+            name: None,
         });
     f.key(shift_ctrl_key("T"));
     f.pump_until("the reopened tab", |f| !f.made_with("C:\\d").is_empty());
@@ -215,6 +216,7 @@ fn a_claude_tab_whose_session_was_never_named_takes_the_newest_session_no_open_t
             session: None,
             unused: false,
             machine: None,
+            name: None,
         });
     f.key(shift_ctrl_key("T"));
     f.pump_until("the reopened tab", |f| !f.made_with("C:\\d").is_empty());
@@ -248,6 +250,7 @@ fn a_named_session_an_open_tab_took_since_is_not_resumed_twice() {
             session: Some(SESSION_A.into()),
             unused: false,
             machine: None,
+            name: None,
         });
     f.key(shift_ctrl_key("T"));
     f.pump_until("the reopened tab", |f| !f.made_with("C:\\d").is_empty());

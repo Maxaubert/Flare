@@ -764,6 +764,7 @@ mod flow {
             }
             let saved = SavedTabs {
                 tabs: vec![SavedTab {
+                    name: None,
                     accounts: Vec::new(),
                     cwd: work_s.clone(),
                     agent: None,

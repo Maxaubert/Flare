@@ -1130,6 +1130,8 @@ export component AppWindow inherits Window {
     in property <string> version-text;
     // ---- popups ----
     in property <bool> menu-open;
+    // The sidebar's menus: lines between groups only.
+    in property <bool> menu-calm;
     in property <[MenuRow]> menu-rows;
     in property <length> menu-x;
     in property <length> menu-y;
@@ -1337,7 +1339,7 @@ export component AppWindow inherits Window {
     out property <length> thumb-w: thumbbox.bubble-w;
     out property <length> thumb-h: thumbbox.bubble-h;
     // ---- focus ----
-    out property <bool> chrome-has-focus: sb.find-has-focus || root.dialog-open || root.pask-open || root.rfolder-open || root.wtree-open || root.update-open || root.popup-shown;
+    out property <bool> chrome-has-focus: sb.find-has-focus || root.rename-id != "" || root.dialog-open || root.pask-open || root.rfolder-open || root.wtree-open || root.update-open || root.popup-shown;
     // The popups that hold the keys over a terminal (rule 1825), each only while it is drawn: a flag left on with
     // nothing on screen would keep every key from the shell.
     property <bool> quick-account-shown: root.quick-account-open && root.quick-visible;
@@ -1587,6 +1589,22 @@ export component AppWindow inherits Window {
     callback tip-request(string, length, length, length, length, TipKind);
     callback bar-double-clicked();
     callback title-pressed();
+    // The tab whose name is typed in its row, "" for none: the keys are the field's until it is done.
+    in property <string> rename-id;
+    // How far the sidebar's list is scrolled: 0 or less.
+    out property <length> side-list-scroll: sb.list-scroll;
+    in-out property <string> rename-text;
+    callback rename-done(bool);
+    callback rename-cancel();
+    // The groups by computer: a header's press (its key), its moves, its release, a fold without a pointer.
+    callback side-head-press(string, length, length, length, length);
+    callback side-head-moved(length);
+    callback side-head-released();
+    callback side-head-fold(string);
+    // A right-click on the sidebar's empty space.
+    callback side-empty-menu(length, length);
+    // The rows of the group that folds next glide.
+    public function side-fold-soon() { sb.fold-soon(); }
     // The Flare mark was clicked (rule 1721): a press that never moved, so a drag on the mark still moves the window.
     callback mark-clicked();
     // The mark's menu is up: the mark stays lit.
@@ -2481,6 +2499,15 @@ export component AppWindow inherits Window {
                     find-step(a) => { root.side-find-step(a); }
                     grip-moved(a) => { root.grip-moved(a); }
                     grip-released(a) => { root.grip-released(a); }
+                    rename-id: root.rename-id;
+                    rename-text <=> root.rename-text;
+                    rename-done(e) => { root.rename-done(e); }
+                    rename-cancel => { root.rename-cancel(); }
+                    head-press(a, b, c, d, e) => { root.title-pressed(); root.side-head-press(a, b, c, d, e); }
+                    head-moved(a) => { root.side-head-moved(a); }
+                    head-released => { root.side-head-released(); }
+                    head-fold(k) => { root.side-head-fold(k); }
+                    empty-menu(x, y) => { root.side-empty-menu(x, y); }
                     tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                     quick-ai-tip(a, b, c, d, e, tk) => { root.quick-ai-tip(a, b, c, d, e, tk); }
                 }
@@ -2644,6 +2671,7 @@ export component AppWindow inherits Window {
             width: root.width;
             height: root.height;
             open: root.menu-open;
+            calm: root.menu-calm;
             rows: root.menu-rows;
             at-x: root.menu-x;
             at-y: root.menu-y;

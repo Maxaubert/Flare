@@ -85,14 +85,7 @@ fn line_section(env: &PageEnv<'_>) -> SectionModel {
         def("tab-line"),
         Control::Select {
             value: tab_line(env.prefs).word().to_string(),
-            options: opts(&[
-                ("path", "Path"),
-                ("context", "Context bar"),
-                ("model", "Model"),
-                ("effort", "Effort"),
-                ("branch", "Branch"),
-                ("hidden", "Hidden"),
-            ]),
+            options: opts(&crate::tab_line::TAB_LINE_CHOICES),
         },
     );
     section("tab-line", vec![BlockModel::Row(row)])

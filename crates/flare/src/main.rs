@@ -138,6 +138,7 @@ mod ssh_problem;
 mod start_menu_icon;
 mod startup;
 mod startup_trace;
+mod tab_groups;
 mod tab_host;
 mod tabs_ui;
 mod temp_helper;

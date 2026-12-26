@@ -395,6 +395,7 @@ pub(super) fn write_tabs(profile: &Path, folders: &[PathBuf]) -> Result<(), Stri
         tabs: folders
             .iter()
             .map(|f| SavedTab {
+                name: None,
                 cwd: f.to_string_lossy().into_owned(),
                 agent: None,
                 remote: None,

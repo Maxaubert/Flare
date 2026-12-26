@@ -89,14 +89,17 @@ use crate::font_ctl::FontCtl;
 use crate::help_ctl::{HelpCtl, next_open_seq};
 use crate::mark_colours::{UiMarks, current_palette, indicator_of, picks_from, ui_marks};
 use crate::menus_ui::{
-    MenuKind, MenuRowData, TAB_BRANCH, TAB_NEW, TAB_PR, TAB_SESSION, TAB_SHOW, TAB_WORKTREE,
-    TabOwn, TipHost, glyph_path, plus_menu_rows, tab_menu_rows, tab_own_rows, toggle_pin_in_menu,
+    MenuKind, MenuRowData, ROW_CHOOSE, ROW_HISTORY, ROW_LINE, ROW_NEW_TAB, ROW_REOPEN,
+    ROW_SETTINGS, ROW_SIDEBAR, TAB_BRANCH, TAB_CLOSE, TAB_NEW, TAB_PATH, TAB_PIN, TAB_PR,
+    TAB_RENAME, TAB_SESSION, TAB_SHOW, TAB_WORKTREE, TabOwn, TipHost, close_tab_row, glyph_path,
+    plus_menu_rows, tab_own_rows, toggle_pin_in_menu,
 };
 use crate::panel_ctl::{PanelCtl, PanelMsgBox};
 use crate::settings_ctl::{SettingsCtl, SettingsMsg};
 use crate::side_slide::{SideSlide, SlideAim};
 use crate::sidebar_ui::{SidebarCtl, SidebarEvent};
 use crate::startup::{Ask, PendingFolders, ask_view, end_of_life, tab_ask, window_ask};
+use crate::tab_groups::card_lanes;
 use crate::tab_host::{HostEvent, TabHost};
 use crate::tabs_ui::{AgentRows, SideDrag, View, ViewInput, build_view, sync_rows};
 use crate::term_menu::{
@@ -252,6 +255,7 @@ mod device_glue;
 mod drawer_glue;
 mod files_glue;
 mod git_glue;
+mod groups_glue;
 mod install_glue;
 mod launcher_glue;
 mod mods_glue;
@@ -572,6 +576,8 @@ pub struct AppCtl {
     /// round and before the next round's.
     tip_round: slint::Timer,
     side_drag: SideDrag,
+    /// A group of tabs carried by its header, the folds, and the tab whose name is typed (2026-12-26).
+    groups: groups_glue::Groups,
     /// The tab a press landed on (a click that never travels picks it).
     pressed: Option<String>,
     /// Where a press started that may not carry, as the find box filters the list: a click there still picks.
@@ -1224,8 +1230,9 @@ impl AppCtl {
         let boot_saved = deps.tabs_store.load(); // sync-ok: startup read of tabs.json
         let mut model = TabModel::boot(&boot_saved, now);
         // A placeholder comes back to the agent it was saved with: its icon and ring from the first
-        // frame. (The placeholders are in the saved order.)
-        let slot_ids: Vec<String> = model.state.tabs.iter().map(|t| t.id.clone()).collect();
+        // frame.
+        // By slot, not by place: tabs saved in a mixed order are grouped by computer in the strip.
+        let slot_ids: Vec<String> = model.slots().to_vec();
         for (id, saved) in slot_ids.iter().zip(&boot_saved.tabs) {
             if saved.agent.is_some() {
                 model.set_agent(id, saved.agent);
@@ -1342,6 +1349,7 @@ impl AppCtl {
             tips: TipHost::new(),
             tip_round: slint::Timer::default(),
             side_drag: SideDrag::new(),
+            groups: Default::default(),
             pressed: None,
             refused_at: None,
             close_flow: CloseFlow::new(),
@@ -1707,6 +1715,24 @@ impl AppCtl {
         bind!(app, rc, on_side_moved, |c, y: f32| c
             .side_moved(f64::from(y)));
         bind!(app, rc, on_side_released, |c| c.side_released());
+        bind!(
+            app,
+            rc,
+            on_side_head_press,
+            |c, key: SharedString, y: f32, first: f32, top: f32, bottom: f32| {
+                c.head_press(&key, [y, first, top, bottom].map(f64::from))
+            }
+        );
+        bind!(app, rc, on_side_head_moved, |c, y: f32| c
+            .head_moved(f64::from(y)));
+        bind!(app, rc, on_side_head_released, |c| c.head_released());
+        bind!(app, rc, on_side_head_fold, |c, key: SharedString| c
+            .fold_group(&key));
+        bind!(app, rc, on_side_empty_menu, |c, x: f32, y: f32| c
+            .open_space_menu(x, y));
+        bind!(app, rc, on_rename_done, |c, entered: bool| c
+            .rename_entered(entered));
+        bind!(app, rc, on_rename_cancel, |c| c.rename_cancel());
         bind!(app, rc, on_tab_closed, |c, id: SharedString| c
             .request_close(&id));
         bind!(
@@ -2380,6 +2406,7 @@ impl AppCtl {
             r.offset_css = offsets.get(&r.id).copied().unwrap_or(0.0);
             r.carried = carried.as_deref() == Some(r.id.as_str());
         }
+        self.wear_groups(&mut view.rows);
         match self.mods.as_ref().map(|m| Arc::clone(m.hub())) {
             Some(hub) => crate::tabs_ui::decorate_with(
                 &mut view.rows,
@@ -2402,7 +2429,7 @@ impl AppCtl {
         self.push_plugins(&app);
         app.set_has_tabs(view.has_tabs);
         app.set_front_kind(view.front_kind);
-        app.set_carrying(self.side_drag.carrying());
+        app.set_carrying(self.side_drag.carrying() || self.groups.drag.carrying());
 
         // The static texts, from the chord table (they follow the agent-keys preference).
         let new_key = self.key_label_of(ChordId::NewTab);
@@ -3740,18 +3767,13 @@ impl AppCtl {
 
     fn side_press(&mut self, id: &str, row_index: i32, p: [f64; 4]) {
         self.clear_tip();
+        self.rename_done();
         let [y, first_row_top, rows_top, rows_bottom] = p;
         let refuse = !self.query.trim().is_empty();
-        let took = self.side_drag.press(
-            id,
-            usize::try_from(row_index).unwrap_or(usize::MAX),
-            y,
-            first_row_top,
-            rows_top,
-            rows_bottom,
-            self.view.rows.len(),
-            refuse,
-        );
+        let index = usize::try_from(row_index).unwrap_or(usize::MAX);
+        let lanes = card_lanes(&self.row_slots(first_row_top));
+        let container = self.carry_room(index, &lanes, (rows_top, rows_bottom));
+        let took = self.side_drag.press(id, index, y, lanes, container, refuse);
         self.refused_at = refuse.then_some(y);
         self.pressed = (took || refuse).then(|| id.to_string());
     }
@@ -3912,6 +3934,7 @@ impl AppCtl {
 
     fn title_pressed(&mut self) {
         self.clear_tip();
+        self.rename_done();
         self.close_menu_quietly();
         self.plugins.open = false;
         self.refresh();
@@ -3919,7 +3942,7 @@ impl AppCtl {
 
     // ---- menus and the start screen -------------------------------------------------------
 
-    /// The folder menu's rows, "Choose a folder…" wearing its key (rule 1236).
+    /// The folder menu's rows, each action wearing its key (rule 1236).
     fn plus_rows(&self) -> Vec<(MenuRowData, String)> {
         let mut rows = plus_menu_rows(
             &self.prefs,
@@ -3928,8 +3951,18 @@ impl AppCtl {
             &self.machines,
             &self.open_local_folders(),
         );
-        self.label_choose_row(&mut rows);
-        self.add_worktree_rows(&mut rows);
+        crate::menus_ui::mark_offline(&mut rows, &self.offline_machines());
+        if let Some((choose, _)) = rows.iter_mut().find(|(_, p)| p == ROW_CHOOSE) {
+            choose.hint = self.key_label_of(ChordId::NewTabIn).to_string();
+        }
+        let worktrees = self.add_worktree_rows(&mut rows);
+        crate::menus_ui::add_plus_foot(
+            &mut rows,
+            worktrees,
+            !self.closed.is_empty(),
+            self.key_label_of(ChordId::ReopenTab),
+            self.key_label_of(ChordId::SearchSessions),
+        );
         rows
     }
 
@@ -3945,17 +3978,51 @@ impl AppCtl {
             .collect()
     }
 
-    fn label_choose_row(&self, rows: &mut [(MenuRowData, String)]) {
-        if let Some((choose, _)) = rows.first_mut() {
-            choose.hint = self.key_label_of(ChordId::NewTabIn).to_string();
-        }
-    }
-
     /// The sidebar New tab button's arrow: the same menu as a dropdown from the button (`right` is its right edge,
     /// `top` and `foot` its top and foot). It opens upward, right-aligned to the arrow, and never covers the button.
     fn open_folder_menu(&mut self, right: f32, top: f32, foot: f32) {
         let rows = self.plus_rows();
         self.show_menu_at(MenuKind::Plus, rows, right, top, Some(foot));
+    }
+
+    /// A right-click on the sidebar's empty space.
+    fn open_space_menu(&mut self, x: f32, y: f32) {
+        let keys = crate::menus_ui::SpaceKeys {
+            new_tab: self.key_label_of(ChordId::NewTab),
+            choose: self.key_label_of(ChordId::NewTabIn),
+            reopen: self.key_label_of(ChordId::ReopenTab),
+            sidebar: self.key_label_of(ChordId::Sidebar),
+            settings: self.key_label_of(ChordId::Settings),
+        };
+        let pinned = sidebar_mode(&self.prefs) == SidebarMode::Open;
+        let rows =
+            crate::menus_ui::space_menu_rows(&self.prefs, !self.closed.is_empty(), pinned, &keys);
+        self.show_menu(MenuKind::Space, rows, x, y);
+    }
+
+    /// A pick in the folder menu or in the empty space's menu: a fixed row by its path, a computer, or a folder.
+    fn place_picked(&mut self, path: &str) {
+        match path {
+            "" => {}
+            ROW_CHOOSE => self.choose_folder(),
+            ROW_REOPEN => self.reopen_closed_tab(),
+            ROW_HISTORY => self.open_session_search(),
+            ROW_NEW_TAB => self.new_tab(),
+            ROW_SIDEBAR => self.toggle_sidebar(),
+            ROW_SETTINGS => self.toggle_settings(),
+            _ => {
+                if let Some(machine) = crate::menus_ui::machine_of_row(path) {
+                    // A linked machine's row: the folder window on that machine, at its home (rule 1282).
+                    self.open_remote_folder(machine);
+                } else if let Some(folder) = crate::menus_ui::worktree_of_row(path) {
+                    self.open_new_worktree(folder);
+                } else if let Some(word) = path.strip_prefix(ROW_LINE) {
+                    flare_settings::tab_line::set_tab_line_word(&self.prefs, word);
+                } else {
+                    self.open_recent(path);
+                }
+            }
+        }
     }
 
     fn open_tab_menu(&mut self, id: &str, x: f32, y: f32) {
@@ -3970,8 +4037,11 @@ impl AppCtl {
         let shell = tab.kind == TabKind::Shell;
         let local = shell && tab.remote.is_none();
         let in_front = self.model.active_shell().is_some_and(|t| t.id == id);
+        let pinned = flare_settings::recent_roots::is_pinned(&self.prefs, &cwd);
         let own = TabOwn {
             cwd,
+            shell,
+            pinned,
             local,
             show_hint: if in_front {
                 self.key_label_of(ChordId::OpenFolder).to_string()
@@ -3986,20 +4056,17 @@ impl AppCtl {
                 .filter(|s| flare_agent::signal::is_session_id(s))
                 .map(str::to_string),
         };
-        // A remote tab's Close ends its session (rule 1192); "Hide here only" is gone (Max 2026-11-19): it left a
-        // hidden session nobody sees.
-        let mut rows: Vec<(MenuRowData, String)> =
-            tab_menu_rows(&own.cwd, self.key_label_of(ChordId::CloseTab))
-                .into_iter()
-                .map(|r| (r, String::new()))
-                .collect();
-        rows.extend(tab_own_rows(&own));
+        let mut rows = tab_own_rows(&own);
         // This tab's Claude row and the "Claude sessions" flyout (rule 1380).
         self.claude_menu_rows(id, &mut rows);
         // The plugins' actions for a shell tab, one flyout under each plugin's name (plugins phase 4).
         if shell {
             self.plugin_menu_rows(id, &mut rows);
         }
+        // A remote tab's Close ends its session (rule 1192); "Hide here only" is gone (Max 2026-11-19): it left a
+        // hidden session nobody sees.
+        let above = !rows.is_empty();
+        rows.push(close_tab_row(self.key_label_of(ChordId::CloseTab), above));
         self.show_menu(
             MenuKind::Tab {
                 id: id.to_string(),
@@ -4040,8 +4107,14 @@ impl AppCtl {
     ) {
         self.clear_tip();
         self.term.hide_thumb();
+        self.rename_done();
+        let calm = matches!(
+            kind,
+            MenuKind::Plus | MenuKind::Space | MenuKind::Tab { .. }
+        );
         self.menu = Some(MenuState { kind, rows });
         if let Some(app) = self.app() {
+            app.set_menu_calm(calm);
             app.set_menu_x(x);
             app.set_menu_y(y);
             app.set_menu_drop(drop.is_some());
@@ -4127,21 +4200,7 @@ impl AppCtl {
             return;
         };
         match &m.kind {
-            MenuKind::Plus => {
-                // The first row is always "Choose a folder…"; by its place, as a folder may carry that name.
-                if i == 0 {
-                    self.choose_folder();
-                } else if let Some(machine) = crate::menus_ui::machine_of_row(path) {
-                    // A linked machine's row: the folder browser on that machine, at its home (rule 1282, Max's pick
-                    // of mockup B on 2026-11-17; before, it opened a shell in the home folder at once).
-                    let machine = machine.to_string();
-                    self.open_remote_folder(&machine);
-                } else if let Some(folder) = crate::menus_ui::worktree_of_row(path) {
-                    self.open_new_worktree(folder);
-                } else if !path.is_empty() {
-                    self.open_recent(path);
-                }
-            }
+            MenuKind::Plus | MenuKind::Space => self.place_picked(path),
             MenuKind::Tab { id, .. } if self.claude_menu_picked(&id.clone(), &path.clone()) => {}
             MenuKind::Sessions => {
                 self.claude_menu_picked("", &path.clone());
@@ -4154,27 +4213,35 @@ impl AppCtl {
                 self.web_more_picked(&tab, &action);
             }
             MenuKind::Files { tab, rel, root } => self.files_menu_picked(tab, rel, root, path),
-            MenuKind::Tab { id, own } => match (path.as_str(), row.label.as_str()) {
-                (TAB_SHOW, _) => self.open_folder_of(own.cwd.clone()),
-                (TAB_NEW, _) => self.open_recent(&own.cwd),
-                (TAB_WORKTREE, _) => self.open_new_worktree(&own.cwd),
-                (TAB_PR, _) => {
+            MenuKind::Tab { id, own } => match path.as_str() {
+                TAB_SHOW => self.open_folder_of(own.cwd.clone()),
+                TAB_NEW => self.open_recent(&own.cwd),
+                TAB_WORKTREE => self.open_new_worktree(&own.cwd),
+                TAB_RENAME => self.begin_rename(id),
+                TAB_PATH => (self.deps.clipboard)(&own.cwd),
+                TAB_PIN => {
+                    // As the menu said it: a pin made meanwhile stays one.
+                    if flare_settings::recent_roots::is_pinned(&self.prefs, &own.cwd) == own.pinned
+                    {
+                        flare_settings::recent_roots::toggle_pin(&self.prefs, &own.cwd);
+                    }
+                }
+                TAB_CLOSE => self.request_close(id),
+                TAB_PR => {
                     if let Some(url) = own.pr.as_ref().and_then(|p| p.url()) {
                         (self.deps.open_url)(&url);
                     }
                 }
-                (TAB_BRANCH, _) => {
+                TAB_BRANCH => {
                     if let Some(branch) = &own.branch {
                         (self.deps.clipboard)(branch);
                     }
                 }
-                (TAB_SESSION, _) => {
+                TAB_SESSION => {
                     if let Some(session) = &own.session {
                         (self.deps.clipboard)(session);
                     }
                 }
-                (_, "Close tab") => self.request_close(id),
-                (_, "Copy folder path") => (self.deps.clipboard)(&own.cwd),
                 _ => {}
             },
             MenuKind::Term { tab } if row.label == ASK_AGENT_ROW => {
@@ -6334,6 +6401,7 @@ impl AppCtl {
     /// the same icon would take it away for good. Its item's leave hides it. A move ends the quiet after a wheel.
     pub fn on_cursor(&mut self, x_css: f32, y_css: f32) {
         let now = self.now();
+        self.groups.pointer = (x_css, y_css);
         // An item that went or moved under a still pointer never tells its leave: the tip goes once the pointer is
         // well away from it (rule 1774).
         if self.tips.strayed(f64::from(x_css), f64::from(y_css), now)
@@ -6375,6 +6443,7 @@ impl AppCtl {
         }
         self.clear_tip();
         self.term.hide_thumb();
+        self.rename_pressed_away();
     }
 
     /// Over the title row or the open sidebar a worker stats the path (a file means the folder that
@@ -7193,6 +7262,7 @@ impl AppCtl {
         self.sync_hub();
         // A remote machine stopped answering (rule 1613): its tabs' old marks go before the line they show is heard.
         self.sync_remote_silence();
+        changed |= self.offline_changed();
         self.hub.on_host_events(&events);
         // A remote tab's link brought the host's status of it (remote sessions PR 4, rule 294), or its conversation
         // (PR 7's fitted view).
@@ -7608,6 +7678,7 @@ mod tests {
                     .iter()
                     .enumerate()
                     .map(|(i, (cwd, agent))| SavedTab {
+                        name: None,
                         accounts: opts
                             .saved_accounts
                             .get(i)

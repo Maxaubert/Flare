@@ -28,7 +28,7 @@ use slint::platform::{Key, PointerEventButton};
 use slint::{Image, Model, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::appctl::{AppCtl, Deps, KeyOutcome, Post, UiMsg};
-use crate::e2e_probes::vertical::{card_rect, new_tab_rect, row_tops};
+use crate::e2e_probes::vertical::{card_rect, card_tops, new_tab_rect};
 use crate::startup::{ask_view, tab_ask};
 use crate::tab_host::TabHost;
 use crate::ui_harness::{Frame, Harness, SCALES};
@@ -128,6 +128,7 @@ impl Fx {
                     .saved
                     .iter()
                     .map(|(cwd, agent)| SavedTab {
+                        name: None,
                         accounts: Vec::new(),
                         cwd: cwd.clone(),
                         agent: *agent,
@@ -392,8 +393,11 @@ impl Fx {
 
     /// The card of tab `i` in the sidebar, in css px (x, y, w, h).
     fn card(&self, i: usize) -> (f32, f32, f32, f32) {
-        let kept: Vec<bool> = self.all_rows().iter().map(|r| r.kept).collect();
-        card_rect(row_tops(&kept)[i], self.h.comp.get_sidebar_width())
+        let k = self.h.comp.window().scale_factor();
+        card_rect(
+            card_tops(&self.all_rows(), k)[i],
+            self.h.comp.get_sidebar_width(),
+        )
     }
 
     /// The css centre of tab `i`: the middle of its card.
