@@ -169,7 +169,7 @@ impl AppCtl {
     }
 
     /// Folds a computer's tabs, or opens them.
-    pub(super) fn fold_group(&mut self, key: &str) {
+    pub(crate) fn fold_group(&mut self, key: &str) {
         let folded = folded_computers(&self.prefs).iter().any(|k| k == key);
         set_computer_folded(&self.prefs, key, !folded);
         if let Some(app) = self.app() {
@@ -181,7 +181,7 @@ impl AppCtl {
     // ---- the name typed in the row ------------------------------------------------------------------------------
 
     /// "Rename tab": the row's name becomes a field with the name selected. It has the keys until it is done.
-    pub(super) fn begin_rename(&mut self, id: &str) {
+    pub(crate) fn begin_rename(&mut self, id: &str) {
         self.rename_done();
         let at = self.model.state.tabs.iter().position(|t| t.id == id);
         let Some(at) = at.filter(|&i| self.model.state.tabs[i].kind == TabKind::Shell) else {
@@ -196,11 +196,6 @@ impl AppCtl {
         app.set_rename_text(label.into());
         app.set_rename_id(id.into());
         self.refresh();
-    }
-
-    /// The tab whose name is typed now.
-    pub(crate) fn renaming(&self) -> Option<&str> {
-        self.groups.renaming.as_deref()
     }
 
     /// The field goes; what was typed in it.

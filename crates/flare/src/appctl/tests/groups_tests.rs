@@ -1,0 +1,462 @@
+//! The sidebar's groups by computer, a tab named in place and the menu of the empty space (2026-12-26), in the real
+//! window with real clicks and keys.
+
+use slint::Model;
+use slint::platform::{Key, PointerEventButton};
+
+use super::*;
+use crate::TabRow;
+use crate::e2e_probes::vertical::{card_rect, card_tops, group_slots};
+use crate::machines::Machine;
+use crate::menus_ui::{HIDE_SIDEBAR, HISTORY, REOPEN_TAB, SECOND_LINE, SETTINGS, TAB_RENAME};
+use flare_settings::quickview::set_quickview_on;
+use flare_settings::sidebar::{folded_computers, set_computer_folded};
+use flare_tabs::tabs::Os;
+
+fn machine(id: &str, name: &str, kind: Os) -> Machine {
+    Machine {
+        id: id.into(),
+        name: name.into(),
+        kind: Some(kind),
+        ssh: id.into(),
+        flare: "flare".into(),
+        ..Machine::default()
+    }
+}
+
+fn sidebar(opts: Opts, prep: impl FnOnce(&PrefStore)) -> Fx {
+    let f = fx_with_prefs(opts, |p| {
+        set_sidebar_mode_stored(p, SidebarMode::Open);
+        set_quickview_on(p, false);
+        prep(p);
+    });
+    f.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![
+        machine("mac", "Mac Mini", Os::Mac),
+        machine("office", "Office", Os::Pc),
+    ]));
+    settle(&f);
+    f
+}
+
+fn settle(f: &Fx) {
+    f.pump();
+    f.h.advance(300);
+    f.h.render();
+}
+
+/// Two tabs here, two on the Mac Mini, one on Office; the last local one in front.
+fn grouped() -> (Fx, Vec<String>) {
+    let f = sidebar(Opts::default(), |_| {});
+    let mut ids = f.open_tabs(&["C:\\a", "C:\\b"]);
+    for (m, cwd) in [("mac", "/x"), ("mac", "/y"), ("office", "C:\\o")] {
+        ids.push(f.ctl.borrow_mut().open_remote(m, cwd, None, false));
+    }
+    settle(&f);
+    (f, ids)
+}
+
+fn rows(f: &Fx) -> Vec<TabRow> {
+    f.h.comp.get_tab_rows().iter().collect()
+}
+
+/// The headers drawn: name, folded, count.
+fn heads(f: &Fx) -> Vec<(String, bool, i32)> {
+    rows(f)
+        .iter()
+        .filter(|r| r.head == 1)
+        .map(|r| (r.head_name.to_string(), r.head_folded, r.head_count))
+        .collect()
+}
+
+fn head_centre(f: &Fx, name: &str) -> (f32, f32) {
+    let rows = rows(f);
+    let i = rows.iter().position(|r| r.head_name == name).expect(name);
+    (100.0, group_slots(&rows, 1.0)[i].head as f32 + 15.0)
+}
+
+fn card_of(f: &Fx, id: &str) -> (f32, f32, f32, f32) {
+    let rows = rows(f);
+    let i = rows.iter().position(|r| r.id == id).unwrap();
+    card_rect(card_tops(&rows, 1.0)[i], f.h.comp.get_sidebar_width())
+}
+
+fn front(f: &Fx) -> String {
+    f.ctl.borrow().front_id().unwrap()
+}
+
+fn order(f: &Fx) -> Vec<String> {
+    rows(f).iter().map(|r| r.id.to_string()).collect()
+}
+
+fn here() -> &'static str {
+    crate::tab_groups::here().0
+}
+
+/// The menu's row whose pick is `path`, picked.
+fn pick_path(f: &Fx, path: &str) {
+    let at = {
+        let c = f.ctl.borrow();
+        let rows = &c.menu.as_ref().expect("a menu").rows;
+        rows.iter().position(|(_, p)| p == path).expect(path)
+    };
+    f.h.comp.invoke_menu_picked(at as i32);
+    settle(f);
+}
+
+fn type_keys(f: &Fx, text: &str) {
+    f.h.key_text(text);
+    f.pump();
+}
+
+fn escape() -> String {
+    char::from(Key::Escape).to_string()
+}
+
+fn begin(f: &Fx, id: &str) {
+    f.ctl.borrow_mut().open_tab_menu(id, 60.0, 200.0);
+    settle(f);
+    pick_path(f, TAB_RENAME);
+    assert_eq!(f.h.comp.get_rename_id(), id);
+}
+
+fn label(f: &Fx, id: &str) -> String {
+    let r = rows(f).into_iter().find(|r| r.id == id).unwrap();
+    r.label.to_string()
+}
+
+#[test]
+fn headers_come_with_the_second_computer_and_go_with_its_last_tab() {
+    let f = sidebar(Opts::default(), |_| {});
+    let ids = f.open_tabs(&["C:\\a", "C:\\b"]);
+    settle(&f);
+    assert!(heads(&f).is_empty());
+    let x = f.ctl.borrow_mut().open_remote("mac", "/x", None, false);
+    settle(&f);
+    assert_eq!(
+        heads(&f),
+        [(here().into(), false, 2), ("Mac Mini".into(), false, 1)]
+    );
+    assert_eq!(front(&f), ids[1], "a tab behind stays behind");
+    // A click finds each card under the headers.
+    for id in [&ids[0], &x, &ids[1]] {
+        let (cx, cy, _, h) = card_of(&f, id);
+        f.h.click(cx + 60.0, cy + h / 2.0);
+        settle(&f);
+        assert_eq!(&front(&f), id);
+    }
+    // The next local tab joins its group.
+    let c = f.ctl.borrow_mut().open_folder("C:\\c");
+    settle(&f);
+    assert_eq!(order(&f), [&ids[0], &ids[1], &c, &x].map(String::clone));
+    f.ctl.borrow_mut().close_now(&x);
+    settle(&f);
+    assert!(heads(&f).is_empty());
+    assert!(rows(&f).iter().all(|r| !r.grouped && r.head == 0));
+}
+
+#[test]
+fn a_click_on_a_header_folds_the_group_and_is_remembered() {
+    let (f, ids) = grouped();
+    let (x, y) = head_centre(&f, "Mac Mini");
+    f.h.click(x, y);
+    settle(&f);
+    assert_eq!(folded_computers(&f.prefs), ["mac"]);
+    assert_eq!(heads(&f)[1], ("Mac Mini".into(), true, 2));
+    assert_eq!(front(&f), ids[1], "a fold changes no front tab");
+    // Office moved up to stand right under the folded header.
+    let (_, office) = head_centre(&f, "Office");
+    assert_eq!(office - y, 41.0 + 0.0, "the header, its gap and the line");
+    f.h.click(x, office);
+    settle(&f);
+    assert_eq!(folded_computers(&f.prefs), ["mac", "office"]);
+    let (_, y) = head_centre(&f, "Mac Mini");
+    f.h.click(x, y);
+    settle(&f);
+    assert_eq!(folded_computers(&f.prefs), ["office"]);
+}
+
+#[test]
+fn a_folded_header_says_what_its_tabs_say_and_that_the_front_one_is_inside() {
+    let (f, ids) = grouped();
+    f.ctl.borrow_mut().set_working(&ids[0], Some(0));
+    f.ctl.borrow_mut().fold_group("");
+    settle(&f);
+    let head = rows(&f)[0].clone();
+    assert!(head.head_folded && head.head_front);
+    assert_eq!(head.head_marks, crate::tab_groups::MARK_WORKING);
+    // Ctrl+Tab still reaches every tab, the folded ones too.
+    let mut seen = vec![front(&f)];
+    for _ in 0..4 {
+        f.key(ctrl("Tab", "Tab"));
+        seen.push(front(&f));
+    }
+    seen.sort();
+    let mut all = ids.clone();
+    all.sort();
+    assert_eq!(seen, all);
+    assert_eq!(folded_computers(&f.prefs), [""], "no key opened a group");
+    // A new tab in front opens its group.
+    f.ctl.borrow_mut().open_folder("C:\\new");
+    settle(&f);
+    assert!(folded_computers(&f.prefs).is_empty());
+}
+
+#[test]
+fn a_header_drag_moves_its_group_and_a_tab_stays_in_its_own() {
+    let (f, ids) = grouped();
+    let (x, y) = head_centre(&f, "Mac Mini");
+    f.h.press(x, y, PointerEventButton::Left);
+    for step in 1..=20 {
+        f.h.move_to(x, y - step as f32 * 10.0);
+        f.pump();
+    }
+    assert!(f.h.comp.get_carrying());
+    f.h.release(x, y - 200.0, PointerEventButton::Left);
+    settle(&f);
+    let names: Vec<String> = heads(&f).into_iter().map(|h| h.0).collect();
+    assert_eq!(names, ["Mac Mini", here(), "Office"]);
+    let want = [&ids[2], &ids[3], &ids[0], &ids[1], &ids[4]].map(String::clone);
+    assert_eq!(order(&f), want);
+    assert!(folded_computers(&f.prefs).is_empty(), "a drag is no click");
+    // The first tab of the Mac's, carried far down, ends as the last of its group.
+    let (cx, cy, _, h) = card_of(&f, &ids[2]);
+    f.h.press(cx + 40.0, cy + h / 2.0, PointerEventButton::Left);
+    for step in 1..=40 {
+        f.h.move_to(cx + 40.0, cy + h / 2.0 + step as f32 * 10.0);
+        f.pump();
+    }
+    f.h.release(cx + 40.0, cy + h / 2.0 + 400.0, PointerEventButton::Left);
+    settle(&f);
+    let want = [&ids[3], &ids[2], &ids[0], &ids[1], &ids[4]].map(String::clone);
+    assert_eq!(order(&f), want);
+}
+
+#[test]
+fn a_header_says_offline_while_its_computer_does_not_answer() {
+    let (f, ids) = grouped();
+    let live = flare_term::remote_pty::RemoteLive::default();
+    f.ctl
+        .borrow_mut()
+        .model_mut()
+        .set_remote_live(&ids[2], live.clone());
+    live.set_silent(true);
+    f.ctl.borrow_mut().on_msg(UiMsg::HostWake);
+    settle(&f);
+    let offline = |f: &Fx| -> Vec<String> {
+        rows(f)
+            .iter()
+            .filter(|r| r.head_offline)
+            .map(|r| r.head_name.to_string())
+            .collect()
+    };
+    assert_eq!(offline(&f), ["Mac Mini"]);
+    // The folder menu's flyout says the same.
+    f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
+    let c = f.h.comp.get_menu_rows();
+    let hints: Vec<(String, String)> = c
+        .iter()
+        .filter(|r| r.parent == 0)
+        .map(|r| (r.label.to_string(), r.hint.to_string()))
+        .collect();
+    assert_eq!(
+        hints,
+        [
+            ("Mac Mini".into(), "Offline".into()),
+            ("Office".into(), String::new())
+        ]
+    );
+    f.ctl.borrow_mut().close_menu();
+    live.set_silent(false);
+    f.ctl.borrow_mut().on_msg(UiMsg::HostWake);
+    settle(&f);
+    assert!(offline(&f).is_empty());
+}
+
+#[test]
+fn a_find_shows_the_matches_of_folded_groups() {
+    let (f, ids) = grouped();
+    set_computer_folded(&f.prefs, "mac", true);
+    f.h.comp.invoke_focus_sidebar_find();
+    type_keys(&f, "y");
+    settle(&f);
+    assert_eq!(heads(&f), [("Mac Mini".into(), false, 2)]);
+    let (cx, cy, _, h) = card_of(&f, &ids[3]);
+    f.h.click(cx + 60.0, cy + h / 2.0);
+    settle(&f);
+    assert_eq!(front(&f), ids[3]);
+}
+
+/// Tabs saved in a mixed order (before the groups) come back grouped, each with its own agent.
+#[test]
+fn a_mixed_saved_order_comes_back_grouped_with_each_tabs_agent() {
+    let f = sidebar(
+        Opts {
+            saved: vec![
+                ("C:\\a", None),
+                ("/x", None),
+                ("C:\\b", Some(AgentKind::Claude)),
+            ],
+            saved_remote: vec![1],
+            active: 2,
+            ..Opts::default()
+        },
+        |_| {},
+    );
+    f.start_restore_and_wait();
+    settle(&f);
+    assert_eq!(f.cwds(), ["C:\\a", "C:\\b", "/x"]);
+    assert_eq!(heads(&f).len(), 2);
+    let r = rows(&f);
+    assert!(r[1].active, "the saved front tab is in front");
+    let c = f.ctl.borrow();
+    let agents: Vec<bool> = c
+        .model()
+        .state
+        .tabs
+        .iter()
+        .map(|t| c.model().has_agent(&t.id))
+        .collect();
+    assert_eq!(agents, [false, true, false]);
+}
+
+#[test]
+fn a_right_click_on_the_empty_space_opens_its_menu() {
+    let f = sidebar(Opts::default(), |_| {});
+    f.open_tabs(&["C:\\a"]);
+    settle(&f);
+    f.h.right_click(100.0, 400.0);
+    settle(&f);
+    assert!(f.h.comp.get_menu_open() && f.h.comp.get_menu_calm());
+    let labels: Vec<String> =
+        f.h.comp
+            .get_menu_rows()
+            .iter()
+            .filter(|r| r.parent < 0)
+            .map(|r| r.label.to_string())
+            .collect();
+    assert_eq!(
+        labels,
+        [
+            crate::menus_ui::NEW_TAB,
+            CHOOSE_FOLDER,
+            REOPEN_TAB,
+            SECOND_LINE,
+            HIDE_SIDEBAR,
+            SETTINGS
+        ]
+    );
+    pick_path(&f, &format!("{ROW_LINE}branch"));
+    assert_eq!(
+        flare_settings::tab_line::tab_line(&f.prefs),
+        flare_settings::tab_line::TabLine::Branch
+    );
+    f.h.right_click(100.0, 400.0);
+    settle(&f);
+    pick_path(&f, ROW_SIDEBAR);
+    assert_eq!(sidebar_mode(&f.prefs), SidebarMode::Collapsed);
+    f.ctl.borrow_mut().open_space_menu(100.0, 400.0);
+    let shows = |l: &str| f.h.comp.get_menu_rows().iter().any(|r| r.label == l);
+    assert!(shows(crate::menus_ui::SHOW_SIDEBAR));
+    pick_path(&f, ROW_SETTINGS);
+    assert!(rows(&f).iter().any(|r| r.settings && r.active));
+    // The history's row opens the session search.
+    f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
+    assert!(shows(HISTORY));
+    pick_path(&f, ROW_HISTORY);
+    assert!(f.h.comp.get_overlay_open());
+}
+
+#[test]
+fn a_name_is_typed_in_the_row_and_enter_keeps_it() {
+    let f = sidebar(Opts::default(), |_| {});
+    let ids = f.open_tabs(&["C:\\a", "C:\\b"]);
+    settle(&f);
+    f.wait_made("C:\\b");
+    begin(&f, &ids[1]);
+    assert!(f.h.comp.get_chrome_has_focus(), "the keys are the field's");
+    assert_eq!(f.h.comp.get_rename_text(), "b");
+    // Everything is selected, so the first key replaces the name.
+    type_keys(&f, "Server logs");
+    assert_eq!(f.h.comp.get_rename_text(), "Server logs");
+    type_keys(&f, "\n");
+    settle(&f);
+    assert_eq!(f.h.comp.get_rename_id(), "");
+    assert_eq!(label(&f, &ids[1]), "Server logs");
+    assert!(!f.h.comp.get_chrome_has_focus(), "the terminal has them");
+    f.drain_writes();
+    let shell = f.shell_of_tab(&ids[1]).unwrap();
+    let wrote = String::from_utf8_lossy(&shell.written()).to_string();
+    assert!(
+        !wrote.contains("Server") && !wrote.contains('\r'),
+        "{wrote:?}"
+    );
+    // Saved with the tab.
+    let saved = f.ctl.borrow().model().saved();
+    assert_eq!(saved.tabs[1].name.as_deref(), Some("Server logs"));
+    assert_eq!(saved.tabs[0].name, None);
+    // The folder moves on: the name stays.
+    f.ctl.borrow_mut().model_mut().set_cwd(&ids[1], "C:\\other");
+    f.ctl.borrow_mut().refresh();
+    assert_eq!(label(&f, &ids[1]), "Server logs");
+    // An empty name gives the automatic one back.
+    begin(&f, &ids[1]);
+    type_keys(&f, "\u{8}\n");
+    settle(&f);
+    assert_eq!(label(&f, &ids[1]), "other");
+}
+
+#[test]
+fn escape_leaves_the_name_and_a_press_elsewhere_keeps_it() {
+    let f = sidebar(Opts::default(), |_| {});
+    let ids = f.open_tabs(&["C:\\a", "C:\\b"]);
+    settle(&f);
+    begin(&f, &ids[0]);
+    type_keys(&f, "nope");
+    type_keys(&f, &escape());
+    settle(&f);
+    assert_eq!(f.h.comp.get_rename_id(), "");
+    assert_eq!(label(&f, &ids[0]), "a");
+    assert_eq!(front(&f), ids[1], "renaming brings no tab to the front");
+
+    begin(&f, &ids[0]);
+    type_keys(&f, "one");
+    f.ctl.borrow_mut().on_cursor(700.0, 400.0);
+    f.ctl.borrow_mut().on_pointer_down();
+    settle(&f);
+    assert_eq!(label(&f, &ids[0]), "one");
+    // A press in the field goes on with it; one on another card keeps the name.
+    begin(&f, &ids[0]);
+    type_keys(&f, "two");
+    let (cx, cy, _, _) = card_of(&f, &ids[0]);
+    f.ctl.borrow_mut().on_cursor(cx + 50.0, cy + 14.0);
+    f.ctl.borrow_mut().on_pointer_down();
+    assert_eq!(f.h.comp.get_rename_id(), ids[0]);
+    let (cx, cy, _, h) = card_of(&f, &ids[1]);
+    f.h.click(cx + 60.0, cy + h / 2.0);
+    settle(&f);
+    assert_eq!(f.h.comp.get_rename_id(), "");
+    assert_eq!(label(&f, &ids[0]), "two");
+    // A name left as it was stays automatic.
+    begin(&f, &ids[1]);
+    type_keys(&f, "\n");
+    assert!(f.ctl.borrow().model().name_of(&ids[1]).is_none());
+}
+
+#[test]
+fn a_reopened_tab_has_its_name_and_a_closed_one_ends_the_typing() {
+    let f = sidebar(Opts::default(), |_| {});
+    let ids = f.open_tabs(&["C:\\a", "C:\\b"]);
+    settle(&f);
+    begin(&f, &ids[1]);
+    type_keys(&f, "Logs\n");
+    f.ctl.borrow_mut().close_now(&ids[1]);
+    settle(&f);
+    f.ctl.borrow_mut().reopen_closed_tab();
+    f.pump_until("the tab", |f| f.rows() == 2);
+    settle(&f);
+    assert_eq!(rows(&f)[1].label, "Logs");
+    begin(&f, &ids[0]);
+    f.ctl.borrow_mut().close_now(&ids[0]);
+    settle(&f);
+    assert_eq!(f.h.comp.get_rename_id(), "");
+}

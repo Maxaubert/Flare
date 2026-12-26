@@ -7579,6 +7579,7 @@ mod tests {
     mod device_input_tests;
     mod drawer_tests;
     mod files_tests;
+    mod groups_tests;
     mod key_release_tests;
     mod launcher_tests;
     mod live_switch_tests;
@@ -7940,6 +7941,21 @@ mod tests {
 
     fn ctrl(key: &str, code: &str) -> KeyEvent {
         KeyEvent::new(key, code).ctrl()
+    }
+
+    /// The top of the open calm menu's row `label` in css px at 100%: 28 px a row, 9 px for the line over a group.
+    fn calm_row_top(f: &Fx, label: &str) -> f32 {
+        let mut y = f.h.comp.get_menu_panel_y() + 1.0 + 4.0;
+        for r in f.h.comp.get_menu_rows().iter().filter(|r| r.parent < 0) {
+            if r.group {
+                y += 9.0;
+            }
+            if r.label == label {
+                return y;
+            }
+            y += 28.0;
+        }
+        panic!("no row {label}");
     }
 
     #[test]

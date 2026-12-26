@@ -202,7 +202,7 @@ fn a_tabs_menu_with_everything_known_has_its_own_rows_first() {
             COPY_BRANCH,
             "Session ID",
             REVEAL_LABEL,
-            "Unpin folder",
+            "Pin folder",
             "Open pull request #77",
             MANAGE,
         ]

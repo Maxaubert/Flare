@@ -278,13 +278,19 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 53] = [
+pub const SCENES: [&str; 58] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
     "start",
     "menu-places",
     "menu-tab",
+    // The sidebar's menus, a name typed in place and the groups by computer (2026-12-26).
+    "menu-cloud",
+    "menu-space",
+    "tab-rename",
+    "sidebar-groups",
+    "sidebar-groups-folded",
     "dialog-close",
     "tip",
     "term-selection",
@@ -463,6 +469,48 @@ fn menu_places(p: &PrefStore) {
     remember_root(p, &github("Docs"));
 }
 
+/// Tabs on three computers: two here, two on a Mac and one on a PC that does not answer.
+fn grouped_tabs() -> SavedTabs {
+    let mut s = saved(
+        &[
+            github("Flare"),
+            github("web"),
+            "/Users/me/site".into(),
+            "/Users/me/api".into(),
+            r"D:\work\reports".into(),
+        ],
+        0,
+    );
+    for (i, machine) in [(2, "mini"), (3, "mini"), (4, "office")] {
+        s.tabs[i].remote = Some(flare_tabs::restore::SavedRemote {
+            machine: machine.into(),
+            host_tab: None,
+            last_seq: 0,
+            open_id: None,
+        });
+        s.tabs[i].agent = (i == 2).then_some(AgentKind::Claude);
+    }
+    s
+}
+
+/// The computers the scenes know; the second has a long name.
+fn scene_machines() -> Vec<crate::machines::Machine> {
+    use flare_tabs::tabs::Os;
+    [
+        ("mini", "Mac Mini", Os::Mac),
+        ("office", "The office workstation upstairs", Os::Pc),
+    ]
+    .map(|(id, name, kind)| crate::machines::Machine {
+        id: id.into(),
+        name: name.into(),
+        kind: Some(kind),
+        ssh: id.into(),
+        flare: "flare".into(),
+        ..Default::default()
+    })
+    .into()
+}
+
 /// The tabs a scene restores and the preferences it sets before the window is made.
 pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
     let three = [github("Atlas"), github("Flare"), github("Sonara")];
@@ -479,7 +527,8 @@ pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
         "sidebar-open" | "sidebar-find" => (saved(&side, 1), pinned),
         "sidebar-collapsed" => (saved(&side, 1), collapsed),
         "start" => (saved(&[], 0), start_places),
-        "menu-places" => (saved(&three, 0), menu_places),
+        "menu-places" | "menu-cloud" => (saved(&three, 0), menu_places),
+        "sidebar-groups" | "sidebar-groups-folded" => (grouped_tabs(), cards),
         "dialog-close" => (saved(&three, 0), collapsed),
         // The Settings tab alone, as a fresh Prism Terminal profile shows it, in a fixed store
         // (M7, Task 51).
@@ -1855,6 +1904,28 @@ impl Scene {
         Ok(())
     }
 
+    /// Tabs on three computers with their marks; the folded scene has two groups folded, the front one's among them.
+    fn stage_groups(&self, name: &str) -> Result<(), String> {
+        let ids: Vec<String> = (0..5)
+            .map(|i| self.tab_id(i))
+            .collect::<Result<_, String>>()?;
+        let mut ctl = self.ctl.borrow_mut();
+        ctl.on_msg(UiMsg::Machines(scene_machines()));
+        ctl.set_working(&ids[1], Some(scene_now()));
+        ctl.set_working(&ids[3], Some(scene_now()));
+        let live = flare_term::remote_pty::RemoteLive::default();
+        live.set_silent(true);
+        ctl.model_mut().set_remote_live(&ids[4], live);
+        if name == "sidebar-groups-folded" {
+            ctl.fold_group("");
+            ctl.fold_group("mini");
+        }
+        ctl.refresh();
+        drop(ctl);
+        self.advance(300);
+        Ok(())
+    }
+
     pub(crate) fn stage(&self, name: &str) -> Result<(), String> {
         // The first paint lays the window out, so the pointer and the focus find their targets.
         self.render();
@@ -1895,6 +1966,37 @@ impl Scene {
                 let at = self.tab_centre(1)?;
                 self.click(at, PointerEventButton::Right);
             }
+            "menu-cloud" => {
+                self.ctl
+                    .borrow_mut()
+                    .on_msg(UiMsg::Machines(scene_machines()));
+                let at = self.folder_arrow();
+                self.click(at, PointerEventButton::Left);
+                self.advance(200);
+                // On its first row, whose flyout opens.
+                self.hover(
+                    self.app.get_menu_panel_x() + 60.0,
+                    self.app.get_menu_panel_y() + 18.0,
+                );
+                self.advance(400);
+            }
+            "menu-space" => {
+                let (x, y) = self.tab_centre(2)?;
+                self.click((x, y + 120.0), PointerEventButton::Right);
+                self.advance(200);
+                self.hover(
+                    self.app.get_menu_panel_x() + 60.0,
+                    self.app.get_menu_panel_y() + 4.0 + 28.0 * 3.0 + 9.0 + 14.0,
+                );
+                self.advance(400);
+            }
+            "tab-rename" => {
+                let id = self.tab_id(1)?;
+                self.ctl.borrow_mut().begin_rename(&id);
+                self.advance(100);
+                self.type_text("Server logs");
+            }
+            "sidebar-groups" | "sidebar-groups-folded" => self.stage_groups(name)?,
             "dialog-close" => {
                 // A Claude tab mid-answer: closing it asks first.
                 let id = self.tab_id(0)?;
