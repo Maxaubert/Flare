@@ -1990,7 +1990,7 @@ impl Scene {
                 self.click(at, PointerEventButton::Right);
             }
             "menu-tab-copy" | "menu-tab-session" => {
-                // The front tab runs Claude, so each flyout has its rows.
+                // The front tab works, but its shell is made up: the session rows are greyed.
                 self.feed(&github("Atlas"), OSC_WORKING)?;
                 self.advance(300);
                 let at = self.tab_centre(0)?;
