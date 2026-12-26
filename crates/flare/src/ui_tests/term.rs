@@ -3779,6 +3779,56 @@ mod flow {
         );
     }
 
+    /// The same pick with the keys alone, as fast as they can come (no frame between two of them): Down, Right into
+    /// "Cloud computer", Enter (rule 1724).
+    #[test]
+    fn the_keys_pick_a_machine_in_the_folder_menu() {
+        use slint::platform::Key;
+        let w = Wx::new(1.0);
+        w.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac_mini()]));
+        let _host = mac_host(&w);
+        // The arrow at the right end of the New tab button.
+        let foot = w.h.comp.window().size().height as f32;
+        let (x, y) = (w.h.comp.get_sidebar_width() - 28.0, foot - 25.0);
+        w.h.click(x, y);
+        assert!(w.h.comp.get_menu_open(), "a click on the arrow opens it");
+        let _ = w.h.render();
+        for k in [Key::DownArrow, Key::RightArrow, Key::Return] {
+            w.h.key_text(&char::from(k).to_string());
+        }
+        assert!(w.h.comp.get_rfolder_open(), "the folder window is up");
+        assert_eq!(
+            w.h.comp.get_rfolder_title().as_str(),
+            "Choose a folder on Mac Mini"
+        );
+    }
+
+    /// Rule 1724 over a terminal: the controller gives an open menu the keys that walk it, so none is typed into the
+    /// shell; another key goes on as without a menu, and with the menu closed the arrows are the shell's again.
+    #[test]
+    fn the_keys_of_an_open_menu_never_reach_the_shell() {
+        let w = Wx::new(1.0);
+        let key = |k: &str| w.ctl.borrow_mut().on_key(&KeyEvent::new(k, k));
+        let before = key("ArrowDown");
+        assert_ne!(before, KeyOutcome::Slint);
+        w.h.comp
+            .invoke_folder_menu(FOLDER_MENU.0, FOLDER_MENU.1, FOLDER_MENU.2);
+        for k in [
+            "ArrowDown",
+            "ArrowUp",
+            "ArrowRight",
+            "ArrowLeft",
+            "Enter",
+            " ",
+        ] {
+            assert_eq!(key(k), KeyOutcome::Slint, "{k}");
+        }
+        assert_eq!(key("F5"), before, "not a key of the menu");
+        assert_eq!(key("Escape"), KeyOutcome::Consumed);
+        assert!(!w.h.comp.get_menu_open());
+        assert_eq!(key("ArrowDown"), before);
+    }
+
     /// The crumbs the folder window shows.
     fn crumb_labels(w: &Wx) -> Vec<String> {
         let c = w.h.comp.get_rfolder_crumbs();

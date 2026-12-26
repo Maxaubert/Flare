@@ -389,6 +389,8 @@ export component PluginSheet inherits Rectangle {
     TouchArea {
         width: parent.width;
         height: parent.height;
+        // The page under it stays still (rule 2026).
+        scroll-event(e) => { return accept; }
         pointer-event(e) => {
             let inside = self.mouse-x >= box.x && self.mouse-x < box.x + box.width && self.mouse-y >= box.y && self.mouse-y < box.y + box.height;
             if e.kind == PointerEventKind.down {

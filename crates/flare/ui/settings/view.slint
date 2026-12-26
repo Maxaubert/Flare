@@ -16,7 +16,7 @@ import { SetRowFrame, SetBlockFrame, SetPanel, SetSectionHeading } from "row.sli
 import { SetSwitch, SetSegmented, SetRowButton, SetResetLink, SetHeadingLink, SetTextField, SetStepper, SetTickLine } from "controls.slint";
 import { SetSlider } from "slider.slint";
 import { SetSelect, SelectMenu } from "select.slint";
-import { ColourField, ColourPopover } from "colour.slint";
+import { ColourField, ColourPopover, PickerOpening } from "colour.slint";
 import { AboutCard, SlintBadge } from "about.slint";
 import { HelpPanel } from "help_panel.slint";
 import { DictKeyField, DictMicField, DictModelRow, DictAsk } from "dictation.slint";
@@ -469,6 +469,20 @@ component RowControls inherits HorizontalLayout {
                 SettingsBridge.swatch-back = "";
             }
         }
+        // The menu moved under the picker that Custom opened here (the window got another size): the picker goes with it.
+        property <length> cm-ax: cm.absolute-position.x;
+        property <length> cm-ay: cm.absolute-position.y;
+        function moved() {
+            if SettingsBridge.picker-open && SettingsBridge.picker-label == root.data.label {
+                PickerOpening.reanchor = true;
+                PickerOpening.by-menu = true;
+                SettingsBridge.colour-swatch(root.data.id, Px.snap(self.cm-ax), Px.snap(self.cm-ay), Px.snap(self.cm-ax + cm.width) - Px.snap(self.cm-ax), Px.snap(self.cm-ay + cm.height) - Px.snap(self.cm-ay));
+                PickerOpening.by-menu = false;
+                PickerOpening.reanchor = false;
+            }
+        }
+        changed cm-ax => { self.moved(); }
+        changed cm-ay => { self.moved(); }
         cm := SetSelect {
             width: SettingsShape.colour-menu-w;
             options: root.data.options;

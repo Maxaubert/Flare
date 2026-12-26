@@ -145,7 +145,13 @@ fn loopback_on(
             .is_some_and(|l| l.iter().any(|t| t["tab"] == tab.as_str())),
         "remote.tabs lists the new tab",
     );
-    let at = call(&mut c, Method::RemoteAttach, json!({"tab": tab}))?;
+    // A worker starts the new tab's shell, so an attach right after the open can be too early.
+    let mut at = Err(String::new());
+    ctx.until("the new tab's shell to run", 20_000, &mut || {
+        at = call(&mut c, Method::RemoteAttach, json!({"tab": tab}));
+        at.is_ok()
+    });
+    let at = at?;
     let seq0 = at["seq"].as_u64().unwrap_or(0);
 
     // The new shell's prompt arrives in the polled output.

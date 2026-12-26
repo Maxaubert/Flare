@@ -6318,11 +6318,20 @@ impl AppCtl {
                 self.remote_convo_take_over();
             }
         }
-        // A right-click menu takes no keyboard (PT ContextMenu.tsx): Escape closes it and never
-        // reaches the shell; every other key goes where it would without the menu.
-        if ev.pressed && ev.key == "Escape" && self.menu.is_some() {
-            self.close_menu();
-            return KeyOutcome::Consumed;
+        // An open menu: Escape closes it, and the keys that walk it (rule 1724) are the menu's. None of them reaches
+        // the shell under it. Every other key goes where it would without the menu.
+        if ev.pressed && self.menu.is_some() {
+            if ev.key == "Escape" {
+                self.close_menu();
+                return KeyOutcome::Consumed;
+            }
+            let walks = matches!(
+                ev.key.as_str(),
+                "ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight" | "Enter" | " "
+            );
+            if walks && !ev.ctrl && !ev.meta && !ev.alt {
+                return KeyOutcome::Slint;
+            }
         }
         // The menu of a row of the Files view is the panel's: its keys walk it (rule 1724) and never reach the shell.
         if ev.pressed && !ev.ctrl && !ev.meta && !ev.alt && self.files_menu_open() {

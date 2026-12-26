@@ -9351,6 +9351,9 @@ light. Each row carries its links (`nav-down`, `nav-up`, `nav-in`, the index plu
 `the_links_skip_greyed_rows_and_wrap_in_their_level`, `the_keys_walk_the_rows_open_the_flyout_and_pick`,
 `escape_steps_back_and_a_keyed_flyout_flips_at_the_edge` and `a_hover_takes_the_keys_row_over`. Source: the 2026-12-18
 task ("keyboard reachable and Esc closes").
+Amended 2026-12-26: also over a terminal. The arrows, Enter and Space went to the shell under an open menu, because
+only Escape was the menu's there; the harness tests press Slint's keys and did not see it, the Mac e2e `remoteUi` did.
+Held by `the_keys_of_an_open_menu_never_reach_the_shell`.
 1859. **A tab's menu offers only what is known about its folder and session.** After Close tab and Copy folder path a
 local shell tab can have, in this order: Show in Explorer (`REVEAL_LABEL`: Show in Finder on a Mac), New tab here, New
 worktree tab (rule 1877), Open pull request #N, Copy branch name and Copy session ID. A row whose value is not known is
@@ -10022,7 +10025,7 @@ colours card (Background, Sidebar, Cards, Accent, Text, Dim text, Lines) and the
 background, Terminal text, Cursor, Red, Green, Yellow, Blue, Magenta, Cyan, Grey) are built from one table
 (`appearance::COLOUR_ROWS`: row id, pref, colour, card). Each row is a menu: Flare first (Flare's own colour; for
 Terminal background "Same as background", the window Background in force), then a fixed list of named colours from
-`flare_theme::named_colours` (20 for Background and Accent, 10 to 12 shades and tints of the row's Flare colour for the
+`flare_theme::named_colours` (23 for Background, 20 for Accent, 10 to 12 shades and tints of the row's Flare colour for the
 others; no name paints the Flare colour or another name's colour, and no name is worked out from another pick), then
 Custom, which opens the colour picker. A pick writes the pref at once; the menu reads the pick from the pref alone (a
 named colour's id, else Custom). The Flare item shows what the row paints unpicked, read from the look in force
@@ -12222,6 +12225,30 @@ end the viewer's tab.
 2025. **The places come from worker threads within a time limit.** A pinned folder is never looked at, only its name
 and path are read. A drive that does not answer keeps its letter and holds one thread at most, and an ask that comes
 during a look waits for that look.
+
+## Settings > Appearance, 2026-12-26 (issue #499)
+
+2026. **While something of Settings lies over the page, the wheel never turns the page.** The area behind a drop-down took
+the presses and let the wheel through, so the page turned and the list was placed again under its moved trigger. The
+area behind every overlay (the drop-downs, the row menu, the colour picker, the dialogs, the sheets and the voice
+drawer) now takes the wheel too. A list turns under the pointer, and at its end the page still stays. The shared
+`ContextMenu` does the same wherever it opens. Held by `the_page_stays_still_under_every_overlay`
+(`ui_tests/settings_flows.rs`).
+
+2027. **The colour picker stays where it opened.** Custom opens it under the row's menu. The first change makes the row a
+custom colour, which draws a code field and a swatch left of the menu, and that swatch reported its place and pulled the
+picker to it. A picker now follows only what it opened at: the menu under Custom (`open_at_menu`), else the swatch. So
+the format button and a new window size still place it again, and a tab switch keeps which of the two it was. Held by
+`the_picker_stays_where_custom_opened_it` (`ui_tests/settings_flows.rs`),
+`a_picker_opened_under_a_menu_follows_the_menu_and_not_the_swatch` and
+`the_popover_follows_its_swatch_when_the_swatch_moves` (`picker_ctl.rs`).
+
+2028. **Every colour menu has one order: the greys from black to white, then the colours as in the rainbow, red first.**
+The Flare item stays first and Custom last. The tints of the other rows go in the rainbow's order after the shades from
+dark to light. Background has Jet, Coal and Onyx beside Soft black, so there are five steps between black and Flare's
+own grey. An id never changes its colour: a saved pick keeps its name. Held by
+`every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
+`the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
 
 2029. **An update's download ends in "ready", and nothing restarts before the press.** Issue #502 (2026-12-26). One press
 used to download, install and quit. Now Download only downloads: it asks nothing and stops no agent, and the tabs keep
