@@ -1,0 +1,395 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Folder window round 2</title><style>:root{--g:#171717;--sec:#0d0d0d;--tx:#dedacf;--soft:#c2bfb5;--dim:#929089;--dim2:#716f6a;--hov:#ffffff0f;--hi:#ffffff1c;--div:#ffffff12;--line:#ffffff17;--acc:#fe8f34;--ahi:#f6a25b;--flat:#1f1f1e;--err:#ff8a8d}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:#24262a;color:#e6e7ea;font:16px/1.5 "Segoe UI Variable Text","Segoe UI",Selawik,sans-serif;padding:36px 24px 110px;color-scheme:dark}
+header,main{max-width:1460px;margin:0 auto}
+h1{font-size:28px;line-height:1.2;margin:0 0 10px;font-weight:600}
+h2{font-size:21px;line-height:1.3;margin:0 0 6px;font-weight:600}
+.cmp h3{font-size:17px;margin:0 0 6px;font-weight:600}
+header p,.v>p{max-width:72ch;margin:0 0 6px;color:#cdd0d6}
+.cmp{display:grid;grid-template-columns:470px minmax(0,640px);gap:44px;margin-top:26px;align-items:start}
+.cmp ul{margin:0 0 24px;padding-left:20px;color:#cdd0d6}.cmp li{margin:5px 0}
+.now{padding:20px;background:#101010;border-radius:8px}
+.now .dlg{position:static;transform:none;width:430px;border-radius:2px;padding:20px;display:block;overflow:visible}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:7px 18px;margin:0;color:#cdd0d6}dt{font-weight:600;color:#e6e7ea}dd{margin:0}
+main{margin-top:64px;display:grid;gap:80px}
+.v{min-width:0;padding:6px;display:grid;grid-template-columns:minmax(0,1120px);column-gap:28px}
+.v>p.why{color:#f0ede8;font-weight:600}.v>p.nb{color:#b9bdc5;margin:12px 0 0}
+.r5-tag{font-size:15px;font-weight:600;background:#f6a25b;color:#1b1208;border-radius:5px;padding:1px 9px;margin-left:8px}
+.ctl{display:flex;flex-wrap:wrap;gap:10px 28px;margin:12px 0 14px}.ctl>div{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.ctl span{font-size:15px;color:#b9bdc5;margin-right:4px}
+.ctl button{font:15px/1.3 inherit;font-family:inherit;font-size:15px;color:#d6d8dd;background:#2f3237;border:1px solid #43474e;border-radius:7px;padding:5px 11px;cursor:pointer}
+.ctl button:hover{background:#393d43}.ctl button.on{background:#e6e7ea;color:#1c1e21;border-color:#e6e7ea}.ctl .again{border-color:#f6a25b;color:#f6a25b}
+button:focus-visible{outline:2px solid var(--ahi);outline-offset:1px}
+@media(min-width:1540px){.v{grid-template-columns:1120px 290px}.v>*{grid-column:1}.v>.ctl{grid-column:2;grid-row:var(--r,3);margin:0;align-content:start;flex-direction:column;flex-wrap:nowrap;gap:22px}.v>.ctl span{flex-basis:100%}.v>.win{grid-row:var(--r,3);margin-top:8px}.v>.ctl{margin-top:8px}}
+/* flare window */
+.win{position:relative;overflow:hidden;width:1120px;max-width:100%;height:640px;background:var(--sec);color:var(--tx);border-radius:8px;box-shadow:0 0 0 1px #000,0 14px 34px #0006;font-size:13px;line-height:17px;user-select:none;outline:none}
+.win:focus-visible{box-shadow:0 0 0 1px #000,0 0 0 3px #6f7580,0 14px 34px #0006}
+.i{flex:none;display:block;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;overflow:visible}.i.f{fill:currentColor;stroke:none}
+.sp{flex:1}
+.bar{height:36px;display:flex;align-items:center;color:var(--dim)}.bar .fl{margin-left:16px;color:var(--dim)}.bar .tb{width:36px;height:36px;display:grid;place-items:center}
+.side{position:absolute;left:0;top:36px;bottom:0;width:220px;display:flex;flex-direction:column}
+.find{margin:10px 8px 8px;height:32px;border-radius:6px;background:var(--hov);display:flex;align-items:center;gap:8px;padding:0 10px 0 11px;color:var(--dim);flex:none}.find .ph{flex:1}.find kbd{font:11.5px "Segoe UI",sans-serif;color:var(--dim2)}
+.tabs{flex:1;min-height:0;overflow:hidden}
+.tab{height:46px;margin:0 8px 4px;border-radius:8px;overflow:hidden;background:#dedacf08;display:flex;align-items:center;padding-right:8px}.tab:hover{background:#dedacf0f}
+.tab .band{width:46px;height:46px;background:#dedacf0d;display:grid;place-items:center;flex:none;margin-right:10px}
+.tab.on{background:#f6a25b24}.nm{flex:1;min-width:0}.nm b{display:block;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tab.on .nm b{font-weight:600}.nm small{display:block;font-size:11.5px;line-height:16px;color:#959390;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab .tx{color:var(--dim);margin:0 1px 0 6px}
+.clawd{color:#d77757}
+.sh{height:30px;display:flex;align-items:center;gap:7px;padding:0 14px 0 16px;color:var(--soft);font-size:12px;cursor:pointer}.sh b{font-weight:600}.sh:hover{color:var(--tx)}.sh.shut .i:last-child{transform:rotate(-90deg)}
+.foot{border-top:1px solid var(--div);padding:8px;flex:none}.nt{height:34px;border-radius:6px;box-shadow:inset 0 0 0 1px var(--div);display:flex;overflow:hidden}.nt .a{flex:1;display:flex;gap:8px;align-items:center;justify-content:center;background:var(--hov)}.nt .b{width:40px;display:grid;place-items:center;background:var(--hi);border-left:1px solid var(--div)}
+.main{position:absolute;left:220px;top:36px;right:0;bottom:0;background:var(--g);border:1px solid var(--div);border-right:0;border-bottom:0;border-radius:10px 0 0 0;overflow:hidden}
+.term{padding:3px;font:350 13.33px/16px "Cascadia Mono",Consolas,monospace;letter-spacing:.19px;white-space:pre}.gn{color:#8fd47a}.rd{color:#ff7b72}.cur{display:inline-block;width:8px;height:16px;background:var(--acc);vertical-align:top}
+.resume{padding:16px}.resume b{display:block;height:11px;border-radius:4px;background:#dedacf12;margin-bottom:10px;animation:pu 1.8s ease-in-out infinite}.resume p{display:flex;align-items:center;gap:8px;margin:18px 0 0;font-size:12.5px;color:var(--soft)}
+.ring{flex:none;display:inline-block;width:9px;height:9px;border-radius:50%;border:1.5px solid #dedacf38;border-top-color:var(--acc);animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(1turn)}}@keyframes pu{50%{opacity:.5}}
+.scrim{position:absolute;inset:0;background:#00000080}
+.dlg{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--flat);border:1px solid var(--div);border-radius:2px;box-shadow:0 24px 70px #00000099;display:flex;flex-direction:column;overflow:hidden;max-width:calc(100% - 48px);transition:width .2s cubic-bezier(.2,.8,.2,1),height .2s cubic-bezier(.2,.8,.2,1)}
+/* parts */
+.hd{height:46px;padding:0 14px 0 12px;display:flex;align-items:center;gap:6px;border-bottom:1px solid var(--line);flex:none}
+.ib{all:unset;width:26px;height:26px;border-radius:3px;display:grid;place-items:center;color:var(--soft);cursor:pointer;flex:none}.ib:hover{background:var(--hov);color:var(--tx)}.ib[disabled]{opacity:.4;pointer-events:none}
+.crumbs{flex:1;min-width:0;overflow:hidden;display:flex;align-items:center;gap:2px;white-space:nowrap}
+.cr{all:unset;cursor:pointer;flex:none;height:26px;padding:0 5px;border-radius:3px;display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--soft)}.cr:hover{background:var(--hov);color:var(--tx)}.cr.last{color:var(--tx);font-weight:600}
+.sep{color:var(--dim2);flex:none}
+.cr.ttl{padding:0 7px;color:var(--tx)}
+.ttl{display:flex;align-items:center;gap:8px;font-size:14.5px;font-weight:600}
+.bd{flex:1;min-height:0;display:flex}.bd.st{flex-direction:column}
+.ft{height:54px;flex:none;border-top:1px solid var(--div);padding:0 16px;display:flex;align-items:center;gap:8px}
+.path{flex:1;min-width:0;font:11.5px Consolas,monospace;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.db{font:600 12.5px/28px "Segoe UI",sans-serif;height:30px;padding:0 14px;border-radius:8px;background:var(--hov);border:1px solid var(--div);color:var(--soft);cursor:pointer;white-space:nowrap;flex:none}.db:hover{color:var(--tx);background:var(--hi)}.db.pri{background:var(--acc);color:#0b0b0f;border-color:transparent}.db.pri:hover{background:#ff9d4d}.db[disabled]{opacity:.45;pointer-events:none}
+.col{display:flex;flex-direction:column;min-width:0;min-height:0}.col+.col{border-left:1px solid var(--div)}.fx{flex:1}
+.pane{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#ffffff24 transparent;padding-bottom:6px}
+.cap{height:30px;flex:none;display:flex;align-items:center;gap:6px;padding:2px 16px 0;font-size:11.5px;font-weight:600;color:var(--dim);white-space:nowrap}.cap span{overflow:hidden;text-overflow:ellipsis}.cap.up{cursor:pointer}.cap.up:hover{color:var(--tx)}
+.cap.in{border-top:1px solid var(--div);margin-top:8px;height:36px;padding-top:6px}
+.hl-line{border-top:1px solid var(--div)}
+.fr{height:28px;display:flex;align-items:center;gap:8px;padding:0 10px 0 16px;font-size:12.5px;color:var(--soft);cursor:pointer;white-space:nowrap}
+.fr .n{min-width:0;overflow:hidden;text-overflow:ellipsis}.fr .sp{min-width:4px}.fr em{font-style:normal;font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums;flex:none}.fr em.g{max-width:96px;overflow:hidden;text-overflow:ellipsis;color:var(--dim)}
+.fr .go{color:var(--dim);opacity:0}.fr:hover .go,.fr.sel .go{opacity:1}
+.fo{color:var(--ahi);opacity:.85}
+.fr:hover,.row:hover,.chip:hover{background:var(--hov);color:var(--tx)}.fr.mark{background:var(--hi);color:var(--tx);font-weight:600}.fr.mark em{font-weight:400}.fr.sel,.row.sel,.chip.sel{background:#fe8f3426!important;color:var(--tx)}
+mark{background:none;color:var(--ahi);font-weight:600}
+.row{height:58px;padding:6px 16px 0;cursor:pointer;color:var(--soft)}.row .l1,.row .l3{display:flex;gap:12px;align-items:center}.row .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row.sel .t{color:var(--tx)}
+.ago{font-size:11px;color:var(--dim);flex:none}.l2{font-size:12px;line-height:16px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.who{flex:1;min-width:0;font-size:11px;line-height:16px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.who .i,.fr em.g .i{display:inline-block;vertical-align:-1px;margin-right:4px}
+.row.two{height:44px;padding-top:5px}.row.two .l1{font-size:12.5px}.row.ic{display:grid;grid-template-columns:14px minmax(0,1fr);column-gap:8px}.row.ic>.i{margin-top:1px}
+.tag{flex:none;font-size:11px;line-height:16px;color:var(--soft);display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.tag.w{color:var(--ahi)}
+.emp{padding:9px 16px;font-size:12.5px;line-height:18px;color:var(--dim)}.emp b{display:block;font-weight:400;color:var(--soft)}
+.er{padding:9px 16px;font-size:12.5px;line-height:18px;color:var(--err);display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px}
+.sk{padding:9px 16px 0;height:28px;animation:pu 1.8s ease-in-out infinite}.sk.t{height:58px}.sk b{display:block;height:9px;border-radius:4px;background:#dedacf17;margin-bottom:7px}
+.cols3{display:flex;overflow-x:auto;overflow-y:hidden;flex:1;min-width:0;scrollbar-width:thin;scrollbar-color:#ffffff24 transparent}.cols3 .col{flex:0 0 calc(100%/3)}.cols3 .col:last-child:not(:nth-child(n+3)){border-right:1px solid var(--div)}.cols3 .fr{padding-left:12px}
+.pbar{margin:14px 16px 0;height:34px;border:1px solid var(--line);border-radius:3px;background:var(--g);display:flex;align-items:center;padding:0 4px;overflow:hidden;flex:none;white-space:nowrap}.pbar .cr{height:26px;padding:0 7px}.pbar .ib{width:20px;color:var(--dim)}.pbar .ib.on{background:var(--hi);color:var(--tx)}.pbar .ib.on .i{transform:rotate(90deg)}
+.dd{position:absolute;z-index:4;width:230px;max-height:264px;overflow:auto;scrollbar-width:thin;background:var(--flat);border:1px solid var(--line);border-radius:2px;box-shadow:0 10px 28px #000000a0;padding:4px 0}.dd .fr{padding-left:12px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;padding:12px 16px 14px;max-height:165px;overflow:auto;scrollbar-width:thin;scrollbar-color:#ffffff24 transparent;flex:none}
+.chip{height:28px;display:flex;align-items:center;gap:7px;padding:0 10px;border-radius:4px;background:#dedacf0a;color:var(--soft);font-size:12.5px;cursor:pointer;max-width:260px;white-space:nowrap}.chip .n{overflow:hidden;text-overflow:ellipsis}.chip em{font-style:normal;font-size:11px;color:var(--dim)}.chips>.emp,.chips>.er{padding:4px 0}
+.tbh,.tbr{display:grid!important;grid-template-columns:14px minmax(0,1fr) 130px 110px 90px 12px;gap:8px;align-items:center}.tbh{height:28px;flex:none;padding:0 10px 0 16px;font-size:11.5px;font-weight:600;color:var(--dim);border-bottom:1px solid var(--div)}
+.split{flex:none;height:9px;cursor:ns-resize;display:grid;place-items:center;border-top:1px solid var(--line);background:#ffffff08;touch-action:none}.split::after{content:"";width:34px;height:3px;border-radius:2px;background:#ffffff38}.split:hover{background:var(--hi)}
+.stk{position:sticky;top:0;background:var(--flat);z-index:1}
+.tw{all:unset;width:16px;height:20px;margin-left:-4px;display:grid;place-items:center;color:var(--dim);flex:none;cursor:pointer}.tw:hover{color:var(--tx)}.tw.o .i{transform:rotate(90deg)}
+.fld{flex:1;min-width:0;height:34px;border:1px solid var(--line);border-radius:3px;background:var(--g);display:flex;align-items:center;padding:0 10px 0 5px;gap:2px}.fld:focus-within{border-color:#ffffff40}.fld .crumbs{flex:0 1 auto;max-width:66%}.fld input{all:unset;flex:1;min-width:120px;height:100%;padding-left:6px;font-size:12.5px;color:var(--tx);caret-color:var(--acc);user-select:text}.fld input::placeholder{color:var(--dim)}.fld input::selection{background:#fe8f3473}
+.hd.tall{height:62px}
+.sm{height:26px;line-height:24px;padding:0 10px;border-radius:6px;font-weight:400;font-size:12px}
+#test{position:fixed;inset:0;z-index:100000;background:#111;color:#ddd;font:14px/1.45 Consolas,monospace;padding:16px;white-space:pre-wrap;overflow:auto;columns:2}
+.only .v:not(.show),.only header{display:none}.only main{margin-top:0}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+.cols3 .pane{padding-top:6px}
+.now .dlg{max-width:none}</style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><path id="g-branch" d="M7 8.5v7M7 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM7 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM17 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM17 9.5c0 4-10 2-10 6"/><path id="g-chevron-down" d="M6 9l6 6 6-6"/><path id="g-chevron-left" d="M15 6l-6 6 6 6"/><path id="g-chevron-right" d="M9 6l6 6-6 6"/><path id="g-chevron-up" d="M18 15l-6-6-6 6"/><path id="g-clawd" d="M3 0 h1.02 v2.04 h-1.02 z M3 2 h1.02 v2.04 h-1.02 z M4 0 h1.02 v2.04 h-1.02 z M5 0 h1.02 v2.04 h-1.02 z M4 2 h1.02 v2.04 h-1.02 z M12 0 h1.02 v2.04 h-1.02 z M13 0 h1.02 v2.04 h-1.02 z M13 2 h1.02 v2.04 h-1.02 z M14 0 h1.02 v2.04 h-1.02 z M14 2 h1.02 v2.04 h-1.02 z M1 4 h1.02 v2.04 h-1.02 z M2 4 h1.02 v2.04 h-1.02 z M3 4 h1.02 v2.04 h-1.02 z M3 6 h1.02 v2.04 h-1.02 z M14 4 h1.02 v2.04 h-1.02 z M15 4 h1.02 v2.04 h-1.02 z M14 6 h1.02 v2.04 h-1.02 z M16 4 h1.02 v2.04 h-1.02 z M4 8 h1.02 v2.04 h-1.02 z M6 8 h1.02 v2.04 h-1.02 z M11 8 h1.02 v2.04 h-1.02 z M13 8 h1.02 v2.04 h-1.02 z M6 0 h1.02 v2.04 h-1.02 z M6 2 h1.02 v2.04 h-1.02 z M7 0 h1.02 v2.04 h-1.02 z M7 2 h1.02 v2.04 h-1.02 z M8 0 h1.02 v2.04 h-1.02 z M8 2 h1.02 v2.04 h-1.02 z M9 0 h1.02 v2.04 h-1.02 z M9 2 h1.02 v2.04 h-1.02 z M10 0 h1.02 v2.04 h-1.02 z M10 2 h1.02 v2.04 h-1.02 z M11 0 h1.02 v2.04 h-1.02 z M11 2 h1.02 v2.04 h-1.02 z M4 4 h1.02 v2.04 h-1.02 z M4 6 h1.02 v2.04 h-1.02 z M5 4 h1.02 v2.04 h-1.02 z M5 6 h1.02 v2.04 h-1.02 z M6 4 h1.02 v2.04 h-1.02 z M6 6 h1.02 v2.04 h-1.02 z M7 4 h1.02 v2.04 h-1.02 z M7 6 h1.02 v2.04 h-1.02 z M8 4 h1.02 v2.04 h-1.02 z M8 6 h1.02 v2.04 h-1.02 z M9 4 h1.02 v2.04 h-1.02 z M9 6 h1.02 v2.04 h-1.02 z M10 4 h1.02 v2.04 h-1.02 z M10 6 h1.02 v2.04 h-1.02 z M11 4 h1.02 v2.04 h-1.02 z M11 6 h1.02 v2.04 h-1.02 z M12 4 h1.02 v2.04 h-1.02 z M12 6 h1.02 v2.04 h-1.02 z M13 4 h1.02 v2.04 h-1.02 z M13 6 h1.02 v2.04 h-1.02 z"/><path id="g-clock" d="M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 7.5V12l3.2 2"/><path id="g-close" d="M6 6l12 12M18 6L6 18"/><path id="g-cog" d="M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/><path id="g-flame" d="M754.475 233.700 C749.180 234.547 744.175 235.975 739.335 237.725 C734.496 239.474 729.822 241.544 725.191 243.675 C720.560 245.806 715.962 247.978 711.400 250.212 C706.837 252.446 702.310 254.744 697.822 257.132 C693.335 259.519 688.886 262.001 684.483 264.578 C680.079 267.155 675.721 269.826 671.415 272.587 C667.108 275.348 662.853 278.200 658.656 281.137 C654.458 284.074 650.319 287.098 646.244 290.203 C642.169 293.309 638.159 296.496 634.219 299.763 C630.280 303.030 626.412 306.377 622.626 309.809 C618.840 313.242 615.136 316.760 611.525 320.370 C607.914 323.979 604.395 327.678 600.979 331.474 C597.563 335.270 594.250 339.161 591.050 343.154 C587.850 347.146 584.761 351.240 581.801 355.439 C578.840 359.638 576.012 363.941 573.363 368.343 C570.714 372.745 568.244 377.247 565.999 381.844 C563.753 386.440 561.732 391.133 559.982 395.916 C558.231 400.699 556.751 405.574 555.587 410.535 C554.423 415.496 553.571 420.539 553.042 425.615 C552.513 430.690 552.308 435.799 552.436 440.891 C552.565 445.983 553.027 451.058 553.835 456.068 C554.642 461.078 555.795 466.021 557.302 470.851 C558.809 475.680 560.663 480.400 562.811 485.003 C564.959 489.607 567.400 494.094 570.079 498.458 C572.759 502.823 575.677 507.064 578.779 511.177 C581.881 515.289 585.167 519.273 588.582 523.121 C591.997 526.969 595.535 530.678 599.177 534.262 C602.819 537.845 606.565 541.304 610.402 544.655 C614.239 548.005 618.167 551.247 622.170 554.397 C626.174 557.547 630.253 560.605 634.394 563.587 C638.536 566.569 642.739 569.476 646.989 572.323 C651.239 575.171 655.537 577.959 659.867 580.704 C664.197 583.449 668.561 586.152 672.942 588.827 C677.324 591.503 681.724 594.152 686.129 596.791 C690.533 599.430 694.942 602.059 699.340 604.694 C703.738 607.329 708.125 609.970 712.490 612.636 C716.854 615.301 721.196 617.992 725.504 620.728 C729.812 623.465 734.086 626.246 738.315 629.094 C742.544 631.942 746.728 634.857 750.856 637.857 C754.983 640.858 759.055 643.945 763.059 647.139 C767.063 650.334 771.002 653.635 774.832 657.057 C778.663 660.479 782.385 664.021 785.955 667.696 C789.526 671.370 792.944 675.177 796.167 679.129 C799.390 683.080 802.417 687.177 805.206 691.431 C807.994 695.685 810.544 700.098 812.811 704.676 C815.078 709.254 817.063 713.988 818.726 718.830 C820.388 723.672 821.728 728.621 822.703 733.628 C823.679 738.635 824.291 743.700 824.498 748.775 C824.705 753.849 824.506 758.935 823.865 763.974 C823.224 769.013 822.144 773.998 820.606 778.840 C819.069 783.681 817.065 788.375 814.605 792.844 C812.145 797.312 809.246 801.563 806.021 805.565 C802.796 809.567 799.244 813.319 795.476 816.789 C791.708 820.259 787.720 823.451 783.555 826.393 C779.391 829.335 775.051 832.027 770.578 834.498 C766.105 836.970 761.499 839.220 756.805 841.278 C752.111 843.337 747.328 845.203 742.500 846.906 C737.672 848.609 732.804 850.149 727.909 851.556 C723.014 852.963 718.090 854.237 713.145 855.410 C708.199 856.582 703.233 857.653 698.252 858.653 C693.272 859.654 688.278 860.584 683.277 861.474 C678.276 862.364 673.269 863.211 668.270 864.093 C663.271 864.976 658.281 865.894 653.315 866.929 C648.350 867.964 643.409 869.114 638.508 870.461 C633.608 871.807 628.747 873.350 623.944 875.168 C619.140 876.986 614.400 879.076 609.833 881.463 C605.266 883.850 600.871 886.535 596.759 889.542 C592.646 892.549 588.816 895.878 585.377 899.556 C581.939 903.234 578.892 907.260 576.346 911.660 C573.800 916.060 571.760 920.886 570.313 925.912 C568.867 930.938 568.012 936.132 567.826 941.158 C567.641 946.185 568.128 950.775 569.355 955.811 C570.583 960.848 574.330 968.443 572.616 971.360 C570.902 974.277 564.623 972.614 560.031 971.047 C555.438 969.479 550.898 966.913 546.520 963.918 C542.142 960.922 537.932 957.547 533.979 954.178 C530.026 950.809 526.319 947.347 522.893 943.687 C519.467 940.027 516.322 936.170 513.492 932.012 C510.662 927.855 508.147 923.394 506.010 918.729 C503.873 914.065 502.112 909.196 500.791 904.221 C499.471 899.247 498.589 894.166 498.208 889.079 C497.828 883.992 497.949 878.898 498.632 873.895 C499.315 868.892 500.551 863.977 502.254 859.198 C503.957 854.418 506.127 849.775 508.676 845.313 C511.225 840.852 514.154 836.573 517.376 832.524 C520.598 828.475 524.113 824.656 527.834 821.114 C531.555 817.572 535.474 814.321 539.549 811.334 C543.623 808.348 547.856 805.619 552.217 803.102 C556.579 800.584 561.069 798.277 565.657 796.133 C570.246 793.988 574.933 792.007 579.688 790.140 C584.443 788.274 589.266 786.522 594.128 784.838 C598.989 783.153 603.889 781.536 608.796 779.938 C613.703 778.340 618.619 776.762 623.512 775.155 C628.405 773.548 633.275 771.913 638.093 770.201 C642.912 768.490 647.684 766.715 652.358 764.785 C657.031 762.855 661.593 760.743 665.920 758.216 C670.246 755.689 674.336 752.746 678.067 749.155 C681.798 745.564 685.166 741.335 687.898 736.773 C690.631 732.211 692.727 727.318 693.913 722.399 C695.099 717.481 695.353 712.549 694.848 707.675 C694.343 702.801 693.080 697.985 691.237 693.296 C689.394 688.606 686.970 684.043 684.144 679.676 C681.318 675.309 678.088 671.139 674.634 667.233 C671.179 663.328 667.516 659.703 663.697 656.311 C659.879 652.919 655.901 649.756 651.804 646.760 C647.707 643.764 643.491 640.935 639.196 638.213 C634.901 635.491 630.528 632.875 626.117 630.304 C621.706 627.733 617.256 625.208 612.809 622.666 C608.362 620.125 603.917 617.569 599.493 614.975 C595.068 612.381 590.664 609.749 586.300 607.057 C581.936 604.365 577.612 601.612 573.346 598.776 C569.080 595.940 564.873 593.021 560.743 589.996 C556.613 586.971 552.559 583.839 548.608 580.583 C544.657 577.328 540.810 573.951 537.098 570.442 C533.387 566.932 529.811 563.290 526.402 559.506 C522.994 555.721 519.753 551.793 516.711 547.711 C513.669 543.629 510.826 539.393 508.214 534.992 C505.602 530.591 503.217 526.020 501.122 521.321 C499.028 516.622 497.226 511.796 495.780 506.890 C494.334 501.984 493.246 496.997 492.580 491.976 C491.914 486.955 491.671 481.899 491.916 476.855 C492.161 471.811 492.906 466.779 493.969 461.779 C495.033 456.779 496.415 451.810 497.933 446.890 C499.450 441.970 501.103 437.099 502.708 432.296 C504.313 427.492 505.882 422.743 507.197 418.104 C508.513 413.465 506.137 412.160 500.382 415.251 C494.628 418.343 490.392 421.394 486.464 424.450 C482.536 427.506 478.696 430.611 474.766 433.774 C470.836 436.937 466.880 440.153 462.933 443.408 C458.986 446.663 455.053 449.957 451.152 453.284 C447.251 456.612 443.378 459.974 439.535 463.371 C435.693 466.769 431.881 470.202 428.103 473.671 C424.325 477.141 420.581 480.647 416.873 484.190 C413.165 487.733 409.494 491.312 405.861 494.930 C402.229 498.548 398.636 502.204 395.085 505.898 C391.535 509.592 388.026 513.324 384.562 517.096 C381.098 520.868 377.679 524.680 374.308 528.531 C370.937 532.382 367.614 536.274 364.341 540.206 C361.068 544.138 357.846 548.111 354.677 552.125 C351.508 556.140 348.392 560.196 345.334 564.294 C342.275 568.392 339.274 572.532 336.336 576.714 C333.398 580.896 330.523 585.120 327.716 589.386 C324.909 593.652 322.171 597.960 319.506 602.311 C316.841 606.661 314.251 611.054 311.739 615.488 C309.227 619.923 306.795 624.400 304.447 628.919 C302.099 633.439 299.836 638.000 297.662 642.604 C295.489 647.208 293.406 651.855 291.418 656.544 C289.430 661.232 287.538 665.964 285.746 670.738 C283.955 675.512 282.264 680.329 280.680 685.185 C279.095 690.041 277.616 694.935 276.248 699.861 C274.880 704.787 273.623 709.744 272.482 714.728 C271.341 719.711 270.315 724.720 269.411 729.748 C268.506 734.776 267.722 739.823 267.063 744.883 C266.405 749.943 265.872 755.016 265.470 760.096 C265.068 765.175 264.796 770.262 264.660 775.348 C264.524 780.435 264.523 785.521 264.663 790.602 C264.802 795.683 265.082 800.758 265.501 805.820 C265.919 810.882 266.477 815.931 267.172 820.961 C267.868 825.990 268.702 831.001 269.673 835.985 C270.645 840.969 271.753 845.927 272.998 850.852 C274.244 855.777 275.625 860.669 277.143 865.522 C278.660 870.374 280.313 875.187 282.101 879.954 C283.889 884.720 285.812 889.441 287.869 894.108 C289.926 898.776 292.117 903.390 294.441 907.945 C296.765 912.499 299.222 916.994 301.806 921.420 C304.390 925.845 307.102 930.202 309.936 934.481 C312.770 938.760 315.726 942.961 318.799 947.075 C321.872 951.189 325.062 955.216 328.364 959.148 C331.666 963.079 335.080 966.915 338.600 970.646 C342.120 974.377 345.747 978.003 349.476 981.516 C353.204 985.029 357.033 988.427 360.959 991.704 C364.885 994.980 368.907 998.134 373.020 1001.156 C377.133 1004.178 381.337 1007.069 385.627 1009.819 C389.916 1012.569 394.292 1015.178 398.745 1017.644 C403.198 1020.110 407.729 1022.433 412.327 1024.614 C416.925 1026.794 421.592 1028.831 426.317 1030.724 C431.042 1032.618 435.826 1034.367 440.659 1035.973 C445.492 1037.578 450.375 1039.039 455.299 1040.355 C460.222 1041.671 465.185 1042.842 470.180 1043.867 C475.175 1044.893 480.200 1045.772 485.248 1046.506 C490.296 1047.240 495.365 1047.827 500.448 1048.268 C505.530 1048.709 510.624 1048.995 515.725 1049.165 C520.827 1049.335 525.937 1049.391 531.053 1049.382 C536.170 1049.372 541.292 1049.298 546.419 1049.207 C551.546 1049.115 556.677 1049.007 561.811 1048.930 C566.944 1048.854 572.079 1048.809 577.216 1048.787 C582.353 1048.764 587.491 1048.765 592.630 1048.777 C597.769 1048.790 602.909 1048.815 608.049 1048.844 C613.188 1048.872 618.328 1048.903 623.467 1048.928 C628.606 1048.954 633.745 1048.975 638.883 1048.994 C644.021 1049.012 649.159 1049.027 654.296 1049.039 C659.433 1049.051 664.570 1049.060 669.707 1049.066 C674.843 1049.073 679.980 1049.077 685.116 1049.079 C690.252 1049.081 695.388 1049.080 700.523 1049.079 C705.659 1049.077 710.794 1049.073 715.929 1049.069 C721.064 1049.064 726.199 1049.058 731.334 1049.052 C736.469 1049.045 741.604 1049.037 746.739 1049.030 C751.874 1049.022 757.008 1049.014 762.143 1049.006 C767.278 1048.998 772.413 1048.990 777.548 1048.982 C782.683 1048.975 787.817 1048.968 792.953 1048.962 C798.088 1048.956 803.223 1048.951 808.358 1048.947 C813.494 1048.944 818.629 1048.941 823.765 1048.941 C828.901 1048.940 834.037 1048.942 839.174 1048.945 C844.310 1048.949 849.447 1048.955 854.584 1048.963 C859.721 1048.971 864.858 1048.982 869.996 1048.994 C875.134 1049.006 880.272 1049.020 885.410 1049.034 C890.548 1049.049 895.687 1049.065 900.826 1049.081 C905.965 1049.097 911.113 1049.167 916.230 1049.053 C921.347 1048.938 926.425 1048.605 931.403 1047.687 C936.380 1046.769 941.274 1045.188 945.936 1042.941 C950.599 1040.695 955.020 1037.834 959.010 1034.531 C963.001 1031.229 966.526 1027.498 969.547 1023.465 C972.568 1019.432 975.114 1015.087 977.258 1010.519 C979.401 1005.952 981.143 1001.162 982.556 996.240 C983.968 991.318 985.052 986.263 985.881 981.166 C986.709 976.068 987.282 970.939 987.671 965.825 C988.060 960.712 988.265 955.602 988.352 950.493 C988.440 945.383 988.412 940.275 988.335 935.163 C988.258 930.052 988.133 924.938 988.028 919.818 C987.923 914.698 987.849 909.572 987.808 904.440 C987.767 899.308 987.756 894.171 987.765 889.031 C987.774 883.890 987.804 878.746 987.844 873.600 C987.884 868.455 987.935 863.307 987.988 858.160 C988.040 853.013 988.094 847.865 988.139 842.720 C988.185 837.575 988.222 832.431 988.242 827.292 C988.262 822.152 988.264 817.016 988.239 811.885 C988.215 806.755 988.163 801.630 988.074 796.512 C987.985 791.394 987.857 786.284 987.662 781.184 C987.467 776.085 987.206 770.995 986.851 765.919 C986.496 760.843 986.047 755.781 985.477 750.735 C984.907 745.689 984.212 740.659 983.380 735.648 C982.547 730.638 981.583 725.647 980.496 720.680 C979.409 715.713 978.201 710.768 976.881 705.851 C975.561 700.934 974.130 696.044 972.597 691.184 C971.065 686.324 969.434 681.495 967.708 676.700 C965.982 671.904 964.162 667.142 962.252 662.415 C960.341 657.689 958.340 652.997 956.251 648.343 C954.163 643.690 951.987 639.073 949.727 634.497 C947.468 629.920 945.125 625.383 942.702 620.888 C940.279 616.393 937.776 611.939 935.197 607.529 C932.617 603.120 929.961 598.754 927.233 594.434 C924.504 590.114 921.703 585.840 918.832 581.614 C915.961 577.389 913.021 573.211 910.015 569.083 C907.010 564.955 903.938 560.879 900.807 556.848 C897.677 552.817 894.487 548.832 891.244 544.887 C888.002 540.943 884.708 537.040 881.367 533.173 C878.027 529.306 874.642 525.474 871.218 521.674 C867.793 517.874 864.331 514.105 860.836 510.362 C857.341 506.619 853.815 502.902 850.263 499.206 C846.712 495.511 843.135 491.836 839.540 488.178 C835.946 484.519 832.333 480.877 828.709 477.246 C825.084 473.615 821.449 469.995 817.809 466.382 C814.169 462.768 810.524 459.161 806.882 455.556 C803.240 451.950 799.601 448.345 795.994 444.715 C792.387 441.084 788.813 437.429 785.301 433.721 C781.790 430.013 778.341 426.254 774.984 422.416 C771.628 418.578 768.364 414.662 765.222 410.641 C762.080 406.620 759.061 402.494 756.194 398.237 C753.327 393.981 750.615 389.596 748.114 385.100 C745.612 380.604 743.322 375.996 741.301 371.293 C739.279 366.591 737.526 361.793 736.097 356.916 C734.669 352.040 733.566 347.084 732.845 342.067 C732.124 337.049 731.786 331.969 731.787 326.872 C731.789 321.776 732.131 316.663 732.771 311.579 C733.411 306.496 734.348 301.442 735.542 296.464 C736.735 291.485 738.179 286.584 739.848 281.801 C741.517 277.018 743.431 272.347 745.698 267.795 C747.965 263.243 750.589 258.811 753.663 254.498 C756.737 250.186 760.151 245.965 761.405 241.129 C762.658 236.293 759.769 232.853 754.475 233.700 Z"/><path id="g-folder" d="M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2.4h7.4a2 2 0 0 1 2 2v6.6a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path id="g-folder-fill" d="M2.5 5.5h6.2l2 2.6h10.8v10.4H2.5z"/><path id="g-help" d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M9.4 9.3a2.7 2.7 0 1 1 4 2.4c-.9.5-1.4 1.1-1.4 2.1 M12 17.2v.01"/><path id="g-home" d="M4 11l8-7 8 7M6 9.5V20h12V9.5M10 20v-5h4v5"/><path id="g-logo-mac" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/><path id="g-logo-pc" d="M3 3h7.5v7.5H3zm10.5 0H21v7.5h-7.5zM3 13.5h7.5V21H3zm10.5 0H21V21h-7.5z"/><path id="g-max" d="M7.5 6h9a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-9a1.5 1.5 0 0 1-1.5-1.5v-9a1.5 1.5 0 0 1 1.5-1.5z"/><path id="g-min" d="M6 12h12"/><path id="g-pin" d="M15 3l6 6-3 1-4 4 .5 4.5L10 14l-6 6-1-1 6-6-4.5-4.5L9 8l4-4z"/><path id="g-plus-sidebar" d="M12 5v14m7-7H5"/><path id="g-plus-start" d="M12 5.5v13M5.5 12h13"/><path id="g-prompt" d="M5 7l5 5-5 5M12 17h7"/><path id="g-search" d="M17.5 11a6.5 6.5 0 1 0-13 0a6.5 6.5 0 1 0 13 0zM16 16l4 4"/><path id="g-x" d="M7 7l10 10M17 7L7 17"/><path id="g-file" d="M7 3.5h7l4 4V20.5H7zM14 3.5V8h4"/></defs></svg>
+<header><h1>Folder window round 2</h1><p>This window opens when you click a machine, or Choose a folder. It is now the main way to open a folder. You walk the folders and see the sessions in one place.</p>
+<div class="cmp"><div><h3>Today</h3><div class="now"><div class="dlg win" style="height:auto"><div class="ttl" style="padding:0;margin-bottom:14px">Choose a folder on Mac mini</div>
+<div style="display:flex;align-items:center;gap:4px;margin-bottom:8px"><span class="ib"><svg class="i " width="14" height="14" viewBox="0 0 24 24" style="stroke-width:1.8" aria-hidden="true"><use href="#g-chevron-left"/></svg></span><span class="ib"><svg class="i " width="14" height="14" viewBox="0 0 24 24" style="stroke-width:1.7" aria-hidden="true"><use href="#g-home"/></svg></span><span style="width:6px"></span><span class="cr">Mac mini</span><span class="sep"><svg class="i " width="10" height="10" viewBox="0 0 24 24" style="stroke-width:2" aria-hidden="true"><use href="#g-chevron-right"/></svg></span><span class="cr last">Projects</span></div>
+<div style="height:254px;overflow:hidden;background:var(--g);border:1px solid var(--line);border-radius:3px"><div class="fr" style="cursor:default;padding:0 10px"><svg class="i f fo" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><use href="#g-folder-fill"/></svg><span class="n">Atlas</span><span class="sp"></span></div><div class="fr" style="cursor:default;padding:0 10px"><svg class="i f fo" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><use href="#g-folder-fill"/></svg><span class="n">Customer research</span><span class="sp"></span></div><div class="fr sel" style="cursor:default;padding:0 10px"><svg class="i f fo" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><use href="#g-folder-fill"/></svg><span class="n">Flare</span><span class="sp"></span><em style=color:var(--dim2);font-size:10.5px>double-click to open</em></div><div class="fr" style="cursor:default;padding:0 10px"><svg class="i f fo" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><use href="#g-folder-fill"/></svg><span class="n">notes</span><span class="sp"></span></div><div class="fr" style="cursor:default;padding:0 10px"><svg class="i f fo" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><use href="#g-folder-fill"/></svg><span class="n">old projects</span><span class="sp"></span></div><div class="fr" style="cursor:default;padding:0 10px"><svg class="i f fo" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><use href="#g-folder-fill"/></svg><span class="n">Sonara</span><span class="sp"></span></div><div class="fr" style="cursor:default;padding:0 10px;color:var(--dim2)"><svg class="i " width="14" height="14" viewBox="0 0 24 24" style="stroke-width:1.6" aria-hidden="true"><use href="#g-file"/></svg><span class="n">todo.txt</span><span class="sp"></span></div></div>
+<div style="display:flex;align-items:center;gap:8px;margin-top:14px"><span class="path">~/Projects/Flare</span><span class="db">Cancel</span><span class="db pri">Open here</span></div></div></div></div><div><h3>What changes in all ten</h3><ul><li>One click goes into a folder. Today you must double-click.</li><li>You see the sessions of the folder you are in. Click one to go on with it.</li><li>Sessions from the folders inside it come after them, under their own heading.</li><li>There is no Other folder button, no page switch and no start page.</li><li>This PC, Mac mini and Office PC work the same way.</li></ul>
+<h3>Keys</h3><dl><dt>Up, Down</dt><dd>Move in the list</dd><dt>Right, Enter</dt><dd>Go into the folder, or go on with the session</dd><dt>Left, Backspace</dt><dd>Go up one folder</dd><dt>Enter with nothing chosen</dt><dd>New tab here (Ctrl+Enter always does this)</dd><dt>Letters</dt><dd>Jump to a folder name</dd><dt>Tab</dt><dd>Go to the next part of the window</dd><dt>Escape</dt><dd>Close</dd></dl></div></div></header>
+<main><section class="v" id="w1"><h2>W1 Your sketch: three parts</h2><p>Left is the level you are in, right are the folders inside your folder, and the sessions are under them.</p><p class="nb">Your folder is marked at the left, so the folder next door is one click away. The sessions get about half of the height.</p></section><section class="v" id="w2"><h2>W2 Three columns <span class=r5-tag>My pick</span></h2><p>The level above, the folder you are in and its sessions stand side by side.</p><p class=why>It is the folders left, sessions right that you liked, with the level above added, and every part has the full height.</p><p class="nb">The sessions are beside the folders. In your sketch they are under them. The window is 80 pixels wider than W1.</p></section><section class="v" id="w3"><h2>W3 Columns that slide</h2><p>Each folder you open adds a column, and the older columns slide away to the left.</p><p class="nb">It works as in Finder on a Mac. Scroll sideways to see the older columns. It moves the most when you walk.</p></section><section class="v" id="w4"><h2>W4 Recent folders at the left</h2><p>Your recent folders are always at the left, with folders in the middle and sessions at the right.</p><p class="nb">The fastest way to a folder you use often. You do not see the folders next door.</p></section><section class="v" id="w5"><h2>W5 Path bar with menus</h2><p>Each arrow in the path opens a menu with the folders at that step.</p><p class="nb">The folders inside are small buttons, so the sessions get most of the room. 34 small buttons are hard to scan.</p></section><section class="v" id="w6"><h2>W6 Folders above, sessions below</h2><p>A table of folders shows the branch, the last session and the number of sessions.</p><p class="nb">You see at once where the last work was. Drag the line to give one part more room.</p></section><section class="v" id="w7"><h2>W7 One list</h2><p>Folders come first, and the sessions of this folder come after them in the same list.</p><p class="nb">The simplest one. With 34 folders you must scroll far to reach the sessions.</p></section><section class="v" id="w8"><h2>W8 Tree and sessions</h2><p>The folder tree is at the left, and the sessions of the marked folder are at the right.</p><p class="nb">You can keep many folders open at once. Deep folders move far to the right.</p></section><section class="v" id="w9"><h2>W9 The path is the search field</h2><p>Type in the path to find a folder or a session anywhere on this machine.</p><p class="nb">Try "voic". Backspace in an empty field goes up one folder. It does some of the same work as the new history search.</p></section><section class="v" id="w10"><h2>W10 Small, and larger when you want</h2><p>It opens as small as the window of today, and the Larger button changes it to W1.</p><p class="nb">It covers less of your work. There are two looks to learn and build.</p></section></main>
+<script>(()=>{
+const Q=new URLSearchParams(location.search),still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ic=(n,s=14,w=1.8,c='')=>`<svg class="i ${c}" width="${s}" height="${s}" viewBox="0 0 24 24" style="stroke-width:${w}" aria-hidden="true"><use href="#g-${n}"/></svg>`;
+const icf=(n,s=14,c='')=>`<svg class="i f ${c}" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true"><use href="#g-${n}"/></svg>`;
+const clawd=(s=14)=>`<svg class="i f clawd" width="${s}" height="${s}" viewBox="0.5 -2.5 17 17" aria-hidden="true"><use href="#g-clawd"/></svg>`;
+const FOL=icf('folder-fill',14,'fo');
+const BR=ic('branch',11,1.8);
+/* sample trees: one space is one level, @x is the git branch */
+const OLD='alarm-clock audio-lab backup-tool bike-routes book-list budget-sheet camera-test chess-clock color-mixer file-sorter font-viewer game-timer garden-plan home-lights image-shrink key-tester map-export meal-plan menu-bar midi-player mouse-test network-check paint-box photo-frame quiz-maker radio-list recipe-box screen-ruler step-counter text-to-page time-sheet train-times weather-map word-count'.split(' ');
+const PROJ=`Projects
+ Atlas @main
+  assets
+  docs
+   guides
+  src
+   map
+    cache
+    tiles
+   ui
+  tests
+ Customer research
+  Interviews and field notes from the second round of user visits in autumn 2026
+  Results that are ready to be shared with the design group and the whole team
+  short
+ Flare @main
+  assets
+   icon
+  crates
+   flare
+    src
+     sidebar
+     tabs
+    tests
+    ui
+     settings
+   flare-theme
+   session-bridge
+  docs
+   mockups
+   specs
+  tools
+   e2e
+ notes
+  2026
+  ideas
+ old projects
+${OLD.map(x=>'  '+x+(x.length%3?'':' @main')).join('\n')}
+ Sonara @main
+  src
+  tests
+  voices
+   english
+   norwegian`;
+const HOME=`Documents
+ Reports
+  2025
+  2026
+ Scans
+ Templates
+Downloads
+Music
+`;
+const ind=s=>s.replace(/^/gm,' ');
+function parse(txt){const root={n:'',k:[]},st=[root];txt.split('\n').forEach(l=>{if(!l.trim())return;const d=l.match(/^ */)[0].length;let [n,g]=l.trim().split(' @');const o={n,g,k:[]};st[d].k.push(o);st[d+1]=o;});return root;}
+const pcTree=()=>parse('C:\n'+ind(HOME.trim()+'\n'+PROJ)+'\nD:\n Backup\n  2025\n  2026\n Pictures');
+const LONGT='Read all the notes from the user visits and write one page about what people find hard when they open an old session';
+const M={
+ pc:{name:'This PC',logo:'logo-pc',tree:pcTree(),base:'C:/',s:[
+  ['Projects/Flare','Run the tests without a window','They run hidden now. Two tests still open a window.','headless',22,'open'],
+  ['Projects/Flare','Put the icons in one file','All 48 icons are in one file. The old ones are gone.','icons',1500],
+  ['Projects/Flare/crates/flare-theme','Make the light theme easier to read','The small text is darker now. Please look at the menus.','light-ink',2980],
+  ['Projects/Atlas','Show the map at once on start','The map shows in half a second. It loads the rest after.','fast-start',360],
+  ['Projects/Atlas/src/map','Keep the newest tiles in memory','The cache keeps 200 tiles. Shall I make it a setting?','tile-cache',4400],
+  ['Projects/notes','Turn the old notes into pages','I made 14 pages. Three notes had no date.','',980],
+  ['Projects/Sonara','Name the new voices','The names are in the list. Two were hard to say.','voice-names',5800],
+  ['Projects/Customer research',LONGT,'I read 31 notes. The same three problems come back in most of them, so I put those first on the page.','research-summary-for-the-second-round',7300]]},
+ mac:{name:'Mac mini',logo:'logo-mac',tree:parse(HOME+PROJ),base:'',s:[
+  ['Projects/Flare','Fix the crash when the lid closes','I found it. The screen goes away before the window does. I am changing the order now.','fix/lid-sleep',4,'work'],
+  ['Projects/Flare','Write the release notes for 0.12','The notes are in CHANGELOG.md. I left out two small fixes.','release/0.12',300],
+  ['Projects/Flare','Check the new signing steps','The steps work here. One line in the guide was old, so I changed it.','main',5760],
+  ['Projects/Flare/crates/session-bridge','Try again when the link drops','It tries three times now. Then it shows one line of text.','bridge-retry',1900],
+  ['Projects/Sonara','Make the voice list load faster','The list opens at once and fills in while it loads.','main',38,'open'],
+  ['Projects/Sonara/voices','Add Norwegian voices to the test page','Three voices are on the page. One reads numbers in English.','voices-no',1500],
+  ['Projects/Atlas','Why does the login test fail on macOS','The test waits for a window that opens later. All 48 tests pass now.','login-test',120],
+  ['Projects/Atlas/src/map','Move the map cache to its own crate','The cache is its own crate. The build is a bit faster.','cache-crate',4320],
+  ['Projects/notes','Sort the notes by date and tag','They are sorted. Shall I do the old folder too?','',1440],
+  ['Projects/old projects/weather-map','Make the old map run again','It runs. I had to change two lines for the new version.','main',20160],
+  ['Projects/Customer research',LONGT,'I read 31 notes. The same three problems come back in most of them, so I put those first on the page.','research-summary-for-the-second-round',7300]]},
+ off:{name:'Office PC',logo:'logo-pc',tree:pcTree(),base:'C:/',s:[
+  ['Projects/Atlas','Speed up the import of large files','A 2 GB file takes 40 seconds now. It was four minutes.','import',90],
+  ['Projects/Flare','Draw the settings page again','The page is ready. I kept the order of the parts.','settings-page',220],
+  ['Projects/Flare/docs/mockups','Try three ways to show the tabs','All three are on one page. I like the second one.','',3100],
+  ['Projects/notes','Plan the next week','The plan has five days. Friday is still empty.','',1300],
+  ['Projects/Sonara','Test the microphone list','Both show up. I fixed the list when you pull one out.','mic-list',4300],
+  ['Projects/Customer research',LONGT,'I read 31 notes. The same three problems come back in most of them, so I put those first on the page.','research-summary-for-the-second-round',7300]]}};
+for(const k in M){M[k].s=M[k].s.map((a,i)=>({id:i,p:M[k].base+a[0],t:a[1],l:a[2],b:a[3],min:a[4],st:a[5]})).sort((a,b)=>a.min-b.min);}
+const REC=['Projects/Flare','Projects/Atlas','Projects/Sonara','Projects/notes','Projects/Sonara/voices','Projects/old projects/weather-map'];
+const STATES=[['ok','Normal'],['load','Loading'],['fail','No answer'],['none','No sessions'],['many','34 folders'],['long','Long names']];
+const SPOT={ok:'Projects/Flare',load:'Projects/Flare',fail:'Projects/Flare',none:'Documents',many:'Projects/old projects',long:'Projects/Customer research'};
+const spot=(s,k)=>M[s.m].base+(k==='ok'&&s.id==='w6'&&!Q.get('test')?'Projects':SPOT[k]);
+const ago=m=>m<60?m+' min ago':m<1440?Math.round(m/60)+' h ago':Math.round(m/1440)+(Math.round(m/1440)==1?' day ago':' days ago');
+const parts=p=>p?p.split('/'):[],join=a=>a.join('/'),last=p=>parts(p).pop()||'',parent=p=>join(parts(p).slice(0,-1)),under=(c,p)=>p===''||c===p||c.startsWith(p+'/'),sub=(p,n)=>p?p+'/'+n:n;
+const node=(s,p)=>parts(p).reduce((o,n)=>o&&o.k.find(x=>x.n===n),M[s.m].tree);
+const kids=(s,p)=>(node(s,p)||{k:[]}).k.map(k=>sub(p,k.n));
+const sessions=(s,p)=>{const a=M[s.m].s.filter(x=>under(x.p,p));return [...a.filter(x=>x.p===p),...a.filter(x=>x.p!==p)];};
+const nice=(s,p)=>s.m==='mac'?(p?'~/'+p:'~'):(p?(parts(p).length===1?p+'\\':p.replace(/\//g,'\\')):'');
+const title=(s,p)=>last(p)||M[s.m].name;
+const cnt=n=>n?n+(n===1?' session':' sessions'):'';
+/* parts */
+const hit=(t,q)=>{const i=q?t.toLowerCase().indexOf(q.toLowerCase()):-1;return i<0?esc(t):esc(t.slice(0,i))+'<mark>'+esc(t.slice(i,i+q.length))+'</mark>'+esc(t.slice(i+q.length));};
+function fr(s,p,o={}){const n=node(s,p),c=sessions(s,p).length;
+ return `<div class="fr${o.mark?' mark':''} ${o.cls||''}" role="option" data-row data-key="${(o.k||'f')+':'+esc(p)}" data-act="go" data-p="${esc(p)}" data-n="${esc(last(p).toLowerCase())}" ${o.style?`style="${o.style}"`:''}>${o.pre||''}${FOL}<span class="n">${hit(last(p),o.q)}</span><span class="sp"></span>${o.where?`<em>${esc(o.where)}</em>`:''}${o.git&&n.g?`<em class="g">${BR}${esc(n.g)}</em>`:''}${o.c&&c?`<em>${o.c==='n'?c:cnt(c)}</em>`:''}${o.go===0?'':ic('chevron-right',12,2,'go')}</div>`;}
+const sk=(n,t)=>Array.from({length:n},(_,i)=>`<div class="sk${t?' t':''}"><b style="width:${[62,48,70,55,40,66][i%6]}%"></b>${t?`<b style="width:${[88,76,92][i%3]}%"></b>`:''}</div>`).join('');
+const errLine=s=>`<div class="er"><span>${s.m==='pc'?'Flare cannot read this folder.':M[s.m].name+' does not answer.'}</span><button class="db" tabindex="-1" data-act="retry">Try again</button></div>`;
+function folders(s,o={}){if(s.mode==='load')return sk(5);if(s.mode==='fail')return errLine(s);const k=kids(s,s.p);return k.length?k.map(p=>fr(s,p,o)).join(''):'<div class="emp">No folders inside.</div>';}
+const srow=(s,x,o={})=>{const near=x.p===s.p&&!o.far,where=near?'':x.p.slice(!o.far&&s.p?s.p.length+1:0),tag=x.st==='work'?`<span class="tag w"><span class="ring"></span>${s.m==='pc'?'Working':'Working there'}</span>`:x.st==='open'?`<span class="tag">${s.m==='pc'?'Open now':'Open there now'}</span>`:'';
+ const who=`${where?icf('folder-fill',11,'fo')+esc(s.m==='mac'?where:where.replace(/\//g,'\\')):''}${where&&x.b?'<span>&emsp;</span>':''}${x.b?BR+esc(x.b):''}`;
+ const l1=`<div class="l1"><span class="t">${hit(x.t,o.q)}</span><span class="ago">${ago(x.min)}</span></div>`,l3=`<div class="l3"><span class="who">${who||'&nbsp;'}</span>${tag}</div>`;
+ const body=l1+(o.two?'':`<div class="l2">${esc(x.l)}</div>`)+l3;
+ return `<div class="row${o.two?' two':''}${o.icon?' ic':''}" role="option" data-row data-key="s:${x.id}" data-act="ses" data-id="${x.id}" data-n="${esc(x.t.toLowerCase())}">${o.icon?clawd(14)+`<div style="min-width:0">${body}</div>`:body}</div>`;};
+function sesRows(s,o={}){if(s.mode==='load')return sk(4,1);if(s.mode==='fail')return '<div class="emp">The sessions show again when '+(s.m==='pc'?'Flare can read the folder':M[s.m].name+' answers')+'.</div>';const a=sessions(s,s.p);const near=a.filter(x=>x.p===s.p),deep=a.filter(x=>x.p!==s.p),j=l=>l.map(x=>srow(s,x,o)).join('');return a.length?j(near)+(near.length&&deep.length?cap('In the folders inside '+esc(title(s,s.p)),'in'):'')+j(deep):`<div class="emp"><b>No sessions here yet.</b>New tab here starts the first one.</div>`;}
+const sesCap=s=>{const a=sessions(s,s.p);return s.mode!=='ok'||!a.length?'Sessions':a.some(x=>x.p===s.p)?'Sessions in '+esc(title(s,s.p)):'Sessions in the folders inside '+esc(title(s,s.p));};
+const cap=(t,c='')=>`<div class="cap ${c}"><span>${t}</span></div>`;
+const pane=(n,h,c='',g='')=>`<div class="pane ${c}" data-pane="${n}" data-g="${g||n}" role="listbox" aria-label="${n==='s'?'Sessions':'Folders'}">${h}</div>`;
+const upBtn=s=>`<button class="ib" tabindex="-1" data-act="up" aria-label="Up one folder" title="Up one folder" ${s.p?'':'disabled'}>${ic('chevron-left',14,1.8)}</button>`;
+function crumbs(s){const a=parts(s.p);let h=`<button class="cr${a.length?'':' last'}" tabindex="-1" data-act="go" data-p="">${icf(M[s.m].logo,13)}${M[s.m].name}</button>`;a.forEach((n,i)=>h+=`<span class="sep">${ic('chevron-right',10,2)}</span><button class="cr${i===a.length-1?' last':''}" tabindex="-1" data-act="go" data-p="${esc(join(a.slice(0,i+1)))}">${esc(n)}</button>`);return `<div class="crumbs">${h}</div>`;}
+const head=(s,x='')=>`<div class="hd">${upBtn(s)}${crumbs(s)}${x}</div>`;
+const foot=s=>{const ok=s.mode!=='fail'&&nice(s,s.p);return `<div class="ft"><span class="path">${esc(nice(s,s.p))}</span><button class="db" tabindex="-1" data-act="cancel">Cancel</button><button class="db pri" tabindex="-1" data-act="new" ${ok?'':'disabled'}>New tab here</button></div>`;};
+/* left list: the level you are in, your own folder marked */
+function level(s,o={}){if(!s.p)return `<div class="fr mark" role="option">${icf(M[s.m].logo,14)}<span class="n">${M[s.m].name}</span></div>`;return kids(s,parent(s.p)).map(p=>fr(s,p,{k:'p',mark:p===s.p,go:0,...o})).join('');}
+const levelCap=s=>s.p?`<div class="cap up" data-act="up" title="Up one folder">${ic('chevron-left',12,2)}<span>${esc(title(s,parent(s.p)))}</span></div>`:cap('Machine');
+const three=s=>head(s)+`<div class="bd"><div class="col" style="width:230px">${levelCap(s)}${pane('p',level(s))}</div><div class="col fx">${cap('Folders in '+esc(title(s,s.p)))}<div class="col" style="height:${s.mode==='ok'?Math.min(186,38+28*Math.max(1,kids(s,s.p).length)):186}px;flex:none">${pane('f',folders(s,{c:1,git:1}),'','m')}</div><div class="col fx hl-line" style="border-left:0">${cap(sesCap(s))}${pane('s',sesRows(s),'','m')}</div></div></div>`+foot(s);
+const L={
+w1:{w:860,h:560,r:three},
+w2:{w:940,h:480,r:s=>head(s)+`<div class="bd"><div class="col" style="width:200px">${levelCap(s)}${pane('p',level(s))}</div><div class="col" style="width:270px">${cap('Folders in '+esc(title(s,s.p)))}${pane('f',folders(s,{c:'n'}))}</div><div class="col fx">${cap(sesCap(s))}${pane('s',sesRows(s))}</div></div>`+foot(s)},
+w3:{w:1000,h:488,r:s=>{const a=parts(s.p);let h='';for(let i=0;i<=a.length;i++){const b=join(a.slice(0,i)),cur=i===a.length;h+=`<div class="col">${pane(cur?'f':'c'+i,cur?folders(s,{c:'n'}):kids(s,b).map(p=>fr(s,p,{k:'c'+i,mark:p===join(a.slice(0,i+1))})).join(''))}</div>`;}
+ return `<div class="hd">${upBtn(s)}<button class="cr ttl${s.p?'':' last'}" tabindex="-1" data-act="go" data-p="">${icf(M[s.m].logo,14)}${M[s.m].name}</button></div><div class="bd"><div class="cols3">${h}</div><div class="col" style="width:350px;border-left:1px solid var(--div)">${cap(sesCap(s))}${pane('s',sesRows(s))}</div></div>`+foot(s);}},
+w4:{w:940,h:480,r:s=>head(s)+`<div class="bd"><div class="col" style="width:190px">${cap('Recent folders')}${pane('r',REC.map(p=>M[s.m].base+p).map(p=>fr(s,p,{k:'r',mark:p===s.p,go:0})).join(''))}</div><div class="col" style="width:290px">${cap('Folders in '+esc(title(s,s.p)))}${pane('f',folders(s,{c:'n'}))}</div><div class="col fx">${cap(sesCap(s))}${pane('s',sesRows(s))}</div></div>`+foot(s)},
+w5:{w:760,h:520,r:s=>{const a=parts(s.p);let h='';for(let i=0;i<=a.length;i++){const p=join(a.slice(0,i));h+=`<button class="cr${i===a.length?' last':''}" tabindex="-1" data-act="go" data-p="${esc(p)}">${i?'':icf(M[s.m].logo,13)}${esc(title(s,p))}</button>`+(kids(s,p).length?`<button class="ib${s.dd===i?' on':''}" tabindex="-1" data-act="dd" data-i="${i}" aria-label="Folders in ${esc(title(s,p))}" title="Folders in ${esc(title(s,p))}">${ic('chevron-right',11,2)}</button>`:'');}
+ const k=kids(s,s.p),chips=s.mode==='load'?'<div class="sk" style="width:320px;padding-left:0"><b></b></div>':s.mode==='fail'?errLine(s):k.length?k.map(p=>`<div class="chip" role="option" data-row data-key="f:${esc(p)}" data-act="go" data-p="${esc(p)}" data-n="${esc(last(p).toLowerCase())}">${FOL}<span class="n">${esc(last(p))}</span>${sessions(s,p).length?`<em>${sessions(s,p).length}</em>`:''}</div>`).join(''):'<div class="emp">No folders inside.</div>';
+ return `<div class="pbar">${h}</div><div class="chips" data-pane="f" data-g="m" role="listbox" aria-label="Folders">${chips}</div><div class="col fx hl-line">${cap(sesCap(s))}${pane('s',sesRows(s),'','m')}</div>`+foot(s)+(s.dd!=null?`<div class="dd" data-pane="d" data-g="d" role="listbox" aria-label="Folders">${kids(s,join(a.slice(0,s.dd))).map(p=>fr(s,p,{k:'d',mark:p===join(a.slice(0,s.dd+1)),go:0,c:'n'})).join('')}</div>`:'');}},
+w6:{w:780,h:560,r:s=>{const rows=s.mode!=='ok'||!kids(s,s.p).length?folders(s):kids(s,s.p).map(p=>{const a=sessions(s,p),n=node(s,p);return `<div class="fr tbr" role="option" data-row data-key="f:${esc(p)}" data-act="go" data-p="${esc(p)}" data-n="${esc(last(p).toLowerCase())}">${FOL}<span class="n">${esc(last(p))}</span><em class="g">${n.g?BR+esc(n.g):''}</em><em>${a.length?ago(Math.min(...a.map(x=>x.min))):''}</em><em>${a.length||''}</em>${ic('chevron-right',12,2,'go')}</div>`;}).join('');
+ return head(s)+`<div class="bd st"><div class="col top6" style="height:${s.split}px;flex:none"><div class="tbh"><span style="grid-column:1/3">Folder</span><span>Git branch</span><span>Last session</span><span>Sessions</span></div>${pane('f',rows,'','m')}</div><div class="split" role="separator" aria-label="Move the line" title="Drag to move the line"></div><div class="col fx" style="border:0">${cap(sesCap(s))}${pane('s',sesRows(s),'','m')}</div></div>`+foot(s);}},
+w7:{w:600,h:540,r:s=>head(s)+`<div class="bd st"><div class="pane" data-pane="f" data-g="m" role="listbox" aria-label="Folders and sessions">${cap('Folders','stk')}${folders(s,{c:1,git:1})}<div data-pane="s" data-g="m">${cap(sesCap(s),'stk hl-line')}${sesRows(s,{icon:1})}</div></div></div>`+foot(s)},
+w8:{w:860,h:510,r:s=>{const a=parts(s.p);const walk=(p,d)=>kids(s,p).map(c=>{const k=kids(s,c).length,o=s.exp.has(c);return fr(s,c,{k:'t',mark:c===s.p,go:0,c:'n',style:`padding-left:${12+d*16}px`,pre:k?`<button class="tw${o?' o':''}" tabindex="-1" data-act="tw" data-p="${esc(c)}" aria-label="${o?'Close':'Open'} ${esc(last(c))}">${ic('chevron-right',11,2)}</button>`:'<span class="tw"></span>'})+(o?walk(c,d+1):'');}).join('');
+ return `<div class="hd">${upBtn(s)}<button class="cr ttl${s.p?'':' last'}" tabindex="-1" data-act="go" data-p="">${icf(M[s.m].logo,14)}${M[s.m].name}</button></div><div class="bd"><div class="col" style="width:300px">${pane('t',walk('',0),'" style="padding-top:6px')}</div><div class="col fx">${cap(sesCap(s))}${s.mode==='fail'?errLine(s):pane('s',sesRows(s))}</div></div>`+foot(s);}},
+w9:{w:840,h:490,r:s=>{const q=s.q.trim().toLowerCase();let f,x;
+ if(q&&s.mode==='ok'){const all=[];(function w(p){kids(s,p).forEach(c=>{all.push(c);w(c);});})('');const rk=p=>(under(p,s.p)&&s.p?0:2)+(last(p).toLowerCase().startsWith(q)?0:1);
+  f=all.filter(p=>last(p).toLowerCase().includes(q)).sort((a,b)=>rk(a)-rk(b)).slice(0,40).map(p=>fr(s,p,{q,where:s.m==='mac'?parent(p):parent(p).replace(/\//g,'\\')})).join('')||'<div class="emp">No folder has this name.</div>';
+  x=M[s.m].s.filter(z=>(z.t+' '+z.l+' '+z.p+' '+z.b).toLowerCase().includes(q)).map(z=>srow(s,z,{q,far:1})).join('')||'<div class="emp">No session has these words.</div>';}
+ else{f=folders(s,{c:'n'});x=sesRows(s);}
+ return `<div class="hd tall"><div class="fld">${crumbs(s)}<input type="text" spellcheck="false" placeholder="Find a folder or a session" aria-label="Find a folder or a session" value="${esc(s.q)}"></div></div><div class="bd"><div class="col" style="width:350px">${cap(q&&s.mode==='ok'?'Folders on '+M[s.m].name:'Folders in '+esc(title(s,s.p)))}${pane('f',f)}</div><div class="col fx">${cap(q&&s.mode==='ok'?'Sessions on '+M[s.m].name:sesCap(s))}${pane('s',x)}</div></div>`+foot(s);}},
+w10:{w:430,h:520,r:s=>{const b=`<button class="db sm" tabindex="-1" data-act="big">${s.big?'Smaller':'Larger'}</button>`;if(s.big)return three(s).replace('</div></div><div class="bd">',`</div>${b}</div><div class="bd">`);
+ return head(s,b)+`<div class="bd st"><div class="col" style="height:${s.mode==='ok'?Math.min(164,16+28*Math.max(1,kids(s,s.p).length)):164}px;flex:none;padding-top:6px">${pane('f',folders(s,{c:'n'}),'','m')}</div><div class="col fx hl-line">${cap(sesCap(s))}${pane('s',sesRows(s,{two:1}),'','m')}</div></div>`+foot(s);}}
+};
+/* the window behind */
+const tabHtml=(t,on,s)=>`<div class="tab${on?' on':''}"><span class="band">${t.c?clawd(18):ic('prompt',18,2.2)}</span><span class="nm"><b>${esc(t.n)}</b><small>${esc(t.d)}</small></span>${on?ic('close',11,2,'tx'):''}</div>`;
+function side(s){const ms=[...new Set(s.tabs.map(t=>t.m))];const one=t=>tabHtml(t,t===s.tabs[s.at],s);return ms.length<2?s.tabs.map(one).join(''):['pc','mac','off'].filter(m=>ms.includes(m)).map(m=>`<div class="sh${s.shut.has(m)?' shut':''}" data-act="fold" data-m="${m}">${icf(M[m].logo,12)}<b>${M[m].name}</b><span class="sp"></span>${ic('chevron-down',12,2)}</div>`+(s.shut.has(m)?'':s.tabs.filter(t=>t.m===m).map(one).join(''))).join('');}
+const TERM=`PS C:\\Projects\\Atlas> git status\nOn branch main\nYour branch is up to date with 'origin/main'.\n\nChanges not staged for commit:\n<span class="rd">        modified:   src/map/tiles.rs</span>\n\nPS C:\\Projects\\Atlas> cargo test -p map\n<span class="gn">    Finished</span> test profile in 3.42s\n\nrunning 48 tests\ntest cache::keeps_the_newest_tiles ... <span class="gn">ok</span>\ntest tiles::a_missing_tile_is_grey ... <span class="gn">ok</span>\n\ntest result: <span class="gn">ok</span>. 48 passed; 0 failed\n\nPS C:\\Projects\\Atlas> <span class="cur"></span>`;
+const baseTabs=()=>[['Atlas',0],['Flare',1],['Sonara',0],['notes',0]].map(([n,c])=>({n,c,m:'pc',d:'C:\\Projects\\'+n}));
+const S={};
+function make(sec){const id=sec.id,s=S[id]={id,m:Q.get('m')||'mac',mode:'ok',state:'ok',p:'',hl:null,q:'',dd:null,big:false,split:206,exp:new Set(),shut:new Set(),tabs:baseTabs(),at:0,open:true,buf:'',res:null};
+ const win=document.createElement('div');win.className='win';win.tabIndex=0;win.setAttribute('aria-label','Flare window');
+ win.innerHTML=`<div class="bar"><svg class="i f fl" width="17" height="17" viewBox="217 232 818 818" aria-hidden="true"><use href="#g-flame"/></svg><span class="sp"></span><span class="tb">${ic('clock',15,1.7)}</span><span class="tb">${ic('help',15,1.8)}</span><span class="tb">${ic('cog',15,1.7)}</span><span class="tb">${ic('min',13)}</span><span class="tb">${ic('max',13)}</span><span class="tb">${ic('x',13)}</span></div><div class="side"><div class="find">${ic('search',14)}<span class="ph">Find a tab</span><kbd>Ctrl+Shift+K</kbd></div><div class="tabs"></div><div class="foot"><div class="nt"><span class="a">${ic('plus-sidebar',13,2.2)}New tab</span><span class="b">${ic('chevron-up',11,2.2)}</span></div></div></div><div class="main"></div><div class="ov"><div class="scrim"></div><div class="dlg" role="dialog" aria-label="Open a folder"></div></div>`;
+ const ctl=document.createElement('div');ctl.className='ctl';
+ ctl.innerHTML=`<div role="group" aria-label="Machine"><span>Machine</span>${Object.keys(M).map(k=>`<button data-m="${k}">${M[k].name}</button>`).join('')}</div><div role="group" aria-label="State"><span>Show</span>${STATES.map(([k,n])=>`<button data-s="${k}">${n}</button>`).join('')}</div><div><button class="again" hidden>Open the window again</button></div>`;
+ const nb=sec.querySelector('.nb');sec.insertBefore(ctl,nb);sec.insertBefore(win,nb);sec.style.setProperty('--r',[...sec.children].indexOf(ctl)+1);
+ Object.assign(s,{win,ctl,dlg:win.querySelector('.dlg'),ov:win.querySelector('.ov')});
+ ctl.onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.m)s.m=b.dataset.m;setState(s,b.dataset.s||(b.dataset.m?s.state:'ok'));win.focus({preventScroll:true});grab(s);};
+ win.addEventListener('mousedown',e=>{if(e.target.tagName==='INPUT')return;e.preventDefault();win.focus({preventScroll:true});grab(s);if(e.target.classList.contains('scrim'))close(s);const sp=e.target.closest('.split');if(sp)drag(s,e);});
+ win.addEventListener('dblclick',e=>{if(e.target.closest('.split')){s.split=206;render(s);}});
+ win.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(!el){if(s.dd!=null&&!e.target.closest('.dd')){s.dd=null;render(s);}return;}act(s,el,e);});
+ win.addEventListener('mouseover',e=>{const b=e.target.closest('[data-act=dd]');clearTimeout(s.dt);if(b&&s.dd!=null&&+b.dataset.i!==s.dd)s.dt=setTimeout(()=>{if(s.dd!=null){s.dd=+b.dataset.i;s.hl=null;render(s);}},120);
+  const n=e.target.closest('.n,.t,.l2');if(n&&n.scrollWidth>n.clientWidth)n.title=n.textContent;});
+ win.addEventListener('input',e=>{s.q=e.target.value;s.hl=null;render(s);if(s.q){const r=s.dlg.querySelector('[data-row]');if(r)mark(s,r.dataset.key);}});
+ win.addEventListener('keydown',e=>key(s,e));
+ setState(s,Q.get('s')||'ok');
+ if(Q.has('p')){s.p=M[s.m].base+Q.get('p');opento(s);}
+ if(Q.has('q'))s.q=Q.get('q');if(Q.get('dd'))s.dd=+Q.get('dd');if(Q.get('big'))s.big=true;render(s,1);if(Q.get('hl'))mark(s,Q.get('hl'));if(Q.get('done')){const r=s.dlg.querySelector('[data-act=ses]');r&&act(s,r,{});}
+}
+const grab=s=>{const i=s.dlg.querySelector('input');if(i&&s.open)i.focus({preventScroll:true});};
+const opento=s=>{const a=parts(s.p);a.forEach((_,i)=>{const p=join(a.slice(0,i+1));if(kids(s,p).length)s.exp.add(p);});};
+function setState(s,k){clearTimeout(s.tm);s.state=k;s.mode=k==='load'||k==='fail'?k:'ok';s.p=spot(s,k);s.hl=null;s.q='';s.dd=null;s.open=true;s.res=null;s.tabs=baseTabs();s.at=0;s.exp=new Set();opento(s);render(s,1);}
+function render(s,fresh){const {dlg}=s,l=L[s.id],keep={};dlg.querySelectorAll('[data-pane]').forEach(p=>keep[p.dataset.pane]=p.scrollTop);const c3=dlg.querySelector('.cols3'),x3=c3?c3.scrollLeft:0,inp=dlg.querySelector('input'),had=inp&&document.activeElement===inp,cp=inp?inp.selectionStart:0;
+ s.win.querySelector('.tabs').innerHTML=side(s);
+ s.win.querySelector('.main').innerHTML=s.res?`<div class="resume"><b style="width:64px"></b><b style="width:64px;margin-bottom:26px"></b>${[72,88,54,80,66,90,38].map(w=>`<b style="width:${w}%"></b>`).join('')}<p><span class="ring"></span>${esc(s.res)}</p></div>`:`<div class="term">${TERM}</div>`;
+ s.ov.hidden=!s.open;s.ctl.querySelector('.again').hidden=s.open;s.ctl.querySelectorAll('[data-m]').forEach(b=>{b.classList.toggle('on',b.dataset.m===s.m);b.setAttribute('aria-pressed',b.dataset.m===s.m);});s.ctl.querySelectorAll('[data-s]').forEach(b=>{b.classList.toggle('on',b.dataset.s===s.state);b.setAttribute('aria-pressed',b.dataset.s===s.state);});
+ if(!s.open)return;
+ const big=s.id==='w10'&&s.big;dlg.style.width=(big?860:l.w)+'px';dlg.style.height=(big?560:l.h)+'px';dlg.innerHTML=l.r(s);
+ dlg.querySelectorAll('[data-pane]').forEach(p=>{const n=p.dataset.pane;if(!s.moved||!['f','s','p','d'].includes(n))p.scrollTop=keep[n]||0;});
+ dlg.querySelectorAll('.crumbs,.pbar').forEach(c=>c.scrollLeft=9999);
+ dlg.querySelectorAll('.fr.mark').forEach(m=>see(m));
+ const n3=dlg.querySelector('.cols3');if(n3){n3.scrollLeft=x3;n3.scrollTo({left:9999,behavior:fresh||still?'auto':'smooth'});}
+ const dd=dlg.querySelector('.dd');if(dd){const b=dlg.querySelector('.pbar .on');if(b){const r=b.getBoundingClientRect(),d=dlg.getBoundingClientRect();dd.style.left=Math.max(8,Math.min(r.left-d.left-4,d.width-240))+'px';dd.style.top=(r.bottom-d.top+7)+'px';}}
+ const ni=dlg.querySelector('input');if(ni&&had){ni.focus({preventScroll:true});ni.setSelectionRange(cp,cp);}
+ s.moved=false;if(s.hl)mark(s,s.hl);}
+function see(el){const p=el.closest('.pane,.chips,.dd');if(!p)return;const r=el.getBoundingClientRect(),b=p.getBoundingClientRect(),top=p.querySelector(':scope>.stk')?30:0;if(r.top<b.top+top)p.scrollTop-=b.top+top-r.top;else if(r.bottom>b.bottom)p.scrollTop+=r.bottom-b.bottom;}
+function mark(s,k){s.hl=null;s.dlg.querySelectorAll('[data-row]').forEach(r=>{const on=r.dataset.key===k&&!s.hl;r.classList.toggle('sel',on);r.setAttribute('aria-selected',on);if(on){s.hl=k;see(r);}});}
+const rowOf=(s,k)=>[...s.dlg.querySelectorAll('[data-row]')].find(r=>r.dataset.key===k);
+function go(s,p){if(!node(s,p))return;clearTimeout(s.tm);s.mode='ok';s.p=p;s.hl=null;s.q='';s.dd=null;s.moved=true;s.state=Object.keys(SPOT).find(k=>k!=='load'&&k!=='fail'&&spot(s,k)===p)||'';if(kids(s,p).length)s.exp.add(p);opento(s);render(s);}
+function up(s){if(!s.p)return;const f=s.p;go(s,parent(f));if(s.id==='w8')return;mark(s,'f:'+f);}
+function close(s){s.open=false;render(s);s.win.focus({preventScroll:true});}
+function openTab(s,n,p,txt,c){s.tabs.push({n:n,d:nice(s,p),m:s.m,c});s.at=s.tabs.length-1;s.res=txt;close(s);}
+let lastGo=0;
+function act(s,el,e){const d=el.dataset,now=performance.now();if(e.detail>1&&now-lastGo<500)return;switch(d.act){
+ case'go':lastGo=now;if(s.id==='w8'&&d.p===s.p&&d.key&&e.type==='click'){const o=s.exp.has(d.p);o?s.exp.delete(d.p):s.exp.add(d.p);render(s);return;}go(s,d.p);break;
+ case'up':up(s);break;case'new':if(s.mode!=='fail'&&nice(s,s.p))openTab(s,title(s,s.p),s.p,'Opening a new tab on '+M[s.m].name,0);break;case'cancel':close(s);break;
+ case'ses':{const x=M[s.m].s.find(z=>z.id==d.id);openTab(s,last(x.p),x.p,'Opening "'+x.t+'" on '+M[s.m].name,1);break;}
+ case'retry':s.mode='load';render(s);s.tm=setTimeout(()=>{s.mode='ok';s.state='ok';render(s);},900);break;
+ case'dd':s.dd=s.dd===+d.i?null:+d.i;s.hl=null;render(s);break;case'tw':s.exp.has(d.p)?s.exp.delete(d.p):s.exp.add(d.p);render(s);break;
+ case'big':s.big=!s.big;render(s);break;case'fold':s.shut.has(d.m)?s.shut.delete(d.m):s.shut.add(d.m);render(s);}}
+function key(s,e){if(!s.open)return;const k=e.key,inp=e.target.tagName==='INPUT',txt=inp&&e.target.value;let rows=[...s.dlg.querySelectorAll(s.dd!=null?'.dd [data-row]':'[data-row]')];const cur=s.hl&&rows.find(r=>r.dataset.key===s.hl),grp=r=>r.closest('[data-g]').dataset.g,pn=r=>r.closest('[data-pane]').dataset.pane;const stop=()=>{e.preventDefault();e.stopPropagation();};
+ const main=()=>rows.find(r=>r.dataset.key==='t:'+s.p)||rows.find(r=>pn(r)==='d')||rows.find(r=>pn(r)==='f')||rows.find(r=>pn(r)==='s')||rows[0];
+ if(k==='Escape'){stop();if(s.dd!=null){s.dd=null;render(s);}else if(s.q){s.q='';s.hl=null;const i=s.dlg.querySelector('input');i.value='';render(s);}else close(s);return;}
+ if(k==='ArrowDown'||k==='ArrowUp'){stop();if(!rows.length)return;if(!cur){const m=main();if(m){mark(s,m.dataset.key);if(m.dataset.key[0]==='t')key(s,e);}return;}const g=rows.filter(r=>grp(r)===grp(cur)),n=g[g.indexOf(cur)+(k==='ArrowDown'?1:-1)];if(n)mark(s,n.dataset.key);return;}
+ if(k==='Tab'){stop();const ps=[...new Set(rows.map(pn))];if(!ps.length)return;const f=ps.includes('f')?'f':ps[0],i=cur?ps.indexOf(pn(cur)):ps.indexOf(f)-(e.shiftKey?-1:1),n=ps[(i+(e.shiftKey?-1:1)+ps.length*2)%ps.length],inP=rows.filter(r=>pn(r)===n);mark(s,(inP.find(r=>r.classList.contains('mark'))||inP[0]).dataset.key);return;}
+ if(k==='Enter'){stop();if(!e.ctrlKey&&cur&&!(cur.dataset.act==='go'&&cur.dataset.p===s.p))act(s,cur,e);else act(s,{dataset:{act:'new'}},e);return;}
+ if(k==='ArrowRight'&&cur&&cur.dataset.act==='go'&&(!inp||e.target.selectionStart===txt.length)){stop();if(cur.dataset.p!==s.p)act(s,cur,e);return;}
+ if((k==='ArrowLeft'||k==='Backspace')&&!txt){stop();up(s);return;}
+ if(!inp&&k.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){stop();if(k===' '&&!s.buf)return;clearTimeout(s.bt);s.bt=setTimeout(()=>s.buf='',900);s.buf+=k.toLowerCase();const pool=rows.filter(r=>r.dataset.act==='go'&&['f','t','d'].includes(pn(r)));const h=pool.find(r=>r.dataset.n.startsWith(s.buf));if(h)mark(s,h.dataset.key);}}
+function drag(s,e){const y=e.clientY,h=s.split,top=s.dlg.querySelector('.top6');const mv=v=>{s.split=Math.max(84,Math.min(350,h+v.clientY-y));top.style.height=s.split+'px';},up=()=>{removeEventListener('mousemove',mv);removeEventListener('mouseup',up);};addEventListener('mousemove',mv);addEventListener('mouseup',up);}
+document.querySelectorAll('.v').forEach(make);
+if(Q.get('only')){document.body.classList.add('only');Q.get('only').split(',').forEach(i=>document.getElementById(i).classList.add('show'));}
+if(Q.get('test'))setTimeout(async()=>{const out=[];const w=t=>new Promise(r=>setTimeout(r,t));let bad=0;
+ for(const id in L){const s=S[id];const ck=(n,ok)=>{if(!ok)bad++;out.push((ok?'ok    ':'FAIL  ')+id+' '+n);};
+  const K=(k,o={})=>{const t=s.dlg.querySelector('input')&&s.open?s.dlg.querySelector('input'):s.win;t.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true,cancelable:true,...o}));};
+  const clk=el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}));const row=p=>[...s.dlg.querySelectorAll('[data-act=go][data-row]')].find(r=>r.dataset.p===p&&/^[ft]/.test(r.dataset.key));
+  for(const m in M){s.m=m;setState(s,'ok');const b=M[m].base,x=b+'Projects/Flare';let q=x;
+   for(const n of ['crates','flare','ui','settings']){q+='/'+n;const r=row(q);if(!r){ck(m+' click '+n,false);break;}clk(r);}
+   ck(m+' 4 clicks deep',s.p===q);ck(m+' path shown',s.dlg.querySelector('.path').textContent===nice(s,q));
+   K('Backspace');K('ArrowLeft');ck(m+' up twice',s.p===x+'/crates/flare');
+   for(let i=0;i<12;i++)K('Backspace');ck(m+' root',s.p==='');const r0=s.dlg.querySelectorAll('[data-act=go][data-row]').length;ck(m+' root lists folders',r0>1);}
+  s.m='mac';setState(s,'ok');
+  K('ArrowDown');K('ArrowRight');ck('down + right goes in ('+s.p+')',s.p!=='Projects/Flare'&&s.p!=='');
+  s.m='mac';setState(s,'ok');K('Backspace');
+  if(id==='w9'){const i=s.dlg.querySelector('input');i.value='voic';i.dispatchEvent(new Event('input',{bubbles:true}));ck('search finds both',s.dlg.querySelectorAll('[data-pane=f] .fr').length===1&&s.dlg.querySelectorAll('[data-pane=s] .row').length===2);K('Enter');ck('enter on result',s.p==='Projects/Sonara/voices');}
+  else{K('s');K('o');K('Enter');ck('type jump + enter ('+s.p+')',s.p==='Projects/Sonara');}
+  setState(s,'ok');K('Tab');K('Tab');ck('tab moves pane',!!s.hl);
+  setState(s,'ok');clk(s.dlg.querySelector('[data-act=ses]'));ck('session click opens tab + groups',!s.open&&s.tabs.length===5&&s.win.querySelectorAll('.sh').length===2);
+  clk(s.win.querySelector('.sh'));ck('group folds',s.win.querySelectorAll('.tab').length===1);
+  setState(s,'ok');K('Enter');ck('enter = new tab here',!s.open&&s.tabs[4].n==='Flare');
+  s.m='pc';setState(s,'ok');K('Enter',{ctrlKey:true});ck('one machine: no groups',!s.open&&s.tabs.length===5&&!s.win.querySelector('.sh'));
+  s.m='mac';setState(s,'ok');K('Escape');ck('escape closes',!s.open);clk(s.ctl.querySelector('.again'));ck('opens again',s.open);
+  for(const [st] of STATES){setState(s,st);const d=s.dlg,o=[...d.querySelectorAll('.hd,.ft,.bd,.col')].some(e=>e.scrollWidth>e.clientWidth+1);ck('fits '+st,!o);if(st==='many')ck('34 folders',d.querySelectorAll('[data-key^="f:"]').length===34||id==='w8');}
+  setState(s,'fail');clk(s.dlg.querySelector('[data-act=retry]'));ck('retry loads',s.mode==='load');await w(1000);ck('retry ok',s.mode==='ok');
+  if(id==='w5'){clk(s.dlg.querySelectorAll('[data-act=dd]')[1]);ck('menu lists',s.dlg.querySelectorAll('.dd .fr').length===6);K('ArrowDown');K('Enter');ck('menu enter ('+s.p+')',s.p==='Projects/Atlas');}
+  if(id==='w6'){const sp=s.dlg.querySelector('.split');sp.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,clientY:100}));dispatchEvent(new MouseEvent('mousemove',{clientY:160}));dispatchEvent(new MouseEvent('mouseup'));ck('line moves',s.split===266);}
+  if(id==='w8'){setState(s,'ok');const n=s.dlg.querySelectorAll('.fr').length;clk(s.dlg.querySelector('.tw.o'));ck('tree folds',s.dlg.querySelectorAll('.fr').length<n);}
+  if(id==='w10'){clk(s.dlg.querySelector('[data-act=big]'));ck('grows',s.big&&!!s.dlg.querySelector('[data-pane=p]')&&!!s.dlg.querySelector('[data-act=big]'));}
+ }
+ const d=document.createElement('div');d.id='test';const f=out.filter(x=>x[0]==='F');d.textContent=`${out.length} checks, ${bad} failed. page ${document.documentElement.scrollWidth} of ${innerWidth}\n`+(f.length?f.join('\n'):out.slice(0,0).join('\n'));document.body.append(d);},100);
+})();
+</script>
+<script>window.PICK_CFG={title:'Folder window round 2',sel:'.v',prefix:()=>''}</script>
+<!-- pick-bar: Pick buttons on each variant, Copy picks copies them -->
+<style>
+.pk-btn{margin-left:10px;font:600 12px system-ui,sans-serif;padding:3px 10px;border-radius:999px;border:1px solid #555;background:transparent;color:#ccc;cursor:pointer;vertical-align:middle}
+.pk-btn:hover{border-color:#999;color:#fff}
+.pk-btn.on{background:#7c5cff;border-color:#7c5cff;color:#fff}
+.pk-on{outline:2px solid #7c5cff;outline-offset:3px;border-radius:10px}
+#pk-bar{position:fixed;right:16px;bottom:16px;z-index:99999;display:flex;gap:8px;align-items:center;background:#1b1b22;border:1px solid #3a3a46;border-radius:12px;padding:8px 10px;font:13px system-ui,sans-serif;color:#ddd;box-shadow:0 8px 24px #0008}
+#pk-bar button{font:600 13px system-ui,sans-serif;padding:6px 12px;border-radius:8px;border:0;cursor:pointer}
+#pk-copy{background:#7c5cff;color:#fff}#pk-clear{background:#2c2c36;color:#ccc}
+#pk-list{max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#aaa}
+</style>
+<script>
+(()=>{
+ const CFG=window.PICK_CFG; const KEY='picks:'+CFG.title;
+ let picks=JSON.parse(localStorage.getItem(KEY)||'[]');
+ const save=()=>localStorage.setItem(KEY,JSON.stringify(picks));
+ const label=el=>{const h=el.querySelector('h2');if(!h)return el.id;const c=h.cloneNode(true);c.querySelectorAll('.pk-btn,.r5-tag').forEach(x=>x.remove());return CFG.prefix(el)+c.textContent.replace(/\s+/g,' ').trim().replace(/^(\d+)\s*/,'$1 ');};
+ function decorate(){
+  document.querySelectorAll(CFG.sel).forEach(el=>{
+   const h=el.querySelector('h2'); if(!h)return;
+   let b=h.querySelector('.pk-btn');
+   if(!b){b=document.createElement('button');b.className='pk-btn';b.onclick=e=>{e.stopPropagation();const l=label(el);picks=picks.includes(l)?picks.filter(x=>x!==l):[...picks,l];save();decorate();};h.appendChild(b);}
+   const on=picks.includes(label(el)); b.classList.toggle('on',on); b.textContent=on?'Picked':'Pick'; el.classList.toggle('pk-on',on);
+  });
+  const n=picks.length; document.getElementById('pk-copy').textContent='Copy picks ('+n+')';
+  document.getElementById('pk-list').textContent=n?picks.join(', '):'Nothing picked yet';
+ }
+ const bar=document.createElement('div');bar.id='pk-bar';
+ bar.innerHTML='<span id="pk-list"></span><button id="pk-clear">Clear</button><button id="pk-copy"></button>';
+ document.body.appendChild(bar);
+ document.getElementById('pk-clear').onclick=()=>{picks=[];save();decorate();};
+ document.getElementById('pk-copy').onclick=async()=>{
+  const t=CFG.title+': '+(picks.length?picks.join(', '):'none');
+  try{await navigator.clipboard.writeText(t);}catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();}
+  const b=document.getElementById('pk-copy');b.textContent='Copied';setTimeout(decorate,1200);
+ };
+ new MutationObserver(()=>{if(!document.querySelector(CFG.sel+' h2:not(:has(.pk-btn))'))return;decorate();}).observe(document.body,{childList:true,subtree:true});
+ decorate();
+})();
+</script>
