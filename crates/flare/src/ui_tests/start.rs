@@ -12,7 +12,7 @@ use slint::{Color, ComponentHandle, ModelRc, VecModel};
 
 use crate::start_word::LAST_STEP;
 use crate::ui_harness::{Frame, Harness};
-use crate::{Motion, Place, StartScreenPreview, StartWord, Theme};
+use crate::{Motion, Place, Px, StartScreenPreview, StartWord, Theme};
 
 /// The window's size in CSS pixels for these tests.
 const W: u32 = 600;
@@ -389,6 +389,8 @@ fn count(px: &[[u8; 4]], c: [u8; 4]) -> usize {
 /// The screen with the word at rest.
 fn at_rest(scale: f32) -> Harness<StartScreenPreview> {
     let h = screen(scale, vec![]);
+    // The app's window tells the UI its scale; the preview leaves it at 1.
+    h.comp.global::<Px>().set_scale(scale);
     steps(&h, LAST_STEP);
     h
 }
@@ -430,6 +432,7 @@ fn the_blocks_fall_in_once_and_then_nothing_is_drawn() {
 fn only_an_opening_of_the_screen_plays_the_fall() {
     let mut h = at_rest(1.0);
     h.set_scale(1.5);
+    h.comp.global::<Px>().set_scale(1.5);
     h.advance(33);
     assert_eq!(h.comp.get_word_step(), LAST_STEP, "another scale");
     h.comp.global::<StartWord>().set_icon("jade-glass".into());
@@ -517,6 +520,48 @@ fn another_icon_or_theme_colours_the_word_at_once() {
     assert!(count(&px, [0x09, 0x09, 0x09, 255]) > 1500, "black letters");
     assert!(count(&px, ink) > 500, "the edges");
     assert_eq!(count(&px, GROUND), 0);
+}
+
+/// Every icon of the picker on a dark and a light look: the word is drawn in the colours worked out for them.
+/// `FLARE_SAVE_START_PNG=<dir>` saves each as `sheet-<look>-<icon>.png`.
+#[test]
+fn every_icon_colours_the_word_on_a_dark_and_a_light_look() {
+    for look_id in ["pt-default", "paper"] {
+        let look = crate::chrome_apply::look_named(look_id);
+        let h = Harness::new(1.0, W, H, preview);
+        h.comp.set_places(ModelRc::new(VecModel::from(vec![place(
+            "C:\\a\\api",
+            true,
+        )])));
+        steps(&h, LAST_STEP + 1);
+        let c = |k: &str| crate::chrome_apply::colour(&look.chrome.vars[k]);
+        let theme = h.comp.global::<Theme>();
+        theme.set_ground(c("--p-bg"));
+        theme.set_ground_solid(c("--p-bg-solid"));
+        theme.set_text(c("--p-text"));
+        theme.set_text_soft(c("--p-text-soft"));
+        theme.set_dim(c("--p-dim"));
+        theme.set_icon(c("--p-icon"));
+        theme.set_divider(c("--p-divider"));
+        theme.set_light(look.light);
+        for icon in flare_settings::app_icon::APP_ICONS {
+            h.comp.global::<StartWord>().set_icon(icon.id.into());
+            let ink =
+                crate::start_word::ink_of(icon.id, c("--p-bg-solid"), c("--p-text"), look.light);
+            let px = word_of(&h);
+            for part in [&ink.body, &ink.low, &ink.high] {
+                let want = crate::chrome_apply::colour(part);
+                let n = count(&px, [want.red(), want.green(), want.blue(), 255]);
+                assert!(n > 500, "{look_id}, {}: {n} pixels of {part}", icon.id);
+            }
+            if let Ok(dir) = std::env::var("FLARE_SAVE_START_PNG") {
+                let name = format!("sheet-{look_id}-{}.png", icon.id);
+                h.render()
+                    .save_png(&std::path::Path::new(&dir).join(name))
+                    .unwrap();
+            }
+        }
+    }
 }
 
 #[test]

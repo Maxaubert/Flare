@@ -352,10 +352,6 @@ export component StartScreenPreview inherits Window {
     callback github();
     callback tip(string, length, length, length, length, TipKind);
 
-    out property <float> win-scale: 1px / 1phx;
-    changed win-scale => { Px.scale = self.win-scale; }
-    init => { Px.scale = self.win-scale; }
-
     sc := StartScreen {
         width: root.width;
         height: root.height;

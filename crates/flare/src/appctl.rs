@@ -8410,6 +8410,45 @@ mod tests {
         assert!(f.h.comp.get_places().row_count() >= 1);
     }
 
+    /// Issue #59: the word falls in when the start screen opens, not when Settings in front of it closes, and it wears
+    /// the picked app icon at once.
+    #[test]
+    fn the_start_word_falls_once_an_opening_and_wears_the_picked_icon() {
+        let f = fx();
+        f.start_restore_and_wait();
+        let icon = |f: &Fx| f.h.comp.global::<crate::StartWord>().get_icon();
+        assert_eq!(icon(&f), "original");
+        let fall = |f: &Fx, n: i32| (0..n).for_each(|_| f.h.advance(33));
+        assert_eq!(f.h.comp.get_front_kind(), 2);
+        fall(&f, crate::start_word::LAST_STEP + 1);
+        let step = |f: &Fx| f.h.comp.get_start_word_step();
+        assert_eq!(step(&f), crate::start_word::LAST_STEP);
+
+        f.ctl.borrow_mut().toggle_settings();
+        assert_eq!(f.h.comp.get_front_kind(), 1);
+        fall(&f, 1);
+        let prefs = f.prefs.clone();
+        flare_settings::app_icon::set_app_icon_word(&prefs, "jade-glass");
+        f.pump();
+        assert_eq!(icon(&f), "jade-glass", "the pick is worn at once");
+        f.ctl.borrow_mut().toggle_settings();
+        assert_eq!(f.h.comp.get_front_kind(), 2);
+        fall(&f, 1);
+        assert_eq!(
+            step(&f),
+            crate::start_word::LAST_STEP,
+            "it does not fall again after Settings"
+        );
+
+        // A tab opens and closes: the start screen opens anew.
+        let id = f.ctl.borrow_mut().open_folder("C:\\a");
+        fall(&f, 1);
+        f.ctl.borrow_mut().request_close(&id);
+        assert_eq!(f.h.comp.get_front_kind(), 2);
+        fall(&f, 3);
+        assert!((1..=3).contains(&step(&f)), "step {}", step(&f));
+    }
+
     #[test]
     fn a_tab_hosting_an_agent_asks_before_closing() {
         let f = fx();

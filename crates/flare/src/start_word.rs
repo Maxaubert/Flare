@@ -247,7 +247,9 @@ mod tests {
             for c in [parts.plate, parts.low, parts.high] {
                 let want = hex_to_rgb(c);
                 let drawn = rgba
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .filter(|p| p[3] == 255)
                     .any(|p| (0..3).all(|i| (f64::from(p[i]) - want[i]).abs() <= 6.0));
                 assert!(
