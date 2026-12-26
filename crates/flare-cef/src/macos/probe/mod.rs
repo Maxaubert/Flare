@@ -788,6 +788,7 @@ pub fn main() -> i32 {
         schedule: None,
         adopt_app: false,
         net_log: None,
+        trusted_spki: None,
     };
     let write = |rep: &Report| {
         if let Some(p) = &out {

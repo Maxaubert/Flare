@@ -452,6 +452,12 @@ fn panel(rep: &mut Report, data: &Path) -> Result<(), String> {
     let mut h = H::new(data, Vec::new());
     h.host.set_downloads_dir(downloads.clone());
     h.host.set_scale(2.0);
+    // The client-certificate server's own key is trusted (its certificate is signed by itself), so CEF gets as far
+    // as asking for a client certificate (`panel.client-certificate`). Only that key: the other TLS server's
+    // certificate error is still one.
+    let mtls_dir = data.join("mtls");
+    tls::make_cert(&mtls_dir)?;
+    h.host.set_trusted_spki(tls::spki_of(&mtls_dir)?);
     let tab = "t1";
     let slot = Slot::panel(tab);
     let main = srv.url("/main");
@@ -937,6 +943,34 @@ fn panel(rep: &mut Report, data: &Path) -> Result<(), String> {
     let on_asks = h.opened(from, tab, "Asks");
     h.wait(200);
     h.host.focus(tab);
+    // Not the person's page on screen (the window has not said so): the chooser is refused at once and told.
+    let from = h.mark();
+    h.click(&slot, 140.0, 40.0);
+    let kept = h.until(from, 5_000, |e| {
+        matches!(
+            e,
+            WebEvent::Withheld {
+                kind: DialogKind::File,
+                ..
+            }
+        )
+    });
+    h.wait(300);
+    let files_kept = h.eval(tab, "window.__files");
+    let mut asked = taken(&asks);
+    asked.extend(std::mem::take(&mut h.dialogs));
+    rep.check(
+        "panel.file-chooser-kept",
+        on_asks
+            && matches!(&kept, Some(WebEvent::Withheld { site, popup: None, .. }) if site == "127.0.0.1")
+            && !asked.iter().any(|a| matches!(a, Ask::Files { .. }))
+            && files_kept.as_ref().is_ok_and(|v| v == "")
+            && screen::windows_of_self() == 0,
+        "while the window has not allowed the browser's own picker (allow_native_ui, the person's page on screen), a \
+         file input's click is refused at once, nothing is asked and the window is told (Withheld file)",
+        json!({"event": kept.as_ref().map(ev_text), "files": format!("{files_kept:?}"), "asked": format!("{asked:?}")}),
+    );
+    h.host.allow_native_ui(tab, true);
     h.click(&slot, 140.0, 40.0);
     let end = Instant::now() + Duration::from_secs(5);
     let mut files = Ok(Value::Null);
@@ -1035,6 +1069,158 @@ fn panel(rep: &mut Report, data: &Path) -> Result<(), String> {
         "camera and mic (CEF's media stream is off: no device is offered), location, notifications and clipboard read are denied, with no prompt",
         json!({"result": p, "error": perms.err(), "refused": format!("{:?}", h.host.refused(&slot))}),
     );
+
+    // ---- the browser's other windows (rule 1781): print and a screen share refused and told, a client certificate
+    // never picked. Not a site's sign-in: CEF 156 shows Chromium's own login window for a 401 and never asks the
+    // view (`RequestHandler::auth_credentials` is not called), so a sign-in page would put a window on the screen.
+    let from = h.mark();
+    let printed = h.eval(
+        tab,
+        "window.print(); document.execCommand('print'); 'asked'",
+    );
+    let kept = h.until(from, 5_000, |e| {
+        matches!(
+            e,
+            WebEvent::Withheld {
+                kind: DialogKind::Print,
+                ..
+            }
+        )
+    });
+    h.wait(200);
+    let prints = h
+        .seen
+        .iter()
+        .skip(from)
+        .filter(|e| {
+            matches!(
+                e,
+                WebEvent::Withheld {
+                    kind: DialogKind::Print,
+                    ..
+                }
+            )
+        })
+        .count();
+    rep.check(
+        "panel.print-kept",
+        printed == Ok(json!("asked"))
+            && matches!(&kept, Some(WebEvent::Withheld { site, .. }) if site == "127.0.0.1")
+            && prints == 2
+            && !h.seen.iter().skip(from).any(|e| matches!(e, WebEvent::Dialog { .. }))
+            && screen::windows_of_self() == 0,
+        "window.print() and execCommand('print') return at once and each is told to the window (Withheld print), \
+         never a dialog or a panel",
+        json!({"result": format!("{printed:?}"), "told": prints}),
+    );
+    let media_before = h.host.refused(&slot).map_or(0, |r| r.media_requests);
+    let from = h.mark();
+    let shared = h.eval_cdp(
+        tab,
+        "Runtime.evaluate",
+        json!({
+            "expression": "navigator.mediaDevices.getDisplayMedia({video: true}).then(() => 'GOT', e => e.name)",
+            "awaitPromise": true,
+            "returnByValue": true,
+            "userGesture": true,
+        }),
+    );
+    let share_told = h
+        .until(from, 3_000, |e| {
+            matches!(
+                e,
+                WebEvent::Withheld {
+                    kind: DialogKind::Share,
+                    ..
+                }
+            )
+        })
+        .is_some();
+    let asked_cef = h.host.refused(&slot).map_or(0, |r| r.media_requests) > media_before;
+    let got = shared.as_deref().is_ok_and(|r| r.contains("GOT"));
+    let mut evidence =
+        json!({"result": format!("{shared:?}"), "told": share_told, "asked_cef": asked_cef});
+    if !asked_cef {
+        evidence["skipped"] = json!(
+            "CEF never asked for the share (the page's call ended before a permission request)"
+        );
+    }
+    rep.check(
+        "panel.share-kept",
+        !got && (share_told || !asked_cef) && screen::windows_of_self() == 0,
+        "a screen share is refused and, once CEF asked for it, told to the window (Withheld screen-share)",
+        evidence,
+    );
+    let mtls = tls::start_with(&mtls_dir, true)?;
+    let certs_before = h.host.refused(&slot).map_or(0, |r| r.certificates);
+    let from = h.mark();
+    h.host.navigate(tab, &mtls.url("/"));
+    let told = h.until(from, 8_000, |e| {
+        matches!(
+            e,
+            WebEvent::Withheld {
+                kind: DialogKind::Certificate,
+                ..
+            }
+        )
+    });
+    h.wait(300);
+    let certs = h.host.refused(&slot).map_or(0, |r| r.certificates) - certs_before;
+    let ev = h.since(from);
+    let evidence = json!({"events": ev, "answered_with_none": certs});
+    // The server's key is trusted: CEF must ask, and the ask must be answered with none and told.
+    rep.check(
+        "panel.client-certificate",
+        certs > 0
+            && told
+                .as_ref()
+                .is_some_and(|e| matches!(e, WebEvent::Withheld { site, .. } if site == "127.0.0.1"))
+            && screen::windows_of_self() == 0,
+        "a site that asks for a client certificate gets none (never one picked, no picker) and the window is told \
+         (Withheld client-certificate)",
+        evidence,
+    );
+    // ---- the diagnostics log (rule 1790): the engine's and the profile's steps, a failed load's HTTP status
+    let from = h.mark();
+    h.host.navigate(tab, &srv.url("/empty500"));
+    let failed = h.until(from, 10_000, |e| {
+        matches!(e, WebEvent::Loaded { ok: false, .. })
+    });
+    h.wait(200);
+    let http = h.seen.iter().skip(from).find_map(|e| match e {
+        WebEvent::Note { note, .. } if note.kind() == NoteKind::LoadFailed => note.http_status(),
+        _ => None,
+    });
+    let engine: Vec<(String, &'static str, Option<u64>)> = h
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            WebEvent::Note { tab, note } if tab.is_empty() && note.kind() == NoteKind::Engine => {
+                Some((note.site().to_string(), note.word(), note.ms()))
+            }
+            _ => None,
+        })
+        .collect();
+    let step = |site: &str, word: &str, timed: bool| {
+        engine
+            .iter()
+            .any(|(s, w, ms)| s == site && *w == word && ms.is_some() == timed)
+    };
+    rep.check(
+        "panel.diagnostics",
+        failed.is_some()
+            && http == Some(500)
+            && step("engine", "create", false)
+            && step("engine", "ready", true)
+            && step("web", "create", false)
+            && step("web", "ready", true),
+        "a failed load's note carries the server's HTTP status, and the engine's and the web profile's create and \
+         ready (with its time) are noted web-engine",
+        json!({"failed": failed.as_ref().map(ev_text), "http": http, "engine": format!("{engine:?}")}),
+    );
+    let from = h.mark();
+    h.host.navigate(tab, &main);
+    h.opened(from, tab, "Main");
 
     // ---- downloads: held for a yes, nothing saved on a no
     let from = h.mark();
