@@ -163,8 +163,9 @@ fn public_v4(ip: Ipv4Addr) -> bool {
 }
 
 /// An IPv6 address on the internet: not loopback, unspecified, unique-local (fc00::/7), link-local (fe80::/10), the
-/// old site-local range (fec0::/10, which still stays on a site's network), multicast, documentation, and an IPv4 one
-/// inside it only when that one is public.
+/// old site-local range (fec0::/10, which still stays on a site's network), multicast, documentation, or a tunnel
+/// that carries an IPv4 address inside (6to4 2002::/16, Teredo 2001::/32), and an IPv4 one inside it only when that
+/// one is public.
 fn public_v6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return public_v4(v4);
@@ -177,6 +178,8 @@ fn public_v6(ip: Ipv6Addr) -> bool {
         || (s[0] & 0xffc0) == 0xfe80
         || (s[0] & 0xffc0) == 0xfec0
         || (s[0] == 0x2001 && s[1] == 0x0db8)
+        || s[0] == 0x2002
+        || (s[0] == 0x2001 && s[1] == 0)
         // The IPv4-compatible and NAT64 forms carry an IPv4 address the check above did not see.
         || (s[0..6] == [0, 0, 0, 0, 0, 0])
         || (s[0] == 0x0064 && s[1] == 0xff9b))
@@ -193,6 +196,7 @@ mod tests {
             "https://api.example.org:8443/x?y=1",
             "https://8.8.8.8/",
             "https://[2606:4700::1111]/",
+            "https://[2001:4860:4860::8888]/",
             "https://Example.COM./",
         ] {
             assert_eq!(refusal(ok), None, "{ok}");
@@ -229,6 +233,8 @@ mod tests {
             "https://[::ffff:127.0.0.1]/",
             "https://[::ffff:10.0.0.1]/",
             "https://[64:ff9b::a00:1]/",
+            "https://[2002:a00:1::1]/",
+            "https://[2001:0:1::1]/",
             "https://user:pw@example.com/",
             "not an address",
         ] {

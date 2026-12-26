@@ -1,4 +1,4 @@
-//! The kinds of panel. `image`, `text`, `web` and `changes` are built; the rest are named now so the
+//! The kinds of panel. `image`, `text`, `web`, `changes` and `files` are built; the rest are named now so the
 //! store can keep them and later stages only add a viewer. `device` (a phone simulator, issue #248, rule 1316) is
 //! built since the device panel's PR 4a; the app still treats it as unbuilt where it offers no device source (a
 //! release build before PR 4b, Windows), so a `sim/<udid>` target never reaches the file preview.
@@ -15,6 +15,8 @@ pub enum PanelKind {
     Changes,
     /// A live phone simulator, target `sim/<udid>` (the `flare-device` crate; Slint kind 5 once built).
     Device,
+    /// The files of the tab's folder (`files.rs`), target `files`.
+    Files,
     /// A panel a mod provides: `mod:<id>`.
     Mod(String),
 }
@@ -28,6 +30,7 @@ impl PanelKind {
             PanelKind::Web => "web".into(),
             PanelKind::Changes => "changes".into(),
             PanelKind::Device => "device".into(),
+            PanelKind::Files => "files".into(),
             PanelKind::Mod(id) => format!("mod:{id}"),
         }
     }
@@ -41,6 +44,7 @@ impl PanelKind {
             "web" => PanelKind::Web,
             "changes" => PanelKind::Changes,
             "device" => PanelKind::Device,
+            "files" => PanelKind::Files,
             other => {
                 let id = other.strip_prefix("mod:")?;
                 if !valid_mod_id(id) {
@@ -67,6 +71,7 @@ impl PanelKind {
                 | PanelKind::Web
                 | PanelKind::Changes
                 | PanelKind::Device
+                | PanelKind::Files
         )
     }
 
@@ -84,9 +89,12 @@ impl PanelKind {
         }
     }
 
-    /// The target a panel that shows no file stores: the conversation panel's own name.
+    /// The target a panel that shows no file stores: the kind's own name (Changes, Files), otherwise None.
     pub fn fixed_target(&self) -> Option<&'static str> {
-        self.convo_target()
+        match self {
+            PanelKind::Files => Some("files"),
+            _ => self.convo_target(),
+        }
     }
 }
 
@@ -111,6 +119,7 @@ mod tests {
             PanelKind::Web,
             PanelKind::Changes,
             PanelKind::Device,
+            PanelKind::Files,
             PanelKind::Mod("notes".into()),
         ];
         for k in all {
@@ -148,6 +157,11 @@ mod tests {
         assert!(!PanelKind::Mod("x".into()).is_built());
         assert_eq!(PanelKind::Changes.fixed_target(), Some("changes"));
         assert_eq!(PanelKind::Web.fixed_target(), None);
+        assert!(PanelKind::Files.is_built() && PanelKind::Files.is_native());
+        assert_eq!(PanelKind::Files.fixed_target(), Some("files"));
+        // Not a conversation: that would start a transcript tracker.
+        assert!(!PanelKind::Files.is_convo());
+        assert_eq!(PanelKind::Files.convo_target(), None);
         assert!(PanelKind::Changes.is_native() && !PanelKind::Web.is_native());
         assert!(PanelKind::Changes.is_convo());
         assert!(!PanelKind::Text.is_convo());

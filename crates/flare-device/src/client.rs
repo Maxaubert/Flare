@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 
 use crate::geom::Size;
 use crate::keymap::{self, Typing, usage};
-use crate::source::Key;
+use crate::source::{Key, ReqId};
 use crate::versions::{self, Support};
-use crate::wire::{FrameRecord, Hello, PROTOCOL};
+use crate::wire::{Control, FrameRecord, Hello, PROTOCOL, from_line};
 
 /// The sim host is started again at most this many times in [`RESTART_WINDOW`]; the next end is for good (still
 /// mode for the session). The pattern of `flare-mods`' helpers.
@@ -31,6 +31,12 @@ pub const STILL_FPS: u32 = 3;
 pub const STILL_SPACING: Duration = Duration::from_millis(1000 / STILL_FPS as u64 + 1);
 /// The still line's reason when the sim host kept stopping.
 pub const KEPT_STOPPING: &str = "the sim host stopped four times in five minutes";
+
+/// What a request in flight answers (`retry`) when `host` ended and was started again. Nothing is sent again by
+/// itself, and nobody knows how far the old host got: a tap, a text or an install may be done already.
+pub(crate) fn restarted_line(host: &str) -> String {
+    format!("the {host} restarted; this may already have run, so look before you try it again")
+}
 
 /// When the sim host ended by itself, within the window: whether it may start again.
 #[derive(Clone, Debug)]
@@ -288,6 +294,14 @@ impl Outbox {
         self.lock().writer = None;
     }
 
+    /// These requests were answered `retry`: their kept lines go, so the next sim host does not run them too. Flare's
+    /// own lines stay.
+    pub(crate) fn forget(&self, ids: &[ReqId]) {
+        self.lock()
+            .queued
+            .retain(|l| from_line::<Control>(l).is_none_or(|c| !ids.contains(&c.id)));
+    }
+
     /// Still mode: the kept lines go.
     pub(crate) fn clear(&self) {
         self.lock().queued.clear();
@@ -312,7 +326,9 @@ pub(crate) mod mac {
     use objc2_io_surface::IOSurfaceRef;
     use serde_json::Value;
 
-    use super::{KEPT_STOPPING, Mailbox, Restarts, STILL_SPACING, check_hello, decode_png};
+    use super::{
+        KEPT_STOPPING, Mailbox, Restarts, STILL_SPACING, check_hello, decode_png, restarted_line,
+    };
     use crate::job::Fail;
     use crate::macos::rendezvous::{Incoming, Peer, RecvError, Server, service_name};
     use crate::macos::simctl::Simctl;
@@ -338,7 +354,8 @@ pub(crate) mod mac {
         pub exe: PathBuf,
         /// The chosen Xcode's `Contents/Developer` (`DEVELOPER_DIR` for the sim host and every `simctl` call).
         pub developer_dir: PathBuf,
-        /// `<profile>/logs/sim-host.log`.
+        /// `sim-host.log` in the profile's diagnostics log folder (`startup::logs_dir_of`: `<profile>/logs`, or
+        /// `~/Library/Logs/Flare` for the default Mac profile).
         pub log: PathBuf,
         /// Arguments before the sim host's own (tests: the test binary runs one test as the fake sim host).
         pub pre_args: Vec<String>,
@@ -875,7 +892,13 @@ pub(crate) mod mac {
             lock(&sh.rings).clear();
             *lock(&sh.mailbox) = Mailbox::default();
             lock(&sh.retry).clear();
-            let pending: Vec<ReqId> = lock(&sh.state).pending.drain().map(|(id, _)| id).collect();
+            // With the state still locked, as `send` takes them: the state, then the queue.
+            let pending: Vec<ReqId> = {
+                let mut st = lock(&sh.state);
+                let ids: Vec<ReqId> = st.pending.drain().map(|(id, _)| id).collect();
+                sh.out.forget(&ids);
+                ids
+            };
             if sh.stop.load(Ordering::Relaxed) || sh.broken().is_some() {
                 for id in pending {
                     sh.fail(id, Fail::Unavailable, "the sim host ended");
@@ -883,7 +906,7 @@ pub(crate) mod mac {
                 return;
             }
             for id in pending {
-                sh.fail(id, Fail::Retry, "the sim host restarted");
+                sh.fail(id, Fail::Retry, restarted_line("sim host"));
             }
             log::warn!("device: the sim host ended ({status:?})");
             if !restarts.ended(Instant::now()) {
@@ -1369,6 +1392,25 @@ mod tests {
             );
         }
     }
+
+    /// Rule 1312: the kept line of a request answered `retry` goes; Flare's own lines stay for the next sim host.
+    #[test]
+    fn a_request_answered_retry_is_not_kept_for_the_next_host() {
+        use crate::wire::{Request, to_line};
+        let out = Outbox::default();
+        for (id, req) in [(7, Request::List), (8, Request::Quit)] {
+            out.send(to_line(&Control { id, req }));
+        }
+        out.forget(&[7]);
+        let (w, r) = std::sync::mpsc::channel::<String>();
+        out.open(w);
+        let left: Vec<u64> = r
+            .try_iter()
+            .filter_map(|l| Some(from_line::<Control>(&l)?.id))
+            .collect();
+        assert_eq!(left, [8]);
+    }
+
     use crate::wire::FrameRecord;
 
     fn rec(device: u32, slot: u32, seq: u64) -> FrameRecord {

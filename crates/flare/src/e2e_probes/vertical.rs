@@ -1,4 +1,4 @@
-//! The vertical tabs probes (Task 23): `sidebar.state` answers where the sidebar, its rows, its
+//! The sidebar's probes (Task 23): `sidebar.state` answers where the sidebar, its rows, its
 //! find box, its grip and its New tab button are, and `corner.state` answers the numbers of the cut
 //! corner where the bar meets the sidebar. Both are read-only.
 //!
@@ -12,6 +12,7 @@ use slint::{ComponentHandle, Model};
 
 use super::{ProbeCtx, ProbeRegistry};
 use crate::Theme;
+use crate::tab_groups::{Slot, SlotIn, hair_at, slots};
 
 /// The title bar's height; the sidebar starts under it.
 pub const BAR_H: f32 = 36.0;
@@ -19,6 +20,7 @@ pub const BAR_H: f32 = 36.0;
 pub const FIND_H: f32 = 50.0;
 /// One card, and the gap under it.
 pub const ROW_H: f32 = 46.0;
+#[cfg(test)]
 pub const ROW_GAP: f32 = 4.0;
 /// A card is this far in from each side of the sidebar.
 pub const CARD_INSET: f32 = 8.0;
@@ -49,7 +51,8 @@ fn rect_json(x: f32, y: f32, w: f32, h: f32, k: f32) -> Value {
 }
 
 /// The top of each row's slot in css px from the window's top. A row the find box hides keeps its
-/// 4 px of spacing and loses its height, as the layout leaves it.
+/// 4 px of spacing and loses its height, as the layout leaves it. Without groups.
+#[cfg(test)]
 pub fn row_tops(kept: &[bool]) -> Vec<f32> {
     let mut y = BAR_H + FIND_H;
     let mut out = Vec::with_capacity(kept.len());
@@ -58,6 +61,17 @@ pub fn row_tops(kept: &[bool]) -> Vec<f32> {
         y += if k { ROW_H } else { 0.0 } + ROW_GAP;
     }
     out
+}
+
+/// The top of each tab's card in css px from the window's top, with the groups' headers and folds counted in.
+pub fn card_tops(rows: &[crate::TabRow], k: f32) -> Vec<f32> {
+    group_slots(rows, k).iter().map(|s| s.card as f32).collect()
+}
+
+/// The rows' slots from the window's top, as the sidebar lays them out at scale `k`.
+pub fn group_slots(rows: &[crate::TabRow], k: f32) -> Vec<Slot> {
+    let list: Vec<SlotIn> = rows.iter().map(SlotIn::of_slint).collect();
+    slots(&list, f64::from(BAR_H + FIND_H), hair_at(f64::from(k)))
 }
 
 /// A card's rectangle (x, y, w, h) for a slot top and the sidebar's width.
@@ -115,16 +129,32 @@ fn sidebar_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let k = a.window().scale_factor();
     let size = a.window().size();
     let (win_w, win_h) = (size.width as f32 / k, size.height as f32 / k);
-    let vertical = a.get_layout_vertical();
     let collapsed = a.get_sidebar_collapsed();
     let revealed = a.get_sidebar_revealed();
     let w = a.get_sidebar_width();
-    let open = vertical && !collapsed;
-    let shown = vertical && (open || revealed);
+    let open = !collapsed;
+    let shown = open || revealed;
     let right = nav_right(w, open, revealed);
     let rows: Vec<crate::TabRow> = a.get_tab_rows().iter().collect();
-    let kept: Vec<bool> = rows.iter().map(|r| r.kept).collect();
-    let tops = row_tops(&kept);
+    let slot_list = group_slots(&rows, k);
+    let tops = card_tops(&rows, k);
+    // The headers of the groups by computer.
+    let groups: Vec<Value> = rows
+        .iter()
+        .zip(&slot_list)
+        .filter(|(r, _)| r.head == 1)
+        .map(|(r, s)| {
+            json!({
+                "key": r.head_key.to_string(),
+                "name": r.head_name.to_string(),
+                "offline": r.head_offline,
+                "folded": r.head_folded,
+                "count": r.head_count,
+                "front": r.head_front,
+                "rect": rect_json(CARD_INSET, s.head as f32 + r.head_offset, w - 2.0 * CARD_INSET, 30.0, k),
+            })
+        })
+        .collect();
     let row_list: Vec<Value> = rows
         .iter()
         .zip(&tops)
@@ -137,6 +167,7 @@ fn sidebar_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
                 "folder": r.folder.to_string(),
                 "front": r.active,
                 "kept": r.kept,
+                "folded": r.folded,
                 "settings": r.settings,
                 "tinted": r.active,
                 "mark": {
@@ -153,13 +184,11 @@ fn sidebar_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         })
         .collect();
     let seen = rows.iter().filter(|r| r.kept).count();
-    let overlay = a.get_overflow_open() || a.get_dialog_open() || a.get_update_open();
+    let overlay = a.get_dialog_open() || a.get_update_open() || a.get_popup_shown();
     let t = a.global::<Theme>();
     Ok(json!({
-        "vertical": vertical,
-        "strip": !vertical && !rows.is_empty(),
         "open": open,
-        "collapsed": vertical && collapsed,
+        "collapsed": collapsed,
         "shown": shown,
         "sliding": a.get_sidebar_sliding(),
         // Where the slide has the panel and the slot now (the values drawn), and how many OS frames came:
@@ -174,10 +203,11 @@ fn sidebar_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         "window": { "w": win_w, "h": win_h },
         "find": {
             "value": a.get_sidebar_find().to_string(),
-            "focus": a.get_chrome_has_focus() && !overlay,
+            "focus": a.get_chrome_has_focus() && !overlay && a.get_rename_id().is_empty(),
         },
         "seen": seen,
         "rows": row_list,
+        "groups": groups,
         "grip": if shown {
             let (gx, gy) = (right - GRIP_W / 2.0, BAR_H);
             rect_json(gx, gy, GRIP_W, win_h - BAR_H, k)
@@ -203,15 +233,13 @@ fn sidebar_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
 fn corner_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let a = ctx.app;
     let k = a.window().scale_factor();
-    let vertical = a.get_layout_vertical();
-    let open = vertical && !a.get_sidebar_collapsed();
-    let revealed = vertical && a.get_sidebar_revealed();
+    let open = !a.get_sidebar_collapsed();
+    let revealed = a.get_sidebar_revealed();
     let w = a.get_sidebar_width();
     let right = nav_right(w, open, revealed);
     // The hairline is max(1, floor(scale)) device pixels.
     let hair = k.floor().max(1.0) / k;
     Ok(json!({
-        "vertical": vertical,
         "cut": open,
         "slid": !open && revealed,
         "r": CORNER_R,
@@ -267,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn the_motion_names_are_the_strips() {
+    fn the_motion_names_are_the_marks() {
         assert_eq!(mark_motion(1), "ring");
         assert_eq!(mark_motion(2), "line");
         assert_eq!(mark_motion(3), "run");

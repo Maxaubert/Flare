@@ -187,12 +187,10 @@ fn the_agent_icon_moves_by_the_mark_clock_only() {
             "AgentIcon reads {name}"
         );
     }
-    for name in ["tabs.slint", "sidebar.slint"] {
-        assert!(
-            ui_file(name).contains("motion: "),
-            "{name} gives the icon its motion"
-        );
-    }
+    assert!(
+        ui_file("sidebar.slint").contains("motion: "),
+        "a sidebar row gives the icon its motion"
+    );
 }
 
 #[test]
@@ -211,7 +209,7 @@ fn ui_file(name: &str) -> String {
 
 #[test]
 fn no_private_ring_clock_remains_in_the_tab_files() {
-    for name in ["tabs.slint", "sidebar.slint", "menus.slint"] {
+    for name in ["tabmark.slint", "sidebar.slint", "menus.slint"] {
         let text = ui_file(name);
         assert!(
             !text.contains("animate turn"),
@@ -223,7 +221,7 @@ fn no_private_ring_clock_remains_in_the_tab_files() {
         );
     }
     assert!(
-        ui_file("tabs.slint").contains("MarkMotion.spin"),
+        ui_file("tabmark.slint").contains("MarkMotion.spin"),
         "the loading ring reads the one clock"
     );
 }

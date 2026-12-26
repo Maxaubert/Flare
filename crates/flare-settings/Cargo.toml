@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+flare-base = { path = "../flare-base" }
 flare-theme = { path = "../flare-theme" }
 serde_json.workspace = true
 log.workspace = true

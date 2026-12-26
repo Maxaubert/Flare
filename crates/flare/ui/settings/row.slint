@@ -90,6 +90,11 @@ export component SetRowFrame inherits Rectangle {
     property <bool> tap-by-key;
     callback tapped();
     callback tip(string, length, length, length, length, TipKind);
+    // The keys come back from the dialog this row opened: the fill is drawn as after Tab.
+    public function focus-ring() {
+        root.tap-by-key = true;
+        tap-fs.focus();
+    }
 
     out property <length> label-x: text-col.absolute-position.x - root.absolute-position.x;
     out property <length> rule-x: root.after-block ? 0px : root.label-x;

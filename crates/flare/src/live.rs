@@ -18,6 +18,7 @@ use crate::term_ui::DecorInputs;
 pub struct LiveSource {
     handle: Arc<TermHandle>,
     inputs: Option<Rc<RefCell<DecorInputs>>>,
+    fitted: bool,
 }
 
 impl LiveSource {
@@ -25,6 +26,7 @@ impl LiveSource {
         Self {
             handle,
             inputs: None,
+            fitted: false,
         }
     }
 
@@ -33,12 +35,22 @@ impl LiveSource {
         Self {
             handle,
             inputs: Some(inputs),
+            fitted: false,
         }
+    }
+
+    /// The same for a terminal that something else fits too: one that has the size already is not sized again.
+    pub fn fitted(mut self) -> Self {
+        self.fitted = true;
+        self
     }
 }
 
 impl GridSource for LiveSource {
     fn resize(&mut self, cols: usize, rows: usize) {
+        if self.fitted && self.handle.size() == (cols, rows) {
+            return;
+        }
         self.handle.resize(cols, rows);
     }
 
@@ -118,7 +130,6 @@ pub fn caret_is_hollow(chrome_focus: bool, find_focus: bool, menu_open: bool) ->
 /// Whether the terminal holds the keyboard inside the window, for accessibility (rule 1187): no popup, dialog or
 /// field does (the hollow caret), and neither the side panel nor its page. The window having the keyboard is the
 /// caller's part.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn terminal_has_keys(hollow: bool, panel_focus: bool, page_focus: bool) -> bool {
     !(hollow || panel_focus || page_focus)
 }

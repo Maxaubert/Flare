@@ -173,7 +173,7 @@ pub fn read_form(rows: &[String]) -> Option<FormScreen> {
         .map(|(label, answered)| FormTab { label, answered })
         .collect();
     let (page, block) = match shown {
-        ShownQuestion::Text(t) => {
+        ShownQuestion::Text(t) | ShownQuestion::Numbered { text: t, .. } => {
             // The widget must be the lowest thing on the rows (rule 1507).
             let hint = crate::question_widget::lowest_hint(rows, tab)?;
             (FormPage::Question(t), &rows[tab + 1..hint])

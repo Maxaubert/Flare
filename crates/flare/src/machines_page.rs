@@ -490,6 +490,7 @@ impl MachinesPage {
             let (io, drain) = (Arc::clone(&self.io), self.pairing.drain());
             worker("flare-machines-save", move || {
                 drain();
+                let _one = crate::machines::incoming_lock();
                 if let Err(e) = io.clear_in() {
                     log::warn!("{e}");
                 }
@@ -800,9 +801,14 @@ impl MachinesPage {
                 });
                 // The list is read before the key goes (audit #3): a file that cannot be read is never saved over,
                 // and the key stays with its record.
-                let answer = io.load_in().and_then(|all| {
-                    crate::sharing::remove_key(&*os, &gone.key, admin)?;
-                    let list: Vec<Incoming> = all.into_iter().filter(|m| m.id != gone.id).collect();
+                let key_out = io
+                    .load_in()
+                    .and_then(|_| crate::sharing::remove_key(&*os, &gone.key, admin));
+                // The prompt may have waited a while: the list is read again, so a computer paired meanwhile stays.
+                // Held until the answer is posted, so the later list also arrives last.
+                let _one = crate::machines::incoming_lock();
+                let answer = key_out.and_then(|()| {
+                    let list = without_key(io.load_in()?, &gone.key);
                     io.save_in(&list).map(|()| list)
                 });
                 Self::say(&post, MachinesMsg::RemovedIn(answer));
@@ -812,6 +818,8 @@ impl MachinesPage {
         let (io, post) = (Arc::clone(&self.io), Arc::clone(&self.post));
         let id = id.to_string();
         worker("flare-machines-save", move || {
+            // Held until the answers are posted, so of two removes the later list also arrives last.
+            let _one = crate::machines::list_lock();
             // Audit #3 and #43: a file that cannot be read is never saved over, and a failed save is shown.
             let answer = io.load().and_then(|all| {
                 let list: Vec<Machine> = all.into_iter().filter(|m| m.id != id).collect();
@@ -934,7 +942,11 @@ impl MachinesPage {
         self.add.error = None;
         let (io, post) = (Arc::clone(&self.io), Arc::clone(&self.post));
         worker("flare-machines-add", move || {
-            let answer = Self::add_on_worker(&*io, &base);
+            // The list's lock is held until the answers are posted, so the later of two lists also arrives last.
+            let (answer, _one) = match Self::add_on_worker(&*io, &base) {
+                Ok((list, version, one)) => (Ok((list, version)), Some(one)),
+                Err(line) => (Err(line), None),
+            };
             if let Ok((list, _)) = &answer {
                 post(UiMsg::Machines(list.clone()));
             }
@@ -943,11 +955,11 @@ impl MachinesPage {
     }
 
     /// BLOCKING: finds Flare on the machine `base` names (its address, port and user kept), then saves it; the new
-    /// list and the version it said, or the dialog's line.
+    /// list, the version it said and the list's lock (the caller posts the list under it), or the dialog's line.
     fn add_on_worker(
         io: &dyn MachinesIo,
         base: &Machine,
-    ) -> Result<(Vec<Machine>, String), String> {
+    ) -> Result<(Vec<Machine>, String, std::sync::MutexGuard<'static, ()>), String> {
         let here = flare_ctl::REMOTE_PROTOCOL;
         let host = base.target().to_string();
         let host = host.as_str();
@@ -967,6 +979,7 @@ impl MachinesPage {
             };
             match io.probe(&probe) {
                 Ok(facts) => {
+                    let one = crate::machines::list_lock();
                     // Audit #3: a file that cannot be read is the dialog's line, never saved over.
                     let mut list = io.load()?;
                     let taken: Vec<String> = list.iter().map(|m| m.id.clone()).collect();
@@ -978,7 +991,7 @@ impl MachinesPage {
                         ..probe
                     });
                     io.save(&list)?;
-                    return Ok((list, facts.version));
+                    return Ok((list, facts.version, one));
                 }
                 // A host that answered and refused is the answer: no other path is tried.
                 Err(e @ LinkError::Refused(_)) => return Err(failure_line(host, &e, here)),
@@ -1117,7 +1130,6 @@ impl MachinesPage {
                     ViewerEvent::Linked { list, id } => {
                         self.pairing.viewer_ended(run);
                         self.pairing.browse(false);
-                        (self.post)(UiMsg::Machines(list.clone()));
                         self.machines = list;
                         self.add = AddForm::default();
                         // The new machine is checked over ssh as any other (rule 1259).
@@ -1147,6 +1159,13 @@ impl MachinesPage {
     pub fn machines(&self) -> &[Machine] {
         &self.machines
     }
+}
+
+/// Pure: the list without the entries of the key that was taken out. By key, not by id: a computer that paired again
+/// with a new key while Remove waited keeps its entry, because that key still lets it in.
+fn without_key(mut list: Vec<Incoming>, key: &str) -> Vec<Incoming> {
+    list.retain(|m| m.key != key);
+    list
 }
 
 /// A disk and a set of hosts in memory, for the tests here and the ui tests.
@@ -1179,6 +1198,19 @@ pub(crate) mod fake {
         pub save_fails: Mutex<Option<String>>,
         /// The saves that landed, of both lists.
         pub saves: std::sync::atomic::AtomicUsize,
+        /// How long a load of the machines takes after it read them.
+        pub load_takes: Mutex<std::time::Duration>,
+    }
+
+    /// Whether `machines.json`'s lock is held now (by any thread): another thread asks for it and does not get it.
+    pub(crate) fn list_lock_held() -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(crate::machines::list_lock());
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_millis(200)) // sync-ok: a test waits for its threads
+            .is_err()
     }
 
     impl FakeIo {
@@ -1201,7 +1233,12 @@ pub(crate) mod fake {
         fn load(&self) -> Result<Vec<Machine>, String> {
             match self.broken.lock().unwrap().clone() {
                 Some(e) => Err(e),
-                None => Ok(self.list()),
+                None => {
+                    let list = self.list();
+                    let takes = *self.load_takes.lock().unwrap();
+                    std::thread::sleep(takes); // sync-ok: a test's fake disk is slow
+                    Ok(list)
+                }
             }
         }
         fn load_in(&self) -> Result<Vec<Incoming>, String> {
@@ -1271,6 +1308,26 @@ mod tests {
     use super::fake::FakeIo;
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn a_computer_that_paired_again_with_a_new_key_keeps_its_entry() {
+        let entry = |id: &str, key: &str| Incoming {
+            id: id.into(),
+            name: id.into(),
+            kind: None,
+            address: String::new(),
+            version: String::new(),
+            key: key.into(),
+            admin: None,
+        };
+        let now = vec![entry("mac", "bmV3"), entry("pc", "cGM=")];
+        assert_eq!(
+            without_key(now.clone(), "b2xk"),
+            now,
+            "the new key stays listed"
+        );
+        assert_eq!(without_key(now, "bmV3"), vec![entry("pc", "cGM=")]);
+    }
 
     /// The page and what its workers posted, run to the end.
     struct Rig {
@@ -1661,6 +1718,34 @@ mod tests {
         assert!(r.io.list().is_empty());
     }
 
+    /// Add posts its list while it still holds the list's lock, so the list of a Remove that runs next arrives later.
+    #[test]
+    fn an_add_posts_its_list_before_the_next_change_can_start() {
+        let mut io = FakeIo::default();
+        io.answers.insert(
+            ("studio".into(), FLARE_CANDIDATES[0].to_string()),
+            facts("0.4.2", Some(Os::Mac)),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let post: Post = Arc::new(move |m| {
+            if matches!(
+                m,
+                UiMsg::Machines(_) | UiMsg::Settings(SettingsMsg::Machines(MachinesMsg::Added(_)))
+            ) {
+                let _ = tx.lock().unwrap().send(super::fake::list_lock_held());
+            }
+        });
+        let mut page = MachinesPage::new(Arc::new(io), post);
+        page.open_form();
+        page.set_pick("studio");
+        page.submit();
+        for what in ["the window's list", "the page's list"] {
+            let held = rx.recv_timeout(std::time::Duration::from_secs(10)); // sync-ok: a test waits for its workers
+            assert_eq!(held, Ok(true), "{what}");
+        }
+    }
+
     /// Rule 1250: what a shell on the host printed (a Flare path that is not runnable) is no reason of ssh's: Add
     /// goes on to the next Flare path, which answers.
     #[test]
@@ -1830,6 +1915,37 @@ mod tests {
         assert!(r.io.list().is_empty());
         assert!(r.page.machines().is_empty());
         assert!(r.page.info().machines.is_empty());
+    }
+
+    /// Two removes at once both land: the second reads the list only after the first saved it.
+    #[test]
+    fn two_removes_at_once_both_land() {
+        let io = FakeIo::default();
+        let nas = Machine {
+            id: "nas".into(),
+            name: "NAS".into(),
+            ssh: "nas".into(),
+            ..mac()
+        };
+        *io.list.lock().unwrap() = vec![mac(), nas];
+        let mut r = Rig::new(io);
+        r.page.page_shown();
+        r.settle();
+        *r.io.load_takes.lock().unwrap() = std::time::Duration::from_millis(100);
+        r.page.remove("mac-mini");
+        r.page.remove("nas");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut lists = Vec::new();
+        while lists.len() < 2 && std::time::Instant::now() < deadline {
+            lists.extend(r.settle());
+            std::thread::sleep(std::time::Duration::from_millis(5)); // sync-ok: a test waits for its workers
+        }
+        assert!(r.io.list().is_empty(), "{:?}", r.io.list());
+        assert_eq!(
+            lists.last(),
+            Some(&Vec::new()),
+            "the last list is the saved one"
+        );
     }
 
     /// Runs `remove(id)` and waits for its worker's answer (a notice, or the row gone).

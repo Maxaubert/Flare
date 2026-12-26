@@ -5184,3 +5184,135 @@ fn an_agent_call_running_on_the_page_is_answered_that_only_the_person_can_open_a
     assert!(rx.try_recv().is_err());
     assert!(apps.opened().is_empty());
 }
+
+// ---- web links clicked in the terminal ("Open web links in") ----
+
+/// Prints `see <link>` in the tab in front.
+fn print_link(f: &Fx, h: &TermHandle, link: &str) {
+    feed(h, &format!("see {link}"));
+    f.ctl.borrow_mut().refresh();
+}
+
+fn links_in(f: &Fx, place: &str) {
+    f.prefs.set("flare.window.openLinks", place);
+    f.pump();
+    f.ctl.borrow_mut().refresh();
+}
+
+/// A left click on the printed link, `other` with Ctrl+Shift. Clicks of one test are at different columns, or two would
+/// be a double click.
+fn click_link(f: &Fx, h: &TermHandle, col: usize, other: bool) {
+    f.ctl.borrow().decor_inputs().borrow_mut().decor(h);
+    f.ctl.borrow_mut().tick();
+    let (x, y) = cell_css(col, 0, false);
+    for kind in [0, 1] {
+        f.h.comp
+            .invoke_grid_pointer(kind, 0, x, y, other, other, false);
+    }
+    f.pump();
+    f.h.advance(0);
+    f.pump();
+}
+
+fn target(f: &Fx, tab: &str) -> Option<String> {
+    f.ctl.borrow().panels.web_target(tab)
+}
+
+#[test]
+fn a_clicked_link_opens_in_the_panel_by_the_setting_and_ctrl_shift_flips_it() {
+    let (f, h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = f.ctl.borrow().front_id().unwrap();
+    print_link(&f, &h, PAGE);
+    links_in(&f, "panel");
+    click_link(&f, &h, 6, false);
+    assert_eq!(target(&f, &id).as_deref(), Some(PAGE));
+    assert_eq!(opened_calls(&slot).len(), 1);
+    assert!(f.log.borrow().urls.is_empty());
+    click_link(&f, &h, 12, true);
+    assert_eq!(f.log.borrow().urls, [PAGE], "the other place");
+    // The panel closed and the system browser chosen: the two swap.
+    f.h.comp.invoke_panel_close();
+    f.h.advance(0);
+    links_in(&f, "system");
+    click_link(&f, &h, 18, false);
+    assert_eq!(f.log.borrow().urls.len(), 2);
+    assert_eq!(target(&f, &id), None);
+    click_link(&f, &h, 24, true);
+    assert_eq!(target(&f, &id).as_deref(), Some(PAGE));
+    assert_eq!(f.log.borrow().urls.len(), 2);
+}
+
+#[test]
+fn a_link_replaces_the_agents_page_and_the_panel_is_the_persons() {
+    let (f, h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    assert_eq!(
+        f.ctl.borrow().panels.agent_tabs(),
+        std::slice::from_ref(&id)
+    );
+    print_link(&f, &h, TWO);
+    links_in(&f, "panel");
+    click_link(&f, &h, 6, false);
+    assert_eq!(target(&f, &id).as_deref(), Some(TWO));
+    assert!(
+        fake(&slot)
+            .calls()
+            .contains(&Call::Navigate(id, TWO.into()))
+    );
+    assert!(f.ctl.borrow().panels.agent_tabs().is_empty());
+    assert!(f.log.borrow().urls.is_empty());
+}
+
+#[test]
+fn a_link_leaves_a_page_with_a_popup_alone_and_opens_in_the_system_browser() {
+    let (f, h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    print_link(&f, &h, TWO);
+    links_in(&f, "panel");
+    popup(&f, &slot, &id, "bank.example");
+    click_link(&f, &h, 6, false);
+    assert_eq!(f.log.borrow().urls, [TWO]);
+    assert_eq!(target(&f, &id).as_deref(), Some(PAGE));
+    assert!(f.ctl.borrow().web.popup_open(&id));
+}
+
+/// The browser says it cannot start only after the panel opened: the link must not be lost.
+#[test]
+fn a_link_opens_in_the_system_browser_when_the_panels_browser_cannot_start() {
+    for missing in [true, false] {
+        let (f, h, _) = live(Opts::default());
+        f.ctl.borrow_mut().set_web_factory(Box::new(move |sink| {
+            let fake = FakeWeb::new(sink);
+            fake.state.borrow_mut().fail = Some(("no browser".into(), missing));
+            Box::new(fake)
+        }));
+        print_link(&f, &h, PAGE);
+        links_in(&f, "panel");
+        click_link(&f, &h, 6, false);
+        assert_eq!(f.log.borrow().urls, [PAGE], "missing {missing}");
+        click_link(&f, &h, 12, false);
+        assert_eq!(f.log.borrow().urls, [PAGE, PAGE], "missing {missing}");
+    }
+}
+
+#[test]
+fn a_link_in_a_sign_in_tab_is_always_the_system_browsers() {
+    let (f, h, _) = live(Opts::default());
+    let _io = super::claude_sessions_tests::with_accounts(&f);
+    let id = f.ctl.borrow().front_id().unwrap();
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    // A mark no prompt passes: the sign-in stays open.
+    hub.borrow_mut()
+        .sign_in_opened(&id, "claude", "3fa9c2d1", u64::MAX);
+    print_link(&f, &h, PAGE);
+    links_in(&f, "panel");
+    click_link(&f, &h, 6, false);
+    assert_eq!(f.log.borrow().urls, [PAGE]);
+    links_in(&f, "system");
+    click_link(&f, &h, 12, true);
+    assert_eq!(f.log.borrow().urls, [PAGE, PAGE]);
+    assert_eq!(target(&f, &id), None);
+}

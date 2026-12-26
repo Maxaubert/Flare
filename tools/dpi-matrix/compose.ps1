@@ -12,7 +12,7 @@
 
   Each scene's images are the software renderer's by default (-Renderer gpu for the other). Downscaling
   uses the high-quality bicubic mode of System.Drawing. Only the sheets and the suspects' full images are
-  committed: the 592 or 720 full images stay in the scratch folder. The suspects listed in
+  committed: the 800 full images stay in the scratch folder. The suspects listed in
   suspects.txt (check.py) are copied to <sheets>\suspects when -CopySuspects is given.
 
 .PARAMETER Images
@@ -113,7 +113,7 @@ foreach ($scene in $scenes) {
         $p = Join-Path $Images "$scene-$tag-$Renderer.png"
         if (Test-Path -LiteralPath $p) { $imgs += , @($tag, (Read-Image $p)) }
     }
-    # A very wide scene (the tab strip) is shrunk further so its sheet stays about 6000 px wide.
+    # A very wide scene is shrunk further so its sheet stays about 6000 px wide.
     $sceneH = [math]::Min($height, [int][math]::Floor(6000 / (8 * $imgs[0][1].Width / $imgs[0][1].Height)))
     $widths = @($imgs | ForEach-Object { [int][math]::Round($_[1].Width * $sceneH / $_[1].Height) })
     $total = [int](($widths | Measure-Object -Sum).Sum + $gap * ($imgs.Count + 1))

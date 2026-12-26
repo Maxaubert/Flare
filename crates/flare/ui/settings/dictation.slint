@@ -1,5 +1,5 @@
-// The Dictation page's controls (M8 Task 25): the key field, the microphone with its meter, the limited-language
-// mark, one speech model or GPU row, and the one-line question before a model that does not support every language.
+// The Dictation page's controls (M8 Task 25): the key field, the microphone with its meter,
+// the GPU row, and the one-line question before a model that does not support every language.
 // PT core/renderer/settings/dictation/parts.tsx (HotkeyField, MicField, LimitedMark) and sections/DictationPage.tsx
 // (ModelRow), components/ModelDownloadAsk.tsx. Rust positions everything; nothing here measures a row to size it.
 // The accent is PT's own here: the capture ring, the meter and the download bar are accent-hi, the Active badge
@@ -208,41 +208,6 @@ export component DictMicField inherits HorizontalLayout {
     }
 }
 
-// The globe beside the language picker while the active model picks its own language: 24 square, the dim ink,
-// and the same one line as the download question on hover (PT LimitedMark).
-export component DictLimitedMark inherits Rectangle {
-    in property <string> text;
-    callback tip(string, length, length, length, length, TipKind);
-    width: 24px;
-    height: 24px;
-    accessible-role: image;
-    accessible-label: root.text;
-    // 15 px glyph centred in the 24 px box; the stroked box grows by one stroke and moves back (see the other glyphs).
-    Path {
-        x: (24px - 15px) / 2 - (1.9 * 15px / 24) / 2;
-        y: (24px - 15px) / 2 - (1.9 * 15px / 24) / 2;
-        width: 15px + (1.9 * 15px / 24);
-        height: 15px + (1.9 * 15px / 24);
-        viewbox-width: 24;
-        viewbox-height: 24;
-        commands: "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z M3 12h18 M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z";
-        fill: transparent;
-        stroke: Theme.dim;
-        stroke-width: 1.9 * 15px / 24;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-    }
-    TouchArea {
-        changed has-hover => {
-            if self.has-hover {
-                root.tip(root.text, root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.icon);
-            } else {
-                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
-            }
-        }
-    }
-}
-
 // A small capsule: Recommended (an accent-hi outline) or the badge (a filled accent). 9.5 px bold, upper case,
 // tracking 0.04 em, 14 px line, 7 px sides.
 component DictPill inherits Rectangle {
@@ -270,7 +235,7 @@ component DictPill inherits Rectangle {
     }
 }
 
-// One speech model or the GPU pack (PT ModelRow): the vendor's mark, the name, the size, the badges and the note;
+// The GPU pack (PT ModelRow): the vendor's mark, the name, the size, the badges and the note;
 // on the right the state's controls. The row is as wide as its panel and as tall as Rust says (64 at least).
 export component DictModelRow inherits Rectangle {
     in property <SetRow> data;
@@ -534,6 +499,8 @@ export component DictAsk inherits Rectangle {
         TouchArea {
             width: parent.width;
             height: parent.height;
+            // The page under it stays still (rule 2026).
+            scroll-event(e) => { return accept; }
             pointer-event(e) => {
                 if e.kind == PointerEventKind.down {
                     root.answered(0);
@@ -605,7 +572,6 @@ export component DictationPageControls inherits Window {
     in-out property <string> mic-value: "";
     in-out property <bool> mic-testing: false;
     in-out property <float> mic-level: 0;
-    in-out property <bool> limited: false;
     in-out property <length> panel-w: 560px;
     in-out property <SetRow> row-a;
     in-out property <SetRow> row-b;
@@ -633,10 +599,6 @@ export component DictationPageControls inherits Window {
     out property <length> select-x: micf.select-x;
     out property <length> select-w: micf.select-w;
     out property <length> mic-right: micf.select-x + micf.select-w;
-    out property <length> mark-w: lim.width;
-    out property <length> mark-h: lim.height;
-    out property <length> mark-x: lim.absolute-position.x;
-    out property <length> mark-y: lim.absolute-position.y;
     out property <length> panel-x: panel.absolute-position.x;
     out property <length> panel-y: panel.absolute-position.y;
     out property <length> a-y: ra.absolute-position.y;
@@ -695,13 +657,6 @@ export component DictationPageControls inherits Window {
         label: "Microphone";
         test-clicked => { root.log += " test"; }
         open-request(x, y, w, h) => { root.log += " mic-menu"; }
-        tip(t, x, y, w, h, tk) => { root.tips += 1; root.tip-text = t; }
-    }
-    lim := DictLimitedMark {
-        x: 20px;
-        y: 120px;
-        visible: root.limited;
-        text: "This model doesn't support all languages.";
         tip(t, x, y, w, h, tk) => { root.tips += 1; root.tip-text = t; }
     }
     panel := Rectangle {

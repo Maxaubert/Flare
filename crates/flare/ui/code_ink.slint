@@ -1,0 +1,20 @@
+// The colours of code in the side panel's text view: a row of a code file is drawn as pieces, each in one ink.
+// `flare_surfaces::code` finds the pieces, `code_rows.rs` hands them over and `panel.slint` draws them.
+
+import { Theme, SettingsFixed } from "theme.slint";
+
+// One piece of a row. col: the screen column it starts at. ink: 0 plain, 1 keyword, 2 string, 3 number, 4 comment, 5 name.
+export struct CodeRun {
+    col: int,
+    text: string,
+    ink: int,
+}
+
+// Rust sets the inks from the theme's terminal palette, made to read on the panel's ground (`chrome_apply::code_inks`).
+export global CodeInk {
+    in property <color> keyword: Theme.accent-ink;
+    in property <color> string: SettingsFixed.copied;
+    in property <color> number: Theme.warn;
+    in property <color> comment: Theme.dim;
+    in property <color> name: Theme.text-soft;
+}

@@ -7,22 +7,20 @@
 //! the steps that depend on it say so where they occur. The e2e scenario each test ports is named in
 //! the test's own doc line (Prism Terminal v0.55.6, `docs/parity.md`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flare_settings::actions::Event;
 use flare_settings::kv::PrefStore;
 use flare_settings::look::LookStore;
-use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
 use flare_settings::window_colours::{ACCENT, BACKGROUND, SURFACE, TERM_RED};
 use flare_theme::colour::{Rgba, parse_colour};
 use slint::{ComponentHandle, Model};
 
 use crate::appctl::{Post, UiMsg};
-use crate::settings_ctl::{SettingsCtl, SettingsDeps, SettingsMsg};
+use crate::settings_ctl::{SettingsCtl, SettingsDeps, SettingsMsg, test_deps};
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::{AppWindow, SetRow, SetSection, SettingsBridge};
 
@@ -57,33 +55,10 @@ pub(super) fn fx_sized(scale: f32, w: u32, h: u32) -> Fx {
     let h = Harness::new(scale, w, h, || AppWindow::new().unwrap());
     h.comp.set_front_kind(1);
     h.advance(0);
-    let opened: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
-    let clock = Rc::new(Cell::new(1_000_u64));
     let deps = SettingsDeps {
-        prefs: prefs.clone(),
         look: look.clone(),
-        diag: Rc::new(FakeDiag::new("C:/logs", false)),
-        verb: Arc::new(FakeVerb::new(VerbState::Off)),
-        shell_restart: Arc::new(flare_settings::app_icon::FakeShellRestart::new()),
-        dictation: Rc::new(crate::dictation_page::DictationPageProvider),
-        pick_folder: Rc::new(|_, done| done(None)),
-        open_path: {
-            let opened = Rc::clone(&opened);
-            Rc::new(move |p: &Path| opened.borrow_mut().push(p.to_path_buf()))
-        },
-        clipboard: Rc::new(|_: &str| {}),
-        shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
-        face_of: Rc::new(|_: &str| String::new()),
         agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
-        post,
-        version: "1.2.3".to_string(),
-        copyright: "Copyright 2026".to_string(),
-        e2e: true,
-        clock: {
-            let c = Rc::clone(&clock);
-            Rc::new(move || c.get())
-        },
-        still: Rc::new(|| false),
+        ..test_deps(&prefs, post)
     };
     let ctl = SettingsCtl::new(&h.comp, deps);
     ctl.borrow_mut().show();
@@ -188,7 +163,7 @@ impl Fx {
         self.b().get_sections().iter().collect()
     }
 
-    fn row(&self, id: &str) -> Option<SetRow> {
+    pub(super) fn row(&self, id: &str) -> Option<SetRow> {
         self.sections()
             .iter()
             .flat_map(|s| s.rows.iter())
@@ -850,4 +825,240 @@ fn down_walks_the_background_menu_without_a_click_at(f: &Fx) {
 #[test]
 fn down_walks_the_background_menu_without_a_click() {
     every_scale(down_walks_the_background_menu_without_a_click_at);
+}
+
+/// Rule 1825: in the whole window an open Settings dropdown has the keys: it opens on its pick, Down and End move the
+/// highlight, Escape closes it and Enter picks. (The hidden Add a machine dialog's own menu took the focus.)
+fn an_open_dropdown_takes_the_arrows_end_enter_and_escape_at(f: &Fx) {
+    use slint::platform::Key;
+    let row = "window-background";
+    f.page("appearance");
+    f.h.render();
+    let key = |k: Key| {
+        f.h.key_text(&String::from(char::from(k)));
+        f.pump();
+        f.h.advance(0);
+        f.h.render();
+    };
+    let open = || {
+        f.b()
+            .invoke_select_open_request(row.into(), 600.0, 200.0, 200.0, 32.0);
+        f.h.advance(0);
+        f.h.render();
+        assert!(f.b().get_select_open());
+    };
+    open();
+    let ids: Vec<String> = f
+        .b()
+        .get_select_options()
+        .iter()
+        .map(|o| o.id.to_string())
+        .collect();
+    let last = ids.len() as i32 - 1;
+    let at = || f.b().get_select_highlight();
+    key(Key::End);
+    assert_eq!(at(), last, "End goes to the last option");
+    key(Key::Home);
+    assert_eq!(at(), 0);
+    key(Key::DownArrow);
+    assert_eq!(at(), 1, "Down goes one on");
+    key(Key::Escape);
+    assert!(!f.b().get_select_open(), "Escape closes it");
+    assert_eq!(BACKGROUND.get(&f.prefs), None, "and picks nothing");
+    open();
+    key(Key::Home);
+    key(Key::DownArrow);
+    key(Key::Return);
+    assert!(!f.b().get_select_open());
+    assert_eq!(f.row(row).expect("the row").value.as_str(), ids[1]);
+}
+
+#[test]
+fn an_open_dropdown_takes_the_arrows_end_enter_and_escape() {
+    every_scale(an_open_dropdown_takes_the_arrows_end_enter_and_escape_at);
+}
+
+/// Rule 1825: a dropdown opens with its pick highlighted, on the first open and later ones. A frame is drawn before the
+/// change handlers run (the window may do either first): the menu's rows were then made under an open menu, and none
+/// of them saw it open.
+fn a_dropdown_opens_with_its_pick_highlighted_at(f: &Fx) {
+    let row = "window-background";
+    f.page("appearance");
+    f.h.render();
+    for step in [2, 4, 3] {
+        f.b()
+            .invoke_select_open_request(row.into(), 600.0, 200.0, 200.0, 32.0);
+        f.h.render();
+        f.h.advance(0);
+        f.h.render();
+        let options = f.b().get_select_options();
+        let value = f.b().get_select_value();
+        let pick = options.iter().position(|o| o.id == value).expect("a pick");
+        assert_eq!(f.b().get_select_highlight(), pick as i32, "opens on it");
+        let next = options.row_data(step).expect("an option").id;
+        f.b().invoke_select_chosen(next);
+        f.pump();
+        f.h.advance(0);
+        f.h.render();
+    }
+}
+
+/// Rule 2026: while something of Settings lies over the page, the wheel never turns the page, over the overlay or beside
+/// it, and a list that is at its end keeps the turn too.
+#[test]
+fn the_page_stays_still_under_every_overlay() {
+    // One scale: the wheel's way has nothing to do with it.
+    let f = &fx_at(1.0);
+    let turned_under = RefCell::new(Vec::new());
+    f.page("appearance");
+    f.h.advance(0);
+    f.h.render();
+    let turn = |x: f32, y: f32| {
+        f.h.wheel(x, y, 0.0, -60.0);
+        f.h.advance(0);
+    };
+    let at = || f.b().get_scroll_y();
+    turn(500.0, 400.0);
+    assert!(at() > 0.0, "with nothing open the wheel turns the page");
+    let still = |what: &str| {
+        // A row that takes the keys as something opens or closes may show itself first: only the wheel is measured.
+        for _ in 0..3 {
+            f.pump();
+            f.h.advance(100);
+            f.h.render();
+        }
+        let start = at();
+        // Beside the overlay and in the middle of it. Ten turns pass the end of the longest list here.
+        for (x, y) in [(300.0, 600.0), (640.0, 300.0)] {
+            for _ in 0..10 {
+                turn(x, y);
+            }
+            if at() != start {
+                turned_under
+                    .borrow_mut()
+                    .push(format!("{what} at {x}, {y}"));
+                f.b().set_scroll_y(start);
+                f.h.advance(0);
+            }
+        }
+    };
+    let b = f.b();
+    b.invoke_select_open_request("window-background".into(), 540.0, 200.0, 200.0, 32.0);
+    f.h.advance(0);
+    let first = f.h.render();
+    turn(640.0, 300.0);
+    let turned = f.h.render();
+    assert!(
+        (0..first.h).any(|y| (0..first.w).any(|x| first.px(x, y) != turned.px(x, y))),
+        "the list itself turns"
+    );
+    still("a drop-down");
+    b.invoke_select_dismissed();
+    f.h.advance(0);
+    f.open_swatch("window-secondary");
+    assert!(b.get_picker_open());
+    still("the colour picker");
+    b.invoke_picker_outside();
+    f.h.advance(0);
+    b.set_row_menu_x(700.0);
+    b.set_row_menu_y(200.0);
+    b.set_row_menu_foot(232.0);
+    b.set_row_menu_open(true);
+    f.h.advance(0);
+    still("the row menu");
+    b.set_row_menu_open(false);
+    b.set_machine_add_open(true);
+    f.h.advance(0);
+    still("the Add a machine dialog");
+    b.set_machine_add_open(false);
+    b.set_sheet_open(true);
+    f.h.advance(0);
+    still("the plugin sheet");
+    b.set_sheet_open(false);
+    b.set_keys_open(true);
+    f.h.advance(0);
+    still("the shortcuts sheet");
+    b.set_keys_open(false);
+    b.set_word_edit_open(true);
+    f.h.advance(0);
+    still("the word dialog");
+    b.set_word_edit_open(false);
+    b.set_sharing_ask_open(true);
+    f.h.advance(0);
+    still("the sharing question");
+    b.set_sharing_ask_open(false);
+    b.set_dict_ask_open(true);
+    f.h.advance(0);
+    still("the dictation question");
+    b.set_dict_ask_open(false);
+    b.set_notice_open(true);
+    f.h.advance(0);
+    still("a notice");
+    b.set_notice_open(false);
+    f.h.advance(0);
+    let before = at();
+    turn(500.0, 400.0);
+    assert!(at() > before, "closed, the wheel turns the page again");
+    assert_eq!(
+        turned_under.into_inner(),
+        Vec::<String>::new(),
+        "the page turned"
+    );
+}
+
+/// Rule 2027: the picker that Custom opened under the menu stays there while a colour is adjusted, though the first change
+/// draws the code field and its swatch left of the menu, and while the format changes the field's width.
+fn the_picker_stays_where_custom_opened_it_at(f: &Fx) {
+    let row = "window-secondary";
+    f.page("appearance");
+    f.h.advance(0);
+    f.h.render();
+    // A pick leaves the keys on the menu, so Space opens it at the place where the page draws it.
+    f.b()
+        .invoke_select_open_request(row.into(), 600.0, 200.0, 200.0, 32.0);
+    let first = f.b().get_select_options().row_data(1).expect("a name").id;
+    f.b().invoke_select_chosen(first);
+    f.pump();
+    f.h.advance(0);
+    f.h.render();
+    f.h.key_text(" ");
+    f.pump();
+    f.h.advance(0);
+    assert!(f.b().get_select_open(), "Space opens the menu");
+    f.b().invoke_select_chosen("custom".into());
+    f.pump();
+    f.h.advance(0);
+    f.h.render();
+    assert!(f.b().get_picker_open());
+    let place = || (f.b().get_picker_x(), f.b().get_picker_y());
+    let opened = place();
+    let settle = || {
+        for _ in 0..3 {
+            f.pump();
+            f.h.advance(20);
+            f.h.render();
+        }
+    };
+    drag_square_to_vivid(f);
+    settle();
+    assert_eq!(f.row(row).expect("the row").value.as_str(), "custom");
+    assert_eq!(place(), opened, "the first change moved the picker");
+    f.b().invoke_picker_hue_moved(0.6, true);
+    settle();
+    assert_eq!(place(), opened, "a later change moved it");
+    for _ in 0..3 {
+        f.b().invoke_picker_format_clicked();
+        settle();
+        assert_eq!(place(), opened, "the format moved it");
+    }
+}
+
+#[test]
+fn the_picker_stays_where_custom_opened_it() {
+    every_scale(the_picker_stays_where_custom_opened_it_at);
+}
+
+#[test]
+fn a_dropdown_opens_with_its_pick_highlighted() {
+    every_scale(a_dropdown_opens_with_its_pick_highlighted_at);
 }

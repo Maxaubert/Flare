@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::client::Restarts;
+use crate::client::{Restarts, restarted_line};
 use crate::emu::region::{self, Region};
 use crate::emu::{Places, avds, boot, discovery, sdk};
 use crate::job::Fail;
@@ -72,7 +72,8 @@ pub type OnRegion = Arc<dyn Fn(RegionFrame) + Send + Sync>;
 pub struct EmuConfig {
     /// `flare-emu-host` (next to Flare's exe).
     pub exe: PathBuf,
-    /// `<profile>/logs/emu-host.log`.
+    /// `emu-host.log` in the profile's diagnostics log folder (`startup::logs_dir_of`: `<profile>/logs`, or
+    /// `~/Library/Logs/Flare` for the default Mac profile).
     pub log: PathBuf,
     /// Where each booted emulator's own output goes (`emulator-<avd>.log`); None: nowhere.
     pub logs_dir: Option<PathBuf>,
@@ -200,6 +201,8 @@ struct Shared {
     state: Mutex<State>,
     writer: Mutex<Option<Sender<String>>>,
     guard: Mutex<Option<HostGuard>>,
+    /// One region worker at a time ([`Shared::give_region`]). Taken before `state` and `writer`, never after.
+    region_gate: Mutex<()>,
     stop: AtomicBool,
     internal_id: AtomicU64,
 }
@@ -209,6 +212,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    fn new(cfg: EmuConfig, tx: Sender<SourceEvent>) -> Shared {
+        Shared {
+            cfg,
+            tx: Mutex::new(tx),
+            state: Mutex::new(State::default()),
+            writer: Mutex::new(None),
+            guard: Mutex::new(None),
+            region_gate: Mutex::new(()),
+            stop: AtomicBool::new(false),
+            internal_id: AtomicU64::new(0),
+        }
+    }
+
     fn event(&self, e: SourceEvent) {
         let _ = lock(&self.tx).send(e);
         if let Some(wake) = &self.cfg.on_event {
@@ -251,6 +267,27 @@ impl Shared {
         }
     }
 
+    /// A new emu host's writer opens: the lines kept for it go first, then every new one. The state stays locked until
+    /// the writer is set (rule 1631), so a line sent meanwhile is never queued after the queue was taken.
+    fn open_writer(&self, w: Sender<String>) {
+        let mut st = lock(&self.state);
+        for l in std::mem::take(&mut st.queued) {
+            let _ = w.send(l);
+        }
+        *lock(&self.writer) = Some(w);
+    }
+
+    /// The emu host ended: takes the requests that wait for an answer, and their lines that wait for the next emu host
+    /// (sent after the old one ended). Each is answered `retry`, so the next emu host must not run it too. Flare's own
+    /// lines (`attach`, `keep`, `quit`) wait for no answer and stay queued.
+    fn take_pending(&self) -> Vec<ReqId> {
+        let mut st = lock(&self.state);
+        let ids: Vec<ReqId> = st.pending.drain().map(|(id, _)| id).collect();
+        st.queued
+            .retain(|l| from_line::<Control>(l).is_none_or(|c| !ids.contains(&c.id)));
+        ids
+    }
+
     /// Broken for the session: say why once; every request from now answers `unavailable`.
     fn go_broken(&self, why: String) {
         {
@@ -281,6 +318,9 @@ impl Shared {
     fn give_region(self: &Arc<Self>, target: Target, w: u32, h: u32) {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
+            // Two workers that both found no region each made one: the second took the first's place and deleted its
+            // file, whose URL could still reach the emu host last. Held until the URL is sent.
+            let _one = lock(&me.region_gate);
             let need = region::bytes_for(w, h);
             let have = lock(&me.state)
                 .regions
@@ -540,15 +580,8 @@ fn spawn(sh: &Arc<Shared>) -> std::io::Result<Child> {
             }
         });
     }
-    let queued = {
-        let mut st = lock(&sh.state);
-        st.starts += 1;
-        std::mem::take(&mut st.queued)
-    };
-    for l in queued {
-        let _ = wtx.send(l);
-    }
-    *lock(&sh.writer) = Some(wtx);
+    lock(&sh.state).starts += 1;
+    sh.open_writer(wtx);
     Ok(child)
 }
 
@@ -595,7 +628,7 @@ fn supervise(sh: Arc<Shared>) {
         if let Some(mut g) = lock(&sh.guard).take() {
             release(&mut g);
         }
-        let pending: Vec<ReqId> = lock(&sh.state).pending.drain().map(|(id, _)| id).collect();
+        let pending = sh.take_pending();
         if sh.stop.load(Ordering::Relaxed) || sh.broken().is_some() {
             for id in pending {
                 sh.fail(id, Fail::Unavailable, "the emu host ended");
@@ -603,7 +636,7 @@ fn supervise(sh: Arc<Shared>) {
             return;
         }
         for id in pending {
-            sh.fail(id, Fail::Retry, "the emu host restarted");
+            sh.fail(id, Fail::Retry, restarted_line("emu host"));
         }
         log::warn!("device: the emu host ended ({status:?})");
         if !restarts.ended(Instant::now()) {
@@ -735,15 +768,7 @@ impl EmuSource {
                 }
             });
         }
-        let sh = Arc::new(Shared {
-            cfg,
-            tx: Mutex::new(tx),
-            state: Mutex::new(State::default()),
-            writer: Mutex::new(None),
-            guard: Mutex::new(None),
-            stop: AtomicBool::new(false),
-            internal_id: AtomicU64::new(0),
-        });
+        let sh = Arc::new(Shared::new(cfg, tx));
         let s = Arc::clone(&sh);
         std::thread::spawn(move || supervise(s));
         EmuSource { sh, rx, next_id: 1 }
@@ -1111,6 +1136,8 @@ mod tests {
                 {
                     std::process::exit(1);
                 }
+                // It ends with the text's answer still owed.
+                Request::Text { .. } if mode == "die-on-text" => std::process::exit(1),
                 Request::List => say(
                     &mut out,
                     &HostLine::Ok {
@@ -1263,6 +1290,95 @@ mod tests {
 
     fn answered(id: ReqId) -> impl Fn(&SourceEvent) -> bool {
         move |e| matches!(e, SourceEvent::Answer { id: i, .. } if *i == id)
+    }
+
+    /// The source's shared half with no emu host: what is sent stays queued. Its regions go in `dir`.
+    fn no_host(dir: &Path) -> Arc<Shared> {
+        let mut cfg = EmuConfig::new(PathBuf::new(), PathBuf::new(), Places::default());
+        cfg.region_dir = Some(dir.to_path_buf());
+        Arc::new(Shared::new(cfg, channel().0))
+    }
+
+    /// Rule 1631 for the emu host: a line sent while a new emu host's writer opens is never left in the
+    /// queue until the next restart.
+    #[test]
+    fn a_line_sent_while_the_writer_opens_is_never_stranded() {
+        for round in 0..300 {
+            let sh = no_host(Path::new(""));
+            let (w, r) = channel::<String>();
+            let start = Arc::new(std::sync::Barrier::new(5));
+            let senders: Vec<_> = (0..4u64)
+                .map(|n| {
+                    let sh = Arc::clone(&sh);
+                    let start = Arc::clone(&start);
+                    std::thread::spawn(move || {
+                        start.wait();
+                        for i in 0..50 {
+                            sh.send(Request::List, n * 50 + i, None);
+                        }
+                    })
+                })
+                .collect();
+            start.wait();
+            sh.open_writer(w);
+            for s in senders {
+                s.join().unwrap();
+            }
+            let got = r.try_iter().count();
+            assert_eq!(got, 200, "round {round}: {} lines left", 200 - got);
+        }
+    }
+
+    /// Rule 1312: a request sent after the emu host ended is answered `retry`, so the next emu host does not run its
+    /// line as well (a text typed twice). Flare's own lines stay for it.
+    #[test]
+    fn a_request_answered_retry_is_not_run_by_the_next_host() {
+        let sh = no_host(Path::new(""));
+        sh.send(Request::List, 7, Some(Kind::List));
+        sh.send(Request::Quit, sh.internal(), None);
+        assert_eq!(sh.take_pending(), [7]);
+        let st = lock(&sh.state);
+        assert!(st.pending.is_empty());
+        let left: Vec<Request> = st
+            .queued
+            .iter()
+            .filter_map(|l| Some(from_line::<Control>(l)?.req))
+            .collect();
+        assert_eq!(left, [Request::Quit]);
+    }
+
+    /// Rule 1363: `frames` lines that come close together share one region, so every URL the emu host
+    /// gets names a file that is there.
+    #[test]
+    fn overlapping_frames_lines_share_one_region() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = target();
+        for round in 0..50 {
+            let sh = no_host(&dir.path().join(round.to_string()));
+            lock(&sh.state).attached.push(Att {
+                target: t.clone(),
+                paused: false,
+            });
+            for _ in 0..8 {
+                sh.give_region(t.clone(), 8, 8);
+            }
+            let end = Instant::now() + Duration::from_secs(30);
+            while lock(&sh.state).queued.len() < 8 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let st = lock(&sh.state);
+            let path = st.regions[&t].path();
+            assert!(path.exists(), "round {round}");
+            let urls: Vec<String> = st
+                .queued
+                .iter()
+                .filter_map(|l| match from_line::<Control>(l)?.req {
+                    Request::Region { url, .. } => Some(url),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(urls, vec![region::url(path); 8], "round {round}");
+        }
     }
 
     #[test]
@@ -1439,6 +1555,26 @@ mod tests {
             ["attach", "region", "pause", "attach", "pause", "region"],
             "the pause comes after the new attach is done and before the region"
         );
+    }
+
+    /// Rule 1312: a request in flight when the host ends answers `retry` and says that it may have run
+    /// already, so an agent looks before it types a text twice.
+    #[test]
+    fn a_request_in_flight_at_a_restart_says_it_may_have_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = source("die-on-text", dir.path(), None);
+        let id = s.text(&target(), "hello");
+        let seen = until(&s, Duration::from_secs(30), answered(id));
+        let Some(SourceEvent::Answer { result: Err(e), .. }) = seen.last() else {
+            panic!("{seen:?}")
+        };
+        assert_eq!(e.fail, Fail::Retry);
+        assert!(
+            e.message.contains("the emu host restarted"),
+            "{}",
+            e.message
+        );
+        assert!(e.message.contains("may already have run"), "{}", e.message);
     }
 
     /// Rule 1366: Flare starts the emulator itself (detached, outside the guarded emu host), then the emu host waits for

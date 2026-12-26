@@ -49,7 +49,7 @@ impl Role {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub role: Role,
-    /// Clean text, at most [`TEXT_MAX`] characters. For a tool call: what it does (its command, its file, ...).
+    /// Clean text, at most [`TEXT_MAX`] characters ([`entries_of_max`]: its own cap). For a tool call: what it does (its command, its file, ...).
     pub text: String,
     /// The tool's name, for a tool call.
     pub tool: Option<String>,
@@ -116,6 +116,12 @@ fn tool_text(input: Option<&Value>) -> String {
 
 /// The entries one transcript line holds, in order (none for a line that is not a message of the session itself).
 pub fn entries_of(line: &str) -> Vec<Entry> {
+    entries_of_max(line, TEXT_MAX)
+}
+
+/// [`entries_of`] with what a person or the assistant said cut at `max` characters instead: session search looks through
+/// whole messages (`search`). A tool call's text keeps [`TEXT_MAX`].
+pub fn entries_of_max(line: &str, max: usize) -> Vec<Entry> {
     let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
     };
@@ -133,7 +139,7 @@ pub fn entries_of(line: &str) -> Vec<Entry> {
     };
     let said = |role: Role, text: &str| Entry {
         role,
-        text: clean(text, TEXT_MAX),
+        text: clean(text, max),
         tool: None,
         at: at.clone(),
     };

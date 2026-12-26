@@ -470,7 +470,6 @@ fn launch_on(ctx: &mut Ctx, folders: Vec<PathBuf>) -> Result<App, String> {
     ctx.launch(Launch {
         renderer: Some("software"),
         folders,
-        tabs_along_the_top: true,
         ..Launch::default()
     })
 }
@@ -760,9 +759,9 @@ fn agent_keys_body(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         format!("Ctrl+PageDown to the tab after ({:?})", front_shell(app)),
     );
 
-    // The sidebar needs the vertical layout (PT's setPref, then Settings closed with the cog).
+    // Settings opened and closed with the cog, as PT did here for its layout pick: a segment row stands in.
     open_settings(ctx, app);
-    pick_seg(ctx, app, "tab-layout", &["vertical"]);
+    pick_seg(ctx, app, "tab-switch", &["order"]);
     close_settings(app);
     tab_click(app, 0);
     click_grid(app);

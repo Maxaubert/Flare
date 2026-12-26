@@ -7,7 +7,8 @@
 //!   and scans. The scan decides what the plugin may do: a new plugin is off (an install never turns one on); an
 //!   update that asks for more permissions, or names another author, homepage, source or protocol, is turned off until
 //!   it is approved again, which is the existing consent check of `reconcile`. A change of maker also wipes its storage
-//!   and its browser profile, so a new owner never reads what the old one kept.
+//!   and its browser profile, so a new owner never reads what the old one kept, and forgets the person's choices of
+//!   its permissions, so a new owner never gets the old one's "Always allow".
 //! - **Remove** ([`Hub::remove_plugin`]): the window turns the plugin off first; here its folder goes to the Recycle
 //!   Bin, and its approval, install record, storage, helper log and browser profile are forgotten.
 //! - **The helper** ([`Hub::helper_of`]): only a protocol 2 plugin that is on, holds `process` in its live grant and
@@ -63,6 +64,8 @@ pub struct Installed {
     pub replaced: bool,
     /// It was on and the new version must be approved again (more permissions, another maker or source).
     pub needs_approval: bool,
+    /// Why the choices made for another maker's copy are still in the switch file, when they could not be cleared.
+    pub choices_kept: Option<String>,
     /// What the scan after it changed.
     pub change: Change,
 }
@@ -70,7 +73,7 @@ pub struct Installed {
 impl Installed {
     /// The sentence Settings shows.
     pub fn sentence(&self) -> String {
-        match (self.replaced, self.needs_approval) {
+        let done = match (self.replaced, self.needs_approval) {
             (true, true) => format!(
                 "{} was updated to {}. It asks for more than you allowed, so it is off until you turn it on again.",
                 self.name, self.version
@@ -80,6 +83,12 @@ impl Installed {
                 "{} {} is installed. It is off: read what it asks for, then turn it on.",
                 self.name, self.version
             ),
+        };
+        match &self.choices_kept {
+            Some(why) => format!(
+                "{done} The permission choices made for the copy before it could not be cleared: {why}."
+            ),
+            None => done,
         }
     }
 }
@@ -151,7 +160,8 @@ impl Hub {
     }
 
     /// Puts the staged plugin in place (a worker; the window stopped what it replaces), records where it came from and
-    /// its hash, and scans. A change of maker or source wipes its storage and browser profile.
+    /// its hash, and scans. A change of maker or source wipes its storage and browser profile, and the person's choices
+    /// of its permissions.
     pub fn commit_install(&self, s: StagedInstall) -> Result<Installed, String> {
         let _disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
         let id = s.id().to_string();
@@ -168,16 +178,27 @@ impl Hub {
             &s.staged.found.manifest.homepage,
             &s.source,
         );
-        let old_maker = {
+        let (old_maker, approved_maker) = {
             let g = self.lock();
-            g.found.iter().find(|f| f.manifest.id == id).map(|f| {
+            let old = g.found.iter().find(|f| f.manifest.id == id).map(|f| {
                 maker(
                     &f.manifest.author,
                     &f.manifest.homepage,
                     &g.installed.get(&id).and_then(|i| i.source.clone()),
                 )
-            })
+            });
+            let approved = g
+                .identity
+                .get(&id)
+                .map(|who| maker(&who.author, &who.homepage, &who.source));
+            (old, approved)
         };
+        // With no old copy to ask (its folder was deleted by hand) the maker is the one the approval names. The choices
+        // stay only for the maker they were made for; with no approval either, nobody can say, so they go. The storage
+        // and the browser profile go only when the maker is known to be another.
+        let known_maker = old_maker.or(approved_maker);
+        let keep_choices = known_maker.as_ref().is_some_and(|old| *old == new_maker);
+        let another_maker = known_maker.is_some_and(|old| old != new_maker);
         let hash = s.staged.hash.clone();
         let recycle = Arc::clone(&self.recycle.lock().unwrap_or_else(|e| e.into_inner()));
         let committed = install::commit(s.staged, &self.cfg.dir, &*recycle);
@@ -199,20 +220,42 @@ impl Hub {
         }) {
             log::warn!("where plugin {id} came from was not saved: {why}");
         }
+        // Cleared on disk already here, so a run that ends before the scan leaves no old "Always allow" behind. The
+        // clear after the scan is the one that counts.
+        if !keep_choices && let Err(why) = self.with_store(|st| st.clear_choices(&id)) {
+            log::warn!("the choices of the old plugin {id} are not cleared on disk yet: {why}");
+        }
         {
             let mut g = self.lock();
             g.installed.insert(id.clone(), record);
             // What was started for the old copy is never applied to the new one.
             *g.generations.entry(id.clone()).or_insert(0) += 1;
-            g.paused.remove(&id);
+            // Until the scan has read the new manifest the hub still holds the old one with its grant: no view or
+            // helper starts over the new files, and what the person held back stays held back.
+            g.paused.insert(id.clone());
         }
-        if old_maker.is_some_and(|old| old != new_maker) {
+        if another_maker {
             log::info!(
                 "plugin {id}: another maker or source; its storage and browser profile are wiped"
             );
             self.wipe_data(&id);
         }
         let change = self.scan_locked();
+        // From here a choice is one for the new maker. Memory and file go under the store's lock, so a persist runs
+        // before both and is cleared, or after both and writes none of the old ones.
+        let choices_kept = if keep_choices {
+            None
+        } else {
+            self.with_store(|st| {
+                self.lock().choices.remove(&id);
+                st.clear_choices(&id)
+            })
+            .err()
+        };
+        if let Some(why) = &choices_kept {
+            log::warn!("the choices made for the old plugin {id} were not cleared on disk: {why}");
+        }
+        self.lock().paused.remove(&id);
         let needs_approval = self.lock().needs.contains(&id);
         log::info!(
             "plugin {id}: {} {version}",
@@ -228,6 +271,7 @@ impl Hub {
             version,
             replaced: committed.replaced,
             needs_approval,
+            choices_kept,
             change,
         })
     }
@@ -386,7 +430,7 @@ mod tests {
 
     struct World {
         dir: tempfile::TempDir,
-        hub: Hub,
+        hub: Arc<Hub>,
     }
 
     fn world() -> World {
@@ -400,7 +444,10 @@ mod tests {
         let profile = dir.path().join("profiles");
         hub.set_profile_dirs(Arc::new(move |id: &str| vec![profile.join(id)]));
         hub.scan();
-        World { dir, hub }
+        World {
+            dir,
+            hub: Arc::new(hub),
+        }
     }
 
     fn install(
@@ -572,6 +619,165 @@ mod tests {
             w.hub.storage().get("demo", Some("k")).unwrap(),
             serde_json::Value::Null
         );
+    }
+
+    /// The demo plugin with a permission to hold back and `fill`, from `source`, on, with choices made for both.
+    fn installed_with_choices(source: &str) -> World {
+        let w = world();
+        install(
+            &w,
+            "a.zip",
+            &plugin_json("1.0.0", r#"["decorate","tabs","fill"]"#, "me"),
+            Some(source),
+        )
+        .unwrap();
+        turn_on(&w);
+        w.hub.set_choice("demo", "fill", "always").unwrap();
+        w.hub.set_choice("demo", "tabs", "off").unwrap();
+        w.hub.persist("demo").unwrap();
+        assert!(w.hub.fills_without_asking("demo"));
+        assert_eq!(state(&w)["mods"]["demo"]["fill"], "always");
+        w
+    }
+
+    /// The next version of that plugin, asking for the same.
+    fn install_next(w: &World, source: &str) -> Installed {
+        install(
+            w,
+            "b.zip",
+            &plugin_json("1.0.1", r#"["decorate","tabs","fill"]"#, "me"),
+            Some(source),
+        )
+        .unwrap()
+    }
+
+    fn assert_no_choices(w: &World) {
+        assert!(!w.hub.fills_without_asking("demo"));
+        assert!(w.hub.choices_of("demo").is_default());
+        let saved = state(w)["mods"]["demo"].clone();
+        assert!(saved.get("fill").is_none(), "{saved}");
+        assert!(saved.get("withheld").is_none(), "{saved}");
+        let again = Hub::new(w.hub.config().clone());
+        again.scan();
+        assert!(again.choices_of("demo").is_default(), "after a restart");
+    }
+
+    #[test]
+    fn another_maker_gets_none_of_the_choices_made_for_the_old_one() {
+        let w = installed_with_choices("https://a.example/x.zip");
+        // The same maker's update keeps them.
+        let same = install_next(&w, "https://a.example/x.zip");
+        assert!(!same.needs_approval);
+        assert!(w.hub.fills_without_asking("demo"));
+        let moved = install_next(&w, "https://b.example/x.zip");
+        assert!(moved.needs_approval && moved.choices_kept.is_none());
+        assert_no_choices(&w);
+        assert!(!w.hub.is_paused("demo"));
+        // Nor does approving the new maker bring them back.
+        turn_on(&w);
+        assert_no_choices(&w);
+    }
+
+    /// The wipe asks for the profile folders after the new files are in place and before the scan reads them: the
+    /// moment in which the hub still holds the old maker's manifest.
+    #[test]
+    fn a_choice_saved_on_the_old_card_while_another_maker_is_installed_does_not_reach_it() {
+        let w = installed_with_choices("https://a.example/x.zip");
+        let hub = Arc::downgrade(&w.hub);
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = Arc::clone(&ran);
+        w.hub.set_profile_dirs(Arc::new(move |id: &str| {
+            let hub = hub.upgrade().unwrap();
+            assert!(hub.is_paused(id), "nothing of it starts before the scan");
+            hub.set_choice(id, "fill", "always").unwrap();
+            let grant = hub.grant_of_mod(id).expect("the old copy's grant");
+            assert!(
+                !grant.permission_names().contains(&"tabs"),
+                "what was held back stays held back"
+            );
+            hub.persist(id).unwrap();
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            Vec::new()
+        }));
+        // Another author at the same address: the old copy is still on in that moment.
+        let moved = install(
+            &w,
+            "b.zip",
+            &plugin_json("1.0.1", r#"["decorate","tabs","fill"]"#, "other"),
+            Some("https://a.example/x.zip"),
+        )
+        .unwrap();
+        assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(moved.needs_approval && moved.choices_kept.is_none());
+        assert!(!w.hub.is_paused("demo"));
+        assert_no_choices(&w);
+        turn_on(&w);
+        assert_no_choices(&w);
+    }
+
+    #[test]
+    fn a_plugin_whose_folder_was_deleted_by_hand_leaves_no_choices_for_another_maker() {
+        let folder = |w: &World| w.dir.path().join("plugins").join("demo");
+        // Off, so no approval says who made it.
+        let w = installed_with_choices("https://a.example/x.zip");
+        w.hub.set_enabled("demo", false).unwrap();
+        w.hub.persist("demo").unwrap();
+        std::fs::remove_dir_all(folder(&w)).unwrap(); // sync-ok: test code only
+        w.hub.scan();
+        assert!(!install_next(&w, "https://b.example/x.zip").replaced);
+        assert_no_choices(&w);
+        // Still on, and put back by the same maker: it stays on, so what was held back stays held back.
+        let w = installed_with_choices("https://a.example/x.zip");
+        std::fs::remove_dir_all(folder(&w)).unwrap(); // sync-ok: test code only
+        w.hub.scan();
+        install_next(&w, "https://a.example/x.zip");
+        assert!(w.hub.is_enabled("demo"));
+        assert_eq!(w.hub.choices_of("demo").withheld, [Permission::Tabs]);
+    }
+
+    #[test]
+    fn a_plugin_whose_folder_was_deleted_by_hand_leaves_no_storage_for_another_maker() {
+        for (source, kept) in [
+            ("https://b.example/x.zip", false),
+            ("https://a.example/x.zip", true),
+        ] {
+            let w = world();
+            let json = plugin_json("1.0.0", "[]", "me");
+            install(&w, "a.zip", &json, Some("https://a.example/x.zip")).unwrap();
+            turn_on(&w);
+            let store = w.hub.storage();
+            store.set("demo", Some("k"), serde_json::json!(1)).unwrap();
+            store.flush_all();
+            assert!(store.file_of("demo").exists());
+            std::fs::remove_dir_all(w.dir.path().join("plugins").join("demo")).unwrap(); // sync-ok: test code only
+            w.hub.scan();
+            install(&w, "b.zip", &json, Some(source)).unwrap();
+            let want = if kept {
+                serde_json::json!({"k": 1})
+            } else {
+                serde_json::json!({})
+            };
+            assert_eq!(store.get("demo", None).unwrap(), want, "{source}");
+            assert_eq!(store.file_of("demo").exists(), kept, "{source}");
+        }
+    }
+
+    #[test]
+    fn choices_that_could_not_be_cleared_on_disk_are_told() {
+        let w = installed_with_choices("https://a.example/x.zip");
+        // A folder with a file in it where the switch file was: no save can land.
+        let file = w.dir.path().join("mods.json");
+        std::fs::remove_file(&file).unwrap(); // sync-ok: test code only
+        std::fs::create_dir(&file).unwrap(); // sync-ok: test code only
+        std::fs::write(file.join("x"), "x").unwrap(); // sync-ok: test code only
+        let done = install_next(&w, "https://b.example/x.zip");
+        assert!(done.choices_kept.is_some());
+        assert!(
+            done.sentence().contains("could not be cleared"),
+            "{}",
+            done.sentence()
+        );
+        assert!(!w.hub.fills_without_asking("demo"), "gone for this run");
     }
 
     /// A zip holding a protocol 1 `mod.json` (a panel) with `manifest` as its text.

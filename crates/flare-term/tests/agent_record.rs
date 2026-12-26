@@ -2,10 +2,12 @@
 //! and `tests/fixtures/agy_box/`, and runs the prompt keys against them. Ignored: they need the programs. By hand:
 //! `FLARE_RECORD_AGENT=<folder> cargo test -p flare-term --test agent_record -- --ignored --nocapture codex`.
 //!
+//! macOS too (2026-12-23): the same script in a pty, with `/` paths and the programs' own names.
+//!
 //! Headless (a pseudo console, no window) and never with the owner's login: each gets a home of its own, a stand-in key
 //! and a model server on a closed port of this PC, so nothing of `~/.codex` or `~/.gemini` is read or written, and a slip
 //! in a script could send nothing.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use std::path::PathBuf;
 
@@ -34,7 +36,11 @@ fn launch(
         return None;
     };
     // One kind of slash: the folder's name must be found in the output to be scrubbed from it.
-    let out_dir = PathBuf::from(out.replace('/', "\\"));
+    let out_dir = PathBuf::from(if cfg!(windows) {
+        out.replace('/', "\\")
+    } else {
+        out
+    });
     let (work, home) = (out_dir.join("proj"), out_dir.join("home"));
     for d in [&work, &home] {
         std::fs::create_dir_all(d).expect("folder");
@@ -49,7 +55,7 @@ fn launch(
     }
     let work_s = work.to_string_lossy().replace('\\', "\\\\");
     for (path, text) in files {
-        let p = home.join(path);
+        let p = home.join(native(path));
         std::fs::create_dir_all(p.parent().expect("a folder")).expect("folder");
         std::fs::write(p, text.replace("WORK", &work_s)).expect("file");
     }
@@ -99,7 +105,7 @@ fn launch(
     for (k, v) in common.into_iter().chain(set.iter().copied()).chain(more) {
         env.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
         if !v.is_empty() {
-            env.push((k.into(), v.replace("HOME", &home_s)));
+            env.push((k.into(), native(v).replace("HOME", &home_s)));
         }
     }
     Some(Launch {
@@ -114,8 +120,29 @@ fn launch(
         out_dir,
         work,
         cols: var("COLS").and_then(|c| c.parse().ok()).unwrap_or(120),
+        rows: var("ROWS")
+            .and_then(|r| r.parse().ok())
+            .unwrap_or(agent_drive::ROWS),
         answers: var("ANSWERS").unwrap_or_default(),
     })
+}
+
+/// A path written with `\\` in this file, in this system's form.
+fn native(p: &str) -> String {
+    if cfg!(windows) {
+        p.to_string()
+    } else {
+        p.replace('\\', "/")
+    }
+}
+
+/// The program's own name: `<name>.exe` on Windows.
+fn program(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    }
 }
 
 /// Codex with a model provider that needs no login and has no server.
@@ -129,7 +156,7 @@ fn codex() -> Option<Launch> {
     );
     launch(
         AgentKind::Codex,
-        "codex.exe",
+        &program("codex"),
         &[(".codex\\config.toml", config)],
         &[("CODEX_HOME", "HOME\\.codex")],
     )
@@ -142,7 +169,7 @@ fn agy() -> Option<Launch> {
         format!("{{\"modelProvider\":\"gemini\",\"trustedWorkspaces\":[\"WORK\"]{more}}}");
     launch(
         AgentKind::Agy,
-        "agy.exe",
+        &program("agy"),
         &[(".gemini\\antigravity-cli\\settings.json", settings)],
         &[
             ("GEMINI_HOME", "HOME"),
@@ -300,5 +327,17 @@ const QUESTION: &str = include_str!("agent_question.script");
 fn record_the_question_fixtures_of_agy() {
     if let Some(l) = agy() {
         agent_drive::drive(&l, &(AGY_FIRST.to_string() + QUESTION));
+    }
+}
+
+const QUESTION_CODEX: &str = include_str!("agent_question_codex.script");
+
+/// The pages of Codex's `request_user_input` form (rule 1980), against `tools/question-probe/stub_responses.py`, a fake
+/// Responses API on this PC. How to name it, and the other forms: `fixtures/codex_box/README.md`.
+#[test]
+#[ignore = "records the real Codex: by hand with FLARE_RECORD_AGENT=<folder> and stub_responses.py"]
+fn record_the_question_fixtures_of_codex() {
+    if let Some(l) = codex() {
+        agent_drive::drive(&l, QUESTION_CODEX);
     }
 }

@@ -22,6 +22,10 @@ pub const TICKS: i32 = 20;
 pub const WARN_AT: f32 = 0.80;
 /// From here a value is drawn in `Theme.danger` (rule 1406).
 pub const DANGER_AT: f32 = 0.95;
+/// A reading older than this (seconds) is no longer fresh: nothing is said of its pace.
+pub const FRESH_FOR_S: i64 = 300;
+/// The part of a window that must have passed before anything is said of its pace.
+const PACE_FROM: f64 = 0.05;
 /// What the card and the popover show for no reading.
 pub const NONE: &str = "\u{2013}";
 
@@ -368,7 +372,7 @@ pub struct Item {
     pub value: String,
     /// The dial's value: "62", "2/5", "71", or the dash.
     pub dial: String,
-    /// The popover's value: "62% · 14:40 · in 2 h 10 m", "2 of 5", "21 / 64 GB", "↓ 4.2 · ↑ 0.3 MB/s".
+    /// The popover's value: "62% · 14:40 · in 2 h 10 m · will last", "2 of 5", "21 / 64 GB", "↓ 4.2 · ↑ 0.3 MB/s".
     pub detail: String,
     /// 0 to 1, or `None` for no reading (empty ticks).
     pub fraction: Option<f32>,
@@ -572,9 +576,35 @@ pub fn item(d: &'static ItemDef, f: &Facts, tz: &dyn Fn(i64) -> [i32; 7]) -> Ite
     }
 }
 
-/// One limit's fraction, card value and popover detail: "62%" and "62% · 14:40 · in 2 h 10 m" (rule 1815); agy's
-/// reads "70% left" first in the popover; an amount with no fraction reads "12 left"; no reading reads the dash.
-fn limit_parts(
+/// Whether a limit lasts until it resets, at the pace so far: the used share against the share of the window that had
+/// passed when it was read. Words only, never a colour. `None` when that cannot be known (no reset time, no window
+/// length, no time of the reading), early in the window, on an old reading, and at 100 %, where it has run out already.
+pub fn pace(l: &NamedLimit, now_unix: i64) -> Option<&'static str> {
+    let used = l.used.filter(|u| u.round() < 100.0)?;
+    let span = l.span.filter(|s| *s > 0)?;
+    let read_at = l.read_at?;
+    if !(0..=FRESH_FOR_S).contains(&now_unix.saturating_sub(read_at)) {
+        return None;
+    }
+    let elapsed = span.saturating_sub(l.resets_at?.saturating_sub(read_at));
+    if !(0..=span).contains(&elapsed) {
+        return None;
+    }
+    let passed = elapsed as f64 / span as f64;
+    if passed < PACE_FROM {
+        return None;
+    }
+    Some(if f64::from(used) / 100.0 > passed {
+        "runs out early"
+    } else {
+        "will last"
+    })
+}
+
+/// One limit's fraction, card value and popover detail: "62%" and "62% · 14:40 · in 2 h 10 m · runs out early" (rule
+/// 1815, [`pace`]); agy's reads "70% left" first in the popover; an amount with no fraction reads "12 left"; no reading
+/// reads the dash.
+pub fn limit_parts(
     l: &NamedLimit,
     now_unix: i64,
     tz: &dyn Fn(i64) -> [i32; 7],
@@ -597,7 +627,10 @@ fn limit_parts(
             } else {
                 v.clone()
             };
-            (Some(u / 100.0), v, format!("{shown}{reset}"))
+            let pace = pace(l, now_unix)
+                .map(|p| format!(" \u{b7} {p}"))
+                .unwrap_or_default();
+            (Some(u / 100.0), v, format!("{shown}{reset}{pace}"))
         }
         (None, Some(n)) => {
             let t = format!("{} left", n.trunc() as i64);
@@ -1371,6 +1404,54 @@ mod tests {
         assert!(temp.item.is_some() && !list[1].is_on("pc.cpu_temp"));
     }
 
+    /// Rule 1419: each of Claude's models draws its own row under the one tick, with no heading; the popover's one row
+    /// reads Fable's.
+    #[test]
+    fn two_claude_models_draw_two_rows_and_no_heading() {
+        use crate::usage_feed::{Limit, ModelLimit, Report, UsageState};
+        let l = |used: f32| Limit {
+            used,
+            resets_at: NOW + 3 * 86_400,
+        };
+        let m = |name: &str, used: f32| ModelLimit {
+            name: name.into(),
+            limit: Some(l(used)),
+        };
+        let mut s = UsageState::default();
+        s.account(
+            Report {
+                five_hour: Some(l(62.0)),
+                weekly: Some(l(84.0)),
+                models: Some(vec![m("Opus", 30.0), m("Fable", 16.0)]),
+            },
+            NOW,
+        );
+        let f = Facts {
+            usage: s.ai(AgentKind::Claude, NOW),
+            ..facts()
+        };
+        let mut list = in_force(&default_sections(), &all_caps());
+        list[0].on = ids(&["ai.weekly", "ai.models", "ai.five_hour"]);
+        list[1].on.clear();
+        let (rows, h) = card_layout(&list, &all_caps(), &f, &utc);
+        let got: Vec<(&str, &str, f32)> = rows
+            .iter()
+            .map(|r| (r.item.label.as_str(), r.item.value.as_str(), r.y))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("5-hour", "62%", 10.0),
+                ("Weekly", "84%", 38.0),
+                ("Fable", "16%", 66.0),
+                ("Opus", "30%", 94.0),
+            ]
+        );
+        assert_eq!(h, 94.0 + BAR_H + CARD_PAD);
+        let models = item(def("ai.models").unwrap(), &f, &utc);
+        assert!(models.detail.starts_with("16%"), "{}", models.detail);
+    }
+
     /// Rule 1414: each section draws in its own style, in the list's order; a section with nothing ticked takes no
     /// room; dials wrap three to a row, and a strip or words take a row of their own, after the dials.
     #[test]
@@ -1520,6 +1601,125 @@ mod tests {
         f = facts();
         f.usage.limits[0].resets_at = None;
         assert_eq!(item(five, &f, &utc).detail, "62%");
+    }
+
+    /// A limit read now, `passed` seconds into a window of `span`.
+    fn paced(window: Window, used: f32, passed: i64) -> NamedLimit {
+        let span = crate::usage_feed::window_span(window).unwrap();
+        NamedLimit {
+            read_at: Some(NOW),
+            ..NamedLimit::pct(None, window, "x", used, Some(NOW + span - passed))
+        }
+    }
+
+    /// The used share against the share of the window that had passed at the reading; the popover's detail ends with it.
+    #[test]
+    fn pace_compares_the_used_share_with_the_time_passed() {
+        const EARLY: Option<&str> = Some("runs out early");
+        const LASTS: Option<&str> = Some("will last");
+        for (window, used, passed, want) in [
+            (Window::FiveHour, 62.0, 9_000, EARLY),
+            (Window::FiveHour, 40.0, 9_000, LASTS),
+            (Window::FiveHour, 50.0, 9_000, LASTS),
+            (Window::FiveHour, 0.0, 9_000, LASTS),
+            // From 5 percent of the window on.
+            (Window::FiveHour, 6.0, 900, EARLY),
+            (Window::Weekly, 62.0, 302_400, EARLY),
+            (Window::Weekly, 40.0, 302_400, LASTS),
+            (Window::Weekly, 99.0, 604_000, LASTS),
+        ] {
+            let l = paced(window, used, passed);
+            assert_eq!(pace(&l, NOW), want, "{window:?} {used} {passed}");
+        }
+        // It is worked out as of the reading, so it does not change while the reading is fresh.
+        let l = paced(Window::FiveHour, 50.0, 9_000);
+        assert_eq!(pace(&l, NOW + FRESH_FOR_S), LASTS);
+
+        let mut l = paced(Window::FiveHour, 62.0, 18_000 - 7_800);
+        let detail = |l: &NamedLimit| limit_parts(l, NOW, &utc).2;
+        assert!(
+            detail(&l).ends_with(" \u{b7} in 2 h 10 m \u{b7} runs out early"),
+            "{}",
+            detail(&l)
+        );
+        // agy says what is left; its pace is still of what is used.
+        l.as_left = true;
+        assert!(detail(&l).starts_with("38% left \u{b7} "), "{}", detail(&l));
+        assert!(
+            detail(&l).ends_with(" \u{b7} runs out early"),
+            "{}",
+            detail(&l)
+        );
+    }
+
+    /// No word when Flare cannot tell: nothing is guessed.
+    #[test]
+    fn pace_is_silent_when_it_cannot_know() {
+        let good = paced(Window::FiveHour, 62.0, 9_000);
+        assert!(pace(&good, NOW).is_some());
+        let with = |f: &dyn Fn(&mut NamedLimit)| {
+            let mut l = good.clone();
+            f(&mut l);
+            pace(&l, NOW)
+        };
+        assert_eq!(with(&|l| l.used = None), None, "no reading");
+        assert_eq!(with(&|l| l.resets_at = None), None, "no reset time");
+        assert_eq!(with(&|l| l.span = None), None, "no window length");
+        assert_eq!(with(&|l| l.span = Some(0)), None, "an empty window");
+        assert_eq!(with(&|l| l.read_at = None), None, "no time of the reading");
+        assert_eq!(with(&|l| l.used = Some(99.6)), None, "reads 100%");
+        assert_eq!(
+            with(&|l| l.resets_at = Some(NOW + 18_001)),
+            None,
+            "its reset is further away than the window is long"
+        );
+        assert_eq!(with(&|l| l.resets_at = Some(i64::MAX)), None);
+        assert_eq!(with(&|l| l.resets_at = Some(i64::MIN)), None);
+        let other = NamedLimit {
+            read_at: Some(NOW),
+            ..NamedLimit::pct(None, Window::Other, "1 d", 62.0, Some(NOW + 9_000))
+        };
+        assert_eq!(pace(&other, NOW), None);
+        for (window, passed) in [(Window::FiveHour, 899), (Window::Weekly, 30_239)] {
+            assert_eq!(pace(&paced(window, 90.0, passed), NOW), None, "too early");
+        }
+        assert_eq!(pace(&good, NOW + FRESH_FOR_S + 1), None, "an old reading");
+        assert_eq!(pace(&good, NOW - 1), None, "read ahead of the clock");
+        assert!(
+            !limit_parts(&good, NOW + FRESH_FOR_S + 1, &utc)
+                .2
+                .contains("early")
+        );
+    }
+
+    /// Pace is a word in the popover's detail and nothing else.
+    #[test]
+    fn pace_changes_no_colour_no_card_value_and_no_accessible_name() {
+        let five = def("ai.five_hour").unwrap();
+        let models = def("ai.models").unwrap();
+        let mut plain = facts();
+        // Both windows are 57 % through: the 5-hour limit has 62 % used, the model's 70 %.
+        plain.usage.limits[2].used = Some(70.0);
+        let mut paced = plain.clone();
+        for l in &mut paced.usage.limits {
+            l.read_at = Some(NOW);
+        }
+        for d in [five, models] {
+            let (a, b) = (item(d, &plain, &utc), item(d, &paced, &utc));
+            assert_eq!(b.detail, format!("{} \u{b7} runs out early", a.detail));
+            assert_eq!(b.tone, 0, "{}: pace alone never warns", d.id);
+            assert_eq!(
+                accessible(std::slice::from_ref(&a), None),
+                accessible(std::slice::from_ref(&b), None)
+            );
+            assert_eq!(
+                Item {
+                    detail: a.detail.clone(),
+                    ..b
+                },
+                a
+            );
+        }
     }
 
     /// Rule 1417: an item this machine cannot read is left out of the popover and the card, not drawn as a dash.

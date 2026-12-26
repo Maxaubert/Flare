@@ -575,7 +575,8 @@ pub const SIM_HOST_LOG: &str = "sim-host.log";
 
 /// The last `n` lines of `<dir>/sim-host.log`, or None when there is none. BLOCKING (a file read): the reader tool.
 pub fn sim_host_tail(dir: &Path, n: usize) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join(SIM_HOST_LOG)).ok()?; // sync-ok: the reader tool, not the app
+    let bytes = std::fs::read(dir.join(SIM_HOST_LOG)).ok()?; // sync-ok: the reader tool, not the app
+    let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     let from = lines.len().saturating_sub(n);
     Some(lines[from..].join("\n"))
@@ -884,7 +885,7 @@ pub fn render(o: &Opts, dir_label: &str, lines: &[Line], now_ms: i64, tz: &dyn T
         return format!("No diagnostics log in {dir_label}\n");
     }
     let since = duration_ms(o.since.as_deref());
-    let from = since.map(|s| now_ms.saturating_sub(s as i64));
+    let from = since.map(|s| now_ms.saturating_sub(i64::try_from(s).unwrap_or(i64::MAX)));
     let kept: Vec<&Line> = lines
         .iter()
         .filter(|l| from.is_none_or(|f| l.ms >= f))
@@ -1178,6 +1179,18 @@ mod tests {
     }
 
     #[test]
+    fn a_huge_since_keeps_every_line() {
+        let lines = vec![line(
+            "2026-10-17T09:00:01.000Z",
+            r#"{"src":"main","k":"mark","note":"old"}"#,
+        )];
+        let now = parse_iso_ms("2026-10-17T09:00:10.000Z").unwrap();
+        let o = opts(&["--all", "--since", "99999999999999999999d"]);
+        let out = render(&o, "dir", &lines, now, &Utc);
+        assert!(out.contains("\"old\""), "{out}");
+    }
+
+    #[test]
     fn a_page_batch_that_arrives_late_is_sorted_by_t() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -1344,6 +1357,16 @@ mod tests {
         std::fs::write(dir.join(SIM_HOST_LOG), "a\nb\nc\n").unwrap();
         assert_eq!(sim_host_tail(&dir, 2).as_deref(), Some("b\nc"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bad_byte_in_the_sim_host_log_does_not_hide_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SIM_HOST_LOG), b"first\nba\xFFd\nlast\n").unwrap();
+        assert_eq!(
+            sim_host_tail(dir.path(), 40).as_deref(),
+            Some("first\nba\u{fffd}d\nlast")
+        );
     }
 
     /// Rule 247: a failed load, a failed browser process and a certificate error are problems; the rest of the web

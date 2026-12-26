@@ -6,8 +6,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+flare-base = { path = "../flare-base" }
 flare-ctl = { path = "../flare-ctl" }
-flare-settings = { path = "../flare-settings" }
 serde_json.workspace = true
 image = { workspace = true }
 log.workspace = true

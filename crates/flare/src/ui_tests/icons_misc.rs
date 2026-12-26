@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
 
-use slint::{ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::icons_tabs::{
     CHEVRON_DOWN, CLOSE, COG, ICON, Ink, expected_extent_px, ink_edges, region_around,
@@ -373,7 +373,7 @@ fn the_web_bars_more_glyph_draws_at_full_size_at_every_scale() {
     }
 }
 
-// --- The conversation panel (convo.slint): the way back in a diff (10 px). ---
+// --- The conversation panel (convo.slint): the way back in a diff, and the remove button of a note (10 px). ---
 
 fn convo_window(s: f32) -> Harness<AppWindow> {
     let h = Harness::new(s, 1000, 640, || {
@@ -401,10 +401,119 @@ fn draw_diff_back(s: f32) -> Drawn {
     )
 }
 
+/// The remove button of a note: 20 px, 10 px in from the right, in the middle of its 36 px row.
+fn draw_note_remove(s: f32) -> Drawn {
+    let h = convo_window(s);
+    h.comp.set_panel_kind(4);
+    h.comp.set_panel_convo_sources(true);
+    h.comp
+        .set_panel_convo_notes(ModelRc::new(VecModel::from(vec![crate::ConvoNoteRow {
+            path: "a.rs".into(),
+            place: "line 4".into(),
+            text: "why?".into(),
+        }])));
+    h.advance(0);
+    let f = h.render();
+    let cx = h.comp.get_panel_body_x() + h.comp.get_panel_body_w() - 20.0;
+    let cy = h.comp.get_panel_convo_notes_y() + 18.0;
+    let r = region_around(&f, cx * s, cy * s, 8.0 * s);
+    (
+        drawn(&f, r, ICON),
+        expected_extent_px(CLOSE, 10.0, 24.0, 2.2 * 10.0 / 24.0, s),
+    )
+}
+
 #[test]
 fn the_conversation_glyphs_draw_at_full_size_at_every_scale() {
     for s in SCALES {
         assert_size("diff back", s, draw_diff_back(s));
+        assert_size("note remove", s, draw_note_remove(s));
+    }
+}
+
+// --- The Files view (files.slint): a row's chevron (10 px) and file (14 px) and the bar's switch (14 px); and the way
+// back to it in the panel's header (panel.slint, 10 px). ---
+
+/// `Glyphs.eye-off`, as `glyphs.slint` holds it.
+const EYE_OFF: &str = "M2.5 12C5 7.7 8.2 5.5 12 5.5C15.8 5.5 19 7.7 21.5 12C19 16.3 15.8 18.5 12 18.5C8.2 18.5 5 16.3 2.5 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM4.5 4.5l15 15";
+
+/// A closed folder, an open one and a file.
+fn files_window(s: f32) -> Harness<AppWindow> {
+    let h = convo_window(s);
+    h.comp.set_panel_kind(crate::files_ctl::KIND_FILES);
+    let row = |name: &str, folder: bool, open: bool| crate::FilesRow {
+        name: name.into(),
+        folder,
+        open,
+        live: true,
+        ..Default::default()
+    };
+    h.comp
+        .set_panel_files_rows(ModelRc::new(VecModel::from(vec![
+            row("a", true, false),
+            row("b", true, true),
+            row("c.txt", false, false),
+        ])));
+    h.comp.set_panel_files_can_hide(true);
+    h.advance(0);
+    h
+}
+
+/// The glyph of row `n` whose middle is `dx` in from the list's left edge.
+fn draw_files_row(s: f32, n: f32, dx: f32, r: f32, path: &str, size: f32, stroke: f32) -> Drawn {
+    let h = files_window(s);
+    let f = h.render();
+    let cx = h.comp.get_panel_files_list_x() + dx;
+    let cy = h.comp.get_panel_files_list_y() + (n + 0.5) * h.comp.get_panel_files_row_h();
+    let r = region_around(&f, cx * s, cy * s, r * s);
+    (
+        drawn(&f, r, ICON),
+        expected_extent_px(path, size, 24.0, stroke * size / 24.0, s),
+    )
+}
+
+fn draw_files_switch(s: f32) -> Drawn {
+    let h = files_window(s);
+    let f = h.render();
+    let half = h.comp.get_panel_files_hide_w() / 2.0;
+    let cx = h.comp.get_panel_files_hide_x() + half;
+    let cy = h.comp.get_panel_files_hide_y() + half;
+    let r = region_around(&f, cx * s, cy * s, 9.0 * s);
+    (
+        drawn(&f, r, ICON),
+        expected_extent_px(EYE_OFF, 14.0, 24.0, 1.7 * 14.0 / 24.0, s),
+    )
+}
+
+fn draw_files_back(s: f32) -> Drawn {
+    let h = convo_window(s);
+    h.comp.set_panel_kind(2);
+    h.comp.set_panel_files_back(true);
+    h.advance(0);
+    let f = h.render();
+    let cx = h.comp.get_panel_files_back_x() + 6.0 + 5.0;
+    let cy = h.comp.get_panel_files_back_y() + h.comp.get_panel_files_back_h() / 2.0;
+    let r = region_around(&f, cx * s, cy * s, 7.0 * s);
+    (
+        drawn(&f, r, ICON),
+        expected_extent_px(CHEVRON_LEFT, 10.0, 24.0, 2.2 * 10.0 / 24.0, s),
+    )
+}
+
+#[test]
+fn the_files_views_glyphs_and_its_way_back_draw_at_full_size_at_every_scale() {
+    let slint = include_str!("../../ui/glyphs.slint");
+    assert!(slint.contains(&format!("eye-off: \"{EYE_OFF}\";")));
+    for s in SCALES {
+        // The chevron's box starts 10 px in, a file's 16 px after it.
+        let closed = draw_files_row(s, 0.0, 15.0, 7.0, CHEVRON_RIGHT, 10.0, 2.2);
+        assert_size("files closed folder", s, closed);
+        let open = draw_files_row(s, 1.0, 15.0, 7.0, CHEVRON_DOWN, 10.0, 2.2);
+        assert_size("files open folder", s, open);
+        let file = draw_files_row(s, 2.0, 33.0, 9.0, FILE, 14.0, 1.6);
+        assert_size("files file", s, file);
+        assert_size("files switch", s, draw_files_switch(s));
+        assert_size("files back", s, draw_files_back(s));
     }
 }
 
@@ -464,64 +573,52 @@ fn the_secret_fields_eye_and_the_chip_logo_draw_at_full_size_at_every_scale() {
     }
 }
 
-// --- The remote folder browser (rule 1282): Back and Home in its bar, 14 px; a file's glyph in its list, 14 px. ---
+// --- The folder window (rule 1282): the way up, 16 px, stroke 2, and a folder's row, 18 px, stroke 1.7. ---
 
-const HOME: &str = "M4 11l8-7 8 7M6 9.5V20h12V9.5M10 20v-5h4v5";
+/// `Glyphs.file`, which the Files view draws.
 const FILE: &str = "M7 3.5h7l4 4V20.5H7zM14 3.5V8h4";
-/// `Theme.dim2`: a file's ink.
-const DIM2: [f32; 3] = [113.0, 111.0, 106.0];
+const SIDE_UP: &str = "M12 19V5.5M6 11l6-6 6 6";
+const SIDE_FOLDER: &str = "M3.5 7.2A1.7 1.7 0 0 1 5.2 5.5h4.1l2.2 2.3h7.3a1.7 1.7 0 0 1 1.7 1.7v7.3a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7z";
 
-fn folder_browser(s: f32) -> Harness<crate::RemoteFolderPreview> {
-    use crate::RemoteFolderRow;
-    let h = Harness::new(s, 1000, 640, || crate::RemoteFolderPreview::new().unwrap());
-    h.comp.set_rows(ModelRc::new(VecModel::from(vec![
-        RemoteFolderRow {
-            name: "a".into(),
-            dir: true,
-        },
-        RemoteFolderRow {
-            name: "notes.txt".into(),
-            dir: false,
-        },
-    ])));
-    h.comp.set_can_back(true);
+fn rgb_of(c: slint::Color) -> [f32; 3] {
+    [c.red(), c.green(), c.blue()].map(f32::from)
+}
+
+fn folder_window(s: f32) -> Harness<crate::FolderWindowPreview> {
+    let h = Harness::new(s, 1280, 800, || crate::FolderWindowPreview::new().unwrap());
+    let one: Vec<slint::SharedString> = vec!["a".into()];
+    h.comp.set_folders(ModelRc::new(VecModel::from(one)));
     h.comp.set_open(true);
     h.advance(0);
     h.render();
-    h.advance(0);
+    h.advance(400);
     h
 }
 
-fn draw_bar_button(s: f32, home: bool) -> Drawn {
-    let h = folder_browser(s);
+fn draw_up(s: f32) -> Drawn {
+    let h = folder_window(s);
     let f = h.render();
-    let b = h.comp.get_button_size() / 2.0;
-    let (x, y) = if home {
-        (h.comp.get_home_x(), h.comp.get_home_y())
-    } else {
-        (h.comp.get_back_x(), h.comp.get_back_y())
-    };
-    let r = region_around(&f, (x + b) * s, (y + b) * s, 11.0 * s);
-    let want = if home {
-        expected_extent_px(HOME, 14.0, 24.0, 1.7 * 14.0 / 24.0, s)
-    } else {
-        expected_extent_px(CHEVRON_LEFT, 14.0, 24.0, 1.8 * 14.0 / 24.0, s)
-    };
-    (drawn(&f, r, TEXT_SOFT), want)
+    let (cx, cy) = (h.comp.get_up_x() + 14.0, h.comp.get_up_y() + 14.0);
+    let r = region_around(&f, cx * s, cy * s, 11.0 * s);
+    let ink = rgb_of(h.comp.global::<crate::Theme>().get_text());
+    (
+        drawn(&f, r, ink),
+        expected_extent_px(SIDE_UP, 16.0, 24.0, 2.0 * 16.0 / 24.0, s),
+    )
 }
 
-fn draw_file_glyph(s: f32) -> Drawn {
-    let h = folder_browser(s);
+fn draw_folder_row(s: f32) -> Drawn {
+    let h = folder_window(s);
     let f = h.render();
-    let hair = s.floor().max(1.0) / s;
-    let (cx, cy) = (
-        h.comp.get_list_x() + hair + 10.0 + 7.0,
-        h.comp.get_list_y() + hair + 28.0 + 14.0,
-    );
-    let r = region_around(&f, cx * s, cy * s, 10.0 * s);
+    let (cx, cy) = (h.comp.get_list_x() + 14.0 + 9.0, h.comp.get_list_y() + 20.0);
+    let r = region_around(&f, cx * s, cy * s, 12.0 * s);
+    // `SettingsInk.sub`: 72 percent of the dim ink over the text's.
+    let t = h.comp.global::<crate::Theme>();
+    let (dim, text) = (rgb_of(t.get_dim()), rgb_of(t.get_text()));
+    let ink = std::array::from_fn(|c| dim[c] * 0.72 + text[c] * 0.28);
     (
-        drawn(&f, r, DIM2),
-        expected_extent_px(FILE, 14.0, 24.0, 1.6 * 14.0 / 24.0, s),
+        drawn(&f, r, ink),
+        expected_extent_px(SIDE_FOLDER, 18.0, 24.0, 1.7 * 18.0 / 24.0, s),
     )
 }
 
@@ -635,12 +732,36 @@ fn draw_notice_close(s: f32) -> Drawn {
     )
 }
 
+/// `Glyphs.search` before the field of the history search: 18 px, stroke 2 of 24 units.
+fn draw_search_glass(s: f32) -> Drawn {
+    const GLASS: &str = "M17.5 11a6.5 6.5 0 1 0-13 0a6.5 6.5 0 1 0 13 0zM16 16l4 4";
+    let h = Harness::new(s, 1000, 640, || crate::SessionSearchPreview::new().unwrap());
+    h.comp.set_open(true);
+    h.advance(0);
+    h.render();
+    h.advance(400);
+    let f = h.render();
+    let (cx, cy) = (h.comp.get_box_x() + 27.0, h.comp.get_box_y() + 27.0);
+    let r = region_around(&f, cx * s, cy * s, 12.0 * s);
+    let ink = rgb_of(h.comp.global::<crate::Theme>().get_accent_ink());
+    (
+        drawn(&f, r, ink),
+        expected_extent_px(GLASS, 18.0, 24.0, 2.0 * 18.0 / 24.0, s),
+    )
+}
+
 #[test]
-fn the_folder_browsers_back_home_and_file_glyphs_draw_at_full_size_at_every_scale() {
+fn the_history_searchs_glass_draws_at_full_size_at_every_scale() {
     for s in SCALES {
-        assert_size("folder browser Back", s, draw_bar_button(s, false));
-        assert_size("folder browser Home", s, draw_bar_button(s, true));
-        assert_size("folder browser file", s, draw_file_glyph(s));
+        assert_size("history search", s, draw_search_glass(s));
+    }
+}
+
+#[test]
+fn the_folder_windows_glyphs_draw_at_full_size_at_every_scale() {
+    for s in SCALES {
+        assert_size("folder window up", s, draw_up(s));
+        assert_size("folder window folder", s, draw_folder_row(s));
     }
 }
 
@@ -761,22 +882,25 @@ fn the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale() {
 // --- The scan: every stroked path in the top-level ui files is either a hairline rule or a glyph with a size test. ---
 
 /// Stroked paths per top-level `ui/*.slint` file that are glyphs with a size test (the test files named in each
-/// file's comment). `tabs.slint`, `tabmark.slint`, `sidebar.slint` and `menus.slint` are covered by `icons_tabs.rs`
+/// file's comment). `tabmark.slint`, `sidebar.slint` and `menus.slint` are covered by `icons_tabs.rs`
 /// and `icons_side.rs`; the rest by this file.
-const SIZED: [(&str, usize); 18] = [
-    // `the_folder_browsers_back_home_and_file_glyphs_draw_at_full_size_at_every_scale`: Back and Home share one.
-    ("remote_folder.slint", 2),
+const SIZED: [(&str, usize); 19] = [
+    // `the_history_searchs_glass_draws_at_full_size_at_every_scale`.
+    ("session_search.slint", 1),
+    // `the_folder_windows_glyphs_draw_at_full_size_at_every_scale`: every icon of the window is one `LineIcon`.
+    ("folder_window.slint", 1),
     // `the_secret_fields_eye_and_the_chip_logo_draw_at_full_size_at_every_scale`, and the check and the spinner:
     // `the_checked_secrets_check_and_spinner_draw_at_full_size_at_every_scale`.
     ("plugin_ask.slint", 3),
     ("plugin_look.slint", 1),
-    ("convo.slint", 1),
-    ("tabs.slint", 5),
-    ("tabmark.slint", 7),
+    ("convo.slint", 2),
+    // The loading ring of a row and the mark ring are both here.
+    ("tabmark.slint", 9),
     // The fourth is the New tab arrow: `sidebar_new_tab_arrow_draws_at_full_size_at_every_scale`.
-    ("sidebar.slint", 4),
-    // The fifth is the tick of a menu row's tick box (rule 1520): `menu_tick_draws_at_full_size_at_every_scale`.
-    ("menus.slint", 5),
+    // The fifth is the arrow of a computer's header: `sidebar_group_arrow_draws_at_full_size_at_every_scale`.
+    ("sidebar.slint", 5),
+    // One is the tick of a menu row's tick box (rule 1520): `menu_tick_draws_at_full_size_at_every_scale`.
+    ("menus.slint", 4),
     ("start.slint", 1),
     ("find.slint", 1),
     ("app.slint", 1),
@@ -784,8 +908,11 @@ const SIZED: [(&str, usize); 18] = [
     // The chip's clipboard and struck mic share one (`kept_draws_the_clipboard_and_error_the_struck_mic_with_a_failed_edge`)
     // and the check is the other (`done_draws_the_check_whole_after_450_ms`), ui_tests/dictation_chip.rs.
     ("tape_chip.slint", 2),
-    // The third is "Open in" (rule 1388): `the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale`.
-    ("panel.slint", 3),
+    // The third is "Open in" (rule 1388): `the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale`. The fourth
+    // is the way back to the files: `the_files_views_glyphs_and_its_way_back_draw_at_full_size_at_every_scale`.
+    ("panel.slint", 4),
+    // A folder's chevron, a file and the switch, the same test.
+    ("files.slint", 3),
     // The Layers glyph and a row's icon (rule 1384), the same test.
     ("launcher.slint", 2),
     // The badge glyph (plugins phase 1): `ui_tests::decor::every_badge_glyph_draws_at_full_size_at_every_scale`.

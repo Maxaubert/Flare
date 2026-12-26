@@ -51,6 +51,8 @@ pub fn mode_for(
 
 /// How often a live build looks again.
 pub const CHECK_EVERY_MS: u64 = 4 * 60 * 60 * 1000;
+/// How often an install that waits for a check looks at its cancel.
+const CHECK_WAIT_POLL: Duration = Duration::from_millis(20);
 /// The app quits this long after a successful hand-off.
 pub const QUIT_AFTER_MS: u64 = 400;
 
@@ -339,8 +341,19 @@ impl GateDeps for Inner {
 
     fn install(&self, token: u64, cancel: &CancelToken, agree: &dyn Fn()) -> bool {
         let _run = RunGuard::new(&self.running);
-        // Waits for a check already in flight (on the install worker, never the UI thread).
-        let _checking = lock(&self.checking); // sync-ok: install worker
+        // Waits for a check already in flight (on the install worker, never the UI thread). A cancel ends the
+        // wait: a stalled check never holds the window.
+        let _checking = loop {
+            match self.checking.try_lock() {
+                Ok(g) => break g,
+                Err(TryLockError::Poisoned(p)) => break p.into_inner(),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if cancel.is_cancelled() {
+                return false;
+            }
+            std::thread::sleep(CHECK_WAIT_POLL); // sync-ok: install worker
+        };
         let version = match lock(&self.state).offer.clone() {
             Some(o) if o.token == token && !o.mock => o.version,
             _ => return false,

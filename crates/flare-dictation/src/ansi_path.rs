@@ -22,9 +22,17 @@ extern "system" {
         used_default: *mut i32,
     ) -> i32;
     fn GetShortPathNameW(long: *const u16, short: *mut u16, len: u32) -> u32;
+    fn GetACP() -> u32;
 }
 
-/// True when the system ANSI code page spells every character of `w` (nothing becomes a default `?`).
+/// `WideCharToMultiByte`'s flag that turns best-fit mapping off. Without it a Polish U+0141 becomes a plain
+/// `L` on a Western code page and is not reported as a default character.
+pub const WC_NO_BEST_FIT_CHARS: u32 = 0x400;
+
+const CP_UTF8: u32 = 65001;
+
+/// True when the system ANSI code page spells every character of `w` (nothing becomes a default `?` or a
+/// look-alike letter).
 pub fn ansi_clean(w: &[u16]) -> bool {
     if w.is_empty() {
         return true;
@@ -32,13 +40,18 @@ pub fn ansi_clean(w: &[u16]) -> bool {
     let Ok(len) = i32::try_from(w.len()) else {
         return false;
     };
+    // SAFETY: takes nothing and only reads the process's code page.
+    if unsafe { GetACP() } == CP_UTF8 {
+        // UTF-8 spells everything, and refuses both the flag and `used_default` below.
+        return true;
+    }
     let mut used_default = 0i32;
     // SAFETY: `w` is a live buffer of `len` UTF-16 units; with a null output of size 0 the call only
     // measures; `used_default` is a live int.
     let size = unsafe {
         WideCharToMultiByte(
             0,
-            0,
+            WC_NO_BEST_FIT_CHARS,
             w.as_ptr(),
             len,
             std::ptr::null_mut(),
@@ -94,6 +107,18 @@ mod tests {
     fn an_ascii_path_is_left_alone() {
         let p = Path::new(r"C:\models\ggml-base.bin");
         assert_eq!(engine_safe_path(p), p);
+    }
+
+    /// A Polish or Turkish letter has a look-alike on the Western code page, which is another folder's name.
+    #[test]
+    fn a_letter_the_code_page_only_has_a_look_alike_for_is_not_clean() {
+        // SAFETY: takes nothing and only reads the process's code page.
+        if unsafe { GetACP() } != 1252 {
+            return; // another code page may really have these letters
+        }
+        assert!(!ansi_clean(&[0x0141]), "L with stroke");
+        assert!(!ansi_clean(&[0x0101]), "a with macron");
+        assert!(ansi_clean(&[0x00e5]), "a with ring is in the page");
     }
 
     #[test]

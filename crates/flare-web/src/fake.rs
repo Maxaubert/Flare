@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use flare_surfaces::app::AppSpec;
+use flare_surfaces::page_look::PageAsk;
 use flare_surfaces::web::PhysRect;
 
 use crate::backend::{
@@ -36,6 +37,8 @@ pub enum Call {
     Go(String, Nav),
     Bounds(String, PhysRect),
     Visible(String, bool),
+    /// The size and the colours of the tab's page (`set_page`).
+    Page(String, PageAsk),
     /// The parent window moved (the browser was told).
     ParentMoved,
     Capture(String, u64),
@@ -97,6 +100,8 @@ pub struct FakeView {
     pub visible: bool,
     /// The walls of a mod's or plugin's view, as the host would apply them (None for anything else).
     pub seal: Option<Seal>,
+    /// What the page was last asked (`set_page`); never anything for a mini-app or a plugin.
+    pub page: PageAsk,
 }
 
 /// What a test sees of the fake from outside (the window owns the fake itself).
@@ -234,6 +239,8 @@ impl WebBackend for FakeWeb {
             });
             return;
         }
+        // The same page's view only goes on: it keeps its size and colours.
+        let page = s.views.get(&slot).map(|v| v.page).unwrap_or_default();
         if !s.views.contains_key(&slot) {
             s.born(&slot);
         }
@@ -245,6 +252,7 @@ impl WebBackend for FakeWeb {
                 bounds,
                 visible,
                 seal: None,
+                page,
             },
         );
         drop(s);
@@ -301,6 +309,7 @@ impl WebBackend for FakeWeb {
                 bounds,
                 visible,
                 seal,
+                page: PageAsk::default(),
             },
         );
         drop(s);
@@ -331,6 +340,18 @@ impl WebBackend for FakeWeb {
         });
         if let Some(v) = s.views.get_mut(slot) {
             v.bounds = bounds;
+        }
+    }
+
+    fn set_page(&mut self, tab: &str, ask: PageAsk) {
+        let mut s = self.state.borrow_mut();
+        s.calls.push(Call::Page(tab.into(), ask));
+        if let Some(v) = s
+            .views
+            .get_mut(&Slot::panel(tab))
+            .filter(|v| v.app.is_none())
+        {
+            v.page = ask;
         }
     }
 

@@ -32,6 +32,7 @@ use flare_surfaces::PanelKind;
 use flare_surfaces::agent_job::{Op as AgentOp, Target};
 use flare_surfaces::agent_web::{self as agent_web, Button, WaitFor};
 use flare_surfaces::app::{self, AppSpec};
+use flare_surfaces::page_look::PageSize;
 use flare_surfaces::preview;
 use flare_tabs::decor::{Source as DecorSource, Tone};
 use serde_json::{Value, json};
@@ -157,7 +158,7 @@ pub enum CtlOp {
         /// plugin's open never does.
         agent: bool,
     },
-    /// `browser.navigate`. Answered when the page has loaded. `agent` as for `BrowserOpen`.
+    /// `browser.navigate`. Answered when the page has loaded, and at once for a size. `agent` as for `BrowserOpen`.
     BrowserNavigate {
         tab: String,
         to: NavTo,
@@ -440,6 +441,17 @@ pub enum CtlOp {
         open_id: Option<String>,
         opener: Option<String>,
     },
+    /// `remote.open` of a past session a person picked (`past`): the call's thread looked at it, and the window opens it
+    /// only when no tab and no hidden session holds it. `account` is the one whose own folder holds it.
+    RemoteResume {
+        folder: String,
+        session: String,
+        account: Option<String>,
+        open_id: Option<String>,
+        opener: Option<String>,
+    },
+    /// What the host's workers need to list past sessions (`past_host::Facts`). It never leaves this process.
+    RemotePast,
     /// `remote.tabs`: every hidden session (rule 1303) with its folder, title, the agent's state word and session.
     RemoteTabs,
     /// `remote.attach`: connection `conn` follows the hidden session (its handle and output tail go into the
@@ -497,6 +509,26 @@ pub enum CtlOp {
         /// (rule 1302), since a tab it opened would show on this screen.
         caller: Option<String>,
     },
+    /// `open.claude` (rule 1827, `flare open <folder> --claude`): a tab here in `folder` (a folder the worker found) whose
+    /// shell (the one the worker picked) starts a new Claude as `first` says. In front only when `front`, which a caller
+    /// inside a tab never gets. Answered with `{tab}`; `busy` until the saved tabs are back.
+    OpenClaude {
+        folder: String,
+        first: flare_shells::first::FirstStart,
+        shell: String,
+        front: bool,
+        /// The caller's own tab: a hidden session's agent is refused, as for `OpenRemote` (rule 1302).
+        caller: Option<String>,
+        /// Set once, by the window as it opens the tab or by the worker that stopped waiting: only the first of the two
+        /// counts, so an ask that timed out opens no tab later and can be asked again.
+        claim: Arc<AtomicBool>,
+    },
+    /// `sessions.list` (issue #61, `flare sessions`): every shell tab with its folder, machine, agent, session and state.
+    /// `caller` is the tab the command ran in, when it showed that tab's secret: with an agent in it the list is that
+    /// tab only. `busy` until the saved tabs are back.
+    SessionsList {
+        caller: Option<String>,
+    },
     /// `install.staged` (rule 1326): the call's worker read the stage (`sig`, `Manifest::signature`) and checked who
     /// signed it; the window arms its flow for that stage (or with `check` only says where it stands). Answered at once
     /// with `{state, why?}`; the install itself waits for every agent to be idle.
@@ -526,13 +558,18 @@ pub enum CtlOp {
     },
 }
 
-/// Where `browser.navigate` sends the page.
+/// Where `browser.navigate` sends the page, or the size it lays the page out at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavTo {
     Url(String),
     Back,
     Forward,
     Reload,
+    /// The page stays where it is and is laid out at this size (`flare_surfaces::page_look`).
+    Size {
+        size: PageSize,
+        rotated: bool,
+    },
 }
 
 /// A request for the UI thread with the channel its answer goes back on.
@@ -596,6 +633,8 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::SecretResult { .. } => "CtlOp::SecretResult",
             CtlOp::NoticeShow { .. } => "CtlOp::NoticeShow",
             CtlOp::RemoteOpen { .. } => "CtlOp::RemoteOpen",
+            CtlOp::RemoteResume { .. } => "CtlOp::RemoteResume",
+            CtlOp::RemotePast => "CtlOp::RemotePast",
             CtlOp::RemoteTabs => "CtlOp::RemoteTabs",
             CtlOp::RemoteAttach { .. } => "CtlOp::RemoteAttach",
             CtlOp::RemoteInput { .. } => "CtlOp::RemoteInput",
@@ -606,6 +645,8 @@ impl std::fmt::Debug for CtlRequestBox {
             CtlOp::RemoteCompact { .. } => "CtlOp::RemoteCompact",
             CtlOp::RemoteFind { .. } => "CtlOp::RemoteFind",
             CtlOp::OpenRemote { .. } => "CtlOp::OpenRemote",
+            CtlOp::OpenClaude { .. } => "CtlOp::OpenClaude",
+            CtlOp::SessionsList { .. } => "CtlOp::SessionsList",
             CtlOp::InstallStaged { .. } => "CtlOp::InstallStaged",
             CtlOp::UsageReport { .. } => "CtlOp::UsageReport",
             CtlOp::AccountLogin { .. } => "CtlOp::AccountLogin",
@@ -711,6 +752,11 @@ pub struct AppDispatcher {
     /// Remote sessions (PR 5): the machines `open.remote` may name (the profile's `machines.json`). Without it
     /// `open.remote` is neither listed nor answered.
     machines: Option<Arc<dyn crate::machines::MachinesPort>>,
+    /// The shell a new Claude tab opens in (rule 1827). Without it `open.claude` is neither listed nor answered.
+    first_shell: Option<FirstShell>,
+    /// This run's session list key (issue #61, `session_list`): the one token that is the lister grant. Without it no
+    /// token is, and `sessions.list` is not listed.
+    list_key: Option<String>,
     /// Device panel PR 5: the agent's `device.*` tools work in this run (kept by the window: the panel is offered with
     /// an Xcode, and the window shows). False lists none and answers each `unavailable`.
     device: Arc<AtomicBool>,
@@ -721,8 +767,17 @@ pub struct AppDispatcher {
     staged_mac: bool,
 }
 
-/// The longest host folder `open.remote` takes, in bytes.
+/// Picks the shell a new Claude tab opens in, or says why none can start it (`flare_shells::first::pick_shell`).
+/// BLOCKING on the first look at this machine's shells: a call's worker only.
+pub type FirstShell = Arc<dyn Fn() -> Result<flare_shells::first::Picked, String> + Send + Sync>;
+
+/// The longest folder `open.remote` and `open.claude` take, in bytes.
 const OPEN_FOLDER_MAX: usize = 4096;
+
+/// New Claudes `open.claude` starts, whoever asks (rule 1827): this many at once, then one every 12 seconds.
+const OPEN_CLAUDE_BURST: f64 = 5.0;
+const OPEN_CLAUDE_RATE: f64 = 1.0 / 12.0;
+const OPEN_CLAUDE_BUCKET: &str = "open.claude";
 
 /// Buckets kept at most; past it the map starts again (a bucket is only a second of memory).
 const DECOR_BUCKETS_MAX: usize = 1024;
@@ -755,6 +810,8 @@ impl AppDispatcher {
             clock: Instant::now,
             remote: None,
             machines: None,
+            first_shell: None,
+            list_key: None,
             device: Arc::new(AtomicBool::new(false)),
             staged: None,
             staged_mac: cfg!(target_os = "macos"),
@@ -844,6 +901,127 @@ impl AppDispatcher {
     pub fn with_machines(mut self, machines: Arc<dyn crate::machines::MachinesPort>) -> Self {
         self.machines = Some(machines);
         self
+    }
+
+    /// Opens new Claude tabs here (rule 1827): `open.claude` opens them in the shell `pick` names.
+    pub fn with_first_shell(mut self, pick: FirstShell) -> Self {
+        self.first_shell = Some(pick);
+        self
+    }
+
+    /// Lists the sessions for the person's own tools (issue #61): `key` is the lister grant.
+    pub fn with_list_key(mut self, key: String) -> Self {
+        self.list_key = Some(key);
+        self
+    }
+
+    /// `sessions.list` (issue #61): `flare sessions`, for the list key only. The ui grant passes the channel's own
+    /// check, so every other grant is refused here again.
+    fn sessions_list(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        if ctx.grant != Grant::Lister {
+            return Err(CtlError::new(
+                code::FORBIDDEN,
+                "sessions.list is for the flare sessions command only",
+            ));
+        }
+        only_fields(params, &[], "sessions.list")?;
+        self.ask(CtlOp::SessionsList {
+            caller: ctx.tab.clone(),
+        })
+    }
+
+    /// `open.claude` (rule 1827): `flare open <folder> --claude`. Everything the command checked is checked again here,
+    /// since any program of this user can say what the command says. The message is never logged or echoed.
+    fn open_claude(&self, ctx: &CallContext, params: &Value) -> Result<Value, CtlError> {
+        let pick = self
+            .first_shell
+            .as_ref()
+            .ok_or_else(|| CtlError::new(code::UNAVAILABLE, "this Flare opens no Claude tabs"))?;
+        only_fields(
+            params,
+            &["folder", "message", "remote_control", "front"],
+            "open.claude",
+        )?;
+        let bad = |why: String| CtlError::new(code::BAD_PARAMS, why);
+        let folder =
+            str_param(params, "folder")?.ok_or_else(|| bad("folder is required".into()))?;
+        let path = std::path::Path::new(folder);
+        if folder.len() > OPEN_FOLDER_MAX
+            || folder.chars().any(char::is_control)
+            || !path.is_absolute()
+        {
+            return Err(bad(
+                "folder is an absolute path: no control characters, at most 4096 bytes".into(),
+            ));
+        }
+        let remote_control = bool_param(params, "remote_control")?.unwrap_or(true);
+        // Asked for inside a tab: the front tab stays, so what the person types there never lands in the new session.
+        let front = bool_param(params, "front")? == Some(true) && ctx.tab.is_none();
+        let first = flare_shells::first::FirstStart::new(
+            folder,
+            remote_control,
+            str_param(params, "message")?,
+        )
+        .map_err(bad)?;
+        // Before the first look at the folder: a look alone makes Windows sign in to the other machine.
+        if flare_shells::cwd::is_remote(folder) {
+            return Err(CtlError::new(
+                code::BAD_PARAMS,
+                "folder is on this computer, not a network path",
+            ));
+        }
+        // sync-ok: the call's own worker
+        if !path.is_dir() {
+            return Err(CtlError::new(
+                code::NOT_FOUND,
+                format!("there is no folder {folder}"),
+            ));
+        }
+        let shell = pick().map_err(|why| CtlError::new(code::UNAVAILABLE, why))?;
+        self.spend_bucket(
+            OPEN_CLAUDE_BUCKET.into(),
+            OPEN_CLAUDE_RATE,
+            OPEN_CLAUDE_BURST,
+            || "too many new Claude tabs at once; wait 12 seconds".into(),
+        )?;
+        let claim = Arc::new(AtomicBool::new(false));
+        let answer = self.ask(CtlOp::OpenClaude {
+            folder: folder.to_string(),
+            first,
+            shell: shell.id,
+            front,
+            caller: ctx.tab.clone(),
+            claim: Arc::clone(&claim),
+        });
+        let mut out = match answer {
+            // A window that is slow to start did not take the ask, and now it cannot: the command may ask again and no
+            // message is sent twice.
+            Err(e) if e.code == code::TIMEOUT => {
+                return Err(if claim.swap(true, Ordering::SeqCst) {
+                    CtlError::new(
+                        code::TIMEOUT,
+                        "Flare's window did not answer in time; the tab may still have opened",
+                    )
+                } else {
+                    self.give_back(OPEN_CLAUDE_BUCKET);
+                    CtlError::new(
+                        code::BUSY,
+                        "Flare's window did not answer in time; nothing was opened",
+                    )
+                });
+            }
+            Err(e) => {
+                // Nothing opened: the command's own asks while the saved tabs open never use up the limit.
+                self.give_back(OPEN_CLAUDE_BUCKET);
+                return Err(e);
+            }
+            Ok(v) => v,
+        };
+        out["shell"] = json!(shell.name);
+        if let Some(saved) = shell.instead_of {
+            out["instead_of"] = json!(saved);
+        }
+        Ok(out)
     }
 
     /// `open.remote` (remote sessions PR 5): the agent's tool and `flare open --on`. The machine must be one
@@ -972,11 +1150,12 @@ impl AppDispatcher {
                     "Flare's own interface draws its own marks",
                 ));
             }
-            // The grant check keeps a remote link and the bridge out of the decor methods already (rules 276, 284).
-            Grant::Remote | Grant::Bridge => {
+            // The grant check keeps a remote link, the bridge (rules 276, 284) and `flare sessions` out of the decor
+            // methods already.
+            Grant::Remote | Grant::Bridge | Grant::Lister => {
                 return Err(CtlError::new(
                     code::FORBIDDEN,
-                    "a remote link draws no marks",
+                    "a remote link and the session list draw no marks",
                 ));
             }
         };
@@ -987,21 +1166,28 @@ impl AppDispatcher {
     /// second), or `rate_limited`.
     fn spend_decor(&self, tab: &str, source: &DecorSource) -> Result<(), CtlError> {
         let now = (self.clock)();
+        let rate = flare_ctl::decor::RATE_PER_TAB;
+        let limited = || {
+            CtlError::new(
+                code::RATE_LIMITED,
+                format!("at most {rate} badge or progress changes a second on one tab"),
+            )
+        };
         let mut map = self.decor_rate.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() >= DECOR_BUCKETS_MAX && !map.contains_key(&(tab.to_string(), source.clone())) {
-            map.clear();
+            // Only buckets that have refilled go, as in `spend_bucket`.
+            map.retain(|_, b| !b.idle(now));
+            if map.len() >= DECOR_BUCKETS_MAX {
+                return Err(limited());
+            }
         }
-        let rate = flare_ctl::decor::RATE_PER_TAB;
         let ok = map
             .entry((tab.to_string(), source.clone()))
             .or_insert_with(|| flare_ctl::session::Bucket::new(rate, rate, now))
             .take(now);
         drop(map);
         if !ok {
-            return Err(CtlError::new(
-                code::RATE_LIMITED,
-                format!("at most {rate} badge or progress changes a second on one tab"),
-            ));
+            return Err(limited());
         }
         // A plugin also has a second for all its tabs together, so naming many tabs is no way round the first.
         if let DecorSource::Plugin(id) = source {
@@ -1174,6 +1360,14 @@ impl AppDispatcher {
             Ok(())
         } else {
             Err(CtlError::new(code::RATE_LIMITED, why()))
+        }
+    }
+
+    /// Returns a call spent from the bucket `name` that did nothing.
+    fn give_back(&self, name: &str) {
+        let mut map = self.surface_rate.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = map.get_mut(name) {
+            b.give_back();
         }
     }
 
@@ -2208,6 +2402,21 @@ impl AppDispatcher {
         })
     }
 
+    /// The folder a `path` param is resolved against: the folder of `tab`. An absolute path needs none, so the UI
+    /// thread is not asked for one.
+    fn base_for(&self, tab: &str, path: &str, deadline: Instant) -> Result<String, CtlError> {
+        if std::path::Path::new(path).is_absolute() {
+            return Ok(String::new());
+        }
+        let cwd = self.ask_by(
+            CtlOp::TabCwd {
+                tab: tab.to_string(),
+            },
+            deadline,
+        )?;
+        Ok(cwd["cwd"].as_str().unwrap_or_default().to_string())
+    }
+
     /// `view.image` and `view.file`: the path is resolved again here (rule 13), must be on the click
     /// allowlist as named and as the file system names it (rule 14) and be of the kind asked for, and
     /// only then does the UI thread get it.
@@ -2221,9 +2430,7 @@ impl AppDispatcher {
         let path = str_param(params, "path")?
             .filter(|p| !p.trim().is_empty())
             .ok_or_else(|| CtlError::new(code::BAD_PARAMS, "path is required"))?;
-        if path.len() > 4096 || path.contains('\0') {
-            return Err(CtlError::new(code::BAD_PARAMS, "that is not a usable path"));
-        }
+        usable_path(path)?;
         let title = title_param(params)?;
         let line = match params.get("line").filter(|l| !l.is_null()) {
             Some(l) if want == PanelKind::Text => Some(
@@ -2238,13 +2445,7 @@ impl AppDispatcher {
         };
         // One deadline for the whole call: the folder question, the disk read and the show.
         let deadline = Instant::now() + UI_WAIT;
-        // An absolute path needs no folder, so the UI thread is not asked for one.
-        let base = if std::path::Path::new(path).is_absolute() {
-            String::new()
-        } else {
-            let cwd = self.ask_by(CtlOp::TabCwd { tab: tab.clone() }, deadline)?;
-            cwd["cwd"].as_str().unwrap_or_default().to_string()
-        };
+        let base = self.base_for(&tab, path, deadline)?;
         // A path nobody may open (missing, a share, a program, outside the allowlist) answers the same
         // way, so a probe learns nothing about the disk.
         let (abs, real) = (self.resolve)(&base, path, &self.home)
@@ -2357,15 +2558,8 @@ impl AppDispatcher {
                 h.to_string()
             }
             (None, Some(p)) => {
-                if p.trim().is_empty() || p.len() > 4096 || p.contains('\0') {
-                    return Err(bad("that is not a usable path"));
-                }
-                let base = if std::path::Path::new(p).is_absolute() {
-                    String::new()
-                } else {
-                    let cwd = self.ask_by(CtlOp::TabCwd { tab: tab.clone() }, deadline)?;
-                    cwd["cwd"].as_str().unwrap_or_default().to_string()
-                };
+                usable_path(p)?;
+                let base = self.base_for(&tab, p, deadline)?;
                 // A page nobody may show (missing, a share, not html, a link that changes kind) answers
                 // the same way, so a probe learns nothing about the disk.
                 let (_, real) = (apps.resolve_html)(&base, p, &self.home).ok_or_else(|| {
@@ -2415,15 +2609,8 @@ impl AppDispatcher {
         let deadline = Instant::now() + BROWSER_WAIT;
         match (str_param(params, "path")?, str_param(params, "url")?) {
             (Some(p), None) => {
-                if p.trim().is_empty() || p.len() > 4096 || p.contains('\0') {
-                    return Err(bad("that is not a usable path"));
-                }
-                let base = if std::path::Path::new(p).is_absolute() {
-                    String::new()
-                } else {
-                    let cwd = self.ask_by(CtlOp::TabCwd { tab: tab.clone() }, deadline)?;
-                    cwd["cwd"].as_str().unwrap_or_default().to_string()
-                };
+                usable_path(p)?;
+                let base = self.base_for(&tab, p, deadline)?;
                 // A file nobody may open answers the same way as a missing one, so a probe learns nothing.
                 let (abs, real) = (self.resolve)(&base, p, &self.home).ok_or_else(|| {
                     CtlError::new(code::NOT_FOUND, "no such file that Flare may play")
@@ -2491,16 +2678,9 @@ impl AppDispatcher {
         let bad = |m: &str| CtlError::new(code::BAD_PARAMS, m.to_string());
         let title = title_param(params)?.unwrap_or_else(|| model::DEFAULT_TITLE.to_string());
         let p = str_param(params, "path")?.ok_or_else(|| bad("path is required"))?;
-        if p.trim().is_empty() || p.len() > 4096 || p.contains('\0') {
-            return Err(bad("that is not a usable path"));
-        }
+        usable_path(p)?;
         let deadline = Instant::now() + BROWSER_WAIT;
-        let base = if std::path::Path::new(p).is_absolute() {
-            String::new()
-        } else {
-            let cwd = self.ask_by(CtlOp::TabCwd { tab: tab.clone() }, deadline)?;
-            cwd["cwd"].as_str().unwrap_or_default().to_string()
-        };
+        let base = self.base_for(&tab, p, deadline)?;
         // A file nobody may open answers the same way as a missing one, so a probe learns nothing.
         let not_found = || CtlError::new(code::NOT_FOUND, "no such file that Flare may show");
         let (abs, real) = (apps.resolve_model)(&base, p, &self.home).ok_or_else(not_found)?;
@@ -2652,6 +2832,14 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>, CtlErr
     }
 }
 
+/// Refuses a `path` param no `view.*` call may resolve: blank, over 4096 bytes or with a NUL.
+fn usable_path(path: &str) -> Result<(), CtlError> {
+    if path.trim().is_empty() || path.len() > 4096 || path.contains('\0') {
+        return Err(CtlError::new(code::BAD_PARAMS, "that is not a usable path"));
+    }
+    Ok(())
+}
+
 /// A `url` param, vetted: http, https or about:blank, no login, no spaces (`normalize_url`).
 fn web_url(u: &str) -> Result<String, CtlError> {
     flare_surfaces::web::normalize_url(u).map_err(|e| {
@@ -2702,6 +2890,29 @@ fn bool_param(params: &Value, key: &str) -> Result<Option<bool>, CtlError> {
             format!("{key} must be true or false"),
         )),
     }
+}
+
+/// The `size` and `rotated` params of `browser.navigate`: the page's size, or None when the call gives neither.
+fn size_param(params: &Value) -> Result<Option<NavTo>, CtlError> {
+    let bad = |m: String| Err(CtlError::new(code::BAD_PARAMS, m));
+    let (word, rotated) = (str_param(params, "size")?, bool_param(params, "rotated")?);
+    let Some(word) = word else {
+        return match rotated {
+            Some(_) => bad("rotated goes with size".into()),
+            None => Ok(None),
+        };
+    };
+    let Some(size) = PageSize::parse(word) else {
+        return bad(format!(
+            "size is one of {}",
+            PageSize::ALL.map(PageSize::name).join(", ")
+        ));
+    };
+    let rotated = rotated.unwrap_or(false);
+    if rotated && size == PageSize::Fit {
+        return bad("rotated does not go with size fit".into());
+    }
+    Ok(Some(NavTo::Size { size, rotated }))
 }
 
 /// The `ref` param: the short name a look gave an element (`e12`).
@@ -2891,6 +3102,10 @@ pub fn agent_op(method: Method, params: &Value) -> Result<(AgentOp, Duration), C
 /// far fewer).
 pub const REMOTE_INPUT_RATE: f64 = 50.0;
 
+/// `remote.sessions` calls this host takes a second (a viewer asks once its keys rest) and `remote.places` calls.
+const REMOTE_SESSIONS_RATE: f64 = 10.0;
+const REMOTE_PLACES_RATE: f64 = 5.0;
+
 /// The tab a `remote.*` call names: a tab's public id, required.
 fn remote_tab(params: &Value) -> Result<String, CtlError> {
     match str_param(params, "tab")? {
@@ -2984,6 +3199,7 @@ fn key_event_of(k: flare_ctl::remote::KeyIntent) -> flare_term::keys::KeyEvent {
         shift: k.shift,
         alt: k.alt,
         meta: k.meta,
+        repeat: false,
     }
 }
 
@@ -3062,7 +3278,11 @@ impl AppDispatcher {
         };
         match method {
             Method::RemoteOpen => {
-                only_fields(params, &["folder", "resume", "open_id"], "remote.open")?;
+                only_fields(
+                    params,
+                    &["folder", "resume", "open_id", "past", "account"],
+                    "remote.open",
+                )?;
                 let folder = str_param(params, "folder")?
                     .ok_or_else(|| CtlError::new(code::BAD_PARAMS, "folder is required"))?;
                 // `~` alone is this host's home folder (remote sessions PR 7: the + menu's shell on a machine).
@@ -3100,6 +3320,35 @@ impl AppDispatcher {
                         ));
                     }
                 };
+                let bad = |m: &str| CtlError::new(code::BAD_PARAMS, m);
+                let past = match params.get("past") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err(bad("past is true or false")),
+                };
+                let account = match str_param(params, "account")? {
+                    None => None,
+                    Some(a) if past && crate::past_far::account_id(a) => Some(a.to_string()),
+                    Some(_) => return Err(bad("account is an account's id, for a past session")),
+                };
+                if past {
+                    // A session a person picked from this host's list: it is looked at again here, and the window
+                    // opens it only when nothing holds it.
+                    let session = resume
+                        .filter(|r| flare_agent::signal::is_session_id(r))
+                        .ok_or_else(|| bad("a past session needs its id in resume"))?;
+                    let folder = dir.to_string_lossy().into_owned();
+                    let facts = crate::past_host::Facts::parse(&self.ask(CtlOp::RemotePast)?);
+                    host.past()
+                        .check(&folder, &session, account.as_deref(), &facts)?;
+                    return self.ask(CtlOp::RemoteResume {
+                        folder,
+                        session,
+                        account,
+                        open_id,
+                        opener: viewer_of(ctx),
+                    });
+                }
                 self.ask(CtlOp::RemoteOpen {
                     folder: dir.to_string_lossy().into_owned(),
                     resume,
@@ -3116,6 +3365,16 @@ impl AppDispatcher {
                     _ => std::path::PathBuf::from(&self.home),
                 };
                 list_folder(&dir)
+            }
+            Method::RemoteSessions => self.remote_sessions(host, params),
+            Method::RemotePlaces => {
+                only_fields(params, &[], "remote.places")?;
+                self.spend_surface(
+                    "remote.places".into(),
+                    REMOTE_PLACES_RATE,
+                    "remote.places calls",
+                )?;
+                host.past().places()
             }
             Method::RemoteTabs => {
                 only_fields(params, &[], "remote.tabs")?;
@@ -3260,6 +3519,61 @@ impl AppDispatcher {
             Method::RemotePut => remote_put(host, params),
             _ => Err(CtlError::new(code::INTERNAL, "not a remote method")),
         }
+    }
+
+    /// `remote.sessions {folder?, words?, limit?, search?}`: this host's past sessions, the newest first. The window says
+    /// what is its own and what runs now; the transcripts are read on the call's threads (rule 34).
+    fn remote_sessions(
+        &self,
+        host: &Arc<crate::remote_host::RemoteHost>,
+        params: &Value,
+    ) -> Result<Value, CtlError> {
+        use flare_ctl::remote;
+        let bad = |m: &str| CtlError::new(code::BAD_PARAMS, m);
+        only_fields(
+            params,
+            &["folder", "inside", "words", "limit", "search"],
+            "remote.sessions",
+        )?;
+        let folder = match str_param(params, "folder")? {
+            None => None,
+            // It is compared with the sessions' own folders and never looked at.
+            Some(f) => {
+                host_folder(f)?;
+                Some(f.to_string())
+            }
+        };
+        let inside = match params.get("inside") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) if folder.is_some() || !*b => *b,
+            Some(_) => return Err(bad("inside is true or false, for a folder")),
+        };
+        let words = str_param(params, "words")?.map(str::to_string);
+        if (words.as_ref()).is_some_and(|w| w.chars().count() > remote::SESSIONS_WORDS_MAX) {
+            return Err(bad("words is too long"));
+        }
+        let search = str_param(params, "search")?.map(str::to_string);
+        if (search.as_ref()).is_some_and(|s| !remote::valid_open_id(s)) {
+            return Err(bad("search is 1 to 64 letters, digits, - or _"));
+        }
+        let limit = count_param(params, "limit", false)?
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(remote::SESSIONS_DEFAULT)
+            .clamp(1, remote::SESSIONS_MAX);
+        self.spend_surface(
+            "remote.sessions".into(),
+            REMOTE_SESSIONS_RATE,
+            "remote.sessions calls",
+        )?;
+        let facts = crate::past_host::Facts::parse(&self.ask(CtlOp::RemotePast)?);
+        let want = crate::past_sessions::Want {
+            folder,
+            inside,
+            words,
+            limit,
+        };
+        host.past()
+            .sessions(want, search, facts, remote::SESSIONS_TIME)
     }
 
     /// `remote.fetch {tab, path, chunk?}` (remote sessions PR 6, rule 303): one chunk of a file a followed tab's link
@@ -3471,6 +3785,14 @@ impl Dispatcher for AppDispatcher {
         if self.remote.as_ref().is_some_and(|r| r.is_bridge_key(token)) {
             return Some(Grant::Bridge);
         }
+        // The session list's key (issue #61): the person's own `flare sessions`.
+        if self
+            .list_key
+            .as_deref()
+            .is_some_and(|k| !token.is_empty() && crate::remote_host::same_secret(k, token))
+        {
+            return Some(Grant::Lister);
+        }
         self.mods.as_ref()?.grant_of_token(token)
     }
 
@@ -3556,6 +3878,12 @@ impl Dispatcher for AppDispatcher {
         // Opening a remote session (PR 5) only where this run has its machines.
         if self.machines.is_some() {
             all.push(Method::OpenRemoteSession);
+        }
+        if self.first_shell.is_some() {
+            all.push(Method::OpenClaudeHere);
+        }
+        if self.list_key.is_some() {
+            all.push(Method::SessionsList);
         }
         // Installing the staged build (rule 1326) only in an installed copy.
         if self.staged.is_some() {
@@ -3837,12 +4165,13 @@ impl AppDispatcher {
                 let tab = Self::tab_of_call(ctx)?;
                 let url = str_param(&params, "url")?;
                 let action = str_param(&params, "action")?;
-                let to = match (url, action) {
-                    (Some(u), None) => NavTo::Url(web_url(u)?),
-                    (None, Some("back")) => NavTo::Back,
-                    (None, Some("forward")) => NavTo::Forward,
-                    (None, Some("reload")) => NavTo::Reload,
-                    (None, Some(_)) => {
+                let to = match (url, action, size_param(&params)?) {
+                    (Some(u), None, None) => NavTo::Url(web_url(u)?),
+                    (None, Some("back"), None) => NavTo::Back,
+                    (None, Some("forward"), None) => NavTo::Forward,
+                    (None, Some("reload"), None) => NavTo::Reload,
+                    (None, None, Some(size)) => size,
+                    (None, Some(_), None) => {
                         return Err(CtlError::new(
                             code::BAD_PARAMS,
                             "action is back, forward or reload",
@@ -3851,7 +4180,7 @@ impl AppDispatcher {
                     _ => {
                         return Err(CtlError::new(
                             code::BAD_PARAMS,
-                            "give either url or action, not both and not neither",
+                            "give exactly one of url, action or size",
                         ));
                     }
                 };
@@ -3946,6 +4275,8 @@ impl AppDispatcher {
             Method::ViewFile => self.view_file(ctx, PanelKind::Text, &params),
             Method::RemoteOpen
             | Method::RemoteLs
+            | Method::RemoteSessions
+            | Method::RemotePlaces
             | Method::RemoteTabs
             | Method::RemoteAttach
             | Method::RemoteDetach
@@ -3961,6 +4292,8 @@ impl AppDispatcher {
             | Method::RemoteFind
             | Method::RemoteCompact => self.remote_call(ctx, method, &params),
             Method::OpenRemoteSession => self.open_remote(ctx, &params),
+            Method::OpenClaudeHere => self.open_claude(ctx, &params),
+            Method::SessionsList => self.sessions_list(ctx, &params),
             Method::InstallStaged => self.install_staged(&params),
             Method::DeviceList
             | Method::DeviceBoot
@@ -4044,17 +4377,23 @@ impl CtlServer {
         mods: Option<Arc<Hub>>,
         remote: Option<Arc<crate::remote_host::RemoteHost>>,
         machines: Arc<dyn crate::machines::MachinesPort>,
+        first_shell: FirstShell,
+        list_key: Option<String>,
     ) -> std::io::Result<Self> {
         let stopping = Arc::new(AtomicBool::new(false));
         let mut d = AppDispatcher::new(post, tab_of, real_resolve(), home, Arc::clone(&stopping))
             .with_eval(eval)
             .with_apps(apps)
-            .with_machines(machines);
+            .with_machines(machines)
+            .with_first_shell(first_shell);
         if let Some(hub) = mods {
             d = d.with_mods(hub);
         }
         if let Some(r) = remote {
             d = d.with_remote(r);
+        }
+        if let Some(key) = list_key {
+            d = d.with_list_key(key);
         }
         // An installed copy (rule 1326): the agent may install the staged build.
         if let Some((layout, _)) = crate::appctl::staged_glue::started() {
@@ -4370,6 +4709,54 @@ mod tests {
     }
 
     #[test]
+    fn browser_navigate_takes_a_size_alone() {
+        let (r, asked) = browser_rig();
+        let nav = |p: &Value| {
+            r.d.call(&agent_in_tab(), Method::BrowserNavigate, p.clone())
+        };
+        for (p, want) in [
+            (json!({"size": "phone"}), "Phone, rotated: false"),
+            (
+                json!({"size": "tablet-large", "rotated": true}),
+                "TabletLarge, rotated: true",
+            ),
+            (
+                json!({"size": "fit", "rotated": false}),
+                "Fit, rotated: false",
+            ),
+        ] {
+            nav(&p).unwrap();
+            assert_eq!(
+                asked.lock().unwrap().pop().unwrap(),
+                format!("navigate tab-1 Size {{ size: {want} }}")
+            );
+        }
+        for p in [
+            json!({"size": "phone", "url": "a.example"}),
+            json!({"size": "phone", "action": "reload"}),
+            json!({"size": "watch"}),
+            json!({"size": "Phone"}),
+            json!({"size": ""}),
+            json!({"size": 390}),
+            json!({"size": "phone", "rotated": "yes"}),
+            json!({"size": "phone", "rotated": 1}),
+            json!({"size": "fit", "rotated": true}),
+            json!({"rotated": true}),
+            json!({"rotated": true, "url": "a.example"}),
+            json!({"rotated": false, "action": "back"}),
+        ] {
+            let e = nav(&p).expect_err("refused");
+            assert_eq!(e.code, code::BAD_PARAMS, "{p}");
+        }
+        assert!(asked.lock().unwrap().is_empty(), "none reached the UI");
+        let e = nav(&json!({"size": "watch"})).unwrap_err();
+        assert_eq!(
+            e.message,
+            "size is one of fit, phone, phone-large, tablet, tablet-large, desktop, desktop-large"
+        );
+    }
+
+    #[test]
     fn panel_open_web_opens_a_page_and_anything_else_is_refused() {
         let (r, asked) = browser_rig();
         r.d.call(&agent_in_tab(), Method::PanelOpen, json!({"kind": "web"}))
@@ -4612,6 +4999,24 @@ mod tests {
         assert!(
             d.spend_bucket("tabs.answer:real".into(), 2.0, 1.0, one)
                 .is_err(),
+            "the real tab's bucket was not reset"
+        );
+    }
+
+    /// Audit 475-54: the same holds for the badge and progress buckets, one for each tab and source.
+    #[test]
+    fn a_full_decor_map_never_resets_a_live_bucket() {
+        let (d, _, _) = decor_rig();
+        let agent = DecorSource::Agent;
+        // The clock stands still, so the bucket stays empty once it is spent.
+        while d.spend_decor("real", &agent).is_ok() {}
+        for i in 0..DECOR_BUCKETS_MAX {
+            let _ = d.spend_decor(&format!("fake{i}"), &agent);
+        }
+        let e = d.spend_decor("another", &agent).unwrap_err();
+        assert_eq!(e.code, code::RATE_LIMITED);
+        assert!(
+            d.spend_decor("real", &agent).is_err(),
             "the real tab's bucket was not reset"
         );
     }
@@ -5913,7 +6318,7 @@ mod tests {
                     about,
                 } = op
                 {
-                    let seen = (tab.clone(), *report, *context, about.clone());
+                    let seen = (tab.clone(), report.clone(), *context, about.clone());
                     got.lock().unwrap().push(seen);
                 }
                 Ok(json!({}))
@@ -7407,6 +7812,284 @@ mod tests {
         );
     }
 
+    /// Issue #61: this run's list key, and only it, is the lister grant, and only that grant lists the sessions. The
+    /// window hears which tab the command ran in from the tab's secret alone.
+    #[test]
+    fn the_list_key_is_the_lister_grant_and_nothing_else_lists() {
+        const LIST_KEY: &str = "list-key-of-this-run";
+        let r = rig(
+            |op| match op {
+                CtlOp::SessionsList { caller } => Ok(json!({"caller": caller})),
+                _ => Ok(json!({})),
+            },
+            false,
+            &[],
+        );
+        let host = crate::remote_host::RemoteHost::with_key(BRIDGE_KEY.into());
+        let (d, ops) = (r.d.with_remote(host).with_list_key(LIST_KEY.into()), r.ops);
+        assert_eq!(d.resolve_token(LIST_KEY), Some(Grant::Lister));
+        assert_eq!(d.resolve_token("list-key-of-other-run"), None);
+        assert_eq!(d.resolve_token("list-key-of-that-run"), None);
+        assert_eq!(d.resolve_token(""), None);
+        assert_eq!(d.resolve_token(BRIDGE_KEY), Some(Grant::Bridge));
+        assert!(d.capabilities().contains(&Method::SessionsList));
+
+        for grant in [
+            Grant::Agent { eval: false },
+            Grant::Agent { eval: true },
+            plugin(None, &Permission::ALL).grant,
+            Grant::Remote,
+            Grant::Bridge,
+            Grant::Ui,
+        ] {
+            for tab in [None, Some("tab-1")] {
+                let c = ctx(tab, grant.clone());
+                assert_eq!(
+                    code_of(d.call(&c, Method::SessionsList, json!({}))),
+                    code::FORBIDDEN,
+                    "{grant:?}"
+                );
+            }
+        }
+        let outside = ctx(None, Grant::Lister);
+        assert_eq!(
+            code_of(d.call(&outside, Method::SessionsList, json!({"tab": "tab-2"}))),
+            code::BAD_PARAMS
+        );
+        assert!(ops.lock().unwrap().is_empty(), "the window heard nothing");
+
+        let list = |c: &CallContext| d.call(c, Method::SessionsList, json!({})).unwrap();
+        assert_eq!(list(&outside), json!({"caller": null}));
+        assert_eq!(
+            list(&ctx(Some("tab-1"), Grant::Lister)),
+            json!({"caller": "tab-1"})
+        );
+        assert_eq!(
+            ops.lock().unwrap().as_slice(),
+            ["CtlOp::SessionsList", "CtlOp::SessionsList"]
+        );
+
+        let bare = rig(ok_all, false, &[]);
+        assert_eq!(bare.d.resolve_token(LIST_KEY), None);
+        assert!(!bare.d.capabilities().contains(&Method::SessionsList));
+    }
+
+    /// Rule 1827: `open.claude` (`flare open <folder> --claude`) checks its values again, opens only a folder that is
+    /// there, in the shell picked for it, and never in front for a caller inside a tab. The message is handed to the
+    /// window as a checked start whose debug text does not hold it.
+    #[test]
+    fn open_claude_checks_everything_and_stays_behind_for_a_caller_in_a_tab() {
+        use flare_shells::first::Picked;
+        type Asked = (String, String, bool, Option<String>, String);
+        let seen: Arc<Mutex<Vec<Asked>>> = Arc::default();
+        let s2 = seen.clone();
+        let r = rig(
+            move |op| {
+                if let CtlOp::OpenClaude {
+                    folder,
+                    first,
+                    shell,
+                    front,
+                    caller,
+                    claim: _,
+                } = op
+                {
+                    s2.lock().unwrap().push((
+                        folder.clone(),
+                        shell.clone(),
+                        *front,
+                        caller.clone(),
+                        format!("{first:?}"),
+                    ));
+                }
+                Ok(json!({"tab": "t9"}))
+            },
+            false,
+            &[],
+        );
+        let d = r.d.with_first_shell(Arc::new(|| {
+            Ok(Picked {
+                id: "pwsh".into(),
+                name: "PowerShell 7".into(),
+                instead_of: Some("Command Prompt".into()),
+            })
+        }));
+        assert!(d.capabilities().contains(&Method::OpenClaudeHere));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_string_lossy().into_owned();
+        let outside = CallContext {
+            tab: None,
+            ..agent_in_tab()
+        };
+        for bad in [
+            json!({"message": "do it"}),
+            json!({"folder": "relative"}),
+            json!({"folder": format!("{dir}\u{7}")}),
+            json!({"folder": dir, "message": "update"}),
+            json!({"folder": dir, "message": "a \u{1b}[2J"}),
+            json!({"folder": dir, "message": 7}),
+            json!({"folder": dir, "front": "yes"}),
+            json!({"folder": dir, "remote_control": "no"}),
+            json!({"folder": dir, "command": "calc"}),
+        ] {
+            assert_eq!(
+                code_of(d.call(&outside, Method::OpenClaudeHere, bad.clone())),
+                code::BAD_PARAMS,
+                "{bad}"
+            );
+        }
+        let gone = tmp.path().join("gone").to_string_lossy().into_owned();
+        assert_eq!(
+            code_of(d.call(&outside, Method::OpenClaudeHere, json!({"folder": gone}))),
+            code::NOT_FOUND
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "nothing reached the window"
+        );
+        let ask = json!({"folder": dir, "message": "my secret words", "front": true});
+        let v = d
+            .call(&outside, Method::OpenClaudeHere, ask.clone())
+            .unwrap();
+        assert_eq!(v["tab"], "t9");
+        assert_eq!(v["instead_of"], "Command Prompt");
+        assert!(!v.to_string().contains("secret"));
+        d.call(&agent_in_tab(), Method::OpenClaudeHere, ask)
+            .unwrap();
+        let got = seen.lock().unwrap();
+        assert_eq!(got[0].0, dir);
+        assert_eq!((got[0].1.as_str(), got[0].2), ("pwsh", true));
+        assert_eq!(got[0].3, None);
+        assert!(!got[1].2, "a caller in a tab never opens one in front");
+        assert_eq!(got[1].3, agent_in_tab().tab);
+        assert!(!got[0].4.contains("secret"), "{}", got[0].4);
+
+        let bare = rig(|_| Ok(json!({})), false, &[]);
+        assert!(!bare.d.capabilities().contains(&Method::OpenClaudeHere));
+        assert_eq!(
+            code_of(
+                bare.d
+                    .call(&outside, Method::OpenClaudeHere, json!({"folder": dir}))
+            ),
+            code::UNAVAILABLE
+        );
+        let none = rig(|_| Ok(json!({})), false, &[]);
+        let d = none.d.with_first_shell(Arc::new(|| Err("no shell".into())));
+        assert_eq!(
+            code_of(d.call(&outside, Method::OpenClaudeHere, json!({"folder": dir}))),
+            code::UNAVAILABLE
+        );
+    }
+
+    /// Rule 1827: a network folder is refused as one, before anything looks at it (a look answers `not_found`).
+    #[test]
+    fn open_claude_refuses_a_network_folder_before_it_looks() {
+        let r = rig(|_| Ok(json!({"tab": "t9"})), false, &[]);
+        let d = r.d.with_first_shell(Arc::new(|| Err("no shell".into())));
+        #[cfg(windows)]
+        let remote = [
+            r"\\host.invalid\share",
+            "//host.invalid/share",
+            r"\\?\UNC\host.invalid\share",
+            r"\\.\C:\..\UNC\host.invalid\s",
+        ];
+        #[cfg(not(windows))]
+        let remote = ["//host.invalid/share", "/net/host.invalid/share"];
+        for folder in remote {
+            let e = d
+                .call(
+                    &agent_in_tab(),
+                    Method::OpenClaudeHere,
+                    json!({"folder": folder}),
+                )
+                .unwrap_err();
+            assert_eq!(e.code, code::BAD_PARAMS, "{folder}: {}", e.message);
+            assert!(e.message.contains("network"), "{folder}: {}", e.message);
+        }
+    }
+
+    /// Rule 1827: five new Claudes at once, then one every 12 seconds; an ask that opened nothing is not counted.
+    #[test]
+    fn open_claude_has_a_limit_that_only_opened_tabs_use_up() {
+        let busy = Arc::new(AtomicBool::new(true));
+        let b2 = busy.clone();
+        let r = rig(
+            move |_| {
+                if b2.load(Ordering::SeqCst) {
+                    Err(CtlError::new(code::BUSY, "saved tabs"))
+                } else {
+                    Ok(json!({"tab": "t9"}))
+                }
+            },
+            false,
+            &[],
+        );
+        let d = r.d.with_clock(still).with_first_shell(Arc::new(|| {
+            Ok(flare_shells::first::Picked {
+                id: "pwsh".into(),
+                name: "PowerShell 7".into(),
+                instead_of: None,
+            })
+        }));
+        let tmp = tempfile::tempdir().unwrap();
+        let ask = json!({"folder": tmp.path().to_string_lossy()});
+        let call = |ctx: &CallContext| d.call(ctx, Method::OpenClaudeHere, ask.clone());
+        for _ in 0..20 {
+            assert_eq!(code_of(call(&agent_in_tab())), code::BUSY);
+        }
+        busy.store(false, Ordering::SeqCst);
+        for _ in 0..5 {
+            call(&agent_in_tab()).unwrap();
+        }
+        let outside = CallContext {
+            tab: None,
+            ..agent_in_tab()
+        };
+        for ctx in [agent_in_tab(), outside] {
+            assert_eq!(code_of(call(&ctx)), code::RATE_LIMITED);
+        }
+    }
+
+    /// Rule 1827: an ask the window never took answers `busy` (the command asks again) and can open nothing later; one it
+    /// took and did not answer in time stays `timeout`, so no message is ever sent twice.
+    #[test]
+    fn a_timed_out_open_claude_is_asked_again_only_when_the_window_did_not_take_it() {
+        for taken in [false, true] {
+            let kept: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::default();
+            let k2 = kept.clone();
+            let r = rig(
+                move |op| {
+                    if let CtlOp::OpenClaude { claim, .. } = op {
+                        claim.store(taken, Ordering::SeqCst);
+                        *k2.lock().unwrap() = Some(Arc::clone(claim));
+                    }
+                    Err(CtlError::new(code::TIMEOUT, "late"))
+                },
+                false,
+                &[],
+            );
+            let d = r.d.with_first_shell(Arc::new(|| {
+                Ok(flare_shells::first::Picked {
+                    id: "pwsh".into(),
+                    name: "PowerShell 7".into(),
+                    instead_of: None,
+                })
+            }));
+            let tmp = tempfile::tempdir().unwrap();
+            let ask = json!({"folder": tmp.path().to_string_lossy()});
+            let want = if taken { code::TIMEOUT } else { code::BUSY };
+            assert_eq!(
+                code_of(d.call(&agent_in_tab(), Method::OpenClaudeHere, ask)),
+                want
+            );
+            let claim = kept.lock().unwrap().take().expect("the ask");
+            assert!(
+                claim.load(Ordering::SeqCst),
+                "the window cannot take it now"
+            );
+        }
+    }
+
     /// Rule 1326: `install.staged` reads the stage on the worker, says its commit and signer, holds an agent on macOS to
     /// a Developer ID build (before the window hears of it), and hands the window the stage's signature to arm. A run
     /// that is no installed copy neither lists it nor installs anything.
@@ -7578,6 +8261,115 @@ mod tests {
                 "CtlOp::RemoteOpen",
                 "CtlOp::RemoteOpen"
             ]
+        );
+    }
+
+    /// A dispatcher whose window says what its workers need, with a Claude folder of the test's own.
+    fn past_rig(claude: &std::path::Path) -> (AppDispatcher, Arc<Mutex<Vec<String>>>) {
+        let facts = crate::past_host::tests::facts(claude).to_json();
+        let r = rig(
+            move |op| match op {
+                CtlOp::RemotePast => Ok(facts.clone()),
+                _ => Ok(json!({"ok": true})),
+            },
+            false,
+            &[],
+        );
+        let host = crate::remote_host::RemoteHost::with_key(BRIDGE_KEY.into());
+        host.past().set(crate::past_host::tests::deps(|_| true));
+        let mut d = r.d.with_remote(host);
+        d.clock = still;
+        (d, r.ops)
+    }
+
+    #[test]
+    fn remote_sessions_checks_every_param_and_never_repeats_the_words() {
+        use crate::past_host::tests::{id, transcript};
+        let tmp = tempfile::tempdir().unwrap();
+        transcript(tmp.path(), 1, "a needle in it");
+        let (d, ops) = past_rig(tmp.path());
+        let c = bridge(1);
+        for bad in [
+            json!({"folder": "relative"}),
+            json!({"folder": "C:\\a\nb"}),
+            json!({"folder": 7}),
+            json!({"words": "x".repeat(201)}),
+            json!({"words": 7}),
+            json!({"limit": "9"}),
+            json!({"search": "a b"}),
+            json!({"path": "C:\\a"}),
+        ] {
+            let e = d.call(&c, Method::RemoteSessions, bad.clone()).unwrap_err();
+            assert_eq!(e.code, code::BAD_PARAMS, "{bad}");
+        }
+        assert!(ops.lock().unwrap().is_empty(), "the window heard of none");
+        let e = d
+            .call(&c, Method::RemoteSessions, json!({"words": "q"}))
+            .unwrap_err();
+        assert_eq!(e.code, code::BAD_PARAMS);
+        assert!(!e.message.contains('q'));
+        let v = d
+            .call(
+                &c,
+                Method::RemoteSessions,
+                json!({"words": "needle", "limit": 1000}),
+            )
+            .unwrap();
+        assert_eq!(v["sessions"][0]["id"], id(1));
+        let v = d
+            .call(&c, Method::RemoteSessions, json!({"words": "nothing here"}))
+            .unwrap();
+        assert_eq!(v["sessions"], json!([]));
+        let mut limited = false;
+        for _ in 0..20 {
+            limited |= d
+                .call(&c, Method::RemoteSessions, json!({"limit": 1}))
+                .is_err_and(|e| e.code == code::RATE_LIMITED);
+        }
+        assert!(limited);
+        assert!(d.call(&c, Method::RemotePlaces, json!({})).is_ok());
+        assert_eq!(
+            code_of(d.call(&c, Method::RemotePlaces, json!({"path": "x"}))),
+            code::BAD_PARAMS
+        );
+        for m in [Method::RemoteSessions, Method::RemotePlaces] {
+            assert_eq!(Method::parse(m.name()), Some(m));
+            assert!(d.capabilities().contains(&m), "{}", m.name());
+        }
+    }
+
+    /// A picked past session is looked at on the worker before the window hears of it; a plain open is as it was.
+    #[test]
+    fn remote_open_of_a_past_session_is_checked_on_the_host() {
+        use crate::past_host::tests::id;
+        let tmp = tempfile::tempdir().unwrap();
+        let (d, ops) = past_rig(tmp.path());
+        let c = bridge(1);
+        let here = tmp.path().to_string_lossy().into_owned();
+        let open = |more: Value| {
+            let mut p = json!({"folder": here, "resume": id(1), "past": true});
+            for (k, v) in more.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            d.call(&c, Method::RemoteOpen, p)
+        };
+        for bad in [
+            json!({"resume": null}),
+            json!({"resume": "codex"}),
+            json!({"past": "yes"}),
+            json!({"account": "../../x"}),
+            json!({"account": "3fa9c2d1", "past": false}),
+        ] {
+            assert_eq!(code_of(open(bad.clone())), code::BAD_PARAMS, "{bad}");
+        }
+        assert!(ops.lock().unwrap().is_empty());
+        let e = open(json!({"account": "3fa9c2d1"})).unwrap_err();
+        assert_eq!(e.message, crate::past_sessions::Why::AccountRemoved.words());
+        assert_eq!(*ops.lock().unwrap(), ["CtlOp::RemotePast"]);
+        assert!(open(json!({})).is_ok());
+        assert_eq!(
+            ops.lock().unwrap()[1..],
+            ["CtlOp::RemotePast", "CtlOp::RemoteResume"]
         );
     }
 

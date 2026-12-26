@@ -1,0 +1,119 @@
+// The second shell's drawer: a plain shell under the tab's own terminal. app.slint gives it the whole terminal column and
+// two heights: `rest-h`, which its grid is fitted to, and `drawn-h`, which follows the pointer while its top edge is
+// dragged. Everything it draws is at the column's foot; above that it draws nothing and takes no pointer.
+
+import { Theme, Px } from "theme.slint";
+import { TermScrollbar } from "scrollbar.slint";
+
+export component ShellDrawer inherits Rectangle {
+    in property <bool> shown;
+    in property <length> rest-h;
+    in property <length> drawn-h;
+    // It has the keyboard: its top edge is drawn in the accent.
+    in property <bool> has-keys;
+    in property <image> picture;
+    in property <MouseCursor> cursor: MouseCursor.text;
+    in property <bool> scroll-on: false;
+    in property <float> scroll-top: 0;
+    in property <float> scroll-len: 1;
+    in property <bool> scroll-back: false;
+
+    // The edge's own room above the grid, the same with and without the keys, so the line never covers a row and the
+    // grid keeps its size.
+    out property <length> edge-h: Px.snap(2px);
+    // In the window: the top edge, and the grid.
+    out property <length> edge-y: body.absolute-position.y;
+    out property <length> grid-x: grid.absolute-position.x;
+    out property <length> grid-y: grid.absolute-position.y;
+    out property <length> grid-w: grid.width;
+    out property <length> grid-h: grid.height;
+
+    // The edge was taken, moved (to the height it asks for) and let go.
+    callback grabbed();
+    callback dragged(length);
+    callback let-go();
+    // The pointer over the grid, as app.slint's `grid-pointer`.
+    callback pointer(int, int, length, length, bool, bool, bool);
+    callback pointer-left();
+
+    body := Rectangle {
+        x: 0px;
+        y: root.height - root.drawn-h;
+        width: root.width;
+        height: root.drawn-h;
+        clip: true;
+        visible: root.shown;
+        background: Theme.term-ground;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: root.has-keys ? root.edge-h : Px.hair();
+            background: root.has-keys ? Theme.accent : Theme.divider;
+        }
+        grid := Rectangle {
+            x: 0px;
+            y: root.edge-h;
+            width: parent.width;
+            height: max(0px, root.rest-h - root.edge-h);
+            clip: true;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.picture;
+                image-fit: fill;
+                image-rendering: pixelated;
+                // As the main grid's picture: no element of its own to a screen reader.
+                accessible-role: none;
+            }
+            TouchArea {
+                mouse-cursor: root.cursor;
+                changed has-hover => {
+                    if !self.has-hover { root.pointer-left(); }
+                }
+                pointer-event(e) => {
+                    root.pointer(
+                        e.kind == PointerEventKind.down ? 0 : (e.kind == PointerEventKind.up ? 1 : (e.kind == PointerEventKind.move ? 2 : 3)),
+                        e.button == PointerEventButton.left ? 0 : (e.button == PointerEventButton.middle ? 1 : (e.button == PointerEventButton.right ? 2 : 3)),
+                        self.mouse-x, self.mouse-y,
+                        e.modifiers.control, e.modifiers.shift, e.modifiers.alt);
+                }
+            }
+            TermScrollbar {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                on: root.scroll-on;
+                top: root.scroll-top;
+                len: root.scroll-len;
+                back: root.scroll-back;
+            }
+        }
+    }
+    // The drag edge: 8 px of hit area centred on the top edge, over both terminals.
+    grip := Rectangle {
+        property <length> start-h;
+        property <length> start-pointer;
+        x: 0px;
+        y: Px.snap(root.height - root.drawn-h - self.height / 2);
+        width: root.width;
+        height: Px.snap(8px);
+        visible: root.shown;
+        background: transparent;
+        TouchArea {
+            mouse-cursor: MouseCursor.row-resize;
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                    grip.start-h = root.rest-h;
+                    grip.start-pointer = grip.absolute-position.y + self.mouse-y;
+                    root.grabbed();
+                } else if ((e.kind == PointerEventKind.up && e.button == PointerEventButton.left) || e.kind == PointerEventKind.cancel) {
+                    root.let-go();
+                }
+            }
+            moved => { root.dragged(grip.start-h + (grip.start-pointer - (grip.absolute-position.y + self.mouse-y))); }
+        }
+    }
+}

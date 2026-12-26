@@ -300,6 +300,9 @@ fn serve(raw: usize, stop: &AtomicBool, dispatch: &Dispatch) {
         }
         if connected != 0 || err == ERROR_PIPE_CONNECTED || err == ERROR_NO_DATA {
             talk(raw, stop, dispatch);
+        } else {
+            // A failure that lasts must not spin; far below the time the drop waits for this thread.
+            std::thread::sleep(Duration::from_millis(20)); // sync-ok: the hook's own thread, only under --e2e
         }
         // SAFETY: valid pipe handle; makes the instance ready for the next client.
         unsafe { DisconnectNamedPipe(raw as _) };

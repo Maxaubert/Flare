@@ -445,6 +445,38 @@ fn an_answer_streams_and_is_never_held_whole() {
     assert!(rest.contains("event: two"));
 }
 
+/// Rule 1672: an upstream that goes silent in the middle of an answer is given up after the idle time, and the client
+/// sees the answer end without its last chunk instead of a call that never ends.
+#[test]
+fn an_upstream_that_goes_silent_ends_the_answer() {
+    let (end_tx, end_rx) = mpsc::channel::<()>();
+    let end_rx = Mutex::new(end_rx);
+    let (up, _) = upstream(Box::new(move |s: &mut TcpStream| {
+        let _ = write!(
+            s,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+        );
+        let _ = s.flush();
+        // The connection stays open and silent until the test is over.
+        let _ = end_rx.lock().unwrap().recv_timeout(Duration::from_secs(60));
+    }));
+    let agent: ureq::Agent = upstream_config(Duration::from_secs(2))
+        .proxy(None)
+        .build()
+        .into();
+    let r = Relay::start_with(&up, SETTLE, None, agent).unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", r.port())).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    s.write_all(messages(r.port(), "s1", "{}").as_bytes())
+        .unwrap();
+    let mut got = String::new();
+    s.read_to_string(&mut got)
+        .expect("the relay closes the connection, not the client's own limit");
+    assert!(got.starts_with("HTTP/1.1 200"), "{got}");
+    assert!(!got.contains("0\r\n\r\n"), "never a whole answer: {got}");
+    drop(end_tx);
+}
+
 /// Rule 1660 end to end: nothing refused before a switch or while it settles; after it, one 401 per session, then the
 /// session's calls go on.
 #[test]

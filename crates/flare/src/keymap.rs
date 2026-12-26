@@ -56,6 +56,7 @@ pub fn with_own_modifier(
 /// `text` is dropped when Ctrl is down without Alt: winit then reports the control byte
 /// ("\u{3}" for Ctrl+C), and the encoder decides from the physical key instead.
 /// A modifier key carries its own flag on its press and not on its release ([`with_own_modifier`]).
+/// `repeat` is false here: the window's key arm sets it from winit's event.
 pub fn key_event_from_parts(
     pressed: bool,
     physical: &PhysicalKey,
@@ -79,6 +80,7 @@ pub fn key_event_from_parts(
         shift: mods.shift_key(),
         alt,
         meta: mods.super_key(),
+        repeat: false,
     }
 }
 
@@ -289,6 +291,7 @@ mod tests {
                 shift: false,
                 alt: false,
                 meta: false,
+                repeat: false,
             }
         );
         assert_eq!(encode_key(&ev, false), Some(vec![3]));

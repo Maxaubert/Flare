@@ -31,4 +31,14 @@ unchanged, Windows and macOS CI green, then the merge question per PR.
 ## Measured by hand, not code
 
 Codex/agy prompt keys, the typed-answer row hint, the question and Remote Control screens were measured only in a
-Windows ConPTY. The probes are Windows-only; a Mac re-measure can follow on request.
+Windows ConPTY. Mac re-measure, 2026-12-23 (Claude Code 2.1.357, Codex 0.165.0, in a pty, headless, sandboxed):
+
+- Question forms: `tools/question-probe/drive.py` now runs on a Mac (no package needed; the sandbox trusts the work
+  folder by its real path, `/private/var/...`). Flare's own pty, terminal model and planner answered all four shapes
+  (form3, multi1, test4, wide4) at 120x40, 60x40 and fullscreen, 12 of 12, and the fake API got the right answers.
+  This covers the question screens and the typed-answer row ("Type it if it is not listed").
+- Codex prompt keys: `agent_record.rs` now runs on a Mac and plans the keys as the Mac build does (`KeyOs::HOST`).
+  Every key works in Codex 0.165.0 except undo: Codex logs the F7 Flare sends as an unhandled key (script lines 22
+  and 126; 27 and 29 follow from it). Re-run on Codex 0.180.0 (2026-12-24): all 227 steps pass, undo included, and
+  Codex logs no unhandled key, so Flare's Mac undo for Codex needs no change.
+- Not measured on a Mac: agy (not installed) and the Remote Control screens (they need a signed-in Claude).

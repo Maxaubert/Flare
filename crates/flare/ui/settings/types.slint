@@ -14,6 +14,21 @@ export struct SetOption { id: string, name: string, face: string, vendor: string
 // the machine is checked, and whether Add can be pressed. Machine pairing PR 3: `code-for` names the nearby computer
 // picked ("" for none: no code field), and `code` is what is typed in "Code shown on <name>".
 export struct MachineAddLook { pick: string, options: [SetOption], typing: bool, address: string, user: string, error: string, busy: bool, can-add: bool, code-for: string, code: string }
+// The dialog of the Your words card (words.slint): `editing` a word of the list or adding one, what is typed in Word and
+// Sounds like (spellings with commas between them), and the red line ("" for none).
+export struct WordEditLook { editing: bool, word: string, sounds: string, error: string }
+// The Voice models page (voice.slint): a chip, and a model's card on the page or in the drawer. `state` is 0 not here, 1 on its
+// way, 2 here, 3 in use, 4 being removed; `ribbon` is the accent edge and the corner ribbon; `warn` says `line` is a
+// failure. `heading`, `best`, `note` and `hi` (the keys are on it) are the drawer's.
+export struct VoiceChip { id: string, label: string, on: bool, holds-use: bool }
+export struct VoiceCard {
+    id: string, name: string, vendor: string, letters: string, size: string, languages: string, speed: string, slow: bool,
+    state: int, ribbon: bool, can-use: bool, can-remove: bool, can-retry: bool,
+    progress: float, amount: string, line: string, warn: bool,
+    heading: string, best: bool, note: string, hi: bool,
+}
+// A language of the drawer's list: its English name, its own, and Auto-detect's line.
+export struct VoiceLang { id: string, name: string, own: string, sub: string, added: bool, hi: bool }
 // The host's code dialog (machine pairing PR 3, rule 1257): "<name> wants to connect", the code ("482 913"), and
 // "Enter this code on <name>".
 export struct PairCodeLook { title: string, code: string, line: string }
@@ -44,7 +59,6 @@ export struct SetRow {
     // The Dictation page (M8 Task 25). `value` is the key text or the chosen microphone; `num` the download percentage.
     capturing: bool,                            // key: the field waits for a key
     testing: bool,                              // mic: the meter is live
-    limited: bool,                              // language select: the model picks its own language
     vendor: string,                             // model block: "openai" or "nvidia"
     size-text: string, recommended: bool, badge: string,
     state: string,                              // model block: absent, downloading, installed or active

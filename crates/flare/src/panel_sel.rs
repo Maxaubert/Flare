@@ -36,7 +36,7 @@ fn chars(s: &str) -> usize {
 }
 
 /// The byte where character `ch` of `s` starts (the length when `ch` is past the end).
-fn byte_at(s: &str, ch: usize) -> usize {
+pub(crate) fn byte_at(s: &str, ch: usize) -> usize {
     s.char_indices().nth(ch).map_or(s.len(), |(b, _)| b)
 }
 
@@ -150,6 +150,22 @@ impl RowMap {
             start += n;
         }
         (self.first_row(line), 0)
+    }
+
+    /// What `row` shows: its line, the first character of that line on it, and its text. None below the last row.
+    pub(crate) fn row_at<'a, L: AsRef<str>>(
+        &self,
+        lines: &'a [L],
+        row: usize,
+    ) -> Option<(usize, usize, &'a str)> {
+        if row >= self.rows {
+            return None;
+        }
+        let line = self.line_of(row);
+        let parts = self.parts(lines.get(line)?.as_ref());
+        let k = row.checked_sub(self.first_row(line))?;
+        let text = parts.get(k).copied()?;
+        Some((line, parts[..k].iter().map(|p| chars(p)).sum(), text))
     }
 }
 
@@ -532,6 +548,28 @@ mod tests {
         assert_eq!(map.place(&lines, Pos::new(0, 8)), (1, 0));
         assert_eq!(map.place(&lines, Pos::new(0, 20)), (2, 4));
         assert_eq!(map.place(&lines, Pos::new(1, 5)), (3, 5));
+    }
+
+    #[test]
+    fn row_at_names_the_line_and_the_first_character_with_and_without_wrap() {
+        let lines = ["0123456789abcdefghij", "", "\u{65e5}\u{672c}\u{8a9e}xyz12"];
+        let flat = RowMap::lines(3);
+        assert_eq!(flat.row_at(&lines, 0), Some((0, 0, lines[0])));
+        assert_eq!(flat.row_at(&lines, 1), Some((1, 0, "")));
+        assert_eq!(flat.row_at(&lines, 2), Some((2, 0, lines[2])));
+        assert_eq!(flat.row_at(&lines, 3), None);
+        let map = RowMap::wrapped(8, &nums_of(&lines, 8));
+        assert_eq!(map.row_at(&lines, 0), Some((0, 0, "01234567")));
+        assert_eq!(map.row_at(&lines, 1), Some((0, 8, "89abcdef")));
+        assert_eq!(map.row_at(&lines, 2), Some((0, 16, "ghij")));
+        assert_eq!(map.row_at(&lines, 3), Some((1, 0, "")));
+        // Three wide characters take six columns, so five characters fill the row: characters are counted, not columns.
+        let wide = Some((2, 0, "\u{65e5}\u{672c}\u{8a9e}xy"));
+        assert_eq!(map.row_at(&lines, 4), wide);
+        assert_eq!(map.row_at(&lines, 5), Some((2, 5, "z12")));
+        assert_eq!(map.row_at(&lines, 6), None);
+        // Fewer lines than the map knows: nothing, and no crash.
+        assert_eq!(map.row_at(&lines[..1], 5), None);
     }
 
     #[test]

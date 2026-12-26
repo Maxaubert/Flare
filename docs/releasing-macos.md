@@ -18,8 +18,8 @@ For Apple Silicon, macOS 15 or later, channel `osx` of the same GitHub release `
 An update swaps the whole bundle: Velopack's `UpdateMac` unpacks the new `Flare.app` beside the old one and exchanges
 the two in one call (`renamex_np`, as Sparkle does), so every signature in the app is the new release's own and
 nothing is patched in place (rules 1046 and 1047). The packages wait in `~/Library/Caches/velopack/Flare/packages`.
-The updater inside the app stays compiled out until the repository is public, exactly as on Windows
-(`docs/updater-flip.md`; `vars.FLARE_LIVE_UPDATES`).
+The updater inside the app stays compiled out until the flip in `docs/updater-flip.md` is applied, exactly as on
+Windows (`vars.FLARE_LIVE_UPDATES`).
 
 ## The scripts
 

@@ -116,7 +116,13 @@ fn a_second_launch_with_the_flag_previews_in_the_running_app_and_exits_0() {
         ),
         "the first launch never wrote its state"
     );
-    let tabs_before = std::fs::read(sb.profile.join("tabs.json")).ok();
+    // The first launch saves its (empty) tab list a moment after it starts: read it only once it is there.
+    let tabs = || std::fs::read(sb.profile.join("tabs.json")).ok();
+    assert!(
+        first.wait_for(|| tabs().is_some(), WAIT),
+        "the first launch never saved its tabs"
+    );
+    let tabs_before = tabs();
 
     let second = launch(&sb, &[], &["--preview-update"]);
     assert!(
@@ -133,7 +139,7 @@ fn a_second_launch_with_the_flag_previews_in_the_running_app_and_exits_0() {
         "the running app never showed the preview chip"
     );
     assert_eq!(
-        std::fs::read(sb.profile.join("tabs.json")).ok(),
+        tabs(),
         tabs_before,
         "tabs.json changed: the preview opened a tab"
     );

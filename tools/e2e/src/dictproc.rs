@@ -88,29 +88,23 @@ mod tests {
 
     #[test]
     fn processes_outside_the_engine_folder_are_not_counted() {
-        let engine = Path::new(r"C:\Users\Admin\Documents\Claude\Github\Flare\vendor\whisper");
+        let engine = Path::new(r"C:\dev\Flare\vendor\whisper");
         let paths = vec![
-            PathBuf::from(
-                r"C:\Users\Admin\Documents\Claude\Github\Flare\vendor\whisper\whisper-server.exe",
-            ),
+            PathBuf::from(r"C:\dev\Flare\vendor\whisper\whisper-server.exe"),
             // The owner's own dictation tool runs its own server: never counted, never touched.
             PathBuf::from(
                 r"C:\Program Files\Another Dictation App\resources\bin\whisper\whisper-server.exe",
             ),
             // A folder whose name starts the same is a different folder.
-            PathBuf::from(
-                r"C:\Users\Admin\Documents\Claude\Github\Flare\vendor\whisper2\whisper-server.exe",
-            ),
-            PathBuf::from(
-                r"C:\Users\Admin\Documents\Claude\Github\Flare\.claude\targets\t1\debug\whisper-server.exe",
-            ),
+            PathBuf::from(r"C:\dev\Flare\vendor\whisper2\whisper-server.exe"),
+            PathBuf::from(r"C:\dev\Flare\.claude\targets\t1\debug\whisper-server.exe"),
         ];
         assert_eq!(count_under(&paths, engine), 1);
         // Case does not matter and a forward slash is the same separator.
         assert_eq!(
             count_under(
                 &[PathBuf::from(
-                    r"c:/users/admin/documents/claude/github/flare/vendor/WHISPER/whisper-server.exe"
+                    r"c:/dev/flare/vendor/WHISPER/whisper-server.exe"
                 )],
                 engine
             ),

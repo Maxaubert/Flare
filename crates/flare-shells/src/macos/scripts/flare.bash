@@ -6,6 +6,9 @@
 # out of the environment before the login files run and started at the end, with their PATH.
 __flare_resume=${FLARE_RESUME_ID-}
 unset FLARE_RESUME_ID
+__flare_first_name=${FLARE_FIRST_NAME-}
+__flare_first_message=${FLARE_FIRST_MESSAGE-}
+unset FLARE_FIRST_NAME FLARE_FIRST_MESSAGE
 if [ -r /etc/profile ]; then . /etc/profile; fi
 if [ -r ~/.bash_profile ]; then
   . ~/.bash_profile
@@ -29,6 +32,17 @@ __flare_osc7() {
 }
 PROMPT_COMMAND="__flare_osc7${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
 
+# A new Claude tab asked for with a first message (rule 1827): FLARE_FIRST_NAME (its Remote Control name) and
+# FLARE_FIRST_MESSAGE are free text, so they are only ever quoted arguments: the message comes after `--`.
+__flare_first_run() {
+  local n=$__flare_first_name m=$__flare_first_message
+  unset __flare_first_name __flare_first_message
+  set --
+  if [ -n "$n" ]; then set -- "$@" "--remote-control=$n"; fi
+  if [ -n "$m" ]; then set -- "$@" -- "$m"; fi
+  claude "$@"
+}
+
 # A restored tab that hosted an agent: a Claude session id Flare has checked, or codex:last / agy:last,
 # or claude:new (a new blank Claude). A switch: in front of the id adds --allow-account-switch (rule 1543).
 __flare_resume_run() {
@@ -41,6 +55,14 @@ __flare_resume_run() {
     claude:new) claude ;;
     claude:login) claude auth login ;;
     codex:login) codex login ;;
+    claude:first) __flare_first_run ;;
+    # "Fork session": a new session that starts as a copy of the checked id behind the mark.
+    claude:fork:*)
+      r=${r#claude:fork:}
+      if [[ -n $r && $r != -* && $r != *[^0-9A-Fa-f-]* ]]; then
+        claude --resume "$r" --fork-session
+      fi
+      ;;
     *)
       if [[ -n $r && $r != -* && $r != *[^0-9A-Fa-f-]* ]]; then
         claude --resume "$r" ${sw:+"$sw"}

@@ -124,7 +124,7 @@ pub const NONE_FOUND: &str = "No plugins yet. Add one to the plugins folder and 
 
 /// A static copy of a made-up id: rows and sections are named by `&'static str`, a mod's id is known only at
 /// run time, and each distinct id is kept once for the life of the process (at most 64 mods per scan).
-fn intern(s: String) -> &'static str {
+pub(super) fn intern(s: String) -> &'static str {
     static SEEN: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
     let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let set = g.get_or_insert_with(HashSet::new);

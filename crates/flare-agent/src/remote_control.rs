@@ -94,6 +94,20 @@ fn is_panel_rule(r: &str) -> bool {
     t.chars().count() >= 20 && t.chars().all(|c| c == '▔')
 }
 
+/// A row without the snow to its right: Claude's start screen lets single flakes (`·`, `*`, `✻`) fall in the empty
+/// cells of the header rows (MEASURED, 2.1.356). A flake is one sign with a space before it; an ellipsis is a cut row.
+fn without_snow(row: &str) -> &str {
+    let mut row = row.trim_end();
+    while let Some((rest, last)) = row.rsplit_once(' ') {
+        let mut signs = last.chars();
+        match (signs.next(), signs.next()) {
+            (Some(c), None) if !c.is_alphanumeric() && c != '…' => row = rest.trim_end(),
+            _ => break,
+        }
+    }
+    row
+}
+
 /// The fullscreen header's state. `cols` is the tab's width: a header row is read as `Off` only when the longest
 /// suffix would have fitted beside it (a cut path could hide the suffix), and never when it ends in an ellipsis.
 pub fn rc_state(rows: &[String], cols: usize) -> RcState {
@@ -105,7 +119,7 @@ pub fn rc_state(rows: &[String], cols: usize) -> RcState {
     }) else {
         return RcState::Unknown;
     };
-    let head = &rows[i + 2];
+    let head = without_snow(&rows[i + 2]);
     if head.ends_with(HEADER_ACTIVE) {
         RcState::Active
     } else if head.ends_with(HEADER_CONNECTING) {
@@ -328,6 +342,28 @@ mod tests {
         let mut cut = case("r2AfterDisconnect");
         cut[3] = format!("{}…", cut[3].chars().take(40).collect::<String>());
         assert_eq!(rc_state(&cut, COLS), RcState::Unknown);
+    }
+
+    /// Rule 1521 (issue #439): Claude's start screen lets snow fall over the header row (MEASURED, 2.1.356). A flake to
+    /// the right changes no state; a word or a cut path still does.
+    #[test]
+    fn snow_beside_the_header_changes_no_state() {
+        for (name, want) in [
+            ("fsActiveIdle", RcState::Active),
+            ("fsConnecting", RcState::Connecting),
+            ("r2AfterDisconnect", RcState::Off),
+        ] {
+            for snow in ["             ·", " *", "    ✻  ·      *"] {
+                let mut rows = case(name);
+                rows[3] = format!("{}{snow}", norm(&rows[3]));
+                assert_eq!(rc_state(&rows, COLS), want, "{name} with {snow:?}");
+            }
+        }
+        for tail in ["   *   word", " …", "*"] {
+            let mut rows = case("fsActiveIdle");
+            rows[3] = format!("{}{tail}", norm(&rows[3]));
+            assert_eq!(rc_state(&rows, COLS), RcState::Unknown, "{tail:?}");
+        }
     }
 
     /// Rule 1521: a narrow tab, where the suffix may not have fitted, reads Unknown (70 columns were not measured).

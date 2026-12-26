@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::usage_api::{Failure, Reading, iso_unix};
-use crate::usage_feed::{AiUsage, NamedLimit, Window};
+use crate::usage_feed::{AiUsage, NamedLimit, Window, window_span};
 
 /// Killed after this.
 pub const RUN_MAX: Duration = Duration::from_secs(20);
@@ -169,6 +169,8 @@ fn bucket(id: &str, b: &Value, group_name: &str, name: Option<&str>) -> Option<N
         expires_at: None,
         left: if frac.is_none() { amount } else { None },
         as_left: true,
+        span: window_span(window),
+        read_at: None,
     })
 }
 

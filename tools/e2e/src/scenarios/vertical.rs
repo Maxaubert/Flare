@@ -73,8 +73,7 @@ fn ui_rect(app: &mut App, name: &str) -> Option<(f64, f64, f64, f64)> {
 
 /// The scale (1.0 is 100 percent).
 fn scale(app: &mut App) -> f64 {
-    // Read from the raw probe: `session.state()` cannot parse the vertical layout's tabs (they
-    // have no strip rectangle), and the scale does not depend on it.
+    // Read from the raw probe, as everything here is.
     probe(app, "app.state", Value::Null)["scale"]
         .as_f64()
         .unwrap_or(1.0)
@@ -508,45 +507,27 @@ fn back_to_first(ctx: &mut Ctx, app: &mut App) {
         ctx.until("Settings is closed", 4_000, &mut || !settings_open(app));
     }
     let s = side(app);
-    if s["vertical"] == json!(true) {
-        if let Some(p) = row_centre(&s, 0) {
-            if s["shown"] == json!(true) {
-                click(app, p);
-            }
-        }
-    } else if let Some(t) = tabs_of(app).first() {
-        if let Some(r) = rect_of(&t["rect"]) {
-            click(app, centre(r));
+    if let Some(p) = row_centre(&s, 0) {
+        if s["shown"] == json!(true) {
+            click(app, p);
         }
     }
 }
 
-/// The centre of the Settings row in the sidebar or the strip, when it exists.
+/// The centre of the Settings row in the sidebar, when it exists.
 fn settings_tab_centre(app: &mut App) -> Option<(f32, f32)> {
     let s = side(app);
-    if s["vertical"] == json!(true) {
-        let list = rows(&s);
-        let i = list.iter().position(|r| r["settings"] == json!(true))?;
-        return row_centre(&s, i);
-    }
-    tabs_of(app)
-        .iter()
-        .find(|t| t["kind"] == json!("settings"))
-        .and_then(|t| rect_of(&t["rect"]))
-        .map(centre)
+    let i = rows(&s).iter().position(|r| r["settings"] == json!(true))?;
+    row_centre(&s, i)
 }
 
 // ---------------------------------------------------------------- the scenario
 
 /// PT `verticalTabs` (run.mjs:2152-2819).
 pub fn vertical_tabs(ctx: &mut Ctx) -> Result<(), String> {
-    let (root, profile) = {
-        let w = ctx.ensure_world();
-        (w.root.clone(), w.profile.clone())
-    };
-    // PT's scenario marks the strip first and then picks Vertical. Vertical is Flare's default since
-    // 2026-11-11 (a fresh profile is verticalStart's), so this profile chooses Horizontal first.
-    crate::world::tabs_along_the_top(&profile)?;
+    // PT's scenario marks the tabs along the top and then picks Vertical. The sidebar is Flare's only
+    // layout (issue #355), so the tabs are marked there.
+    let root = ctx.ensure_world().root.clone();
     let folders: Vec<std::path::PathBuf> =
         ["FlareTerminal", "notes", "api", "web", "infra", "docs"]
             .iter()
@@ -633,7 +614,7 @@ fn front_tab(ctx: &mut Ctx, app: &mut App, i: usize) {
     });
 }
 
-/// PT `markStrip` (run.mjs:349): six tabs put into the mockups' states, left to right.
+/// PT `markStrip` (run.mjs:349): six tabs put into the mockups' states, top to bottom.
 fn mark_strip(ctx: &mut Ctx, app: &mut App) {
     let states = |app: &mut App| -> Vec<String> {
         tabs_of(app)
@@ -643,15 +624,9 @@ fn mark_strip(ctx: &mut Ctx, app: &mut App) {
     };
     let six = ctx.until("six tabs", 30_000, &mut || tabs_of(app).len() == 6);
     if six {
-        // The Resize is asked for just before and lands a moment later: until it has, the tabs
-        // are as wide as the first window made them, and a click at tab 0's centre read now
-        // lands on tab 1 once the strip narrows (the e2e's own race, seen under load).
-        ctx.until("the strip to fit the resized window", 10_000, &mut || {
-            let t = tabs_of(app);
-            t.len() == 6
-                && t.last()
-                    .and_then(|l| rect_of(&l["rect"]))
-                    .is_some_and(|r| r.0 + r.2 <= 1100.0)
+        // The Resize is asked for just before and lands a moment later.
+        ctx.until("the resized window", 10_000, &mut || {
+            num(&side(app)["window"]["w"]) == 1100.0
         });
         hold(ctx, 200);
         // Each marked tab runs a real agent process: a hook is a claim, and one look takes it back when
@@ -720,56 +695,14 @@ fn mark_strip(ctx: &mut Ctx, app: &mut App) {
     );
 }
 
-/// Checks 1 to 41 of PT's scenario: the setting, the geometry, the edge, the slide, the grip, the
+/// Checks 1 to 41 of PT's scenario: the geometry, the edge, the slide, the grip, the
 /// find box, the marks and the drag.
 fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
-    // ---- the setting (PT 2162-2171)
-    let on_row = goto_row(ctx, app, "tab-layout");
-    let r = row(app, "tab-layout");
-    // PT: run.mjs:2163
-    ctx.ok(
-        on_row && row_is(app, "tab-layout", &["horizontal"]),
-        format!(
-            "a stored Horizontal is the one shown ({})",
-            r["value"].as_str().unwrap_or("")
-        ),
-    );
-    let names: Vec<String> = r["options"]
-        .as_array()
-        .map(|o| {
-            o.iter()
-                .map(|n| n.as_str().unwrap_or("").to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    // PT: run.mjs:2164
-    ctx.ok(
-        names.join("|") == "Horizontal|Vertical",
-        format!("the choices are Horizontal and Vertical ({names:?})"),
-    );
-    // PT: run.mjs:2166. The Window section's first row: the first catalogue row of tab-layout's
-    // section is tab-layout itself.
-    let cat = catalogue(app);
-    let section = cat
-        .iter()
-        .find(|c| c["id"] == json!("tab-layout"))
-        .map(|c| c["section"].clone());
-    let first = cat
-        .iter()
-        .find(|c| Some(&c["section"]) == section.as_ref())
-        .map(|c| c["id"].as_str().unwrap_or("").to_string())
-        .unwrap_or_default();
-    ctx.ok(
-        first == "tab-layout",
-        format!("Tab position is the Window section's first row ({first})"),
-    );
-    let picked = pick_seg(ctx, app, "tab-layout", &["vertical"]);
-    let wrote = picked
-        && ctx.until("Vertical to be stored", 5_000, &mut || {
-            stored(app, "flare.window.tabLayout") == "vertical"
-        });
-    // PT: run.mjs:2169
-    ctx.ok(wrote, "Vertical is stored");
+    // The Tab position setting (PT 2162-2171) is gone: the sidebar is the only layout (issue #355).
+    // DROPPED: "Horizontal is the default" (PT: run.mjs:2163).
+    // DROPPED: "the choices are Horizontal and Vertical" (PT: run.mjs:2164).
+    // DROPPED: "Tab position is the Window section's first row" (PT: run.mjs:2166).
+    // DROPPED: "Vertical is stored" (PT: run.mjs:2169).
     back_to_first(ctx, app);
 
     // ---- the geometry at 100 percent (PT 2201-2231)
@@ -786,8 +719,8 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     let nav_w = num(&s["nav"]["w"]);
     // PT: run.mjs:2201
     ctx.ok(
-        s["strip"] == json!(false) && s["open"] == json!(true),
-        format!("the strip is gone and the sidebar is there ({})", s["nav"]),
+        s["open"] == json!(true) && s["shown"] == json!(true),
+        format!("the sidebar is there ({})", s["nav"]),
     );
     let tops: Vec<f64> = list.iter().map(|r| num(&r["rect"]["y"])).collect();
     // PT: run.mjs:2202
@@ -1116,7 +1049,7 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     // ---- narrow Settings beside the sidebar (PT 2354-2373)
     send(app, Request::Resize { w: 900.0, h: 700.0 });
     hold(ctx, 300);
-    let opened = goto_row(ctx, app, "tab-layout");
+    let opened = goto_row(ctx, app, "window-edges");
     hold(ctx, 400);
     let s = side(app);
     let nav_w = num(&s["nav"]["w"]);
@@ -1280,10 +1213,7 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
                     .iter()
                     .all(|(i, m)| motions[*i] == *m);
             // PT: run.mjs:2437
-            ctx.ok(
-                bar_ok,
-                format!("{tag}: the strip's Bar marks ({motions:?})"),
-            );
+            ctx.ok(bar_ok, format!("{tag}: the Bar marks ({motions:?})"));
         }
     }
     pick_seg(ctx, app, "agent-indicator", &["ring"]);
@@ -1445,7 +1375,7 @@ fn vertical_a(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
 }
 
 /// Checks 42 to 82 of PT's scenario: pinned again, the bar beside the sidebar, the hit tests, the
-/// collapsed and slid-out looks, the zoom, Settings under the sidebar, and back to the strip.
+/// collapsed and slid-out looks, the zoom, and Settings under the sidebar.
 fn vertical_b(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     let k = scale(app);
     let screen_before = ui_rect(app, "grid").map(|g| g.2).unwrap_or(0.0);
@@ -1860,60 +1790,10 @@ fn vertical_b(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     });
     back_to_first(ctx, app);
 
-    // ---- back to the strip (PT 2800-2815)
-    let to_h = pick_seg(ctx, app, "tab-layout", &["horizontal"]);
-    back_to_first(ctx, app);
-    let strip_back = to_h
-        && ctx.until("the strip to come back", 3_000, &mut || {
-            let s = side(app);
-            s["strip"] == json!(true) && s["open"] == json!(false)
-        });
-    // PT: run.mjs:2806
-    ctx.ok(strip_back, "Horizontal puts the strip back");
-    hold(ctx, 300);
-    let mark_rect = ui_rect(app, "mark");
-    let first_tab = tabs_of(app)
-        .first()
-        .and_then(|t| rect_of(&t["rect"]))
-        .map(|r| r.0)
-        .unwrap_or(-1.0);
-    let mark_snap = snap(ctx, app, "strip-mark");
-    let strip_bg = token(&side(app), "ground");
-    let paths = mark_snap.as_ref().zip(mark_rect).and_then(|(sn, m)| {
-        let bg = sn.at(dv(2.0, k), dv(2.0, k));
-        let _ = strip_bg;
-        ink_box(sn, k, (m.0 + 4.0, m.1 + 4.0, m.2 - 8.0, m.3 - 8.0), bg, 40)
-    });
-    // PT: run.mjs:2810
-    if MAC_CAPTION {
-        // The traffic lights' corner still comes before the tabs; it holds no mark.
-        ctx.ok(
-            mark_rect.is_some_and(|m| m.0 + m.2 <= first_tab + 0.5),
-            format!("with the strip, the traffic lights' corner sits before the tabs ({mark_rect:?}, first tab at {first_tab})"),
-        );
-        ctx.skip(NO_MARK_ON_A_MAC);
-    } else {
-        ctx.ok(
-            paths.is_some_and(|b| (8.0..=20.0).contains(&b.2)) && mark_rect.is_some_and(|m| m.0 < first_tab),
-            format!("with the strip, the same quiet mark sits before the tabs ({mark_rect:?}, first tab at {first_tab})"),
-        );
-    }
-    // With the strip, Ctrl+Shift+B is the shell's again.
-    // The settings file is written a moment after a change, so wait for the pin from above to land
-    // before taking the "before" reading; a stale "collapsed" would blame the chord for that write.
-    ctx.until("the pinned mode is stored", 4_000, &mut || {
-        stored(app, "flare.window.sidebar") == "open"
-    });
-    let mode_before = stored(app, "flare.window.sidebar");
-    key(app, "Ctrl+Shift+B");
-    hold(ctx, 400);
-    // PT: run.mjs:2814
-    ctx.ok(
-        stored(app, "flare.window.sidebar") == "open" && mode_before == "open",
-        format!(
-            "with the strip, Ctrl+Shift+B does not touch the sidebar ({mode_before:?} then {:?})",
-            stored(app, "flare.window.sidebar")
-        ),
-    );
+    // Back to the tabs along the top (PT 2800-2815): there is no such layout (issue #355).
+    // DROPPED: "Horizontal puts the strip back" (PT: run.mjs:2806).
+    // DROPPED: "with the strip, the same quiet mark sits before the tabs" (PT: run.mjs:2810); the mark in the
+    // bar beside the sidebar is checked above.
+    // DROPPED: "with the strip, Ctrl+Shift+B does not touch the sidebar" (PT: run.mjs:2814).
     Ok(())
 }

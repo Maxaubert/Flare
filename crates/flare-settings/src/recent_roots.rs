@@ -41,9 +41,15 @@ pub struct Label {
     pub label: String,
 }
 
-/// The path split on `\` and `/`, empty runs dropped.
+/// The path split on `\` and `/`, empty runs dropped. A path from the root `/` splits on `/` only: `\` is a letter of
+/// a name there.
 fn parts(path: &str) -> Vec<&str> {
-    path.split(['\\', '/']).filter(|s| !s.is_empty()).collect()
+    let separators: &[char] = if path.starts_with('/') {
+        &['/']
+    } else {
+        &['\\', '/']
+    };
+    path.split(separators).filter(|s| !s.is_empty()).collect()
 }
 
 /// The last name of a path; a drive root reads as its drive letter ("D:").
@@ -339,6 +345,11 @@ mod tests {
         let labels = recent_labels(&v(&["C:\\site\\src", "C:\\app\\src"]));
         assert_eq!(labels[0].label, "src  \u{b7}  site");
         assert_eq!(labels[1].label, "src  \u{b7}  app");
+    }
+
+    #[test]
+    fn a_label_keeps_the_backslash_of_a_mac_folder_name() {
+        assert_eq!(recent_labels(&v(&["/a/draft\\v2"]))[0].label, "draft\\v2");
     }
 
     #[test]

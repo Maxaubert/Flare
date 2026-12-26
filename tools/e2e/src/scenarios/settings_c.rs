@@ -443,7 +443,6 @@ fn launch_settings(
         folders: vec![alpha],
         renderer: None,
         scale_dpi: scale,
-        tabs_along_the_top: true,
         ..Launch::default()
     })?;
     ctx.until("a tab open", 15_000, &mut || !tabs_of(&mut app).is_empty());
@@ -498,7 +497,7 @@ pub fn colour_picker(ctx: &mut Ctx) -> Result<(), String> {
         mark_state(&mut app) == "working"
     });
     // PT: run.mjs:6045
-    ctx.ok(working, "a working stand-in agent is on the strip");
+    ctx.ok(working, "a working stand-in agent is on its tab");
 
     let opened_settings = open_settings(ctx, &mut app);
     if !opened_settings || !goto_page(ctx, &mut app, "tabs") {

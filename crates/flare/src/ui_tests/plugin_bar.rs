@@ -15,7 +15,9 @@ fn window(scale: f32) -> Harness<AppWindow> {
     let h = Harness::new(scale, 1000, 640, || {
         AppWindow::new().expect("the window builds")
     });
+    // The sidebar is collapsed: the grid is as wide as the window.
     h.comp.set_has_tabs(true);
+    h.comp.set_sidebar_collapsed(true);
     h.comp.set_front_kind(0);
     h.advance(0);
     h

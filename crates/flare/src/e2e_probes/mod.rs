@@ -36,7 +36,6 @@ pub mod settings_a;
 pub mod settings_b;
 pub mod settings_c;
 pub mod settings_d;
-pub mod strip;
 pub mod surf7;
 pub mod update;
 pub mod vertical;
@@ -116,7 +115,6 @@ pub fn register_all(r: &mut ProbeRegistry) {
     settings_b::register(r);
     settings_c::register(r);
     settings_d::register(r);
-    strip::register(r);
     update::register(r);
     vertical::register(r);
     web::register(r);

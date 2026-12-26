@@ -1,6 +1,6 @@
 //! A plugin's tint of the top bar (`chrome.tint`, rule 1680) and a labelled top-bar button (rule 1681), headless: the
-//! whole bar takes the fill in both layouts, on the stock, Paper and Tokyo Night themes, its window buttons and tab
-//! titles wear inks that read on it, a theme change paints the tint again, and a labelled button is wider than an icon
+//! whole title row takes the fill with tabs and without, on the stock, Paper and Tokyo Night themes, its window
+//! buttons wear inks that read on it, a theme change paints the tint again, and a labelled button is wider than an icon
 //! chip, shows its words, asks for no tooltip, and is filled with the bar's ink when checked on a tint.
 
 use std::cell::RefCell;
@@ -11,7 +11,7 @@ use slint::{Global, ModelRc, VecModel};
 use crate::menus_ui::{GLYPH_BADGE_PLUS, glyph_path};
 use crate::plugin_chrome::{TintColour, paint};
 use crate::ui_harness::{Frame, Harness};
-use crate::{AppWindow, BarTint, PluginButton, StripGeom, TabRow, Theme};
+use crate::{AppWindow, BarTint, PluginButton, TabRow, Theme};
 
 const THEMES: [&str; 3] = ["pt-default", "paper", "tokyonight"];
 
@@ -29,32 +29,25 @@ fn look(h: &Harness<AppWindow>, id: &str) {
     h.advance(0);
 }
 
-/// Three named tabs of 150 px, the middle one active, in the top bar.
-fn window(vertical: bool, theme: &str) -> Harness<AppWindow> {
+/// The window with three tabs in the sidebar, or with none: the start screen's top row.
+fn window(has_tabs: bool, theme: &str) -> Harness<AppWindow> {
     let h = Harness::new(1.0, 1000, 640, || {
         AppWindow::new().expect("the window builds")
     });
-    h.comp.set_layout_vertical(vertical);
-    h.comp.set_has_tabs(true);
-    let rows: Vec<TabRow> = (0..3)
-        .map(|i| TabRow {
-            id: format!("t{i}").into(),
-            label: format!("tab {i}").into(),
-            kept: true,
-            mode: 0,
-            x: i * 150,
-            w: 150,
-            active: i == 1,
-            prog: -1.0,
-            ..TabRow::default()
-        })
-        .collect();
-    h.comp.set_tab_rows(ModelRc::new(VecModel::from(rows)));
-    h.comp.set_strip_geom(StripGeom {
-        plus_x: 460,
-        plus_w: 36,
-        ..StripGeom::default()
-    });
+    if has_tabs {
+        let rows: Vec<TabRow> = (0..3)
+            .map(|i| TabRow {
+                id: format!("t{i}").into(),
+                label: format!("tab {i}").into(),
+                kept: true,
+                active: i == 1,
+                prog: -1.0,
+                ..TabRow::default()
+            })
+            .collect();
+        h.comp.set_tab_rows(ModelRc::new(VecModel::from(rows)));
+        h.comp.set_has_tabs(true);
+    }
     look(&h, theme);
     h
 }
@@ -71,10 +64,10 @@ fn ground(f: &Frame, x0: u32, y0: u32, x1: u32, y1: u32) -> [u8; 4] {
 }
 
 #[test]
-fn a_tint_fills_the_whole_bar_in_both_layouts_and_its_inks_read_on_every_theme() {
+fn a_tint_fills_the_whole_title_row_with_tabs_and_without_and_its_inks_read_on_every_theme() {
     for theme in THEMES {
-        for vertical in [false, true] {
-            let h = window(vertical, theme);
+        for has_tabs in [false, true] {
+            let h = window(has_tabs, theme);
             let plain = h.render();
             // The empty part of the bar, left of the window buttons.
             let bar_plain = ground(&plain, 620, 4, 700, 30);
@@ -93,16 +86,16 @@ fn a_tint_fills_the_whole_bar_in_both_layouts_and_its_inks_read_on_every_theme()
             let got = ground(&f, 620, 4, 700, 30);
             assert!(
                 Frame::near(got, fill, 2),
-                "{theme} {vertical}: bar {got:?}, fill {fill:?}"
+                "{theme} {has_tabs}: bar {got:?}, fill {fill:?}"
             );
             assert!(
                 !Frame::near(bar_plain, fill, 8),
-                "{theme} {vertical}: the plain bar is not the fill"
+                "{theme} {has_tabs}: the plain bar is not the fill"
             );
             // The mark's corner takes the fill too.
             assert!(
                 Frame::near(ground(&f, 2, 2, 12, 34), fill, 2),
-                "{theme} {vertical}: the mark's corner"
+                "{theme} {has_tabs}: the mark's corner"
             );
             // The window buttons are drawn in the ink picked on the fill.
             let ink = rgba(b.get_ink());
@@ -110,7 +103,7 @@ fn a_tint_fills_the_whole_bar_in_both_layouts_and_its_inks_read_on_every_theme()
             let inked = f.count_where(x0, 4, 1000, 32, |p| Frame::near(p, ink, 40));
             assert!(
                 inked > 20,
-                "{theme} {vertical}: window buttons in the ink ({inked} px)"
+                "{theme} {has_tabs}: window buttons in the ink ({inked} px)"
             );
             let r = flare_theme::ansi::contrast_ratio(&hex(b.get_ink()), &hex(b.get_fill()));
             assert!(r >= 4.5, "{theme}: ink {r:.2}");
@@ -118,7 +111,7 @@ fn a_tint_fills_the_whole_bar_in_both_layouts_and_its_inks_read_on_every_theme()
             let body = ground(&f, 600, 300, 700, 400);
             assert!(
                 !Frame::near(body, fill, 8),
-                "{theme} {vertical}: the body is not tinted"
+                "{theme} {has_tabs}: the body is not tinted"
             );
             // No tint: the bar is the theme's again.
             paint(&h.comp, None);
@@ -126,48 +119,9 @@ fn a_tint_fills_the_whole_bar_in_both_layouts_and_its_inks_read_on_every_theme()
             let back = ground(&h.render(), 620, 4, 700, 30);
             assert!(
                 Frame::near(back, bar_plain, 2),
-                "{theme} {vertical}: plain again"
+                "{theme} {has_tabs}: plain again"
             );
         }
-    }
-}
-
-#[test]
-fn the_active_tab_keeps_its_wash_and_ink_line_and_inactive_titles_read() {
-    for theme in THEMES {
-        let h = window(false, theme);
-        paint(&h.comp, Some(TintColour::Accent));
-        h.advance(0);
-        let f = h.render();
-        let b = BarTint::get(&h.comp);
-        let (fill, active) = (rgba(b.get_fill()), rgba(b.get_active_ink()));
-        // The strip starts after the 43 px mark corner; the active tab is the middle one (150..300 in the strip).
-        let x_active = 43 + 150;
-        let line = f.count_where(x_active + 5, 0, x_active + 145, 2, |p| {
-            Frame::near(p, active, 30)
-        });
-        assert!(line > 200, "{theme}: the active tab's top line ({line} px)");
-        let wash = ground(&f, x_active + 2, 4, x_active + 30, 30);
-        assert!(
-            !Frame::near(wash, fill, 4),
-            "{theme}: the active tab has its wash"
-        );
-        let inactive = ground(&f, 43 + 2, 4, 43 + 30, 30);
-        assert!(
-            Frame::near(inactive, fill, 2),
-            "{theme}: an inactive tab lies on the fill"
-        );
-        let soft = hex(b.get_soft());
-        let r = flare_theme::ansi::contrast_ratio(&soft, &hex(b.get_fill()));
-        assert!(r >= 4.5, "{theme}: inactive title {r:.2}");
-        // Its title is drawn: pixels near the soft ink in the first tab.
-        let titled = f.count_where(43, 4, 43 + 150, 32, |p| {
-            Frame::near(p, rgba(b.get_soft()), 50)
-        });
-        assert!(
-            titled > 10,
-            "{theme}: an inactive title is drawn ({titled} px)"
-        );
     }
 }
 
@@ -203,8 +157,8 @@ fn labelled(checked: bool) -> Vec<PluginButton> {
 /// characters each is allowed) never push the tabs off the bar.
 #[test]
 fn long_labels_are_cut_so_the_tabs_keep_their_room() {
-    for vertical in [false, true] {
-        let h = window(vertical, "pt-default");
+    for has_tabs in [false, true] {
+        let h = window(has_tabs, "pt-default");
         let long: Vec<PluginButton> = (0..3)
             .map(|i| PluginButton {
                 label: format!("{i} {}", "Words ".repeat(13)).into(),
@@ -217,14 +171,14 @@ fn long_labels_are_cut_so_the_tabs_keep_their_room() {
         let w = h.comp.get_plugin_bar_w();
         // Three chips of 7 + 14 + 5 + 120 + 9 px, 4 px apart, and the 10 px gap.
         let most = 3.0 * (7.0 + 14.0 + 5.0 + 120.0 + 9.0) + 2.0 * 4.0 + 10.0;
-        assert!(w <= most + 1.0, "{vertical}: {w} > {most}");
+        assert!(w <= most + 1.0, "{has_tabs}: {w} > {most}");
     }
 }
 
 #[test]
 fn a_labelled_button_is_wider_shows_its_words_and_asks_for_no_tooltip() {
-    for vertical in [false, true] {
-        let h = window(vertical, "pt-default");
+    for has_tabs in [false, true] {
+        let h = window(has_tabs, "pt-default");
         let tips: Rc<RefCell<Vec<String>>> = Rc::default();
         {
             let t = tips.clone();
@@ -239,7 +193,7 @@ fn a_labelled_button_is_wider_shows_its_words_and_asks_for_no_tooltip() {
         let icon_w = h.comp.get_plugin_bar_w();
         assert!(
             (icon_w - (26.0 + 10.0)).abs() <= 1.0,
-            "{vertical}: {icon_w}"
+            "{has_tabs}: {icon_w}"
         );
         // An icon chip asks for its tooltip on hover.
         let x = h.comp.get_plugin_bar_x();
@@ -257,13 +211,13 @@ fn a_labelled_button_is_wider_shows_its_words_and_asks_for_no_tooltip() {
             .set_plugin_top_buttons(ModelRc::new(VecModel::from(labelled(false))));
         h.advance(0);
         let w = h.comp.get_plugin_bar_w();
-        assert!(w > icon_w + 20.0, "{vertical}: words take room ({w})");
+        assert!(w > icon_w + 20.0, "{has_tabs}: words take room ({w})");
         let x = h.comp.get_plugin_bar_x();
         h.move_to(x + 20.0, 18.0);
         h.advance(0);
         assert!(
             tips.borrow().iter().all(|t| t.is_empty()),
-            "{vertical}: no tooltip for a button with words: {:?}",
+            "{has_tabs}: no tooltip for a button with words: {:?}",
             tips.borrow()
         );
         // It still ends clear of the window buttons.

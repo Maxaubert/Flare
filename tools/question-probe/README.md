@@ -77,3 +77,9 @@ means the widget changed. What was measured, and when: `docs/session-bridge.md`,
 
 `stub_gemini.py` is the same for Antigravity (agy): a fake Gemini API that answers with an `ask_question` call. The
 recorder is `crates/flare-term/tests/agent_record.rs`; how to run it: `crates/flare-term/tests/fixtures/agy_box/README.md`.
+
+## Codex
+
+`stub_responses.py` is the same for Codex: a fake Responses API that answers with a `request_user_input` call. The words
+typed name the form ("form three", "form tall"). The same recorder; how to run it:
+`crates/flare-term/tests/fixtures/codex_box/README.md`.

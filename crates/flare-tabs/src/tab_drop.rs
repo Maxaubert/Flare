@@ -1,6 +1,6 @@
 //! Lane and drop_slot: where a dragged tab lands (Task 7).
 
-/// One tab's place along the strip, frozen when a drag starts.
+/// One tab's place in the list, frozen when a drag starts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lane {
     pub left: f64,

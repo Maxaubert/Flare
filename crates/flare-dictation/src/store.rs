@@ -3,9 +3,11 @@
 //!
 //! THE ONE PROMISE this file makes: nothing unverified is ever loaded or run. A download streams into
 //! `<final>.part` while it is hashed and counted, and only a file whose byte count AND SHA-256 both match
-//! the catalogue is renamed into place. So a file under its final name was verified by construction, and
-//! the cheap question asked afterwards (is it there, is it the catalogued size) is enough to call it
-//! installed without hashing 2.9 GB on every look.
+//! the catalogue is renamed into place. A small seal beside it (`<id>.bin.sha256`) holds the SHA-256 that
+//! the finished download had, so the cheap question asked afterwards (is it there, is it the catalogued
+//! size, does its seal name the catalogued SHA-256) is enough to call it installed without hashing 2.9 GB on
+//! every look. The size alone is not: models of one size class have the same byte count. Files from before
+//! the seal (`UNSEALED_BEFORE`) were verified the same way and stay installed without one.
 //!
 //! The pack is a zip, so "in place" takes three more steps: the verified zip is unzipped into its folder,
 //! the zip is deleted, and a small marker file is written LAST. A folder without its marker is a crash
@@ -16,6 +18,7 @@
 //!
 //! ```text
 //! models/<id>.bin                 a model (`.part` while downloading)
+//! models/<id>.bin.sha256          its seal: the SHA-256 its finished download had
 //! engines/<id>.zip                the pack's zip, only between download and unzip
 //! engines/<id>-<sha[0..12]>/      the GPU pack, unzipped, with `flare-installed.json` written last
 //! ```
@@ -54,6 +57,18 @@ const PROGRESS_EVERY_MS: u64 = 100;
 /// How long an uninstall waits for a stopping engine to let go of its files.
 const REMOVE_WAIT_MS: u64 = 5_000;
 
+/// The models that were in the catalogue before the seal: one of these without a seal was downloaded and verified by
+/// an older Flare (or linked in by it). Each has a byte size of its own. Never add a new model here.
+const UNSEALED_BEFORE: [&str; 7] = [
+    "base",
+    "small",
+    "parakeet-v3",
+    "large-v3-turbo",
+    "large-v3",
+    "tiny",
+    "parakeet-v3-q4",
+];
+
 const SERVER_EXE: &str = crate::engine::WHISPER_SERVER;
 
 /// Why a download or install did not finish. `text()` is what the model row says (parity line 901).
@@ -62,6 +77,8 @@ pub enum Failure {
     Network,
     Checksum,
     Disk,
+    /// The disk is full.
+    NoSpace,
     Cancelled,
     Unpack,
 }
@@ -73,9 +90,18 @@ impl Failure {
             Failure::Network => "The download failed.",
             Failure::Checksum => "The file failed its check and was deleted.",
             Failure::Disk => "It could not be written to disk.",
+            Failure::NoSpace => "There is not enough space on the disk.",
             Failure::Cancelled => "The download was cancelled.",
             Failure::Unpack => "It could not be unpacked.",
         }
+    }
+}
+
+/// Why a write failed: a full disk is said as one.
+fn write_failure(e: &io::Error) -> Failure {
+    match e.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Failure::NoSpace,
+        _ => Failure::Disk,
     }
 }
 
@@ -495,16 +521,45 @@ impl Inner {
         PathBuf::from(s)
     }
 
+    fn seal_path(&self, e: &Item) -> PathBuf {
+        let mut s = self.final_path(e).into_os_string();
+        s.push(".sha256");
+        PathBuf::from(s)
+    }
+
+    /// Whether the file's seal names this entry's SHA-256. No seal is only fine for a model from before the seal.
+    fn sealed(&self, e: &Item) -> bool {
+        match fs::read_to_string(self.seal_path(e)) {
+            Ok(text) => text.trim().eq_ignore_ascii_case(&e.sha256),
+            Err(err) => {
+                err.kind() == io::ErrorKind::NotFound && UNSEALED_BEFORE.contains(&e.id.as_str())
+            }
+        }
+    }
+
+    /// Puts a verified file in place: whatever was there goes, the seal is written, then `place` brings the file. The
+    /// seal comes first, so a crash between the two leaves a seal with no file and never a file with no seal.
+    fn put_sealed(&self, e: &Item, place: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+        let dest = self.final_path(e);
+        let seal = self.seal_path(e);
+        gone(&dest)?;
+        fs::write(&seal, &e.sha256)?;
+        place(&dest).inspect_err(|_| {
+            let _ = gone(&seal);
+        })
+    }
+
     fn pack_dir(&self, e: &Item) -> PathBuf {
         let short: String = e.sha256.chars().take(12).collect::<String>().to_lowercase();
         self.root.join("engines").join(format!("{}-{short}", e.id))
     }
 
-    /// One stat, or a marker of under 200 bytes. A marker counts only when written for THIS entry.
+    /// One stat and a seal of 64 bytes, or a marker of under 200 bytes. A marker counts only when written for THIS entry.
     fn installed_sync(&self, e: &Item) -> bool {
         match e.kind {
             Kind::Model => {
                 fs::metadata(self.final_path(e)).is_ok_and(|m| m.is_file() && m.len() == e.bytes)
+                    && self.sealed(e)
             }
             Kind::GpuPack => {
                 let Ok(text) = fs::read_to_string(self.pack_dir(e).join(PACK_MARKER)) else {
@@ -658,6 +713,9 @@ impl Inner {
         };
         note(gone_within(&self.part_path(e), wait));
         note(gone_within(&self.final_path(e), wait));
+        if e.kind == Kind::Model && !self.final_path(e).exists() {
+            note(gone_within(&self.seal_path(e), wait));
+        }
         if e.kind == Kind::GpuPack {
             lock(&self.state).engine_dir = None;
             note(gone_within(&self.pack_dir(e), wait));
@@ -751,11 +809,11 @@ impl Inner {
         })();
         if let Err(err) = cleared {
             log::warn!("dictation store: clearing for {}: {err}", e.id);
-            return Err(Failure::Disk);
+            return Err(write_failure(&err));
         }
         let file = File::create(&part).map_err(|err| {
             log::warn!("dictation store: creating {}: {err}", part.display());
-            Failure::Disk
+            write_failure(&err)
         })?;
 
         let outcome = self.stream(e, f, file);
@@ -782,10 +840,15 @@ impl Inner {
             let _ = gone(&part);
             return Err(fail);
         }
-        if let Err(err) = fs::rename(&part, &final_path) {
+        let placed = if is_pack {
+            fs::rename(&part, &final_path)
+        } else {
+            self.put_sealed(e, |dest| fs::rename(&part, dest))
+        };
+        if let Err(err) = placed {
             log::warn!("dictation store: rename {}: {err}", e.id);
             let _ = gone(&part);
-            return Err(Failure::Disk);
+            return Err(write_failure(&err));
         }
         if !is_pack {
             return Ok(());
@@ -821,7 +884,7 @@ impl Inner {
         if let Err(err) = sealed {
             log::warn!("dictation store: sealing {}: {err}", e.id);
             undo();
-            return Err(Failure::Disk);
+            return Err(write_failure(&err));
         }
         lock(&self.state).engine_dir = Some(server);
         self.sweep_packs(e, Some(&dir));
@@ -853,7 +916,7 @@ impl Inner {
             hash.update(chunk);
             if let Err(err) = file.write_all(chunk) {
                 log::warn!("dictation store: write {}: {err}", e.id);
-                failed = Some(Failure::Disk);
+                failed = Some(write_failure(&err));
                 return false;
             }
             let t = (self.now)();
@@ -897,17 +960,18 @@ impl Inner {
             if sha256_file(&src).ok().as_deref() != Some(e.sha256.to_lowercase().as_str()) {
                 continue;
             }
-            let dest = self.final_path(e);
             let part = self.part_path(e);
             let made = (|| {
-                fs::create_dir_all(dest.parent().unwrap_or(&self.root))?;
-                if fs::hard_link(&src, &dest).is_ok() {
-                    return Ok(());
-                }
-                // Another volume: copy beside, then rename, so a half copy is never a model.
-                let _ = gone(&part);
-                fs::copy(&src, &part)?;
-                fs::rename(&part, &dest)
+                fs::create_dir_all(self.final_path(e).parent().unwrap_or(&self.root))?;
+                self.put_sealed(e, |dest| {
+                    if fs::hard_link(&src, dest).is_ok() {
+                        return Ok(());
+                    }
+                    // Another volume: copy beside, then rename, so a half copy is never a model.
+                    let _ = gone(&part);
+                    fs::copy(&src, &part)?;
+                    fs::rename(&part, dest)
+                })
             })();
             if let Err(err) = made {
                 log::warn!("dictation store: reuse {}: {err}", e.id);
@@ -931,6 +995,42 @@ impl Flight {
         let mut d = lock(&self.done.0);
         while !*d {
             d = self.done.1.wait(d).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_is_said_as_one_and_any_other_write_as_the_disk() {
+        for (kind, want) in [
+            (io::ErrorKind::StorageFull, Failure::NoSpace),
+            (io::ErrorKind::QuotaExceeded, Failure::NoSpace),
+            (io::ErrorKind::PermissionDenied, Failure::Disk),
+        ] {
+            assert_eq!(write_failure(&io::Error::from(kind)), want, "{kind:?}");
+        }
+        #[cfg(windows)]
+        assert_eq!(
+            // ERROR_DISK_FULL, what a write on a full Windows drive answers.
+            write_failure(&io::Error::from_raw_os_error(112)),
+            Failure::NoSpace
+        );
+    }
+
+    /// Only the models an older Flare could have put on disk may be there without a seal, and those have a byte size
+    /// that no other entry has.
+    #[test]
+    fn only_the_models_from_before_the_seal_may_miss_it() {
+        let all = shipped_catalog();
+        for id in UNSEALED_BEFORE {
+            let e = all.iter().find(|e| e.id == id).expect("in the catalogue");
+            assert_eq!(all.iter().filter(|o| o.bytes == e.bytes).count(), 1, "{id}");
+        }
+        for m in catalog::MODELS.iter().filter(|m| m.made_for.is_some()) {
+            assert!(!UNSEALED_BEFORE.contains(&m.id), "{}", m.id);
         }
     }
 }

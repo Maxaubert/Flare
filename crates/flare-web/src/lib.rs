@@ -32,6 +32,7 @@ mod popups;
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod page_guard;
 pub mod seal;
+pub mod sized;
 pub mod walls;
 
 pub use backend::*;

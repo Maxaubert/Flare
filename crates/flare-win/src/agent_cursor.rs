@@ -421,7 +421,7 @@ mod win {
         OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, HTCLIENT, HTTRANSPARENT, IDC_CROSS,
         LoadCursorW, MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetCursor,
@@ -1127,10 +1127,14 @@ mod win {
 
         fn hide(&mut self) {
             if self.at.take().is_some() && self.hwnd != 0 {
-                // SAFETY: our own window; a capture it holds goes with it.
+                let hwnd = self.hwnd as HWND;
+                // SAFETY: our own window. A capture it holds goes with it; another window's (a drag in Flare's own)
+                // is not the pad's to let go.
                 unsafe {
-                    ReleaseCapture();
-                    ShowWindow(self.hwnd as HWND, SW_HIDE);
+                    if GetCapture() == hwnd {
+                        ReleaseCapture();
+                    }
+                    ShowWindow(hwnd, SW_HIDE);
                 }
             }
         }
@@ -1142,6 +1146,58 @@ mod win {
                 // SAFETY: our own window, on the thread that made it.
                 unsafe { DestroyWindow(self.hwnd as HWND) };
                 self.hwnd = 0;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod pad_tests {
+        use super::super::PadShell;
+        use super::*;
+
+        /// A window of the test's own thread that is never shown.
+        fn hidden() -> HWND {
+            let class = wide("STATIC");
+            // SAFETY: a system class, NUL-terminated and alive for the call; no owner and never shown.
+            let h = unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    class.as_ptr(),
+                    class.as_ptr(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    null_mut(),
+                    null_mut(),
+                    GetModuleHandleW(null()),
+                    null(),
+                )
+            };
+            assert!(!h.is_null(), "the test's window was not made");
+            h
+        }
+
+        #[test]
+        fn hiding_the_pad_lets_go_of_its_own_capture_only() {
+            let other = hidden();
+            // The pad closes its window when it is dropped.
+            let mut pad = PadWindow {
+                owner: 0,
+                hwnd: hidden() as isize,
+                at: Some((0, 0, 1, 1)),
+            };
+            // SAFETY: windows of this thread, and plain reads of its capture.
+            unsafe {
+                SetCapture(other);
+                pad.hide();
+                assert!(GetCapture() == other, "a drag elsewhere keeps the mouse");
+                pad.at = Some((0, 0, 1, 1));
+                SetCapture(pad.hwnd as HWND);
+                pad.hide();
+                assert!(GetCapture().is_null(), "the pad's own capture goes");
+                DestroyWindow(other);
             }
         }
     }

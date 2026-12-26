@@ -9,7 +9,6 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -19,12 +18,10 @@ use std::time::Instant;
 use flare_settings::app_icon::{APP_ICONS, FakeShellRestart, KEY, RESTART_BUTTON, RESTART_LABEL};
 use flare_settings::kv::PrefStore;
 use flare_settings::layout::{ICON_GAP, ICON_TILE};
-use flare_settings::look::LookStore;
-use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
 use slint::{ComponentHandle, Model};
 
 use crate::appctl::{Post, UiMsg};
-use crate::settings_ctl::{SettingsCtl, SettingsDeps};
+use crate::settings_ctl::{SettingsCtl, SettingsDeps, test_deps};
 use crate::ui_harness::{Frame, Harness};
 use crate::{AppWindow, SetKind, SetRow, SettingsBridge};
 
@@ -48,7 +45,6 @@ fn fx_at(scale: f32, prefs: PrefStore) -> Fx {
 }
 
 fn fx_sized(scale: f32, prefs: PrefStore, w: u32, restart: Arc<FakeShellRestart>) -> Fx {
-    let look = LookStore::new(prefs.clone());
     let q: Queue = Arc::default();
     let post: Post = {
         let q = Arc::clone(&q);
@@ -62,24 +58,8 @@ fn fx_sized(scale: f32, prefs: PrefStore, w: u32, restart: Arc<FakeShellRestart>
     h.comp.set_front_kind(1);
     h.advance(0);
     let deps = SettingsDeps {
-        prefs: prefs.clone(),
-        look,
-        diag: Rc::new(FakeDiag::new("C:/logs", false)),
-        verb: Arc::new(FakeVerb::new(VerbState::Off)),
         shell_restart: restart.clone(),
-        dictation: Rc::new(crate::dictation_page::DictationPageProvider),
-        pick_folder: Rc::new(|_, done| done(None)),
-        open_path: Rc::new(|_: &Path| {}),
-        clipboard: Rc::new(|_: &str| {}),
-        shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
-        face_of: Rc::new(|_: &str| String::new()),
-        agent_colours: Rc::new(|| [String::new(), String::new(), String::new()]),
-        post,
-        version: "1.2.3".to_string(),
-        copyright: "Copyright 2026".to_string(),
-        e2e: true,
-        clock: Rc::new(|| 1_000),
-        still: Rc::new(|| false),
+        ..test_deps(&prefs, post)
     };
     let ctl = SettingsCtl::new(&h.comp, deps);
     ctl.borrow_mut().show();

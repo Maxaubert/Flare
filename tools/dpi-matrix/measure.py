@@ -3,14 +3,14 @@
 usage: python tools/dpi-matrix/measure.py <image folder>   (the folder run.ps1 wrote, holding scenes.txt)
 
 Prints three tables, all in logical (100%) pixels unless said otherwise:
-1. strip: the tab strip's bottom line under the window controls, in device pixels, per scene and scale; the
-   rule is max(1, floor(scale)) solid pixels of one colour (no blended row). Scenes with vertical tabs have no
-   strip there and print `n/a`.
-2. ink: the ink box of the chrome icons of `strip-3` (the logo, a tab's terminal glyph, help, settings and the
-   three window controls); a box that drifts by more than one device pixel between scales is a sizing defect.
+1. title: the line under the title row, below the window controls, in device pixels, per scene and scale; the
+   rule is max(1, floor(scale)) solid pixels of one colour (no blended row). The row and the page under it may
+   have two colours. A scene with a control there prints `n/a`.
+2. ink: the ink box of the chrome icons of `sidebar-open` (the logo, a tab's terminal glyph, help, settings and
+   the three window controls); a box that drifts by more than one device pixel between scales is a sizing defect.
 3. skeleton: the top of the resume skeleton's lines; the line pitch is snapped per line to whole device pixels
    (Px.snap), so at fractional scales the page grows a little taller, by design.
-Exits 1 when a strip line breaks its rule.
+Exits 1 when a title line breaks its rule.
 """
 import math
 import sys
@@ -21,7 +21,7 @@ from PIL import Image
 SCALES = ["1", "1_25", "1_5", "1_75", "2", "2_25", "2_5", "3"]
 ICONS = {
     "logo": (8, 4, 36, 32),
-    "term": (50, 6, 76, 30),
+    "term": (18, 96, 46, 122),
     "help": (820, 6, 848, 30),
     "gear": (856, 6, 884, 30),
     "min": (892, 6, 920, 30),
@@ -39,9 +39,9 @@ def load(d, scene, s, r):
     return Image.open(p).convert("RGB") if p.exists() else None
 
 
-def strip_table(d, scenes):
+def title_table(d, scenes):
     bad = 0
-    print("# strip bottom line (device px; want max(1, floor(scale)))")
+    print("# line under the title row (device px; want max(1, floor(scale)))")
     for scene in scenes:
         for r in ("gpu", "software"):
             cells = []
@@ -53,9 +53,10 @@ def strip_table(d, scenes):
                     cells.append("n/a")
                     continue
                 col = [im.getpixel((x, y))[0] for y in range(round(28 * f), round(44 * f))]
-                run = [v for v in col if v != col[0]]
+                # The row's colour is above the line and the page's is below it: neither is the line.
+                run = [v for v in col if v not in (col[0], col[-1])]
                 if len(run) > 4 * max(1, math.floor(f)):
-                    cells.append("n/a")  # a control, not a line (vertical tabs)
+                    cells.append("n/a")  # a control, not a line
                     continue
                 ok = len(set(run)) == 1 and len(run) == max(1, math.floor(f))
                 bad += 0 if ok else 1
@@ -65,15 +66,15 @@ def strip_table(d, scenes):
 
 
 def ink_table(d):
-    print("# chrome icon ink boxes in strip-3 (logical px, threshold 40 over the ground)")
+    print("# chrome icon ink boxes in sidebar-open (logical px, threshold 40 over the ground)")
     for r in ("gpu", "software"):
         for name, (x0, y0, x1, y1) in ICONS.items():
             out = []
             for s in SCALES:
                 f = scale_of(s)
-                im = load(d, "strip-3", s, r)
+                im = load(d, "sidebar-open", s, r)
                 if im is None:
-                    # No gpu pass (no adapter) or no strip-3 scene (`-Only`): nothing to measure.
+                    # No gpu pass (no adapter) or no sidebar-open scene (`-Only`): nothing to measure.
                     out.append("n/a")
                     continue
                 c = im.convert("L").crop((round(x0 * f), round(y0 * f), round(x1 * f), round(y1 * f)))
@@ -113,10 +114,10 @@ def main():
     d = Path(sys.argv[1])
     # `badge` is a sheet of taskbar discs, not a window (run.ps1 leaves it out of the matrix).
     scenes = [s for s in (d / "scenes.txt").read_text().split() if s != "badge"]
-    bad = strip_table(d, scenes)
+    bad = title_table(d, scenes)
     ink_table(d)
     skeleton_table(d)
-    print(f"strip lines off the rule: {bad}")
+    print(f"title lines off the rule: {bad}")
     return 1 if bad else 0
 
 

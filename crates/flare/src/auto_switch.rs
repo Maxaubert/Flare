@@ -4,7 +4,9 @@
 //! default. When the Claude account in use reaches its limit (5-hour or weekly at 100%, or a call refused for the limit:
 //! a tab's `rate_limit` stop, rule 1733, or the relay fallback's 429), the first account in the Accounts table's order
 //! that is under 100% on both is made live. An account whose usage cannot be read is tried last. None with room: no switch (one toast says so). After a switch it waits
-//! [`COOL_DOWN_S`] before the next. Hats' adjustable thresholds and reorder list are left out: Max asked for one toggle.
+//! [`COOL_DOWN_S`] before the next. The others' use is read every [`PARKED_EVERY_S`], and what the quick view's open
+//! popover reads of them counts too: both keep to one pace per account (rule 1410), and an account that pace holds back
+//! keeps its last reading. Hats' adjustable thresholds and reorder list are left out: Max asked for one toggle.
 //!
 //! Pure: the window hands in what it knows and carries out the decision.
 

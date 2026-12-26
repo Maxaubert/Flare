@@ -36,3 +36,8 @@ not parking as such): the GPU rows of that run measure the machine, not Flare.
 The M10 verdict, every bar against Prism Terminal with the owner's choices for each miss: `../performance.md`.
 
 The memory diet (M10 Task 66): what the private working set holds, what each candidate saved or did not, and where B2 stands is in `memory.md`.
+
+## Test suite speed
+
+`2026-12-23-tests-build.md`: why the dev profile optimises the dependencies, flare-render and flare-soft-frame,
+with the measured test and build times on the Mac.

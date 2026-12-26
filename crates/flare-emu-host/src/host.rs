@@ -1063,7 +1063,13 @@ async fn attach(host: &Arc<Host>, target: &Target) -> Result<(), Failed> {
         fell_back: Mutex::new(String::new()),
     });
     open_input(host, &d);
-    lock(&host.devices).insert(target.clone(), Arc::clone(&d));
+    // A second attach that ran beside this one put its device here first: end that one, or its input stream and its
+    // helper would stay for ever.
+    let old = lock(&host.devices).insert(target.clone(), Arc::clone(&d));
+    let old_agent = old.as_ref().and_then(|o| o.agent.clone());
+    if let Some(old) = old {
+        detach_device(&old);
+    }
     keep_alive(host, target, client);
     host.log.line(&format!(
         "{target}: attached (pid {}, emulator {}, {}x{} px at {dpi} dpi{})",
@@ -1087,9 +1093,15 @@ async fn attach(host: &Arc<Host>, target: &Target) -> Result<(), Failed> {
         target: target.clone(),
         state: InputState::Live,
     });
-    // The agent helper starts now, off the control loop, so the first look is quick (PR A3).
+    // The agent helper starts now, off the control loop, so the first look is quick (PR A3). The replaced device's
+    // helper ends first: it can be the same process, and its quit would end the one this device just reused.
     if let Some(a) = d.agent.clone() {
-        host.rt.spawn_blocking(move || a.warm());
+        host.rt.spawn_blocking(move || {
+            if let Some(o) = old_agent {
+                o.stop();
+            }
+            a.warm();
+        });
     }
     watch_changes(host, &d);
     Ok(())

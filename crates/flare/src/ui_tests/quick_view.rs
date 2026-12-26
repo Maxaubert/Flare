@@ -11,7 +11,8 @@ use flare_settings::quick_view::{PERF, QuickSection, SectionStyle, USAGE, defaul
 use slint::platform::{Key, PointerEventButton};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::appctl::quickview_glue::pick_model;
+use crate::account_limits::{self, Unread, Who};
+use crate::appctl::quickview_glue::{limit_line, pick_model};
 use crate::pc_stats::{Caps, PcReading};
 use crate::quick_drag::{Drag, Slot};
 use crate::quick_items::{self as qi, AccountNote, Facts};
@@ -670,7 +671,7 @@ fn pop_with_caps(
         .iter()
         .any(|id| matches!(*id, "ai.five_hour" | "ai.weekly"));
     let foot = qi::foot(limits_at, account, ticked, &qi::local_fields);
-    let h = Harness::new(scale, 640, 760, move || {
+    let h = Harness::new(scale, 760, 760, move || {
         let c = QuickViewPopoverPreview::new().expect("the preview builds");
         c.set_picks(ModelRc::new(VecModel::from(models)));
         c.set_list_h(list_h);
@@ -732,6 +733,15 @@ fn with_cpu_temp() -> Vec<QuickSection> {
     l
 }
 
+/// The defaults with a Performance section that ends at RAM, so the popover still fits the 760 px preview with its
+/// tallest foot, or with every account's limits.
+fn short() -> Vec<QuickSection> {
+    let mut l = defaults();
+    l[1].items.retain(|id| id == "pc.cpu" || id == "pc.ram");
+    l[1].on.retain(|id| id == "pc.cpu" || id == "pc.ram");
+    l
+}
+
 fn pop(scale: f32) -> Pop {
     pop_with(scale, &defaults(), true, AccountNote::Fine, None)
 }
@@ -755,14 +765,14 @@ impl Pop {
     }
 }
 
-/// Rule 1405: the popover's foot is on the card's, right of the sidebar, 360 wide (the mockup's).
+/// Rule 1405: the popover's foot is on the card's, right of the sidebar, 456 wide.
 #[test]
 fn the_popover_opens_right_of_the_sidebar_on_the_cards_foot() {
     for s in SCALES {
         let p = pop(s);
         let c = &p.h.comp;
         assert!(near(c.get_card_x(), 234.0, 0.5), "scale {s}");
-        assert!(near(c.get_card_w(), 360.0, 0.5));
+        assert!(near(c.get_card_w(), 456.0, 0.5));
         assert!(
             near(c.get_card_y() + c.get_card_h(), 720.0, 1.0),
             "scale {s}"
@@ -837,7 +847,7 @@ fn a_press_on_a_row_ticks_it_and_each_heading_picks_its_style() {
     p.h.click(x + 120.0, y);
     assert_eq!(p.take(), vec!["toggle ai.agents"]);
     // Dials on the usage heading, Bars on Performance's: the right half of each switch.
-    let right = p.h.comp.get_card_x() + 360.0 - 12.0;
+    let right = p.h.comp.get_card_x() + p.h.comp.get_card_w() - 12.0;
     let (_, uy) = p.row_mid(USAGE);
     p.h.click(right - 2.0 - 23.0, uy);
     let (_, py) = p.row_mid(PERF);
@@ -924,7 +934,7 @@ fn the_commit_draws_the_new_order_with_no_jump() {
         let (models, list_h, lift) = pick_models(&list, Some(("ai.weekly", false, 40.0)));
         let model = Rc::new(VecModel::from(models));
         let m = Rc::clone(&model);
-        let h = Harness::new(s, 640, 760, move || {
+        let h = Harness::new(s, 760, 760, move || {
             let c = QuickViewPopoverPreview::new().expect("the preview builds");
             c.set_picks(ModelRc::from(m));
             c.set_list_h(list_h);
@@ -964,7 +974,7 @@ fn the_commit_draws_the_new_order_with_no_jump() {
         let want = again.h.render();
         let mut bad = 0;
         for y in (0..h.phys(760.0)).step_by(2) {
-            for x in (0..h.phys(640.0)).step_by(2) {
+            for x in (0..h.phys(760.0)).step_by(2) {
                 if !Frame::near(after.px(x, y), want.px(x, y), 6) {
                     bad += 1;
                 }
@@ -980,13 +990,6 @@ fn the_commit_draws_the_new_order_with_no_jump() {
 /// Rule 1416: the foot shows only when something is wrong or missing, and grows a line for each.
 #[test]
 fn the_foot_shows_only_on_a_problem_or_no_reading() {
-    // The Performance section ends at RAM, so the popover with its tallest foot still fits the 760 px preview.
-    let short = || {
-        let mut l = defaults();
-        l[1].items.retain(|id| id == "pc.cpu" || id == "pc.ram");
-        l[1].on.retain(|id| id == "pc.cpu" || id == "pc.ram");
-        l
-    };
     let h = |limits, account| {
         pop_with(1.0, &short(), limits, account, None)
             .h
@@ -1029,7 +1032,7 @@ fn the_foot_link_asks_for_the_setup_page() {
         let p = pop_with(s, &defaults(), false, AccountNote::Asking, None);
         let c = &p.h.comp;
         let foot_y = c.get_card_y() + c.get_card_h() - 12.0 - 8.0;
-        let right = c.get_card_x() + 360.0 - 12.0;
+        let right = c.get_card_x() + c.get_card_w() - 12.0;
         p.h.click(right - 30.0, foot_y);
         assert_eq!(p.take(), vec!["link"], "scale {s}");
     }
@@ -1052,7 +1055,7 @@ fn the_foot_offers_the_cpu_temperature_helper() {
             "scale {s}: {fine} {with}"
         );
         let foot_y = c.get_card_y() + c.get_card_h() - 12.0 - 8.0;
-        let right = c.get_card_x() + 360.0 - 12.0;
+        let right = c.get_card_x() + c.get_card_w() - 12.0;
         p.h.click(right - 30.0, foot_y);
         assert_eq!(p.take(), vec!["offer"], "scale {s}");
         // The line itself is not a button.
@@ -1069,6 +1072,201 @@ fn the_foot_offers_the_cpu_temperature_helper() {
     }
 }
 
+// ---- every account's limits over the popover's list ----
+
+/// The popover over the short list with these accounts' limits; the block's height too.
+fn pop_of_accounts(scale: f32, all: &[Who]) -> (Pop, f32) {
+    let p = pop_with(scale, &short(), true, AccountNote::Fine, None);
+    let (lines, height) = account_limits::lines(all, NOW, &qi::local_fields);
+    let lines: Vec<crate::QuickLimitLine> = lines.iter().map(limit_line).collect();
+    p.h.comp.set_accounts(ModelRc::new(VecModel::from(lines)));
+    p.h.comp.set_accounts_h(height);
+    p.h.advance(0);
+    (p, height)
+}
+
+/// An account read `ago` seconds ago: `five` percent of its 5-hour limit, `week` of its weekly one.
+fn who(name: &str, five: f32, week: f32, ago: i64) -> Who {
+    let limit = |w, name, used, left| NamedLimit {
+        read_at: Some(NOW - ago),
+        ..NamedLimit::pct(None, w, name, used, Some(NOW + left))
+    };
+    Who {
+        name: name.into(),
+        in_use: false,
+        same_login: false,
+        signed_out: false,
+        used: vec![
+            limit(Window::FiveHour, "5-hour", five, 7_800),
+            limit(Window::Weekly, "Weekly", week, 3 * 86_400),
+        ],
+        at: Some(NOW - ago),
+        failed: None,
+        ai: crate::usage_feed::AgentKind::Claude,
+    }
+}
+
+fn who_in_use() -> Who {
+    Who {
+        in_use: true,
+        ..who("name@example.com", 62.0, 20.0, 0)
+    }
+}
+
+/// The block stands over the list and moves it down by its height; a press on it does nothing; a grip under it still
+/// drags its row.
+#[test]
+fn the_accounts_block_moves_the_list_down_and_a_drag_still_works() {
+    for s in SCALES {
+        let plain = pop_with(s, &short(), true, AccountNote::Fine, None);
+        let c = &plain.h.comp;
+        let (h0, y0) = (c.get_card_h(), c.get_list_y() - c.get_card_y());
+        let all = [who_in_use(), who("work@company.com", 5.0, 12.0, 0)];
+        let (p, height) = pop_of_accounts(s, &all);
+        let c = &p.h.comp;
+        assert!(height > 100.0, "two accounts have rows: {height}");
+        assert!(near(c.get_card_h(), h0 + height, 1.0), "scale {s}");
+        assert!(
+            near(c.get_list_y() - c.get_card_y(), y0 + height, 1.0),
+            "scale {s}"
+        );
+        // Its title and each of its lines are drawn.
+        let f = p.h.render();
+        let (x, top) = (c.get_card_x() + 12.0, c.get_list_y() - height);
+        let ground = f.px(p.h.phys(x + 4.0), p.h.phys(top + 14.0));
+        let lines = c.get_accounts();
+        let rows = (0..slint::Model::row_count(&lines))
+            .filter_map(|i| slint::Model::row_data(&lines, i))
+            .map(|l| (l.y, l.h));
+        for (y, h) in [(0.0, account_limits::ACC_TITLE_H)].into_iter().chain(rows) {
+            let ink = f.count_where(
+                p.h.phys(x + 14.0),
+                p.h.phys(top + y + 3.0),
+                p.h.phys(x + 60.0),
+                p.h.phys(top + y + h - 3.0),
+                |q| !Frame::near(q, ground, 40),
+            );
+            assert!(ink > 0, "scale {s}: nothing drawn at {y}");
+        }
+        // The title, a head and a limit.
+        for y in [14.0, 42.0, 66.0] {
+            p.h.click(x + 80.0, top + y);
+        }
+        assert!(p.take().is_empty(), "scale {s}: the block has no press");
+        let (gx, gy) = p.row_mid("ai.weekly");
+        p.h.drag((gx + 3.0, gy), (gx + 3.0, gy + 45.0), 3);
+        assert_eq!(
+            p.take(),
+            vec!["start ai.weekly 1", "move 15", "move 30", "move 45", "end"],
+            "scale {s}"
+        );
+    }
+}
+
+/// A line of the block in a picture: its px rows, and the inked columns.
+fn line_ink(p: &Pop, f: &Frame, height: f32, i: usize) -> ((u32, u32), (u32, u32)) {
+    let c = &p.h.comp;
+    let l = slint::Model::row_data(&c.get_accounts(), i).expect("the line");
+    let (x, y) = (c.get_card_x() + 12.0, c.get_list_y() - height + l.y);
+    let (y0, y1) = (p.h.phys(y + 3.0), p.h.phys(y + l.h - 3.0));
+    let ground = f.px(p.h.phys(x + 4.0), p.h.phys(y + l.h / 2.0));
+    let right = p.h.phys(c.get_card_x() + c.get_card_w() - 8.0);
+    let (a, _, b, _) = f
+        .bbox_where(p.h.phys(x + 8.0), y0, right, y1, |q| {
+            !Frame::near(q, ground, 40)
+        })
+        .expect("the line is drawn");
+    ((y0, y1), (a, b + 1))
+}
+
+/// A long email gives way to its account's state: the longest state is drawn whole, 8 px clear of the cut name.
+#[test]
+fn a_long_email_is_cut_before_its_state() {
+    let failed = |name: &str| Who {
+        in_use: true,
+        failed: Some(Unread {
+            failure: Failure::Expired,
+            gone: false,
+        }),
+        ..who(name, 62.0, 20.0, 7_800)
+    };
+    let other = who("work@company.com", 5.0, 12.0, 0);
+    for s in SCALES {
+        let (alone, h) = pop_of_accounts(s, &[failed(""), other.clone()]);
+        let alone_f = alone.h.render();
+        let ((y0, y1), (l, r)) = line_ink(&alone, &alone_f, h, 0);
+        let (both, h) = pop_of_accounts(s, &[failed(LONG_EMAIL), other.clone()]);
+        let both_f = both.h.render();
+        let same = (y0..y1).all(|y| (l..r).all(|x| both_f.px(x, y) == alone_f.px(x, y)));
+        assert!(same, "scale {s}: the state is cut");
+        let (_, (name_l, _)) = line_ink(&both, &both_f, h, 0);
+        assert!(name_l < l, "scale {s}: no name");
+        let gap = both.h.phys(7.0);
+        let ground = both_f.px(l - gap, y0);
+        let clear =
+            (y0..y1).all(|y| (l - gap..l).all(|x| Frame::near(both_f.px(x, y), ground, 40)));
+        assert!(clear, "scale {s}: the name runs into the state");
+    }
+}
+
+/// A fresh limit at 84 % has the warning colour; the same one from an old reading is dim.
+#[test]
+fn an_old_reading_has_no_warning_colour() {
+    let warm = |ago: i64| {
+        let mut w = who("work@company.com", 5.0, 84.0, ago);
+        w.in_use = true;
+        let (p, h) = pop_of_accounts(1.0, &[w, who("side@example.com", 1.0, 1.0, 0)]);
+        let f = p.h.render();
+        // The head, the 5-hour limit, the weekly one.
+        let ((y0, y1), (l, r)) = line_ink(&p, &f, h, 2);
+        f.count_where(l, y0, r, y1, |q| q[0] > q[2].saturating_add(70))
+    };
+    assert!(warm(0) > 0);
+    assert_eq!(warm(3_600), 0);
+}
+
+/// The keys keep the highlighted row in view when the popover is taller than the window allows, and Up at the first
+/// item shows the block over it again.
+#[test]
+fn the_highlighted_row_stays_in_view_when_the_list_scrolls() {
+    const BLOCK: f32 = 500.0;
+    let p = pop(1.0);
+    let c = &p.h.comp;
+    c.set_accounts_h(BLOCK);
+    p.h.advance(0);
+    let (_, list_h, _) = pick_models(&defaults(), None);
+    let (top, foot) = (
+        c.get_card_y() + 12.0 + 24.0 + 8.0,
+        c.get_card_y() + c.get_card_h() - 12.0,
+    );
+    assert!(BLOCK + list_h > foot - top + 100.0, "it scrolls");
+    assert!(near(c.get_list_y(), top + BLOCK, 1.0), "at its top");
+    let in_view = |what: &str| {
+        let row = slint::Model::row_data(&c.get_picks(), c.get_hi() as usize).unwrap();
+        let y = c.get_list_y() + row.y;
+        assert!(
+            y >= top - 0.5 && y + row.h <= foot + 0.5,
+            "{what}: {} at {y} of {top} to {foot}",
+            row.id
+        );
+    };
+    let down = char::from(Key::DownArrow).to_string();
+    let up = char::from(Key::UpArrow).to_string();
+    for _ in 0..30 {
+        p.h.key_text(&down);
+        p.h.advance(16);
+        in_view("down");
+    }
+    assert!(c.get_list_y() < top + BLOCK - 50.0, "it scrolled");
+    for _ in 0..30 {
+        p.h.key_text(&up);
+        p.h.advance(16);
+        in_view("up");
+    }
+    assert_eq!(c.get_hi(), 1);
+    assert!(near(c.get_list_y(), top + BLOCK, 1.0), "the block is back");
+}
+
 // ---- the window: a second click on the card closes the popover ----
 
 #[test]
@@ -1077,7 +1275,6 @@ fn a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again() {
         AppWindow::new().expect("the window builds")
     });
     let c = &h.comp;
-    c.set_layout_vertical(true);
     c.set_has_tabs(true);
     c.set_tab_rows(ModelRc::new(VecModel::from(tab_rows(2))));
     let (rows, ch) = card(&three_bars());
@@ -1108,7 +1305,8 @@ fn a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again() {
     ));
     h.click(x, y);
     assert_eq!(*said.borrow(), vec!["clicked", "dismissed"]);
-    c.set_layout_vertical(false);
+    // The last tab closes: the start screen has no sidebar, so no card and no popover.
+    c.set_has_tabs(false);
     h.advance(0);
     assert!(!c.get_quick_visible() && !c.get_quick_popover_open());
     assert!(!c.get_overlay_open());
@@ -1335,7 +1533,8 @@ fn words_of(p: &Pop, id: &str, name: &str, value: &str) -> (Frame, (u32, u32), (
     p.h.advance(0);
     let f = p.h.render();
     let (x, y) = (p.h.comp.get_card_x() + 12.0, p.h.comp.get_list_y() + row.y);
-    let (x0, x1) = (p.h.phys(x + 33.0), p.h.phys(x + 340.0));
+    let right = p.h.comp.get_card_x() + p.h.comp.get_card_w() - 8.0;
+    let (x0, x1) = (p.h.phys(x + 33.0), p.h.phys(right));
     let (y0, y1) = (p.h.phys(y + 3.0), p.h.phys(y + row.h - 3.0));
     let ground = f.px(x0, p.h.phys(y + row.h / 2.0));
     let (l, _, r, _) = f
@@ -1345,11 +1544,15 @@ fn words_of(p: &Pop, id: &str, name: &str, value: &str) -> (Frame, (u32, u32), (
     (f, (y0, y1), (l, r + 1))
 }
 
-/// Rule 1815: the longest countdown and its limit's name are both drawn whole, with a gap between them, at every scale.
+/// Rule 1815: the longest countdown, with its pace, and its limit's name are both drawn whole, with a gap between them,
+/// at every scale.
 /// A cut value is narrower than its two halves drawn apart; side by side, each draws exactly as it does alone.
 #[test]
 fn the_longest_countdown_and_its_name_are_not_cut() {
-    let (a, b) = ("100% left \u{b7} Wed 23:59", "\u{b7} in 23 h 59 m");
+    let (a, b) = (
+        "99% left \u{b7} Wed 23:59",
+        "\u{b7} in 23 h 59 m \u{b7} runs out early",
+    );
     let long = format!("{a} {b}");
     for s in SCALES {
         let p = pop(s);
@@ -1388,7 +1591,7 @@ fn the_popover_strip_picks_and_moves_the_list_down() {
     let y1 = p.h.comp.get_list_y() - p.h.comp.get_card_y();
     assert!(near(y1, y0 + 30.0, 0.5), "the strip's 30 px: {y0} to {y1}");
     let c = &p.h.comp;
-    let w = (360.0 - 24.0 - 2.0 - 3.0 * 2.0) / 3.0;
+    let w = (c.get_card_w() - 24.0 - 2.0 - 3.0 * 2.0) / 3.0;
     let x = c.get_card_x() + 12.0 + 2.0 + 2.0 * (w + 2.0) + w / 2.0;
     let y = c.get_card_y() + 12.0 + 24.0 + 6.0 + 11.0;
     p.h.click(x, y);
@@ -1481,6 +1684,22 @@ fn screenshots_of_the_card_and_the_popover() {
         p.h.advance(0);
         save(p.h.render(), "tabs-popover");
         save(pop(s).h.render(), "popover");
+        let all = [
+            who_in_use(),
+            who("work@company.com", 5.0, 84.0, 0),
+            Who {
+                failed: Some(Unread {
+                    failure: Failure::Expired,
+                    gone: false,
+                }),
+                ..who(LONG_EMAIL, 40.0, 96.0, 7_800)
+            },
+            Who {
+                signed_out: true,
+                ..who("side.project@example.com", 0.0, 0.0, 0)
+            },
+        ];
+        save(pop_of_accounts(s, &all).0.h.render(), "popover-accounts");
         // The offer shows only while no CPU temp source reads (`temp_helper::offer`), so CPU temp is not listed.
         let no_cpu_temp = Caps {
             cpu_temp: false,
@@ -1538,7 +1757,6 @@ fn screenshots_of_the_card_and_the_popover() {
         let look = crate::chrome_apply::look_named(flare_theme::preset::HOST_DEFAULT_THEME);
         crate::chrome_apply::apply_chrome(&h.comp, &look);
         let c = &h.comp;
-        c.set_layout_vertical(true);
         c.set_has_tabs(true);
         c.set_tab_rows(ModelRc::new(VecModel::from(tab_rows(2))));
         let (rows, ch) = card(&list);
@@ -1601,7 +1819,6 @@ fn window_with_account_as(s: f32, open: bool, email: Option<&str>) -> Harness<Ap
     let look = crate::chrome_apply::look_named(flare_theme::preset::HOST_DEFAULT_THEME);
     crate::chrome_apply::apply_chrome(&h.comp, &look);
     let c = &h.comp;
-    c.set_layout_vertical(true);
     c.set_has_tabs(true);
     c.set_tab_rows(ModelRc::new(VecModel::from(tab_rows(2))));
     let (rows, ch) = card_with(&list, &f);

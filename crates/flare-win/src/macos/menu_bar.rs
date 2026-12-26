@@ -10,7 +10,8 @@
 //! The menu replaces winit's default one: `install` runs once the window exists, after winit has
 //! set its own at launch. A key equivalent is handled by the menu before the window sees the key,
 //! so each app item's key is the same Cmd chord the keymap answers to (`flare::mac_menu`), and the
-//! handler acts as that key press would.
+//! handler acts as that key press would. It also hears whether that key is repeating (held down), so
+//! an item that acts once does not act again.
 //!
 //! Calls refuse (false, none) off the main thread.
 
@@ -22,14 +23,14 @@ use objc2::runtime::{AnyObject, NSObject, ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSControlStateValueMixed, NSControlStateValueOff, NSControlStateValueOn,
-    NSEventModifierFlags, NSMenu, NSMenuDelegate, NSMenuItem,
+    NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuDelegate, NSMenuItem,
 };
 use objc2_foundation::{NSObjectProtocol, NSString};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// What an app item calls, with its tag.
-pub type MenuHandler = Rc<dyn Fn(isize)>;
+/// What an app item calls: its tag, and whether its key equivalent came from a key held down.
+pub type MenuHandler = Rc<dyn Fn(isize, bool)>;
 
 /// A live menu's items as they are now (rule 1972); None leaves the items it shows.
 pub type LiveSource = Rc<dyn Fn() -> Option<Vec<LiveItem>>>;
@@ -57,7 +58,8 @@ define_class!(
             // The handler is cloned out first: it may install a new menu, which sets the handler.
             let h = HANDLER.with(|h| h.borrow().clone());
             if let Some(h) = h {
-                h(tag);
+                let app = NSApplication::sharedApplication(self.mtm());
+                h(tag, is_key_repeat(app.currentEvent().as_deref()));
             }
         }
 
@@ -196,6 +198,12 @@ impl MenuTarget {
         // SAFETY: NSObject's plain init on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
     }
+}
+
+/// True for the autorepeat of a held key; false for a press, for the mouse and for no event at all.
+/// The type is read first: AppKit raises when any other event is asked whether it is a repeat.
+pub fn is_key_repeat(ev: Option<&NSEvent>) -> bool {
+    ev.is_some_and(|e| e.r#type() == NSEventType::KeyDown && e.isARepeat())
 }
 
 /// The selector every app item sends.

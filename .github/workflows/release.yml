@@ -1,8 +1,8 @@
 # Every merge to main is a release when it carries a new version (D15).
-# Gates first, then vpk pack and its verification, then the release v<version> on this (private)
+# Gates first, then vpk pack and its verification, then the release v<version> on this (public)
 # repository. No step downloads another product or reads a repository secret (regression rule 1183). A version that is already released
-# publishes nothing and says so, without failing. The updater inside the app is switched off until
-# the repository is public (docs/updater-flip.md); FLARE_LIVE_UPDATES=on builds it in.
+# publishes nothing and says so, without failing. The updater inside the app is still switched off,
+# until the flip in docs/updater-flip.md is applied; FLARE_LIVE_UPDATES=on builds it in.
 name: release
 
 on:
@@ -96,7 +96,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The updater stays OFF while the repository is private (owner, 2026-10-17; docs/updater-flip.md).
+          # The updater stays OFF until the flip in docs/updater-flip.md is applied, and it may never be on in a
+          # private repository (owner, 2026-10-17). The repository is public now; the check below stays as a guard.
           $vis = gh repo view "${{ github.repository }}" --json visibility --jq .visibility
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vis)) { throw "could not read the repository visibility" }
           # Cargo's own resolution of the default build: catches a flipped `default` (one line or many)

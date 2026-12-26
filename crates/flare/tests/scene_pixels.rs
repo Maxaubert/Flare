@@ -1,6 +1,6 @@
 //! Scenes through the built binary: what only the executable shows, the exit code of a bad scene and the
 //! picture it writes. (The theme-sample scene left with the themes on 2026-12-21; its mark line check now runs on
-//! the strip-3 scene.)
+//! the start scene, the one with the title row that has the line.)
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -49,7 +49,10 @@ fn an_unknown_scene_is_an_error() {
     let out = run(&["--scene", "no-such-scene", "--screenshot", png]);
     assert_eq!(out.status.code(), Some(1), "an unknown scene exits 1");
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("strip-3"), "the error names the scenes: {err}");
+    assert!(
+        err.contains("sidebar-open"),
+        "the error names the scenes: {err}"
+    );
     assert!(
         !err.contains("theme-sample"),
         "the theme sample is gone: {err}"
@@ -65,7 +68,7 @@ fn the_theme_flag_is_refused() {
     let png = png.to_str().expect("utf-8 path");
     let out = run(&[
         "--scene",
-        "strip-3",
+        "sidebar-open",
         "--theme",
         "paper",
         "--screenshot",
@@ -79,6 +82,7 @@ fn the_theme_flag_is_refused() {
 /// INSIDE the box (`after:absolute after:right-0 after:w-px`), so the line's first device pixel is
 /// where the 42nd css pixel ends. Measured on PT 0.58.0's own captures (Task 31): 42 at 100, 63 at
 /// 150 and 95 at 225. Flare drew the line one hairline later (43, 65, 97).
+/// The start screen's title row has the line; the row beside the sidebar has none.
 #[test]
 fn the_mark_line_sits_where_prism_terminal_draws_it() {
     let dir = TempDir::new("mark-line");
@@ -86,7 +90,7 @@ fn the_mark_line_sits_where_prism_terminal_draws_it() {
         let png = dir.0.join(format!("mark-{scale}.png"));
         let out = run(&[
             "--scene",
-            "strip-3",
+            "start",
             "--renderer",
             "software",
             "--scale",

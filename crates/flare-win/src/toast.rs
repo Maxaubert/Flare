@@ -12,7 +12,13 @@
 //! left in the action centre after Flare quit, does nothing when clicked beyond starting the app (no activator is
 //! registered, by design: a stale toast must not be able to steer a new session).
 //!
-//! Everything that touches WinRT runs on a short-lived worker, never on the UI thread (rule 34).
+//! Everything that touches WinRT runs on a short-lived worker, never on the UI thread (rule 34). Shows and withdraws
+//! share one worker and run in the order they were asked ([`Line`]), so a notification is never taken back before it
+//! was shown and then left there.
+//!
+//! A question that was answered, looked at or closed takes its notification back ([`withdraw_async`]): Windows hides
+//! the toast and removes it from the action centre; macOS removes only what this run posted, and is never asked for the
+//! permission for it.
 //!
 //! The system part sits behind [`NotifyBackend`] (a test hands its own to [`show_async_with`]). macOS (port
 //! phase 8, step 2): [`CenterBackend`] over `UNUserNotificationCenter` (`macos/notify.rs`), only when Flare runs
@@ -23,9 +29,8 @@
 //! answer says why ([`MAC_NOT_IN_APP`], [`MAC_UNSIGNED`], [`MAC_DENIED`]) and the caller bounces the Dock icon, as
 //! it flashes the taskbar when Windows refuses a toast (regression rules 1015 and 1044).
 
-use std::sync::Arc;
-#[cfg(windows)]
-use std::sync::Mutex;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// What to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,9 +77,11 @@ pub fn tag_of(tab: &str) -> String {
         .collect::<String>()
 }
 
-/// The toasts shown by this process, kept so their events can still be delivered. Oldest dropped first.
+/// The toasts shown by this process with their tags, kept so their events can still be delivered and they can be
+/// hidden. Oldest dropped first.
 #[cfg(windows)]
-static LIVE: Mutex<Vec<windows::UI::Notifications::ToastNotification>> = Mutex::new(Vec::new());
+static LIVE: Mutex<Vec<(String, windows::UI::Notifications::ToastNotification)>> =
+    Mutex::new(Vec::new());
 #[cfg(windows)]
 const LIVE_MAX: usize = 24;
 
@@ -87,6 +94,9 @@ pub trait NotifyBackend: Send + Sync {
         req: &ToastRequest,
         on_click: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<(), String>;
+
+    /// Takes the tab's notification back, if one is there. `Ok` also when there was none.
+    fn withdraw(&self, aumid: &str, tab: &str) -> Result<(), String>;
 }
 
 /// The platform's backend: the WinRT toast on Windows, [`CenterBackend`] over `UNUserNotificationCenter` on macOS.
@@ -100,6 +110,10 @@ impl NotifyBackend for SystemBackend {
         on_click: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<(), String> {
         show_now(aumid, req, on_click)
+    }
+
+    fn withdraw(&self, aumid: &str, tab: &str) -> Result<(), String> {
+        withdraw_now(aumid, tab)
     }
 }
 
@@ -261,6 +275,8 @@ pub trait NotificationCenter: Send + Sync {
     fn ask_permission(&self) -> Result<bool, String>;
     /// Posts (or replaces) the notification.
     fn post(&self, n: &Posted) -> Result<(), String>;
+    /// Removes the notification with this identifier, delivered or still to come. Never prompts.
+    fn withdraw(&self, id: &str) -> Result<(), String>;
     /// From now on a click comes to `route`.
     fn route_clicks(&self, route: ClickRoute);
 }
@@ -282,6 +298,8 @@ pub struct CenterBackend<C: NotificationCenter> {
 struct CenterState {
     asked: bool,
     routed: bool,
+    /// The identifiers this run handed to the center and has not removed.
+    posted: HashSet<String>,
 }
 
 impl<C: NotificationCenter> CenterBackend<C> {
@@ -353,13 +371,29 @@ impl<C: NotificationCenter> NotifyBackend for CenterBackend<C> {
                 }
             }));
         }
+        let id = notification_id(&req.tab);
+        // Before the answer: a post whose answer came too late may still be shown.
+        st.posted.insert(id.clone());
         self.center.post(&Posted {
-            id: notification_id(&req.tab),
+            id,
             title: req.title.clone(),
             body: req.body.clone(),
             tab: req.tab.clone(),
             session: self.session.clone(),
         })
+    }
+
+    /// Asks the center only for a notification this run posted: nothing is read or prompted for the others.
+    fn withdraw(&self, _aumid: &str, tab: &str) -> Result<(), String> {
+        let mut st = self
+            .state
+            .lock()
+            .map_err(|_| "notification state poisoned")?;
+        let id = notification_id(tab);
+        if !st.posted.remove(&id) {
+            return Ok(());
+        }
+        self.center.withdraw(&id)
     }
 }
 
@@ -371,6 +405,79 @@ fn mac_backend() -> &'static CenterBackend<crate::notify::SystemCenter> {
     B.get_or_init(|| CenterBackend::new(crate::notify::SystemCenter))
 }
 
+type Job = Box<dyn FnOnce() + Send>;
+
+struct Queue {
+    jobs: VecDeque<Job>,
+    /// A worker is taking the jobs.
+    running: bool,
+}
+
+/// Notification jobs in the order they were asked, on one worker that starts with the first job and ends when none is
+/// left. (With a thread of its own for each, a withdraw could overtake the show it is about.)
+pub struct Line(Mutex<Queue>);
+
+impl Line {
+    pub const fn new() -> Line {
+        Line(Mutex::new(Queue {
+            jobs: VecDeque::new(),
+            running: false,
+        }))
+    }
+
+    /// Runs `job` after every job asked before it. Never blocks on a job.
+    pub fn run(&'static self, job: impl FnOnce() + Send + 'static) {
+        {
+            let mut q = self.queue();
+            q.jobs.push_back(Box::new(job));
+            if q.running {
+                return;
+            }
+            q.running = true;
+        }
+        if let Err(e) = std::thread::Builder::new()
+            .name("flare-toast".into())
+            .spawn(move || self.work())
+        {
+            log::warn!("could not start the notification worker: {e}");
+            let mut q = self.queue();
+            q.jobs.clear();
+            q.running = false;
+        }
+    }
+
+    fn work(&self) {
+        loop {
+            let job = {
+                let mut q = self.queue();
+                let Some(job) = q.jobs.pop_front() else {
+                    // Under the same lock as the look: a job asked from now on starts a worker of its own.
+                    q.running = false;
+                    return;
+                };
+                job
+            };
+            // A job that panics must not leave the line "running" with nobody at work.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+                log::warn!("a notification job failed");
+            }
+        }
+    }
+
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Line::new()
+    }
+}
+
+/// This run's notifications.
+static LINE: Line = Line::new();
+
 /// Shows the toast on a worker thread. `on_click(tab)` is called when it is clicked; `on_done(result)` once, with
 /// whether Windows accepted the request (it says nothing of whether the toast was then displayed).
 pub fn show_async(
@@ -379,27 +486,52 @@ pub fn show_async(
     on_click: Arc<dyn Fn(String) + Send + Sync>,
     on_done: Arc<dyn Fn(Result<(), String>) + Send + Sync>,
 ) {
-    show_async_with(Arc::new(SystemBackend), aumid, req, on_click, on_done);
+    show_async_with(
+        &LINE,
+        Arc::new(SystemBackend),
+        aumid,
+        req,
+        on_click,
+        on_done,
+    );
 }
 
-/// [`show_async`] through `backend`.
+/// [`show_async`] on `line`, through `backend`.
 pub fn show_async_with(
+    line: &'static Line,
     backend: Arc<dyn NotifyBackend>,
     aumid: &'static str,
     req: ToastRequest,
     on_click: Arc<dyn Fn(String) + Send + Sync>,
     on_done: Arc<dyn Fn(Result<(), String>) + Send + Sync>,
 ) {
-    let job = move || {
+    line.run(move || {
         let r = backend.show(aumid, &req, on_click);
         on_done(r);
-    };
-    if let Err(e) = std::thread::Builder::new()
-        .name("flare-toast".into())
-        .spawn(job)
-    {
-        log::warn!("could not start the notification worker: {e}");
-    }
+    });
+}
+
+/// Takes the tab's notification back, after every show and withdraw asked before. A failure is one log line a run: the
+/// person has nothing to do about it, so nothing flashes.
+pub fn withdraw_async(aumid: &'static str, tab: String) {
+    withdraw_async_with(&LINE, Arc::new(SystemBackend), aumid, tab);
+}
+
+/// [`withdraw_async`] on `line`, through `backend`.
+pub fn withdraw_async_with(
+    line: &'static Line,
+    backend: Arc<dyn NotifyBackend>,
+    aumid: &'static str,
+    tab: String,
+) {
+    static LOGGED: FirstTime = FirstTime::new();
+    line.run(move || {
+        if let Err(e) = backend.withdraw(aumid, &tab)
+            && LOGGED.take()
+        {
+            log::warn!("a notification could not be taken back: {e}");
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -425,7 +557,7 @@ fn show_now(
     let tag = tag_of(&req.tab);
     if !tag.is_empty() {
         let _ = toast.SetTag(&HSTRING::from(tag.as_str()));
-        let _ = toast.SetGroup(&HSTRING::from("agent-question"));
+        let _ = toast.SetGroup(&HSTRING::from(THREAD));
     }
     let tab = req.tab.clone();
     let handler = TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, _| {
@@ -437,12 +569,57 @@ fn show_now(
         .map_err(|e| err("notifier", e))?;
     notifier.Show(&toast).map_err(|e| err("show", e))?;
     if let Ok(mut live) = LIVE.lock() {
-        live.push(toast);
+        live.push((tag, toast));
         if live.len() > LIVE_MAX {
             live.remove(0);
         }
     }
     Ok(())
+}
+
+/// Hides the tab's toasts of this run and removes its entry from the action centre.
+#[cfg(windows)]
+fn withdraw_now(aumid: &str, tab: &str) -> Result<(), String> {
+    use windows::UI::Notifications::ToastNotificationManager;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+    use windows::core::{HRESULT, HSTRING};
+
+    /// ERROR_NOT_FOUND: the entry is gone already.
+    const NOT_FOUND: HRESULT = HRESULT::from_win32(1168);
+
+    let tag = tag_of(tab);
+    if tag.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: as in `show_now`: no pointers of ours, and this thread is the worker.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let aumid = HSTRING::from(aumid);
+    let mine: Vec<_> = LIVE.lock().map_or_else(
+        |_| Vec::new(),
+        |mut live| {
+            let (mine, rest) = std::mem::take(&mut *live)
+                .into_iter()
+                .partition(|(t, _)| *t == tag);
+            *live = rest;
+            mine
+        },
+    );
+    if !mine.is_empty()
+        && let Ok(notifier) = ToastNotificationManager::CreateToastNotifierWithId(&aumid)
+    {
+        for (_, toast) in &mine {
+            let _ = notifier.Hide(toast);
+        }
+    }
+    let history = ToastNotificationManager::History().map_err(|e| format!("history: {e}"))?;
+    match history.RemoveGroupedTagWithId(
+        &HSTRING::from(tag.as_str()),
+        &HSTRING::from(THREAD),
+        &aumid,
+    ) {
+        Err(e) if e.code() != NOT_FOUND => Err(format!("remove: {e}")),
+        _ => Ok(()),
+    }
 }
 
 /// macOS: the user notification center, only from the signed `Flare.app` ([`system_unavailable`]).
@@ -458,6 +635,15 @@ fn show_now(
     mac_backend().show(aumid, req, on_click)
 }
 
+/// macOS: outside the signed `Flare.app` nothing was posted, so there is nothing to take back.
+#[cfg(target_os = "macos")]
+fn withdraw_now(aumid: &str, tab: &str) -> Result<(), String> {
+    if system_unavailable().is_some() {
+        return Ok(());
+    }
+    mac_backend().withdraw(aumid, tab)
+}
+
 #[cfg(not(any(windows, target_os = "macos")))]
 fn show_now(
     _aumid: &str,
@@ -465,6 +651,11 @@ fn show_now(
     _on_click: Arc<dyn Fn(String) + Send + Sync>,
 ) -> Result<(), String> {
     Err(OTHER_UNAVAILABLE.to_string())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn withdraw_now(_aumid: &str, _tab: &str) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(test)]
@@ -507,6 +698,7 @@ mod tests {
     /// A backend that records what it was asked and answers `answer`; `click` presses the toast at once.
     struct Fake {
         asked: std::sync::Mutex<Vec<ToastRequest>>,
+        withdrawn: std::sync::Mutex<Vec<String>>,
         answer: Result<(), String>,
         click: bool,
     }
@@ -524,6 +716,26 @@ mod tests {
             }
             self.answer.clone()
         }
+
+        fn withdraw(&self, _aumid: &str, tab: &str) -> Result<(), String> {
+            self.withdrawn.lock().unwrap().push(tab.to_string());
+            self.answer.clone()
+        }
+    }
+
+    /// A line of a test's own.
+    fn line() -> &'static Line {
+        Box::leak(Box::new(Line::new()))
+    }
+
+    /// Waits until every job asked of `line` so far has run.
+    fn drained(line: &'static Line) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        line.run(move || {
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the line runs its jobs");
     }
 
     fn req() -> ToastRequest {
@@ -542,6 +754,7 @@ mod tests {
         let click_tx = std::sync::Mutex::new(click_tx);
         let done_tx = std::sync::Mutex::new(done_tx);
         show_async_with(
+            line(),
             backend,
             crate::names::AUMID,
             req(),
@@ -562,6 +775,7 @@ mod tests {
     fn the_backend_gets_the_request_and_its_answer_and_click_come_back() {
         let fake = Arc::new(Fake {
             asked: std::sync::Mutex::new(Vec::new()),
+            withdrawn: std::sync::Mutex::new(Vec::new()),
             answer: Ok(()),
             click: true,
         });
@@ -572,10 +786,104 @@ mod tests {
         // A refusal reaches the caller as an error, so it falls back to the taskbar or the Dock.
         let refusing = Arc::new(Fake {
             asked: std::sync::Mutex::new(Vec::new()),
+            withdrawn: std::sync::Mutex::new(Vec::new()),
             answer: Err("no".into()),
             click: false,
         });
         assert_eq!(run(refusing).1, Err("no".into()));
+    }
+
+    /// A backend whose show ends only when the test lets it; it notes each call when it is done.
+    struct Slow {
+        go: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        done: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl NotifyBackend for Slow {
+        fn show(
+            &self,
+            _aumid: &str,
+            req: &ToastRequest,
+            _on_click: Arc<dyn Fn(String) + Send + Sync>,
+        ) -> Result<(), String> {
+            let _ = self
+                .go
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(30));
+            self.done.lock().unwrap().push(format!("show {}", req.tab));
+            Ok(())
+        }
+
+        fn withdraw(&self, _aumid: &str, tab: &str) -> Result<(), String> {
+            self.done.lock().unwrap().push(format!("withdraw {tab}"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_withdraw_asked_while_its_show_is_still_running_comes_after_it() {
+        let (go, wait) = std::sync::mpsc::channel();
+        let slow = Arc::new(Slow {
+            go: std::sync::Mutex::new(wait),
+            done: std::sync::Mutex::new(Vec::new()),
+        });
+        let line = line();
+        show_async_with(
+            line,
+            slow.clone(),
+            crate::names::AUMID,
+            req(),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        );
+        withdraw_async_with(line, slow.clone(), crate::names::AUMID, "t1".into());
+        // Time for a withdraw that did not wait to run first.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(slow.done.lock().unwrap().is_empty(), "the show still runs");
+        go.send(()).unwrap();
+        drained(line);
+        assert_eq!(*slow.done.lock().unwrap(), ["show t1", "withdraw t1"]);
+    }
+
+    #[test]
+    fn a_withdraw_that_fails_calls_nobody_back_and_the_line_goes_on() {
+        let fake = Arc::new(Fake {
+            asked: std::sync::Mutex::new(Vec::new()),
+            withdrawn: std::sync::Mutex::new(Vec::new()),
+            answer: Err("no".into()),
+            click: false,
+        });
+        let line = line();
+        for tab in ["t1", "t2"] {
+            withdraw_async_with(line, fake.clone(), crate::names::AUMID, tab.into());
+        }
+        drained(line);
+        assert_eq!(*fake.withdrawn.lock().unwrap(), ["t1", "t2"]);
+        assert!(fake.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn jobs_after_the_line_went_idle_still_run() {
+        let line = line();
+        for _ in 0..3 {
+            drained(line);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while line.queue().running {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "the worker ends with its work"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
+    fn a_panic_in_one_job_does_not_stop_the_line() {
+        let line = line();
+        line.run(|| panic!("a job of this test"));
+        drained(line);
     }
 
     #[cfg(target_os = "macos")]
@@ -679,6 +987,10 @@ mod tests {
             self.posted.lock().unwrap().push(n.clone());
             Ok(())
         }
+        fn withdraw(&self, id: &str) -> Result<(), String> {
+            self.calls.lock().unwrap().push(format!("withdraw {id}"));
+            Ok(())
+        }
         fn route_clicks(&self, route: ClickRoute) {
             self.calls.lock().unwrap().push("route".into());
             *self.route.lock().unwrap() = Some(route);
@@ -771,6 +1083,32 @@ mod tests {
         assert!(posted.iter().all(|p| p.session == b.session()));
         assert_eq!(posted[2].title, "proj");
         assert_eq!(posted[2].body, "question in t-2");
+    }
+
+    #[test]
+    fn a_withdraw_asks_the_center_only_for_a_notification_this_run_posted() {
+        let b = CenterBackend::new(FakeCenter::new(Permission::Allowed, true));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        // Nothing posted: the center is not touched, so nothing is read and nothing prompts.
+        assert_eq!(b.withdraw(crate::names::AUMID, "t-1"), Ok(()));
+        assert!(b.center().calls().is_empty());
+        b.show(crate::names::AUMID, &ask("t-1"), clicks_into(&seen))
+            .unwrap();
+        assert_eq!(b.withdraw(crate::names::AUMID, "t-2"), Ok(()));
+        assert_eq!(b.withdraw(crate::names::AUMID, "t-1"), Ok(()));
+        assert_eq!(b.withdraw(crate::names::AUMID, "t-1"), Ok(()));
+        assert_eq!(
+            b.center().calls(),
+            ["permission", "route", "post", "withdraw agent-question.t1"]
+        );
+        // The person said no: nothing was posted, so there is nothing to take back.
+        let b = CenterBackend::new(FakeCenter::new(Permission::NotAsked, false));
+        assert!(
+            b.show(crate::names::AUMID, &ask("t-1"), clicks_into(&seen))
+                .is_err()
+        );
+        assert_eq!(b.withdraw(crate::names::AUMID, "t-1"), Ok(()));
+        assert_eq!(b.center().calls(), ["permission", "ask"]);
     }
 
     #[test]

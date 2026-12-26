@@ -1,6 +1,7 @@
 pub mod cwd;
 pub mod detect;
 pub mod env;
+pub mod first;
 pub mod list;
 #[cfg(not(windows))]
 pub mod macos;

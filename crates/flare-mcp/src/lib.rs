@@ -300,7 +300,7 @@ fn decor_tools() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "set_tab_badge",
-            description: "Put a small badge on this terminal tab in Flare (beside the tab's name in the tab strip and the sidebar), so the user sees a state at a glance: for example a phone while call-me is on, or a globe while you use a web page. The tip shows in the tab's tooltip. Setting the same key replaces the badge; clear_tab_badge removes it. At most 4 badges; they go when this session ends, the agent leaves the tab or the tab closes.",
+            description: "Put a small badge on this terminal tab in Flare (beside the tab's name in the sidebar), so the user sees a state at a glance: for example a phone while call-me is on, or a globe while you use a web page. The tip shows in the tab's tooltip. Setting the same key replaces the badge; clear_tab_badge removes it. At most 4 badges; they go when this session ends, the agent leaves the tab or the tab closes.",
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -1057,7 +1057,7 @@ const STDIN_CLOSED_GRACE: Duration = Duration::from_secs(5);
 /// What the stdin thread hands the serving loop, in the order it was read.
 enum Line {
     Message(Value),
-    /// A line that is not JSON: its parse error.
+    /// A line that is not JSON (or not even UTF-8): its parse error.
     NotJson(String),
     Failed(std::io::Error),
 }
@@ -1165,11 +1165,13 @@ fn read_stdin(
     grace: Duration,
     loop_done: mpsc::Receiver<()>,
 ) {
-    for line in input.lines() {
-        let item = match line {
+    // Bytes, not `lines()`: a line that is not UTF-8 is one bad line, not the end of stdin.
+    for line in input.split(b'\n') {
+        let item = match line.map(String::from_utf8) {
             Err(e) => Line::Failed(e),
-            Ok(l) if l.trim().is_empty() => continue,
-            Ok(l) => match serde_json::from_str::<Value>(&l) {
+            Ok(Err(_)) => Line::NotJson("the line is not valid UTF-8".to_string()),
+            Ok(Ok(l)) if l.trim().is_empty() => continue,
+            Ok(Ok(l)) => match serde_json::from_str::<Value>(&l) {
                 Ok(msg) => {
                     if let Some(key) = cancelled_key(&msg) {
                         if let Some(key) = key {
@@ -2607,6 +2609,22 @@ app", "loaded": true}))),
         assert_eq!(lines[1]["error"]["code"], rpc::PARSE_ERROR);
         assert_eq!(lines[1]["id"], Value::Null);
         assert_eq!(lines[2]["id"], 2);
+    }
+
+    #[test]
+    fn a_line_that_is_not_utf_8_is_a_parse_error_and_the_server_goes_on() {
+        let input = b"\xff\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\r\n\r\n".to_vec();
+        let mut out = Vec::new();
+        run(std::io::Cursor::new(input), &mut out, &mut Fake::default()).unwrap();
+        let lines: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["error"]["code"], rpc::PARSE_ERROR);
+        assert_eq!(lines[0]["id"], Value::Null);
+        assert_eq!(lines[1]["id"], 2);
     }
 
     #[test]

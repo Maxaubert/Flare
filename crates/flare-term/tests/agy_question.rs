@@ -80,7 +80,7 @@ fn no_other_recorded_screen_reads_as_agys_question() {
             let path = f.unwrap().path();
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
             if path.extension().is_none_or(|e| e != "raw")
-                || (name.starts_with("question-") && name != "question-done")
+                || (dir == "agy_box" && name.starts_with("question-") && name != "question-done")
             {
                 continue;
             }

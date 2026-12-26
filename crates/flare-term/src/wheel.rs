@@ -32,24 +32,26 @@ pub struct WheelContext {
 
 /// `notches` > 0 is wheel up. `col` and `row` are the cell under the pointer.
 pub fn wheel_action(notches: i32, ctx: &WheelContext, col: usize, row: usize) -> WheelAction {
-    step_action(notches, WHEEL_LINES_PER_NOTCH, ctx, col, row)
+    step_action(notches, WHEEL_LINES_PER_NOTCH, ctx, col, row, cfg!(windows))
 }
 
 /// A trackpad drag on macOS, in whole lines (`lines` > 0 is up), as Terminal.app scrolls
 /// (rule 1129): the view moves `lines` lines, the alternate screen gets one arrow a line, and a
 /// program that owns the mouse one wheel report a line.
 pub fn wheel_lines_action(lines: i32, ctx: &WheelContext, col: usize, row: usize) -> WheelAction {
-    step_action(lines, 1, ctx, col, row)
+    step_action(lines, 1, ctx, col, row, cfg!(windows))
 }
 
 /// `steps` wheel steps of `lines_per_step` lines each: one mouse report a step, `lines_per_step`
-/// arrows a step on the alternate screen, `lines_per_step` lines of view a step.
+/// arrows a step on the alternate screen, `lines_per_step` lines of view a step. `utf8`: how the default encoding
+/// writes a cell (`push_coord`).
 fn step_action(
     notches: i32,
     lines_per_step: i32,
     ctx: &WheelContext,
     col: usize,
     row: usize,
+    utf8: bool,
 ) -> WheelAction {
     if notches == 0 {
         return WheelAction::None;
@@ -68,8 +70,8 @@ fn step_action(
         }
         let button = if up { 96u8 } else { 97u8 };
         let mut one = vec![0x1b, b'[', b'M', button];
-        if crate::mouse_report::push_coord(&mut one, col + 33).is_none()
-            || crate::mouse_report::push_coord(&mut one, row + 33).is_none()
+        if crate::mouse_report::push_coord(&mut one, col + 33, utf8).is_none()
+            || crate::mouse_report::push_coord(&mut one, row + 33, utf8).is_none()
         {
             return WheelAction::None;
         }
@@ -273,14 +275,18 @@ mod tests {
     }
 
     #[test]
-    fn the_default_report_is_utf8_past_column_94() {
+    fn the_default_report_past_column_94_is_utf8_for_conpty_and_one_byte_elsewhere() {
         let c = WheelContext {
             mouse: MouseTracking::Vt200,
             ..ctx()
         };
-        let WheelAction::Bytes(b) = wheel_action(1, &c, 99, 0) else {
-            panic!("bytes")
-        };
-        assert_eq!(b, "\x1b[M`\u{84}!".as_bytes());
+        assert_eq!(
+            step_action(1, 3, &c, 99, 0, true),
+            WheelAction::Bytes("\x1b[M`\u{84}!".as_bytes().to_vec())
+        );
+        assert_eq!(
+            step_action(1, 3, &c, 99, 0, false),
+            WheelAction::Bytes(b"\x1b[M`\x84!".to_vec())
+        );
     }
 }

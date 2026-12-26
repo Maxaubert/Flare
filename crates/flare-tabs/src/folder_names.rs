@@ -1,8 +1,14 @@
 //! path_parts, base_name, parent_name: the folder names the tabs and rows show.
 
-/// The path's folders, root first. Either separator, any run of them, a trailing one or not.
+/// The path's folders, root first. Either separator, any run of them, a trailing one or not. A path from the root `/`
+/// (a Mac's or Linux's, also a remote host's: rule 1279) splits on `/` only, since `\` is a letter of a name there.
 pub fn path_parts(p: &str) -> Vec<&str> {
-    p.split(['\\', '/']).filter(|s| !s.is_empty()).collect()
+    let separators: &[char] = if p.starts_with('/') {
+        &['/']
+    } else {
+        &['\\', '/']
+    };
+    p.split(separators).filter(|s| !s.is_empty()).collect()
 }
 
 /// The last folder. A drive root has only its letter, so `D:\` reads `D:`. No parts: `p` itself.
@@ -32,6 +38,13 @@ mod tests {
         assert_eq!(path_parts("c:/w/api/"), vec!["c:", "w", "api"]);
         assert_eq!(path_parts("C:\\\\w//api"), vec!["C:", "w", "api"]);
         assert!(path_parts("").is_empty());
+    }
+
+    #[test]
+    fn a_backslash_is_part_of_a_name_in_a_path_from_the_root() {
+        assert_eq!(path_parts("/a//b\\c/"), vec!["a", "b\\c"]);
+        assert_eq!(base_name("/a/draft\\v2"), "draft\\v2");
+        assert_eq!(parent_name("/a/draft\\v2"), "a");
     }
 
     #[test]

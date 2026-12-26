@@ -11,7 +11,8 @@
 //! - Never takes focus: the winit attributes ask for an inactive, undecorated, taskbar-less, always-on-top window parked
 //!   off every monitor, and the first thing done with the handle (which only exists once the event loop has made the real window, so it is fetched lazily) is `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
 //!   WS_EX_TOPMOST` (and no `WS_EX_APPWINDOW`). Clicks pass through it (`WS_EX_TRANSPARENT | WS_EX_LAYERED`, set here and not through winit's `set_cursor_hittest`,
-//!   whose style rewrite drops `WS_EX_NOACTIVATE` and `WS_EX_TOOLWINDOW`) except while it is picking.
+//!   whose style rewrite drops `WS_EX_NOACTIVATE` and `WS_EX_TOOLWINDOW`) except while it is picking or offers to try
+//!   a failed recording again.
 //! - Under `--e2e` it is parked like the main window (M10 D4): it never leaves -32000,-32000, but the bounds it WOULD
 //!   have are computed and readable through [`snapshot`].
 //! - The faces wear the inks the main window hands over at each outside start (N32), not a theme of their own.
@@ -29,10 +30,6 @@
 //! **[seam]** The plan names `Pick(id)`; the click reaches the controller through `dictation_ctl::widget_pick`.
 //! "Visible on every virtual desktop" (PT `setVisibleOnAllWorkspaces`) is a no-op in Electron on Windows too, and
 //! Windows offers no documented way to pin a window to all desktops, so it is not done here (listed in the report).
-
-// Task 27's probe reads `snapshot`; the card's words live in the .slint file and are held here for the test that keeps
-// them the same (ui_tests/dictation_widget.rs).
-#![allow(dead_code)]
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -58,6 +55,8 @@ pub mod texts {
     pub const PICK_TITLE: &str = "Send to";
     /// The label while listening with the engine still starting.
     pub const STARTING: &str = "Starting the speech engine";
+    /// The button that sends a failed recording again, here and in the window's toast.
+    pub const TRY_AGAIN: &str = "Try again";
 }
 
 /// The chip's slot (its bottom edge) sits this many css px above the work area's foot (Part A's widget window),
@@ -171,6 +170,8 @@ pub struct Face {
     pub chip: ChipFace,
     /// The toast above the chip ("" for none).
     pub toast: String,
+    /// The toast has its "Try again" and close buttons, so the window catches clicks.
+    pub retry: bool,
 }
 
 /// The face of a service state.
@@ -185,6 +186,7 @@ pub fn face_of(state: &OverlayState) -> Face {
         items: Vec::new(),
         chip: ChipFace::None,
         toast: String::new(),
+        retry: false,
     };
     match state {
         OverlayState::Listening {
@@ -232,6 +234,15 @@ pub fn face_of(state: &OverlayState) -> Face {
             f.warn = *tone == Tone::Warn;
             f.chip = ChipFace::of_end(tape::end_of_note(message, f.warn));
             f.toast = tape::toast_of_note(message, f.warn).unwrap_or_default();
+        }
+        // Drawn like a warning, with the buttons.
+        OverlayState::Failed { message } => {
+            f.phase = 6;
+            f.title = message.clone();
+            f.warn = true;
+            f.chip = ChipFace::Error;
+            f.toast = message.clone();
+            f.retry = true;
         }
     }
     f
@@ -380,16 +391,13 @@ pub struct Bounds {
 
 /// The widget's rectangle on a monitor: `work` is the monitor's work area, `scale` its scaling, `size` the face's
 /// window. Every face shares one anchor on the monitor, in whole device pixels (rule 1395): the chip's centre on
-/// `work.x + work.w / 2` and its bottom edge `round(ANCHOR * scale)` above the work area's foot. The window is an even
+/// `work.x + work.w / 2` and its bottom edge `round(anchor * scale)` above the work area's foot. The window is an even
 /// number of device pixels wide, so its centre (where the card centres the chip, the toast and the picker) is a whole
 /// pixel, and its foot sits `round(foot * scale)` under the anchor ([`foot_css`] hands the card the same rounding). A
 /// window taller than the work area is capped to it and its top kept on the monitor (the pick list then scrolls, rule
 /// 1344).
-pub fn bounds_for(work: Bounds, scale: f64, size: WidgetSize) -> Bounds {
-    bounds_at(work, scale, size, ANCHOR)
-}
-
-/// [`bounds_for`] with the look's own anchor (`anchor_of`): the slot's foot `anchor` css px above the work area's.
+///
+/// `anchor` is the look's own (`anchor_of`): the slot's foot in css px above the work area's.
 pub fn bounds_at(work: Bounds, scale: f64, size: WidgetSize, anchor: u32) -> Bounds {
     let w = (f64::from(size.w) * scale).round() as i32;
     let w = w + (w & 1);
@@ -402,7 +410,7 @@ pub fn bounds_at(work: Bounds, scale: f64, size: WidgetSize, anchor: u32) -> Bou
 }
 
 /// The face's foot as the card draws it, in css px: `size.foot` rounded to whole device pixels the way
-/// [`bounds_for`] rounds it, so the chip's bottom edge lands on the anchor's pixel at every scale.
+/// [`bounds_at`] rounds it, so the chip's bottom edge lands on the anchor's pixel at every scale.
 pub fn foot_css(scale: f64, size: WidgetSize) -> f32 {
     if scale <= 0.0 {
         return size.foot as f32;
@@ -705,7 +713,7 @@ pub mod win {
 
 /// The window half on macOS (rule 1139): a floating panel that never activates Flare, through
 /// `flare_win::float_panel`. The handle is the window's content `NSView`. Bounds are top-left points (the display
-/// it reads has scale 1), so `bounds_for` works unchanged.
+/// it reads has scale 1), so `bounds_at` works unchanged.
 ///
 /// Under test a stand-in plays the window (`stand_in`): every call on its handle is recorded instead of reaching
 /// AppKit, so the widget's rules are checked with no window shown and no focus taken.
@@ -1039,6 +1047,10 @@ pub struct Snapshot {
 struct Widget {
     comp: DictationWidget,
     hwnd: Option<isize>,
+    /// Not given to Slint's `show()` yet: so it is for a moment after every `make` on the GPU renderer, until `attach`
+    /// gives it the GPU device in use (rule 1824).
+    #[cfg(windows)]
+    unshown: bool,
     shown: bool,
     face: Option<Face>,
     bounds: Bounds,
@@ -1071,35 +1083,76 @@ struct Widget {
     pending: Option<Face>,
     /// The picker is on screen: on macOS a click in another app cancels it (rule 1139).
     picking: bool,
+    /// The face with "Try again" is on screen.
+    retrying: bool,
 }
 
 thread_local! {
-    /// The app in front when the picker opened (macOS: the one a click on a row gives the focus back to, should
-    /// the click have activated Flare). Kept apart from `WIDGET` so the row's click handler never borrows it.
-    static PICK_FRONT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// The app in front when the picker or the face with "Try again" came up, or when the pointer last came over a
+    /// button of that face (macOS: the one a click gives the focus
+    /// back to, should the click have activated Flare). Kept apart from `WIDGET` so a click handler never borrows it.
+    static CLICK_FRONT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 /// A row clicked: the pick goes to the service, and on macOS the app that was in front keeps (or gets back) the
 /// focus.
 pub fn on_row_click(id: String) {
     crate::dictation_ctl::widget_pick(id);
-    #[cfg(not(windows))]
-    win::hand_back(PICK_FRONT.with(|f| f.get()));
+    keep_front();
 }
 
-/// The picker opened or closed: on macOS, note the app in front and watch for a click in another app.
-fn picking_changed(on: bool) {
+/// "Try again" pressed: the recording is sent again, and the app in front keeps the focus as for a row.
+pub fn on_retry_click() {
+    crate::dictation_ctl::widget_retry();
+    keep_front();
+}
+
+/// The close button pressed: the recording is let go.
+pub fn on_dismiss_click() {
+    crate::dictation_ctl::widget_dismiss();
+    keep_front();
+}
+
+/// The pointer came over one of those two buttons. Their face stays for minutes, so the app in front is read again just
+/// before a click: `None` with Flare in front, and then no app gets the focus. A press that brings the pointer with it is
+/// not told here (it may have activated Flare already), so the app noted before it stands.
+pub fn on_button_hover() {
+    #[cfg(not(windows))]
+    CLICK_FRONT.with(|f| f.set(win::front_app()));
+}
+
+/// After a click: on macOS the app that was in front gets the focus back, should the click have taken it.
+fn keep_front() {
+    #[cfg(not(windows))]
+    win::hand_back(CLICK_FRONT.with(|f| f.get()));
+}
+
+/// The picker (`pick`) or the face with "Try again" (`retry`) came or went: on macOS, note the app in front. Only the
+/// picker watches for a click in another app: a failed recording waits through one.
+fn catching_changed(pick: bool, retry: bool) {
     #[cfg(not(windows))]
     {
-        PICK_FRONT.with(|f| f.set(if on { win::front_app() } else { None }));
-        win::watch_away(on);
+        CLICK_FRONT.with(|f| {
+            f.set(if pick || retry {
+                win::front_app()
+            } else {
+                None
+            })
+        });
+        win::watch_away(pick);
     }
     #[cfg(windows)]
-    let _ = (on, &PICK_FRONT);
+    let _ = (pick, retry, &CLICK_FRONT);
 }
 
 thread_local! {
     static WIDGET: RefCell<Option<Widget>> = const { RefCell::new(None) };
+}
+
+/// [`bounds_at`] with the blob's anchor.
+#[cfg(test)]
+pub fn bounds_for(work: Bounds, scale: f64, size: WidgetSize) -> Bounds {
+    bounds_at(work, scale, size, ANCHOR)
 }
 
 /// Where the widget gets its window handle and its monitor from. Production reads winit and Windows; the tests put
@@ -1107,14 +1160,14 @@ thread_local! {
 #[cfg(test)]
 type HandleSource = Rc<dyn Fn(&slint::Window) -> Option<isize>>;
 
+#[cfg(test)]
 #[derive(Default)]
 struct Sources {
-    #[cfg(test)]
     handle: Option<HandleSource>,
-    #[cfg(test)]
     display: Option<Rc<dyn Fn() -> Option<Display>>>,
 }
 
+#[cfg(test)]
 thread_local! {
     static SOURCES: RefCell<Sources> = RefCell::new(Sources::default());
 }
@@ -1278,6 +1331,11 @@ fn widget_light(comp: &DictationWidget) -> bool {
     !comp.get_flat() || comp.get_light()
 }
 
+/// The label of the toast's button ("" for none).
+fn action_of(f: &Face) -> &'static str {
+    if f.retry { texts::TRY_AGAIN } else { "" }
+}
+
 /// Puts a face's chip, words and toast on the card (not the picker).
 fn set_chip(comp: &DictationWidget, f: &Face) {
     comp.set_face(f.chip.number());
@@ -1285,6 +1343,7 @@ fn set_chip(comp: &DictationWidget, f: &Face) {
     comp.set_head(SharedString::from(f.title.as_str()));
     comp.set_words(SharedString::from(f.text.as_str()));
     comp.set_toast(SharedString::from(f.toast.as_str()));
+    comp.set_action(action_of(f).into());
     comp.set_leaving(false);
 }
 
@@ -1344,7 +1403,18 @@ impl Widget {
         comp.set_items(ModelRc::from(model.clone()));
         // untimed: a row click only posts one event-loop call and returns at once
         comp.on_pick(|id| on_row_click(id.to_string()));
-        let shown = comp.show();
+        // untimed: as a row click
+        comp.on_action_clicked(on_retry_click);
+        // untimed: as a row click
+        comp.on_dismiss(on_dismiss_click);
+        // untimed: reads which app is in front and returns at once
+        comp.on_button_hovered(on_button_hover);
+        follow_gpu(&comp);
+        // On Windows this is the normal way, with or without a loss: Slint gives a new window the spare it was handed at
+        // start and draws inside `show()`. So the window is made hidden, gets the device in use, and is shown then
+        // (`attach`, rule 1824).
+        let unshown = !slint_gives_the_device_in_use();
+        let shown = if unshown { Ok(()) } else { comp.show() };
         CREATING.store(false, Ordering::Relaxed);
         if let Err(e) = shown {
             log::warn!("dictation widget: cannot show the window: {e}");
@@ -1353,6 +1423,8 @@ impl Widget {
         Some(Widget {
             comp,
             hwnd: None,
+            #[cfg(windows)]
+            unshown,
             shown: false,
             face: None,
             bounds: Bounds::default(),
@@ -1373,6 +1445,7 @@ impl Widget {
             picker: false,
             pending: None,
             picking: false,
+            retrying: false,
         })
     }
 
@@ -1383,6 +1456,19 @@ impl Widget {
     /// Takes the window's handle once the event loop has made the window (show() only registers it). Styles it, tells
     /// it whether clicks pass, and hides it or shows it as the card is meant to be. True once it has a handle.
     fn attach(&mut self) -> bool {
+        #[cfg(windows)]
+        if self.unshown {
+            if !crate::gpu_recovery::ready(self.comp.window()) {
+                return false;
+            }
+            self.unshown = false;
+            if let Some(h) = source_handle(self.comp.window()) {
+                win::prepare(h);
+            }
+            if let Err(e) = self.comp.show() {
+                log::warn!("dictation widget: cannot show the window: {e}");
+            }
+        }
         if self.hwnd.is_none() {
             self.hwnd = source_handle(self.comp.window());
         }
@@ -1416,6 +1502,12 @@ impl Widget {
                     };
                     let Some(w) = slot.as_mut() else { return };
                     if w.attach() {
+                        return;
+                    }
+                    // No GPU device for now: `gpu_is_back` starts this again.
+                    #[cfg(windows)]
+                    if w.unshown && crate::gpu_recovery::waiting() {
+                        w.attach.stop();
                         return;
                     }
                     if tries.get() > 400 {
@@ -1455,11 +1547,9 @@ impl Widget {
         if f.chip == ChipFace::Listening && prev != ChipFace::Listening.number() {
             self.blob.clear();
         }
-        let same = self
-            .face
-            .as_ref()
-            .is_some_and(|p| p.phase == f.phase && p.chip == f.chip && p.toast == f.toast)
-            && prev == f.chip.number();
+        let same = self.face.as_ref().is_some_and(|p| {
+            p.phase == f.phase && p.chip == f.chip && p.toast == f.toast && p.retry == f.retry
+        }) && prev == f.chip.number();
         if same {
             // A level or words update: those properties only.
             self.comp.set_words(SharedString::from(f.text.as_str()));
@@ -1596,6 +1686,10 @@ impl Widget {
         };
         self.blob.frame(level, now);
         self.push_blob(&f);
+        // The face with "Try again" stays for minutes: once its glyph is drawn the chip stands still, and nothing ticks.
+        if f.retry && now - self.face_at_ms >= tape::ERROR_CYCLE_MS {
+            self.frame.stop();
+        }
     }
 
     /// Computes where the widget goes on the monitor chosen at show and moves it there (parked under --e2e).
@@ -1693,6 +1787,7 @@ impl Widget {
         self.comp.set_picker_h(picker_h(&f.items) as f32);
         self.comp.set_chosen(SharedString::default());
         self.comp.set_toast(SharedString::default());
+        self.comp.set_action(SharedString::default());
         self.comp.set_face(ChipFace::Working.number());
         self.comp.set_head(SharedString::from(f.title.as_str()));
         self.comp.set_words(SharedString::from(f.text.as_str()));
@@ -1816,6 +1911,63 @@ impl Widget {
     }
 }
 
+/// Lets the widget's window follow the GPU device (rule 1824). Its notifier only proves which renderer draws it.
+#[cfg(windows)]
+fn follow_gpu(comp: &DictationWidget) {
+    use slint::winit_030::{EventResult, winit::event::WindowEvent};
+    if comp.window().set_rendering_notifier(|_, _| {}).is_err() {
+        return;
+    }
+    // Its card is see-through at the edges, so no still picture may stay behind it.
+    crate::gpu_recovery::follow(comp.window(), false);
+    // untimed: a look at two flags for a frame, nothing for any other event
+    comp.window().on_winit_window_event(|window, event| {
+        if matches!(event, WindowEvent::RedrawRequested) && crate::gpu_recovery::hold_frame(window)
+        {
+            EventResult::PreventDefault
+        } else {
+            EventResult::Propagate
+        }
+    });
+}
+
+/// macOS: the widget is drawn on the main window's device, so a phone's picture can refuse its new size too (rule 1826).
+#[cfg(target_os = "macos")]
+fn follow_gpu(comp: &DictationWidget) {
+    crate::gpu_resize::follow(comp.window());
+    // untimed: a look at one flag
+    comp.window().on_winit_window_event(|_, _| {
+        crate::gpu_resize::before_frame();
+        slint::winit_030::EventResult::Propagate
+    });
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn follow_gpu(_comp: &DictationWidget) {}
+
+#[cfg(windows)]
+fn slint_gives_the_device_in_use() -> bool {
+    crate::gpu_recovery::slint_gives_the_device_in_use()
+}
+
+#[cfg(not(windows))]
+fn slint_gives_the_device_in_use() -> bool {
+    true
+}
+
+/// There is a new GPU device: a widget that was made while there was none can be shown now.
+#[cfg(windows)]
+pub fn gpu_is_back() {
+    WIDGET.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut()
+            && let Some(w) = slot.as_mut()
+            && w.hwnd.is_none()
+        {
+            w.start_attach_timer();
+        }
+    });
+}
+
 /// Shows `face` (or hides the widget for `None`). `inks` is asked only at an outside start (N32). UI thread only.
 pub fn set(face: Option<&OverlayState>, inks: &dyn Fn() -> Option<Inks>, e2e: bool) {
     let Some(state) = face else {
@@ -1860,10 +2012,10 @@ pub fn set(face: Option<&OverlayState>, inks: &dyn Fn() -> Option<Inks>, e2e: bo
             }
         }
         w.face = Some(f.clone());
-        w.click_through(!pick);
-        if w.picking != pick {
-            w.picking = pick;
-            picking_changed(pick);
+        w.click_through(!pick && !f.retry);
+        if (w.picking, w.retrying) != (pick, f.retry) {
+            (w.picking, w.retrying) = (pick, f.retry);
+            catching_changed(pick, f.retry);
         }
         if !was_shown {
             w.shown = true;
@@ -1888,9 +2040,9 @@ pub fn hide() {
             return;
         }
         w.shown = false;
-        if w.picking {
-            w.picking = false;
-            picking_changed(false);
+        if w.picking || w.retrying {
+            (w.picking, w.retrying) = (false, false);
+            catching_changed(false, false);
         }
         w.settle.stop();
         w.frame.stop();
@@ -1904,6 +2056,7 @@ pub fn hide() {
         w.comp.set_picking(false);
         w.comp.set_open(false);
         w.comp.set_toast(SharedString::default());
+        w.comp.set_action(SharedString::default());
         w.comp.set_leaving(false);
         if let Some(h) = w.hwnd {
             win::hide(h);
@@ -1925,8 +2078,8 @@ pub fn clocks() -> (bool, bool, bool) {
 pub fn close() {
     WIDGET.with(|cell| {
         if let Some(w) = cell.borrow_mut().take() {
-            if w.picking {
-                picking_changed(false);
+            if w.picking || w.retrying {
+                catching_changed(false, false);
             }
             w.attach.stop();
             w.frame.stop();
@@ -1970,7 +2123,7 @@ pub fn snapshot() -> Snapshot {
 
 /// Where the card draws its parts, in css px inside the window (tests only): the chip's box, the picker's box and
 /// the toast, with the window's bounds and the face it shows.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[derive(Clone, Copy, Debug)]
 pub struct Geometry {
     pub bounds: Bounds,
@@ -1986,7 +2139,7 @@ pub struct Geometry {
     pub blob_side: f32,
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn geometry() -> Option<Geometry> {
     WIDGET.with(|cell| {
         let slot = cell.borrow();
@@ -2019,7 +2172,7 @@ pub fn geometry() -> Option<Geometry> {
 }
 
 /// Holds the card still whatever the system says (tests only).
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn force_reduced() {
     WIDGET.with(|cell| {
         if let Some(w) = cell.borrow().as_ref() {
@@ -2029,7 +2182,7 @@ pub fn force_reduced() {
 }
 
 /// Turns the card's motion on whatever the system says, so a test sees every animation (tests only).
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn force_motion() {
     WIDGET.with(|cell| {
         if let Some(w) = cell.borrow().as_ref() {

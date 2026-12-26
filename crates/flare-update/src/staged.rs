@@ -814,11 +814,17 @@ fn clear_new(layout: &Layout, target: &Path) -> bool {
     fs::remove_file(target).is_ok()
 }
 
-/// Reads `install.json`; `None` when there is none or it cannot be read.
+/// Reads `install.json`; `None` when there is none or it cannot be read. Its names are joined to `current\` and
+/// renamed or deleted there, so an entry whose name is not plain ([`safe_name`]) is left out.
 pub fn read_marker(layout: &Layout) -> Option<Marker> {
     // sync-ok: one small file, read at start or on a worker
     let text = fs::read_to_string(layout.marker()).ok()?;
-    serde_json::from_str(&text).ok()
+    let mut m: Marker = serde_json::from_str(&text).ok()?;
+    let safe = |n: &str| safe_name(n).is_some();
+    m.left.retain(|n| safe(n));
+    m.moved
+        .retain(|mv| safe(&mv.name) && mv.old.as_deref().is_none_or(safe));
+    Some(m)
 }
 
 /// Writes `install.json` next to itself first, then renames over it, so a reader never sees half of it.
@@ -1135,6 +1141,33 @@ mod tests {
         ] {
             assert_eq!(safe_name(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_record_never_names_a_file_outside_the_install() {
+        let i = Inst::new();
+        let out = Path::new("..").join("x").to_string_lossy().into_owned();
+        let mv = |name: &str, old: Option<&str>| Moved {
+            name: name.into(),
+            old: old.map(Into::into),
+        };
+        let m = Marker {
+            commit: "c".into(),
+            state: MarkerState::Good,
+            starts: 1,
+            moved: vec![
+                mv("a", Some("a.old")),
+                mv("new", None),
+                mv(&out, None),
+                mv("b", Some(&out)),
+            ],
+            left: vec![out.clone(), "c.old".into()],
+            app: None,
+        };
+        write_marker(&i.layout, &m).unwrap();
+        let got = read_marker(&i.layout).unwrap();
+        assert_eq!(got.left, vec!["c.old".to_string()]);
+        assert_eq!(got.moved, vec![mv("a", Some("a.old")), mv("new", None)]);
     }
 
     #[cfg_attr(

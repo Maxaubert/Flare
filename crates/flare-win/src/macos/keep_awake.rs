@@ -1,7 +1,7 @@
 //! macOS keep-awake (remote sessions PR 4, rule 296): one IOKit power assertion of the kind
-//! `PreventUserIdleSystemSleep` while a remote session works. The system ends the assertion with the process too, so a
-//! crash never leaves the Mac awake. Only idle system sleep is held off: the display still sleeps and the screen still
-//! locks.
+//! `PreventUserIdleSystemSleep` while an agent works that holds the Mac awake. The system ends the assertion with the
+//! process too, so a crash never leaves the Mac awake. Only idle system sleep is held off: the display still sleeps and
+//! the screen still locks.
 
 use std::ffi::c_void;
 
@@ -13,7 +13,7 @@ const LEVEL_ON: u32 = 255;
 /// `kIOPMAssertPreventUserIdleSystemSleep`.
 const PREVENT_IDLE_SLEEP: &str = "PreventUserIdleSystemSleep";
 /// What `pmset -g assertions` shows for it.
-const REASON: &str = "Flare: a remote session is working";
+const REASON: &str = "Flare: an agent is working";
 
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {

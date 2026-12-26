@@ -340,6 +340,9 @@ fn an_edit_of_another_file_leaves_the_selected_diff_rows_alone() {
         old_no: "".into(),
         new_no: "".into(),
         text: "mark".into(),
+        line: 0,
+        cont: false,
+        label: "mark".into(),
     });
     let (files_v, diff_v) = f.ctl.borrow().convo().piece_versions(&id).unwrap();
     claude.append(
@@ -535,6 +538,7 @@ fn a_stored_conversation_panel_reopens_empty_until_the_transcript_loads() {
             width: Some(0.35),
             by_agent: false,
             view: None,
+            page: Default::default(),
         }),
     }];
     std::fs::write(&file, flare_surfaces::store::panels_json(&saved)).unwrap(); // sync-ok: test code only
@@ -630,6 +634,7 @@ fn a_stored_panel_of_a_kind_with_the_wrong_target_is_dropped() {
             width: None,
             by_agent: false,
             view: None,
+            page: Default::default(),
         }),
     }];
     std::fs::write(&file, flare_surfaces::store::panels_json(&saved)).unwrap(); // sync-ok: test code only
@@ -694,15 +699,10 @@ fn a_click_on_the_path_in_a_diff_shows_the_file_and_a_program_shows_nothing() {
 // ---- the menu ----
 
 #[test]
-fn the_terminal_menu_offers_the_changed_files_only_on_a_claude_tab() {
+fn the_terminal_menu_names_claude_on_a_claude_tab_and_the_folder_on_any_other() {
     let f = Fx::new();
     let _claude = Claude::new(&f);
     let plain = f.tabs(&["C:\\plain"]).remove(0);
-    assert!(
-        f.ctl.borrow().convo_menu_rows(&plain).is_empty(),
-        "a tab with no agent gets no rows"
-    );
-    let id = claude_tab(&f, SESSION_A);
     let labels = |f: &Fx, id: &str| -> Vec<String> {
         f.ctl
             .borrow()
@@ -711,6 +711,18 @@ fn the_terminal_menu_offers_the_changed_files_only_on_a_claude_tab() {
             .map(|r| r.0.label.clone())
             .collect()
     };
+    // A tab with no agent: what changed in its folder, by git, so the panel opens at "Not committed".
+    let (show_f, hide_f) = ("Show changes in this folder", "Hide changes in this folder");
+    assert_eq!(labels(&f, &plain), [show_f]);
+    assert!(f.ctl.borrow_mut().convo_menu_picked(&plain, show_f));
+    f.pump();
+    assert_eq!(f.h.comp.get_panel_kind(), 4);
+    assert_eq!(f.h.comp.get_panel_convo_source(), 1);
+    assert_eq!(labels(&f, &plain), [hide_f]);
+    assert!(f.ctl.borrow_mut().convo_menu_picked(&plain, hide_f));
+    f.pump();
+    assert!(!f.h.comp.get_panel_open());
+    let id = claude_tab(&f, SESSION_A);
     // A tab whose rows show is Claude by definition (a session or the detection), so the wording never varies.
     let (show_c, hide_c) = ("Show files Claude changed", "Hide files Claude changed");
     assert_eq!(labels(&f, &id), [show_c]);
@@ -735,6 +747,7 @@ fn the_terminal_menu_offers_the_changed_files_only_on_a_claude_tab() {
     );
     f.pump();
     assert_eq!(f.h.comp.get_panel_kind(), 4);
+    assert_eq!(f.h.comp.get_panel_convo_source(), 0, "Claude's own edits");
     assert!(
         f.ctl
             .borrow_mut()

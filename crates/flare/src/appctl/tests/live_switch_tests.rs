@@ -274,7 +274,9 @@ fn the_usage_calls_answer_at_the_limit_switches_by_itself() {
     flare_settings::agent_prefs::set_auto_switch_on(&f.prefs, true);
     f.ctl.borrow_mut().live_step();
     assert!(f.ctl.borrow().quick.api.running());
+    let account = f.ctl.borrow().quick.api.account();
     f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(ApiAnswer {
+        account,
         at_unix: unix_now(),
         result: Ok(ClaudeReading {
             report: Report {

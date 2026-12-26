@@ -277,7 +277,7 @@ fn two_tabs_drawn() -> Fx {
 }
 
 /// Folds every queued shell wake into one, as the window's wake gate does when several land before it runs.
-fn merge_wakes(f: &Fx) {
+pub(super) fn merge_wakes(f: &Fx) {
     let mut q = f.q.lock().unwrap();
     q.retain(|m| !matches!(m, UiMsg::HostWake));
     q.push_back(UiMsg::HostWake);

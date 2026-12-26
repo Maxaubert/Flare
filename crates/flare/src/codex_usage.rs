@@ -7,6 +7,9 @@
 //! (no network): the newest `token_count` record in `<home>/sessions/**/*.jsonl`, used when the token has expired, is
 //! missing, or is refused. Flare never refreshes, writes or logs Codex's login.
 //!
+//! That is the account in use. Another account is read by source A alone, with the login in its own folder
+//! ([`fetch_account`]): every Codex account shares the session files, so source B could give another account's numbers.
+//!
 //! The endpoint is undocumented. The shape comes from Codex's own OpenAPI models (read 2026-12-10); the fixture
 //! `tests/fixtures/codex_wham_usage.json` is synthetic (assumption A1 is unverified, see the spec).
 
@@ -197,7 +200,7 @@ fn window_name(w: Window, secs: Option<i64>) -> String {
             if s % 86_400 == 0 {
                 format!("{} d", s / 86_400)
             } else {
-                format!("{} h", (s + 1799) / 3600)
+                format!("{} h", s.saturating_add(1799) / 3600)
             }
         }),
     }
@@ -223,7 +226,7 @@ fn one_window(
         .or_else(|| {
             v.get("window_minutes")
                 .and_then(Value::as_i64)
-                .map(|m| m * 60)
+                .and_then(|m| m.checked_mul(60))
         });
     let resets_at = v
         .get("reset_at")
@@ -235,6 +238,8 @@ fn one_window(
         });
     let window = window_of(secs, fallback);
     let mut l = NamedLimit::pct(group, window, &window_name(window, secs), used, resets_at);
+    // Only a length Codex gave: a guessed one would make the pace a guess.
+    l.span = secs.filter(|s| *s > 0);
     if resets_at.is_none() {
         let span = secs.filter(|s| *s > 0).unwrap_or(match window {
             Window::FiveHour => 18_000,
@@ -564,6 +569,12 @@ pub fn fetch_live(home: &Path, now_unix: i64) -> Result<CodexReading, Failure> {
     )
 }
 
+/// One reading for an account not in use, from its own login text `auth` alone. Never the session files: every Codex
+/// account shares them, so their numbers can be another account's.
+pub fn fetch_account(auth: Option<String>, now_unix: i64) -> Result<AiUsage, Failure> {
+    fetch_with(auth, now_unix, |t, a| http_get(URL, t, a), || None).map(|r| r.usage)
+}
+
 /// One GET with the token in the Authorization header and the account id in `ChatGPT-Account-Id`, and nowhere else: no
 /// redirect is followed, 10 s for the whole request, at most 256 KiB read. An error is never formatted.
 fn http_get(
@@ -649,6 +660,41 @@ mod tests {
                 ("GPT-5.3 Codex Spark", "5-hour", Some(4.0)),
                 ("GPT-5.3 Codex Spark", "Weekly", Some(2.0))
             ]
+        );
+    }
+
+    /// A window length no plan has never overflows: minutes that do not fit read as no length, seconds as hours.
+    #[test]
+    fn an_absurd_window_length_never_overflows() {
+        let read = |key: &str| {
+            let v = serde_json::json!({"used_percent": 5, key: i64::MAX});
+            one_window(&v, None, Window::Weekly, "", None).unwrap()
+        };
+        let l = read("window_minutes");
+        assert_eq!((l.window, l.name.as_str()), (Window::Weekly, "Weekly"));
+        let l = read("limit_window_seconds");
+        assert_eq!(l.window, Window::Other);
+        assert_eq!(l.name, format!("{} h", i64::MAX / 3600));
+    }
+
+    /// The length of a window is what Codex gave, never one taken from the row it fell back to.
+    #[test]
+    fn a_window_with_no_stated_length_has_no_span() {
+        let read = |v: Value| {
+            let l = one_window(&v, None, Window::Weekly, "", None).unwrap();
+            (l.window, l.span)
+        };
+        let given = |s: i64| serde_json::json!({"used_percent": 5, "reset_at": NOW, "limit_window_seconds": s});
+        assert_eq!(
+            read(serde_json::json!({"used_percent": 5, "reset_at": NOW})),
+            (Window::Weekly, None)
+        );
+        assert_eq!(read(given(0)).1, None);
+        assert_eq!(read(given(18_000)), (Window::FiveHour, Some(18_000)));
+        assert_eq!(read(given(86_400)), (Window::Other, Some(86_400)));
+        assert_eq!(
+            read(serde_json::json!({"used_percent": 5, "window_minutes": 10_080})),
+            (Window::Weekly, Some(604_800))
         );
     }
 
@@ -863,6 +909,43 @@ mod tests {
         let live = u.live(NOW + 200);
         assert_eq!(live.main(Window::FiveHour).and_then(|l| l.used), None);
         assert_eq!(jsonl_from_text("nothing here\n"), None);
+    }
+
+    /// Every Codex account shares one `sessions` folder: an account whose own login cannot be used gives the failure,
+    /// never the numbers in those files. No login here is one that is sent.
+    #[test]
+    fn a_codex_account_not_in_use_never_reads_the_session_files() {
+        use crate::account_limits::Unread;
+        use crate::accounts::{AccountsIo as _, RealIo, account_dir};
+        let t = tempfile::tempdir().unwrap();
+        let io = RealIo {
+            profile: t.path().join("profile"),
+            home: Some(t.path().join("home")),
+        };
+        let dir = account_dir(&io.profile, "codex", "3fa9c2d1").unwrap();
+        std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        std::fs::write(
+            dir.join("sessions").join("rollout.jsonl"),
+            rec("codex", 5.0, 6.0),
+        )
+        .unwrap();
+        assert!(jsonl_reading(&dir, 0).is_some(), "the files have numbers");
+        let unread = |failure| {
+            Err(Unread {
+                failure,
+                gone: false,
+            })
+        };
+        // No file: the login can be in the system's keyring, so it is not called gone.
+        assert_eq!(io.usage_of("codex", "3fa9c2d1"), unread(Failure::NoLogin));
+        for (text, failure) in [
+            (auth(&jwt(1)), Failure::Expired),
+            (r#"{"tokens":null}"#.to_string(), Failure::NoLogin),
+            ("{".to_string(), Failure::NoLogin),
+        ] {
+            std::fs::write(dir.join("auth.json"), text).unwrap();
+            assert_eq!(io.usage_of("codex", "3fa9c2d1"), unread(failure));
+        }
     }
 
     /// Detection and the 2 MiB tail, on a temp home.

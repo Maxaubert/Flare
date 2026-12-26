@@ -240,7 +240,13 @@ struct State {
     failures: u32,
     /// After a failed restart: the dump only, until the next attach.
     dump_only: bool,
+    /// [`Helper::stop`] ran: the device is no longer attached, so nothing starts for it again. A warm-up can come after
+    /// the stop (an attach replaced at once), and its helper would stay for ever.
+    stopped: bool,
 }
+
+/// What a helper answers once its device was detached.
+const DETACHED: &str = "the device was detached";
 
 /// The helper of one attached emulator.
 pub struct Helper {
@@ -287,6 +293,9 @@ impl Helper {
 
     /// The connection, starting the helper when there is none. A failed start counts as a failure.
     fn ensure<'a>(&self, st: &'a mut State) -> Result<&'a mut Conn, String> {
+        if st.stopped {
+            return Err(DETACHED.to_string());
+        }
         if st.dump_only {
             return Err(
                 "the agent helper failed twice; the tree uses uiautomator dump".to_string(),
@@ -476,6 +485,10 @@ impl Helper {
     /// helper (started again once when it fails), else from `uiautomator dump`.
     pub fn tree(&self, scale: f64, screen_dp: Size) -> Result<Value, Failed> {
         let mut st = lock(&self.st);
+        // Not the dump either: it ends every helper on the device, the next attach's too.
+        if st.stopped {
+            return Err((Fail::Unavailable, DETACHED.to_string()));
+        }
         while !st.dump_only {
             let r = match self.ensure(&mut st) {
                 Ok(c) => c.call("tree", Value::Null, TREE_LIMIT),
@@ -596,9 +609,11 @@ impl Helper {
         }
     }
 
-    /// BLOCKING: ends the helper and the forward (detach, or the emulator went).
+    /// BLOCKING: ends the helper and the forward (detach, or the emulator went), for good: none starts here again. A
+    /// second call waits for the first and finds nothing.
     pub fn stop(&self) {
         let mut st = lock(&self.st);
+        st.stopped = true;
         // Only a helper this host started is told to quit; a reused one (another Flare's) only loses this client
         // and ends by itself when its last client is gone.
         if st.child.is_some()
@@ -791,6 +806,21 @@ mod tests {
         let st = lock(&h.st);
         assert!(st.dump_only, "refused, then the restart failed: the dump");
         assert_eq!(st.failures, FAILURES_BEFORE_DUMP);
+    }
+
+    /// Rule 1369: a warm-up or a tree that comes after the detach starts no helper and runs no dump (which would end
+    /// the next attach's helper).
+    #[test]
+    fn a_stopped_helper_never_starts_again() {
+        let h = helper_on(fake_helper());
+        h.stop();
+        h.warm();
+        let e = h.tree(2.625, Size::new(411.0, 914.0)).unwrap_err();
+        assert_eq!(e, (Fail::Unavailable, DETACHED.to_string()));
+        assert!(h.insert_text("x").is_err());
+        let st = lock(&h.st);
+        assert!(st.conn.is_none() && st.child.is_none());
+        assert_eq!(st.failures, 0, "nothing was tried");
     }
 
     /// Security: something on the helper's socket that claims this build but does not echo the nonce this host

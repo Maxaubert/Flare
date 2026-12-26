@@ -264,6 +264,7 @@ fn the_picked_view_is_written_and_comes_back_after_a_restart() {
             width: None,
             by_agent: false,
             view: Some(MdView::Markdown),
+            page: Default::default(),
         }),
     }];
     std::fs::write(&file, flare_surfaces::store::panels_json(&saved)).unwrap(); // sync-ok: test code only

@@ -1,17 +1,15 @@
 // Shared structs of the M3 components (final: change them only through the orchestrator).
+import { SetOption } from "settings/types.slint";
 
 export struct TabRow {
     id: string,
     label: string,
-    tip: string,        // the whole folder path: the strip's tooltip; "" for Settings
+    tip: string,        // the whole folder path: the tab's tooltip; "" for Settings
     folder: string,     // the folder line (folder_line), the sidebar's second line while line-kind is 0; "" for Settings
     settings: bool,
     active: bool,
     loading: bool,      // coming back to an agent: the ring at the tab's end
-    mode: int,          // 0 named, 1 icon, 2 hidden (drawn nowhere)
-    x: int,             // device pixels from the strip's left edge (strip only)
-    w: int,             // device pixels wide (strip only)
-    offset: length,     // the carry offset along the axis; 0 at rest
+    offset: length,     // the carry offset down the sidebar; 0 at rest
     carried: bool,      // this is the tab being carried
     kept: bool,         // sidebar find: false hides the row
     mark-kind: int,     // 0 none; 1 ring, 2 line, 3 run
@@ -24,15 +22,14 @@ export struct TabRow {
     failed-tip: string, // "Failed: rate limit" while failed, else ""
     // Decor (plugins phase 1): flat fields, so the row diff stays one compare. The badges in drawing order
     // (their glyph paths, "" for none, and tone 0 ink, 1 accent, 2 muted), how many there are (0 to 2,
-    // and with a progress never more than 2 in all), the progress (-1 none, -2 an unknown amount drawn as a
-    // static dotted pill, else 0 to 1) and how many chips the strip has room for on this tab (0 to 2).
+    // and with a progress never more than 2 in all) and the progress (-1 none, -2 an unknown amount drawn as a
+    // static dotted pill, else 0 to 1).
     chip1-cmd: string,
     chip1-tone: int,
     chip2-cmd: string,
     chip2-tone: int,
     chip-count: int,
     prog: float,
-    chip-room: int,
     // Plugin hover buttons (plugins phase 4): drawn while the tab is hovered, in Flare's chip, left of the decor and
     // never over the ring. How many (0 to 2), and each one's glyph path ("" draws its letter), letter, tooltip, and
     // whether it is ticked (on) or turned off (off).
@@ -61,6 +58,26 @@ export struct TabRow {
     line-kind: int,
     line: string,
     line-pct: int,
+    // The groups by computer (2026-12-26). `grouped`: the header says the computer, so the row wears no logo of it.
+    // `folded`: the row's group is folded. `away`: its computer does not answer. What stands over the row in its slot:
+    // 0 nothing, 1 its group's header, 2 the line alone. The header's group key, name, logo (as `machine`), whether the
+    // computer does not answer, whether it is folded, how many tabs it has, their marks (bits: 1 question, 2 working, 4
+    // finished, 8 failed), whether the front tab is among them, whether it is the first (no line above), and its carry
+    // offset.
+    grouped: bool,
+    folded: bool,
+    away: bool,
+    head: int,
+    head-key: string,
+    head-name: string,
+    head-logo: int,
+    head-offline: bool,
+    head-folded: bool,
+    head-count: int,
+    head-marks: int,
+    head-front: bool,
+    head-first: bool,
+    head-offset: length,
 }
 
 // One row of the plugins' sidebar sections (plugins phase 4), the sidebar's and the Plugins dropdown's alike:
@@ -73,8 +90,6 @@ export struct PluginRow { kind: int, sid: string, id: string, text: string, sub:
 // plugin's name first), ticked, and enabled.
 // `label`: the words a labelled top-bar button shows beside its icon (an action with `"label": true`); "" for an icon chip.
 export struct PluginButton { cmd: string, letter: string, tip: string, checked: bool, enabled: bool, label: string }
-
-export struct StripGeom { more-x: int, more-w: int, plus-x: int, plus-w: int, more-count: int, dots: [color] }
 
 export struct Place { path: string, name: string, near: string, label: string, pinned: bool }
 
@@ -99,20 +114,26 @@ export struct MenuRow { label: string, hint: string, icon: string, filled-icon: 
                         // greyed (wrapping), and a flyout row's first child that is not greyed. Set by `link_menu_rows`.
                         nav-down: int, nav-up: int, nav-in: int,
                         // A tick box in the icon slot (rule 1520): 0 none, 1 empty, 2 ticked, 3 half, 4 working (a
-                        // spinner), 5 failed (an error border).
+                        // spinner), 5 failed (an error border), 6 not the picked one of several (an empty slot).
                         check: int,
                         // The hint's ink: 0 plain (dim), 1 progress (accent), 2 error.
                         hint-tone: int }
 
-export struct OverflowRow { id: string, label: string, folder: string, needs: bool, loading: bool, settings: bool,
-                            mark-state: int, mark-color: color, agent: int }
-
 export struct NoteSection { heading: string, entries: [string] }
 
-// The remote folder browser (rule 1282): a name in the host's folder, and a crumb of the bar (`live`: a click goes
-// there; `last`: the folder shown, in bold).
-export struct RemoteFolderRow { name: string, dir: bool }
+// The folder window: a row of its places (`kind` is its icon: 0 a folder, 1 home, 2 the desktop, 3 documents, 4 downloads,
+// 5 pictures, 6 music, 7 videos, 8 a drive, 9 the computer; `on` the folder shown is in it; `rule` a divider above it;
+// `child` a drive under the computer; `fold` the computer's arrow: 0 none, 1 open, 2 closed), and a crumb of the path
+// (`live`: a click goes there; `last`: the folder shown, in bold).
+export struct SidePlace { name: string, kind: int, pinned: bool, on: bool, rule: bool, child: bool, fold: int }
 export struct RemoteCrumb { label: string, live: bool, last: bool }
+
+// The worktree sheet (Git worktree tabs): a new worktree tab, or a worktree to remove (`removing`). `branch` is the name
+// in the field, `bases` the one or two choices with `base` the picked id, `path` the whole folder, `body` what goes and
+// what stays (a removal), `error` the red line ("" for none), `loading` while git is read, `busy` while git works,
+// `can-go` whether the button named `primary` can be pressed.
+export struct WorktreeLook { removing: bool, title: string, body: string, branch: string, bases: [SetOption], base: string,
+                             path: string, error: string, loading: bool, busy: bool, can-go: bool, primary: string }
 
 // One thing the sidebar quick view's card draws (issue #354, quick view v2): its label, the value (the dial's value
 // for Dials), the ticks lit (0 to 20), the tone (0 neutral, 1 warn, 2 danger), the dial's arc path in the 54 by 30 box
@@ -139,6 +160,21 @@ export struct QuickAccount { id: string, email: string, plan: string, letter: st
 export struct QuickPick { id: string, kind: int, sec: int, name: string, value: string, ticked: bool, locked: bool,
                           tone: int, style: int, y: length, h: length, shift: length, lifted: bool, na: bool }
 
+// One line of the popover's block of every account's limits: an account's head (`head`: its email, and its state at the
+// right) or one of its limits. `tone` 0 plain, 1 warn, 2 danger; `dim` it is not a fresh reading, which wins over the
+// tone; `y` and `h` its place in the block.
+export struct QuickLimitLine { head: bool, name: string, value: string, tone: int, dim: bool, y: length, h: length }
+
 // The CPU temperature helper's sheet (rule 1485): its title, body (lines split by \n), the FACEIT paragraph, the
 // "Also remove PawnIO" box (shown only when Flare installed PawnIO) and the primary button's word.
 export struct TempSheetLook { title: string, body: string, faceit: string, tick-shown: bool, ticked: bool, primary: string }
+
+// A piece of a session's line (`hit`: a typed word, drawn in bold), and one past session as the history search and the
+// folder window list it: the title and the line in pieces, when it was last used, the agent's name and its icon (`kind` of
+// AgentIcon), the whole folder and the words that name it in the row (`place`), whether a tab holds the session and
+// whether its agent works, and why it cannot open ("" when it can). `computer` and `os` are its label, "" for none. `name`
+// is the title in one piece, for a screen reader.
+export struct SessionPart { text: string, hit: bool }
+export struct SessionSearchRow { title: [SessionPart], name: string, when: string, line: [SessionPart], agent: string,
+                                 folder: string, open: bool, why: string, kind: int, place: string, working: bool,
+                                 computer: string, os: string }

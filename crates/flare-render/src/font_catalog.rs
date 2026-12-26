@@ -107,6 +107,10 @@ const STYLE_WORDS: &[&str] = &[
     "ultralight",
     "ultrabold",
     "retina",
+    // The first half of a style written as two words ("Extra Light", "Semi Bold").
+    "extra",
+    "semi",
+    "ultra",
 ];
 
 /// Every installed font file, from the registry's two font lists (system and user) on Windows and
@@ -493,6 +497,17 @@ mod tests {
         let files = files_for_family(&faces, "Segoe UI");
         assert_eq!(files.len(), 3, "{files:?}");
         assert_eq!(files_for_family(&faces, "Segoe UI Emoji").len(), 1);
+    }
+
+    #[test]
+    fn a_style_written_as_two_words_belongs_to_its_family() {
+        let entries = vec![
+            entry("Foo Mono Extra Light (TrueType)", "foo-el.ttf"),
+            entry("Foo Mono Semi Bold Italic (TrueType)", "foo-sbi.ttf"),
+            entry("Foo Mono Extra Wide (TrueType)", "foo-other.ttf"),
+        ];
+        let faces = faces_from_entries(&entries, Path::new("fonts"));
+        assert_eq!(files_for_family(&faces, "Foo Mono").len(), 2);
     }
 
     // The macOS twin is `the_real_font_folders_hold_the_default_and_the_fallbacks`.

@@ -360,6 +360,94 @@ fn the_find_box_filters_and_reports() {
     assert_eq!(*escaped.borrow(), 1);
 }
 
+/// Up and Down in the find box ask for a step and leave the text and its caret alone; with a modifier they are the
+/// field's own keys.
+#[test]
+fn up_and_down_in_the_find_box_ask_for_a_step_and_type_nothing() {
+    let h = harness(1.0);
+    let steps = Rc::new(RefCell::new(Vec::<bool>::new()));
+    let edits = Rc::new(Cell::new(0));
+    {
+        let s = steps.clone();
+        h.comp.on_find_step(move |down| s.borrow_mut().push(down));
+        let e = edits.clone();
+        h.comp.on_find_edited(move |_| e.set(e.get() + 1));
+    }
+    let (up, down): (SharedString, SharedString) = (Key::UpArrow.into(), Key::DownArrow.into());
+    h.click(100.0, 26.0);
+    h.key_text("ap");
+    h.key_text(&down);
+    h.key_text(&up);
+    assert_eq!(*steps.borrow(), [true, false]);
+    assert_eq!((h.comp.get_find_text().as_str(), edits.get()), ("ap", 2));
+    h.key_text("i");
+    assert_eq!(h.comp.get_find_text(), "api", "the caret stayed at the end");
+    h.key_with(true, false, &up);
+    h.key_with(false, true, &down);
+    assert_eq!(steps.borrow().len(), 2, "bare arrows only");
+}
+
+/// The mark is the hover ground alone (no X slides in), shows only while the find box has the keys, and is scrolled
+/// into view; typing goes back to the top.
+#[test]
+fn the_marked_row_wears_the_hover_look_and_scrolls_into_view() {
+    let h = harness(1.0);
+    let many: Vec<TabRow> = (0..30)
+        .map(|i| TabRow {
+            id: format!("t{i}").into(),
+            label: format!("tab{i}").into(),
+            active: i == 0,
+            kept: true,
+            prog: -1.0,
+            ..TabRow::default()
+        })
+        .collect();
+    h.comp.set_rows(ModelRc::new(VecModel::from(many)));
+    h.advance(0);
+    // Row 1's card is css y 100 to 146; x 207 holds no glyph.
+    let card = |h: &Harness<TabSidebarPreview>| h.render().px(207, 123);
+    let rest = card(&h);
+    h.move_to(100.0, 123.0);
+    h.advance(0);
+    let hovered = card(&h);
+    assert_ne!(hovered, rest);
+    h.leave();
+    let mark = |id: &str| {
+        h.comp.set_find_mark(id.into());
+        h.advance(0);
+    };
+    mark("t1");
+    assert_eq!(card(&h), rest, "no mark while the box has no keys");
+    h.click(100.0, 26.0);
+    h.leave();
+    h.advance(400);
+    assert_eq!(card(&h), hovered);
+    // The X's box (css x 186 to 204, y 114 to 132) is bare ground.
+    let ink = h
+        .render()
+        .count_where(187, 115, 203, 131, |p| !Frame::near(p, hovered, 1));
+    assert_eq!(ink, 0, "nothing slid in");
+    // The front row's tint is deeper while marked.
+    let front = h.render().px(207, 73);
+    mark("t0");
+    let deep = h.render().px(207, 73);
+    assert!(deep[0] > front[0] + 10, "{front:?} to {deep:?}");
+    assert_eq!(card(&h), rest);
+
+    // Row i is 50 i down the list.
+    let list = h.comp.get_list_h();
+    mark("t20");
+    let at = h.comp.get_list_scroll();
+    assert!((1046.0 + at - list).abs() < 0.6, "row 20 at the foot: {at}");
+    mark("t19");
+    assert_eq!(h.comp.get_list_scroll(), at, "in view already");
+    mark("t2");
+    assert!((h.comp.get_list_scroll() + 100.0).abs() < 0.6);
+    mark("t20");
+    h.key_text("t");
+    assert_eq!(h.comp.get_list_scroll(), 0.0, "typing goes to the top");
+}
+
 #[test]
 fn a_press_reports_y_and_the_lanes_geometry() {
     let h = harness(1.0);

@@ -5,6 +5,8 @@
 //! named colours, then Custom. A name is never worked out from another pick, so no two names paint the same colour
 //! and a pick paints the same on any ground. Background and Accent have their own lists (about 20 colours each), Text
 //! and Lines have short lists of their own, and every other row offers 12 shades and tints of its Flare colour.
+//!
+//! Every list has one order (rule 2028): the greys from black to white, then the colours as in the rainbow, red first.
 
 use std::sync::OnceLock;
 
@@ -62,32 +64,39 @@ pub struct NamedColour {
 }
 
 /// The Background list (the mockup's, less Flare grey, which is the Flare item).
-const BACKGROUNDS: [(&str, &str, &str); 20] = [
+const BACKGROUNDS: [(&str, &str, &str); 23] = [
+    ("black", "Black", "#000000"),
+    ("jet", "Jet", "#050505"),
+    ("coal", "Coal", "#0a0a0a"),
+    ("soft-black", "Soft black", "#0f0f0f"),
+    ("onyx", "Onyx", "#131313"),
     ("charcoal", "Charcoal", "#1f1f1f"),
     ("graphite", "Graphite", "#262626"),
     ("smoke", "Smoke", "#2e2e2e"),
-    ("soft-black", "Soft black", "#0f0f0f"),
-    ("black", "Black", "#000000"),
-    ("ink", "Ink", "#14161b"),
-    ("slate", "Slate", "#1c2129"),
-    ("navy", "Navy", "#111827"),
-    ("ocean", "Ocean", "#0d2230"),
-    ("teal", "Teal", "#0f2224"),
-    ("pine", "Pine", "#0f1f18"),
-    ("moss", "Moss", "#151d15"),
-    ("olive", "Olive", "#1d1f12"),
-    ("brown", "Brown", "#221c17"),
-    ("wine", "Wine", "#2a1318"),
-    ("rose", "Rose", "#22171b"),
-    ("plum", "Plum", "#1e1626"),
-    ("indigo", "Indigo", "#17172a"),
     ("paper", "Paper (light)", "#f6f4ee"),
     ("white", "White", "#ffffff"),
+    ("wine", "Wine", "#2a1318"),
+    ("brown", "Brown", "#221c17"),
+    ("olive", "Olive", "#1d1f12"),
+    ("moss", "Moss", "#151d15"),
+    ("pine", "Pine", "#0f1f18"),
+    ("teal", "Teal", "#0f2224"),
+    ("ocean", "Ocean", "#0d2230"),
+    ("slate", "Slate", "#1c2129"),
+    ("navy", "Navy", "#111827"),
+    ("ink", "Ink", "#14161b"),
+    ("indigo", "Indigo", "#17172a"),
+    ("plum", "Plum", "#1e1626"),
+    ("rose", "Rose", "#22171b"),
 ];
 
 /// The Accent list (the mockup's, less Flare orange, which is the Flare item).
 const ACCENTS: [(&str, &str, &str); 20] = [
+    ("grey", "Grey", "#a0a0a0"),
+    ("red", "Red", "#e2475c"),
+    ("coral", "Coral", "#f07a5f"),
     ("tangerine", "Tangerine", "#ff7a1a"),
+    ("sand", "Sand", "#d3b58c"),
     ("amber", "Amber", "#f0b03c"),
     ("gold", "Gold", "#d8b44a"),
     ("lime", "Lime", "#a8d14f"),
@@ -103,34 +112,32 @@ const ACCENTS: [(&str, &str, &str); 20] = [
     ("magenta", "Magenta", "#d86cd8"),
     ("pink", "Pink", "#ee7fb8"),
     ("rose", "Rose", "#e4719a"),
-    ("red", "Red", "#e2475c"),
-    ("coral", "Coral", "#f07a5f"),
-    ("sand", "Sand", "#d3b58c"),
-    ("grey", "Grey", "#a0a0a0"),
 ];
 
 /// The Text list (the mockup's, less Flare cream, which is the Flare item). Dark text is for a light Background.
 const TEXTS: [(&str, &str, &str); 12] = [
-    ("white", "White", "#ffffff"),
-    ("soft-white", "Soft white", "#ececec"),
+    ("black", "Black (for light)", "#1a1a1a"),
+    ("ink", "Ink (for light)", "#2a2620"),
     ("light-grey", "Light grey", "#c8c8c8"),
     ("warm-grey", "Warm grey", "#cfc8b8"),
     ("cool-grey", "Cool grey", "#c5cbd6"),
+    ("soft-white", "Soft white", "#ececec"),
+    ("white", "White", "#ffffff"),
     ("sand", "Sand", "#e3d5b8"),
+    ("butter", "Butter", "#f2e8c8"),
     ("mint", "Mint", "#cfe8dc"),
     ("ice", "Ice", "#d6e6f5"),
-    ("butter", "Butter", "#f2e8c8"),
     ("blush", "Blush", "#f0d8de"),
-    ("black", "Black (for light)", "#1a1a1a"),
-    ("ink", "Ink (for light)", "#2a2620"),
 ];
 
 /// The Lines list. A Lines pick is the ink of the lines; the Edges setting keeps their strength, so these are full
 /// colours, not shades of the faint line the window shows.
 const LINES: [(&str, &str, &str); 12] = [
-    ("grey", "Grey", "#9a9a9a"),
     ("black", "Black", "#000000"),
+    ("grey", "Grey", "#9a9a9a"),
+    ("red", "Red", "#e2475c"),
     ("orange", "Orange", "#fe8f34"),
+    ("sand", "Sand", "#d3b58c"),
     ("amber", "Amber", "#f0b03c"),
     ("green", "Green", "#6fbf73"),
     ("teal", "Teal", "#3fb8c8"),
@@ -138,8 +145,6 @@ const LINES: [(&str, &str, &str); 12] = [
     ("indigo", "Indigo", "#7c7cf0"),
     ("violet", "Violet", "#b07ce0"),
     ("pink", "Pink", "#ee7fb8"),
-    ("red", "Red", "#e2475c"),
-    ("sand", "Sand", "#d3b58c"),
 ];
 
 /// The shades of a row's Flare colour (the mockup's `shades`): darker toward black, lighter toward white.
@@ -156,10 +161,10 @@ const SHADES: [(&str, &str, f64); 7] = [
 /// The tints of a row's Flare colour (the mockup's `tint`): 18 percent of each tint colour mixed in.
 const TINTS: [(&str, &str, &str); 5] = [
     ("warm-tint", "Warm tint", "#e8a060"),
-    ("cool-tint", "Cool tint", "#6090e0"),
     ("green-tint", "Green tint", "#60c080"),
-    ("pink-tint", "Pink tint", "#e070a0"),
+    ("cool-tint", "Cool tint", "#6090e0"),
     ("purple-tint", "Purple tint", "#a080e0"),
+    ("pink-tint", "Pink tint", "#e070a0"),
 ];
 
 fn rgb(hex: &str) -> [u8; 3] {
@@ -335,7 +340,8 @@ mod tests {
         for row in ALL_ROWS {
             let n = named_list(row).len();
             match row {
-                ColourRow::Background | ColourRow::Accent => assert_eq!(n, 20, "{row:?}"),
+                ColourRow::Background => assert_eq!(n, 23, "{row:?}"),
+                ColourRow::Accent => assert_eq!(n, 20, "{row:?}"),
                 _ => assert!((10..=12).contains(&n), "{row:?} lists {n}"),
             }
         }
@@ -370,6 +376,79 @@ mod tests {
             named_colour(ColourRow::Red, "pale")
         );
         assert_eq!(named_colour(ColourRow::Accent, "nope"), None);
+    }
+
+    fn luma(hex: &str) -> f64 {
+        let [r, g, b] = rgb(hex).map(f64::from);
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    /// The place in the rainbow, 0 to 360. The reds just under 360 (Wine, Red) come first, with the other reds.
+    fn rainbow(hex: &str) -> f64 {
+        let [r, g, b] = rgb(hex).map(f64::from);
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let d = max - min;
+        assert!(d > 0.0, "{hex} is a grey");
+        let hue = if max == r {
+            60.0 * ((g - b) / d).rem_euclid(6.0)
+        } else if max == g {
+            60.0 * ((b - r) / d + 2.0)
+        } else {
+            60.0 * ((r - g) / d + 4.0)
+        };
+        if hue > 346.0 {
+            hue - 360.0
+        } else {
+            hue
+        }
+    }
+
+    /// Rule 2028: every menu goes from black to white first and then through the rainbow. `greys` is how many of the
+    /// list are the greys (for Text the warm and cool ones too).
+    #[test]
+    fn every_list_runs_from_black_to_white_and_then_through_the_rainbow() {
+        for (row, greys) in [
+            (ColourRow::Background, 10),
+            (ColourRow::Accent, 1),
+            (ColourRow::Text, 7),
+            (ColourRow::Line, 2),
+        ] {
+            let list = named_list(row);
+            let (grey, colour) = list.split_at(greys);
+            for w in grey.windows(2) {
+                assert!(
+                    luma(&w[0].hex) < luma(&w[1].hex),
+                    "{row:?}: {} is not darker than {}",
+                    w[0].name,
+                    w[1].name
+                );
+            }
+            for w in colour.windows(2) {
+                assert!(
+                    rainbow(&w[0].hex) <= rainbow(&w[1].hex),
+                    "{row:?}: {} comes before {}",
+                    w[0].name,
+                    w[1].name
+                );
+            }
+        }
+        // Every other row: the shades from dark to light, then the tints in the rainbow's order.
+        assert!(SHADES.windows(2).all(|w| w[0].2 < w[1].2));
+        assert!(
+            TINTS.windows(2).all(|w| rainbow(w[0].2) <= rainbow(w[1].2)),
+            "the tints"
+        );
+    }
+
+    /// Rule 2028: there are at least five steps between black and Flare's own ground, Black among them.
+    #[test]
+    fn the_background_has_very_dark_greys_below_flares_own() {
+        let flare = luma(&flare_colour(ColourRow::Background));
+        let dark = named_list(ColourRow::Background)
+            .iter()
+            .take_while(|n| luma(&n.hex) < flare)
+            .count();
+        assert!(dark >= 5, "{dark} darker than Flare grey");
     }
 
     #[test]

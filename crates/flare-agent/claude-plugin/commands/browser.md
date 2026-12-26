@@ -27,3 +27,4 @@ Do exactly this, and nothing more:
 4. Tell the user in one short line that the page is open in the panel beside the terminal (name its title)
    and that they can browse it themselves.
 5. Then stop and wait for the user. Do not click, type, scroll or navigate in the page unless they ask you to.
+   If they ask how the page looks on a phone, a tablet or a desktop, call `browser_navigate` with `size` alone.

@@ -1,6 +1,6 @@
 // The plugins' sidebar sections (plugins phase 4, design 5.3): Flare draws them in the sidebar's look, under the
 // plugin's name, and the plugin cannot style them. One flat list of rows (a header, its items or the empty note),
-// the same in the sidebar and in the Plugins dropdown of the horizontal layout. Every glyph is the decor chip's
+// the same in the sidebar and in the start screen's Plugins dropdown. Every glyph is the decor chip's
 // 14 px `DecorGlyph`, so nothing here is a new stroked path.
 import { Theme, Px } from "theme.slint";
 import { PluginRow } from "types.slint";
@@ -223,7 +223,7 @@ export component PluginSections inherits Rectangle {
     }
 }
 
-// The Plugins dropdown of the horizontal layout (plugins phase 4): the same sections in a card that hangs under the
+// The Plugins dropdown of the start screen (plugins phase 4): the same sections in a card that hangs under the
 // top bar's Plugins button. It fills the window like the menus: a left press outside closes it, a right press outside
 // is handed on after its release, and Escape closes it.
 export component PluginsDropdown inherits Rectangle {
@@ -261,12 +261,17 @@ export component PluginsDropdown inherits Rectangle {
                 root.dismissed();
                 return accept;
             }
+            // Tab stays inside: the dropdown has the keys until it closes (rule 1825).
+            if e.text == Key.Tab || e.text == Key.Backtab {
+                return accept;
+            }
             return reject;
         }
     }
     changed open => {
         if root.open { fs.focus(); }
     }
+    public function focus-me() { fs.focus(); }
 
     card := Rectangle {
         width: Px.snap(min(300px, root.width - 16px));

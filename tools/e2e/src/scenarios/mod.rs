@@ -30,6 +30,7 @@ pub mod bot_checks;
 #[cfg(windows)]
 pub mod brand;
 pub mod mac_gate;
+pub mod open_claude;
 #[cfg(not(windows))]
 pub mod brand {
     super::gated_stubs!(plugin_brand);
@@ -50,6 +51,18 @@ pub mod dictation {
 pub mod dpi;
 mod driver;
 pub mod fill;
+#[cfg(windows)]
+pub mod gpu_loss;
+#[cfg(not(windows))]
+pub mod gpu_loss {
+    super::gated_stubs!(
+        gpu_loss,
+        gpu_loss_widget,
+        gpu_loss_device,
+        gpu_loss_start,
+        device_resize
+    );
+}
 pub mod help;
 pub mod indicators;
 pub mod input_a;
@@ -66,6 +79,7 @@ pub mod panel;
 pub mod panel_split;
 pub mod quit_stress;
 pub mod remote;
+pub mod sessions_list;
 pub mod settings_a;
 pub mod settings_b;
 pub mod settings_c;
@@ -84,6 +98,7 @@ pub mod visual {
 pub mod web;
 pub mod web_engine;
 pub mod web_logins;
+pub mod web_size;
 
 use crate::ctx::Scenario;
 
@@ -192,18 +207,6 @@ pub const ALL: &[Scenario] = &[
         limit_secs: 180,
     },
     Scenario {
-        name: "tabWidth",
-        group: "strip",
-        run: strip::tab_width,
-        limit_secs: 180,
-    },
-    Scenario {
-        name: "tabLooks",
-        group: "strip",
-        run: strip::tab_looks,
-        limit_secs: 180,
-    },
-    Scenario {
         name: "tabSwitch",
         group: "strip",
         run: strip::tab_switch,
@@ -225,12 +228,6 @@ pub const ALL: &[Scenario] = &[
         name: "tooltips",
         group: "strip",
         run: strip::tooltips,
-        limit_secs: 180,
-    },
-    Scenario {
-        name: "manyTabs",
-        group: "strip",
-        run: strip::many_tabs,
         limit_secs: 180,
     },
     Scenario {
@@ -381,6 +378,12 @@ pub const ALL: &[Scenario] = &[
         name: "dropAndMenu",
         group: "input_d",
         run: input_d::drop_and_menu,
+        limit_secs: 180,
+    },
+    Scenario {
+        name: "attachFiles",
+        group: "input_d",
+        run: input_d::attach_files,
         limit_secs: 180,
     },
     Scenario {
@@ -588,6 +591,36 @@ pub const ALL: &[Scenario] = &[
         limit_secs: 180,
     },
     Scenario {
+        name: "gpuLoss",
+        group: "gpu",
+        run: gpu_loss::gpu_loss,
+        limit_secs: 300,
+    },
+    Scenario {
+        name: "gpuLossWidget",
+        group: "gpu",
+        run: gpu_loss::gpu_loss_widget,
+        limit_secs: 180,
+    },
+    Scenario {
+        name: "gpuLossDevice",
+        group: "gpu",
+        run: gpu_loss::gpu_loss_device,
+        limit_secs: 180,
+    },
+    Scenario {
+        name: "gpuLossStart",
+        group: "gpu",
+        run: gpu_loss::gpu_loss_start,
+        limit_secs: 180,
+    },
+    Scenario {
+        name: "deviceResize",
+        group: "gpu",
+        run: gpu_loss::device_resize,
+        limit_secs: 180,
+    },
+    Scenario {
         name: "panelSplitter",
         group: "panel",
         run: panel_split::panel_splitter,
@@ -630,6 +663,18 @@ pub const ALL: &[Scenario] = &[
         limit_secs: 300,
     },
     Scenario {
+        name: "openClaude",
+        group: "ctl",
+        run: open_claude::open_claude,
+        limit_secs: 240,
+    },
+    Scenario {
+        name: "sessionsList",
+        group: "ctl",
+        run: sessions_list::sessions_list,
+        limit_secs: 120,
+    },
+    Scenario {
         name: "remoteFiles",
         group: "ctl",
         run: remote::remote_files,
@@ -658,6 +703,12 @@ pub const ALL: &[Scenario] = &[
         group: "web",
         run: web_logins::web_logins,
         limit_secs: 300,
+    },
+    Scenario {
+        name: "webPageSize",
+        group: "web",
+        run: web_size::web_page_size,
+        limit_secs: 420,
     },
     Scenario {
         name: "webNoRuntime",

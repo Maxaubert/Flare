@@ -79,9 +79,10 @@ pub const PROXY_EXCLUSION: &str = "EXCLUDE 127.0.0.1";
 /// second octet: loopback (127/8), "this network" (0/8), private (10/8, 192.168/16), link-local (169.254/16), the
 /// protocol range (192.0.0/24), benchmarking (198.18/15) and broadcast; for IPv6, written with its brackets as the
 /// browser writes it: every address that begins `::` (loopback, unspecified, the IPv4-mapped and -compatible forms),
-/// unique-local (fc00::/7), link-local (fe80::/10) and NAT64 (64:ff9b::/96). A public name whose first label is one
-/// of these numbers (`10.example.com`) is not found either; that is the price of a pattern with no ranges.
-pub const LOCAL_ADDRESS_PATTERNS: [&str; 17] = [
+/// unique-local (fc00::/7), link-local (fe80::/10), the old site-local range (fec0::/10) and NAT64 (64:ff9b::/96). A
+/// public name whose first label is one of these numbers (`10.example.com`) is not found either; that is the price of
+/// a pattern with no ranges.
+pub const LOCAL_ADDRESS_PATTERNS: [&str; 21] = [
     "127.*",
     "0.*",
     "10.*",
@@ -98,6 +99,10 @@ pub const LOCAL_ADDRESS_PATTERNS: [&str; 17] = [
     "[fe9*",
     "[fea*",
     "[feb*",
+    "[fec*",
+    "[fed*",
+    "[fee*",
+    "[fef*",
     "[64:ff9b:*",
 ];
 
@@ -455,6 +460,8 @@ mod tests {
             "[fd12:3456::1]",
             "[fe80::1]",
             "[febf::1]",
+            "[fec0::1]",
+            "[feff::1]",
             "[64:ff9b::7f00:1]",
             "localhost",
             "router.lan",

@@ -1,11 +1,23 @@
 //! The terminal right-click menu rows (Prism Terminal's `termMenu.tsx`, `termMenuItems`). The menu
 //! fits what was clicked: a path adds its open, reveal and copy rows, a link its copy and open rows,
-//! a selection its copy row. Paste and Find are always there; Command help only while its setting is on.
+//! a selection its copy row. Paste, the two Attach rows and Find are always there; Command help only while its
+//! setting is on.
 
 use crate::menus_ui::MenuRowData;
 use flare_term::link_target::TermPathAt;
 use flare_term::path_open::PathKind;
 use flare_win::openers::REVEAL_LABEL;
+
+/// Files of this machine for the tab's prompt, picked in the system's dialog (issue #66). Two rows: Windows has no
+/// dialog that picks files and folders together.
+pub const ATTACH_FILES: &str = "Attach files\u{2026}";
+/// One folder, the same way.
+pub const ATTACH_FOLDER: &str = "Attach folder\u{2026}";
+
+/// The last row of the terminal's menu: the tab's second shell under it, or away. In the second shell's own menu the
+/// last row hides it.
+pub const OPEN_SECOND_SHELL: &str = "Open second shell";
+pub const HIDE_SECOND_SHELL: &str = "Hide second shell";
 
 /// Where the terminal's menu was opened and what lay under the pointer.
 pub struct TermMenuAt {
@@ -35,6 +47,8 @@ pub enum TermMenuAct {
     },
     OpenLink(String),
     Paste,
+    /// The picker belongs to the window, so the app acts on the row (`AppCtl::attach`), not the terminal.
+    Attach,
     Find,
     Help,
 }
@@ -47,8 +61,8 @@ pub struct TermMenuRow {
     pub act: TermMenuAct,
 }
 
-/// Rows in order: path rows, link rows, `Copy` (only with a selection), `Paste`, `Find in scrollback`,
-/// and `Command help` last (only when `help_on`). No `Close tab`.
+/// Rows in order: path rows, link rows, `Copy` (only with a selection), `Paste`, `Attach files`,
+/// `Attach folder`, `Find in scrollback`, and `Command help` last (only when `help_on`). No `Close tab`.
 pub fn term_menu_rows(
     m: &TermMenuAt,
     help_on: bool,
@@ -123,6 +137,8 @@ pub fn term_menu_rows(
         ));
     }
     rows.push(row("Paste", "Ctrl+V", "menu-paste", TermMenuAct::Paste));
+    rows.push(row(ATTACH_FILES, "", "menu-file", TermMenuAct::Attach));
+    rows.push(row(ATTACH_FOLDER, "", "menu-folder", TermMenuAct::Attach));
     rows.push(row(
         "Find in scrollback",
         find_label,
@@ -138,6 +154,28 @@ pub fn term_menu_rows(
         ));
     }
     rows
+}
+
+/// The second shell's rows: `term_menu_rows` without the rows that are about the tab's agent or its prompt (Attach) and
+/// without Command help, which is about the tab's own shell.
+pub fn plain_menu_rows(m: &TermMenuAt, find_label: &str) -> Vec<TermMenuRow> {
+    let mut rows = term_menu_rows(m, false, find_label, "");
+    rows.retain(|r| r.act != TermMenuAct::Attach);
+    rows
+}
+
+/// The row that opens or hides the tab's second shell, in a group of its own, with its key.
+pub fn second_shell_row(open: bool, key: &str) -> MenuRowData {
+    MenuRowData {
+        hint: key.to_string(),
+        icon: "menu-panel",
+        group: true,
+        ..MenuRowData::plain(if open {
+            HIDE_SECOND_SHELL
+        } else {
+            OPEN_SECOND_SHELL
+        })
+    }
 }
 
 fn row(label: &str, hint: &str, icon: &'static str, act: TermMenuAct) -> TermMenuRow {
@@ -216,17 +254,55 @@ mod tests {
     }
 
     #[test]
+    fn the_second_shells_menu_has_no_row_about_the_tabs_agent_or_its_shell() {
+        let m = at("x", Some("https://a.b"), Some(file_path()));
+        let full = term_menu_rows(&m, true, FIND, HELP);
+        let plain = plain_menu_rows(&m, FIND);
+        let want: Vec<&str> = labels(&full)
+            .into_iter()
+            .filter(|l| ![ATTACH_FILES, ATTACH_FOLDER, "Command help"].contains(l))
+            .collect();
+        assert_eq!(labels(&plain), want);
+        assert_eq!(full.len(), plain.len() + 3);
+        let row = second_shell_row(true, "K");
+        assert_eq!(
+            (row.label.as_str(), row.hint.as_str()),
+            (HIDE_SECOND_SHELL, "K")
+        );
+        assert_eq!(second_shell_row(false, "K").label, OPEN_SECOND_SHELL);
+    }
+
+    #[test]
     fn the_menu_fits_what_was_clicked() {
         let plain = term_menu_rows(&at("", None, None), false, FIND, HELP);
-        assert_eq!(labels(&plain), ["Paste", "Find in scrollback"]);
+        assert_eq!(
+            labels(&plain),
+            ["Paste", ATTACH_FILES, ATTACH_FOLDER, "Find in scrollback"]
+        );
 
         let selected = term_menu_rows(&at("x", None, None), false, FIND, HELP);
-        assert_eq!(labels(&selected), ["Copy", "Paste", "Find in scrollback"]);
+        assert_eq!(
+            labels(&selected),
+            [
+                "Copy",
+                "Paste",
+                ATTACH_FILES,
+                ATTACH_FOLDER,
+                "Find in scrollback"
+            ]
+        );
 
         let link = term_menu_rows(&at("", Some("https://a.b"), None), false, FIND, HELP);
         assert_eq!(
             labels(&link),
-            ["Copy link", "Open link", "Paste", "Find in scrollback"]
+            [
+                "Copy link",
+                "Open link",
+                "Paste",
+                ATTACH_FILES,
+                ATTACH_FOLDER,
+                "Find in scrollback"
+            ]
         );
 
         let folder = term_menu_rows(&at("", None, Some(folder_path())), false, FIND, HELP);
@@ -237,6 +313,8 @@ mod tests {
                 REVEAL_LABEL,
                 "Copy path",
                 "Paste",
+                ATTACH_FILES,
+                ATTACH_FOLDER,
                 "Find in scrollback"
             ]
         );
@@ -298,6 +376,28 @@ mod tests {
         }
         assert!(!labels(&none(folder_path())).contains(&"Show in side panel"));
         assert!(labels(&none(file_path())).contains(&"Show in side panel"));
+    }
+
+    /// Issue #66: the two Attach rows, whatever was clicked, with no key.
+    #[test]
+    fn attach_rows_follow_paste_with_no_key_hint() {
+        for m in [
+            at("", None, None),
+            at("sel", Some("https://a.b"), Some(folder_path())),
+        ] {
+            let rows = term_menu_rows(&m, true, FIND, HELP);
+            let paste = rows.iter().position(|r| r.label == "Paste").unwrap();
+            let (files, folder) = (&rows[paste + 1], &rows[paste + 2]);
+            assert_eq!(files.label, "Attach files\u{2026}");
+            assert_eq!(files.icon, "menu-file");
+            assert_eq!(folder.label, "Attach folder\u{2026}");
+            assert_eq!(folder.icon, "menu-folder");
+            for r in [files, folder] {
+                assert_eq!(r.hint, "");
+                assert_eq!(r.act, TermMenuAct::Attach);
+            }
+            assert_eq!(rows[paste + 3].label, "Find in scrollback");
+        }
     }
 
     #[test]

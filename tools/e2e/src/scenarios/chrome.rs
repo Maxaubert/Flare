@@ -109,9 +109,15 @@ fn ground_rgb(app: &mut App) -> [u8; 3] {
     rgb_of_hex(g["ground"].as_str().unwrap_or("#000000"))
 }
 
-/// A css point inside the tab strip's empty space, at its right end.
-fn strip_empty_css(app: &mut App) -> Option<(f64, f64)> {
-    let s = rect(app, "strip")?;
+/// The ground the title row has beside the sidebar, open or collapsed: the theme's secondary colour.
+fn title_rgb(app: &mut App) -> [u8; 3] {
+    let s = probe(app, "sidebar.state", Value::Null);
+    rgb_of_hex(s["theme"]["secondary"].as_str().unwrap_or("#000000"))
+}
+
+/// A css point inside the title row's empty space, at its right end.
+fn title_empty_css(app: &mut App) -> Option<(f64, f64)> {
+    let s = rect(app, "title")?;
     Some((s.0 + s.2 - 8.0, s.1 + s.3 / 2.0))
 }
 
@@ -130,12 +136,11 @@ fn sysmenu_count(app: &mut App) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-/// PT: run.mjs:3033-3048. The window refuses the system menu: a right click on the strip's empty
+/// PT: run.mjs:3033-3048. The window refuses the system menu: a right click on the title row's empty
 /// space calls none, and Alt+Space asks for exactly one.
 pub fn system_menu(ctx: &mut Ctx) -> Result<(), String> {
     let mut app = ctx.launch(Launch {
         renderer: Some("software"),
-        tabs_along_the_top: true,
         ..Launch::default()
     })?;
     if !first_tab(ctx, &mut app) {
@@ -144,7 +149,7 @@ pub fn system_menu(ctx: &mut Ctx) -> Result<(), String> {
         return Ok(());
     }
     let before = sysmenu_count(&mut app);
-    if let Some((x, y)) = strip_empty_css(&mut app) {
+    if let Some((x, y)) = title_empty_css(&mut app) {
         app.session.right_click(x as f32, y as f32)?;
     }
     let after_right_click = sysmenu_count(&mut app);
@@ -205,12 +210,11 @@ pub fn cog_toggle(ctx: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// PT: run.mjs:3199-3244. The tabs sit in the top row with the buttons at its right end, one row
-/// above the terminal, and a drag from the empty strip moves the window.
+/// PT: run.mjs:3199-3244. The title row lies along the window's top with the buttons at its right end,
+/// one row above the terminal, and a drag from its empty part moves the window.
 pub fn title_bar(ctx: &mut Ctx) -> Result<(), String> {
     let mut app = ctx.launch(Launch {
         renderer: Some("software"),
-        tabs_along_the_top: true,
         ..Launch::default()
     })?;
     // The first tab is the precondition; the check below is whether the second one opens.
@@ -219,10 +223,14 @@ pub fn title_bar(ctx: &mut Ctx) -> Result<(), String> {
     let two = ctx.until("two tabs open", 15_000, &mut || tabs(&mut app) == 2);
     ctx.ok(two, "two tabs open");
 
-    // PT: the tabs are in the top row (the strip starts at the window's top, inside the bar).
-    let strip = rect(&mut app, "strip");
-    let top_row = strip.is_some_and(|s| s.1.abs() < 0.5 && s.3 > 0.0);
-    ctx.ok(top_row, format!("the tabs are in the top row ({strip:?})"));
+    // PT: the tabs are in the top row. Flare's are in the sidebar (issue #355), so the check is the row
+    // itself: its free part starts at the window's top.
+    let title = rect(&mut app, "title");
+    let top_row = title.is_some_and(|s| s.1.abs() < 0.5 && s.2 > 0.0 && s.3 > 0.0);
+    ctx.ok(
+        top_row,
+        format!("the title row is along the window's top ({title:?})"),
+    );
 
     // PT: the settings, minimise and close buttons sit at the right end of that row.
     let (_, css_w, _) = window_css(&mut app);
@@ -249,12 +257,12 @@ pub fn title_bar(ctx: &mut Ctx) -> Result<(), String> {
     let one_row = grid.is_some_and(|g| g.1 > 20.0 && g.1 <= 40.0);
     ctx.ok(one_row, format!("one row above the terminal ({grid:?})"));
 
-    // PT: the strip's empty space moves the window (a drag that starts there moves the origin).
+    // PT: the title row's empty space moves the window (a drag that starts there moves the origin).
     // DIFF-14 (PROPOSED): Flare's bar moves the window through Slint's WindowMoveArea, which asks
     // winit to start Windows' move loop, and a synthetic Drag cannot start it (the window sits at
     // (-32000, -32000) and its origin never changes). The check cannot be made, so it is skipped
     // with that reason, as verticalTabs skips its own.
-    ctx.skip("the strip's empty space moves the window: a synthetic Drag cannot start Windows' move loop (DIFF-14)");
+    ctx.skip("the title row's empty space moves the window: a synthetic Drag cannot start Windows' move loop (DIFF-14)");
     // PT: there is no Show title bar setting row: the catalogue of every Settings row has none.
     let no_row = !driver::catalogue(&mut app).iter().any(|r| {
         r["label"]
@@ -413,7 +421,6 @@ fn rail_rect(app: &mut App, id: &str) -> Option<(f64, f64, f64, f64)> {
 pub fn settings_page(ctx: &mut Ctx) -> Result<(), String> {
     let mut app = ctx.launch(Launch {
         renderer: Some("software"),
-        tabs_along_the_top: true,
         ..Launch::default()
     })?;
     let one = first_tab(ctx, &mut app);
@@ -527,11 +534,12 @@ fn ground_spots(
 }
 
 /// PT: run.mjs:1082-1143. Dark is the default and the chrome paints the theme's ground; a light
-/// Background turns it light, and the strip follows.
+/// Background turns it light, and the title row follows. The sidebar is collapsed: open, its cut corner
+/// covers the terminal's first pixels, where the frame is read.
 pub fn theme(ctx: &mut Ctx) -> Result<(), String> {
     let mut app = ctx.launch(Launch {
         renderer: Some("software"),
-        tabs_along_the_top: true,
+        sidebar_collapsed: true,
         ..Launch::default()
     })?;
     // The first tab is the precondition the port waits for; the checks below read it.
@@ -541,10 +549,11 @@ pub fn theme(ctx: &mut Ctx) -> Result<(), String> {
     let ground = ground_rgb(&mut app);
     let _ = ctx.shot(&mut app, "theme-dark");
     let k = scale_of(&mut app);
-    let strip = strip_empty_css(&mut app).and_then(|(x, y)| pixel(&mut app, x * k, y * k));
+    let row_ground = title_rgb(&mut app);
+    let title = title_empty_css(&mut app).and_then(|(x, y)| pixel(&mut app, x * k, y * k));
     ctx.ok(
-        strip == Some(ground),
-        format!("the strip's empty space paints the theme's ground ({strip:?} vs {ground:?})"),
+        title == Some(row_ground),
+        format!("the title row's empty space paints the theme's second ground ({title:?} vs {row_ground:?})"),
     );
     // Rule 1126: the frame is read in its padding and the rows on the last row, never on cell (0, 0),
     // where the block cursor sits until the shell's prompt is painted. The picture can be a frame
@@ -577,7 +586,7 @@ pub fn theme(ctx: &mut Ctx) -> Result<(), String> {
     let mut light = ctx.launch(Launch {
         renderer: Some("software"),
         args: vec!["--background".into(), "#f6f4ee".into()],
-        tabs_along_the_top: true,
+        sidebar_collapsed: true,
         ..Launch::default()
     })?;
     let _one = first_tab(ctx, &mut light);
@@ -595,10 +604,11 @@ pub fn theme(ctx: &mut Ctx) -> Result<(), String> {
     let kl = scale_of(&mut light);
     // The pixel reads answer from the last snapshot, so the light window takes its own.
     let _ = ctx.shot(&mut light, "theme-light");
-    let follows = strip_empty_css(&mut light).and_then(|(x, y)| pixel(&mut light, x * kl, y * kl));
+    let light_row = title_rgb(&mut light);
+    let follows = title_empty_css(&mut light).and_then(|(x, y)| pixel(&mut light, x * kl, y * kl));
     ctx.ok(
-        follows == Some(light_ground) && light_ground != ground,
-        format!("the strip follows the theme ({follows:?})"),
+        follows == Some(light_row) && light_row != row_ground && light_ground != ground,
+        format!("the title row follows the theme ({follows:?} vs {light_row:?})"),
     );
     // PT: main was told the window's ground (a light ground starts with #f).
     let told = g["ground"].as_str().unwrap_or("").to_lowercase();

@@ -36,13 +36,12 @@ fn render_size(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     }))
 }
 
-/// `dpi.hairlines`: the width in device pixels of the strip's bottom line, a tab separator and the
-/// sidebar's edge, as the window computes them from `Px.hair()`.
+/// `dpi.hairlines`: the width in device pixels of the title row's bottom line and of the sidebar's edge, as the
+/// window computes them from `Px.hair()`.
 fn dpi_hairlines(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let hair = ctx.app.get_hair_phys().max(0);
     Ok(json!({
-        "strip_bottom_px": hair,
-        "tab_separator_px": hair,
+        "title_bottom_px": hair,
         "sidebar_edge_px": hair,
     }))
 }

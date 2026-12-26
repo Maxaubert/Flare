@@ -31,7 +31,8 @@ use flare_settings::layout::{
     layout_results, place_menu_at, rail_layout, rail_width, scroll_target,
 };
 use flare_settings::look::LookStore;
-use flare_settings::page::dictation::{GpuRow, ModelRow, ModelState, Vendor};
+use flare_settings::page::appearance::say_gh_trouble;
+use flare_settings::page::dictation::{GpuRow, PackState, WordRow};
 use flare_settings::page::{
     BlockModel, Control, DiagInfo, DictationPage, PageEnv, PageModel, RowModel, SectionModel,
     build_page,
@@ -39,6 +40,7 @@ use flare_settings::page::{
 use flare_settings::pages::{DEFAULT_PAGE, PAGES};
 use flare_settings::picker::{CodeField, Rect};
 use flare_settings::rows::all_rows;
+use flare_settings::sidebar::GhTrouble;
 use flare_settings::verb::{DiagControlApi, ExplorerVerb, VerbState};
 use flare_settings::window_colours::EDGES_KEY;
 use flare_tabs::keymap::KeyOs;
@@ -52,6 +54,8 @@ use crate::{
     AppWindow, BlockKind as SlintBlock, KeySheetRow, RailItem, SetButton, SetHit, SetKind,
     SetOption, SetRow, SetSection, SettingsBridge,
 };
+
+mod voice_page;
 
 /// How long the Mark button says Marked.
 const MARKED_MS: u64 = 1200;
@@ -218,13 +222,21 @@ pub struct SettingsCtl {
     machines: Option<crate::machines_page::MachinesPage>,
     /// The CPU temperature helper (rule 1485), shared with the window; none until the window hands it over.
     temp: Option<Rc<RefCell<crate::temp_helper::TempHelper>>>,
+    /// The git worktrees at the end of the Tabs page, as the window last said; none before it looked.
+    worktrees: Option<flare_settings::page::worktrees::WorktreesInfo>,
+    /// The window was told that the Tabs page shows: it looks for worktrees only then.
+    worktrees_on: bool,
     /// Settings > Accounts (rules 1533 to 1541): shared with the quick view, which switches the account in use.
     accounts: Option<crate::accounts_page::Hub>,
     /// The App icon row's shell restart (rule 1263): one runs on a worker now (the button is off).
     restarting: bool,
+    /// Why pull request marks are missing (rule 1532), as the git marks worker last said.
+    gh_trouble: Option<GhTrouble>,
     /// The settings notice's one plain line while it is open (rule 1263: a failed shell restart). A row's subtext
     /// never changes to report state, so a failure is told here.
     notice: Option<String>,
+    /// The Voice models page inside Dictation, and its setup drawer.
+    voice: voice_page::VoicePage,
 }
 
 // ---- the pure mappers ------------------------------------------------------------------------------
@@ -517,22 +529,31 @@ pub fn to_slint_row(r: &RowModel, y: f64, h: f64, ctx: &RowCtx<'_>) -> SetRow {
             }
         }
     }
-    // The language picker of a model that picks its own language: disabled, with the globe that says why.
-    out.limited = r.id == "dictation-language"
-        && !r.row_tip.is_empty()
-        && matches!(r.control, Control::Select { .. });
     out
 }
 
-/// A model row's or the pack's buttons as the view draws them. A download that failed offers Retry in place of
-/// Download or Enable (PT ModelRow); the failure itself is already the row's note.
-fn model_buttons(buttons: &[flare_settings::page::Button], failed: bool) -> ModelRc<SetButton> {
+/// One of the person's own words: a row like any other, with its two icon buttons.
+pub fn to_slint_word(w: &WordRow, y: f64, h: f64) -> SetRow {
+    SetRow {
+        icon: icon_path("font").unwrap_or("").into(),
+        label: w.word.as_str().into(),
+        sub: w.sub.as_str().into(),
+        sub_tip: w.sub.as_str().into(),
+        off: w.off,
+        buttons: row_buttons(&w.buttons, false),
+        ..block_row(&w.id, SlintBlock::Row, y, h)
+    }
+}
+
+/// The pack's buttons as the view draws them. A download that failed offers Retry in place of
+/// Enable (PT ModelRow); the failure itself is already the row's note.
+fn pack_buttons(buttons: &[flare_settings::page::Button], failed: bool) -> ModelRc<SetButton> {
     ModelRc::new(VecModel::from(
         buttons
             .iter()
             .map(|b| SetButton {
                 id: b.id.into(),
-                label: if failed && matches!(b.id, "download" | "enable") {
+                label: if failed && b.id == "enable" {
                     "Retry".into()
                 } else {
                     b.label.as_str().into()
@@ -548,48 +569,17 @@ fn model_buttons(buttons: &[flare_settings::page::Button], failed: bool) -> Mode
     ))
 }
 
-fn model_state(s: &ModelState) -> (&'static str, i32) {
+fn pack_state(s: &PackState) -> (&'static str, i32) {
     match s {
-        ModelState::Absent => ("absent", 0),
-        ModelState::Downloading { pct } => ("downloading", i32::try_from(*pct).unwrap_or(0)),
-        ModelState::Installed => ("installed", 0),
-        ModelState::Active => ("active", 0),
-    }
-}
-
-/// One speech model of the Speech models card.
-pub fn to_slint_model(m: &ModelRow, y: f64, h: f64) -> SetRow {
-    let (state, pct) = model_state(&m.state);
-    SetRow {
-        id: m.id.into(),
-        label: m.name.into(),
-        sub: m.sub.as_str().into(),
-        warn: m.warn,
-        off: false,
-        block: SlintBlock::Model,
-        kind: SetKind::None,
-        colour: no_colour(),
-        y: y as f32,
-        h: h as f32,
-        vendor: match m.vendor {
-            Vendor::Openai => "openai",
-            Vendor::Nvidia => "nvidia",
-        }
-        .into(),
-        size_text: m.size_text.as_str().into(),
-        recommended: m.recommended,
-        badge: m.badge.unwrap_or_default().into(),
-        state: state.into(),
-        num: pct,
-        button_title: m.uninstall_title.as_str().into(),
-        buttons: model_buttons(&m.buttons, m.failure.is_some()),
-        ..Default::default()
+        PackState::Absent => ("absent", 0),
+        PackState::Downloading { pct } => ("downloading", i32::try_from(*pct).unwrap_or(0)),
+        PackState::Installed => ("installed", 0),
     }
 }
 
 /// The NVIDIA GPU pack's row.
 pub fn to_slint_gpu(g: &GpuRow, y: f64, h: f64) -> SetRow {
-    let (state, pct) = model_state(&g.state);
+    let (state, pct) = pack_state(&g.state);
     let pack = flare_dictation::catalog::GPU_PACK;
     SetRow {
         id: pack.id.into(),
@@ -612,7 +602,7 @@ pub fn to_slint_gpu(g: &GpuRow, y: f64, h: f64) -> SetRow {
         state: state.into(),
         num: pct,
         button_title: g.title.as_str().into(),
-        buttons: model_buttons(&g.buttons, g.failure.is_some()),
+        buttons: pack_buttons(&g.buttons, g.failure.is_some()),
         ..Default::default()
     }
 }
@@ -647,7 +637,7 @@ pub fn to_slint_section(s: &SectionModel, l: &SectionLayout, ctx: &RowCtx<'_>) -
                     ..block_row("about", SlintBlock::About, y, rl.h)
                 },
                 BlockModel::SlintBadge => block_row("slint", SlintBlock::Slint, y, rl.h),
-                BlockModel::Model(m) => to_slint_model(m, y, rl.h),
+                BlockModel::Word(w) => to_slint_word(w, y, rl.h),
                 BlockModel::Gpu(g) => to_slint_gpu(g, y, rl.h),
                 BlockModel::Note(text) => SetRow {
                     note: text.as_str().into(),
@@ -831,6 +821,16 @@ pub fn machine_add_look(
     }
 }
 
+/// The look of the word dialog: Add a word, or Edit word when the form has a word's row.
+pub fn word_edit_look(form: &crate::dictation_ctl::WordForm) -> crate::WordEditLook {
+    crate::WordEditLook {
+        editing: form.id.is_some(),
+        word: form.word.as_str().into(),
+        sounds: form.sounds.as_str().into(),
+        error: form.error.unwrap_or_default().into(),
+    }
+}
+
 /// The sharing dialog's look (rules 1254 and 1255): its title, its line (a spinner before it while Flare waits for
 /// Remote Login), and its buttons ("" leaves the left one out).
 pub fn sharing_ask_look(ask: &crate::sharing::SharingAsk) -> crate::SharingAskLook {
@@ -1001,9 +1001,13 @@ impl SettingsCtl {
             mods: None,
             machines: None,
             temp: None,
+            worktrees: None,
+            worktrees_on: false,
             accounts: None,
             restarting: false,
+            gh_trouble: None,
             notice: None,
+            voice: voice_page::VoicePage::default(),
             deps,
         };
         let rc = Rc::new(RefCell::new(ctl));
@@ -1089,6 +1093,7 @@ impl SettingsCtl {
     }
 
     fn bind_callbacks(app: &AppWindow, rc: &Rc<RefCell<SettingsCtl>>) {
+        Self::bind_voice(app, rc);
         on!(app, rc, on_page_chosen, |c, id: SharedString| c
             .page_chosen(&id));
         on!(app, rc, on_find_edited, |c, t: SharedString| c
@@ -1207,8 +1212,11 @@ impl SettingsCtl {
             app,
             rc,
             on_colour_swatch,
-            |c, id: SharedString, x: f32, y: f32, w: f32, h: f32| c
-                .picker_open(&id, [x, y, w, h].map(f64::from))
+            |c, id: SharedString, x: f32, y: f32, w: f32, h: f32| c.picker_open(
+                &id,
+                [x, y, w, h].map(f64::from),
+                false
+            )
         );
         on!(app, rc, on_picker_sv, |c, x: f32, y: f32, k: bool| c
             .picker_do(|p, _| p.on_sv(f64::from(x), f64::from(y), k)));
@@ -1250,6 +1258,7 @@ impl SettingsCtl {
             crate::dictation_ctl::page_shown();
         }
         self.mods_page_shown();
+        self.tell_worktrees();
         self.temp_helper_look();
         self.rebuild();
         self.picker_do(|p, ctx| p.recall(ctx));
@@ -1258,12 +1267,14 @@ impl SettingsCtl {
     /// Another tab came to the front: keep the page, close the overlays.
     pub fn hide(&mut self) {
         self.visible = false;
+        self.tell_worktrees();
         // A key field that waits, a microphone test and an open question end with the page.
         crate::dictation_ctl::page_left();
         self.close_select();
         self.close_row_menu();
         self.close_sheet();
         self.close_keys();
+        self.voice_hidden();
         self.picker_do(|p, _| p.hide_for_tab_switch());
         // The Add a machine dialog closes with the page (a check that runs still saves what answered).
         if let Some(m) = self.machines.as_mut() {
@@ -1273,6 +1284,7 @@ impl SettingsCtl {
             let b = app.global::<SettingsBridge>();
             b.set_picker_open(false);
             b.set_machine_add_open(false);
+            b.set_word_edit_open(false);
             b.set_sharing_ask_open(false);
         }
     }
@@ -1283,7 +1295,9 @@ impl SettingsCtl {
             return;
         }
         crate::dictation_ctl::page_left();
+        self.voice_leave();
         self.page = DEFAULT_PAGE;
+        self.tell_worktrees();
         // The Add a machine dialog ends with the tab (a check that runs keeps its form until it answers), and so does
         // the sharing dialog (Cancel, Keep it, OK).
         if let Some(m) = self.machines.as_mut() {
@@ -1303,6 +1317,7 @@ impl SettingsCtl {
             let b = app.global::<SettingsBridge>();
             b.set_find_text("".into());
             b.set_scroll_y(0.0);
+            b.set_word_edit_open(false);
             b.set_select_open(false);
             b.set_picker_open(false);
         }
@@ -1433,6 +1448,17 @@ impl SettingsCtl {
         }
     }
 
+    /// Why pull request marks are missing, or that nothing is wrong: the Sidebar card says it.
+    pub fn set_gh_trouble(&mut self, why: Option<GhTrouble>) {
+        if self.gh_trouble == why {
+            return;
+        }
+        self.gh_trouble = why;
+        if self.page == "appearance" {
+            self.refresh_if_visible();
+        }
+    }
+
     /// The window hands over the Machines page's door to the disk and the links (startup). Its Computer sharing switch
     /// keeps its state in the settings (rule 1252: on after a restart when it was on).
     pub fn set_machines(&mut self, mut page: crate::machines_page::MachinesPage) {
@@ -1460,6 +1486,27 @@ impl SettingsCtl {
     pub fn temp_helper_changed(&mut self) {
         if self.page == "agents" {
             self.refresh_if_visible();
+        }
+    }
+
+    /// What the window knows of the git worktrees: the Tabs page draws them again when that changed.
+    pub fn set_worktrees(&mut self, info: flare_settings::page::worktrees::WorktreesInfo) {
+        if self.worktrees.as_ref() == Some(&info) {
+            return;
+        }
+        self.worktrees = Some(info);
+        if self.page == "tabs" {
+            self.refresh_if_visible();
+        }
+    }
+
+    /// Tells the window when the Tabs page comes to the front and when it goes: git is asked for the worktrees only
+    /// while their list shows.
+    fn tell_worktrees(&mut self) {
+        let on = self.visible && self.page == "tabs";
+        if on != self.worktrees_on {
+            self.worktrees_on = on;
+            (self.deps.post)(UiMsg::Trees(crate::trees_work::TreesMsg::Page(on)));
         }
     }
 
@@ -1538,7 +1585,8 @@ impl SettingsCtl {
     fn accounts_effect(&mut self, e: crate::accounts_page::Effect) {
         use crate::accounts_page::Effect;
         match e {
-            Effect::Nothing => {}
+            // The page shows no limits.
+            Effect::Nothing | Effect::Limits | Effect::LimitsInUse(_) => {}
             Effect::Redraw => self.rebuild(),
             Effect::Removed(ai, in_use) => {
                 (self.deps.post)(UiMsg::AccountRemoved(ai, in_use));
@@ -1777,6 +1825,10 @@ impl SettingsCtl {
             self.dict_ask_answered(0);
             return true;
         }
+        if self.voice_drawer_shown() {
+            self.voice_drawer_close();
+            return true;
+        }
         if self.picker.is_open() {
             // The picker reverts what it wrote, then closes.
             self.picker_do(|p, _| {
@@ -1794,6 +1846,10 @@ impl SettingsCtl {
         }
         if b.get_machine_add_open() {
             self.machines_button(flare_settings::page::machines::CANCEL_BUTTON);
+            return true;
+        }
+        if b.get_word_edit_open() {
+            self.row_button(flare_settings::page::dictation::WORDS_ROW, "cancel");
             return true;
         }
         if b.get_sharing_ask_open() {
@@ -1897,9 +1953,19 @@ impl SettingsCtl {
                     warn: r.warn,
                 }),
             accounts: accounts_info.as_ref(),
+            worktrees: self.worktrees.as_ref().filter(|_| self.page == "tabs"),
         };
+        if self.voice_shown() {
+            // The Voice models page is drawn by its own component, from its own bridge.
+            return PageModel {
+                id: self.page,
+                label: voice_page::TITLE,
+                sections: Vec::new(),
+            };
+        }
         let mut model = build_page(self.page, &env, &*self.deps.dictation);
         self.mark_restart(&mut model);
+        say_gh_trouble(&mut model, &self.deps.prefs, self.gh_trouble);
         model
     }
 
@@ -1973,6 +2039,8 @@ impl SettingsCtl {
 
     /// Writes the built page, the rail, the find state and the overlays into the bridge.
     fn push(&mut self, app: &AppWindow) {
+        self.push_voice(app);
+        let voice = self.voice_shown();
         let Some(built) = self.built.as_ref() else {
             return;
         };
@@ -2013,7 +2081,7 @@ impl SettingsCtl {
             .collect();
         crate::settings_models::put_rail(&b, rail);
         b.set_narrow(rl.narrow);
-        b.set_page_title(page_label.into());
+        b.set_page_title(if voice { voice_page::TITLE } else { page_label }.into());
 
         // The find state.
         b.set_searching(searching);
@@ -2085,6 +2153,7 @@ impl SettingsCtl {
         b.set_dict_ask_open(crate::dictation_ctl::page_snap().ask.is_some());
         b.set_dict_ask_text(flare_dictation::catalog::LIMITED_LANGUAGES_TEXT.into());
         self.push_machine_add(app);
+        self.push_word_form(app);
         self.push_sharing_ask(app);
         self.push_pair_code(app);
         b.set_notice_open(self.notice.is_some());
@@ -2124,6 +2193,34 @@ impl SettingsCtl {
             &machine_choice_opts(&info.nearby, &info.ssh_hosts, &mono),
         ));
         b.set_machine_add_open(info.add.open && self.visible && self.page == "machines");
+    }
+
+    /// The word dialog into the bridge: open while the Dictation page has its form, and what it shows. A keystroke in
+    /// its fields pushes only this, so the field keeps its caret. It draws only over that page while Settings is in front.
+    fn push_word_form(&self, app: &AppWindow) {
+        let b = app.global::<SettingsBridge>();
+        let form = crate::dictation_ctl::page_snap()
+            .word_form
+            .filter(|_| self.visible && self.page == "dictation");
+        if let Some(form) = &form {
+            b.set_word_edit(word_edit_look(form));
+            b.set_keys_back("".into());
+        }
+        b.set_word_edit_open(form.is_some());
+    }
+
+    /// After a button of the Your words card or its dialog: the keys go to the row dictation names, once the page is
+    /// drawn again. A Remove moves them only when the button had them, so a press by mouse moves no keys.
+    fn words_keys_back(&self, button: &str) {
+        let Some(row) = crate::dictation_ctl::page_take_keys() else {
+            return;
+        };
+        if let Some(app) = self.weak.upgrade() {
+            let b = app.global::<SettingsBridge>();
+            if button != flare_settings::page::dictation::WORD_REMOVE || b.get_button_keys() {
+                b.set_keys_back(row.into());
+            }
+        }
     }
 
     fn find_query_trimmed(&self) -> String {
@@ -2169,6 +2266,7 @@ impl SettingsCtl {
     }
 
     fn page_chosen(&mut self, id: &str) {
+        self.voice_leave();
         self.page = page_static(id);
         if self.page != "machines"
             && let Some(m) = self.machines.as_mut()
@@ -2182,6 +2280,7 @@ impl SettingsCtl {
             crate::dictation_ctl::page_left();
         }
         self.mods_page_shown();
+        self.tell_worktrees();
         self.temp_helper_look();
         crate::diag_ctl::crumb(
             "settings-page",
@@ -2328,7 +2427,7 @@ impl SettingsCtl {
             // Custom in a window colour menu (rule 1756): the full picker under the menu's trigger.
             Effect::OpenColourPicker { row } => {
                 let anchor = self.select_anchor;
-                self.picker_open(&row, anchor);
+                self.picker_open(&row, anchor, true);
             }
         }
     }
@@ -2349,6 +2448,13 @@ impl SettingsCtl {
         }
         if row == flare_settings::page::mods::URL_ROW {
             self.plugin_url = text.to_string();
+        }
+        // The word dialog's fields: "dictation-words:word" and "dictation-words:sounds".
+        if crate::dictation_ctl::page_text(row, text) {
+            if let Some(app) = self.weak.upgrade() {
+                self.push_word_form(&app);
+            }
+            return;
         }
         // The Add a machine dialog's fields (rule 1251): "machines-add:address" and "machines-add:user".
         if let Some(field) = row
@@ -2404,6 +2510,15 @@ impl SettingsCtl {
             ));
             return;
         }
+        // A worktree's Remove: the window checks it and asks first.
+        if let Some(path) = row.strip_prefix(flare_settings::page::worktrees::ROW_PREFIX) {
+            if button == flare_settings::page::worktrees::REMOVE_BUTTON {
+                (self.deps.post)(UiMsg::Trees(crate::trees_work::TreesMsg::Press(
+                    path.to_string(),
+                )));
+            }
+            return;
+        }
         if row == flare_settings::page::mods::FOLDER_ROW && button == "open" {
             if let Some(m) = &self.mods {
                 (self.deps.open_path)(&m.dir());
@@ -2440,10 +2555,15 @@ impl SettingsCtl {
             }
             return;
         }
+        if row == flare_settings::page::dictation::VOICE_ROW {
+            self.voice_open();
+            return;
+        }
         if crate::dictation_ctl::owns_row(row) {
             if crate::dictation_ctl::page_button(row, button) {
                 self.refresh_if_visible();
             }
+            self.words_keys_back(button);
             return;
         }
         if row == "app-icon" && button == flare_settings::app_icon::RESTART_BUTTON {
@@ -2734,23 +2854,32 @@ impl SettingsCtl {
         );
     }
 
-    fn picker_open(&mut self, id: &str, anchor: [f64; 4]) {
+    /// `at_menu`: Custom opened it, under the row's menu.
+    fn picker_open(&mut self, id: &str, anchor: [f64; 4], at_menu: bool) {
         let rect = Rect {
             x: anchor[0],
             y: anchor[1],
             w: anchor[2],
             h: anchor[3],
         };
-        // A swatch that moved under its open popover reports the same way, marked so it is not a press.
-        if let Some(app) = self.weak.upgrade()
-            && app.global::<crate::PickerOpening>().get_reanchor()
-        {
-            self.picker_do(|p, ctx| p.reanchor(id, rect, ctx));
-            return;
+        // A swatch or a menu that moved under its open popover reports the same way, marked so it is not a press.
+        if let Some(app) = self.weak.upgrade() {
+            let g = app.global::<crate::PickerOpening>();
+            if g.get_reanchor() {
+                let by_menu = g.get_by_menu();
+                self.picker_do(|p, ctx| p.reanchor(id, rect, by_menu, ctx));
+                return;
+            }
         }
         self.close_select();
         self.close_row_menu();
-        self.picker_do(|p, ctx| p.open(id, rect, ctx));
+        self.picker_do(|p, ctx| {
+            if at_menu {
+                p.open_at_menu(id, rect, ctx);
+            } else {
+                p.open(id, rect, ctx);
+            }
+        });
     }
 
     /// The popover's properties on the bridge.
@@ -2988,7 +3117,9 @@ impl SettingsCtl {
         let Some(chosen) = self.find.choose(i) else {
             return;
         };
+        self.voice_leave();
         self.page = page_static(&chosen.page);
+        self.tell_worktrees();
         if let Some(app) = self.weak.upgrade() {
             let b = app.global::<SettingsBridge>();
             b.set_find_text("".into());
@@ -3194,6 +3325,33 @@ pub fn agent_colours_in_force(prefs: &PrefStore) -> [String; 3] {
     ]
 }
 
+/// The ports of a Settings controller under test: fixed answers over the given store, nothing outside the test is
+/// read or opened. A test names the fields it cares about and takes the rest from here.
+#[cfg(test)]
+pub(crate) fn test_deps(prefs: &PrefStore, post: Post) -> SettingsDeps {
+    use flare_settings::verb::{FakeDiag, FakeVerb};
+    SettingsDeps {
+        prefs: prefs.clone(),
+        look: LookStore::new(prefs.clone()),
+        diag: Rc::new(FakeDiag::new("C:/logs", false)),
+        verb: Arc::new(FakeVerb::new(VerbState::Off)),
+        shell_restart: Arc::new(flare_settings::app_icon::FakeShellRestart::new()),
+        dictation: Rc::new(crate::dictation_page::DictationPageProvider),
+        pick_folder: Rc::new(|_, done| done(None)),
+        open_path: Rc::new(|_: &Path| {}),
+        clipboard: Rc::new(|_: &str| {}),
+        shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
+        face_of: Rc::new(|_: &str| String::new()),
+        agent_colours: Rc::new(|| [String::new(), String::new(), String::new()]),
+        post,
+        version: "1.2.3".to_string(),
+        copyright: "Copyright 2026".to_string(),
+        e2e: true,
+        clock: Rc::new(|| 1_000),
+        still: Rc::new(|| false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3285,11 +3443,8 @@ mod tests {
         h.comp.set_front_kind(1);
         h.advance(0);
         let deps = SettingsDeps {
-            prefs: prefs.clone(),
-            look: LookStore::new(prefs.clone()),
             diag: diag.clone(),
             verb,
-            shell_restart: Arc::new(flare_settings::app_icon::FakeShellRestart::new()),
             dictation,
             pick_folder: {
                 let answer = Rc::clone(&pick_answer);
@@ -3299,19 +3454,12 @@ mod tests {
                 let opened = Rc::clone(&opened);
                 Rc::new(move |p: &Path| opened.borrow_mut().push(p.to_path_buf()))
             },
-            clipboard: Rc::new(|_: &str| {}),
-            shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
-            face_of: Rc::new(|_: &str| String::new()),
             agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
-            post,
-            version: "1.2.3".to_string(),
-            copyright: "Copyright 2026".to_string(),
-            e2e: true,
             clock: {
                 let c = Rc::clone(&clock);
                 Rc::new(move || c.get())
             },
-            still: Rc::new(|| false),
+            ..test_deps(&prefs, post)
         };
         let ctl = SettingsCtl::new(&h.comp, deps);
         ctl.borrow_mut().show();
@@ -3390,7 +3538,7 @@ mod tests {
 
     fn model_row(control: Control) -> RowModel {
         RowModel {
-            id: "tab-layout",
+            id: "tab-switch",
             icon: "layout",
             label: "Label".to_string(),
             sub: "Sub".to_string(),
@@ -3478,7 +3626,7 @@ mod tests {
             let row = to_slint_row(&model_row(control.clone()), 58.0, 58.0, &ctx);
             assert_eq!(row.kind, kind, "{control:?}");
             assert_eq!(control_kind(&control), kind);
-            assert_eq!(row.id, "tab-layout");
+            assert_eq!(row.id, "tab-switch");
             assert_eq!(row.label, "Label");
             assert_eq!(row.sub_tip, "Sub");
             assert_eq!(row.row_tip, "Tip");
@@ -3612,6 +3760,34 @@ mod tests {
         assert!(f.row("git-push").unwrap().on);
     }
 
+    /// Rule 1532: why pull request marks are missing is a note of its own, only while a pull request tick needs GitHub,
+    /// and the Git info row's words stay (rule 1263).
+    #[test]
+    fn the_sidebar_card_says_why_marks_are_missing_and_the_git_info_words_stay() {
+        let f = fx();
+        f.page("appearance");
+        let note = || {
+            let s = f.sections().into_iter().find(|s| s.id == "sidebar")?;
+            let last = s.rows.iter().last()?;
+            (last.block == SlintBlock::Note).then(|| last.note.to_string())
+        };
+        let words = f.row("git-info").unwrap().sub;
+        let set = |why| f.ctl.borrow_mut().set_gh_trouble(why);
+        set(Some(GhTrouble::NotFound));
+        assert_eq!(note(), None, "Git info is off");
+        f.b().invoke_row_switch("git-info".into(), true);
+        f.pump();
+        assert_eq!(note().as_deref(), Some(GhTrouble::NotFound.line()));
+        set(Some(GhTrouble::SignedOut));
+        assert_eq!(note().as_deref(), Some(GhTrouble::SignedOut.line()));
+        assert_eq!(f.row("git-info").unwrap().sub, words);
+        let n = f.ctl.borrow().rebuilds;
+        set(Some(GhTrouble::SignedOut));
+        assert_eq!(f.ctl.borrow().rebuilds, n, "the same reason draws nothing");
+        set(None);
+        assert_eq!(note(), None);
+    }
+
     #[test]
     fn a_switch_event_writes_through_the_owning_module() {
         let f = fx();
@@ -3652,6 +3828,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "the Explorer row is drawn on Windows only")]
     fn the_verb_row_is_checking_with_windows_with_the_pending_backend() {
         let f = fx_with(1.0, Arc::new(PendingVerb));
         f.page("terminal");
@@ -3662,6 +3839,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "the Explorer row is drawn on Windows only")]
     fn the_verb_switch_asks_a_worker_and_the_answer_redraws_the_row() {
         let f = fx_with(1.0, Arc::new(FakeVerb::new(VerbState::Off)));
         f.page("terminal");
@@ -3692,6 +3870,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "the Explorer row is drawn on Windows only")]
     fn two_quick_verb_toggles_run_in_order_so_the_last_request_wins() {
         let verb = Arc::new(SlowOnVerb {
             state: Mutex::new(VerbState::Off),
@@ -4023,7 +4202,7 @@ mod tests {
 
     // ---- the Dictation page's controls (M8 Task 25) -------------------------------------------------
 
-    use crate::dictation_ctl::fixture::{fake_store, install_store, model_now, pump_until};
+    use crate::dictation_ctl::fixture::{fake_store, install_store, pump_until};
 
     /// The Settings tab on the Dictation page, over the real provider, a fake store and no microphone.
     /// Returns what must outlive the page: the store's temp folder and the fetch count.
@@ -4052,40 +4231,22 @@ mod tests {
             let (f, _dir, _calls) = fx_dict(scale, ["a", "b", "c"]);
             let sections = f.sections();
             let ids: Vec<String> = sections.iter().map(|s| s.id.to_string()).collect();
-            for want in ["dictation", "listening", "while", "models", "anywhere"] {
+            for want in [
+                "dictation",
+                "listening",
+                "words",
+                "while",
+                "models",
+                "anywhere",
+            ] {
                 assert!(
                     ids.iter().any(|i| i == want),
                     "scale {scale}: no {want} card in {ids:?}"
                 );
             }
-            let models = sections
-                .iter()
-                .find(|s| s.id == "models")
-                .expect("the models card");
-            let kinds: Vec<SetRow> = models.rows.iter().collect();
-            assert_eq!(
-                kinds.len(),
-                flare_dictation::catalog::visible_models().len(),
-                "scale {scale}: one block per model"
-            );
-            for r in &kinds {
-                assert_eq!(r.block, SlintBlock::Model);
-                assert!(
-                    r.h >= 64.0 - 1e-3,
-                    "scale {scale}: {} is {} high",
-                    r.id,
-                    r.h
-                );
-                for v in [r.y, r.h] {
-                    let d = v * scale;
-                    assert!(
-                        (d - d.round()).abs() < 1e-3,
-                        "scale {scale}: {} edge {v}",
-                        r.id
-                    );
-                }
-                assert!(!r.vendor.is_empty() && !r.size_text.is_empty(), "{}", r.id);
-            }
+            let voice = f.row("dictation-model").expect("the voice models row");
+            assert_eq!((voice.block, voice.kind), (SlintBlock::Row, SetKind::None));
+            assert_eq!(voice.buttons.row_data(0).unwrap().label, "Set up");
             let key = f.row("dictation-hotkey").expect("the key row");
             assert_eq!(key.kind, SetKind::Key);
             // The system's own words: "Ctrl+Win" on Windows, Control+Command in the Mac's symbols.
@@ -4102,9 +4263,7 @@ mod tests {
                 mic.options.row_data(0).expect("System default first").name,
                 "System default"
             );
-            let lang = f.row("dictation-language").expect("the language row");
-            assert_eq!(lang.kind, SetKind::Select);
-            assert!(!lang.limited);
+            assert!(f.row("dictation-language").is_none(), "the page has it now");
         }
     }
 
@@ -4174,9 +4333,6 @@ mod tests {
             Some("toggle")
         );
         assert_eq!(f.row("dictation-mode").unwrap().value, "toggle");
-        f.b()
-            .invoke_row_choose("dictation-language".into(), "no".into());
-        assert_eq!(f.row("dictation-language").unwrap().value, "no");
         // The microphone picker opens the one menu and its choice writes.
         crate::dictation_ctl::fixture::set_mics(&[("mic-1", "Headset")]);
         f.b().invoke_page_chosen("terminal".into());
@@ -4193,85 +4349,87 @@ mod tests {
     }
 
     #[test]
-    fn a_limited_model_makes_the_language_row_limited_and_keeps_the_stored_language() {
+    fn a_stored_word_is_a_row_with_two_named_buttons_and_remove_takes_it_away() {
+        const KEY: &str = "flare.dictation.words";
+        for scale in SCALES {
+            let (f, _dir, _calls) = fx_dict(scale, ["a", "b", "c"]);
+            switch_dictation_on(&f);
+            f.prefs.set(
+                KEY,
+                r#"[{"word":"GitHub","sounds":["git hub"]},{"word":"Åse","sounds":[]}]"#,
+            );
+            f.pump();
+            let row = f.row("dictation-word:github").expect("the word's row");
+            assert_eq!((row.block, row.kind), (SlintBlock::Row, SetKind::None));
+            assert_eq!((row.label.as_str(), row.off), ("GitHub", false));
+            assert_eq!(row.sub, "Sounds like git hub");
+            assert!(row.h > 0.0 && !row.icon.is_empty(), "scale {scale}");
+            let tips: Vec<String> = row
+                .buttons
+                .iter()
+                .inspect(|b| assert!(b.label.is_empty() && !b.icon.is_empty() && !b.off))
+                .map(|b| b.tip.to_string())
+                .collect();
+            assert_eq!(tips, ["Edit GitHub", "Remove GitHub"]);
+            f.b()
+                .invoke_row_button("dictation-word:github".into(), "remove".into());
+            assert!(f.row("dictation-word:github").is_none(), "gone at once");
+            assert!(f.row("dictation-word:åse").is_some());
+            assert_eq!(
+                f.prefs.get(KEY).as_deref(),
+                Some(r#"[{"word":"Åse","sounds":[]}]"#)
+            );
+            assert!(!f.row("dictation-words").expect("the add row").off);
+        }
+    }
+
+    #[test]
+    fn the_voice_row_says_what_is_in_use_and_follows_the_preferences() {
         let (f, _dir, _calls) = fx_dict(1.0, ["a", "b", "c"]);
+        let sub = || f.row("dictation-model").unwrap().sub.to_string();
+        assert_eq!(sub(), "Dictation needs a voice model.");
+        assert!(!f.row("dictation-model").unwrap().warn, "dictation is off");
         switch_dictation_on(&f);
-        f.b()
-            .invoke_row_choose("dictation-language".into(), "no".into());
+        assert!(f.row("dictation-model").unwrap().warn);
+        for id in ["base", "parakeet-v3"] {
+            crate::dictation_ctl::voice_press(id, "download", "all");
+            crate::dictation_ctl::page_ask_answer(true);
+            pump_until("the download", || {
+                crate::dictation_ctl::voice_now().running.is_empty()
+            });
+        }
+        f.ctl.borrow_mut().rebuild();
+        assert_eq!(sub(), "Choose the model to use.", "a download uses nothing");
+        f.prefs.set("flare.dictation.language", "no");
+        f.prefs.set("flare.dictation.model", "base");
+        f.pump();
+        assert_eq!(sub(), "Whisper Base listens for Norwegian.");
+        assert_eq!(
+            f.row("dictation-model")
+                .unwrap()
+                .buttons
+                .row_data(0)
+                .unwrap()
+                .label,
+            "Change"
+        );
         f.prefs.set("flare.dictation.model", "parakeet-v3");
         f.pump();
-        let lang = f.row("dictation-language").unwrap();
-        assert!(lang.limited, "the model picks its own language");
-        assert_eq!(lang.value, "auto");
-        assert_eq!(
-            lang.row_tip,
-            flare_dictation::catalog::LIMITED_LANGUAGES_TEXT
-        );
+        assert_eq!(sub(), "Parakeet v3 listens for any language.");
         assert_eq!(
             f.prefs.get("flare.dictation.language").as_deref(),
             Some("no"),
             "the stored language is untouched"
         );
-        f.prefs.set("flare.dictation.model", "base");
-        f.pump();
-        let lang = f.row("dictation-language").unwrap();
-        assert!(!lang.limited);
-        assert_eq!(lang.value, "no", "and comes back on a Whisper model");
-    }
-
-    #[test]
-    fn a_download_of_a_limited_model_asks_in_one_line_and_the_answer_decides() {
-        let (f, _dir, calls) = fx_dict(1.0, ["a", "b", "c"]);
-        switch_dictation_on(&f);
-        let n = || calls.load(std::sync::atomic::Ordering::SeqCst);
-        f.b()
-            .invoke_row_button("parakeet-v3".into(), "download".into());
-        assert!(f.b().get_dict_ask_open(), "Download on Parakeet asks first");
-        assert_eq!(
-            f.b().get_dict_ask_text(),
-            flare_dictation::catalog::LIMITED_LANGUAGES_TEXT
-        );
-        assert_eq!(n(), 0, "nothing downloads while it asks");
-        assert_eq!(f.row("parakeet-v3").unwrap().state, "absent");
-        f.b().invoke_dict_ask_answered(0);
-        assert!(!f.b().get_dict_ask_open());
-        assert_eq!(n(), 0);
-        // Escape, with no Slint control holding it, is Cancel too.
-        f.b()
-            .invoke_row_button("parakeet-v3".into(), "download".into());
-        assert!(f.b().get_dict_ask_open());
-        assert!(f.ctl.borrow_mut().escape());
-        assert!(!f.b().get_dict_ask_open());
-        // Download starts it; the first model anyone downloads becomes the one in use.
-        f.b()
-            .invoke_row_button("parakeet-v3".into(), "download".into());
-        f.b().invoke_dict_ask_answered(1);
-        assert!(!f.b().get_dict_ask_open());
-        pump_until("the download", || model_now() == "parakeet-v3");
-        let row = f.row("parakeet-v3").unwrap();
-        assert_eq!(row.state, "active");
-        assert_eq!(row.badge, "Active");
-        assert_eq!(row.buttons.row_count(), 1);
-        assert_eq!(row.buttons.row_data(0).unwrap().id, "uninstall");
-        assert_eq!(row.button_title, "Delete Parakeet v3 from this PC.");
-        // A Whisper model asks nothing.
-        f.b().invoke_row_button("base".into(), "download".into());
-        assert!(!f.b().get_dict_ask_open());
-        pump_until("whisper", || f.row("base").unwrap().state == "installed");
-        // Uninstall removes the active model and clears the stored id.
-        f.b()
-            .invoke_row_button("parakeet-v3".into(), "uninstall".into());
-        pump_until("the removal", || model_now().is_empty());
-        assert_eq!(f.row("parakeet-v3").unwrap().state, "absent");
     }
 
     #[test]
     fn the_gpu_disable_button_is_as_wide_as_its_word_and_the_tip_is_a_title() {
         use flare_settings::page::Button;
-        use flare_settings::page::dictation::{GpuRow, ModelState};
+        use flare_settings::page::dictation::{GpuRow, PackState};
         let tip = "Turns GPU acceleration off and frees 675 MB of disk space.";
         let g = GpuRow {
-            state: ModelState::Installed,
+            state: PackState::Installed,
             failure: None,
             badge: Some("Enabled"),
             sub: String::new(),
@@ -4292,23 +4450,6 @@ mod tests {
             "a sentence in label_alt would size the button"
         );
         assert_eq!(row.button_title, tip, "the tip still arrives as the title");
-    }
-
-    #[test]
-    fn a_failed_download_says_why_and_offers_retry() {
-        let (f, _dir, _calls) = fx_dict(1.0, ["fail", "b", "c"]);
-        switch_dictation_on(&f);
-        f.b().invoke_row_button("base".into(), "download".into());
-        pump_until("the failure", || {
-            f.row("base").unwrap().sub == "The download failed."
-        });
-        let row = f.row("base").unwrap();
-        assert_eq!(row.state, "absent");
-        assert_eq!(row.buttons.row_data(0).unwrap().label, "Retry");
-        assert_eq!(
-            f.row("small").unwrap().buttons.row_data(0).unwrap().label,
-            "Download"
-        );
     }
 
     #[test]
@@ -4352,22 +4493,6 @@ mod tests {
         f.b()
             .invoke_row_button("dictation-mic".into(), "test".into());
         assert_eq!(flare_dictation::mic::opens_on_this_thread(), before + 1);
-    }
-
-    #[test]
-    fn the_models_card_and_the_buttons_follow_the_store_not_the_page() {
-        // With dictation off the models card is live: it reads the one store, and nothing is dimmed (F2).
-        let (f, _dir, calls) = fx_dict(1.0, ["a", "b", "c"]);
-        for r in f
-            .sections()
-            .iter()
-            .filter(|s| s.id == "models")
-            .flat_map(|s| s.rows.iter())
-        {
-            assert_eq!(r.state, "absent", "{}", r.id);
-            assert!(!r.off, "{} is live while dictation is off (F2)", r.id);
-        }
-        let _ = calls;
     }
 
     // ---- the theme menus (rules 1750 to 1756) ------------------------------------------------------
@@ -4438,6 +4563,92 @@ mod tests {
             id,
             "a pick hands the keys back too"
         );
+    }
+
+    /// The window hears once that the Tabs page came to the front and once that it went, on every way there.
+    #[test]
+    fn the_worktrees_are_asked_for_only_while_the_tabs_page_shows() {
+        use crate::trees_work::TreesMsg;
+        let f = fx();
+        let told = || -> Vec<bool> {
+            let mut q = f.q.lock().unwrap();
+            let all: Vec<UiMsg> = q.drain(..).collect();
+            all.iter()
+                .filter_map(|m| match m {
+                    UiMsg::Trees(TreesMsg::Page(on)) => Some(*on),
+                    _ => None,
+                })
+                .collect()
+        };
+        f.page("terminal");
+        assert!(told().is_empty(), "another page");
+        f.page("tabs");
+        f.page("tabs");
+        assert_eq!(told(), [true]);
+        f.page("agents");
+        assert_eq!(told(), [false]);
+        // From a result of Find a setting.
+        assert_eq!(first_hit_row(&f, "git worktrees"), "worktrees-list");
+        f.b().invoke_hit_chosen(0);
+        assert_eq!(f.ctl.borrow().current_page(), "tabs");
+        assert_eq!(told(), [true]);
+        // Another tab in front, and back.
+        f.ctl.borrow_mut().hide();
+        f.ctl.borrow_mut().show();
+        assert_eq!(told(), [false, true]);
+        f.ctl.borrow_mut().on_settings_tab(false);
+        assert_eq!(told(), [false]);
+    }
+
+    #[test]
+    fn the_worktrees_are_drawn_on_the_tabs_page_and_remove_names_its_row() {
+        use crate::trees_work::TreesMsg;
+        use flare_settings::page::worktrees::{RepoTrees, TreeRow, WorktreesInfo};
+        let f = fx();
+        f.page("tabs");
+        let tree = |name: &str, removable: bool| TreeRow {
+            path: format!("C:/r/{name}"),
+            name: name.into(),
+            sub: "feat/x".into(),
+            removable,
+        };
+        let info = WorktreesInfo {
+            repos: vec![RepoTrees {
+                key: "C:/r/app".into(),
+                name: "app".into(),
+                rows: vec![tree("a", true), tree("b", false)],
+            }],
+            ..WorktreesInfo::default()
+        };
+        let before = f.ctl.borrow().rebuilds;
+        f.ctl.borrow_mut().set_worktrees(info.clone());
+        f.ctl.borrow_mut().set_worktrees(info);
+        assert_eq!(f.ctl.borrow().rebuilds, before + 1, "drawn once a change");
+        let card = f.sections().into_iter().next_back().expect("a section");
+        assert_eq!(card.title, "Worktrees of app");
+        let row = f.row("wtree:C:/r/a").expect("the row");
+        assert_eq!((row.label.as_str(), row.sub.as_str()), ("a", "feat/x"));
+        let remove = row.buttons.row_data(0).expect("a button");
+        assert!(remove.label == "Remove" && !remove.off);
+        let other = f.row("wtree:C:/r/b").expect("the row");
+        assert!(other.buttons.row_data(0).expect("a button").off);
+        f.q.lock().unwrap().clear();
+        f.b().invoke_row_button(row.id.clone(), remove.id.clone());
+        let asked: Vec<String> =
+            f.q.lock()
+                .unwrap()
+                .iter()
+                .filter_map(|m| match m {
+                    UiMsg::Trees(TreesMsg::Press(path)) => Some(path.clone()),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(asked, ["C:/r/a"]);
+        // On another page a change draws nothing.
+        f.page("terminal");
+        let before = f.ctl.borrow().rebuilds;
+        f.ctl.borrow_mut().set_worktrees(WorktreesInfo::default());
+        assert_eq!(f.ctl.borrow().rebuilds, before);
     }
 
     #[test]

@@ -143,6 +143,8 @@ pub fn shown(w: Where) -> bool {
 pub enum Item {
     Browser,
     Device,
+    /// The files of the tab's folder.
+    Files,
     File,
     Last,
 }
@@ -152,6 +154,7 @@ impl Item {
         match self {
             Item::Browser => "Browser",
             Item::Device => "Device",
+            Item::Files => "Files",
             Item::File => "Open a file\u{2026}",
             Item::Last => "Last panel",
         }
@@ -166,6 +169,10 @@ impl Item {
             Item::Device => {
                 "M9.4 3h5.2a2.4 2.4 0 0 1 2.4 2.4v13.2a2.4 2.4 0 0 1-2.4 2.4H9.4A2.4 2.4 0 0 1 7 18.6V5.4A2.4 2.4 0 0 1 9.4 3zM10.5 6h3"
             }
+            // `Glyphs.folder` (glyphs.slint).
+            Item::Files => {
+                "M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2.4h7.4a2 2 0 0 1 2 2v6.6a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+            }
             Item::File => "M6 3.5h8l4 4v13H6zM14 3.5v4h4",
             Item::Last => "M20.5 12a8.5 8.5 0 1 1-17 0a8.5 8.5 0 1 1 17 0zM12 7.5V12l3 2",
         }
@@ -177,18 +184,23 @@ impl Item {
 pub struct Offer {
     /// This machine offers the device panel.
     pub device: bool,
+    /// The Files view. A remote tab has it too: the panel says there that it works only for a folder on this machine.
+    pub files: bool,
     /// The tab's folder is on this machine (a remote tab's is not: no Open dialog there).
     pub file: bool,
     /// The tab's panel showed something it can bring back (`last_ok`).
     pub last: bool,
 }
 
-/// The menu's rows, top to bottom: Browser, Device, Open a file..., then a rule and Last panel. A row that has nothing
+/// The menu's rows, top to bottom: Browser, Device, Files, Open a file..., then a rule and Last panel. A row that has nothing
 /// to do is left out, never shown dimmed.
 pub fn items(o: Offer) -> Vec<Item> {
     let mut v = vec![Item::Browser];
     if o.device {
         v.push(Item::Device);
+    }
+    if o.files {
+        v.push(Item::Files);
     }
     if o.file {
         v.push(Item::File);
@@ -485,12 +497,19 @@ mod tests {
     fn the_rows_follow_what_the_machine_and_the_tab_offer() {
         let all = Offer {
             device: true,
+            files: true,
             file: true,
             last: true,
         };
         assert_eq!(
             items(all),
-            vec![Item::Browser, Item::Device, Item::File, Item::Last]
+            vec![
+                Item::Browser,
+                Item::Device,
+                Item::Files,
+                Item::File,
+                Item::Last
+            ]
         );
         assert_eq!(items(Offer::default()), vec![Item::Browser]);
         assert_eq!(
@@ -500,6 +519,15 @@ mod tests {
             }),
             vec![Item::Browser, Item::File]
         );
+        // A remote tab: no Open dialog, but the Files view, which says there why it lists nothing.
+        assert_eq!(
+            items(Offer {
+                files: true,
+                ..Offer::default()
+            }),
+            vec![Item::Browser, Item::Files]
+        );
+        assert_eq!(Item::Files.label(), "Files");
         assert_eq!(Item::File.label(), "Open a file\u{2026}");
     }
 
@@ -507,24 +535,32 @@ mod tests {
     fn the_pointer_picks_the_row_it_is_over_never_the_padding_or_the_rule() {
         let rows = items(Offer {
             device: true,
+            files: true,
             file: true,
             last: true,
         });
         // 4 padding, then 28 px rows; the Last row has its 7 px rule above it.
         assert_eq!(
             tops(&rows),
-            vec![(4.0, 28.0), (32.0, 28.0), (60.0, 28.0), (88.0, 35.0)]
+            vec![
+                (4.0, 28.0),
+                (32.0, 28.0),
+                (60.0, 28.0),
+                (88.0, 28.0),
+                (116.0, 35.0)
+            ]
         );
-        assert_eq!(menu_h(&rows), 4.0 + 3.0 * 28.0 + 35.0 + 4.0);
+        assert_eq!(menu_h(&rows), 4.0 + 4.0 * 28.0 + 35.0 + 4.0);
         assert_eq!(row_at(&rows, 0.0), None, "the padding");
         assert_eq!(row_at(&rows, 4.0), Some(0));
         assert_eq!(row_at(&rows, 31.9), Some(0));
         assert_eq!(row_at(&rows, 32.0), Some(1));
         assert_eq!(row_at(&rows, 87.0), Some(2));
-        assert_eq!(row_at(&rows, 90.0), None, "the rule");
-        assert_eq!(row_at(&rows, 95.0), Some(3));
-        assert_eq!(row_at(&rows, 122.9), Some(3));
-        assert_eq!(row_at(&rows, 123.0), None);
+        assert_eq!(row_at(&rows, 88.0), Some(3));
+        assert_eq!(row_at(&rows, 118.0), None, "the rule");
+        assert_eq!(row_at(&rows, 123.0), Some(4));
+        assert_eq!(row_at(&rows, 150.9), Some(4));
+        assert_eq!(row_at(&rows, 151.0), None);
         assert_eq!(row_at(&rows, -6.0), None, "the bridge over the gap");
         assert_eq!(menu_h(&[]), 8.0);
     }

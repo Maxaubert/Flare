@@ -30,12 +30,18 @@ use flare_device::wire::SetupEvent;
 pub const IDLE_LIMIT: Duration = Duration::from_secs(60);
 /// How often a waiting download looks at the cancel flag.
 pub const POLL: Duration = Duration::from_millis(100);
+/// One read of the socket: a reader left behind on a silent line ends after this. A little over [`IDLE_LIMIT`], so the
+/// waiting side gives up first and says so in its own words.
+const READ_LIMIT: Duration = Duration::from_secs(IDLE_LIMIT.as_secs() + 5);
 /// Only so an abandoned reader cannot live for ever.
 const CEILING: Duration = Duration::from_secs(12 * 60 * 60);
 /// At most this often a progress event.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 /// The temporary folders' names start with this, inside Flare's SDK folder.
 pub const TMP_PREFIX: &str = ".flare-setup-";
+/// The lock file in a temporary folder. The setup holds it locked while it runs, so another profile's emu host (the SDK
+/// folder is shared) never sweeps a live setup's folder. The system lets go of it when the host ends, a kill too.
+const TMP_LOCK: &str = ".lock";
 
 /// Why a setup stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +73,7 @@ impl Https {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .https_only(true)
             .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_per_read(Some(READ_LIMIT))
             .timeout_global(Some(CEILING))
             .build()
             .into();
@@ -230,13 +237,54 @@ fn free_on(p: &Path) -> Option<u64> {
     (r == 0).then(|| (s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
 }
 
-/// Removes temporary folders a setup left (the guard ends the emu host with Flare, maybe mid-download).
+/// Makes the lock file of a setup's temporary folder and locks it; the lock holds until the file is dropped. Waits for
+/// a lock held by another: the folder's name holds this process's id, so only another host's short look ([`live`]) can
+/// hold it. A volume with no locks (some network mounts) gives an error that is left out: [`live`] counts that as a
+/// running setup too, so the folder is still not swept there.
+fn hold(tmp: &Path) -> std::io::Result<std::fs::File> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(tmp.join(TMP_LOCK))?;
+    let _ = f.lock();
+    Ok(f)
+}
+
+/// Makes a setup's temporary folder and holds it. Another host's sweep can take the folder before its lock is held, so
+/// it is made again then, up to three times. Nothing is left on an error.
+fn make_held(tmp: &Path) -> std::io::Result<std::fs::File> {
+    let mut err = std::io::Error::other("the folder was removed while it was made");
+    for _ in 0..3 {
+        match std::fs::create_dir_all(tmp).and_then(|()| hold(tmp)) {
+            // The sweep can also remove the open lock file: then the lock says nothing to anyone.
+            Ok(f) if tmp.join(TMP_LOCK).exists() => return Ok(f),
+            Ok(_) => {}
+            Err(e) => err = e,
+        }
+    }
+    let _ = std::fs::remove_dir_all(tmp);
+    Err(err)
+}
+
+/// Whether the setup that made `tmp` still runs: its lock file is locked. No lock file is a leftover; one that cannot
+/// be looked at counts as live.
+fn live(tmp: &Path) -> bool {
+    // A lock taken here is let go when the file drops, before the folder is removed.
+    match std::fs::File::open(tmp.join(TMP_LOCK)) {
+        Ok(f) => f.try_lock().is_err(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Removes temporary folders a setup left (the guard ends the emu host with Flare, maybe mid-download), never the one
+/// of a setup that still runs in another emu host.
 pub fn sweep(sdk_root: &Path) {
     let Ok(rd) = std::fs::read_dir(sdk_root) else {
         return;
     };
     for e in rd.flatten() {
-        if e.file_name().to_string_lossy().starts_with(TMP_PREFIX) {
+        if e.file_name().to_string_lossy().starts_with(TMP_PREFIX) && !live(&e.path()) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
@@ -283,8 +331,9 @@ pub fn install(
     std::fs::create_dir_all(sdk_root).map_err(|e| format!("{}: {e}", sdk_root.display()))?;
     sweep(sdk_root);
     let tmp = sdk_root.join(format!("{TMP_PREFIX}{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let held = make_held(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let r = install_in(f, plan, sdk_root, avd_home, &tmp, cancel, event);
+    drop(held);
     let _ = std::fs::remove_dir_all(&tmp);
     r
 }
@@ -838,6 +887,91 @@ mod tests {
         assert!(h.platform_tools && h.avd);
     }
 
+    /// The SDK folder is shared by every profile, so a sweep keeps the folder of a setup that runs and
+    /// takes the leftovers, with a lock file or without.
+    #[test]
+    fn a_sweep_keeps_a_live_setups_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let live = d.path().join(format!("{TMP_PREFIX}1"));
+        let old = d.path().join(format!("{TMP_PREFIX}2"));
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        let held = hold(&live).unwrap();
+        sweep(d.path());
+        assert!(live.exists(), "its setup still runs");
+        assert!(!old.exists(), "a leftover with no lock file");
+        drop(held);
+        sweep(d.path());
+        assert!(!live.exists(), "its setup ended");
+    }
+
+    /// Another host's short look at the lock does not fail the setup that takes it: the setup waits.
+    #[test]
+    fn a_setup_waits_for_another_hosts_look_at_its_lock() {
+        let d = tempfile::tempdir().unwrap();
+        let tmp = d.path().join(format!("{TMP_PREFIX}1"));
+        std::fs::create_dir_all(&tmp).unwrap();
+        // Locked before the thread starts, so `make_held` always finds it taken.
+        let look = hold(&tmp).unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(look);
+        });
+        let held = make_held(&tmp).unwrap();
+        t.join().unwrap();
+        assert!(live(&tmp), "the setup holds it now");
+        drop(held);
+        assert!(!live(&tmp));
+    }
+
+    /// A temporary folder that cannot be held is not left behind.
+    #[test]
+    fn a_folder_that_cannot_be_held_is_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let tmp = d.path().join(format!("{TMP_PREFIX}1"));
+        // A folder where the lock file goes: it cannot be opened as a file.
+        std::fs::create_dir_all(tmp.join(TMP_LOCK)).unwrap();
+        assert!(make_held(&tmp).is_err());
+        assert!(!tmp.exists());
+    }
+
+    /// Another emu host that starts (and sweeps) in the middle of each download.
+    struct SweptMidway<'a> {
+        inner: Mem,
+        sdk: &'a Path,
+    }
+
+    impl Fetch for SweptMidway<'_> {
+        fn get(&self, url: &str, sink: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), Stop> {
+            sweep(self.sdk);
+            self.inner.get(url, sink)
+        }
+    }
+
+    /// A setup holds its folder, so a sweep during its downloads does not break it.
+    #[test]
+    fn a_setup_survives_another_hosts_sweep() {
+        let d = tempfile::tempdir().unwrap();
+        let (sdk_root, avd_home) = (d.path().join("android-sdk"), d.path().join("avd"));
+        let (inner, plan) = world(PC);
+        let f = SweptMidway {
+            inner,
+            sdk: &sdk_root,
+        };
+        install(
+            &f,
+            &plan,
+            &sdk_root,
+            &avd_home,
+            &accepted(&plan),
+            None,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(leftovers(&sdk_root).is_empty());
+    }
+
     /// A checksum that does not match unpacks nothing and leaves nothing.
     #[test]
     fn a_bad_checksum_unpacks_nothing() {
@@ -1114,6 +1248,14 @@ mod tests {
         std::fs::write(&z, w.finish().unwrap().into_inner()).unwrap();
         assert!(unzip(&z, &out, &AtomicBool::new(false)).is_err());
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    /// The agent that downloads has a limit for one read, a little over [`IDLE_LIMIT`], so a reader left on a silent
+    /// line does not live until the 12 h ceiling.
+    #[test]
+    fn the_download_agent_limits_each_read() {
+        let read = Https::new().agent.config().timeout_per_read();
+        assert!(read.is_some_and(|t| t > IDLE_LIMIT && t < IDLE_LIMIT * 2));
     }
 
     #[test]

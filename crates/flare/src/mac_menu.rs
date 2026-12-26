@@ -47,10 +47,14 @@ pub enum MenuCmd {
     CompactAllSessions,
     EndAllSessions,
     StartAllSessions,
+    /// The search over every session: a key, as the items at the top.
+    SearchSessions,
+    /// The second shell under the tab's terminal: a key item, as those at the top.
+    SecondShell,
 }
 
 /// Every app command, in menu order (the tag is the place in this list).
-pub const ALL: [MenuCmd; 34] = [
+pub const ALL: [MenuCmd; 36] = [
     MenuCmd::Settings,
     MenuCmd::Quit,
     MenuCmd::NewTab,
@@ -86,6 +90,8 @@ pub const ALL: [MenuCmd; 34] = [
     MenuCmd::CompactAllSessions,
     MenuCmd::EndAllSessions,
     MenuCmd::StartAllSessions,
+    MenuCmd::SearchSessions,
+    MenuCmd::SecondShell,
 ];
 
 /// The item's tag (its place in `ALL`, from 1: AppKit's default tag is 0).
@@ -127,6 +133,8 @@ pub fn key_event(cmd: MenuCmd) -> Option<KeyEvent> {
         MenuCmd::RemoteTab => cmd_key("R", "KeyR").shift(),
         MenuCmd::Browser => cmd_key("L", "KeyL").shift(),
         MenuCmd::OpenFolder => cmd_key("E", "KeyE").shift(),
+        MenuCmd::SearchSessions => cmd_key("H", "KeyH").shift(),
+        MenuCmd::SecondShell => cmd_key("J", "KeyJ").shift(),
         MenuCmd::Tab(n) => cmd_key(&n.to_string(), &format!("Digit{n}")),
         MenuCmd::Quit
         | MenuCmd::CommandHelp
@@ -155,6 +163,7 @@ fn mac_title(label: &str) -> String {
         cs::END_ALL => "End All Sessions",
         cs::START_ALL => "Start Sessions in All Tabs",
         cs::RC_ALL => "All Sessions",
+        cs::SEARCH => "Search Sessions\u{2026}",
         other => other,
     }
     .to_string()
@@ -167,7 +176,7 @@ fn mac_title(label: &str) -> String {
 pub fn sessions_items(
     rows: &[(crate::menus_ui::MenuRowData, String)],
 ) -> (Vec<flare_win::menu_spec::LiveItem>, Vec<String>) {
-    use crate::claude_sessions::{Pick, RC_HEAD};
+    use crate::claude_sessions::{Pick, RC_HEAD, SEARCH};
     use crate::remote_control::Check;
     use flare_win::menu_spec::{LiveItem, Tick};
     let mut paths = Vec::new();
@@ -178,7 +187,12 @@ pub fn sessions_items(
         });
         LiveItem {
             title: mac_title(&r.label),
-            hint: r.hint.clone(),
+            // The search row's hint is its key, not a count or a reason.
+            hint: if r.label == SEARCH {
+                String::new()
+            } else {
+                r.hint.clone()
+            },
             enabled: !r.disabled,
             tick: match r.check {
                 Check::Ticked => Tick::On,
@@ -186,7 +200,7 @@ pub fn sessions_items(
                 _ => Tick::Off,
             },
             id,
-            separator_before: r.label == RC_HEAD,
+            separator_before: r.label == RC_HEAD || r.label == SEARCH,
             children: Vec::new(),
         }
     };
@@ -300,8 +314,8 @@ pub fn main_menu() -> Vec<MenuSpec> {
             MenuRole::Plain,
             vec![
                 app("New Tab", MenuCmd::NewTab),
-                app("New Tab in Folder\u{2026}", MenuCmd::NewTabIn),
-                app("New Tab on Machine\u{2026}", MenuCmd::RemoteTab),
+                app("Choose a Folder\u{2026}", MenuCmd::NewTabIn),
+                app("Cloud Computer\u{2026}", MenuCmd::RemoteTab),
                 app("Reopen Closed Tab", MenuCmd::ReopenTab),
                 Entry::Separator,
                 app("Show Folder in Finder", MenuCmd::OpenFolder),
@@ -331,6 +345,7 @@ pub fn main_menu() -> Vec<MenuSpec> {
                 app("Actual Size", MenuCmd::ZoomReset),
                 Entry::Separator,
                 app("Browser Panel", MenuCmd::Browser),
+                app("Second Shell", MenuCmd::SecondShell),
                 Entry::Separator,
                 app("Enter Full Screen", MenuCmd::FullScreen),
             ],
@@ -339,6 +354,8 @@ pub fn main_menu() -> Vec<MenuSpec> {
             "Sessions",
             MenuRole::Plain,
             vec![
+                app("Search Sessions\u{2026}", MenuCmd::SearchSessions),
+                Entry::Separator,
                 app("Compact All Sessions", MenuCmd::CompactAllSessions),
                 app("End All Sessions", MenuCmd::EndAllSessions),
                 app("Start Sessions in All Tabs", MenuCmd::StartAllSessions),
@@ -363,7 +380,6 @@ mod tests {
         KeyContext {
             os: KeyOs::Mac,
             help: true,
-            vertical: true,
             ..KeyContext::default()
         }
     }
@@ -383,6 +399,7 @@ mod tests {
             delete_selection: &mut d,
             host_owns: &h,
             agent_here: false,
+            program_selecting: false,
         };
         term_key_action_on(KeyOs::Mac, e, &mut s)
     }
@@ -402,7 +419,8 @@ mod tests {
         assert_eq!(bar[6].role, MenuRole::Help);
     }
 
-    /// Rule 1723: the Sessions menu holds the Flare mark's session rows, each the mark's own pick, with no key.
+    /// Rule 1723: the Sessions menu holds the search, by its key, and the Flare mark's session rows, each the mark's own
+    /// pick, with no key.
     #[test]
     fn the_sessions_menu_runs_the_marks_picks() {
         use crate::claude_sessions::Pick;
@@ -415,14 +433,16 @@ mod tests {
         assert_eq!(
             titles,
             [
+                "Search Sessions\u{2026}",
                 "Compact All Sessions",
                 "End All Sessions",
                 "Start Sessions in All Tabs"
             ]
         );
-        assert!(sessions.items().all(|i| i.key.is_empty()), "no key");
+        assert!(sessions.items().skip(1).all(|i| i.key.is_empty()), "no key");
         let picks: Vec<Option<Pick>> = sessions
             .items()
+            .skip(1)
             .map(|i| match i.action {
                 ItemAction::Tag(t) => from_tag(t).and_then(session_pick),
                 _ => None,
@@ -439,6 +459,7 @@ mod tests {
         assert!(titles.iter().all(|t| !t.contains("Claude")));
         // The older items keep their tags.
         assert_eq!(tag(MenuCmd::CommandHelp), 31);
+        assert_eq!(tag(MenuCmd::StartAllSessions), 34);
         assert_eq!(session_pick(MenuCmd::Quit), None);
     }
 
@@ -463,7 +484,7 @@ mod tests {
         let mut b = a.clone();
         b.id = "b".into();
         b.busy = true;
-        let rows = cs::mark_rows(&[a, b], &[], &[], "\u{2318},");
+        let rows = cs::mark_rows(&[a, b], &[], &[], "\u{21e7}\u{2318}H", "\u{2318},");
         let (items, paths) = sessions_items(&rows);
         let shown: Vec<(&str, &str, bool)> = items
             .iter()
@@ -476,6 +497,7 @@ mod tests {
                 ("End All Sessions", "2", true),
                 ("Start Sessions in All Tabs", cs::NO_IDLE_SHELL, false),
                 ("Remote Control", cs::NONE_RUNNING, false),
+                ("Search Sessions\u{2026}", "", true),
             ]
         );
         assert!(items[3].children.is_empty(), "no session, no submenu");
@@ -489,14 +511,15 @@ mod tests {
                 Some(Pick::CompactAll),
                 Some(Pick::EndAll),
                 Some(Pick::StartAll),
-                None
+                None,
+                Some(Pick::Search)
             ]
         );
-        let empty = cs::mark_rows(&[], &[], &[], "");
+        let empty = cs::mark_rows(&[], &[], &[], "", "");
         let (items, _) = sessions_items(&empty);
         assert!(
-            items.iter().all(|i| !i.enabled),
-            "nothing to do: all greyed"
+            items[..4].iter().all(|i| !i.enabled),
+            "nothing to do: all greyed but the search"
         );
         assert_eq!(items[0].hint, cs::NONE_RUNNING);
     }
@@ -528,7 +551,7 @@ mod tests {
                 view: view(false),
             },
         ];
-        let rows = cs::mark_rows(&[], &[], &rc, "");
+        let rows = cs::mark_rows(&[], &[], &rc, "", "");
         let (items, paths) = sessions_items(&rows);
         let head = items
             .iter()
@@ -592,10 +615,12 @@ mod tests {
             ("Tab 1", "1", Mods::CMD),
             ("Tab 9", "9", Mods::CMD),
             ("Reopen Closed Tab", "t", Mods::CMD_SHIFT),
-            ("New Tab in Folder\u{2026}", "n", Mods::CMD_SHIFT),
-            ("New Tab on Machine\u{2026}", "r", Mods::CMD_SHIFT),
+            ("Choose a Folder\u{2026}", "n", Mods::CMD_SHIFT),
+            ("Cloud Computer\u{2026}", "r", Mods::CMD_SHIFT),
             ("Browser Panel", "l", Mods::CMD_SHIFT),
             ("Show Folder in Finder", "e", Mods::CMD_SHIFT),
+            ("Search Sessions\u{2026}", "h", Mods::CMD_SHIFT),
+            ("Second Shell", "j", Mods::CMD_SHIFT),
         ];
         for (title, key, mods) in cases {
             let i = find(&bar, title);
@@ -623,6 +648,8 @@ mod tests {
             (MenuCmd::RemoteTab, ChordId::RemoteTab),
             (MenuCmd::Browser, ChordId::Browser),
             (MenuCmd::OpenFolder, ChordId::OpenFolder),
+            (MenuCmd::SearchSessions, ChordId::SearchSessions),
+            (MenuCmd::SecondShell, ChordId::Drawer),
         ];
         for (cmd, id) in chords {
             let e = key_event(cmd).expect("a key item");
@@ -652,7 +679,6 @@ mod tests {
         // The menu is Mac only; its Cmd keys mean nothing to the Windows table.
         let w = KeyContext {
             help: true,
-            vertical: true,
             ..KeyContext::default()
         };
         for cmd in ALL {
@@ -681,13 +707,15 @@ mod tests {
         assert_eq!(shown("Actual Size"), label(ChordId::ZoomReset));
         assert_eq!(shown("Enter Full Screen"), label(ChordId::Fullscreen));
         assert_eq!(shown("Reopen Closed Tab"), label(ChordId::ReopenTab));
-        assert_eq!(shown("New Tab in Folder\u{2026}"), label(ChordId::NewTabIn));
-        assert_eq!(
-            shown("New Tab on Machine\u{2026}"),
-            label(ChordId::RemoteTab)
-        );
+        assert_eq!(shown("Choose a Folder\u{2026}"), label(ChordId::NewTabIn));
+        assert_eq!(shown("Cloud Computer\u{2026}"), label(ChordId::RemoteTab));
         assert_eq!(shown("Browser Panel"), label(ChordId::Browser));
         assert_eq!(shown("Show Folder in Finder"), label(ChordId::OpenFolder));
+        assert_eq!(
+            shown("Search Sessions\u{2026}"),
+            label(ChordId::SearchSessions)
+        );
+        assert_eq!(shown("Second Shell"), label(ChordId::Drawer));
     }
 
     #[test]

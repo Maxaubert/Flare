@@ -10,7 +10,8 @@
 //! Emails never leave this PC and are never logged ([`Email`]'s `Debug` hides them). Tokens are not read here: only
 //! `loggedIn`, the email and the plan. With the live switch on (rules 1660 to 1666 and 1730, `live_switch`), a switch copies a login
 //! file whole between the live place and the accounts' parked folders; its bytes are never parsed, logged or shown,
-//! except the access token one profile call reads in memory to tell whose a refreshed login is (rule 1665).
+//! except the access token one profile call reads in memory to tell whose a refreshed login is (rule 1665). An
+//! account's usage call reads its access token the same way, and never refreshes or writes it (rule 1666).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -18,6 +19,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::account_limits::{AccountUse, Unread};
 use crate::account_settings::{SETTINGS, is_kept, keep_unshared, link_plain, share_settings};
 
 pub(crate) type JsonMap = serde_json::Map<String, Value>;
@@ -281,6 +283,96 @@ pub fn claude_paths(home: &Path, dir: Option<&Path>, env_dir: Option<&Path>) -> 
     }
 }
 
+/// The keychain item Claude Code keeps an account's login in on macOS (rule 1921): an extra account's is named after its
+/// folder, the `CLAUDE_CONFIG_DIR` its tabs get ([`tab_env`]); the default account's after the person's own
+/// `CLAUDE_CONFIG_DIR` (`env_dir`), if any.
+pub fn claude_service(profile: &Path, id: &str, env_dir: Option<&std::ffi::OsStr>) -> String {
+    match account_dir(profile, "claude", id) {
+        Some(d) => crate::claude_keychain::service_for(Some(d.as_os_str())),
+        None => crate::claude_keychain::service_for(env_dir),
+    }
+}
+
+/// The keychain item an account's login is in now (macOS, rule 1936), `live` being the account the live switch made live
+/// (None before any switch): the live account's is the live item "Claude Code-credentials" (live mode runs tabs without
+/// `CLAUDE_CONFIG_DIR`), every other account's is its parked folder's, the default account's included; before any switch,
+/// [`claude_service`].
+pub fn claude_service_now(
+    profile: &Path,
+    id: &str,
+    live: Option<&str>,
+    env_dir: Option<&std::ffi::OsStr>,
+) -> String {
+    match live {
+        Some(l) if l == id => crate::claude_keychain::service_for(None),
+        Some(_) => crate::claude_keychain::service_for(Some(
+            crate::live_switch::parked_dir(profile, id).as_os_str(),
+        )),
+        None => claude_service(profile, id, env_dir),
+    }
+}
+
+/// Whether a Claude account's status runs with no `CLAUDE_CONFIG_DIR` at all (rule 1937): the live account's on a Mac
+/// (`keychain`), where setting the variable to any folder, `~/.claude` too, makes Claude Code read a suffixed item and
+/// not the live one. Windows reads the same file either way and keeps the variable as before.
+pub fn claude_status_unset(id: &str, live: Option<&str>, keychain: bool) -> bool {
+    keychain && live == Some(id)
+}
+
+/// Whether a Claude account has a login, and the plan its credentials name (rules 1536 and 1921): its
+/// `.credentials.json` (`creds`: Windows, Linux, a Mac's plain-file fallback), else on macOS its own keychain item
+/// (`service`), whose attributes alone tell it is there. The item's secret is read for the plan only when `want_plan`
+/// and the item is there, through the program Claude Code writes it with (no prompt); only the plan is kept.
+/// BLOCKING (a file read; macOS: a keychain query and maybe a program run).
+pub fn claude_login(
+    creds: &Path,
+    kc: &dyn crate::claude_keychain::Keychain,
+    service: Option<&str>,
+    want_plan: bool,
+) -> (bool, Option<String>) {
+    // sync-ok: the accounts worker, never the UI thread
+    if creds.is_file() {
+        let plan = want_plan
+            // sync-ok: the accounts worker, never the UI thread
+            .then(|| std::fs::read_to_string(creds).ok())
+            .flatten()
+            .and_then(|t| crate::usage_api::plan_from(&t));
+        return (true, plan);
+    }
+    let Some(service) = service else {
+        return (false, None);
+    };
+    if !crate::claude_keychain::present(kc, service) {
+        return (false, None);
+    }
+    let plan = want_plan
+        .then(|| kc.secret(service))
+        .flatten()
+        .and_then(|t| crate::usage_api::plan_from(&t));
+    (true, plan)
+}
+
+/// Deletes a removed Claude account's keychain item (macOS, rule 1923): the one named after its folder `acct`, never
+/// the default account's. A failure is logged (no secret is in it) and the folder still goes.
+pub fn forget_claude_login(
+    kc: &dyn crate::claude_keychain::Keychain,
+    acct: &Path,
+) -> Result<usize, String> {
+    let service = crate::claude_keychain::service_for(Some(acct.as_os_str()));
+    match crate::claude_keychain::delete_extra(kc, &service) {
+        Ok(n) => {
+            log::info!("accounts: a removed Claude account's keychain login deleted ({n} item(s))");
+            Ok(n)
+        }
+        Err(e) => {
+            log::warn!(
+                "accounts: a removed Claude account's keychain login could not be deleted: {e}"
+            );
+            Err(e)
+        }
+    }
+}
+
 /// The email and plan in a `.claude.json`'s `oauthAccount` (`emailAddress`, `planDisplayName`). Nothing else of the
 /// file is kept.
 pub fn claude_account_from(json: &str) -> AccountRead {
@@ -349,6 +441,19 @@ pub fn claude_status_from(out: &str, creds_there: bool) -> Status {
         _ if creds_there => Status::Expired,
         _ => Status::SignedOut,
     }
+}
+
+/// [`claude_status_from`] with the account's keychain item (`service`, macOS only) counted as a credentials file, the
+/// same item [`claude_login`] reads (rule 1921), the default account's included. BLOCKING (a keychain query,
+/// attributes only, made only when the file is not there).
+pub fn claude_status_with(
+    out: &str,
+    file_there: bool,
+    kc: &dyn crate::claude_keychain::Keychain,
+    service: Option<&str>,
+) -> Status {
+    let creds = file_there || service.is_some_and(|s| crate::claude_keychain::present(kc, s));
+    claude_status_from(out, creds)
 }
 
 /// Codex's status from `codex login status` (rule 1536): "Logged in" is Signed in; otherwise Login expired with an
@@ -436,7 +541,10 @@ pub fn sign_out_with(
         return Ok(());
     }
     let Some(program) = program else {
-        return not("its program was not found on this PC");
+        return not(&format!(
+            "its program was not found on {}",
+            flare_settings::accounts::THIS_COMPUTER
+        ));
     };
     match crate::agy_usage::run_with(program, args, &sign_out_opts(ai), max) {
         // Its files went with the login (for Claude they always tell: what is left then is a key the user set up).
@@ -1400,10 +1508,17 @@ pub trait AccountsIo: Send + Sync {
     ) -> crate::live_switch::Watched {
         crate::live_switch::Watched::Same
     }
-    /// An account's use, read with its own login (rule 1666): its parked one, or the live one when it is live.
-    /// BLOCKING (one usage call).
-    fn usage_of(&self, _id: &str, _live: &str) -> Option<crate::auto_switch::Reading> {
-        None
+    /// An account's use, read with its own login (rule 1666), wherever that is now: its own folder, or the live place
+    /// when it is live. The login is never refreshed or written. BLOCKING (one usage call).
+    fn usage_of(&self, _ai: &str, _id: &str) -> Result<AccountUse, Unread> {
+        Err(Unread {
+            failure: crate::usage_api::Failure::NoLogin,
+            gone: false,
+        })
+    }
+    /// Whether the logins of `ai`'s accounts not in use can be found on this computer.
+    fn reads_others(&self, _ai: &str) -> bool {
+        true
     }
 }
 
@@ -1459,6 +1574,61 @@ impl RealIo {
         }
     }
 
+    /// Whether `ai` can keep a login in the Mac's keychain, so a file that is not there proves nothing. The popover asks
+    /// for the account in use only there; the switch at the limit reads the others' items too.
+    fn in_keychain(ai: &str) -> bool {
+        cfg!(target_os = "macos") && ai == "claude"
+    }
+
+    /// The text of an account's own login file, and whether its login is proven gone. One at a time with a switch
+    /// (rule 1660), so the folder and the login in it are always one account's; the lock is free again on return.
+    fn login_text(&self, ai: &str, id: &str) -> (Option<String>, bool) {
+        let file = match ai {
+            "claude" => crate::live_switch::CREDS,
+            "codex" => "auth.json",
+            _ => return (None, false),
+        };
+        let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(dir) = self.login_dir(ai, id) else {
+            return (None, false);
+        };
+        let read = text_at(&dir.join(file));
+        // A file that is there but could not be read proves nothing.
+        let unreadable = read.is_err();
+        let text = read.ok().flatten();
+        // The tests never read the keychain of the account they happen to run under.
+        #[cfg(all(target_os = "macos", not(test)))]
+        let text = self.keychain_login(ai, id).or(text);
+        // Codex can keep its login in the system's keyring, where no file tells.
+        let gone = ai == "claude"
+            && !Self::in_keychain(ai)
+            && crate::usage_api::login_gone(text.as_deref(), || unreadable)
+            && text.as_deref().is_none_or(|t| {
+                matches!(
+                    crate::usage_api::token_from(t, 0),
+                    Err(crate::usage_api::Failure::NoLogin)
+                )
+            });
+        (text, gone)
+    }
+
+    /// An account's own Claude login in the Mac's keychain (rules 1921 and 1931): the live item for the account a
+    /// switch made live, or the default one before any switch, else the item of its parked folder.
+    #[cfg(all(target_os = "macos", not(test)))]
+    fn keychain_login(&self, ai: &str, id: &str) -> Option<String> {
+        if !Self::in_keychain(ai) {
+            return None;
+        }
+        let places = crate::live_switch::Live::of_this_system(self.home.as_deref()?);
+        let live = crate::live_switch::read_live_id(&self.profile);
+        let slot = if id == live.as_deref().unwrap_or(DEFAULT_ID) {
+            places.login()
+        } else {
+            places.parked(&crate::live_switch::parked_dir(&self.profile, id))
+        };
+        String::from_utf8(slot.read().ok().flatten()?).ok()
+    }
+
     /// The folder an account's login lives in (the default's: the user's own).
     fn login_dir(&self, ai: &str, id: &str) -> Option<PathBuf> {
         if ai == "claude"
@@ -1469,15 +1639,18 @@ impl RealIo {
         }
         if id == DEFAULT_ID {
             match ai {
+                // The tests never read the folder of the account they happen to run under.
                 "claude" => {
                     let env = std::env::var_os(CLAUDE_VAR)
-                        .filter(|v| !v.is_empty())
+                        .filter(|v| !v.is_empty() && !cfg!(test))
                         .map(PathBuf::from);
                     Some(claude_paths(self.home.as_deref()?, None, env.as_deref()).0)
                 }
                 // The user's own Codex home, never the extra account in use (`codex_home` follows that one).
                 "codex" => crate::codex_usage::codex_home_of(
-                    std::env::var_os(CODEX_VAR).as_deref(),
+                    std::env::var_os(CODEX_VAR)
+                        .filter(|_| !cfg!(test))
+                        .as_deref(),
                     self.home.as_deref(),
                 ),
                 _ => None,
@@ -1498,7 +1671,13 @@ impl RealIo {
             low: true,
             ..Default::default()
         };
-        if id != DEFAULT_ID
+        let live = (ai == "claude")
+            .then(|| crate::live_switch::read_live_id(&self.profile))
+            .flatten();
+        if ai == "claude" && claude_status_unset(id, live.as_deref(), crate::claude_keychain::USED)
+        {
+            opts.remove.push(CLAUDE_VAR);
+        } else if id != DEFAULT_ID
             && let (Some(var), Some(d)) = (var_of(ai), self.login_dir(ai, id))
         {
             opts.set.push((var.to_string(), d.into_os_string()));
@@ -1550,6 +1729,23 @@ impl RealIo {
     }
 }
 
+impl RealIo {
+    /// The keychain item [`AccountsIo::read`] counts as an account's login (macOS, rules 1921 and 1936): the item it is
+    /// in now (the live item for the live account, its parked folder's for every other), the default account's after
+    /// the person's `CLAUDE_CONFIG_DIR`. None off macOS, where only the file counts.
+    fn claude_item(&self, id: &str) -> Option<String> {
+        crate::claude_keychain::USED.then(|| {
+            let env = std::env::var_os(CLAUDE_VAR).filter(|v| !v.is_empty());
+            claude_service_now(
+                &self.profile,
+                id,
+                crate::live_switch::read_live_id(&self.profile).as_deref(),
+                env.as_deref(),
+            )
+        })
+    }
+}
+
 impl AccountsIo for RealIo {
     fn profile(&self) -> PathBuf {
         self.profile.clone()
@@ -1584,14 +1780,26 @@ impl AccountsIo for RealIo {
                     .map(|t| claude_account_from(&t))
                     .unwrap_or_default();
                 let creds = cfg.join(".credentials.json");
+                // On macOS the login is the keychain item it is in now (rules 1921 and 1936): the live item for the live
+                // account, its parked folder's for every other.
+                let service = crate::claude_keychain::USED.then(|| {
+                    claude_service_now(
+                        &self.profile,
+                        id,
+                        live.as_deref(),
+                        env.as_deref().map(Path::as_os_str),
+                    )
+                });
+                let (login, plan) = claude_login(
+                    &creds,
+                    crate::claude_keychain::system(),
+                    service.as_deref(),
+                    r.plan.is_none(),
+                );
+                r.login = login;
                 if r.plan.is_none() {
-                    // sync-ok: the accounts worker, never the UI thread
-                    r.plan = std::fs::read_to_string(&creds)
-                        .ok()
-                        .and_then(|t| crate::usage_api::plan_from(&t));
+                    r.plan = plan;
                 }
-                // sync-ok: the accounts worker, never the UI thread
-                r.login = creds.is_file();
                 r
             }
             "codex" => self
@@ -1636,7 +1844,12 @@ impl AccountsIo for RealIo {
         match (ai, self.status_words(ai, id)) {
             (_, None) => Status::SignedOut,
             (_, Some(Err(_))) => Status::Unknown,
-            ("claude", Some(Ok(out))) => claude_status_from(&out, file(".credentials.json")),
+            ("claude", Some(Ok(out))) => claude_status_with(
+                &out,
+                file(".credentials.json"),
+                crate::claude_keychain::system(),
+                self.claude_item(id).as_deref(),
+            ),
             ("codex", Some(Ok(out))) => codex_status_from(&out, file("auth.json")),
             (_, Some(Ok(out))) => agy_status_from(&out),
         }
@@ -1672,14 +1885,13 @@ impl AccountsIo for RealIo {
         if ai == "claude"
             && crate::live_switch::read_live_id(&self.profile).is_some_and(|l| l != DEFAULT_ID)
         {
-            let creds = crate::live_switch::parked_dir(&self.profile, DEFAULT_ID)
-                .join(crate::live_switch::CREDS);
-            // sync-ok: the accounts worker
-            return match std::fs::remove_file(creds) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(_) => Err("Couldn't delete its login.".to_string()),
-            };
+            // A parked login's place needs no home (the parked folder's file, or its keychain item): without one the
+            // parked login is still deleted, as before the keychain slot.
+            let home = self.home.as_deref().unwrap_or(Path::new(""));
+            return crate::live_switch::Live::of_this_system(home)
+                .parked(&crate::live_switch::parked_dir(&self.profile, DEFAULT_ID))
+                .remove()
+                .map_err(|_| "Couldn't delete its login.".to_string());
         }
         sign_out_with(
             ai,
@@ -1751,6 +1963,12 @@ impl AccountsIo for RealIo {
                     self.share_one(&main, &acct, id);
                     keep_unshared(&main, &acct)?;
                 }
+                if ai == "claude" && crate::claude_keychain::USED {
+                    // A login that could not be deleted keeps the account (rule 1923): the folder stays, so the
+                    // removal is tried again instead of leaving a working token behind.
+                    forget_claude_login(crate::claude_keychain::system(), &acct)
+                        .map_err(std::io::Error::other)?;
+                }
                 remove_account(ai, &acct)
             }
             None => Err(std::io::Error::other(
@@ -1814,13 +2032,15 @@ impl AccountsIo for RealIo {
         emails: &[(String, Option<String>)],
     ) -> Result<crate::live_switch::Done, crate::live_switch::Fail> {
         use crate::live_switch::{
-            CREDS, Fail, Live, Outgoing, email_in, make_live, outgoing_of, parked_dir, read,
-            read_live_id, write_live_id,
+            Fail, Live, Outgoing, email_in, make_live, outgoing_of, parked_dir, read_live_id,
+            write_live_id,
         };
         let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
         let home = self.home.as_deref().ok_or(Fail::Write)?;
-        let live = Live::of_home(home);
-        let live_bytes = read(&live.creds)
+        let live = Live::of_this_system(home);
+        let live_bytes = live
+            .login()
+            .read()
             .map_err(|_| Fail::Write)?
             .filter(|b| !b.is_empty());
         let email = text_at(&live.state)
@@ -1832,7 +2052,9 @@ impl AccountsIo for RealIo {
         let parked: Vec<(String, Option<Vec<u8>>)> = emails
             .iter()
             .map(|(id, _)| {
-                let b = read(&parked_dir(&self.profile, id).join(CREDS))
+                let b = live
+                    .parked(&parked_dir(&self.profile, id))
+                    .read()
                     .ok()
                     .flatten();
                 (id.clone(), b)
@@ -1897,7 +2119,7 @@ impl AccountsIo for RealIo {
                 .map(|(id, _)| (id.clone(), parked_dir(&profile, id)))
         };
         watch.look(
-            &Live::of_home(home),
+            &Live::of_this_system(home),
             &parked_dir(&self.profile, live_id),
             &email,
             &owner_of,
@@ -1905,21 +2127,19 @@ impl AccountsIo for RealIo {
         )
     }
 
-    fn usage_of(&self, id: &str, live: &str) -> Option<crate::auto_switch::Reading> {
-        let home = self.home.as_deref()?;
-        let creds = if id == live {
-            crate::live_switch::Live::of_home(home).creds
-        } else {
-            crate::live_switch::parked_dir(&self.profile, id).join(crate::live_switch::CREDS)
+    fn usage_of(&self, ai: &str, id: &str) -> Result<AccountUse, Unread> {
+        let (text, gone) = self.login_text(ai, id);
+        let used = match (ai, text) {
+            ("claude", Some(t)) => crate::usage_api::fetch_once(t).map(AccountUse::Claude),
+            ("codex", t) => crate::codex_usage::fetch_account(t, crate::usage_feed::unix_now())
+                .map(AccountUse::Codex),
+            _ => Err(crate::usage_api::Failure::NoLogin),
         };
-        let text = text_at(&creds).ok().flatten()?;
-        let r = crate::usage_api::fetch_once(text).ok()?;
-        let p =
-            |l: Option<crate::usage_feed::Limit>| l.map(|l| l.used.round().clamp(0.0, 100.0) as u8);
-        Some(crate::auto_switch::Reading {
-            five_hour: p(r.five_hour),
-            weekly: p(r.weekly),
-        })
+        used.map_err(|failure| Unread { failure, gone })
+    }
+
+    fn reads_others(&self, ai: &str) -> bool {
+        !Self::in_keychain(ai)
     }
 }
 
@@ -1941,6 +2161,10 @@ pub struct FakeIo {
     pub live_fails: Mutex<Option<crate::live_switch::Fail>>,
     /// The use each account's usage call gives (rule 1666).
     pub usages: Mutex<Vec<(String, crate::auto_switch::Reading)>>,
+    /// Why an account's usage call fails, by AI and id; looked at before `usages`.
+    pub use_fails: Mutex<Vec<((String, String), Unread)>>,
+    /// The AIs whose accounts not in use cannot be read here (Claude on a Mac).
+    pub hides_others: Mutex<Vec<&'static str>>,
 }
 
 impl FakeIo {
@@ -1956,6 +2180,8 @@ impl FakeIo {
             live: Mutex::new(DEFAULT_ID.to_string()),
             live_fails: Mutex::new(None),
             usages: Mutex::new(Vec::new()),
+            use_fails: Mutex::new(Vec::new()),
+            hides_others: Mutex::new(Vec::new()),
         }
     }
 
@@ -2156,6 +2382,14 @@ impl AccountsIo for FakeIo {
         account_dir(&self.profile, ai, id).or_else(|| Some(self.profile.join(ai)))
     }
 
+    fn reads_others(&self, ai: &str) -> bool {
+        !self
+            .hides_others
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&ai)
+    }
+
     fn agy_here(&self) -> bool {
         true
     }
@@ -2191,14 +2425,46 @@ impl AccountsIo for FakeIo {
         crate::live_switch::Watched::Same
     }
 
-    fn usage_of(&self, id: &str, _live: &str) -> Option<crate::auto_switch::Reading> {
-        self.note(format!("usage claude {id}"));
-        self.usages
+    /// The 5-hour limit resets in an hour, the weekly one in three days. An account with no use set has no connection.
+    fn usage_of(&self, ai: &str, id: &str) -> Result<AccountUse, Unread> {
+        use crate::usage_feed::{AiUsage, Limit, Report, Window, unix_now};
+        self.note(format!("usage {ai} {id}"));
+        let fails = self
+            .use_fails
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|(i, _)| i == id)
-            .map(|(_, r)| *r)
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, why)) = fails.iter().find(|((a, i), _)| a == ai && i == id) {
+            return Err(*why);
+        }
+        let usages = self.usages.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((_, r)) = usages.iter().find(|(i, _)| i == id) else {
+            return Err(Unread {
+                failure: crate::usage_api::Failure::Network,
+                gone: false,
+            });
+        };
+        let now = unix_now();
+        let limit = |p: Option<u8>, after: i64| {
+            p.map(|p| Limit {
+                used: f32::from(p),
+                resets_at: now + after,
+            })
+        };
+        let used = AccountUse::Claude(Report {
+            five_hour: limit(r.five_hour, 3_600),
+            weekly: limit(r.weekly, 3 * 86_400),
+            models: None,
+        });
+        if ai != "codex" {
+            return Ok(used);
+        }
+        Ok(AccountUse::Codex(AiUsage {
+            limits: [Window::FiveHour, Window::Weekly]
+                .into_iter()
+                .filter_map(|w| used.main(w, now))
+                .collect(),
+            ..AiUsage::default()
+        }))
     }
 }
 
@@ -2280,7 +2546,13 @@ mod tests {
         assert_eq!(ask(None, 1), Ok(()), "signed out already: nothing runs");
         std::fs::write(&login, "x").unwrap(); // sync-ok: test fixture
         let err = |r: Result<(), String>| r.unwrap_err();
-        assert!(err(ask(None, 1)).contains("not found"));
+        assert_eq!(
+            err(ask(None, 1)),
+            format!(
+                "Claude was not signed out: its program was not found on {}.",
+                flare_settings::accounts::THIS_COMPUTER
+            )
+        );
         let fails = script("fails", "exit /b 3", "exit 3");
         assert_eq!(
             err(ask(Some(&fails), 20_000)),
@@ -2351,8 +2623,7 @@ mod tests {
             profile: PathBuf::from("fixture-profile"),
             home: Some(home.clone()),
         };
-        let own =
-            crate::codex_usage::codex_home_of(std::env::var_os(CODEX_VAR).as_deref(), Some(&home));
+        let own = Some(home.join(".codex"));
         let extra = account_dir(Path::new("fixture-profile"), "codex", "3fa9c2d1");
         set_active_dir("codex", extra.clone());
         let got = io.folder("codex", DEFAULT_ID);
@@ -2360,6 +2631,96 @@ mod tests {
         set_active_dir("codex", None);
         assert_eq!(got, own);
         assert_eq!(got_extra, extra);
+    }
+
+    /// Rule 1666: each account is read with its own login, wherever a switch put it. With no live note the default's is
+    /// in the home and an extra one's in its folder; with one, the live account's is in the home and the default's in its
+    /// parked folder. Temp folders only; nothing is sent.
+    #[test]
+    fn each_account_is_read_with_its_own_login_in_both_modes() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let io = RealIo {
+            profile: t.path().join("profile"),
+            home: Some(home.clone()),
+        };
+        let put = |dir: PathBuf, file: &str, token: &str| {
+            std::fs::create_dir_all(&dir).unwrap();
+            let text = format!(r#"{{"claudeAiOauth":{{"accessToken":"{token}"}}}}"#);
+            std::fs::write(dir.join(file), &text).unwrap();
+            (Some(text), false)
+        };
+        let creds = crate::live_switch::CREDS;
+        let in_home = put(home.join(".claude"), creds, "FAKE-HOME");
+        let extra = put(
+            account_dir(&io.profile, "claude", "3fa9c2d1").unwrap(),
+            creds,
+            "FAKE-EXTRA",
+        );
+        let parked = put(
+            crate::live_switch::parked_dir(&io.profile, DEFAULT_ID),
+            creds,
+            "FAKE-PARKED",
+        );
+        assert_eq!(io.login_text("claude", DEFAULT_ID), in_home);
+        assert_eq!(io.login_text("claude", "3fa9c2d1"), extra);
+        crate::live_switch::write_live_id(&io.profile, "3fa9c2d1").unwrap();
+        assert_eq!(io.login_text("claude", DEFAULT_ID), parked);
+        assert_eq!(io.login_text("claude", "3fa9c2d1"), in_home);
+        // Codex has no live place: its own folder always.
+        let own = put(home.join(".codex"), "auth.json", "FAKE-CODEX");
+        let other = put(
+            account_dir(&io.profile, "codex", "3fa9c2d1").unwrap(),
+            "auth.json",
+            "FAKE-CODEX-2",
+        );
+        assert_eq!(io.login_text("codex", DEFAULT_ID), own);
+        assert_eq!(io.login_text("codex", "3fa9c2d1"), other);
+        assert_eq!(io.login_text("agy", DEFAULT_ID), (None, false));
+    }
+
+    /// A Claude login is called gone only when that is sure: no file, or a whole one with no token. One that is half
+    /// written, cannot be read or has expired is still there. On a Mac no file proves it (the keychain). No login here
+    /// is one that is sent.
+    #[test]
+    fn a_missing_or_tokenless_claude_login_is_gone_and_a_half_written_one_is_not() {
+        use crate::usage_api::Failure;
+        let t = tempfile::tempdir().unwrap();
+        let io = RealIo {
+            profile: t.path().join("profile"),
+            home: Some(t.path().join("home")),
+        };
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(io.reads_others("claude"), !mac);
+        assert!(io.reads_others("codex"));
+        let unread = |failure, gone| Err(Unread { failure, gone });
+        let ask = || io.usage_of("claude", "3fa9c2d1");
+        assert_eq!(ask(), unread(Failure::NoLogin, !mac), "no file");
+        let dir = account_dir(&io.profile, "claude", "3fa9c2d1").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(crate::live_switch::CREDS);
+        for (text, failure, gone) in [
+            ("{}", Failure::NoLogin, !mac),
+            (
+                r#"{"claudeAiOauth":{"accessToken":""}}"#,
+                Failure::NoLogin,
+                !mac,
+            ),
+            ("", Failure::NoLogin, false),
+            (r#"{"claudeAiOauth":{"acc"#, Failure::NoLogin, false),
+            (
+                r#"{"claudeAiOauth":{"accessToken":"FAKE","expiresAt":1}}"#,
+                Failure::Expired,
+                false,
+            ),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(ask(), unread(failure, gone), "{text}");
+        }
+        // Something that is there and cannot be read as a file.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(ask(), unread(Failure::NoLogin, false), "unreadable");
     }
 
     /// Rule 1545: a relink says whether the conversations are linked, and never makes again the folder of an account
@@ -3385,6 +3746,65 @@ mod live_tests {
         serde_json::json!({"oauthAccount": {"emailAddress": email, "accountUuid": "u"}, "numStartups": 3}).to_string()
     }
 
+    /// Rule 1935: the real door moves the logins through this system's slot (on a Mac the keychain; here a stand-in in
+    /// memory): a switch parks the default's login in its slot and writes no login file, and signing the parked
+    /// default out takes its login out of that slot only.
+    #[test]
+    fn the_real_door_switches_through_this_systems_login_slot() {
+        use crate::live_switch::LiveSlot;
+        use crate::live_switch::tests::{Memory, use_system_slot};
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let profile = t.path().join("profile");
+        let live = Live::of_home(&home);
+        fs::create_dir_all(&home).unwrap();
+        fs::write(&live.state, oauth("a@example.com")).unwrap();
+        let x = parked_dir(&profile, "3fa9c2d1");
+        fs::create_dir_all(&x).unwrap();
+        fs::write(x.join(".claude.json"), oauth("b@example.com")).unwrap();
+        let m = Memory::new(false);
+        let a = br#"{"claudeAiOauth":{"accessToken":"FAKE-A"}}"#;
+        let b = br#"{"claudeAiOauth":{"accessToken":"FAKE-B"}}"#;
+        m.put("live", a);
+        m.put(&x.to_string_lossy(), b);
+        use_system_slot(Some(LiveSlot::Memory(m.clone())));
+        let io = RealIo {
+            profile: profile.clone(),
+            home: Some(home.clone()),
+        };
+        let emails = vec![
+            (DEFAULT_ID.to_string(), Some("a@example.com".to_string())),
+            ("3fa9c2d1".to_string(), Some("b@example.com".to_string())),
+        ];
+        let switched = io.make_live("3fa9c2d1", &emails);
+        let def = parked_dir(&profile, DEFAULT_ID);
+        let parked_a = m.get(&def.to_string_lossy());
+        let signed_out = io.sign_out_default("claude");
+        use_system_slot(None);
+        assert_eq!(switched, Ok(Done::Switched));
+        assert_eq!(m.get("live").as_deref(), Some(&b[..]));
+        assert!(
+            !live.creds.exists() && !def.join(CREDS).exists(),
+            "no login file"
+        );
+        assert_eq!(
+            crate::live_switch::email_in(&fs::read_to_string(&live.state).unwrap()).as_deref(),
+            Some("b@example.com")
+        );
+        assert_eq!(parked_a.as_deref(), Some(&a[..]), "A parked in its slot");
+        assert_eq!(signed_out, Ok(()));
+        assert_eq!(
+            m.get(&def.to_string_lossy()),
+            None,
+            "the parked default's login gone"
+        );
+        assert_eq!(
+            m.get("live").as_deref(),
+            Some(&b[..]),
+            "the live login untouched"
+        );
+    }
+
     /// Rule 1660 through the real door: a switch notes the live account, the default is read from its parked copy
     /// afterwards and the live one from home, and signing the parked default out never touches the live login.
     #[test]
@@ -3570,5 +3990,182 @@ mod live_tests {
             crate::live_switch::Watched::Same
         );
         assert_eq!(fs::read(&live.creds).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod keychain_tests {
+    //! Rules 1921 and 1923: Claude accounts on the macOS keychain, over a fake keychain (never the real one).
+    use super::*;
+    use std::fs;
+
+    /// Rule 1921: on macOS an extra account's login is its own keychain item, read by its attributes; the plan comes
+    /// from the item's JSON only when asked for. The default account's item never stands in for it.
+    #[test]
+    fn an_extra_claude_accounts_login_is_its_own_keychain_item() {
+        use crate::claude_keychain::{FakeKeychain, SERVICE, service_for};
+        let t = tempfile::tempdir().unwrap();
+        let acct = account_dir(t.path(), "claude", "3fa9c2d1").unwrap();
+        fs::create_dir_all(&acct).unwrap();
+        let creds = acct.join(".credentials.json");
+        let mine = claude_service(t.path(), "3fa9c2d1", None);
+        assert_eq!(mine, service_for(Some(acct.as_os_str())));
+        assert_ne!(mine, SERVICE);
+        let json = r#"{"claudeAiOauth":{"subscriptionType":"max","rateLimitTier":"default_claude_max_20x"}}"#;
+        // Only the default account's item: no login for the extra one.
+        let kc = FakeKeychain::with(&[(SERVICE, 1, json)]);
+        assert_eq!(claude_login(&creds, &kc, Some(&mine), true), (false, None));
+        assert!(kc.secret_reads.lock().unwrap().is_empty(), "nothing read");
+        // Its own item: a login, and the plan from its JSON.
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "{}"), (mine.as_str(), 2, json)]);
+        assert_eq!(
+            claude_login(&creds, &kc, Some(&mine), true),
+            (true, Some("Max 20x".to_string()))
+        );
+        // The plan known already: the secret is not read.
+        let kc = FakeKeychain::with(&[(mine.as_str(), 2, json)]);
+        assert_eq!(claude_login(&creds, &kc, Some(&mine), false), (true, None));
+        assert!(kc.secret_reads.lock().unwrap().is_empty());
+        // Off macOS (no service) only the file counts, as before.
+        assert_eq!(claude_login(&creds, &kc, None, true), (false, None));
+        fs::write(&creds, json).unwrap();
+        assert_eq!(
+            claude_login(&creds, &kc, None, true),
+            (true, Some("Max 20x".to_string()))
+        );
+        // The default account's item follows the person's own CLAUDE_CONFIG_DIR.
+        assert_eq!(claude_service(t.path(), DEFAULT_ID, None), SERVICE);
+        assert_eq!(
+            claude_service(t.path(), DEFAULT_ID, Some(std::ffi::OsStr::new("/x"))),
+            service_for(Some(std::ffi::OsStr::new("/x")))
+        );
+    }
+
+    /// Rule 1936: with the live switch on, an account's login is read from the item it is in now: the live account's
+    /// from the live item, the parked default's and every parked extra's from its parked folder's item.
+    #[test]
+    fn a_claude_login_is_read_from_the_item_it_is_in_now() {
+        use crate::claude_keychain::{FakeKeychain, SERVICE, service_for};
+        use crate::live_switch::parked_dir;
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path();
+        let x = "3fa9c2d1";
+        let parked_default = service_for(Some(parked_dir(p, DEFAULT_ID).as_os_str()));
+        let parked_x = service_for(Some(parked_dir(p, x).as_os_str()));
+        assert_ne!(parked_default, SERVICE);
+        // X live: X reads the live item, the default its parked one.
+        assert_eq!(claude_service_now(p, x, Some(x), None), SERVICE);
+        assert_eq!(
+            claude_service_now(p, DEFAULT_ID, Some(x), None),
+            parked_default
+        );
+        // The default live: X reads its parked item.
+        assert_eq!(claude_service_now(p, x, Some(DEFAULT_ID), None), parked_x);
+        assert_eq!(
+            claude_service_now(p, DEFAULT_ID, Some(DEFAULT_ID), None),
+            SERVICE
+        );
+        // Before any switch: as before.
+        assert_eq!(
+            claude_service_now(p, x, None, None),
+            claude_service(p, x, None)
+        );
+        assert_eq!(claude_service_now(p, DEFAULT_ID, None, None), SERVICE);
+        // The default signed out while parked: the live item (X's) never stands in for it.
+        let creds = p.join("none.json");
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "{}"), (parked_x.as_str(), 2, "{}")]);
+        let svc = claude_service_now(p, DEFAULT_ID, Some(x), None);
+        assert_eq!(claude_login(&creds, &kc, Some(&svc), false), (false, None));
+        // The live X signed out (/logout): its stale parked item never stands in for it.
+        let kc = FakeKeychain::with(&[(parked_x.as_str(), 2, "{}")]);
+        let svc = claude_service_now(p, x, Some(x), None);
+        assert_eq!(claude_login(&creds, &kc, Some(&svc), false), (false, None));
+    }
+
+    /// Rule 1937: on a Mac the live account's status runs with no `CLAUDE_CONFIG_DIR`, so Claude Code reads the live
+    /// item; every other account, and Windows, keeps the variable as before.
+    #[test]
+    fn the_live_accounts_status_on_a_mac_runs_without_a_config_dir() {
+        let x = "3fa9c2d1";
+        assert!(claude_status_unset(x, Some(x), true));
+        assert!(claude_status_unset(DEFAULT_ID, Some(DEFAULT_ID), true));
+        assert!(
+            !claude_status_unset(x, Some(DEFAULT_ID), true),
+            "parked: its folder"
+        );
+        assert!(!claude_status_unset(x, None, true), "no switch yet");
+        assert!(
+            !claude_status_unset(x, Some(x), false),
+            "Windows: as before"
+        );
+        // The live X's item is the live one, not its stale parked one.
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(
+            claude_service_now(t.path(), x, Some(x), None),
+            crate::claude_keychain::SERVICE
+        );
+    }
+
+    /// Rule 1921: the status check counts the same item the read does, the default account's included, so a default
+    /// login kept in the keychain alone reads as Login expired (not Signed out) when the status words are not its JSON.
+    #[test]
+    fn the_default_accounts_keychain_item_counts_as_its_login_file() {
+        use crate::claude_keychain::{FakeKeychain, SERVICE};
+        let t = tempfile::tempdir().unwrap();
+        let service = claude_service(t.path(), DEFAULT_ID, None);
+        assert_eq!(service, SERVICE);
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "{}")]);
+        for out in ["", "Error: keychain locked"] {
+            assert_eq!(
+                claude_status_with(out, false, &kc, Some(&service)),
+                Status::Expired
+            );
+        }
+        assert_eq!(
+            claude_status_with(r#"{"loggedIn":false}"#, false, &kc, Some(&service)),
+            Status::Expired
+        );
+        assert!(kc.secret_reads.lock().unwrap().is_empty(), "nothing read");
+        // No item: Signed out, as before.
+        let empty = FakeKeychain::with(&[]);
+        assert_eq!(
+            claude_status_with("", false, &empty, Some(&service)),
+            Status::SignedOut
+        );
+        // Off macOS (no service) only the file counts.
+        assert_eq!(claude_status_with("", false, &kc, None), Status::SignedOut);
+        assert_eq!(claude_status_with("", true, &kc, None), Status::Expired);
+    }
+
+    /// Rule 1923: removing an extra Claude account deletes its own keychain item, never the default account's.
+    #[test]
+    fn removing_a_claude_account_forgets_its_keychain_login_only() {
+        use crate::claude_keychain::{FakeKeychain, SERVICE};
+        let t = tempfile::tempdir().unwrap();
+        let acct = account_dir(t.path(), "claude", "3fa9c2d1").unwrap();
+        let mine = claude_service(t.path(), "3fa9c2d1", None);
+        let kc = FakeKeychain::with(&[(SERVICE, 1, "{}"), (mine.as_str(), 2, "{}")]);
+        assert_eq!(forget_claude_login(&kc, &acct), Ok(1));
+        assert_eq!(
+            kc.deleted.lock().unwrap().as_slice(),
+            std::slice::from_ref(&mine)
+        );
+        assert!(crate::claude_keychain::present(&kc, SERVICE));
+        assert!(!crate::claude_keychain::present(&kc, &mine));
+    }
+
+    /// Rule 1923: a keychain login that cannot be deleted is an error, so the account and its folder stay.
+    #[test]
+    fn a_keychain_login_that_cannot_be_deleted_keeps_the_account() {
+        use crate::claude_keychain::FakeKeychain;
+        let t = tempfile::tempdir().unwrap();
+        let acct = account_dir(t.path(), "claude", "3fa9c2d1").unwrap();
+        let mine = claude_service(t.path(), "3fa9c2d1", None);
+        let kc = FakeKeychain {
+            fail_delete: true,
+            ..FakeKeychain::with(&[(mine.as_str(), 2, "{}")])
+        };
+        assert!(forget_claude_login(&kc, &acct).is_err());
+        assert!(crate::claude_keychain::present(&kc, &mine));
     }
 }

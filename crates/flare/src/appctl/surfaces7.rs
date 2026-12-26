@@ -1,6 +1,6 @@
-//! Live preview and question notifications, in the window (Surfaces stage 7).
+//! Live preview and the notifications of questions and of agents that stopped, in the window (Surfaces stage 7).
 //!
-//! The rules are `flare_surfaces::{devpreview, notify}` (pure, with their tests) and
+//! The rules are `flare_surfaces::{devpreview, notify, ended}` (pure, with their tests) and
 //! `flare_term::dev_server` (what a program printed). This file is the part that needs `AppCtl`'s state: the tabs, the
 //! hub, the panels, the focus and the timer.
 //!
@@ -11,15 +11,20 @@
 //!   soon as the screen names it, and a click opens an ssh tunnel to the host (`remote_tunnel`) and the page through
 //!   it; the tunnel is kept for the tab and port, and closes when the chip goes or the tab closes.
 //! - **Notifications.** On each look at the hub the notifier decides which questions get a toast; a toast goes to the
-//!   sink the window installed (Windows' own, or under `--e2e` a recording one).
+//!   sink the window installed (Windows' own, or under `--e2e` a recording one). A question that is answered, looked at
+//!   or closed takes its toast back, by a sink of its own.
+//!   An agent that finished, failed or hit its limit out of sight goes the same way, by its own notifier and switches.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flare_settings::agent_prefs::notify_ask_on;
+use flare_settings::agent_prefs::{
+    notify_ask_on, notify_done_on, notify_failed_on, notify_limit_on,
+};
 use flare_settings::term_prefs::dev_preview;
 use flare_surfaces::devpreview::{ChipServer, DevChips, PortLook};
+use flare_surfaces::ended::{EndLook, EndNotifier, Ended, EndsOn};
 use flare_surfaces::notify::{Asking, Look, Notifier, Toast};
 use flare_term::dev_server::{self, LocalServer};
 
@@ -40,13 +45,18 @@ pub const TUNNEL_CHECK_MS: u64 = 1000;
 pub type PortProbe = Arc<dyn Fn(u16, u32) -> PortLook + Send + Sync>;
 /// Shows a notification. Production asks Windows; under `--e2e` the sink only records.
 pub type ToastSink = Rc<dyn Fn(&Toast)>;
+/// Takes a tab's notification back. Production asks the system; under `--e2e` the sink only records.
+pub type WithdrawSink = Rc<dyn Fn(&str)>;
 
 /// What the window holds for stage 7.
 pub(super) struct Surf7 {
     pub dev: DevChips,
     pub probe: PortProbe,
     pub notifier: Notifier,
+    /// The agents that stopped out of sight, and which were told.
+    pub ends: EndNotifier,
     pub toast: Option<ToastSink>,
+    pub withdraw: Option<WithdrawSink>,
     /// How many notifications were handed to the sink (the e2e and the tests read it).
     pub toasts: u64,
     /// The previews switch as last seen, so a change of it is noticed once.
@@ -68,7 +78,9 @@ impl Surf7 {
             dev: DevChips::new(),
             probe: Arc::new(|_, _| PortLook::Nobody),
             notifier: Notifier::new(),
+            ends: EndNotifier::new(),
             toast: None,
+            withdraw: None,
             toasts: 0,
             dev_on: true,
             dev_retry: std::collections::HashMap::new(),
@@ -139,6 +151,11 @@ impl AppCtl {
     /// Where notifications go (startup; the tests and `--e2e` hand a recorder).
     pub fn set_toast_sink(&mut self, sink: ToastSink) {
         self.s7.toast = Some(sink);
+    }
+
+    /// Where a notification is taken back (startup; the tests and `--e2e` hand a recorder).
+    pub fn set_withdraw_sink(&mut self, sink: WithdrawSink) {
+        self.s7.withdraw = Some(sink);
     }
 
     /// What the control channel would say of the tab's panel (the tests and the e2e read it).
@@ -538,10 +555,12 @@ impl AppCtl {
         v
     }
 
-    // ---- questions as notifications --------------------------------------------------------------------------------
+    // ---- questions and ends as notifications ------------------------------------------------------------------------
 
-    /// Looks at the questions the hub holds and shows the notifications the rules allow.
+    /// Looks at the questions the hub holds, takes back the notifications that are over and shows the ones the rules
+    /// allow.
     pub(super) fn notify_update(&mut self) {
+        self.notify_ends();
         let mut tabs = self.hub.question_tabs();
         // Rule 295: a tab a remote viewer follows asks on the viewer's screen; this host says nothing of it, so one
         // question is one notification across both machines.
@@ -573,6 +592,58 @@ impl AppCtl {
             focused: self.focused && !self.minimised,
         };
         let toasts = self.s7.notifier.update(&look, &asking);
+        self.withdraw_toasts();
+        for toast in toasts {
+            self.show_toast(&toast);
+        }
+    }
+
+    /// Takes back the notifications the notifier says are over.
+    pub(super) fn withdraw_toasts(&mut self) {
+        for tab in self.s7.notifier.take_withdrawn() {
+            if let Some(sink) = &self.s7.withdraw {
+                sink(&tab);
+            }
+        }
+    }
+
+    /// Looks at the agents that stopped and shows the notifications the rules and the three switches allow. The text is
+    /// the tab's name and fixed words, nothing the agent or the person wrote.
+    fn notify_ends(&mut self) {
+        let mut tabs = self.hub.ended_tabs();
+        // As for a question (rule 295): a tab a remote viewer follows is told there.
+        if let Some(host) = &self.remote_host {
+            tabs.retain(|(t, _)| !host.is_followed(t));
+        }
+        if tabs.is_empty() && self.s7.ends.is_idle() {
+            return;
+        }
+        let ended: Vec<Ended> = tabs
+            .into_iter()
+            .map(|(tab, kind)| Ended {
+                name: self
+                    .view
+                    .rows
+                    .iter()
+                    .find(|r| r.id == tab)
+                    .map_or_else(String::new, |r| r.label.clone()),
+                agent: agent_name(self.hub.agent_kind(&tab)).to_string(),
+                tab,
+                kind,
+            })
+            .collect();
+        let front = self.model.active_shell().map(|t| t.id.clone());
+        let look = EndLook {
+            now: self.now(),
+            on: EndsOn {
+                finished: notify_done_on(&self.prefs),
+                failed: notify_failed_on(&self.prefs),
+                limit: notify_limit_on(&self.prefs),
+            },
+            front: front.as_deref(),
+            focused: self.focused && !self.minimised,
+        };
+        let toasts = self.s7.ends.update(&look, &ended);
         for toast in toasts {
             self.show_toast(&toast);
         }
@@ -603,6 +674,8 @@ impl AppCtl {
             title: format!("{name} is not responding"),
             body: "Its sessions show again here when it answers.".to_string(),
         });
+        // One tab has one notification: this one took the place of its question's, and stays when the question goes.
+        self.s7.notifier.replaced(tab);
     }
 
     fn show_toast(&mut self, toast: &Toast) {
@@ -643,11 +716,12 @@ impl AppCtl {
 
     // ---- the timer ------------------------------------------------------------------------------------------------
 
-    /// When stage 7 next wants the timer: the next port look, the end of a question's grace,
+    /// When stage 7 next wants the timer: the next port look, the end of a question's grace, an end to tell.
     pub(crate) fn surf7_next_due(&self) -> Option<u64> {
         [
             self.s7.dev.next_due(),
             self.s7.notifier.next_due(),
+            self.s7.ends.next_due(),
             self.s7.dev_retry.values().copied().min(),
             (!self.s7.tunnels.is_empty()).then_some(self.s7.tunnel_check_at),
         ]
@@ -677,7 +751,8 @@ impl AppCtl {
                 self.sync_chip();
             }
         }
-        if self.s7.notifier.next_due().is_some_and(|d| d <= now) {
+        let told = [self.s7.notifier.next_due(), self.s7.ends.next_due()];
+        if told.into_iter().flatten().any(|d| d <= now) {
             self.notify_update();
         }
     }
@@ -698,6 +773,7 @@ impl AppCtl {
             "tunnels": self.remote_tunnels(),
             "toasts": self.s7.toasts,
             "notify_waiting": self.s7.notifier.waiting(),
+            "ends_waiting": self.s7.ends.waiting(),
         })
     }
 }
@@ -736,9 +812,16 @@ pub fn install(rc: &Rc<RefCell<AppCtl>>, post: Post, e2e: bool) {
         c.set_toast_sink(Rc::new(|t: &Toast| {
             crate::e2e_probes::surf7::record_toast(&t.tab, &t.title, &t.body);
         }));
+        c.set_withdraw_sink(Rc::new(crate::e2e_probes::surf7::record_withdraw));
         return;
     }
     flare_win::toast::warm_up();
+    c.set_withdraw_sink(Rc::new(|tab: &str| {
+        // Where the system takes no notification (rule 1015) none was shown.
+        if flare_win::toast::known_unavailable().is_none() {
+            flare_win::toast::withdraw_async(flare_win::names::AUMID, tab.to_string());
+        }
+    }));
     c.set_toast_sink(Rc::new(move |t: &Toast| {
         // macOS outside the signed `Flare.app` (a cargo run): the system cannot take the request, so no worker is
         // started to fail; the fallback (the Dock bounce) runs at once and the reason is logged once a run. In the

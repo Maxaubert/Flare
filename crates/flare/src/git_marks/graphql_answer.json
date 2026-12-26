@@ -3,9 +3,9 @@
     "p0": {
       "pullRequests": {
         "nodes": [
-          {"number": 386, "state": "OPEN", "isDraft": false, "isCrossRepository": false,
+          {"number": 386, "title": "Fix\n the \u202esidebar", "state": "OPEN", "isDraft": false, "isCrossRepository": false,
            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}},
-          {"number": 301, "state": "MERGED", "isDraft": false, "isCrossRepository": false,
+          {"number": 301, "title": "An older try", "state": "MERGED", "isDraft": false, "isCrossRepository": false,
            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}}
         ]
       }
@@ -13,9 +13,9 @@
     "p1": {
       "pullRequests": {
         "nodes": [
-          {"number": 77, "state": "OPEN", "isDraft": false, "isCrossRepository": true,
+          {"number": 77, "title": "From a fork", "state": "OPEN", "isDraft": false, "isCrossRepository": true,
            "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]}},
-          {"number": 19, "state": "MERGED", "isDraft": false, "isCrossRepository": false,
+          {"number": 19, "title": "Add the marks", "state": "MERGED", "isDraft": false, "isCrossRepository": false,
            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}}
         ]
       }

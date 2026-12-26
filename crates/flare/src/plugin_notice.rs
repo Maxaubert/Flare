@@ -1,8 +1,9 @@
 //! The plugins' notices under the title bar (`notice.show`, rule 1275, 2026-11-17), as the window keeps them: one a
 //! plugin (a newer one takes its place and starts its time again), at most [`MAX_SHOWN`] in all (the oldest goes), each
-//! gone after `flare_mods::notice::SHOW_FOR` of time with the pointer off it. Pure: the glue ticks it and draws it.
+//! gone after `flare_mods::notice::SHOW_FOR` of time with the pointer off it and Flare in front. Pure: the glue ticks it
+//! (only while Flare is in front) and draws it.
 
-/// How often the glue counts down, while any notice shows.
+/// How often the glue counts down, while any notice shows and Flare is in front.
 pub const TICK_MS: u64 = 100;
 /// Notices on screen at once; a further plugin's pushes the oldest out.
 pub const MAX_SHOWN: usize = 4;

@@ -14,7 +14,7 @@ Task 29 of the M9 plan). Anything not seen with the eyes says so.
    release build, the release notes (GitHub's generated notes through `tools/release/notes.ps1`), the download of
    the previous release (so the pack can make a delta), `tools/release/pack.ps1`, `tools/release/verify-pack.ps1`,
    and the publish (`vpk upload github --publish`, tag `v<version>`).
-4. The updater inside the app is compiled out until the repository is public: `docs/updater-flip.md`.
+4. The updater inside the app is still compiled out, until the flip in `docs/updater-flip.md` is applied.
 5. The Mac build is added to the same release afterwards by `.github/workflows/macos-app.yml`, when its signing
    secrets are set: `docs/releasing-macos.md`.
 
@@ -186,7 +186,8 @@ lists a `Delta` asset beside the `Full` one and an installed copy downloads the 
 ## The updater switch
 
 The update check and install are built and tested but compiled out of the shipped binary by the `live-updates`
-cargo feature until the repository is public. The prepared change is in `docs/updater-flip.md`.
+cargo feature. The repository is public, but the switch is not flipped yet. The prepared change is in
+`docs/updater-flip.md`.
 
 ## Recorded facts (2026-10-18, vpk 1.2.161)
 

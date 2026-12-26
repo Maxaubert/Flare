@@ -24,6 +24,9 @@ pub const PACK_ID: &str = "Flare";
 /// The Application User Model ID (= `flare_win::names::AUMID`).
 pub const AUMID: &str = "com.flare.terminal";
 
+/// How long a check may take. Velopack's HTTP sources have no timeout of their own.
+const CHECK_LIMIT: Duration = Duration::from_secs(60);
+
 /// True only for exactly our own pack id (ASCII case-insensitive).
 pub fn package_is_ours(package_id: &str) -> bool {
     package_id.eq_ignore_ascii_case(PACK_ID)
@@ -124,6 +127,16 @@ fn lock_it<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Runs `f` on a thread of its own and waits at most `limit` for its answer. `None`: no answer in time. The thread
+/// cannot be stopped; a late answer is dropped.
+fn within<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(limit).ok() // sync-ok: the update thread, a bounded wait
+}
+
 fn map_err(e: VError) -> FeedError {
     match e {
         VError::Network(n) => FeedError::Offline(n.to_string()),
@@ -206,7 +219,10 @@ impl VelopackFeed {
 
 impl Feed for VelopackFeed {
     fn check(&self) -> Result<Option<Found>, FeedError> {
-        match self.um.check_for_updates().map_err(map_err)? {
+        let um = self.um.clone();
+        let answer = within(CHECK_LIMIT, move || um.check_for_updates())
+            .ok_or_else(|| FeedError::Offline("the check did not answer".into()))?;
+        match answer.map_err(map_err)? {
             UpdateCheck::RemoteIsEmpty | UpdateCheck::NoUpdateAvailable => Ok(None),
             UpdateCheck::UpdateAvailable(info) => {
                 if !package_is_ours(&info.TargetFullRelease.PackageId) || info.IsDowngrade {
@@ -332,6 +348,23 @@ mod tests {
         for bad in ["Flare2", " Flare", "Flare ", ""] {
             assert!(!package_is_ours(bad), "{bad:?}");
         }
+    }
+
+    /// A stalled connection never answers: the check gives up instead of holding the engine.
+    #[test]
+    fn a_wait_for_a_stalled_check_is_bounded() {
+        let latch = crate::feed::Latch::new();
+        let held = latch.clone();
+        assert_eq!(
+            within(Duration::from_millis(20), move || {
+                held.wait();
+                1
+            }),
+            None
+        );
+        latch.open();
+        assert_eq!(within(Duration::from_secs(30), || 2), Some(2));
+        assert!(production().contains("within(CHECK_LIMIT, move || um.check_for_updates())"));
     }
 
     #[test]

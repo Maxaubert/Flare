@@ -4,7 +4,9 @@
 //! Modes:
 //! - `--rendezvous <service> [--log <file>] [--probe-barcode]`: serve Flare. Control comes as JSON lines on stdin
 //!   (`flare_device::wire::Control`), answers and events go as JSON lines on stdout (`HostLine`, a `hello` first).
-//!   Frames go over the mach channel the service name sets up. The log is `<profile>/logs/sim-host.log` (1 MB x 3).
+//!   Frames go over the mach channel the service name sets up. The log is `sim-host.log` (1 MB x 3) in the
+//!   profile's diagnostics log folder (`startup::logs_dir_of`: `<profile>/logs`, or `~/Library/Logs/Flare` for the
+//!   default Mac profile).
 //!   It serves the frames, the device list and `simctl` (PR 2), and input, rotation, the UI tree and snapshots
 //!   (PR 3). `--restarted` says Flare started it again after one ended (any finger the old one left down is ended).
 //! - `--self-test`: load the frameworks and check every class and selector; JSON out, exit 0 when they are all there

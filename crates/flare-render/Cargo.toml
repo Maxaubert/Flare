@@ -22,5 +22,9 @@ tempfile.workspace = true
 femtovg = { version = "0.27", default-features = false, features = ["wgpu"] }
 flare-agent = { path = "../flare-agent" }
 
+# A device lost inside a frame (tests/femtovg_device_loss.rs): the test removes its own Direct3D 12 device.
+[target.'cfg(windows)'.dev-dependencies]
+windows.workspace = true
+
 [lints]
 workspace = true

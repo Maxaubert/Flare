@@ -113,14 +113,18 @@ pub fn post_question_shown(
     let Some(pid) = runtime.pid else {
         return false;
     };
-    if !flare_win::tcp_owner::only_owner(
-        &flare_win::tcp_owner::listener_pids(runtime.http_port),
+    if !flare_base::tcp_owner::only_owner(
+        &flare_base::tcp_owner::listener_pids(runtime.http_port),
         pid,
     ) {
         return false;
     }
     let body = match shown {
         ShownQuestion::Text(text) => json!({"host_tab": tab_token, "text": text}),
+        // The text goes too when it is empty: a Sonara older than 0.40.0 knows no numbers and wants one.
+        ShownQuestion::Numbered { index, size, text } => {
+            json!({"host_tab": tab_token, "text": text, "set_index": index, "set_size": size})
+        }
         ShownQuestion::Review => json!({"host_tab": tab_token, "review": true}),
     }
     .to_string();
@@ -313,7 +317,7 @@ mod tests {
 
     #[test]
     fn posts_the_tab_and_the_question_to_the_sonara_in_runtime_json() {
-        let (port, server) = fake_sonara(2, "200 OK");
+        let (port, server) = fake_sonara(3, "200 OK");
         let dir = tempfile::tempdir().expect("tempdir");
         write_runtime(
             dir.path(),
@@ -328,8 +332,14 @@ mod tests {
             &env,
             t
         ));
+        let numbered = ShownQuestion::Numbered {
+            index: 1,
+            size: 3,
+            text: String::new(),
+        };
+        assert!(post_question_shown("tab-1", &numbered, &env, t));
         let got = server.join().expect("server");
-        assert_eq!(got.len(), 2);
+        assert_eq!(got.len(), 3);
         assert!(
             got.iter()
                 .all(|g| g.request_line == "POST /v1/question_shown HTTP/1.1")
@@ -339,6 +349,11 @@ mod tests {
         assert_eq!(first, json!({"host_tab": "tab-1", "text": "Pick a size?"}));
         let second: Value = serde_json::from_str(&got[1].body).expect("json");
         assert_eq!(second, json!({"host_tab": "tab-1", "review": true}));
+        let third: Value = serde_json::from_str(&got[2].body).expect("json");
+        assert_eq!(
+            third,
+            json!({"host_tab": "tab-1", "text": "", "set_index": 1, "set_size": 3})
+        );
     }
 
     #[test]

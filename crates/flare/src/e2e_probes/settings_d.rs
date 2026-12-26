@@ -46,6 +46,8 @@ fn theme_tokens(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         "accent_hi": hex8(t.get_accent_hi()),
         "text": hex8(t.get_text()),
         "dim": hex8(t.get_dim()),
+        "secondary": hex8(t.get_secondary()),
+        "side_text": hex8(t.get_side_text()),
         "tabs": hex8(t.get_tabs()),
         "tab_active": hex8(t.get_tab_active()),
         "sel_bg": hex8(t.get_sel_bg()),

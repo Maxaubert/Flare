@@ -53,6 +53,13 @@ impl AppCtl {
         self.sync_device_gate();
     }
 
+    /// Whether the window was started hidden (`--start-hidden`) and not raised yet (rule 301).
+    pub(super) fn started_hidden(&self) -> bool {
+        self.device_gate
+            .as_ref()
+            .is_some_and(|(_, hidden)| hidden.get())
+    }
+
     /// The agent's device tools work here while the panel is offered with an Xcode and the window shows. A change is
     /// published (`device.changed`), so `flare-mcp` lists its tools again.
     fn sync_device_gate(&mut self) {
@@ -255,7 +262,8 @@ impl AppCtl {
             .ok()
             .and_then(|e| e.parent().map(std::path::Path::to_path_buf))
             .unwrap_or_default();
-        let logs = profile.join("logs");
+        // Where `cargo diag -- --device` looks: the default Mac profile logs outside its own folder.
+        let logs = crate::startup::logs_dir_of(profile);
         let waker = self.device.waker();
         let frames = self.device.frames();
         frames.borrow_mut().region().set_wake(Arc::clone(&waker));

@@ -136,6 +136,7 @@ fn drive(script: &str) {
         out_dir,
         work,
         cols: cols(),
+        rows: agent_drive::ROWS,
         answers: std::env::var("FLARE_RECORD_CLAUDE_ANSWERS").unwrap_or_default(),
     };
     agent_drive::drive(&launch, script);

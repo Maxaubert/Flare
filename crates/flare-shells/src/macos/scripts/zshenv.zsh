@@ -5,6 +5,8 @@
 # runs, so nothing they start sees it; flare.zsh runs it at the first prompt.
 typeset -g __flare_resume="${FLARE_RESUME_ID-}"
 builtin unset FLARE_RESUME_ID
+typeset -g __flare_first_name="${FLARE_FIRST_NAME-}" __flare_first_message="${FLARE_FIRST_MESSAGE-}"
+builtin unset FLARE_FIRST_NAME FLARE_FIRST_MESSAGE
 if [[ -n "${FLARE_USER_ZDOTDIR+set}" ]]; then
   builtin export ZDOTDIR="$FLARE_USER_ZDOTDIR"
   builtin unset FLARE_USER_ZDOTDIR

@@ -2,6 +2,9 @@
 //! follow it (issue #70). Flare draws its own cursor, so the caret is made hidden; Windows still reports its place
 //! (`GetGUIThreadInfo`'s `rcCaret`) and fires the `OBJID_CARET` location events itself.
 //!
+//! The caret is only a place. The text, the selection and the focus are in the terminal's UI Automation element,
+//! `crate::uia_terminal`, which is given the same cell.
+//!
 //! The rules live in [`CaretPlan`], which only says which calls to make, so they are tested without a window. The
 //! calls run on the thread that owns the window (the UI thread): a caret belongs to a thread, and only the window with
 //! the keyboard focus has one.

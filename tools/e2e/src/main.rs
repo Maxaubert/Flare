@@ -17,6 +17,10 @@ fn main() {
 
 #[cfg(any(windows, target_os = "macos"))]
 fn main() {
+    // A copy of this program named `claude` is the `openClaude` scenario's stand-in, never a driver run.
+    if flare_e2e::standins::claude_exe::is_me() {
+        std::process::exit(flare_e2e::standins::claude_exe::run());
+    }
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--fake-fill-helper") {
         let file = args.get(2).map_or_else(

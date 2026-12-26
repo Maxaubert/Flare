@@ -56,18 +56,13 @@ seconds. The exit code is 1 when any assertion failed.
   110 to 260 ms; the software leg and every other scenario are unaffected). It is the machine, not the app:
   the same build passes once the display is awake (found 2026-10-19 by running the gate at the older commit
   `39d8483`, which failed the same way). Wake the screen before a full run.
-- **Tab position.** The app's default is vertical since 2026-11-11 (rule 1130). A scenario written for the strip
-  sets `Launch { tabs_along_the_top: true, .. }`, which stores Horizontal in the profile just before the start
-  (`flare_e2e::world::tabs_along_the_top`). The ported scenarios that click tabs by their strip box, read the strip's
-  pixels or measure the window as Prism Terminal's horizontal layout drew it do: the strip and indicator groups,
-  spawn, agentHooks, agentDiag, backgroundWork, agentKeys, theme, titleBar, systemMenu, settingsPage, scrollbar,
-  selectionEdit and the other `input_b` link scenarios, termReplies, linkPaintStall, reviewKeys, the `settings_a`
-  and `settings_c` launches (options, settingsLook, colourPicker and their neighbours), closeAsk, the
-  agent launch scenarios, dpiMatrix and monitorMove, and verticalTabs before it picks Vertical (found by a full Mac
-  run with the new default, 2026-11-11: 61 scenarios failed, most of them on the `app.state` parse below). The
-  visual tour's `seed` writes Horizontal unless a cell names a layout. `verticalStart` checks that a fresh profile opens down the
-  side, and `settingsLive` starts there. `app.state` reads a vertical window's tabs with an empty box (their `rect`
-  is `null`), so a scenario that clicks tabs by their strip box needs the strip.
+- **The sidebar.** The tabs are always in the sidebar (rule 1130), open at 220 px in a fresh profile. A scenario that
+  measures the terminal at the window's full width, or clicks at places worked out for it, sets
+  `Launch { sidebar_collapsed: true, .. }`, which stores the sidebar collapsed in the profile just before the start
+  (`flare_e2e::world::sidebar_collapsed`). `app.state` gives a tab an empty box (its `rect` is `null`) while the sidebar
+  is collapsed, so a scenario that clicks tabs leaves it open. The visual tour's `seed` stores it collapsed unless a
+  cell opens it. `verticalStart` checks that a fresh profile, and one that still stores the old Horizontal, open with the
+  sidebar.
 - **Close races a timer.** `closeApp` waits up to 15 s for the app to exit, then kills it
   (`close_races_a_15_s_timer_then_kills`).
 - **One wait primitive.** `until(what, timeout, condition)` is the only wait with a timeout; there are no
@@ -145,6 +140,10 @@ the probes are named and read-only. Keys go through the same `AppCtl::on_key` th
   `--e2e` launch on the same profile cannot take it over (`a_second_server_on_the_same_profile_cannot_take_the_pipe`,
   `the_pipe_is_refused_to_another_user`).
 - The hook is started from one place behind the flag (`the_hook_is_only_started_from_one_place_behind_the_flag`).
+- `drawer.state` tells about the tab's second shell (rules 1891 to 1899): `open`, `keys` (it has the keyboard), `rect`
+  (the drawer with its top edge), `grid`, `cols`, `rows_n` and `rows` (its text). Closed, it answers `open` and `keys`
+  as false and nothing else. No scenario uses it yet; held by
+  `drawer_state_tells_where_the_second_shell_is_and_whether_it_has_the_keys`.
 
 ## Env seams
 
@@ -225,22 +224,22 @@ release build went from about 9 minutes from scratch to about 5. Batch several f
 
 ### Which scenarios run on a Mac
 
-70 of the table's scenarios run on the macOS runner: spawn, hookSmoke, cwdLabel, indicator, attention, agentHooks,
+71 of the table's scenarios run on the macOS runner: spawn, hookSmoke, cwdLabel, indicator, attention, agentHooks,
 agentDiag, theme, newTabFolder, caretHold, mouseReport, clickCaret, selectionEdit, findKey, scrollbar, paste,
-tabDragFirst, tabWidth, tabLooks, tabSwitch, indicatorStyles, verticalTabs, tooltips, manyTabs,
+tabDragFirst, tabSwitch, indicatorStyles, verticalTabs, tooltips,
 backgroundWork, agentKeys, cogToggle, titleBar, settingsPage, restore, handoff, quitManyShells, lastTab,
 powerlineGlyphs, markerLinks, linkPaintStall, termReplies, termClipboard, bell, hiddenResize, links, osc8Links,
-reviewKeys, dropAndMenu, helpPanel, options, diagLog, settingsLook, settingsSearch, settingsKeys,
+reviewKeys, dropAndMenu, attachFiles, helpPanel, options, diagLog, settingsLook, settingsSearch, settingsKeys,
 reviewSettings, colourPicker, pickedGround, opacityAlpha, edges, accent,
 exitClosesTab, promptLayout, settingsLive, verticalStart, panelImage, panelSplitter, devicePanel, devicePanelAndroid, deviceAgent, mcpDevice, deviceAgentAndroid, mcpDeviceAndroid,
-ctlChannel,
+ctlChannel, sessionsList,
 mcpRoundTrip, convoPanels, questionToast.
 
 Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
 
 | Scenarios | Why |
 |---|---|
-| webPanel, webVideo, webNoRuntime, webEngineRestart, agentBrowser, agentCoveredClick, mcpBrowser, miniApp, diagram, mcpDiagram, pluginBrand, modsSample, pluginFill, devPreview, model, webLogins, webBotChecks (opt-in) | Mac port not written (phase 8): they drive the WebView2 controller; the Mac web panel is CEF, which runs only from the `Flare.app` bundle, and its scenarios are still to write |
+| webPanel, webVideo, webNoRuntime, webEngineRestart, agentBrowser, agentCoveredClick, mcpBrowser, miniApp, diagram, mcpDiagram, pluginBrand, modsSample, pluginFill, devPreview, model, webLogins, webPageSize, webBotChecks (opt-in) | Mac port not written (phase 8): they drive the WebView2 controller; the Mac web panel is CEF, which runs only from the `Flare.app` bundle, and its scenarios are still to write |
 | updateWindow, updateGuard, updateNotes, clickInstall | Mac port not written (phase 8): they drive Velopack's Windows install and swap; the Mac update is a whole-bundle swap |
 | dictation, dictationPage, dictationParakeet, dictateAnywhere, dictateTwoCopies | Mac port not written (phase 7): they drive the speech host processes, WASAPI and the Right Alt hook; Mac dictation is still to write |
 | dpiMatrix, monitorMove | Windows only: cmd.exe tabs through WM_DPICHANGED at the eight Windows scale steps and per-monitor moves; a Mac's backing scale is 1 or 2, per screen, and the runner has one 1x display |
@@ -248,6 +247,8 @@ Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
 | resizeEdges | Windows only: the frameless window's WM_NCHITTEST; the Mac window is titled and AppKit owns its edges |
 | launchSkeleton, closeAsk, sonaraQuestion, imagePaste | Mac port not written: the Claude stand-in there is a `claude.cmd` |
 | visualTour (opt-in) | Windows only: captures the reference terminal with PrintWindow |
+| gpuLoss, gpuLossWidget, gpuLossDevice, gpuLossStart | Windows only: they remove the app's own Direct3D 12 device; Metal has no such call |
+| deviceResize | Windows only: it reads the window with PrintWindow |
 | quitStress (opt-in) | Windows only: stresses Windows' quit path (#63) with cmd.exe loops and `ping -t` tabs |
 
 ## When a scenario fails
@@ -262,6 +263,37 @@ Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
 ## The visual tour (audit 2026-10-20)
 
 `visualTour` is an opt-in scenario (`OPT_IN`; a plain run never picks it, a filter that names it does) that captures Flare's start-up, session resume, sidebar slide and a general pass at 100, 150 and 225 percent on both renderers into `docs/screenshots/visual/`, with per-frame numbers from the `frames.series` and `sidebar.anim` probes. `tools/pt-shot/pt-visual.mjs` captures Prism Terminal from a copy of its folder, `tools/visual/summarize.py` makes the sheets and tables. How to run it and what it found: `docs/screenshots/visual/README.md`.
+
+## The lost GPU device (#380, 2026-12-23, rule 1824)
+
+`tools/e2e/src/scenarios/gpu_loss.rs`. The request `GpuLose` makes the app remove its own Direct3D 12 device
+(`ID3D12Device5::RemoveDevice`), now or inside the next frame (`in_frame`). With `fail` that many tries for a new device
+find no adapter (every second one by a panic, as wgpu itself may do); with `cpu` the next one found is Windows' CPU adapter; with `refuse` the new device refuses that many
+windows' surfaces. No other program is touched. The probe `gpu.state` gives the device's generation, its adapter's LUID,
+the LUID at start (`home`), the references left on the lost device (`held`), whether a new one is on its way, and the
+generation each window has. Each plain loss must come back on the same LUID: the name alone hid a fault. The checks read the
+window from outside with `PrintWindow`: a coloured band from the shell, a new colour each time, shows that the picture is
+new and the session alive. All four need the GPU renderer.
+
+- `gpuLoss`: a loss then a resize (the crash of the issue), a loss of an idle window, a loss while minimised and one more
+  right before the restore, no adapter for five tries (the shells run on, no CPU is spun), a loss inside a frame, the CPU
+  adapter and back, a loss of the CPU adapter, a surface refused twice, then the same process and window and a clean quit.
+- `gpuLossWidget`: the dictation widget made after a loss, on show at a loss, and hidden at a loss.
+- `gpuLossDevice`: the device panel's still picture stays. It runs twice: with the Android fake's CPU pictures, and with
+  `FLARE_E2E_DEVICE=android-region:<folder>`, where they go through a region file, the frame thread and the GPU as a real
+  emulator's do. Then the device goes while the window is minimised: nothing may still hold it, and the next picture shows
+  after the restore.
+- `gpuLossStart`: `FLARE_E2E_GPU_REFUSE=<n>` makes the first devices refuse the window's surface from the start. After two
+  refusals the window comes up and draws. When every device refuses, the process ends after 10 s and a new one runs on the
+  software renderer with the tabs.
+
+- `deviceResize` (rule 1826): no loss. `FLARE_E2E_DEVICE=android-stream:<folder>` sends the fake's newest frame again every
+  2 ms, about eight times as often as an emulator may, and the window gets 160 sizes. After every eighth, and
+  at once after a size that wgpu refused, the phone's picture must be at its place in the window. `resize_refused` in
+  `gpu.state` counts the refusals and `resized_again` the repairs. Both must be over 0, so with no refusal in 160 sizes the
+  run goes on, to 800 at most. On the CPU adapter it may see none and fail.
+
+The simulated loss leaves the adapter healthy. A real driver install replaces it as well, and only that proves the rest.
 
 ## The quit stress (#63, 2026-11-10)
 
@@ -331,8 +363,26 @@ the scenario waits for.
   and `localStorage`, then closes and opens the panel, quits and starts again, and installs a staged build from a temp install (as
   `clickInstall` does). The page reads `document.cookie` itself each time; the persistent cookies and the storage must be back.
 
+- `webPageSize` (`web_size.rs`) runs at 100 and 225 percent: `browser.navigate` with a size lays the page out as a phone, a
+  phone on its side and a desktop larger than the panel. The page itself is asked each time (its size, device scale, touch
+  points, its own zoom at 1 and the same user agent as before), and the controller's rectangle must be inside the box Slint
+  drew, centred and with the page's shape within a pixel. The agent's picture must have the page's shape and its four corner
+  colours at the four corners, and must leave the page and its rectangle as they were; a click by ref and a click by place
+  each land once; a scroll moves the page; the still under a menu has the page's shape. The size must hold on a page of
+  another site and after the panel is closed and opened. Last, the keys pick "Fits the panel" in the web bar's More menu:
+  the first numbers must come back and the agent's next size is refused; the picked colours reach the page. Written
+  2026-12-25 and not run yet (that PC could not start `flare-e2e`). The person's own mouse, wheel, text selection and
+  select lists on a scaled page, a video in full screen from it and the splitter are checked by hand.
+
 What it cannot see: the pixels of the page (the snapshot probe sees what Slint drew, not the browser's child window) and real
 input. The hand list is at the end of `docs/surfaces/lessons.md`.
+
+## Attach scenario (issue #66)
+
+`attachFiles` (`tools/e2e/src/scenarios/input_d.rs`) right-clicks the terminal, checks both Attach rows, clicks "Attach
+files…" and reads two quoted paths at the prompt, with nothing run after them. `FLARE_E2E_PICK_ATTACH` answers for the
+picker (several paths with a `|` between them; unset or empty is a cancel), so no system dialog opens. The real dialogs
+are checked by hand.
 
 ## Panel scenario (Surfaces stage 1)
 
@@ -362,7 +412,7 @@ intents (the only text it ever sends), reads the output, resizes, detaches, atta
 offscreen: B, the host, in the scenario's world, and A, the viewer, in a second world. A is launched with
 `FLARE_E2E_REMOTE_COMMAND` (a loopback `flare --serve-remote --user-data-dir=<B's profile>` in place of ssh) and
 `FLARE_E2E_REMOTE_OPEN` (a remote tab in B's folder at start). It waits for B's prompt in A's grid, checks B gained one
-hidden session and no strip tab (`app.state`'s `hidden`, rule 1302), types `echo remote-view-7` into A (the only text it ever sends there, plus `echo remote-view-8` later) and reads the
+hidden session and no tab (`app.state`'s `hidden`, rule 1302), types `echo remote-view-7` into A (the only text it ever sends there, plus `echo remote-view-8` later) and reads the
 output in A's grid, once each. A quits (B's session goes on) and starts again without the open: the restored tab
 attaches to the same host session (B opens none), shows B's lines once each, and takes typing again.
 
@@ -390,6 +440,22 @@ B holds one hidden session, types `echo remote-open-6` and reads it once each. I
 profile at the end. `crates/flare/tests/serve_remote.rs` runs every serve process with `--no-start`,
 so no unit test ever starts a Flare hidden.
 
+`openClaude` (`tools/e2e/src/scenarios/open_claude.rs`, rule 1827, Windows only) starts with no Flare running and two tabs
+saved in the profile. The stand-in `claude.exe` is a copy of `flare-e2e` itself, first on the PATH (`standins/claude_exe.rs`):
+it writes each start's arguments to `claude-starts.jsonl`, names its session as Claude's plugin does and stays open. The
+scenario runs `flare open` with a missing folder and with a one-word message (exit 1, no Flare started), then with a message
+full of shell characters (`--e2e` passed on, so the Flare it starts is parked: `window.park`). It checks the two saved tabs,
+the new one in front, the exact arguments and that no variable is left; runs the command again with a tab's own variables
+(it opens behind); waits for both sessions in `tabs.json`, restarts, and checks that both resume and no message is sent
+again. `FLARE_E2E_SESSIONS=1` with a `CLAUDE_CONFIG_DIR` in the world lets the restore read the stand-in's transcripts.
+
+`sessionsList` (`tools/e2e/src/scenarios/sessions_list.rs`, issue #61, Windows and macOS) runs `flare sessions` with no
+Flare running (exit 3, one line on stderr, none started), then with two saved tabs open: `--json` gives one line with both
+tabs in the strip's order, the plain form a header and two rows, and the front tab's own variables still give both, since
+no agent is in it. Over the channel `sessions.list` is `forbidden` to a caller with no secret and to one with a tab's
+secret only. Neither the list key nor a tab's secret is in anything printed. The case of an agent's tab (that tab only) is
+held by the app's `session_list_tests`.
+
 `remoteFiles` (`tools/e2e/src/scenarios/remote.rs`, remote sessions PR 6, Windows only for now) runs the two Flares of
 `remoteViewer`. B's folder holds `remote-note.txt`; A's remote tab prints its name between the file-link marks (a line
 the scenario wrote in full), and a left click on it in A shows B's note in A's side panel (text, two lines, titled with
@@ -400,16 +466,16 @@ are the same both ways round; the Mac to PC direction is on the by-hand list
 (`docs/remote-sessions-manual-checks.md`).
 
 `remoteUi` (`tools/e2e/src/scenarios/remote.rs`, remote sessions PR 7, Windows only for now) runs B as `remoteViewer`
-does, and A with tabs along the top, a folder of its own and `machines.json` naming one machine (`loop`, "Loopback",
-kind `pc`) that `FLARE_E2E_REMOTE_COMMAND` joins to B. A right-click on A's + lists "Loopback" as the menu's last row
-with the Windows logo; a click on it opens a hidden session on B (one more in `app.state`'s `hidden`, the same strip tab
+does, and A with a folder of its own and `machines.json` naming one machine (`loop`, "Loopback",
+kind `pc`) that `FLARE_E2E_REMOTE_COMMAND` joins to B. A click on the arrow beside A's New tab lists "Loopback" as the menu's last row
+with the Windows logo; a click on it opens a hidden session on B (one more in `app.state`'s `hidden`, the same tab
 count, rule 1302) whose prompt shows in A, and A's new tab wears the PC logo (`app.state`'s `machine`) and a tooltip
 that starts with "Loopback: ". A right-click on that tab has no "Hide here only"; its Close tab takes it from A and
 ends B's session with no ask on B (rules 1192, 1305). Nothing is typed into either shell.
 
 ## Agent browser scenarios (Surfaces stage 4)
 
-`convoPanels` (`tools/e2e/src/scenarios/convo.rs`, Surfaces stage 6) needs no WebView2. It launches with `CLAUDE_CONFIG_DIR` at a folder of its own and a synthetic transcript. One command line in the shell stands in for Claude: it prints the hook line with a session id, waits for a flag file, prints a second session, and never returns to the prompt (a prompt takes the agent and its session back, and a `working` hook would make the close ask a question). It opens Changes with `panel.open`, clicks the first file row (`ui.rect convo-file-0`), appends lines to the transcript, checks that `panel.open` kind `tasks` is refused (the Tasks panel was removed 2026-10-26) and reads the `convo.state` probe, at 100 and 225 percent (42 checks).
+`convoPanels` (`tools/e2e/src/scenarios/convo.rs`, Surfaces stage 6) needs no WebView2. It launches with `CLAUDE_CONFIG_DIR` at a folder of its own and a synthetic transcript. One command line in the shell stands in for Claude: it prints the hook line with a session id, waits for a flag file, prints a second session, and never returns to the prompt (a prompt takes the agent and its session back, and a `working` hook would make the close ask a question). It opens Changes with `panel.open`, clicks the first file row (`ui.rect convo-file-0`), checks that the header has the source switch on This session (no git runs under `--e2e`), appends lines to the transcript, checks that `panel.open` kind `tasks` is refused (the Tasks panel was removed 2026-10-26) and reads the `convo.state` probe, at 100 and 225 percent (44 checks).
 
 `agentBrowser` and `mcpBrowser` (`tools/e2e/src/scenarios/agent_web.rs`) need the same machine as the web panel scenarios (the Edge
 WebView2 Runtime) and, for `mcpBrowser`, `flare-mcp.exe` beside the exe (`cargo build --release -p flare -p flare-mcp`). Local pages
@@ -448,8 +514,8 @@ line. Nothing is fetched, no real window gets input (the person's takeover is th
 
 - `devPreview` (100 and 225 percent, then a launch with `flare.window.devPreview` set to `0` in the profile): at the start no chip and nothing tracked; an address with nothing listening is looked up and gets no chip; a listener makes the chip, named `localhost:<port>`, carrying only the origin and a tooltip of it (`surf7.state`); `ui.rect preview-chip` lies inside the terminal's top right; a real click on it opens the web panel at the origin (`web.state`) and the page the listener serves loads in it (a script reads its title); the panel showing it takes the chip away; a second server's address replaces the chip (one for the newest) and the chip goes within 25 s when that listener is dropped; `Clear-Host` takes a third chip at once while its server still listens and it does not return; a line of remote addresses (`example.com`, `localhost.evil.com`, `evil.test/localhost:3000`, `localhost:3000@evil.test`) gets no chip and tracks nothing; a port the harness itself listens on (not in the tab's tree) is printed, looked up and gets no chip; with the setting off a listening address gets no chip and nothing is tracked.
 - (`agentBoard` was removed on 2026-10-22 with the agent board.)
-- `questionToast`: a stand-in agent in tab 1 works then asks while the person is in tab 2: exactly one notification is recorded, naming the tab and saying who asks; `ToastClick` fronts the tab; the agent asking again with its tab in front records nothing (that run stores `flare.window.notifyAsk` = `1`, since the setting is off by default); in a fresh profile, the setting at its default, a question out of sight records nothing.
-- The probes: `surf7.state` (the chip, its label, how many tabs are tracked, the toast count, the notification count), `notify.log` (what the seam recorded) and the `ui.rect` name `preview-chip`. The test hook has one more request, `ToastClick { tab }`.
+- `questionToast`: a stand-in agent in tab 1 works then asks while the person is in tab 2: exactly one notification is recorded, naming the tab and saying who asks, and it is not taken back while the question is open; `ToastClick` fronts the tab, which takes the notification back once; the agent asking again with its tab in front records nothing (that run stores `flare.window.notifyAsk` = `1`, since the setting is off by default); in a fresh profile, the setting at its default, a question out of sight records nothing.
+- The probes: `surf7.state` (the chip, its label, how many tabs are tracked, the toast count, the notification count), `notify.log` (what the seam recorded: `toasts`, and `withdrawn`, the tabs whose notification was taken back) and the `ui.rect` name `preview-chip`. The test hook has one more request, `ToastClick { tab }`.
 
 ## Mini-apps and diagrams (Surfaces stage 5)
 

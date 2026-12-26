@@ -5,8 +5,6 @@
 export global Glyphs {
     // Tab X: 10 px, stroke 2.4. Window close button: 13 px, stroke 1.8.
     out property <string> close: "M6 6l12 12M18 6L6 18";
-    // The + button: 13 px, stroke 2.
-    out property <string> plus: "M12 6v12m6-6H6";
     // The sidebar's +: 13 px, stroke 2.2.
     out property <string> plus-sidebar: "M12 5v14m7-7H5";
     // The start screen's +: 16 px, stroke 1.6.
@@ -20,8 +18,6 @@ export global Glyphs {
     out property <string> chevron-right: "M9 6l6 6-6 6";
     // Sidebar find: 14 px, stroke 1.8.
     out property <string> search: "M17.5 11a6.5 6.5 0 1 0-13 0a6.5 6.5 0 1 0 13 0zM16 16l4 4";
-    // The +N list's search: 13 px, stroke 2.
-    out property <string> search-small: "M17 11a6 6 0 1 0-12 0a6 6 0 1 0 12 0zM20 20l-4.5-4.5";
     // A shell tab's icon: 18 px, stroke 2.2.
     out property <string> prompt: "M5 7l5 5-5 5M12 17h7";
     // The web bar's "Draw arrow" (2026-11-10): an arrow pointing up and to the left, 12 px, stroke 2.2.
@@ -35,9 +31,24 @@ export global Glyphs {
     out property <string> folder: "M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2.4h7.4a2 2 0 0 1 2 2v6.6a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z";
     // Menu rows: 13 px, filled with Theme.tree-folder.
     out property <string> folder-fill: "M2.5 5.5h6.2l2 2.6h10.8v10.4H2.5z";
-    // The remote folder browser (rule 1282, mockup B): Home, 14 px, stroke 1.7; a file's row, 14 px, stroke 1.6.
+    // The folder window (2026-12-26, mockup W3): its places and folders, 18 px, stroke 1.7; the pin 12 px; up 16 px, stroke 2.
+    out property <string> side-folder: "M3.5 7.2A1.7 1.7 0 0 1 5.2 5.5h4.1l2.2 2.3h7.3a1.7 1.7 0 0 1 1.7 1.7v7.3a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7z";
+    out property <string> side-home: "M4 11.2L12 4.5l8 6.7M6 9.8v8a1.7 1.7 0 0 0 1.7 1.7h8.6a1.7 1.7 0 0 0 1.7-1.7v-8M10 19.5v-5h4v5";
+    out property <string> side-desktop: "M5.2 5h13.6a1.7 1.7 0 0 1 1.7 1.7v10.6a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V6.7A1.7 1.7 0 0 1 5.2 5zM8 15.8h8M3.5 8.5h17";
+    out property <string> side-documents: "M13.5 3.5H7.2a1.7 1.7 0 0 0-1.7 1.7v13.6a1.7 1.7 0 0 0 1.7 1.7h9.6a1.7 1.7 0 0 0 1.7-1.7V8.5zM13.5 3.5v5h5M9 13h6M9 16.5h4";
+    out property <string> side-downloads: "M12 4v10.5M7.5 10.3l4.5 4.4 4.5-4.4M5 19.5h14";
+    out property <string> side-pictures: "M5.2 5h13.6a1.7 1.7 0 0 1 1.7 1.7v10.6a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V6.7A1.7 1.7 0 0 1 5.2 5zM3.8 16.5l4.7-4.7 4.2 4 2.8-2.5 4.7 4.2M15.6 9h.1";
+    out property <string> side-music: "M9.5 17.3V6.2l9-1.7v11.2M9.5 17.3a2.6 2.2 0 1 1-5.2 0a2.6 2.2 0 1 1 5.2 0zM18.5 15.7a2.6 2.2 0 1 1-5.2 0a2.6 2.2 0 1 1 5.2 0z";
+    out property <string> side-videos: "M5.2 5h13.6a1.7 1.7 0 0 1 1.7 1.7v10.6a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V6.7A1.7 1.7 0 0 1 5.2 5zM10.2 9.2v5.6l4.6-2.8z";
+    out property <string> side-computer: "M5.2 4.5h13.6a1.7 1.7 0 0 1 1.7 1.7v8.6a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V6.2a1.7 1.7 0 0 1 1.7-1.7zM12 16.5V20M8.5 20h7";
+    out property <string> side-drive: "M3.5 14.5l2.6-7.4a1.7 1.7 0 0 1 1.6-1.1h8.6a1.7 1.7 0 0 1 1.6 1.1l2.6 7.4M5.2 13h13.6a1.7 1.7 0 0 1 1.7 1.7v1.6a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7v-1.6A1.7 1.7 0 0 1 5.2 13zM16.7 15.5h.1";
+    out property <string> side-pinned: "M9 3.5h6l-.8 6.2 3.3 3.3v1.5h-11V13l3.3-3.3zM12 14.5v6";
+    out property <string> side-up: "M12 19V5.5M6 11l6-6 6 6";
+    // The web bar's Home, 14 px, stroke 1.7; a file's row, 14 px, stroke 1.6.
     out property <string> home: "M4 11l8-7 8 7M6 9.5V20h12V9.5M10 20v-5h4v5";
     out property <string> file: "M7 3.5h7l4 4V20.5H7zM14 3.5V8h4";
+    // The Files view's switch for what git ignores: an eye struck through, 14 px, stroke 1.7.
+    out property <string> eye-off: "M2.5 12C5 7.7 8.2 5.5 12 5.5C15.8 5.5 19 7.7 21.5 12C19 16.3 15.8 18.5 12 18.5C8.2 18.5 5 16.3 2.5 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM4.5 4.5l15 15";
     // The device panel's header (issue 248, mockup A): Rotate left and right and More, 12 px, stroke 1.1 (WebButton).
     out property <string> device-rotate-left: "M4 8V3.5M4 8h4.5M4.6 8A8 8 0 1 1 4 13";
     out property <string> device-rotate-right: "M20 8V3.5M20 8h-4.5M19.4 8A8 8 0 1 0 20 13";
@@ -53,8 +64,26 @@ export global Glyphs {
     out property <string> menu-paste: "M9 3.5h6v3H9zM7 5H4.5v15.5h15V5H17";
     out property <string> menu-link: "M9 15l6-6M7.5 10.5l-2 2a3.5 3.5 0 0 0 5 5l2-2M16.5 13.5l2-2a3.5 3.5 0 0 0-5-5l-2 2";
     out property <string> menu-folder: "M2.5 5.5h6.2l2 2.6h10.8v10.4H2.5z";
+    // Attach files: the `file` glyph's shape.
+    out property <string> menu-file: "M7 3.5h7l4 4V20.5H7zM14 3.5V8h4";
     out property <string> menu-find: "M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15 15l5 5";
     out property <string> menu-help: "M12 3.8a8.2 8.2 0 1 0 0 16.4 8.2 8.2 0 0 0 0-16.4zM9.6 9.4a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.3 1-1.3 1.9M12 16.6v.01";
+    // The sidebar's menus (2026-12-26): 13 px, stroke 1.7. A cloud, a clock, a pen, an arrow back, two lines, the window
+    // with its left pane, a speech box, two arrows in, a branch, a square, a play mark, two tied dots, the cog.
+    out property <string> menu-cloud: "M7 18.5h10a4 4 0 0 0 .7-7.94A6 6 0 0 0 6.2 9.6 4.5 4.5 0 0 0 7 18.5z";
+    out property <string> menu-history: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 7.5V12l3.2 2";
+    out property <string> menu-rename: "M4.5 19.5l.9-3.8L15.8 5.3a1.6 1.6 0 0 1 2.3 0l.6.6a1.6 1.6 0 0 1 0 2.3L8.3 18.6zM13.8 7.3l2.9 2.9";
+    out property <string> menu-reopen: "M4 9.5h10.5a5 5 0 0 1 0 10H9M8 5.5l-4 4 4 4";
+    out property <string> menu-second-line: "M4 8h16M4 15.5h9";
+    out property <string> menu-hide-side: "M4.5 5h15v14h-15zM10.5 5v14M17 9.5L14.5 12l2.5 2.5";
+    out property <string> menu-show-side: "M4.5 5h15v14h-15zM10.5 5v14M14.5 9.5L17 12l-2.5 2.5";
+    out property <string> menu-session: "M4 5h16v11h-8.5L7.5 20v-4H4z";
+    out property <string> menu-compact: "M4.5 4.5l5.5 5.5M10 5.5V10H5.5M19.5 19.5L14 14M14 18.5V14h4.5";
+    out property <string> menu-fork: "M7 4v16M7 13.5c6.5 0 10-1.5 10-8M13.5 8.5L17 5l3.5 3.5";
+    out property <string> menu-end: "M7 7h10v10H7z";
+    out property <string> menu-start: "M8 5.5l10.5 6.5L8 18.5z";
+    out property <string> menu-worktree: "M7 7.5v9M17 9.5c0 4.5-10 2-10 7M9 5.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM9 18.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM19 7.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0z";
+    out property <string> menu-cog: "M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
     // Surfaces menu rows: 13 px, stroke 1.7. A window with a side pane (Show in side panel) and a page with a plus and
     // a minus (the files an agent changed).
     out property <string> menu-panel: "M4.5 5h15a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM14.5 5v14";

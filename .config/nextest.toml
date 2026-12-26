@@ -13,6 +13,12 @@ threads-required = "num-cpus"
 filter = 'package(flare-term) & (test(snapshot_holds_the_lock_under_1_ms) | test(reading_a_huge_screen_full_of_addresses_stays_cheap) | test(a_100_mb_flood_keeps_snapshots_fast_and_arrives_complete))'
 threads-required = "num-cpus"
 
+# The stand-in agent's flood goes through a real shell and has 120 s of wall-clock time to end. A debug build takes 20 to
+# 55 s for it alone; beside the whole suite it ran out of time (2026-12-25, also before the change under test).
+[[profile.default.overrides]]
+filter = 'package(flare) & binary(agent_real) & test(an_output_flood_from_a_stand_in_agent_is_not_scored_when_hooked)'
+threads-required = "num-cpus"
+
 # The Mac CEF engine probes start a whole Chromium (browser, GPU, network and renderer processes) and shut it down.
 # Beside the whole suite on a three-core macOS runner the paint probe took 26 s instead of 6 to 13 and its process
 # exited 2 during the engine's shutdown, after every check had passed (run 43054686157, main 794a9a28); alone it passes every
@@ -30,3 +36,9 @@ cef-probe = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = '(package(flare-web) & binary(cef_macos)) | (package(flare-cef) & binary(engine_macos)) | (package(flare-cef) & test(/helpers::tests/))'
 test-group = 'cef-probe'
+
+# The release script tests run PowerShell with no limit of their own, so a hung one would hold the run until the CI
+# job's own limit. A test here that is still running after five minutes is stopped and fails.
+[[profile.default.overrides]]
+filter = 'package(flare) & binary(release_files)'
+slow-timeout = { period = "60s", terminate-after = 5 }

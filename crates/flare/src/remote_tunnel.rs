@@ -20,8 +20,10 @@ use std::time::{Duration, Instant};
 
 use crate::machines::{Machine, argv_word};
 
-/// How long a tunnel may take to come up (ssh's login included) before it is closed and said.
-pub const TUNNEL_WAIT: Duration = Duration::from_secs(20);
+/// How long a tunnel may take to come up (ssh's login included) before it is closed and said. Longer than ssh's own
+/// connect limit with time for the login, so a host that does not answer is said in ssh's words first.
+pub const TUNNEL_WAIT: Duration = Duration::from_secs(30);
+const _: () = assert!(TUNNEL_WAIT.as_secs() > crate::remote_link::CONNECT_TIMEOUT_S as u64);
 
 /// An open tunnel: the local port it listens on, and whether it still carries. Dropping it closes it (off the UI
 /// thread).
@@ -88,7 +90,8 @@ pub fn tunnel_argv(ssh: &str, m: &Machine, local_port: u16, host_port: u16) -> O
     if !argv_word(&m.ssh) || local_port == 0 || host_port == 0 {
         return None;
     }
-    // The machine's own options (rule 1249): the connect timeout, Flare's key and known-hosts file, the port.
+    // The machine's own options (rule 1249): the connect timeout, the keepalive (a tunnel whose network changed ends,
+    // so rule 1214 opens it again), Flare's key and known-hosts file, the port.
     let opts = crate::remote_link::machine_opts(m)?;
     let mut argv = vec![
         ssh.to_string(),
@@ -149,6 +152,15 @@ fn listens(port: u16) -> bool {
     .is_ok()
 }
 
+/// BLOCKING (it reads the TCP table): whether the forward on `port` is up and is ssh's own: something listens there and
+/// every listener is `pid` or a process below it (a wrapper's ssh). Another program that took the port between
+/// [`free_port`] and ssh's own bind never counts, so the page never shows its answers.
+fn forward_ready(port: u16, pid: u32) -> bool {
+    use flare_win::tcp_owner::{listener_pids, listening_in_tree, only_owner};
+    // ssh itself is asked for first, in the forward's own family (127.0.0.1): the usual case, with no process list read.
+    listens(port) && (only_owner(&listener_pids(port), pid) || listening_in_tree(port, pid))
+}
+
 /// BLOCKING (it starts ssh and waits for the forward): the real tunnel. A worker's call.
 pub fn open_ssh(ask: &TunnelAsk, wait: Duration) -> Result<Tunnel, String> {
     let name = &ask.machine.name;
@@ -194,7 +206,7 @@ pub fn open_ssh(ask: &TunnelAsk, wait: Duration) -> Result<Tunnel, String> {
                 None => format!("the tunnel to {name} did not open (ssh ended: {status})"),
             });
         }
-        if listens(local) {
+        if forward_ready(local, child.id()) {
             break;
         }
         if Instant::now() >= end {
@@ -329,7 +341,11 @@ mod tests {
                 "-L",
                 "127.0.0.1:50123:localhost:5173",
                 "-o",
-                "ConnectTimeout=5",
+                "ConnectTimeout=15",
+                "-o",
+                "ServerAliveInterval=15",
+                "-o",
+                "ServerAliveCountMax=3",
                 "-l",
                 "max",
                 "--",
@@ -346,10 +362,14 @@ mod tests {
         };
         let argv = tunnel_argv("ssh", &paired, 1, 2).unwrap();
         assert_eq!(
-            argv[argv.len() - 16..],
+            argv[argv.len() - 20..],
             [
                 "-o",
-                "ConnectTimeout=5",
+                "ConnectTimeout=15",
+                "-o",
+                "ServerAliveInterval=15",
+                "-o",
+                "ServerAliveCountMax=3",
                 "-o",
                 "IdentitiesOnly=yes",
                 "-i",
@@ -413,31 +433,50 @@ mod tests {
         assert_eq!(tunnel_url("http://localhost:1/", 0), None);
     }
 
+    /// Starts `cmd` with no window and no stdio.
+    fn quiet(mut cmd: std::process::Command) -> std::process::Child {
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.spawn().unwrap()
+    }
+
+    /// A program that does nothing for `secs` seconds.
+    fn long(secs: &str) -> std::process::Command {
+        if cfg!(windows) {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", secs, "127.0.0.1"]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sleep");
+            c.arg(secs);
+            c
+        }
+    }
+
+    /// Rule 1213: the tunnel is up only when its own ssh holds the port: a listener of another program on it is not the
+    /// forward.
+    #[test]
+    fn another_programs_listener_is_not_the_tunnels_forward() {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let mut ssh = quiet(long("30"));
+        let foreign = forward_ready(port, ssh.id());
+        let own = forward_ready(port, std::process::id());
+        ssh.kill().unwrap();
+        ssh.wait().unwrap();
+        assert!(!foreign, "the listener is this program's, not the child's");
+        assert!(own, "the listener's own program counts");
+    }
+
     /// Rule 1214: an ssh tunnel's `alive` is whether its child still runs: true while it runs, false once it ended.
     #[test]
     fn a_tunnels_child_counts_as_running_only_until_it_ends() {
-        fn quiet(mut cmd: std::process::Command) -> std::process::Child {
-            cmd.stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            cmd.spawn().unwrap()
-        }
-        let long = |secs: &str| {
-            if cfg!(windows) {
-                let mut c = std::process::Command::new("ping");
-                c.args(["-n", secs, "127.0.0.1"]);
-                c
-            } else {
-                let mut c = std::process::Command::new("sleep");
-                c.arg(secs);
-                c
-            }
-        };
         let running = std::sync::Mutex::new(quiet(long("30")));
         assert!(child_running(&running));
         running.lock().unwrap().kill().unwrap();

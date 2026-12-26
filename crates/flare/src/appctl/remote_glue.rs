@@ -14,14 +14,11 @@
 
 use std::sync::Arc;
 
-use flare_agent::resume::valid_resume;
-use flare_agent::reveal::agent_of_resume;
 use flare_ctl::{CtlError, code};
 use serde_json::{Value, json};
 
-use flare_tabs::restore::MAX_HIDDEN;
-
 use super::AppCtl;
+use super::past_glue::ForViewer;
 use crate::ctl_app::CtlOp;
 
 /// The opener's name when its link named none (an older bridge, rule 1211's `viewer_of`).
@@ -201,6 +198,17 @@ impl HostConvoView {
         false
     }
 
+    /// [`HostConvoView::take`] for a read whose tab may have closed while the worker read (`open`: it is still there): a
+    /// closed tab's words are dropped, and the feed the late read made again goes too.
+    pub(crate) fn take_if_open(&mut self, r: &HostConvoRead, open: bool) -> bool {
+        if !open {
+            self.reading = false;
+            self.forget(&r.tab);
+            return false;
+        }
+        self.take(r)
+    }
+
     /// The tab closed: its viewer, its words and its feed go.
     pub(crate) fn forget(&mut self, tab: &str) {
         self.viewers.remove(tab);
@@ -214,6 +222,7 @@ impl HostConvoView {
 impl AppCtl {
     /// The window hands over the remote host (startup, when the bridge key was written).
     pub fn set_remote_host(&mut self, host: Arc<crate::remote_host::RemoteHost>) {
+        host.past().set(self.past_deps());
         self.remote_host = Some(host);
     }
 
@@ -221,6 +230,13 @@ impl AppCtl {
     #[cfg(test)]
     pub(crate) fn remote_host(&self) -> Option<Arc<crate::remote_host::RemoteHost>> {
         self.remote_host.clone()
+    }
+
+    /// Rule 1210: what the open with this id was answered lately, while its session is still there.
+    fn opened_before(&self, open_id: Option<&str>) -> Option<Value> {
+        let o = self.remote_host.as_ref()?.opened(open_id?)?;
+        let there = self.model.is_hidden(&o.tab);
+        there.then(|| json!({"tab": o.tab, "session": o.session}))
     }
 
     /// One `remote.*` op on the UI thread. Only hidden sessions answer (rule 1303): an op that names any other tab (one
@@ -239,52 +255,30 @@ impl AppCtl {
             } => {
                 // Rule 1210: the same open sent again (its answer was lost to a broken link) gets the session the
                 // first one opened, while that session is still there; never a second one, and never refused.
-                if let (Some(oid), Some(host)) = (open_id.as_deref(), self.remote_host.as_ref())
-                    && let Some(o) = host.opened(oid)
-                    && self.model.is_hidden(&o.tab)
-                {
-                    return Ok(json!({"tab": o.tab, "session": o.session}));
+                if let Some(answer) = self.opened_before(open_id.as_deref()) {
+                    return Ok(answer);
                 }
-                // Max 2026-11-19: one machine holds at most 50 hidden sessions.
-                if self.model.hidden().len() >= MAX_HIDDEN {
-                    return Err(CtlError::new(
-                        code::BUSY,
-                        format!(
-                            "this machine already runs {MAX_HIDDEN} sessions for other machines; end one there first"
-                        ),
-                    ));
-                }
-                let opener = opener.unwrap_or_else(|| OPENER_UNNAMED.to_string());
-                let now = self.now();
-                // Rule 1302: a hidden session, never a strip tab: nothing in front moves, nothing shows here.
-                let id = self
-                    .model
-                    .open_hidden(&folder, &opener, open_id.as_deref(), None, now);
-                // Only an id that passed the check is a resume (the worker checked it, and the host checks it again).
-                let resume = valid_resume(resume.as_deref()).map(str::to_string);
-                if let (Some(oid), Some(host)) = (open_id.as_deref(), self.remote_host.as_ref()) {
-                    host.note_opened(
-                        oid,
-                        crate::remote_host::Opened {
-                            tab: id.clone(),
-                            session: resume.clone(),
-                        },
-                    );
-                }
-                // Remote-sized from birth: the opener's first resize sizes it, the window's refits never do.
-                self.deps
-                    .host
-                    .spawn_hidden(&id, &folder, resume.as_deref(), None);
-                self.note_spawn(&id, &folder, resume.is_some());
-                self.hub.on_spawned(&id, &folder, resume.as_deref());
-                self.hub.on_hidden_tab(&id);
-                let kind = resume.as_deref().map(agent_of_resume);
-                if kind.is_some() {
-                    self.model.set_agent(&id, kind);
-                }
-                self.refresh();
-                Ok(json!({"tab": id, "session": resume}))
+                self.open_for_viewer(ForViewer {
+                    folder,
+                    resume,
+                    open_id,
+                    opener,
+                    env: None,
+                })
             }
+            CtlOp::RemoteResume {
+                folder,
+                session,
+                account,
+                open_id,
+                opener,
+            } => match self.opened_before(open_id.as_deref()) {
+                Some(answer) => Ok(answer),
+                None => {
+                    self.resume_for_viewer(folder, &session, account.as_deref(), open_id, opener)
+                }
+            },
+            CtlOp::RemotePast => self.past_facts(),
             CtlOp::RemoteTabs => {
                 let tabs: Vec<Value> = self
                     .hidden_rows()
@@ -519,14 +513,33 @@ impl AppCtl {
     /// Rules 296 and 1302: this host holds the system awake while a hidden session (followed or not: nobody here sees
     /// it, and its opener cannot reach a sleeping host) or a tab a remote viewer follows has an agent at work, and lets
     /// go once none does or the window ends (the hold is dropped with it).
+    ///
+    /// With "Keep the PC awake while agents work" on (rule 296 as amended 2026-12-25) an agent at work in any tab this
+    /// machine runs holds it too, and for a minute after the last of them ([`crate::awake_grace`]). A remote tab's work
+    /// is its own host's: it never holds this machine.
     pub(crate) fn sync_keep_awake(&mut self) {
         let at_work = |t: &str| self.hub.working(t) && self.hub.agent_here(t);
-        let want = self.model.hidden().iter().any(|h| at_work(&h.tab.id))
+        let hidden_work = self.model.hidden().iter().any(|h| at_work(&h.tab.id));
+        let remote_want = hidden_work
             || self
                 .remote_host
                 .as_ref()
                 .is_some_and(|h| h.followed_tabs().iter().any(|t| at_work(t)));
-        match (want, self.awake_hold.is_some()) {
+        let busy = hidden_work
+            || self
+                .model
+                .state
+                .tabs
+                .iter()
+                .any(|t| t.remote.is_none() && at_work(&t.id));
+        let on = flare_settings::agent_prefs::keep_awake_on(&self.prefs);
+        // Stepped every time, a remote session at work or not: the grace counts from the last work it saw.
+        let now = self.now();
+        let local_want = self.awake.step(on, busy, now);
+        if self.awake.next_due().is_some() {
+            self.kick();
+        }
+        match (remote_want || local_want, self.awake_hold.is_some()) {
             (true, false) => {
                 self.awake_hold = self.keep_awake.as_ref().map(|k| k.hold());
                 if self.awake_hold.is_some() {
@@ -570,7 +583,7 @@ impl AppCtl {
         }
     }
 
-    /// The keep-awake the host holds while a remote session works (startup; a test gives a fake).
+    /// What holds the system awake while an agent works (startup; a test gives a fake).
     pub fn set_keep_awake(&mut self, k: Arc<dyn flare_win::keep_awake::KeepAwake>) {
         self.keep_awake = Some(k);
     }
@@ -703,6 +716,10 @@ impl AppCtl {
         for (id, st) in news {
             self.rconvo.heard(&id, st.host_sized, st.session.is_some());
             self.hub.on_remote_status(&id, &st);
+            match &st.session {
+                Some(s) => self.far_sessions.insert(id.clone(), s.clone()),
+                None => self.far_sessions.remove(&id),
+            };
             let was = self.remote_compact.get(&id).copied().flatten();
             if st.compact {
                 self.remote_compact.insert(id.clone(), st.context);
@@ -881,6 +898,8 @@ impl AppCtl {
         if self.hconvo.reading || self.hconvo.due.is_some_and(|d| now < d) {
             return;
         }
+        // Set before the returns below, so a turn that reads nothing does not come due again at once.
+        self.hconvo.due = Some(now + HOST_CONVO_EVERY_MS);
         let Some(dir) = self.convo.claude_dir() else {
             return;
         };
@@ -892,7 +911,6 @@ impl AppCtl {
         else {
             return;
         };
-        self.hconvo.due = Some(now + HOST_CONVO_EVERY_MS);
         self.hconvo.reading = true;
         let since = self.hconvo.since(&tab, &session);
         let feeds = Arc::clone(&self.hconvo.feeds);
@@ -917,7 +935,8 @@ impl AppCtl {
 
     /// A worker's read for the host's own fitted view (rule 1211): taken, and the window shows it while it stands.
     pub(crate) fn on_host_convo(&mut self, read: HostConvoRead) {
-        if self.hconvo.take(&read) {
+        let open = self.is_shell_tab(&read.tab);
+        if self.hconvo.take_if_open(&read, open) {
             self.push_remote_convo();
         }
         self.kick();
@@ -1035,6 +1054,25 @@ mod tests {
         v.forget("t1");
         assert_eq!(v.viewer("t1"), "");
         assert_eq!(v.shown_for("t1", "s2"), None);
+    }
+
+    /// Rule 1211: a read that comes back after its tab closed is dropped, and the next read can start.
+    #[test]
+    fn a_read_for_a_closed_tab_is_dropped() {
+        let mut v = HostConvoView {
+            reading: true,
+            ..HostConvoView::default()
+        };
+        let late = read(
+            "gone",
+            "s",
+            json!({"entries": [said(1, "late")], "reset": false}),
+        );
+        assert!(!v.take_if_open(&late, false));
+        assert!(v.read.is_none(), "nothing of the closed tab is held");
+        assert!(!v.reading, "the next read can start");
+        assert!(v.take_if_open(&late, true), "an open tab's read is taken");
+        assert_eq!(texts(&v, "gone", "s"), ["late"]);
     }
 
     /// The viewer's machine as its resize named it; a bridge that named none leaves the line without a machine.

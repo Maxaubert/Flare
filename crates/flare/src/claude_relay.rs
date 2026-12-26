@@ -46,6 +46,11 @@ pub const FIRST_PARTY_VAR: &str = "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL";
 pub const LOOPBACK_VAR: &str = "CLAUDE_GATEWAY_ALLOW_LOOPBACK";
 /// A connection with no new request for this long is closed.
 const IDLE: Duration = Duration::from_secs(300);
+/// An answer from Anthropic with no byte for this long is given up (a connection a sleep or a network change left half
+/// open). A streamed answer pings far more often, however long it runs.
+const UPSTREAM_IDLE: Duration = Duration::from_secs(600);
+/// How long the relay waits after a connection it could not take (no free file handles) before it tries the next.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 /// Headers never passed on (Hats' `GatewayForward.hopByHop`). `accept-encoding` is set to `identity` upstream instead,
 /// so the bytes passed back are the ones Anthropic sent.
 pub const HOP_BY_HOP: [&str; 11] = [
@@ -276,6 +281,15 @@ struct Ctx {
     sink: Option<Sink>,
 }
 
+/// How the relay asks Anthropic. `idle` restarts with every read, so it never cuts a long answer that still comes.
+fn upstream_config(idle: Duration) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(idle))
+}
+
 /// A running relay.
 pub struct Relay {
     ctx: Arc<Ctx>,
@@ -284,12 +298,7 @@ pub struct Relay {
 impl Relay {
     /// Binds `127.0.0.1` on a port the OS picks and serves on a thread of its own.
     pub fn start(upstream: &str, settle: Duration, sink: Option<Sink>) -> std::io::Result<Relay> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(30)))
-            .build()
-            .into();
+        let agent: ureq::Agent = upstream_config(UPSTREAM_IDLE).build().into();
         Relay::start_with(upstream, settle, sink, agent)
     }
 
@@ -384,14 +393,15 @@ static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 /// The most usage answers kept until the window takes them.
 const SEEN_MAX: usize = 64;
 
-/// Whether this Flare runs the live switch, and so may run the relay fallback (rules 1663, 1664 and 1730): Windows
-/// only, and never when the person set their own `ANTHROPIC_BASE_URL` (their tabs keep it) or `CLAUDE_CONFIG_DIR` (the
-/// live login is then not `~/.claude`'s). Else why not, for the diag line.
+/// Whether this Flare runs the live switch, and so may run the relay fallback (rules 1663, 1664, 1730 and 1934): on a
+/// system whose live login it can reach (`supported`: Windows, macOS, [`crate::live_switch::supported`]), and never
+/// when the person set their own `ANTHROPIC_BASE_URL` (their tabs keep it) or `CLAUDE_CONFIG_DIR` (the live login is
+/// then not `~/.claude`'s). Else why not, for the diag line.
 pub fn launch_allowed(
-    windows: bool,
+    supported: bool,
     get: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<(), &'static str> {
-    if !windows {
+    if !supported {
         return Err("not on this system; tabs are moved the old way");
     }
     if get(BASE_VAR).is_some() {
@@ -403,13 +413,15 @@ pub fn launch_allowed(
     Ok(())
 }
 
-/// Starts the app's relay once (Windows; the macOS login lives in the keychain, and the old move stays there). None
+/// Starts the app's relay once (where the live switch runs, [`launch_allowed`]). None
 /// when the person set their own `ANTHROPIC_BASE_URL` (their tabs are left alone, rule 1664) or the port failed (the
 /// old move is used, a diag line says so).
 pub fn launch() -> Option<&'static Relay> {
     RELAY
         .get_or_init(|| {
-            if let Err(why) = launch_allowed(cfg!(windows), &|k| std::env::var_os(k)) {
+            if let Err(why) =
+                launch_allowed(crate::live_switch::supported(), &|k| std::env::var_os(k))
+            {
                 log::info!("claude relay: {why}");
                 return None;
             }
@@ -446,8 +458,22 @@ pub fn take_seen() -> Vec<Seen> {
 }
 
 fn accept_loop(listener: TcpListener, ctx: Arc<Ctx>) {
+    let mut failing = false;
     for conn in listener.incoming() {
-        let Ok(stream) = conn else { continue };
+        let stream = match conn {
+            Ok(s) => s,
+            Err(e) => {
+                // Said once for a run of failures.
+                if !failing {
+                    log::warn!("claude relay: a connection could not be taken: {e}");
+                }
+                failing = true;
+                // sync-ok: the relay's own accept thread
+                std::thread::sleep(ACCEPT_PAUSE);
+                continue;
+            }
+        };
+        failing = false;
         // Loopback only: the listener is bound to 127.0.0.1, and a peer from elsewhere is closed.
         if !stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
             continue;

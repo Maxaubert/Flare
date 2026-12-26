@@ -14,9 +14,6 @@ fn def(id: &str) -> &'static RowDef {
     row(id).expect("the misc pages draw only rows of the tables")
 }
 
-/// The subtext of the log folder row while its path is not known.
-const FOLDER_UNKNOWN: &str = "Kept on this PC and never sent.";
-
 /// The Diagnostics page model: the verbose switch, the log folder and Mark a problem.
 pub fn build_diagnostics(env: &PageEnv<'_>) -> PageModel {
     let verbose = switch_row(def("diag-verbose"), env.diag.verbose);
@@ -25,7 +22,7 @@ pub fn build_diagnostics(env: &PageEnv<'_>) -> PageModel {
         sub: if has_dir {
             env.diag.dir.clone()
         } else {
-            FOLDER_UNKNOWN.to_string()
+            def("diag-folder").sub.to_string()
         },
         buttons: vec![Button {
             id: "open",
@@ -150,7 +147,12 @@ mod tests {
         with_env_fields("0.0.0", COPYRIGHT, diag(false, ""), false, |env| {
             let page = build_diagnostics(env);
             let r = row_of(&page, "diag-folder").expect("row");
-            assert_eq!(r.sub, "Kept on this PC and never sent.");
+            let want = if cfg!(target_os = "macos") {
+                "Kept on this Mac and never sent."
+            } else {
+                "Kept on this PC and never sent."
+            };
+            assert_eq!(r.sub, want);
             assert_eq!(r.buttons.len(), 1);
             assert_eq!(r.buttons[0].id, "open");
             assert_eq!(r.buttons[0].label, "Open folder");

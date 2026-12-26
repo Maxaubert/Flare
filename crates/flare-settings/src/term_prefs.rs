@@ -5,7 +5,7 @@
 //! default ON: the agent hotkeys of the chord table are the app's while it is on). The old
 //! `flare.window.rightClickReports` key is no longer read: a right-click always opens Flare's menu.
 
-use crate::kv::{PrefStore, Subscription, bool_pref_get, bool_pref_set};
+use crate::kv::{EnumPref, PrefStore, Subscription, bool_pref_get, bool_pref_set};
 
 const SHELL_KEY: &str = "flare.term.shell";
 const AGENT_KEYS: &str = "flare.window.agentKeys";
@@ -16,6 +16,11 @@ const DEV_PREVIEW: &str = "flare.window.devPreview";
 const WRAP_PREVIEWS: &str = "flare.window.wrapPreviews";
 const HOVER_THUMBS: &str = "flare.window.hoverThumbs";
 const OPTION_AS_META: &str = "flare.term.optionAsMeta";
+const OPEN_LINKS: EnumPref = EnumPref {
+    key: "flare.window.openLinks",
+    allowed: &["system", "panel"],
+    fallback: "system",
+};
 
 /// The shell the user chose. None until chosen; an empty stored value reads as None too.
 pub fn saved_shell_id(s: &PrefStore) -> Option<String> {
@@ -28,6 +33,39 @@ pub fn agent_keys(s: &PrefStore) -> bool {
 
 pub fn set_agent_keys(s: &PrefStore, on: bool) {
     bool_pref_set(s, AGENT_KEYS, on);
+}
+
+/// Where a clicked web link opens: the system browser, or the tab's browser panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenLinks {
+    System,
+    Panel,
+}
+
+impl OpenLinks {
+    /// The stored word, which is also the option's id in the row's list.
+    pub fn word(self) -> &'static str {
+        match self {
+            OpenLinks::System => "system",
+            OpenLinks::Panel => "panel",
+        }
+    }
+}
+
+/// Open web links in: the system browser until the panel is chosen. An unknown stored word reads as the system
+/// browser and is left as it is.
+pub fn open_links(s: &PrefStore) -> OpenLinks {
+    match OPEN_LINKS.get(s) {
+        "panel" => OpenLinks::Panel,
+        _ => OpenLinks::System,
+    }
+}
+
+/// Stores one of the two words; any other word changes nothing.
+pub fn set_open_links_word(s: &PrefStore, word: &str) {
+    if OPEN_LINKS.allowed.contains(&word) {
+        OPEN_LINKS.set(s, word);
+    }
 }
 
 /// Open previews in Flare (Surfaces stage 1): a left click on a path to a picture or a text file
@@ -162,6 +200,27 @@ mod tests {
         assert!(!app_network(&s), "an unknown value reads as the default");
         s.set("flare.web.appNetwork", "true");
         assert!(!app_network(&s));
+    }
+
+    #[test]
+    fn web_links_open_in_the_system_browser_until_the_panel_is_chosen() {
+        let s = PrefStore::memory();
+        assert_eq!(open_links(&s), OpenLinks::System);
+        for v in [OpenLinks::Panel, OpenLinks::System] {
+            set_open_links_word(&s, v.word());
+            assert_eq!(open_links(&s), v);
+            assert_eq!(s.get("flare.window.openLinks").as_deref(), Some(v.word()));
+        }
+        set_open_links_word(&s, "panel");
+        set_open_links_word(&s, "zen");
+        assert_eq!(open_links(&s), OpenLinks::Panel, "junk is not stored");
+        s.set("flare.window.openLinks", "junk");
+        assert_eq!(open_links(&s), OpenLinks::System);
+        assert_eq!(
+            s.get("flare.window.openLinks").as_deref(),
+            Some("junk"),
+            "a read writes nothing back"
+        );
     }
 
     #[test]

@@ -33,6 +33,7 @@ fn prefs() -> DictPrefs {
         model: "tiny".into(),
         anywhere: true,
         look: Default::default(),
+        words: Vec::new(),
     }
 }
 
@@ -214,9 +215,59 @@ fn a_wav_played_as_the_microphone_is_heard_resampled_and_pasted_into_the_tab_in_
         .collect();
     assert_eq!(
         pastes,
-        vec![(TAB.to_string(), format!("{} ", clean_transcript(SAID)))]
+        vec![(
+            TAB.to_string(),
+            format!("{} ", clean_transcript(SAID, "en"))
+        )]
     );
     assert!(!pastes[0].1.contains('\n') && !pastes[0].1.contains('\r'));
     assert_eq!(run.c.view().phase, Phase::Idle);
     assert!(!run.c.recording());
+}
+
+/// The person's own words, from the stored list to the paste: rewritten once, after the cleaning.
+#[test]
+fn a_stored_word_is_put_right_in_the_final_text() {
+    let stored = r#"[{"word":"GitHub","sounds":[]},{"word":7}]"#;
+    let kv = |key: &str| match key {
+        "flare.dictation.enabled" => Some("1".to_string()),
+        "flare.dictation.model" => Some("tiny".to_string()),
+        "flare.dictation.words" => Some(stored.to_string()),
+        _ => None,
+    };
+    let p = flare_dictation::prefs::read(&kv, &[]);
+    let mut run = Run {
+        c: Controller::new(p.clone()),
+        started: Instant::now(),
+        all: Vec::new(),
+    };
+    run.ev(Event::Prefs(p));
+    run.ev(Event::Front(Some(TAB.into())));
+    run.ev(Event::Key(KeyAction::Start));
+    run.ev(Event::MicOpened);
+    run.ev(Event::Frame {
+        level: 0.5,
+        samples: vec![0.1; TARGET_RATE as usize],
+    });
+    let fx = run.ev(Event::Key(KeyAction::Stop));
+    let id = fx
+        .iter()
+        .find_map(|e| match e {
+            Effect::Transcribe { id, req } if req.final_ => Some(*id),
+            _ => None,
+        })
+        .expect("the release asks for the final pass");
+    let result = TranscribeResult::Ok("Um, push it to git hub and look at github's page.".into());
+    let fx = run.ev(Event::Heard { id, result });
+    let pasted: Vec<&str> = fx
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Paste { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        pasted,
+        vec!["Push it to GitHub and look at GitHub's page. "]
+    );
 }

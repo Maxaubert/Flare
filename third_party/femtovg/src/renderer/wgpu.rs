@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use rgb::bytemuck;
-use wgpu::util::DeviceExt;
 
 use crate::image::ImageStore;
 use crate::paint::GlyphTexture;
@@ -1738,11 +1737,18 @@ impl<'a> RenderPassBuilder<'a> {
         // WebGL requires 16 byte alignment for uniforms, so pad accordingly.
         let viewport_padded: [f32; 4] = [viewport[0], viewport[1], 0.0, 0.0];
 
-        let view_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        // Flare (change 3): `create_buffer_init` panics when the device was lost inside the frame, and no error handler
+        // can stop it. Written by hand, a buffer that is not there is left alone.
+        let view_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Vertex Uniform Buffer for Viewport"),
-            contents: bytemuck::cast_slice(&viewport_padded),
+            size: 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
         });
+        if let Ok(mut range) = view_buf.get_mapped_range_mut(..) {
+            range.slice(..).copy_from_slice(bytemuck::cast_slice(&viewport_padded));
+        }
+        view_buf.unmap();
 
         let viewport_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             layout: viewport_bind_group_layout,

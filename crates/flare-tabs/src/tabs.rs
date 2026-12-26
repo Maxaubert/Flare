@@ -241,9 +241,98 @@ pub fn reorder_tabs(tabs: &[Tab], id: &str, to_index: usize) -> Vec<Tab> {
     next
 }
 
+/// The computer a tab is on: a machine's id, None for this one.
+pub fn computer(t: &Tab) -> Option<&str> {
+    t.remote.as_ref().map(|m| m.id.as_str())
+}
+
+/// Whether the open shell tabs are on two or more computers: the sidebar then groups them (2026-12-26). Settings is on
+/// none.
+pub fn on_two_computers(tabs: &[Tab]) -> bool {
+    let mut shells = tabs.iter().filter(|t| t.kind != TabKind::Settings);
+    shells
+        .next()
+        .is_some_and(|first| shells.any(|t| computer(t) != computer(first)))
+}
+
+/// The tabs with each computer's together, the computers in the order of their first tab and Settings last. Tabs on one
+/// computer only stay as they are.
+pub fn group_tabs(tabs: Vec<Tab>) -> Vec<Tab> {
+    if !on_two_computers(&tabs) {
+        return tabs;
+    }
+    let mut groups: Vec<(Option<String>, Vec<Tab>)> = Vec::new();
+    let mut settings = Vec::new();
+    for t in tabs {
+        if t.kind == TabKind::Settings {
+            settings.push(t);
+            continue;
+        }
+        match groups
+            .iter_mut()
+            .find(|(c, _)| c.as_deref() == computer(&t))
+        {
+            Some((_, list)) => list.push(t),
+            None => groups.push((computer(&t).map(str::to_string), vec![t])),
+        }
+    }
+    groups
+        .into_iter()
+        .flat_map(|(_, list)| list)
+        .chain(settings)
+        .collect()
+}
+
+/// The places of the tabs that a carried tab at `from` may be dropped between: its computer's, or all when the tabs are
+/// not grouped. Settings has only its own.
+pub fn drop_range(tabs: &[Tab], from: usize) -> std::ops::Range<usize> {
+    let Some(t) = tabs.get(from) else {
+        return 0..tabs.len();
+    };
+    if !on_two_computers(tabs) {
+        return 0..tabs.len();
+    }
+    if t.kind == TabKind::Settings {
+        return from..from + 1;
+    }
+    let same = |o: &Tab| o.kind != TabKind::Settings && computer(o) == computer(t);
+    let first = tabs.iter().position(same).unwrap_or(from);
+    let last = tabs.iter().rposition(same).unwrap_or(from);
+    first..last + 1
+}
+
+/// Moves a computer's tabs as one block: `to` is the place among the groups to land in front of, as in [`reorder_tabs`].
+pub fn move_group(tabs: Vec<Tab>, machine: Option<&str>, to: usize) -> Vec<Tab> {
+    let tabs = group_tabs(tabs);
+    if !on_two_computers(&tabs) {
+        return tabs;
+    }
+    let mut order: Vec<Option<String>> = Vec::new();
+    for t in tabs.iter().filter(|t| t.kind != TabKind::Settings) {
+        let c = computer(t).map(str::to_string);
+        if !order.contains(&c) {
+            order.push(c);
+        }
+    }
+    let Some(from) = order.iter().position(|c| c.as_deref() == machine) else {
+        return tabs;
+    };
+    let moved = order.remove(from);
+    let at = if to > from { to - 1 } else { to }.min(order.len());
+    order.insert(at, moved);
+    let (settings, shells): (Vec<Tab>, Vec<Tab>) =
+        tabs.into_iter().partition(|t| t.kind == TabKind::Settings);
+    order
+        .iter()
+        .flat_map(|c| shells.iter().filter(move |t| computer(t) == c.as_deref()))
+        .cloned()
+        .chain(settings)
+        .collect()
+}
+
 /// One folder however it was spelled: case, slash direction, trailing separator.
 fn folder_key(p: &str) -> String {
-    path_parts(p).join("\\").to_lowercase()
+    path_parts(p).join("/").to_lowercase()
 }
 
 /// The labels shown on the strip. A base name shared by tabs over different folders becomes
@@ -288,6 +377,13 @@ mod tests {
         let s = add_tab(&TabState::default(), "a", r"C:\w\api");
         let s = add_tab(&s, "b", r"C:\w\web");
         add_tab(&s, "c", r"D:\x\api")
+    }
+
+    #[test]
+    fn a_backslash_in_a_mac_folder_name_is_not_a_separator() {
+        let s = add_tab(&TabState::default(), "a", "/w/b\\c/src");
+        let s = add_tab(&s, "b", "/w/b/c/src");
+        assert_eq!(tab_labels(&s.tabs), vec!["src - b\\c", "src - c"]);
     }
 
     fn ids(tabs: &[Tab]) -> Vec<&str> {

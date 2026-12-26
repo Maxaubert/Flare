@@ -106,7 +106,8 @@ pub struct DiffRow {
     pub text: String,
 }
 
-fn row(kind: RowKind, old_no: usize, new_no: usize, text: impl Into<String>) -> DiffRow {
+/// A row, its text cut to [`LINE_CHARS`].
+pub fn row(kind: RowKind, old_no: usize, new_no: usize, text: impl Into<String>) -> DiffRow {
     let mut text: String = text.into();
     if let Some((cut, _)) = text.char_indices().nth(LINE_CHARS) {
         // Keep LINE_CHARS - 1 characters and the marker, so the row is LINE_CHARS long.
@@ -239,7 +240,7 @@ pub fn file_diff(convo: &Convo, path: &str) -> FileDiff {
 }
 
 /// Pushes a row unless the file is full; the row that does not fit becomes the closing note. False once full.
-fn push(out: &mut FileDiff, r: DiffRow) -> bool {
+pub fn push(out: &mut FileDiff, r: DiffRow) -> bool {
     if out.truncated {
         return false;
     }

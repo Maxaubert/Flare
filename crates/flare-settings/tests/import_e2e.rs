@@ -125,8 +125,8 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, (SystemTime, Vec<u8>)> {
     out
 }
 
-/// The owner's Stable key set, as Local Storage holds it: the retired keys and the dropped
-/// microphone key included, so the import has to step over them.
+/// The owner's Stable key set, as Local Storage holds it: the retired keys and the dropped keys (the
+/// microphone, the tab position) included, so the import has to step over them.
 fn stable_profile_entries() -> Vec<(&'static str, &'static str)> {
     vec![
         ("prism.term.theme", "custom"),
@@ -172,7 +172,6 @@ fn a_pt_stable_profile_becomes_a_flare_profile_before_the_first_paint() {
     let expect = [
         ("flare.term.fontPct", "130"),
         ("flare.window.edges", "faint"),
-        ("flare.window.tabLayout", "vertical"),
         ("flare.window.sidebar", "open"),
         ("flare.newtab.mode", "folder"),
         ("flare.help.shell", "powershell"),
@@ -200,6 +199,7 @@ fn a_pt_stable_profile_becomes_a_flare_profile_before_the_first_paint() {
             "tabStyle",
             "tabWidth",
             "titleBar",
+            "tabLayout",
             "dictation.mic",
             "seeThrough",
             "prism.",
@@ -397,7 +397,9 @@ fn the_import_leaves_flares_own_existing_choices() {
     let d = tempfile::tempdir().unwrap();
     write_profile(a.path(), "PrismTerminalStable", &stable_profile_entries());
     let prefs = open_store(d.path());
+    // An older Flare's tab position (issue #355): nothing reads it, and the import does not touch it.
     prefs.set("flare.window.tabLayout", "horizontal");
+    prefs.set("flare.window.sidebar", "collapsed");
     prefs.set("flare.window.edges", "solid");
     prefs.flush();
 
@@ -410,13 +412,19 @@ fn the_import_leaves_flares_own_existing_choices() {
         Some("horizontal")
     );
     assert_eq!(
+        on_disk.get("flare.window.sidebar").map(String::as_str),
+        Some("collapsed")
+    );
+    assert_eq!(
         on_disk.get("flare.window.edges").map(String::as_str),
         Some("solid")
     );
     assert!(
-        r.already_set
-            .contains(&"flare.window.tabLayout".to_string())
+        !r.already_set
+            .contains(&"flare.window.tabLayout".to_string()),
+        "the tab position is dropped before it is compared"
     );
+    assert!(r.already_set.contains(&"flare.window.sidebar".to_string()));
     assert!(r.already_set.contains(&"flare.window.edges".to_string()));
     // Keys Flare did not hold are still written.
     assert_eq!(

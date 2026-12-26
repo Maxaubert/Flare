@@ -11,7 +11,6 @@
 use serde_json::{Value, json};
 
 use crate::kv::{PrefStore, bool_pref_get, bool_pref_set};
-use crate::tab_layout::{TabLayout, tab_layout};
 
 /// "Usage in the sidebar": on until somebody switches it off.
 pub const ON_KEY: &str = "flare.quickview.on";
@@ -326,11 +325,6 @@ pub fn set_quickview_on(s: &PrefStore, on: bool) {
     bool_pref_set(s, ON_KEY, on);
 }
 
-/// The switch can be changed only with vertical tabs: the quick view lives in the sidebar.
-pub fn quickview_switch_open(s: &PrefStore) -> bool {
-    tab_layout(s) == TabLayout::Vertical
-}
-
 /// The ids of a JSON array, blanks, repeats and retired ids dropped; anything else in it is skipped.
 fn id_list(v: Option<&Value>) -> Vec<String> {
     let mut out = id_list_with_retired(v);
@@ -483,7 +477,6 @@ pub fn set_quickview_sections(s: &PrefStore, list: &[QuickSection]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tab_layout::set_tab_layout;
 
     /// Rule 1529: a plan is kept per AI, forgotten on `None`, and junk or an unknown AI is never kept or read.
     #[test]
@@ -771,18 +764,5 @@ mod tests {
             s.set(HIDDEN_AIS_KEY, junk);
             assert!(hidden_ais(&s).is_empty(), "{junk}");
         }
-    }
-
-    #[test]
-    fn the_switch_opens_only_with_vertical_tabs_and_keeps_its_value() {
-        let s = PrefStore::memory();
-        assert!(quickview_switch_open(&s));
-        set_quickview_on(&s, false);
-        set_tab_layout(&s, TabLayout::Horizontal);
-        assert!(!quickview_switch_open(&s));
-        assert!(
-            !quickview_on(&s),
-            "the layout never rewrites the stored choice"
-        );
     }
 }

@@ -49,10 +49,15 @@ pub enum ChordId {
     Browser,
     /// Ctrl+Shift+E: the tab's folder in Explorer (Finder on a Mac).
     OpenFolder,
+    /// Ctrl+Shift+H: the search over every session, by the words said in it.
+    SearchSessions,
+    /// Ctrl+Shift+J: the second shell, in a drawer under the tab's terminal. Plain Ctrl+J is a new line in agents and
+    /// shells and stays theirs.
+    Drawer,
 }
 
 /// Every chord, in search order.
-pub const ORDER: [ChordId; 19] = [
+pub const ORDER: [ChordId; 21] = [
     ChordId::Help,
     ChordId::Fullscreen,
     ChordId::NextTab,
@@ -72,6 +77,8 @@ pub const ORDER: [ChordId; 19] = [
     ChordId::RemoteTab,
     ChordId::Browser,
     ChordId::OpenFolder,
+    ChordId::SearchSessions,
+    ChordId::Drawer,
 ];
 
 /// The chords only macOS has, searched after `ORDER` there.
@@ -84,8 +91,6 @@ pub struct KeyContext {
     pub os: KeyOs,
     /// Command help is switched on (Settings).
     pub help: bool,
-    /// The tabs are a sidebar.
-    pub vertical: bool,
     /// The terminal in front runs a full-screen program (vim, less).
     pub full_screen: bool,
     /// Agent hotkeys are on: a chord's agent key is the app's too.
@@ -216,11 +221,11 @@ fn find_tab_matches(e: &KeyEvent, c: &KeyContext) -> bool {
 }
 
 fn sidebar_matches(e: &KeyEvent, c: &KeyContext) -> bool {
-    primary(e, c) && e.shift && letter(e, 'b') && c.vertical
+    primary(e, c) && e.shift && letter(e, 'b')
 }
 
 fn sidebar_agent_matches(e: &KeyEvent, c: &KeyContext) -> bool {
-    primary(e, c) && !e.shift && letter(e, 's') && c.vertical
+    primary(e, c) && !e.shift && letter(e, 's')
 }
 
 /// Without Shift: Ctrl+Shift+T reopens the tab closed last (rule 1236).
@@ -252,6 +257,14 @@ fn browser_matches(e: &KeyEvent, c: &KeyContext) -> bool {
 
 fn open_folder_matches(e: &KeyEvent, c: &KeyContext) -> bool {
     shift_letter(e, c, 'e')
+}
+
+fn search_sessions_matches(e: &KeyEvent, c: &KeyContext) -> bool {
+    shift_letter(e, c, 'h')
+}
+
+fn drawer_matches(e: &KeyEvent, c: &KeyContext) -> bool {
+    shift_letter(e, c, 'j')
 }
 
 fn close_tab_matches(e: &KeyEvent, c: &KeyContext) -> bool {
@@ -502,6 +515,9 @@ static NEW_TAB_IN: ChordDef = app_key("Ctrl+Shift+N", "\u{21e7}\u{2318}N", new_t
 static REMOTE_TAB: ChordDef = app_key("Ctrl+Shift+R", "\u{21e7}\u{2318}R", remote_tab_matches);
 static BROWSER: ChordDef = app_key("Ctrl+Shift+L", "\u{21e7}\u{2318}L", browser_matches);
 static OPEN_FOLDER: ChordDef = app_key("Ctrl+Shift+E", "\u{21e7}\u{2318}E", open_folder_matches);
+static SEARCH_SESSIONS: ChordDef =
+    app_key("Ctrl+Shift+H", "\u{21e7}\u{2318}H", search_sessions_matches);
+static DRAWER: ChordDef = app_key("Ctrl+Shift+J", "\u{21e7}\u{2318}J", drawer_matches);
 
 /// The definition of one chord.
 pub fn chord(id: ChordId) -> &'static ChordDef {
@@ -528,6 +544,8 @@ pub fn chord(id: ChordId) -> &'static ChordDef {
         ChordId::RemoteTab => &REMOTE_TAB,
         ChordId::Browser => &BROWSER,
         ChordId::OpenFolder => &OPEN_FOLDER,
+        ChordId::SearchSessions => &SEARCH_SESSIONS,
+        ChordId::Drawer => &DRAWER,
     }
 }
 
@@ -586,6 +604,15 @@ pub fn copy_paste_labels(os: KeyOs) -> (&'static str, &'static str) {
     }
 }
 
+/// Every key that copies the terminal's selection, for the hotkeys sheet: the menu's key first.
+pub fn copy_labels(os: KeyOs) -> Vec<&'static str> {
+    let mut v = vec![copy_paste_labels(os).0];
+    if !os.is_mac() {
+        v.extend(["Ctrl+Shift+C", "Ctrl+Insert"]);
+    }
+    v
+}
+
 /// The chords that agent hotkeys add (Next tab and Sidebar).
 pub fn agent_chords() -> Vec<ChordId> {
     ORDER
@@ -602,7 +629,6 @@ mod tests {
         KeyContext {
             os: KeyOs::Windows,
             help: true,
-            vertical: true,
             full_screen: false,
             agent_keys: false,
             agent_guard: true,
@@ -817,11 +843,6 @@ mod tests {
         let ctrl_s = ev("s").ctrl();
         assert_eq!(chord_of(&ctrl_s, &agent), Some(ChordId::Sidebar));
         assert!(app_owns_key(&ctrl_s, &agent));
-        let no_vertical = KeyContext {
-            vertical: false,
-            ..agent
-        };
-        assert_eq!(chord_of(&ctrl_s, &no_vertical), None);
         assert_eq!(
             chord_of(&KeyEvent::new("PageDown", "").ctrl(), &agent),
             Some(ChordId::NextTab)
@@ -872,21 +893,25 @@ mod tests {
         assert_eq!(chord_of(&KeyEvent::new("F1", "").shift(), &plain), None);
     }
 
+    /// Issue #355: the sidebar is the only tab layout, so its key and Find a tab's ask nothing of the window, not even
+    /// in a context that says nothing at all.
     #[test]
-    fn sidebar_key_only_while_vertical_find_a_tab_in_both() {
-        let top = KeyContext {
-            vertical: false,
-            ..on()
+    fn the_sidebar_and_find_a_tab_keys_work_in_any_window() {
+        for c in [KeyContext::default(), on()] {
+            assert_eq!(
+                chord_of(&KeyEvent::new("B", "").ctrl().shift(), &c),
+                Some(ChordId::Sidebar)
+            );
+            assert_eq!(
+                chord_of(&KeyEvent::new("K", "").ctrl().shift(), &c),
+                Some(ChordId::FindTab)
+            );
+        }
+        let agent = KeyContext {
+            agent_keys: true,
+            ..KeyContext::default()
         };
-        assert_eq!(chord_of(&KeyEvent::new("B", "").ctrl().shift(), &top), None);
-        assert_eq!(
-            chord_of(&KeyEvent::new("K", "").ctrl().shift(), &top),
-            Some(ChordId::FindTab)
-        );
-        assert_eq!(
-            chord_of(&KeyEvent::new("b", "").ctrl().shift(), &on()),
-            Some(ChordId::Sidebar)
-        );
+        assert_eq!(chord_of(&ev("s").ctrl(), &agent), Some(ChordId::Sidebar));
     }
 
     #[test]
@@ -986,6 +1011,9 @@ mod tests {
             (ru("\u{41a}", "KeyR").shift(), Some(ChordId::RemoteTab)),
             (ru("\u{414}", "KeyL").shift(), Some(ChordId::Browser)),
             (ru("\u{423}", "KeyE").shift(), Some(ChordId::OpenFolder)),
+            (ru("\u{420}", "KeyH").shift(), Some(ChordId::SearchSessions)),
+            (ru("\u{41e}", "KeyJ").shift(), Some(ChordId::Drawer)),
+            (ru("\u{43e}", "KeyJ"), None),
             (ru("\u{417}", "KeyP").shift(), Some(ChordId::Panel)),
             (ru("\u{429}", "KeyO").shift(), Some(ChordId::PanelFocus)),
             (ru("\u{432}", "KeyD"), Some(ChordId::AgentGuard)),
@@ -1024,12 +1052,14 @@ mod tests {
         assert_eq!(chord_of(&ru("o", "Comma"), &c), None);
     }
 
-    const APP_KEYS: [(ChordId, char); 5] = [
+    const APP_KEYS: [(ChordId, char); 7] = [
         (ChordId::ReopenTab, 't'),
         (ChordId::NewTabIn, 'n'),
         (ChordId::RemoteTab, 'r'),
         (ChordId::Browser, 'l'),
         (ChordId::OpenFolder, 'e'),
+        (ChordId::SearchSessions, 'h'),
+        (ChordId::Drawer, 'j'),
     ];
 
     #[test]
@@ -1101,6 +1131,45 @@ mod tests {
         }
         // Cmd+T alone is still a new tab.
         assert_eq!(chord_of(&ev("t").meta(), &c), Some(ChordId::NewTab));
+    }
+
+    #[test]
+    fn ctrl_shift_h_opens_the_search_and_ctrl_h_stays_the_shells() {
+        let c = on();
+        let search = KeyEvent::new("H", "KeyH").ctrl().shift();
+        assert_eq!(chord_of(&search, &c), Some(ChordId::SearchSessions));
+        assert!(app_owns_key(&search, &c));
+        // Ctrl+H is a Backspace in a shell.
+        let shell = KeyEvent::new("h", "KeyH").ctrl();
+        assert_eq!(chord_of(&shell, &c), None);
+        assert!(!app_owns_key(&shell, &c));
+        // Cmd+H hides the app on a Mac: the menu bar has it, never this table.
+        assert_eq!(chord_of(&KeyEvent::new("h", "KeyH").meta(), &mac()), None);
+        assert_eq!(key_label(ChordId::SearchSessions, false), "Ctrl+Shift+H");
+        assert_eq!(
+            key_label_on(KeyOs::Mac, ChordId::SearchSessions, false),
+            "\u{21e7}\u{2318}H"
+        );
+    }
+
+    #[test]
+    fn the_second_shells_key_is_named_and_plain_j_is_no_chord() {
+        assert_eq!(
+            key_label_on(KeyOs::Windows, ChordId::Drawer, false),
+            "Ctrl+Shift+J"
+        );
+        assert_eq!(
+            key_label_on(KeyOs::Mac, ChordId::Drawer, false),
+            "\u{21e7}\u{2318}J"
+        );
+        // Ctrl+J is a new line in agents and shells; Cmd+J is no key of the app's either.
+        let j = KeyEvent::new("j", "KeyJ");
+        for c in [on(), mac()] {
+            for e in [j.clone(), j.clone().ctrl(), j.clone().meta()] {
+                assert_eq!(chord_of(&e, &c), None, "{e:?}");
+                assert!(!app_owns_key(&e, &c), "{e:?}");
+            }
+        }
     }
 
     #[test]
@@ -1372,6 +1441,11 @@ mod tests {
     fn copy_and_paste_labels_follow_the_system() {
         assert_eq!(copy_paste_labels(KeyOs::Windows), ("Ctrl+C", "Ctrl+V"));
         assert_eq!(copy_paste_labels(KeyOs::Mac), ("\u{2318}C", "\u{2318}V"));
+        assert_eq!(
+            copy_labels(KeyOs::Windows),
+            ["Ctrl+C", "Ctrl+Shift+C", "Ctrl+Insert"]
+        );
+        assert_eq!(copy_labels(KeyOs::Mac), ["\u{2318}C"]);
         assert_eq!(
             key_label_on(KeyOs::Mac, ChordId::NewTab, false),
             "\u{2318}T"

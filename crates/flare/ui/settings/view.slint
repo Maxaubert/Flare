@@ -4,7 +4,7 @@
 // below its 1 hairline border, so the view adds `Px.hair()` the way the frame's Results list does.
 // For the non-row blocks: `about` reads `label` (name), `sub` (line one) and `note` (line two).
 import { Theme, Px, SettingsInk, SettingsShape, SettingsFixed, GitInk } from "../theme.slint";
-import { RailItem, SetHit, SetOption, SetRow, SetSection, SetKind, BlockKind, RowLook, SheetTile, MachineAddLook, SharingAskLook, PairCodeLook, KeySheetRow, PreviewLine } from "types.slint";
+import { RailItem, SetHit, SetOption, SetRow, SetSection, SetKind, BlockKind, RowLook, SheetTile, MachineAddLook, WordEditLook, SharingAskLook, PairCodeLook, KeySheetRow, PreviewLine } from "types.slint";
 import { TermPreview } from "preview.slint";
 import { PluginLook } from "../plugin_look.slint";
 import { MenuRow } from "../types.slint";
@@ -16,11 +16,13 @@ import { SetRowFrame, SetBlockFrame, SetPanel, SetSectionHeading } from "row.sli
 import { SetSwitch, SetSegmented, SetRowButton, SetResetLink, SetHeadingLink, SetTextField, SetStepper, SetTickLine } from "controls.slint";
 import { SetSlider } from "slider.slint";
 import { SetSelect, SelectMenu } from "select.slint";
-import { ColourField, ColourPopover } from "colour.slint";
+import { ColourField, ColourPopover, PickerOpening } from "colour.slint";
 import { AboutCard, SlintBadge } from "about.slint";
 import { HelpPanel } from "help_panel.slint";
-import { DictKeyField, DictMicField, DictLimitedMark, DictModelRow, DictAsk } from "dictation.slint";
+import { DictKeyField, DictMicField, DictModelRow, DictAsk } from "dictation.slint";
 import { SetMachineHead, SetMachineRow, MachineAddDialog, SharingAskDialog } from "machines.slint";
+import { WordDialog } from "words.slint";
+import { VoicePage, VoiceBridge, VoiceDrawer } from "voice.slint";
 import { SetAccountHead, SetAccountRow } from "accounts.slint";
 import { AppIconStrip } from "app_icons.slint";
 import { SetNotice } from "notice.slint";
@@ -131,6 +133,16 @@ export global SettingsBridge {
     // Select menu's state (select-row "machines-add"), drawn inside the dialog; its fields answer by row-text.
     in-out property <bool> machine-add-open;
     in-out property <MachineAddLook> machine-add;
+    // The dialog of the Dictation page's Your words card (words.slint): open, and what it shows. Its fields answer by
+    // row-text("dictation-words:word" or "dictation-words:sounds", text), its buttons by
+    // row-button("dictation-words", "cancel" or "save").
+    in-out property <bool> word-edit-open;
+    in-out property <WordEditLook> word-edit;
+    // The row the keys go back to when that dialog closes or a word is removed: the row's first button, or the row
+    // itself when it is one press. The row takes them, then clears this.
+    in-out property <string> keys-back;
+    // The row button pressed last had the keys itself, so taking its row away takes the keys too.
+    in-out property <bool> button-keys;
     // The Computer sharing dialog (machine pairing PR 2, rules 1254 and 1255): open, and what it says. Its buttons
     // answer by row-button("machines-sharing", "cancel" or "primary").
     in-out property <bool> sharing-ask-open;
@@ -292,14 +304,6 @@ component RowControls inherits HorizontalLayout {
             chosen(id) => { SettingsBridge.row-choose(root.data.id, id); }
         }
     }
-    // The language picker while the model picks its own language: the globe says why (its tooltip is the row's).
-    if root.data.kind == SetKind.select && root.data.limited: VerticalLayout {
-        alignment: center;
-        DictLimitedMark {
-            text: root.data.row-tip;
-            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
-        }
-    }
     if root.data.kind == SetKind.key: VerticalLayout {
         alignment: center;
         property <bool> want: root.wants;
@@ -389,8 +393,8 @@ component RowControls inherits HorizontalLayout {
             width: root.data.options.length > 0 && root.data.options[0].dot != 0 ? SettingsShape.colour-menu-w : SettingsShape.select-min-w;
             options: root.data.options;
             value: root.data.value;
-            disabled: root.data.off || root.data.limited;
-            row-dimmed: root.data.off && !root.data.limited;
+            disabled: root.data.off;
+            row-dimmed: root.data.off;
             label: root.data.label;
             sub: root.data.sub;
             open: SettingsBridge.select-open && SettingsBridge.select-row == root.data.id;
@@ -465,6 +469,20 @@ component RowControls inherits HorizontalLayout {
                 SettingsBridge.swatch-back = "";
             }
         }
+        // The menu moved under the picker that Custom opened here (the window got another size): the picker goes with it.
+        property <length> cm-ax: cm.absolute-position.x;
+        property <length> cm-ay: cm.absolute-position.y;
+        function moved() {
+            if SettingsBridge.picker-open && SettingsBridge.picker-label == root.data.label {
+                PickerOpening.reanchor = true;
+                PickerOpening.by-menu = true;
+                SettingsBridge.colour-swatch(root.data.id, Px.snap(self.cm-ax), Px.snap(self.cm-ay), Px.snap(self.cm-ax + cm.width) - Px.snap(self.cm-ax), Px.snap(self.cm-ay + cm.height) - Px.snap(self.cm-ay));
+                PickerOpening.by-menu = false;
+                PickerOpening.reanchor = false;
+            }
+        }
+        changed cm-ax => { self.moved(); }
+        changed cm-ay => { self.moved(); }
         cm := SetSelect {
             width: SettingsShape.colour-menu-w;
             options: root.data.options;
@@ -615,7 +633,21 @@ component RowControls inherits HorizontalLayout {
     }
     for b[bi] in root.data.buttons: VerticalLayout {
         alignment: center;
-        SetRowButton {
+        // A word just added is a new row, made already wanting the keys; any other row is told by the change.
+        property <bool> back: bi == 0 && !b.off && SettingsBridge.keys-back != "" && SettingsBridge.keys-back == root.data.id;
+        init => {
+            if self.back {
+                rb.focus-ring();
+                SettingsBridge.keys-back = "";
+            }
+        }
+        changed back => {
+            if self.back {
+                rb.focus-ring();
+                SettingsBridge.keys-back = "";
+            }
+        }
+        rb := SetRowButton {
             label: b.label;
             label-alt: b.label-alt;
             alt: b.alt;
@@ -623,7 +655,10 @@ component RowControls inherits HorizontalLayout {
             icon: b.icon;
             title: b.tip;
             warn: b.warn;
-            clicked => { SettingsBridge.row-button(root.data.id, b.id); }
+            clicked => {
+                SettingsBridge.button-keys = rb.has-keys;
+                SettingsBridge.row-button(root.data.id, b.id);
+            }
             tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
         }
     }
@@ -667,6 +702,7 @@ export component SettingsView inherits Rectangle {
         height: parent.height;
         rail: SettingsBridge.rail;
         page-title: SettingsBridge.page-title;
+        back-label: VoiceBridge.shown ? "Dictation" : "";
         narrow: SettingsBridge.narrow;
         find-text <=> SettingsBridge.find-text;
         searching: SettingsBridge.searching;
@@ -678,9 +714,10 @@ export component SettingsView inherits Rectangle {
         hits: SettingsBridge.hits;
         hits-h: SettingsBridge.hits-h;
         hit-cursor: SettingsBridge.hit-cursor;
-        content-h: SettingsBridge.content-h;
+        content-h: VoiceBridge.shown && !SettingsBridge.searching ? fr.content-top + VoiceBridge.page-h + 40px : SettingsBridge.content-h;
         scroll-y <=> SettingsBridge.scroll-y;
         page-chosen(id) => { SettingsBridge.page-chosen(id); }
+        back => { VoiceBridge.back(); }
         find-edited(t) => { SettingsBridge.find-edited(t); }
         find-key(k, s) => { SettingsBridge.find-key(k, s); }
         hit-chosen(i) => { SettingsBridge.hit-chosen(i); }
@@ -692,6 +729,13 @@ export component SettingsView inherits Rectangle {
         }
         escape-unhandled => { SettingsBridge.escape-unhandled(); }
         tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
+
+        if VoiceBridge.shown && !SettingsBridge.searching: VoicePage {
+            x: fr.content-x;
+            y: fr.content-top;
+            width: fr.content-w;
+            tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
+        }
 
         for section in SettingsBridge.sections: Rectangle {
             x: 0px;
@@ -746,6 +790,13 @@ export component SettingsView inherits Rectangle {
                         key-tap: row.tap && row.kind == SetKind.none && row.buttons.length == 0 && row.lead-buttons.length == 0;
                         focus-fill: controls.key-on;
                         flash: row.flash;
+                        property <bool> back: self.key-tap && !row.off && SettingsBridge.keys-back != "" && SettingsBridge.keys-back == row.id;
+                        changed back => {
+                            if self.back {
+                                self.focus-ring();
+                                SettingsBridge.keys-back = "";
+                            }
+                        }
                         tapped => {
                             if row.kind == SetKind.switch && !row.off {
                                 SettingsBridge.row-switch(row.id, !row.on);
@@ -942,6 +993,13 @@ export component SettingsPreview inherits Window {
         close => { SettingsBridge.keys-close(); }
         query-edited(q) => { SettingsBridge.keys-query-edited(q); }
     }
+    VoiceDrawer {
+        width: parent.width;
+        height: parent.height;
+        open: VoiceBridge.drawer-open;
+        asking: SettingsBridge.dict-ask-open;
+        tip(t, x, y, w, h, tk) => { SettingsBridge.tip(t, x, y, w, h, tk); }
+    }
     DictAsk {
         width: parent.width;
         height: parent.height;
@@ -955,7 +1013,8 @@ export component SettingsPreview inherits Window {
         height: parent.height;
         open: SettingsBridge.machine-add-open;
         look: SettingsBridge.machine-add;
-        menu-open: SettingsBridge.select-open;
+        // Only while the dialog shows: its hidden menu would take the focus from the page's (rule 1825).
+        menu-open: SettingsBridge.select-open && SettingsBridge.machine-add-open;
         menu-options: SettingsBridge.select-options;
         menu-value: SettingsBridge.select-value;
         menu-x: SettingsBridge.select-x;
@@ -971,6 +1030,16 @@ export component SettingsPreview inherits Window {
         user-edited(t) => { SettingsBridge.row-text("machines-add:user", t); }
         cancel => { SettingsBridge.row-button("machines-add", "cancel"); }
         add => { SettingsBridge.row-button("machines-add", "add"); }
+    }
+    WordDialog {
+        width: parent.width;
+        height: parent.height;
+        open: SettingsBridge.word-edit-open;
+        look: SettingsBridge.word-edit;
+        word-edited(t) => { SettingsBridge.row-text("dictation-words:word", t); }
+        sounds-edited(t) => { SettingsBridge.row-text("dictation-words:sounds", t); }
+        cancel => { SettingsBridge.row-button("dictation-words", "cancel"); }
+        save => { SettingsBridge.row-button("dictation-words", "save"); }
     }
     SharingAskDialog {
         width: parent.width;

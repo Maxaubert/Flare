@@ -2,6 +2,7 @@
 
 use crate::kind::PanelKind;
 use crate::mdview::MdView;
+use crate::page_look::PageLook;
 use std::collections::HashMap;
 
 /// The longest target kept (a path or an address).
@@ -23,6 +24,9 @@ pub struct TabPanel {
     /// The view a markdown file shows in, once the person picked one (None: the default, Compiled). A new file
     /// shown in the panel starts at the default again; the pick is kept across a restart (`panels.json`).
     pub view: Option<MdView>,
+    /// The size and the colours a web page shows with. It belongs to the panel, not to one address, so it is kept
+    /// when the panel shows something else, and across a restart. Only plain web pages use it.
+    pub page: PageLook,
 }
 
 impl TabPanel {
@@ -35,6 +39,7 @@ impl TabPanel {
             width: None,
             by_agent: false,
             view: None,
+            page: PageLook::default(),
         })
     }
 }
@@ -65,13 +70,16 @@ impl TabPanels {
         self.get(tab).filter(|p| p.open)
     }
 
-    /// Shows `kind` / `target` on the tab and opens it. The width the tab already had is kept.
+    /// Shows `kind` / `target` on the tab and opens it. The width and the page size the tab already had
+    /// are kept.
     /// Returns false for an unusable target.
     pub fn show(&mut self, tab: &str, kind: PanelKind, target: &str) -> bool {
         let Some(target) = clean_target(target) else {
             return false;
         };
-        let width = self.by_tab.get(tab).and_then(|p| p.width);
+        let old = self.by_tab.get(tab);
+        let width = old.and_then(|p| p.width);
+        let page = old.map(|p| p.page).unwrap_or_default();
         self.by_tab.insert(
             tab.to_string(),
             TabPanel {
@@ -81,6 +89,7 @@ impl TabPanels {
                 width,
                 by_agent: false,
                 view: None,
+                page,
             },
         );
         true
@@ -126,6 +135,17 @@ impl TabPanels {
         match self.by_tab.get_mut(tab) {
             Some(p) => {
                 p.view = Some(view);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The size and the colours the tab's web pages show with from now on. False when the tab has no panel.
+    pub fn set_page(&mut self, tab: &str, page: PageLook) -> bool {
+        match self.by_tab.get_mut(tab) {
+            Some(p) => {
+                p.page = page.tidy();
                 true
             }
             None => false,
@@ -285,6 +305,37 @@ mod tests {
             None,
             "a file shown again opens compiled, every time"
         );
+    }
+
+    #[test]
+    fn a_page_size_stays_with_the_panel_and_a_new_tab_has_none() {
+        use crate::page_look::{PageSize, Scheme};
+        let mut p = TabPanels::default();
+        let phone = PageLook {
+            size: PageSize::Phone,
+            rotated: true,
+            scheme: Scheme::Dark,
+            person: true,
+        };
+        assert!(!p.set_page("t1", phone), "no panel");
+        p.show("t1", PanelKind::Web, "https://a.example/");
+        assert!(p.get("t1").unwrap().page.is_default());
+        assert!(p.set_page("t1", phone));
+        p.set_target("t1", "https://b.example/");
+        p.show("t1", PanelKind::Text, "a.txt");
+        p.close("t1");
+        p.reopen("t1");
+        p.show("t1", PanelKind::Web, "https://c.example/");
+        assert_eq!(p.get("t1").unwrap().page, phone);
+        p.show("t2", PanelKind::Web, "https://a.example/");
+        assert!(p.get("t2").unwrap().page.is_default());
+        // The panel's own size has no side to lie on.
+        let fit = PageLook {
+            size: PageSize::Fit,
+            ..phone
+        };
+        assert!(p.set_page("t1", fit));
+        assert!(!p.get("t1").unwrap().page.rotated);
     }
 
     #[test]

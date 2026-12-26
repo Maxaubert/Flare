@@ -166,8 +166,50 @@ Branch `feat/live-account-switch` on top of `feat/account-ui-choices` (#412), wo
 7. Docs: this spec, the accounts spec's changed sections, rules, PRIVACY.md, features.md, NOTICE and credits.
 8. Review workflow (break it), full tests, clippy, fmt; stage on top of the current combined build. Not installed.
 
+## macOS (2026-12-22, Mac catch-up batch 4, rules 1931 to 1935)
+
+- **The LiveSlot seam** (`live_switch.rs`): `Live::of_this_system` says where logins are kept. Windows keeps the
+  files. macOS (`live_switch_macos.rs`) keeps them in the login keychain, through the Security framework
+  (`SecItemCopyMatching`, `SecItemUpdate`, `SecItemAdd`, `SecItemDelete`), so a login is never in a program's
+  arguments, a file or a log:
+  - live: the generic-password item "Claude Code-credentials", account `$USER`. Only ever changed, never made (an item
+    Flare made would be Flare's alone; Claude Code's own `security` reads of it could ask). No live item: no switch.
+  - parked: the item Claude Code makes for that folder as its `CLAUDE_CONFIG_DIR`, "Claude Code-credentials-<first 8
+    hex of the SHA-256 of the folder's path>" (an extra account's sign-in writes it); the parked default's is made by
+    Flare on its first switch away.
+  - identities stay in the `.claude.json` files, as on Windows.
+- Park, write, read back byte for byte, roll back: the same `make_live` as Windows, through the slot.
+- The watch looks at the item's modification date (`mdat`, attributes only, no secret) first, and reads its bytes only
+  when the date moved, or could have moved within the second it last read them (rule 1933).
+- `launch_allowed` is true on a Mac (rule 1934): live mode and the relay fallback run there as on Windows.
+- Tests touch scratch items only ("Flare test <random>", made and deleted by each test, keychain dialogs off); a test
+  build panics before touching an item whose service starts with "Claude Code-credentials".
+
+### Not known yet (Max checks by hand)
+
+1. **How fast a running Claude picks up a changed item.** Claude Code caches its keychain read; on Windows it rereads
+   the file when its modified time changes (research note of 2026-12-18), on a Mac that is unmeasured. Steps, on the
+   Mac, with two real Claude accounts listed in Flare and the relay off:
+   1. Open two Claude tabs in Flare. In each, send `say only: one`. Note the account in `/status`.
+   2. In the quick view, pick the other account. Note the time (T0).
+   3. In tab 1 at once, and in tab 2 after 10, 30, 60 and 120 s, send `say only: two`, then run `/status`.
+   4. Record when `/status` first names the new account, and whether any message failed (401, "please log in").
+   5. Repeat once with `flare.accounts.liveRelay` = `1` (the relay answers each session once with 401 after 35 s).
+   6. Afterwards run `security find-generic-password -s "Claude Code-credentials"` (attributes only, no `-g` or `-w`,
+      so no secret is printed) to check that the live item is still there, and switch back to the account you started
+      on.
+   If a tab only follows after minutes, the relay fallback should be on by default on a Mac; write the result into
+   `docs/research/` and this section.
+2. **Keychain prompts.** Claude Code makes its items with `/usr/bin/security`, so their access list trusts that tool,
+   not Flare. The first read or write of each item by Flare may show macOS's "Flare wants to use ... in your keychain"
+   dialog (Always Allow ends it for that item). Check on the first switch; until then a declined prompt fails the
+   switch with "Couldn't switch" and nothing changed. The other way round too: an item Flare makes (the parked
+   default's) trusts Flare alone, so the quick view's `security find-generic-password` read of it (batch 3) or a
+   Claude run under that folder may ask once. The watch reads the live item's bytes in the background after each
+   token refresh, so such a dialog can also come up unasked; check whether it does after Always Allow.
+3. **The parked item's name.** The suffix (SHA-256 of the folder's path) is what batch 3 confirmed for reading; a
+   sign-in under an extra account's folder must land in the same item Flare parks to.
+
 ## Not done
 
-- macOS: the live slot there is the keychain item "Claude Code-credentials", not the file. The Mac build keeps the old
-  move until a later PR.
 - Remote tabs, hidden sessions: unchanged.

@@ -14,7 +14,7 @@ use crate::{RailItem, SetRow, SetSection, SettingsBridge};
 
 /// Brings `model` to `new`, matched by `key`. Rows whose key is still there stay in place and get the new data;
 /// `keep` may hand a kept row's unchanged parts to the new data first. A row is written only if it changed.
-fn sync<T: Clone + PartialEq + 'static>(
+pub(crate) fn sync<T: Clone + PartialEq + 'static>(
     model: &VecModel<T>,
     new: Vec<T>,
     key: impl Fn(&T) -> SharedString,

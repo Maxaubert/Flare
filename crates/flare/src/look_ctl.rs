@@ -185,6 +185,15 @@ struct Nudge {
     stage: NudgeStage,
 }
 
+/// Gives a nudged tab its full `cols` by `rows` back, but only while it still stands one column narrower: a resize
+/// that came during the hold is the size to keep.
+fn widen(target: &dyn ThemePushTarget, cols: usize, rows: usize) {
+    let narrow = nudge_widths(cols as i64).map(|(narrow, _)| (narrow as usize, rows));
+    if narrow == Some(target.size()) {
+        target.resize(cols, rows);
+    }
+}
+
 // ---- the controller ----------------------------------------------------------------------------
 
 thread_local! {
@@ -470,7 +479,7 @@ impl LookCtl {
                 false
             });
             if let Some((cols, rows)) = full {
-                tab.resize(cols, rows);
+                widen(tab.as_ref(), cols, rows);
             }
             self.nudges.push(Nudge {
                 target: Rc::clone(tab),
@@ -497,7 +506,7 @@ impl LookCtl {
                     }
                 }
                 NudgeStage::Back(at) if now >= at => {
-                    n.target.resize(n.cols, n.rows);
+                    widen(n.target.as_ref(), n.cols, n.rows);
                 }
                 _ => keep.push(n),
             }
@@ -861,6 +870,32 @@ mod tests {
         let resizes = tab.resizes.borrow();
         assert_eq!(resizes.last(), Some(&(80, 24)));
         assert!(resizes.iter().all(|&(cols, _)| cols >= 79), "{resizes:?}");
+    }
+
+    /// Audit 475-59: a window resize while the tab stands one column narrower is never undone.
+    #[test]
+    fn a_resize_during_the_hold_is_kept() {
+        let (mut c, _, _, _) = ctl_with(LookOverrides::default());
+        let tab = FakeTab::new(true, Mode::Dark);
+        let t0 = Instant::now();
+        c.push_theme(&tab_set(&[&tab]), Mode::Light, t0);
+        c.tick(t0 + Duration::from_millis(250));
+        assert_eq!(tab.size(), (79, 24));
+        tab.resize(100, 30);
+        c.tick(t0 + Duration::from_millis(330));
+        assert_eq!(tab.size(), (100, 30), "the hold's end keeps the new size");
+
+        // The same when a second switch ends the hold.
+        c.push_theme(&tab_set(&[&tab]), Mode::Dark, t0 + Duration::from_secs(1));
+        c.tick(t0 + Duration::from_millis(1250));
+        assert_eq!(tab.size(), (99, 30));
+        tab.resize(120, 40);
+        c.push_theme(
+            &tab_set(&[&tab]),
+            Mode::Light,
+            t0 + Duration::from_millis(1290),
+        );
+        assert_eq!(tab.size(), (120, 40), "a second switch keeps it too");
     }
 
     #[test]

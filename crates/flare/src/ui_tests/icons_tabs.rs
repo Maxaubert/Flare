@@ -1,20 +1,18 @@
-//! Icon tests for the tab strip and the tab marks (Task 50). Slint fits a stroked Path into its box minus the stroke,
-//! so every stroked glyph must be drawn in a box one stroke wider than its nominal size, moved back by half a
-//! stroke. These tests measure the drawn ink at all eight scalings against the size the glyph's own commands give.
-//! The helpers here (`svg_bbox`, `expected_extent_px`, `Ink`) are shared with the other two icon test files.
+//! Icon tests for the tab marks, and the measuring helpers of every icon test (Task 50). Slint fits a stroked Path
+//! into its box minus the stroke, so every stroked glyph must be drawn in a box one stroke wider than its nominal
+//! size, moved back by half a stroke. These tests measure the drawn ink at all eight scalings against the size the glyph's own commands give.
+//! The helpers here (`svg_bbox`, `expected_extent_px`, `Ink`) are shared with the other icon test files. The glyphs on
+//! a tab (the X, the loading ring) are measured on the sidebar's card in `icons_side.rs`.
 
-use slint::{ModelRc, VecModel};
-
+use crate::MarkPreview;
 use crate::ui_harness::{Frame, Harness, SCALES};
-use crate::{MarkPreview, StripGeom, TabRow, TabStripPreview};
 
-/// The window ground (`Theme.ground` = `Theme.tabs`), the text ink and the icon ink, as the theme has them.
-pub const GROUND: [u8; 4] = [23, 23, 23, 255];
+/// The text ink and the icon ink, as the theme has them.
 pub const TEXT: [f32; 3] = [222.0, 218.0, 207.0];
 pub const ICON: [f32; 3] = [146.0, 144.0, 137.0];
 pub const TEXT_SOFT: [f32; 3] = [194.0, 191.0, 181.0];
 
-/// The glyph strings of `glyphs.slint` that the tab strip and the tab marks draw.
+/// The glyph strings of `glyphs.slint` that the tabs, the title row and the tab marks draw.
 pub const CLOSE: &str = "M6 6l12 12M18 6L6 18";
 pub const PLUS: &str = "M12 6v12m6-6H6";
 pub const CHEVRON_DOWN: &str = "M6 9l6 6 6-6";
@@ -22,7 +20,7 @@ pub const CHECK: &str = "M3.2 8.6l3 3 6.6-7.2";
 pub const CROSS: &str = "M4 4l8 8M12 4l-8 8";
 pub const PROMPT: &str = "M5 7l5 5-5 5M12 17h7";
 pub const COG: &str = "M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
-/// The tab ring of `tabs.slint` (LoadingRing) and the mark ring of `tabmark.slint` (MarkRing).
+/// The loading ring (LoadingRing) and the mark ring (MarkRing) of `tabmark.slint`.
 pub const RING_TAB: &str = "M4.5 0.75A3.75 3.75 0 1 1 4.499 0.75Z";
 pub const RING_MARK: &str = "M11 6a5 5 0 1 1-10 0a5 5 0 1 1 10 0z";
 
@@ -251,10 +249,6 @@ impl Ink {
         ];
         ((q[0] * self.d[0] + q[1] * self.d[1] + q[2] * self.d[2]) / self.dd).clamp(0.0, 1.0)
     }
-
-    pub fn on(&self, p: [u8; 4]) -> bool {
-        self.cov(p) >= 0.5
-    }
 }
 
 /// The colour a stroke of `ink` at `alpha` draws over `bg`.
@@ -305,8 +299,7 @@ pub fn region_around(f: &Frame, cx: f32, cy: f32, r: f32) -> (u32, u32, u32, u32
     )
 }
 
-/// Asserts the drawn ink is the expected size within one device pixel. The centre is checked by
-/// `centre_of_the_glyph_is_unchanged` against the centres of the build before the box growth.
+/// Asserts the drawn ink is the expected size within one device pixel.
 fn assert_size(what: &str, s: f32, got: (f32, f32, f32, f32), want: (f32, f32)) {
     let (w, h) = (got.2 - got.0, got.3 - got.1);
     assert!(
@@ -319,64 +312,6 @@ fn assert_size(what: &str, s: f32, got: (f32, f32, f32, f32), want: (f32, f32)) 
         "{what} at {s}: drawn height {h} px, want {} px",
         want.1
     );
-}
-
-/// The centre of measured ink edges, in device pixels.
-fn centre_of(got: (f32, f32, f32, f32)) -> (f32, f32) {
-    ((got.0 + got.2) / 2.0, (got.1 + got.3) / 2.0)
-}
-
-fn hair(s: f32) -> f32 {
-    s.floor().max(1.0)
-}
-
-/// The middle of the tab strip (its height is 36 css px less one hairline), in device pixels.
-fn strip_cy(s: f32) -> f32 {
-    (36.0 * s - hair(s)) / 2.0
-}
-
-fn tab(i: usize, x: i32, w: i32, active: bool, loading: bool) -> TabRow {
-    TabRow {
-        id: format!("t{i}").into(),
-        label: format!("tab {i}").into(),
-        tip: format!("C:\\work\\t{i}").into(),
-        folder: format!("~\\work\\t{i}").into(),
-        active,
-        loading,
-        kept: true,
-        mode: 0,
-        x,
-        w,
-        prog: -1.0,
-        ..TabRow::default()
-    }
-}
-
-fn strip(s: f32, rows: Vec<TabRow>, geom: StripGeom) -> Harness<TabStripPreview> {
-    Harness::new(s, 1000, 36, move || {
-        let c = TabStripPreview::new().unwrap();
-        c.set_rows(ModelRc::new(VecModel::from(rows)));
-        c.set_geom(geom);
-        c.set_new_tab_title("New tab".into());
-        c
-    })
-}
-
-/// The strip geometry with the + button at its usual place and `more` hidden tabs in the +N button at its left.
-fn geom(s: f32, more: i32) -> StripGeom {
-    StripGeom {
-        more_x: (800.0 * s).round() as i32,
-        more_w: (60.0 * s).round() as i32,
-        plus_x: (900.0 * s).round() as i32,
-        plus_w: (40.0 * s).round() as i32,
-        more_count: more,
-        dots: ModelRc::default(),
-    }
-}
-
-/// The centre of a tab's end (the X or the ring) in device pixels: 18 css px in from the tab's right edge.
-fn end_centre(s: f32, tab_w: i32) -> (f32, f32) {
-    (tab_w as f32 - 18.0 * s, strip_cy(s))
 }
 
 #[test]
@@ -406,247 +341,6 @@ fn expected_extent_adds_one_stroke_at_the_nominal_size() {
         (w - 12.0).abs() < 1e-4 && (h - 12.0).abs() < 1e-4,
         "got {w} {h}"
     );
-}
-
-/// A measured tab-strip glyph: its ink edges in device pixels, and the size it should draw at (from its own
-/// commands, over the nominal box, plus one stroke).
-type Drawn = ((f32, f32, f32, f32), (f32, f32));
-
-fn draw_plus(s: f32) -> Drawn {
-    let h = strip(s, Vec::new(), geom(s, 0));
-    let f = h.render();
-    let (x0, x1) = (
-        (900.0 * s).round(),
-        (900.0 * s).round() + (40.0 * s).round(),
-    );
-    let region = (
-        x0 as u32,
-        (4.0 * s) as u32,
-        x1 as u32,
-        (strip_cy(s) * 2.0 - 4.0 * s) as u32,
-    );
-    let got = ink_edges(&f, region, &Ink::new(GROUND, ICON)).expect("the + is drawn");
-    (
-        got,
-        expected_extent_px(PLUS, 13.0, 24.0, 2.0 * 13.0 / 24.0, s),
-    )
-}
-
-fn draw_close(s: f32) -> Drawn {
-    let w = (150.0 * s).round() as i32;
-    let h = strip(s, vec![tab(0, 0, w, true, false)], geom(s, 0));
-    let f = h.render();
-    let (cx, cy) = end_centre(s, w);
-    let region = region_around(&f, cx, cy, 9.0 * s);
-    let bg = f.px(region.0, region.1);
-    let got = ink_edges(&f, region, &Ink::new(bg, ICON)).expect("the X is drawn");
-    let glyph = 10.0;
-    (
-        got,
-        expected_extent_px(CLOSE, glyph, 24.0, 2.4 * glyph / 24.0, s),
-    )
-}
-
-fn draw_ring(s: f32) -> Drawn {
-    let w = (150.0 * s).round() as i32;
-    let h = strip(s, vec![tab(0, 0, w, false, true)], geom(s, 0));
-    let f = h.render();
-    let (cx, cy) = end_centre(s, w);
-    let region = region_around(&f, cx, cy, 9.0 * s);
-    let bg = f.px(region.0, region.1);
-    // The track is the text ink at 22 percent; the accent arc sits on the same circle.
-    let track = blend(bg, TEXT, 0.22);
-    let got = ink_edges(&f, region, &Ink::new(bg, track)).expect("the ring is drawn");
-    (got, expected_extent_px(RING_TAB, 9.0, 9.0, 1.5, s))
-}
-
-fn draw_chevron(s: f32) -> Drawn {
-    let h = strip(s, Vec::new(), geom(s, 3));
-    let f = h.render();
-    let (x0, x1) = (
-        (800.0 * s).round() as u32,
-        ((800.0 + 60.0) * s).round() as u32,
-    );
-    let region = (
-        x0,
-        (4.0 * s) as u32,
-        x1,
-        (strip_cy(s) * 2.0 - 4.0 * s) as u32,
-    );
-    let bg = f.px(region.0, region.1);
-    let ink = Ink::new(bg, TEXT_SOFT);
-    // The +3 text sits left of the chevron, with a six pixel gap: the chevron is the rightmost cluster of ink.
-    let got = rightmost_cluster(&f, region, &ink).expect("the chevron is drawn");
-    (
-        got,
-        expected_extent_px(CHEVRON_DOWN, 11.0, 24.0, 2.2 * 11.0 / 24.0, s),
-    )
-}
-
-#[test]
-fn plus_draws_at_full_size_at_every_scale() {
-    for s in SCALES {
-        let (got, want) = draw_plus(s);
-        assert_size("plus", s, got, want);
-    }
-}
-
-#[test]
-fn close_x_draws_at_full_size_at_every_scale() {
-    for s in SCALES {
-        let (got, want) = draw_close(s);
-        assert_size("close X", s, got, want);
-    }
-}
-
-#[test]
-fn loading_ring_draws_at_full_size_at_every_scale() {
-    for s in SCALES {
-        let (got, want) = draw_ring(s);
-        assert_size("loading ring", s, got, want);
-    }
-}
-
-#[test]
-fn chevron_draws_at_full_size_at_every_scale() {
-    for s in SCALES {
-        let (got, want) = draw_chevron(s);
-        assert_size("chevron", s, got, want);
-    }
-}
-
-/// The four tab-strip glyphs keep the centre they had before their boxes grew. The centres are device pixels,
-/// recorded from the build before the change, in `SCALES` order, and each must hold within half a pixel.
-#[cfg_attr(
-    not(windows),
-    ignore = "the chevron sits after Segoe UI tab labels (Windows); the macOS twin is centre_of_the_glyph_is_unchanged_on_macos"
-)]
-#[test]
-fn centre_of_the_glyph_is_unchanged() {
-    centres_hold(None);
-}
-
-/// macOS: the overflow chevron sits after the tab labels, which are Flare Selawik there (rule 1232), a
-/// little wider than Segoe UI, so it lands up to about one device pixel right of the Windows record.
-/// Measured on the port (2026-11-13) by the same drawer; the other three glyphs keep the Windows centres.
-#[cfg(not(windows))]
-const MAC_CHEVRON: [(f32, f32); 8] = [
-    (841.00, 17.46),
-    (1051.26, 21.88),
-    (1261.50, 26.27),
-    (1471.75, 30.61),
-    (1682.00, 34.93),
-    (1892.25, 39.36),
-    (2102.50, 43.75),
-    (2523.00, 52.47),
-];
-
-/// macOS twin of `centre_of_the_glyph_is_unchanged`.
-#[cfg(not(windows))]
-#[test]
-fn centre_of_the_glyph_is_unchanged_on_macos() {
-    centres_hold(Some(MAC_CHEVRON));
-}
-
-/// `chevron` replaces the chevron's recorded centres (the macOS twin).
-fn centres_hold(chevron: Option<[(f32, f32); 8]>) {
-    type Measure = fn(f32) -> Drawn;
-    type Centres = [(f32, f32); 8];
-    let before: [(&str, Measure, Centres); 4] = [
-        (
-            "plus",
-            draw_plus,
-            [
-                (920.0, 17.5),
-                (1150.0, 22.0),
-                (1380.0, 26.5),
-                (1610.0, 31.0),
-                (1840.0, 35.0),
-                (2070.0, 39.5),
-                (2300.0, 44.0),
-                (2760.0, 52.5),
-            ],
-        ),
-        (
-            "close X",
-            draw_close,
-            [
-                (132.0, 17.5),
-                (165.5, 22.0),
-                (198.0, 26.5),
-                (231.5, 31.0),
-                (264.0, 35.0),
-                (297.5, 39.5),
-                (330.0, 44.0),
-                (396.0, 52.5),
-            ],
-        ),
-        (
-            "loading ring",
-            draw_ring,
-            [
-                (132.0, 17.15),
-                (165.5, 21.89),
-                (198.0, 26.17),
-                (231.5, 30.86),
-                (264.0, 34.83),
-                (297.5, 39.25),
-                (330.0, 43.8),
-                (396.0, 52.4),
-            ],
-        ),
-        (
-            "chevron",
-            draw_chevron,
-            [
-                (840.5, 17.53),
-                (1050.64, 21.9),
-                (1260.74, 26.23),
-                (1470.86, 30.58),
-                (1681.0, 35.0),
-                (1891.12, 39.34),
-                (2101.25, 43.71),
-                (2521.5, 52.55),
-            ],
-        ),
-    ];
-    for (what, draw, centres) in before {
-        let centres = match chevron {
-            Some(c) if what == "chevron" => c,
-            _ => centres,
-        };
-        for (s, want) in SCALES.into_iter().zip(centres) {
-            let c = centre_of(draw(s).0);
-            assert!(
-                (c.0 - want.0).abs() <= 0.5 && (c.1 - want.1).abs() <= 0.5,
-                "{what} at {s}: centre {c:?}, before the change {want:?}"
-            );
-        }
-    }
-}
-
-/// The rightmost run of columns holding ink, as ink edges.
-fn rightmost_cluster(
-    f: &Frame,
-    region: (u32, u32, u32, u32),
-    ink: &Ink,
-) -> Option<(f32, f32, f32, f32)> {
-    let col_has = |x: u32| (region.1..region.3).any(|y| ink.on(f.px(x, y)));
-    let mut xr = region.2.min(f.w);
-    while xr > region.0 && !col_has(xr - 1) {
-        xr -= 1;
-    }
-    if xr == region.0 {
-        return None;
-    }
-    let mut xl = xr - 1;
-    while xl > region.0 && col_has(xl - 1) {
-        xl -= 1;
-    }
-    // The cluster stops at its first column over half ink; the faint tips beside it are read too (the gap to the
-    // +N text is six pixels, so two columns on each side stay clear of it).
-    let (xl, xr) = (xl.saturating_sub(2).max(region.0), (xr + 2).min(region.2));
-    ink_edges(f, (xl, region.1, xr, region.3), ink)
 }
 
 /// The mark rig: a ring, a check or a cross in the 12 px mark slot at css (102, 12), or an agent icon at (340, 9).

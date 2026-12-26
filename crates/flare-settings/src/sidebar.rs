@@ -118,12 +118,63 @@ pub fn set_git_tick(s: &PrefStore, id: &str, on: bool) -> bool {
     }
 }
 
+/// Whether the choices in force need GitHub: Git info on, and a tick that shows a pull request.
+pub fn git_asks_github(s: &PrefStore) -> bool {
+    git_on(s)
+        && ["git-pr", "git-fail", "git-merged"]
+            .iter()
+            .any(|id| git_tick(s, id))
+}
+
+/// Why pull request marks are missing: the GitHub CLI (`gh`) that reads them is of no use now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GhTrouble {
+    NotFound,
+    SignedOut,
+}
+
+impl GhTrouble {
+    /// The reason in the Sidebar card, with what helps.
+    pub fn line(self) -> &'static str {
+        match self {
+            Self::NotFound => "GitHub CLI not found. PR marks need it.",
+            Self::SignedOut => "GitHub CLI signed out. Run gh auth login.",
+        }
+    }
+}
+
 pub fn toggle_sidebar_mode(s: &PrefStore) {
     let next = match sidebar_mode(s) {
         SidebarMode::Open => SidebarMode::Collapsed,
         SidebarMode::Collapsed => SidebarMode::Open,
     };
     set_sidebar_mode_stored(s, next);
+}
+
+/// The computers whose tabs are folded in the sidebar (2026-12-26): a JSON array of machine ids, "" for this computer.
+const FOLDED_KEY: &str = "flare.sidebar.folded";
+
+pub fn folded_computers(s: &PrefStore) -> Vec<String> {
+    s.get(FOLDED_KEY)
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
+}
+
+/// Folds or opens a computer's tabs. A computer with no tabs now keeps its fold for the next time.
+pub fn set_computer_folded(s: &PrefStore, id: &str, folded: bool) {
+    let mut list = folded_computers(s);
+    if list.iter().any(|m| m == id) == folded {
+        return;
+    }
+    if folded {
+        list.push(id.to_string());
+    } else {
+        list.retain(|m| m != id);
+    }
+    s.set(
+        FOLDED_KEY,
+        &serde_json::to_string(&list).unwrap_or_default(),
+    );
 }
 
 /// Fires for both the mode and the width.
@@ -142,6 +193,20 @@ mod tests {
         let s = PrefStore::memory();
         assert_eq!(sidebar_mode(&s), SidebarMode::Open);
         assert_eq!(sidebar_width(&s), 220);
+    }
+
+    #[test]
+    fn a_computers_fold_is_remembered() {
+        let s = PrefStore::memory();
+        assert!(folded_computers(&s).is_empty());
+        set_computer_folded(&s, "mini", true);
+        set_computer_folded(&s, "", true);
+        set_computer_folded(&s, "mini", true);
+        assert_eq!(folded_computers(&s), ["mini", ""]);
+        set_computer_folded(&s, "mini", false);
+        assert_eq!(folded_computers(&s), [""]);
+        s.set(FOLDED_KEY, "junk");
+        assert!(folded_computers(&s).is_empty());
     }
 
     #[test]
@@ -216,5 +281,19 @@ mod tests {
         assert_eq!(s.get("flare.sidebar.git.pull").as_deref(), Some("0"));
         assert!(!set_git_tick(&s, "git-nope", true));
         assert!(!git_tick(&s, "git-nope"));
+    }
+
+    #[test]
+    fn github_is_needed_only_with_git_info_and_a_pull_request_tick() {
+        let s = PrefStore::memory();
+        assert!(!git_asks_github(&s));
+        set_git_on(&s, true);
+        assert!(git_asks_github(&s));
+        for id in ["git-pr", "git-fail"] {
+            set_git_tick(&s, id, false);
+        }
+        assert!(git_asks_github(&s), "the merged tick is still on");
+        set_git_tick(&s, "git-merged", false);
+        assert!(!git_asks_github(&s));
     }
 }

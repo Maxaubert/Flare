@@ -6,7 +6,7 @@ once per release with two monitors of different scalings (for example 100% and 2
 
 - [ ] Drag the window between the monitors at rest.
 - [ ] Drag it between the monitors during output (`type` a big file, or a `for /L` loop).
-- [ ] The tab strip hairlines look the same weight on both monitors.
+- [ ] The lines of the title row and the sidebar edge look the same weight on both monitors.
 - [ ] The sidebar corner and edge are clean on both.
 - [ ] The find bar, a menu, a dialog and Settings look right on both.
 - [ ] The grid is sharp (no soft or doubled glyph edges) on both.

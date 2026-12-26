@@ -1,18 +1,20 @@
-//! places and tab menus, the +N list rows, TipHost (Task 26).
+//! places and tab menus, TipHost (Task 26).
 //!
-//! Sources: `tabMenus.tsx`, `TabOverflowList.tsx`, `Tooltips.tsx`. Pure data; the controller
+//! Sources: `tabMenus.tsx`, `Tooltips.tsx`. Pure data; the controller
 //! (Task 30) turns the rows into Slint structs and shows the panels.
 #![allow(dead_code)] // the controller (Task 30) is the caller
 
-use crate::tabs_ui::View;
+use crate::git_marks::PrLink;
+use crate::remote_control::Check;
 use flare_settings::kv::PrefStore;
 use flare_settings::new_tab::{RECENT_SHOWN_DEFAULT, hide_open_folders, recent_shown};
 use flare_settings::recent_roots::{
     pinned_roots, recent_labels, recent_roots, starter_fill, toggle_pin,
 };
+use flare_surfaces::page_look::{PageLook, PageSize, Scheme};
 use flare_tabs::places::place_rows;
-use flare_tabs::sidebar_rows::find_keeps;
 use flare_tabs::tip_place::{BoxF, TIP_SHOW_MS, TIP_WARM_MS, TipKind, TipSide, TipSpot, place_tip};
+use flare_win::openers::REVEAL_LABEL;
 
 /// The glyph names a menu row may name, and the path each is drawn with (`ui/glyphs.slint`).
 pub const GLYPH_FOLDER_FILL: &str = "folder-fill";
@@ -24,8 +26,24 @@ pub const GLYPH_OPEN: &str = "menu-open";
 pub const GLYPH_PASTE: &str = "menu-paste";
 pub const GLYPH_LINK: &str = "menu-link";
 pub const GLYPH_FOLDER: &str = "menu-folder";
+pub const GLYPH_FILE: &str = "menu-file";
 pub const GLYPH_FIND: &str = "menu-find";
 pub const GLYPH_HELP: &str = "menu-help";
+/// The sidebar's menus (2026-12-26).
+pub const GLYPH_CLOUD: &str = "menu-cloud";
+pub const GLYPH_HISTORY: &str = "menu-history";
+pub const GLYPH_RENAME: &str = "menu-rename";
+pub const GLYPH_REOPEN: &str = "menu-reopen";
+pub const GLYPH_SECOND_LINE: &str = "menu-second-line";
+pub const GLYPH_HIDE_SIDE: &str = "menu-hide-side";
+pub const GLYPH_SHOW_SIDE: &str = "menu-show-side";
+pub const GLYPH_SESSION: &str = "menu-session";
+pub const GLYPH_COMPACT: &str = "menu-compact";
+pub const GLYPH_FORK: &str = "menu-fork";
+pub const GLYPH_END: &str = "menu-end";
+pub const GLYPH_START: &str = "menu-start";
+pub const GLYPH_WORKTREE: &str = "menu-worktree";
+pub const GLYPH_COG: &str = "menu-cog";
 /// The Surfaces rows: a side pane and a diff page.
 pub const GLYPH_PANEL: &str = "menu-panel";
 pub const GLYPH_CHANGES: &str = "menu-changes";
@@ -83,9 +101,30 @@ pub fn glyph_path(name: &str) -> &'static str {
             "M9 15l6-6M7.5 10.5l-2 2a3.5 3.5 0 0 0 5 5l2-2M16.5 13.5l2-2a3.5 3.5 0 0 0-5-5l-2 2"
         }
         GLYPH_FOLDER => "M2.5 5.5h6.2l2 2.6h10.8v10.4H2.5z",
+        GLYPH_FILE => "M7 3.5h7l4 4V20.5H7zM14 3.5V8h4",
         GLYPH_FIND => "M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15 15l5 5",
         GLYPH_HELP => {
             "M12 3.8a8.2 8.2 0 1 0 0 16.4 8.2 8.2 0 0 0 0-16.4zM9.6 9.4a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.3 1-1.3 1.9M12 16.6v.01"
+        }
+        GLYPH_CLOUD => "M7 18.5h10a4 4 0 0 0 .7-7.94A6 6 0 0 0 6.2 9.6 4.5 4.5 0 0 0 7 18.5z",
+        GLYPH_HISTORY => "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 7.5V12l3.2 2",
+        GLYPH_RENAME => {
+            "M4.5 19.5l.9-3.8L15.8 5.3a1.6 1.6 0 0 1 2.3 0l.6.6a1.6 1.6 0 0 1 0 2.3L8.3 18.6zM13.8 7.3l2.9 2.9"
+        }
+        GLYPH_REOPEN => "M4 9.5h10.5a5 5 0 0 1 0 10H9M8 5.5l-4 4 4 4",
+        GLYPH_SECOND_LINE => "M4 8h16M4 15.5h9",
+        GLYPH_HIDE_SIDE => "M4.5 5h15v14h-15zM10.5 5v14M17 9.5L14.5 12l2.5 2.5",
+        GLYPH_SHOW_SIDE => "M4.5 5h15v14h-15zM10.5 5v14M14.5 9.5L17 12l-2.5 2.5",
+        GLYPH_SESSION => "M4 5h16v11h-8.5L7.5 20v-4H4z",
+        GLYPH_COMPACT => "M4.5 4.5l5.5 5.5M10 5.5V10H5.5M19.5 19.5L14 14M14 18.5V14h4.5",
+        GLYPH_FORK => "M7 4v16M7 13.5c6.5 0 10-1.5 10-8M13.5 8.5L17 5l3.5 3.5",
+        GLYPH_END => "M7 7h10v10H7z",
+        GLYPH_START => "M8 5.5l10.5 6.5L8 18.5z",
+        GLYPH_WORKTREE => {
+            "M7 7.5v9M17 9.5c0 4.5-10 2-10 7M9 5.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM9 18.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM19 7.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0z"
+        }
+        GLYPH_COG => {
+            "M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
         }
         GLYPH_PANEL => {
             "M4.5 5h15a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM14.5 5v14"
@@ -195,12 +234,19 @@ impl MenuRowData {
 
 pub enum MenuKind {
     Plus,
+    /// A tab's own menu, with the values its rows showed when it opened.
     Tab {
         id: String,
-        cwd: String,
+        own: TabOwn,
     },
+    /// The sidebar's empty space (2026-12-26). Each row carries its `SPACE_*` action.
+    Space,
     /// The terminal's menu; its rows and picks belong to `TermUi`.
     Term {
+        tab: String,
+    },
+    /// The menu of this tab's second shell; its rows and picks belong to the drawer's own `TermUi`.
+    Drawer {
         tab: String,
     },
     /// The menu of a plugin's sidebar section (plugins phase 4): move it up or down, fold it.
@@ -215,6 +261,34 @@ pub enum MenuKind {
     },
     /// The Flare mark's menu (rule 1721): the rows that act on every session, then Settings.
     Sessions,
+    /// A row of the side panel's Files view: the tab, the row's place and the folder it was listed in, as they were
+    /// when the menu opened. Each row carries its `FILES_*` action.
+    Files {
+        tab: String,
+        rel: String,
+        root: std::path::PathBuf,
+    },
+}
+
+/// The Files view's row menu: what each row does, carried with the row.
+pub const FILES_COPY: &str = "files-copy";
+pub const FILES_REVEAL: &str = "files-reveal";
+pub const FILES_PROMPT: &str = "files-prompt";
+
+/// The menu of a row of the Files view, in order. The last row types into the tab, so it stands in a group of its own.
+pub fn files_menu_rows() -> Vec<(MenuRowData, String)> {
+    let row = |label: &str, icon: &'static str, action: &str| {
+        let mut r = MenuRowData::plain(label);
+        r.icon = icon;
+        (r, action.to_string())
+    };
+    let mut prompt = row("Put path in the prompt", GLYPH_PASTE, FILES_PROMPT);
+    prompt.0.group = true;
+    vec![
+        row("Copy path", GLYPH_COPY, FILES_COPY),
+        row(REVEAL_LABEL, GLYPH_FOLDER, FILES_REVEAL),
+        prompt,
+    ]
 }
 
 /// The web bar's More menu (rule 1389): what each row does, carried with the row (its words change with the state, so
@@ -222,20 +296,34 @@ pub enum MenuKind {
 pub const WEB_MORE_OPEN: &str = "open-in-browser";
 pub const WEB_MORE_DRAW: &str = "draw-arrow";
 pub const WEB_MORE_STOP_DRAW: &str = "stop-drawing";
+/// Before the size's name (`PageSize::name`) and the colours' (`Scheme::name`).
+pub const WEB_MORE_SIZE_PREFIX: &str = "page-size:";
+pub const WEB_MORE_SCHEME_PREFIX: &str = "page-colours:";
+pub const WEB_MORE_ROTATE: &str = "rotate-page";
 /// The rows' words. "Open in browser" is `launcher::open_in_label`'s for a page.
 pub const WEB_MORE_OPEN_LABEL: &str = "Open in browser";
 pub const WEB_MORE_DRAW_LABEL: &str = "Draw arrow";
 pub const WEB_MORE_STOP_LABEL: &str = "Stop drawing the arrow";
+pub const WEB_MORE_SIZE_LABEL: &str = "Page size";
+pub const WEB_MORE_ROTATE_LABEL: &str = "Rotate";
+pub const WEB_MORE_SCHEME_LABEL: &str = "Colours";
 
 /// The web bar's More menu (rule 1389), in order: "Open in browser" when the page is a web address to hand on
 /// (`open_in`, rule 1388), then "Draw arrow" when the draw mode is offered (`draw`: Some, rule 256), which says "Stop
-/// drawing the arrow" while it is on. A row with nothing to do is left out; a new row is one more push here.
-pub fn web_more_rows(open_in: bool, draw: Option<bool>) -> Vec<(MenuRowData, &'static str)> {
+/// drawing the arrow" while it is on, then the page's size, "Rotate" (left out on the panel's own size) and its colours
+/// (`look`). `locked`: a pop-up is open, so the page behind it must not move (rule 251) and those three are greyed. A row
+/// with nothing to do is left out; a new row is one more push here.
+pub fn web_more_rows(
+    open_in: bool,
+    draw: Option<bool>,
+    look: PageLook,
+    locked: bool,
+) -> Vec<(MenuRowData, String)> {
     let mut rows = Vec::new();
     if open_in {
         let mut row = MenuRowData::plain(WEB_MORE_OPEN_LABEL);
         row.icon = GLYPH_OPEN;
-        rows.push((row, WEB_MORE_OPEN));
+        rows.push((row, WEB_MORE_OPEN.to_string()));
     }
     if let Some(active) = draw {
         let (label, action) = if active {
@@ -245,9 +333,73 @@ pub fn web_more_rows(open_in: bool, draw: Option<bool>) -> Vec<(MenuRowData, &'s
         };
         let mut row = MenuRowData::plain(label);
         row.icon = GLYPH_POINT_ARROW;
-        rows.push((row, action));
+        rows.push((row, action.to_string()));
     }
+    let mut size = MenuRowData::plain(WEB_MORE_SIZE_LABEL);
+    size.icon = GLYPH_PANEL;
+    size.group = !rows.is_empty();
+    let sizes = PageSize::ALL.map(|s| {
+        let action = format!("{WEB_MORE_SIZE_PREFIX}{}", s.name());
+        (s.label(), s == look.size, action)
+    });
+    push_choice(&mut rows, size, &sizes, locked);
+    if look.size != PageSize::Fit {
+        let mut row = MenuRowData::plain(WEB_MORE_ROTATE_LABEL);
+        row.check = if look.rotated {
+            Check::Ticked
+        } else {
+            Check::Empty
+        };
+        row.disabled = locked;
+        rows.push((row, WEB_MORE_ROTATE.to_string()));
+    }
+    let mut colours = MenuRowData::plain(WEB_MORE_SCHEME_LABEL);
+    colours.icon = GLYPH_BADGE_MOON;
+    let schemes = Scheme::ALL.map(|s| {
+        let action = format!("{WEB_MORE_SCHEME_PREFIX}{}", s.name());
+        (s.label(), s == look.scheme, action)
+    });
+    push_choice(&mut rows, colours, &schemes, locked);
     rows
+}
+
+/// `head` and its flyout of `choices` (the words, whether it is the one in use, the action), the one in use ticked.
+/// `locked`: `head` alone, greyed.
+fn push_choice(
+    rows: &mut Vec<(MenuRowData, String)>,
+    mut head: MenuRowData,
+    choices: &[(&str, bool, String)],
+    locked: bool,
+) {
+    let parent = i32::try_from(rows.len()).unwrap_or(i32::MAX);
+    head.flyout = !locked;
+    head.disabled = locked;
+    rows.push((head, String::new()));
+    if locked {
+        return;
+    }
+    for (label, on, action) in choices {
+        let mut row = MenuRowData::plain(label);
+        row.parent = parent;
+        row.check = if *on { Check::Ticked } else { Check::Unpicked };
+        rows.push((row, action.clone()));
+    }
+}
+
+/// The page's size and colours after a pick of `action` in the web bar's More menu. None: the action is another one, or
+/// the page has that already.
+pub fn web_more_look(old: PageLook, action: &str) -> Option<PageLook> {
+    let new = if action == WEB_MORE_ROTATE {
+        old.turned()
+    } else if let Some(name) = action.strip_prefix(WEB_MORE_SIZE_PREFIX) {
+        old.picked(PageSize::parse(name)?)
+    } else {
+        PageLook {
+            scheme: Scheme::parse(action.strip_prefix(WEB_MORE_SCHEME_PREFIX)?)?,
+            ..old
+        }
+    };
+    (new != old).then_some(new)
 }
 
 /// The machine menu's note when no machine is linked yet (rule 1236).
@@ -287,9 +439,45 @@ pub fn machine_action_rows(incoming: bool) -> Vec<(MenuRowData, &'static str)> {
 /// The folder menu's first row: the folder picker, then a tab there (2026-10-27).
 pub const CHOOSE_FOLDER: &str = "Choose a folder\u{2026}";
 
+/// The words of the row with the linked computers in its flyout, and of the other fixed rows of the sidebar's menus.
+pub const CLOUD_COMPUTER: &str = "Cloud computer";
+pub const REOPEN_TAB: &str = "Reopen closed tab";
+pub const HISTORY: &str = "History";
+pub const NEW_TAB: &str = "New tab";
+pub const SECOND_LINE: &str = "Second line";
+pub const HIDE_SIDEBAR: &str = "Hide sidebar";
+pub const SHOW_SIDEBAR: &str = "Show sidebar";
+pub const SETTINGS: &str = "Settings";
+/// A linked computer that does not answer.
+pub const OFFLINE: &str = "Offline";
+
+/// What the fixed rows of the folder menu and of the empty space's menu carry: a NUL first, as in [`MACHINE_ROW`], so no
+/// folder's path is ever read as one and a pick never goes by a row's place or words.
+pub const ROW_CHOOSE: &str = "\u{0}choose";
+pub const ROW_REOPEN: &str = "\u{0}reopen";
+pub const ROW_HISTORY: &str = "\u{0}history";
+pub const ROW_NEW_TAB: &str = "\u{0}new-tab";
+pub const ROW_SIDEBAR: &str = "\u{0}sidebar";
+pub const ROW_SETTINGS: &str = "\u{0}settings";
+/// Before the word of the second line's choice (`TabLine::word`).
+pub const ROW_LINE: &str = "\u{0}line:";
+
 /// What a machine's row in the + menu carries instead of a folder (remote sessions PR 7): this mark, then the machine's
 /// id. A NUL starts it, so no folder's path is ever read as one.
 pub const MACHINE_ROW: &str = "\u{0}machine:";
+
+/// The words of the row that makes a new git worktree and opens a tab in it: a row of a tab's menu, a flyout of folders
+/// in the folder menu.
+pub const NEW_WORKTREE: &str = "New worktree tab";
+
+/// What a folder in the "New worktree tab" flyout carries: this mark, then the folder. A NUL starts it, as in
+/// [`MACHINE_ROW`], so its pick is never read as "open a tab there".
+pub const WORKTREE_ROW: &str = "\u{0}worktree:";
+
+/// The folder whose repository gets the new worktree, for a row of the "New worktree tab" flyout.
+pub fn worktree_of_row(path: &str) -> Option<&str> {
+    path.strip_prefix(WORKTREE_ROW)
+}
 
 /// The machine a + menu row opens a shell on, for a machine's row.
 pub fn machine_of_row(path: &str) -> Option<&str> {
@@ -304,13 +492,7 @@ pub fn machine_logo(kind: Option<flare_tabs::tabs::Os>) -> Option<&'static str> 
     })
 }
 
-/// What a machine's row says on its right (rule 1282, mockup B): its pick opens the folder browser.
-pub const MACHINE_HINT: &str = "choose folder";
-
-/// The + menu's machine rows (owner pick, 2026-11-12): one a linked machine, its system's logo and its name, and
-/// "choose folder" on its right. A pick opens the folder browser on that machine (rule 1282, Max's pick of mockup B on
-/// 2026-11-17); there is no submenu. Only these rows wear the machine's logo. Rule 1357: in the + menu they sit right
-/// under "Choose a folder…", in its group, so they draw no rule of their own.
+/// One row for each linked computer: its system's logo and its name. A pick opens the folder window on it (rule 1282).
 fn machine_rows(machines: &[crate::machines::Machine]) -> Vec<(MenuRowData, String)> {
     machines
         .iter()
@@ -322,10 +504,107 @@ fn machine_rows(machines: &[crate::machines::Machine]) -> Vec<(MenuRowData, Stri
             } else {
                 row.icon = GLYPH_LINK;
             }
-            row.hint = MACHINE_HINT.to_string();
             (row, format!("{MACHINE_ROW}{}", m.id))
         })
         .collect()
+}
+
+/// The row "Cloud computer" with the linked computers in its flyout, to stand at `at` in its menu. None linked: no row.
+fn cloud_rows(machines: &[crate::machines::Machine], at: usize) -> Vec<(MenuRowData, String)> {
+    let mut rows = machine_rows(machines);
+    if rows.is_empty() {
+        return rows;
+    }
+    for (row, _) in &mut rows {
+        row.parent = i32::try_from(at).unwrap_or(i32::MAX);
+    }
+    let mut head = MenuRowData::plain(CLOUD_COMPUTER);
+    head.icon = GLYPH_CLOUD;
+    head.flyout = true;
+    rows.insert(0, (head, String::new()));
+    rows
+}
+
+/// Says "Offline" on the rows of the computers in `offline` (their ids).
+pub fn mark_offline(rows: &mut [(MenuRowData, String)], offline: &[String]) {
+    for (row, path) in rows {
+        if machine_of_row(path).is_some_and(|m| offline.iter().any(|o| o == m)) {
+            row.hint = OFFLINE.to_string();
+        }
+    }
+}
+
+/// A row with a glyph, a key's label and what its pick does.
+fn act_row(label: &str, icon: &'static str, hint: &str, path: &str) -> (MenuRowData, String) {
+    let mut row = MenuRowData::plain(label);
+    row.icon = icon;
+    row.hint = hint.to_string();
+    (row, path.to_string())
+}
+
+/// "Reopen closed tab", greyed while no tab was closed.
+fn reopen_row(any: bool, key: &str) -> (MenuRowData, String) {
+    let mut row = act_row(REOPEN_TAB, GLYPH_REOPEN, key, ROW_REOPEN);
+    row.0.disabled = !any;
+    row
+}
+
+/// The folder menu's foot after its "New worktree tab" row (`rows` so far): "Reopen closed tab" in that row's group, then
+/// "History", which opens the session search.
+pub fn add_plus_foot(
+    rows: &mut Vec<(MenuRowData, String)>,
+    worktrees: bool,
+    any_closed: bool,
+    reopen_key: &str,
+    history_key: &str,
+) {
+    let mut reopen = reopen_row(any_closed, reopen_key);
+    reopen.0.group = !worktrees;
+    rows.push(reopen);
+    let mut history = act_row(HISTORY, GLYPH_HISTORY, history_key, ROW_HISTORY);
+    history.0.group = true;
+    rows.push(history);
+}
+
+/// The keys the empty space's menu shows.
+pub struct SpaceKeys<'a> {
+    pub new_tab: &'a str,
+    pub choose: &'a str,
+    pub reopen: &'a str,
+    pub sidebar: &'a str,
+    pub settings: &'a str,
+}
+
+/// The menu of the sidebar's empty space: new tabs, then how the sidebar looks (the second line's choices are those of
+/// Settings > Tabs, the one in use ticked), then Settings. `pinned`: the sidebar stays open, so its row hides it.
+pub fn space_menu_rows(
+    prefs: &PrefStore,
+    any_closed: bool,
+    pinned: bool,
+    keys: &SpaceKeys<'_>,
+) -> Vec<(MenuRowData, String)> {
+    let mut rows = vec![
+        act_row(NEW_TAB, GLYPH_BADGE_PLUS, keys.new_tab, ROW_NEW_TAB),
+        act_row(CHOOSE_FOLDER, GLYPH_FOLDER, keys.choose, ROW_CHOOSE),
+        reopen_row(any_closed, keys.reopen),
+    ];
+    let mut line = MenuRowData::plain(SECOND_LINE);
+    line.icon = GLYPH_SECOND_LINE;
+    line.group = true;
+    let now = flare_settings::tab_line::tab_line(prefs).word();
+    let choices = flare_settings::tab_line::TAB_LINE_CHOICES
+        .map(|(word, label)| (label, word == now, format!("{ROW_LINE}{word}")));
+    push_choice(&mut rows, line, &choices, false);
+    let (label, icon) = if pinned {
+        (HIDE_SIDEBAR, GLYPH_HIDE_SIDE)
+    } else {
+        (SHOW_SIDEBAR, GLYPH_SHOW_SIDE)
+    };
+    rows.push(act_row(label, icon, keys.sidebar, ROW_SIDEBAR));
+    let mut settings = act_row(SETTINGS, GLYPH_COG, keys.settings, ROW_SETTINGS);
+    settings.0.group = true;
+    rows.push(settings);
+    rows
 }
 
 /// What a starter folder's row says on its right: "user folder" for the user's own, `~\Documents` for one inside
@@ -349,13 +628,13 @@ fn starter_hint(path: &str, home: &str) -> String {
     }
 }
 
-/// The folder menu (the sidebar's arrow and the strip's right-click), rule 1357 (Max, 2026-11-21: "1 this pc 2
-/// remote | recent folders"): "Choose a folder…" (this PC), then right under it one row per linked machine
-/// ([`machine_rows`]), then a rule and this PC's folders ([`folder_rows`]): the pins, then the newest unpinned recents.
+/// The folder menu (the sidebar's arrow), up to its folders: "Cloud computer" with the linked computers in its flyout
+/// (2026-12-26, only when there is one), "Choose a folder…" (this PC), then a line and this PC's folders
+/// ([`folder_rows`]): the pins, then the newest unpinned recents.
 /// While fewer recents than the menu shows are known, `starters` (Documents, Downloads, Desktop, the user folder: those
 /// that exist) fill the empty spots; a real recent pushes one out. Nothing to list at all: a disabled note after the
-/// rule. Each row comes with what it opens ("" for the first row and the note, [`MACHINE_ROW`] and the id for a
-/// machine). Remote tabs' folders are not listed here.
+/// line. Each row comes with what it opens: a folder, a `ROW_*` action, [`MACHINE_ROW`] and the id for a computer, ""
+/// for a row with a flyout and the note. Remote tabs' folders are not listed here.
 /// `open` holds the folders of the open local tabs (rule 1269). While "Hide folders open in a tab" is on (rule 1470; off
 /// by default) a folder among them is left out, a pin too (rule 1357), so the menu offers only folders that have no tab
 /// yet. A hidden folder's spot goes to the next older recent without a tab, then to a starter (rule 1298); no note
@@ -367,17 +646,15 @@ pub fn plus_menu_rows(
     machines: &[crate::machines::Machine],
     open: &[String],
 ) -> Vec<(MenuRowData, String)> {
-    let mut choose = MenuRowData::plain(CHOOSE_FOLDER);
-    choose.icon = GLYPH_FOLDER;
-    let mut rows = vec![(choose, String::new())];
-    rows.extend(machine_rows(machines));
+    let mut rows = cloud_rows(machines, 0);
+    rows.push(act_row(CHOOSE_FOLDER, GLYPH_FOLDER, "", ROW_CHOOSE));
     rows.extend(folder_rows(prefs, starters, home, open));
     rows
 }
 
 /// One folder however it was spelled, for rule 1269: no `\\?\` prefix, either slash, no trailing separator, and
 /// (on Windows) any case.
-fn open_folder_key(path: &str) -> String {
+pub(crate) fn open_folder_key(path: &str) -> String {
     let p = path.trim();
     let p = match p.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),
@@ -474,6 +751,44 @@ fn folder_rows(
     rows
 }
 
+/// The folder menu's row "New worktree tab" with its flyout: the front tab's folder (`front`), then the pins and
+/// recents among `listed`, the rows before it, each folder once. The starters are left out, as they are no projects. A
+/// menu reads nothing (rule 34), so a folder outside git is listed too and the sheet says it. Nothing to offer: no row.
+pub fn worktree_rows(
+    prefs: &PrefStore,
+    front: Option<&str>,
+    listed: &[(MenuRowData, String)],
+) -> Vec<(MenuRowData, String)> {
+    let mut known = pinned_roots(prefs);
+    known.extend(recent_roots(prefs));
+    let menu = listed.iter().map(|(_, path)| path);
+    let menu = menu.filter(|p| known.contains(p)).map(String::as_str);
+    let mut seen = std::collections::HashSet::new();
+    let folders: Vec<String> = front
+        .into_iter()
+        .chain(menu)
+        .filter(|f| seen.insert(open_folder_key(f)))
+        .map(str::to_string)
+        .collect();
+    if folders.is_empty() {
+        return Vec::new();
+    }
+    let mut head = MenuRowData::plain(NEW_WORKTREE);
+    head.icon = GLYPH_WORKTREE;
+    head.group = true;
+    head.flyout = true;
+    let mut rows = vec![(head, String::new())];
+    let parent = i32::try_from(listed.len()).unwrap_or(-1);
+    for l in recent_labels(&folders) {
+        let mut row = MenuRowData::plain(&l.label);
+        row.icon = GLYPH_FOLDER_FILL;
+        row.filled_icon = true;
+        row.parent = parent;
+        rows.push((row, format!("{WORKTREE_ROW}{}", l.path)));
+    }
+    rows
+}
+
 /// Toggles the pin of the row at `index`, then re-reads the list: the row climbs to the top while
 /// the menu stands.
 pub fn toggle_pin_in_menu(
@@ -488,57 +803,110 @@ pub fn toggle_pin_in_menu(
     let Some((_, path)) = rows.get(index) else {
         return;
     };
-    if path.is_empty() || machine_of_row(path).is_some() {
+    // A NUL starts every path that is no folder.
+    if path.is_empty() || path.starts_with('\u{0}') {
         return;
     }
     toggle_pin(prefs, &path.clone());
     *rows = plus_menu_rows(prefs, starters, home, machines, open);
 }
 
-/// A tab's own menu: Close tab (with its key) and, for a folder tab only, Copy folder path.
-/// Settings has no folder, and copying "" would blank the clipboard.
-pub fn tab_menu_rows(cwd: &str, close_hint: &str) -> Vec<MenuRowData> {
-    let mut close = MenuRowData::plain("Close tab");
-    close.icon = GLYPH_CLOSE;
-    close.hint = close_hint.to_string();
-    let mut rows = vec![close];
-    if !cwd.is_empty() {
-        let mut copy = MenuRowData::plain("Copy folder path");
-        copy.icon = GLYPH_FOLDER;
-        rows.push(copy);
+/// What a tab's own menu rows act on, as it was when the menu opened: a pick acts on what the menu showed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TabOwn {
+    /// The tab's folder; "" for Settings.
+    pub cwd: String,
+    /// A shell tab, here or on another computer; false for Settings.
+    pub shell: bool,
+    /// The folder is pinned in the folder menu.
+    pub pinned: bool,
+    /// A shell tab on this machine: a remote tab's folder and session are on the other one.
+    pub local: bool,
+    /// The key of "Show in Explorer"; "" for a tab that is not in front, as the key acts on the front one.
+    pub show_hint: String,
+    /// The pull request of the folder's branch.
+    pub pr: Option<PrLink>,
+    /// The exact name of the folder's branch.
+    pub branch: Option<String>,
+    /// The tab's Claude session.
+    pub session: Option<String>,
+}
+
+/// The paths of [`tab_own_rows`] and [`close_tab_row`], so a pick never goes by a row's words.
+pub const TAB_SHOW: &str = "tab-own\u{1f}show";
+pub const TAB_NEW: &str = "tab-own\u{1f}new";
+pub const TAB_WORKTREE: &str = "tab-own\u{1f}worktree";
+pub const TAB_RENAME: &str = "tab-own\u{1f}rename";
+pub const TAB_PATH: &str = "tab-own\u{1f}path";
+pub const TAB_PIN: &str = "tab-own\u{1f}pin";
+pub const TAB_PR: &str = "tab-own\u{1f}pr";
+pub const TAB_BRANCH: &str = "tab-own\u{1f}branch";
+pub const TAB_SESSION: &str = "tab-own\u{1f}session";
+pub const TAB_CLOSE: &str = "tab-own\u{1f}close";
+
+/// The rows of a tab's menu before its session rows (2026-12-26): new tabs here; its name; its folder (what can be
+/// copied stands in one flyout), with its pull request. A row whose value is not known is left out: a tab on another
+/// computer has only its name and its folder's path, Settings has nothing.
+pub fn tab_own_rows(own: &TabOwn) -> Vec<(MenuRowData, String)> {
+    let mut rows = Vec::new();
+    if !own.shell {
+        return rows;
+    }
+    let row = |label: &str, icon: &'static str, path: &str| act_row(label, icon, "", path);
+    let folder = own.local && !own.cwd.is_empty();
+    if folder {
+        rows.push(row("New tab here", GLYPH_BADGE_PLUS, TAB_NEW));
+        rows.push(row(NEW_WORKTREE, GLYPH_WORKTREE, TAB_WORKTREE));
+    }
+    let mut rename = row("Rename tab", GLYPH_RENAME, TAB_RENAME);
+    rename.0.group = !rows.is_empty();
+    rows.push(rename);
+    let place = rows.len();
+    let mut copies = Vec::new();
+    if !own.cwd.is_empty() {
+        copies.push(row("Folder path", GLYPH_FOLDER, TAB_PATH));
+    }
+    if own.local && own.branch.is_some() {
+        copies.push(row("Branch name", GLYPH_WORKTREE, TAB_BRANCH));
+    }
+    if own.local && own.session.is_some() {
+        copies.push(row("Session ID", GLYPH_SESSION, TAB_SESSION));
+    }
+    if !copies.is_empty() {
+        let mut head = row("Copy", GLYPH_COPY, "");
+        head.0.flyout = true;
+        rows.push(head);
+        for (r, _) in &mut copies {
+            r.parent = i32::try_from(place).unwrap_or(i32::MAX);
+        }
+        rows.extend(copies);
+    }
+    if folder {
+        rows.push(act_row(REVEAL_LABEL, GLYPH_OPEN, &own.show_hint, TAB_SHOW));
+        let label = if own.pinned {
+            "Unpin folder"
+        } else {
+            "Pin folder"
+        };
+        rows.push(row(label, GLYPH_PIN, TAB_PIN));
+    }
+    if own.local
+        && let Some(pr) = own.pr.as_ref().filter(|p| p.url().is_some())
+    {
+        let label = format!("Open pull request #{}", pr.number);
+        rows.push(row(&label, GLYPH_LINK, TAB_PR));
+    }
+    if let Some((first, _)) = rows.get_mut(place) {
+        first.group = true;
     }
     rows
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OverflowRowData {
-    pub id: String,
-    pub label: String,
-    pub folder: String,
-    pub needs: bool,
-    pub loading: bool,
-    pub settings: bool,
-}
-
-/// The +N list: the hidden tabs, or EVERY tab (Ctrl+Shift+K); tabs that need you first, each
-/// group in strip order; `query` narrows by label or path.
-pub fn overflow_rows(view: &View, all: bool, query: &str) -> Vec<OverflowRowData> {
-    let listed = view
-        .rows
-        .iter()
-        .filter(|r| all || r.mode == 2)
-        .filter(|r| find_keeps(query, &r.label, &r.tip));
-    let make = |r: &crate::tabs_ui::RowData| OverflowRowData {
-        id: r.id.clone(),
-        label: r.label.clone(),
-        folder: r.folder.clone(),
-        needs: r.need.is_some(),
-        loading: r.loading,
-        settings: r.settings,
-    };
-    let rows: Vec<OverflowRowData> = listed.map(make).collect();
-    let (needy, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.needs);
-    needy.into_iter().chain(rest).collect()
+/// The last row of a tab's menu, in a group of its own when a row stands `above` it.
+pub fn close_tab_row(key: &str, above: bool) -> (MenuRowData, String) {
+    let mut close = act_row("Close tab", GLYPH_CLOSE, key, TAB_CLOSE);
+    close.0.group = above;
+    close
 }
 
 struct Pending {
@@ -714,27 +1082,277 @@ impl TipHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tabs_ui::{MarkRole, ViewInput, build_view};
     use flare_settings::new_tab::{set_hide_open_folders, set_recent_shown};
     use flare_settings::recent_roots::remember_root;
-    use flare_tabs::model::TabModel;
-    use std::collections::HashMap;
 
     fn labels(rows: &[(MenuRowData, String)]) -> Vec<&str> {
         rows.iter().map(|(r, _)| r.label.as_str()).collect()
     }
 
     #[test]
-    fn the_tab_menu_offers_close_and_copy_path_for_a_folder_tab_only() {
-        let rows = tab_menu_rows("C:\\a", "Ctrl+W");
-        let names: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(names, ["Close tab", "Copy folder path"]);
-        assert_eq!(rows[0].hint, "Ctrl+W");
-        // PT's tab menu draws a folder on "Copy folder path" (tabMenus.tsx: icon folder), not a copy glyph.
-        assert_eq!(rows[1].icon, GLYPH_FOLDER);
-        let settings = tab_menu_rows("", "Ctrl+W");
-        assert_eq!(settings.len(), 1);
-        assert_eq!(settings[0].label, "Close tab");
+    fn close_tab_is_the_last_row_with_its_key() {
+        let (close, path) = close_tab_row("Ctrl+W", true);
+        assert_eq!(
+            (close.label.as_str(), close.hint.as_str()),
+            ("Close tab", "Ctrl+W")
+        );
+        assert_eq!((close.icon, path.as_str()), (GLYPH_CLOSE, TAB_CLOSE));
+        assert!(close.group);
+        // Alone (Settings) it has no line above it.
+        assert!(!close_tab_row("Ctrl+W", false).0.group);
+        assert!(tab_own_rows(&TabOwn::default()).is_empty());
+    }
+
+    fn all_known() -> TabOwn {
+        TabOwn {
+            cwd: "C:\\a".into(),
+            shell: true,
+            pinned: false,
+            local: true,
+            show_hint: "Ctrl+Shift+E".into(),
+            pr: Some(PrLink {
+                owner: "o".into(),
+                repo: "r".into(),
+                number: 77,
+            }),
+            branch: Some("feat/x".into()),
+            session: Some("5a1d0c2e-1111-4222-8333-94445555a666".into()),
+        }
+    }
+
+    /// The rows as a menu shows them: a line before a group, a flyout's rows indented.
+    fn drawn(rows: &[(MenuRowData, String)]) -> Vec<String> {
+        let mut out = Vec::new();
+        for (r, _) in rows {
+            if r.group {
+                out.push("-".to_string());
+            }
+            out.push(if r.parent >= 0 {
+                assert!(rows[r.parent as usize].0.flyout, "{}", r.label);
+                format!("> {}", r.label)
+            } else {
+                r.label.clone()
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn a_tabs_own_rows_show_only_what_is_known() {
+        let all = tab_own_rows(&all_known());
+        assert_eq!(
+            drawn(&all),
+            [
+                "New tab here",
+                NEW_WORKTREE,
+                "-",
+                "Rename tab",
+                "-",
+                "Copy",
+                "> Folder path",
+                "> Branch name",
+                "> Session ID",
+                REVEAL_LABEL,
+                "Pin folder",
+                "Open pull request #77",
+            ]
+        );
+        for (r, _) in &all {
+            let key = if r.label == REVEAL_LABEL {
+                "Ctrl+Shift+E"
+            } else {
+                ""
+            };
+            assert_eq!(r.hint, key, "{}", r.label);
+            assert!(!r.disabled && !glyph_path(r.icon).is_empty(), "{}", r.label);
+        }
+        let folder = TabOwn {
+            cwd: "C:\\a".into(),
+            shell: true,
+            pinned: true,
+            local: true,
+            ..TabOwn::default()
+        };
+        assert_eq!(
+            drawn(&tab_own_rows(&folder)),
+            [
+                "New tab here",
+                NEW_WORKTREE,
+                "-",
+                "Rename tab",
+                "-",
+                "Copy",
+                "> Folder path",
+                REVEAL_LABEL,
+                "Unpin folder",
+            ]
+        );
+        let no_folder = TabOwn {
+            cwd: String::new(),
+            ..all_known()
+        };
+        assert_eq!(
+            drawn(&tab_own_rows(&no_folder)),
+            [
+                "Rename tab",
+                "-",
+                "Copy",
+                "> Branch name",
+                "> Session ID",
+                "Open pull request #77",
+            ]
+        );
+        // A pull request no link can be made for has no row.
+        let mut odd = all_known();
+        odd.pr.as_mut().unwrap().owner = "..".into();
+        assert!(!labels(&tab_own_rows(&odd)).contains(&"Open pull request #77"));
+        // A tab on another computer: its folder and session are there.
+        let remote = TabOwn {
+            local: false,
+            ..all_known()
+        };
+        assert_eq!(
+            drawn(&tab_own_rows(&remote)),
+            ["Rename tab", "-", "Copy", "> Folder path"]
+        );
+    }
+
+    #[test]
+    fn the_empty_space_has_its_own_menu() {
+        let prefs = PrefStore::memory();
+        flare_settings::tab_line::set_tab_line_word(&prefs, "model");
+        let keys = SpaceKeys {
+            new_tab: "Ctrl+T",
+            choose: "Ctrl+Shift+N",
+            reopen: "Ctrl+Shift+T",
+            sidebar: "Ctrl+Shift+B",
+            settings: "Ctrl+,",
+        };
+        let rows = space_menu_rows(&prefs, false, true, &keys);
+        assert_eq!(
+            drawn(&rows),
+            [
+                NEW_TAB,
+                CHOOSE_FOLDER,
+                REOPEN_TAB,
+                "-",
+                SECOND_LINE,
+                "> Path",
+                "> Context bar",
+                "> Model",
+                "> Effort",
+                "> Branch",
+                "> Hidden",
+                HIDE_SIDEBAR,
+                "-",
+                SETTINGS,
+            ]
+        );
+        assert!(rows[2].0.disabled, "nothing was closed");
+        let ticked: Vec<&str> = rows
+            .iter()
+            .filter(|(r, _)| r.check == Check::Ticked)
+            .map(|(_, p)| p.as_str())
+            .collect();
+        assert_eq!(ticked, ["\u{0}line:model"]);
+        let own: Vec<(&str, &str)> = rows
+            .iter()
+            .filter(|(r, _)| r.parent < 0 && !r.flyout)
+            .map(|(r, p)| (r.hint.as_str(), p.as_str()))
+            .collect();
+        assert_eq!(
+            own,
+            [
+                ("Ctrl+T", ROW_NEW_TAB),
+                ("Ctrl+Shift+N", ROW_CHOOSE),
+                ("Ctrl+Shift+T", ROW_REOPEN),
+                ("Ctrl+Shift+B", ROW_SIDEBAR),
+                ("Ctrl+,", ROW_SETTINGS),
+            ]
+        );
+        let slid = space_menu_rows(&prefs, true, false, &keys);
+        assert!(!slid[2].0.disabled);
+        assert!(labels(&slid).contains(&SHOW_SIDEBAR));
+    }
+
+    #[test]
+    fn the_folder_menus_foot_reopens_a_tab_and_ends_in_the_history() {
+        let mac = office_mac();
+        let prefs = PrefStore::memory();
+        remember_root(&prefs, r"C:\w\a");
+        let mut rows = plus_menu_rows(&prefs, &[], "", std::slice::from_ref(&mac), &[]);
+        let more = worktree_rows(&prefs, None, &rows);
+        rows.extend(more);
+        add_plus_foot(&mut rows, true, true, "Ctrl+Shift+T", "Ctrl+Shift+H");
+        assert_eq!(
+            drawn(&rows),
+            [
+                CLOUD_COMPUTER,
+                "> Office-Mac-Mini",
+                CHOOSE_FOLDER,
+                "-",
+                "a",
+                "-",
+                NEW_WORKTREE,
+                "> a",
+                REOPEN_TAB,
+                "-",
+                HISTORY,
+            ]
+        );
+        assert_eq!(rows.last().unwrap().1, ROW_HISTORY);
+        assert_eq!(rows.last().unwrap().0.icon, GLYPH_HISTORY);
+        // A computer that does not answer says so; one that is not known to be silent says nothing.
+        assert_eq!(rows[1].0.hint, "");
+        mark_offline(&mut rows, &["mac".to_string()]);
+        assert_eq!(rows[1].0.hint, OFFLINE);
+        // No worktree row: the line is above "Reopen closed tab".
+        let bare = PrefStore::memory();
+        let mut rows = plus_menu_rows(&bare, &[], "", &[], &[]);
+        add_plus_foot(&mut rows, false, false, "", "");
+        assert_eq!(
+            drawn(&rows),
+            [
+                CHOOSE_FOLDER,
+                "-",
+                "No recent folders",
+                "-",
+                REOPEN_TAB,
+                "-",
+                HISTORY
+            ]
+        );
+        assert!(rows[2].0.disabled);
+    }
+
+    #[test]
+    fn no_own_row_shares_a_path_with_a_session_row_or_another_own_row() {
+        let paths: Vec<String> = tab_own_rows(&all_known())
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                TAB_NEW,
+                TAB_WORKTREE,
+                TAB_RENAME,
+                "",
+                TAB_PATH,
+                TAB_BRANCH,
+                TAB_SESSION,
+                TAB_SHOW,
+                TAB_PIN,
+                TAB_PR,
+            ],
+            "each row has its own path"
+        );
+        let distinct: std::collections::HashSet<&String> = paths.iter().collect();
+        assert_eq!(distinct.len(), paths.len());
+        for p in &paths {
+            assert!(crate::claude_sessions::Pick::of_path(p).is_none());
+            assert!(crate::claude_sessions::RcPick::of_path(p).is_none());
+        }
     }
 
     #[test]
@@ -754,7 +1372,7 @@ mod tests {
         let rows = plus_menu_rows(&prefs, &[], "", &[], &[]);
         assert_eq!(rows.len(), 8);
         assert_eq!(rows[0].0.label, CHOOSE_FOLDER);
-        assert_eq!(rows[0].1, "");
+        assert_eq!(rows[0].1, ROW_CHOOSE);
         assert!(rows[1].0.trailing_filled && rows[2].0.trailing_filled);
         assert!(rows[3..].iter().all(|(r, _)| !r.trailing_filled));
         assert_eq!(rows[1].1, r"C:\p\pinA");
@@ -777,10 +1395,10 @@ mod tests {
     }
 
     /// Owner pick (remote sessions PR 7): one row per linked machine, its logo and its name, no pin and no submenu; its
-    /// pick names the machine, never a folder. Rule 1282: it says "choose folder" on its right. Rule 1357: the machines
-    /// sit right under "Choose a folder…", in its group, before this PC's folders.
+    /// pick names the machine, never a folder. They stand in the flyout of "Cloud computer", over "Choose a folder…"
+    /// (2026-12-26, before that in the menu itself).
     #[test]
-    fn each_linked_machine_is_one_row_under_choose_with_its_logo_and_name() {
+    fn each_linked_machine_is_one_row_under_cloud_computer_with_its_logo_and_name() {
         use crate::machines::Machine;
         use flare_tabs::tabs::Os;
         let m = |id: &str, name: &str, kind: Option<Os>| Machine {
@@ -802,7 +1420,14 @@ mod tests {
         let mut rows = plus_menu_rows(&prefs, &[], "", &machines, &[]);
         assert_eq!(
             labels(&rows),
-            [CHOOSE_FOLDER, "Office-Mac-Mini", "Desk", "nas", "a"]
+            [
+                CLOUD_COMPUTER,
+                "Office-Mac-Mini",
+                "Desk",
+                "nas",
+                CHOOSE_FOLDER,
+                "a"
+            ]
         );
         let (mac, path) = &rows[1];
         assert_eq!(machine_of_row(path), Some("mac"));
@@ -814,7 +1439,13 @@ mod tests {
                 && mac.trailing_icon.is_none()
                 && !mac.flyout
         );
-        assert!(rows[1..4].iter().all(|(r, _)| r.hint == MACHINE_HINT));
+        assert!(
+            rows[1..4]
+                .iter()
+                .all(|(r, _)| r.hint.is_empty() && r.parent == 0 && !r.disabled)
+        );
+        assert!(rows[0].0.flyout && rows[0].1.is_empty());
+        assert_eq!(rows[0].0.icon, GLYPH_CLOUD);
         assert_eq!(rows[2].0.icon_cmd, glyph_path(GLYPH_LOGO_PC));
         // A system not known draws no logo of either.
         assert!(rows[3].0.icon_cmd.is_empty());
@@ -828,20 +1459,24 @@ mod tests {
         let none = plus_menu_rows(&PrefStore::memory(), &[], "", &machines[..1], &[]);
         assert_eq!(
             labels(&none),
-            [CHOOSE_FOLDER, "Office-Mac-Mini", "No recent folders"]
+            [
+                CLOUD_COMPUTER,
+                "Office-Mac-Mini",
+                CHOOSE_FOLDER,
+                "No recent folders"
+            ]
         );
-        assert!(!none[1].0.group && none[2].0.group && none[2].0.disabled);
+        assert!(!none[2].0.group && none[3].0.group && none[3].0.disabled);
         // Ctrl+Shift+R's menu shows the same rows, none with a rule.
         let alone = machine_menu_rows(&machines);
         assert_eq!(labels(&alone), ["Office-Mac-Mini", "Desk", "nas"]);
-        assert!(alone.iter().all(|(r, _)| !r.group));
+        assert!(alone.iter().all(|(r, _)| !r.group && r.parent < 0));
     }
 
-    /// Rule 1357 (Max, 2026-11-21: "move the remote option to be the second option 1 this pc 2 remote | recent
-    /// folders"): "Choose a folder…", the machines in its group, one rule, then this PC's pins and recents; each row
-    /// keeps what its pick opens.
+    /// "Cloud computer" with the machines, "Choose a folder…", one rule, then this PC's pins and recents; each row keeps
+    /// what its pick opens.
     #[test]
-    fn the_plus_menu_is_this_pc_then_the_machines_then_a_rule_then_the_recents() {
+    fn the_plus_menu_is_the_machines_then_this_pc_then_a_rule_then_the_recents() {
         let mac = office_mac();
         let prefs = PrefStore::memory();
         for p in [r"C:\x\c", r"C:\x\b", r"C:\x\a"] {
@@ -851,22 +1486,29 @@ mod tests {
         let rows = plus_menu_rows(&prefs, &[], "", std::slice::from_ref(&mac), &[]);
         assert_eq!(
             labels(&rows),
-            [CHOOSE_FOLDER, "Office-Mac-Mini", "c", "a", "b"]
+            [
+                CLOUD_COMPUTER,
+                "Office-Mac-Mini",
+                CHOOSE_FOLDER,
+                "c",
+                "a",
+                "b"
+            ]
         );
         let groups: Vec<bool> = rows.iter().map(|(r, _)| r.group).collect();
         assert_eq!(
             groups,
-            [false, false, true, false, false],
+            [false, false, false, true, false, false],
             "one rule, above the folders"
         );
-        assert_eq!(rows[0].1, "");
+        assert_eq!(rows[2].1, ROW_CHOOSE);
         assert_eq!(machine_of_row(&rows[1].1), Some("mac"));
         assert_eq!(
-            paths(&rows)[2..],
+            paths(&rows)[3..],
             [r"C:\x\c", r"C:\x\a", r"C:\x\b"],
             "the pin first, then the recents"
         );
-        assert!(rows[2].0.trailing_filled && !rows[3].0.trailing_filled);
+        assert!(rows[3].0.trailing_filled && !rows[4].0.trailing_filled);
         // No machine linked: "Choose a folder…" then the recents, as before.
         let rows = plus_menu_rows(&prefs, &[], "", &[], &[]);
         assert_eq!(labels(&rows), [CHOOSE_FOLDER, "c", "a", "b"]);
@@ -942,7 +1584,7 @@ mod tests {
         let mut rows = plus_menu_rows(&prefs, &[], "", &[], &[]);
         assert_eq!(
             rows.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(),
-            ["", r"C:\x\a", r"C:\x\b", r"C:\x\c"]
+            [ROW_CHOOSE, r"C:\x\a", r"C:\x\b", r"C:\x\c"]
         );
         // The first row has no pin: toggling it does nothing.
         toggle_pin_in_menu(&prefs, &mut rows, 0, &[], "", &[], &[]);
@@ -950,7 +1592,7 @@ mod tests {
         toggle_pin_in_menu(&prefs, &mut rows, 3, &[], "", &[], &[]);
         assert_eq!(
             rows.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(),
-            ["", r"C:\x\c", r"C:\x\a", r"C:\x\b"]
+            [ROW_CHOOSE, r"C:\x\c", r"C:\x\a", r"C:\x\b"]
         );
         assert_eq!(pinned_roots(&prefs), [r"C:\x\c"]);
         assert_eq!(rows[1].0.trailing_tip, "Unpin");
@@ -959,6 +1601,57 @@ mod tests {
         // And back: unpinning drops it to the recents' place.
         toggle_pin_in_menu(&prefs, &mut rows, 1, &[], "", &[], &[]);
         assert!(pinned_roots(&prefs).is_empty());
+    }
+
+    /// The "New worktree tab" flyout: the front folder first however it is written, then the menu's own pins and
+    /// recents, no starter (also one with no hint) and no machine; nothing to offer, no row.
+    #[test]
+    fn the_worktree_flyout_lists_the_front_folder_then_the_menus_pins_and_recents() {
+        let prefs = PrefStore::memory();
+        for p in ["C:/x/c", "C:/x/b", "C:/y/a"] {
+            remember_root(&prefs, p);
+        }
+        toggle_pin(&prefs, "C:/x/c");
+        let starters = ["D:/Desktop".to_string()];
+        let rows = plus_menu_rows(&prefs, &starters, "", &[office_mac()], &[]);
+        assert_eq!(rows.last().unwrap().1, "D:/Desktop");
+        let more = worktree_rows(&prefs, Some(r"C:\x\b\"), &rows);
+        assert_eq!(labels(&more), [NEW_WORKTREE, "b", "c", "a"]);
+        let folders: Vec<Option<&str>> = more.iter().map(|(_, p)| worktree_of_row(p)).collect();
+        assert_eq!(
+            folders,
+            [None, Some(r"C:\x\b\"), Some("C:/x/c"), Some("C:/y/a")]
+        );
+        let (head, path) = &more[0];
+        assert!(head.flyout && head.group && head.parent == -1 && path.is_empty());
+        for (r, p) in &more[1..] {
+            assert_eq!(r.parent, i32::try_from(rows.len()).unwrap());
+            assert!(!r.flyout && r.trailing_icon.is_none() && machine_of_row(p).is_none());
+        }
+        // Two folders of one name take their parent along, as in the menu.
+        let twins = worktree_rows(&prefs, Some("C:/z/a"), &rows);
+        assert_eq!(twins[1].0.label, "a  \u{b7}  z");
+        // No tab: the menu's folders alone. No folder known: no row.
+        assert_eq!(worktree_rows(&prefs, None, &rows).len(), 4);
+        let bare = PrefStore::memory();
+        let rows = plus_menu_rows(&bare, &starters, "", &[office_mac()], &[]);
+        assert!(worktree_rows(&bare, None, &rows).is_empty());
+    }
+
+    /// A row of the flyout has no pin.
+    #[test]
+    fn a_worktree_row_toggles_no_pin() {
+        let prefs = PrefStore::memory();
+        remember_root(&prefs, "C:/x/a");
+        let mut rows = plus_menu_rows(&prefs, &[], "", &[], &[]);
+        let more = worktree_rows(&prefs, None, &rows);
+        rows.extend(more);
+        let before = rows.clone();
+        for i in 2..rows.len() {
+            toggle_pin_in_menu(&prefs, &mut rows, i, &[], "", &[], &[]);
+        }
+        assert!(pinned_roots(&prefs).is_empty());
+        assert_eq!(rows, before);
     }
 
     fn paths(rows: &[(MenuRowData, String)]) -> Vec<&str> {
@@ -980,13 +1673,13 @@ mod tests {
         let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
         assert_eq!(
             paths(&rows),
-            ["", r"C:\x\p", r"C:\x\a", r"C:\x\b", r"C:\x\c"],
+            [ROW_CHOOSE, r"C:\x\p", r"C:\x\a", r"C:\x\b", r"C:\x\c"],
             "off by default: every folder is listed, open or not"
         );
         assert!(rows[1].0.trailing_filled, "the open pin stays pinned");
         set_hide_open_folders(&prefs, true);
         let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
-        assert_eq!(paths(&rows), ["", r"C:\x\b", r"C:\x\c"]);
+        assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\x\b", r"C:\x\c"]);
         set_hide_open_folders(&prefs, false);
         let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
         assert_eq!(rows.len(), 5, "back off: listed again");
@@ -1066,7 +1759,7 @@ mod tests {
         }
         let open = vec![r"C:\x\b".to_string()];
         let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
-        assert_eq!(paths(&rows), ["", r"C:\x\a", r"C:\x\c"]);
+        assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\x\a", r"C:\x\c"]);
         assert!(rows[1].0.group);
         // Every recent open: just the first row, no note.
         let all: Vec<String> = [r"C:\x\a", r"C:\x\b", r"C:\x\c"]
@@ -1110,16 +1803,31 @@ mod tests {
         let rows = plus_menu_rows(&prefs, &[], "", std::slice::from_ref(&mac), &open);
         assert_eq!(
             labels(&rows),
-            [CHOOSE_FOLDER, "Mac Mini", "r07", "r08", "r09", "r10", "r11"]
+            [
+                CLOUD_COMPUTER,
+                "Mac Mini",
+                CHOOSE_FOLDER,
+                "r07",
+                "r08",
+                "r09",
+                "r10",
+                "r11"
+            ]
         );
-        assert!(rows[2].0.group && rows[2].0.trailing_icon == Some(GLYPH_PIN));
+        assert!(rows[3].0.group && rows[3].0.trailing_icon == Some(GLYPH_PIN));
         // Only three recents without a tab: a starter makes up the rest, never one with a tab.
         let starters = vec![r"C:\g\r00".to_string(), r"C:\s\docs".to_string()];
         let few: Vec<String> = all[..9].to_vec();
         let rows = plus_menu_rows(&prefs, &starters, "", &[], &few);
         assert_eq!(
             paths(&rows),
-            ["", r"C:\g\r09", r"C:\g\r10", r"C:\g\r11", r"C:\s\docs"]
+            [
+                ROW_CHOOSE,
+                r"C:\g\r09",
+                r"C:\g\r10",
+                r"C:\g\r11",
+                r"C:\s\docs"
+            ]
         );
     }
 
@@ -1136,11 +1844,11 @@ mod tests {
         toggle_pin(&prefs, r"C:\x\p");
         let open = vec![r"C:\x\p".to_string(), r"C:\x\a".to_string()];
         let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
-        assert_eq!(paths(&rows), ["", r"C:\x\b", r"C:\x\c"]);
+        assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\x\b", r"C:\x\c"]);
         assert!(rows[1].0.group && !rows[1].0.trailing_filled);
         assert_eq!(pinned_roots(&prefs), [r"C:\x\p"], "the pin is kept");
         let rows = plus_menu_rows(&prefs, &[], "", &[], &open[1..]);
-        assert_eq!(paths(&rows), ["", r"C:\x\p", r"C:\x\b", r"C:\x\c"]);
+        assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\x\p", r"C:\x\b", r"C:\x\c"]);
         assert!(rows[1].0.trailing_filled);
         // Max's menu: five pins, each with a tab. None is listed; the recents without a tab are.
         let max = PrefStore::memory();
@@ -1154,18 +1862,18 @@ mod tests {
             toggle_pin(&max, p);
         }
         let rows = plus_menu_rows(&max, &[], "", &[], &pins);
-        assert_eq!(paths(&rows), ["", r"C:\g\old1", r"C:\g\old2"]);
+        assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\g\old1", r"C:\g\old2"]);
         // A pinned starter with a tab is never offered as a starter either.
         let starters = vec![r"C:\s\one".to_string(), r"C:\s\two".to_string()];
         let s = PrefStore::memory();
         set_hide_open_folders(&s, true);
         toggle_pin(&s, r"C:\s\one");
         let rows = plus_menu_rows(&s, &starters, "", &[], &[r"C:\s\one".to_string()]);
-        assert_eq!(paths(&rows), ["", r"C:\s\two"]);
+        assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\s\two"]);
         let hiding = PrefStore::memory();
         set_hide_open_folders(&hiding, true);
         let rows = plus_menu_rows(&hiding, &starters, "", &[], &[r"C:\s\one".to_string()]);
-        assert_eq!(paths(&rows), ["", r"C:\s\two"]);
+        assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\s\two"]);
     }
 
     /// Rule 1269: one folder however the tab spells it: a trailing slash, the other slash, the `\\?\` prefix and (on
@@ -1177,7 +1885,7 @@ mod tests {
         remember_root(&prefs, r"C:\Work\App");
         for spelling in [r"C:\Work\App\", "C:/Work/App", r"\\?\C:\Work\App"] {
             let rows = plus_menu_rows(&prefs, &[], "", &[], &[spelling.to_string()]);
-            assert_eq!(paths(&rows), [""], "{spelling}");
+            assert_eq!(paths(&rows), [ROW_CHOOSE], "{spelling}");
         }
         let rows = plus_menu_rows(&prefs, &[], "", &[], &[r"c:\work\app".to_string()]);
         let hidden = rows.len() == 1;
@@ -1185,7 +1893,7 @@ mod tests {
         // A folder below or beside it is another folder.
         for other in [r"C:\Work\App\src", r"C:\Work\Ap", r"C:\Work"] {
             let rows = plus_menu_rows(&prefs, &[], "", &[], &[other.to_string()]);
-            assert_eq!(paths(&rows), ["", r"C:\Work\App"], "{other}");
+            assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\Work\App"], "{other}");
         }
     }
 
@@ -1201,7 +1909,10 @@ mod tests {
         remember_remote_root(&prefs, "mac", "/Users/me/proj", false);
         let open = vec!["/Users/me/proj".to_string()];
         let rows = plus_menu_rows(&prefs, &[], "", std::slice::from_ref(&mac), &open);
-        assert_eq!(labels(&rows), [CHOOSE_FOLDER, "Office-Mac-Mini", "a"]);
+        assert_eq!(
+            labels(&rows),
+            [CLOUD_COMPUTER, "Office-Mac-Mini", CHOOSE_FOLDER, "a"]
+        );
         assert!(
             rows.iter()
                 .all(|(r, p)| !r.hint.starts_with("on ") && !p.contains("/Users/me/proj")),
@@ -1219,7 +1930,12 @@ mod tests {
                 std::slice::from_ref(&mac),
                 &[]
             )),
-            [CHOOSE_FOLDER, "Office-Mac-Mini", "No recent folders"]
+            [
+                CLOUD_COMPUTER,
+                "Office-Mac-Mini",
+                CHOOSE_FOLDER,
+                "No recent folders"
+            ]
         );
     }
 
@@ -1235,6 +1951,7 @@ mod tests {
             GLYPH_PASTE,
             GLYPH_LINK,
             GLYPH_FOLDER,
+            GLYPH_FILE,
             GLYPH_FIND,
             GLYPH_HELP,
             GLYPH_PANEL,
@@ -1256,6 +1973,20 @@ mod tests {
             GLYPH_LOGO_MAC,
             GLYPH_LOGO_PC,
             GLYPH_LOGO_LINUX,
+            GLYPH_CLOUD,
+            GLYPH_HISTORY,
+            GLYPH_RENAME,
+            GLYPH_REOPEN,
+            GLYPH_SECOND_LINE,
+            GLYPH_HIDE_SIDE,
+            GLYPH_SHOW_SIDE,
+            GLYPH_SESSION,
+            GLYPH_COMPACT,
+            GLYPH_FORK,
+            GLYPH_END,
+            GLYPH_START,
+            GLYPH_WORKTREE,
+            GLYPH_COG,
         ] {
             let needle = format!("<string> {name}: \"{}\";", glyph_path(name));
             assert!(
@@ -1266,40 +1997,166 @@ mod tests {
     }
 
     /// Rule 1389: the web bar's More menu lists only rows with something to do, "Open in browser" first, and "Draw
-    /// arrow" turns into "Stop drawing the arrow" while the mode is on; each row carries its action, not its words.
+    /// arrow" turns into "Stop drawing the arrow" while the mode is on, then the page's size and colours; each row
+    /// carries its action, not its words.
     #[test]
     fn the_web_more_menu_lists_only_what_it_can_do() {
-        let labels = |rows: &[(MenuRowData, &str)]| -> Vec<(String, String)> {
+        let fit = PageLook::default();
+        // The menu's own rows, without the flyouts'.
+        let own = |rows: &[(MenuRowData, String)]| -> Vec<(String, String)> {
             rows.iter()
-                .map(|(r, a)| (r.label.clone(), (*a).to_string()))
+                .filter(|(r, _)| r.parent < 0)
+                .map(|(r, a)| (r.label.clone(), a.clone()))
                 .collect()
         };
-        assert!(web_more_rows(false, None).is_empty());
+        let page = [("Page size", ""), ("Colours", "")];
+        let want = |first: &[(&str, &str)]| -> Vec<(String, String)> {
+            first
+                .iter()
+                .chain(&page)
+                .map(|(l, a)| ((*l).to_string(), (*a).to_string()))
+                .collect()
+        };
+        assert_eq!(own(&web_more_rows(false, None, fit, false)), want(&[]));
         assert_eq!(
-            labels(&web_more_rows(true, None)),
-            [("Open in browser".into(), WEB_MORE_OPEN.into())]
+            own(&web_more_rows(true, None, fit, false)),
+            want(&[("Open in browser", WEB_MORE_OPEN)])
         );
         assert_eq!(
-            labels(&web_more_rows(true, Some(false))),
-            [
-                ("Open in browser".to_string(), WEB_MORE_OPEN.to_string()),
-                ("Draw arrow".into(), WEB_MORE_DRAW.into())
-            ]
+            own(&web_more_rows(true, Some(false), fit, false)),
+            want(&[
+                ("Open in browser", WEB_MORE_OPEN),
+                ("Draw arrow", WEB_MORE_DRAW)
+            ])
         );
         assert_eq!(
-            labels(&web_more_rows(false, Some(true))),
-            [("Stop drawing the arrow".into(), WEB_MORE_STOP_DRAW.into())]
+            own(&web_more_rows(false, Some(true), fit, false)),
+            want(&[("Stop drawing the arrow", WEB_MORE_STOP_DRAW)])
         );
-        let rows = web_more_rows(true, Some(false));
+        let rows = web_more_rows(true, Some(false), fit, false);
         assert_eq!(rows[0].0.icon, GLYPH_OPEN);
         assert_eq!(rows[1].0.icon, GLYPH_POINT_ARROW);
-        assert!(rows.iter().all(|(r, _)| !r.disabled && !r.flyout));
+        assert!(rows.iter().all(|(r, _)| !r.disabled));
+        assert!(rows[..2].iter().all(|(r, _)| !r.flyout));
         // The row's words are the page's "Open in" words (rule 1388).
         let url = crate::launcher::OpenIn::Url("https://a.example/".into());
         assert_eq!(
             crate::launcher::open_in_label(&url, None, false, false),
             WEB_MORE_OPEN_LABEL
         );
+    }
+
+    /// The labels and actions of the flyout under `head`, and the one that is ticked.
+    fn choices(rows: &[(MenuRowData, String)], head: &str) -> (Vec<(String, String)>, String) {
+        let at = rows.iter().position(|(r, _)| r.label == head).unwrap();
+        assert!(rows[at].0.flyout, "{head}");
+        let at = i32::try_from(at).unwrap();
+        let kids: Vec<_> = rows.iter().filter(|(r, _)| r.parent == at).collect();
+        let ticked: Vec<_> = kids
+            .iter()
+            .filter(|(r, _)| r.check == Check::Ticked)
+            .collect();
+        assert_eq!(ticked.len(), 1, "{head}");
+        assert!(
+            kids.iter()
+                .all(|(r, _)| matches!(r.check, Check::Ticked | Check::Unpicked)),
+            "{head}: every label starts at the same place"
+        );
+        (
+            kids.iter()
+                .map(|(r, a)| (r.label.clone(), a.clone()))
+                .collect(),
+            ticked[0].0.label.clone(),
+        )
+    }
+
+    /// The page's sizes and colours are two flyouts under their own rows wherever those stand, the one in use is
+    /// ticked, and "Rotate" is there only for a size that can lie on its side.
+    #[test]
+    fn the_web_more_menu_ticks_the_pages_size_and_colours() {
+        for (open_in, draw) in [(false, None), (true, Some(false))] {
+            let rows = web_more_rows(open_in, draw, PageLook::default(), false);
+            let (sizes, on) = choices(&rows, "Page size");
+            assert_eq!(on, "Fits the panel");
+            assert_eq!(
+                sizes.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(),
+                PageSize::ALL.map(PageSize::label)
+            );
+            assert_eq!(sizes[1].1, "page-size:phone");
+            let (colours, on) = choices(&rows, "Colours");
+            assert_eq!(on, "As the app");
+            assert_eq!(
+                colours.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+                ["As the app", "Light", "Dark"]
+            );
+            assert!(!labels(&rows).contains(&"Rotate"));
+        }
+        let look = PageLook {
+            size: PageSize::Tablet,
+            rotated: true,
+            scheme: Scheme::Dark,
+            person: false,
+        };
+        let rows = web_more_rows(true, None, look, false);
+        assert_eq!(choices(&rows, "Page size").1, PageSize::Tablet.label());
+        assert_eq!(choices(&rows, "Colours").1, "Dark");
+        let rotate = |look| {
+            let rows = web_more_rows(true, None, look, false);
+            let (r, a) = rows.into_iter().find(|(r, _)| r.label == "Rotate").unwrap();
+            (r.check, r.parent, a)
+        };
+        assert_eq!(rotate(look), (Check::Ticked, -1, WEB_MORE_ROTATE.into()));
+        let upright = PageLook {
+            rotated: false,
+            ..look
+        };
+        assert_eq!(rotate(upright).0, Check::Empty);
+        assert!(rows.iter().all(|(r, _)| !r.label.contains('\u{2014}')));
+    }
+
+    /// Rule 251: under a pop-up the page's rows are greyed and open nothing; "Open in browser" still works.
+    #[test]
+    fn a_popup_greys_the_pages_size_and_colours() {
+        let look = PageLook {
+            size: PageSize::Phone,
+            ..PageLook::default()
+        };
+        let rows = web_more_rows(true, None, look, true);
+        assert_eq!(
+            labels(&rows),
+            ["Open in browser", "Page size", "Rotate", "Colours"]
+        );
+        assert!(!rows[0].0.disabled);
+        assert!(rows[1..].iter().all(|(r, _)| r.disabled && !r.flyout));
+    }
+
+    /// Every action a row carries is read back as that choice, and what the page has already is no pick.
+    #[test]
+    fn a_pick_in_the_web_more_menu_gives_the_pages_new_look() {
+        let old = PageLook {
+            size: PageSize::Phone,
+            ..PageLook::default()
+        };
+        for (_, action) in web_more_rows(true, Some(false), old, false) {
+            let new = web_more_look(old, &action);
+            if let Some(name) = action.strip_prefix(WEB_MORE_SIZE_PREFIX) {
+                let size = PageSize::parse(name).unwrap();
+                let want = (size != old.size).then_some((size, true));
+                assert_eq!(new.map(|l| (l.size, l.person)), want);
+            } else if let Some(name) = action.strip_prefix(WEB_MORE_SCHEME_PREFIX) {
+                let scheme = Scheme::parse(name).unwrap();
+                // New colours leave the size to the agent.
+                let want = (scheme != old.scheme).then_some((scheme, false));
+                assert_eq!(new.map(|l| (l.scheme, l.person)), want);
+            } else if action == WEB_MORE_ROTATE {
+                assert_eq!(new, Some(old.turned()));
+            } else {
+                assert_eq!(new, None, "{action}");
+            }
+        }
+        for bad in ["", "page-size:", "page-size:watch", "page-colours:Dark"] {
+            assert_eq!(web_more_look(old, bad), None, "{bad}");
+        }
     }
 
     /// Rule 1281: Remove draws the Plugins page's trash, the very path its button uses.
@@ -1360,89 +2217,6 @@ mod tests {
         for icon in ["check", "dot", "", "close", "menu-copy"] {
             assert_eq!(badge_glyph(icon), None, "{icon:?}");
         }
-    }
-
-    fn forty_view(needs: &HashMap<String, MarkRole>) -> View {
-        let mut m = TabModel::empty(0);
-        for i in 0..40 {
-            m.open_tab(&format!(r"C:\w\p{i}"));
-        }
-        let offsets = HashMap::new();
-        let none = std::collections::HashSet::new();
-        let black = slint::Color::from_rgb_u8(0, 0, 0);
-        let marks = crate::mark_colours::UiMarks {
-            working: black,
-            finished: black,
-            question: black,
-            failed: black,
-            rainbow: Vec::new(),
-            ink: black,
-        };
-        let agent = crate::tabs_ui::AgentRows {
-            sets: flare_agent::tab_look::TabSets {
-                agents: &none,
-                working: &none,
-                question: &none,
-                failed: &none,
-                done: &none,
-            },
-            sw: flare_agent::tab_look::Switches {
-                indicator: flare_agent::tab_mark::Indicator::Ring,
-                done_on: true,
-                question_on: true,
-                failed_on: true,
-                rainbow: true,
-            },
-            marks: &marks,
-            kinds: HashMap::new(),
-            failed_kinds: HashMap::new(),
-            loading: std::collections::HashSet::new(),
-        };
-        build_view(&ViewInput {
-            model: &m,
-            home: r"C:\Users\Admin",
-            query: "",
-            strip_phys: 1000,
-            scale: 1.0,
-            needs,
-            offsets: &offsets,
-            carried: None,
-            agent: &agent,
-        })
-    }
-
-    #[test]
-    fn the_overflow_rows_list_hidden_tabs_or_all_and_need_first() {
-        let plain = forty_view(&HashMap::new());
-        let hidden: Vec<&str> = plain
-            .rows
-            .iter()
-            .filter(|r| r.mode == 2)
-            .map(|r| r.id.as_str())
-            .collect();
-        let listed = overflow_rows(&plain, false, "");
-        assert_eq!(
-            listed.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-            hidden
-        );
-        assert_eq!(overflow_rows(&plain, true, "").len(), 40);
-
-        // Two tabs need you: they come first, flagged.
-        let a = plain.rows[5].id.clone();
-        let b = plain.rows[3].id.clone();
-        let needs = HashMap::from([(a.clone(), MarkRole::Done), (b.clone(), MarkRole::Failed)]);
-        let with = forty_view(&needs);
-        let all = overflow_rows(&with, true, "");
-        assert_eq!(all.len(), 40);
-        assert_eq!(all[0].id, b);
-        assert_eq!(all[1].id, a);
-        assert!(all[0].needs && all[1].needs && all[2..].iter().all(|r| !r.needs));
-        // The query narrows by label or path.
-        let found = overflow_rows(&with, true, "p17");
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].label, "p17");
-        let by_path = overflow_rows(&with, true, r"c:\w\p3");
-        assert!(by_path.len() >= 10);
     }
 
     fn bx(l: f64, t: f64, w: f64, h: f64) -> BoxF {

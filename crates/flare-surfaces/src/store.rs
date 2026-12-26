@@ -9,10 +9,11 @@
 
 use crate::kind::PanelKind;
 use crate::mdview::MdView;
+use crate::page_look::{PageLook, PageSize, Scheme};
 use crate::state::{TabPanel, clean_target};
-use flare_settings::atomic::{Opened, open_text};
-use flare_settings::debounce::Debounced;
-use serde_json::{Value, json};
+use flare_base::atomic::{Opened, open_text};
+use flare_base::debounce::Debounced;
+use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,7 +77,40 @@ fn parse_panel(p: &Value) -> Option<TabPanel> {
         width,
         by_agent,
         view,
+        page: p.get("page").map(parse_page).unwrap_or_default(),
     })
+}
+
+/// The page's size and colours. A part that is missing, unknown or of the wrong type reads as its default and is
+/// never written back (rule 40), and it never costs the panel.
+fn parse_page(p: &Value) -> PageLook {
+    let word = |key: &str| p.get(key).and_then(Value::as_str);
+    let yes = |key: &str| p.get(key).and_then(Value::as_bool).unwrap_or(false);
+    PageLook {
+        size: word("size").and_then(PageSize::parse).unwrap_or_default(),
+        rotated: yes("rotated"),
+        scheme: word("scheme").and_then(Scheme::parse).unwrap_or_default(),
+        person: yes("person"),
+    }
+    .tidy()
+}
+
+/// The parts of the page's size and colours that are not the default.
+fn page_json(look: PageLook) -> Value {
+    let mut o = Map::new();
+    if look.size != PageSize::default() {
+        o.insert("size".into(), json!(look.size.name()));
+    }
+    if look.rotated {
+        o.insert("rotated".into(), json!(true));
+    }
+    if look.scheme != Scheme::default() {
+        o.insert("scheme".into(), json!(look.scheme.name()));
+    }
+    if look.person {
+        o.insert("person".into(), json!(true));
+    }
+    Value::Object(o)
 }
 
 /// The file's text for these entries.
@@ -99,6 +133,10 @@ pub fn panels_json(tabs: &[SavedTabPanel]) -> String {
                 // Only a view the person picked is written: a file never switched is written as before.
                 if let Some(v) = p.view {
                     panel["view"] = json!(v.name());
+                }
+                // Only a page that was given a size or colours: any other panel is written as before.
+                if !p.page.is_default() {
+                    panel["page"] = page_json(p.page);
                 }
                 json!({ "cwd": t.cwd, "panel": panel })
             }
@@ -226,6 +264,7 @@ mod tests {
             width,
             by_agent: false,
             view: None,
+            page: Default::default(),
         }
     }
 
@@ -306,6 +345,80 @@ mod tests {
             "{written}"
         );
         assert_eq!(parse_panels(&written), got);
+    }
+
+    #[test]
+    fn a_page_size_reads_back_and_only_what_was_chosen_is_written() {
+        let web = |cwd: &str, page: PageLook| {
+            let mut p = panel(PanelKind::Web, "https://a.example/", true, None);
+            p.page = page;
+            entry(cwd, Some(p))
+        };
+        let tabs = vec![
+            web(
+                r"C:\a",
+                PageLook {
+                    size: PageSize::PhoneLarge,
+                    rotated: true,
+                    scheme: Scheme::Dark,
+                    person: true,
+                },
+            ),
+            web(
+                r"C:\b",
+                PageLook {
+                    size: PageSize::Desktop,
+                    ..Default::default()
+                },
+            ),
+            // The person went back to the panel's size: the agent must still leave it alone after a restart.
+            web(
+                r"C:\c",
+                PageLook {
+                    person: true,
+                    ..Default::default()
+                },
+            ),
+            web(r"C:\d", PageLook::default()),
+        ];
+        let raw = panels_json(&tabs);
+        assert_eq!(parse_panels(&raw), tabs);
+        for want in [
+            r#""page":{"size":"phone-large","rotated":true,"scheme":"dark","person":true}"#,
+            r#""page":{"size":"desktop"}"#,
+            r#""page":{"person":true}"#,
+        ] {
+            assert!(raw.contains(want), "{want} in {raw}");
+        }
+        assert_eq!(raw.matches(r#""page""#).count(), 3, "{raw}");
+    }
+
+    #[test]
+    fn an_unknown_page_size_reads_as_the_default_and_is_never_written_back() {
+        let page = |v: &str| {
+            format!(
+                r#"{{"version":1,"tabs":[{{"cwd":"C:\\a","panel":{{"kind":"web","target":"https://a.example/","open":true{v}}}}}]}}"#
+            )
+        };
+        let old = page("");
+        for bad in [
+            r#","page":{"size":"watch","rotated":true,"scheme":"sepia"}"#,
+            r#","page":{"size":7,"rotated":"yes","scheme":null,"person":1}"#,
+            r#","page":{"rotated":true}"#,
+            r#","page":"phone""#,
+            r#","page":[]"#,
+            r#","page":null"#,
+            "",
+        ] {
+            let got = parse_panels(&page(bad));
+            let p = got[0].panel.as_ref().expect("the panel stays");
+            assert!(p.page.is_default(), "{bad}: {:?}", p.page);
+            assert_eq!(panels_json(&got), old, "{bad}");
+        }
+        // A part that is known counts beside one that is not.
+        let got = parse_panels(&page(r#","page":{"size":"tablet","scheme":"sepia"}"#));
+        let look = got[0].panel.as_ref().unwrap().page;
+        assert_eq!((look.size, look.scheme), (PageSize::Tablet, Scheme::App));
     }
 
     #[test]

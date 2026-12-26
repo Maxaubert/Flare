@@ -7,7 +7,6 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,16 +17,14 @@ use slint::{ComponentHandle, Model};
 use flare_settings::find::{IndexEnv, settings_index};
 use flare_settings::help_prefs::help_enabled;
 use flare_settings::kv::PrefStore;
-use flare_settings::look::LookStore;
 use flare_settings::pages::PAGES;
 use flare_settings::rows::{ROW_ORDER, row};
-use flare_settings::verb::{FakeDiag, FakeVerb, VerbState};
 
 use crate::AppWindow;
 use crate::FramePreview;
 use crate::SettingsBridge;
 use crate::appctl::{Post, UiMsg};
-use crate::settings_ctl::{SettingsCtl, SettingsDeps};
+use crate::settings_ctl::{SettingsCtl, SettingsDeps, test_deps};
 use crate::ui_harness::Harness;
 
 /// The window's size in css px (the view tests use the same).
@@ -53,7 +50,6 @@ struct Fx {
 
 fn fx() -> Fx {
     let prefs = PrefStore::memory();
-    let look = LookStore::new(prefs.clone());
     let q: Arc<Mutex<VecDeque<UiMsg>>> = Arc::default();
     let post: Post = {
         let q = Arc::clone(&q);
@@ -68,27 +64,12 @@ fn fx() -> Fx {
     h.comp.set_front_kind(1);
     h.advance(0);
     let deps = SettingsDeps {
-        prefs: prefs.clone(),
-        look,
-        diag: Rc::new(FakeDiag::new("C:/logs", false)),
-        verb: Arc::new(FakeVerb::new(VerbState::Off)),
-        shell_restart: Arc::new(flare_settings::app_icon::FakeShellRestart::new()),
-        dictation: Rc::new(crate::dictation_page::DictationPageProvider),
-        pick_folder: Rc::new(|_, done| done(None::<PathBuf>)),
-        open_path: Rc::new(|_: &Path| {}),
-        clipboard: Rc::new(|_: &str| {}),
-        shell_list: Arc::new(|| vec![("pwsh".to_string(), "PowerShell".to_string())]),
-        face_of: Rc::new(|_: &str| String::new()),
         agent_colours: Rc::new(|| ["#111111".into(), "#222222".into(), "#333333".into()]),
-        post,
-        version: "1.2.3".to_string(),
-        copyright: "Copyright 2026".to_string(),
-        e2e: true,
         clock: {
             let c = Rc::clone(&clock);
             Rc::new(move || c.get())
         },
-        still: Rc::new(|| false),
+        ..test_deps(&prefs, post)
     };
     let ctl = SettingsCtl::new(&h.comp, deps);
     ctl.borrow_mut().show();
@@ -220,10 +201,12 @@ fn the_index_has_31_rows_on_this_pc() {
     let n = index_ids().len();
     // The device panel's shutdown row is drawn on macOS only (rule 1319).
     let device = usize::from(flare_settings::page::agents::device_section_drawn());
+    // The Explorer menu row is drawn on Windows only.
+    let explorer = usize::from(cfg!(windows));
     assert_eq!(
         n,
-        67 + device,
-        "the 57 rows of the other pages (Second line of rule 1819, Agent animations of rule 1818, the two recent folder rows of rule 1470, no Mark colours with Ring, Computer sharing, Add a machine, the app icon, Git info, the two caret rows, the 17 Colours rows of rule 1807 and no Theme menu or Edit all colours since 2026-12-21, Add account, Switch account at the limit, Usage in the sidebar and its three AIs among them; no account row, no tab mark switches and no Exact status row since 2026-12-04; no See-through row since 2026-11-28) and the 10 dictation rows (the look row since 2026-12-17)"
+        73 + device + explorer,
+        "the 65 rows of the other pages (Add a word, Git worktrees, Open web links in, the three ways an agent stops, the keep-awake switch of rule 296, the two automatic messages, Second line of rule 1819, Agent animations of rule 1818, the two recent folder rows of rule 1470, no Mark colours with Ring, Computer sharing, Add a machine, the app icon, Git info, the two caret rows, the 17 Colours rows of rule 1807 and no Theme menu or Edit all colours since 2026-12-21, Add account, Switch account at the limit, Usage in the sidebar and its three AIs among them; no account row, no tab mark switches and no Exact status row since 2026-12-04; no See-through row since 2026-11-28; no Tab position row since 2026-12-25) and the 9 dictation rows (the look row since 2026-12-17, one row for the voice models and no Spoken language row since 2026-12-26)"
     );
     assert!(n >= 30, "PT's own gate says at least 30");
 }
@@ -280,10 +263,6 @@ fn typing_each_label_opens_its_page_flashes_and_focuses_its_first_control() {
         );
         f.b().invoke_find_key("Enter".into(), false);
         assert_eq!(f.ctl.borrow().current_page(), r.page, "{id}: the page");
-        // The models' wrapper is no Row (its model blocks are drawn), so there is no row to flash.
-        if id == "dictation-model" {
-            continue;
-        }
         f.wait_for_row(&id);
         let shown = f.row(&id).unwrap_or_else(|| panic!("{id} is drawn"));
         assert!(shown.flash > 0.0, "{id}: the flash is positive");
@@ -519,19 +498,15 @@ fn the_page_shows_the_tables_and_nothing_else() {
     }
     drawn.sort();
     drawn.dedup();
-    // The models are drawn as model blocks, so the index's `dictation-model` wrapper is no Row; the
-    // GPU row is drawn only with NVIDIA, which this PC is not.
+    // The GPU row is drawn only with NVIDIA, which this PC is not.
     let mut want: Vec<String> = ROW_ORDER
         .iter()
-        .filter(|id| !matches!(**id, "dictation-model" | "dictation-gpu"))
+        .filter(|id| **id != "dictation-gpu")
         .filter(|id| flare_settings::page::agents::row_drawn_on_this_os(id))
         .map(|id| id.to_string())
         .collect();
     want.sort();
-    assert_eq!(
-        drawn, want,
-        "the drawn rows are the tables less the models' wrapper"
-    );
+    assert_eq!(drawn, want, "the drawn rows are the tables");
     assert!(
         !drawn
             .iter()
@@ -567,12 +542,11 @@ fn each_core_section_is_drawn_once_in_one_panel_in_the_tables_order() {
             );
         }
         seen_sections.extend(sections.iter().cloned());
-        // Rows inside the page follow the tables' order. The index's `dictation-model` is PT's one
-        // wrapper round the model rows; Flare draws the models as their own blocks, not as a Row.
+        // Rows inside the page follow the tables' order.
         let rows = drawn_rows(&f);
         let table: Vec<String> = entries
             .iter()
-            .filter(|e| e.page == p.id && e.id != "dictation-model")
+            .filter(|e| e.page == p.id)
             .map(|e| e.id.clone())
             .collect();
         assert_eq!(rows, table, "{}: the rows are in the tables' order", p.id);

@@ -88,6 +88,16 @@ fn reported(tracking: MouseTracking, e: &MouseEvt) -> bool {
 /// Default: ESC [ M, code+32, col+33, row+33. SGR: ESC [ < code ; col+1 ; row+1, then 'M' (Press,
 /// Move) or 'm' (Release).
 pub fn encode_mouse(e: &MouseEvt, tracking: MouseTracking, sgr: bool) -> Option<Vec<u8>> {
+    encode_mouse_as(e, tracking, sgr, cfg!(windows))
+}
+
+/// `encode_mouse` with the default encoding's coordinates as `push_coord` writes them for `utf8`.
+pub(crate) fn encode_mouse_as(
+    e: &MouseEvt,
+    tracking: MouseTracking,
+    sgr: bool,
+    utf8: bool,
+) -> Option<Vec<u8>> {
     if !reported(tracking, e) {
         return None;
     }
@@ -112,22 +122,22 @@ pub fn encode_mouse(e: &MouseEvt, tracking: MouseTracking, sgr: bool) -> Option<
         return Some(format!("\x1b[<{};{};{}{}", code, e.col + 1, e.row + 1, end).into_bytes());
     }
     let mut out = vec![0x1b, b'[', b'M', code + 32];
-    push_coord(&mut out, e.col + 33)?;
-    push_coord(&mut out, e.row + 33)?;
+    push_coord(&mut out, e.col + 33, utf8)?;
+    push_coord(&mut out, e.row + 33, utf8)?;
     Some(out)
 }
 
-/// One coordinate of a default-encoding report: its value as a character, as xterm sends it
-/// (ConPTY reads its input as UTF-8, so a raw byte above 127 would be U+FFFD). None above 255, like
-/// xterm.js (Prism Terminal): a legacy program reads one byte per coordinate and would misparse a
-/// longer sequence. A wide window past column 222 reports nothing in this encoding (use SGR).
-pub(crate) fn push_coord(out: &mut Vec<u8>, v: usize) -> Option<()> {
-    if v > 0xff {
-        return None;
+/// One coordinate of a default-encoding report: one raw byte, as a legacy program reads it. With `utf8` (Windows) the
+/// value as a character: ConPTY reads its input as UTF-8, so a raw byte above 127 would be U+FFFD there. None above
+/// 255, like xterm.js (Prism Terminal): a wide window past column 222 reports nothing in this encoding (use SGR).
+pub(crate) fn push_coord(out: &mut Vec<u8>, v: usize, utf8: bool) -> Option<()> {
+    let b = u8::try_from(v).ok()?;
+    if utf8 {
+        let mut buf = [0u8; 4];
+        out.extend_from_slice(char::from(b).encode_utf8(&mut buf).as_bytes());
+    } else {
+        out.push(b);
     }
-    let c = char::from_u32(v as u32)?;
-    let mut buf = [0u8; 4];
-    out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
     Some(())
 }
 
@@ -267,9 +277,13 @@ mod tests {
     }
 
     #[test]
-    fn the_default_report_is_utf8_past_column_94() {
+    fn the_default_report_past_column_94_is_utf8_for_conpty_and_one_byte_elsewhere() {
         let e = evt(MouseKind::Press, Some(MouseButton::Left), 99, 0);
-        let b = encode_mouse(&e, MouseTracking::Vt200, false).unwrap();
-        assert_eq!(b, "\x1b[M \u{84}!".as_bytes());
+        let as_utf8 = encode_mouse_as(&e, MouseTracking::Vt200, false, true).unwrap();
+        assert_eq!(as_utf8, "\x1b[M \u{84}!".as_bytes());
+        let raw = encode_mouse_as(&e, MouseTracking::Vt200, false, false).unwrap();
+        assert_eq!(raw, b"\x1b[M \x84!");
+        let sent = encode_mouse(&e, MouseTracking::Vt200, false).unwrap();
+        assert_eq!(sent, if cfg!(windows) { as_utf8 } else { raw });
     }
 }

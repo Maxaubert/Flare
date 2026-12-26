@@ -22,7 +22,6 @@
 //! **[seam]** `DictationKeys::feed_key` takes the front tab as a closure (`appctl.rs` holds the borrow of
 //! itself while it dispatches a key, so dictation cannot ask it), and the plan's `names` stay in
 //! `flare_win::names`.
-#![allow(dead_code)] // the widget (Task 26) and the page (Tasks 24, 25) read what is not read yet
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -68,8 +67,17 @@ use slint::ComponentHandle;
 use crate::AppWindow;
 use crate::appctl::AppCtl;
 use crate::config::Args;
+use crate::dictation_widget::texts;
 
 mod held_ctl;
+mod voice_page;
+mod words_page;
+
+pub use voice_page::{
+    voice_download, voice_drawer, voice_now, voice_now_from, voice_press, voice_remove_language,
+    voice_use,
+};
+pub use words_page::WordForm;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // What the chip, the tab mark and the widget read
@@ -107,12 +115,13 @@ pub struct DictView {
     pub held_note: String,
     /// The held toast carries its close button (cancel and copy): words are waiting.
     pub held_close: bool,
+    /// The message is about a recording that can be sent again: the toast has "Try again" and a close button.
+    pub retry: bool,
 }
 
 thread_local! {
     static DICT: RefCell<Option<Dict>> = const { RefCell::new(None) };
     static VIEW: RefCell<DictView> = RefCell::new(DictView::default());
-    static VIEW_EPOCH: Cell<u64> = const { Cell::new(0) };
     static ARMED: Cell<bool> = const { Cell::new(false) };
     static SUBS: RefCell<Vec<flare_settings::kv::Subscription>> = const { RefCell::new(Vec::new()) };
 }
@@ -176,18 +185,18 @@ fn push_chip(app: &AppWindow, v: &DictView) {
     app.set_dict_label(v.a11y.as_str().into());
     app.set_dict_live_text(v.live_text.as_str().into());
     let note = chip_note(v);
-    if note.is_empty() {
+    // A short held notice (no close button) is over in a moment, and a message with "Try again" stays for minutes: the
+    // notice shows over it, then the message comes back.
+    let notice = v.retry && !v.held_note.is_empty() && !v.held_close;
+    if note.is_empty() || notice {
         app.set_dict_note(v.held_note.as_str().into());
         app.set_dict_note_closable(v.held_close);
+        app.set_dict_note_action("".into());
     } else {
         app.set_dict_note(note.as_str().into());
-        app.set_dict_note_closable(false);
+        app.set_dict_note_closable(v.retry);
+        app.set_dict_note_action(if v.retry { texts::TRY_AGAIN } else { "" }.into());
     }
-}
-
-/// Counts every change of the view, so a drawing loop redraws only when it moved.
-pub fn view_epoch() -> u64 {
-    VIEW_EPOCH.with(Cell::get)
 }
 
 /// Whether dictation is switched on and this window reads the key (the cheap answer the key path asks).
@@ -241,8 +250,6 @@ pub enum DictMsg {
     Paste { session: String, text: String },
     /// A row clicked in the widget (Task 26).
     Pick(String),
-    /// The widget dismissed (Task 26).
-    Dismiss,
     /// A click in another app while the picker is open (macOS, rule 1139).
     Away,
     /// Words kept on the clipboard: whether the copy took. A failure puts `fallback` back on the widget while
@@ -333,6 +340,8 @@ pub enum TimerKey {
     Held,
     /// A short toast of "Wait, then send" has been read.
     HeldNote,
+    /// A failed recording has waited long enough for another try.
+    Retry,
 }
 
 impl TimerKey {
@@ -351,10 +360,11 @@ impl TimerKey {
             TimerKey::ChipGone => "dictation.chip-gone",
             TimerKey::Held => "dictation.held",
             TimerKey::HeldNote => "dictation.held-note",
+            TimerKey::Retry => "dictation.retry",
         }
     }
 
-    fn all() -> [TimerKey; 12] {
+    fn all() -> [TimerKey; 13] {
         [
             TimerKey::WindowKey,
             TimerKey::Partial,
@@ -368,6 +378,7 @@ impl TimerKey {
             TimerKey::ChipGone,
             TimerKey::Held,
             TimerKey::HeldNote,
+            TimerKey::Retry,
         ]
     }
 }
@@ -388,10 +399,12 @@ pub trait DictHost {
     fn now_ms(&self) -> f64;
     /// The shell tab in front with a live session, if there is one.
     fn front_session(&self) -> Option<String>;
-    /// Pastes `text` (already sanitised) at the cursor of the tab `session`, as the program asked.
+    /// Pastes `text` (already sanitised) at the cursor of the tab `session`, as the program asked. The person dictated it
+    /// just now and sends it: in the tab in front the keyboard follows it to the tab's own terminal.
     fn paste(&self, session: &str, text: &str) -> PasteOutcome;
-    /// Writes `text` as is to a tab's shell (the checked send's bracketed paste and its Enter).
-    fn write_tab(&self, tab: &str, text: &str) -> bool;
+    /// Writes `text` as is to a tab's shell (the checked send's bracketed paste and its Enter). `keys_follow`: the
+    /// keyboard goes with it, as with `paste`. Only for words dictated just now that dictation sends no Enter after.
+    fn write_tab(&self, tab: &str, text: &str, keys_follow: bool) -> bool;
     /// Whether Claude's prompt box in this tab holds unsent text, read off its screen. `None`: no box to read.
     fn prompt_draft(&self, _tab: &str) -> Option<bool> {
         None
@@ -641,7 +654,9 @@ impl ClientHost for Bridge {
 
     fn write(&self, id: &str, data: &str) -> bool {
         let (id, data) = (id.to_string(), data.to_string());
-        self.call(move |d| d.host.write_tab(&id, &data))
+        // All that comes here is a checked send, whose Enter is dictation's own, or held words, which come later than
+        // they were spoken. The person may be typing in the second shell: the keyboard stays.
+        self.call(move |d| d.host.write_tab(&id, &data, false))
             .unwrap_or(false)
     }
 
@@ -799,6 +814,9 @@ fn one_line(text: &str) -> String {
     out
 }
 
+/// A failed recording can be sent again for this long. Then it is let go, with its message.
+pub const RETRY_MS: u64 = 180_000;
+
 /// The level reaches the widget at most this often (N20).
 const LEVEL_EVERY_MS: f64 = 66.0;
 
@@ -865,22 +883,14 @@ impl Dict {
 
     // ---- state the page and the probes read ----
 
-    pub fn prefs(&self) -> &DictPrefs {
-        &self.prefs
-    }
-
     /// Whether any machinery exists (false while dictation is off).
+    #[cfg_attr(not(test), allow(dead_code))] // only the tests read it
     pub fn has_parts(&self) -> bool {
         self.parts.is_some()
     }
 
     pub fn role(&self) -> Role {
         self.ctl.role()
-    }
-
-    /// The widget's face now (Task 26 draws it).
-    pub fn widget_face(&self) -> Option<&OverlayState> {
-        self.widget.as_ref()
     }
 
     // ---- preferences ----
@@ -1222,7 +1232,11 @@ impl Dict {
             TimerKey::SvcPick => self.svc_on(SvcEvent::Timer(TimerId::Pick)),
             TimerKey::WidgetHide => {
                 self.widget = None;
-                self.host.widget(None);
+                // A failed recording that this face covered comes back in its place.
+                self.svc_on(SvcEvent::FaceOver);
+                if self.widget.is_none() {
+                    self.host.widget(None);
+                }
             }
             TimerKey::ChipFrame => self.chip_frame(),
             TimerKey::ChipLeave => {
@@ -1248,6 +1262,51 @@ impl Dict {
                 self.held_flash = None;
                 self.show_held();
             }
+            TimerKey::Retry => self.drop_retry(),
+        }
+    }
+
+    // ---- another try ----
+
+    /// "Try again" pressed, in the window's toast or in the widget: the waiting recording goes to the engine again.
+    /// Nothing happens when none waits.
+    pub fn retry(&mut self) {
+        // Never the words, nor where they go.
+        self.host
+            .crumb("dictation-retry", &[("pressed", json!(true))]);
+        if self.view.retry {
+            let fx = self.ctl_on(Event::Retry);
+            self.run(fx);
+        } else {
+            self.svc_on(SvcEvent::Retry);
+        }
+    }
+
+    /// Lets the waiting recording go: its message is closed, or it has waited long enough.
+    pub fn drop_retry(&mut self) {
+        let fx = self.ctl_on(Event::DropFailed);
+        self.run(fx);
+    }
+
+    /// The close button of the window's toast: it belongs to the words on the toast now, a failed recording's or held
+    /// words'.
+    pub fn close_note(&mut self) {
+        if self.view.retry {
+            self.drop_retry();
+        } else {
+            self.cancel_held();
+        }
+    }
+
+    fn hold_retry(&mut self, on: bool) {
+        self.host
+            .crumb("dictation-retry", &[("offered", json!(on))]);
+        self.host.clear_timer(TimerKey::Retry);
+        if on {
+            self.host.set_timer(TimerKey::Retry, RETRY_MS, false);
+        } else {
+            // The widget's button goes too, unless another face has taken its place.
+            self.svc_on(SvcEvent::RetryGone);
         }
     }
 
@@ -1297,7 +1356,6 @@ impl Dict {
             }
             DictMsg::Paste { session, text } => self.paste(&session, &text),
             DictMsg::Pick(id) => self.svc_on(SvcEvent::Pick(id)),
-            DictMsg::Dismiss => self.svc_on(SvcEvent::Dismiss),
             DictMsg::Away => self.svc_on(SvcEvent::Away),
             DictMsg::Copied {
                 ok,
@@ -1361,6 +1419,7 @@ impl Dict {
                         p.stop_engine();
                     }
                 }
+                Effect::HoldRetry(on) => self.hold_retry(on),
                 Effect::Crumb(name) => self.host.crumb("dictation", &[("phase", json!(name))]),
             }
         }
@@ -1442,6 +1501,7 @@ impl Dict {
             a11y: chip_label(face, v.starting, v.message.as_deref()),
             held_note: was.held_note.clone(),
             held_close: was.held_close,
+            retry: v.retry,
         };
         self.sync_chip_clock();
         self.publish_view();
@@ -1542,7 +1602,7 @@ impl Dict {
         let level = if self.view.listening { self.level } else { 0.0 };
         self.blob.frame(level, now);
         self.view.blob = self.look(self.view.face, self.view.starting, now);
-        self.publish_frame();
+        self.publish_view();
     }
 
     fn set_level(&mut self, l: f32) {
@@ -1578,14 +1638,6 @@ impl Dict {
     }
 
     fn publish_view(&self) {
-        let v = self.view.clone();
-        VIEW.with(|c| *c.borrow_mut() = v);
-        VIEW_EPOCH.with(|e| e.set(e.get() + 1));
-        self.host.view_changed();
-    }
-
-    /// A frame of the chip only: the view's blob moves, the epoch (which the marks read) does not.
-    fn publish_frame(&self) {
         let v = self.view.clone();
         VIEW.with(|c| *c.borrow_mut() = v);
         self.host.view_changed();
@@ -2314,8 +2366,19 @@ pub fn widget_pick(id: String) {
     make_post()(DictMsg::Pick(id));
 }
 
+/// "Try again" pressed in the widget: on the next turn of the event loop, like a row.
+pub fn widget_retry() {
+    make_post()(DictMsg::Call(Box::new(|d| d.retry())));
+}
+
+/// The close button of the widget's failed recording, on the next turn of the event loop.
+pub fn widget_dismiss() {
+    make_post()(DictMsg::Call(Box::new(|d| d.drop_retry())));
+}
+
 /// A click in another app while the picker is open (macOS, rule 1139): the same as Esc, on the next turn of the
 /// event loop.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS picker watches other apps
 pub fn widget_away() {
     make_post()(DictMsg::Away);
 }
@@ -2396,6 +2459,10 @@ struct PageUi {
     press_cancelled: bool,
     /// The model whose download waits on the one-line question.
     ask: Option<String>,
+    /// The Add a word or Edit word dialog, while it is open.
+    word_form: Option<WordForm>,
+    /// The row the keys go to after that dialog closed or a word was removed, until Settings takes it.
+    word_keys: Option<String>,
     mic_testing: bool,
     /// The meter, smoothed (PT: up at once, down by 85/15).
     mic_level: f32,
@@ -2431,6 +2498,8 @@ thread_local! {
 struct Run {
     done: u64,
     active: bool,
+    /// The files are being removed.
+    removing: bool,
     /// Which download started this run (audit L47): the end of an older flight, one that was cancelled and then
     /// asked for again, must not mark the new one inactive.
     flight: u64,
@@ -2452,6 +2521,7 @@ fn runs() -> std::sync::MutexGuard<'static, HashMap<String, Run>> {
 pub struct PageSnap {
     pub capturing: bool,
     pub ask: Option<String>,
+    pub word_form: Option<WordForm>,
     pub mic_testing: bool,
     pub mic_level: f32,
     pub mic_problem: Option<String>,
@@ -2464,6 +2534,7 @@ pub fn page_snap() -> PageSnap {
         PageSnap {
             capturing: p.capturing,
             ask: p.ask.clone(),
+            word_form: p.word_form.clone(),
             mic_testing: p.mic_testing,
             mic_level: p.mic_level,
             mic_problem: p.mic_problem.clone(),
@@ -2585,13 +2656,9 @@ pub(crate) fn scene_installed(id: &str) -> bool {
 }
 
 /// The Dictation page's fixed states for the headless scenes and the scaling images (M8 Task 35): no store, no worker,
-/// no microphone listing. `installed` entries wear their installed state, `downloading` is one entry at a percentage,
-/// `ask` is the model whose one-line question is open. Called before the page is built.
-pub(crate) fn scene_page(
-    installed: &[&'static str],
-    downloading: Option<(&'static str, u32)>,
-    ask: Option<&str>,
-) {
+/// no microphone listing. `installed` entries wear their installed state, `downloading` is one entry at a percentage.
+/// Called before the page is built.
+pub(crate) fn scene_page(installed: &[&'static str], downloading: Option<(&'static str, u32)>) {
     SCENE_INSTALLED.with(|s| *s.borrow_mut() = installed.to_vec());
     let mut r = runs();
     r.clear();
@@ -2605,9 +2672,7 @@ pub(crate) fn scene_page(
             Run {
                 done: bytes / 100 * u64::from(pct),
                 active: true,
-                flight: 0,
-                failure: None,
-                remove_failed: false,
+                ..Run::default()
             },
         );
     }
@@ -2619,7 +2684,7 @@ pub(crate) fn scene_page(
             "Headset Microphone".to_string(),
         )]);
         p.mics_pending = false;
-        p.ask = ask.map(str::to_string);
+        p.ask = None;
     });
 }
 
@@ -2666,8 +2731,12 @@ pub fn register_page(
     });
 }
 
-/// The Dictation page was shown: the microphones are listed again, nothing else.
+/// The Dictation page was shown: the microphones are listed again, and the store clears the half of a download that a
+/// closed Flare left behind (on its own thread).
 pub fn page_shown() {
+    if let Some(s) = store() {
+        drop(s.status()); // sync-ok: the store's own thread looks, nobody waits
+    }
     PAGE.with(|p| {
         let mut p = p.borrow_mut();
         if !p.mics_pending {
@@ -2676,11 +2745,13 @@ pub fn page_shown() {
     });
 }
 
-/// The Dictation page went out of sight: a waiting key field, a running Test and an open question end.
+/// The Dictation page went out of sight: a waiting key field, a running Test, an open question and an open word
+/// dialog end.
 pub fn page_left() {
     cancel_capture();
     stop_test();
     PAGE.with(|p| p.borrow_mut().ask = None);
+    words_page::cancel();
 }
 
 /// Whether the engine fell back to the CPU for this session (the GPU row says so).
@@ -2814,7 +2885,7 @@ fn write_hotkey(h: &Hotkey) {
     page_put(2, &json);
 }
 
-/// Writes one of the nine stored dictation keys (an index of `prefs::KEYS`).
+/// Writes one of the stored dictation keys (an index of `prefs::KEYS`).
 fn page_put(i: usize, value: &str) {
     if let Some(p) = PAGE.with(|p| p.borrow().prefs.clone()) {
         p.set(prefs::KEYS[i], value);
@@ -2892,8 +2963,8 @@ pub fn page_choose(row: &str, option: &str) -> bool {
     true
 }
 
-/// A button of the page: the key field, the microphone's Test, a model's or the pack's buttons. `true` when the
-/// page must be built again.
+/// A button of the page: the key field, the microphone's Test, a word's or the word dialog's, a model's or the
+/// pack's buttons. `true` when the page must be built again.
 pub fn page_button(row: &str, button: &str) -> bool {
     use flare_dictation::catalog;
     match (row, button) {
@@ -2923,22 +2994,12 @@ pub fn page_button(row: &str, button: &str) -> bool {
             }
             true
         }
-        (id, "download") if catalog::model(id).is_some() => {
-            fetch_model(id);
-            true
-        }
-        (id, "cancel") if catalog::model(id).is_some() || id == catalog::GPU_PACK.id => {
+        (id, button) if id.starts_with("dictation-word") => words_page::button(id, button),
+        (id, verb) if catalog::model(id).is_some() => voice_page::button(id, verb),
+        (id, "cancel") if id == catalog::GPU_PACK.id => {
             if let Some(s) = page_store() {
                 s.cancel(id);
             }
-            true
-        }
-        (id, "use") if catalog::model(id).is_some() => {
-            page_put(7, id);
-            true
-        }
-        (id, "uninstall") if catalog::model(id).is_some() => {
-            remove_item(id);
             true
         }
         (id, "enable") if id == catalog::GPU_PACK.id => {
@@ -2953,12 +3014,24 @@ pub fn page_button(row: &str, button: &str) -> bool {
     }
 }
 
+/// What is typed in one of the page's dialog fields. `true` when a dialog took it: only the dialog is drawn again,
+/// never the page, so its field keeps the caret.
+pub fn page_text(row: &str, text: &str) -> bool {
+    words_page::text(row, text)
+}
+
+/// The row the keys go to after the button just carried out: once, and only when the word dialog closed or a word was
+/// removed.
+pub fn page_take_keys() -> Option<String> {
+    PAGE.with(|p| p.borrow_mut().word_keys.take())
+}
+
 /// The answer of the one-line question: Download starts the download, Cancel drops it.
 pub fn page_ask_answer(download: bool) -> bool {
     let id = PAGE.with(|p| p.borrow_mut().ask.take());
     match id {
         Some(id) if download => {
-            download_item(&id);
+            voice_page::start_asked(&id);
             true
         }
         Some(_) => true,
@@ -2968,19 +3041,6 @@ pub fn page_ask_answer(download: bool) -> bool {
 
 fn page_store() -> Option<Store> {
     store()
-}
-
-/// A model that does not support every language says so once, before its download (#121). A Retry after a failed one
-/// has already been asked.
-fn fetch_model(id: &str) {
-    let failed = runs().get(id).is_some_and(
-        |r| matches!(r.failure, Some(f) if f != flare_dictation::store::Failure::Cancelled),
-    );
-    if flare_dictation::catalog::limited_languages(id) && !failed {
-        PAGE.with(|p| p.borrow_mut().ask = Some(id.to_string()));
-    } else {
-        download_item(id);
-    }
 }
 
 static NEXT_FLIGHT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -2997,11 +3057,9 @@ fn download_item(id: &str) {
     runs().insert(
         id.to_string(),
         Run {
-            done: 0,
             active: true,
             flight,
-            failure: None,
-            remove_failed: false,
+            ..Run::default()
         },
     );
     let for_progress = id.to_string();
@@ -3020,45 +3078,54 @@ fn download_item(id: &str) {
         .name("flare-dict-wait".into())
         .spawn(move || {
             let end = rx
-                .recv()
+                .recv() // sync-ok: waits on its own thread for the download's end
                 .unwrap_or(Err(flare_dictation::store::Failure::Network));
             post_ui(move || finish_download(&id, flight, end));
         })
         .ok();
 }
 
-/// A download ended. The first model anyone downloads is the one they meant to use: read NOW, not when the press
-/// was made, so a second download finishing after the first had become the model never replaces it unasked.
+/// A download ended. It never puts a model in use: only Use does. A cancelled one leaves nothing behind it.
 fn finish_download(id: &str, flight: u64, end: Result<(), flare_dictation::store::Failure>) {
-    if let Some(r) = runs().get_mut(id).filter(|r| r.flight == flight) {
-        r.active = false;
-        r.failure = end.err();
-    }
+    let mine = runs()
+        .get_mut(id)
+        .filter(|r| r.flight == flight)
+        .map(|r| {
+            r.active = false;
+            r.failure = end.err();
+        })
+        .is_some();
     forget_absent(id);
-    if end.is_ok() && flare_dictation::catalog::model(id).is_some() {
-        let current = active_model();
-        let installed =
-            !current.is_empty() && page_store().is_some_and(|s| s.model_path(&current).is_some());
-        if !installed {
-            page_put(7, id);
-        }
+    if mine && end == Err(flare_dictation::store::Failure::Cancelled) {
+        voice_page::forget_voice(id);
     }
-    // A download that succeeded stops the engine, so the next pass starts from what is on disk now. A failure or a
-    // cancel leaves it running: a dictation pass in flight on it keeps its server or resident host (M8 review F5).
-    if end.is_ok() {
+    // The pack, or the model in use come back, stops the engine, so the next pass starts from what is on disk now. Any
+    // other model is not the engine's, and a failure or a cancel changed nothing: a dictation pass in flight keeps its
+    // server or resident host (M8 review F5).
+    if end.is_ok() && (id == flare_dictation::catalog::GPU_PACK.id || active_model() == id) {
         stop_engine_now();
     }
     page_changed();
 }
 
 /// Removes a model or the pack: a running download is cancelled and the engine stops first, so nothing holds the
-/// files; removing the active model clears the stored id.
+/// files. While somebody dictates, the engine is another model's (the one in use cannot be removed), so it is left
+/// alone and the store waits for the file.
 fn remove_item(id: &str) {
     let Some(store) = page_store() else {
         return;
     };
     store.cancel(id);
-    stop_engine_now();
+    if id == flare_dictation::catalog::GPU_PACK.id || !voice_page::dictating() {
+        stop_engine_now();
+    }
+    {
+        let mut runs = runs();
+        let r = runs.entry(id.to_string()).or_default();
+        r.removing = true;
+        r.failure = None;
+        r.remove_failed = false;
+    }
     let rx = store.remove(id);
     let id = id.to_string();
     std::thread::Builder::new()
@@ -3066,32 +3133,36 @@ fn remove_item(id: &str) {
         .spawn(move || {
             // No answer at all is no proof the files went: it reads as the disk failure.
             let end = rx
-                .recv()
+                .recv() // sync-ok: waits on its own thread for the files to go
                 .unwrap_or(Err(flare_dictation::store::Failure::Disk));
             post_ui(move || finish_remove(&id, end));
         })
         .ok();
 }
 
-/// A remove ended (on the UI thread). Gone: the row forgets its run and an active model is deselected. Audit #33: a
-/// file still held (`Err(Disk)`) keeps the model selected, and the row says the failure.
+/// A remove ended (on the UI thread). Gone: the row forgets its run and a model still named in the preferences is
+/// cleared. Audit #33: a file still held (`Err(Disk)`) keeps the model, and the card says the failure.
 fn finish_remove(id: &str, end: Result<(), flare_dictation::store::Failure>) {
+    forget_absent(id);
     match end {
         Ok(()) => {
             runs().remove(id);
             if active_model() == id {
                 page_put(7, "");
             }
+            if flare_dictation::catalog::model(id).is_some() {
+                voice_page::forget_voice(id);
+            }
         }
         Err(f) => {
             let mut runs = runs();
             let r = runs.entry(id.to_string()).or_default();
             r.active = false;
+            r.removing = false;
             r.failure = Some(f);
             r.remove_failed = true;
         }
     }
-    forget_absent(id);
     page_changed();
 }
 
@@ -3235,12 +3306,12 @@ pub fn install(app: &AppWindow, ctl: &Rc<RefCell<AppCtl>>, args: &Args) {
         Err(_) => return,
     };
     let prefs = inputs.prefs.clone();
-    let host: Rc<dyn DictHost> = Rc::new(AppHost::new(Rc::downgrade(ctl), app.as_weak()));
+    let host = window_host(ctl, app);
     let post = make_post();
     let e2e = args.e2e;
     let exe = std::env::current_exe().unwrap_or_default(); // sync-ok: startup, before the window shows
     let cfg = RealCfg::new(e2e, &exe);
-    // The model store exists from startup, dictation on or off: the Speech models and GPU cards are live while it is
+    // The model store exists from startup, dictation on or off: the voice models page and the GPU card are live while it is
     // off (PT disables only Listening and While), so they read it and a download starts from it (F2). It opens no
     // file and starts nothing; the engine, hook and microphone still exist only while dictation is on.
     shared_store(&APP_STORE, || Store::open(cfg.root.clone(), store_fetch()));
@@ -3257,9 +3328,13 @@ pub fn install(app: &AppWindow, ctl: &Rc<RefCell<AppCtl>>, args: &Args) {
         },
     };
     DICT.with(|c| *c.borrow_mut() = Some(Dict::new(deps)));
-    // The held toast's close button: cancel and copy (2026-12-15 spec, 4.1).
+    // The toast's close button: cancel and copy for held words (2026-12-15 spec, 4.1), or let a failed recording go.
     app.on_dict_note_close(|| {
-        with_dict(Dict::cancel_held);
+        with_dict(Dict::close_note);
+    });
+    // "Try again" on a failed recording.
+    app.on_dict_note_action_clicked(|| {
+        crate::diag_ctl::timed("dict_retry", || with_dict(Dict::retry));
     });
     let subs: Vec<flare_settings::kv::Subscription> = prefs::KEYS
         .iter()
@@ -3349,6 +3424,46 @@ impl AppHost {
             clip: RefCell::new(None),
         }
     }
+
+    /// Runs `write` on tab `tab`'s own terminal. `keys_follow`: in the tab in front that terminal then takes the keyboard.
+    /// Only that needs the controller to itself.
+    fn put(
+        &self,
+        tab: &str,
+        keys_follow: bool,
+        write: impl FnOnce(&flare_term::handle::TermHandle),
+    ) -> PasteOutcome {
+        let Some(rc) = self.ctl.upgrade() else {
+            return PasteOutcome::Gone;
+        };
+        if !keys_follow {
+            let Ok(c) = rc.try_borrow() else {
+                return PasteOutcome::Busy;
+            };
+            let Some(h) = c.handle_of(tab) else {
+                return PasteOutcome::Gone;
+            };
+            write(&h);
+            return PasteOutcome::Done;
+        }
+        // To write from the start: words that are in and a keyboard that could not follow them would part.
+        let Ok(mut c) = rc.try_borrow_mut() else {
+            return PasteOutcome::Busy;
+        };
+        let Some(h) = c.handle_of(tab) else {
+            return PasteOutcome::Gone;
+        };
+        write(&h);
+        if h.shell_id().is_some() {
+            c.dictated_into(tab);
+        }
+        PasteOutcome::Done
+    }
+}
+
+/// The window as dictation gets it.
+pub(crate) fn window_host(ctl: &Rc<RefCell<AppCtl>>, app: &AppWindow) -> Rc<dyn DictHost> {
+    Rc::new(AppHost::new(Rc::downgrade(ctl), app.as_weak()))
 }
 
 impl DictHost for AppHost {
@@ -3363,35 +3478,11 @@ impl DictHost for AppHost {
     }
 
     fn paste(&self, session: &str, text: &str) -> PasteOutcome {
-        let Some(rc) = self.ctl.upgrade() else {
-            return PasteOutcome::Gone;
-        };
-        let Ok(c) = rc.try_borrow() else {
-            return PasteOutcome::Busy;
-        };
-        match c.handle_of(session) {
-            Some(h) => {
-                h.paste(text);
-                PasteOutcome::Done
-            }
-            None => PasteOutcome::Gone,
-        }
+        self.put(session, true, |h| h.paste(text))
     }
 
-    fn write_tab(&self, tab: &str, text: &str) -> bool {
-        let Some(rc) = self.ctl.upgrade() else {
-            return false;
-        };
-        let Ok(c) = rc.try_borrow() else {
-            return false;
-        };
-        match c.handle_of(tab) {
-            Some(h) => {
-                h.send_text(text);
-                true
-            }
-            None => false,
-        }
+    fn write_tab(&self, tab: &str, text: &str, keys_follow: bool) -> bool {
+        self.put(tab, keys_follow, |h| h.send_text(text)) == PasteOutcome::Done
     }
 
     fn prompt_draft(&self, tab: &str) -> Option<bool> {
@@ -3785,6 +3876,7 @@ impl Parts for RealParts {
         std::thread::Builder::new()
             .name("flare-dict-reuse".into())
             .spawn(move || {
+                // sync-ok: its own thread waits for the store's links
                 if let Ok(ids) = rx.recv()
                     && !ids.is_empty()
                 {
@@ -4009,6 +4101,62 @@ mod tests {
         );
         assert!(h.comp.get_dict_note_closable());
     }
+
+    /// A failed recording's message comes with "Try again" and a close button, over a held toast too. Every other
+    /// message has neither, and the held toast has its close button alone. A short held notice shows over the failed
+    /// recording's message for its moment.
+    #[test]
+    fn a_failed_recordings_message_reaches_the_window_with_its_buttons() {
+        let h = crate::ui_harness::Harness::new(1.0, 1000, 640, || {
+            crate::AppWindow::new().expect("the window builds")
+        });
+        let toast = || {
+            (
+                h.comp.get_dict_note().to_string(),
+                h.comp.get_dict_note_action().to_string(),
+                h.comp.get_dict_note_closable(),
+            )
+        };
+        let mut v = DictView {
+            message: Some("The speech engine stopped. Try again.".into()),
+            retry: true,
+            held_note: flare_dictation::held::toast::HELD.into(),
+            held_close: true,
+            ..DictView::default()
+        };
+        let failed = (
+            "The speech engine stopped. Try again.".to_string(),
+            "Try again".to_string(),
+            true,
+        );
+        push_chip(&h.comp, &v);
+        assert_eq!(toast(), failed);
+        v.held_note = "Sent to Web".into();
+        v.held_close = false;
+        push_chip(&h.comp, &v);
+        assert_eq!(toast(), ("Sent to Web".into(), String::new(), false));
+        v.held_note = flare_dictation::held::toast::HELD.into();
+        v.held_close = true;
+        push_chip(&h.comp, &v);
+        assert_eq!(toast(), failed);
+        v.message = None;
+        v.retry = false;
+        push_chip(&h.comp, &v);
+        assert_eq!(
+            toast(),
+            (
+                flare_dictation::held::toast::HELD.into(),
+                String::new(),
+                true
+            )
+        );
+        v.message = Some("Microphone access was refused".into());
+        push_chip(&h.comp, &v);
+        assert_eq!(
+            toast(),
+            ("Microphone access was refused".into(), String::new(), false)
+        );
+    }
     use flare_dictation::hotkey::Hotkey;
     use std::collections::VecDeque;
 
@@ -4031,6 +4179,8 @@ mod tests {
         faces: RefCell<Option<OverlayState>>,
         /// What was written into a tab's shell (its PTY): (tab, bytes).
         writes: RefCell<Vec<(String, String)>>,
+        /// One of `writes` was to take the keyboard with it.
+        write_took_keys: Cell<bool>,
         asks: Cell<u32>,
         reduced: Cell<bool>,
         /// Claude's prompt box reads: empty, then the words once a paste is the last write, empty again after an Enter.
@@ -4061,6 +4211,7 @@ mod tests {
                 copy_ok: Cell::new(true),
                 faces: RefCell::default(),
                 writes: RefCell::default(),
+                write_took_keys: Cell::new(false),
                 asks: Cell::new(0),
                 reduced: Cell::new(false),
                 claude_screen: Cell::new(false),
@@ -4092,7 +4243,10 @@ mod tests {
                 .push((session.to_string(), text.to_string()));
             PasteOutcome::Done
         }
-        fn write_tab(&self, tab: &str, text: &str) -> bool {
+        fn write_tab(&self, tab: &str, text: &str, keys_follow: bool) -> bool {
+            if keys_follow {
+                self.write_took_keys.set(true);
+            }
             self.writes
                 .borrow_mut()
                 .push((tab.to_string(), text.to_string()));
@@ -4184,6 +4338,8 @@ mod tests {
         transcribes: RefCell<Vec<(Vec<u8>, bool)>>,
         hook_tx: RefCell<Option<Sender<HookEvent>>>,
         made: Cell<u32>,
+        /// Every pass fails: the engine stopped.
+        fail: Cell<bool>,
         /// A media pause that does not answer until the test sends its token.
         hold_pause: Cell<bool>,
         pause_tx: RefCell<Option<Sender<Token>>>,
@@ -4217,7 +4373,14 @@ mod tests {
             });
             self.s.transcribes.borrow_mut().push((req.wav, req.final_));
             let (tx, rx) = channel();
-            let _ = tx.send(TranscribeResult::Ok("hello there".into()));
+            let _ = tx.send(if self.s.fail.get() {
+                TranscribeResult::No {
+                    reason: Reason::EngineFailed,
+                    detail: None,
+                }
+            } else {
+                TranscribeResult::Ok("hello there".into())
+            });
             rx
         }
         fn warm(&mut self, _m: &str, _l: &str) -> Receiver<TranscribeResult> {
@@ -4987,7 +5150,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_download_that_succeeds_stops_the_engine() {
+    fn only_a_good_download_of_the_picked_model_stops_the_engine() {
         // A failed or cancelled download leaves the engine (and any pass in flight on it) alone (F5); a good one
         // stops it, so the next pass starts from what is on disk now.
         use super::fixture::pump_until;
@@ -5023,7 +5186,14 @@ mod tests {
             0,
             "a cancelled download does not stop the engine"
         );
-        // A download that succeeds.
+        // A model that is not the one in use: a pass in flight keeps its engine.
+        download_item("nb-whisper-small");
+        pump_until("another model", || {
+            run_view("nb-whisper-small", 5).0.is_none()
+        });
+        assert_eq!(engine_stops(&s), 0, "another model is not the engine's");
+        // The model that is picked comes back.
+        page_put(7, "parakeet-v3");
         download_item("parakeet-v3");
         pump_until("the good download", || {
             run_view("parakeet-v3", 5).0.is_none()
@@ -5033,6 +5203,16 @@ mod tests {
             1,
             "a download that succeeds stops the engine once"
         );
+        // Another model's Uninstall: the engine keeps running while somebody dictates, and stops at rest.
+        let dictate = |active| VIEW.with(|v| v.borrow_mut().active = active);
+        for (active, stops) in [(true, 1), (false, 2)] {
+            download_item("nb-whisper-small");
+            pump_until("it is here", || run_view("nb-whisper-small", 5).0.is_none());
+            dictate(active);
+            assert!(page_button("nb-whisper-small", "uninstall"));
+            pump_until("the removal", || runs().get("nb-whisper-small").is_none());
+            assert_eq!(engine_stops(&s), stops, "dictating: {active}");
+        }
         let mut d = DICT.with(|c| c.borrow_mut().take()).unwrap();
         d.stop();
     }
@@ -5143,6 +5323,7 @@ mod tests {
                 ("t2".to_string(), "\r".to_string()),
             ]
         );
+        assert!(!r.host.write_took_keys.get(), "a send moves no keyboard");
         assert!(r.host.pastes.borrow().is_empty());
         let end = Instant::now() + Duration::from_secs(5);
         while !matches!(&*r.host.faces.borrow(), Some(OverlayState::Sent { .. })) {
@@ -5255,6 +5436,7 @@ mod tests {
             !r.host.timers.borrow().contains_key(&TimerKey::Held),
             "the look stops"
         );
+        assert!(!r.host.write_took_keys.get(), "held words move none");
         assert_eq!(
             *r.host.faces.borrow(),
             widget,
@@ -5294,6 +5476,7 @@ mod tests {
             )],
             "one paste, never Enter"
         );
+        assert!(!r.host.write_took_keys.get(), "they come later than spoken");
         // A tab that does not ask is pasted at the cursor as today.
         *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind")];
         r.d.paste("t1", "more ");
@@ -5823,6 +6006,280 @@ mod tests {
         one_chip_at_most(&r, "transcribing");
         r.pump();
         assert_eq!(chips(&r), (true, false), "the done face, in the tab");
+    }
+
+    const STOPPED: &str = "The speech engine stopped. Try again.";
+
+    /// The window's own key held and let go over the tab in front, with 1.2 s of speech, and the answer taken in.
+    fn record_in_tab(r: &mut Rig, at: f64) {
+        r.at(at);
+        r.key("AltRight", false);
+        r.at(at + HOST_TICK_MS as f64);
+        r.d.on_timer(TimerKey::WindowKey);
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        let mut on_frame = r.s.on_frame.borrow_mut().take().expect("a frame callback");
+        for _ in 0..120 {
+            on_frame(&[0.5f32; 160]);
+        }
+        r.pump();
+        r.at(at + 1400.0);
+        r.key("AltRight", true);
+        r.pump();
+    }
+
+    /// The clips sent for a final pass.
+    fn finals(r: &Rig) -> Vec<Vec<u8>> {
+        r.s.transcribes
+            .borrow()
+            .iter()
+            .filter(|(_, last)| *last)
+            .map(|(wav, _)| wav.clone())
+            .collect()
+    }
+
+    fn retry_clock(r: &Rig) -> Option<(u64, bool)> {
+        r.host.timers.borrow().get(&TimerKey::Retry).copied()
+    }
+
+    fn failed_face(r: &Rig) -> bool {
+        matches!(&*r.host.faces.borrow(), Some(OverlayState::Failed { .. }))
+    }
+
+    /// A recording that failed, with the window's own key (`any_app` false) or from another app (true).
+    fn failed_rig(any_app: bool) -> Rig {
+        let mut r = if any_app {
+            any_app_rig()
+        } else {
+            Rig::on_with_model(false)
+        };
+        *r.host.tabs.borrow_mut() = vec![claude_tab("t1", "Wind"), claude_tab("t2", "Web")];
+        r.s.fail.set(true);
+        if any_app {
+            hook_listen(&mut r, Some(777), 2000.0);
+            hook_release(&mut r, 3500.0);
+        } else {
+            record_in_tab(&mut r, 2000.0);
+        }
+        assert_eq!(failed_face(&r), any_app, "any app: {any_app}");
+        assert_eq!(view().retry, !any_app, "any app: {any_app}");
+        assert_eq!(retry_clock(&r), Some((RETRY_MS, false)));
+        assert_eq!(finals(&r).len(), 1);
+        one_chip_at_most(&r, "after the failure");
+        r
+    }
+
+    /// The window's key: a failed recording stays with its message and its clock. "Try again" sends the same clip with
+    /// no microphone and pastes the words once, into the tab it began in. A second failure offers it again.
+    #[test]
+    fn a_failed_recording_in_a_tab_is_tried_again_and_pasted_once() {
+        let mut r = failed_rig(false);
+        assert_eq!(chip_note(&view()), STOPPED);
+        assert!(r.host.pastes.borrow().is_empty());
+        r.d.retry();
+        assert_eq!(retry_clock(&r), None, "the offer is over while it tries");
+        assert_eq!(chips(&r), (true, false), "transcribing, in the tab");
+        assert_eq!(chip_note(&view()), "");
+        r.pump();
+        assert_eq!(chip_note(&view()), STOPPED, "a second failure");
+        assert_eq!(retry_clock(&r), Some((RETRY_MS, false)), "a fresh clock");
+        // Another tab is in front by now.
+        *r.host.front.borrow_mut() = Some("t2".into());
+        r.s.fail.set(false);
+        r.d.retry();
+        r.pump();
+        assert_eq!(
+            *r.host.pastes.borrow(),
+            [("t1".to_string(), "hello there ".to_string())]
+        );
+        assert_eq!(chip_note(&view()), "");
+        assert!(!view().retry);
+        assert_eq!(retry_clock(&r), None);
+        let sent = finals(&r);
+        assert_eq!(sent.len(), 3);
+        assert!(
+            sent.iter().all(|w| *w == sent[0]),
+            "the same clip each time"
+        );
+        assert_eq!(r.count("open_mic"), 1);
+        r.d.retry();
+        assert_eq!(finals(&r).len(), 3, "nothing waits any more");
+    }
+
+    /// The any-app key: the widget alone offers it (rule 1394), and the words go where the first press would have sent
+    /// them: the list with another app in front, the tab in front at the press with Flare in front.
+    #[test]
+    fn a_failed_recording_from_any_app_is_tried_again_from_the_widget() {
+        let mut r = failed_rig(true);
+        assert_eq!(chips(&r), (false, true));
+        assert_eq!(chip_note(&view()), "", "nothing in the window");
+        r.s.fail.set(false);
+        r.d.retry();
+        assert_eq!(*r.host.faces.borrow(), Some(OverlayState::Transcribing));
+        one_chip_at_most(&r, "trying again");
+        r.pump();
+        assert!(
+            matches!(&*r.host.faces.borrow(), Some(OverlayState::Pick { .. })),
+            "the picker: {:?}",
+            r.host.faces.borrow()
+        );
+        assert_eq!(finals(&r).len(), 2);
+        assert_eq!(retry_clock(&r), None);
+
+        let mut r = any_app_rig();
+        r.s.fail.set(true);
+        hook_listen(&mut r, Some(4242), 2000.0);
+        hook_release(&mut r, 3500.0);
+        assert!(failed_face(&r));
+        *r.host.front.borrow_mut() = Some("t2".into());
+        r.s.fail.set(false);
+        r.d.retry();
+        r.pump();
+        assert_eq!(
+            *r.host.pastes.borrow(),
+            [("t1".to_string(), "hello there ".to_string())]
+        );
+        assert_eq!(note_now(&r).as_deref(), Some("Typed into the tab in front"));
+    }
+
+    /// A note over the widget's failed recording hides it for its own time only: the face comes back with its buttons.
+    #[test]
+    fn a_note_over_a_failed_recording_gives_its_face_back() {
+        let mut r = failed_rig(true);
+        r.d.on_msg(DictMsg::Sent(
+            SendDecision::No("busy".into()),
+            "older".into(),
+        ));
+        assert_eq!(note_now(&r).as_deref(), Some("Not sent: busy, copied"));
+        r.d.on_timer(TimerKey::WidgetHide);
+        assert!(failed_face(&r));
+        r.s.fail.set(false);
+        r.d.retry();
+        r.pump();
+        assert_eq!(finals(&r).len(), 2);
+    }
+
+    /// With no model chosen "Try again" keeps the clip, says what to do, and lets the first clock go on.
+    #[test]
+    fn trying_again_with_no_model_keeps_the_clip_and_its_clock() {
+        for any_app in [false, true] {
+            let mut r = failed_rig(any_app);
+            r.set("flare.dictation.model", "");
+            r.d.apply_prefs();
+            r.d.retry();
+            r.pump();
+            assert_eq!(finals(&r).len(), 1, "any app: {any_app}");
+            assert_eq!(retry_clock(&r), Some((RETRY_MS, false)));
+            assert_eq!(failed_face(&r), any_app);
+            assert_eq!(view().retry, !any_app);
+            r.set("flare.dictation.model", "tiny");
+            r.d.apply_prefs();
+            r.d.retry();
+            r.pump();
+            assert_eq!(finals(&r).len(), 2, "any app: {any_app}");
+        }
+    }
+
+    /// What lets a failed recording go: three minutes, the close button, a new recording, switching off and quitting.
+    /// Its message, its button and its clock go with it, and nothing is sent after that.
+    #[test]
+    fn three_minutes_a_close_a_new_recording_off_and_quit_let_a_failed_recording_go() {
+        type Way = (&'static str, fn(&mut Rig, bool));
+        let ways: [Way; 5] = [
+            ("three minutes", |r, _| r.d.on_timer(TimerKey::Retry)),
+            ("closed", |r, any_app| {
+                if any_app {
+                    r.d.drop_retry();
+                } else {
+                    r.d.close_note();
+                }
+            }),
+            ("a new recording", |r, any_app| {
+                if any_app {
+                    hook_listen(r, Some(777), 9000.0);
+                } else {
+                    r.at(9000.0);
+                    r.key("AltRight", false);
+                    r.at(9000.0 + HOST_TICK_MS as f64);
+                    r.d.on_timer(TimerKey::WindowKey);
+                }
+            }),
+            ("switched off", |r, _| {
+                r.set("flare.dictation.enabled", "0");
+                r.d.apply_prefs();
+            }),
+            ("quit", |r, _| r.d.stop()),
+        ];
+        for (name, way) in ways {
+            for any_app in [false, true] {
+                let mut r = failed_rig(any_app);
+                way(&mut r, any_app);
+                assert_eq!(retry_clock(&r), None, "{name}, any app: {any_app}");
+                assert!(!failed_face(&r), "{name}, any app: {any_app}");
+                assert!(!view().retry, "{name}, any app: {any_app}");
+                assert_eq!(chip_note(&view()), "", "{name}, any app: {any_app}");
+                let sent = finals(&r).len();
+                r.d.retry();
+                r.pump();
+                assert_eq!(finals(&r).len(), sent, "{name}, any app: {any_app}");
+            }
+        }
+    }
+
+    /// The close button belongs to the words on the toast: over held words it lets the failed recording go first, and
+    /// the held words wait on. Pressed again it copies them.
+    #[test]
+    fn closing_a_failed_recording_leaves_the_held_words_waiting() {
+        let mut r = Rig::on_with_model(false);
+        r.host.claude_screen.set(true);
+        *r.host.tabs.borrow_mut() = vec![asking("t1", "Wind")];
+        r.d.paste("t1", "one ");
+        assert!(view().held_close);
+        r.s.fail.set(true);
+        record_in_tab(&mut r, 2000.0);
+        assert!(view().retry);
+        r.d.close_note();
+        assert!(!view().retry);
+        assert_eq!(r.d.held_now().len(), 1, "the held words wait on");
+        assert!(view().held_close);
+        assert!(r.host.copies.borrow().is_empty());
+        r.d.close_note();
+        assert!(r.d.held_now().is_empty());
+        assert_eq!(r.host.copies.borrow().len(), 1);
+    }
+
+    /// The diag log says that a try was offered and pressed, never a word of it.
+    #[test]
+    fn no_crumb_of_another_try_holds_the_words() {
+        let mut r = failed_rig(false);
+        r.set(
+            "flare.dictation.words",
+            r#"[{"word":"Zentry","sounds":["hello"]}]"#,
+        );
+        r.d.apply_prefs();
+        r.s.fail.set(false);
+        r.d.retry();
+        r.pump();
+        assert_eq!(
+            *r.host.pastes.borrow(),
+            [("t1".to_string(), "Zentry there ".to_string())]
+        );
+        let crumbs = r.host.crumbs.borrow();
+        for want in ["offered", "pressed"] {
+            assert!(
+                crumbs
+                    .iter()
+                    .any(|c| c.starts_with("dictation-retry") && c.contains(want)),
+                "{want}: {crumbs:?}"
+            );
+        }
+        for word in ["hello", "Zentry", "there"] {
+            assert!(
+                !crumbs.iter().any(|c| c.contains(word)),
+                "{word}: {crumbs:?}"
+            );
+        }
     }
 
     #[test]
@@ -6590,36 +7047,47 @@ mod page_tests {
     }
 
     #[test]
-    fn the_first_downloaded_model_becomes_active_unless_one_is_and_removing_it_clears_it() {
+    fn a_download_uses_nothing_and_only_use_changes_the_model() {
         let p = page(["a", "b", "c"]);
         assert!(page_button("base", "download"));
         // Under way until the UI thread takes the finish (not pumped yet). The percentage itself is
         // whatever the download worker has reached: a fast worker is already at 100 on a busy runner.
         assert!(
             run_view("base", 5).0.is_some(),
-            "the row shows a download under way"
+            "the card shows a download under way"
         );
-        pump_until("the first model", || active_model() == "base");
+        // Use while it is on its way does nothing.
+        assert!(page_button("base", "use"));
+        assert!(active_model().is_empty());
+        pump_until("the first model", || run_view("base", 5).0.is_none());
         assert_eq!(run_view("base", 5), (None, None));
         let s = page_store().unwrap();
         assert!(
             s.model_path("base").is_some(),
             "the file is in place and verified"
         );
+        assert!(active_model().is_empty(), "only Use puts it in use");
+        assert!(page_button("base", "use"));
+        assert_eq!(active_model(), "base");
         // A second one finishing never replaces the one in use.
         assert!(page_button("small", "download"));
         pump_until("the second model", || {
             page_store().unwrap().model_path("small").is_some() && run_view("small", 5).0.is_none()
         });
         assert_eq!(active_model(), "base");
-        // Use picks it.
         assert!(page_button("small", "use"));
         assert_eq!(active_model(), "small");
-        // Removing the active model clears the stored id.
+        // The model in use cannot be uninstalled, the other one can.
         assert!(page_button("small", "uninstall"));
-        pump_until("the removal", || active_model().is_empty());
-        assert!(page_store().unwrap().model_path("small").is_none());
-        assert_eq!(p.prefs.get(prefs::KEYS[7]).as_deref(), Some(""));
+        assert!(runs().get("small").is_none_or(|r| !r.removing));
+        assert!(page_button("base", "uninstall"));
+        assert!(voice_now().removing.contains("base"));
+        // Use of one that is going does nothing.
+        assert!(page_button("base", "use"));
+        pump_until("the removal", || runs().get("base").is_none());
+        assert!(page_store().unwrap().model_path("base").is_none());
+        assert!(page_store().unwrap().model_path("small").is_some());
+        assert_eq!(p.prefs.get(prefs::KEYS[7]).as_deref(), Some("small"));
         let _ = p.calls.load(Ordering::SeqCst);
     }
 
@@ -6664,7 +7132,7 @@ mod page_tests {
         // A Whisper model never asks.
         assert!(page_button("base", "download"));
         assert!(page_snap().ask.is_none());
-        pump_until("whisper", || active_model() == "base");
+        pump_until("whisper", || run_view("base", 5).0.is_none());
     }
 
     #[test]
@@ -7066,7 +7534,7 @@ pub(crate) mod fixture {
         }
     }
 
-    /// A store of three catalogue ids (`base`, `small`, `parakeet-v3`) that downloads "hello" for each, from the
+    /// A store of catalogue ids that downloads "hello" for each, `base`, `small` and `parakeet-v3` from the
     /// urls given (a url with "stall" in it never ends, one with "fail" fails). Also the temp folder it lives in
     /// and the count of fetches made.
     pub(crate) fn fake_store(urls: [&str; 3]) -> (Store, tempfile::TempDir, Arc<AtomicUsize>) {
@@ -7081,6 +7549,9 @@ pub(crate) mod fixture {
                 item("base", urls[0]),
                 item("small", urls[1]),
                 item("parakeet-v3", urls[2]),
+                item("nb-whisper-small", "nb-small"),
+                item("nb-whisper-base", "nb-base"),
+                item("kb-whisper-small", "kb-small"),
             ],
             now: None,
             unzip: None,
@@ -7134,11 +7605,6 @@ pub(crate) mod fixture {
             }
             assert!(Instant::now() < end, "timed out waiting for {what}");
         }
-    }
-
-    /// The active model as stored.
-    pub(crate) fn model_now() -> String {
-        active_model()
     }
 
     /// The microphones the page lists.

@@ -111,9 +111,14 @@ pub const MAC_BLOCK_ALL_LINE: &str = "The Mac firewall blocks all incoming conne
 /// The one line when the person pressed Cancel at macOS' administrator prompt while turning off (rule 1255).
 pub const MAC_OFF_DECLINED_LINE: &str = "macOS did not allow the change, so Remote Login stays on.";
 
+/// What [`mac_on_command`] prints once macOS says Remote Login is on: the server is Flare's then, however long port 22
+/// takes to answer.
+pub const MAC_ON_MARK: &str = "flare-remote-login-on";
+
 /// The command osascript runs as root to turn Remote Login on (rule 1254): Flare's keys-only file first, so the server
 /// never takes a password, then systemsetup. When Remote Login is still off after it (macOS refused), the file goes
-/// again, so a Remote Login the person turns on by hand keeps macOS' own setting. Every value is a fixed word of Flare's.
+/// again, so a Remote Login the person turns on by hand keeps macOS' own setting; when it is on, the command prints
+/// [`MAC_ON_MARK`]. Every value is a fixed word of Flare's.
 pub fn mac_on_command() -> String {
     let lines = std::iter::once(SSHD_MARK)
         .chain(MAC_KEYS_ONLY)
@@ -123,7 +128,7 @@ pub fn mac_on_command() -> String {
     format!(
         "/bin/mkdir -p /etc/ssh/sshd_config.d && /usr/bin/printf '%s\\n' {lines} > {MAC_KEYS_FILE} \
          && /usr/sbin/systemsetup -setremotelogin on; /usr/sbin/systemsetup -getremotelogin \
-         | /usr/bin/grep -q 'Remote Login: On' || /bin/rm -f {MAC_KEYS_FILE}"
+         | /usr/bin/grep -q 'Remote Login: On' && /bin/echo {MAC_ON_MARK} || /bin/rm -f {MAC_KEYS_FILE}"
     )
 }
 
@@ -283,6 +288,22 @@ fn assert_admin_only() -> String {
     )
 }
 
+/// The PowerShell functions the elevated scripts read and write `administrators_authorized_keys` with (rule 1255): its
+/// lines, each with its own line ending, and the lines written back in place, so the file keeps its access. Every byte is
+/// one letter (Latin-1, code page 28591), so another key's comment in any encoding stays as it was. Only a UTF-16 file
+/// (an older PowerShell's `>`), which sshd cannot read, becomes UTF-8.
+const KEY_LINES_FUNCTIONS: &str = r#"function Read-KeyLines([string]$path) {
+    $bytes = [System.IO.File]::ReadAllBytes($path)
+    if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+        $bytes = [System.Text.Encoding]::Convert([System.Text.Encoding]::Unicode, [System.Text.Encoding]::UTF8, $bytes, 2, $bytes.Length - 2)
+    }
+    [System.Text.Encoding]::GetEncoding(28591).GetString($bytes) -split '(?<=\n)'
+}
+function Write-KeyLines([string]$path, $lines) {
+    [System.IO.File]::WriteAllBytes($path, [System.Text.Encoding]::GetEncoding(28591).GetBytes($lines -join ''))
+}
+"#;
+
 /// The end of every elevated script: it reports through its exit code only, so it writes no file anywhere
 /// ([`parse_code`] reads it). A step the list does not know is [`STEP_UNKNOWN`], never `ok`.
 fn exit_tail() -> String {
@@ -427,8 +448,8 @@ pub fn windows_off_script(stop_server: bool, admin_keys: bool) -> String {
         Assert-AdminOnly $dir
         Assert-AdminOnly $f
         $step = 'keys'
-        $keep = @(Get-Content -LiteralPath $f | Where-Object {{ $_ -notmatch '\s{KEY_TAG}' }})
-        Set-Content -LiteralPath $f -Value $keep -Encoding ascii
+        $keep = @(Read-KeyLines $f | Where-Object {{ $_ -notmatch '\s{KEY_TAG}' }})
+        Write-KeyLines $f $keep
     }}
 "#
         )
@@ -441,7 +462,7 @@ pub fn windows_off_script(stop_server: bool, admin_keys: bool) -> String {
         ""
     };
     let check = if admin_keys {
-        assert_admin_only()
+        assert_admin_only() + KEY_LINES_FUNCTIONS
     } else {
         String::new()
     };
@@ -655,10 +676,11 @@ pub fn step_line(step: &str) -> &'static str {
     }
 }
 
-/// Pure: osascript's words when the person pressed Cancel at the administrator prompt (error -128).
+/// Pure: osascript's words when the person pressed Cancel at the administrator prompt (error -128, which it prints in
+/// brackets; another number or a path that holds the same digits is a real failure).
 pub fn mac_declined(out: &str) -> bool {
     let low = out.to_ascii_lowercase();
-    out.contains("-128") || low.contains("user canceled") || low.contains("user cancelled")
+    out.contains("(-128)") || low.contains("user canceled") || low.contains("user cancelled")
 }
 
 /// Pure: `socketfilterfw --getblockall` says the Mac firewall blocks all incoming connections. macOS has said it as
@@ -719,7 +741,7 @@ pub fn windows_add_key_script(line: &str, key: &str) -> String {
     format!(
         r#"# Flare: let a paired computer in (rule 1258). Runs elevated.
 $ErrorActionPreference = 'Stop'
-{check}$step = 'config'
+{check}{KEY_LINES_FUNCTIONS}$step = 'config'
 $fail = 0
 $installed = $false
 $started = $false
@@ -728,14 +750,15 @@ try {{
     $dir = Join-Path $env:ProgramData 'ssh'
     Assert-AdminOnly $dir
     $f = Join-Path $dir 'administrators_authorized_keys'
-    $keep = New-Object System.Collections.Generic.List[string]
+    $keep = @()
     if (Test-Path -LiteralPath $f) {{
         Assert-AdminOnly $f
-        foreach ($l in @(Get-Content -LiteralPath $f)) {{ if ((-split $l)[1] -cne {key}) {{ $keep.Add($l) }} }}
+        $keep = @(Read-KeyLines $f | Where-Object {{ $_ -ne '' -and (-split $_)[1] -cne {key} }})
     }}
     $step = 'addkey'
-    $keep.Add({line})
-    Set-Content -LiteralPath $f -Value $keep -Encoding ascii
+    if ($keep.Count -gt 0 -and $keep[-1] -notmatch '\n') {{ $keep += "`r`n" }}
+    $keep += {line} + "`r`n"
+    Write-KeyLines $f $keep
     & icacls.exe $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
     if ($LASTEXITCODE -ne 0) {{ throw "icacls ended with $LASTEXITCODE" }}
 }} catch {{
@@ -754,7 +777,7 @@ pub fn windows_remove_key_script(key: &str) -> String {
     format!(
         r#"# Flare: remove a paired computer's key (rule 1260). Runs elevated.
 $ErrorActionPreference = 'Stop'
-{check}$step = 'keys'
+{check}{KEY_LINES_FUNCTIONS}$step = 'keys'
 $fail = 0
 $installed = $false
 $started = $false
@@ -767,8 +790,8 @@ try {{
         Assert-AdminOnly $dir
         Assert-AdminOnly $f
         $step = 'keys'
-        $keep = @(Get-Content -LiteralPath $f | Where-Object {{ (-split $_)[1] -cne {key} }})
-        Set-Content -LiteralPath $f -Value $keep -Encoding ascii
+        $keep = @(Read-KeyLines $f | Where-Object {{ (-split $_)[1] -cne {key} }})
+        Write-KeyLines $f $keep
     }}
 }} catch {{
     $fail = 1
@@ -932,15 +955,18 @@ pub fn turn_on(os: &dyn SharingOs, flare_exe: &Path) -> OnResult {
                     None => note = Some(MAC_APP_FIREWALL_LINE.to_string()),
                 }
             }
-            match os.run_as_admin(&command) {
+            let said = match os.run_as_admin(&command) {
                 Err(out) if mac_declined(&out) => return OnResult::Declined,
-                Err(out) | Ok(out) if !out.trim().is_empty() => {
-                    log::info!("computer sharing: systemsetup said: {}", out.trim());
-                }
-                _ => {}
+                Err(out) | Ok(out) => out,
+            };
+            if !said.trim().is_empty() {
+                log::info!("computer sharing: systemsetup said: {}", said.trim());
             }
-            // systemsetup may say nothing and do nothing (no Full Disk Access): the port says whether it worked.
-            for _ in 0..6 {
+            // systemsetup may say nothing and do nothing (no Full Disk Access): the port says whether it worked. Once
+            // macOS says Remote Login is on, a slow start is waited for longer: the server and its keys-only file are
+            // Flare's, so turning sharing off can take them away again.
+            let looks = if said.contains(MAC_ON_MARK) { 60 } else { 6 };
+            for _ in 0..looks {
                 if os.port_open(SSH_PORT) {
                     return OnResult::On {
                         by_flare: true,
@@ -1579,6 +1605,7 @@ impl SharingOs for RealSharingOs {
     }
 
     fn strip_user_keys(&self) -> Result<usize, String> {
+        let _one = crate::pair_keys::user_keys_lock();
         let file = self.home.join(".ssh").join("authorized_keys");
         let text = match std::fs::read_to_string(&file) {
             // sync-ok: SharingOs calls run on workers

@@ -1,0 +1,1459 @@
+// Settings > Dictation > Voice models: the page and the setup drawer. The page is a sub page of Dictation (the frame draws
+// its "Dictation" back row and title): one line that says what is in use, the chips (All, the added languages, plus),
+// the cards of the models on this PC with a dashed one to add more, or the calm page while there is none. The drawer
+// comes in from the right: first the language, then its models. Rust keeps everything (`flare_dictation::voice`,
+// voice_ctl.rs) and hands it over through `VoiceBridge`; the lists are changed in place, so a download's progress never
+// makes a button again under the pointer or the keys.
+import { Theme, Px, SettingsInk, SettingsShape, SettingsFixed, Motion } from "../theme.slint";
+import { VoiceChip, VoiceCard, VoiceLang } from "types.slint";
+import { SetRowButton } from "controls.slint";
+import { DictVendor } from "dictation.slint";
+import { SetReveal } from "reveal.slint";
+import { TipKind } from "../tip.slint";
+import { ViewThumb } from "../scrollbar.slint";
+
+export global VoiceBridge {
+    // The page is in front, in place of Dictation's cards.
+    in-out property <bool> shown;
+    in-out property <styled-text> status;
+    in-out property <bool> has-status;
+    in-out property <[VoiceChip]> chips;
+    // The language the "Remove" at the end of the chips takes away, "" for none.
+    in-out property <string> removable;
+    in-out property <bool> empty;
+    in-out property <[VoiceCard]> cards;
+    in-out property <string> add;
+    in-out property <string> foot;
+    // The page's own height, for the frame's scroll.
+    in-out property <length> page-h;
+    // Where the keys go next: "back", "chip" (the chosen one), "plus", "add" or "setup". The one named takes them and
+    // clears it.
+    in-out property <string> keys-to;
+    // They came by the keyboard, so the control that takes them wears its ring. Also what a pressed control says of
+    // itself before it answers.
+    in-out property <bool> keys-ring;
+    callback back();
+    callback chip-pressed(string);
+    callback card-pressed(string, string);
+    callback open-drawer(string);
+    callback remove-language();
+    // The dashes of a dashed card of this size, as path data.
+    pure callback dashes(length, length) -> string;
+
+    in-out property <bool> drawer-open;
+    in-out property <bool> drawer-models;
+    in-out property <string> drawer-language;
+    in-out property <string> drawer-query;
+    in-out property <[VoiceLang]> drawer-langs;
+    in-out property <string> drawer-none;
+    in-out property <[VoiceCard]> drawer-cards;
+    in-out property <styled-text> drawer-message;
+    in-out property <bool> drawer-has-message;
+    in-out property <string> drawer-enter;
+    in-out property <string> drawer-escape;
+    callback drawer-search(string);
+    callback drawer-key(string);
+    callback drawer-pressed(string);
+    callback drawer-cancel(string);
+    callback drawer-change();
+    callback drawer-close();
+}
+
+global VoiceArt {
+    // Rule 1841: the words name the computer they run on.
+    out property <bool> mac: Platform.os == OperatingSystemType.macos;
+    out property <string> globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z";
+    out property <string> bolt: "M13 3L5.5 13.5H11L10 21l8-11h-5.5z";
+    out property <string> download: "M12 4v11M7 10.5l5 5 5-5M5 20h14";
+    out property <string> mic: "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21";
+    out property <string> left: "M15 5l-7 7 7 7";
+    out property <string> plus: "M12 5v14M5 12h14";
+    out property <string> cross: "M6 6l12 12M18 6L6 18";
+    out property <string> search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4";
+    // The ribbon's words: "In use" in the app's bold face (assets/selawik), 11.5 px, turned 45 degrees about the band's
+    // middle (43, 21) of its 64 px box. As outlines, because the renderer of a PC with no GPU does not turn text.
+    out property <string> in-use: "M35.15 7.56 36.39 8.8 30.69 14.49 29.45 13.25ZM38.21 17.17 35.79 19.59 34.54 18.34 36.62 16.26Q37.03 15.86 37.11 15.43Q37.19 15.01 36.8 14.61Q36.43 14.25 35.88 14.22L33.14 16.94L31.89 15.69L35.76 11.83L36.85 12.91L36.6 13.38Q37.52 13.38 38.26 14.11Q38.75 14.61 38.89 15.14Q39.03 15.68 38.85 16.2Q38.67 16.71 38.21 17.17ZM41.87 25.98Q42.06 25.48 42.32 25.04Q42.14 25.12 41.84 25.12Q41.55 25.11 41.19 24.96Q40.83 24.8 40.47 24.45Q39.9 23.87 39.77 23.31Q39.63 22.74 39.83 22.24Q40.03 21.74 40.45 21.32L42.85 18.92L44.11 20.18L41.91 22.38Q41.53 22.75 41.45 23.13Q41.37 23.5 41.77 23.91Q41.98 24.12 42.28 24.16Q42.58 24.2 42.9 24.08Q43.22 23.96 43.48 23.69L45.55 21.62L46.78 22.84L44.7 24.93Q44.29 25.34 44.06 25.66Q43.83 25.99 43.72 26.24Q43.6 26.5 43.45 26.95ZM43.91 27.29 45.19 26.61Q45.54 27.53 45.99 27.99Q46.54 28.53 46.86 28.22Q46.98 28.1 46.97 27.95Q46.95 27.8 46.87 27.64Q46.79 27.48 46.61 27.2Q46.32 26.76 46.18 26.43Q46.03 26.1 46.08 25.71Q46.13 25.31 46.52 24.93Q47.8 23.67 49.31 25.17Q50.11 25.97 50.45 26.81L49.22 27.59Q48.87 26.81 48.39 26.33Q48.16 26.11 48.03 26.05Q47.9 25.99 47.77 26.1Q47.67 26.22 47.73 26.41Q47.8 26.6 48.01 26.96Q48.28 27.43 48.42 27.79Q48.56 28.14 48.52 28.56Q48.47 28.98 48.09 29.36Q46.73 30.72 44.99 28.99Q44.33 28.32 43.91 27.29ZM53.4 32.78Q53.07 33.1 52.64 33.34L50.09 30.83Q49.91 31.23 49.98 31.63Q50.05 32.04 50.41 32.4Q50.68 32.67 51.04 32.91Q51.4 33.14 51.81 33.33L51.06 34.48Q50.66 34.32 50.14 33.97Q49.63 33.61 49.28 33.26Q48.3 32.28 48.26 31.23Q48.22 30.19 49.26 29.15Q49.91 28.5 50.61 28.28Q51.3 28.07 51.99 28.29Q52.68 28.51 53.31 29.15Q53.94 29.77 54.11 30.43Q54.28 31.1 54.08 31.7Q53.87 32.3 53.4 32.78ZM52.43 31.41Q52.69 31.15 52.69 30.82Q52.69 30.48 52.33 30.12Q51.98 29.77 51.6 29.76Q51.22 29.76 50.83 30.02L52.34 31.5Q52.37 31.47 52.43 31.41Z";
+}
+
+// A stroked icon on the 24 unit box. The stroked box grows by one stroke and moves back (Slint insets it).
+component Glyph inherits Rectangle {
+    in property <string> art;
+    in property <length> size: 14px;
+    in property <color> ink: Theme.dim;
+    in property <float> weight: 1.8;
+    width: root.size;
+    height: root.size;
+    property <length> stroke: root.weight * root.size / 24;
+    Path {
+        x: -root.stroke / 2;
+        y: -root.stroke / 2;
+        width: root.size + root.stroke;
+        height: root.size + root.stroke;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.art;
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: root.stroke;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+// A model's mark: its maker's, or the first three letters of the language it was made for.
+component VoiceMark inherits Rectangle {
+    in property <VoiceCard> card;
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    background: Theme.control;
+    border-width: Px.hair();
+    border-color: Theme.divider;
+    accessible-role: image;
+    accessible-label: root.card.vendor == "nvidia" ? "NVIDIA" : root.card.vendor == "openai" ? "OpenAI" : root.card.languages != "" ? root.card.languages : root.card.letters;
+    if root.card.vendor != "": Path {
+        x: 9px;
+        y: 9px;
+        width: 18px;
+        height: 18px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.card.vendor == "nvidia" ? DictVendor.nvidia : DictVendor.openai;
+        fill: Theme.text;
+    }
+    if root.card.vendor == "": Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.card.letters;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-family: Theme.font-ui;
+        font-size: 11px;
+        font-weight: 700;
+        color: Theme.text;
+    }
+}
+
+// One fact: a 14 px icon and its words.
+component VoiceFact inherits HorizontalLayout {
+    in property <string> art;
+    in property <string> text;
+    in property <bool> warn;
+    spacing: 9px;
+    alignment: start;
+    VerticalLayout {
+        alignment: center;
+        Glyph { art: root.art; ink: SettingsInk.sub; }
+    }
+    Text {
+        min-width: 0px;
+        text: root.text;
+        font-family: Theme.font-ui;
+        font-size: 12.5px;
+        color: root.warn ? SettingsInk.warn : Theme.text-soft;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component VoiceBar inherits Rectangle {
+    in property <float> part;
+    in property <string> name;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.track;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-label: "Downloading " + root.name;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value: round(root.part * 100);
+    Rectangle {
+        x: 0px;
+        width: parent.width * max(0, min(1, root.part));
+        height: parent.height;
+        border-radius: 3px;
+        background: Theme.accent-hi;
+    }
+}
+
+component VoiceAmount inherits Text {
+    font-family: SettingsFixed.font-mono;
+    font-size: 11px;
+    color: SettingsInk.sub;
+    vertical-alignment: center;
+    wrap: no-wrap;
+}
+
+// A press surface with the keys: Space or Enter presses it, a focus that came by Tab wears the ring.
+component VoicePress inherits FocusScope {
+    out property <bool> hovered: ta.has-hover;
+    out property <bool> ring: self.has-focus && root.by-key;
+    property <bool> by-key;
+    callback pressed();
+    // The keys come back from the drawer, or from a control that went away.
+    public function take() {
+        root.focus();
+        root.by-key = VoiceBridge.keys-ring;
+    }
+    focus-on-click: false;
+    focus-gained(reason) => {
+        root.by-key = reason == FocusReason.tab-navigation;
+        SetReveal.show(self.absolute-position.y, self.height);
+    }
+    key-pressed(e) => {
+        if (e.text == Key.Space || e.text == Key.Return) && !e.repeat {
+            root.by-key = true;
+            VoiceBridge.keys-ring = true;
+            root.pressed();
+            return accept;
+        }
+        return reject;
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.by-key = false;
+            }
+        }
+        clicked => {
+            VoiceBridge.keys-ring = false;
+            root.pressed();
+        }
+    }
+}
+
+// The row over the title that goes back to Dictation.
+export component VoiceBack inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    property <bool> want: VoiceBridge.keys-to == "back";
+    function take() {
+        if root.want {
+            VoiceBridge.keys-to = "";
+            press.take();
+        }
+    }
+    changed want => { root.take(); }
+    init => { root.take(); }
+    width: row.preferred-width;
+    height: 26px;
+    border-radius: SettingsShape.radius-sm;
+    background: press.hovered || press.ring ? Theme.hover : transparent;
+    border-width: press.ring ? Px.hair() : 0px;
+    border-color: SettingsInk.focus-edge;
+    accessible-role: button;
+    accessible-label: "Back to " + root.label;
+    accessible-action-default => { root.clicked(); }
+    row := HorizontalLayout {
+        padding-left: 0px;
+        padding-right: 8px;
+        spacing: 4px;
+        VerticalLayout {
+            alignment: center;
+            Glyph { art: VoiceArt.left; size: 13px; ink: lbl.color; weight: 2; }
+        }
+        lbl := Text {
+            text: root.label;
+            font-family: Theme.font-ui;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: press.hovered || press.ring ? Theme.text : Theme.text-soft;
+            vertical-alignment: center;
+        }
+    }
+    press := VoicePress {
+        width: parent.width;
+        height: parent.height;
+        pressed => { root.clicked(); }
+    }
+}
+
+component ChipButton inherits Rectangle {
+    in property <VoiceChip> chip;
+    property <bool> want: root.chip.on && VoiceBridge.keys-to == "chip";
+    function take() {
+        if root.want {
+            VoiceBridge.keys-to = "";
+            press.take();
+        }
+    }
+    changed want => { root.take(); }
+    init => { root.take(); }
+    width: Px.snap(row.preferred-width);
+    height: 30px;
+    border-radius: 15px;
+    background: root.chip.on ? Theme.pressed : press.hovered ? Theme.hover : transparent;
+    border-width: press.ring ? 2px : Px.hair();
+    border-color: press.ring ? Theme.accent-hi : root.chip.on ? transparent : Theme.line;
+    accessible-role: button;
+    accessible-label: root.chip.label + (root.chip.holds-use ? ". The model in use is here" : "");
+    accessible-checkable: true;
+    accessible-checked: root.chip.on;
+    accessible-action-default => { VoiceBridge.chip-pressed(root.chip.id); }
+    row := HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        spacing: 7px;
+        if root.chip.holds-use: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.accent;
+            }
+        }
+        Text {
+            text: root.chip.label;
+            font-family: Theme.font-ui;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: root.chip.on ? Theme.pressed-text : press.hovered ? Theme.text : Theme.text-soft;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+    }
+    press := VoicePress {
+        width: parent.width;
+        height: parent.height;
+        pressed => { VoiceBridge.chip-pressed(root.chip.id); }
+    }
+}
+
+// The plus after the chips: only an icon, so it has a tooltip.
+component PlusChip inherits Rectangle {
+    callback tip(string, length, length, length, length, TipKind);
+    property <bool> want: VoiceBridge.keys-to == "plus";
+    function take() {
+        if root.want {
+            VoiceBridge.keys-to = "";
+            press.take();
+        }
+    }
+    changed want => { root.take(); }
+    init => { root.take(); }
+    width: 30px;
+    height: 30px;
+    border-radius: 15px;
+    background: press.hovered ? Theme.hover : transparent;
+    border-width: press.ring ? 2px : Px.hair();
+    border-color: press.ring ? Theme.accent-hi : Theme.line;
+    accessible-role: button;
+    accessible-label: "Add a model";
+    accessible-action-default => { VoiceBridge.open-drawer("plus"); }
+    Glyph {
+        x: 8px;
+        y: 8px;
+        art: VoiceArt.plus;
+        ink: press.hovered ? Theme.text : Theme.text-soft;
+    }
+    press := VoicePress {
+        width: parent.width;
+        height: parent.height;
+        pressed => { VoiceBridge.open-drawer("plus"); }
+        changed hovered => {
+            if self.hovered {
+                root.tip("Add a model", root.absolute-position.x, root.absolute-position.y, root.width, root.height, TipKind.icon);
+            } else {
+                root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
+            }
+        }
+    }
+}
+
+// The corner ribbon: a band at 45 degrees over the card's top right corner. It leaves the corner itself free, so the
+// card's rounding shows, and its ends lie on the card's edges. One outline and one row of letters: no clip, no layer.
+export component VoiceRibbon inherits Rectangle {
+    width: 64px;
+    height: 64px;
+    accessible-role: text;
+    accessible-label: "In use";
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 64;
+        viewbox-height: 64;
+        commands: "M6 0H38L64 26V58Z";
+        fill: Theme.accent;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 64;
+        viewbox-height: 64;
+        commands: VoiceArt.in-use;
+        fill: Theme.on-accent;
+    }
+}
+
+// One model on this PC.
+component ModelCard inherits Rectangle {
+    in property <VoiceCard> card;
+    border-radius: SettingsShape.panel-radius;
+    background: SettingsInk.panel-fill;
+    border-width: Px.hair();
+    border-color: root.card.ribbon ? Theme.accent : Theme.line;
+    accessible-role: groupbox;
+    accessible-label: root.card.name;
+
+    if root.card.ribbon: VoiceRibbon {
+        x: Px.snap(root.width) - self.width;
+        y: 0px;
+    }
+    VoiceMark {
+        x: 17px;
+        y: 17px;
+        card: root.card;
+    }
+    Text {
+        x: 17px;
+        y: 65px;
+        width: root.width - 34px;
+        height: 20px;
+        text: root.card.name;
+        font-family: Theme.font-ui;
+        font-size: 14px;
+        font-weight: 600;
+        color: Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: 17px;
+        y: 86px;
+        width: root.width - 34px;
+        height: 16px;
+        text: root.card.size;
+        font-family: SettingsFixed.font-mono;
+        font-size: 11px;
+        color: SettingsInk.sub;
+        vertical-alignment: center;
+    }
+    if !root.card.warn: VoiceFact {
+        x: 17px;
+        y: 116px;
+        width: root.width - 34px;
+        height: 20px;
+        art: VoiceArt.globe;
+        text: root.card.languages;
+    }
+    if !root.card.warn: VoiceFact {
+        x: 17px;
+        y: 140px;
+        width: root.width - 34px;
+        height: 20px;
+        art: VoiceArt.bolt;
+        text: root.card.speed;
+        warn: root.card.slow;
+    }
+    // Why it failed, in place of the two facts.
+    if root.card.warn: Text {
+        x: 17px;
+        y: 116px;
+        width: root.width - 34px;
+        height: 44px;
+        text: root.card.line;
+        font-family: Theme.font-ui;
+        font-size: 12.5px;
+        color: SettingsInk.warn;
+        wrap: word-wrap;
+        overflow: elide;
+        accessible-role: text;
+    }
+    HorizontalLayout {
+        x: 17px;
+        y: root.height - 49px;
+        width: root.width - 34px;
+        height: 32px;
+        spacing: 8px;
+        if root.card.state == 1: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            VoiceBar {
+                min-width: 24px;
+                part: root.card.progress;
+                name: root.card.name;
+            }
+        }
+        if root.card.state == 1: VoiceAmount { text: root.card.amount; }
+        if root.card.state == 1: SetRowButton {
+            label: "Cancel";
+            in-row: false;
+            clicked => {
+                VoiceBridge.keys-ring = self.has-keys;
+                VoiceBridge.card-pressed(root.card.id, "cancel");
+            }
+        }
+        if root.card.can-use: SetRowButton {
+            label: "Use";
+            in-row: false;
+            clicked => {
+                VoiceBridge.keys-ring = self.has-keys;
+                VoiceBridge.card-pressed(root.card.id, "use");
+            }
+        }
+        if root.card.can-retry: SetRowButton {
+            label: "Retry";
+            in-row: false;
+            clicked => {
+                VoiceBridge.keys-ring = self.has-keys;
+                VoiceBridge.card-pressed(root.card.id, "download");
+            }
+        }
+        if root.card.can-retry: SetRowButton {
+            label: "Dismiss";
+            in-row: false;
+            ghost: true;
+            clicked => {
+                VoiceBridge.keys-ring = self.has-keys;
+                VoiceBridge.card-pressed(root.card.id, "dismiss");
+            }
+        }
+        if root.card.can-remove: SetRowButton {
+            label: "Uninstall";
+            in-row: false;
+            ghost: true;
+            clicked => {
+                VoiceBridge.keys-ring = self.has-keys;
+                VoiceBridge.card-pressed(root.card.id, "uninstall");
+            }
+        }
+        if root.card.state != 1 && !root.card.warn && root.card.line != "": Text {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.card.line;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            color: SettingsInk.sub;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: text;
+        }
+        // Holds the buttons at the left.
+        if root.card.state != 1 && (root.card.warn || root.card.line == ""): Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+// The dashed card that opens the drawer.
+component AddCard inherits Rectangle {
+    in property <string> line;
+    property <bool> want: VoiceBridge.keys-to == "add";
+    function take() {
+        if root.want {
+            VoiceBridge.keys-to = "";
+            press.take();
+        }
+    }
+    changed want => { root.take(); }
+    init => { root.take(); }
+    border-radius: SettingsShape.panel-radius;
+    background: press.hovered ? SettingsInk.row-hover : transparent;
+    accessible-role: button;
+    accessible-label: "Add a model";
+    accessible-description: root.line;
+    accessible-action-default => { VoiceBridge.open-drawer("add"); }
+    if !press.ring: Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        commands: VoiceBridge.dashes(root.width, root.height);
+        fill: transparent;
+        stroke: press.hovered ? Theme.dim : Theme.track;
+        stroke-width: Px.hair();
+    }
+    if press.ring: Rectangle {
+        border-radius: root.border-radius;
+        border-width: 2px;
+        border-color: Theme.accent-hi;
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 7px;
+        HorizontalLayout {
+            alignment: center;
+            Glyph { art: VoiceArt.plus; size: 20px; ink: Theme.text; weight: 1.5; }
+        }
+        Text {
+            text: "Add a model";
+            horizontal-alignment: center;
+            font-family: Theme.font-ui;
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.text;
+            overflow: elide;
+        }
+        Text {
+            text: root.line;
+            horizontal-alignment: center;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            color: SettingsInk.sub;
+            overflow: elide;
+        }
+    }
+    press := VoicePress {
+        width: parent.width;
+        height: parent.height;
+        pressed => { VoiceBridge.open-drawer("add"); }
+    }
+}
+
+// The page under the frame's title. It sizes itself: Rust hands it words, never places.
+export component VoicePage inherits Rectangle {
+    callback tip(string, length, length, length, length, TipKind);
+    // Two or three cards a row, one in a narrow pane.
+    property <int> cols: max(1, min(3, floor((root.width + 12px) / (240px + 12px))));
+    property <length> card-w: Px.snap((root.width - 12px * (root.cols - 1)) / root.cols);
+    property <length> card-h: 224px;
+    // A narrow pane takes two lines for what is in use.
+    property <length> chips-y: VoiceBridge.has-status ? Px.snap(max(21px, status.preferred-height + 4px)) : 0px;
+    property <length> grid-y: Px.snap(root.chips-y + chips.height + 23px);
+    property <int> count: VoiceBridge.cards.length + (VoiceBridge.add != "" ? 1 : 0);
+    property <int> lines: ceil(root.count / root.cols);
+    property <length> grid-h: root.lines * root.card-h + max(0, root.lines - 1) * 12px;
+    property <length> page-h: VoiceBridge.empty ? root.grid-y + 90px + 200px : root.grid-y + root.grid-h + (VoiceBridge.foot != "" ? 40px : 0px);
+    changed page-h => { VoiceBridge.page-h = root.page-h; }
+    init => { VoiceBridge.page-h = root.page-h; }
+    height: root.page-h;
+
+    status := StyledText {
+        visible: VoiceBridge.has-status;
+        y: -16px;
+        width: root.width;
+        text: VoiceBridge.status;
+        default-font-family: Theme.font-ui;
+        default-font-size: 12.5px;
+        default-color: SettingsInk.sub;
+        accessible-role: text;
+    }
+
+    chips := FlexboxLayout {
+        x: 0px;
+        y: root.chips-y;
+        width: root.width - (VoiceBridge.removable != "" ? remove.width + 12px : 0px);
+        height: self.preferred-height;
+        spacing: 8px;
+        flex-wrap: wrap;
+        cross-axis-alignment: start;
+        for c in VoiceBridge.chips: ChipButton { chip: c; }
+        PlusChip { tip(a, b, c, d, e, k) => { root.tip(a, b, c, d, e, k); } }
+    }
+    remove := SetRowButton {
+        visible: VoiceBridge.removable != "";
+        x: Px.snap(root.width - self.width);
+        y: root.chips-y - 1px;
+        label: "Remove " + VoiceBridge.removable;
+        icon: VoiceArt.cross;
+        in-row: false;
+        ghost: true;
+        off: VoiceBridge.removable == "";
+        clicked => {
+            VoiceBridge.keys-ring = self.has-keys;
+            VoiceBridge.remove-language();
+        }
+    }
+
+    // Nothing on this PC yet: a microphone, two lines and one button.
+    if VoiceBridge.empty: VerticalLayout {
+        y: root.grid-y + 90px;
+        width: root.width;
+        alignment: start;
+        HorizontalLayout {
+            alignment: center;
+            Glyph { art: VoiceArt.mic; size: 26px; ink: SettingsInk.sub; weight: 1.5; }
+        }
+        Rectangle { height: 14px; }
+        Text {
+            text: "No voice model yet";
+            horizontal-alignment: center;
+            font-family: Theme.font-ui;
+            font-size: 15px;
+            font-weight: 600;
+            color: Theme.text;
+            accessible-role: text;
+        }
+        Rectangle { height: 4px; }
+        Text {
+            text: "Choose your language and then a model.";
+            horizontal-alignment: center;
+            font-family: Theme.font-ui;
+            font-size: 13px;
+            color: SettingsInk.sub;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+        Rectangle { height: 18px; }
+        HorizontalLayout {
+            alignment: center;
+            setup := SetRowButton {
+                property <bool> want: VoiceBridge.keys-to == "setup";
+                function take() {
+                    if self.want {
+                        VoiceBridge.keys-to = "";
+                        if VoiceBridge.keys-ring {
+                            self.focus-ring();
+                        } else {
+                            self.focus-me();
+                        }
+                    }
+                }
+                changed want => { self.take(); }
+                init => { self.take(); }
+                label: "Set up";
+                in-row: false;
+                clicked => {
+                    VoiceBridge.keys-ring = self.has-keys;
+                    VoiceBridge.open-drawer("setup");
+                }
+            }
+        }
+    }
+
+    for c[i] in VoiceBridge.cards: ModelCard {
+        x: Px.snap(mod(i, root.cols) * (root.card-w + 12px));
+        y: Px.snap(root.grid-y + floor(i / root.cols) * (root.card-h + 12px));
+        width: root.card-w;
+        height: root.card-h;
+        card: c;
+    }
+    if VoiceBridge.add != "" && !VoiceBridge.empty: AddCard {
+        property <int> i: VoiceBridge.cards.length;
+        x: Px.snap(mod(self.i, root.cols) * (root.card-w + 12px));
+        y: Px.snap(root.grid-y + floor(self.i / root.cols) * (root.card-h + 12px));
+        width: root.card-w;
+        height: root.card-h;
+        line: VoiceBridge.add;
+    }
+    if VoiceBridge.foot != "" && !VoiceBridge.empty: Text {
+        x: 2px;
+        y: root.grid-y + root.grid-h + 16px;
+        width: root.width - 4px;
+        text: VoiceBridge.foot;
+        font-family: Theme.font-ui;
+        font-size: 12px;
+        color: SettingsInk.sub;
+        overflow: elide;
+        accessible-role: text;
+    }
+}
+
+// ---- the drawer ----
+
+component KeyHint inherits HorizontalLayout {
+    in property <[string]> caps;
+    in property <string> text;
+    spacing: 5px;
+    for c in root.caps: VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: cap.preferred-width + 10px;
+            height: 18px;
+            border-radius: 3px;
+            background: Theme.hover;
+            border-width: Px.hair();
+            border-color: Theme.divider;
+            cap := Text {
+                width: parent.width;
+                height: parent.height;
+                text: c;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                font-family: Theme.font-ui;
+                font-size: 11px;
+                font-weight: 600;
+                color: Theme.text-soft;
+            }
+        }
+    }
+    Text {
+        text: root.text;
+        font-family: Theme.font-ui;
+        font-size: 12px;
+        color: SettingsInk.sub;
+        vertical-alignment: center;
+        wrap: no-wrap;
+    }
+}
+
+component LanguageItem inherits Rectangle {
+    in property <VoiceLang> lang;
+    property <bool> auto: root.lang.sub != "";
+    callback pressed();
+    height: root.auto ? 60px : 40px;
+    border-radius: SettingsShape.panel-radius;
+    background: root.lang.hi ? Theme.hover-hi : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.lang.name + (root.lang.own != "" ? ". " + root.lang.own : "") + (root.lang.added ? ". Added" : "");
+    accessible-description: root.lang.sub;
+    accessible-item-selected: root.lang.hi;
+    accessible-action-default => { root.pressed(); }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        if root.auto: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 8px;
+                background: SettingsInk.tile-fill;
+                Glyph {
+                    x: 8px;
+                    y: 8px;
+                    size: 18px;
+                    art: VoiceArt.globe;
+                    ink: Theme.accent-ink;
+                }
+            }
+        }
+        if root.auto: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Text {
+                text: root.lang.name;
+                font-family: Theme.font-ui;
+                font-size: 13.5px;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                min-width: 0px;
+                text: root.lang.sub;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                color: SettingsInk.sub;
+                overflow: elide;
+            }
+        }
+        if !root.auto: Text {
+            text: root.lang.name;
+            font-family: Theme.font-ui;
+            font-size: 13.5px;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+        if !root.auto: Text {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.lang.own;
+            font-family: Theme.font-ui;
+            font-size: 12.5px;
+            color: SettingsInk.sub;
+            horizontal-alignment: left;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.lang.added: Text {
+            text: "Added";
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            color: SettingsInk.sub;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.pressed(); }
+    }
+}
+
+component DrawerCard inherits Rectangle {
+    in property <VoiceCard> card;
+    // The keys are on its Cancel.
+    in property <bool> cancel-ringed;
+    property <bool> busy: root.card.state == 1;
+    property <bool> described: root.card.best && root.card.note != "";
+    height: col.preferred-height;
+    border-radius: SettingsShape.panel-radius;
+    background: SettingsInk.panel-fill;
+    border-width: Px.hair();
+    border-color: root.card.hi ? Theme.dim : Theme.line;
+    accessible-role: list-item;
+    accessible-label: root.card.name + (root.card.best ? (VoiceArt.mac ? ". Best for this Mac" : ". Best for this PC") : "") + ". " + root.card.size + ". " + root.card.speed + (root.card.state == 3 ? ". In use" : "");
+    accessible-description: root.card.warn ? root.card.line : root.card.note;
+    accessible-item-selected: root.card.hi;
+    col := VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        alignment: start;
+        HorizontalLayout {
+            height: 38px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                VoiceMark { card: root.card; }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text {
+                    min-width: 0px;
+                    text: root.card.name;
+                    font-family: Theme.font-ui;
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+                if root.card.best: HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: best.preferred-width + 14px;
+                        height: 15px;
+                        border-radius: 7.5px;
+                        border-width: Px.hair();
+                        border-color: Theme.accent-ink;
+                        best := Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: VoiceArt.mac ? "BEST FOR THIS MAC" : "BEST FOR THIS PC";
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            font-family: Theme.font-ui;
+                            font-size: 9.5px;
+                            font-weight: 700;
+                            color: Theme.accent-ink;
+                        }
+                    }
+                }
+                if !root.card.best: Text {
+                    text: root.card.size;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    color: SettingsInk.sub;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                if root.busy: SetRowButton {
+                    label: "Cancel";
+                    in-row: false;
+                    ringed: root.cancel-ringed;
+                    clicked => { VoiceBridge.drawer-cancel(root.card.id); }
+                }
+                if root.card.state == 0: SetRowButton {
+                    label: root.card.warn ? "Retry" : "Download";
+                    icon: VoiceArt.download;
+                    in-row: false;
+                    clicked => { VoiceBridge.drawer-pressed(root.card.id); }
+                }
+                if root.card.state == 2: SetRowButton {
+                    label: "Use";
+                    in-row: false;
+                    clicked => { VoiceBridge.drawer-pressed(root.card.id); }
+                }
+                if root.card.state == 3: Text {
+                    text: "In use";
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    color: Theme.accent-ink;
+                }
+                if root.card.state == 4: Text {
+                    text: "Uninstalling";
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    color: SettingsInk.sub;
+                }
+            }
+        }
+        if root.described: Rectangle { height: 9px; }
+        if root.described: Text {
+            text: root.card.note;
+            font-family: Theme.font-ui;
+            font-size: 12.5px;
+            color: SettingsInk.sub;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 10px; }
+        if root.busy: HorizontalLayout {
+            height: 18px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                VoiceBar { part: root.card.progress; name: root.card.name; }
+            }
+            VoiceAmount { text: root.card.amount; }
+        }
+        if !root.busy && root.card.warn: Text {
+            height: 18px;
+            text: root.card.line;
+            font-family: Theme.font-ui;
+            font-size: 12.5px;
+            color: SettingsInk.warn;
+            overflow: elide;
+        }
+        if !root.busy && !root.card.warn: HorizontalLayout {
+            height: 18px;
+            spacing: 20px;
+            alignment: start;
+            if root.card.best: VoiceFact { art: VoiceArt.download; text: root.card.size; }
+            VoiceFact { art: VoiceArt.bolt; text: root.card.speed; warn: root.card.slow; }
+            if root.card.languages != "": VoiceFact { art: VoiceArt.globe; text: root.card.languages; }
+        }
+    }
+}
+
+export component VoiceDrawer inherits Rectangle {
+    in property <bool> open;
+    // The one-line question is over the drawer: the keys come back when it is answered.
+    in property <bool> asking;
+    callback tip(string, length, length, length, length, TipKind);
+    out property <length> box-x: box.x;
+    out property <length> box-y: box.y;
+    out property <length> box-w: box.width;
+    out property <length> box-h: box.height;
+    out property <bool> field-has-keys: input.has-focus;
+    // Where Tab is: 0 the list (and the field), 1 the Cancel of the marked model, 2 Change, 3 Close.
+    out property <int> at;
+    property <bool> models: VoiceBridge.drawer-models;
+    // The marked model is on its way, so Tab has its Cancel to go to.
+    property <bool> can-cancel: root.models && VoiceBridge.drawer-enter == "" && root.marked-busy;
+    property <bool> marked-busy;
+    property <string> marked;
+    property <length> pad: 20px;
+    // How far it is in: 0 outside the window, 1 in place.
+    property <float> in: root.open ? 1 : 0;
+    animate in { duration: root.open ? Motion.d(240ms) : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+    visible: root.open;
+    width: 100%;
+    height: 100%;
+
+    // A window over the drawer closed: the drawer has the keys again.
+    public function focus-me() { root.take-keys(); }
+    // The question over the drawer keeps the keys until it is answered.
+    function take-keys() {
+        if root.asking {
+            return;
+        }
+        if root.models {
+            fs.focus();
+        } else {
+            input.focus();
+        }
+    }
+    changed open => {
+        root.at = 0;
+        langs.content-y = 0px;
+        cards.content-y = 0px;
+        if root.open {
+            root.take-keys();
+        }
+    }
+    changed models => {
+        root.at = 0;
+        cards.content-y = 0px;
+        if root.open {
+            root.take-keys();
+        }
+    }
+    changed asking => {
+        if root.open && !root.asking {
+            root.take-keys();
+        }
+    }
+    changed can-cancel => {
+        if !root.can-cancel && root.at == 1 {
+            root.at = 0;
+        }
+    }
+    function step(back: bool) {
+        if back {
+            root.at = root.at == 0 ? 3 : root.at - 1;
+        } else {
+            root.at = root.at == 3 ? 0 : root.at + 1;
+        }
+        if root.at == 2 && !root.models {
+            root.at = back ? 1 : 3;
+        }
+        if root.at == 1 && !root.can-cancel {
+            root.at = back ? 0 : root.models ? 2 : 3;
+        }
+    }
+    function press() {
+        if root.at == 0 {
+            VoiceBridge.drawer-key("Enter");
+        } else if root.at == 1 {
+            root.at = 0;
+            VoiceBridge.drawer-cancel(root.marked);
+        } else if root.at == 2 {
+            VoiceBridge.drawer-change();
+        } else {
+            VoiceBridge.drawer-close();
+        }
+    }
+    // Shows an option of a list, 8 px clear of the edge.
+    function show(list-y: length, view-h: length, y: length, h: length) -> length {
+        if y + list-y < 8px {
+            return min(0px, 8px - y);
+        }
+        if y + h + list-y > view-h - 8px {
+            return view-h - 8px - y - h;
+        }
+        return list-y;
+    }
+
+    fs := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        // Before the field, so Enter, Escape, the arrows and Tab mean the same wherever the keys are.
+        capture-key-pressed(e) => {
+            if e.text == Key.Escape {
+                if !e.repeat {
+                    root.at = 0;
+                    VoiceBridge.drawer-key("Escape");
+                }
+                return accept;
+            }
+            if e.text == Key.DownArrow || e.text == Key.UpArrow {
+                root.at = 0;
+                VoiceBridge.drawer-key(e.text == Key.DownArrow ? "Down" : "Up");
+                return accept;
+            }
+            if e.text == Key.Return {
+                if !e.repeat {
+                    root.press();
+                }
+                return accept;
+            }
+            if e.text == Key.Space && (root.at != 0 || root.models) {
+                if !e.repeat {
+                    root.press();
+                }
+                return accept;
+            }
+            if (e.text == Key.Tab || e.text == Key.Backtab) && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
+                root.step(e.text == Key.Backtab || e.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+
+        // Lighter than a dialog's: the page stays in view.
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: Theme.scrim.with-alpha(0.32);
+        }
+        // A press outside the drawer closes it.
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            // The page under it stays still (rule 2026).
+            scroll-event(e) => { return accept; }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    VoiceBridge.drawer-close();
+                }
+            }
+        }
+        box := Rectangle {
+            width: Px.snap(min(480px, root.width - 32px));
+            x: Px.snap(root.width - self.width * root.in);
+            y: Theme.bar-height;
+            height: max(0px, root.height - self.y);
+            background: Theme.side-flat;
+            drop-shadow-offset-x: -12px;
+            drop-shadow-blur: 40px;
+            drop-shadow-color: SettingsFixed.modal-shadow;
+            accessible-role: groupbox;
+            accessible-label: "Add a voice model";
+            // Swallows presses inside the drawer, so they never reach the scrim, and brings the keys back to it.
+            TouchArea {
+                width: parent.width;
+                height: parent.height;
+                clicked => {
+                    root.at = 0;
+                    root.take-keys();
+                }
+            }
+            Rectangle {
+                x: 0px;
+                width: Px.hair();
+                height: parent.height;
+                background: Theme.divider;
+            }
+            Text {
+                x: root.pad;
+                y: 20px;
+                width: parent.width - 2 * root.pad - 36px;
+                height: 28px;
+                text: root.models ? "Choose a model" : "Which language do you speak?";
+                font-family: SettingsFixed.font-display;
+                font-size: 18px;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: text;
+            }
+            close := Rectangle {
+                x: parent.width - root.pad - 22px;
+                y: 20px;
+                width: 28px;
+                height: 28px;
+                border-radius: SettingsShape.radius-sm;
+                background: close-ta.has-hover ? Theme.hover : transparent;
+                border-width: root.at == 3 ? 2px : 0px;
+                border-color: Theme.accent-hi;
+                accessible-role: button;
+                accessible-label: "Close";
+                accessible-action-default => { VoiceBridge.drawer-close(); }
+                Glyph {
+                    x: 7px;
+                    y: 7px;
+                    art: VoiceArt.cross;
+                    ink: close-ta.has-hover ? Theme.text : Theme.dim;
+                }
+                close-ta := TouchArea {
+                    clicked => { VoiceBridge.drawer-close(); }
+                    changed has-hover => {
+                        if self.has-hover {
+                            root.tip("Close", close.absolute-position.x, close.absolute-position.y, close.width, close.height, TipKind.icon);
+                        } else {
+                            root.tip("", 0px, 0px, 0px, 0px, TipKind.icon);
+                        }
+                    }
+                }
+            }
+
+            // Step 1: the search field and the languages.
+            Rectangle {
+                visible: !root.models;
+                x: root.pad;
+                y: 64px;
+                width: parent.width - 2 * root.pad;
+                height: 38px;
+                border-radius: SettingsShape.panel-radius;
+                background: SettingsInk.help-field;
+                border-width: Px.hair();
+                border-color: input.has-focus && root.at == 0 ? Theme.accent : Theme.line;
+                Glyph {
+                    x: 12px;
+                    y: (parent.height - self.height) / 2;
+                    size: 15px;
+                    art: VoiceArt.search;
+                }
+                if VoiceBridge.drawer-query == "": Text {
+                    x: input.x;
+                    width: input.width;
+                    height: parent.height;
+                    text: "Find a language";
+                    vertical-alignment: center;
+                    font-family: Theme.font-ui;
+                    font-size: 13.5px;
+                    color: Theme.dim;
+                    overflow: elide;
+                }
+                input := TextInput {
+                    x: 38px;
+                    width: parent.width - 50px;
+                    height: parent.height;
+                    enabled: !root.models;
+                    text <=> VoiceBridge.drawer-query;
+                    single-line: true;
+                    vertical-alignment: center;
+                    font-family: Theme.font-ui;
+                    font-size: 13.5px;
+                    color: Theme.text;
+                    selection-background-color: SettingsInk.selection;
+                    accessible-role: text-input;
+                    accessible-label: "Find a language";
+                    edited => {
+                        root.at = 0;
+                        VoiceBridge.drawer-search(self.text);
+                        langs.content-y = 0px;
+                    }
+                }
+            }
+            langs := Flickable {
+                visible: !root.models;
+                x: root.pad - 8px;
+                y: 110px;
+                width: parent.width - 2 * root.pad + 16px;
+                height: max(0px, foot.y - self.y);
+                content-width: self.width;
+                content-height: lang-col.preferred-height;
+                interactive: false;
+                lang-col := VerticalLayout {
+                    width: langs.width;
+                    padding-bottom: 8px;
+                    alignment: start;
+                    if VoiceBridge.drawer-none != "": Text {
+                        height: 40px;
+                        text: "  " + VoiceBridge.drawer-none;
+                        font-family: Theme.font-ui;
+                        font-size: 12.5px;
+                        color: SettingsInk.sub;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: text;
+                    }
+                    for l[i] in VoiceBridge.drawer-langs: VerticalLayout {
+                        item := LanguageItem {
+                            property <bool> marked: l.hi && root.open;
+                            changed marked => {
+                                if self.marked {
+                                    langs.content-y = root.show(langs.content-y, langs.height, self.absolute-position.y - langs.absolute-position.y - langs.content-y, self.height);
+                                }
+                            }
+                            lang: l;
+                            pressed => { VoiceBridge.drawer-pressed(l.id); }
+                        }
+                        // The rule under Auto-detect.
+                        if l.sub != "" && i + 1 < VoiceBridge.drawer-langs.length: Rectangle {
+                            height: 13px;
+                            Rectangle {
+                                x: 8px;
+                                y: 6px;
+                                width: parent.width - 16px;
+                                height: Px.hair();
+                                background: Theme.divider;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Step 2: the language with its Change, then the models.
+            Rectangle {
+                visible: root.models;
+                x: root.pad;
+                y: 64px;
+                width: parent.width - 2 * root.pad;
+                height: 46px;
+                border-radius: SettingsShape.panel-radius;
+                border-width: Px.hair();
+                border-color: Theme.line;
+                Glyph {
+                    x: 15px;
+                    y: 15px;
+                    size: 16px;
+                    art: VoiceArt.globe;
+                    ink: Theme.text-soft;
+                }
+                Text {
+                    x: 43px;
+                    width: parent.width - self.x - change.width - 20px;
+                    height: parent.height;
+                    text: VoiceBridge.drawer-language;
+                    font-family: Theme.font-ui;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                change := SetRowButton {
+                    x: parent.width - self.width - 7px;
+                    y: (parent.height - self.height) / 2;
+                    label: "Change";
+                    in-row: false;
+                    ringed: root.at == 2;
+                    clicked => { VoiceBridge.drawer-change(); }
+                }
+            }
+            cards := Flickable {
+                visible: root.models;
+                x: 0px;
+                y: 118px;
+                width: parent.width;
+                height: max(0px, foot.y - self.y);
+                content-width: self.width;
+                content-height: card-col.preferred-height;
+                interactive: false;
+                card-col := VerticalLayout {
+                    width: cards.width;
+                    padding-left: root.pad;
+                    padding-right: root.pad;
+                    padding-top: 6px;
+                    padding-bottom: 16px;
+                    alignment: start;
+                    for c[i] in VoiceBridge.drawer-cards: VerticalLayout {
+                        if i > 0 && c.heading == "": Rectangle { height: 10px; }
+                        if c.heading != "": Text {
+                            height: 40px;
+                            text: "   " + c.heading;
+                            font-family: Theme.font-ui;
+                            font-size: 12.5px;
+                            color: SettingsInk.sub;
+                            vertical-alignment: center;
+                            accessible-role: text;
+                        }
+                        Rectangle {
+                            height: dc.height;
+                            dc := DrawerCard {
+                                property <bool> marked: c.hi && root.open;
+                                property <bool> on-its-way: self.marked && c.state == 1;
+                                function tell() {
+                                    if self.marked {
+                                        root.marked = c.id;
+                                        root.marked-busy = c.state == 1;
+                                        cards.content-y = root.show(cards.content-y, cards.height, self.absolute-position.y - cards.absolute-position.y - cards.content-y, self.height);
+                                    }
+                                }
+                                changed marked => { self.tell(); }
+                                changed on-its-way => { self.tell(); }
+                                init => { self.tell(); }
+                                width: parent.width;
+                                card: c;
+                                cancel-ringed: root.at == 1 && c.hi;
+                            }
+                        }
+                    }
+                }
+            }
+            ViewThumb {
+                x: parent.width - self.width - 4px;
+                y: root.models ? cards.y : langs.y;
+                view-h: root.models ? cards.height : langs.height;
+                content-h: root.models ? cards.content-height : langs.content-height;
+                scrolled: root.models ? cards.content-y : langs.content-y;
+            }
+
+            // The foot: what goes on, and what the keys do.
+            foot := Rectangle {
+                y: parent.height - self.height;
+                width: parent.width;
+                height: 44px;
+                Rectangle {
+                    y: 0px;
+                    height: Px.hair();
+                    background: Theme.divider;
+                }
+                hints := HorizontalLayout {
+                    x: parent.width - self.width - root.pad;
+                    width: self.preferred-width;
+                    height: parent.height;
+                    spacing: 14px;
+                    // The words at the left need the room.
+                    if !VoiceBridge.drawer-has-message: KeyHint { caps: ["Up", "Down"]; text: "Move"; }
+                    if VoiceBridge.drawer-enter != "": KeyHint { caps: ["Enter"]; text: VoiceBridge.drawer-enter; }
+                    KeyHint { caps: ["Esc"]; text: VoiceBridge.drawer-escape; }
+                }
+                StyledText {
+                    x: root.pad;
+                    y: (parent.height - self.height) / 2;
+                    width: max(0px, hints.x - self.x - 12px);
+                    height: self.preferred-height;
+                    text: VoiceBridge.drawer-message;
+                    default-font-family: Theme.font-ui;
+                    default-font-size: 12px;
+                    default-color: SettingsInk.sub;
+                    accessible-role: text;
+                }
+            }
+        }
+    }
+}

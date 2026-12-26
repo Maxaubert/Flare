@@ -1,4 +1,4 @@
-//! Input C2 scenarios (Task 32): linkPaintStall, reviewKeys, dropAndMenu.
+//! Input C2 scenarios (Task 32): linkPaintStall, reviewKeys, dropAndMenu, and Flare's own attachFiles.
 //!
 //! PT: run.mjs:3669-3762 (linkPaintStall), 4458-4550 (reviewKeys), 4551-4598 (dropAndMenu). One
 //! `ctx.ok` per PT `ok(` call, in PT's order, with a `// PT: run.mjs:<line>` above each. The probes
@@ -369,7 +369,6 @@ pub fn link_paint_stall(ctx: &mut Ctx) -> Result<(), String> {
     let opts = Launch {
         renderer: Some("software"),
         folders: vec![alpha, beta],
-        tabs_along_the_top: true,
         ..Launch::default()
     };
     with_app(ctx, opts, link_paint_stall_run)
@@ -490,7 +489,6 @@ pub fn review_keys(ctx: &mut Ctx) -> Result<(), String> {
     let opts = Launch {
         renderer: Some("software"),
         folders: vec![alpha, beta],
-        tabs_along_the_top: true,
         ..Launch::default()
     };
     with_app(ctx, opts, review_keys_run)
@@ -502,31 +500,9 @@ fn review_keys_run(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
         return Err("the second tab did not open".into());
     }
 
-    // PT: run.mjs:4466-4469 (#33). A file drag in flight (the hover alone, no drop) takes the
-    // strip off window-drag, and the next pointer move gives it back.
-    app.session.call(&Request::HoverFiles)?;
-    let flying = wait(3_000, &mut || {
-        app.session
-            .probe_str("drag.state")
-            .is_ok_and(|v| v["in_flight"] == true && v["strip_move_area"] == false)
-    });
-    // PT: run.mjs:4467
-    ctx.ok(flying, "a drag in flight takes the strip off window-drag");
-    app.session.call(&Request::Pointer {
-        x: 300.0,
-        y: 20.0,
-        action: PointerAction::Move,
-    })?;
-    let back = wait(3_000, &mut || {
-        app.session
-            .probe_str("drag.state")
-            .is_ok_and(|v| v["in_flight"] == false && v["strip_move_area"] == true)
-    });
-    // PT: run.mjs:4469
-    ctx.ok(
-        back,
-        "and the next pointer move after it gives the strip back",
-    );
+    // DROPPED: "a drag in flight takes the strip off window-drag" (PT: run.mjs:4467, #33) is about the
+    // tab bar along the top, which is gone (issue #355).
+    // DROPPED: "and the next pointer move after it gives the strip back" (PT: run.mjs:4469) went with it.
     // PT has beta (the second tab) in front at launch; Flare opens the first folder in front, so
     // the same tab is made front with the same click the user would make.
     if let Some((bx, by)) = centre_of(app, "tab:1") {
@@ -559,7 +535,8 @@ fn review_keys_run(ctx: &mut Ctx, app: &mut App) -> Result<(), String> {
     // by the physical key: `KeyC` with the logical key `с` (chord grammar `=<logical key>`).
     put_clip(app, "SENTINEL-6")?;
     let (ox, oy) = grid_origin(app).unwrap_or((0.0, 0.0));
-    let (from_x, from_y) = ((ox + 2.0) as f32, (oy + 8.0) as f32);
+    // 5 px in: past the sidebar's grip (3 px over the terminal), still on the first cell's left half.
+    let (from_x, from_y) = ((ox + 5.0) as f32, (oy + 8.0) as f32);
     app.session.call(&Request::Drag {
         from: (from_x, from_y),
         to: (from_x + 160.0, from_y),
@@ -678,7 +655,7 @@ pub fn drop_and_menu(ctx: &mut Ctx) -> Result<(), String> {
         renderer: Some("software"),
         folders: vec![alpha],
         // Beside the sidebar the grid is too narrow for the prompt and the dropped path on one row.
-        tabs_along_the_top: true,
+        sidebar_collapsed: true,
         ..Launch::default()
     };
     with_app(ctx, opts, move |ctx, app| {
@@ -687,7 +664,7 @@ pub fn drop_and_menu(ctx: &mut Ctx) -> Result<(), String> {
 }
 
 fn write_file(path: &Path) -> Result<(), String> {
-    fs::write(path, "x").map_err(|e| format!("the dropped file: {e}"))
+    fs::write(path, "x").map_err(|e| format!("the file {}: {e}", path.display()))
 }
 
 fn drop_and_menu_run(ctx: &mut Ctx, app: &mut App, file: &Path) -> Result<(), String> {
@@ -765,6 +742,82 @@ fn drop_and_menu_run(ctx: &mut Ctx, app: &mut App, file: &Path) -> Result<(), St
     ctx.ok(
         wait(4_000, &mut || find_open(app)),
         "and its Find row opens the find bar",
+    );
+    Ok(())
+}
+
+/// Attach (issue #66), Flare's own: the menu's Attach files row types the picked paths as a drop does, quoted and
+/// not sent. The picker answers from the seam: no scenario ever opens a system dialog.
+pub fn attach_files(ctx: &mut Ctx) -> Result<(), String> {
+    let alpha = ctx.ensure_world().alpha.clone();
+    let files = [alpha.join("my notes.txt"), alpha.join("todo.txt")];
+    for f in &files {
+        write_file(f)?;
+    }
+    let paths = files.map(|f| f.to_string_lossy().into_owned());
+    let opts = Launch {
+        renderer: Some("software"),
+        folders: vec![alpha],
+        env: vec![("FLARE_E2E_PICK_ATTACH".to_string(), paths.join("|"))],
+        sidebar_collapsed: true,
+        ..Launch::default()
+    };
+    with_app(ctx, opts, move |ctx, app| {
+        attach_files_run(ctx, app, &paths)
+    })
+}
+
+fn attach_files_run(ctx: &mut Ctx, app: &mut App, paths: &[String; 2]) -> Result<(), String> {
+    if !wait(10_000, &mut || tab_count(app) == 1) {
+        return Err("the first tab did not open".into());
+    }
+    if !wait_prompt(app) {
+        return Err("the shell showed no prompt".into());
+    }
+    type_line(app, "cls")?;
+    pause(600);
+
+    let (rx, ry) = grid_origin(app).unwrap_or((0.0, 0.0));
+    app.session
+        .right_click((rx + 200.0) as f32, (ry + 120.0) as f32)?;
+    let mut rows = Vec::new();
+    wait(4_000, &mut || {
+        rows = menu_labels(app);
+        !rows.is_empty()
+    });
+    ctx.ok(
+        ["Attach files\u{2026}", "Attach folder\u{2026}"]
+            .iter()
+            .all(|l| rows.iter().any(|r| r == l)),
+        format!("the terminal's menu offers both Attach rows ({rows:?})"),
+    );
+    ctx.ok(
+        click_menu_row(app, "Attach files\u{2026}"),
+        "and Attach files can be clicked",
+    );
+
+    // Two whole paths can be wider than the grid, so the screen is read with no white space at all.
+    let bare = |s: &str| s.split_whitespace().collect::<String>();
+    let want = bare(&format!("'{}' '{}'", paths[0], paths[1]));
+    let typed = wait(8_000, &mut || bare(&text(app)).contains(&want));
+    let shown = bare(&text(app));
+    ctx.ok(
+        typed,
+        format!(
+            "both picked paths are typed, each in quotes ({})",
+            tail(&shown, 200)
+        ),
+    );
+    // A line that ran would leave an error and a new prompt under it. Give one the time to show.
+    pause(1_000);
+    let shown = bare(&text(app));
+    ctx.ok(
+        shown.ends_with(&want),
+        format!("and they were NOT sent: nothing ran ({})", tail(&shown, 90)),
+    );
+    ctx.ok(
+        tab_count(app) == 1 && !menu_open(app) && !dialog_open(app),
+        "and the app still answers, with no menu or question open",
     );
     Ok(())
 }

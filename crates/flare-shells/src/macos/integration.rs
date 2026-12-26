@@ -80,7 +80,11 @@ pub fn install(dir: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             mk(parent)?;
         }
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        // A name of its own per write (process and a counter), so two installs at once never share a temp file
+        // and one's rename never takes the other's away (audit 2026-12-23).
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("tmp-{}-{n}", std::process::id()));
         {
             let mut f = std::fs::File::create(&tmp)?; // sync-ok: detect worker
             f.write_all(text.as_bytes())?;
@@ -281,23 +285,31 @@ mod tests {
     /// environment, a PATH without the agent) with "exit" on stdin, and answers what the fake agents
     /// on the PATH that the user's own startup file adds were started with.
     fn resume_in(shell: &str, id: &str) -> String {
+        start_in(shell, &[(crate::resume::RESUME_ENV.into(), id.into())]).0
+    }
+
+    /// `resume_in` with every variable of the start given. Also each argument of the last agent ended by a NUL, with
+    /// what it still saw of the first start's variables, and whether a file `pwned` was made.
+    fn start_in(shell: &str, env: &[(String, String)]) -> (String, String, bool) {
         let tmp = tempfile::tempdir().unwrap();
         let si = tmp.path().join("si");
         install(&si).unwrap();
         let bin = tmp.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let log = tmp.path().join("agent.log");
+        let raw = tmp.path().join("agent.args");
         // The fake agents are the programs the checked resume lines start (`RESUMES`), so the agent
-        // list stays in flare-agent's kinds: flare-shells cannot depend on flare-agent (flare-agent
-        // -> flare-win -> flare-shells would be a cycle).
+        // list stays in flare-agent's kinds: flare-shells takes nothing from flare-agent.
         for (_, line) in RESUMES {
             let agent = line.split(' ').next().unwrap_or_default();
             let p = bin.join(agent);
             std::fs::write(
                 &p,
                 format!(
-                    "#!/bin/sh\nprintf '{agent} %s|env=%s\\n' \"$*\" \"${{FLARE_RESUME_ID-unset}}\" >> '{}'\n",
-                    log.display()
+                    "#!/bin/sh\nprintf '{agent} %s|env=%s\\n' \"$*\" \"${{FLARE_RESUME_ID-unset}}\" >> '{}'\n\
+                     {{ [ $# = 0 ] || printf '%s\\0' \"$@\"; printf 'env=%s\\0' \"${{FLARE_FIRST_NAME-}}${{FLARE_FIRST_MESSAGE-}}\"; }} > '{}'\n",
+                    log.display(),
+                    raw.display()
                 ),
             )
             .unwrap();
@@ -323,7 +335,7 @@ mod tests {
             .env("PATH", "/usr/bin:/bin")
             .env("TERM", "dumb")
             .env("BASH_SILENCE_DEPRECATION_WARNING", "1")
-            .env(crate::resume::RESUME_ENV, id)
+            .envs(env.iter().cloned())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -340,7 +352,11 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        std::fs::read_to_string(&log).unwrap_or_default()
+        (
+            std::fs::read_to_string(&log).unwrap_or_default(),
+            std::fs::read_to_string(&raw).unwrap_or_default(),
+            tmp.path().join("pwned").exists(),
+        )
     }
 
     /// A Claude session id as a restored tab carries it.
@@ -391,6 +407,24 @@ mod tests {
         }
     }
 
+    /// A fork's mark starts the resume of the id behind it with `--fork-session`; behind the mark too, only an id runs.
+    #[test]
+    fn a_fork_mark_starts_the_fork_and_nothing_else() {
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            let mark = |id: &str| format!("{}{id}", crate::resume::FORK_MARK);
+            assert_eq!(
+                resume_in(shell, &mark(ID)),
+                format!("claude --resume {ID} --fork-session|env=unset\n"),
+                "{shell}"
+            );
+            for bad in ["x; touch pwned", "--help", ""] {
+                let env = [(crate::resume::RESUME_ENV.to_string(), mark(bad))];
+                let (log, _, ran) = start_in(shell, &env);
+                assert_eq!((log.as_str(), ran), ("", false), "{shell} {bad:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_shell_with_no_resume_starts_no_agent() {
         for shell in ["/bin/zsh", "/bin/bash"] {
@@ -409,5 +443,139 @@ mod tests {
                 "source '/Users/max/Library/Application Support/Flare/si/fish/flare.fish'"
             ]
         );
+    }
+
+    /// Rule 1827: each hard message arrives as one unchanged argument after the name and `--`, through the login shell,
+    /// runs nothing, and leaves neither variable in Claude's environment.
+    #[test]
+    fn a_first_message_reaches_claude_unchanged_and_runs_nothing() {
+        let sh = crate::list::ShellDef {
+            id: "zsh".into(),
+            name: "zsh".into(),
+            exe: "/bin/zsh".into(),
+            args: vec!["-l".into()],
+        };
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            for m in [
+                "say \"hi\" and it's 'quoted'",
+                "$(touch pwned) `touch pwned` ${x} $HOME",
+                "a; touch pwned & b && c | d > pwned",
+                "line one\nline two\n\n- four\\",
+                "--print a flag first",
+                "- a dash first * ? [a] ~ !! %PATH% \\n",
+                "\u{65e5}\u{672c}\u{8a9e} \u{43f}\u{440}\u{438} \u{1f600}",
+                "  spaces around  ",
+            ] {
+                let folder = "/w/a & $(touch pwned) 'b'";
+                let first = crate::first::FirstStart::new(folder, true, Some(m)).unwrap();
+                let env = crate::first::with_first(&sh, &first).unwrap().env;
+                let (_, args, ran) = start_in(shell, &env);
+                assert_eq!(
+                    args,
+                    format!("--remote-control=a & $(touch pwned) 'b'\0--\0{m}\0env=\0"),
+                    "{shell}"
+                );
+                assert!(!ran, "{shell}: the message ran: {m:?}");
+            }
+            let quiet = crate::first::FirstStart::new("/w/p", false, None).unwrap();
+            let env = crate::first::with_first(&sh, &quiet).unwrap().env;
+            assert_eq!(start_in(shell, &env).1, "env=\0", "{shell}");
+        }
+    }
+
+    /// The same in PowerShell and fish, each where this Mac has it. PowerShell expands `*`, `?`, `[` and `~` in an argument
+    /// that is one word of them, so those are here too, in a folder where they match a file, as message and as name.
+    #[test]
+    fn a_first_message_reaches_claude_unchanged_in_powershell_and_fish() {
+        use crate::macos::detect::{RealHost, def_for, find};
+        let tmp = tempfile::tempdir().unwrap();
+        let (si, bin, work) = (
+            tmp.path().join("si"),
+            tmp.path().join("bin"),
+            tmp.path().join("work"),
+        );
+        install(&si).unwrap();
+        for d in [&bin, &work] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(work.join("a.txt"), "").unwrap();
+        let raw = tmp.path().join("agent.args");
+        let claude = bin.join("claude");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\n{{ printf '%s\\0' \"$@\"; printf 'env=%s\\0' \"${{FLARE_FIRST_NAME-}}${{FLARE_FIRST_MESSAGE-}}\"; }} > '{}'\n",
+                raw.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for kind in ["pwsh", "fish"] {
+            let Some(exe) = find(&RealHost, kind, None, &[]) else {
+                eprintln!("{kind} is not on this Mac; skipped");
+                continue;
+            };
+            let mut def = def_for(kind, exe, Some(&si));
+            if kind == "pwsh" {
+                // Without the person's profile, and it ends by itself.
+                def.args = [
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$null = 1",
+                ]
+                .map(String::from)
+                .to_vec();
+            }
+            for m in [
+                "say \"hi\" and it's 'quoted'",
+                "$(touch pwned) `touch pwned` ${x} $HOME; touch pwned & b",
+                "line one\nline two\n\n- four\\",
+                "--print a flag first * ? [a] ~",
+                "\u{65e5}\u{672c}\u{8a9e} \u{43f}\u{440}\u{438} \u{1f600}",
+                "~/notes.md says why",
+                "~",
+                "~/*",
+                "*.txt",
+                "[ab].txt",
+            ] {
+                let first = crate::first::FirstStart::new("/w/*", true, Some(m)).unwrap();
+                let l = crate::first::with_first(&def, &first).unwrap();
+                let _ = std::fs::remove_file(&raw);
+                let mut child = std::process::Command::new(&def.exe)
+                    .args(&l.args)
+                    .current_dir(&work)
+                    .env_clear()
+                    .env("HOME", tmp.path())
+                    .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                    .env("TERM", "dumb")
+                    .envs(l.env)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                // A shell that has ended already takes no more input.
+                let _ = child.stdin.take().unwrap().write_all(b"exit\n");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while child.try_wait().unwrap().is_none() {
+                    if std::time::Instant::now() > deadline {
+                        let _ = child.kill();
+                        panic!("{kind} did not exit");
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                assert_eq!(
+                    std::fs::read_to_string(&raw).unwrap_or_default(),
+                    format!("--remote-control=*\0--\0{m}\0env=\0"),
+                    "{kind}"
+                );
+                assert!(
+                    !work.join("pwned").exists(),
+                    "{kind}: the message ran: {m:?}"
+                );
+            }
+        }
     }
 }

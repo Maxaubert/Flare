@@ -36,6 +36,8 @@ enum Route {
 struct Join {
     waiting: usize,
     devices: Vec<DeviceInfo>,
+    /// The kinds whose half came.
+    answered: Vec<SourceKind>,
     err: Option<SourceError>,
 }
 
@@ -46,6 +48,8 @@ pub struct Multi {
     next: ReqId,
     ids: HashMap<(SourceKind, ReqId), Route>,
     lists: HashMap<ReqId, Join>,
+    /// The kinds whose devices are in the last finished list ([`Multi::answered`]).
+    answered: Vec<SourceKind>,
     /// Answers made here (no source for that kind, an empty list).
     local: VecDeque<SourceEvent>,
     /// The kind read first next time, so a busy source never starves the other.
@@ -64,6 +68,7 @@ impl Default for Multi {
             next: 1,
             ids: HashMap::new(),
             lists: HashMap::new(),
+            answered: Vec::new(),
             local: VecDeque::new(),
             first: SourceKind::Sim,
             _tx: tx,
@@ -86,6 +91,12 @@ impl Multi {
 
     pub fn has(&self, kind: SourceKind) -> bool {
         self.get_ref(kind).is_some()
+    }
+
+    /// The last finished list holds the devices of `kind`: its source answered. A joined list is `Ok` when one half
+    /// failed, so a device missing from it is gone only when this says so.
+    pub fn answered(&self, kind: SourceKind) -> bool {
+        self.answered.contains(&kind)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -181,7 +192,10 @@ impl Multi {
                 let j = self.lists.get_mut(&o)?;
                 j.waiting = j.waiting.saturating_sub(1);
                 match result {
-                    Ok(Answer::Devices(d)) => j.devices.extend(d),
+                    Ok(Answer::Devices(d)) => {
+                        j.devices.extend(d);
+                        j.answered.push(kind);
+                    }
                     Ok(_) => {}
                     // One source's failure never hides the other's devices.
                     Err(e) => {
@@ -193,6 +207,7 @@ impl Multi {
                     return None;
                 }
                 let j = self.lists.remove(&o)?;
+                self.answered = j.answered;
                 let result = match (j.devices.is_empty(), j.err) {
                     (true, Some(e)) => Err(e),
                     _ => Ok(Answer::Devices(j.devices)),

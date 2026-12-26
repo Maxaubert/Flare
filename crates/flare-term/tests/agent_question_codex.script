@@ -1,0 +1,56 @@
+-- The pages of Codex's request_user_input form (rule 1980): record_the_question_fixtures_of_codex in agent_record.rs,
+-- against tools/question-probe/stub_responses.py. Plan mode, since Codex asks there only. The first question, with its
+-- option taken away, with notes that look like an option, the second, its last option, back to the noted first, the
+-- third, the page that asks about the unanswered one, the notes that "None of the above" opens, the third with none left unanswered, and the end.
+type /plan
+need Plan mode
+keys ^M
+need for Plan mode
+sleep 1000
+type form three
+need form three
+sleep 400
+keys ^M
+need Question 1/3
+save question-1
+keys ^?
+save question-1-none
+keys ^[[B
+sleep 300
+keys ^I
+need Add notes
+type 1. foo
+need 1. foo
+save question-1-notes
+keys ^M
+need Question 2/3
+save question-2
+keys ^[[B
+keys ^[[B
+keys ^[[B
+save question-2-down
+keys ^[[D
+need Question 1/3
+save question-1-noted
+keys ^[[C
+need Question 2/3
+keys ^[[C
+need Question 3/3
+save question-3
+keys ^M
+need Go back
+save question-unanswered
+keys ^[[B
+sleep 300
+keys ^M
+need Question 2/3
+sleep 300
+keys ^M
+need Add notes
+save question-2-own
+keys ^M
+need Question 3/3
+save question-3-none-left
+keys ^M
+need Thanks
+save question-done

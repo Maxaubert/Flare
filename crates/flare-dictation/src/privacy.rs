@@ -333,7 +333,9 @@ mod tests {
             src.join("mic.rs"),
             src.join("macos").join("mic.rs"),
             src.join("macos").join("job.rs"),
+            // The clip that waits for another try is the controller's, and the service offers it.
             src.join("controller.rs"),
+            src.join("service.rs"),
             src.join("bin").join("flare_parakeet_host.rs"),
         ];
         let mut engine = Vec::new();

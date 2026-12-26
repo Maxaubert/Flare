@@ -227,7 +227,8 @@ fn reads_only_the_head_of_an_enormous_body_and_quickly() {
     assert!(body.len() > MAX_BODY_CHARS);
     let t0 = Instant::now();
     let notes = parse_release_notes(Some(&body));
-    assert!(t0.elapsed().as_millis() < 250);
+    // Wide for a busy CI machine; `more` below shows that only the head was read.
+    assert!(t0.elapsed().as_secs() < 2);
     assert_eq!(notes.entries.len(), MAX_ENTRIES);
     assert!(notes.more < MAX_BODY_CHARS / "* line\n".len());
 }

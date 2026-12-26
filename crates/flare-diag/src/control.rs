@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use flare_settings::atomic::write_atomic;
+use flare_base::atomic::write_atomic;
 
 use crate::agent_diag::{DiagSink, DiagValue};
 use crate::summary::mark_fields;

@@ -14,6 +14,9 @@ pub struct KeyEvent {
     pub shift: bool,
     pub alt: bool,
     pub meta: bool,
+    /// The system's autorepeat of a key already held, not a new press. A chord that acts once does nothing on it; the
+    /// bytes a key sends are the same either way.
+    pub repeat: bool,
 }
 
 impl KeyEvent {
@@ -28,6 +31,7 @@ impl KeyEvent {
             shift: false,
             alt: false,
             meta: false,
+            repeat: false,
         }
     }
     pub fn ctrl(mut self) -> Self {
@@ -50,6 +54,11 @@ impl KeyEvent {
         self.text = Some(t.to_string());
         self
     }
+    /// The same key as the system repeats it while it is held.
+    pub fn held(mut self) -> Self {
+        self.repeat = true;
+        self
+    }
     pub fn released(mut self) -> Self {
         self.pressed = false;
         self
@@ -63,6 +72,8 @@ pub enum TermKeyAction {
     Deleted,
     Host,
     Newline,
+    /// The key is Flare's and does nothing (Windows Ctrl+Shift+C with nothing selected): the shell never hears it.
+    Nothing,
     Paste,
     PastePlain,
     Pty,
@@ -121,6 +132,8 @@ pub struct KeyState<'a> {
     pub delete_selection: &'a mut dyn FnMut() -> bool,
     pub host_owns: &'a dyn Fn(&KeyEvent) -> bool,
     pub agent_here: bool,
+    /// The program made a selection of its own (it has the mouse): Ctrl+Shift+C is its copy key then.
+    pub program_selecting: bool,
 }
 
 /// What the UI calls the new-line key where an agent runs (`TermKeyAction::Newline`): Shift+Enter on both systems, the
@@ -132,10 +145,33 @@ pub fn newline_label(os: KeyOs) -> &'static str {
     }
 }
 
-/// Decision order (PT termKeyAction): !pressed -> Pty; Ctrl+C with a selection and no other
-/// modifier -> Copy; Backspace or Delete with no modifier and a selection the line takes ->
-/// Deleted (the closure runs only then); host_owns -> Host; Shift+Enter where an agent runs ->
-/// Newline; Ctrl+V (no Alt) -> Paste, or PastePlain with Shift; else Pty.
+/// Shift+PageUp and Shift+PageDown on the main screen: a page of the history, true for up. None for every other key,
+/// and on the alternate screen, which has no history: a full-screen program gets the keys there. A held key goes on.
+pub fn history_page(e: &KeyEvent, alt_screen: bool) -> Option<bool> {
+    if !e.pressed || alt_screen || !e.shift || e.ctrl || e.alt || e.meta {
+        return None;
+    }
+    match e.key.as_str() {
+        "PageUp" => Some(true),
+        "PageDown" => Some(false),
+        _ => None,
+    }
+}
+
+/// What the UI calls the keys of `history_page`, up first.
+pub fn history_labels(os: KeyOs) -> (&'static str, &'static str) {
+    match os {
+        KeyOs::Windows => ("Shift+PgUp", "Shift+PgDn"),
+        KeyOs::Mac => ("\u{21e7}PgUp", "\u{21e7}PgDn"),
+    }
+}
+
+/// Decision order (PT termKeyAction): !pressed -> Pty; Ctrl+C, Ctrl+Shift+C or Ctrl+Insert with a
+/// selection and no other modifier -> Copy; Backspace or Delete with no modifier and a selection
+/// the line takes -> Deleted (the closure runs only then); host_owns -> Host; Ctrl+Shift+C with no
+/// selection -> Nothing (its byte is the interrupt), unless the program has a selection of its own;
+/// Shift+Enter where an agent runs -> Newline; Ctrl+V (no Alt) -> Paste, or PastePlain with Shift;
+/// else Pty.
 pub fn term_key_action(e: &KeyEvent, s: &mut KeyState) -> TermKeyAction {
     term_key_action_on(KeyOs::Windows, e, s)
 }
@@ -152,6 +188,11 @@ pub fn term_key_action_on(os: KeyOs, e: &KeyEvent, s: &mut KeyState) -> TermKeyA
     if is_key(e, 'c') && e.ctrl && !e.shift && !e.alt && s.has_selection {
         return TermKeyAction::Copy;
     }
+    let ctrl_shift_c = is_key(e, 'c') && e.ctrl && e.shift && !e.alt && !e.meta;
+    let ctrl_insert = e.key == "Insert" && e.ctrl && !e.shift && !e.alt && !e.meta;
+    if (ctrl_shift_c || ctrl_insert) && s.has_selection {
+        return TermKeyAction::Copy;
+    }
     let plain = !e.ctrl && !e.shift && !e.alt && !e.meta;
     if (e.key == "Backspace" || e.key == "Delete")
         && plain
@@ -162,6 +203,9 @@ pub fn term_key_action_on(os: KeyOs, e: &KeyEvent, s: &mut KeyState) -> TermKeyA
     }
     if (s.host_owns)(e) {
         return TermKeyAction::Host;
+    }
+    if ctrl_shift_c && !s.program_selecting {
+        return TermKeyAction::Nothing;
     }
     if e.key == "Enter" && e.shift && s.agent_here {
         return TermKeyAction::Newline;
@@ -231,6 +275,7 @@ mod tests {
             delete_selection: &mut d,
             host_owns: &h,
             agent_here: agent,
+            program_selecting: false,
         };
         term_key_action(e, &mut s)
     }
@@ -273,6 +318,7 @@ mod tests {
             delete_selection: &mut yes,
             host_owns: &h,
             agent_here: false,
+            program_selecting: false,
         };
         assert_eq!(term_key_action(&bs, &mut s), TermKeyAction::Deleted);
 
@@ -282,6 +328,7 @@ mod tests {
             delete_selection: &mut no,
             host_owns: &h,
             agent_here: false,
+            program_selecting: false,
         };
         assert_eq!(term_key_action(&bs, &mut s), TermKeyAction::Pty);
 
@@ -294,6 +341,7 @@ mod tests {
             delete_selection: &mut yes2,
             host_owns: &h,
             agent_here: false,
+            program_selecting: false,
         };
         assert_eq!(term_key_action(&bs, &mut s), TermKeyAction::Pty);
         assert_eq!(calls.get(), 1);
@@ -347,15 +395,84 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_shift_c_or_ctrl_alt_c_is_not_a_copy() {
+    fn ctrl_shift_c_and_ctrl_insert_copy_a_selection_and_ctrl_alt_c_does_not() {
+        let with_sel = |e: &KeyEvent| run(e, true, false, false, false);
+        let insert = || key("Insert");
+        assert_eq!(with_sel(&key("C").ctrl().shift()), TermKeyAction::Copy);
+        assert_eq!(with_sel(&insert().ctrl()), TermKeyAction::Copy);
+        // The Russian layout: the letter is not "c", the physical key is.
+        let cyr_c = KeyEvent::new("\u{421}", "KeyC").ctrl().shift();
+        assert_eq!(with_sel(&cyr_c), TermKeyAction::Copy);
+        // Dvorak's J sits on the physical C key.
+        let dvorak_j = KeyEvent::new("J", "KeyC").ctrl().shift();
+        assert_eq!(with_sel(&dvorak_j), TermKeyAction::Pty);
+        for e in [
+            key("c").ctrl().alt(),
+            key("C").ctrl().shift().alt(),
+            key("C").ctrl().shift().released(),
+            insert(),
+            insert().shift(),
+            insert().ctrl().shift(),
+            insert().ctrl().alt(),
+        ] {
+            assert_eq!(with_sel(&e), TermKeyAction::Pty, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_shift_c_with_no_selection_does_nothing_unless_the_program_selects() {
+        let act = |program_selecting: bool, sel: bool| {
+            let mut d = || false;
+            let h = |_: &KeyEvent| false;
+            let mut s = KeyState {
+                has_selection: sel,
+                delete_selection: &mut d,
+                host_owns: &h,
+                agent_here: true,
+                program_selecting,
+            };
+            term_key_action(&key("C").ctrl().shift(), &mut s)
+        };
+        assert_eq!(act(false, false), TermKeyAction::Nothing);
+        assert_eq!(act(true, false), TermKeyAction::Pty);
+        // Flare's own selection comes first.
+        assert_eq!(act(true, true), TermKeyAction::Copy);
+    }
+
+    #[test]
+    fn ctrl_insert_with_no_selection_is_the_shells() {
         assert_eq!(
-            run(&key("c").ctrl().shift(), true, false, false, false),
+            run(&key("Insert").ctrl(), false, false, false, false),
             TermKeyAction::Pty
         );
-        assert_eq!(
-            run(&key("c").ctrl().alt(), true, false, false, false),
-            TermKeyAction::Pty
-        );
+    }
+
+    #[test]
+    fn only_shift_and_a_page_key_on_the_main_screen_scrolls() {
+        let up = || key("PageUp");
+        let down = || key("PageDown");
+        assert_eq!(history_page(&up().shift(), false), Some(true));
+        assert_eq!(history_page(&down().shift(), false), Some(false));
+        assert_eq!(history_page(&up().shift().held(), false), Some(true));
+        // A full-screen program gets them.
+        assert_eq!(history_page(&up().shift(), true), None);
+        assert_eq!(history_page(&down().shift(), true), None);
+        for e in [
+            up(),
+            down(),
+            up().ctrl(),
+            up().shift().ctrl(),
+            up().shift().alt(),
+            up().shift().meta(),
+            up().shift().released(),
+            key("Home").shift(),
+            key("ArrowUp").shift(),
+        ] {
+            assert_eq!(history_page(&e, false), None, "{e:?}");
+        }
+        // The labels the hotkeys sheet shows name those keys.
+        assert_eq!(history_labels(KeyOs::Windows), ("Shift+PgUp", "Shift+PgDn"));
+        assert_eq!(history_labels(KeyOs::Mac), ("\u{21e7}PgUp", "\u{21e7}PgDn"));
     }
 
     #[test]
@@ -378,6 +495,7 @@ mod tests {
             delete_selection: &mut d,
             host_owns: &h,
             agent_here: false,
+            program_selecting: false,
         };
         term_key_action_on(KeyOs::Mac, e, &mut s)
     }
@@ -390,6 +508,12 @@ mod tests {
         assert_eq!(run_mac(&key("c").ctrl(), true), TermKeyAction::Pty);
         assert_eq!(run_mac(&key("c").ctrl(), false), TermKeyAction::Pty);
         assert_eq!(run_mac(&key("c").meta().shift(), true), TermKeyAction::Pty);
+        // The Windows copy keys are the terminal's on a Mac.
+        for sel in [true, false] {
+            let c = key("C").ctrl().shift();
+            assert_eq!(run_mac(&c, sel), TermKeyAction::Pty);
+            assert_eq!(run_mac(&key("Insert").ctrl(), sel), TermKeyAction::Pty);
+        }
     }
 
     #[test]

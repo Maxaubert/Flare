@@ -9,6 +9,7 @@ build = "build.rs"
 [dependencies]
 flare-theme = { path = "../flare-theme" }
 flare-render = { path = "../flare-render" }
+flare-soft-frame = { path = "../flare-soft-frame" }
 flare-term = { path = "../flare-term" }
 flare-shells = { path = "../flare-shells" }
 flare-tabs = { path = "../flare-tabs" }
@@ -62,11 +63,17 @@ mdns-sd.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+# A new GPU device under a live window after a loss (gpu_recovery.rs, rule 1824).
+i-slint-renderer-femtovg.workspace = true
 # The Android frame region as a D3D12 heap and a placed buffer on wgpu's own device (rule 1364): the version and the
 # Direct3D12 feature wgpu-hal already uses.
 windows.workspace = true
 # The emu host's guard and the detached emulator shutdown at quit (Android plan PR A4).
 flare-proc = { path = "../flare-proc" }
+
+# A window's surface resized again after wgpu refused it (gpu_resize.rs, rule 1826); gpu_recovery.rs uses it too.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+i-slint-core.workspace = true
 
 # The process memory and the installed RAM off Windows (macOS: proc_pid_rusage, sysctl).
 [target.'cfg(not(windows))'.dependencies]
@@ -82,7 +89,11 @@ objc2-app-kit.workspace = true
 # The device panel's ring (PR 4b, rule 1311): each IOSurface slot wrapped as an MTLTexture on wgpu's own device.
 objc2-core-foundation.workspace = true
 objc2-io-surface.workspace = true
+# A Claude account's keychain item (rules 1921 to 1929), and the live switch's logins (rule 1931).
+security-framework.workspace = true
 objc2-metal = { workspace = true, features = ["block2", "objc2-io-surface", "MTLAllocation", "MTLBuffer", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes"] }
+# The live account switch's logins in the keychain (rule 1931), with security-framework above.
+core-foundation.workspace = true
 
 [features]
 default = []

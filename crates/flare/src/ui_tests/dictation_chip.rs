@@ -570,6 +570,89 @@ fn the_toasts_close_button_shows_only_when_asked_and_counts_a_click() {
     assert_eq!(h.comp.get_closes(), 1);
 }
 
+/// "Try again" on a failed recording: after the words, before the close button, inside the toast, and the chip stays on
+/// its spot. A press on each button answers once, and with no action there is nothing to press.
+#[test]
+fn the_toasts_action_button_is_drawn_and_answers_at_all_eight_scales() {
+    for s in SCALES {
+        let h = chip(s);
+        show(&h, ChipFace::Error, 0.0, 0.0, 1500.0);
+        h.comp
+            .set_note("The speech engine stopped. Try again.".into());
+        h.advance(600);
+        let plain = h.comp.get_toast_w();
+        let slot = (h.comp.get_chip_x(), h.comp.get_chip_y());
+        h.comp.set_action("Try again".into());
+        h.comp.set_closable(true);
+        h.advance(100);
+        let (x, w) = (h.comp.get_toast_x(), h.comp.get_toast_w());
+        let (y, tall) = (h.comp.get_toast_y(), h.comp.get_toast_h());
+        let (ax, ay) = (h.comp.get_action_x(), h.comp.get_action_y());
+        let (aw, ah) = (h.comp.get_action_w(), h.comp.get_action_h());
+        assert!(
+            x >= 0.0 && x + w <= 400.0,
+            "scale {s}: the toast is cut off"
+        );
+        // The words end 10 px before the plain toast does, and the button starts 10 px after them.
+        assert!(
+            ax - x >= plain - 10.0 + 8.0,
+            "scale {s}: the button is on the words: {ax} {x} {plain}"
+        );
+        assert!(
+            ax + aw + 4.0 <= h.comp.get_close_x(),
+            "scale {s}: the button is on the close button"
+        );
+        assert!(
+            ay >= y + 2.0 && ay + ah <= y + tall - 2.0,
+            "scale {s}: the button is higher than its toast"
+        );
+        assert_eq!(slot, (h.comp.get_chip_x(), h.comp.get_chip_y()));
+        let f = h.render();
+        let mid = h.phys(ay + ah / 2.0);
+        let ground = f.px(h.phys(ax + 4.0), mid);
+        let ink = f.count_where(
+            h.phys(ax + 4.0),
+            h.phys(ay + 2.0),
+            h.phys(ax + aw - 4.0),
+            h.phys(ay + ah - 2.0),
+            |p| !Frame::near(p, ground, 60),
+        );
+        assert!(ink > 20, "scale {s}: the button has no label: {ink}");
+        h.click(ax + aw / 2.0, ay + ah / 2.0);
+        h.advance(16);
+        assert_eq!((h.comp.get_actions(), h.comp.get_closes()), (1, 0));
+        h.click(h.comp.get_close_x() + 8.0, h.comp.get_close_y() + 8.0);
+        h.advance(16);
+        assert_eq!((h.comp.get_actions(), h.comp.get_closes()), (1, 1));
+        h.comp.set_action("".into());
+        h.advance(16);
+        h.click(ax + aw / 2.0, ay + ah / 2.0);
+        assert_eq!(h.comp.get_actions(), 1, "scale {s}: nothing to press");
+    }
+}
+
+/// The toast's buttons are named for a screen reader and take its default action. A labelled button has no tooltip.
+/// (A scan: Slint shows accessible names only through a backend these tests do not run on.)
+#[test]
+fn the_toasts_buttons_have_their_role_name_and_default_action() {
+    let squash = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chip = squash(include_str!("../../ui/tape_chip.slint"));
+    for want in [
+        "accessible-role: button; accessible-label: root.action; accessible-action-default => { root.action-clicked(); }",
+        "accessible-role: button; accessible-label: root.close-label; accessible-action-default => { root.close(); }",
+        "in property <string> close-label: \"Cancel and copy\";",
+    ] {
+        assert!(chip.contains(want), "the toast has {want}");
+    }
+    assert!(!chip.contains("tip("), "no tooltip");
+    let app = squash(include_str!("../../ui/app.slint"));
+    assert!(app.contains(
+        "close-label: root.dict-note-action != \"\" ? \"Dismiss\" : \"Cancel and copy\";"
+    ));
+    let widget = squash(include_str!("../../ui/dictation_widget.slint"));
+    assert!(widget.contains("close-label: \"Dismiss\";"));
+}
+
 /// The headless screenshots for the review (not a check): every face in pt-default, Peach and Tokyo Night, over a
 /// dark and a light ground, at 2x. Written only when `FLARE_BLOB_SHOTS` names a folder.
 #[test]
@@ -1047,4 +1130,46 @@ fn the_window_shows_the_dictation_toast_above_the_chip() {
         .filter(|&(x, y)| with.px(x, y) != without.px(x, y))
         .count();
     assert!(changed > 200, "the toast drew {changed} pixels");
+}
+
+/// A press on "Try again" and on the close button in the window reaches its callback, not the terminal under the toast.
+#[test]
+fn the_windows_toast_buttons_answer_a_press() {
+    use crate::AppWindow;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for s in [1.0_f32, 1.5, 3.0] {
+        let h = Harness::new(s, 1000, 640, || {
+            AppWindow::new().expect("the window builds")
+        });
+        let (again, closed, grid) = (
+            Rc::new(Cell::new(0)),
+            Rc::new(Cell::new(0)),
+            Rc::new(Cell::new(0)),
+        );
+        let n = Rc::clone(&again);
+        h.comp
+            .on_dict_note_action_clicked(move || n.set(n.get() + 1));
+        let n = Rc::clone(&closed);
+        h.comp.on_dict_note_close(move || n.set(n.get() + 1));
+        let n = Rc::clone(&grid);
+        h.comp.on_grid_pointer(move |kind, _, _, _, _, _, _| {
+            if kind == 0 {
+                n.set(n.get() + 1);
+            }
+        });
+        h.comp
+            .set_dict_note("The speech engine stopped. Try again.".into());
+        h.comp.set_dict_note_action("Try again".into());
+        h.comp.set_dict_note_closable(true);
+        h.advance(100);
+        let y = h.comp.get_dict_note_action_my();
+        h.click(h.comp.get_dict_note_action_mx(), y);
+        h.advance(16);
+        assert_eq!((again.get(), closed.get()), (1, 0), "scale {s}");
+        h.click(h.comp.get_dict_note_close_mx(), y);
+        h.advance(16);
+        assert_eq!((again.get(), closed.get()), (1, 1), "scale {s}");
+        assert_eq!(grid.get(), 0, "scale {s}: the terminal saw a press");
+    }
 }

@@ -14,6 +14,7 @@ const SCANNED: &[&str] = &[
     "flare-agent/src",
     "flare-win/src",
     "flare-settings/src",
+    "flare-base/src",
 ];
 
 /// The non-test text of a file: everything before its first `#[cfg(test)]` line at column 0.

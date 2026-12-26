@@ -23,8 +23,8 @@ A name two groups share is made once, so the list is 49 images.
 ## The two sides
 
 Both sides show the same fixed state: theme `pt-default`, font `cascadia`, size 100 percent, edges
-`hairline`, tab layout `horizontal`, new tab mode `folder`, everything else default, the window
-1000 by 640 css px, and the Settings tab alone in the strip.
+`hairline`, new tab mode `folder`, everything else default, the window 1000 by 640 css px, and the Settings tab alone.
+The page has the full width on both sides: Prism Terminal has the tab layout `horizontal`, Flare its sidebar collapsed.
 
 - **Flare**: `flare.exe --scene settings --settings-page <page> [--settings-open <word>]
   [--settings-find <text>] --scale <s> --size 1000x640 --renderer software --screenshot <png>`.

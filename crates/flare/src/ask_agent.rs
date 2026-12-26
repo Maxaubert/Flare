@@ -20,6 +20,9 @@ const NO_LABEL: &str = "this panel";
 pub const NOTE_NO_AGENT: &str = "There is no agent in this tab to ask";
 pub const NOTE_QUESTION_UP: &str = "Answer the agent's question first";
 pub const NOTE_NO_SELECTION: &str = "Select some text first";
+/// The two of the Changes view's notes (`review_notes`), which are only typed at an empty prompt.
+pub const NOTE_PROMPT_NOT_EMPTY: &str = "Empty the agent's prompt first";
+pub const NOTE_PROMPT_UNREAD: &str = "Flare cannot read this agent's prompt now";
 
 /// Reads the page's selection, after the address of the document that holds it, a line break, the document's title and
 /// another line break. The address is what the context names: the tab's own address moves when a navigation starts,
@@ -89,7 +92,7 @@ pub(crate) fn gated(text: &str) -> String {
 
 /// `text` gated and on one line: every control and every kind of space or line break becomes a space, trimmed and
 /// capped at `max` characters.
-fn one_line(text: &str, max: usize) -> String {
+pub(crate) fn one_line(text: &str, max: usize) -> String {
     let flat: String = gated(text)
         .chars()
         .map(|c| {

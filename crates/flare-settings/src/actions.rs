@@ -16,7 +16,6 @@ use crate::look::{AgentColourState, AgentIndicator, LookStore};
 use crate::new_tab;
 use crate::page::appearance;
 use crate::quick_view;
-use crate::tab_layout;
 use crate::tab_line;
 use crate::tab_switch;
 use crate::term_prefs;
@@ -140,11 +139,7 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
             ctx.diag.set_verbose(on);
             return vec![Effect::Rebuild];
         }
-        // Greyed with horizontal tabs (rule 1404): the stored choice stays as it was.
-        "quickview-on" if quick_view::quickview_switch_open(p) => {
-            quick_view::set_quickview_on(p, on)
-        }
-        "quickview-on" => {}
+        "quickview-on" => quick_view::set_quickview_on(p, on),
         // The AIs in the quick view (provider tabs, rule 1469): the last tab shown cannot be hidden.
         "quickview-ai-claude" | "quickview-ai-codex" | "quickview-ai-agy" => {
             quick_view::set_ai_shown(p, &row["quickview-ai-".len()..], on);
@@ -161,6 +156,12 @@ fn switch(ctx: &Ctx, row: &str, on: bool) -> Vec<Effect> {
         "app-network" => term_prefs::set_app_network(p, on),
         "dev-preview" => term_prefs::set_dev_preview(p, on),
         "notify-ask" => agent_prefs::set_notify_ask_on(p, on),
+        "notify-done" => agent_prefs::set_notify_done_on(p, on),
+        "notify-failed" => agent_prefs::set_notify_failed_on(p, on),
+        "notify-limit" => agent_prefs::set_notify_limit_on(p, on),
+        "agent-continue-limit" => agent_prefs::set_limit_continue_on(p, on),
+        "agent-tell-pr" => agent_prefs::set_pr_tell_on(p, on),
+        "keep-awake" => agent_prefs::set_keep_awake_on(p, on),
         "device-shutdown" => agent_prefs::set_device_shutdown_on_quit(p, on),
         "git-info" => crate::sidebar::set_git_on(p, on),
         // A tick of its list (rule 1532): greyed while the switch is off, so a press is ignored then.
@@ -204,15 +205,12 @@ fn choose(ctx: &Ctx, row: &str, option: &str) -> Vec<Effect> {
         return colour_menu_pick(ctx, row, option);
     }
     match row {
-        "tab-layout" => tab_layout::set_tab_layout_word(p, option),
         "tab-switch" => tab_switch::set_tab_switch_word(p, option),
-        // Greyed with horizontal tabs (rule 1819): the stored choice stays as it was.
-        "tab-line" if tab_layout::tab_layout(p) == tab_layout::TabLayout::Vertical => {
-            tab_line::set_tab_line_word(p, option);
-        }
+        "tab-line" => tab_line::set_tab_line_word(p, option),
         "window-edges" => set_window_edges_word(p, option),
         "app-icon" => crate::app_icon::set_app_icon_word(p, option),
         "term-shell" => term_prefs::save_shell_id(p, option),
+        "open-links" => term_prefs::set_open_links_word(p, option),
         "term-font-family" => ctx.look.set_font_id(option),
         "term-caret" => ctx.look.set_caret_shape(option),
         "term-font" => {
@@ -358,44 +356,33 @@ mod tests {
         }
     }
 
-    /// Rule 1404: the quick view's switch is refused with horizontal tabs, so a press that slips past the greyed row
-    /// never changes the stored choice.
+    /// A profile from before issue #355 that stored horizontal tabs: nothing reads the word, so the quick view's switch
+    /// (rule 1404) works both ways and the stored word stays as it was.
     #[test]
-    fn the_quick_view_switch_changes_only_with_vertical_tabs() {
-        use crate::tab_layout::{TabLayout, set_tab_layout};
+    fn the_quick_view_switch_changes_with_an_old_horizontal_choice() {
         let r = Rig::new();
-        let flip = |on: bool| {
+        r.prefs.set("flare.window.tabLayout", "horizontal");
+        for on in [false, true] {
             r.go(Event::Switch {
                 row: "quickview-on".into(),
                 on,
             });
-        };
-        flip(false);
-        assert!(!quick_view::quickview_on(&r.prefs));
-        set_tab_layout(&r.prefs, TabLayout::Horizontal);
-        flip(true);
-        assert!(
-            !quick_view::quickview_on(&r.prefs),
-            "refused while horizontal"
+            assert_eq!(quick_view::quickview_on(&r.prefs), on);
+        }
+        assert_eq!(
+            r.prefs.get("flare.window.tabLayout").as_deref(),
+            Some("horizontal")
         );
-        set_tab_layout(&r.prefs, TabLayout::Vertical);
-        flip(true);
-        assert!(quick_view::quickview_on(&r.prefs));
     }
 
-    /// Rule 1819: the second line is chosen only with vertical tabs, so a pick that slips past the greyed row never
-    /// changes the stored choice.
+    /// The same old profile picks its second line (rule 1819).
     #[test]
-    fn the_second_line_changes_only_with_vertical_tabs() {
-        use crate::tab_layout::{TabLayout, set_tab_layout};
+    fn the_second_line_changes_with_an_old_horizontal_choice() {
         use crate::tab_line::{TabLine, tab_line};
         let r = Rig::new();
+        r.prefs.set("flare.window.tabLayout", "horizontal");
         r.choose("tab-line", "context");
         assert_eq!(tab_line(&r.prefs), TabLine::Context);
-        set_tab_layout(&r.prefs, TabLayout::Horizontal);
-        r.choose("tab-line", "hidden");
-        assert_eq!(tab_line(&r.prefs), TabLine::Context, "refused");
-        set_tab_layout(&r.prefs, TabLayout::Vertical);
         r.choose("tab-line", "hidden");
         assert_eq!(tab_line(&r.prefs), TabLine::Hidden);
     }
@@ -620,6 +607,20 @@ mod tests {
     }
 
     #[test]
+    fn the_web_links_list_writes_its_two_words_and_no_other() {
+        let r = Rig::new();
+        let stored = || r.prefs.get("flare.window.openLinks");
+        r.choose("open-links", "junk");
+        assert_eq!(stored(), None);
+        r.choose("open-links", "panel");
+        assert_eq!(stored().as_deref(), Some("panel"));
+        r.choose("open-links", "junk");
+        assert_eq!(stored().as_deref(), Some("panel"));
+        r.choose("open-links", "system");
+        assert_eq!(stored().as_deref(), Some("system"));
+    }
+
+    #[test]
     fn every_switch_row_id_has_a_writer() {
         let r = Rig::new();
         let tables = [
@@ -660,6 +661,33 @@ mod tests {
             }),
             vec![Effect::SetVerb(false)]
         );
+    }
+
+    /// The two automatic messages: a press turns on only the message of its own row.
+    #[test]
+    fn each_automatic_message_switch_turns_on_only_its_own_message() {
+        let r = Rig::new();
+        let both = || {
+            (
+                agent_prefs::limit_continue_on(&r.prefs),
+                agent_prefs::pr_tell_on(&r.prefs),
+            )
+        };
+        let flip = |row: &str, on: bool| {
+            let fx = r.go(Event::Switch {
+                row: row.into(),
+                on,
+            });
+            assert!(fx.is_empty(), "{row}");
+        };
+        assert_eq!(both(), (false, false));
+        flip("agent-continue-limit", true);
+        assert_eq!(both(), (true, false));
+        flip("agent-continue-limit", false);
+        flip("agent-tell-pr", true);
+        assert_eq!(both(), (false, true));
+        flip("agent-tell-pr", false);
+        assert_eq!(both(), (false, false));
     }
 
     #[test]

@@ -3,8 +3,9 @@
 //!
 //! The call's thread checked the grant (`actions`), the params, the text and the plugin's three in ten seconds. Here a
 //! plugin turned off since (or off and on again) shows nothing; else its notice goes up in place of the one it had. A
-//! repeating tick counts each notice down while the pointer is off it, and only while one shows. The plugin's text is
-//! never logged.
+//! repeating tick counts each notice down while the pointer is off it, and only while one shows and Flare is in front
+//! (2026-12-25): the time stands still while you work elsewhere and goes on when you are back, so no notice is missed and
+//! nothing wakes the app. The plugin's text is never logged.
 
 use flare_ctl::{CtlError, code};
 use serde_json::{Value, json};
@@ -66,7 +67,7 @@ impl AppCtl {
         }
     }
 
-    /// The window shows the notices as they stand; the tick runs while any shows.
+    /// The window shows the notices as they stand, and the tick runs or stands still with them.
     fn sync_plugin_notices(&mut self) {
         // A new model makes the window build every toast anew, the pointer off each (rule 1275): a notice that moved up
         // from under the pointer must not stand still for good. The pointer moving on one marks it again.
@@ -93,7 +94,15 @@ impl AppCtl {
         if let Some(app) = self.app() {
             app.set_plugin_notices(ModelRc::new(VecModel::from(rows)));
         }
-        if self.plugin_notices.is_empty() {
+        self.sync_notice_clock();
+    }
+
+    /// The tick runs while a notice shows and Flare is in front (focused and not minimised). It changes no row, so a
+    /// notice the pointer is on stays held. A page of Flare's own that has the keyboard counts as in front: `focused`
+    /// stays true for it.
+    pub(super) fn sync_notice_clock(&self) {
+        let in_front = self.focused && !self.minimised;
+        if self.plugin_notices.is_empty() || !in_front {
             crate::timer_registry::clear(NOTICE_TIMER);
         } else if !crate::timer_registry::running(NOTICE_TIMER) {
             let weak = self.me.clone();

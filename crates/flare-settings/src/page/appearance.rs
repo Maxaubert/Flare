@@ -8,6 +8,7 @@ use flare_theme::named_colours::{ColourRow, colour_in, named_list};
 
 use super::{BlockModel, Button, Control, Opt, PageEnv, PageModel, RowModel};
 use crate::kv::PrefStore;
+use crate::sidebar::{GhTrouble, git_asks_github};
 use crate::window_colours::{
     ACCENT, BACKGROUND, ColourPref, DIM, LINE, SECONDARY, SURFACE, TERM_BG, TERM_BLUE, TERM_CURSOR,
     TERM_CYAN, TERM_FG, TERM_GREEN, TERM_GREY, TERM_MAGENTA, TERM_RED, TERM_YELLOW, TEXT,
@@ -311,26 +312,13 @@ fn app_icon_row(env: &PageEnv) -> RowModel {
 /// The Appearance page: the window section, the sidebar, then the Colours: the Window colours card and the Terminal
 /// colours card with the terminal preview under its rows (rule 1807).
 pub fn build(env: &PageEnv) -> PageModel {
-    use crate::tab_layout::{TabLayout, tab_layout};
     use crate::tab_switch::{TabSwitch, tab_switch};
     use crate::window_colours::window_edges;
     use flare_theme::edges::WINDOW_EDGES;
 
-    let layout_word = match tab_layout(env.prefs) {
-        TabLayout::Horizontal => "horizontal",
-        TabLayout::Vertical => "vertical",
-    };
-    let layout = row_with(
-        "tab-layout",
-        segmented(
-            layout_word,
-            super::opts(&[("horizontal", "Horizontal"), ("vertical", "Vertical")]),
-        ),
-    );
-
     let switching = tab_switch(env.prefs);
     let (switch_word, switch_sub) = match switching {
-        TabSwitch::Order => ("order", "The next tab along the strip."),
+        TabSwitch::Order => ("order", "The next tab in the list."),
         TabSwitch::Recent => ("recent", "Back to the tab you used last."),
     };
     let switch = RowModel {
@@ -360,7 +348,6 @@ pub fn build(env: &PageEnv) -> PageModel {
     let window = super::section(
         "window",
         vec![
-            BlockModel::Row(layout),
             BlockModel::Row(switch),
             BlockModel::Row(edges),
             BlockModel::Row(app_icon_row(env)),
@@ -412,6 +399,17 @@ fn sidebar_section(prefs: &PrefStore) -> super::SectionModel {
     super::section("sidebar", blocks)
 }
 
+/// Says why pull request marks are missing, as a note under the tick list, while the choices in force need GitHub. The
+/// Git info row keeps its own words: a subtext never reports state (rules 1262 and 1263).
+pub fn say_gh_trouble(model: &mut PageModel, prefs: &PrefStore, trouble: Option<GhTrouble>) {
+    let Some(trouble) = trouble.filter(|_| git_asks_github(prefs)) else {
+        return;
+    };
+    if let Some(s) = model.sections.iter_mut().find(|s| s.id == "sidebar") {
+        s.blocks.push(BlockModel::Note(trouble.line().to_string()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,6 +448,7 @@ mod tests {
             machines: None,
             temp_helper: None,
             accounts: None,
+            worktrees: None,
         };
         f(&env)
     }
@@ -488,10 +487,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            window,
-            vec!["tab-layout", "tab-switch", "window-edges", "app-icon"]
-        );
+        assert_eq!(window, vec!["tab-switch", "window-edges", "app-icon"]);
     }
 
     /// Rule 1230: the app icon row offers every icon, the original first and named as the default, and shows the
@@ -566,24 +562,11 @@ mod tests {
     }
 
     #[test]
-    fn tab_position_shows_vertical_on_a_fresh_profile_and_a_stored_horizontal() {
-        use crate::tab_layout::{TabLayout, set_tab_layout};
-        let (prefs, look) = fresh();
-        let value = |p: &PageModel| match &row(p, "tab-layout").control {
-            Control::Segmented { value, .. } => value.clone(),
-            other => panic!("tab-layout is segmented, not {other:?}"),
-        };
-        assert_eq!(value(&page(&prefs, &look)), "vertical");
-        set_tab_layout(&prefs, TabLayout::Horizontal);
-        assert_eq!(value(&page(&prefs, &look)), "horizontal");
-    }
-
-    #[test]
     fn tab_switching_says_what_the_choice_in_force_does() {
         let (prefs, look) = fresh();
         set_tab_switch(&prefs, TabSwitch::Order);
         let p = page(&prefs, &look);
-        assert_eq!(row(&p, "tab-switch").sub, "The next tab along the strip.");
+        assert_eq!(row(&p, "tab-switch").sub, "The next tab in the list.");
         set_tab_switch(&prefs, TabSwitch::Recent);
         let p = page(&prefs, &look);
         assert_eq!(row(&p, "tab-switch").sub, "Back to the tab you used last.");
@@ -661,6 +644,48 @@ mod tests {
         assert!(t.iter().all(|t| !t.off));
         let on: Vec<bool> = t.iter().map(|t| t.on).collect();
         assert_eq!(on, vec![true, true, false, true, true]);
+    }
+
+    #[test]
+    fn a_note_under_the_ticks_says_why_pull_request_marks_are_missing() {
+        use crate::copy_rules::{copy_problem, sub_problem, sub_too_long};
+        let (prefs, look) = fresh();
+        let said = |trouble: Option<GhTrouble>| {
+            let plain = page(&prefs, &look);
+            let mut p = plain.clone();
+            say_gh_trouble(&mut p, &prefs, trouble);
+            let blocks = &mut p.sections[1].blocks;
+            let note = match blocks.last() {
+                Some(BlockModel::Note(t)) => Some(t.clone()),
+                _ => None,
+            };
+            if note.is_some() {
+                blocks.pop();
+            }
+            assert_eq!(p, plain, "nothing else changes");
+            note
+        };
+        assert_eq!(said(Some(GhTrouble::NotFound)), None, "Git info is off");
+        crate::sidebar::set_git_on(&prefs, true);
+        assert_eq!(said(None), None);
+        for (trouble, line) in [
+            (
+                GhTrouble::NotFound,
+                "GitHub CLI not found. PR marks need it.",
+            ),
+            (
+                GhTrouble::SignedOut,
+                "GitHub CLI signed out. Run gh auth login.",
+            ),
+        ] {
+            assert_eq!(said(Some(trouble)).as_deref(), Some(line));
+            assert_eq!((copy_problem(line), sub_problem(line)), (None, None));
+            assert!(!sub_too_long(line), "{line}");
+        }
+        for id in ["git-pr", "git-fail", "git-merged"] {
+            crate::sidebar::set_git_tick(&prefs, id, false);
+        }
+        assert_eq!(said(Some(GhTrouble::SignedOut)), None, "no PR tick is on");
     }
 
     fn menu(p: &PageModel, id: &str) -> (String, String, Vec<Opt>, AlphaRange) {

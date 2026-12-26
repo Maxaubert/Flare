@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 flare-agent = { path = "../flare-agent" }
-flare-settings = { path = "../flare-settings" }
+flare-base = { path = "../flare-base" }
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]

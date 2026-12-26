@@ -778,6 +778,10 @@ impl Hub {
                 other => {
                     g.on.remove(&id);
                     if other.is_some() {
+                        // What the person chose for one maker's plugin never reaches another's.
+                        if !same_maker {
+                            g.choices.remove(&id);
+                        }
                         g.needs.insert(id);
                     }
                 }
@@ -2321,6 +2325,37 @@ mod tests {
         );
         w.hub.scan();
         assert!(!w.hub.is_enabled("todo"));
+    }
+
+    #[test]
+    fn a_plugin_folder_swapped_for_another_makers_loses_the_choices_made_for_the_first() {
+        let w = world(&[]);
+        let perms = r#"["decorate","tabs","fill"]"#;
+        put_plugin(&w, "vault", &plugin_json("vault", "someone", perms, ""));
+        w.hub.scan();
+        w.hub.set_enabled("vault", true).unwrap();
+        w.hub.set_choice("vault", "fill", "always").unwrap();
+        w.hub.set_choice("vault", "tabs", "off").unwrap();
+        w.hub.persist("vault").unwrap();
+        put_plugin(
+            &w,
+            "vault",
+            &plugin_json("vault", "someone else", perms, ""),
+        );
+        w.hub.scan();
+        assert!(!w.hub.is_enabled("vault"));
+        assert_eq!(w.hub.choices_of("vault"), Choices::default());
+        // A restart before the approval says the same, and the approval itself brings nothing back.
+        let again = Hub::new(w.hub.config().clone());
+        again.scan();
+        assert!(!again.fills_without_asking("vault"));
+        again.set_enabled("vault", true).unwrap();
+        again.persist("vault").unwrap();
+        assert!(!again.fills_without_asking("vault"));
+        let last = Hub::new(w.hub.config().clone());
+        last.scan();
+        assert!(last.is_enabled("vault"));
+        assert_eq!(last.choices_of("vault"), Choices::default());
     }
 
     #[test]

@@ -1,26 +1,32 @@
 //! The Agents page model (M7 Task 22).
 //!
 //! Sections in order: Quick view (Usage in the sidebar, the CPU temperature helper and one switch per AI; Claude Code
-//! had only Exact status, always on since 2026-12-04, so it is no longer drawn), Notifications and, on macOS, the
-//! Device panel. The tab marks and their colours are on the Tabs page (`page::tabs`, issue #442).
+//! had only Exact status, always on since 2026-12-04, so it is no longer drawn), Notifications, Automatic messages, Sleep
+//! and, on macOS, the Device panel. The tab marks and their colours are on the Tabs page (`page::tabs`, issue #442).
 
 use super::{
     BlockModel, Button, Control, PageEnv, PageModel, RowModel, SectionModel, section, switch_row,
 };
-use crate::agent_prefs::{device_shutdown_on_quit, notify_ask_on};
-use crate::quick_view::{
-    AIS, found_ais, hidden_ais, quickview_on, quickview_switch_open, shown_ais,
+use crate::agent_prefs::{
+    device_shutdown_on_quit, keep_awake_on, limit_continue_on, notify_ask_on, notify_done_on,
+    notify_failed_on, notify_limit_on, pr_tell_on,
 };
+use crate::quick_view::{AIS, found_ais, hidden_ais, quickview_on, shown_ais};
 use crate::rows::{RowDef, row};
 
 /// The Agents page id.
 const PAGE_ID: &str = "agents";
 
-/// The Agents page: the quick view, Notifications and the Device panel (macOS only).
+/// The Agents page: the quick view, Notifications, Automatic messages, Sleep and the Device panel (macOS only).
 pub fn build(env: &PageEnv<'_>) -> PageModel {
     // Claude Code has no rows left (Exact status is always on since 2026-12-04, and Usage in the sidebar moved to
     // its own Quick view section with the provider tabs), so it is not drawn.
-    let mut sections = vec![quickview_section(env), notify_section(env)];
+    let mut sections = vec![
+        quickview_section(env),
+        notify_section(env),
+        messages_section(env),
+        sleep_section(env),
+    ];
     if device_section_drawn() {
         sections.push(device_section(env));
     }
@@ -127,35 +133,56 @@ fn ai_note(ai: &str) -> &'static str {
 /// An AI not found on this computer.
 pub const AI_NOT_FOUND: &str = "Not found on this computer.";
 
-/// The quick view's words with vertical tabs (the sidebar holds the card).
+/// The quick view's words: where the card is and how to pick what it shows.
 pub const QUICKVIEW_SUB: &str = "Limits plus CPU and RAM at the sidebar foot. Click it to pick.";
-/// ...and with horizontal tabs, where there is no sidebar to hold it.
-pub const QUICKVIEW_SUB_HORIZONTAL: &str =
-    "Only with vertical tabs. Set Tab position to Vertical under Appearance.";
 
-/// "Usage in the sidebar" (rule 1404): greyed and drawn off with horizontal tabs, the stored choice kept.
+/// "Usage in the sidebar" (rule 1404).
 fn quickview_row(prefs: &crate::kv::PrefStore) -> RowModel {
-    let open = quickview_switch_open(prefs);
-    let mut row = switch_row(def("quickview-on"), open && quickview_on(prefs));
-    row.sub = (if open {
-        QUICKVIEW_SUB
-    } else {
-        QUICKVIEW_SUB_HORIZONTAL
-    })
-    .to_string();
-    row.off = !open;
-    row.tap &= open;
-    row
+    RowModel {
+        sub: QUICKVIEW_SUB.to_string(),
+        ..switch_row(def("quickview-on"), quickview_on(prefs))
+    }
 }
 
-/// The Notifications section (Surfaces stage 7): the switch for the Windows notification of a question.
+/// The Notifications section: the switch for the notification of a question (Surfaces stage 7), then one for each way an
+/// agent stops.
 fn notify_section(env: &PageEnv<'_>) -> SectionModel {
+    let rows = [
+        ("notify-ask", notify_ask_on(env.prefs)),
+        ("notify-done", notify_done_on(env.prefs)),
+        ("notify-failed", notify_failed_on(env.prefs)),
+        ("notify-limit", notify_limit_on(env.prefs)),
+    ];
     section(
         "notify",
+        rows.map(|(id, on)| BlockModel::Row(switch_row(def(id), on)))
+            .into(),
+    )
+}
+
+/// The Sleep section (rule 296): the switch that keeps the machine awake while its agents work.
+fn sleep_section(env: &PageEnv<'_>) -> SectionModel {
+    section(
+        "sleep",
         vec![BlockModel::Row(switch_row(
-            def("notify-ask"),
-            notify_ask_on(env.prefs),
+            def("keep-awake"),
+            keep_awake_on(env.prefs),
         ))],
+    )
+}
+
+/// The Automatic messages section (owner, 2026-12-25): one switch for each message Flare may type into an agent by
+/// itself.
+fn messages_section(env: &PageEnv<'_>) -> SectionModel {
+    section(
+        "agent-messages",
+        vec![
+            BlockModel::Row(switch_row(
+                def("agent-continue-limit"),
+                limit_continue_on(env.prefs),
+            )),
+            BlockModel::Row(switch_row(def("agent-tell-pr"), pr_tell_on(env.prefs))),
+        ],
     )
 }
 
@@ -165,9 +192,14 @@ pub const fn device_section_drawn() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Whether a row of the tables is drawn on this OS: every row but the Device panel's off macOS.
+/// Whether a row of the tables is drawn on this OS: every row but the Device panel's off macOS and the Explorer
+/// menu's off Windows.
 pub fn row_drawn_on_this_os(id: &str) -> bool {
-    id != "device-shutdown" || device_section_drawn()
+    match id {
+        "device-shutdown" => device_section_drawn(),
+        "explorer-verb" => cfg!(windows),
+        _ => true,
+    }
 }
 
 /// The Device panel section: the switch for shutting down at quit the simulators Flare booted.
@@ -223,6 +255,7 @@ pub(super) mod tests {
             machines: None,
             temp_helper: None,
             accounts: None,
+            worktrees: None,
         };
         f(&env)
     }
@@ -255,13 +288,13 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_page_is_the_quick_view_then_notifications() {
+    fn the_page_is_the_quick_view_then_notifications_then_sleep() {
         let prefs = PrefStore::memory();
         let look = bar_look(PrefStore::memory());
         with_env(&prefs, &look, ["#ff0000", "#00ff00", "#0000ff"], |env| {
             let page = build(env);
             let ids: Vec<&str> = page.sections.iter().map(|s| s.id).collect();
-            let mut want = vec!["quickview", "notify"];
+            let mut want = vec!["quickview", "notify", "agent-messages", "sleep"];
             if device_section_drawn() {
                 want.push("device");
             }
@@ -272,6 +305,12 @@ pub(super) mod tests {
                 "quickview-ai-codex",
                 "quickview-ai-agy",
                 "notify-ask",
+                "notify-done",
+                "notify-failed",
+                "notify-limit",
+                "agent-continue-limit",
+                "agent-tell-pr",
+                "keep-awake",
             ];
             if device_section_drawn() {
                 rows.push("device-shutdown");
@@ -337,6 +376,95 @@ pub(super) mod tests {
         }
     }
 
+    /// Owner, 2026-12-25: the three notifications of an agent that stopped are off until each is switched on, and a
+    /// switch draws its own key only.
+    #[test]
+    fn the_end_notification_switches_read_off_unless_stored_one() {
+        const ENDS: [&str; 3] = ["notify-done", "notify-failed", "notify-limit"];
+        for id in ENDS {
+            let key = def(id).keys[0];
+            let prefs = PrefStore::memory();
+            let look = LookStore::new(PrefStore::memory());
+            for (stored, on) in [
+                (None, false),
+                (Some("1"), true),
+                (Some("0"), false),
+                (Some("x"), false),
+            ] {
+                if let Some(v) = stored {
+                    prefs.set(key, v);
+                }
+                with_env(&prefs, &look, ["", "", ""], |env| {
+                    let page = build(env);
+                    for row in ["notify-ask", "notify-done", "notify-failed", "notify-limit"] {
+                        assert_eq!(
+                            the_row(&page, row).control,
+                            Control::Switch {
+                                on: on && row == id
+                            },
+                            "{key} stored {stored:?}: {row}"
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    /// Rule 296 (owner, 2026-12-25): the machine is kept awake for its own agents only once the switch is on.
+    #[test]
+    fn the_keep_awake_switch_reads_off_unless_stored_one() {
+        let key = def("keep-awake").keys[0];
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        for (stored, on) in [
+            (None, false),
+            (Some("1"), true),
+            (Some("0"), false),
+            (Some("x"), false),
+        ] {
+            if let Some(v) = stored {
+                prefs.set(key, v);
+            }
+            with_env(&prefs, &look, ["", "", ""], |env| {
+                let row = the_row(&build(env), "keep-awake");
+                assert_eq!(row.control, Control::Switch { on }, "stored {stored:?}");
+                assert!(row.tap && !row.off);
+            });
+        }
+    }
+
+    /// Each automatic message's switch reads its own key and is drawn off unless "1" is stored.
+    #[test]
+    fn the_automatic_message_switches_read_off_unless_stored_one() {
+        let ids = ["agent-continue-limit", "agent-tell-pr"];
+        let look = LookStore::new(PrefStore::memory());
+        for id in ids {
+            let prefs = PrefStore::memory();
+            for (stored, on) in [
+                (None, false),
+                (Some("1"), true),
+                (Some("0"), false),
+                (Some("x"), false),
+            ] {
+                if let Some(v) = stored {
+                    prefs.set(def(id).keys[0], v);
+                }
+                with_env(&prefs, &look, ["", "", ""], |env| {
+                    let page = build(env);
+                    for row in ids {
+                        assert_eq!(
+                            the_row(&page, row).control,
+                            Control::Switch {
+                                on: on && row == id
+                            },
+                            "{row} with {id} stored {stored:?}"
+                        );
+                    }
+                });
+            }
+        }
+    }
+
     /// The owner (2026-12-04): Exact status from Claude Code is always on, so the page has no
     /// row for it. Usage in the sidebar lives in the Quick view section (provider tabs), so the
     /// Claude Code section has no rows and is not drawn.
@@ -354,11 +482,10 @@ pub(super) mod tests {
         assert!(row("agent-hooks").is_none());
     }
 
-    /// Rule 1404: "Usage in the sidebar" opens the Quick view section (provider tabs), on by default; with horizontal
-    /// tabs it is greyed, drawn off, cannot be pressed and says why, and the stored choice is kept.
+    /// Rule 1404: "Usage in the sidebar" opens the Quick view section (provider tabs), on by default. A
+    /// profile that stored horizontal tabs, which are gone (issue #355), has the same row, never a greyed one.
     #[test]
-    fn usage_in_the_sidebar_is_greyed_with_horizontal_tabs() {
-        use crate::tab_layout::{TabLayout, set_tab_layout};
+    fn usage_in_the_sidebar_can_always_be_changed() {
         let prefs = PrefStore::memory();
         let look = LookStore::new(PrefStore::memory());
         with_env(&prefs, &look, ["", "", ""], |env| {
@@ -386,17 +513,13 @@ pub(super) mod tests {
             assert_eq!(row.control, Control::Switch { on: true });
             assert!(row.tap && !row.off);
         });
-        set_tab_layout(&prefs, TabLayout::Horizontal);
+        prefs.set("flare.window.tabLayout", "horizontal");
         with_env(&prefs, &look, ["", "", ""], |env| {
-            let row = the_row(&build(env), "quickview-on").clone();
-            assert_eq!(row.sub, QUICKVIEW_SUB_HORIZONTAL);
-            assert_eq!(row.control, Control::Switch { on: false });
-            assert!(row.off && !row.tap);
+            let row = the_row(&build(env), "quickview-on");
+            assert_eq!(row.sub, QUICKVIEW_SUB);
+            assert_eq!(row.control, Control::Switch { on: true });
+            assert!(row.tap && !row.off);
         });
-        assert!(
-            crate::quick_view::quickview_on(&prefs),
-            "the stored choice is kept"
-        );
     }
 
     /// Rule 1485: the helper's row is drawn only when the app says the PC is one it reads, under Usage in the

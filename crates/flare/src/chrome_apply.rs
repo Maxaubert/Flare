@@ -10,12 +10,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flare_render::color::{Palette, Rgba};
+use flare_theme::colour_contrast::legible_on_strict;
 use flare_theme::look::AppliedLook;
 use flare_theme::resolve::TermTheme;
 use slint::{Color, Global};
 
 use crate::host::GridHost;
-use crate::{AppWindow, ConvoInk, Motion, Theme};
+use crate::{AppWindow, CodeInk, ConvoInk, Motion, Theme};
 
 /// (`--p-` token, Slint property, its setter, its getter), in `CHROME_COLOUR_TOKENS` order.
 macro_rules! token_table {
@@ -159,6 +160,13 @@ pub fn apply_chrome(app: &AppWindow, look: &AppliedLook) {
     let diff = ConvoInk::get(app);
     diff.set_added(ink(pal.ansi[2]));
     diff.set_removed(ink(pal.ansi[1]));
+    let [keyword, string, number, comment, name] = code_inks(look);
+    let code = CodeInk::get(app);
+    code.set_keyword(keyword);
+    code.set_string(string);
+    code.set_number(number);
+    code.set_comment(comment);
+    code.set_name(name);
     // Reduced motion, app-wide (parity line 37): every animate duration goes through Motion.d().
     Motion::get(app).set_reduced(!crate::e2e::animations_enabled());
     if let Ok(mut slot) = TEXT_INK.lock() {
@@ -166,6 +174,30 @@ pub fn apply_chrome(app: &AppWindow, look: &AppliedLook) {
     }
     // A plugin's tint of the top bar takes the new theme's inks (rule 1680).
     crate::plugin_chrome::repaint(app);
+}
+
+/// The contrast every ink of code has on the panel's ground, whatever the theme gives.
+const CODE_INK_FLOOR: f64 = 4.5;
+
+/// The inks of code in the text preview, in the order keyword, string, number, comment, name: the theme's terminal
+/// magenta, green, yellow and blue, and its dim text for a comment. Each is moved toward white or black, the least it
+/// takes, until it reads on the panel's ground.
+fn code_inks(look: &AppliedLook) -> [Color; 5] {
+    let token = |tok: &str| look.chrome.vars.get(tok).map(String::as_str).unwrap_or("");
+    let ground = token("--p-bg-solid");
+    let ansi = palette_of(&look.term).ansi;
+    let slot = |i: usize| {
+        let c: Rgba = ansi[i];
+        format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+    };
+    let on_ground = |c: &str| colour(&legible_on_strict(c, ground, CODE_INK_FLOOR));
+    [
+        on_ground(&slot(5)),
+        on_ground(&slot(2)),
+        on_ground(&slot(3)),
+        on_ground(token("--p-dim")),
+        on_ground(&slot(4)),
+    ]
 }
 
 /// The grid's palette for a resolved theme. Background, foreground and cursor are opaque; the selection keeps its
@@ -319,6 +351,41 @@ mod tests {
         for (tok, got) in extras {
             assert_eq!(argb(got), argb(colour(&look.chrome.extra[tok])), "{tok}");
         }
+    }
+
+    #[test]
+    fn every_code_ink_reads_four_and_a_half_to_one_on_every_preset() {
+        use flare_theme::ansi::contrast_ratio;
+        let hex = |c: Color| format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue());
+        for p in flare_theme::preset::presets() {
+            let look = look_of(p.id);
+            let ground = look.chrome.vars["--p-bg-solid"].clone();
+            for (i, c) in code_inks(&look).into_iter().enumerate() {
+                assert_eq!(c.alpha(), 255, "{}: ink {i}", p.id);
+                let got = contrast_ratio(&hex(c), &ground);
+                assert!(got >= CODE_INK_FLOOR, "{}: ink {i} reads {got:.2}", p.id);
+            }
+        }
+    }
+
+    #[test]
+    fn applying_a_theme_sets_the_code_inks() {
+        let look = look_of("paper");
+        let h = Harness::new(1.0, 1000, 640, || {
+            AppWindow::new().expect("the window builds")
+        });
+        apply_chrome(&h.comp, &look);
+        let code = CodeInk::get(&h.comp);
+        let got = [
+            code.get_keyword(),
+            code.get_string(),
+            code.get_number(),
+            code.get_comment(),
+            code.get_name(),
+        ];
+        assert_eq!(got, code_inks(&look));
+        // Four kinds of code, four colours.
+        assert!(got[..3].iter().all(|c| *c != got[4]) && got[0] != got[1] && got[1] != got[2]);
     }
 
     #[test]

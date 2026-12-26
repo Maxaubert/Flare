@@ -14,7 +14,7 @@ use std::sync::Arc;
 use flare_agent::kinds::{AGY_RESUME, AgentKind, CLAUDE_NEW, CODEX_RESUME};
 use flare_agent::resume::valid_resume;
 use flare_agent::reveal::agent_of_resume;
-use flare_tabs::tabs::TabKind;
+use flare_tabs::tabs::{Tab, TabKind, computer};
 
 use super::{AppCtl, BAR_H, UiMsg};
 use crate::menus_ui::{MenuKind, machine_menu_rows, machine_of_row};
@@ -41,6 +41,8 @@ pub(crate) struct ClosedTab {
     pub unused: bool,
     /// The machine's id, for a remote tab.
     pub machine: Option<String>,
+    /// The name the user gave it.
+    pub name: Option<String>,
 }
 
 /// A worker's answer for a closed Claude tab whose session was not known (rule 1236).
@@ -49,6 +51,7 @@ pub(crate) struct Reopen {
     pub cwd: String,
     pub at: usize,
     pub resume: Option<String>,
+    pub name: Option<String>,
 }
 
 /// Keeps `tab` as the newest closed tab; the oldest goes past [`CLOSED_KEPT`].
@@ -118,6 +121,7 @@ impl AppCtl {
                 session,
                 unused,
                 machine,
+                name: self.model.name_of(id).map(str::to_string),
             },
         );
     }
@@ -130,6 +134,7 @@ impl AppCtl {
         self.close_menu_quietly();
         if let Some(machine) = &t.machine {
             let id = self.open_remote(machine, &t.cwd, None, true);
+            self.named_again(&id, t.name.as_deref());
             self.put_back(&id, t.at);
             self.focus_terminal();
             return;
@@ -142,7 +147,8 @@ impl AppCtl {
                 self.find_session_then_reopen(t, held);
             }
             Ok(resume) => {
-                self.open_resuming(&t.cwd, resume.as_deref(), t.at);
+                let id = self.open_resuming(&t.cwd, resume.as_deref(), t.at, None);
+                self.named_again(&id, t.name.as_deref());
             }
             Err(()) => self.find_session_then_reopen(t, held),
         }
@@ -163,7 +169,7 @@ impl AppCtl {
     fn find_session_then_reopen(&mut self, t: ClosedTab, held: HashSet<String>) {
         let lookup = Arc::clone(&self.deps.lookup);
         let post = Arc::clone(&self.deps.post);
-        let (cwd, at) = (t.cwd.clone(), t.at);
+        let (cwd, at, name) = (t.cwd.clone(), t.at, t.name.clone());
         let spawned = std::thread::Builder::new()
             .name("flare-reopen".into())
             .spawn(move || {
@@ -172,26 +178,52 @@ impl AppCtl {
                     .into_iter()
                     .find(|s| !held.contains(s))
                     .or_else(|| Some(CLAUDE_NEW.to_string()));
-                post(UiMsg::Reopen(Reopen { cwd, at, resume }));
+                post(UiMsg::Reopen(Reopen {
+                    cwd,
+                    at,
+                    resume,
+                    name,
+                }));
             });
         if let Err(e) = spawned {
             log::warn!("could not start the reopen worker: {e}");
-            self.open_resuming(&t.cwd, Some(CLAUDE_NEW), t.at);
+            let id = self.open_resuming(&t.cwd, Some(CLAUDE_NEW), t.at, None);
+            self.named_again(&id, t.name.as_deref());
         }
     }
 
     /// The worker's answer: the tab opens, resuming what it found.
     pub(super) fn reopened(&mut self, r: Reopen) {
-        self.open_resuming(&r.cwd, r.resume.as_deref(), r.at);
+        let id = self.open_resuming(&r.cwd, r.resume.as_deref(), r.at, None);
+        self.named_again(&id, r.name.as_deref());
     }
 
-    /// A local tab in `dir` at strip place `at`, its shell starting the agent `resume` names (as the restore does).
-    fn open_resuming(&mut self, dir: &str, resume: Option<&str>, at: usize) -> String {
+    /// A reopened tab has the name the user gave it.
+    fn named_again(&mut self, id: &str, name: Option<&str>) {
+        if name.is_some_and(|n| self.model.set_name(id, n)) {
+            self.refresh();
+        }
+    }
+
+    /// A local tab in `dir` at strip place `at` (past the end: the end), its shell starting the agent `resume` names (as
+    /// the restore does). It runs under the accounts in use, or with the account variables `own`: a session kept in
+    /// that account's own folder (session search), which is then not linked again.
+    pub(super) fn open_resuming(
+        &mut self,
+        dir: &str,
+        resume: Option<&str>,
+        at: usize,
+        own: Option<Vec<(String, String)>>,
+    ) -> String {
         // Only an id that passed the check is a resume; the rest is a plain shell.
         let resume = valid_resume(resume);
         let id = self.model.open_tab(dir);
-        self.deps.host.spawn(&id, dir, resume);
-        self.note_spawn(&id, dir, resume.is_some());
+        let link = own.is_none();
+        match own {
+            Some(env) => self.deps.host.spawn_with(&id, dir, resume, env),
+            None => self.deps.host.spawn(&id, dir, resume),
+        }
+        self.note_spawn_in(&id, dir, resume.is_some(), link);
         self.hub.on_spawned(&id, dir, resume);
         if let Some(k) = resume.map(agent_of_resume) {
             self.model.set_agent(&id, Some(k));
@@ -206,17 +238,42 @@ impl AppCtl {
     }
 
     /// The reopened tab goes back to the place it had, when the strip still reaches it.
+    /// The only tab of its computer takes its group along.
     fn put_back(&mut self, id: &str, at: usize) {
         if at < self.model.state.tabs.len() {
-            self.model.reorder(id, at);
+            match self.lone_group_place(id, at) {
+                Some((machine, to)) => self.model.move_group(machine.as_deref(), to),
+                None => self.model.reorder(id, at),
+            }
         }
         self.refresh();
+    }
+
+    /// The computer of tab `id` and its group's place for strip place `at`, when it is the only tab of its group.
+    fn lone_group_place(&self, id: &str, at: usize) -> Option<(Option<String>, usize)> {
+        if !self.model.grouped() {
+            return None;
+        }
+        let tabs = &self.model.state.tabs;
+        let shell = |t: &&Tab| t.kind == TabKind::Shell;
+        let own = computer(tabs.iter().find(|t| t.id == id)?);
+        if tabs
+            .iter()
+            .filter(shell)
+            .filter(|t| computer(t) == own)
+            .count()
+            != 1
+        {
+            return None;
+        }
+        let others = tabs.iter().filter(shell).filter(|t| t.id != id);
+        let before: HashSet<Option<&str>> = others.take(at).map(computer).collect();
+        Some((own.map(str::to_string), before.len()))
     }
 
     /// Ctrl+Shift+R: the linked machines as a menu under the bar; a pick opens the folder browser there. With none
     /// linked the menu says so.
     pub(crate) fn open_machine_menu(&mut self) {
-        self.close_overflow_quietly();
         let rows = machine_menu_rows(&self.machines);
         self.show_menu(MenuKind::Machines, rows, MACHINE_MENU_X, BAR_H);
     }
@@ -261,8 +318,8 @@ impl AppCtl {
         app.invoke_focus_address();
     }
 
-    /// Ctrl+Shift+E: the front tab's folder in Explorer (Finder on a Mac), on a worker: the process start can wait on
-    /// a slow disk. A remote tab's folder is on another machine: nothing opens.
+    /// Ctrl+Shift+E: the front tab's folder in Explorer (Finder on a Mac). A remote tab's folder is on another machine:
+    /// nothing opens.
     pub(crate) fn open_front_folder(&mut self) {
         let Some(tab) = self.model.active_shell() else {
             return;
@@ -270,7 +327,11 @@ impl AppCtl {
         if tab.remote.is_some() || tab.cwd.is_empty() {
             return;
         }
-        let cwd = tab.cwd.clone();
+        self.open_folder_of(tab.cwd.clone());
+    }
+
+    /// Shows `cwd` in Explorer (Finder on a Mac), on a worker: the process start can wait on a slow disk.
+    pub(super) fn open_folder_of(&self, cwd: String) {
         let openers = Arc::clone(&self.deps.term.openers);
         let spawned = std::thread::Builder::new()
             .name("flare-open-folder".into())
@@ -295,6 +356,7 @@ mod tests {
             session: None,
             unused: false,
             machine: None,
+            name: None,
         }
     }
 

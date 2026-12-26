@@ -4,10 +4,8 @@
 //! - **Colours by name.** A plugin names one of [`TintColour`]: the theme's accent, Flare's warning amber or its danger
 //!   red. Never a hex: every fill here is one Flare has measured the inks for.
 //! - **Inks.** On the fill, the words and icons take the theme's text if it reads at 4.5:1, else its on-accent ink,
-//!   else white or black, whichever reads better (the mockup's `inkOn`). An inactive tab's title is that ink pulled
-//!   toward the fill but never under 4.5:1 (`softOn`); the active tab has a 12 percent wash of the ink, and its own
-//!   ink is picked again on the wash. [`tint_look`] is pure; [`repaint`] writes the `BarTint` global from the theme the
-//!   window wears now, on a tint change and on every theme change (`chrome_apply::apply_chrome`).
+//!   else white or black, whichever reads better (the mockup's `inkOn`). [`tint_look`] is pure; [`repaint`] writes the
+//!   `BarTint` global from the theme the window wears now, on a tint change and on every theme change (`chrome_apply::apply_chrome`).
 //! - **Who wins.** [`Newest`]: one pick per plugin, the newest wins; a plugin that clears, stops or is removed takes its
 //!   pick with it, and an older one shows again.
 
@@ -86,18 +84,12 @@ pub struct TintLook {
     pub fill: String,
     /// Words, icons and window buttons on the fill.
     pub ink: String,
-    /// An inactive tab's title.
-    pub soft: String,
-    /// The active tab's title and close, on the 12 percent wash of [`TintLook::ink`].
-    pub active: String,
-    /// Under a hovered tab or button: the fill moved 14 percent away from the ink (toward black under a light ink,
+    /// Under a hovered button: the fill moved 14 percent away from the ink (toward black under a light ink,
     /// toward white under a dark one), so the ink reads better on it than on the fill, never worse.
     pub hover: String,
 }
 
-/// The wash the active tab wears, as a share of the ink.
-pub const WASH: f64 = 0.12;
-/// How far a hovered tab or button's ground (`BarTint.hover`) moves from the fill, away from the ink.
+/// How far a hovered button's ground (`BarTint.hover`) moves from the fill, away from the ink.
 pub const HOVER: f64 = 0.14;
 
 fn ink_on(bg: &str, t: &ThemeInks) -> String {
@@ -116,14 +108,6 @@ fn ink_on(bg: &str, t: &ThemeInks) -> String {
     }
 }
 
-fn soft_on(ink: &str, bg: &str) -> String {
-    let mut t = 0.3;
-    while t > 0.0 && contrast_ratio(&mix_hex(ink, bg, t), bg) < 4.5 {
-        t -= 0.05;
-    }
-    mix_hex(ink, bg, f64::max(t, 0.0))
-}
-
 /// The tinted bar for `colour` on the theme `t`.
 pub fn tint_look(colour: TintColour, t: &ThemeInks) -> TintLook {
     let ground = composite(&t.ground, "#000000");
@@ -134,22 +118,13 @@ pub fn tint_look(colour: TintColour, t: &ThemeInks) -> TintLook {
         TintColour::Danger => DANGER.to_string(),
     };
     let ink = ink_on(&fill, t);
-    let soft = soft_on(&ink, &fill);
-    let wash = mix_hex(&fill, &ink, WASH);
-    let active = ink_on(&wash, t);
     let away = if luminance(&ink) > luminance(&fill) {
         "#000000"
     } else {
         "#ffffff"
     };
     let hover = mix_hex(&fill, away, HOVER);
-    TintLook {
-        fill,
-        ink,
-        soft,
-        active,
-        hover,
-    }
+    TintLook { fill, ink, hover }
 }
 
 fn hex(c: Color) -> String {
@@ -182,8 +157,6 @@ pub fn paint(app: &AppWindow, colour: Option<TintColour>) {
     let c = crate::chrome_apply::colour;
     bar.set_fill(c(&look.fill));
     bar.set_ink(c(&look.ink));
-    bar.set_soft(c(&look.soft));
-    bar.set_active_ink(c(&look.active));
     bar.set_hover(c(&look.hover));
     bar.set_on(true);
 }
@@ -267,31 +240,25 @@ mod tests {
         out
     }
 
-    /// Rule 1680: on every preset, in both bars and for every colour, the words read at 4.5:1 on the fill, an inactive
-    /// tab's title too, and the active tab's on its wash.
+    /// Rule 1680: on every preset, in both bars and for every colour, the words read at 4.5:1 on the fill.
     #[test]
     fn every_tint_reads_on_every_theme() {
         for (name, t) in presets() {
             for c in TintColour::ALL {
                 let l = tint_look(c, &t);
-                let wash = mix_hex(&l.fill, &l.ink, WASH);
-                for (what, ink, bg) in [
-                    ("ink", &l.ink, &l.fill),
-                    ("soft", &l.soft, &l.fill),
-                    ("active", &l.active, &wash),
-                ] {
-                    let r = contrast_ratio(ink, bg);
-                    assert!(
-                        r >= 4.5,
-                        "{name} {}: {what} {ink} on {bg} is {r:.2}",
-                        c.name()
-                    );
-                }
+                let r = contrast_ratio(&l.ink, &l.fill);
+                assert!(
+                    r >= 4.5,
+                    "{name} {}: {} on {} is {r:.2}",
+                    c.name(),
+                    l.ink,
+                    l.fill
+                );
             }
         }
     }
 
-    /// Rule 1680: a hovered tab or button on the tint shows the ink on `BarTint.hover`: it still reads at 4.5:1 on
+    /// Rule 1680: a hovered button on the tint shows the ink on `BarTint.hover`: it still reads at 4.5:1 on
     /// every preset (a wash of the ink itself fell to 3.7:1 on Paper's warn).
     #[test]
     fn the_ink_reads_on_the_hover_wash_on_every_theme() {
@@ -326,7 +293,6 @@ mod tests {
         let l = tint_look(TintColour::Accent, &t);
         assert_eq!(l.fill, "#fe8f34");
         assert_eq!(l.ink, "#0b0b0f");
-        assert_ne!(l.soft, l.ink, "an inactive title is softer");
         assert_eq!(TintColour::parse("accent"), Some(TintColour::Accent));
         assert_eq!(TintColour::parse("#ff0000"), None);
         assert_eq!(TintColour::names(), "accent, warn, danger");

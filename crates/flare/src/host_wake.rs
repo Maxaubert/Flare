@@ -657,6 +657,7 @@ mod tests {
                 pipe: Some(name.clone()),
                 user_data_dir: None,
                 e2e: true,
+                hidden: true,
             };
             assert!(
                 crate::hidden_start::Starter::running(&starter),
