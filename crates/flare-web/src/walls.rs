@@ -40,6 +40,17 @@ impl Kind {
     pub fn networked(self) -> bool {
         matches!(self, Kind::AppNet | Kind::PluginNet)
     }
+
+    /// The kind's fixed word for the diagnostics log (`web-engine`'s site, rule 1790): the Windows host's words.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Web => "web",
+            Kind::AppSealed => "app",
+            Kind::AppNet => "app-net",
+            Kind::Plugin => "plugin",
+            Kind::PluginNet => "plugin-net",
+        }
+    }
 }
 
 /// The proxy a sealed page's profile uses: nothing listens on the discard port, and loopback is taken out of the
@@ -289,6 +300,17 @@ mod tests {
         assert_eq!(Kind::of(Some(&p)), Kind::PluginNet);
         assert!(!Kind::Web.proxied() && Kind::AppSealed.proxied() && Kind::Plugin.proxied());
         assert!(Kind::AppNet.networked() && !Kind::AppSealed.networked());
+        let words: Vec<&str> = [
+            Kind::Web,
+            Kind::AppSealed,
+            Kind::AppNet,
+            Kind::Plugin,
+            Kind::PluginNet,
+        ]
+        .into_iter()
+        .map(Kind::word)
+        .collect();
+        assert_eq!(words, ["web", "app", "app-net", "plugin", "plugin-net"]);
         assert_eq!(profile_of(None), (String::new(), false));
         assert_eq!(
             profile_of(Some(&mini(false))),

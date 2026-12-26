@@ -1776,7 +1776,8 @@ GPU helper was started with `--no-sandbox`; measured). The probe takes its scena
 reason. Held by the quiet scenario's own-switches-only check in
 `the_engine_takes_only_flares_switches_and_calls_no_one_on_its_own` (the probe is started with all four switches: the
 port does not answer, there is no `DevToolsActivePort`, no helper has any of them; the check fails with the setting
-at 0). Source: macOS port phase 5 review (2026-11-08).
+at 0). Source: macOS port phase 5 review (2026-11-08). The one switch beyond `SWITCHES` is the probe's trusted key
+(rule 1962, `trusted_spki_switch`), from `EngineConfig`, never from a command line.
 1031. **macOS: a held download's bytes wait in Flare's staging folder, never in `~/Downloads`.** Chromium writes a
 download's first part while CEF holds the before-download callback, into the profile's default download folder,
 which is `~/Downloads`: a held download left `.<bundle id>.XXXXXX` there before the person's answer (and the tests
@@ -9223,8 +9224,8 @@ with its `ms`, `reuse`, `keep`, `drop`, `wait` with its `ms`, `ended`, `timeout`
 letters, digits and `: . _ -`, 48 at most (`WebNote::described`). `FailedModule` is not in the bindings Flare uses
 (`webview2-com` 0.39.1) and is not logged. Held by `a_browser_step_and_a_failed_loads_status_and_a_processs_name_are_logged`,
 `no_line_holds_an_address_a_path_a_query_or_a_login` (`web_ctl.rs`) and
-`a_process_description_keeps_a_name_and_never_a_path_or_an_address` (`backend.rs`). Windows only (the CEF host logs as
-before). Source: crash report 2026-12-19, plan item 7.
+`a_process_description_keeps_a_name_and_never_a_path_or_an_address` (`backend.rs`). macOS: rule 1964. Source: crash
+report 2026-12-19, plan item 7.
 
 1797. **A page opened again after its browser died stays the agent's when the agent was using it.** `WebCtl::page_gone` reads,
 before it answers the waiting calls, whether an agent call was running on the tab or the agent's own open or navigate was
@@ -9849,6 +9850,64 @@ by `a_parent_of_launchd_is_an_ended_starter`, `only_an_installed_terminal_counts
 need both programs in each zip (discovery checks every system's helper exists, rule 1057), and a released Windows build
 refuses the `helpers` key. Held by `the_plugin_manifest_is_valid_and_asks_for_exactly_its_four_permissions`
 (`tests/bridge.rs`: both manifests load, name their own program and say the same apart from the helper).
+
+## Browser panel on the Mac: the page's other windows and the diagnostics (2026-12-22)
+
+The CEF host (`flare-web/src/macos/host.rs`, `flare-cef/src/macos/view.rs`) catches up with rules 1781 and 1790. The window's
+side (`web_ctl::dialogs`) is the same code on both systems, so these rules are about what the CEF host tells it. Held, besides
+the unit tests named, by the checks of `the_web_panel_on_cef_navigates_draws_takes_input_and_holds_its_walls_with_no_window`
+(`flare-web/tests/cef_macos.rs`, a headless dev bundle, the real CEF). Plan: `docs/superpowers/specs/2026-12-22-mac-catch-up.md`,
+batch 8.
+
+Not ported: a site's sign-in (HTTP basic authentication). CEF 156 never calls `RequestHandler::get_auth_credentials` for a
+page of a windowless Alloy-style view: a 401 page fails at once (`ERR_INVALID_AUTH_CREDENTIALS`) and an on-screen window of
+the app shows while it is up (measured 2026-12-22 by the probe on a loopback 401 page: `windows_of_self` 1, no ask reached
+the view). So on the Mac a sign-in page still puts a window on the screen, and Flare's sign-in dialog cannot be offered
+there. `answer_sign_in` keeps the backend's default (a cancel).
+
+1961. **macOS: a page's file chooser shows only while the person's page is on screen.** `WebBackend::allow_native_ui` keeps
+a set of tabs (`native_on`, off for every tab at first, never cleared by the host: the window says off in `forget_tab`). A
+chooser (`Ask::Files`) of a panel not in it is answered no at once (CEF's `FileDialogCallback` cancels), no sheet is asked
+for, and the window hears `WebEvent::Withheld` with `DialogKind::File` and the page's site; in it, the sheet is shown as
+before (rule 1166). `route_ask` decides. A pop-up's and a plugin's chooser was cancelled at once before and still is.
+Held by `a_pages_asks_go_where_the_windows_host_sends_them` (`macos/host.rs`) and `panel.file-chooser-kept`,
+`panel.file-chooser`.
+
+1962. **macOS: a client certificate is never picked.** `on_select_client_certificate` returns 1 and selects none at once for
+every view (CEF's default shows a picker when the keychain has a certificate), counts it (`Refused::certificates`) and
+sends `ViewEvent::ClientCertificate`; for a panel and its pop-ups the window hears `WebEvent::Withheld` with
+`DialogKind::Certificate` and the site. Held by `panel.client-certificate` (a loopback TLS server that asks for a
+certificate): its certificate is signed by itself, so the probe's engine trusts that one key
+(`EngineConfig::trusted_spki`, `--ignore-certificate-errors-spki-list`, set by `WebHost::set_trusted_spki` before the
+first view, only a base64 SHA-256 hash, `trusted_spki_switch`; Flare never sets one, and the probe's other TLS server
+still meets its certificate error) and CEF gets as far as the ask. The check needs the ask counted and told: with no
+`on_select_client_certificate` it fails, it is never skipped.
+
+1963. **macOS: print and a screen share are refused and told.** The web panel's page gets the Windows guard script
+(`page_guard::GUARD_SCRIPT`, moved out of `host::native_ui` unchanged) as its view's script before the page's own: its
+marked `alert` (`ask_of`) is answered at once and told as `WebEvent::Withheld` with `DialogKind::Print` or `File`, never a
+dialog. Printing stays off in every profile (rule 1034), so `show_print` does nothing on the Mac: the person's print
+prints nothing, as before. A media request with a desktop bit (`screen_share`: 4 or 8) is denied as every permission is
+and told as `DialogKind::Share`, also from a pop-up. Held by `only_a_desktop_capture_is_a_screen_share`,
+`only_the_scripts_marked_alert_asks_flare` (`page_guard.rs`), `panel.print-kept` and `panel.share-kept` (skipped, and said,
+when the page's call ends before CEF asks). Not covered: a pop-up's own print (pop-ups get no script).
+
+1964. **macOS: the diagnostics log says what CEF did (rule 1790).** `web-engine` lines: `create` and `ready` (with its ms)
+of the process's engine (site `engine`) and of each profile (site its kind's word, `walls::Kind::word`: `web`, `app`,
+`app-net`, `plugin`, `plugin-net`), `drop` of a mini-app's profile let go, and `ended` with the shutdown's ms at
+`close_all`. `ended` is written by `WebCtl::close_all` itself, straight through the gate, from the time `end_engine` keeps
+(`take_engine_end`), also with no host left: a note sent through the host's sink is a message handled after the quit's
+last line, so it never reached the log. Held by `close_all_writes_the_engines_end_into_the_log_at_once` (`web_ctl.rs`). `web-load-failed` carries `http`: `on_load_end`'s status, or for a failed load the main frame's last response
+status (`on_resource_response`, reset as each navigation begins), 0 with no answer. `web-process` for a page's end carries
+`described` from CEF's `error_string`, cut by `WebNote::described`. Held by `panel.diagnostics` (a 500 with no page) and
+`every_kind_of_view_has_the_browser_windows_gives_it` (`walls.rs`, the words). The helpers' ends were noted already (rule
+1158).
+
+1965. **macOS: the person's press or key on a page whose dialog is held for the agent hands the dialog over.** On the Mac the
+window feeds the page its pointer and keys (`web_live.rs`), so there is no mouse or key poll: `person_input` calls
+`user_input` when the agent works in the tab, and posts `WebMsg::UserInput` when the tab's first dialog is the agent's (as
+the Windows poll does, so `on_msg` shows the moved dialog at once), so Flare's dialog asks the person. Held by
+`the_persons_press_or_key_on_the_live_picture_takes_a_dialog_held_for_the_agent` (`page_dialog_tests.rs`).
 
 1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
 and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group

@@ -23,7 +23,7 @@
 //! panel), and shut down once, by [`WebBackend::close_all`] or [`end_engine`] at quit (rule 1156).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -52,6 +52,7 @@ use crate::backend::{
     Pointer, PointerAct, PointerButton, PopupProbe, Sink, Slot, ViewFrame, ViewSink, WebBackend,
     WebEvent, WebNote,
 };
+use crate::page_guard::{GUARD_SCRIPT, ask_of};
 use crate::popups::PopupBook;
 use crate::seal::{DownloadWall, plugin_seal};
 use crate::walls::{self, BINDING, DEAD_PROXY, Decision, Kind, NO_BYPASS};
@@ -233,14 +234,33 @@ pub fn drop_engines() {}
 /// cookies and the profiles on disk are written then). For the quit with no host left (the last panel closed and
 /// the window let its host go); [`WebBackend::close_all`] ends it too. Nothing opens again afterwards.
 pub fn end_engine() {
+    let at = Instant::now();
+    if shut_engine() {
+        ENDED_MS.with(|c| c.set(Some(millis(at.elapsed()))));
+    }
+}
+
+thread_local! {
+    /// How long the engine's shutdown took, until the window takes it (rule 1964).
+    static ENDED_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long the process's engine took to shut down, once, after [`end_engine`] shut it (by the host's `close_all` or
+/// with no host left): the window writes it into the diagnostics log itself, as Flare quits (rule 1964).
+pub fn take_engine_end() -> Option<u64> {
+    ENDED_MS.with(std::cell::Cell::take)
+}
+
+/// Shuts the process's engine down; true when it was up and is shut now.
+fn shut_engine() -> bool {
     let Some(taken) = CEF
         .try_with(|c| std::mem::replace(&mut *c.borrow_mut(), ProcessCef::Ended))
         .ok()
     else {
-        return;
+        return false;
     };
     let ProcessCef::Up(cef) = taken else {
-        return;
+        return false;
     };
     let Ok(Cef {
         engine,
@@ -251,7 +271,7 @@ pub fn end_engine() {
         log::warn!(
             "the web engine is still in use at the end: left running until the process ends"
         );
-        return;
+        return false;
     };
     let closing = closing.into_inner();
     // CEF closes a browser asynchronously: its last turns, then the engine goes.
@@ -266,6 +286,7 @@ pub fn end_engine() {
     drop(scheduler);
     engine.shutdown();
     ENGINE_SHUTDOWNS.fetch_add(1, Ordering::SeqCst);
+    true
 }
 
 enum EngineState {
@@ -545,6 +566,8 @@ pub struct WebHost {
     scale: f64,
     /// Chromium's network log for the engine, or none (the tests).
     net_log: Option<PathBuf>,
+    /// The one server key the engine trusts despite its certificate, or none (the probe's, `set_trusted_spki`).
+    trusted_spki: Option<String>,
     /// The web panels' pop-ups (rules 249, 250): the book the new-window rules share, the open ones' views (never
     /// in `views`, so no agent call, script or navigation reaches one), and what their handlers queued.
     book: Book,
@@ -564,9 +587,82 @@ pub struct WebHost {
     /// id the window answers: the ask each answers. The window shows them (or the agent answers them), as on Windows.
     dialogs: HashMap<u64, AskKey>,
     dialog_seq: u64,
+    /// The tabs whose panel may show a file chooser (the person's page on screen, `allow_native_ui`): off for every
+    /// tab at first, as on Windows (rule 1781).
+    native_on: HashSet<String>,
+    /// Profiles made and not yet ready, with when they were asked for (the `web-engine` notes, rule 1790).
+    profiles_asked: HashMap<(Kind, String), Instant>,
 }
 
 type Replies = Arc<Mutex<Vec<(AskKey, Reply)>>>;
+
+/// The `web-engine` notes' word for the process's CEF (its profiles are named by their kind's word).
+const ENGINE_WORD: &str = "engine";
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// CEF's media bits for a screen share (`getDisplayMedia`: desktop audio 4, desktop video 8).
+pub fn screen_share(media: u32) -> bool {
+    media & (4 | 8) != 0
+}
+
+/// Where a page's held ask goes (rule 1781).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route {
+    /// Told to the window (`WebEvent::Dialog`): Flare's dialog or the agent answers it (`answer_dialog`).
+    Dialog {
+        kind: DialogKind,
+        message: String,
+        default: String,
+        site: String,
+    },
+    /// Answered with `reply` at once and told to the window (`WebEvent::Withheld`): never on the screen.
+    Withheld { kind: DialogKind, reply: Reply },
+    /// A sheet or the page's menu on the window (the asker).
+    Sheet,
+}
+
+/// Where the ask of a page at `page` goes; `native_ok` is the window's word that the person's page is on screen
+/// (`allow_native_ui`), the only time a file chooser may show.
+pub fn route_ask(ask: &Ask, page: &str, native_ok: bool) -> Route {
+    match ask {
+        Ask::Script {
+            kind,
+            message,
+            default,
+            origin,
+        } => match ask_of(*kind == "alert", message) {
+            // The page script's print or file system picker ask: the alert returns at once.
+            Some(kind) => Route::Withheld {
+                kind,
+                reply: Reply::Yes(String::new()),
+            },
+            None => Route::Dialog {
+                kind: match *kind {
+                    "confirm" => DialogKind::Confirm,
+                    "prompt" => DialogKind::Prompt,
+                    _ => DialogKind::Alert,
+                },
+                message: message.clone(),
+                default: default.clone(),
+                site: site_of(origin),
+            },
+        },
+        Ask::Leave { .. } => Route::Dialog {
+            kind: DialogKind::Leave,
+            message: String::new(),
+            default: String::new(),
+            site: site_of(page),
+        },
+        Ask::Files { .. } if !native_ok => Route::Withheld {
+            kind: DialogKind::File,
+            reply: Reply::No,
+        },
+        Ask::Files { .. } | Ask::Menu { .. } => Route::Sheet,
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -683,6 +779,7 @@ impl WebHost {
             filter: None,
             scale: 2.0,
             net_log: None,
+            trusted_spki: None,
             book: Arc::default(),
             popup_views: HashMap::new(),
             popup_inbox: Arc::default(),
@@ -697,7 +794,17 @@ impl WebHost {
             replies: Arc::default(),
             dialogs: HashMap::new(),
             dialog_seq: 0,
+            native_on: HashSet::new(),
+            profiles_asked: HashMap::new(),
         }
+    }
+
+    /// A note for the diagnostics log about the host's browser (no tab: the window logs it as the web panel's).
+    fn note(&self, note: WebNote) {
+        (self.sink)(WebEvent::Note {
+            tab: String::new(),
+            note,
+        });
     }
 
     /// Who puts the web panel's asks in front of the person (the tests' own, which shows nothing).
@@ -740,6 +847,13 @@ impl WebHost {
     /// Before the first view; the log is complete once `close_all` shut the engine down.
     pub fn set_net_log(&mut self, path: PathBuf) {
         self.net_log = Some(path);
+    }
+
+    /// The probe's: the engine this host starts trusts the server key `spki` (the base64 SHA-256 of its
+    /// SubjectPublicKeyInfo) despite its certificate, so its own client-certificate server is asked as far as the
+    /// client certificate. Before the first view. Flare never calls it.
+    pub fn set_trusted_spki(&mut self, spki: String) {
+        self.trusted_spki = Some(spki);
     }
 
     /// Where a download the person said yes to is saved (`~/Downloads`; the tests give a folder of their own).
@@ -868,7 +982,9 @@ impl WebHost {
             wall: self.request_rule(app),
             wake: Some(self.wake()),
         };
+        self.note(WebNote::engine("create", kind.word(), None));
         let ctx = Context::create(profile)?;
+        self.profiles_asked.insert(key.clone(), Instant::now());
         self.contexts.insert(key.clone(), ctx);
         Ok(key)
     }
@@ -980,9 +1096,17 @@ impl WebHost {
             schedule: Some(scheduler.schedule()),
             adopt_app: true,
             net_log: self.net_log.clone(),
+            trusted_spki: self.trusted_spki.clone(),
         };
         ENGINE_STARTS.fetch_add(1, Ordering::SeqCst);
+        self.note(WebNote::engine("create", ENGINE_WORD, None));
+        let asked = Instant::now();
         let engine = Engine::start(&cfg)?;
+        self.note(WebNote::engine(
+            "ready",
+            ENGINE_WORD,
+            Some(millis(asked.elapsed())),
+        ));
         log::info!("the web engine started: {version}");
         if let Some(note) = engine.profile_key_note() {
             log::warn!("{note}");
@@ -1055,8 +1179,18 @@ impl WebHost {
             }
         };
         let ctx = match self.contexts.get(&key).map(Context::ready) {
-            Some(Some(Ok(()))) => self.contexts.get(&key).map(|c| c.ctx.clone()),
+            Some(Some(Ok(()))) => {
+                if let Some(at) = self.profiles_asked.remove(&key) {
+                    self.note(WebNote::engine(
+                        "ready",
+                        key.0.word(),
+                        Some(millis(at.elapsed())),
+                    ));
+                }
+                self.contexts.get(&key).map(|c| c.ctx.clone())
+            }
             Some(Some(Err(why))) => {
+                self.profiles_asked.remove(&key);
                 self.views.remove(slot);
                 self.fail(slot, &why, false);
                 return;
@@ -1131,9 +1265,11 @@ impl WebHost {
             walls,
             events: Some(events),
             context: ctx,
-            init_script: app
-                .as_ref()
-                .and_then(|a| walls::init_script(a, self.without_webrtc_script)),
+            // The web panel's page gets the print and file system picker guard (rule 1781, as on Windows).
+            init_script: match app.as_ref() {
+                None => Some(GUARD_SCRIPT.to_string()),
+                Some(a) => walls::init_script(a, self.without_webrtc_script),
+            },
             binding: module.then(|| BINDING.to_string()),
             frame_rate: 60,
         };
@@ -1182,8 +1318,10 @@ impl WebHost {
             let key = v.profile;
             if matches!(key.0, Kind::AppSealed | Kind::AppNet)
                 && !self.views.values().any(|o| o.profile == key)
+                && self.contexts.remove(&key).is_some()
             {
-                self.contexts.remove(&key);
+                self.profiles_asked.remove(&key);
+                self.note(WebNote::engine("drop", key.0.word(), None));
             }
         }
     }
@@ -1342,6 +1480,7 @@ impl WebHost {
                 url,
                 ok,
                 status,
+                http,
                 nav,
             } => {
                 if page_log && load_failure_logged(ok, status) {
@@ -1349,9 +1488,11 @@ impl WebHost {
                         Some((n, to, from)) if *n == nav => (to.clone(), from.clone()),
                         _ => (url.clone(), String::new()),
                     };
+                    // The server's own answer, when it gave one (rule 1790).
                     note(
                         WebNote::new(NoteKind::LoadFailed, &to, &from)
-                            .detail(web_error_name(status)),
+                            .detail(web_error_name(status))
+                            .http(http),
                     );
                 }
                 // A load that succeeded reads the title again (one equal to the last page's raises no change), as
@@ -1411,11 +1552,35 @@ impl WebHost {
                             .detail(permission_word(kind)),
                     );
                 }
+                // A screen share is the browser's own "choose what to share" window: refused, and told (rule 1781).
+                if slot.is_panel() && screen_share(media) {
+                    log::info!("a page's screen share was cancelled");
+                    let site = site_of(&page);
+                    sink.send(|tab| WebEvent::Withheld {
+                        tab,
+                        kind: DialogKind::Share,
+                        site,
+                        popup: None,
+                    });
+                }
             }
             ViewEvent::Cert { url, status } => {
                 if page_log {
                     let page = self.live(slot).map(View::url).unwrap_or_default();
                     note(WebNote::new(NoteKind::Cert, &url, &page).detail(web_error_name(status)));
+                }
+            }
+            // Never picked: the request went on with none (rule 1781), and the window tells the agent or the person.
+            ViewEvent::ClientCertificate { url } => {
+                log::info!("a site's client certificate request was answered with none");
+                if slot.is_panel() {
+                    let site = site_of(&url);
+                    sink.send(|tab| WebEvent::Withheld {
+                        tab,
+                        kind: DialogKind::Certificate,
+                        site,
+                        popup: None,
+                    });
                 }
             }
             ViewEvent::Download { id, file, url } => {
@@ -1453,12 +1618,19 @@ impl WebHost {
                 let (count, active) = (count.max(0) as u32, active.max(0) as u32);
                 sink.send(|tab| WebEvent::Found { tab, count, active });
             }
-            ViewEvent::Gone { why, reason, code } => {
+            ViewEvent::Gone {
+                why,
+                reason,
+                code,
+                what,
+            } => {
                 let site = self.live(slot).map(View::url).unwrap_or_default();
+                // CEF's own words for the end (rule 1790), cut by `WebNote::described`.
                 note(
                     WebNote::new(NoteKind::Process, &site, "")
                         .detail("render")
-                        .failure(reason, code),
+                        .failure(reason, code)
+                        .described(&what),
                 );
                 sink.send(|tab| WebEvent::Gone { tab, why })
             }
@@ -1473,44 +1645,48 @@ impl WebHost {
                     id,
                 };
                 // A script dialog or the leave-page question is the window's to show or the agent's to answer, as on
-                // Windows (rule 1781); a file chooser and the page's menu stay sheets and menus on the window.
-                let dialog = match &ask {
-                    Ask::Script {
-                        kind,
-                        message,
-                        default,
-                        origin,
-                    } => Some((
-                        match *kind {
-                            "confirm" => DialogKind::Confirm,
-                            "prompt" => DialogKind::Prompt,
-                            _ => DialogKind::Alert,
-                        },
-                        message.clone(),
-                        default.clone(),
-                        site_of(origin),
-                    )),
-                    Ask::Leave { .. } => Some((
-                        DialogKind::Leave,
-                        String::new(),
-                        String::new(),
-                        site_of(&self.live(slot).map(View::url).unwrap_or_default()),
-                    )),
-                    _ => None,
-                };
-                if let Some((kind, message, default, site)) = dialog {
-                    self.dialog_seq += 1;
-                    let id = self.dialog_seq;
-                    self.dialogs.insert(id, key);
-                    sink.send(|tab| WebEvent::Dialog {
-                        tab,
-                        id,
+                // Windows (rule 1781); the page script's print or file picker ask, and a file chooser while the page
+                // is not the person's on screen, are answered at once and told; a file chooser for the person and the
+                // page's menu stay sheets and menus on the window.
+                let page_url = self.live(slot).map(View::url).unwrap_or_default();
+                let native_ok = slot.is_panel() && self.native_on.contains(&slot.owner);
+                match route_ask(&ask, &page_url, native_ok) {
+                    Route::Dialog {
                         kind,
                         message,
                         default,
                         site,
-                    });
-                    return;
+                    } => {
+                        self.dialog_seq += 1;
+                        let id = self.dialog_seq;
+                        self.dialogs.insert(id, key);
+                        sink.send(|tab| WebEvent::Dialog {
+                            tab,
+                            id,
+                            kind,
+                            message,
+                            default,
+                            site,
+                        });
+                        return;
+                    }
+                    Route::Withheld { kind, reply } => {
+                        if let Some(view) = self.live(slot) {
+                            view.reply(id, reply);
+                        }
+                        if kind == DialogKind::File {
+                            log::info!("a page's file picker was kept from it");
+                        }
+                        let site = site_of(&page_url);
+                        sink.send(|tab| WebEvent::Withheld {
+                            tab,
+                            kind,
+                            site,
+                            popup: None,
+                        });
+                        return;
+                    }
+                    Route::Sheet => {}
                 }
                 let page = page_origin(v.bounds, self.scale);
                 let (replies, wake, k) = (Arc::clone(&self.replies), self.wake(), key.clone());
@@ -1782,6 +1958,24 @@ impl WebHost {
                             .detail(permission_word(kind)),
                     );
                 }
+                if screen_share(media) {
+                    let site = site_of(&page);
+                    sink.send(|tab| WebEvent::Withheld {
+                        tab,
+                        kind: DialogKind::Share,
+                        site,
+                        popup: Some(id),
+                    });
+                }
+            }
+            ViewEvent::ClientCertificate { url } => {
+                let site = site_of(&url);
+                sink.send(|tab| WebEvent::Withheld {
+                    tab,
+                    kind: DialogKind::Certificate,
+                    site,
+                    popup: Some(id),
+                });
             }
             ViewEvent::Painted => {
                 self.serial += 1;
@@ -1941,6 +2135,7 @@ impl WebBackend for WebHost {
             cef.closing.borrow_mut().append(&mut self.closing);
             self.contexts.clear();
             drop(cef);
+            // Its shutdown time is the window's to log (`take_engine_end`): a note sent now is never handled.
             end_engine();
         }
         lock(&self.inbox).clear();
@@ -1958,6 +2153,14 @@ impl WebBackend for WebHost {
         // Taken in at the host's next turn (`take_replies`), never waited for.
         lock(&self.replies).push((key, reply));
         (self.wake())();
+    }
+
+    fn allow_native_ui(&mut self, tab: &str, on: bool) {
+        if on {
+            self.native_on.insert(tab.to_string());
+        } else {
+            self.native_on.remove(tab);
+        }
     }
 
     fn answer_download(&mut self, id: u64, save: bool) {
@@ -2409,6 +2612,73 @@ mod tests {
             button_of(PointerButton::Right),
             (Button::Right, flags::RIGHT_BUTTON)
         );
+    }
+
+    fn script(kind: &'static str, message: &str) -> Ask {
+        Ask::Script {
+            kind,
+            message: message.to_string(),
+            default: String::new(),
+            origin: "https://shop.example/pay".to_string(),
+        }
+    }
+
+    fn files() -> Ask {
+        Ask::Files {
+            mode: flare_cef::macos::view::FileMode::Open,
+            title: String::new(),
+            default_path: String::new(),
+            extensions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_pages_asks_go_where_the_windows_host_sends_them() {
+        let page = "https://shop.example/cart";
+        // Script dialogs and the leave question: the window's dialog or the agent's, by site.
+        assert_eq!(
+            route_ask(&script("confirm", "Pay now?"), page, false),
+            Route::Dialog {
+                kind: DialogKind::Confirm,
+                message: "Pay now?".into(),
+                default: String::new(),
+                site: "shop.example".into(),
+            }
+        );
+        assert!(matches!(
+            route_ask(&Ask::Leave { reload: true }, page, true),
+            Route::Dialog { kind: DialogKind::Leave, ref site, .. } if site == "shop.example"
+        ));
+        // The page script's print and file system picker asks: the alert returns at once, the window is told.
+        assert_eq!(
+            route_ask(&script("alert", "\u{E000}flare-ask:print"), page, true),
+            Route::Withheld {
+                kind: DialogKind::Print,
+                reply: Reply::Yes(String::new()),
+            }
+        );
+        assert_eq!(
+            route_ask(&script("alert", "\u{E000}flare-ask:file"), page, true),
+            Route::Withheld {
+                kind: DialogKind::File,
+                reply: Reply::Yes(String::new()),
+            }
+        );
+        // A file chooser: refused and told unless the window said the person's page is on screen.
+        assert_eq!(
+            route_ask(&files(), page, false),
+            Route::Withheld {
+                kind: DialogKind::File,
+                reply: Reply::No,
+            }
+        );
+        assert_eq!(route_ask(&files(), page, true), Route::Sheet);
+    }
+
+    #[test]
+    fn only_a_desktop_capture_is_a_screen_share() {
+        assert!(screen_share(8) && screen_share(4) && screen_share(4 | 8 | 1));
+        assert!(!screen_share(0) && !screen_share(1) && !screen_share(2) && !screen_share(1 | 2));
     }
 
     #[test]

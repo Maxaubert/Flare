@@ -169,6 +169,10 @@ pub struct EngineConfig {
     /// Chromium's network log (`--log-net-log`), or none. For the tests: every request the engine made, a page's
     /// or its own, is in it once the engine shut down.
     pub net_log: Option<PathBuf>,
+    /// One server key the engine trusts despite its certificate (`--ignore-certificate-errors-spki-list`, the
+    /// base64 SHA-256 of its SubjectPublicKeyInfo), or none. For the probe only: its loopback client-certificate
+    /// server, signed by itself, so CEF gets as far as asking for a client certificate. Flare never sets one.
+    pub trusted_spki: Option<String>,
 }
 
 /// CEF, started. Dropping it does not stop CEF: call [`Engine::shutdown`] after every browser closed. A drop without
@@ -209,6 +213,7 @@ wrap_app! {
         net_log: Option<String>,
         keychain: Keychain,
         hint: Option<helpers::Hint>,
+        trusted_spki: Option<String>,
     }
 
     impl App {
@@ -228,6 +233,9 @@ wrap_app! {
                 } else {
                     cl.append_switch_with_value(Some(&name.as_str().into()), Some(&value.as_str().into()));
                 }
+            }
+            if let Some(spki) = self.trusted_spki.as_deref().and_then(trusted_spki_switch) {
+                cl.append_switch_with_value(Some(&spki.0.into()), Some(&spki.1.as_str().into()));
             }
         }
     }
@@ -250,6 +258,17 @@ pub fn switches_for(net_log: Option<&str>, keychain: Keychain) -> Vec<(String, S
         v.push(("net-log-capture-mode".into(), "Default".into()));
     }
     v
+}
+
+/// The switch that trusts one server key (`EngineConfig::trusted_spki`, the probe's): only a base64 SHA-256 hash,
+/// so nothing else rides on it.
+pub fn trusted_spki_switch(spki: &str) -> Option<(&'static str, String)> {
+    let hash = spki.len() == 44
+        && spki.ends_with('=')
+        && spki[..43]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/');
+    hash.then(|| ("ignore-certificate-errors-spki-list", spki.to_string()))
 }
 
 /// The framework the browser process at `exe` loads: `<app>/Contents/Frameworks/<framework>/<binary>`.
@@ -332,7 +351,13 @@ impl Engine {
             }
         }));
         let hint = watcher.as_ref().map(helpers::Watcher::hint);
-        let mut cef_app = FlareApp::new(cfg.schedule.clone(), net_log, keychain, hint);
+        let mut cef_app = FlareApp::new(
+            cfg.schedule.clone(),
+            net_log,
+            keychain,
+            hint,
+            cfg.trusted_spki.clone(),
+        );
         // A browser process: CEF answers -1 (a child process type would run and exit here).
         let code = execute_process(
             Some(args.as_main_args()),
@@ -501,6 +526,23 @@ mod tests {
         let with_log = switches(Some("/tmp/n.json"));
         assert!(with_log.contains(&("log-net-log".to_string(), "/tmp/n.json".to_string())));
         assert_eq!(switches(None).len(), SWITCHES.len());
+    }
+
+    #[test]
+    fn only_a_base64_sha256_hash_is_a_trusted_key() {
+        let h = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        assert_eq!(
+            trusted_spki_switch(h),
+            Some(("ignore-certificate-errors-spki-list", h.to_string()))
+        );
+        for bad in [
+            "",
+            "abc",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA,=",
+            &format!("{h} --no-sandbox"),
+        ] {
+            assert_eq!(trusted_spki_switch(bad), None, "{bad}");
+        }
     }
 
     #[test]
