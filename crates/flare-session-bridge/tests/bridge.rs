@@ -4,31 +4,56 @@
 use std::path::Path;
 
 /// Rule 1452: the plugin Flare loads is the one documented: `tabs`, `sessions`, `input` and `process`, its helper
-/// started with `--helper`, and nothing else (no page, no network).
+/// started with `--helper`, and nothing else (no page, no network). Rule 1953: the Mac's manifest
+/// (`plugin.macos.json`, which `pack.sh` ships as `plugin.json`) is the same plugin with `helpers.macos` in place of
+/// the Windows helper, so neither zip names a program it does not hold.
 #[test]
 fn the_plugin_manifest_is_valid_and_asks_for_exactly_its_four_permissions() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("session-bridge");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin/plugin.json"),
-        folder.join("plugin.json"),
-    )
-    .unwrap();
-    std::fs::write(folder.join("flare-session-bridge.exe"), b"MZ").unwrap();
-    let d = flare_mods::discover::discover(dir.path());
-    assert!(d.errors.is_empty(), "{:?}", d.errors);
-    let m = &d.mods[0].manifest;
-    assert_eq!(m.id, "session-bridge");
-    let mut perms: Vec<&str> = m.permissions.iter().map(|p| p.name()).collect();
-    perms.sort_unstable();
-    assert_eq!(perms, ["input", "process", "sessions", "tabs"]);
-    let helper = m.helper.as_ref().expect("a helper");
-    assert_eq!(helper.args, ["--helper"]);
-    assert!(!m.description.contains('\u{2014}'));
+    for (manifest, program) in [
+        ("plugin/plugin.json", "flare-session-bridge.exe"),
+        ("plugin/plugin.macos.json", "flare-session-bridge"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("session-bridge");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(manifest),
+            folder.join("plugin.json"),
+        )
+        .unwrap();
+        std::fs::write(folder.join(program), b"MZ").unwrap();
+        let d = flare_mods::discover::discover(dir.path());
+        assert!(d.errors.is_empty(), "{manifest}: {:?}", d.errors);
+        let m = &d.mods[0].manifest;
+        assert_eq!(m.id, "session-bridge");
+        let mut perms: Vec<&str> = m.permissions.iter().map(|p| p.name()).collect();
+        perms.sort_unstable();
+        assert_eq!(perms, ["input", "process", "sessions", "tabs"]);
+        let helper = if program.ends_with(".exe") {
+            assert!(m.helper_macos.is_none(), "{manifest}");
+            m.helper.as_ref()
+        } else {
+            assert!(m.helper.is_none(), "{manifest}");
+            m.helper_macos.as_ref()
+        };
+        let helper = helper.expect("a helper");
+        assert_eq!(helper.command, program);
+        assert_eq!(helper.args, ["--helper"]);
+        assert!(!m.description.contains('\u{2014}'));
+    }
+    // The two say the same apart from the helper.
+    let read = |f: &str| -> serde_json::Value {
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(f)).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let o = v.as_object_mut().unwrap();
+        o.remove("helper");
+        o.remove("helpers");
+        v
+    };
+    assert_eq!(read("plugin/plugin.json"), read("plugin/plugin.macos.json"));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it() {
     use flare_ctl::pipe::{LocalListener, local_pipe_name};
@@ -63,7 +88,7 @@ fn the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it() {
 
 /// Rule 1451: a program running under Flare (an agent in a tab, or what it starts) is refused by the helper, so the
 /// pipe gives it none of the powers rule S3 keeps from the agent. Here the test process stands for Flare.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_client_running_under_flare_is_refused() {
     use flare_ctl::pipe::{LocalListener, local_pipe_name};
@@ -206,6 +231,63 @@ fn real_children_and_orphans_are_refused() {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+    let why = why.expect("an orphan made after Flare is refused");
+    assert!(why.contains("starter has ended"), "{why}");
+}
+
+/// Rule 1952, on real processes on a Mac: a program this test starts is under it (refused), the test itself is not
+/// under a program started after it (served), and an orphan made after it (its starter, `sh`, has ended, so launchd
+/// adopted it) is refused. Without launchd counted as an ended starter the orphan's walk would reach launchd, which
+/// this user cannot read, and be served.
+#[cfg(target_os = "macos")]
+#[test]
+fn real_children_and_orphans_are_refused_on_a_mac() {
+    use flare_session_bridge::link::{UNDER_FLARE, live_refusal};
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let me = std::process::id();
+    let mut child = Command::new("/bin/sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert_eq!(live_refusal(child.id(), me).as_deref(), Some(UNDER_FLARE));
+    assert_eq!(
+        live_refusal(me, child.id()),
+        None,
+        "the test is not under a younger program"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+
+    // `sh` starts sleep in the background, says its pid and ends: launchd adopts the sleep.
+    let mut starter = Command::new("/bin/sh")
+        .args(["-c", "/bin/sleep 30 </dev/null >/dev/null 2>&1 & echo $!"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = String::new();
+    starter
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    let _ = starter.wait();
+    let orphan: u32 = out.trim().parse().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while flare_proc::stat(orphan).map(|s| s.ppid) != Some(1) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "launchd never adopted the orphan"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let why = live_refusal(orphan, me);
+    // SAFETY: the pid is the sleep this test started; plain values in.
+    unsafe { libc::kill(orphan as i32, libc::SIGKILL) };
     let why = why.expect("an orphan made after Flare is refused");
     assert!(why.contains("starter has ended"), "{why}");
 }

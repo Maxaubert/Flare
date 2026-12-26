@@ -51,7 +51,8 @@ model limits sit under their own name. "–" means no reading yet. "n/a" (dim) w
 
 **Performance**: CPU, CPU cores, RAM, GPU, VRAM, GPU temp, CPU temp, Disk (the system drive), Disk activity, Network,
 Battery and Uptime. An item your computer cannot read (no GPU counters, no battery, no CPU temperature source) is not
-listed. On a Mac, GPU, VRAM, GPU temp, CPU temp and Disk activity are not read. The numbers are read every 2 seconds,
+listed. On a Mac, GPU temp and CPU temp are not read (only private interfaces have them); GPU and VRAM come
+from the GPU driver's own statistics, and VRAM on Apple silicon is the memory the GPU uses out of the Mac's shared RAM. The numbers are read every 2 seconds,
 and only those on screen.
 
 **CPU temperature needs Flare's helper, or LibreHardwareMonitor or HWiNFO running.** Windows has no reader for it that
@@ -214,7 +215,8 @@ Flare installs nothing for it.
   command, as before.
 - Before its first change, Flare copies agy's settings file once to `settings.json.flare-bak` beside it.
 - Development builds of Flare never touch agy's settings: they neither put the helper in nor take it out.
-- Your original `statusLine` object is kept in Flare's profile, in `agy-statusline.json`. Every other key of agy's
+- Your original `statusLine` object is kept in Flare's profile, in `agy-statusline.json` (`%APPDATA%\Flare` on
+  Windows, `~/Library/Application Support/Flare` on macOS; rule 1901). Every other key of agy's
   settings stays as it was, in its order. The file is written in one step (a temp file, then a rename).
 - If you change your status line after that (a new command, or `/statusline delete`), Flare respects it.
 

@@ -93,6 +93,8 @@ pub struct Refused {
     pub navigations: u32,
     /// Programs another scheme would have started (`mailto:` and the rest): never.
     pub os_launches: u32,
+    /// Client certificates a site asked for: the request went on with none (never one picked).
+    pub certificates: u32,
 }
 
 /// What a page asks the person, in a view whose walls say [`Walls::asks`]: held until the owner's [`View::reply`].
@@ -264,11 +266,13 @@ pub enum ViewEvent {
         nav: u64,
         from: String,
     },
-    /// A main-frame navigation ended (`status` is WebView2's error status, `0` for success).
+    /// A main-frame navigation ended (`status` is WebView2's error status, `0` for success; `http` the server's
+    /// answer, `0` when there was none).
     Loaded {
         url: String,
         ok: bool,
         status: i32,
+        http: i32,
         nav: u64,
     },
     /// The main frame has a new document at `url`.
@@ -312,11 +316,13 @@ pub enum ViewEvent {
         on: bool,
     },
     /// The page's process ended: the sentence, the reason as a fixed word (`crashed`, `terminated`,
-    /// `out-of-memory`, `launch-failed`, `unexpected`) and the exit code.
+    /// `out-of-memory`, `launch-failed`, `unexpected`), the exit code and CEF's own words for the end (its
+    /// `error_string`, cut by the owner before it is logged).
     Gone {
         why: String,
         reason: &'static str,
         code: i32,
+        what: String,
     },
     /// A permission the page asked for was denied: CEF's permission bits (`cef_permission_request_types_t`) and
     /// media bits (`cef_media_access_permission_types_t`), with the asking origin.
@@ -330,6 +336,11 @@ pub enum ViewEvent {
     Cert {
         url: String,
         status: i32,
+    },
+    /// A site asked for a client certificate: the request went on with none, the picker never showed. `url` is
+    /// `https://` and the site's host.
+    ClientCertificate {
+        url: String,
     },
     /// A DevTools answer for a caller's id.
     Cdp {
@@ -594,6 +605,8 @@ pub struct State {
     reset_pending: bool,
     /// A main-frame navigation the wall cancelled: its own "aborted" end is not reported (it never began).
     refused_main: Option<String>,
+    /// The HTTP status of the main frame's last response (a failed load's end carries it).
+    main_http: i32,
     /// Script dialogs answered, by kind.
     pub dialogs: Vec<&'static str>,
     /// Asks held for the owner's reply, by id.
@@ -878,7 +891,7 @@ wrap_load_handler! {
             };
             if armed && url != "about:blank" {
                 forget_blank(&self.c, browser);
-                self.c.emit(ViewEvent::Loaded { url, ok: true, status: 0, nav });
+                self.c.emit(ViewEvent::Loaded { url, ok: true, status: 0, http: http_status_code, nav });
             }
         }
 
@@ -893,14 +906,14 @@ wrap_load_handler! {
             let url = text(failed_url);
             let code: i32 = error_code.get_raw();
             let main = frame.is_some_and(|f| f.is_main() != 0);
-            let (armed, nav, refused) = {
+            let (armed, nav, refused, http) = {
                 let mut s = lock(&self.c.state);
                 s.load_errors.push(format!("{url} {code} {}", text(error_text)));
                 let refused = main && s.refused_main.as_deref() == Some(url.as_str());
                 if refused {
                     s.refused_main = None;
                 }
-                (s.armed, s.nav, refused)
+                (s.armed, s.nav, refused, s.main_http)
             };
             if main && armed && !refused {
                 forget_blank(&self.c, browser);
@@ -908,6 +921,7 @@ wrap_load_handler! {
                     url,
                     ok: false,
                     status: status::web_error_status(code),
+                    http,
                     nav,
                 });
             }
@@ -1758,6 +1772,22 @@ wrap_resource_request_handler! {
             served(answer)
         }
 
+        // The main frame's answer: a failed load's end says the server's status (rule 1790).
+        fn on_resource_response(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            response: Option<&mut Response>,
+        ) -> ::std::os::raw::c_int {
+            if let (Some(s), Some(req), Some(resp)) = (&self.state, request, response)
+                && req.resource_type() == ResourceType::MAIN_FRAME
+            {
+                lock(s).main_http = resp.status();
+            }
+            0
+        }
+
         // A scheme that would start a program (`mailto:`, `zoommtg:`): never; the view's owner is told.
         fn on_protocol_execution(
             &self,
@@ -1834,7 +1864,11 @@ wrap_request_handler! {
                 // A number of the view's own (as WebView2's `NavigationId`): CEF's request identifier is still 0 here,
                 // so every navigation had the same one and a call could be answered on an earlier load's end (rule 1159).
                 let nav = next_nav();
-                lock(&self.c.state).nav = nav;
+                {
+                    let mut s = lock(&self.c.state);
+                    s.nav = nav;
+                    s.main_http = 0;
+                }
                 if armed {
                     self.c.emit(ViewEvent::Loading { url, nav, from });
                 }
@@ -1888,6 +1922,25 @@ wrap_request_handler! {
             0
         }
 
+        // A client certificate is never picked (CEF's default shows a picker when the system has one): the request
+        // goes on with none at once, and the owner is told (rule 1781, as WebView2's `ClientCertificateRequested`).
+        fn on_select_client_certificate(
+            &self,
+            _browser: Option<&mut Browser>,
+            _is_proxy: ::std::os::raw::c_int,
+            host: Option<&CefString>,
+            _port: ::std::os::raw::c_int,
+            _certificates: Option<&[Option<X509Certificate>]>,
+            callback: Option<&mut SelectClientCertificateCallback>,
+        ) -> ::std::os::raw::c_int {
+            lock(&self.c.state).refused.certificates += 1;
+            if let Some(cb) = callback {
+                cb.select(None);
+            }
+            self.c.emit(ViewEvent::ClientCertificate { url: format!("https://{}/", text(host)) });
+            1
+        }
+
         fn resource_request_handler(
             &self,
             _browser: Option<&mut Browser>,
@@ -1913,7 +1966,7 @@ wrap_request_handler! {
             _browser: Option<&mut Browser>,
             status: TerminationStatus,
             error_code: ::std::os::raw::c_int,
-            _error_string: Option<&CefString>,
+            error_string: Option<&CefString>,
         ) {
             let why = format!(
                 "the page's process ended ({}, code {error_code})",
@@ -1921,7 +1974,12 @@ wrap_request_handler! {
             );
             lock(&self.c.state).gone = Some(why.clone());
             self.c.drop_asks(false);
-            self.c.emit(ViewEvent::Gone { why, reason: termination_reason(status), code: error_code });
+            self.c.emit(ViewEvent::Gone {
+                why,
+                reason: termination_reason(status),
+                code: error_code,
+                what: text(error_string),
+            });
         }
     }
 }
