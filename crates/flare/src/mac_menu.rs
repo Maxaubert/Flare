@@ -708,10 +708,7 @@ mod tests {
         assert_eq!(shown("Enter Full Screen"), label(ChordId::Fullscreen));
         assert_eq!(shown("Reopen Closed Tab"), label(ChordId::ReopenTab));
         assert_eq!(shown("Choose a Folder\u{2026}"), label(ChordId::NewTabIn));
-        assert_eq!(
-            shown("Cloud Computer\u{2026}"),
-            label(ChordId::RemoteTab)
-        );
+        assert_eq!(shown("Cloud Computer\u{2026}"), label(ChordId::RemoteTab));
         assert_eq!(shown("Browser Panel"), label(ChordId::Browser));
         assert_eq!(shown("Show Folder in Finder"), label(ChordId::OpenFolder));
         assert_eq!(

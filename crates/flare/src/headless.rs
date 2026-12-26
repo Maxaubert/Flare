@@ -469,26 +469,27 @@ fn menu_places(p: &PrefStore) {
     remember_root(p, &github("Docs"));
 }
 
-/// Tabs on three computers: two here, two on a Mac and one on a PC that does not answer.
+/// Tabs on three computers: three here, two on a Mac and one on a PC that does not answer.
 fn grouped_tabs() -> SavedTabs {
     let mut s = saved(
         &[
             github("Flare"),
             github("web"),
+            github("notes"),
             "/Users/me/site".into(),
             "/Users/me/api".into(),
             r"D:\work\reports".into(),
         ],
         0,
     );
-    for (i, machine) in [(2, "mini"), (3, "mini"), (4, "office")] {
+    for (i, machine) in [(3, "mini"), (4, "mini"), (5, "office")] {
         s.tabs[i].remote = Some(flare_tabs::restore::SavedRemote {
             machine: machine.into(),
             host_tab: None,
             last_seq: 0,
             open_id: None,
         });
-        s.tabs[i].agent = (i == 2).then_some(AgentKind::Claude);
+        s.tabs[i].agent = (i == 3).then_some(AgentKind::Claude);
     }
     s
 }
@@ -1906,16 +1907,23 @@ impl Scene {
 
     /// Tabs on three computers with their marks; the folded scene has two groups folded, the front one's among them.
     fn stage_groups(&self, name: &str) -> Result<(), String> {
-        let ids: Vec<String> = (0..5)
-            .map(|i| self.tab_id(i))
-            .collect::<Result<_, String>>()?;
+        self.feed(&github("web"), OSC_WORKING)?;
+        self.feed(&github("notes"), OSC_QUESTION)?;
+        let state = |i: usize| self.app.get_tab_rows().row_data(i).map(|r| r.mark_state);
+        let until = Instant::now() + Duration::from_secs(5);
+        while state(1) != Some(1) || state(2) != Some(2) {
+            if Instant::now() >= until {
+                return Err("the agent states did not reach the window".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(5)); // sync-ok: scene tooling, waits for the shells' output
+            self.pump();
+        }
+        let office = self.tab_id(5)?;
         let mut ctl = self.ctl.borrow_mut();
         ctl.on_msg(UiMsg::Machines(scene_machines()));
-        ctl.set_working(&ids[1], Some(scene_now()));
-        ctl.set_working(&ids[3], Some(scene_now()));
         let live = flare_term::remote_pty::RemoteLive::default();
         live.set_silent(true);
-        ctl.model_mut().set_remote_live(&ids[4], live);
+        ctl.model_mut().set_remote_live(&office, live);
         if name == "sidebar-groups-folded" {
             ctl.fold_group("");
             ctl.fold_group("mini");

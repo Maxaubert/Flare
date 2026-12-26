@@ -4,6 +4,7 @@
 use slint::Model;
 use slint::platform::{Key, PointerEventButton};
 
+use super::claude_sessions_tests::{idle_claude, working};
 use super::*;
 use crate::TabRow;
 use crate::e2e_probes::vertical::{card_rect, card_tops, group_slots};
@@ -165,7 +166,7 @@ fn a_click_on_a_header_folds_the_group_and_is_remembered() {
     assert_eq!(front(&f), ids[1], "a fold changes no front tab");
     // Office moved up to stand right under the folded header.
     let (_, office) = head_centre(&f, "Office");
-    assert_eq!(office - y, 41.0 + 0.0, "the header, its gap and the line");
+    assert_eq!(office - y, 41.0, "the header, its gap and the line");
     f.h.click(x, office);
     settle(&f);
     assert_eq!(folded_computers(&f.prefs), ["mac", "office"]);
@@ -178,7 +179,8 @@ fn a_click_on_a_header_folds_the_group_and_is_remembered() {
 #[test]
 fn a_folded_header_says_what_its_tabs_say_and_that_the_front_one_is_inside() {
     let (f, ids) = grouped();
-    f.ctl.borrow_mut().set_working(&ids[0], Some(0));
+    idle_claude(&f, "C:\\a");
+    working(&f, "C:\\a");
     f.ctl.borrow_mut().fold_group("");
     settle(&f);
     let head = rows(&f)[0].clone();
