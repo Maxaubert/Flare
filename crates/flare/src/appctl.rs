@@ -701,6 +701,9 @@ pub struct AppCtl {
     badge: Option<TaskbarBadge>,
     /// The badge's last outcome (count, on, drawn), so the log hears each change once.
     badge_seen: Option<(usize, bool, bool)>,
+    /// Asks the shell again after it refused the number or its removal, and how many times in a row it did.
+    badge_retry: slint::Timer,
+    badge_refused: u32,
     /// Tabs restored with an agent to resume: the kind and when they were spawned. They wear the
     /// agent's icon from the first frame and are saved as that agent until the hub takes over.
     restoring: HashMap<String, (AgentKind, u64)>,
@@ -1366,6 +1369,8 @@ impl AppCtl {
             looked: None,
             badge: None,
             badge_seen: None,
+            badge_retry: slint::Timer::default(),
+            badge_refused: 0,
             restoring: HashMap::new(),
             closed: Vec::new(),
             agent_panel_seen: HashSet::new(),
@@ -2465,6 +2470,33 @@ impl AppCtl {
             }
             crate::diag_ctl::crumb("taskbar-badge", &fields);
         }
+        if ok {
+            self.badge_refused = 0;
+            self.badge_retry.stop();
+        } else if !self.badge_retry.running() {
+            self.retry_badge_later();
+        }
+    }
+
+    /// The shell refused, and the count may not change for hours: one wake-up asks again, sooner at first and then
+    /// once a minute.
+    fn retry_badge_later(&mut self) {
+        let wait = badge_retry_wait(self.badge_refused);
+        self.badge_refused = self.badge_refused.saturating_add(1);
+        let weak = self.me.clone();
+        self.badge_retry
+            .start(slint::TimerMode::SingleShot, wait, move || {
+                let Some(rc) = weak.upgrade() else { return };
+                match rc.try_borrow_mut() {
+                    Ok(mut c) => c.badge_retry_due(),
+                    Err(_) => debug_assert!(false, "a timer never runs inside a controller call"),
+                }
+            });
+    }
+
+    fn badge_retry_due(&mut self) {
+        self.badge_retry.stop();
+        self.update_badge();
     }
 
     /// The agent a tab hosts, as far as anything knows: the indicator, or the saved agent of a tab
@@ -7104,6 +7136,11 @@ impl ChordTarget for Target<'_> {
     }
 }
 
+/// The wait before the shell is asked again for a taskbar number that it refused `refused` times before.
+fn badge_retry_wait(refused: u32) -> Duration {
+    Duration::from_secs((2u64 << refused.min(5)).min(60))
+}
+
 /// How many times the system menu was asked for (the `--e2e` hook reads it; a pointer event
 /// never raises it).
 static SYSTEM_MENU_REQUESTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -8454,6 +8491,40 @@ mod tests {
         );
         let s = window_file(&f).unwrap();
         assert_eq!((s.width, s.height), (1200, 800));
+    }
+
+    #[test]
+    fn a_refused_taskbar_number_is_asked_for_again_until_the_shell_takes_it() {
+        struct Fussy(Rc<Cell<bool>>, Rc<Cell<u32>>);
+        impl flare_win::taskbar::OverlayShell for Fussy {
+            fn set_overlay(
+                &mut self,
+                _icon: Option<&flare_win::taskbar::Disc>,
+                _text: &str,
+            ) -> bool {
+                self.1.set(self.1.get() + 1);
+                self.0.get()
+            }
+        }
+        let f = fx();
+        let (ok, calls) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+        let mut c = f.ctl.borrow_mut();
+        c.set_taskbar_badge(TaskbarBadge::with_shell(Box::new(Fussy(
+            ok.clone(),
+            calls.clone(),
+        ))));
+        assert_eq!(calls.get(), 1);
+        assert!(c.badge_retry.running(), "refused, so it asks again later");
+        c.badge_retry_due();
+        assert_eq!(calls.get(), 2);
+        assert!(c.badge_retry.running());
+        ok.set(true);
+        c.badge_retry_due();
+        assert_eq!(calls.get(), 3);
+        assert!(!c.badge_retry.running(), "taken: nothing wakes up any more");
+        let waits: Vec<u64> = (0..7).map(|n| badge_retry_wait(n).as_secs()).collect();
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60]);
+        assert_eq!(badge_retry_wait(u32::MAX).as_secs(), 60);
     }
 
     #[test]
