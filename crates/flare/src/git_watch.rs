@@ -150,6 +150,9 @@ impl ProcRunner {
                 .map(|o| Box::new(o) as Box<dyn Read + Send>),
         );
         let start = Instant::now();
+        // The first looks come soon and often (a `git status` of a small repo ends in a few ms): every few ms for
+        // the first quarter second, then every 40 ms.
+        let mut nap = Duration::from_millis(1);
         let status = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break Some(s),
@@ -164,7 +167,15 @@ impl ProcRunner {
                     let _ = child.wait(); // sync-ok: the git marks worker, after a kill
                     break None;
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(40)), // sync-ok: the git marks worker
+                Ok(None) => {
+                    std::thread::sleep(nap); // sync-ok: the git marks worker
+                    let cap = if start.elapsed() < Duration::from_millis(250) {
+                        4
+                    } else {
+                        40
+                    };
+                    nap = (nap * 2).min(Duration::from_millis(cap));
+                }
                 Err(_) => break None,
             }
         };
@@ -654,6 +665,40 @@ mod tests {
         assert_eq!(failed_text(json.clone(), gh_err.clone()), json);
         assert_eq!(failed_text("".into(), gh_err.clone()), gh_err);
         assert_eq!(failed_text("plain".into(), String::new()), "plain");
+    }
+
+    /// The runner's wall time for a quick program (docs/perf/2026-12-23-app-idle.md):
+    /// `cargo test --release -p flare --bin flare bench_proc_runner -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_proc_runner() {
+        let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let status: Vec<String> = ["status", "--porcelain=v2", "--branch", "-uno"]
+            .map(String::from)
+            .into();
+        let median = |what: &str, f: &dyn Fn() -> RunOut| {
+            let mut ms: Vec<f64> = (0..31)
+                .map(|_| {
+                    let t = Instant::now();
+                    assert!(matches!(f(), RunOut::Ok(_)), "{what} ran");
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            eprintln!("{what}: median {:.2} ms, min {:.2} ms", ms[15], ms[0]);
+        };
+        median("/bin/echo", &|| {
+            ProcRunner::run_at(
+                Path::new("/bin/echo"),
+                &["x".into()],
+                None,
+                Duration::from_secs(5),
+                None,
+            )
+        });
+        median("git status", &|| {
+            ProcRunner.run("git", &status, Some(&here), Duration::from_secs(10))
+        });
     }
 
     /// One real read of this worktree through the real runner (git and gh as installed). Run by hand:
