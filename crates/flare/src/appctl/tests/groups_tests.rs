@@ -9,7 +9,7 @@ use crate::TabRow;
 use crate::e2e_probes::vertical::{card_rect, card_tops, group_slots};
 use crate::machines::Machine;
 use crate::menus_ui::{HIDE_SIDEBAR, HISTORY, REOPEN_TAB, SECOND_LINE, SETTINGS, TAB_RENAME};
-use flare_settings::quickview::set_quickview_on;
+use flare_settings::quick_view::set_quickview_on;
 use flare_settings::sidebar::{folded_computers, set_computer_folded};
 use flare_tabs::tabs::Os;
 

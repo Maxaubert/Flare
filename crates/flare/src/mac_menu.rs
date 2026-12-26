@@ -314,8 +314,8 @@ pub fn main_menu() -> Vec<MenuSpec> {
             MenuRole::Plain,
             vec![
                 app("New Tab", MenuCmd::NewTab),
-                app("New Tab in Folder\u{2026}", MenuCmd::NewTabIn),
-                app("New Tab on Machine\u{2026}", MenuCmd::RemoteTab),
+                app("Choose a Folder\u{2026}", MenuCmd::NewTabIn),
+                app("Cloud Computer\u{2026}", MenuCmd::RemoteTab),
                 app("Reopen Closed Tab", MenuCmd::ReopenTab),
                 Entry::Separator,
                 app("Show Folder in Finder", MenuCmd::OpenFolder),
@@ -615,8 +615,8 @@ mod tests {
             ("Tab 1", "1", Mods::CMD),
             ("Tab 9", "9", Mods::CMD),
             ("Reopen Closed Tab", "t", Mods::CMD_SHIFT),
-            ("New Tab in Folder\u{2026}", "n", Mods::CMD_SHIFT),
-            ("New Tab on Machine\u{2026}", "r", Mods::CMD_SHIFT),
+            ("Choose a Folder\u{2026}", "n", Mods::CMD_SHIFT),
+            ("Cloud Computer\u{2026}", "r", Mods::CMD_SHIFT),
             ("Browser Panel", "l", Mods::CMD_SHIFT),
             ("Show Folder in Finder", "e", Mods::CMD_SHIFT),
             ("Search Sessions\u{2026}", "h", Mods::CMD_SHIFT),
@@ -707,9 +707,9 @@ mod tests {
         assert_eq!(shown("Actual Size"), label(ChordId::ZoomReset));
         assert_eq!(shown("Enter Full Screen"), label(ChordId::Fullscreen));
         assert_eq!(shown("Reopen Closed Tab"), label(ChordId::ReopenTab));
-        assert_eq!(shown("New Tab in Folder\u{2026}"), label(ChordId::NewTabIn));
+        assert_eq!(shown("Choose a Folder\u{2026}"), label(ChordId::NewTabIn));
         assert_eq!(
-            shown("New Tab on Machine\u{2026}"),
+            shown("Cloud Computer\u{2026}"),
             label(ChordId::RemoteTab)
         );
         assert_eq!(shown("Browser Panel"), label(ChordId::Browser));
