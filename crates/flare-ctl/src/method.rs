@@ -775,7 +775,7 @@ mod tests {
 
     #[test]
     fn every_method_and_namespace_is_listed_once() {
-        assert_eq!(Method::ALL.len(), 89);
+        assert_eq!(Method::ALL.len(), 91);
         assert_eq!(Namespace::ALL.len(), 28);
         for (i, ns) in Namespace::ALL.iter().enumerate() {
             assert!(!Namespace::ALL[..i].contains(ns), "{ns:?} twice");

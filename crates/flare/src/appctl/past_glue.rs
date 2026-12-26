@@ -8,7 +8,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use flare_agent::signal::is_session_id;
 use flare_ctl::{CtlError, code};
 use flare_tabs::restore::MAX_HIDDEN;
 use flare_term::remote_pty::PastPick;
@@ -207,8 +206,7 @@ impl AppCtl {
                 .map(|t| (&t.id, Held::Tab)),
         );
         for (tab, how) in tabs {
-            let session = self.session_to_save(tab, self.model.agent_kind(tab));
-            if let Some(id) = session.filter(|s| is_session_id(s)) {
+            if let Some(id) = self.session_in(tab) {
                 held.insert(id, (how, working.contains(tab)));
             }
         }

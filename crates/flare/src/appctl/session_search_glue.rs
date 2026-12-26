@@ -253,16 +253,17 @@ impl AppCtl {
         self.push_ssearch();
     }
 
-    /// The tab or hidden session whose Claude is in session `session` now. The hub's word, or the id the tab would be
-    /// saved with, which stays while the hub holds none for a moment (rule 1286).
+    /// The Claude session tab or hidden session `tab` is in: the hub's word, or the id the tab would be saved with, which
+    /// stays while the hub holds none for a moment (rule 1286).
+    pub(super) fn session_in(&self, tab: &str) -> Option<String> {
+        let now = self.hub.claude_session(tab).map(str::to_string);
+        now.or_else(|| self.session_to_save(tab, self.model.agent_kind(tab)))
+            .filter(|s| flare_agent::signal::is_session_id(s))
+    }
+
+    /// The tab or hidden session whose Claude is in session `session` now.
     pub(super) fn holder_of(&self, session: &str) -> Option<Holder> {
-        let in_it = |tab: &str| {
-            self.hub.claude_session(tab) == Some(session)
-                || self
-                    .session_to_save(tab, self.model.agent_kind(tab))
-                    .as_deref()
-                    == Some(session)
-        };
+        let in_it = |tab: &str| self.session_in(tab).as_deref() == Some(session);
         if let Some(t) = self.model.state.tabs.iter().find(|t| in_it(&t.id)) {
             return Some(Holder::Tab(t.id.clone()));
         }
