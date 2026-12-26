@@ -3872,7 +3872,8 @@ rules 1660 to 1667 and 1730 to 1734. Based on Hats by Filip Sushko (MIT, `NOTICE
 drop the relay"): tabs follow the live file alone, so Remote Control works; research note
 `docs/research/2026-12-18-claude-code-live-login-reload.md`.
 
-- **One live login (Windows).** Every Claude tab reads `~/.claude/.credentials.json` and `oauthAccount` in
+- **One live login (Windows; macOS since 2026-12-22).** Every Claude tab reads `~/.claude/.credentials.json` (on a
+  Mac the keychain item "Claude Code-credentials", rules 1931 to 1935) and `oauthAccount` in
   `~/.claude.json`. Each account keeps a parked copy in its folder (`accounts/claude/<id>`, the default's in
   `accounts/claude/default`). A pick in the quick view parks the live login under its owner (found by the identity's
   email, never guessed), writes the incoming one and its identity, reads both back and puts the old bytes back on any
@@ -3882,7 +3883,8 @@ drop the relay"): tabs follow the live file alone, so Remote Control works; rese
   2026-12-18) reads `.credentials.json` again before a call when its modified time changed, and `oauthAccount` with it,
   so the next call after a switch, even inside a turn, runs on the new account. A reply already streaming ends on the
   old one. No 401, no wait. Not used when the person set `ANTHROPIC_BASE_URL` or `CLAUDE_CONFIG_DIR`, under `--e2e`,
-  or on macOS (the live login there is a keychain item with no modified time; the old move stays there).
+  or on a system other than Windows and macOS. On a Mac how fast a running session follows a changed keychain item
+  is not measured yet (steps in the spec's "macOS" section).
 - **The relay, a hidden fallback (rule 1731).** Off by default, no Settings row: `flare.accounts.liveRelay` = `1` in the
   prefs, read once at start. With it, new tabs also get `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`,
   `_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=1` and `CLAUDE_GATEWAY_ALLOW_LOOPBACK=1`; the relay passes every call on and,

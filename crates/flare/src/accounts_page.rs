@@ -358,6 +358,9 @@ pub struct AccountsHub {
     live: bool,
     /// The relay's variables while the hidden fallback runs (rules 1660 to 1666 and 1731).
     relay: Option<Vec<(String, String)>>,
+    /// A live switch found no live login it may make (a Mac whose keychain item a sign-out deleted, rule 1938): Claude
+    /// tabs move the old way (their account's folder) until the next start, which tries the live switch again.
+    live_lost: bool,
     /// A live switch runs (one at a time).
     live_busy: bool,
     /// A switch asked for while a live switch ran (a pick, an Undo, a removal): it runs when that one is done, the
@@ -411,6 +414,7 @@ impl AccountsHub {
             )),
             live: false,
             relay: None,
+            live_lost: false,
             live_busy: false,
             live_next: None,
             watch: Arc::new(Mutex::new(Watch::default())),
@@ -433,7 +437,7 @@ impl AccountsHub {
 
     /// Claude tabs follow a switch live (rule 1730, or the relay fallback).
     pub fn live_mode(&self) -> bool {
-        self.live || self.relay.is_some()
+        (self.live || self.relay.is_some()) && !self.live_lost
     }
 
     /// The relay fallback runs (rule 1731).
@@ -452,7 +456,7 @@ impl AccountsHub {
 
     /// The relay's variables, while it runs.
     pub fn relay_env(&self) -> Option<&[(String, String)]> {
-        self.relay.as_deref()
+        self.relay.as_deref().filter(|_| !self.live_lost)
     }
 
     /// The Claude accounts as (id, email): whose a live login is.
@@ -847,7 +851,7 @@ impl AccountsHub {
         let env = crate::accounts::tab_env(&self.io.profile(), &picks, &|ai, id| {
             self.store.of(ai).is_some_and(|x| x.find(id).is_some())
         });
-        crate::accounts::live_env(env, self.live_mode(), self.relay.as_deref())
+        crate::accounts::live_env(env, self.live_mode(), self.relay_env())
     }
 
     /// No account of `ai` is in use (rule 1601): the last one was removed.
@@ -1656,6 +1660,21 @@ impl AccountsHub {
                             auto,
                             quiet,
                             moved,
+                        }
+                    }
+                    Err(Fail::NoLiveLogin) => {
+                        // No live login to change, and none may be made (rule 1938): the live switch steps aside and
+                        // the account moves the old way, so new tabs are signed in through its own folder.
+                        log::warn!(
+                            "accounts: no live Claude login to switch; tabs move by their account's folder"
+                        );
+                        self.live_lost = true;
+                        self.auto.live_reading = None;
+                        if !auto && self.store.active_id(CLAUDE) != to {
+                            self.switch(CLAUDE, &to)
+                        } else {
+                            self.now_in_use(CLAUDE);
+                            Effect::Switched(CLAUDE)
                         }
                     }
                     Err(f) => {
@@ -2894,6 +2913,32 @@ mod tests {
         }));
         assert_eq!(h.store().active_id("claude"), DEFAULT_ID);
         assert_eq!(h.claude_name(DEFAULT_ID), "name@example.com");
+    }
+
+    /// Rule 1938: with no live login a Mac may make (a sign-out deleted the keychain item), the live switch steps aside:
+    /// the pick moves by the old way (tabs get the account's folder, whose own item holds its login), never a quiet
+    /// failure that leaves every new tab signed out.
+    #[test]
+    fn with_no_live_login_to_change_a_pick_moves_the_old_way() {
+        let (mut h, io, seen) = live_hub();
+        assert!(h.live_mode());
+        *io.live_fails.lock().unwrap() = Some(Fail::NoLiveLogin);
+        h.switch("claude", "3fa9c2d1");
+        let effects = settle(&mut h, &seen);
+        assert!(effects.contains(&Effect::Switched("claude")), "{effects:?}");
+        assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
+        assert!(!h.live_mode(), "live mode steps aside");
+        let env = h.tab_env();
+        assert!(
+            env.iter().any(|(k, _)| k == "CLAUDE_CONFIG_DIR"),
+            "the account's folder again: {env:?}"
+        );
+        assert!(
+            env.iter().all(|(k, _)| k != "ANTHROPIC_BASE_URL"),
+            "{env:?}"
+        );
+        // The next pick moves the old way at once.
+        assert_eq!(h.switch("claude", DEFAULT_ID), Effect::Switched("claude"));
     }
 
     /// One live switch at a time; one to the account in use or to an unknown one does nothing.

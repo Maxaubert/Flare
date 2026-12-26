@@ -1549,6 +1549,8 @@ phase 4; regression rule 1012).
 
 Real Mac notifications through `UNUserNotificationCenter` came with port phase 8 step 2 (rule 1044, the lines under phase 8); a banner on a signed run is still to be seen by hand. Still to see in CI or on a Mac by hand (not a ratchet line): the Dock icon bouncing on a bell in a background tab and stopping when Flare comes forward, the badge count on the Dock tile.
 
+- [x] The live Claude account switch runs on the Mac: logins move through the keychain (the live item "Claude Code-credentials", only ever changed; a parked folder's item as Claude Code names it), parked, written, read back byte for byte and rolled back as the Windows files are; the watch reads an item's bytes only when its modification date moved. Stands in for `~/.claude/.credentials.json` (rules 1931 to 1935; 2026-12-22). How fast a running Claude follows a changed item is for Max to measure by hand (the live switch spec, "macOS"). (a_switch_moves_the_logins_through_the_slot_and_writes_no_login_file, the_real_door_switches_through_this_systems_login_slot; macOS: a_switch_moves_the_logins_through_the_keychain, a_failed_switch_puts_the_live_items_login_back, with_no_live_item_a_switch_fails_and_makes_none, a_wrong_accounts_refresh_in_the_live_item_is_parked_and_put_right, the_live_switch_runs_on_a_mac, crates/flare/src/live_switch_macos_tests.rs and live_switch_tests.rs)
+
 ## macOS port, phase 5: the web engine (2026-11-08)
 
 The engine under the web panel and agent browsing on macOS: CEF, as the phase 1 verdict ruled

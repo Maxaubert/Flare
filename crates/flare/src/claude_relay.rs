@@ -384,14 +384,15 @@ static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 /// The most usage answers kept until the window takes them.
 const SEEN_MAX: usize = 64;
 
-/// Whether this Flare runs the live switch, and so may run the relay fallback (rules 1663, 1664 and 1730): Windows
-/// only, and never when the person set their own `ANTHROPIC_BASE_URL` (their tabs keep it) or `CLAUDE_CONFIG_DIR` (the
-/// live login is then not `~/.claude`'s). Else why not, for the diag line.
+/// Whether this Flare runs the live switch, and so may run the relay fallback (rules 1663, 1664, 1730 and 1934): on a
+/// system whose live login it can reach (`supported`: Windows, macOS, [`crate::live_switch::supported`]), and never
+/// when the person set their own `ANTHROPIC_BASE_URL` (their tabs keep it) or `CLAUDE_CONFIG_DIR` (the live login is
+/// then not `~/.claude`'s). Else why not, for the diag line.
 pub fn launch_allowed(
-    windows: bool,
+    supported: bool,
     get: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<(), &'static str> {
-    if !windows {
+    if !supported {
         return Err("not on this system; tabs are moved the old way");
     }
     if get(BASE_VAR).is_some() {
@@ -403,13 +404,15 @@ pub fn launch_allowed(
     Ok(())
 }
 
-/// Starts the app's relay once (Windows; the macOS login lives in the keychain, and the old move stays there). None
+/// Starts the app's relay once (where the live switch runs, [`launch_allowed`]). None
 /// when the person set their own `ANTHROPIC_BASE_URL` (their tabs are left alone, rule 1664) or the port failed (the
 /// old move is used, a diag line says so).
 pub fn launch() -> Option<&'static Relay> {
     RELAY
         .get_or_init(|| {
-            if let Err(why) = launch_allowed(cfg!(windows), &|k| std::env::var_os(k)) {
+            if let Err(why) =
+                launch_allowed(crate::live_switch::supported(), &|k| std::env::var_os(k))
+            {
                 log::info!("claude relay: {why}");
                 return None;
             }
