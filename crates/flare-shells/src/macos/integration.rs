@@ -376,6 +376,21 @@ mod tests {
         }
     }
 
+    /// Rule 1543: a restored or moved tab whose resume carries the switch starts `claude --resume <id>
+    /// --allow-account-switch`; without it the line is exactly as before (above).
+    #[test]
+    fn a_switched_resume_lets_another_account_continue() {
+        let switched = format!("{}{ID}", crate::resume::SWITCH_PREFIX);
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            assert_eq!(
+                resume_in(shell, &switched),
+                format!("claude --resume {ID} --allow-account-switch|env=unset\n"),
+                "{shell}"
+            );
+            assert_eq!(resume_in(shell, "switch:x; touch pwned"), "", "{shell}");
+        }
+    }
+
     #[test]
     fn a_shell_with_no_resume_starts_no_agent() {
         for shell in ["/bin/zsh", "/bin/bash"] {

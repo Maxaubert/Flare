@@ -7,10 +7,16 @@ end
 
 # A restored tab that hosted an agent: a Claude session id Flare has checked, or codex:last /
 # agy:last / claude:new (a new blank Claude). Run once, here, after the user's config has set
-# PATH; then the prompt comes as usual.
+# PATH; then the prompt comes as usual. A switch: in front of the id adds --allow-account-switch
+# (rule 1543).
 if set -q FLARE_RESUME_ID
     set -l r $FLARE_RESUME_ID
     set -e FLARE_RESUME_ID
+    set -l sw
+    if string match -q -- 'switch:*' $r
+        set r (string replace -- switch: '' $r)
+        set sw --allow-account-switch
+    end
     switch $r
         case codex:last
             codex resume --last
@@ -24,7 +30,7 @@ if set -q FLARE_RESUME_ID
             codex login
         case '*'
             if string match -qr -- '^[0-9A-Fa-f][0-9A-Fa-f-]*$' $r
-                claude --resume $r
+                claude --resume $r $sw
             end
     end
 end
