@@ -6230,13 +6230,13 @@ until idle", "Failed"), or for a tab under 140 columns ("Tab too narrow", rule 1
 
 1521. **The state is read hook first, screen second.** In order: the fullscreen
 header, read only on the alternate screen (its three logo rows at the top, the last ending ` · /rc` or
-` · /rc connecting…`, or whole with no `/rc` text and room for the longest suffix, which is `Off`); the selected
+` · /rc connecting…`, or whole with no `/rc` text and room for the longest suffix, which is `Off`; single signs to its right are Claude's falling snow and are left out, issue #439); the selected
 `/remote-control` slash row or the status panel; the result row right under a transcript `❯ /remote-control` (or `❯ /remote-control off`) with
 nothing after it, unless the slash row proved that row wrong since (rule 1812); the runner's own measured result until a newer hook report, in the Claude session it was read in
 only; the turn hooks' report (`rc=1` or `rc=0` from UserPromptSubmit and Stop: whether
 `CLAUDE_CODE_BRIDGE_SESSION_ID` is set, never its value, counted only for the tab's current Claude session). With none,
 the row is an empty box that may be ticked, never unticked (rule 1812; it was greyed until 2026-12-22, Max's Q2). Text inside the conversation never counts. Held by
-`each_measured_state_reads_as_itself`, `no_header_or_footer_reads_unknown`, `off_needs_the_row_that_would_carry_rc`,
+`each_measured_state_reads_as_itself`, `no_header_or_footer_reads_unknown`, `off_needs_the_row_that_would_carry_rc`, `snow_beside_the_header_changes_no_state`,
 `a_narrow_tab_reads_unknown_not_off`, `a_reply_that_mentions_rc_active_is_not_the_state`,
 `the_result_row_counts_only_right_under_its_echo`, `the_reading_takes_the_screen_then_the_newest_report`,
 `the_bridge_flag_is_read_only_from_a_turns_signal`,
