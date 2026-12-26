@@ -2164,7 +2164,8 @@ Spec: `docs/superpowers/specs/2026-10-27-new-tab-folder-arrow.md`; the picked lo
 - **The folder menu.** "Choose a folder…" is always the first row: the folder picker (starting in the new-tab folder),
   then a tab there, and the folder joins the recents (every spawn remembers its folder). Right under it, in the same
   group, one row per linked machine (rule 1357, Max 2026-11-21: "1 this pc 2 remote | recent folders"). Under a rule:
-  this PC's pins in pin order, then the newest unpinned recents, as many as Settings > Terminal > "Recent folders shown"
+  this PC's pins in pin order, then one row "Recent folders" (rule 2032, 2026-12-26).
+  Its flyout holds the newest unpinned recents, as many as Settings > Terminal > "Recent folders shown"
   says (rule 1470, Max 2026-12-05: 1 to 30, 5 by default; the history keeps 40). While fewer than five recents are
   known, Documents, Downloads, Desktop and
   the user folder fill the empty spots, in that order, each once, never one already pinned or in the history; they say
@@ -4123,7 +4124,7 @@ compact that waits for the turn).
   - "End all sessions" ("None running"; asks first when one is busy: Cancel, Wait, End now)
   - "Start sessions in all tabs" ("No idle shell")
   - ("Close all sessions" closed every tab. Max had it removed: issue #440, 2026-12-22.)
-  - "Search sessions" (its shortcut as the hint; since 2026-12-25, see "Session search")
+  - "Find a session…" (its shortcut as the hint; since 2026-12-25, see "Session search")
   - Settings (its shortcut as the hint; opens Settings, never closes it)
 - **Each tab's menu has one "Manage session" row** (rule 1720), after the tab's own rows, with a flyout: "Compact
   session" ("After this turn" while the agent works; "Cancel queued compact" while one waits), "End session" ("Asks
@@ -4155,7 +4156,7 @@ compact that waits for the turn).
   see a button named "Flare menu". A double-click on the mark opens and closes the menu; in the sidebar's bar the rest
   of the bar still maximises the window.
 - **macOS** (rules 1723, 1972): the mark is hidden behind the traffic lights, so the menu bar has a Sessions menu with "Compact
-  All Sessions", "End All Sessions", "Start Sessions in All Tabs" and "Search Sessions..." (Cmd+Shift+H), the same picks
+  All Sessions", "End All Sessions", "Start Sessions in All Tabs" and "Find a Session..." (Cmd+Shift+H), the same picks
   as the mark's rows (Settings is in the Flare menu already). It is made from the mark's rows each time it opens: their
   counts, greyed rows with their reason (a subtitle on macOS 14.4 and later, else in brackets), and a "Remote Control"
   submenu with "All Sessions" (mixed while some are on) and a ticked item per session.
@@ -4371,7 +4372,7 @@ only, and not in WSL or remote tabs.
 
 Changed on 2026-12-26: the newest sessions show at once and linked computers are searched too (see "The design round" at
 the end). Rules 1867 to 1869. Ctrl+Shift+H (Cmd+Shift+H on a Mac) finds any Claude session on this computer, open or past, by words
-said in it. "Search sessions" in the Flare mark's menu and "Search Sessions..." in the Mac's Sessions menu do the same.
+said in it. "Find a session…" in the Flare mark's menu and "Find a Session..." in the Mac's Sessions menu do the same.
 
 - **What it finds.** From two typed characters it lists the sessions where one message, yours or Claude's, or the title
   has every word, in any order and any case. The newest is first, 100 at most. Subagents and sessions a tool started are

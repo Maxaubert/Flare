@@ -89,7 +89,7 @@ use crate::font_ctl::FontCtl;
 use crate::help_ctl::{HelpCtl, next_open_seq};
 use crate::mark_colours::{UiMarks, current_palette, indicator_of, picks_from, ui_marks};
 use crate::menus_ui::{
-    MenuKind, MenuRowData, ROW_CHOOSE, ROW_HISTORY, ROW_LINE, ROW_NEW_TAB, ROW_REOPEN,
+    MenuKind, MenuRowData, ROW_CHOOSE, ROW_FIND_SESSION, ROW_LINE, ROW_NEW_TAB, ROW_REOPEN,
     ROW_SETTINGS, ROW_SIDEBAR, TAB_BRANCH, TAB_CLOSE, TAB_NEW, TAB_PATH, TAB_PIN, TAB_PR,
     TAB_RENAME, TAB_SESSION, TAB_SHOW, TAB_WORKTREE, TabOwn, TipHost, close_tab_row, glyph_path,
     plus_menu_rows, tab_own_rows, toggle_pin_in_menu,
@@ -4067,7 +4067,7 @@ impl AppCtl {
             "" => {}
             ROW_CHOOSE => self.choose_folder(),
             ROW_REOPEN => self.reopen_closed_tab(),
-            ROW_HISTORY => self.open_session_search(),
+            ROW_FIND_SESSION => self.open_session_search(),
             ROW_NEW_TAB => self.new_tab(),
             ROW_SIDEBAR => self.toggle_sidebar(),
             ROW_SETTINGS => self.toggle_settings(),
@@ -8415,14 +8415,15 @@ mod tests {
             labels,
             [
                 CHOOSE_FOLDER,
+                crate::menus_ui::RECENT_FOLDERS,
                 "Documents",
                 "home",
                 crate::menus_ui::REOPEN_TAB,
-                crate::menus_ui::HISTORY
+                crate::menus_ui::FIND_SESSION
             ]
         );
-        assert_eq!(rows.row_data(2).unwrap().hint.as_str(), "user folder");
-        f.h.comp.invoke_menu_picked(1);
+        assert_eq!(rows.row_data(3).unwrap().hint.as_str(), "user folder");
+        f.h.comp.invoke_menu_picked(2);
         f.pump_until("the tab", |f| f.rows() == 1);
         assert_eq!(f.cwds(), ["C:\\home\\Documents"]);
     }
@@ -8436,8 +8437,8 @@ mod tests {
             .on_msg(UiMsg::StarterFolders(vec![named.clone()]));
         f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         let rows = f.h.comp.get_menu_rows();
-        assert_eq!(rows.row_data(1).unwrap().label.as_str(), CHOOSE_FOLDER);
-        f.h.comp.invoke_menu_picked(1);
+        assert_eq!(rows.row_data(2).unwrap().label.as_str(), CHOOSE_FOLDER);
+        f.h.comp.invoke_menu_picked(2);
         f.pump_until("the tab", |f| f.rows() == 1);
         assert_eq!(f.cwds(), [named.as_str()]);
         assert!(!f.h.comp.get_rfolder_open(), "nothing is asked");
@@ -9143,7 +9144,7 @@ mod tests {
         assert_eq!(f.log.borrow().clipboard, ["C:\\a"]);
         assert!(!f.h.comp.get_menu_open());
         // C:\a has a tab, so the menu leaves it out while hiding is on (rules 1269 and 1470); the older recent C:\b is
-        // row 1.
+        // the first of "Recent folders".
         flare_settings::new_tab::set_hide_open_folders(&f.prefs, true);
         flare_settings::recent_roots::remember_root(&f.prefs, "C:\\b");
         flare_settings::recent_roots::remember_root(&f.prefs, "C:\\a");
@@ -9157,11 +9158,11 @@ mod tests {
             .unwrap()
             .rows
             .iter()
-            .filter(|(r, _)| !r.flyout && r.parent < 0)
+            .filter(|(r, _)| !r.flyout && r.parent < 2)
             .map(|(_, p)| p.clone())
             .collect();
-        assert_eq!(listed, [ROW_CHOOSE, "C:\\b", ROW_REOPEN, ROW_HISTORY]);
-        f.h.comp.invoke_menu_picked(1); // the recent folder C:\b, under "Choose a folder…"
+        assert_eq!(listed, [ROW_CHOOSE, "C:\\b", ROW_REOPEN, ROW_FIND_SESSION]);
+        f.h.comp.invoke_menu_picked(2); // the recent folder C:\b, under "Recent folders"
         assert_eq!(f.rows(), 2);
         assert_eq!(f.cwds(), ["C:\\a", "C:\\b"]);
     }

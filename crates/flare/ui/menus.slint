@@ -370,6 +370,25 @@ export component ContextMenu inherits Rectangle {
         if !root.rows[n].keep-open { root.dismissed(); }
     }
 
+    // The pin of a row in a flyout or beside it: the rows are built again under the open menu, so the flyout's own row can
+    // move by one (a folder pinned from "Recent folders" stands above it, rule 2032). The flyout goes with its row, and
+    // closes when that row is gone. The menu hangs over its button, so a row under the change stays where it is.
+    function trail(n: int) {
+        let was = root.open-sub;
+        let name = was >= 0 && was < root.rows.length ? root.rows[was].label : "";
+        root.trailing(n);
+        root.kb = -1;
+        root.kb-shown = false;
+        if was >= 0 && root.open {
+            root.next-sub = -1;
+            root.open-sub2 = -1;
+            root.open-sub = root.heads(was, name) ? was : root.heads(was + 1, name) ? was + 1 : root.heads(was - 1, name) ? was - 1 : -1;
+        }
+    }
+    pure function heads(i: int, name: string) -> bool {
+        return i >= 0 && i < root.rows.length && root.rows[i].flyout && root.rows[i].parent < 0 && root.rows[i].label == name;
+    }
+
     // A flyout row's flyout opens from the keys, beside the row, its first row keyed.
     function key-open(i: int) {
         root.close-pending = false;
@@ -557,7 +576,7 @@ export component ContextMenu inherits Rectangle {
                         expanded: root.open-sub == i;
                         keyed: root.kb-shown && root.kb == i;
                         picked(n) => { root.pick(n); }
-                        trailing(n) => { root.trailing(n); }
+                        trailing(n) => { root.trail(n); }
                         hovered(n, y, x) => { root.row-hovered(n, y, x); }
                         keyed-at(n, y) => { root.kb-y = y; }
                     }
@@ -647,6 +666,7 @@ export component ContextMenu inherits Rectangle {
                         label-cap: root.calm ? 190px : 320px;
                         expanded: root.open-sub2 == i;
                         picked(n) => { root.pick(n); }
+                        trailing(n) => { root.trail(n); }
                         hovered(n, y, x) => { root.row-hovered(n, y, x); }
                     }
                     if r.parent == root.open-sub && root.open-sub >= 0 && i > 0 && root.rows[i - 1].parent == r.parent: VerticalLayout {
@@ -659,6 +679,7 @@ export component ContextMenu inherits Rectangle {
                             label-cap: root.calm ? 190px : 320px;
                             expanded: root.open-sub2 == i;
                             picked(n) => { root.pick(n); }
+                            trailing(n) => { root.trail(n); }
                             hovered(n, y, x) => { root.row-hovered(n, y, x); }
                         }
                     }

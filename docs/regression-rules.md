@@ -4170,7 +4170,7 @@ Ctrl+Shift+J opens or hides the tab's second shell (rules 1891 to 1899; `ChordId
 `the_second_shells_key_is_named_and_plain_j_is_no_chord` and
 `the_drawers_key_never_reaches_the_tabs_shell_and_plain_ctrl_j_does`). The Mac menu bar lists them: File > New Tab in
 Folder..., New Tab on Machine..., Reopen Closed Tab, Show Folder in Finder; View > Browser Panel, Second Shell;
-Sessions > Search Sessions... Native: `flare_tabs::keymap::{ChordId::ReopenTab, NewTabIn, RemoteTab, Browser,
+Sessions > Find a Session... Native: `flare_tabs::keymap::{ChordId::ReopenTab, NewTabIn, RemoteTab, Browser,
 OpenFolder}`,
 `chords::ChordTarget::{reopen_tab, new_tab_in_folder, remote_tab, open_browser, open_tab_folder}`,
 `appctl::app_keys_glue`, `menus_ui::{MenuKind::Machines, machine_menu_rows}`. Held by
@@ -4762,7 +4762,7 @@ with an agent key shows both, the agent key first), the prompt keys (`prompt_key
 (⌘, ⌥, ⇧). Every chord of the table is on the sheet except the agent guard, which is no action (its own switch row);
 a key the system lacks has no row (the Window menu on a Mac, the zoom keys on Windows). Beyond the mockup the sheet
 also lists "Go to start or end" (Home, End) and the rest of the chord table (New tab, Close tab, Go to tab 1 to 9,
-Find a tab, Search sessions, Second shell, Show or hide the panel, Keys to the panel and back, Find, Settings, Command
+Find a tab, Find a session, Second shell, Show or hide the panel, Keys to the panel and back, Find, Settings, Command
 help, Full screen, Window menu, and on the Mac Zoom in, Zoom out and Actual size). The App group ends with "Copy the
 selection", with every copy key of the system (`flare_tabs::keymap::copy_labels`: Ctrl+C, Ctrl+Shift+C, Ctrl+Insert; ⌘C
 on a Mac), and "Scroll the history" (`flare_term::keys::history_labels`: Shift+PgUp, Shift+PgDn; ⇧PgUp, ⇧PgDn on a Mac).
@@ -7649,7 +7649,8 @@ set_hide_open_folders}`, `Control::Stepper` and `SetKind.stepper` with `SetStepp
 `the_recent_folder_rows_apply_while_settings_is_open` and `the_recent_count_stepper_takes_clicks_and_keys_across_rebuilds`
 (`ui_tests/settings_live.rs`), `the_start_screen_lists_the_recent_folders_shown_count`,
 `thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden` (`ui_tests/flows.rs`) and
-`thirty_places_scroll_under_the_mark_to_the_last_one` (`ui_tests/start.rs`). Source: Max, 2026-12-05.
+`thirty_places_scroll_under_the_mark_to_the_last_one` (`ui_tests/start.rs`). Source: Max, 2026-12-05. (Amended by rule
+2032 on 2026-12-26: in the folder menu the recents stand in a flyout.)
 ## Terminal colours stay what the program asked (2026-12-06)
 
 1490. **A colour a program asks for is drawn as that colour, under every accent, and on every preset each hue slot
@@ -9296,7 +9297,7 @@ bar still maximises). Its rows, each with its count as the hint, greyed with a r
 sessions" ("N", "N now, M later", "M later"; "None running"), "End all sessions" ("None running"), "Start sessions in
 all tabs" ("No idle shell"),
 "Remote Control" with its flyout (rule 1520; "None running"),
-then, in a group of their own, "Search sessions" with its shortcut (opens the session search, never greyed; rules 1867
+then, in a group of their own, "Find a session…" with its shortcut (opens the session search, never greyed; rules 1867
 to 1869) and "Settings" with its shortcut (opens Settings or brings it to the front, never closes it).
 There is no row that closes tabs: "Close all sessions" was removed on 2026-12-22 (Max, 2026-12-21, issue #440). Held by `the_mark_rows_show_counts_and_grey_with_a_reason`,
 `a_click_on_the_mark_opens_its_menu_and_a_drag_does_not`,
@@ -9327,7 +9328,7 @@ it: one that would wait is taken back and answered `busy`. Compact outcomes stay
 (`Runner::take_compacts_done`), apart from the ends the account moves read.
 
 1723. **macOS has a Sessions menu in the menu bar.** The mark is hidden behind the traffic lights there, so the bar has
-"Sessions" between View and Window: "Search Sessions..." (Cmd+Shift+H, that key press itself, `mac_menu::key_event`), a
+"Sessions" between View and Window: "Find a Session..." (Cmd+Shift+H, that key press itself, `mac_menu::key_event`), a
 separator, then "Compact All Sessions", "End All Sessions" and "Start Sessions in All Tabs" ("Close All Sessions" went
 with the mark's row, issue #440), each the mark's own pick (`mac_menu::session_pick`), no key. Their tags come after
 every older item's and the search's comes last, so no tag moves. Settings stays in the Flare menu. The bar has no Remote
@@ -11237,7 +11238,7 @@ tests in `appctl/tests/session_search_tests.rs` and `session_search.rs` (`a_netw
 2026-12-25.
 Amended 2026-12-26: it also holds between computers (rule 2017 and rule 2019).
 1869. **The search sheet's field has the keys from the moment it opens until it closes.** Ctrl+Shift+H (Cmd+Shift+H on a
-Mac), "Search sessions" in the Flare mark's menu and "Search Sessions..." in the Mac's Sessions menu open it, also over
+Mac), "Find a session…" in the Flare mark's menu and "Find a Session..." in the Mac's Sessions menu open it, also over
 Settings and from a web page that holds the keys. While the sheet, the update window, the remote folder browser, the
 worktree sheet or any question is up, a plugin's too, the key does nothing, and the shell never hears it. The field
 reads Up, Down, Enter and Escape; Tab stays inside; a click on a row takes no focus. The pick is the top row until the
@@ -12219,3 +12220,14 @@ end the viewer's tab.
 2025. **The places come from worker threads within a time limit.** A pinned folder is never looked at, only its name
 and path are read. A drive that does not answer keeps its letter and holds one thread at most, and an ask that comes
 during a look waits for that look.
+
+2032. **The folder menu has one row for the recent folders, "Recent folders", with all of them in its flyout.** Max,
+2026-12-26: "I want to collapse all those into one". Up to 30 recents made the menu longer than the window. The flyout
+holds the recents and the starters. The pins stay in the menu, above that row, because they are one press away on
+purpose. No recent and no starter to offer: no row. A pin pressed in the flyout moves the folder up into the menu, and
+the flyout stays open beside its own row, which moved by one (`trail` in `menus.slint`). The session search is called
+"Find a session…" in every menu and in the shortcut list. It was "History" and "Search sessions": two names for one
+thing, and "History" beside "Recent folders" says the same. Held by
+`the_recent_folders_stand_in_one_flyout_and_the_pins_in_the_menu`,
+`the_folder_menus_foot_reopens_a_tab_and_ends_in_the_session_search` and
+`thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden`.

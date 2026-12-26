@@ -442,7 +442,10 @@ pub const CHOOSE_FOLDER: &str = "Choose a folder\u{2026}";
 /// The words of the row with the linked computers in its flyout, and of the other fixed rows of the sidebar's menus.
 pub const CLOUD_COMPUTER: &str = "Cloud computer";
 pub const REOPEN_TAB: &str = "Reopen closed tab";
-pub const HISTORY: &str = "History";
+/// Opens the session search. Not "History": that reads like the recent folders beside it (Max, 2026-12-26).
+pub const FIND_SESSION: &str = "Find a session\u{2026}";
+/// The row with the unpinned recent folders in its flyout.
+pub const RECENT_FOLDERS: &str = "Recent folders";
 pub const NEW_TAB: &str = "New tab";
 pub const SECOND_LINE: &str = "Second line";
 pub const HIDE_SIDEBAR: &str = "Hide sidebar";
@@ -455,7 +458,7 @@ pub const OFFLINE: &str = "Offline";
 /// folder's path is ever read as one and a pick never goes by a row's place or words.
 pub const ROW_CHOOSE: &str = "\u{0}choose";
 pub const ROW_REOPEN: &str = "\u{0}reopen";
-pub const ROW_HISTORY: &str = "\u{0}history";
+pub const ROW_FIND_SESSION: &str = "\u{0}find-session";
 pub const ROW_NEW_TAB: &str = "\u{0}new-tab";
 pub const ROW_SIDEBAR: &str = "\u{0}sidebar";
 pub const ROW_SETTINGS: &str = "\u{0}settings";
@@ -550,20 +553,20 @@ fn reopen_row(any: bool, key: &str) -> (MenuRowData, String) {
 }
 
 /// The folder menu's foot after its "New worktree tab" row (`rows` so far): "Reopen closed tab" in that row's group, then
-/// "History", which opens the session search.
+/// "Find a session…", which opens the session search.
 pub fn add_plus_foot(
     rows: &mut Vec<(MenuRowData, String)>,
     worktrees: bool,
     any_closed: bool,
     reopen_key: &str,
-    history_key: &str,
+    find_key: &str,
 ) {
     let mut reopen = reopen_row(any_closed, reopen_key);
     reopen.0.group = !worktrees;
     rows.push(reopen);
-    let mut history = act_row(HISTORY, GLYPH_HISTORY, history_key, ROW_HISTORY);
-    history.0.group = true;
-    rows.push(history);
+    let mut find = act_row(FIND_SESSION, GLYPH_FIND, find_key, ROW_FIND_SESSION);
+    find.0.group = true;
+    rows.push(find);
 }
 
 /// The keys the empty space's menu shows.
@@ -630,7 +633,7 @@ fn starter_hint(path: &str, home: &str) -> String {
 
 /// The folder menu (the sidebar's arrow), up to its folders: "Cloud computer" with the linked computers in its flyout
 /// (2026-12-26, only when there is one), "Choose a folder…" (this PC), then a line and this PC's folders
-/// ([`folder_rows`]): the pins, then the newest unpinned recents.
+/// ([`folder_rows`]): the pins, then "Recent folders" with the newest unpinned recents in its flyout (rule 2032).
 /// While fewer recents than the menu shows are known, `starters` (Documents, Downloads, Desktop, the user folder: those
 /// that exist) fill the empty spots; a real recent pushes one out. Nothing to list at all: a disabled note after the
 /// line. Each row comes with what it opens: a folder, a `ROW_*` action, [`MACHINE_ROW`] and the id for a computer, ""
@@ -648,7 +651,7 @@ pub fn plus_menu_rows(
 ) -> Vec<(MenuRowData, String)> {
     let mut rows = cloud_rows(machines, 0);
     rows.push(act_row(CHOOSE_FOLDER, GLYPH_FOLDER, "", ROW_CHOOSE));
-    rows.extend(folder_rows(prefs, starters, home, open));
+    rows.extend(folder_rows(prefs, starters, home, open, rows.len()));
     rows
 }
 
@@ -681,12 +684,14 @@ fn is_open_folder(path: &str, open: &[String]) -> bool {
     !key.is_empty() && open.iter().any(|o| open_folder_key(o) == key)
 }
 
-/// This PC's folder rows of the + menu, after its rule (the first row starts a group): see [`plus_menu_rows`].
+/// This PC's folder rows of the + menu, after its rule (the first row starts a group), to stand at `at` in the menu:
+/// see [`plus_menu_rows`].
 fn folder_rows(
     prefs: &PrefStore,
     starters: &[String],
     home: &str,
     open: &[String],
+    at: usize,
 ) -> Vec<(MenuRowData, String)> {
     let (pins, history) = (pinned_roots(prefs), recent_roots(prefs));
     // Rule 1470 (Max, 2026-12-05): how many recents is the user's (1 to 30, 5 by default), and a folder with an open
@@ -732,9 +737,18 @@ fn folder_rows(
         .chain(fill.iter().cloned())
         .collect();
     let labels = recent_labels(&all);
-    let pins = places.iter().map(|p| p.pinned);
-    let starter_flags = std::iter::repeat_n(false, fill.len());
-    for (i, (pinned, path)) in pins.chain(starter_flags).zip(all).enumerate() {
+    // The pins come first; the rest stands in the flyout.
+    let pins = places.iter().filter(|p| p.pinned).count();
+    let head = i32::try_from(at + pins).unwrap_or(i32::MAX);
+    for (i, path) in all.into_iter().enumerate() {
+        let pinned = i < pins;
+        if i == pins {
+            let mut recent = MenuRowData::plain(RECENT_FOLDERS);
+            recent.icon = GLYPH_HISTORY;
+            recent.flyout = true;
+            recent.group = pins == 0;
+            rows.push((recent, String::new()));
+        }
         let label = labels.get(i).map_or(path.as_str(), |l| l.label.as_str());
         let mut row = MenuRowData::plain(label);
         row.icon = GLYPH_FOLDER_FILL;
@@ -742,7 +756,10 @@ fn folder_rows(
         row.trailing_icon = Some(GLYPH_PIN);
         row.trailing_filled = pinned;
         row.trailing_tip = if pinned { "Unpin" } else { "Pin to this menu" }.to_string();
-        row.group = i == 0;
+        row.group = pinned && i == 0;
+        if !pinned {
+            row.parent = head;
+        }
         if i >= places.len() {
             row.hint = starter_hint(&path, home);
         }
@@ -1276,7 +1293,7 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_menus_foot_reopens_a_tab_and_ends_in_the_history() {
+    fn the_folder_menus_foot_reopens_a_tab_and_ends_in_the_session_search() {
         let mac = office_mac();
         let prefs = PrefStore::memory();
         remember_root(&prefs, r"C:\w\a");
@@ -1291,17 +1308,18 @@ mod tests {
                 "> Office-Mac-Mini",
                 CHOOSE_FOLDER,
                 "-",
-                "a",
+                RECENT_FOLDERS,
+                "> a",
                 "-",
                 NEW_WORKTREE,
                 "> a",
                 REOPEN_TAB,
                 "-",
-                HISTORY,
+                FIND_SESSION,
             ]
         );
-        assert_eq!(rows.last().unwrap().1, ROW_HISTORY);
-        assert_eq!(rows.last().unwrap().0.icon, GLYPH_HISTORY);
+        assert_eq!(rows.last().unwrap().1, ROW_FIND_SESSION);
+        assert_eq!(rows.last().unwrap().0.icon, GLYPH_FIND);
         // A computer that does not answer says so; one that is not known to be silent says nothing.
         assert_eq!(rows[1].0.hint, "");
         mark_offline(&mut rows, &["mac".to_string()]);
@@ -1319,7 +1337,7 @@ mod tests {
                 "-",
                 REOPEN_TAB,
                 "-",
-                HISTORY
+                FIND_SESSION
             ]
         );
         assert!(rows[2].0.disabled);
@@ -1355,10 +1373,77 @@ mod tests {
         }
     }
 
+    /// The menu's rows with the "Recent folders" row taken out and its flyout laid where it stood, so a test can say which
+    /// folders are offered and in which order. Not for a test of the flyout itself.
+    fn unfolded(rows: Vec<(MenuRowData, String)>) -> Vec<(MenuRowData, String)> {
+        let Some(at) = rows.iter().position(|(r, _)| r.label == RECENT_FOLDERS) else {
+            return rows;
+        };
+        let mut rows = rows;
+        let (head, _) = rows.remove(at);
+        assert!(head.flyout);
+        for (r, _) in rows[at..].iter_mut() {
+            assert_eq!(r.parent, i32::try_from(at).unwrap(), "{}", r.label);
+            assert!(!r.group);
+            r.parent = -1;
+        }
+        rows[at].0.group = head.group;
+        rows
+    }
+
+    /// [`plus_menu_rows`], [`unfolded`].
+    fn flat_rows(
+        prefs: &PrefStore,
+        starters: &[String],
+        home: &str,
+        machines: &[crate::machines::Machine],
+        open: &[String],
+    ) -> Vec<(MenuRowData, String)> {
+        unfolded(plus_menu_rows(prefs, starters, home, machines, open))
+    }
+
+    /// Rule 2032 (Max, 2026-12-26: "I want to collapse all those into one"): however many recents Settings asks for, the
+    /// menu itself has one row for them; the pins stay in the menu.
+    #[test]
+    fn the_recent_folders_stand_in_one_flyout_and_the_pins_in_the_menu() {
+        let prefs = PrefStore::memory();
+        for i in (0..36).rev() {
+            remember_root(&prefs, &format!("C:/r/f{i:02}"));
+        }
+        set_recent_shown(&prefs, 30);
+        let level = |rows: &[(MenuRowData, String)]| -> Vec<String> {
+            let top = rows.iter().filter(|(r, _)| r.parent < 0);
+            top.map(|(r, _)| r.label.clone()).collect()
+        };
+        let rows = plus_menu_rows(&prefs, &[], "", &[office_mac()], &[]);
+        assert_eq!(level(&rows), [CLOUD_COMPUTER, CHOOSE_FOLDER, RECENT_FOLDERS]);
+        let (head, path) = &rows[3];
+        assert!(head.flyout && head.group && head.trailing_icon.is_none() && path.is_empty());
+        assert_eq!(head.icon, GLYPH_HISTORY);
+        assert_eq!(rows[4..].len(), 30);
+        assert!(rows[4..].iter().all(|(r, _)| r.parent == 3 && !r.group));
+        assert!(rows[4..].iter().all(|(r, _)| r.trailing_icon == Some(GLYPH_PIN)));
+        // A pin leaves the flyout and stands above it, and an older folder takes its spot.
+        let mut rows = rows;
+        toggle_pin_in_menu(&prefs, &mut rows, 6, &[], "", &[office_mac()], &[]);
+        assert_eq!(
+            level(&rows),
+            [CLOUD_COMPUTER, CHOOSE_FOLDER, "f02", RECENT_FOLDERS]
+        );
+        assert!(rows[3].0.group && !rows[4].0.group);
+        assert_eq!(rows[5..].len(), 30);
+        assert!(rows[5..].iter().all(|(r, p)| r.parent == 4 && p != "C:/r/f02"));
+        // Only pins: no empty flyout.
+        let pins = PrefStore::memory();
+        toggle_pin(&pins, "C:/p");
+        let rows = plus_menu_rows(&pins, &[], "", &[], &[]);
+        assert_eq!(labels(&rows), [CHOOSE_FOLDER, "p"]);
+    }
+
     #[test]
     fn the_plus_menu_is_choose_then_pins_then_five_recents_or_a_disabled_note() {
         let prefs = PrefStore::memory();
-        let empty = plus_menu_rows(&prefs, &[], "", &[], &[]);
+        let empty = flat_rows(&prefs, &[], "", &[], &[]);
         assert_eq!(labels(&empty), [CHOOSE_FOLDER, "No recent folders"]);
         assert!(!empty[0].0.disabled);
         assert_eq!(empty[0].0.icon, GLYPH_FOLDER);
@@ -1369,7 +1454,7 @@ mod tests {
         }
         toggle_pin(&prefs, r"C:\p\pinA");
         toggle_pin(&prefs, r"C:\p\pinB");
-        let rows = plus_menu_rows(&prefs, &[], "", &[], &[]);
+        let rows = flat_rows(&prefs, &[], "", &[], &[]);
         assert_eq!(rows.len(), 8);
         assert_eq!(rows[0].0.label, CHOOSE_FOLDER);
         assert_eq!(rows[0].1, ROW_CHOOSE);
@@ -1417,7 +1502,7 @@ mod tests {
         ];
         let prefs = PrefStore::memory();
         remember_root(&prefs, r"C:\w\a");
-        let mut rows = plus_menu_rows(&prefs, &[], "", &machines, &[]);
+        let mut rows = flat_rows(&prefs, &[], "", &machines, &[]);
         assert_eq!(
             labels(&rows),
             [
@@ -1456,7 +1541,7 @@ mod tests {
         assert!(pinned_roots(&prefs).is_empty());
         assert_eq!(labels(&rows)[1], "Office-Mac-Mini");
         // No folder known: the machine, then the note after the rule.
-        let none = plus_menu_rows(&PrefStore::memory(), &[], "", &machines[..1], &[]);
+        let none = flat_rows(&PrefStore::memory(), &[], "", &machines[..1], &[]);
         assert_eq!(
             labels(&none),
             [
@@ -1483,7 +1568,7 @@ mod tests {
             remember_root(&prefs, p);
         }
         toggle_pin(&prefs, r"C:\x\c");
-        let rows = plus_menu_rows(&prefs, &[], "", std::slice::from_ref(&mac), &[]);
+        let rows = flat_rows(&prefs, &[], "", std::slice::from_ref(&mac), &[]);
         assert_eq!(
             labels(&rows),
             [
@@ -1510,7 +1595,7 @@ mod tests {
         );
         assert!(rows[3].0.trailing_filled && !rows[4].0.trailing_filled);
         // No machine linked: "Choose a folder…" then the recents, as before.
-        let rows = plus_menu_rows(&prefs, &[], "", &[], &[]);
+        let rows = flat_rows(&prefs, &[], "", &[], &[]);
         assert_eq!(labels(&rows), [CHOOSE_FOLDER, "c", "a", "b"]);
         assert!(rows[1].0.group);
     }
@@ -1528,7 +1613,7 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let rows = plus_menu_rows(&prefs, &starters, home, &[], &[]);
+        let rows = flat_rows(&prefs, &starters, home, &[], &[]);
         assert_eq!(
             labels(&rows),
             [CHOOSE_FOLDER, "Documents", "Downloads", "Desktop", "me"]
@@ -1543,7 +1628,7 @@ mod tests {
         // Two recents: they come first and the last two starters give way.
         remember_root(&prefs, r"C:\work\b");
         remember_root(&prefs, r"C:\work\a");
-        let rows = plus_menu_rows(&prefs, &starters, home, &[], &[]);
+        let rows = flat_rows(&prefs, &starters, home, &[], &[]);
         assert_eq!(
             labels(&rows),
             [CHOOSE_FOLDER, "a", "b", "Documents", "Downloads", "Desktop"]
@@ -1551,7 +1636,7 @@ mod tests {
         assert_eq!(rows[1].0.hint, "");
         // A starter opened once is a recent: listed once, as a recent.
         remember_root(&prefs, r"C:\Users\me\Downloads");
-        let rows = plus_menu_rows(&prefs, &starters, home, &[], &[]);
+        let rows = flat_rows(&prefs, &starters, home, &[], &[]);
         assert_eq!(
             labels(&rows),
             [CHOOSE_FOLDER, "Downloads", "a", "b", "Documents", "Desktop"]
@@ -1560,6 +1645,7 @@ mod tests {
         // Pinning a starter makes it a pin.
         let mut rows = rows;
         toggle_pin_in_menu(&prefs, &mut rows, 4, &starters, home, &[], &[]);
+        let rows = unfolded(rows);
         assert_eq!(
             labels(&rows),
             [
@@ -1581,7 +1667,7 @@ mod tests {
         for p in [r"C:\x\c", r"C:\x\b", r"C:\x\a"] {
             remember_root(&prefs, p);
         }
-        let mut rows = plus_menu_rows(&prefs, &[], "", &[], &[]);
+        let mut rows = flat_rows(&prefs, &[], "", &[], &[]);
         assert_eq!(
             rows.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(),
             [ROW_CHOOSE, r"C:\x\a", r"C:\x\b", r"C:\x\c"]
@@ -1590,6 +1676,7 @@ mod tests {
         toggle_pin_in_menu(&prefs, &mut rows, 0, &[], "", &[], &[]);
         assert!(pinned_roots(&prefs).is_empty());
         toggle_pin_in_menu(&prefs, &mut rows, 3, &[], "", &[], &[]);
+        let mut rows = unfolded(rows);
         assert_eq!(
             rows.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(),
             [ROW_CHOOSE, r"C:\x\c", r"C:\x\a", r"C:\x\b"]
@@ -1647,7 +1734,8 @@ mod tests {
         let more = worktree_rows(&prefs, None, &rows);
         rows.extend(more);
         let before = rows.clone();
-        for i in 2..rows.len() {
+        // "Choose a folder…", "Recent folders" and its folder come first.
+        for i in 3..rows.len() {
             toggle_pin_in_menu(&prefs, &mut rows, i, &[], "", &[], &[]);
         }
         assert!(pinned_roots(&prefs).is_empty());
@@ -1670,7 +1758,7 @@ mod tests {
         }
         toggle_pin(&prefs, r"C:\x\p");
         let open = vec![r"C:\x\p".to_string(), r"C:\x\a".to_string()];
-        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        let rows = flat_rows(&prefs, &[], "", &[], &open);
         assert_eq!(
             paths(&rows),
             [ROW_CHOOSE, r"C:\x\p", r"C:\x\a", r"C:\x\b", r"C:\x\c"],
@@ -1678,10 +1766,10 @@ mod tests {
         );
         assert!(rows[1].0.trailing_filled, "the open pin stays pinned");
         set_hide_open_folders(&prefs, true);
-        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        let rows = flat_rows(&prefs, &[], "", &[], &open);
         assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\x\b", r"C:\x\c"]);
         set_hide_open_folders(&prefs, false);
-        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        let rows = flat_rows(&prefs, &[], "", &[], &open);
         assert_eq!(rows.len(), 5, "back off: listed again");
     }
 
@@ -1693,12 +1781,12 @@ mod tests {
         for i in (0..40).rev() {
             remember_root(&prefs, &format!(r"C:\r\f{i:02}"));
         }
-        let count = |p: &PrefStore| plus_menu_rows(p, &[], "", &[], &[]).len() - 1;
+        let count = |p: &PrefStore| flat_rows(p, &[], "", &[], &[]).len() - 1;
         assert_eq!(count(&prefs), 5, "five by default");
         set_recent_shown(&prefs, 12);
         assert_eq!(count(&prefs), 12);
         set_recent_shown(&prefs, 30);
-        let rows = plus_menu_rows(&prefs, &[], "", &[], &[]);
+        let rows = flat_rows(&prefs, &[], "", &[], &[]);
         assert_eq!(rows.len(), 31);
         assert_eq!(rows[1].1, r"C:\r\f00", "the newest first");
         assert_eq!(rows[30].1, r"C:\r\f29");
@@ -1713,7 +1801,7 @@ mod tests {
         toggle_pin(&prefs, r"C:\r\f39");
         set_hide_open_folders(&prefs, true);
         let open: Vec<String> = (0..5).map(|i| format!(r"C:\r\f{i:02}")).collect();
-        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        let rows = flat_rows(&prefs, &[], "", &[], &open);
         assert_eq!(rows.len(), 31);
         assert_eq!(rows[1].1, r"C:\r\f05");
         assert_eq!(rows[30].1, r"C:\r\f34");
@@ -1734,7 +1822,7 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let rows = plus_menu_rows(&prefs, &starters, r"C:\u", &[], &[]);
+        let rows = flat_rows(&prefs, &starters, r"C:\u", &[], &[]);
         assert_eq!(
             rows.len(),
             5,
@@ -1743,7 +1831,7 @@ mod tests {
         for i in 0..8 {
             remember_root(&prefs, &format!(r"C:\w\r{i}"));
         }
-        let rows = plus_menu_rows(&prefs, &starters, r"C:\u", &[], &[]);
+        let rows = flat_rows(&prefs, &starters, r"C:\u", &[], &[]);
         assert_eq!(rows.len(), 9, "eight recents, no starter");
         assert!(rows.iter().all(|(_, p)| !p.starts_with(r"C:\u")));
     }
@@ -1758,7 +1846,7 @@ mod tests {
             remember_root(&prefs, p);
         }
         let open = vec![r"C:\x\b".to_string()];
-        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        let rows = flat_rows(&prefs, &[], "", &[], &open);
         assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\x\a", r"C:\x\c"]);
         assert!(rows[1].0.group);
         // Every recent open: just the first row, no note.
@@ -1767,7 +1855,7 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(
-            labels(&plus_menu_rows(&prefs, &[], "", &[], &all)),
+            labels(&flat_rows(&prefs, &[], "", &[], &all)),
             [CHOOSE_FOLDER]
         );
     }
@@ -1800,7 +1888,7 @@ mod tests {
             host_key: None,
             hostname: None,
         };
-        let rows = plus_menu_rows(&prefs, &[], "", std::slice::from_ref(&mac), &open);
+        let rows = flat_rows(&prefs, &[], "", std::slice::from_ref(&mac), &open);
         assert_eq!(
             labels(&rows),
             [
@@ -1818,7 +1906,7 @@ mod tests {
         // Only three recents without a tab: a starter makes up the rest, never one with a tab.
         let starters = vec![r"C:\g\r00".to_string(), r"C:\s\docs".to_string()];
         let few: Vec<String> = all[..9].to_vec();
-        let rows = plus_menu_rows(&prefs, &starters, "", &[], &few);
+        let rows = flat_rows(&prefs, &starters, "", &[], &few);
         assert_eq!(
             paths(&rows),
             [
@@ -1843,11 +1931,11 @@ mod tests {
         }
         toggle_pin(&prefs, r"C:\x\p");
         let open = vec![r"C:\x\p".to_string(), r"C:\x\a".to_string()];
-        let rows = plus_menu_rows(&prefs, &[], "", &[], &open);
+        let rows = flat_rows(&prefs, &[], "", &[], &open);
         assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\x\b", r"C:\x\c"]);
         assert!(rows[1].0.group && !rows[1].0.trailing_filled);
         assert_eq!(pinned_roots(&prefs), [r"C:\x\p"], "the pin is kept");
-        let rows = plus_menu_rows(&prefs, &[], "", &[], &open[1..]);
+        let rows = flat_rows(&prefs, &[], "", &[], &open[1..]);
         assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\x\p", r"C:\x\b", r"C:\x\c"]);
         assert!(rows[1].0.trailing_filled);
         // Max's menu: five pins, each with a tab. None is listed; the recents without a tab are.
@@ -1861,18 +1949,18 @@ mod tests {
             remember_root(&max, p);
             toggle_pin(&max, p);
         }
-        let rows = plus_menu_rows(&max, &[], "", &[], &pins);
+        let rows = flat_rows(&max, &[], "", &[], &pins);
         assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\g\old1", r"C:\g\old2"]);
         // A pinned starter with a tab is never offered as a starter either.
         let starters = vec![r"C:\s\one".to_string(), r"C:\s\two".to_string()];
         let s = PrefStore::memory();
         set_hide_open_folders(&s, true);
         toggle_pin(&s, r"C:\s\one");
-        let rows = plus_menu_rows(&s, &starters, "", &[], &[r"C:\s\one".to_string()]);
+        let rows = flat_rows(&s, &starters, "", &[], &[r"C:\s\one".to_string()]);
         assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\s\two"]);
         let hiding = PrefStore::memory();
         set_hide_open_folders(&hiding, true);
-        let rows = plus_menu_rows(&hiding, &starters, "", &[], &[r"C:\s\one".to_string()]);
+        let rows = flat_rows(&hiding, &starters, "", &[], &[r"C:\s\one".to_string()]);
         assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\s\two"]);
     }
 
@@ -1884,15 +1972,15 @@ mod tests {
         set_hide_open_folders(&prefs, true);
         remember_root(&prefs, r"C:\Work\App");
         for spelling in [r"C:\Work\App\", "C:/Work/App", r"\\?\C:\Work\App"] {
-            let rows = plus_menu_rows(&prefs, &[], "", &[], &[spelling.to_string()]);
+            let rows = flat_rows(&prefs, &[], "", &[], &[spelling.to_string()]);
             assert_eq!(paths(&rows), [ROW_CHOOSE], "{spelling}");
         }
-        let rows = plus_menu_rows(&prefs, &[], "", &[], &[r"c:\work\app".to_string()]);
+        let rows = flat_rows(&prefs, &[], "", &[], &[r"c:\work\app".to_string()]);
         let hidden = rows.len() == 1;
         assert_eq!(hidden, cfg!(windows));
         // A folder below or beside it is another folder.
         for other in [r"C:\Work\App\src", r"C:\Work\Ap", r"C:\Work"] {
-            let rows = plus_menu_rows(&prefs, &[], "", &[], &[other.to_string()]);
+            let rows = flat_rows(&prefs, &[], "", &[], &[other.to_string()]);
             assert_eq!(paths(&rows), [ROW_CHOOSE, r"C:\Work\App"], "{other}");
         }
     }
@@ -1908,7 +1996,7 @@ mod tests {
         remember_root(&prefs, r"C:\w\a");
         remember_remote_root(&prefs, "mac", "/Users/me/proj", false);
         let open = vec!["/Users/me/proj".to_string()];
-        let rows = plus_menu_rows(&prefs, &[], "", std::slice::from_ref(&mac), &open);
+        let rows = flat_rows(&prefs, &[], "", std::slice::from_ref(&mac), &open);
         assert_eq!(
             labels(&rows),
             [CLOUD_COMPUTER, "Office-Mac-Mini", CHOOSE_FOLDER, "a"]
@@ -1923,7 +2011,7 @@ mod tests {
         let only = PrefStore::memory();
         remember_remote_root(&only, "mac", "/Users/me/proj", false);
         assert_eq!(
-            labels(&plus_menu_rows(
+            labels(&flat_rows(
                 &only,
                 &[],
                 "",
@@ -2462,7 +2550,7 @@ mod tests {
     fn labels_helper_reads_rows() {
         let prefs = PrefStore::memory();
         assert_eq!(
-            labels(&plus_menu_rows(&prefs, &[], "", &[], &[])),
+            labels(&flat_rows(&prefs, &[], "", &[], &[])),
             [CHOOSE_FOLDER, "No recent folders"]
         );
     }

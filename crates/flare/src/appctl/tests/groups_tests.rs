@@ -9,7 +9,7 @@ use super::*;
 use crate::TabRow;
 use crate::e2e_probes::vertical::{card_rect, card_tops, group_slots};
 use crate::machines::Machine;
-use crate::menus_ui::{HIDE_SIDEBAR, HISTORY, REOPEN_TAB, SECOND_LINE, SETTINGS, TAB_RENAME};
+use crate::menus_ui::{FIND_SESSION, HIDE_SIDEBAR, REOPEN_TAB, SECOND_LINE, SETTINGS, TAB_RENAME};
 use flare_settings::quick_view::set_quickview_on;
 use flare_settings::sidebar::{folded_computers, set_computer_folded};
 use flare_tabs::tabs::Os;
@@ -377,8 +377,8 @@ fn a_right_click_on_the_empty_space_opens_its_menu() {
     assert!(rows(&f).iter().any(|r| r.settings && r.active));
     // The history's row opens the session search.
     f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
-    assert!(shows(HISTORY));
-    pick_path(&f, ROW_HISTORY);
+    assert!(shows(FIND_SESSION));
+    pick_path(&f, ROW_FIND_SESSION);
     assert!(f.h.comp.get_overlay_open());
 }
 
