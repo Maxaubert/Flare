@@ -140,6 +140,10 @@ the probes are named and read-only. Keys go through the same `AppCtl::on_key` th
   `--e2e` launch on the same profile cannot take it over (`a_second_server_on_the_same_profile_cannot_take_the_pipe`,
   `the_pipe_is_refused_to_another_user`).
 - The hook is started from one place behind the flag (`the_hook_is_only_started_from_one_place_behind_the_flag`).
+- `drawer.state` tells about the tab's second shell (rules 1891 to 1899): `open`, `keys` (it has the keyboard), `rect`
+  (the drawer with its top edge), `grid`, `cols`, `rows_n` and `rows` (its text). Closed, it answers `open` and `keys`
+  as false and nothing else. No scenario uses it yet; held by
+  `drawer_state_tells_where_the_second_shell_is_and_whether_it_has_the_keys`.
 
 ## Env seams
 
@@ -471,7 +475,7 @@ ends B's session with no ask on B (rules 1192, 1305). Nothing is typed into eith
 
 ## Agent browser scenarios (Surfaces stage 4)
 
-`convoPanels` (`tools/e2e/src/scenarios/convo.rs`, Surfaces stage 6) needs no WebView2. It launches with `CLAUDE_CONFIG_DIR` at a folder of its own and a synthetic transcript. One command line in the shell stands in for Claude: it prints the hook line with a session id, waits for a flag file, prints a second session, and never returns to the prompt (a prompt takes the agent and its session back, and a `working` hook would make the close ask a question). It opens Changes with `panel.open`, clicks the first file row (`ui.rect convo-file-0`), appends lines to the transcript, checks that `panel.open` kind `tasks` is refused (the Tasks panel was removed 2026-10-26) and reads the `convo.state` probe, at 100 and 225 percent (42 checks).
+`convoPanels` (`tools/e2e/src/scenarios/convo.rs`, Surfaces stage 6) needs no WebView2. It launches with `CLAUDE_CONFIG_DIR` at a folder of its own and a synthetic transcript. One command line in the shell stands in for Claude: it prints the hook line with a session id, waits for a flag file, prints a second session, and never returns to the prompt (a prompt takes the agent and its session back, and a `working` hook would make the close ask a question). It opens Changes with `panel.open`, clicks the first file row (`ui.rect convo-file-0`), checks that the header has the source switch on This session (no git runs under `--e2e`), appends lines to the transcript, checks that `panel.open` kind `tasks` is refused (the Tasks panel was removed 2026-10-26) and reads the `convo.state` probe, at 100 and 225 percent (44 checks).
 
 `agentBrowser` and `mcpBrowser` (`tools/e2e/src/scenarios/agent_web.rs`) need the same machine as the web panel scenarios (the Edge
 WebView2 Runtime) and, for `mcpBrowser`, `flare-mcp.exe` beside the exe (`cargo build --release -p flare -p flare-mcp`). Local pages

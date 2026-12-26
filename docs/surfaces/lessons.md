@@ -807,3 +807,16 @@ A review by many agents (flag, verify, then fix) of the newest Surfaces work: th
   Norwegian layout's keys send.
 - The device panel itself is not offered outside `--e2e` until PR 4b: none of this is visible in a release build.
 
+## Page sizes, 2026-12-25
+
+### By hand, not machine-tested
+
+- Windows: your mouse, the wheel, text selection and a select list on a scaled phone page and a scaled desktop page.
+- Windows: the painted page fills its rectangle with no gap or cut, on a monitor above 100 percent (`webPageSize` never
+  reads what the browser window paints).
+- Windows: no visible jump when an agent takes a picture of a sized page. If it jumps or is cut, use a smaller clip scale
+  in `shot_params`.
+- A video in full screen from a phone page and back, and dragging the splitter with a sized page.
+- The two flyouts of the More menu in a light and a dark theme.
+- Mac: all of the above, the sharpness of the scaled picture, the right-click menu under the pointer on a phone page, and
+  wheel and trackpad scrolling on a scaled page.

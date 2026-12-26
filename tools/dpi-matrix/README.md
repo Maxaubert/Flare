@@ -28,12 +28,12 @@ their own size, so `SCENE_SIZE` in `check.py` carries those sizes (a test in `di
 
 The scenes are the names `flare.exe --scene list` prints (`SCENES` in `crates/flare/src/headless.rs`),
 so the matrix cannot drift from the scene list. `badge` is left out: it is one contact sheet of every
-taskbar disc at its own scales, not a window, so `--scale` does not apply to it (50 windows are rendered: 36 scenes of the window and the 14 dictation scenes of M8).
+taskbar disc at its own scales, not a window, so `--scale` does not apply to it (52 windows are rendered: 37 scenes of the window and the 15 dictation scenes).
 The scales are 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5 and 3
 (`--scale`), the logical size 1000 x 640 (`--size`), the renderers `software` and `gpu` (the gpu pass
 is skipped with a note when `--probe-backend` finds no adapter).
 
-The 800 full images (50 scenes x 8 scales x 2 renderers) stay in the scratch folder. Only the sheets (`sheet-<scene>.png` for every
+The 832 full images (52 scenes x 8 scales x 2 renderers) stay in the scratch folder. Only the sheets (`sheet-<scene>.png` for every
 scene, and `sheet-100.png`, `sheet-150.png`, `sheet-225.png` as grids) and the suspects' full images
 are committed, under `docs/screenshots/m10/dpi/`.
 
