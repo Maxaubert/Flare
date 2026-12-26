@@ -534,7 +534,7 @@ pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
         "sidebar-groups" | "sidebar-groups-folded" | "menu-cloud-offline" => {
             (grouped_tabs(), cards)
         }
-        // No tab and no recent folder: the arrow's menu has a note in their place.
+        // Settings is the only tab and no folder is known: the arrow's menu has a note in their place.
         "menu-empty" => (saved(&[], 0), cards),
         "dialog-close" => (saved(&three, 0), collapsed),
         // The Settings tab alone, as a fresh Prism Terminal profile shows it, in a fixed store
@@ -1972,6 +1972,13 @@ impl Scene {
                 self.advance(240);
             }
             "menu-places" | "menu-empty" => {
+                if name == "menu-empty" {
+                    let mut ctl = self.ctl.borrow_mut();
+                    ctl.model_mut().open_settings();
+                    ctl.refresh();
+                    drop(ctl);
+                    self.advance(300);
+                }
                 // The places menu opens from the arrow of the New tab button.
                 let at = self.folder_arrow();
                 self.click(at, PointerEventButton::Left);
