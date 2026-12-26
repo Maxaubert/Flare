@@ -64,6 +64,8 @@ pub struct RowGroup {
     pub grouped: bool,
     /// Its group is folded: the row is not drawn and takes no room.
     pub folded: bool,
+    /// Its computer does not answer: the card is a little dimmer.
+    pub away: bool,
     pub over: Over,
 }
 
@@ -150,8 +152,10 @@ pub fn wear_groups(rows: &mut [RowData], tabs: &[Tab], facts: &GroupFacts<'_>) {
         }
         let marks = own.iter().fold(0, |m, r| m | mark_bit(r.mark_state));
         let front = own.iter().any(|r| r.active);
+        let away = facts.offline.contains(&key);
         for r in own.iter_mut() {
             r.group.folded = folded;
+            r.group.away = away;
         }
         let (name, logo) = if key == HERE {
             let (name, logo) = here();
@@ -164,7 +168,7 @@ pub fn wear_groups(rows: &mut [RowData], tabs: &[Tab], facts: &GroupFacts<'_>) {
                 .unwrap_or_else(|| (key.clone(), 3))
         };
         own[0].group.over = Over::Header(Header {
-            offline: facts.offline.contains(&key),
+            offline: away,
             count: i32::try_from(range.len()).unwrap_or(i32::MAX),
             key,
             name,
@@ -453,7 +457,7 @@ mod tests {
         // A machine that is not in the list keeps its tag's name; its system is not known.
         let office = head(&r[4]).unwrap();
         assert_eq!((office.name.as_str(), office.logo), ("office", 3));
-        assert!(office.offline);
+        assert!(office.offline && r[4].group.away && !r[3].group.away);
         assert_eq!(r[5].group.over, Over::Line);
     }
 

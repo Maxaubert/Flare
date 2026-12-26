@@ -108,6 +108,8 @@ component GroupHeader inherits Rectangle {
         }
         Rectangle { min-width: 0px; horizontal-stretch: 1; }
         if root.tab.head-folded: HorizontalLayout {
+            alignment: end;
+            horizontal-stretch: 0;
             // Each mark 16 px wide, 7 px from the next one or the number.
             for bit[k] in [1, 2, 4, 8]: Rectangle {
                 width: root.marked(bit) ? 23px : 0px;
@@ -162,8 +164,8 @@ component NameField inherits Rectangle {
     TouchArea {
         mouse-cursor: MouseCursor.text;
         input := TextInput {
-            x: 5px;
-            width: parent.width - 10px;
+            x: 6px;
+            width: parent.width - 12px;
             height: parent.height;
             text <=> root.text;
             font-size: 13px;
@@ -306,7 +308,7 @@ component SideRow inherits Rectangle {
         x: 8px;
         y: root.head-h + root.tab.offset;
         visible: root.card-on;
-        opacity: root.card-fade;
+        opacity: root.card-fade * (root.tab.away ? 0.8 : 1);
         width: parent.width - 16px;
         height: 46px;
         border-radius: 8px;

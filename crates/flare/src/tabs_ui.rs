@@ -437,6 +437,7 @@ pub fn to_slint_row(row: &RowData) -> crate::TabRow {
         line_pct,
         grouped: row.group.grouped,
         folded: row.group.folded,
+        away: row.group.away,
         head,
         head_key: header.key.as_str().into(),
         head_name: header.name.as_str().into(),

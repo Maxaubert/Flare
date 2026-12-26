@@ -462,3 +462,93 @@ fn a_reopened_tab_has_its_name_and_a_closed_one_ends_the_typing() {
     settle(&f);
     assert_eq!(f.h.comp.get_rename_id(), "");
 }
+
+/// The whole way by hand: a right-click on the tab, then the row by the pointer or by the keys. The menu that closes
+/// takes no key from the field.
+#[test]
+fn rename_by_the_pointer_and_by_the_keys_leaves_the_field_with_the_keys() {
+    let f = sidebar(Opts::default(), |_| {});
+    let ids = f.open_tabs(&["C:\\a", "C:\\b"]);
+    settle(&f);
+    f.wait_made("C:\\b");
+    for (by_keys, name) in [(false, "Pointer"), (true, "Keys")] {
+        let (cx, cy, _, h) = card_of(&f, &ids[1]);
+        f.h.right_click(cx + 60.0, cy + h / 2.0);
+        settle(&f);
+        assert!(f.h.comp.get_menu_open());
+        if by_keys {
+            let down = char::from(Key::DownArrow).to_string();
+            // New tab here, New worktree tab, Rename tab.
+            type_keys(&f, &format!("{down}{down}{down}\n"));
+        } else {
+            let x = f.h.comp.get_menu_panel_x() + 40.0;
+            f.h.click(x, calm_row_top(&f, "Rename tab") + 14.0);
+        }
+        settle(&f);
+        assert!(!f.h.comp.get_menu_open());
+        assert_eq!(f.h.comp.get_rename_id(), ids[1], "{name}");
+        type_keys(&f, name);
+        settle(&f);
+        assert_eq!(f.h.comp.get_rename_text(), name);
+        type_keys(&f, "\n");
+        settle(&f);
+        assert_eq!(label(&f, &ids[1]), name);
+    }
+    f.drain_writes();
+    let wrote = f.shell_of_tab(&ids[1]).unwrap().written();
+    assert!(wrote.is_empty(), "{wrote:?}");
+}
+
+#[test]
+fn a_name_alone_is_written_to_the_file_and_found_by_find() {
+    let f = sidebar(Opts::default(), |_| {});
+    f.start_restore_and_wait();
+    let ids = f.open_tabs(&["C:\\a", "C:\\b"]);
+    settle(&f);
+    let file = f.dir.path().join("tabs.json");
+    let read = || std::fs::read_to_string(&file).unwrap_or_default(); // sync-ok: test code only
+    f.pump_until("the tabs on the disk", |_| read().contains("C:\\\\b"));
+    begin(&f, &ids[0]);
+    type_keys(&f, "Server logs\n");
+    settle(&f);
+    f.pump_until("the name on the disk", |_| read().contains("Server logs"));
+    let back = TabsStore::new(file.clone(), Duration::from_millis(30)).load(); // sync-ok: test code only
+    let model = flare_tabs::model::TabModel::boot(&back, 0);
+    assert_eq!(model.labels(), ["Server logs", "b"]);
+
+    f.h.comp.invoke_focus_sidebar_find();
+    type_keys(&f, "logs");
+    settle(&f);
+    let kept: Vec<bool> = rows(&f).iter().map(|r| r.kept).collect();
+    assert_eq!(kept, [true, false]);
+}
+
+/// With the quick view on, a press still finds each header and card, and the view keeps its place.
+#[test]
+fn the_quick_view_keeps_its_place_over_groups_and_folds() {
+    let f = sidebar(Opts::default(), |p| set_quickview_on(p, true));
+    let ids = f.open_tabs(&["C:\\a", "C:\\b"]);
+    settle(&f);
+    let place = |f: &Fx| {
+        let c = &f.h.comp;
+        assert!(c.get_quick_visible());
+        (c.get_quick_card_y(), c.get_quick_card_h())
+    };
+    let alone = place(&f);
+    let x = f.ctl.borrow_mut().open_remote("mac", "/x", None, false);
+    settle(&f);
+    assert_eq!(place(&f), alone);
+    let (hx, hy) = head_centre(&f, here());
+    f.h.click(hx, hy);
+    settle(&f);
+    assert_eq!(heads(&f)[0], (here().into(), true, 2));
+    assert_eq!(place(&f), alone);
+    let (cx, cy, _, h) = card_of(&f, &x);
+    f.h.click(cx + 60.0, cy + h / 2.0);
+    settle(&f);
+    assert_eq!(front(&f), x);
+    f.ctl.borrow_mut().close_now(&x);
+    settle(&f);
+    assert_eq!(front(&f), ids[1]);
+    assert_eq!(place(&f), alone);
+}

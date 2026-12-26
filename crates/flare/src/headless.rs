@@ -278,7 +278,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 58] = [
+pub const SCENES: [&str; 60] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
@@ -287,6 +287,8 @@ pub const SCENES: [&str; 58] = [
     "menu-tab",
     // The sidebar's menus, a name typed in place and the groups by computer (2026-12-26).
     "menu-cloud",
+    "menu-cloud-offline",
+    "menu-empty",
     "menu-space",
     "tab-rename",
     "sidebar-groups",
@@ -529,7 +531,11 @@ pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
         "sidebar-collapsed" => (saved(&side, 1), collapsed),
         "start" => (saved(&[], 0), start_places),
         "menu-places" | "menu-cloud" => (saved(&three, 0), menu_places),
-        "sidebar-groups" | "sidebar-groups-folded" => (grouped_tabs(), cards),
+        "sidebar-groups" | "sidebar-groups-folded" | "menu-cloud-offline" => {
+            (grouped_tabs(), cards)
+        }
+        // No tab and no recent folder: the arrow's menu has a note in their place.
+        "menu-empty" => (saved(&[], 0), cards),
         "dialog-close" => (saved(&three, 0), collapsed),
         // The Settings tab alone, as a fresh Prism Terminal profile shows it, in a fixed store
         // (M7, Task 51).
@@ -1965,7 +1971,7 @@ impl Scene {
                 self.ctl.borrow_mut().on_cursor(8.0, 120.0);
                 self.advance(240);
             }
-            "menu-places" => {
+            "menu-places" | "menu-empty" => {
                 // The places menu opens from the arrow of the New tab button.
                 let at = self.folder_arrow();
                 self.click(at, PointerEventButton::Left);
@@ -1974,10 +1980,14 @@ impl Scene {
                 let at = self.tab_centre(1)?;
                 self.click(at, PointerEventButton::Right);
             }
-            "menu-cloud" => {
-                self.ctl
-                    .borrow_mut()
-                    .on_msg(UiMsg::Machines(scene_machines()));
+            "menu-cloud" | "menu-cloud-offline" => {
+                if name == "menu-cloud-offline" {
+                    self.stage_groups(name)?;
+                } else {
+                    self.ctl
+                        .borrow_mut()
+                        .on_msg(UiMsg::Machines(scene_machines()));
+                }
                 let at = self.folder_arrow();
                 self.click(at, PointerEventButton::Left);
                 self.advance(200);
