@@ -88,7 +88,6 @@ mod pair_wire;
 mod pairing;
 mod panel_ctl;
 mod panel_sel;
-#[allow(dead_code)] // the history search and the folder window stand on it
 mod past_far;
 mod past_host;
 mod past_sessions;
@@ -116,6 +115,8 @@ mod quiet_context;
 mod remote_control;
 mod remote_convo;
 mod remote_files;
+mod folder_here;
+mod folder_window;
 mod remote_folder;
 mod remote_host;
 mod remote_link;

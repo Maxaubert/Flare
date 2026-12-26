@@ -615,6 +615,8 @@ pub struct Sessions {
     inside: Vec<PastSession>,
     look: Look,
     end: End,
+    /// The part that was looked for when the computer did not answer: its answer can still come.
+    unanswered: Look,
     /// The session a worker looks at before it opens.
     opening: Option<Key>,
 }
@@ -641,8 +643,21 @@ impl Sessions {
 
     /// There is nothing more to come.
     pub fn over(&mut self, end: End) {
+        self.unanswered = if end == End::Silent {
+            self.look
+        } else {
+            Look::Idle
+        };
         self.look = Look::Idle;
         self.end = end;
+    }
+
+    /// An answer comes: also one after [`End::Silent`] has its place.
+    pub fn late(&mut self) {
+        if self.look == Look::Idle {
+            self.look = std::mem::take(&mut self.unanswered);
+            self.end = End::Well;
+        }
     }
 
     /// How many rows are the folder's own.

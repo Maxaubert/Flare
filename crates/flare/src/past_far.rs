@@ -196,6 +196,12 @@ impl FarDesk {
         }
     }
 
+    /// Another time to wait for each ask, for the tests.
+    pub fn limited(mut self, limit: Option<Duration>) -> FarDesk {
+        self.limit = limit;
+        self
+    }
+
     /// Asks the computer; the number its answer will have. An older ask of the same kind gets no answer any more.
     /// `Failed` can come first and the answer after it, when the computer was slow.
     pub fn ask(&self, ask: FarAsk) -> u64 {

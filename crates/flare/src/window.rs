@@ -1238,7 +1238,7 @@ fn run_window_with(
         let ctl_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // A remote tab's pty goes to the link (remote sessions PR 3); every other spec starts a local shell. Under
         // --e2e a scenario may join the link to a loopback `flare --serve-remote` of another profile instead of ssh.
-        // The same links list a machine's folders for the folder browser (rule 1282).
+        // The same links list a machine's folders and sessions for the folder window (rule 1282).
         let connector: Arc<dyn crate::remote_link::Connector> =
             Arc::new(crate::remote_link::SshConnector::new(
                 &inst.profile.dir,
@@ -1248,9 +1248,6 @@ fn run_window_with(
                         .as_deref(),
                 ),
             ));
-        let folder_lister = Arc::new(crate::remote_folder::LinkLister::new(Arc::clone(
-            &connector,
-        )));
         let far_links = Arc::clone(&connector);
         let remote_spawner = crate::remote_link::RemoteSpawner::new(
             connector,
@@ -1335,27 +1332,6 @@ fn run_window_with(
             home: crate::app_facts::home().to_string(),
             clock: Rc::new(crate::ui_clock::monotonic_ms),
             post: Arc::clone(&post),
-            pick_folder: {
-                let weak = app.as_weak();
-                Rc::new(move |default_dir, answer| {
-                    let parent = weak
-                        .upgrade()
-                        .and_then(|a| hwnd_of(&a))
-                        .map(|hwnd| ParentWindow { hwnd });
-                    // Under --e2e an unset seam is a cancel: no real dialog shows.
-                    let seam =
-                        e2e::global().dialog_seam(&["FLARE_E2E", "_PICK"].concat(), "", |_| true);
-                    pick_folder(
-                        PickOptions {
-                            parent,
-                            default_dir,
-                            fallback_dir: None,
-                            seam,
-                        },
-                        move |p| answer(p),
-                    );
-                })
-            },
             clipboard: {
                 let port = Arc::clone(&backends.clip_port);
                 Rc::new(move |text: &str| {
@@ -1763,7 +1739,8 @@ fn run_window_with(
         }
         // Windows' notifications and the system's listening table (stage 7); under --e2e a recorder.
         crate::appctl::install_surfaces7(&rc, Arc::clone(&post), args.e2e);
-        rc.borrow_mut().set_folder_lister(folder_lister);
+        rc.borrow_mut()
+            .set_here_ports(crate::folder_here::HerePorts::real());
         rc.borrow_mut().set_far_links(far_links);
         // The sidebar's slide reads the curve at each frame's own moment, to the fraction of a ms.
         rc.borrow_mut()

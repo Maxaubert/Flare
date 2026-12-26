@@ -836,7 +836,6 @@ mod flow {
                     Rc::new(move || c.get())
                 },
                 post,
-                pick_folder: Rc::new(|_, done| done(None)),
                 clipboard: {
                     let c = clip.clone();
                     Rc::new(move |s| {

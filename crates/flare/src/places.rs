@@ -1,28 +1,13 @@
 //! The places a folder window shows at its side (`flare_win::side_places`): this computer's own, and a linked
 //! computer's as its `remote.places` names them. Nothing of them is logged.
 
-use std::sync::Arc;
-
 use flare_ctl::remote::{PLACE_NAME_MAX, PLACES_MAX};
 use flare_ctl::text::clean_text;
-use flare_win::side_places::{self, LIMIT};
 use serde_json::{Value, json};
 
 pub use flare_win::side_places::{Place, PlaceKind};
 
 use crate::remote_status::host_folder;
-
-/// Reads this computer's places on a worker (rule 34); `post` is called once, within [`LIMIT`].
-pub fn start(post: Arc<dyn Fn(Vec<Place>) + Send + Sync>) {
-    let answer = Arc::clone(&post);
-    let spawned = std::thread::Builder::new()
-        .name("flare-places-ask".into())
-        .spawn(move || answer(side_places::here(LIMIT)));
-    if let Err(e) = spawned {
-        log::warn!("places: no worker: {:?}", e.kind());
-        post(Vec::new());
-    }
-}
 
 /// The answer of `remote.places`. A pinned folder on a server is left out: the other computer never opens one.
 pub fn to_json(places: &[Place]) -> Value {

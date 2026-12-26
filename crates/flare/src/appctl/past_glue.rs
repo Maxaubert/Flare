@@ -55,7 +55,7 @@ impl AppCtl {
     ) -> Option<FarDesk> {
         let m = self.machines.iter().find(|m| m.id == machine)?;
         let links = Arc::clone(self.far_links.as_ref()?);
-        Some(FarDesk::new(links, &m.id, &m.name, post))
+        Some(FarDesk::new(links, &m.id, &m.name, post).limited(self.far_limit))
     }
 
     /// Puts what runs in this window now on a row, which says more than its files: a session in a tab here can be gone

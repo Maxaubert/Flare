@@ -103,10 +103,13 @@ component PlaceRow inherits Rectangle {
         enabled: root.place.fold != 0;
         width: root.place.fold != 0 ? 26px : 0px;
         height: parent.height;
-        accessible-role: root.place.fold != 0 ? AccessibleRole.button : AccessibleRole.none;
+        clicked => { root.folded(); }
+    }
+    if root.place.fold != 0: Rectangle {
+        width: 26px;
+        accessible-role: button;
         accessible-label: root.place.fold == 1 ? "Hide the drives" : "Show the drives";
         accessible-action-default => { root.folded(); }
-        clicked => { root.folded(); }
     }
 }
 
@@ -681,15 +684,18 @@ export component FolderWindow inherits Rectangle {
                         key-mark: root.part == 1 && root.at == i;
                         clicked => { root.enter(i); }
                     }
-                    if root.truncated && !root.loading: Text {
+                    if root.truncated && !root.loading: HorizontalLayout {
                         height: 32px;
-                        x: 14px;
-                        text: "Only the first names are shown.";
-                        vertical-alignment: center;
-                        font-family: Theme.font-ui;
-                        font-size: 12px;
-                        color: SettingsInk.sub;
-                        overflow: elide;
+                        padding-left: 14px;
+                        padding-right: 10px;
+                        Text {
+                            text: "Only the first names are shown.";
+                            vertical-alignment: center;
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            color: SettingsInk.sub;
+                            overflow: elide;
+                        }
                     }
                 }
             }

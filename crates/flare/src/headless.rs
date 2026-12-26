@@ -994,9 +994,6 @@ impl Scene {
             home: HOME.to_string(),
             clock: Rc::new(scene_now),
             post,
-            pick_folder: Rc::new(|_, done: Arc<dyn Fn(Option<PathBuf>) + Send + Sync>| {
-                done(None);
-            }),
             clipboard: Rc::new(|_: &str| {}),
             open_url: Rc::new(|_: &str| {}),
             // A terminal scene draws its front shell with the controller's decoration; every other
