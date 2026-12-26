@@ -1,9 +1,12 @@
 //! Git marks in the sidebar (rule 1532): the worker that reads them. One thread, started only while the Settings switch
-//! is on or the rows' second line shows the branch (rule 1819). It finds each folder's repo by walking up to its `.git` (no process), stats a few named files of the repo
+//! is on, the rows' second line shows the branch (rule 1819) or the agents are told about their pull requests. It finds each folder's repo by walking up to its `.git` (no process), stats a few named files of the repo
 //! every few seconds (no process either) and runs `git --no-optional-locks status --porcelain=v2 --branch -uno` only when
 //! one changed, when asked (an agent's turn ended) or when a folder is new. Repos are read once however many sessions
 //! sit in them. With a pull request tick on, one `gh api graphql` call every [`GH_POLL`] asks GitHub about every branch
-//! of a github.com remote at once, and once more soon after a push is seen. Flare never holds the token: `gh` does.
+//! of a github.com remote at once, and once more soon after a push is seen. A branch not asked about yet does not wait
+//! for the poll: GitHub is asked in the same pass, at least [`NEW_BRANCH_GAP`] after the last call. The same call
+//! carries the news of each branch's pull request (`pr_news`) while that is wanted. When `gh` is missing or signed out
+//! the UI is told why ([`News::Gh`]). Flare never holds the token: `gh` does.
 //! Every program runs with no window, below normal priority, with no input, and is killed when it hangs, with
 //! everything it started (rules 1911 and 1912). On macOS `git` and `gh` are looked for in the login shell's PATH and
 //! Homebrew, Apple's git shim is never run without the Command Line Tools, and network volumes are skipped
@@ -19,9 +22,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::git_marks::{
-    Backoff, GhError, LocalGit, PrInfo, PrKey, github_repo, graphql_query, parse_graphql,
+    Backoff, GhError, LocalGit, PrInfo, PrKey, PrLink, github_repo, graphql_query, parse_graphql,
     parse_status_v2, remote_url,
 };
+use crate::pr_news;
+use flare_settings::sidebar::GhTrouble;
 
 /// How often the repo files are statted.
 pub const STAT_EVERY: Duration = Duration::from_secs(3);
@@ -31,6 +36,8 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(20);
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
 /// After a push is seen, GitHub is asked this soon (its PR may have just been opened or merged).
 const AFTER_PUSH: Duration = Duration::from_secs(20);
+/// A branch not asked about yet waits at least this long after the last call, so a run of new branches shares one.
+const NEW_BRANCH_GAP: Duration = Duration::from_secs(20);
 
 /// What a program said.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,6 +278,11 @@ fn signature(paths: &[PathBuf]) -> Sig {
 pub struct FolderGit {
     pub local: Option<LocalGit>,
     pub pr: Option<PrInfo>,
+    /// Where that pull request is; there only with `pr`.
+    pub link: Option<PrLink>,
+    /// What GitHub last said of the branch for the messages about its pull request, while [`Want::news`] is on. `None`:
+    /// not known.
+    pub news: Option<(PrKey, pr_news::Answer)>,
 }
 
 /// Every folder the worker knows, by the folder as the UI named it.
@@ -282,12 +294,23 @@ pub struct Want {
     pub folders: BTreeSet<String>,
     /// Ask GitHub (a pull request tick is on).
     pub github: bool,
+    /// The same call also asks for what the messages about a pull request need. Only with `github`.
+    pub news: bool,
+}
+
+/// What the worker tells the UI thread.
+pub enum News {
+    Folders(Snapshot),
+    /// Why there are no pull requests, or that nothing is wrong any more. Said only when it changes.
+    Gh(Option<GhTrouble>),
 }
 
 enum Cmd {
     Want(Want),
     /// An agent's turn ended: read every repo again now.
     Nudge,
+    /// The user may have installed `gh` or signed in: try it again soon.
+    LookAgain,
 }
 
 /// The worker's handle. Dropping it ends the thread at its next wake.
@@ -296,11 +319,8 @@ pub struct GitWatch {
 }
 
 impl GitWatch {
-    /// Starts the worker. `post` hands each new snapshot to the UI thread.
-    pub fn start(
-        runner: Arc<dyn Runner>,
-        post: Arc<dyn Fn(Snapshot) + Send + Sync>,
-    ) -> Option<Self> {
+    /// Starts the worker. `post` hands its news to the UI thread.
+    pub fn start(runner: Arc<dyn Runner>, post: Arc<dyn Fn(News) + Send + Sync>) -> Option<Self> {
         let (tx, rx) = channel();
         std::thread::Builder::new()
             .name("flare-git-marks".into())
@@ -317,26 +337,49 @@ impl GitWatch {
     pub fn nudge(&self) {
         let _ = self.tx.send(Cmd::Nudge);
     }
+
+    pub fn look_again(&self) {
+        let _ = self.tx.send(Cmd::LookAgain);
+    }
+
+    /// A handle with no worker, and how many times it was asked to look again since the last count.
+    #[cfg(test)]
+    pub fn unmanned() -> (Self, impl Fn() -> usize) {
+        let (tx, rx) = channel();
+        let looks = move || {
+            rx.try_iter()
+                .filter(|c| matches!(c, Cmd::LookAgain))
+                .count()
+        };
+        (Self { tx }, looks)
+    }
 }
 
 struct RepoState {
     dirs: RepoDirs,
     sig: Option<Sig>,
     local: Option<LocalGit>,
+    /// The commit checked out, as git names it.
+    head: Option<String>,
     /// The GitHub repo of the branch's remote, read from the config.
     pr_key: Option<PrKey>,
 }
 
 struct Worker {
     runner: Arc<dyn Runner>,
-    post: Arc<dyn Fn(Snapshot) + Send + Sync>,
+    post: Arc<dyn Fn(News) + Send + Sync>,
     want: Want,
     /// Folder to its repo's top (`None`: not in a repo).
     folder_repo: HashMap<String, Option<PathBuf>>,
     repos: HashMap<PathBuf, RepoState>,
     prs: HashMap<PrKey, Option<PrInfo>>,
+    news: HashMap<PrKey, pr_news::Answer>,
     gh_next: Option<Instant>,
+    /// When `gh` was last run.
+    last_ask: Option<Instant>,
     backoff: Backoff,
+    /// Why `gh` is of no use, as last told.
+    trouble: Option<GhTrouble>,
     sent: Option<Snapshot>,
     dirty: bool,
     /// BLOCKING: whether a folder is on a local volume (macOS `statfs`; always yes elsewhere, where UNC paths are
@@ -350,7 +393,7 @@ const ON_LOCAL_VOLUME: fn(&Path) -> bool = macos::on_local_volume;
 const ON_LOCAL_VOLUME: fn(&Path) -> bool = |_| true;
 
 impl Worker {
-    fn new(runner: Arc<dyn Runner>, post: Arc<dyn Fn(Snapshot) + Send + Sync>) -> Self {
+    fn new(runner: Arc<dyn Runner>, post: Arc<dyn Fn(News) + Send + Sync>) -> Self {
         Self {
             runner,
             post,
@@ -358,8 +401,11 @@ impl Worker {
             folder_repo: HashMap::new(),
             repos: HashMap::new(),
             prs: HashMap::new(),
+            news: HashMap::new(),
             gh_next: None,
+            last_ask: None,
             backoff: Backoff::default(),
+            trouble: None,
             sent: None,
             dirty: false,
             on_local_volume: ON_LOCAL_VOLUME,
@@ -376,25 +422,40 @@ impl Worker {
                 rx.recv_timeout(STAT_EVERY)
             };
             match got {
-                Ok(Cmd::Want(w)) => self.set_want(w),
-                Ok(Cmd::Nudge) => self.dirty = true,
+                Ok(c) => self.take(c),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             // Take every waiting message before working, so a burst of changes is one pass.
             while let Ok(c) = rx.try_recv() {
-                match c {
-                    Cmd::Want(w) => self.set_want(w),
-                    Cmd::Nudge => self.dirty = true,
-                }
+                self.take(c);
             }
             self.pass(Instant::now());
         }
     }
 
+    fn take(&mut self, c: Cmd) {
+        match c {
+            Cmd::Want(w) => self.set_want(w),
+            Cmd::Nudge => self.dirty = true,
+            Cmd::LookAgain => self.look_again(Instant::now()),
+        }
+    }
+
+    /// Ends the long wait after a missing or signed-out `gh`; a back-off for any other reason stands.
+    fn look_again(&mut self, now: Instant) {
+        if self.trouble.is_some() {
+            let soon = self.last_ask.map_or(now, |l| (l + NEW_BRANCH_GAP).max(now));
+            self.gh_next = Some(self.gh_next.map_or(soon, |n| n.min(soon)));
+        }
+    }
+
     fn set_want(&mut self, w: Want) {
-        if w.github && !self.want.github {
+        if w.github && (!self.want.github || (w.news && !self.want.news)) {
             self.gh_next = Some(Instant::now());
+        }
+        if !w.news {
+            self.news.clear();
         }
         self.folder_repo.retain(|f, _| w.folders.contains(f));
         self.want = w;
@@ -419,6 +480,7 @@ impl Worker {
                         dirs: d,
                         sig: None,
                         local: None,
+                        head: None,
                         pr_key: None,
                     });
                 }
@@ -448,17 +510,24 @@ impl Worker {
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-            let local = match self
+            let (local, head) = match self
                 .runner
                 .run("git", &args, Some(&st.dirs.top), GIT_TIMEOUT)
             {
-                RunOut::Ok(out) => parse_status_v2(&out),
-                _ => None,
+                RunOut::Ok(out) => (parse_status_v2(&out), head_of(&out)),
+                _ => (None, None),
             };
             let was_ahead = st.local.as_ref().is_some_and(|l| l.counted && l.ahead > 0);
             let now_even = local.as_ref().is_some_and(|l| l.counted && l.ahead == 0);
             pushed |= was_ahead && now_even;
             st.pr_key = local.as_ref().and_then(|l| pr_key(&st.dirs, l));
+            // Another commit, or a push: what GitHub said before is of the old one. Not known until it answers again.
+            if (st.head != head || (was_ahead && now_even))
+                && let Some(k) = &st.pr_key
+            {
+                self.news.remove(k);
+            }
+            st.head = head;
             st.local = local;
             // Taken after the read, so the upstream's ref is in it.
             st.sig = Some(signature(&stat_paths(&st.dirs, st.local.as_ref())));
@@ -467,14 +536,29 @@ impl Worker {
             let soon = now + AFTER_PUSH;
             self.gh_next = Some(self.gh_next.map_or(soon, |n| n.min(soon)));
         }
-        if self.want.github && self.gh_next.is_none_or(|n| now >= n) {
-            self.ask_github();
-            self.gh_next = Some(now + self.backoff.delay());
+        let due = self.gh_next.is_none_or(|n| now >= n);
+        if self.want.github && (due || self.new_branch_due(now)) {
+            self.ask_github(now);
+            // An early call that worked leaves the planned one in place: it may be the one after a push.
+            if due || !self.backoff.is_clear() {
+                self.gh_next = Some(now + self.backoff.delay());
+            }
         }
         self.publish();
     }
 
-    fn ask_github(&mut self) {
+    /// A branch GitHub was not asked about yet may be asked about now: the last call worked and is long enough ago.
+    fn new_branch_due(&self, now: Instant) -> bool {
+        self.backoff.is_clear()
+            && self.last_ask.is_none_or(|l| now >= l + NEW_BRANCH_GAP)
+            && self
+                .repos
+                .values()
+                .filter_map(|r| r.pr_key.as_ref())
+                .any(|k| !self.prs.contains_key(k))
+    }
+
+    fn ask_github(&mut self, now: Instant) {
         let keys: Vec<PrKey> = self
             .repos
             .values()
@@ -485,7 +569,7 @@ impl Worker {
         if keys.is_empty() {
             return;
         }
-        let (query, vars) = graphql_query(&keys);
+        let (query, vars) = graphql_query(&keys, self.want.news);
         let mut args = vec![
             "api".to_string(),
             "graphql".to_string(),
@@ -496,35 +580,58 @@ impl Worker {
             args.push("-f".to_string());
             args.push(format!("{k}={v}"));
         }
+        self.last_ask = Some(now);
         let text = match self.runner.run("gh", &args, None, GH_TIMEOUT) {
             RunOut::Ok(t) => t,
             // A GraphQL error (a repo not found among others) still answers for the rest.
             RunOut::Failed(t) if t.trim_start().starts_with('{') => t,
-            RunOut::Missing => {
-                self.backoff.unavailable();
-                self.prs.clear();
-                return;
+            RunOut::Missing => return self.gh_unavailable(GhTrouble::NotFound),
+            RunOut::Failed(t) if t.contains("gh auth login") || t.contains("not logged") => {
+                return self.gh_unavailable(GhTrouble::SignedOut);
             }
-            RunOut::Failed(t) => {
-                if t.contains("gh auth login") || t.contains("not logged") {
-                    self.backoff.unavailable();
-                    self.prs.clear();
-                } else {
-                    self.backoff.failed();
-                }
-                return;
-            }
-            RunOut::TimedOut => {
-                self.backoff.failed();
-                return;
-            }
+            RunOut::Failed(_) | RunOut::TimedOut => return self.gh_failed(),
         };
         match parse_graphql(&text, keys.len()) {
             Ok(prs) => {
                 self.backoff.ok();
+                if self.want.news {
+                    self.news = keys
+                        .iter()
+                        .cloned()
+                        .zip(pr_news::parse(&text, keys.len()))
+                        .filter_map(|(k, a)| Some((k, a?)))
+                        .collect();
+                }
                 self.prs = keys.into_iter().zip(prs).collect();
+                self.set_trouble(None);
             }
-            Err(GhError::RateLimited | GhError::Bad) => self.backoff.failed(),
+            Err(GhError::SignedOut) => self.gh_unavailable(GhTrouble::SignedOut),
+            Err(GhError::RateLimited | GhError::Bad) => self.gh_failed(),
+        }
+    }
+
+    /// `gh` cannot answer until the user does something: no pull requests, and the longest wait.
+    fn gh_unavailable(&mut self, why: GhTrouble) {
+        self.backoff.unavailable();
+        self.prs.clear();
+        self.news.clear();
+        self.set_trouble(Some(why));
+    }
+
+    /// A failure that may pass by itself.
+    fn gh_failed(&mut self) {
+        // The longest wait was for a `gh` that could not answer at all.
+        if self.trouble.is_some() {
+            self.backoff.ok();
+        }
+        self.backoff.failed();
+        self.set_trouble(None);
+    }
+
+    fn set_trouble(&mut self, t: Option<GhTrouble>) {
+        if self.trouble != t {
+            self.trouble = t;
+            (self.post)(News::Gh(t));
         }
     }
 
@@ -534,25 +641,44 @@ impl Worker {
             .iter()
             .filter_map(|(f, top)| {
                 let st = self.repos.get(top.as_ref()?)?;
-                let pr = st
+                let found = st
                     .pr_key
                     .as_ref()
                     .filter(|_| self.want.github)
-                    .and_then(|k| self.prs.get(k).copied().flatten());
+                    .and_then(|k| Some((k, self.prs.get(k)?.as_ref()?)));
+                let news = st
+                    .pr_key
+                    .as_ref()
+                    .filter(|_| self.want.github && self.want.news)
+                    .and_then(|k| Some((k.clone(), self.news.get(k)?.clone())));
                 Some((
                     f.clone(),
                     FolderGit {
                         local: st.local.clone(),
-                        pr,
+                        pr: found.map(|(_, p)| p.clone()),
+                        link: found.map(|(k, p)| PrLink {
+                            owner: k.owner.clone(),
+                            repo: k.repo.clone(),
+                            number: p.number,
+                        }),
+                        news,
                     },
                 ))
             })
             .collect();
         if self.sent.as_ref() != Some(&snap) {
-            (self.post)(snap.clone());
+            (self.post)(News::Folders(snap.clone()));
             self.sent = Some(snap);
         }
     }
+}
+
+/// The commit checked out, from the same text as [`parse_status_v2`].
+fn head_of(status: &str) -> Option<String> {
+    let oid = status
+        .lines()
+        .find_map(|l| l.strip_prefix("# branch.oid "))?;
+    Some(oid.trim().to_string())
 }
 
 /// The GitHub branch a local branch's pull request comes from: the upstream's remote and branch, else `origin` and the
@@ -584,6 +710,8 @@ mod tests {
         git: Mutex<String>,
         gh: Mutex<Option<RunOut>>,
         calls: Mutex<Vec<String>>,
+        /// What `gh` was last asked, in one line.
+        asked: Mutex<String>,
     }
 
     impl Runner for Fake {
@@ -593,7 +721,10 @@ mod tests {
             assert!(!args.iter().any(|a| a.contains('\n')), "{args:?}");
             match prog {
                 "git" => RunOut::Ok(self.git.lock().unwrap().clone()),
-                _ => self.gh.lock().unwrap().clone().unwrap_or(RunOut::Missing),
+                _ => {
+                    *self.asked.lock().unwrap() = args.join(" ");
+                    self.gh.lock().unwrap().clone().unwrap_or(RunOut::Missing)
+                }
             }
         }
     }
@@ -639,12 +770,17 @@ mod tests {
         let g = Arc::clone(&got);
         let mut w = Worker::new(
             Arc::new(ProcRunner),
-            Arc::new(move |s| g.lock().unwrap().push(s)),
+            Arc::new(move |n| {
+                if let News::Folders(s) = n {
+                    g.lock().unwrap().push(s);
+                }
+            }),
         );
         let here = env!("CARGO_MANIFEST_DIR").to_string();
         w.set_want(Want {
             folders: [here.clone()].into(),
             github: true,
+            news: true,
         });
         w.pass(Instant::now());
         let snap = got.lock().unwrap().last().cloned().expect("a snapshot");
@@ -700,7 +836,14 @@ mod tests {
         let g = Arc::clone(&got);
         let runner: Arc<dyn Runner> = Arc::clone(fake) as Arc<dyn Runner>;
         (
-            Worker::new(runner, Arc::new(move |s| g.lock().unwrap().push(s))),
+            Worker::new(
+                runner,
+                Arc::new(move |n| {
+                    if let News::Folders(s) = n {
+                        g.lock().unwrap().push(s);
+                    }
+                }),
+            ),
             got,
         )
     }
@@ -718,6 +861,7 @@ mod tests {
         w.set_want(Want {
             folders: [a.clone(), b.clone()].into(),
             github: false,
+            ..Default::default()
         });
         w.pass(Instant::now());
         assert_eq!(fake.calls.lock().unwrap().as_slice(), ["git"]);
@@ -747,6 +891,7 @@ mod tests {
         w.set_want(Want {
             folders: [a.clone()].into(),
             github: true,
+            ..Default::default()
         });
         w.pass(Instant::now());
         w.dirty = true;
@@ -799,6 +944,7 @@ mod tests {
         w.set_want(Want {
             folders: [a.clone()].into(),
             github: false,
+            ..Default::default()
         });
         w.pass(Instant::now());
         // The temp folder may sit in a repo on some machines: only then can git have run.
@@ -823,18 +969,28 @@ mod tests {
         let fake = Arc::new(Fake::default());
         *fake.git.lock().unwrap() = STATUS.to_string();
         *fake.gh.lock().unwrap() = Some(RunOut::Ok(
-            r#"{"data":{"p0":{"pullRequests":{"nodes":[{"number":386,"state":"OPEN","isDraft":false,"isCrossRepository":false,"commits":{"nodes":[]}}]}}}}"#.into(),
+            r#"{"data":{"p0":{"pullRequests":{"nodes":[{"number":386,"title":"Fix the sidebar","state":"OPEN","isDraft":false,"isCrossRepository":false,"commits":{"nodes":[]}}]}}}}"#.into(),
         ));
         let (mut w, got) = worker(&fake);
         let a = main.display().to_string();
         w.set_want(Want {
             folders: [a.clone()].into(),
             github: true,
+            ..Default::default()
         });
         let now = Instant::now();
         w.pass(now);
         let snap = got.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(snap[&a].pr.map(|p| p.number), Some(386));
+        let pr = snap[&a].pr.as_ref().unwrap();
+        assert_eq!((pr.number, pr.title.as_str()), (386, "Fix the sidebar"));
+        assert_eq!(
+            snap[&a].link,
+            Some(PrLink {
+                owner: "o".into(),
+                repo: "r".into(),
+                number: 386
+            })
+        );
         assert_eq!(fake.calls.lock().unwrap().as_slice(), ["git", "gh"]);
         // Not again before the poll.
         w.pass(now + Duration::from_secs(10));
@@ -845,7 +1001,127 @@ mod tests {
         w.pass(now);
         assert_eq!(w.backoff.delay(), crate::git_marks::GH_POLL * 2);
         // The PR seen before is kept through a failure.
-        assert_eq!(w.sent.as_ref().unwrap()[&a].pr.map(|p| p.number), Some(386));
+        let kept = &w.sent.as_ref().unwrap()[&a];
+        assert_eq!(kept.pr.as_ref().map(|p| p.number), Some(386));
+    }
+
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// One open pull request with failed checks, as both blocks of the call name it.
+    fn failed_pr() -> RunOut {
+        let checks =
+            r#""commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}"#;
+        RunOut::Ok(format!(
+            r#"{{"data":{{"p0":{{"pullRequests":{{"nodes":[{{"number":386,"state":"OPEN","isDraft":false,"isCrossRepository":false,{checks}}}]}}}},"w0":{{"pullRequests":{{"nodes":[{{"number":386,"isDraft":false,"isCrossRepository":false,"headRefOid":"{HEAD}","mergeable":"MERGEABLE",{checks},"reviews":{{"nodes":[]}},"comments":{{"nodes":[]}}}}]}}}}}}}}"#
+        ))
+    }
+
+    /// Rule 1532: the messages about a pull request ride on the one call of the marks, with its pace and its back-off.
+    #[test]
+    fn news_uses_the_same_call_and_back_off() {
+        let t = tempfile::tempdir().unwrap();
+        let main = repo(t.path(), false);
+        let fake = Arc::new(Fake::default());
+        *fake.git.lock().unwrap() = STATUS.to_string();
+        *fake.gh.lock().unwrap() = Some(failed_pr());
+        let (mut w, _got) = worker(&fake);
+        let a = main.display().to_string();
+        let gh_calls = || {
+            let calls = fake.calls.lock().unwrap();
+            calls.iter().filter(|c| *c == "gh").count()
+        };
+        let want = |news| Want {
+            folders: [a.clone()].into(),
+            github: true,
+            news,
+        };
+        let head = |w: &Worker| {
+            let (key, answer) = w.sent.as_ref().unwrap()[&a].news.clone()?;
+            assert_eq!(key.branch, "feat/x");
+            answer.pr.map(|p| p.head)
+        };
+        // Off: not asked for, and not shown though the answer has it.
+        w.set_want(want(false));
+        w.pass(Instant::now());
+        assert_eq!((gh_calls(), head(&w)), (1, None));
+        assert!(!fake.asked.lock().unwrap().contains("w0:"));
+        // On: asked at once, both blocks in one call.
+        w.set_want(want(true));
+        let now = Instant::now();
+        w.pass(now);
+        assert_eq!((gh_calls(), head(&w).as_deref()), (2, Some(HEAD)));
+        {
+            let asked = fake.asked.lock().unwrap();
+            assert!(asked.contains("p0:") && asked.contains("w0:"), "{asked}");
+        }
+        // Not again before the poll.
+        assert_eq!(w.gh_next, Some(now + crate::git_marks::GH_POLL));
+        w.pass(now + Duration::from_secs(10));
+        assert_eq!(gh_calls(), 2);
+        // A failed call changes nothing, and the next wait doubles.
+        *fake.gh.lock().unwrap() = Some(RunOut::Failed("HTTP 429".into()));
+        w.gh_next = Some(now);
+        w.pass(now);
+        assert_eq!((gh_calls(), head(&w).as_deref()), (3, Some(HEAD)));
+        assert_eq!(w.gh_next, Some(now + crate::git_marks::GH_POLL * 2));
+        // An answer with no news block is not known.
+        *fake.gh.lock().unwrap() = Some(RunOut::Ok(r#"{"data":{"p0":null,"w0":null}}"#.into()));
+        w.gh_next = Some(now);
+        w.pass(now);
+        assert_eq!((gh_calls(), head(&w)), (4, None));
+        // Logged out: nothing is known any more.
+        *fake.gh.lock().unwrap() = Some(failed_pr());
+        w.gh_next = Some(now);
+        w.pass(now);
+        assert!(head(&w).is_some());
+        *fake.gh.lock().unwrap() = Some(RunOut::Missing);
+        w.gh_next = Some(now);
+        w.pass(now);
+        assert_eq!((gh_calls(), head(&w)), (6, None));
+        // Off again: no call, and nothing kept.
+        w.set_want(want(false));
+        w.pass(now);
+        assert_eq!(gh_calls(), 6);
+        assert!(w.news.is_empty());
+    }
+
+    /// Failed checks of a commit that was replaced are never told: after a new commit or a push the news is not known
+    /// until GitHub answers again. The marks keep what they had.
+    #[test]
+    fn a_new_commit_or_a_push_drops_the_old_news() {
+        let t = tempfile::tempdir().unwrap();
+        let main = repo(t.path(), false);
+        let a = main.display().to_string();
+        for changed in [
+            STATUS.replace("oid abc", "oid def"),
+            STATUS.replace("+2", "+0"),
+        ] {
+            let fake = Arc::new(Fake::default());
+            *fake.git.lock().unwrap() = STATUS.to_string();
+            *fake.gh.lock().unwrap() = Some(failed_pr());
+            let (mut w, _got) = worker(&fake);
+            w.set_want(Want {
+                folders: [a.clone()].into(),
+                github: true,
+                news: true,
+            });
+            let now = Instant::now();
+            w.pass(now);
+            // A turn that changed nothing keeps it.
+            w.dirty = true;
+            w.pass(now);
+            assert!(w.sent.as_ref().unwrap()[&a].news.is_some());
+            *fake.git.lock().unwrap() = changed;
+            w.dirty = true;
+            w.pass(now);
+            let shown = w.sent.as_ref().unwrap()[&a].clone();
+            assert_eq!(shown.news, None);
+            assert_eq!(shown.pr.map(|p| p.number), Some(386));
+            // The next answer brings it back.
+            w.gh_next = Some(now);
+            w.pass(now);
+            assert!(w.sent.as_ref().unwrap()[&a].news.is_some());
+        }
     }
 
     #[test]
@@ -859,10 +1135,11 @@ mod tests {
         w.set_want(Want {
             folders: [a.clone()].into(),
             github: true,
+            ..Default::default()
         });
         w.pass(Instant::now());
         let snap = got.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(snap[&a].pr, None);
+        assert_eq!((&snap[&a].pr, &snap[&a].link), (&None, &None));
         assert!(snap[&a].local.is_some());
         assert_eq!(w.backoff.delay(), crate::git_marks::GH_MAX_WAIT);
     }
@@ -878,6 +1155,7 @@ mod tests {
         w.set_want(Want {
             folders: [main.display().to_string()].into(),
             github: true,
+            ..Default::default()
         });
         let now = Instant::now();
         w.pass(now);
@@ -887,6 +1165,267 @@ mod tests {
         w.dirty = true;
         w.pass(now);
         assert!(w.gh_next.unwrap() <= now + AFTER_PUSH);
+    }
+
+    /// An answer with no pull request for any number of branches.
+    const NO_PRS: &str = r#"{"data":{}}"#;
+
+    impl Fake {
+        fn set_git(&self, out: &str) {
+            *self.git.lock().unwrap() = out.to_string();
+        }
+
+        fn gh_calls(&self) -> usize {
+            let calls = self.calls.lock().unwrap();
+            calls.iter().filter(|c| *c == "gh").count()
+        }
+    }
+
+    /// A worker that wants pull requests for one repo on `feat/x`, not run yet.
+    fn asking(dir: &Path, gh: Option<RunOut>) -> (Worker, Arc<Fake>) {
+        let main = repo(dir, false);
+        let fake = Arc::new(Fake::default());
+        fake.set_git(STATUS);
+        *fake.gh.lock().unwrap() = gh;
+        let (mut w, _got) = worker(&fake);
+        w.set_want(Want {
+            folders: [main.display().to_string()].into(),
+            github: true,
+            ..Default::default()
+        });
+        (w, fake)
+    }
+
+    #[test]
+    fn a_new_branch_is_asked_about_at_once() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut w, fake) = asking(t.path(), Some(RunOut::Ok(NO_PRS.into())));
+        let now = Instant::now();
+        // A detached HEAD has nothing to ask about: `gh` does not run, so it starts no gap.
+        fake.set_git("# branch.oid abc\n# branch.head (detached)\n");
+        w.pass(now);
+        assert_eq!(fake.gh_calls(), 0);
+        fake.set_git(STATUS);
+        w.dirty = true;
+        w.pass(now + Duration::from_secs(3));
+        assert_eq!(fake.gh_calls(), 1);
+        fake.set_git(&STATUS.replace("feat/x", "feat/y"));
+        w.dirty = true;
+        w.pass(now + Duration::from_secs(33));
+        assert_eq!(fake.gh_calls(), 2);
+        let asked: Vec<&str> = w.prs.keys().map(|k| k.branch.as_str()).collect();
+        assert_eq!(asked, ["feat/y"]);
+    }
+
+    #[test]
+    fn a_new_branch_keeps_the_call_after_a_push_unless_it_fails() {
+        for (answer, works) in [
+            (RunOut::Ok(NO_PRS.into()), true),
+            (RunOut::Failed("HTTP 502".into()), false),
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut w, fake) = asking(t.path(), Some(RunOut::Ok(NO_PRS.into())));
+            let now = Instant::now();
+            w.pass(now);
+            let pushed = now + Duration::from_secs(25);
+            let even = STATUS.replace("+2", "+0");
+            fake.set_git(&even);
+            w.dirty = true;
+            w.pass(pushed);
+            assert_eq!(fake.gh_calls(), 1);
+            fake.set_git(&even.replace("feat/x", "feat/y"));
+            *fake.gh.lock().unwrap() = Some(answer);
+            let moved = pushed + Duration::from_secs(5);
+            w.dirty = true;
+            w.pass(moved);
+            assert_eq!(fake.gh_calls(), 2);
+            let next = if works {
+                pushed + AFTER_PUSH
+            } else {
+                moved + w.backoff.delay()
+            };
+            assert_eq!(w.gh_next, Some(next));
+        }
+    }
+
+    #[test]
+    fn new_branches_inside_the_gap_share_one_call() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut w, fake) = asking(t.path(), Some(RunOut::Ok(NO_PRS.into())));
+        let now = Instant::now();
+        w.pass(now);
+        assert_eq!(fake.gh_calls(), 1);
+        let mut want = w.want.clone();
+        for name in ["two", "three"] {
+            let main = repo(&t.path().join(name), false);
+            std::fs::write(
+                main.join(".git/config"),
+                format!("[remote \"origin\"]\n\turl = git@github.com:o/{name}.git\n"),
+            )
+            .unwrap();
+            want.folders.insert(main.display().to_string());
+        }
+        w.set_want(want);
+        w.pass(now + Duration::from_secs(5));
+        w.pass(now + NEW_BRANCH_GAP - Duration::from_secs(1));
+        assert_eq!(fake.gh_calls(), 1);
+        w.pass(now + NEW_BRANCH_GAP);
+        assert_eq!(fake.gh_calls(), 2);
+        assert_eq!(w.prs.len(), 3);
+        w.pass(now + NEW_BRANCH_GAP * 2);
+        assert_eq!(fake.gh_calls(), 2);
+    }
+
+    #[test]
+    fn a_known_branch_is_not_asked_early() {
+        // With a pull request, and answered with none.
+        let with_pr = r#"{"data":{"p0":{"pullRequests":{"nodes":[{"number":7,"title":"","state":"OPEN","isDraft":false,"isCrossRepository":false,"commits":{"nodes":[]}}]}}}}"#;
+        for answer in [with_pr, NO_PRS] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut w, fake) = asking(t.path(), Some(RunOut::Ok(answer.into())));
+            let now = Instant::now();
+            w.pass(now);
+            assert_eq!(fake.gh_calls(), 1);
+            // Away to a new branch and back inside the gap: nothing new is left to ask about.
+            for (secs, status) in [
+                (5, STATUS.replace("feat/x", "feat/y")),
+                (10, STATUS.to_string()),
+                (30, STATUS.replace("+2", "+3")),
+            ] {
+                fake.set_git(&status);
+                w.dirty = true;
+                w.pass(now + Duration::from_secs(secs));
+                assert_eq!(fake.gh_calls(), 1, "{answer} at {secs} s");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_branch_waits_while_a_failure_backs_off() {
+        let limited = r#"{"errors":[{"type":"RATE_LIMITED"}]}"#;
+        for answer in [
+            RunOut::Failed("HTTP 502".into()),
+            RunOut::Ok(limited.into()),
+            RunOut::TimedOut,
+            RunOut::Missing,
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut w, fake) = asking(t.path(), Some(answer.clone()));
+            let now = Instant::now();
+            w.pass(now);
+            assert_eq!(fake.gh_calls(), 1, "{answer:?}");
+            fake.set_git(&STATUS.replace("feat/x", "feat/y"));
+            w.dirty = true;
+            w.pass(now + Duration::from_secs(60));
+            assert_eq!(fake.gh_calls(), 1, "{answer:?}");
+            // It is asked about when the back-off is over.
+            let next = w.gh_next.unwrap();
+            assert_eq!(next, now + w.backoff.delay());
+            w.pass(next);
+            assert_eq!(fake.gh_calls(), 2, "{answer:?}");
+        }
+    }
+
+    /// Every reason the worker tells from now on.
+    fn reasons(w: &mut Worker) -> Arc<Mutex<Vec<Option<GhTrouble>>>> {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = Arc::clone(&told);
+        w.post = Arc::new(move |n| {
+            if let News::Gh(why) = n {
+                t.lock().unwrap().push(why);
+            }
+        });
+        told
+    }
+
+    /// Runs `gh` again at once and lets it say `answer`; `None` for a `gh` that is not installed.
+    fn ask_again(w: &mut Worker, fake: &Fake, now: Instant, answer: Option<RunOut>) {
+        *fake.gh.lock().unwrap() = answer;
+        w.gh_next = Some(now);
+        w.pass(now);
+    }
+
+    const SIGNED_OUT: &str =
+        "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, set GH_TOKEN";
+    const EXPIRED: &str = r#"{"message":"Bad credentials","status":"401"}"#;
+
+    #[test]
+    fn a_missing_or_signed_out_gh_names_the_reason_once_and_a_call_that_works_clears_it() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut w, fake) = asking(t.path(), None);
+        let told = reasons(&mut w);
+        let now = Instant::now();
+        w.pass(now);
+        ask_again(&mut w, &fake, now, None);
+        let missing = Some(GhTrouble::NotFound);
+        assert_eq!(told.lock().unwrap().as_slice(), [missing]);
+        for text in [SIGNED_OUT, EXPIRED] {
+            ask_again(&mut w, &fake, now, Some(RunOut::Failed(text.into())));
+            assert_eq!(w.backoff.delay(), crate::git_marks::GH_MAX_WAIT);
+        }
+        let out = Some(GhTrouble::SignedOut);
+        assert_eq!(told.lock().unwrap().as_slice(), [missing, out]);
+        for _ in 0..2 {
+            ask_again(&mut w, &fake, now, Some(RunOut::Ok(NO_PRS.into())));
+        }
+        assert_eq!(told.lock().unwrap().as_slice(), [missing, out, None]);
+    }
+
+    #[test]
+    fn a_title_that_says_bad_credentials_is_no_trouble() {
+        let t = tempfile::tempdir().unwrap();
+        let answer = r#"{"data":{"p0":{"pullRequests":{"nodes":[{"number":7,"title":"Bad credentials: run gh auth login","state":"OPEN","isDraft":false,"isCrossRepository":false,"commits":{"nodes":[]}}]}}},"errors":[{"type":"NOT_FOUND"}]}"#;
+        let (mut w, _fake) = asking(t.path(), Some(RunOut::Failed(answer.into())));
+        let told = reasons(&mut w);
+        w.pass(Instant::now());
+        assert!(told.lock().unwrap().is_empty());
+        assert!(w.prs.values().flatten().any(|p| p.number == 7));
+    }
+
+    #[test]
+    fn another_failure_names_no_reason_and_starts_its_own_back_off() {
+        let limited = r#"{"errors":[{"type":"RATE_LIMITED"}]}"#;
+        for answer in [
+            RunOut::Failed("HTTP 502".into()),
+            RunOut::Failed(limited.into()),
+            RunOut::TimedOut,
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut w, fake) = asking(t.path(), Some(answer.clone()));
+            let told = reasons(&mut w);
+            let now = Instant::now();
+            w.pass(now);
+            assert!(told.lock().unwrap().is_empty(), "{answer:?}");
+            ask_again(&mut w, &fake, now, None);
+            // The reason goes, and the long wait of the missing `gh` with it.
+            ask_again(&mut w, &fake, now, Some(answer.clone()));
+            let want = [Some(GhTrouble::NotFound), None];
+            assert_eq!(told.lock().unwrap().as_slice(), want, "{answer:?}");
+            assert_eq!(w.backoff.delay(), crate::git_marks::GH_POLL * 2);
+        }
+    }
+
+    #[test]
+    fn looking_again_asks_only_while_there_is_a_reason_and_keeps_the_gap() {
+        let secs = Duration::from_secs;
+        let t = tempfile::tempdir().unwrap();
+        let (mut w, fake) = asking(t.path(), None);
+        let now = Instant::now();
+        w.pass(now);
+        w.look_again(now + secs(5));
+        w.pass(now + secs(5));
+        assert_eq!(fake.gh_calls(), 1);
+        w.pass(now + NEW_BRANCH_GAP);
+        assert_eq!(fake.gh_calls(), 2);
+        // Long after the last call: at once.
+        *fake.gh.lock().unwrap() = Some(RunOut::Failed("HTTP 502".into()));
+        w.look_again(now + secs(100));
+        w.pass(now + secs(100));
+        assert_eq!(fake.gh_calls(), 3);
+        // A failure with no reason to name keeps its back-off.
+        w.look_again(now + secs(200));
+        w.pass(now + secs(200));
+        assert_eq!(fake.gh_calls(), 3);
     }
 
     #[test]

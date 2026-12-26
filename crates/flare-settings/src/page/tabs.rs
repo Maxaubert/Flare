@@ -5,8 +5,7 @@
 //! (rule 1819) and the mark colours (three colour rows;
 //! a pick saves at once, rule 1807). The mark colours are drawn only while the indicator is Bar: the Ring marks are mono,
 //! in the tab name's ink, so the three colours change nothing on them (Max, 2026-11-11: "these should be hidden if you
-//! use the ring style"). The one Ring surface that still wears them is the dots on the +N button of an overflowing strip;
-//! a pick made under Bar stays in force there (regression rule 1140).
+//! use the ring style"; regression rule 1140). A pick made under Bar is kept for the next time Bar is chosen.
 
 use super::{
     BlockModel, Control, PageEnv, PageModel, RowModel, SectionModel, opts, plain_row, section,
@@ -15,7 +14,6 @@ use super::{
 use crate::agent_prefs::{agent_moves_on, taskbar_badge_on};
 use crate::look::{AgentColourState, AgentIndicator};
 use crate::rows::{RowDef, row};
-use crate::tab_layout::{TabLayout, tab_layout};
 use crate::tab_line::tab_line;
 use flare_theme::colour_contrast::AlphaRange;
 
@@ -28,9 +26,6 @@ const OWN_COLOUR: &str = "Your own colour.";
 
 /// The Tabs page id.
 const PAGE_ID: &str = "tabs";
-
-/// The second line's subtext with horizontal tabs, where no row has one.
-const LINE_SUB_HORIZONTAL: &str = "Only with vertical tabs.";
 
 /// The Tabs page: the marks, the second line and, with Bar only, the marks' colours.
 pub fn build(env: &PageEnv<'_>) -> PageModel {
@@ -83,10 +78,9 @@ fn marks_section(env: &PageEnv<'_>) -> SectionModel {
     section("marks", blocks)
 }
 
-/// The second line of a sidebar row (rule 1819): greyed with horizontal tabs, the stored choice kept.
+/// The second line of a sidebar row (rule 1819).
 fn line_section(env: &PageEnv<'_>) -> SectionModel {
-    let open = tab_layout(env.prefs) == TabLayout::Vertical;
-    let mut row = plain_row(
+    let row = plain_row(
         def("tab-line"),
         Control::Select {
             value: tab_line(env.prefs).word().to_string(),
@@ -100,10 +94,6 @@ fn line_section(env: &PageEnv<'_>) -> SectionModel {
             ]),
         },
     );
-    if !open {
-        row.sub = LINE_SUB_HORIZONTAL.to_string();
-    }
-    row.off = !open;
     section("tab-line", vec![BlockModel::Row(row)])
 }
 
@@ -201,10 +191,10 @@ mod tests {
         }
     }
 
-    /// Rules 1819 and 1820: the six choices, Path first and in force; greyed with horizontal tabs, the choice kept.
+    /// Rules 1819 and 1820: the six choices, Path first and in force. A profile that stored horizontal tabs,
+    /// which are gone (issue #355), has the same row, never a greyed one.
     #[test]
-    fn the_second_line_offers_six_choices_and_is_greyed_with_horizontal_tabs() {
-        use crate::tab_layout::set_tab_layout;
+    fn the_second_line_offers_six_choices() {
         use crate::tab_line::{TabLine, set_tab_line};
         let prefs = PrefStore::memory();
         let look = LookStore::new(PrefStore::memory());
@@ -228,10 +218,10 @@ mod tests {
         assert_eq!((value.as_str(), off), ("path", false));
         assert_eq!(sub, "Shown under each tab name.");
         set_tab_line(&prefs, TabLine::Branch);
-        set_tab_layout(&prefs, TabLayout::Horizontal);
+        prefs.set("flare.window.tabLayout", "horizontal");
         let (value, _, sub, off) = read();
-        assert_eq!((value.as_str(), off), ("branch", true));
-        assert_eq!(sub, "Only with vertical tabs.");
+        assert_eq!((value.as_str(), off), ("branch", false));
+        assert_eq!(sub, "Shown under each tab name.");
     }
 
     #[test]

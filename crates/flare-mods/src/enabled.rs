@@ -26,8 +26,8 @@
 
 use crate::grants::Choices;
 use crate::manifest::valid_id;
+use flare_base::atomic::{Opened, open_text, write_atomic};
 use flare_ctl::Permission;
-use flare_settings::atomic::{Opened, open_text, write_atomic};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

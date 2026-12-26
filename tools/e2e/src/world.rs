@@ -120,10 +120,11 @@ pub fn store_setting(profile: &Path, key: &str, value: &str) -> Result<(), Strin
     fs::write(&file, Value::Object(map).to_string()).map_err(|e| e.to_string())
 }
 
-/// Puts the tabs along the top in the closed profile. Vertical is the default since 2026-11-11; a
-/// scenario written for the strip says so with this before it launches.
-pub fn tabs_along_the_top(profile: &Path) -> Result<(), String> {
-    store_setting(profile, "flare.window.tabLayout", "horizontal")
+/// Collapses the sidebar in the closed profile, so the terminal has the window's whole width. A fresh
+/// profile starts with the sidebar open at 220 px; a scenario that needs the wide grid (and clicks no
+/// tab, for a collapsed sidebar shows none) says so with this before it launches.
+pub fn sidebar_collapsed(profile: &Path) -> Result<(), String> {
+    store_setting(profile, "flare.window.sidebar", "collapsed")
 }
 
 /// Makes the tab marks Bar in the closed profile. Ring is the default, and with Ring Settings draws
@@ -285,24 +286,24 @@ mod settings_tests {
     use super::*;
 
     #[test]
-    fn tabs_along_the_top_keeps_the_keys_already_stored() {
+    fn sidebar_collapsed_keeps_the_keys_already_stored() {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
-        tabs_along_the_top(&profile).unwrap();
+        sidebar_collapsed(&profile).unwrap();
         let read = || -> Value {
             serde_json::from_str(&fs::read_to_string(profile.join("settings.json")).unwrap())
                 .unwrap()
         };
-        assert_eq!(read(), json!({ "flare.window.tabLayout": "horizontal" }));
+        assert_eq!(read(), json!({ "flare.window.sidebar": "collapsed" }));
         fs::write(
             profile.join("settings.json"),
-            r#"{"flare.term.fontPct":"130","flare.window.tabLayout":"vertical"}"#,
+            r#"{"flare.term.fontPct":"130","flare.window.sidebar":"open"}"#,
         )
         .unwrap();
-        tabs_along_the_top(&profile).unwrap();
+        sidebar_collapsed(&profile).unwrap();
         assert_eq!(
             read(),
-            json!({ "flare.term.fontPct": "130", "flare.window.tabLayout": "horizontal" })
+            json!({ "flare.term.fontPct": "130", "flare.window.sidebar": "collapsed" })
         );
         fs::write(profile.join("settings.json"), "not json").unwrap();
         store_setting(&profile, "flare.window.edges", "faint").unwrap();
@@ -310,10 +311,10 @@ mod settings_tests {
     }
 
     #[test]
-    fn marks_as_bar_stores_minimal_beside_the_strip() {
+    fn marks_as_bar_stores_minimal_beside_the_sidebar() {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
-        tabs_along_the_top(&profile).unwrap();
+        sidebar_collapsed(&profile).unwrap();
         marks_as_bar(&profile).unwrap();
         let read: Value =
             serde_json::from_str(&fs::read_to_string(profile.join("settings.json")).unwrap())
@@ -321,7 +322,7 @@ mod settings_tests {
         assert_eq!(
             read,
             json!({
-                "flare.window.tabLayout": "horizontal",
+                "flare.window.sidebar": "collapsed",
                 "flare.term.agentIndicator": "minimal"
             })
         );

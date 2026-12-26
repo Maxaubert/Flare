@@ -295,8 +295,7 @@ mod tests {
         let log = tmp.path().join("agent.log");
         let raw = tmp.path().join("agent.args");
         // The fake agents are the programs the checked resume lines start (`RESUMES`), so the agent
-        // list stays in flare-agent's kinds: flare-shells cannot depend on flare-agent (flare-agent
-        // -> flare-win -> flare-shells would be a cycle).
+        // list stays in flare-agent's kinds: flare-shells takes nothing from flare-agent.
         for (_, line) in RESUMES {
             let agent = line.split(' ').next().unwrap_or_default();
             let p = bin.join(agent);
@@ -386,6 +385,24 @@ mod tests {
             // Anything that is not an id is never run.
             assert_eq!(resume_in(shell, "x; touch pwned"), "", "{shell}");
             assert_eq!(resume_in(shell, "--help"), "", "{shell}");
+        }
+    }
+
+    /// A fork's mark starts the resume of the id behind it with `--fork-session`; behind the mark too, only an id runs.
+    #[test]
+    fn a_fork_mark_starts_the_fork_and_nothing_else() {
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            let mark = |id: &str| format!("{}{id}", crate::resume::FORK_MARK);
+            assert_eq!(
+                resume_in(shell, &mark(ID)),
+                format!("claude --resume {ID} --fork-session|env=unset\n"),
+                "{shell}"
+            );
+            for bad in ["x; touch pwned", "--help", ""] {
+                let env = [(crate::resume::RESUME_ENV.to_string(), mark(bad))];
+                let (log, _, ran) = start_in(shell, &env);
+                assert_eq!((log.as_str(), ran), ("", false), "{shell} {bad:?}");
+            }
         }
     }
 

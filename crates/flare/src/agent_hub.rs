@@ -26,6 +26,7 @@ use flare_agent::sonara::post_question_shown;
 use flare_agent::tab_look::Switches;
 use flare_diag::agent_diag::{AgentDiag, DiagSink, DiagValue, MarkSets};
 use flare_dictation::route::SendTab;
+use flare_surfaces::ended::EndKind;
 use flare_term::handle::TermHandle;
 use flare_term::session::SessionManager;
 use std::cell::RefCell;
@@ -57,6 +58,8 @@ pub type EnvOf = dyn Fn(&str) -> Option<String> + Send + Sync;
 pub struct HubDeps {
     /// Milliseconds, monotonic.
     pub now: Rc<dyn Fn() -> u64>,
+    /// Milliseconds since the Unix epoch (production: [`epoch_ms`]): when a tab's listed state changed.
+    pub wall: Rc<dyn Fn() -> u64>,
     /// `TabHost::handle`.
     pub handle: Rc<HandleOf>,
     /// `SessionManager::tab_token`: the tab's `FLARE_TAB_ID`.
@@ -261,6 +264,20 @@ struct FreshRead {
     permission: Option<String>,
 }
 
+/// What the hub counted in one tab for the automatic messages: each count only goes up, so a change since an earlier
+/// read shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TabCounts {
+    /// Every key, paste or line typed in the tab, Flare's own included.
+    typed: u64,
+    /// The prompts the agent's hooks reported (a working signal that names the session).
+    prompt_hooks: u64,
+    /// The answers of the process poll.
+    looks: u64,
+    /// The last of them says Claude runs there.
+    look_claude: bool,
+}
+
 pub struct AgentHub {
     deps: HubDeps,
     ind: Indicator,
@@ -335,6 +352,11 @@ pub struct AgentHub {
     /// Each tab's count of turn edges its hooks said (UserPromptSubmit, Stop, StopFailure): the panels' glow resets on
     /// each one (Max, 2026-12-09), even when the stop and the next prompt land in one batch.
     turn_counts: HashMap<String, u64>,
+    /// What was counted in each tab for the automatic messages.
+    counts: HashMap<String, TabCounts>,
+    /// Each tab's state word for the session list ([`AgentHub::list_word`]) and the wall time it last changed (issue
+    /// #61). From the moment the hub first hears of the tab; gone with it.
+    states: HashMap<String, (&'static str, u64)>,
     diag: AgentDiag,
     poll: Option<Box<dyn PollCtl>>,
     tx: Sender<PollMsg>,
@@ -377,6 +399,8 @@ impl AgentHub {
             question_count: 0,
             hook_questions: HashMap::new(),
             turn_counts: HashMap::new(),
+            counts: HashMap::new(),
+            states: HashMap::new(),
             diag,
             poll: None,
             tx,
@@ -496,6 +520,15 @@ impl AgentHub {
     }
 
     fn ind_handle(&mut self, now: u64, ev: Event) {
+        let tab = match &ev {
+            Event::Title { tab, .. }
+            | Event::Signal { tab, .. }
+            | Event::Status { tab, .. }
+            | Event::Output { tab }
+            | Event::Key { tab, .. }
+            | Event::Poll { tab, .. }
+            | Event::Prompt { tab } => tab.clone(),
+        };
         let screen = HandleScreen {
             handle: &*self.deps.handle,
             blind: &self.remote,
@@ -505,6 +538,34 @@ impl AgentHub {
         self.run_effects(effects);
         // The question state may begin or end at any event of a batch: kept in step here, not only at `settle`.
         self.sync_questions(now);
+        // So may the listed state: a turn that ends and a new one in one batch is a new time.
+        self.stamp_state(&tab);
+    }
+
+    /// The tab's state in the session list (issue #61): the mark's word in [`tab_state`]'s order with `done` given as
+    /// `finished`, `idle` for an agent with no mark, `none` with no agent.
+    fn list_word(&self, tab: &str) -> &'static str {
+        match tab_state(&self.ind, tab) {
+            Some("done") => "finished",
+            Some(word) => word,
+            None if self.agent_here(tab) => "idle",
+            None => "none",
+        }
+    }
+
+    /// Keeps the tab's listed state: another word takes the wall time of now, the same word keeps its time.
+    fn stamp_state(&mut self, tab: &str) {
+        let word = self.list_word(tab);
+        if self.states.get(tab).is_none_or(|(held, _)| *held != word) {
+            let at = (self.deps.wall)();
+            self.states.insert(tab.to_string(), (word, at));
+        }
+    }
+
+    /// The tab's state word (`question`, `failed`, `working`, `finished`, `idle` or `none`) and when it last changed, in
+    /// milliseconds since the Unix epoch. None for a tab the hub does not know.
+    pub fn listed_state(&self, tab: &str) -> Option<(&'static str, u64)> {
+        self.states.get(tab).copied()
     }
 
     /// Keeps the pending questions' records in step with the question marks: a question that began now gets its start
@@ -876,6 +937,10 @@ impl AgentHub {
             let ind = &self.ind;
             self.diag
                 .log_marks(&sets, &|id| ind.agent_kind(id).map(kind_word), now);
+            // A look, a deadline and a host's status move marks with no event of the tab.
+            for tab in self.order.clone() {
+                self.stamp_state(&tab);
+            }
             self.changed = true;
         }
     }
@@ -906,6 +971,25 @@ impl AgentHub {
             .filter(|t| !self.hidden.contains(*t))
             .filter(|t| self.ind.question_ids().contains(*t) && self.ind.agent_ids().contains(*t))
             .cloned()
+            .collect()
+    }
+
+    /// The tabs whose agent has stopped out of sight, by their Finished or Failed mark, in the same order. Claude's
+    /// failure at its usage limit is one of its own (the same word as rule 1733). A tab that asks or works, work left in
+    /// the background too, has not stopped, and a hidden session's end is its opener's to tell (rule 1304).
+    pub fn ended_tabs(&self) -> Vec<(String, EndKind)> {
+        self.order
+            .iter()
+            .filter(|t| !self.hidden.contains(*t) && self.ind.agent_ids().contains(*t))
+            .filter_map(|t| {
+                let kind = match tab_state(&self.ind, t)? {
+                    "done" => EndKind::Finished,
+                    "failed" if self.ind.failed_kind(t) == Some("rate_limit") => EndKind::Limit,
+                    "failed" => EndKind::Failed,
+                    _ => return None,
+                };
+                Some((t.clone(), kind))
+            })
             .collect()
     }
 
@@ -956,6 +1040,9 @@ impl AgentHub {
                         if edge {
                             *self.turn_counts.entry(id.clone()).or_default() += 1;
                             self.changed = true;
+                        }
+                        if signal.state == HookState::Working && signal.session.is_some() {
+                            self.counts.entry(id.clone()).or_default().prompt_hooks += 1;
                         }
                         if let Some(session) = &signal.session {
                             self.last_sessions.insert(id.clone(), session.clone());
@@ -1030,6 +1117,7 @@ impl AgentHub {
                 HostEvent::Typed { id } => {
                     self.prompt_fresh.remove(id);
                     self.typed_since_start.insert(id.clone());
+                    self.counts.entry(id.clone()).or_default().typed += 1;
                     self.ind.activity.mark_touched(id, now);
                 }
                 HostEvent::AnswerKey { id, key } => {
@@ -1292,6 +1380,8 @@ impl AgentHub {
         self.question_recs.remove(tab);
         self.hook_questions.remove(tab);
         self.turn_counts.remove(tab);
+        self.counts.remove(tab);
+        self.states.remove(tab);
         self.ind.forget(tab);
         self.arms.remove(tab);
         if let Some(mut w) = self.watches.remove(tab) {
@@ -1318,6 +1408,7 @@ impl AgentHub {
     fn note_tab(&mut self, tab: &str) {
         if self.tabs.insert(tab.to_string()) {
             self.order.push(tab.to_string());
+            self.stamp_state(tab);
         }
     }
 
@@ -1387,6 +1478,9 @@ impl AgentHub {
                 continue;
             }
             self.polled.insert(msg.id.clone());
+            let c = self.counts.entry(msg.id.clone()).or_default();
+            c.looks += 1;
+            c.look_claude = msg.present && msg.kind == Some(DetectedAgent::Claude);
             // The poll sends changes only, so this is rare: the trail behind what `tabs.json` says about the
             // tab's agent (2026-10-25: two Claude tabs came back as plain shells and the log could not say why).
             let kind = msg
@@ -1607,6 +1701,44 @@ impl AgentHub {
         }
     }
 
+    fn counts_of(&self, tab: &str) -> TabCounts {
+        self.counts.get(tab).copied().unwrap_or_default()
+    }
+
+    /// How many times something was typed in the tab, Flare's own typing included.
+    pub fn typed_count(&self, tab: &str) -> u64 {
+        self.counts_of(tab).typed
+    }
+
+    /// How long ago something was last typed in the tab (ms); None: never.
+    pub fn typed_ago(&self, tab: &str) -> Option<u64> {
+        let at = self.ind.activity.last_input(tab)?;
+        Some(self.now().saturating_sub(at))
+    }
+
+    /// How many prompts the tab's agent hooks have reported.
+    pub fn prompt_hooks(&self, tab: &str) -> u64 {
+        self.counts_of(tab).prompt_hooks
+    }
+
+    /// How many answers the process poll gave for the tab, and whether the last one says Claude runs there.
+    pub fn looks(&self, tab: &str) -> (u64, bool) {
+        let c = self.counts_of(tab);
+        (c.looks, c.look_claude)
+    }
+
+    /// Asks the poll for a new answer about this tab, changed or not ([`AgentHub::looks`] counts it). Not where the
+    /// poll is blind (WSL, a remote tab): its "no agent" there would undo a real claim.
+    pub fn ask_look(&self, tab: &str) {
+        if self.poll_blind(tab) {
+            return;
+        }
+        if let Some(p) = &self.poll {
+            p.again(tab);
+            p.soon(START_LOOK_MS);
+        }
+    }
+
     /// The agent's hooks named the folder its session works in: the latest wins.
     pub fn set_agent_folder(&mut self, tab: &str, folder: &str) {
         // The first folder named is the session's start folder (rule 1248).
@@ -1803,8 +1935,8 @@ fn event_tab(ev: &HostEvent) -> Option<&str> {
     }
 }
 
-/// Milliseconds since the Unix epoch: the stamp a diag record carries.
-fn epoch_ms() -> u64 {
+/// Milliseconds since the Unix epoch: the stamp a diag record carries, and the hub's wall clock.
+pub(crate) fn epoch_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -1907,6 +2039,8 @@ mod tests {
     use std::sync::Mutex;
 
     const CLAUDE_TITLE: &str = "✳ Claude Code";
+    /// The rig's wall clock at the start (ms since the Unix epoch).
+    const WALL: u64 = 1_766_000_000_000;
 
     #[derive(Default)]
     struct Rec {
@@ -1934,6 +2068,7 @@ mod tests {
         sp: Arc<FakeSpawner>,
         hub: AgentHub,
         clock: Rc<Cell<u64>>,
+        wall: Rc<Cell<u64>>,
         sink: Arc<MemorySink>,
         posts: Arc<Mutex<Vec<(String, ShownQuestion)>>>,
         off: Rc<RefCell<Vec<String>>>,
@@ -1998,6 +2133,7 @@ mod tests {
             let mgr = host.manager();
             let host = Rc::new(RefCell::new(host));
             let clock = Rc::new(Cell::new(1_000_000u64));
+            let wall = Rc::new(Cell::new(WALL));
             let sink = Arc::new(MemorySink::default());
             let posts: Arc<Mutex<Vec<(String, ShownQuestion)>>> = Arc::new(Mutex::new(Vec::new()));
             let off = Rc::new(RefCell::new(Vec::new()));
@@ -2011,8 +2147,10 @@ mod tests {
             let posts2 = Arc::clone(&posts);
             let off2 = Rc::clone(&off);
             let clock2 = Rc::clone(&clock);
+            let wall2 = Rc::clone(&wall);
             let deps = HubDeps {
                 now: Rc::new(move || clock2.get()),
+                wall: Rc::new(move || wall2.get()),
                 handle: Rc::new(move |id| {
                     c2.set(c2.get() + 1);
                     h2.borrow().handle(id)
@@ -2037,6 +2175,7 @@ mod tests {
                 sp,
                 hub,
                 clock,
+                wall,
                 sink,
                 posts,
                 off,
@@ -2376,6 +2515,59 @@ mod tests {
         assert_eq!(r.hub.prompts_seen("a"), 0);
     }
 
+    /// The automatic messages' counts: every typed event, every prompt hook (not a tool's), every poll answer with its
+    /// word, and all of them gone with the tab.
+    #[test]
+    fn typing_prompts_and_looks_are_counted_and_go_with_the_tab() {
+        let mut r = Rig::new();
+        r.open("a", None);
+        assert_eq!((r.hub.typed_count("a"), r.hub.typed_ago("a")), (0, None));
+        let typed = || HostEvent::Typed { id: "a".into() };
+        r.hub.on_host_events(&[typed(), typed()]);
+        r.advance(4_000);
+        assert_eq!(
+            (r.hub.typed_count("a"), r.hub.typed_ago("a")),
+            (2, Some(4_000))
+        );
+        r.print("a", &osc_session("working", SID));
+        r.print("a", &osc("working"));
+        r.print("a", &osc_session("done", SID));
+        assert_eq!(r.hub.prompt_hooks("a"), 1, "the prompt only");
+        let first = r.hub.looks("a").0;
+        r.hub
+            .queue_poll_answer("a", true, Some(DetectedAgent::Claude));
+        r.hub.drain_poll();
+        assert_eq!(r.hub.looks("a"), (first + 1, true));
+        r.hub
+            .queue_poll_answer("a", true, Some(DetectedAgent::Codex));
+        r.hub.drain_poll();
+        assert_eq!(r.hub.looks("a"), (first + 2, false));
+        r.rec.agains.borrow_mut().clear();
+        r.hub.ask_look("a");
+        assert_eq!(*r.rec.agains.borrow(), ["a"]);
+        assert_eq!(r.rec.soons.borrow().last(), Some(&START_LOOK_MS));
+        r.hub.on_closed("a");
+        assert_eq!((r.hub.typed_count("a"), r.hub.typed_ago("a")), (0, None));
+        assert_eq!((r.hub.prompt_hooks("a"), r.hub.looks("a")), (0, (0, false)));
+    }
+
+    /// The poll cannot see an agent inside WSL: no look is asked for there.
+    #[test]
+    fn no_look_is_asked_for_in_a_wsl_tab() {
+        let mut r = Rig::new_with_wsl();
+        r.open("a", None);
+        wait("the shell id", || {
+            r.host
+                .borrow()
+                .handle("a")
+                .and_then(|h| h.shell_id())
+                .is_some()
+        });
+        r.rec.agains.borrow_mut().clear();
+        r.hub.ask_look("a");
+        assert!(r.rec.agains.borrow().is_empty());
+    }
+
     /// N25: the turn's own two hooks name the Claude session; the hub keeps it per tab and
     /// exposes it to the dictation rules.
     #[test]
@@ -2651,6 +2843,62 @@ mod tests {
         r.pump_until("a failed", |h| h.indicator().failed_ids().contains("a"));
         assert_eq!(tab_of(&r.hub, "a").state.as_deref(), Some("failed"));
     }
+
+    /// An agent that stopped is one of three ends, by its mark; one that asks, still works in the background, was looked
+    /// at or runs hidden is none.
+    #[test]
+    fn ended_tabs_are_the_marks_and_never_a_tab_that_asks_works_or_is_hidden() {
+        use EndKind::{Failed, Finished, Limit};
+        let mut r = Rig::new();
+        for id in [
+            "front", "done", "limit", "error", "bare", "asks", "behind", "h",
+        ] {
+            r.open(id, None);
+        }
+        r.hub.on_hidden_tab("h");
+        r.hub.set_looking(Some("front"), true);
+        let rule = "\u{2500}".repeat(40);
+        let screen = [
+            "\u{273b} Churned for 8s \u{b7} done 7:49 \u{b7} 1 shell still running",
+            rule.as_str(),
+            "\u{276f} ",
+            rule.as_str(),
+        ];
+        r.print("behind", &paint(&screen.map(str::to_string)));
+        for id in ["done", "limit", "error", "bare", "asks", "behind", "h"] {
+            r.ev(signal(id, "working"));
+        }
+        assert!(r.hub.ended_tabs().is_empty(), "all of them work");
+        r.ev(signal("done", "done"));
+        r.ev(signal("limit", "failed;kind=rate_limit"));
+        r.ev(signal("error", "failed;kind=server_error"));
+        r.ev(signal("bare", "failed"));
+        r.ev(signal("asks", "done"));
+        r.ev(signal("behind", "done"));
+        r.ev(signal("h", "done"));
+        let ends = |r: &Rig| r.hub.ended_tabs();
+        let of = |id: &str, kind| (id.to_string(), kind);
+        assert_eq!(
+            ends(&r),
+            [
+                of("done", Finished),
+                of("limit", Limit),
+                of("error", Failed),
+                of("bare", Failed),
+                of("asks", Finished),
+            ]
+        );
+        assert!(r.hub.working("behind"), "its shell still runs");
+        assert!(r.hub.indicator().done_ids().contains("h"), "marked, hidden");
+        // The question goes over the mark that stands.
+        r.ev(signal("asks", "question"));
+        assert!(r.hub.indicator().done_ids().contains("asks"));
+        r.ev(signal("bare", "working"));
+        r.hub.set_looking(Some("done"), true);
+        r.hub.set_looking(Some("front"), true);
+        assert_eq!(ends(&r), [of("limit", Limit), of("error", Failed)]);
+    }
+
     #[test]
     fn the_neighbours_agent_signal_is_not_accepted() {
         let mut r = Rig::new();
@@ -3641,6 +3889,110 @@ mod tests {
             &serde_json::json!({"kind": "permission", "tool": "Bash", "detail": cmd}),
         )
         .expect("report")
+    }
+
+    /// Issue #61: a tab's listed state takes the wall time of its change, and the same word again keeps it.
+    #[test]
+    fn the_listed_state_keeps_the_time_it_last_changed() {
+        let mut r = Rig::new();
+        r.open("front", None);
+        r.open("a", None);
+        r.hub.set_looking(Some("front"), true);
+        assert_eq!(r.hub.listed_state("a"), Some(("none", WALL)));
+        r.wall.set(WALL + 1);
+        r.ev(signal("a", "working"));
+        assert_eq!(r.hub.listed_state("a"), Some(("working", WALL + 1)));
+        r.wall.set(WALL + 2);
+        r.ev(signal("a", "working"));
+        assert_eq!(r.hub.listed_state("a"), Some(("working", WALL + 1)));
+        r.wall.set(WALL + 3);
+        r.ev(signal("a", "question"));
+        assert_eq!(r.hub.listed_state("a"), Some(("question", WALL + 3)));
+        r.wall.set(WALL + 4);
+        r.ev(signal("a", "done"));
+        assert_eq!(r.hub.listed_state("a"), Some(("finished", WALL + 4)));
+        // Looked at: the mark goes, and that is a change too.
+        r.wall.set(WALL + 5);
+        r.hub.set_looking(Some("a"), true);
+        assert_eq!(r.hub.listed_state("a"), Some(("idle", WALL + 5)));
+        r.wall.set(WALL + 6);
+        r.hub.set_looking(Some("front"), true);
+        assert_eq!(r.hub.listed_state("a"), Some(("idle", WALL + 5)));
+        assert_eq!(r.hub.listed_state("front"), Some(("none", WALL)));
+    }
+
+    #[test]
+    fn a_failed_turn_and_a_plain_shell_have_their_own_words() {
+        let mut r = Rig::new();
+        r.open("front", None);
+        r.open("a", None);
+        r.hub.set_looking(Some("front"), true);
+        r.wall.set(WALL + 1);
+        r.print("front", b"just a shell\r\n");
+        assert_eq!(r.hub.listed_state("front"), Some(("none", WALL)));
+        r.hub
+            .queue_poll_answer("a", true, Some(DetectedAgent::Codex));
+        r.hub.drain_poll();
+        assert_eq!(r.hub.listed_state("a"), Some(("idle", WALL + 1)));
+        r.wall.set(WALL + 2);
+        r.hub.queue_poll_answer("a", false, None);
+        r.hub.drain_poll();
+        assert_eq!(r.hub.listed_state("a"), Some(("none", WALL + 2)));
+        r.wall.set(WALL + 3);
+        r.ev(signal("a", "working"));
+        r.wall.set(WALL + 4);
+        r.ev(signal("a", "failed"));
+        assert_eq!(r.hub.listed_state("a"), Some(("failed", WALL + 4)));
+    }
+
+    /// The word is the same before and after the batch, but it is another turn.
+    #[test]
+    fn a_new_turn_inside_one_batch_takes_a_new_time() {
+        let mut r = Rig::new();
+        r.open("front", None);
+        r.open("a", None);
+        r.hub.set_looking(Some("front"), true);
+        r.wall.set(WALL + 1);
+        r.ev(signal("a", "working"));
+        r.wall.set(WALL + 2);
+        r.hub
+            .on_host_events(&[signal("a", "done"), signal("a", "working")]);
+        assert_eq!(r.hub.listed_state("a"), Some(("working", WALL + 2)));
+    }
+
+    #[test]
+    fn a_remote_tab_s_listed_state_is_its_host_s() {
+        let mut r = Rig::new();
+        r.open("b", None);
+        r.open_remote("r");
+        r.hub.set_looking(Some("b"), true);
+        assert_eq!(r.hub.listed_state("r"), Some(("none", WALL)));
+        r.wall.set(WALL + 1);
+        r.hub.on_remote_status("r", &host_status("working", None));
+        assert_eq!(r.hub.listed_state("r"), Some(("working", WALL + 1)));
+        r.wall.set(WALL + 2);
+        let asks = host_status("question", Some("Overwrite main.rs?"));
+        r.hub.on_remote_status("r", &asks);
+        assert_eq!(r.hub.listed_state("r"), Some(("question", WALL + 2)));
+        r.wall.set(WALL + 3);
+        r.hub.on_remote_status("r", &asks);
+        assert_eq!(r.hub.listed_state("r"), Some(("question", WALL + 2)));
+    }
+
+    #[test]
+    fn a_closed_tab_has_no_listed_state() {
+        let mut r = Rig::new();
+        r.open("front", None);
+        r.open("a", None);
+        r.hub.set_looking(Some("front"), true);
+        r.ev(signal("a", "working"));
+        r.hub.on_closed("a");
+        assert_eq!(r.hub.listed_state("a"), None);
+        assert_eq!(r.hub.listed_state("front"), Some(("none", WALL)));
+        // The same id again is a new tab with a new time.
+        r.wall.set(WALL + 1);
+        r.hub.on_spawned("a", "C:\\proj", None);
+        assert_eq!(r.hub.listed_state("a"), Some(("none", WALL + 1)));
     }
 
     /// A Claude tab beside a front tab, so its marks show.

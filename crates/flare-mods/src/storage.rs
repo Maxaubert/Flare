@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use flare_base::atomic::write_atomic;
 use flare_ctl::{CtlError, code};
-use flare_settings::atomic::write_atomic;
 use serde_json::{Map, Value};
 
 /// The most a plugin's store may be, as the compact JSON written to its file (design 7).

@@ -82,7 +82,7 @@ fn panel(app: &mut App) -> Value {
     probe(app, "panel.state", Value::Null)
 }
 
-fn hello(pipe: &str, tab_token: Option<&str>) -> Result<Client<PipeEnd>, ClientError> {
+pub(super) fn hello(pipe: &str, tab_token: Option<&str>) -> Result<Client<PipeEnd>, ClientError> {
     let mut c = connect(pipe, WAIT)?;
     c.hello(
         &HelloParams {
@@ -97,7 +97,7 @@ fn hello(pipe: &str, tab_token: Option<&str>) -> Result<Client<PipeEnd>, ClientE
     Ok(c)
 }
 
-fn remote_code<T>(r: &Result<T, ClientError>) -> String {
+pub(super) fn remote_code<T>(r: &Result<T, ClientError>) -> String {
     match r {
         Err(ClientError::Remote(e)) => e.code.clone(),
         Err(e) => format!("other: {e}"),

@@ -49,7 +49,7 @@ impl AppCtl {
     }
 
     /// Says why nothing was sent, over the terminal, for a few seconds.
-    fn ask_note(&self, why: &str) {
+    pub(super) fn ask_note(&self, why: &str) {
         let Some(app) = self.app() else { return };
         app.set_ask_note(why.into());
         let weak = self.me.clone();

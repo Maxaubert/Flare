@@ -58,22 +58,42 @@ flare open: open a tab from a command line
   flare <folder>
       Opens a tab with a shell in <folder>.";
 
-/// Where the command runs: the secret of its own tab, when that tab is the asked Flare's, and whether it is in a Flare
-/// tab at all.
+/// Where the command runs: the secret of its own tab and the process that gave it, when that tab is the asked Flare's,
+/// and whether it is in a Flare tab at all.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Here {
-    tab_token: Option<String>,
-    in_tab: bool,
+pub(crate) struct Here {
+    pub(crate) tab_token: Option<String>,
+    pub(crate) server_pid: Option<u32>,
+    pub(crate) in_tab: bool,
+}
+
+impl Here {
+    /// Connects to the running Flare. In a tab of that Flare only the process that started the tab is spoken to:
+    /// another program of this user could have made the pipe's name first, and would then be handed the tab's secret.
+    pub(crate) fn connect(
+        &self,
+        pipe: &str,
+        wait: Duration,
+    ) -> Result<Client<flare_ctl::PipeEnd>, ClientError> {
+        match (&self.tab_token, self.server_pid) {
+            (None, _) => flare_ctl::connect(pipe, wait),
+            (Some(_), Some(pid)) => flare_ctl::connect_to_server(pipe, wait, pid),
+            (Some(_), None) => Err(ClientError::Protocol(
+                "this tab does not say which Flare started it".into(),
+            )),
+        }
+    }
 }
 
 /// Pure over the environment. The token goes to the Flare that made it only.
-fn here(var: impl Fn(&str) -> Option<String>, pipe: &str) -> Here {
-    use flare_shells::env::{CTL_PIPE_VAR, TAB_ID_VAR, TAB_TOKEN_VAR};
+pub(crate) fn here(var: impl Fn(&str) -> Option<String>, pipe: &str) -> Here {
+    use flare_shells::env::{CTL_PID_VAR, CTL_PIPE_VAR, TAB_ID_VAR, TAB_TOKEN_VAR};
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     let token = var(TAB_TOKEN_VAR);
     Here {
         in_tab: token.is_some() || var(TAB_ID_VAR).is_some(),
         tab_token: token.filter(|_| var(CTL_PIPE_VAR).as_deref() == Some(pipe)),
+        server_pid: var(CTL_PID_VAR).and_then(|p| p.parse().ok()),
     }
 }
 
@@ -184,9 +204,10 @@ fn open(o: &OpenClaude, user_data_dir: Option<&Path>, e2e: bool) -> Result<Strin
         crate::hidden_start::PIPE_POLL,
     )
     .map_err(|e| e.message)?;
-    let mut c = flare_ctl::connect(&pipe, CONNECT_WAIT)
-        .map_err(|e| format!("could not reach the running Flare: {e}"))?;
     let here = here(|k| std::env::var(k).ok(), &pipe);
+    let mut c = here
+        .connect(&pipe, CONNECT_WAIT)
+        .map_err(|e| format!("could not reach the running Flare: {e}"))?;
     open_with(&mut c, folder, o, &here, RESTORE_WAIT, RESTORE_POLL)
 }
 
@@ -297,6 +318,7 @@ mod tests {
         );
         let here = Here {
             tab_token: Some("secret".into()),
+            server_pid: None,
             in_tab: true,
         };
         let line = open_with(&mut c, "/p", &ask(), &here, MS, MS).unwrap();
@@ -343,6 +365,35 @@ mod tests {
         assert_eq!((other.tab_token, other.in_tab), (None, true));
         assert_eq!(here(|_| None, "a"), Here::default());
         assert!(here(|k| (k == "FLARE_TAB_ID").then(|| "x".into()), "a").in_tab);
+    }
+
+    /// Another program of this user can make the pipe's name first: in a tab, only the Flare that started the tab is
+    /// spoken to, and a tab that does not say which one that is speaks to nobody.
+    #[test]
+    fn a_tab_speaks_only_to_the_flare_that_started_it() {
+        let d: Arc<dyn Dispatcher> = Arc::new(Running {
+            busy: Mutex::new(0),
+            answer: Ok(json!({})),
+            seen: Mutex::new(Vec::new()),
+        });
+        let me = std::process::id();
+        let name = flare_ctl::pipe_name("flare-open-test", Some(&me.to_string()));
+        let _server =
+            flare_ctl::Server::start(&name, ServerConfig::default(), d).expect("the pipe");
+        let at = |pid: Option<u32>| Here {
+            tab_token: Some("secret".into()),
+            server_pid: pid,
+            in_tab: true,
+        };
+        let wait = Duration::from_secs(5);
+        assert!(at(Some(me)).connect(&name, wait).is_ok());
+        for bad in [None, Some(me + 1)] {
+            assert!(
+                matches!(at(bad).connect(&name, wait), Err(ClientError::Protocol(_))),
+                "{bad:?}"
+            );
+        }
+        assert!(Here::default().connect(&name, wait).is_ok());
     }
 
     #[test]

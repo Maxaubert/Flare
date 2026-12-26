@@ -1,18 +1,18 @@
-//! places and tab menus, the +N list rows, TipHost (Task 26).
+//! places and tab menus, TipHost (Task 26).
 //!
-//! Sources: `tabMenus.tsx`, `TabOverflowList.tsx`, `Tooltips.tsx`. Pure data; the controller
+//! Sources: `tabMenus.tsx`, `Tooltips.tsx`. Pure data; the controller
 //! (Task 30) turns the rows into Slint structs and shows the panels.
 #![allow(dead_code)] // the controller (Task 30) is the caller
 
-use crate::tabs_ui::View;
+use crate::git_marks::PrLink;
 use flare_settings::kv::PrefStore;
 use flare_settings::new_tab::{RECENT_SHOWN_DEFAULT, hide_open_folders, recent_shown};
 use flare_settings::recent_roots::{
     pinned_roots, recent_labels, recent_roots, starter_fill, toggle_pin,
 };
 use flare_tabs::places::place_rows;
-use flare_tabs::sidebar_rows::find_keeps;
 use flare_tabs::tip_place::{BoxF, TIP_SHOW_MS, TIP_WARM_MS, TipKind, TipSide, TipSpot, place_tip};
+use flare_win::openers::REVEAL_LABEL;
 
 /// The glyph names a menu row may name, and the path each is drawn with (`ui/glyphs.slint`).
 pub const GLYPH_FOLDER_FILL: &str = "folder-fill";
@@ -24,6 +24,7 @@ pub const GLYPH_OPEN: &str = "menu-open";
 pub const GLYPH_PASTE: &str = "menu-paste";
 pub const GLYPH_LINK: &str = "menu-link";
 pub const GLYPH_FOLDER: &str = "menu-folder";
+pub const GLYPH_FILE: &str = "menu-file";
 pub const GLYPH_FIND: &str = "menu-find";
 pub const GLYPH_HELP: &str = "menu-help";
 /// The Surfaces rows: a side pane and a diff page.
@@ -83,6 +84,7 @@ pub fn glyph_path(name: &str) -> &'static str {
             "M9 15l6-6M7.5 10.5l-2 2a3.5 3.5 0 0 0 5 5l2-2M16.5 13.5l2-2a3.5 3.5 0 0 0-5-5l-2 2"
         }
         GLYPH_FOLDER => "M2.5 5.5h6.2l2 2.6h10.8v10.4H2.5z",
+        GLYPH_FILE => "M7 3.5h7l4 4V20.5H7zM14 3.5V8h4",
         GLYPH_FIND => "M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15 15l5 5",
         GLYPH_HELP => {
             "M12 3.8a8.2 8.2 0 1 0 0 16.4 8.2 8.2 0 0 0 0-16.4zM9.6 9.4a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.3 1-1.3 1.9M12 16.6v.01"
@@ -195,9 +197,10 @@ impl MenuRowData {
 
 pub enum MenuKind {
     Plus,
+    /// A tab's own menu, with the values its rows showed when it opened.
     Tab {
         id: String,
-        cwd: String,
+        own: TabOwn,
     },
     /// The terminal's menu; its rows and picks belong to `TermUi`.
     Term {
@@ -349,7 +352,7 @@ fn starter_hint(path: &str, home: &str) -> String {
     }
 }
 
-/// The folder menu (the sidebar's arrow and the strip's right-click), rule 1357 (Max, 2026-11-21: "1 this pc 2
+/// The folder menu (the sidebar's arrow), rule 1357 (Max, 2026-11-21: "1 this pc 2
 /// remote | recent folders"): "Choose a folder…" (this PC), then right under it one row per linked machine
 /// ([`machine_rows`]), then a rule and this PC's folders ([`folder_rows`]): the pins, then the newest unpinned recents.
 /// While fewer recents than the menu shows are known, `starters` (Documents, Downloads, Desktop, the user folder: those
@@ -510,35 +513,59 @@ pub fn tab_menu_rows(cwd: &str, close_hint: &str) -> Vec<MenuRowData> {
     rows
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OverflowRowData {
-    pub id: String,
-    pub label: String,
-    pub folder: String,
-    pub needs: bool,
-    pub loading: bool,
-    pub settings: bool,
+/// What a tab's own menu rows act on, as it was when the menu opened: a pick acts on what the menu showed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TabOwn {
+    /// The tab's folder; "" for Settings.
+    pub cwd: String,
+    /// A shell tab on this machine: a remote tab's folder and session are on the other one.
+    pub local: bool,
+    /// The key of "Show in Explorer"; "" for a tab that is not in front, as the key acts on the front one.
+    pub show_hint: String,
+    /// The pull request of the folder's branch.
+    pub pr: Option<PrLink>,
+    /// The exact name of the folder's branch.
+    pub branch: Option<String>,
+    /// The tab's Claude session.
+    pub session: Option<String>,
 }
 
-/// The +N list: the hidden tabs, or EVERY tab (Ctrl+Shift+K); tabs that need you first, each
-/// group in strip order; `query` narrows by label or path.
-pub fn overflow_rows(view: &View, all: bool, query: &str) -> Vec<OverflowRowData> {
-    let listed = view
-        .rows
-        .iter()
-        .filter(|r| all || r.mode == 2)
-        .filter(|r| find_keeps(query, &r.label, &r.tip));
-    let make = |r: &crate::tabs_ui::RowData| OverflowRowData {
-        id: r.id.clone(),
-        label: r.label.clone(),
-        folder: r.folder.clone(),
-        needs: r.need.is_some(),
-        loading: r.loading,
-        settings: r.settings,
+/// The paths of [`tab_own_rows`], so a pick never goes by a row's words.
+pub const TAB_SHOW: &str = "tab-own\u{1f}show";
+pub const TAB_NEW: &str = "tab-own\u{1f}new";
+pub const TAB_PR: &str = "tab-own\u{1f}pr";
+pub const TAB_BRANCH: &str = "tab-own\u{1f}branch";
+pub const TAB_SESSION: &str = "tab-own\u{1f}session";
+
+/// The rows after Close tab and Copy folder path: what this tab's folder and session offer. A row whose value is not
+/// known is left out, and a tab that is not local has none.
+pub fn tab_own_rows(own: &TabOwn) -> Vec<(MenuRowData, String)> {
+    if !own.local {
+        return Vec::new();
+    }
+    let row = |label: &str, icon: &'static str, path: &str| {
+        let mut r = MenuRowData::plain(label);
+        r.icon = icon;
+        (r, path.to_string())
     };
-    let rows: Vec<OverflowRowData> = listed.map(make).collect();
-    let (needy, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.needs);
-    needy.into_iter().chain(rest).collect()
+    let mut rows = Vec::new();
+    if !own.cwd.is_empty() {
+        let mut show = row(REVEAL_LABEL, GLYPH_OPEN, TAB_SHOW);
+        show.0.hint = own.show_hint.clone();
+        rows.push(show);
+        rows.push(row("New tab here", GLYPH_BADGE_PLUS, TAB_NEW));
+    }
+    if let Some(pr) = own.pr.as_ref().filter(|p| p.url().is_some()) {
+        let label = format!("Open pull request #{}", pr.number);
+        rows.push(row(&label, GLYPH_LINK, TAB_PR));
+    }
+    if own.branch.is_some() {
+        rows.push(row("Copy branch name", GLYPH_COPY, TAB_BRANCH));
+    }
+    if own.session.is_some() {
+        rows.push(row("Copy session ID", GLYPH_COPY, TAB_SESSION));
+    }
+    rows
 }
 
 struct Pending {
@@ -714,11 +741,8 @@ impl TipHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tabs_ui::{MarkRole, ViewInput, build_view};
     use flare_settings::new_tab::{set_hide_open_folders, set_recent_shown};
     use flare_settings::recent_roots::remember_root;
-    use flare_tabs::model::TabModel;
-    use std::collections::HashMap;
 
     fn labels(rows: &[(MenuRowData, String)]) -> Vec<&str> {
         rows.iter().map(|(r, _)| r.label.as_str()).collect()
@@ -735,6 +759,92 @@ mod tests {
         let settings = tab_menu_rows("", "Ctrl+W");
         assert_eq!(settings.len(), 1);
         assert_eq!(settings[0].label, "Close tab");
+    }
+
+    fn all_known() -> TabOwn {
+        TabOwn {
+            cwd: "C:\\a".into(),
+            local: true,
+            show_hint: "Ctrl+Shift+E".into(),
+            pr: Some(PrLink {
+                owner: "o".into(),
+                repo: "r".into(),
+                number: 77,
+            }),
+            branch: Some("feat/x".into()),
+            session: Some("5a1d0c2e-1111-4222-8333-94445555a666".into()),
+        }
+    }
+
+    #[test]
+    fn a_tabs_own_rows_show_only_what_is_known() {
+        let all = tab_own_rows(&all_known());
+        assert_eq!(
+            labels(&all),
+            [
+                REVEAL_LABEL,
+                "New tab here",
+                "Open pull request #77",
+                "Copy branch name",
+                "Copy session ID"
+            ]
+        );
+        assert_eq!(all[0].0.hint, "Ctrl+Shift+E");
+        assert!(all[1..].iter().all(|(r, _)| r.hint.is_empty()));
+        assert!(
+            all.iter()
+                .all(|(r, _)| !r.group && !r.disabled && !glyph_path(r.icon).is_empty())
+        );
+
+        let folder = TabOwn {
+            cwd: "C:\\a".into(),
+            local: true,
+            ..TabOwn::default()
+        };
+        assert_eq!(
+            labels(&tab_own_rows(&folder)),
+            [REVEAL_LABEL, "New tab here"]
+        );
+        let no_folder = TabOwn {
+            cwd: String::new(),
+            ..all_known()
+        };
+        assert_eq!(
+            labels(&tab_own_rows(&no_folder)),
+            [
+                "Open pull request #77",
+                "Copy branch name",
+                "Copy session ID"
+            ]
+        );
+        // A pull request no link can be made for has no row.
+        let mut odd = all_known();
+        odd.pr.as_mut().unwrap().owner = "..".into();
+        assert!(!labels(&tab_own_rows(&odd)).contains(&"Open pull request #77"));
+        let remote = TabOwn {
+            local: false,
+            ..all_known()
+        };
+        assert!(tab_own_rows(&remote).is_empty());
+    }
+
+    #[test]
+    fn no_own_row_shares_a_path_with_a_session_row_or_another_own_row() {
+        let paths: Vec<String> = tab_own_rows(&all_known())
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(
+            paths,
+            [TAB_SHOW, TAB_NEW, TAB_PR, TAB_BRANCH, TAB_SESSION],
+            "each row has its own path"
+        );
+        let distinct: std::collections::HashSet<&String> = paths.iter().collect();
+        assert_eq!(distinct.len(), paths.len());
+        for p in &paths {
+            assert!(crate::claude_sessions::Pick::of_path(p).is_none());
+            assert!(crate::claude_sessions::RcPick::of_path(p).is_none());
+        }
     }
 
     #[test]
@@ -1235,6 +1345,7 @@ mod tests {
             GLYPH_PASTE,
             GLYPH_LINK,
             GLYPH_FOLDER,
+            GLYPH_FILE,
             GLYPH_FIND,
             GLYPH_HELP,
             GLYPH_PANEL,
@@ -1360,89 +1471,6 @@ mod tests {
         for icon in ["check", "dot", "", "close", "menu-copy"] {
             assert_eq!(badge_glyph(icon), None, "{icon:?}");
         }
-    }
-
-    fn forty_view(needs: &HashMap<String, MarkRole>) -> View {
-        let mut m = TabModel::empty(0);
-        for i in 0..40 {
-            m.open_tab(&format!(r"C:\w\p{i}"));
-        }
-        let offsets = HashMap::new();
-        let none = std::collections::HashSet::new();
-        let black = slint::Color::from_rgb_u8(0, 0, 0);
-        let marks = crate::mark_colours::UiMarks {
-            working: black,
-            finished: black,
-            question: black,
-            failed: black,
-            rainbow: Vec::new(),
-            ink: black,
-        };
-        let agent = crate::tabs_ui::AgentRows {
-            sets: flare_agent::tab_look::TabSets {
-                agents: &none,
-                working: &none,
-                question: &none,
-                failed: &none,
-                done: &none,
-            },
-            sw: flare_agent::tab_look::Switches {
-                indicator: flare_agent::tab_mark::Indicator::Ring,
-                done_on: true,
-                question_on: true,
-                failed_on: true,
-                rainbow: true,
-            },
-            marks: &marks,
-            kinds: HashMap::new(),
-            failed_kinds: HashMap::new(),
-            loading: std::collections::HashSet::new(),
-        };
-        build_view(&ViewInput {
-            model: &m,
-            home: r"C:\Users\Admin",
-            query: "",
-            strip_phys: 1000,
-            scale: 1.0,
-            needs,
-            offsets: &offsets,
-            carried: None,
-            agent: &agent,
-        })
-    }
-
-    #[test]
-    fn the_overflow_rows_list_hidden_tabs_or_all_and_need_first() {
-        let plain = forty_view(&HashMap::new());
-        let hidden: Vec<&str> = plain
-            .rows
-            .iter()
-            .filter(|r| r.mode == 2)
-            .map(|r| r.id.as_str())
-            .collect();
-        let listed = overflow_rows(&plain, false, "");
-        assert_eq!(
-            listed.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-            hidden
-        );
-        assert_eq!(overflow_rows(&plain, true, "").len(), 40);
-
-        // Two tabs need you: they come first, flagged.
-        let a = plain.rows[5].id.clone();
-        let b = plain.rows[3].id.clone();
-        let needs = HashMap::from([(a.clone(), MarkRole::Done), (b.clone(), MarkRole::Failed)]);
-        let with = forty_view(&needs);
-        let all = overflow_rows(&with, true, "");
-        assert_eq!(all.len(), 40);
-        assert_eq!(all[0].id, b);
-        assert_eq!(all[1].id, a);
-        assert!(all[0].needs && all[1].needs && all[2..].iter().all(|r| !r.needs));
-        // The query narrows by label or path.
-        let found = overflow_rows(&with, true, "p17");
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].label, "p17");
-        let by_path = overflow_rows(&with, true, r"c:\w\p3");
-        assert!(by_path.len() >= 10);
     }
 
     fn bx(l: f64, t: f64, w: f64, h: f64) -> BoxF {

@@ -15,7 +15,7 @@ use flare_shells::cwd::cd_command;
 use flare_shells::env::{CtlEnv, PluginEnv, plugin_key, pty_env};
 use flare_shells::first::{FirstStart, with_first};
 use flare_shells::list::{ShellDef, shell_by_id};
-use flare_shells::resume::{Launch, with_resume_switch};
+use flare_shells::resume::{Launch, with_fork, with_resume_switch};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Read;
@@ -411,6 +411,8 @@ enum AgentStart<'a> {
     /// A session id or a marker `valid_resume` took.
     Resume(&'a str),
     First(&'a FirstStart),
+    /// The session a fork copies; `with_fork` checks it.
+    Fork(&'a str),
 }
 
 /// Counts a spawn or prewarm in flight, so the quit wait also covers a shell that is still being
@@ -859,6 +861,11 @@ impl SessionManager {
                 let l = with_first(def, first)?;
                 (def.exe.clone(), l.args, l.env)
             }
+            AgentStart::Fork(id) => {
+                let Launch { exe, args, env } =
+                    with_fork(def, id, plugin.is_some_and(|p| p.account_switch))?;
+                (exe, args, env.into_iter().collect())
+            }
             AgentStart::Resume(r) => {
                 let Launch { exe, args, env } =
                     with_resume_switch(def, r, plugin.is_some_and(|p| p.account_switch));
@@ -983,6 +990,21 @@ impl SessionManager {
         self.spawn_started(id, root, shell_id, sink, start, plugin)
     }
 
+    /// `spawn_reserved` for a new Claude that starts as a fork of the session `fork`. False, and no shell, when that is
+    /// no session id or the shell has no fork line: never a plain resume, which would put two Claudes on one session.
+    pub fn spawn_fork_reserved(
+        &self,
+        id: &str,
+        root: &str,
+        shell_id: Option<&str>,
+        sink: Arc<dyn SessionSink>,
+        fork: &str,
+        plugin: Option<&PluginEnv>,
+    ) -> bool {
+        let start = AgentStart::Fork(fork);
+        self.spawn_started(id, root, shell_id, sink, start, plugin)
+    }
+
     fn spawn_started(
         &self,
         id: &str,
@@ -1031,7 +1053,10 @@ impl SessionManager {
         }
         let tokens = ShellTokens::fresh();
         let Some(spec) = self.spec_for(&def, root, size, start, plugin, &tokens) else {
-            log::warn!("{} cannot start a new Claude with a message", def.name);
+            log::warn!(
+                "{} cannot start this new Claude (a first message or a fork)",
+                def.name
+            );
             return false;
         };
         let fresh = Fresh {
@@ -2361,6 +2386,43 @@ mod tests {
         assert!(m.reserve("other"));
         assert!(!m.spawn_first_reserved("other", "C:\\x", Some("wsl-x"), null(), &first, None));
         assert_eq!(sp.made().len(), 2);
+    }
+
+    /// A fork starts a shell of its own (never the warm spare), the id in the environment only, and types nothing. A bad
+    /// id or a shell with no fork line starts nothing at all, and leaves the tab's id free.
+    #[test]
+    fn a_fork_starts_its_own_shell_and_a_bad_id_starts_none() {
+        let sp = FakeSpawner::new();
+        let def = |id: &str| ShellDef {
+            id: id.into(),
+            name: id.into(),
+            exe: format!("{id}.exe"),
+            args: vec!["-NoLogo".into(), "-Command".into(), "hook".into()],
+        };
+        let m = mgr_with(
+            &sp,
+            FakeShells::with(vec![def("pwsh"), def("wsl-x")]),
+            fast(),
+        );
+        m.prewarm("C:\\home", Some("pwsh"), None);
+        let id = "5a1d0c2e-1111-4222-8333-94445555a666";
+        let fork = |tab: &str, shell: &str, of: &str| {
+            assert!(m.reserve(tab), "{tab} {of:?}");
+            m.spawn_fork_reserved(tab, "C:\\home", Some(shell), null(), of, None)
+        };
+        for bad in ["", "x; calc", "codex:last", "abcdef01"] {
+            assert!(!fork("bad", "pwsh", bad), "{bad:?}");
+        }
+        assert!(!fork("bad", "wsl-x", id));
+        assert_eq!(sp.made().len(), 1, "only the spare");
+        assert!(fork("tab", "pwsh", id));
+        assert_eq!(sp.made().len(), 2);
+        assert!(!sp.made()[0].killed());
+        let line = sp.made()[1].spec().args.join(" ");
+        assert!(line.contains("claude --resume $r --fork-session"), "{line}");
+        assert!(!line.contains(id), "{line}");
+        assert_eq!(env_of(&sp, 1, "FLARE_RESUME_ID").as_deref(), Some(id));
+        assert!(sp.made()[1].written().is_empty());
     }
 
     #[test]

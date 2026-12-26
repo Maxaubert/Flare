@@ -2,8 +2,8 @@
 //! `AppCtl` over fakes per test. The stand-in agents speak the real protocol: a fake shell
 //! "prints" `ESC ] 777 ; flare-agent ; state=... BEL` and titles `ESC ] 0 ; ... BEL`, paints the
 //! question box rows, and the tests read the rows the window pushed and the pixels it drew.
-//! Pointer positions come from the rendered layout (the divider columns of the strip row), never
-//! from magic numbers. The test names carry the e2e scenario of `docs/parity.md` they port.
+//! Pointer positions come from the sidebar's own geometry (`e2e_probes::vertical`), never from
+//! magic numbers. The test names carry the e2e scenario of `docs/parity.md` they port.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -18,7 +18,7 @@ use flare_diag::agent_diag::MemorySink;
 use flare_settings::agent_prefs::set_agent_guard;
 use flare_settings::kv::PrefStore;
 use flare_settings::look::{AgentIndicator, LookStore};
-use flare_settings::tab_layout::{TabLayout, set_tab_layout};
+use flare_settings::quick_view::set_quickview_on;
 use flare_settings::term_prefs::set_agent_keys;
 use flare_shells::list::ShellDef;
 use flare_tabs::restore::{NoSessions, SavedTab, SavedTabs, SessionLookup, tabs_json};
@@ -31,21 +31,20 @@ use flare_win::window_state::WindowStateStore;
 use slint::{Color, ComponentHandle, Model};
 
 use crate::appctl::{AppCtl, Deps, KeyOutcome, Post, TermPorts, UiMsg};
+use crate::e2e_probes::vertical::{ROW_H, card_rect, row_tops};
 use crate::sessions::FixedSessions;
 use crate::tab_host::TabHost;
 use crate::ui_harness::{Frame, Harness, SCALES};
 use crate::{AppWindow, MarkMotion, TabRow};
 
 mod convo_flows;
+mod ended_flows;
 mod remote_flows;
 mod stage7_flows;
 
 type Queue = Arc<Mutex<VecDeque<UiMsg>>>;
 type Posts = Arc<Mutex<Vec<(String, ShownQuestion)>>>;
 
-/// The strip divider over `Theme.ground`.
-const DIVIDER: [u8; 4] = [39, 39, 39, 255];
-const BAR_H: f32 = 36.0;
 const HOME: &str = "C:\\home";
 
 const W: &str = "\x1b]777;flare-agent;state=working\x07";
@@ -210,9 +209,9 @@ impl Fx {
             std::fs::write(dir.path().join("tabs.json"), tabs_json(&saved)).unwrap(); // sync-ok: test code only, never the app
         }
         let prefs = PrefStore::memory();
-        // The strip along the top: these tests were written for it. Vertical is the default
-        // since 2026-11-11; a test of the default clears the key in its `prep`.
-        set_tab_layout(&prefs, TabLayout::Horizontal);
+        // The sidebar is open, as a fresh profile has it. The quick view card would take the room of the fifth and
+        // sixth tab, and these tests look at their marks.
+        set_quickview_on(&prefs, false);
         prep(&prefs);
         let q: Queue = Arc::default();
         let post: Post = {
@@ -582,14 +581,6 @@ impl Fx {
 
     // ---- layout, from the rendered window ---------------------------------------------------
 
-    fn hair(&self) -> u32 {
-        self.scale.floor().max(1.0) as u32
-    }
-
-    fn strip_left(&self) -> u32 {
-        (42.0 * self.scale).round() as u32 + self.hair()
-    }
-
     fn park(&self) {
         self.h.move_to(995.0, 635.0);
         self.h.advance(0);
@@ -600,50 +591,41 @@ impl Fx {
         self.h.render()
     }
 
-    /// The end (exclusive, device px) of every full-height divider in the strip row.
-    fn edges(&self, f: &Frame) -> Vec<u32> {
-        let y = self.h.phys(6.0);
-        let hair = self.hair();
-        let is_div = |p: [u8; 4]| Frame::near(p, DIVIDER, 2);
-        let mut out = Vec::new();
-        let mut x = 0;
-        while x < f.w {
-            if is_div(f.px(x, y)) {
-                let run = f.run_len_h(y, x, is_div);
-                assert!(run >= hair, "a divider run of {run} device px at x {x}");
-                out.push(x + run);
-                x += run;
-            } else {
-                x += 1;
-            }
-        }
-        out
+    /// Tab `i`'s card in the sidebar, in css px (x, y, w, h).
+    fn card(&self, i: usize) -> (f32, f32, f32, f32) {
+        let kept: Vec<bool> = (0..self.rows()).map(|k| self.row(k).kept).collect();
+        card_rect(row_tops(&kept)[i], self.h.comp.get_sidebar_width())
     }
 
-    /// The css centre of tab `i`, found by scanning the strip row for divider columns.
+    /// The css centre of tab `i`: the middle of its card.
     fn tab_center(&self, i: usize) -> (f32, f32) {
-        self.park();
-        let f = self.h.render();
-        let e = self.edges(&f);
-        assert!(e.len() > i + 1, "no divider after tab {i}: {e:?}");
-        ((e[i] + e[i + 1]) as f32 / 2.0 / self.scale, BAR_H / 2.0)
+        let (x, y, w, h) = self.card(i);
+        (x + w / 2.0, y + h / 2.0)
     }
 
-    /// Tab `i`'s left edge and width in device pixels.
+    /// The left edge and width of tab `i`'s card in device pixels.
     fn span(&self, i: usize) -> (u32, u32) {
-        let r = self.row(i);
-        (self.strip_left() + r.x as u32, r.w as u32)
+        let (x, _, w, _) = self.card(i);
+        let left = self.h.phys(x);
+        (left, self.h.phys(x + w) - left)
     }
 
-    /// The box of tab `i`'s end (the ring or the X), widened, clear of the top rule and the foot.
+    /// The first and the last (exclusive) device row of tab `i`'s card.
+    fn rows_of(&self, i: usize) -> (u32, u32) {
+        let (_, y, _, h) = self.card(i);
+        (self.h.phys(y), self.h.phys(y + h))
+    }
+
+    /// The box of tab `i`'s end (the ring or the X: 18 css px, 8 in from the card's right edge), widened, clear of the
+    /// card's top and of the line at its foot.
     fn end_box(&self, i: usize) -> (u32, u32, u32, u32) {
-        let (x, w) = self.span(i);
+        let (x, y, w, _) = self.card(i);
         let s = self.scale;
         (
-            ((x + w) as f32 - 10.0 * s - 16.0 * s - 2.0) as u32,
-            (4.0 * s) as u32,
-            ((x + w) as f32 - 10.0 * s + 2.0) as u32,
-            (30.0 * s) as u32,
+            ((x + w - 8.0 - 18.0) * s - 1.0) as u32,
+            ((y + 4.0) * s) as u32,
+            ((x + w - 8.0) * s + 1.0) as u32,
+            ((y + 40.0) * s) as u32,
         )
     }
 
@@ -654,29 +636,23 @@ impl Fx {
         f.bbox_where(b.0, b.1, b.2, b.3, |p| !Frame::near(p, bg, 3))
     }
 
-    /// The bbox of pixels of `c` (within `tol`) in tab `i`'s columns over the strip's height.
+    /// The bbox of pixels of `c` (within `tol`) in tab `i`'s card.
     fn band(&self, f: &Frame, i: usize, c: Color, tol: u8) -> Option<(u32, u32, u32, u32)> {
         let (x, w) = self.span(i);
+        let (top, foot) = self.rows_of(i);
         let want = rgba(c);
-        f.bbox_where(x, 0, x + w, self.h.phys(40.0), |p| {
-            Frame::near(p, want, tol)
-        })
+        f.bbox_where(x, top, x + w, foot, |p| Frame::near(p, want, tol))
     }
 
     /// The bbox of any saturated (coloured) pixel at tab `i`'s foot: a mark line of whatever hue.
     fn band_any(&self, f: &Frame, i: usize) -> Option<(u32, u32, u32, u32)> {
         let (x, w) = self.span(i);
-        f.bbox_where(
-            x,
-            self.foot() - self.rows_of_band() - 1,
-            x + w,
-            self.foot(),
-            |p| {
-                let hi = p[0].max(p[1]).max(p[2]);
-                let lo = p[0].min(p[1]).min(p[2]);
-                hi - lo > 40
-            },
-        )
+        let foot = self.rows_of(i).1;
+        f.bbox_where(x, foot - self.rows_of_band() - 1, x + w, foot, |p| {
+            let hi = p[0].max(p[1]).max(p[2]);
+            let lo = p[0].min(p[1]).min(p[2]);
+            hi - lo > 40
+        })
     }
 
     /// How many rows of `c` the mark in tab `i` has in its middle column (a run bar's rounded
@@ -685,12 +661,8 @@ impl Fx {
         let bb = self.band(f, i, c, 2).expect("a band");
         let x = (bb.0 + bb.2) / 2;
         let want = rgba(c);
-        f.count_where(x, 0, x + 1, self.foot(), |p| Frame::near(p, want, 2)) as u32
-    }
-
-    /// The strip's foot (exclusive): its height less the hairline under it.
-    fn foot(&self) -> u32 {
-        self.h.phys(36.0) - self.hair()
+        let (top, foot) = self.rows_of(i);
+        f.count_where(x, top, x + 1, foot, |p| Frame::near(p, want, 2)) as u32
     }
 
     /// Sets the mark clock `ms` after it started (the tests do not step the fake clock first).
@@ -827,7 +799,6 @@ fn three_working_tabs_each_draw_their_own_bar() {
     f.mark_clock_at(t0, 600);
     let fr = f.frame();
     let accent = f.row(1).mark_color;
-    let mut feet = Vec::new();
     for i in 1..4 {
         assert_eq!(f.row(i).mark_kind, 3, "tab {i}");
         let (x, w) = f.span(i);
@@ -836,9 +807,8 @@ fn three_working_tabs_each_draw_their_own_bar() {
             .unwrap_or_else(|| panic!("no bar on tab {i}"));
         assert!(bb.0 >= x && bb.2 < x + w, "tab {i}'s bar stays in its tab");
         assert_eq!(f.band_rows(&fr, i, accent), f.rows_of_band(), "tab {i}");
-        feet.push(bb.3);
+        assert_eq!(bb.3 + 1, f.rows_of(i).1, "tab {i}'s bar is at its foot");
     }
-    assert!(feet.windows(2).all(|p| p[0] == p[1]), "one foot: {feet:?}");
     assert!(
         f.band(&fr, 0, accent, 2).is_none(),
         "the front tab has none"
@@ -1256,12 +1226,11 @@ fn the_ring_is_at_the_end_the_close_waits_behind_it_idle_shows_neither() {
     let fr = f.frame();
     let ring = f.end_mark(&fr, 1).expect("the ring at the end");
     assert!(f.end_mark(&fr, 2).is_none(), "an idle tab shows neither");
-    let (x, w) = f.span(1);
-    let s = f.scale;
-    let end_right = (x + w) as f32 - 10.0 * s;
+    let (x, y, w, _) = f.card(1);
+    let end_right = x + w - 8.0;
     let cx = (ring.0 + ring.2) as f32 / 2.0;
     assert!(
-        (cx - (end_right - 8.0 * s)).abs() <= 2.0 * s,
+        (cx - (end_right - 9.0)).abs() <= 2.0,
         "centred in the end box"
     );
     // Hover: the ring slides left, the X appears where it was.
@@ -1269,10 +1238,10 @@ fn the_ring_is_at_the_end_the_close_waits_behind_it_idle_shows_neither() {
     f.h.advance(300);
     let g = f.h.render();
     let b = (
-        (end_right - 16.0 * s) as u32,
-        (4.0 * s) as u32,
+        (end_right - 18.0) as u32,
+        (y + 4.0) as u32,
         end_right as u32,
-        (30.0 * s) as u32,
+        (y + 40.0) as u32,
     );
     let bright = |p: [u8; 4]| (u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])) / 3 > 90;
     assert!(
@@ -1280,9 +1249,9 @@ fn the_ring_is_at_the_end_the_close_waits_behind_it_idle_shows_neither() {
         "the X shows after the ring"
     );
     let region = (
-        (end_right - 34.0 * s - 2.0) as u32,
+        (end_right - 38.0 - 1.0) as u32,
         b.1,
-        (end_right - 18.0 * s) as u32,
+        (end_right - 20.0) as u32,
         b.3,
     );
     let bg = g.px(region.0, region.1);
@@ -1446,7 +1415,11 @@ fn restoring_fx() -> (Fx, Arc<FixedSessions>) {
 fn restore(f: &Fx) {
     AppCtl::start_restore(&f.ctl);
     f.pump_until("the restore", |f| f.ctl.borrow().model().restore_done());
-    f.pump_until("the spawns", |f| f.sp.made().len() >= 3);
+    // Each tab's own shell: the count alone also counts the spare one made ready for the next new tab.
+    f.pump_until("the spawns", |f| {
+        let made = f.sp.made();
+        (f.cwds().iter()).all(|c| made.iter().any(|m| m.spec().cwd == *c))
+    });
 }
 
 fn grid_text(f: &Fx, id: &str) -> String {
@@ -1544,7 +1517,7 @@ fn a_saved_claude_and_a_plain_tab_come_back_the_right_way() {
     assert_eq!(
         f.cwds(),
         ["C:\\c", "C:\\x", "C:\\p"],
-        "strip order and folders kept"
+        "order and folders kept"
     );
     assert_eq!(lookup.asked(), ["C:\\c"], "only the Claude folder is asked");
     assert_eq!(
@@ -1771,10 +1744,10 @@ fn marks_work_at_every_scale() {
             let at_600 = f.frame();
             f.mark_clock_at(t0, 0);
             let at_0 = f.frame();
-            let hair = f.hair();
             for i in 1..=4 {
                 let fr = if i == 1 { &at_600 } else { &at_0 };
                 let (x, w) = f.span(i);
+                let (top, foot) = f.rows_of(i);
                 let c = f.row(i).mark_color;
                 if bar {
                     // The finished line is the rainbow (always on since 2026-12-04): found by
@@ -1791,10 +1764,11 @@ fn marks_work_at_every_scale() {
                     } else {
                         f.band_rows(fr, i, c)
                     };
-                    assert_eq!(
-                        rows,
-                        f.rows_of_band(),
-                        "tab {i} at {s}: round(3 * scale) rows"
+                    // A card's foot can fall on half a device pixel (182 * 1.25): there the line may round one row off.
+                    let off = u32::from((f.card(i).1 * s + ROW_H * s).fract() != 0.0);
+                    assert!(
+                        rows.abs_diff(f.rows_of_band()) <= off,
+                        "tab {i} at {s}: round(3 * scale) rows, not {rows}"
                     );
                     assert!(bb.0 >= x && bb.2 < x + w, "tab {i} at {s}: inside its tab");
                 } else {
@@ -1809,13 +1783,12 @@ fn marks_work_at_every_scale() {
                             "the spinner is 12 css px at {s}: {ring:?}"
                         );
                     }
-                    assert!(ring.1 > hair, "tab {i} at {s}: clear of the top rule");
                     assert!(
-                        ring.2 + hair < x + w,
-                        "tab {i} at {s}: clear of the divider"
+                        ring.0 > x && ring.2 < x + w && ring.1 > top && ring.3 < foot,
+                        "tab {i} at {s}: inside its card"
                     );
                     let cy = (ring.1 + ring.3) as f32 / 2.0;
-                    let want = (f.foot() as f32) / 2.0;
+                    let want = (top + foot) as f32 / 2.0;
                     assert!(
                         (cy - want).abs() <= 1.5,
                         "tab {i} at {s}: centred, {cy} vs {want}"

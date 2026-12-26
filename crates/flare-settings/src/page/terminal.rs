@@ -6,7 +6,7 @@
 
 use super::agents::row_drawn_on_this_os;
 use super::{
-    BlockModel, Button, Control, Opt, PageEnv, PageModel, RowModel, SectionModel, plain_row,
+    BlockModel, Button, Control, Opt, PageEnv, PageModel, RowModel, SectionModel, opts, plain_row,
     section, switch_row,
 };
 use crate::agent_prefs::agent_guard;
@@ -17,8 +17,8 @@ use crate::new_tab::{
 };
 use crate::rows::{RowDef, row};
 use crate::term_prefs::{
-    agent_eval, agent_keys, app_network, dev_preview, hover_thumbs, open_previews, saved_shell_id,
-    wrap_previews,
+    OpenLinks, agent_eval, agent_keys, app_network, dev_preview, hover_thumbs, open_links,
+    open_previews, saved_shell_id, wrap_previews,
 };
 use crate::verb::VerbState;
 use flare_theme::fonts::{FONT_PCTS, TERM_FONTS};
@@ -162,13 +162,25 @@ fn keys_section(env: &PageEnv<'_>) -> SectionModel {
     )
 }
 
-/// The Links section: the previews switch, on by default (Surfaces stage 1), and the switch that lets an
+/// The Links section: where a clicked web link opens (a list), then the previews switch, on by default
+/// (Surfaces stage 1), and the switch that lets an
 /// agent run scripts in its web panel, off by default (stage 4), and the one that lets a mini-app load from
 /// the web, off by default (stage 5).
 fn links_section(env: &PageEnv<'_>) -> SectionModel {
+    let web_links = plain_row(
+        def("open-links"),
+        Control::Select {
+            value: open_links(env.prefs).word().to_string(),
+            options: opts(&[
+                (OpenLinks::System.word(), "System browser"),
+                (OpenLinks::Panel.word(), "Browser panel"),
+            ]),
+        },
+    );
     section(
         "links",
         vec![
+            BlockModel::Row(web_links),
             BlockModel::Row(switch_row(def("open-previews"), open_previews(env.prefs))),
             BlockModel::Row(switch_row(def("wrap-previews"), wrap_previews(env.prefs))),
             BlockModel::Row(switch_row(def("hover-thumbs"), hover_thumbs(env.prefs))),
@@ -399,6 +411,7 @@ mod tests {
             "explorer-verb",
             "agent-keys",
             "agent-guard",
+            "open-links",
             "open-previews",
             "wrap-previews",
             "hover-thumbs",
@@ -449,6 +462,36 @@ mod tests {
             the_row(&page, "term-caret-blink").control,
             Control::Switch { on: false }
         );
+    }
+
+    #[test]
+    fn the_web_links_row_is_a_list_that_starts_on_the_system_browser() {
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(prefs.clone());
+        let face: &dyn Fn(&str) -> String = &face_of_test;
+        for (stored, want) in [(None, "system"), (Some("panel"), "panel")] {
+            if let Some(word) = stored {
+                crate::term_prefs::set_open_links_word(&prefs, word);
+            }
+            let page = build_terminal(&env(&prefs, &look, face));
+            let row = the_row(&page, "open-links");
+            assert_eq!(row.label, "Open web links in");
+            assert_eq!(row.row_tip, "", "a labelled control has no tooltip");
+            match &row.control {
+                Control::Select { value, options } => {
+                    assert_eq!(value, want);
+                    let drawn: Vec<(&str, &str)> = options
+                        .iter()
+                        .map(|o| (o.id.as_str(), o.name.as_str()))
+                        .collect();
+                    assert_eq!(
+                        drawn,
+                        [("system", "System browser"), ("panel", "Browser panel")]
+                    );
+                }
+                other => panic!("expected a select, got {other:?}"),
+            }
+        }
     }
 
     #[test]

@@ -60,9 +60,10 @@ pub struct Launch {
     pub renderer: Option<&'static str>,
     pub scale_dpi: Option<u32>,
     pub packaged: bool,
-    /// Stores Horizontal as the Tab position in the profile just before the start. Vertical is the
-    /// app's default since 2026-11-11; a scenario written for the strip asks for it here.
-    pub tabs_along_the_top: bool,
+    /// Collapses the sidebar in the profile just before the start, for a scenario that needs the terminal
+    /// at the window's whole width. No tab, New tab button or folder arrow is on the screen then, so a
+    /// scenario that clicks one leaves this out (a fresh profile has the sidebar open at 220 px).
+    pub sidebar_collapsed: bool,
     /// Stores Bar as the tab marks' style in the profile just before the start. Ring is the default,
     /// and with Ring Settings > Tabs draws no Mark colours section (rule 1140); a scenario that
     /// works the three mark colours asks for Bar here.
@@ -304,8 +305,8 @@ impl Ctx {
         env.extend(opts.env.iter().cloned());
         packaged_guard(packaged, &env)?;
         let profile = w.profile.clone();
-        if opts.tabs_along_the_top {
-            crate::world::tabs_along_the_top(&profile)?;
+        if opts.sidebar_collapsed {
+            crate::world::sidebar_collapsed(&profile)?;
         }
         if opts.marks_as_bar {
             crate::world::marks_as_bar(&profile)?;

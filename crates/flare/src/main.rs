@@ -11,7 +11,9 @@ mod app_facts;
 mod app_icon;
 mod appctl;
 mod ask_agent;
+mod auto_msg;
 mod auto_switch;
+mod awake_grace;
 mod backend;
 mod badge;
 mod caret_blink;
@@ -22,6 +24,7 @@ mod claude_sessions;
 mod cli_claude;
 mod cli_install;
 mod cli_open;
+mod cli_sessions;
 mod clip_flow;
 mod codex_usage;
 mod config;
@@ -94,6 +97,7 @@ mod plugin_refused;
 mod plugin_safe;
 mod plugin_sessions;
 mod plugin_ui;
+mod pr_news;
 mod pulse_watch;
 mod quick_drag;
 mod quick_items;
@@ -111,6 +115,7 @@ mod remote_tunnel;
 mod remote_wheel;
 mod scrollbar;
 mod serve_remote;
+mod session_list;
 mod sessions;
 mod settings_ctl;
 mod settings_models;
@@ -134,6 +139,8 @@ mod thumbs;
 mod timer_registry;
 mod ui_clock;
 mod ui_font;
+#[cfg(windows)]
+mod uia_glue;
 mod update_ctl;
 mod usage_api;
 mod usage_feed;
@@ -224,6 +231,13 @@ fn main() {
     if let Some(check) = args.install_staged {
         attach_parent_console();
         std::process::exit(cli_install::run(check, args.user_data_dir.as_deref()));
+    }
+
+    // `flare sessions [--json]` (issue #61): a command, not a launch. It prints the running Flare's tabs and exits; it
+    // takes no lock, starts no Flare and opens no window.
+    if let Some(cmd) = args.sessions {
+        attach_parent_console();
+        std::process::exit(cli_sessions::run(cmd, args.user_data_dir.as_deref()));
     }
 
     // macOS: the shared application is CEF's kind before winit makes it, so the web panel's engine can start
@@ -592,6 +606,25 @@ mod serve_order_tests {
             assert!(
                 install < at(later),
                 "the install branch must come before {later}"
+            );
+        }
+    }
+
+    /// Issue #61: `flare sessions` is a command that exits before the lock, the hand-off and the window.
+    #[test]
+    fn sessions_branches_before_the_hand_off_and_the_window() {
+        let src = include_str!("main.rs");
+        let at = |s: &str| src.find(s).unwrap_or_else(|| panic!("{s} is in main.rs"));
+        let sessions = at("if let Some(cmd) = args.sessions {");
+        for later in [
+            "flare_web::host::prepare_app()",
+            "e2e::init(args.e2e)",
+            "startup::launch(&profile",
+            "window::run_window(",
+        ] {
+            assert!(
+                sessions < at(later),
+                "the sessions branch must come before {later}"
             );
         }
     }

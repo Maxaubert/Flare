@@ -6,14 +6,17 @@
 //! ([`connect`], called by `SshConnector`, so a remote tab, its reconnects and the folder browser all follow):
 //!
 //! 1. **The saved address first, briefly.** When it is an IP address, one plain TCP connect to ssh's port, at most
-//!    [`PROBE_WAIT`]. Nothing there: ssh is not started at it at all. Something there: ssh as always.
+//!    [`PROBE_WAIT`]. Something there: ssh as always. Nothing there: the user's own ssh config may still reach that
+//!    address another way (a `ProxyJump`, a `HostName`, a `Port`), which a plain connect knows nothing of, so
+//!    `ssh -G` is asked, at most [`CONFIG_WAIT`]; it reads the config and opens no connection. Another way, or no
+//!    answer to read: ssh as always. The plain way: ssh is not started at it at all.
 //! 2. **Then its names.** Only when ssh could not reach it, could not find it, or met another key there (another device
 //!    may have the address now): the machine's `.local` names are asked on the network itself (mDNS, at most
 //!    [`LOOKUP_WAIT`], never the system's resolver, whose cache can hold an old address): the name saved when it was
 //!    paired (`hostname`), `<name>.local` for a machine paired before that, and the name its own Flare answers while
 //!    Computer sharing is on (`pairing::mdns_host`).
 //! 3. **An address is followed only when the machine proves its key there.** ssh runs at the new address with
-//!    `HostKeyAlias` set to the saved address's pin and strict checking, so ssh itself checks that the computer there
+//!    `HostKeyAlias` still the saved address's pin and strict checking, so ssh itself checks that the computer there
 //!    holds the private half of the key pinned at pairing. A name, an announcement or an address is never proof. A
 //!    computer with another key is never followed: the link fails with "Its identity changed. Pair again".
 //! 4. **Proven: the new address is saved.** The key is pinned for the new address too, then `machines.json` takes the
@@ -22,8 +25,10 @@
 //! A machine that is not paired (an alias from `~/.ssh/config`, a typed address with no pinned key) is never followed:
 //! there is no key to prove. Every call here is BLOCKING: a link worker's (rule 34).
 
+use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::machines::{Machine, host_word};
@@ -35,6 +40,8 @@ use crate::ssh_problem::{NOT_REACHED, SshProblem, sort_down};
 pub const PROBE_WAIT: Duration = Duration::from_secs(3);
 /// How long the network is asked for the machine's names.
 pub const LOOKUP_WAIT: Duration = Duration::from_secs(3);
+/// How long `ssh -G` may take to say what the user's ssh config makes of the saved address.
+pub const CONFIG_WAIT: Duration = Duration::from_secs(3);
 /// Once one name answered, how much longer the others may take.
 const FOUND_GRACE: Duration = Duration::from_millis(400);
 /// The most new addresses tried.
@@ -46,6 +53,8 @@ pub trait Net: Send + Sync {
     fn reaches(&self, ip: IpAddr, port: u16, wait: Duration) -> bool;
     /// BLOCKING (up to `wait`): the addresses the network answers for `names` (each `<label>.local.`).
     fn lookup(&self, names: &[String], wait: Duration) -> Vec<IpAddr>;
+    /// BLOCKING (up to `wait`): what `argv` (`ssh -G`, see [`config_argv`]) prints; None when it failed or took longer.
+    fn ssh_config(&self, argv: &[String], wait: Duration) -> Option<String>;
 }
 
 /// The real network: a TCP connect, and mDNS through `mdns-sd` (a daemon of its own, so the Add a machine dialog's
@@ -104,6 +113,57 @@ impl Net for RealNet {
         }
         let _ = d.shutdown();
         found
+    }
+
+    fn ssh_config(&self, argv: &[String], wait: Duration) -> Option<String> {
+        let (exe, args) = argv.split_first()?;
+        let mut cmd = std::process::Command::new(exe); // sync-ok: a link worker asks ssh for its config
+        cmd.args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // No console window, ever.
+            cmd.creation_flags(0x0800_0000);
+        }
+        let end = Instant::now() + wait;
+        let mut child = cmd.spawn().ok()?;
+        let out = child.stdout.take();
+        let (tx, rx) = mpsc::channel();
+        // Read on a thread of its own: the pipe can fill before ssh ends, and a command of the config's `Match exec`
+        // could hold it open. A thread that cannot start drops `tx`, which ends the wait below at once.
+        let started = std::thread::Builder::new()
+            .name("flare-ssh-config".into())
+            .spawn(move || {
+                let mut said = Vec::new();
+                if out.is_some_and(|mut o| o.read_to_end(&mut said).is_ok()) {
+                    let _ = tx.send(said);
+                }
+            });
+        if let Err(e) = started {
+            log::warn!("could not read ssh's config: {e}");
+        }
+        // sync-ok: a link worker, capped by `wait`
+        let said = rx.recv_timeout(wait).ok();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return said
+                        .filter(|_| status.success())
+                        .map(|s| String::from_utf8_lossy(&s).into_owned());
+                }
+                Ok(None) if said.is_some() && Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(10)); // sync-ok: a link worker; ssh is ending
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait(); // sync-ok: a link worker, after a kill: the child is gone at once
+                    return None;
+                }
+            }
+        }
     }
 }
 
@@ -197,22 +257,71 @@ pub fn pin_alias(m: &Machine) -> String {
 }
 
 /// Pure: ssh's argv for the machine at a new address, made to prove the pinned key there: the usual argv
-/// (`ssh_argv`: Flare's key only, Flare's known-hosts file only, strict checking) plus `HostKeyAlias=<the saved
-/// address's pin>`, so ssh checks the key it meets against that pin and nothing else, and `CheckHostIP=no`, so the new
-/// address is never looked up or learned on its own.
+/// (`ssh_argv`: Flare's key only, Flare's known-hosts file only, strict checking) with its `HostKeyAlias` put back to
+/// the saved address's pin, so ssh checks the key it meets against that pin and nothing else, and `CheckHostIP=no`, so
+/// the new address is never looked up or learned on its own. None for a machine with no pin.
 pub fn trial_argv(ssh: &str, m: &Machine, addr: &str) -> Option<Vec<String>> {
     let mut argv = ssh_argv(ssh, &moved(m, addr))?;
+    // `ssh_argv` names the new address's pin, which does not exist yet: the old one is the proof.
+    let alias = argv.iter().position(|a| a.starts_with("HostKeyAlias="))?;
+    argv[alias] = format!("HostKeyAlias={}", pin_alias(m));
     let at = argv.iter().position(|a| a == "BatchMode=yes")? + 1;
-    argv.splice(
-        at..at,
-        [
-            "-o".to_string(),
-            format!("HostKeyAlias={}", pin_alias(m)),
-            "-o".to_string(),
-            "CheckHostIP=no".to_string(),
-        ],
-    );
+    argv.splice(at..at, ["-o".to_string(), "CheckHostIP=no".to_string()]);
     Some(argv)
+}
+
+/// Pure: the question to ssh about a machine's own link: the link's argv ([`ssh_argv`]) with `-G` first, so ssh prints
+/// the settings it would use there and ends, and with no remote command. None when there is no such argv.
+pub fn config_argv(ssh: &str, m: &Machine) -> Option<Vec<String>> {
+    let mut argv = ssh_argv(ssh, m)?;
+    argv.pop();
+    argv.insert(1, "-G".into());
+    Some(argv)
+}
+
+/// Pure: whether `text` (what `ssh -G` printed for `ip`) says that ssh does not simply connect to `ip` on `port`: it
+/// goes through a jump host or a command, or to another host or port. Text with no host or no port in it cannot be
+/// read, and counts as another way: ssh itself then decides.
+pub fn goes_another_way(text: &str, ip: IpAddr, port: u16) -> bool {
+    let (mut host_read, mut port_read) = (false, false);
+    for line in text.lines() {
+        let Some((word, value)) = line.trim().split_once(char::is_whitespace) else {
+            continue;
+        };
+        let value = value.trim();
+        let another = match word.to_ascii_lowercase().as_str() {
+            "proxyjump" | "proxycommand" => !value.eq_ignore_ascii_case("none"),
+            "hostname" => {
+                host_read = true;
+                value.parse::<IpAddr>().ok() != Some(ip)
+            }
+            "port" => {
+                port_read = true;
+                value.parse::<u16>().ok() != Some(port)
+            }
+            _ => false,
+        };
+        if another {
+            return true;
+        }
+    }
+    !(host_read && port_read)
+}
+
+/// BLOCKING (up to [`CONFIG_WAIT`]): whether ssh is to be started at the saved address although nothing answers a
+/// plain connect to `ip` there: the user's ssh config reaches it another way, or could not be read.
+fn config_reaches(m: &Machine, ssh: &str, net: &dyn Net, ip: IpAddr, port: u16) -> bool {
+    let text = config_argv(ssh, m).and_then(|a| net.ssh_config(&a, CONFIG_WAIT));
+    let another = text
+        .as_deref()
+        .is_none_or(|t| goes_another_way(t, ip, port));
+    if another {
+        log::info!(
+            "machines: {} does not answer directly; ssh tries it by the ssh config",
+            m.id
+        );
+    }
+    another
 }
 
 /// Pure: what ssh said, sorted (none for a refusal of Flare's own, or words that are no case).
@@ -249,10 +358,15 @@ pub fn connect<T>(
     let port = m.port.unwrap_or(22);
     let saved = m.target().parse::<IpAddr>().ok();
     let first = match saved {
-        Some(ip) if !net.reaches(ip, port, PROBE_WAIT) => LinkError::Down(format!(
-            "{NOT_REACHED}nothing answered at {ip} port {port} within {} s",
-            PROBE_WAIT.as_secs()
-        )),
+        // The ssh config is asked only when the check found nothing: a machine that answers costs nothing more.
+        Some(ip)
+            if !net.reaches(ip, port, PROBE_WAIT) && !config_reaches(m, ssh, net, ip, port) =>
+        {
+            LinkError::Down(format!(
+                "{NOT_REACHED}nothing answered at {ip} port {port} within {} s",
+                PROBE_WAIT.as_secs()
+            ))
+        }
         _ => match start(&argv) {
             Ok(t) => return Ok((t, None)),
             Err(e) if may_follow(&e) => e,
@@ -378,12 +492,16 @@ mod tests {
         }
     }
 
-    /// A network in memory: the addresses that accept a connect, and what each name answers.
+    /// A network in memory: the addresses that accept a connect, what each name answers, and what `ssh -G` prints
+    /// (`config`; None is the answer of a config that does not name the address).
     #[derive(Default)]
     struct FakeNet {
         up: Vec<IpAddr>,
         names: HashMap<String, Vec<IpAddr>>,
         asked: Mutex<Vec<String>>,
+        config: Option<String>,
+        config_fails: bool,
+        config_asked: Mutex<Vec<Vec<String>>>,
     }
 
     impl Net for FakeNet {
@@ -397,6 +515,27 @@ mod tests {
                 .flat_map(|n| self.names.get(n).cloned().unwrap_or_default())
                 .collect()
         }
+        fn ssh_config(&self, argv: &[String], _wait: Duration) -> Option<String> {
+            self.config_asked.lock().unwrap().push(argv.to_vec());
+            if self.config_fails {
+                return None;
+            }
+            let port = argv
+                .iter()
+                .position(|a| a == "-p")
+                .map_or("22", |at| argv[at + 1].as_str());
+            let plain = || config_text(argv.last().unwrap(), port, "");
+            Some(self.config.clone().unwrap_or_else(plain))
+        }
+    }
+
+    /// What `ssh -G` prints (OpenSSH 9.5, cut short), with `more` lines at its end, where ssh puts a jump host.
+    fn config_text(host: &str, port: &str, more: &str) -> String {
+        format!(
+            "host 192.0.2.242\nuser me\nhostname {host}\nport {port}\naddressfamily any\nbatchmode yes\n\
+             hostbasedauthentication no\nproxyusefdpass no\nhostkeyalgorithms ssh-ed25519,rsa-sha2-512\n\
+             connecttimeout 15\nipqos af21 cs1\n{more}"
+        )
     }
 
     fn ip(s: &str) -> IpAddr {
@@ -581,17 +720,19 @@ mod tests {
         assert_eq!(pin_alias(&m), "[192.0.2.242]:2222");
         let argv = trial_argv("ssh", &m, "192.0.2.76").unwrap();
         assert_eq!(
-            &argv[..7],
-            [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "HostKeyAlias=[192.0.2.242]:2222",
-                "-o",
-                "CheckHostIP=no"
-            ]
+            &argv[..5],
+            ["ssh", "-o", "BatchMode=yes", "-o", "CheckHostIP=no"]
         );
+        // One alias only, and it is the old address's pin: ssh keeps the first it reads.
+        let aliases: Vec<&String> = argv
+            .iter()
+            .filter(|a| a.starts_with("HostKeyAlias="))
+            .collect();
+        assert_eq!(aliases, ["HostKeyAlias=[192.0.2.242]:2222"]);
+        // No pin, no proof: such a machine is never tried elsewhere.
+        let mut unpinned = m.clone();
+        unpinned.host_key = None;
+        assert_eq!(trial_argv("ssh", &unpinned, "192.0.2.76"), None);
         assert_eq!(argv[argv.len() - 2], "192.0.2.76");
         // The alias is kept when it is a name of its own.
         let mut named = mac("/p/kh");
@@ -704,5 +845,194 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(e, LinkError::Refused(_)), "{e:?}");
+    }
+
+    /// Rule 1373: nothing answers a plain connect to the saved address, but the user's ssh config reaches it another
+    /// way (away from home): ssh is started there once, the link comes back unmoved, and nothing is looked up.
+    #[test]
+    fn an_address_the_ssh_config_reaches_another_way_is_tried() {
+        let m = mac("/p/kh");
+        let keys = HashMap::from([("192.0.2.242", true)]);
+        for config in [
+            config_text("192.0.2.242", "22", "proxyjump me@jump.example.org\n"),
+            config_text(
+                "192.0.2.242",
+                "22",
+                "proxycommand ssh -W %h:%p jump.example.org\n",
+            ),
+            config_text("studio.example.net", "22", ""),
+            config_text("192.0.2.242", "2200", ""),
+        ] {
+            let net = FakeNet {
+                config: Some(config.clone()),
+                ..FakeNet::default()
+            };
+            let mut ssh = ssh_at(&keys);
+            let mut count = 0;
+            let (link, now) = connect(&m, "ssh", &net, &mut |a: &[String]| {
+                count += 1;
+                ssh(a)
+            })
+            .unwrap_or_else(|e| panic!("{e}: {config}"));
+            assert_eq!((link.as_str(), now), ("192.0.2.242", None), "{config}");
+            assert_eq!(count, 1, "{config}");
+            assert!(net.asked.lock().unwrap().is_empty(), "{config}");
+        }
+    }
+
+    /// Rule 1373: a saved address with no way of its own in the ssh config, where nothing answers, is never handed to
+    /// ssh (which would wait its whole connect limit): the short check is the answer, and the names are asked.
+    #[test]
+    fn a_plain_route_that_does_not_answer_is_never_handed_to_ssh() {
+        for port in [None, Some(2222)] {
+            let mut m = mac("/p/kh");
+            m.port = port;
+            let net = FakeNet::default();
+            let mut count = 0;
+            let e = connect(&m, "ssh", &net, &mut |_: &[String]| {
+                count += 1;
+                Ok(())
+            })
+            .unwrap_err();
+            assert_eq!(count, 0, "{port:?}");
+            assert!(e.to_string().contains(NOT_REACHED), "{e}");
+            assert_eq!(net.config_asked.lock().unwrap().len(), 1, "{port:?}");
+            assert!(!net.asked.lock().unwrap().is_empty(), "{port:?}");
+        }
+    }
+
+    /// Rule 1373: when `ssh -G` fails or takes too long, ssh itself is started at the saved address and decides.
+    #[test]
+    fn a_config_that_cannot_be_read_leaves_it_to_ssh() {
+        let m = mac("/p/kh");
+        let net = FakeNet {
+            config_fails: true,
+            ..FakeNet::default()
+        };
+        let keys = HashMap::from([("192.0.2.242", true)]);
+        let mut ssh = ssh_at(&keys);
+        let (link, now) = connect(&m, "ssh", &net, &mut ssh).unwrap();
+        assert_eq!((link.as_str(), now), ("192.0.2.242", None));
+        assert!(net.asked.lock().unwrap().is_empty());
+    }
+
+    /// Rule 1373: the way the ssh config gives does not reach the machine either (home again, the jump host off): the
+    /// machine is still looked for by its names, and followed when it proves its key.
+    #[test]
+    fn a_route_that_fails_still_looks_for_the_machine() {
+        let m = mac("/p/kh");
+        let mut net = FakeNet {
+            up: vec![ip("192.0.2.76")],
+            config: Some(config_text(
+                "192.0.2.242",
+                "22",
+                "proxyjump me@jump.example.org\n",
+            )),
+            ..FakeNet::default()
+        };
+        net.names
+            .insert("Maxs-Mac-Mini.local.".into(), vec![ip("192.0.2.76")]);
+        let keys = HashMap::from([("192.0.2.76", true)]);
+        let mut ssh = ssh_at(&keys);
+        let mut tried: Vec<String> = Vec::new();
+        let (link, now) = connect(&m, "ssh", &net, &mut |a: &[String]| {
+            tried.push(a[a.len() - 2].clone());
+            ssh(a)
+        })
+        .unwrap();
+        assert_eq!(link, "192.0.2.76");
+        assert_eq!(
+            now.and_then(|n| n.host).as_deref(),
+            Some("192.0.2.76"),
+            "moved"
+        );
+        assert_eq!(tried, ["192.0.2.242", "192.0.2.76"]);
+    }
+
+    /// Rule 1373: a machine that answers at its saved address costs no `ssh -G`.
+    #[test]
+    fn the_saved_address_that_answers_never_asks_the_ssh_config() {
+        let m = mac("/p/kh");
+        let net = FakeNet {
+            up: vec![ip("192.0.2.242")],
+            ..FakeNet::default()
+        };
+        let keys = HashMap::from([("192.0.2.242", true)]);
+        assert!(connect(&m, "ssh", &net, &mut ssh_at(&keys)).is_ok());
+        assert!(net.config_asked.lock().unwrap().is_empty());
+    }
+
+    /// The question is the link's own argv, so ssh answers for that very link, and it runs nothing on the host.
+    #[test]
+    fn the_config_question_is_the_links_own_argv_and_runs_nothing() {
+        let mut m = mac("/p/kh");
+        m.port = Some(2222);
+        let link = ssh_argv("ssh", &m).unwrap();
+        assert!(link.last().unwrap().contains("--serve-remote"), "{link:?}");
+        let mut asked = config_argv("ssh", &m).unwrap();
+        assert!(
+            !asked.iter().any(|a| a.contains("--serve-remote")),
+            "{asked:?}"
+        );
+        assert_eq!(asked.last().unwrap(), "192.0.2.242");
+        let at = asked.iter().position(|a| a == "-p").expect("the port");
+        assert_eq!(asked[at + 1], "2222");
+        assert_eq!(asked.remove(1), "-G");
+        assert_eq!(asked, link[..link.len() - 1]);
+    }
+
+    #[test]
+    fn the_ssh_configs_way_is_read_plainly() {
+        let at = ip("192.0.2.242");
+        let other = |text: &str| goes_another_way(text, at, 22);
+        let plain = config_text("192.0.2.242", "22", "");
+        assert!(!other(&plain));
+        assert!(!other(&plain.replace('\n', "\r\n")), "CRLF line ends");
+        assert!(!other(&format!("{plain}proxyjump none\n")));
+        assert!(!other(&format!("{plain}proxycommand none\r\n")));
+        assert!(other(&format!("{plain}proxyjump jump.example.org\r\n")));
+        assert!(other(&format!("{plain}ProxyCommand nc %h %p\n")));
+        assert!(other(&config_text("192.0.2.7", "22", "")));
+        assert!(other(&config_text("studio.example.net", "22", "")));
+        assert!(other(&config_text("192.0.2.242", "2200", "")));
+        // The port asked for is the machine's own, and an IPv6 address may be written another way.
+        assert!(goes_another_way(&plain, at, 2222));
+        let v6 = config_text("fd00::5", "22", "");
+        assert!(!goes_another_way(&v6, ip("fd00:0:0:0:0:0:0:5"), 22));
+        // Nothing to read: ssh decides.
+        for text in ["", "hostname 192.0.2.242\n", "port 22\n", "no such option"] {
+            assert!(other(text), "{text:?}");
+        }
+    }
+
+    /// The real call: what a program prints comes back, one that fails or is not there is None, and one that does not
+    /// end is stopped at the limit. A plain program stands in for ssh, so no ssh client or config is needed.
+    #[test]
+    fn the_config_question_ends_in_time() {
+        let run = |argv: &[&str], wait: Duration| {
+            let argv: Vec<String> = argv.iter().map(ToString::to_string).collect();
+            RealNet.ssh_config(&argv, wait)
+        };
+        let (says, fails, hangs): (&[&str], &[&str], &[&str]) = if cfg!(windows) {
+            (
+                &["cmd.exe", "/c", "echo", "port", "22"],
+                &["cmd.exe", "/c", "exit", "3"],
+                &["ping.exe", "-n", "60", "127.0.0.1"],
+            )
+        } else {
+            (
+                &["/bin/sh", "-c", "echo port 22"],
+                &["/bin/sh", "-c", "exit 3"],
+                &["/bin/sleep", "60"],
+            )
+        };
+        let long = Duration::from_secs(20);
+        assert_eq!(run(says, long).as_deref().map(str::trim), Some("port 22"));
+        assert_eq!(run(fails, long), None);
+        assert_eq!(run(&["flare-no-such-program"], long), None);
+        assert_eq!(run(&[], long), None);
+        let start = Instant::now();
+        assert_eq!(run(hangs, Duration::from_millis(300)), None);
+        assert!(start.elapsed() < Duration::from_secs(20));
     }
 }

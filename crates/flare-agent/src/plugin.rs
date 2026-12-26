@@ -463,7 +463,7 @@ pub fn installed_plugin_path(exe_dir: Option<&Path>) -> Option<PathBuf> {
             .filter(|value| !value.is_empty())?,
     );
     #[cfg(not(windows))]
-    let local = flare_win::paths::local_app_data()?;
+    let local = flare_base::paths::local_app_data()?;
     let name = match exe_dir {
         Some(dir) => format!("claude-plugin-{}", dir_tag(dir)),
         None => "claude-plugin".to_string(),

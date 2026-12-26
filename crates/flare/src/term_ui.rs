@@ -21,6 +21,7 @@ use flare_render::decor::{Decor, DecorInk};
 use flare_render::hit::{Hit, hit_cell, past_edge_px};
 use flare_render::metrics::CellMetrics;
 use flare_shells::paste::{ClipboardState, path_shell_of};
+use flare_surfaces::link_place::panel_address;
 use flare_tabs::tip_place::BoxF;
 use flare_term::alt_click::ALT_CLICK_MS;
 use flare_term::app_copy::AppCopyWatch;
@@ -28,7 +29,7 @@ use flare_term::click_caret::MouseTracking;
 use flare_term::emulator::{DecorReq, TermEvent};
 use flare_term::find;
 use flare_term::handle::TermHandle;
-use flare_term::keys::{KeyEvent, KeyOs, TermKeyAction, is_key};
+use flare_term::keys::{KeyEvent, KeyOs, TermKeyAction, history_page, is_key};
 use flare_term::link_scan::{LinkMark, LinkTarget};
 use flare_term::link_target::{LinkAction, TermPathAt, click_action};
 use flare_term::mouse_report::{MouseButton, MouseEvt, MouseKind, MouseMods, encode_mouse};
@@ -92,6 +93,12 @@ pub enum TermMsg {
         tab: String,
         text: String,
     },
+    /// A web link for the tab's browser panel ("Open web links in"): the address as the link gave it. The app opens it
+    /// there, or in the system browser when the panel cannot show it.
+    WebLink {
+        tab: String,
+        url: String,
+    },
     /// A hover thumbnail's answer: the job's number and the picture, None for a refused, abandoned or broken one.
     Thumb {
         seq: u64,
@@ -104,8 +111,9 @@ pub enum TermMsg {
         texts: Vec<String>,
         line: Option<u32>,
     },
-    /// Files dropped on a remote tab, or copied files or an image pasted there (rule 304): the app copies them to
-    /// the host first and pastes their host paths. `files` are this machine's paths; `image` is the clipboard's image.
+    /// Files dropped on a remote tab or picked with Attach, or copied files or an image pasted there (rule 304): the
+    /// app copies them to the host first and pastes their host paths. `files` are this machine's paths; `image` is
+    /// the clipboard's image.
     RemoteUpload {
         tab: String,
         files: Vec<String>,
@@ -444,6 +452,8 @@ pub struct TermUi {
     /// "Open previews in Flare" (Surfaces stage 1): a click on a path to a picture or a text file
     /// asks the app to show it in the tab's panel. Set from the setting on every refresh.
     previews: bool,
+    /// "Open web links in" is the browser panel. Set from the setting on every refresh.
+    links_in_panel: bool,
     /// "Show image thumbnails on hover": Some only while the setting is on.
     thumbs: Option<ThumbState>,
     /// Flare's selection over an agent's prompt, and the tab it was made on (rule 1235).
@@ -548,6 +558,12 @@ fn link_under(tab: &TabInfo, hit: &Hit, row_c: usize) -> Option<LinkMark> {
         .with_emu_quiet(|em| em.link_at_view(row_c, hit.col))
 }
 
+/// Ctrl+Shift+click (Cmd+Shift on a Mac, whose Cmd is Slint's `control`): a web link opens in the place the setting
+/// did not choose.
+fn other_place(e: &PointerIn) -> bool {
+    e.ctrl && e.shift && !e.alt
+}
+
 /// The menu's path for a file link (a path between marks): read from the tab's folder, a folder when the text ends in a
 /// separator. Nothing is statted: the row a person picks is vetted on a worker.
 fn marked_path_at(target: &LinkTarget, tab: &TabInfo, home: &str) -> Option<TermPathAt> {
@@ -647,6 +663,7 @@ impl TermUi {
             copy_pending: Arc::new(Mutex::new(HashMap::new())),
             osc_copier,
             previews: true,
+            links_in_panel: false,
             thumbs: None,
             prompt_sel: None,
             box_diag: HashMap::new(),
@@ -867,6 +884,11 @@ impl TermUi {
         self.previews = on;
     }
 
+    /// Whether a click on a web link opens it in the tab's browser panel (else in the system browser).
+    pub fn set_links_in_panel(&mut self, on: bool) {
+        self.links_in_panel = on;
+    }
+
     /// "Show image thumbnails on hover". Off drops the state, the memory and any worker's claim on them.
     pub fn set_thumbs(&mut self, on: bool) {
         if on == self.thumbs.is_some() {
@@ -1040,8 +1062,18 @@ impl TermUi {
         });
     }
 
-    fn open_link(&self, url: &str) {
-        if is_web_url(url) {
+    /// A web link opens where the setting says, or in the other place (`other`). An address the panel may not open and
+    /// a sign-in are always the system browser's.
+    fn open_link(&self, tab: &str, url: &str, other: bool) {
+        if !is_web_url(url) {
+            return;
+        }
+        if self.links_in_panel != other && panel_address(url).is_some() {
+            (self.deps.post)(TermMsg::WebLink {
+                tab: tab.to_string(),
+                url: url.to_string(),
+            });
+        } else {
             (self.deps.open_url)(url);
         }
     }
@@ -1107,8 +1139,8 @@ impl TermUi {
                 // A press on a link is Flare's even when the program owns the mouse: the pointer already
                 // shows the hand there, and a left click opens it (owner 2026-10-25: Claude Code's links did
                 // not open, only the menu's "Open link" did). The program gets neither the press nor the release.
-                let on_link = mouse_owned && link_under(tab, hit, row_c).is_some();
-                if mouse_owned && !on_link {
+                let mark = link_under(tab, hit, row_c);
+                if mouse_owned && mark.is_none() {
                     self.reporting = true;
                     self.press = None;
                     self.last_cell = Some((col, row_c));
@@ -1124,7 +1156,13 @@ impl TermUi {
                 self.reporting = false;
                 let has = tab.handle.with_emu_quiet(|em| em.has_selection());
                 let machine = &mut self.machine;
-                let (right, shift, alt) = (hit.right, e.shift, e.alt);
+                // Shift extends a standing selection and the release then opens nothing: on a web link the click for
+                // the other place is no Shift press.
+                let web_link = mark
+                    .as_ref()
+                    .is_some_and(|m| !matches!(m.target, LinkTarget::Path { .. }));
+                let shift = e.shift && !(web_link && other_place(e));
+                let (right, alt) = (hit.right, e.alt);
                 tab.handle.with_emu(|em| {
                     let p = Press {
                         row: em.viewport_top() + row_c,
@@ -1137,7 +1175,6 @@ impl TermUi {
                     let out = machine.press(&em.sel_env(), &p, has);
                     em.sel_apply(out);
                 });
-                let mark = link_under(tab, hit, row_c);
                 self.press = Some(PressInfo {
                     x_dev: dev.0,
                     y_dev: dev.1,
@@ -1286,7 +1323,7 @@ impl TermUi {
                 }
                 let release = link_under(tab, hit, row_c);
                 match (&p.mark, &release) {
-                    (Some(a), Some(b)) if a == b => self.click_link(tab, a),
+                    (Some(a), Some(b)) if a == b => self.click_link(tab, a, other_place(e)),
                     // A press and a release on different links open neither, and send no arrows.
                     (None, None) => {
                         let plan = tab.handle.with_emu_quiet(|em| {
@@ -1348,17 +1385,18 @@ impl TermUi {
         }
     }
 
-    /// A plain left click on a link mark. A web address opens through `open_url`; a file link is
+    /// A plain left click on a link mark. A web address opens through `open_link`; a file link is
     /// handed to a worker that re-resolves it and applies the allowlist. A relative path is read
-    /// from the tab's folder (the scan only marks one when the folder is known).
-    fn click_link(&mut self, tab: &TabInfo, mark: &LinkMark) {
+    /// from the tab's folder (the scan only marks one when the folder is known). `other`: the click for the
+    /// other place, which a file link ignores.
+    fn click_link(&mut self, tab: &TabInfo, mark: &LinkMark, other: bool) {
         let shown = tab.handle.with_emu_quiet(|em| em.shown_for(mark));
         let base = match &mark.target {
             LinkTarget::Path { text, .. } => tab.link_base(text),
             _ => tab.cwd.unwrap_or_default(),
         };
         match click_action(&mark.target, shown.as_deref(), Some(base), 0) {
-            LinkAction::OpenUrl(u) => self.open_link(&u),
+            LinkAction::OpenUrl(u) => self.open_link(tab.id, &u, other),
             // A remote tab's file link names a file of the host: never resolved or opened here; the app has the tab's
             // link fetch it (rule 303).
             LinkAction::OpenPath { text, .. } if tab.remote => {
@@ -1397,27 +1435,33 @@ impl TermUi {
                 self.copy_selection(tab);
                 KeyDone::Handled
             }
-            TermKeyAction::Deleted => KeyDone::Handled,
+            TermKeyAction::Deleted | TermKeyAction::Nothing => KeyDone::Handled,
             TermKeyAction::Paste => {
+                self.watch.other_key();
                 self.read_clipboard(tab.id, PasteMode::Normal);
                 KeyDone::Handled
             }
             TermKeyAction::PastePlain => {
+                self.watch.other_key();
                 self.read_clipboard(tab.id, PasteMode::Plain);
                 KeyDone::Handled
             }
             TermKeyAction::SelectAll => {
+                self.watch.other_key();
                 // macOS Cmd+A: the whole buffer, history and screen.
                 tab.handle.with_emu(|em| em.sel_all());
                 KeyDone::Handled
             }
             TermKeyAction::Newline => {
+                self.watch.other_key();
                 let agent = self.deps.agent.armed(tab.id);
                 tab.handle.send_text(newline_key(agent));
                 KeyDone::Handled
             }
             TermKeyAction::Host | TermKeyAction::Pty => {
-                if ev.pressed {
+                // Ctrl or Shift going down is the start of a key, not another key: the program's selection stands, or
+                // its copy key would never find one.
+                if ev.pressed && !crate::keymap::is_modifier_code(&ev.code) {
                     let now = self.now();
                     if is_key(ev, 'c') && ev.ctrl && !ev.shift && !ev.alt && !ev.meta {
                         self.watch.copy_key(now);
@@ -1524,6 +1568,10 @@ impl TermUi {
             self.copy(cut, COPY_MAX);
         }
         self.prompt_sel = plan.sel.map(|s| (tab.id.to_string(), s));
+        if !plan.pass {
+            // Handled here, so `on_key` never hears it: it ends the program's selection as any other key does.
+            self.watch.other_key();
+        }
         self.redraw();
         (!plan.pass).then_some(KeyDone::Handled)
     }
@@ -1561,6 +1609,19 @@ impl TermUi {
                 ("cols", serde_json::Value::from(cols)),
             ],
         );
+    }
+
+    /// Shift+PageUp and Shift+PageDown: the view one screen up or down the history, also under a program that owns the
+    /// mouse, as Shift and the wheel do (rule 1710). True when the key is taken: the selection stays, nothing is
+    /// written, and a page past either end moves nothing.
+    pub fn history_key(&mut self, tab: &TabInfo, ev: &KeyEvent) -> bool {
+        let Some(up) = history_page(ev, tab.handle.mode().alt_screen) else {
+            return false;
+        };
+        let rows = i32::try_from(tab.handle.size().1).unwrap_or(1).max(1);
+        tab.handle.scroll_view(if up { rows } else { -rows });
+        self.redraw();
+        true
     }
 
     /// Ctrl+Shift+Up and Down: the view to your previous or next message (`❯` in the first column, the box's own
@@ -1641,8 +1702,8 @@ impl TermUi {
         true
     }
 
-    /// A program in the front tab owns a selection it made itself (the agent guard leaves Ctrl+C
-    /// to it).
+    /// A program in the front tab made a selection of its own and no press, key or tab change ended it. Whether the
+    /// program still has the mouse is `AppCtl::program_selecting`'s to ask.
     pub fn program_selecting(&self) -> bool {
         self.watch.selecting()
     }
@@ -1823,6 +1884,7 @@ impl TermUi {
             TermMsg::Preview { .. }
             | TermMsg::PreviewRefused { .. }
             | TermMsg::NoSuchFile { .. }
+            | TermMsg::WebLink { .. }
             | TermMsg::RemoteLink { .. }
             | TermMsg::RemoteUpload { .. }
             | TermMsg::RemoteFileRefused { .. } => {}
@@ -1835,6 +1897,24 @@ impl TermUi {
     pub fn on_dropped(&mut self, tab: Option<&TabInfo>, path: &Path) {
         if let Some(t) = tab.filter(|t| t.alive) {
             self.drops.push(t.id, path, self.now());
+        }
+    }
+
+    /// Puts files into a tab's prompt, the one way for a drop and for Attach: typed, quoted for the shell that runs,
+    /// never followed by Enter (rule 155). The tab need not be the one in front.
+    pub fn send_files(&self, tab: &str, handle: &TermHandle, remote: bool, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        if remote {
+            // Never this machine's paths typed into the host's shell: the files go over first (rule 304).
+            (self.deps.post)(TermMsg::RemoteUpload {
+                tab: tab.to_string(),
+                files: paths,
+                image: false,
+            });
+        } else {
+            type_dropped(handle, &paths);
         }
     }
 
@@ -1904,21 +1984,24 @@ impl TermUi {
                 self.copy_path_async(bases, texts);
             }
             TermMenuAct::Copy(text) => self.copy(text, COPY_MAX),
-            TermMenuAct::OpenLink(u) => self.open_link(&u),
+            TermMenuAct::OpenLink(u) => self.open_link(t.id, &u, false),
             TermMenuAct::Paste => self.read_clipboard(t.id, PasteMode::Normal),
+            // The app acts on these two: the picker is the window's (`AppCtl::attach`), Help its panel.
+            TermMenuAct::Attach | TermMenuAct::Help => {}
             TermMenuAct::Find => {
                 if !(self.find.open && self.find.tab.as_deref() == Some(t.id)) {
                     self.toggle_find(t);
                 }
             }
-            TermMenuAct::Help => {}
         }
     }
 
     // ---- tabs ----
 
-    /// The front tab changed: the menu and the find bar close (D17), a drag ends.
+    /// The front tab changed: the menu and the find bar close (D17), a drag ends, and the program's selection in the
+    /// old tab is no reason to let a copy key through in the new one.
     pub fn tab_changed(&mut self, _front: Option<&str>) {
+        self.watch.other_key();
         self.menu = None;
         self.last_rows.borrow_mut().clear();
         self.find_close();
@@ -2031,16 +2114,7 @@ impl TermUi {
         if let Some((id, paths)) = self.drops.take_ready(now) {
             // Only for the tab the files were dropped on: one that came to the front since gets nothing.
             if let Some(t) = tab.filter(|t| t.alive && t.id == id) {
-                if t.remote {
-                    // Never this machine's paths typed into the host's shell: the files go over first (rule 304).
-                    (self.deps.post)(TermMsg::RemoteUpload {
-                        tab: t.id.to_string(),
-                        files: paths,
-                        image: false,
-                    });
-                } else {
-                    type_dropped(t.handle, &paths);
-                }
+                self.send_files(t.id, t.handle, t.remote, paths);
                 out.focus_terminal = true;
             }
         } else if self.drops.is_pending() {
@@ -2091,10 +2165,12 @@ mod tests {
         assert_ne!(ink.find_bg, DecorInk::pt_default().find_bg);
     }
     use super::*;
+    use crate::drop_flow::drop_text;
     use crate::openers::{OpenedRecord, RecordingOpeners};
     use flare_render::glyph::{FakeGlyphs, GlyphSource};
     use flare_render::hit::SCALES;
     use flare_render::metrics::cell_metrics;
+    use flare_shells::paste::PathShell;
     use flare_term::fake::{FakeShells, FakeSpawner, FakeState};
     use flare_term::handle::StartOptions;
     use flare_term::keys::{KeyState, term_key_action};
@@ -2356,6 +2432,18 @@ mod tests {
             shift: bool,
             alt: bool,
         ) -> PointerOut {
+            self.ptr_with(kind, button, xy, (false, shift, alt))
+        }
+
+        /// `mods`: Ctrl, Shift, Alt.
+        fn ptr_with(
+            &mut self,
+            kind: u8,
+            button: u8,
+            xy: (f64, f64),
+            mods: (bool, bool, bool),
+        ) -> PointerOut {
+            let (ctrl, shift, alt) = mods;
             let h = self.handle.clone();
             let tab = TabInfo {
                 id: "a",
@@ -2371,7 +2459,7 @@ mod tests {
                 button,
                 x_css: xy.0,
                 y_css: xy.1,
-                ctrl: false,
+                ctrl,
                 shift,
                 alt,
             };
@@ -2402,6 +2490,24 @@ mod tests {
         fn click(&mut self, col: usize, row: usize) {
             self.down(col, row, false);
             self.up(col, row, false);
+        }
+        /// A click with Ctrl, Shift and Alt as `mods` says.
+        fn click_with(&mut self, col: usize, row: usize, mods: (bool, bool, bool)) {
+            let p = self.css(col, row, false);
+            self.ptr_with(0, 0, p, mods);
+            self.ptr_with(1, 0, p, mods);
+        }
+        /// The web links sent to the tab's panel, taken out.
+        fn panel_links(&self) -> Vec<String> {
+            self.msgs
+                .lock()
+                .unwrap()
+                .drain(..)
+                .filter_map(|m| match m {
+                    TermMsg::WebLink { tab, url } if tab == "a" => Some(url),
+                    _ => None,
+                })
+                .collect()
         }
         /// Selects the boundaries `a..b` of `row` by a drag.
         fn drag(&mut self, row: usize, a: usize, b: usize) {
@@ -2442,6 +2548,7 @@ mod tests {
             };
             let has = self.ui.has_selection(&tab);
             let agent_here = self.agent.armed("a").is_some();
+            let program_selecting = self.ui.program_selecting();
             let action = {
                 let ui = &mut self.ui;
                 let mut del = || ui.selection_delete(&tab);
@@ -2451,6 +2558,7 @@ mod tests {
                     delete_selection: &mut del,
                     host_owns: &host,
                     agent_here,
+                    program_selecting,
                 };
                 term_key_action(&ev, &mut st)
             };
@@ -2799,6 +2907,124 @@ mod tests {
         assert_eq!(*r.urls.borrow(), vec!["https://a.io/x".to_string()]);
         thread::sleep(Duration::from_millis(30));
         assert!(r.written().is_empty());
+    }
+
+    /// Ctrl+Shift, as `Rig::click_with` takes it.
+    const OTHER: (bool, bool, bool) = (true, true, false);
+    const NO_LINK: [String; 0] = [];
+
+    #[test]
+    fn a_web_link_opens_where_the_setting_says_and_ctrl_shift_click_in_the_other_place() {
+        for panel in [false, true] {
+            let mut r = Rig::new(1.0);
+            r.ui.set_links_in_panel(panel);
+            r.feed("see https://a.io/x ok");
+            r.frame();
+            // Two places of one link, so the second click is no double click.
+            for (col, mods, in_panel) in [(6, (false, false, false), panel), (14, OTHER, !panel)] {
+                r.click_with(col, 0, mods);
+                let system: Vec<String> = r.urls.borrow_mut().drain(..).collect();
+                let (yes, no) = if in_panel {
+                    (r.panel_links(), system)
+                } else {
+                    (system, r.panel_links())
+                };
+                assert_eq!(yes, ["https://a.io/x"], "panel {panel}, col {col}");
+                assert_eq!(no, NO_LINK, "panel {panel}, col {col}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_ctrl_and_shift_together_mean_the_other_place() {
+        let mut r = Rig::new(1.0);
+        r.feed("see https://a.io/x ok");
+        r.frame();
+        for (n, (col, mods)) in [
+            (5, (true, false, false)),
+            (10, (false, true, false)),
+            (15, (true, true, true)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            r.click_with(col, 0, mods);
+            assert_eq!(r.urls.borrow().len(), n + 1, "{mods:?}");
+            assert_eq!(r.panel_links(), NO_LINK, "{mods:?}");
+        }
+    }
+
+    #[test]
+    fn a_ctrl_shift_click_on_a_link_opens_it_with_text_selected() {
+        let mut r = Rig::new(1.0);
+        r.feed("hello https://a.io/x");
+        r.frame();
+        // A plain Shift+click extends the selection to the link and opens nothing.
+        r.drag(0, 0, 5);
+        r.click_with(8, 0, (false, true, false));
+        assert_eq!(r.text(), "hello ht");
+        assert_eq!(r.panel_links(), NO_LINK);
+        assert!(r.urls.borrow().is_empty());
+        r.click_with(14, 0, OTHER);
+        assert_eq!(r.panel_links(), ["https://a.io/x"]);
+        assert!(!r.has_sel());
+        // Off a link it extends, as before.
+        r.drag(0, 0, 3);
+        r.click_with(5, 0, OTHER);
+        assert_eq!(r.text(), "hello");
+    }
+
+    #[test]
+    fn the_menus_open_link_follows_the_setting() {
+        let mut r = Rig::new(1.0);
+        r.ui.set_links_in_panel(true);
+        r.feed("see https://a.io/x ok");
+        r.frame();
+        r.right_click(8, 0);
+        let rows = r.ui.menu_rows(false, "Ctrl+F", "");
+        let open = rows.iter().position(|x| x.label == "Open link").unwrap();
+        r.with_tab(|ui, t| ui.on_menu_pick(Some(t), open));
+        assert_eq!(r.panel_links(), ["https://a.io/x"]);
+        assert!(r.urls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_sign_in_and_an_address_the_panel_refuses_stay_in_the_system_browser() {
+        for link in ["https://claude.ai/login", "https://me:pw@a.io/x"] {
+            for (panel, mods) in [(true, (false, false, false)), (false, OTHER)] {
+                let mut r = Rig::new(1.0);
+                r.ui.set_links_in_panel(panel);
+                r.feed(&format!("\x1b]8;;{link}\x07label\x1b]8;;\x07"));
+                r.frame();
+                r.click_with(2, 0, mods);
+                assert_eq!(*r.urls.borrow(), [link]);
+                assert_eq!(r.panel_links(), NO_LINK, "{link}");
+            }
+        }
+    }
+
+    /// Rule 15 holds for the panel too: a label that shows another host opens the address it shows.
+    #[test]
+    fn a_label_showing_another_host_sends_the_shown_address_to_the_panel() {
+        let mut r = Rig::new(1.0);
+        r.ui.set_links_in_panel(true);
+        r.feed("\x1b]8;;https://evil.io\x07see https://github.com/x\x1b]8;;\x07");
+        r.frame();
+        r.click(8, 0);
+        assert_eq!(r.panel_links(), ["https://github.com/x"]);
+        assert!(r.urls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_ctrl_shift_click_on_a_link_is_flares_in_mouse_mode() {
+        let mut r = Rig::new(1.0);
+        r.feed("see https://a.io/x ok");
+        r.feed(MOUSE_ON);
+        r.frame();
+        r.click_with(8, 0, OTHER);
+        assert_eq!(r.panel_links(), ["https://a.io/x"]);
+        thread::sleep(Duration::from_millis(30));
+        assert!(r.written().is_empty(), "nothing reaches the program");
     }
 
     #[test]
@@ -4271,6 +4497,61 @@ mod tests {
         );
         thread::sleep(Duration::from_millis(30));
         assert!(r.written().is_empty(), "nothing typed into the pty");
+    }
+
+    /// Attach (issue #66) ends in the step a drop ends in: the same bytes, no Enter, and no wait for a tick.
+    #[test]
+    fn sent_files_type_what_a_drop_types_and_never_enter() {
+        let r = Rig::new(1.0);
+        let files = vec!["C:\\My Dir\\a.txt".to_string(), "C:\\b.png".to_string()];
+        let want = drop_text(&files, PathShell::PowerShell).unwrap();
+        assert_eq!(want, "'C:\\My Dir\\a.txt' 'C:\\b.png'");
+        r.ui.send_files("a", &r.handle, false, Vec::new());
+        r.ui.send_files("a", &r.handle, false, files);
+        assert_eq!(r.wait_written(want.len()), want.as_bytes());
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(r.written(), want.as_bytes(), "and nothing after it");
+        assert!(!r.written().contains(&b'\r'));
+    }
+
+    #[test]
+    fn sent_files_on_a_remote_tab_are_never_typed_and_go_to_the_app_to_copy() {
+        let r = Rig::new(1.0);
+        r.ui.send_files("a", &r.handle, true, Vec::new());
+        r.ui.send_files("a", &r.handle, true, vec!["C:\\My Dir\\a.txt".to_string()]);
+        let got: Vec<(String, Vec<String>, bool)> = r
+            .msgs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                TermMsg::RemoteUpload { tab, files, image } => {
+                    Some((tab.clone(), files.clone(), *image))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [(
+                "a".to_string(),
+                vec!["C:\\My Dir\\a.txt".to_string()],
+                false
+            )],
+            "once: an empty list copies nothing"
+        );
+        thread::sleep(Duration::from_millis(30));
+        assert!(r.written().is_empty(), "nothing typed into the pty");
+    }
+
+    /// One refused name refuses them all, as in a drop.
+    #[test]
+    fn a_sent_name_with_a_control_character_types_nothing() {
+        let r = Rig::new(1.0);
+        let files = vec!["C:\\ok.txt".to_string(), "C:\\a\u{1b}b.txt".to_string()];
+        r.ui.send_files("a", &r.handle, false, files);
+        thread::sleep(Duration::from_millis(30));
+        assert!(r.written().is_empty());
     }
 
     /// Rule 304: on a remote tab copied files and an image are not pasted here (no local path, no image key): they go

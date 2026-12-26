@@ -807,3 +807,58 @@ fn the_advisory_gate_fails_only_for_a_live_build_that_still_ignores_zip_advisori
         Some(0)
     );
 }
+
+/// Whether a manifest line sets `panic` to `abort`, with any spacing and either kind of TOML quotes.
+fn sets_panic_abort(line: &str) -> bool {
+    let flat: String = line
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
+        .collect();
+    flat.contains("panic=abort")
+}
+
+#[test]
+fn the_panic_scan_sees_every_way_to_write_abort() {
+    for line in [
+        "panic = \"abort\"",
+        "panic='abort'",
+        "panic\t=\t'abort'",
+        "\"panic\" = \"abort\"",
+        "release = { panic = 'abort' }",
+    ] {
+        assert!(sets_panic_abort(line), "{line}");
+    }
+    for line in ["panic = \"unwind\"", "lto = \"thin\""] {
+        assert!(!sets_panic_abort(line), "{line}");
+    }
+}
+
+/// Audit 276-1. The two lines are the whole profile: a line added to it is a choice to make here too.
+#[test]
+fn the_release_profile_is_thin_lto_with_one_codegen_unit_and_panics_still_unwind() {
+    let manifest = read("Cargo.toml");
+    let lines: Vec<&str> = manifest
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    let profile: Vec<&str> = lines
+        .iter()
+        .copied()
+        .skip_while(|l| *l != "[profile.release]")
+        .skip(1)
+        .take_while(|l| !l.starts_with('['))
+        .collect();
+    assert_eq!(
+        profile,
+        ["lto = \"thin\"", "codegen-units = 1"],
+        "[profile.release] holds thin LTO and one codegen unit, and nothing else"
+    );
+    // The whole file, so that another profile or a sub-table cannot bring it in.
+    for line in lines {
+        assert!(
+            !sets_panic_abort(line),
+            "Flare catches panics (catch_unwind), so a panic must unwind: {line}"
+        );
+    }
+}

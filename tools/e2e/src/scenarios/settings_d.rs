@@ -4,7 +4,7 @@
 //!
 //! Flare answers through `settings.row` and `settings.select` (rectangles and values of the
 //! rows and the colour menus' options), `theme.tokens` and `window.edge` (e2e_probes/settings_d.rs: the chrome tokens the
-//! window paints, and the border the controller computes), `ui.rect` and `app.state` (the strip and
+//! window paints, and the border the controller computes), `ui.rect` and `app.state` (the title row and
 //! the tabs), `registry.writes`, and the stored settings in `<profile>\settings.json` (PT reads
 //! localStorage). The PT checks that read the DOM's computed colours read the TOKEN the window paints
 //! with instead, since Slint has no CSS: a token that moved while the paint did not would still
@@ -450,18 +450,18 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < NEAR
 }
 
-/// Holds a scenario's launch two tabs open and returns the tab width sum and strip height (the
+/// Holds a scenario's launch two tabs open and returns the tabs' widths and the title row's height (the
 /// layout a border would move), so the check can see that no option moves anything.
 fn layout_of(app: &mut App) -> String {
     let widths: Vec<String> = tabs(app)
         .iter()
         .map(|t| format!("{:.2}", t["rect"]["w"].as_f64().unwrap_or(0.0)))
         .collect();
-    let strip = ui_rect(app, "strip");
+    let title = ui_rect(app, "title");
     format!(
         "{}|{:.2}",
         widths.join(","),
-        strip["h"].as_f64().unwrap_or(0.0)
+        title["h"].as_f64().unwrap_or(0.0)
     )
 }
 
@@ -497,9 +497,9 @@ pub fn edges(ctx: &mut Ctx) -> Result<(), String> {
             first.title
         ),
     );
-    // NO LINE BETWEEN TABS (#143): Flare's strip draws no separator, and no probe reads a tab's
+    // NO LINE BETWEEN TABS (#143): Flare's cards stand 4 px apart with no line, and no probe reads a tab's
     // border, so this is not checked here (PT's `tabBorder`).
-    ctx.skip("DROPPED: no line between tabs (PT tabBorder): Flare's strip draws no separator or tab border by design, so there is no line to measure");
+    ctx.skip("DROPPED: no line between tabs (PT tabBorder): the tabs are cards in the sidebar with no separator or border by design, so there is no line to measure");
     let main_hairline = probe(&mut app, "window.edge", json!({ "edges": "hairline" }));
     ctx.ok(
         main_hairline.is_string(),
@@ -695,9 +695,9 @@ pub fn edges(ctx: &mut Ctx) -> Result<(), String> {
 
 // ---- accent ----------------------------------------------------------------------------------------------
 
-/// accent (PT run.mjs:6864): the active tab's rule is the accent; the settings controls do not wear
+/// accent (PT run.mjs:6864): the active tab's tint is the accent; the settings controls do not wear
 /// it; an on switch's track is the accent fill and its knob follows the theme; a pick stores and
-/// offers Reset; hex8 gives a see-through fill with an opaque rule and line; Reset puts it back.
+/// offers Reset; hex8 gives a see-through fill with an opaque tint and line; Reset puts it back.
 pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     let profile = ctx.ensure_world().profile.clone();
     let mut app = launch_two(ctx)?;
@@ -706,10 +706,10 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
 
     let before_accent = tok(&mut app, "accent");
     let before_hi = tok(&mut app, "accent_hi");
-    // The tab's rule is drawn with the accent-hi token (tabs.slint); PROXY for the DOM rule's colour.
+    // The front card's tint is made from the accent-hi token (sidebar.slint); PROXY for the DOM rule's colour.
     ctx.ok(
         !before_hi.is_empty() && alpha_of(&before_hi) == 1.0,
-        format!("the active tab wears the accent rule ({before_hi}, the accent-hi token)"),
+        format!("the active tab wears the accent ({before_hi}, the accent-hi token)"),
     );
     open_settings(&mut app);
     goto_page(&mut app, "appearance");
@@ -719,7 +719,7 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     // track is the accent fill (2026-10-07), and its knob follows the theme (2026-10-10).
     // The Appearance page has no on switch row (its rows are segments and pickers), so the pressed
     // segment is the row check here; the on switch is read from its token below (PROXY).
-    let pressed_segment = row(&mut app, "tab-layout")["value"]
+    let pressed_segment = row(&mut app, "tab-switch")["value"]
         .as_str()
         .unwrap_or("")
         .to_string();
@@ -752,7 +752,7 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
         ),
     );
 
-    // A pick: the accent, and the tab's rule follows it.
+    // A pick: the accent, and the tab's tint follows it.
     fill_row_colour(ctx, &mut app, "window-accent", "#E07A2F");
     let picked = wait_for(10_000, &mut || {
         tok(&mut app, "accent").eq_ignore_ascii_case("#e07a2fff")
@@ -761,7 +761,7 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(
         picked,
         format!(
-            "a picked colour is the accent, and the tab's rule follows it ({})",
+            "a picked colour is the accent, and the tab's tint follows it ({})",
             tok(&mut app, "accent_hi")
         ),
     );
@@ -796,7 +796,7 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(
         alpha_of(&tok(&mut app, "accent_hi")) == 1.0,
         format!(
-            "and the active tab's rule stays solid ({})",
+            "and the active tab's accent stays solid ({})",
             tok(&mut app, "accent_hi")
         ),
     );
@@ -937,7 +937,7 @@ pub fn accent(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(ground_back, "Reset puts the theme's background back");
 
     // On a LIGHT theme the on switch is that theme's accent and its ink (#138).
-    // PT waits 900 ms for the strip's colour transitions (550 ms) before it clicks a card. Without that
+    // PT waits 900 ms for the tabs' colour transitions (550 ms) before it clicks a card. Without that
     // wait the first click lands during the transition and selects nothing (seen 2 runs in 3).
     hold(ctx, 900);
     let paper_picked = driver::pick_background(ctx, &mut app, "paper");

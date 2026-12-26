@@ -35,7 +35,6 @@ impl AppCtl {
             return;
         };
         self.close_menu_quietly();
-        self.close_overflow_quietly();
         self.clear_tip();
         let (b, ask) = Browser::new(&m.id, &m.name, m.kind, self.rfolder_seq + 1);
         self.rfolder = Some(b);

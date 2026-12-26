@@ -1,6 +1,6 @@
 //! When a question from an agent is worth a Windows notification (Surfaces stage 7). Pure: the window says
 //! which tabs hold an open question, which tab is in front and whether the window has the keyboard; this says
-//! which notifications to show now, and when to ask again.
+//! which notifications to show now, which to take back, and when to ask again.
 //!
 //! The rules:
 //! - One notification per question. A question is an EPISODE: it starts when a tab gets the question mark and
@@ -11,6 +11,8 @@
 //!   in the notification; the text arriving ends the grace at once.
 //! - The setting off notifies nothing, and the episodes that began while it was off stay quiet if it is turned
 //!   on in the middle of them.
+//! - A notification that was shown is taken back when its question ends, when the person looks at its tab, or when
+//!   the tab goes. Taken back because the person looked, it is not shown again for that question.
 
 use std::collections::HashMap;
 
@@ -47,12 +49,16 @@ struct Episode {
     seen: bool,
     /// Shown, or decided against: either way, not again in this episode.
     done: bool,
+    /// Its notification was handed out and not taken back yet.
+    shown: bool,
 }
 
 /// The notifier's memory: one entry per tab with an open question.
 #[derive(Debug, Default)]
 pub struct Notifier {
     episodes: HashMap<String, Episode>,
+    /// Tabs whose notification is to be taken back, until [`Notifier::take_withdrawn`].
+    withdrawn: Vec<String>,
 }
 
 /// What the window says on each look.
@@ -71,11 +77,18 @@ impl Notifier {
         Self::default()
     }
 
-    /// The tabs with an open question now. Returns the notifications to show.
+    /// The tabs with an open question now. Returns the notifications to show; the ones to take back wait in
+    /// [`Notifier::take_withdrawn`].
     pub fn update(&mut self, look: &Look<'_>, asking: &[Asking]) -> Vec<Toast> {
         // An episode ends when its tab no longer asks.
-        self.episodes
-            .retain(|tab, _| asking.iter().any(|a| &a.tab == tab));
+        let withdrawn = &mut self.withdrawn;
+        self.episodes.retain(|tab, ep| {
+            let asks = asking.iter().any(|a| &a.tab == tab);
+            if !asks && ep.shown {
+                withdrawn.push(tab.clone());
+            }
+            asks
+        });
         let mut out = Vec::new();
         for a in asking {
             let looking = look.focused && look.front == Some(a.tab.as_str());
@@ -84,7 +97,12 @@ impl Notifier {
                 seen: false,
                 // A question raised while the setting is off is never announced later.
                 done: !look.enabled,
+                shown: false,
             });
+            if looking && ep.shown {
+                ep.shown = false;
+                self.withdrawn.push(a.tab.clone());
+            }
             if ep.done {
                 continue;
             }
@@ -102,6 +120,7 @@ impl Notifier {
             let has_text = a.text.as_deref().is_some_and(|t| !t.trim().is_empty());
             if has_text || look.now >= ep.began + GRACE_MS {
                 ep.done = true;
+                ep.shown = true;
                 out.push(toast_of(a));
             }
         }
@@ -117,9 +136,24 @@ impl Notifier {
             .min()
     }
 
-    /// A tab went away: its episode with it.
+    /// A tab went away: its episode with it, and its notification.
     pub fn forget(&mut self, tab: &str) {
-        self.episodes.remove(tab);
+        if self.episodes.remove(tab).is_some_and(|e| e.shown) {
+            self.withdrawn.push(tab.to_string());
+        }
+    }
+
+    /// The tabs whose notification is to be taken back, each handed out once.
+    pub fn take_withdrawn(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.withdrawn)
+    }
+
+    /// Another notification took the place of this tab's question (one tab has one): it is not the question's to take
+    /// back.
+    pub fn replaced(&mut self, tab: &str) {
+        if let Some(ep) = self.episodes.get_mut(tab) {
+            ep.shown = false;
+        }
     }
 
     /// No tab holds a question: nothing to look at.
@@ -394,6 +428,104 @@ mod tests {
         n.forget("b");
         assert_eq!(n.next_due(), None);
         assert_eq!(n.waiting(), 0);
+    }
+
+    /// A notifier whose question in tab `b` was notified while `a` was in front.
+    fn notified() -> (Notifier, [Asking; 1]) {
+        let mut n = Notifier::new();
+        let a = [asking("b", Some("Which?"))];
+        assert_eq!(n.update(&look(0, Some("a"), true), &a).len(), 1);
+        assert!(n.take_withdrawn().is_empty(), "it only just came");
+        (n, a)
+    }
+
+    #[test]
+    fn an_answered_question_takes_its_notification_back_once() {
+        let (mut n, a) = notified();
+        // Still open and out of sight: it stays.
+        assert!(n.update(&look(100, Some("a"), true), &a).is_empty());
+        assert!(n.take_withdrawn().is_empty());
+        assert!(n.update(&look(200, Some("a"), true), &[]).is_empty());
+        assert_eq!(n.take_withdrawn(), ["b"]);
+        assert!(n.update(&look(300, Some("a"), true), &[]).is_empty());
+        assert!(n.take_withdrawn().is_empty());
+        // The next question is a notification of its own, taken back on its own.
+        assert_eq!(n.update(&look(400, Some("a"), true), &a).len(), 1);
+        assert!(n.take_withdrawn().is_empty());
+        n.update(&look(500, Some("a"), true), &[]);
+        assert_eq!(n.take_withdrawn(), ["b"]);
+    }
+
+    #[test]
+    fn looking_at_the_tab_takes_the_notification_back_and_never_shows_it_again() {
+        let (mut n, a) = notified();
+        assert!(n.update(&look(100, Some("b"), true), &a).is_empty());
+        assert_eq!(n.take_withdrawn(), ["b"]);
+        assert!(n.update(&look(200, Some("b"), true), &a).is_empty());
+        // Left again with the question still open: nothing new, and its end has nothing to take back.
+        assert!(n.update(&look(9_000, Some("a"), true), &a).is_empty());
+        n.update(&look(9_100, Some("a"), true), &[]);
+        assert!(n.take_withdrawn().is_empty());
+    }
+
+    #[test]
+    fn the_front_tab_of_a_window_without_the_keyboard_keeps_its_notification() {
+        let (mut n, a) = notified();
+        n.update(&look(100, Some("b"), false), &a);
+        assert!(n.take_withdrawn().is_empty(), "nobody looks yet");
+        n.update(&look(200, Some("b"), true), &a);
+        assert_eq!(n.take_withdrawn(), ["b"]);
+    }
+
+    #[test]
+    fn a_closed_tab_takes_its_notification_back() {
+        let (mut n, _) = notified();
+        n.forget("b");
+        assert_eq!(n.take_withdrawn(), ["b"]);
+        n.forget("b");
+        n.update(&look(100, Some("a"), true), &[]);
+        assert!(n.take_withdrawn().is_empty());
+    }
+
+    #[test]
+    fn a_question_that_had_no_notification_takes_none_back() {
+        let mut n = Notifier::new();
+        // Seen from the start, still in its grace, and raised with the setting off.
+        let seen = asking("a", Some("Which?"));
+        let waiting = asking("b", None);
+        n.update(&look(0, Some("a"), true), &[seen, waiting]);
+        let off = Look {
+            enabled: false,
+            ..look(10, Some("a"), true)
+        };
+        n.update(&off, &[asking("b", None), asking("c", Some("Which?"))]);
+        n.forget("b");
+        n.update(&look(20, Some("a"), true), &[]);
+        assert!(n.take_withdrawn().is_empty());
+    }
+
+    #[test]
+    fn the_setting_turned_off_does_not_leave_a_notification_behind() {
+        let (mut n, a) = notified();
+        let off = |now| Look {
+            enabled: false,
+            ..look(now, Some("a"), true)
+        };
+        n.update(&off(100), &a);
+        assert!(n.take_withdrawn().is_empty(), "it goes with its question");
+        n.update(&off(200), &[]);
+        assert_eq!(n.take_withdrawn(), ["b"]);
+    }
+
+    #[test]
+    fn a_notification_that_took_the_questions_place_is_not_taken_back() {
+        let (mut n, a) = notified();
+        n.replaced("b");
+        n.replaced("no-such-tab");
+        n.update(&look(100, Some("b"), true), &a);
+        n.update(&look(200, Some("a"), true), &[]);
+        n.forget("b");
+        assert!(n.take_withdrawn().is_empty());
     }
 
     #[test]

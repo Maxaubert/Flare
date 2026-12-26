@@ -2,9 +2,9 @@
 //!
 //! Each piece is keyed by who set it (the tab's agent, later a plugin) and a short key, so setting the same key
 //! replaces and clearing removes. A tab keeps every badge it was given (its tooltip lists them all) and draws only
-//! a few: the progress first, then one badge per source, the agent's before any plugin's, newest first. How many
-//! fit depends on the tab: none on an icon tab or under 110 px, one under 150 px, two from 150 px. Pure: the
-//! window draws what [`Decor::drawn`] says, and the caller passes in nothing but data.
+//! a few: the progress first, then one badge per source, the agent's before any plugin's, newest first. A row
+//! of the sidebar has room for [`MAX_DRAWN`]. Pure: the window draws what [`Decor::drawn`] says, and the caller
+//! passes in nothing but data.
 
 use std::collections::HashMap;
 
@@ -14,10 +14,6 @@ pub const MAX_KEYS_PER_TAB: usize = 4;
 pub const MAX_KEYS_TOTAL: usize = 200;
 /// Chips a tab draws at most (a progress counts as one).
 pub const MAX_DRAWN: usize = 2;
-/// A named tab narrower than this draws no chip.
-pub const ONE_CHIP_CSS: f64 = 110.0;
-/// A named tab this wide or wider draws two.
-pub const TWO_CHIPS_CSS: f64 = 150.0;
 
 /// Who put a piece of decor on a tab.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -261,18 +257,6 @@ impl Decor {
             lines.push(format!("{}: {text}", name_of(&b.source)));
         }
         lines
-    }
-}
-
-/// How many chips a tab has room for: none on an icon or hidden tab or a named one under 110 css px, one under
-/// 150, two from 150.
-pub fn room_for(width_css: f64, named: bool) -> usize {
-    if !named || width_css.is_nan() || width_css < ONE_CHIP_CSS {
-        0
-    } else if width_css < TWO_CHIPS_CSS {
-        1
-    } else {
-        2
     }
 }
 
@@ -576,17 +560,6 @@ mod tests {
         d.set_progress(plugin("p"), "run", None, "");
         assert!(!d.clear_source(&Source::Agent));
         assert!(d.progress().is_some());
-    }
-
-    #[test]
-    fn the_room_follows_the_tab_width_and_an_icon_tab_has_none() {
-        assert_eq!(room_for(109.9, true), 0);
-        assert_eq!(room_for(110.0, true), 1);
-        assert_eq!(room_for(149.0, true), 1);
-        assert_eq!(room_for(150.0, true), 2);
-        assert_eq!(room_for(400.0, true), 2);
-        assert_eq!(room_for(400.0, false), 0);
-        assert_eq!(room_for(f64::NAN, true), 0);
     }
 
     #[test]

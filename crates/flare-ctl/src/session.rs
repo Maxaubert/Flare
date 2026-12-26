@@ -626,12 +626,13 @@ struct Hello {
 /// the remote grant) must not open the `ui` or `remote` namespace to a socket.
 ///
 /// The bridge grant (rule 284) is a pipe grant, but only for a token: the app gives it for the bridge key alone, so
-/// "no token" (the agent's way in) can never be the bridge.
+/// "no token" (the agent's way in) can never be the bridge. The lister grant (issue #61) is the same for the list key.
 fn pipe_grant(g: Grant, from_token: bool) -> Result<Grant, CtlError> {
     let held = match g {
         Grant::Ui => "ui",
         Grant::Remote => "remote",
         Grant::Bridge if !from_token => "bridge",
+        Grant::Lister if !from_token => "lister",
         _ => return Ok(g),
     };
     Err(if from_token {
@@ -1008,6 +1009,10 @@ fn answer(
             *handle.tab.lock().unwrap_or_else(|e| e.into_inner()) = now.clone();
             h.ctx.tab = now;
         }
+        // To the lister "no tab" means the whole list, so a caller whose tab closed must not turn into one.
+        if h.ctx.tab.is_none() && h.ctx.grant == Grant::Lister {
+            return fail(CtlError::new(code::NO_TAB, "that tab is closed"));
+        }
     }
     // The ui namespace is closed to the pipe whatever the grant says (belt and braces for S3).
     if method.namespace() == Namespace::Ui {
@@ -1060,6 +1065,8 @@ mod tests {
         pub remote_agent: AtomicBool,
         /// A bug on the app side: the agent grant is the bridge grant.
         pub bridge_agent: AtomicBool,
+        /// A bug on the app side: the agent grant is the lister grant.
+        pub lister_agent: AtomicBool,
         /// The host has no running Flare and cannot start one: `remote_ready` refuses.
         pub not_ready: AtomicBool,
         /// What `refused` heard: the grant's kind, the method and the code.
@@ -1077,6 +1084,9 @@ mod tests {
             if token == "bridge-key" {
                 return Some(Grant::Bridge);
             }
+            if token == "list-key" {
+                return Some(Grant::Lister);
+            }
             (token == "good" && !self.revoked.load(Ordering::SeqCst)).then(|| Grant::Mod {
                 id: "m".into(),
                 permissions: vec![crate::grant::Permission::View],
@@ -1092,6 +1102,9 @@ mod tests {
             }
             if self.bridge_agent.load(Ordering::SeqCst) {
                 return Grant::Bridge;
+            }
+            if self.lister_agent.load(Ordering::SeqCst) {
+                return Grant::Lister;
             }
             Grant::Agent {
                 eval: self.eval.load(Ordering::SeqCst),
@@ -2028,6 +2041,80 @@ mod tests {
             code::FORBIDDEN
         );
         r.finish();
+    }
+
+    /// Issue #61: the lister grant is a pipe grant for the list key only. With the key, `hello` gives it and it reaches
+    /// `sessions.list` and nothing else, with the caller's tab when it showed that tab's secret; as "no token" it is
+    /// refused, and a connection without the key never reads the list.
+    #[test]
+    fn the_lister_grant_comes_only_from_its_key() {
+        let mut r = rig();
+        let v = r.hello(r#","token":"list-key""#);
+        assert_eq!(v["result"]["grant"]["kind"], "lister");
+        assert_eq!(
+            v["result"]["capabilities"],
+            json!(["hello", "sessions.list"])
+        );
+        let v = r.ask(r#"{"id":1,"method":"sessions.list","params":{}}"#);
+        assert_eq!(v["result"]["ok"], "sessions.list");
+        for m in ["tabs.list", "session.read", "remote.tabs", "shell.input"] {
+            let v = r.ask(&format!(r#"{{"id":2,"method":"{m}","params":{{}}}}"#));
+            assert_eq!(code_of(&v), code::FORBIDDEN, "{m}");
+        }
+        {
+            let calls = r.fake.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                (calls[0].2.as_deref(), calls[0].3.as_str()),
+                (None, "lister")
+            );
+        }
+        r.finish();
+        // The key with a tab's secret: the app hears which tab asks.
+        let mut r = rig();
+        let v = r.hello(r#","token":"list-key","tab_token":"tok1""#);
+        assert_eq!(v["result"]["grant"]["kind"], "lister");
+        r.ask(r#"{"id":1,"method":"sessions.list","params":{}}"#);
+        {
+            let calls = r.fake.calls.lock().unwrap();
+            assert_eq!(
+                (calls[0].2.as_deref(), calls[0].3.as_str()),
+                (Some("t1"), "lister")
+            );
+        }
+        r.finish();
+        // Its tab closed after hello: refused, never asked as a caller in no tab (that one gets every tab).
+        let mut r = rig();
+        r.hello(r#","token":"list-key","tab_token":"tok1""#);
+        r.fake.t1_closed.store(true, Ordering::SeqCst);
+        let v = r.ask(r#"{"id":1,"method":"sessions.list","params":{}}"#);
+        assert_eq!(code_of(&v), code::NO_TAB);
+        assert!(r.fake.calls.lock().unwrap().is_empty());
+        r.finish();
+        // "No token" can never be the lister: an app that says so is refused.
+        let mut r = rig();
+        r.fake.lister_agent.store(true, Ordering::SeqCst);
+        let v = r.hello("");
+        assert_eq!(code_of(&v), code::INTERNAL);
+        assert!(v["error"]["message"].as_str().unwrap().contains("lister"));
+        r.finish();
+        // The agent, in a tab or in none, a mod and the bridge never read the list.
+        for who in [
+            "",
+            r#","tab_token":"tok1""#,
+            r#","token":"good""#,
+            r#","token":"bridge-key""#,
+        ] {
+            let mut r = rig();
+            assert!(r.hello(who)["result"].is_object(), "{who}");
+            assert_eq!(
+                code_of(&r.ask(r#"{"id":1,"method":"sessions.list","params":{}}"#)),
+                code::FORBIDDEN,
+                "{who}"
+            );
+            assert!(r.fake.calls.lock().unwrap().is_empty(), "{who}");
+            r.finish();
+        }
     }
 
     /// The remote grant reaches nothing but its own namespace, and a remote link never says `hello`.

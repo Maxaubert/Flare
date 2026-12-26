@@ -29,7 +29,7 @@ is the tick on every tab.
 | Item | Claude | Codex | Antigravity |
 |---|---|---|---|
 | Weekly | the weekly limit | the weekly window | the Gemini models' weekly limit |
-| Model limits | Fable | each extra model limit, under its name | none (agy's "Claude and GPT models" limits are left out) |
+| Model limits | Fable, then every other model your account has a limit for | each extra model limit, under its name | none (agy's "Claude and GPT models" limits are left out) |
 | 5-hour | the 5-hour limit | the 5-hour window | the Gemini models' 5-hour limit |
 | Account | the account in use: avatar and email on the left, its plan ("Max 20x") at the right edge | the same | the same |
 | Credits | your extra usage ("Off", "$12.50 of $50") | your credit balance | "N left" from `/credits` |
@@ -86,8 +86,8 @@ The card shows only numbers that are the same in every tab. A session's own numb
 offered (rule 1418). A Claude tab's context shows in that tab's right-click menu instead, beside **Compact** (rule 1531).
 
 By default the card shows Weekly and Model limits as bars, and CPU, RAM and GPU as dials. Percent values turn amber at
-80 % and red at 95 %; a temperature at 80 °C and 95 °C; a battery when it runs low. It shows only with vertical tabs and
-an open sidebar.
+80 % and red at 95 %; a temperature at 80 °C and 95 °C; a battery when it runs low. It shows only with an open
+sidebar.
 
 ## Settings
 
@@ -106,9 +106,10 @@ Two sources. The newest reading wins, whichever source it came from.
   reading over 30 seconds old, Flare sends one request: `GET https://api.anthropic.com/api/oauth/usage` with
   `Authorization: Bearer <token>` and `anthropic-beta: oauth-2025-04-20`. The token is Claude Code's own login:
   `claudeAiOauth.accessToken` in `~/.claude/.credentials.json` (or under `CLAUDE_CONFIG_DIR`); on macOS the login
-  keychain item "Claude Code-credentials" first. From the answer Flare reads the 5-hour, weekly and Fable limits and
-  your extra usage (Credits). The plan (`subscriptionType`, `rateLimitTier`) is read from the same credentials file; no
-  extra request is made for it, and it shows even when the request fails (rule 1529).
+  keychain item "Claude Code-credentials" first. From the answer Flare reads the 5-hour and weekly limits, the weekly
+  limit of each model that has its own (at most 8 besides Fable) and your extra usage (Credits). Fable is always shown,
+  "–" when the answer never gave it. The plan (`subscriptionType`, `rateLimitTier`) is read from the same credentials
+  file; no extra request is made for it, and it shows even when the request fails (rule 1529).
 - **The status line feed** (optional): Claude Code gives its numbers to a status line command. Pipe them on to Flare
   with one line (below). It is live only while a Claude Code session runs in a Flare tab.
 

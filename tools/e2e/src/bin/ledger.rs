@@ -105,6 +105,18 @@ pub enum Port {
 /// The PT scenarios Flare retired as a deliberate difference, with the reason.
 const RETIRED: &[(&str, &str)] = &[
     (
+        "tabWidth",
+        "retired 2026-12-25: Flare has no tab bar along the top, the sidebar is the only layout (issue #355)",
+    ),
+    (
+        "tabLooks",
+        "retired 2026-12-25: Flare has no tab bar along the top, the sidebar is the only layout (issue #355)",
+    ),
+    (
+        "manyTabs",
+        "retired 2026-12-25: Flare has no tab bar along the top, the sidebar is the only layout (issue #355)",
+    ),
+    (
         "pathLinks",
         "retired 2026-11-11: Flare guesses no file paths; `markerLinks` checks the file links by marker",
     ),
@@ -479,17 +491,18 @@ mod tests {
     }
 
     #[test]
-    fn the_flare_ports_are_the_68_scenarios_of_all() {
+    fn the_flare_ports_are_the_65_scenarios_of_all() {
         // 70 before M8, plus the five dictation scenarios (Tasks 29 to 31), none waiting any more, less pathLinks,
         // retired on 2026-11-11 (Flare guesses no file paths), and seeThrough, retired on 2026-11-28 (the
         // see-through window was removed), less windowColoursSave, accentAsk, themeEditorLive, themeSwitch and
-        // themeCards, retired on 2026-12-21 (Flare has no themes).
+        // themeCards, retired on 2026-12-21 (Flare has no themes), less tabWidth, tabLooks and manyTabs, retired on
+        // 2026-12-25 (the sidebar is the only place for the tabs).
         let rows = ledger(&scenarios_dir());
         let ported = rows
             .iter()
             .filter(|r| matches!(r.port, Port::Flare { .. }))
             .count();
-        assert_eq!(ported, 68);
+        assert_eq!(ported, 65);
         let retired: Vec<&str> = rows
             .iter()
             .filter(|r| matches!(r.port, Port::Retired(_)))
@@ -498,7 +511,10 @@ mod tests {
         assert_eq!(
             retired,
             [
+                "tabWidth",
+                "tabLooks",
                 "windowColoursSave",
+                "manyTabs",
                 "accentAsk",
                 "pathLinks",
                 "themeEditorLive",

@@ -31,6 +31,17 @@ pub fn record_toast(tab: &str, title: &str, body: &str) {
         });
 }
 
+/// The tabs whose notification was taken back, in order.
+static WITHDRAWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Records one notification that would have been taken back. The window's sink calls it under `--e2e` only.
+pub fn record_withdraw(tab: &str) {
+    WITHDRAWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(tab.to_string());
+}
+
 /// Adds this file's probes to `r`.
 pub fn register(r: &mut ProbeRegistry) {
     r.add("surf7.state", state);
@@ -57,7 +68,8 @@ fn notify_log(_ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         .iter()
         .map(|r| json!({"tab": r.tab, "title": r.title, "body": r.body}))
         .collect();
-    Ok(json!({ "toasts": rows }))
+    let withdrawn = WITHDRAWN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    Ok(json!({ "toasts": rows, "withdrawn": withdrawn }))
 }
 
 /// The chip, for `ui.rect`.

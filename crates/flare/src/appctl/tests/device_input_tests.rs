@@ -10,6 +10,14 @@ use super::*;
 
 const TARGET: &str = "sim/00000000-0000-4000-8000-000000000001";
 
+/// Fronts the tab in `row` of the sidebar: a press and a release on its card.
+fn front(f: &Fx, row: i32, id: &str) {
+    let y = 109.0 + 50.0 * row as f32;
+    f.h.comp
+        .invoke_side_press(id.into(), row, y, 86.0, 86.0, 500.0);
+    f.h.comp.invoke_side_released();
+}
+
 /// Two tabs, the first in front with its device panel live (booted with the panel's own Boot).
 fn live_device() -> (Fx, String, String) {
     let f = fx_with(Opts {
@@ -27,7 +35,7 @@ fn live_device() -> (Fx, String, String) {
         .map(|t| t.id.clone())
         .collect();
     let (a, b) = (ids[0].clone(), ids[1].clone());
-    f.h.comp.invoke_overflow_picked(a.clone().into());
+    front(&f, 0, &a);
     assert!(f.ctl.borrow_mut().device_open(&a, Some(TARGET)));
     f.h.advance(0);
     assert_eq!(f.h.comp.get_panel_kind(), 5);
@@ -221,7 +229,7 @@ fn the_stream_pauses_when_the_tab_goes_behind_and_resumes_with_the_current_frame
         .as_u64()
         .unwrap();
     // The other tab in front: the device's stream pauses (input and the rest go on).
-    f.h.comp.invoke_overflow_picked(b.clone().into());
+    front(&f, 1, &b);
     f.h.advance(0);
     assert_eq!(pauses(&f), [true]);
     assert_ne!(
@@ -234,7 +242,7 @@ fn the_stream_pauses_when_the_tab_goes_behind_and_resumes_with_the_current_frame
             || f.ctl.borrow().device_probe()["tab"].is_null()
     );
     // Back: it resumes, and the current frame shows at once.
-    f.h.comp.invoke_overflow_picked(a.clone().into());
+    front(&f, 0, &a);
     f.h.advance(0);
     assert_eq!(pauses(&f), [true, false]);
     let p = f.ctl.borrow().device_probe();
@@ -271,7 +279,7 @@ fn an_android_device_takes_clicks_in_dp_and_keys() {
         .borrow_mut()
         .device_mut()
         .use_fake(flare_device::fake::FakeSource::android());
-    f.h.comp.invoke_overflow_picked(a.clone().into());
+    front(&f, 0, &a);
     assert!(f.ctl.borrow_mut().device_open(&a, Some("emu/Flare_Pixel")));
     f.h.advance(0);
     assert_eq!(f.h.comp.get_panel_device_button().as_str(), "Boot");

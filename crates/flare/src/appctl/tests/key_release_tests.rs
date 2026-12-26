@@ -255,6 +255,24 @@ fn to_find_bar(f: &Fx) {
     assert!(f.h.comp.get_find_input_focused());
 }
 
+/// What a screen reader or a magnifier is told on both systems (rule 1187, issue #70): the terminal has the keyboard
+/// only while nothing else in the window does.
+#[test]
+fn the_terminal_gives_the_keys_up_for_a_menu_a_field_and_the_panel() {
+    let (f, _kp) = panel_focused();
+    let terminal = || crate::window::terminal_has_keys(&f.h.comp);
+    assert!(!terminal(), "the panel has them");
+    to_find_bar(&f);
+    assert!(!terminal(), "the find bar has them");
+    f.h.comp.invoke_focus_terminal();
+    f.h.advance(0);
+    assert!(terminal());
+    f.h.comp.set_menu_open(true);
+    assert!(!terminal(), "a menu is open");
+    f.h.comp.set_menu_open(false);
+    assert!(terminal());
+}
+
 #[test]
 fn ctrl_a_in_the_panel_leaves_no_ctrl_held_for_the_next_field() {
     let (f, kp) = panel_focused();

@@ -4,7 +4,7 @@
 //! (`getNotificationSettingsWithCompletionHandler:`, which never prompts), the one system prompt
 //! (`requestAuthorizationWithOptions:completionHandler:`, asked by [`crate::toast::CenterBackend`] only, once a run,
 //! the first time Flare has something to say), a request per tab (`addNotificationRequest:`, the identifier is the
-//! tab's, so a newer one replaces the older), and the click (`FlareNotificationDelegate`, the center's delegate,
+//! tab's, so a newer one replaces the older), its removal once the question is over, and the click (`FlareNotificationDelegate`, the center's delegate,
 //! set only once the first notification is posted).
 //!
 //! `UNUserNotificationCenter` raises an Objective-C exception in a process that is not an app bundle (a `cargo run`,
@@ -24,7 +24,7 @@ use block2::{Block, RcBlock};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject};
 use objc2::{AllocAnyThread, define_class, msg_send};
-use objc2_foundation::{NSBundle, NSDictionary, NSError, NSObjectProtocol, NSString};
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSObjectProtocol, NSString};
 
 use crate::toast::{
     ClickRoute, Clicked, KEY_SESSION, KEY_TAB, NotificationCenter, Permission, Posted, THREAD,
@@ -303,6 +303,20 @@ impl NotificationCenter for SystemCenter {
         })
     }
 
+    fn withdraw(&self, id: &str) -> Result<(), String> {
+        autoreleasepool(|_| {
+            let c = center()?;
+            let ids = NSArray::from_retained_slice(&[NSString::from_str(id)]);
+            // SAFETY: two methods of the center that take one NSArray of NSString and return nothing; `ids` lives
+            // through both, and the center copies what it keeps.
+            unsafe {
+                let _: () = msg_send![&*c, removePendingNotificationRequestsWithIdentifiers: &*ids];
+                let _: () = msg_send![&*c, removeDeliveredNotificationsWithIdentifiers: &*ids];
+            }
+            Ok(())
+        })
+    }
+
     fn route_clicks(&self, route: ClickRoute) {
         if let Ok(mut r) = ROUTE.lock() {
             *r = Some(route);
@@ -353,6 +367,13 @@ mod tests {
             sel!(userNotificationCenter:willPresentNotification:withCompletionHandler:),
         ] {
             assert!(cls.instance_method(s).is_some(), "{s:?}");
+        }
+        let center = class(c"UNUserNotificationCenter").unwrap();
+        for s in [
+            sel!(removePendingNotificationRequestsWithIdentifiers:),
+            sel!(removeDeliveredNotificationsWithIdentifiers:),
+        ] {
+            assert!(center.instance_method(s).is_some(), "{s:?}");
         }
         // SAFETY: nil is allowed.
         assert_eq!(unsafe { clicked_from(std::ptr::null_mut()) }, None);

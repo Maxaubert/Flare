@@ -10,6 +10,15 @@ use flare_term::handle::TermHandle;
 /// Quiet time after the last dropped file before the batch is typed.
 pub const DROP_QUIET_MS: u64 = 40;
 
+/// The path as the text that is typed; None (said in the log, without the path) when it is not valid text: never lossy.
+pub fn path_text(path: &Path) -> Option<String> {
+    let text = path.to_str();
+    if text.is_none() {
+        log::warn!("a dropped path is not valid text; skipped");
+    }
+    text.map(str::to_string)
+}
+
 /// Collects the files of one drop (winit sends one event per file) into one batch, for the tab they were dropped on.
 #[derive(Debug, Default)]
 pub struct DropBatcher {
@@ -23,18 +32,17 @@ impl DropBatcher {
         Self::default()
     }
 
-    /// winit delivers one DroppedFile per file; a path that is not valid UTF-16-to-UTF-8 is skipped (never lossy).
+    /// winit delivers one DroppedFile per file; one that is not valid text is skipped ([`path_text`]).
     /// A file for another tab than the batch's starts a new one: the older files are let go.
     pub fn push(&mut self, tab: &str, path: &Path, now_ms: u64) {
-        let Some(text) = path.to_str() else {
-            log::warn!("a dropped path is not valid text; skipped");
+        let Some(text) = path_text(path) else {
             return;
         };
         if self.tab != tab {
             self.paths.clear();
             self.tab = tab.to_string();
         }
-        self.paths.push(text.to_string());
+        self.paths.push(text);
         self.last_ms = now_ms;
     }
 
@@ -151,6 +159,17 @@ mod tests {
         b.push("a", Path::new(&bad), 0);
         b.push("a", Path::new(r"C:\ok.txt"), 1);
         assert_eq!(b.take_ready(100), batch(&[r"C:\ok.txt"]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_that_is_not_text_is_left_out() {
+        let bad = OsString::from_wide(&[0x43, 0x3a, 0x5c, 0xD800]);
+        assert_eq!(path_text(Path::new(&bad)), None);
+        assert_eq!(
+            path_text(Path::new(r"C:\My Dir\å.txt")).as_deref(),
+            Some(r"C:\My Dir\å.txt")
+        );
     }
 
     #[test]

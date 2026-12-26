@@ -934,6 +934,8 @@ fn run_window_with(
             crate::e2e_glue::on_render(crate::e2e_glue::RenderPhase::Before);
             let Some(app) = weak.upgrade() else { return };
             sync_caret_shape(&app, &host);
+            #[cfg(windows)]
+            crate::uia_glue::keys(&app, &front);
             let image = host.borrow_mut().render();
             arm_blink(&host, &blink_timer, &weak);
             if let Some(image) = image {
@@ -1030,6 +1032,8 @@ fn run_window_with(
                         }
                     }
                     sync_caret_shape(&app, &host);
+                    #[cfg(windows)]
+                    crate::uia_glue::keys(&app, &front);
                     if host.borrow().is_dirty() {
                         let image = host.borrow_mut().render();
                         arm_blink(&host, &blink_timer, &weak);
@@ -1411,6 +1415,14 @@ fn run_window_with(
             },
         };
         let rc = AppCtl::new(&app, deps);
+        // Rule 296: the system stays awake while a remote session works, or any agent here with the switch on (so a run
+        // without the control channel has it too). Under --e2e a counter stands in, so no test run holds this machine's
+        // sleep.
+        rc.borrow_mut().set_keep_awake(if args.e2e {
+            Arc::new(flare_win::keep_awake::FakeAwake::new())
+        } else {
+            Arc::new(flare_win::keep_awake::SystemAwake::new())
+        });
         // The server answers on its own threads and reaches the window through `post`. A failure
         // (the name is taken, no SID) is logged and the run goes on without the channel.
         // Mini-apps (stage 5) live in `<profile>\apps`. The folders of an earlier run have no panel: the
@@ -1489,6 +1501,17 @@ fn run_window_with(
                     None
                 }
             };
+            // The session list's key (issue #61), for `flare sessions`. Without it written, this run lists nothing.
+            let list_key = flare_term::session::new_ctl_token();
+            let list_key = match crate::session_list::write_key(&inst.profile.dir, &list_key) {
+                Ok(()) => Some(list_key),
+                Err(e) => {
+                    log::warn!(
+                        "the session list key could not be written; no flare sessions this run: {e}"
+                    );
+                    None
+                }
+            };
             match crate::ctl_app::CtlServer::start(
                 &instance.pipe,
                 Arc::clone(&post),
@@ -1528,18 +1551,12 @@ fn run_window_with(
                         flare_shells::first::pick_shell(saved.as_deref(), &mgr.shells())
                     })
                 },
+                list_key,
             ) {
                 Ok(server) => {
                     if let Some(r) = remote {
                         let mut c = rc.borrow_mut();
                         c.set_remote_host(r);
-                        // Remote sessions PR 4 (rule 296): the system stays awake while a followed tab works. Under
-                        // --e2e a counter stands in, so no test run holds this machine's sleep.
-                        c.set_keep_awake(if args.e2e {
-                            Arc::new(flare_win::keep_awake::FakeAwake::new())
-                        } else {
-                            Arc::new(flare_win::keep_awake::SystemAwake::new())
-                        });
                         // Rule 1392: no App Nap while a remote viewer follows a tab here. An e2e run holds it off
                         // for its whole life already (`hold_off_app_nap`), so a counter stands in.
                         c.set_no_nap(if args.e2e {
@@ -1625,6 +1642,34 @@ fn run_window_with(
                             seam,
                         },
                         move |p| answer(p),
+                    );
+                }));
+        }
+        {
+            // The terminal menu's Attach rows (issue #66): the system's picker on this window (`native_view_of`: a
+            // sheet needs the view on a Mac, where `hwnd_of` is None), starting in the tab's folder, else in the
+            // user's home. Under --e2e an unset seam is a cancel: no real dialog shows.
+            let weak = app.as_weak();
+            rc.borrow_mut()
+                .set_pick_attach(Rc::new(move |what, folder, answer| {
+                    let parent = weak
+                        .upgrade()
+                        .and_then(|a| native_view_of(&a))
+                        .map(|hwnd| ParentWindow { hwnd });
+                    let seam = e2e::global().dialog_seam(
+                        &["FLARE_E2E", "_PICK_ATTACH"].concat(),
+                        "",
+                        |_| true,
+                    );
+                    flare_win::pick::pick_attach(
+                        PickOptions {
+                            parent,
+                            default_dir: folder,
+                            fallback_dir: Some(PathBuf::from(crate::app_facts::home())),
+                            seam,
+                        },
+                        what,
+                        move |paths| answer(paths),
                     );
                 }));
         }
@@ -2091,9 +2136,13 @@ fn run_window_with(
             let render_now = render_now.clone();
             let last_paint = last_paint.clone();
             let caret_weak = caret_weak.clone();
+            #[cfg(windows)]
+            let front = front.clone();
             move || {
                 if let Some(app) = caret_weak.upgrade() {
                     sync_caret_shape(&app, &host);
+                    #[cfg(windows)]
+                    crate::uia_glue::keys(&app, &front);
                 }
                 if repaint_due(host.borrow().is_dirty()) {
                     last_paint.set(std::time::Instant::now());
@@ -2105,9 +2154,13 @@ fn run_window_with(
             let host = host.clone();
             let render_now = render_now.clone();
             let caret_weak = caret_weak.clone();
+            #[cfg(windows)]
+            let front = front.clone();
             Rc::new(move || {
                 if let Some(app) = caret_weak.upgrade() {
                     sync_caret_shape(&app, &host);
+                    #[cfg(windows)]
+                    crate::uia_glue::keys(&app, &front);
                 }
                 if paint_on_wake(last_paint.get().elapsed(), host.borrow().is_dirty()) {
                     last_paint.set(std::time::Instant::now());
@@ -2497,6 +2550,7 @@ impl KeyPath {
     /// On macOS `phase` filters it first (rule 1129): momentum moves nothing, and a trackpad drag
     /// moves one line per cell height, as in Terminal.app. Off macOS the phase is never read.
     /// `shift` moves the main screen's view even when a program owns the mouse (rule 1710).
+    /// Over the panel's picture Ctrl zooms the picture: Slint gets that turn, told by `wheel-zoom`.
     pub(crate) fn wheel(
         &self,
         delta: WheelDelta,
@@ -2508,11 +2562,13 @@ impl KeyPath {
         let Some(app) = self.app.upgrade() else {
             return EventResult::Propagate;
         };
+        let k = f64::from(app.get_scale()).max(0.01);
+        let (x, y) = cursor_phys;
+        // Slint does not hear Ctrl while the terminal has the keys, so its own event would not say it.
+        app.set_wheel_zoom(ctrl && picture_at(&app, ((x / k) as f32, (y / k) as f32)));
         let Some(handle) = self.front.borrow().clone() else {
             return EventResult::Propagate;
         };
-        let k = f64::from(app.get_scale()).max(0.01);
-        let (x, y) = cursor_phys;
         if !self.wheel_is_terminals_at(&app, ((x / k) as f32, (y / k) as f32)) {
             return EventResult::Propagate;
         }
@@ -2569,6 +2625,16 @@ impl KeyPath {
     }
 }
 
+/// Whether the panel shows a picture at `p_css` (css px), the space beside the picture included. What lies over it is
+/// Slint's to find.
+pub(crate) fn picture_at(app: &AppWindow, p_css: (f32, f32)) -> bool {
+    let (l, t) = (app.get_panel_body_x(), app.get_panel_body_y());
+    app.get_panel_shown()
+        && app.get_panel_kind() == 1
+        && (l..=l + app.get_panel_body_w()).contains(&p_css.0)
+        && (t..=t + app.get_panel_body_h()).contains(&p_css.1)
+}
+
 /// Makes Flare's menu the Mac menu bar (`mac_menu`), after winit's launch has set its default one.
 /// Each item runs on the next turn of the loop, never inside AppKit's menu tracking.
 #[cfg(target_os = "macos")]
@@ -2577,13 +2643,13 @@ fn install_mac_menu(app: &AppWindow, kp: Rc<KeyPath>) {
     slint::Timer::single_shot(Duration::ZERO, move || {
         let kp = kp.clone();
         let weak = weak.clone();
-        let handler: flare_win::menu_bar::MenuHandler = Rc::new(move |tag| {
+        let handler: flare_win::menu_bar::MenuHandler = Rc::new(move |tag, held| {
             let Some(cmd) = crate::mac_menu::from_tag(tag) else {
                 return;
             };
             let kp = kp.clone();
             let weak = weak.clone();
-            slint::Timer::single_shot(Duration::ZERO, move || run_menu_cmd(&kp, &weak, cmd));
+            slint::Timer::single_shot(Duration::ZERO, move || run_menu_cmd(&kp, &weak, cmd, held));
         });
         if !flare_win::menu_bar::install(&crate::mac_menu::main_menu(), handler) {
             log::warn!("the menu bar could not be installed");
@@ -2593,9 +2659,14 @@ fn install_mac_menu(app: &AppWindow, kp: Rc<KeyPath>) {
 
 /// A menu item: a key item is its key press, through the same path a typed key takes (a key a
 /// Slint field has goes on to Slint, as Cmd, which Slint calls Control on macOS); Quit is the
-/// window's close route; Command help is the title button's.
+/// window's close route; Command help is the title button's. `held`: the item's key is repeating.
 #[cfg(target_os = "macos")]
-fn run_menu_cmd(kp: &KeyPath, app: &slint::Weak<AppWindow>, cmd: crate::mac_menu::MenuCmd) {
+fn run_menu_cmd(
+    kp: &KeyPath,
+    app: &slint::Weak<AppWindow>,
+    cmd: crate::mac_menu::MenuCmd,
+    held: bool,
+) {
     use crate::mac_menu::MenuCmd;
     match cmd {
         MenuCmd::Quit => {
@@ -2610,12 +2681,14 @@ fn run_menu_cmd(kp: &KeyPath, app: &slint::Weak<AppWindow>, cmd: crate::mac_menu
             }
         }
         _ => {
-            let Some(ev) = crate::mac_menu::key_event(cmd) else {
+            let Some(mut ev) = crate::mac_menu::key_event(cmd) else {
                 return;
             };
+            ev.repeat = held;
             let down = handle_key(kp, &ev);
             let mut up = ev.clone();
             up.pressed = false;
+            up.repeat = false;
             let _ = handle_key(kp, &up);
             if matches!(down, EventResult::Propagate)
                 && let Some(a) = app.upgrade()
@@ -2771,6 +2844,10 @@ pub(crate) fn handle_focus(kp: &KeyPath, on: bool) {
     if let Some(app) = kp.app.upgrade() {
         app.window().request_redraw();
         system_caret(&app, |p| p.focus(on));
+        #[cfg(windows)]
+        if !on {
+            crate::uia_glue::lose_keys();
+        }
         #[cfg(target_os = "macos")]
         if let Some(view) = native_view_of(&app) {
             flare_win::ax_terminal::focus(view, on && terminal_has_keys(&app));
@@ -2857,21 +2934,27 @@ fn place_ime(
         // No terminal in front (Settings, the start screen): accessibility has no text cursor to follow.
         #[cfg(target_os = "macos")]
         ax_terminal_sync(app, None);
+        #[cfg(windows)]
+        crate::uia_glue::clear();
         return;
     };
     let dims = host.dims();
     let resized = last_dims.replace(dims) != dims;
-    let (cursor, scrolled, alt) = handle.with_emu_quiet(|e| {
+    // The selection is read for the UI Automation element only (Windows).
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    let (cursor, offset, alt, selection) = handle.with_emu_quiet(|e| {
         let (line, col) = e.cursor();
         (
             CaretPos {
                 line: i64::from(line),
                 x: col as i64,
             },
-            e.display_offset() > 0,
+            e.display_offset(),
             e.mode().alt_screen,
+            e.sel_generation(),
         )
     });
+    let scrolled = offset > 0;
     let stops = crate::ime::hold_stops(&handle.take_cursor_stops());
     caret.borrow_mut().on_stops(&stops);
     let held = caret.borrow_mut().on_frame(
@@ -2899,6 +2982,9 @@ fn place_ime(
         ops.extend(p.place(area.x, area.y, area.h as i32));
         ops
     });
+    // Windows: the same cell is the cursor of the terminal's UI Automation element (issue #70, part 2).
+    #[cfg(windows)]
+    crate::uia_glue::place(app, &handle, held, (offset, selection), host, origin);
     let _ = app.window().with_winit_window(|w| {
         w.set_ime_cursor_area(
             PhysicalPosition::new(area.x, area.y),
@@ -2943,9 +3029,10 @@ fn place_ime(
     }
 }
 
-/// macOS: whether the terminal holds the keyboard inside the window (no field, dialog, menu, panel or page does).
-#[cfg(target_os = "macos")]
-fn terminal_has_keys(app: &AppWindow) -> bool {
+/// For accessibility: whether the terminal holds the keyboard inside the window (no field, dialog, menu, panel or page
+/// does).
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn terminal_has_keys(app: &AppWindow) -> bool {
     let hollow = crate::live::caret_is_hollow(
         app.get_chrome_has_focus(),
         app.get_find_input_focused(),
@@ -3211,14 +3298,6 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
                 }
                 EventResult::Propagate
             }
-            WindowEvent::HoveredFile(_) => {
-                with_ctl(&mut |c| c.on_hovered_file());
-                EventResult::Propagate
-            }
-            WindowEvent::HoveredFileCancelled => {
-                with_ctl(&mut |c| c.on_hovered_file_cancelled());
-                EventResult::Propagate
-            }
             WindowEvent::DroppedFile(path) => {
                 // File drags send no CursorMoved: read where the pointer is now.
                 let at = real_cursor_phys()
@@ -3288,13 +3367,14 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
                 ..
             } => {
                 reapply.borrow_mut().user_acted();
-                let ev = key_event_from_parts(
+                let mut ev = key_event_from_parts(
                     event.state == ElementState::Pressed,
                     &event.physical_key,
                     &event.logical_key,
                     event.text.as_deref(),
                     mods.get(),
                 );
+                ev.repeat = event.repeat;
                 handle_key(&kp, &ev)
             }
             // macOS: the page drawn in the panel has the keys: the input method's text being composed and chosen is
@@ -3583,6 +3663,25 @@ mod tests {
         assert!(zoom < term, "Ctrl+Shift+wheel still zooms");
     }
 
+    /// Slint does not know about Ctrl while the terminal has the keys, so every turn says whether it zooms the picture,
+    /// also with no shell in front, and before anything can end the turn.
+    #[test]
+    fn every_wheel_turn_says_first_whether_it_zooms_the_picture() {
+        let src = include_str!("window.rs").replace("\r\n", "\n");
+        let from = src.find("pub(crate) fn wheel(").expect("the shared wheel");
+        let body = &src[from..from + src[from..].find("\n    }\n").expect("end")];
+        let said = body
+            .find("app.set_wheel_zoom(ctrl && picture_at(")
+            .expect("the turn says it");
+        let front = body.find("self.front.borrow()").expect("the front shell");
+        assert!(said < front, "said before the first way out");
+        assert_eq!(
+            body[..said].matches("return ").count(),
+            1,
+            "only a window that is gone ends the turn before"
+        );
+    }
+
     #[test]
     fn a_wheel_that_moves_the_view_asks_for_a_redraw() {
         let src = include_str!("window.rs").replace("\r\n", "\n");
@@ -3617,6 +3716,35 @@ mod tests {
         );
     }
 
+    /// Issue #70, part 2: a menu or a field takes the keyboard without a new grid, so every path that reads the caret's
+    /// shape for a frame tells the terminal's UI Automation element too.
+    #[test]
+    fn every_frame_path_tells_the_uia_element_who_has_the_keys() {
+        let src = include_str!("window.rs").replace("\r\n", "\n");
+        let code = src.split("#[cfg(test)]\nmod tests {").next().expect("code");
+        let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        for path in [
+            "let render_now = {",
+            "RenderingState::BeforeRendering => {",
+            "frame_timer.start(",
+            "let hook: Rc<dyn Fn()> = {",
+        ] {
+            let body = &code[code.find(path).unwrap_or_else(|| panic!("no {path}"))..];
+            let (_, after) = body
+                .split_once("sync_caret_shape(&app, &host);")
+                .expect("the caret's shape is read");
+            assert!(
+                squash(after).starts_with("#[cfg(windows)] crate::uia_glue::keys(&app, &front);"),
+                "{path} does not tell the element"
+            );
+        }
+        assert_eq!(
+            code.matches("sync_caret_shape(&app, &host);").count(),
+            4,
+            "a new frame path belongs in the list above"
+        );
+    }
+
     #[test]
     fn the_winit_filter_calls_handle_key_and_nothing_else() {
         let src = include_str!("window.rs");
@@ -3626,7 +3754,12 @@ mod tests {
         let rest = &src[from..];
         let to = rest.find("WindowEvent::Ime(").expect("the Ime arm follows");
         let arm = &rest[..to];
-        for needed in ["user_acted", "key_event_from_parts", "handle_key"] {
+        for needed in [
+            "user_acted",
+            "key_event_from_parts",
+            "ev.repeat = event.repeat",
+            "handle_key",
+        ] {
             assert!(arm.contains(needed), "the arm lacks {needed}");
         }
         for banned in [".on_key(", ".on_key_up(", ".send_key(", "consumed"] {

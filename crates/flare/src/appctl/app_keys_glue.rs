@@ -216,7 +216,6 @@ impl AppCtl {
     /// Ctrl+Shift+R: the linked machines as a menu under the bar; a pick opens the folder browser there. With none
     /// linked the menu says so.
     pub(crate) fn open_machine_menu(&mut self) {
-        self.close_overflow_quietly();
         let rows = machine_menu_rows(&self.machines);
         self.show_menu(MenuKind::Machines, rows, MACHINE_MENU_X, BAR_H);
     }
@@ -261,8 +260,8 @@ impl AppCtl {
         app.invoke_focus_address();
     }
 
-    /// Ctrl+Shift+E: the front tab's folder in Explorer (Finder on a Mac), on a worker: the process start can wait on
-    /// a slow disk. A remote tab's folder is on another machine: nothing opens.
+    /// Ctrl+Shift+E: the front tab's folder in Explorer (Finder on a Mac). A remote tab's folder is on another machine:
+    /// nothing opens.
     pub(crate) fn open_front_folder(&mut self) {
         let Some(tab) = self.model.active_shell() else {
             return;
@@ -270,7 +269,11 @@ impl AppCtl {
         if tab.remote.is_some() || tab.cwd.is_empty() {
             return;
         }
-        let cwd = tab.cwd.clone();
+        self.open_folder_of(tab.cwd.clone());
+    }
+
+    /// Shows `cwd` in Explorer (Finder on a Mac), on a worker: the process start can wait on a slow disk.
+    pub(super) fn open_folder_of(&self, cwd: String) {
         let openers = Arc::clone(&self.deps.term.openers);
         let spawned = std::thread::Builder::new()
             .name("flare-open-folder".into())

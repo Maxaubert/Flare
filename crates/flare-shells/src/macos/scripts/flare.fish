@@ -31,6 +31,11 @@ if set -q FLARE_RESUME_ID
             set -e FLARE_FIRST_NAME
             set -e FLARE_FIRST_MESSAGE
             claude $a
+        case 'claude:fork:*'
+            # "Fork session": a new session that starts as a copy of the checked id behind the mark.
+            if string match -qr -- '^claude:fork:[0-9A-Fa-f][0-9A-Fa-f-]*$' $r
+                claude --resume (string replace -- claude:fork: '' $r) --fork-session
+            end
         case '*'
             if string match -qr -- '^[0-9A-Fa-f][0-9A-Fa-f-]*$' $r
                 claude --resume $r

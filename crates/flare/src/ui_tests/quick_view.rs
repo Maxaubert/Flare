@@ -1077,7 +1077,6 @@ fn a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again() {
         AppWindow::new().expect("the window builds")
     });
     let c = &h.comp;
-    c.set_layout_vertical(true);
     c.set_has_tabs(true);
     c.set_tab_rows(ModelRc::new(VecModel::from(tab_rows(2))));
     let (rows, ch) = card(&three_bars());
@@ -1108,7 +1107,8 @@ fn a_second_press_on_the_card_closes_the_popover_and_does_not_open_it_again() {
     ));
     h.click(x, y);
     assert_eq!(*said.borrow(), vec!["clicked", "dismissed"]);
-    c.set_layout_vertical(false);
+    // The last tab closes: the start screen has no sidebar, so no card and no popover.
+    c.set_has_tabs(false);
     h.advance(0);
     assert!(!c.get_quick_visible() && !c.get_quick_popover_open());
     assert!(!c.get_overlay_open());
@@ -1538,7 +1538,6 @@ fn screenshots_of_the_card_and_the_popover() {
         let look = crate::chrome_apply::look_named(flare_theme::preset::HOST_DEFAULT_THEME);
         crate::chrome_apply::apply_chrome(&h.comp, &look);
         let c = &h.comp;
-        c.set_layout_vertical(true);
         c.set_has_tabs(true);
         c.set_tab_rows(ModelRc::new(VecModel::from(tab_rows(2))));
         let (rows, ch) = card(&list);
@@ -1601,7 +1600,6 @@ fn window_with_account_as(s: f32, open: bool, email: Option<&str>) -> Harness<Ap
     let look = crate::chrome_apply::look_named(flare_theme::preset::HOST_DEFAULT_THEME);
     crate::chrome_apply::apply_chrome(&h.comp, &look);
     let c = &h.comp;
-    c.set_layout_vertical(true);
     c.set_has_tabs(true);
     c.set_tab_rows(ModelRc::new(VecModel::from(tab_rows(2))));
     let (rows, ch) = card_with(&list, &f);

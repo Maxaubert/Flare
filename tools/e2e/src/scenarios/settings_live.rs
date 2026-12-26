@@ -1,19 +1,20 @@
 //! settingsLive (Flare's own, audit 2026-10-21): a setting takes effect on the main window while
-//! Settings stays open, as every row does in Prism Terminal. The owner's bug: "if i go from
-//! vertical to horizontal tabs it doesnt change before i click out of settings".
+//! Settings stays open, as every row does in Prism Terminal. The owner's bug: a pick did not change
+//! the window before a click out of Settings.
 //!
 //! Settings is opened from the cog and stays in front for the whole check (`settings.state` front
-//! is read after every change). Tab position is picked by the pointer on its pill (the driver's
-//! `pick_seg`), both ways, and the main window's layout is read from `sidebar.state` and `ui.rect`
-//! (the sidebar's box, the strip's box). Panel edges is picked the same way and the main window's
-//! edge tokens are read from `theme.tokens` (the colours the window paints its lines with). The run
-//! starts at 100 percent, then the window moves to a 225 percent monitor and does it all again.
+//! is read after every change). Panel edges is picked by the pointer on its pill (the driver's
+//! `pick_seg`) and the main window's edge tokens are read from `theme.tokens` (the colours the window
+//! paints its lines with). The run starts at 100 percent, then the window moves to a 225 percent
+//! monitor and does it all again. (Tab position was the other row here; it went with issue #355.)
+
+use std::path::Path;
 
 use flare_e2e_proto::Request;
 use serde_json::{json, Value};
 
 use super::driver::{
-    goto_row, open_settings, pick_seg, row, row_is, select_menu, settings_front, wait_quiet,
+    goto_row, open_settings, pick_seg, row, select_menu, settings_front, wait_quiet,
 };
 use crate::ctx::{App, Ctx, Launch};
 use crate::world::{prompt_timeout, rows_text, wait_for_prompt, Shell};
@@ -25,8 +26,9 @@ fn probe(app: &mut App, name: &str, arg: Value) -> Value {
     app.session.probe(name, arg).unwrap_or(Value::Null)
 }
 
-fn vertical(app: &mut App) -> bool {
-    probe(app, "sidebar.state", Value::Null)["vertical"] == json!(true)
+/// Whether the tabs are down the side: the sidebar is open and has its box.
+fn sidebar_up(app: &mut App) -> bool {
+    probe(app, "sidebar.state", Value::Null)["open"] == json!(true) && has_rect(app, "sidebar")
 }
 
 /// Whether the window has a box named `name` (`ui.rect` answers one only where it is drawn).
@@ -60,42 +62,13 @@ fn scale(app: &mut App) -> f64 {
         .unwrap_or(1.0)
 }
 
-/// The checks at one scale: the tabs move both ways and the edges change, Settings in front. The
-/// first round starts on a fresh profile, so down the side (the default since 2026-11-11); each round
-/// ends down the side again.
+/// The checks at one scale: the edges change with Settings in front, the tabs down the side beside it.
 fn round(ctx: &mut Ctx, app: &mut App, at: &str) {
     let opened = open_settings(ctx, app);
     ctx.ok(opened, format!("{at}: Settings is in front"));
     ctx.ok(
-        vertical(app) && has_rect(app, "sidebar") && !has_rect(app, "strip"),
-        format!("{at}: the tabs start down the side"),
-    );
-
-    // TAB POSITION: along the top, then down the side again, Settings in front throughout.
-    let picked = pick_seg(ctx, app, "tab-layout", &["horizontal"]);
-    ctx.ok(
-        picked,
-        format!("{at}: Horizontal is picked on the Tab position pill"),
-    );
-    let top = ctx.until(&format!("{at}: the strip"), 4_000, &mut || {
-        !vertical(app) && has_rect(app, "strip") && !has_rect(app, "sidebar")
-    });
-    let front = settings_front(app);
-    ctx.ok(
-        top && front,
-        format!("{at}: the tabs went along the top while Settings is still open (front {front})"),
-    );
-    let picked = pick_seg(ctx, app, "tab-layout", &["vertical"]);
-    ctx.ok(picked, format!("{at}: Vertical is picked again"));
-    let side = ctx.until(&format!("{at}: the sidebar"), 4_000, &mut || {
-        vertical(app) && has_rect(app, "sidebar") && !has_rect(app, "strip")
-    });
-    let front = settings_front(app);
-    ctx.ok(
-        side && front,
-        format!(
-            "{at}: the tabs came back down the side while Settings is still open (front {front})"
-        ),
+        sidebar_up(app),
+        format!("{at}: the tabs are down the side beside Settings"),
     );
 
     // PANEL EDGES: the window's line token follows the pill at once.
@@ -203,9 +176,9 @@ fn dropdown_keys(ctx: &mut Ctx, app: &mut App) {
     ctx.ok(shut, "Escape closes the menu");
 }
 
-/// verticalStart (Flare's own, owner 2026-10-22: "there was a startup bug where it was on vertical
-/// tabs but it was showing the horizontal style"): a profile whose settings say vertical opens with
-/// the tabs down the side and no strip, at 100 and at 225 percent, on the first tab.
+/// verticalStart (Flare's own, 2026-10-22, a start-up bug: the tabs were drawn along the top until
+/// Settings was touched): a saved profile opens with the tabs down the side, at 100 and at 225 percent, on
+/// the first tab. So does a profile that still stores the old Horizontal (issue #355), and a fresh one.
 pub fn vertical_start(ctx: &mut Ctx) -> Result<(), String> {
     let (alpha, profile) = {
         let w = ctx.ensure_world();
@@ -214,7 +187,7 @@ pub fn vertical_start(ctx: &mut Ctx) -> Result<(), String> {
     let _ = std::fs::create_dir_all(&profile);
     std::fs::write(
         profile.join("settings.json"),
-        r#"{"flare.window.tabLayout":"vertical","flare.window.sidebar":"open","flare.window.sidebarWidth":"265","flare.window.edges":"faint","flare.term.fontPct":"130"}"#,
+        r#"{"flare.window.sidebar":"open","flare.window.sidebarWidth":"265","flare.window.edges":"faint","flare.term.fontPct":"130"}"#,
     )
     .map_err(|e| e.to_string())?;
     let saved = alpha.to_string_lossy().replace('\\', "\\\\");
@@ -249,18 +222,75 @@ pub fn vertical_start(ctx: &mut Ctx) -> Result<(), String> {
             ctx.ok(moved, "the window moved to a 225 percent monitor");
         }
         ctx.ok(
-            vertical(&mut app),
-            format!("{at}: the stored vertical layout is the one in force"),
+            sidebar_up(&mut app),
+            format!("{at}: the tabs are drawn down the side without touching Settings"),
         );
+        let width = side_width(&mut app);
         ctx.ok(
-            has_rect(&mut app, "sidebar") && !has_rect(&mut app, "strip"),
-            format!(
-                "{at}: the tabs are drawn down the side, with no strip, without touching Settings"
-            ),
+            (width - 265.0).abs() < 1.0,
+            format!("{at}: the sidebar has its stored width, 265 px ({width})"),
         );
     }
     app.close();
+    a_stored_horizontal_is_ignored(ctx)?;
     fresh_profile_starts_vertical(ctx)
+}
+
+/// The sidebar's width in css px, 0 without one.
+fn side_width(app: &mut App) -> f64 {
+    probe(app, "ui.rect", json!({ "name": "sidebar" }))["w"]
+        .as_f64()
+        .unwrap_or(0.0)
+}
+
+/// The tab position a closed profile stores, `None` when it stores none.
+fn stored_layout(profile: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(profile.join("settings.json")).unwrap_or_default();
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v.get("flare.window.tabLayout").cloned())
+}
+
+/// A profile from the time of the tab bar (issue #355): its stored Horizontal does nothing, the sidebar is
+/// open, and the word stays in the file as it was.
+fn a_stored_horizontal_is_ignored(ctx: &mut Ctx) -> Result<(), String> {
+    let w = crate::world::World::new();
+    std::fs::create_dir_all(&w.profile).map_err(|e| e.to_string())?;
+    std::fs::write(
+        w.profile.join("settings.json"),
+        r#"{"flare.window.tabLayout":"horizontal"}"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut app = ctx.launch_in(
+        &w,
+        Launch {
+            folders: vec![w.alpha.clone()],
+            renderer: Some("software"),
+            ..Launch::default()
+        },
+    )?;
+    let ready = ctx.until("old: the first tab", 15_000, &mut || {
+        probe(&mut app, "app.state", Value::Null)["tabs"]
+            .as_array()
+            .is_some_and(|t| !t.is_empty())
+    });
+    ctx.ok(ready, "old: a tab is open");
+    let side = probe(&mut app, "sidebar.state", Value::Null);
+    ctx.ok(
+        sidebar_up(&mut app),
+        format!("old: a stored Horizontal still starts with the sidebar open ({side})"),
+    );
+    // A real pick, so the settings file is written again with the old word in it.
+    let picked = pick_seg(ctx, &mut app, "window-edges", &["none"]);
+    ctx.ok(picked, "old: a pick is stored beside it");
+    app.close();
+    let text = std::fs::read_to_string(w.profile.join("settings.json")).unwrap_or_default();
+    let layout = stored_layout(&w.profile);
+    ctx.ok(
+        text.contains("flare.window.edges") && layout == Some(json!("horizontal")),
+        format!("old: the stored word is left alone ({layout:?})"),
+    );
+    Ok(())
 }
 
 /// The quick view's popover has the keys over a real shell (rule 1825): what is typed at the prompt stays there while
@@ -314,9 +344,8 @@ fn popover_keys(ctx: &mut Ctx, app: &mut App) {
     );
 }
 
-/// The second half of verticalStart (Max, 2026-11-11: vertical tabs by default): a profile with no
-/// settings at all opens with the tabs down the side, the sidebar open at 220 px, and stores nothing
-/// for the layout until somebody chooses.
+/// The last part of verticalStart (2026-11-11): a profile with no settings at all opens with the tabs
+/// down the side, the sidebar open at 220 px, and stores nothing for the layout.
 fn fresh_profile_starts_vertical(ctx: &mut Ctx) -> Result<(), String> {
     let w = crate::world::World::new();
     let mut app = ctx.launch_in(
@@ -335,38 +364,20 @@ fn fresh_profile_starts_vertical(ctx: &mut Ctx) -> Result<(), String> {
     ctx.ok(ready, "fresh: a tab is open");
     let side = probe(&mut app, "sidebar.state", Value::Null);
     ctx.ok(
-        vertical(&mut app) && side["open"] == json!(true),
+        sidebar_up(&mut app),
         format!("fresh: the tabs are down the side and the sidebar is open ({side})"),
     );
-    ctx.ok(
-        has_rect(&mut app, "sidebar") && !has_rect(&mut app, "strip"),
-        "fresh: the sidebar is drawn and there is no strip",
-    );
-    let width = probe(&mut app, "ui.rect", json!({ "name": "sidebar" }))["w"]
-        .as_f64()
-        .unwrap_or(0.0);
+    let width = side_width(&mut app);
     ctx.ok(
         (width - 220.0).abs() < 1.0,
         format!("fresh: the sidebar is 220 px wide ({width})"),
     );
     popover_keys(ctx, &mut app);
-    let on_row = goto_row(ctx, &mut app, "tab-layout");
-    let value = probe(&mut app, "settings.row", json!({ "id": "tab-layout" }))["value"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    ctx.ok(
-        on_row && row_is(&mut app, "tab-layout", &["vertical"]),
-        format!("fresh: Settings shows Vertical as the Tab position ({value})"),
-    );
     app.close();
-    let stored = std::fs::read_to_string(w.profile.join("settings.json")).unwrap_or_default();
-    let layout = serde_json::from_str::<Value>(&stored)
-        .ok()
-        .and_then(|v| v.get("flare.window.tabLayout").cloned());
+    let layout = stored_layout(&w.profile);
     ctx.ok(
         layout.is_none(),
-        format!("fresh: nothing is stored for the layout until somebody chooses ({layout:?})"),
+        format!("fresh: nothing is stored for the layout ({layout:?})"),
     );
     Ok(())
 }

@@ -419,7 +419,7 @@ fn picker_layers(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
 }
 
 /// `ground.paint`: the window's grounds as the Slint theme holds them now, with their alpha: the
-/// page (`--p-bg`), the title row, the tab strip, the settings rail, and the solid ground.
+/// page (`--p-bg`), the title row, the settings rail, and the solid ground.
 fn ground_paint(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
     let t = ctx.app.global::<Theme>();
     let alpha = |c: slint::Color| f64::from(c.alpha()) / 255.0;

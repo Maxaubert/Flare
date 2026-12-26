@@ -686,9 +686,10 @@ impl AppCtl {
     fn quick_sources(&mut self, shown: bool, ai: AgentKind, facts: &Facts, ticked: &[&str]) {
         let now = facts.now_unix;
         // Also while switching by itself is on (rule 1733): the usage call is then its reading of the account in use.
-        self.quick
-            .api
-            .set_running((shown && ai == AgentKind::Claude) || self.auto_poll);
+        // And while a tab that stopped on a usage limit needs one, to be continued.
+        self.quick.api.set_running(
+            (shown && ai == AgentKind::Claude) || self.auto_poll || self.auto_msg.asking,
+        );
         self.quick
             .codex
             .set_running(shown && ai == AgentKind::Codex);
@@ -745,10 +746,9 @@ impl AppCtl {
         qi::in_force(&quickview_sections(&self.prefs), &self.quick.caps)
     }
 
-    /// The card shows: the switch is on, tabs are vertical, the sidebar is open and an item is ticked (rule 1404).
+    /// The card shows: the switch is on, the sidebar is open and an item is ticked (rule 1404).
     pub(crate) fn quick_shown(&self, collapsed: bool) -> bool {
         quickview_on(&self.prefs)
-            && self.vertical()
             && !collapsed
             && !qi::shown_ids(&self.quick_sections(), &self.quick.caps).is_empty()
     }
@@ -992,6 +992,7 @@ impl AppCtl {
                         weekly: p(r.report.weekly),
                     });
                 }
+                self.auto_msg_reading(&r.report, r.room, a.at_unix);
                 self.default_account_seen(AgentKind::Claude);
                 self.quick_saw(AgentKind::Claude);
                 self.usage.account(r.report, a.at_unix);
@@ -1010,13 +1011,16 @@ impl AppCtl {
             }
         });
         self.quick_redraw();
+        // The account switch reads the answer first, then a stopped tab (never the other way round).
+        if self.auto_msg.limits.active() {
+            self.claude_step();
+        }
     }
 
     /// A click on the card, Enter or Space: the popover opens; a second click closes it (rule 1405). An open on a
     /// reading over 30 s old asks the account again (the 60 s floor and any backoff still hold, rule 1410).
     pub(super) fn quick_clicked(&mut self) {
         self.close_menu_quietly();
-        self.close_overflow_quietly();
         self.clear_tip();
         self.quick_finish_glide();
         self.quick.open = !self.quick.open;

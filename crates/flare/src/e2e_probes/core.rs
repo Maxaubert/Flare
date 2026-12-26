@@ -2,16 +2,16 @@
 //! the DPI numbers (Task 11). Every probe only looks: nothing here borrows the controller mutably
 //! or sets a property (a scan test holds that).
 //!
-//! Geometry is read from what the window exports (`grid-left`, `tip-x`, `strip-phys-width`, the
-//! tab rows) and from the title bar's own constants; a rectangle the layout does not export yet is
-//! an error that says so, never a guess.
+//! Geometry is read from what the window exports (`grid-left`, `tip-x`, the tab rows), from the title
+//! bar's own constants and, for the sidebar's cards and buttons, from the arithmetic in `vertical.rs`; a
+//! rectangle that is not on the screen is an error that says why, never a guess.
 
 use flare_render::color::{Palette, resolve_bg, resolve_fg};
 use flare_render::grid::CellFlags;
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model};
 
-use super::{ProbeCtx, ProbeRegistry};
+use super::{ProbeCtx, ProbeRegistry, vertical};
 
 /// The title bar's height in css pixels (`Theme.bar-height`).
 const BAR_H: f32 = 36.0;
@@ -20,6 +20,8 @@ const BTN_W: f32 = 32.0;
 const BTN_H: f32 = 28.0;
 const BTN_GAP: f32 = 4.0;
 const BTN_RIGHT: f32 = 6.0;
+/// The folder arrow at the right end of the sidebar's New tab button (`sidebar.slint`).
+const ARROW_W: f32 = 40.0;
 
 /// Adds this file's probes to `r`.
 pub fn register(r: &mut ProbeRegistry) {
@@ -38,6 +40,7 @@ pub fn register(r: &mut ProbeRegistry) {
     r.add("sidebar.anim", sidebar_anim);
     r.add("pty.written", pty_written);
     r.add("gpu.state", gpu_state);
+    r.add("tip.state", tip_state);
 }
 
 /// `gpu.state`: the GPU device's generation and whether a new one is on its way (issue #380; Windows only).
@@ -145,7 +148,8 @@ fn snap(l: f32, k: f32) -> f32 {
     (l * k).round() / k
 }
 
-/// The title mark before the strip (`Px.snap(42px) + Px.hair()` wide); the strip starts after it.
+/// The title mark's room at the left of the title row (`Px.snap(42px) + Px.hair()` wide), the same with the
+/// sidebar and on the start page; the row's free part starts after it.
 /// macOS (`native-caption`): the traffic lights' corner, `Px.snap(caption-gap) + Px.hair()` (rule 1108).
 fn mark_w_of(native: bool, gap: f32, k: f32) -> f32 {
     if native {
@@ -179,19 +183,35 @@ fn title_button(name: &str, native: bool, help: bool) -> Result<usize, String> {
     }
 }
 
-/// Where a tab is in the strip (css px). Only the horizontal strip exports it.
-fn tab_rect(ctx: &ProbeCtx, row: &crate::TabRow) -> Value {
-    if ctx.app.get_layout_vertical() {
-        return Value::Null;
-    }
+/// The sidebar is on the screen: pinned open, or collapsed and slid out.
+fn sidebar_shown(a: &crate::AppWindow) -> bool {
+    !a.get_sidebar_collapsed() || a.get_sidebar_revealed()
+}
+
+/// Where each tab's card is in the sidebar (css px), as `sidebar.state` counts it. Null for a card that is not
+/// on the screen: the sidebar is collapsed and not slid out, or the find box hides the row.
+fn tab_rects(ctx: &ProbeCtx, rows: &[crate::TabRow]) -> Vec<Value> {
+    let shown = sidebar_shown(ctx.app);
     let k = scale_of(ctx);
-    rect_json(
-        mark_w_in(ctx.app, k) + row.x as f32 / k,
-        0.0,
-        row.w as f32 / k,
-        BAR_H - hair(k),
-        k,
-    )
+    let side_w = ctx.app.get_sidebar_width();
+    let kept: Vec<bool> = rows.iter().map(|r| r.kept).collect();
+    rows.iter()
+        .zip(vertical::row_tops(&kept))
+        .map(|(row, top)| {
+            if !shown || !row.kept {
+                return Value::Null;
+            }
+            let (x, y, w, h) = vertical::card_rect(top, side_w);
+            rect_json(x, y + row.offset, w, h, k)
+        })
+        .collect()
+}
+
+/// Pure: the New tab button's two parts, the main part and the folder arrow at its right end.
+fn new_tab_parts(side_w: f32, window_h: f32) -> [(f32, f32, f32, f32); 2] {
+    let (x, y, w, h) = vertical::new_tab_rect(side_w, window_h);
+    let main = w - ARROW_W;
+    [(x, y, main, h), (x + main, y, ARROW_W, h)]
 }
 
 fn app_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
@@ -247,9 +267,11 @@ fn app_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
             hidden,
         )
     };
-    let tabs: Vec<Value> = rows_of(ctx)
+    let rows = rows_of(ctx);
+    let tabs: Vec<Value> = rows
         .iter()
-        .map(|row| {
+        .zip(tab_rects(ctx, &rows))
+        .map(|(row, rect)| {
             let id = row.id.to_string();
             let cwd = tabs_cwd
                 .iter()
@@ -275,7 +297,7 @@ fn app_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
                     "motion": mark_motion_name(row.mark_kind),
                     "colour": hex(row.mark_color.red(), row.mark_color.green(), row.mark_color.blue()),
                 },
-                "rect": tab_rect(ctx, row),
+                "rect": rect,
             })
         })
         .collect();
@@ -321,7 +343,7 @@ fn app_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
         "tabs": tabs,
         "hidden": hidden,
         "sidebar": {
-            "open": app.get_layout_vertical() && !app.get_sidebar_collapsed(),
+            "open": !app.get_sidebar_collapsed(),
             "collapsed": app.get_sidebar_collapsed(),
             "w": app.get_sidebar_width(),
         },
@@ -460,8 +482,29 @@ fn grid_cell(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
     }))
 }
 
-fn not_exported(name: &str) -> String {
-    format!("ui.rect {name}: the window does not export that rectangle yet")
+/// `tip.state`: the tooltip the window shows.
+fn tip_state(ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
+    let a = ctx.app;
+    Ok(tip_answer(
+        a.get_tip_visible(),
+        a.get_tip_text().as_ref(),
+        (a.get_tip_x(), a.get_tip_y(), a.get_tip_w(), a.get_tip_h()),
+    ))
+}
+
+/// The tip.state answer: the text, whether it shows, and where (css px). A hidden tip has no
+/// rectangle.
+fn tip_answer(visible: bool, text: &str, rect: (f32, f32, f32, f32)) -> Value {
+    let (x, y, w, h) = rect;
+    json!({
+        "text": text,
+        "visible": visible,
+        "rect": if visible {
+            json!({ "x": x, "y": y, "w": w, "h": h })
+        } else {
+            Value::Null
+        },
+    })
 }
 
 fn ui_rect(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
@@ -482,39 +525,41 @@ fn ui_rect(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
             .parse()
             .map_err(|_| format!("ui.rect {name}: not a tab number"))?;
         let rows = rows_of(ctx);
-        let row = rows
-            .get(n)
-            .ok_or_else(|| format!("ui.rect {name}: no such tab"))?;
-        return match tab_rect(ctx, row) {
-            Value::Null => Err(not_exported(name)),
-            v => Ok(v),
+        return match tab_rects(ctx, &rows).into_iter().nth(n) {
+            None => Err(format!("ui.rect {name}: no such tab")),
+            Some(Value::Null) => Err(format!(
+                "ui.rect {name}: its card is not on the screen (the sidebar is collapsed, or the find box hides it)"
+            )),
+            Some(v) => Ok(v),
         };
     }
     match name {
         "close" | "max" | "min" | "cog" | "help" => {
             title_button(name, a.get_native_caption(), a.get_help_visible()).map(button)
         }
-        "mark" if !a.get_layout_vertical() => {
-            Ok(rect_json(0.0, 0.0, mark_w_in(ctx.app, k), BAR_H, k))
-        }
-        "strip" if !a.get_layout_vertical() => Ok(rect_json(
-            mark_w_in(ctx.app, k),
-            0.0,
-            a.get_strip_phys_width() as f32 / k,
-            BAR_H - hair(k),
-            k,
-        )),
-        // The strip's + (its right-click opens the folder menu): 4 px in from the strip's top and foot.
-        "plus" if !a.get_layout_vertical() => {
-            let g = a.get_strip_geom();
+        "mark" => Ok(rect_json(0.0, 0.0, mark_w_in(a, k), BAR_H, k)),
+        // The title row's free part, which moves the window: from the mark to the plugins' corner (0 wide with
+        // no plugin button, and then it stands at the chips or the buttons).
+        "title" => {
+            let left = mark_w_in(a, k);
             Ok(rect_json(
-                mark_w_in(ctx.app, k) + g.plus_x as f32 / k,
-                4.0,
-                g.plus_w as f32 / k,
-                BAR_H - hair(k) - 8.0,
+                left,
+                0.0,
+                (a.get_plugin_bar_x() - left).max(0.0),
+                BAR_H,
                 k,
             ))
         }
+        // The New tab button at the sidebar's foot: `new-tab` is its main part, `plus` the arrow that opens the
+        // folder menu.
+        "new-tab" | "plus" if a.get_has_tabs() && sidebar_shown(a) => {
+            let [main, arrow] = new_tab_parts(a.get_sidebar_width(), h);
+            let (x, y, w, h) = if name == "plus" { arrow } else { main };
+            Ok(rect_json(x, y, w, h, k))
+        }
+        "new-tab" | "plus" => Err(format!(
+            "ui.rect {name}: the sidebar with the New tab button is not on the screen"
+        )),
         "grid" => Ok(rect_json(
             a.get_grid_left(),
             a.get_grid_top(),
@@ -522,7 +567,7 @@ fn ui_rect(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
             a.get_grid_phys_height() as f32 / k,
             k,
         )),
-        "sidebar" if a.get_layout_vertical() && !a.get_sidebar_collapsed() => {
+        "sidebar" if !a.get_sidebar_collapsed() => {
             Ok(rect_json(0.0, BAR_H, a.get_sidebar_width(), h - BAR_H, k))
         }
         "sidebar" => Err("ui.rect sidebar: the sidebar is not open".into()),
@@ -611,7 +656,6 @@ fn ui_rect(ctx: &ProbeCtx, arg: &Value) -> Result<Value, String> {
             k,
         )),
         "staged-chip" => Err("ui.rect staged-chip: no staged build is on offer".into()),
-        "strip" | "mark" => Err(not_exported(name)),
         _ => Err(format!("ui.rect: no such rectangle: {name}")),
     }
 }
@@ -709,8 +753,8 @@ fn probe_names(_ctx: &ProbeCtx, _arg: &Value) -> Result<Value, String> {
 mod tests {
     use super::*;
 
-    // Rule 1108: on a Mac the row ends with Settings (no window buttons) and the strip starts after the
-    // traffic lights' corner; Windows keeps its five buttons and its 42 px mark.
+    // Rule 1108: on a Mac the row ends with Settings (no window buttons) and its free part starts after
+    // the traffic lights' corner; Windows keeps its five buttons and its 42 px mark.
     #[test]
     fn the_title_rects_follow_the_mac_caption() {
         assert_eq!(title_button("cog", false, false), Ok(3));
@@ -790,12 +834,6 @@ mod tests {
             };
             std::fs::write(dir.path().join("tabs.json"), tabs_json(&saved)).unwrap(); // sync-ok: test code only, never the app
             let prefs = PrefStore::memory();
-            // The strip along the top: these probes were written for it (vertical is the default
-            // since 2026-11-11).
-            flare_settings::tab_layout::set_tab_layout(
-                &prefs,
-                flare_settings::tab_layout::TabLayout::Horizontal,
-            );
             let q: Queue = Arc::default();
             let post: Post = {
                 let q = q.clone();
@@ -941,9 +979,97 @@ mod tests {
             "probe.names",
             "frames.series",
             "sidebar.anim",
+            "tip.state",
         ] {
             assert!(names.contains(&want), "{want} is missing");
         }
+        // The tab bar along the top is gone, and what only it could answer (issue #355).
+        for gone in ["strip.state", "drag.state"] {
+            assert!(!names.contains(&gone), "{gone} is still here");
+        }
+    }
+
+    #[test]
+    fn a_hidden_tip_has_no_rectangle_and_a_shown_one_has_its_box() {
+        let hidden = tip_answer(false, "C:\\a", (1.0, 2.0, 3.0, 4.0));
+        assert_eq!(hidden["visible"], json!(false));
+        assert!(hidden["rect"].is_null());
+        let shown = tip_answer(true, "C:\\a", (1.0, 2.0, 3.0, 4.0));
+        assert_eq!(shown["rect"]["w"], json!(3.0));
+        assert_eq!(shown["text"], json!("C:\\a"));
+    }
+
+    #[test]
+    fn the_new_tab_button_ends_with_a_forty_px_arrow() {
+        assert_eq!(
+            new_tab_parts(220.0, 640.0),
+            [(8.0, 598.0, 164.0, 34.0), (172.0, 598.0, 40.0, 34.0)]
+        );
+    }
+
+    /// (x, y, w, h) of a rectangle in css px.
+    fn css(r: &Value) -> [f64; 4] {
+        ["x", "y", "w", "h"].map(|k| r[k].as_f64().unwrap_or(-1.0))
+    }
+
+    #[test]
+    fn a_tabs_rectangle_is_its_card_in_the_sidebar() {
+        let f = Fx::new(1.0, 3);
+        let rect = |name: &str| f.probe("ui.rect", json!({ "name": name }));
+        // A fresh profile: the sidebar is open at 220 px, the first card under the bar (36) and the find box (50).
+        assert_eq!(css(&rect("tab:0").unwrap()), [8.0, 86.0, 204.0, 46.0]);
+        assert_eq!(css(&rect("tab:1").unwrap()), [8.0, 136.0, 204.0, 46.0]);
+        assert_eq!(css(&rect("new-tab").unwrap()), [8.0, 598.0, 164.0, 34.0]);
+        assert_eq!(css(&rect("plus").unwrap()), [172.0, 598.0, 40.0, 34.0]);
+        // Both probes that name a card say the same.
+        let side = f.probe("sidebar.state", Value::Null).unwrap();
+        let app = f.probe("app.state", Value::Null).unwrap();
+        for i in 0..3 {
+            assert_eq!(css(&side["rows"][i]["rect"]), css(&app["tabs"][i]["rect"]));
+        }
+        assert!(rect("tab:3").is_err(), "there are three tabs");
+
+        // A row the find box hides has no card, and the next one moves up under its 4 px gap.
+        let mut rows = rows_of_app(&f);
+        rows[1].kept = false;
+        f.h.comp
+            .set_tab_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+        assert!(rect("tab:1").is_err());
+        assert_eq!(css(&rect("tab:2").unwrap()), [8.0, 140.0, 204.0, 46.0]);
+
+        // Collapsed there is no card and no New tab button, until the sidebar slides out.
+        f.h.comp.set_sidebar_collapsed(true);
+        for name in ["tab:0", "new-tab", "plus", "sidebar"] {
+            assert!(rect(name).is_err(), "{name} with the sidebar collapsed");
+        }
+        let app = f.probe("app.state", Value::Null).unwrap();
+        assert!(app["tabs"][0]["rect"].is_null());
+        f.h.comp.set_sidebar_revealed(true);
+        assert_eq!(css(&rect("tab:0").unwrap()), [8.0, 86.0, 204.0, 46.0]);
+        assert!(rect("plus").is_ok());
+    }
+
+    #[test]
+    fn the_title_rows_free_part_lies_between_the_mark_and_the_buttons() {
+        for tabs in [0, 2] {
+            let f = Fx::new(1.0, tabs);
+            let rect = |name: &str| css(&f.probe("ui.rect", json!({ "name": name })).unwrap());
+            let (mark, title) = (rect("mark"), rect("title"));
+            assert_eq!(mark[1], 0.0);
+            assert_eq!(title[0], mark[0] + mark[2], "{tabs} tabs");
+            assert_eq!((title[1], title[3]), (0.0, 36.0));
+            // The leftmost title button that shows; Command help does not always.
+            let cog = rect("cog");
+            assert!(
+                title[2] > 0.0 && title[0] + title[2] <= cog[0],
+                "{tabs} tabs"
+            );
+            assert!(f.probe("ui.rect", json!({ "name": "strip" })).is_err());
+        }
+    }
+
+    fn rows_of_app(f: &Fx) -> Vec<crate::TabRow> {
+        f.h.comp.get_tab_rows().iter().collect()
     }
 
     #[test]
@@ -982,7 +1108,7 @@ mod tests {
     }
 
     #[test]
-    fn app_state_lists_tabs_in_strip_order_with_the_front_one_marked() {
+    fn app_state_lists_tabs_in_their_order_with_the_front_one_marked() {
         let f = Fx::new(1.0, 3);
         let second = f.ctl.borrow().model().state.tabs[1].id.clone();
         f.ctl.borrow_mut().model_mut().pick(&second);
@@ -998,7 +1124,7 @@ mod tests {
         assert_eq!(cwds, ["C:\\w\\proj01", "C:\\w\\proj02", "C:\\w\\proj03"]);
         assert_eq!(tabs[0]["kind"], "shell");
         assert_eq!(tabs[0]["mark"]["state"], "none");
-        assert!(tabs[0]["rect"]["w"].as_f64().unwrap() > 0.0);
+        assert_eq!(tabs[0]["rect"]["w"].as_f64(), Some(204.0));
         assert!(s["window"]["w"].as_u64().unwrap() > 0);
     }
 
@@ -1034,11 +1160,11 @@ mod tests {
         let m = f.probe("ui.rect", json!({ "name": "menu" })).unwrap();
         assert!(m["w"].as_f64().unwrap() > 0.0 && m["h"].as_f64().unwrap() > 0.0);
 
-        // A right click on the strip's + opens the folder menu, "Choose a folder…" first.
+        // A click on the New tab button's arrow opens the folder menu, "Choose a folder…" first.
         f.h.comp.invoke_menu_dismissed();
         f.h.advance(0);
         let p = f.probe("ui.rect", json!({ "name": "plus" })).unwrap();
-        f.h.right_click(
+        f.h.click(
             (p["x"].as_f64().unwrap() + p["w"].as_f64().unwrap() / 2.0) as f32,
             (p["y"].as_f64().unwrap() + p["h"].as_f64().unwrap() / 2.0) as f32,
         );
@@ -1106,7 +1232,8 @@ mod tests {
         for scale in SCALES {
             let f = Fx::new(scale, 2);
             for name in [
-                "close", "max", "min", "cog", "tab:0", "tab:1", "grid", "strip",
+                "close", "max", "min", "cog", "tab:0", "tab:1", "grid", "title", "mark", "sidebar",
+                "new-tab", "plus",
             ] {
                 let r = f.probe("ui.rect", json!({ "name": name })).unwrap();
                 for (css, dev) in [("x", "dx"), ("y", "dy"), ("w", "dw"), ("h", "dh")] {
@@ -1185,7 +1312,7 @@ mod tests {
             let f = Fx::new(scale, 1);
             let h = f.probe("dpi.hairlines", Value::Null).unwrap();
             let want = (scale.floor() as u64).max(1);
-            for key in ["strip_bottom_px", "tab_separator_px", "sidebar_edge_px"] {
+            for key in ["title_bottom_px", "sidebar_edge_px"] {
                 assert_eq!(h[key].as_u64().unwrap(), want, "{key} at {scale}");
             }
         }

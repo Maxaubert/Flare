@@ -84,8 +84,6 @@ pub struct KeyContext {
     pub os: KeyOs,
     /// Command help is switched on (Settings).
     pub help: bool,
-    /// The tabs are a sidebar.
-    pub vertical: bool,
     /// The terminal in front runs a full-screen program (vim, less).
     pub full_screen: bool,
     /// Agent hotkeys are on: a chord's agent key is the app's too.
@@ -216,11 +214,11 @@ fn find_tab_matches(e: &KeyEvent, c: &KeyContext) -> bool {
 }
 
 fn sidebar_matches(e: &KeyEvent, c: &KeyContext) -> bool {
-    primary(e, c) && e.shift && letter(e, 'b') && c.vertical
+    primary(e, c) && e.shift && letter(e, 'b')
 }
 
 fn sidebar_agent_matches(e: &KeyEvent, c: &KeyContext) -> bool {
-    primary(e, c) && !e.shift && letter(e, 's') && c.vertical
+    primary(e, c) && !e.shift && letter(e, 's')
 }
 
 /// Without Shift: Ctrl+Shift+T reopens the tab closed last (rule 1236).
@@ -586,6 +584,15 @@ pub fn copy_paste_labels(os: KeyOs) -> (&'static str, &'static str) {
     }
 }
 
+/// Every key that copies the terminal's selection, for the hotkeys sheet: the menu's key first.
+pub fn copy_labels(os: KeyOs) -> Vec<&'static str> {
+    let mut v = vec![copy_paste_labels(os).0];
+    if !os.is_mac() {
+        v.extend(["Ctrl+Shift+C", "Ctrl+Insert"]);
+    }
+    v
+}
+
 /// The chords that agent hotkeys add (Next tab and Sidebar).
 pub fn agent_chords() -> Vec<ChordId> {
     ORDER
@@ -602,7 +609,6 @@ mod tests {
         KeyContext {
             os: KeyOs::Windows,
             help: true,
-            vertical: true,
             full_screen: false,
             agent_keys: false,
             agent_guard: true,
@@ -817,11 +823,6 @@ mod tests {
         let ctrl_s = ev("s").ctrl();
         assert_eq!(chord_of(&ctrl_s, &agent), Some(ChordId::Sidebar));
         assert!(app_owns_key(&ctrl_s, &agent));
-        let no_vertical = KeyContext {
-            vertical: false,
-            ..agent
-        };
-        assert_eq!(chord_of(&ctrl_s, &no_vertical), None);
         assert_eq!(
             chord_of(&KeyEvent::new("PageDown", "").ctrl(), &agent),
             Some(ChordId::NextTab)
@@ -872,21 +873,25 @@ mod tests {
         assert_eq!(chord_of(&KeyEvent::new("F1", "").shift(), &plain), None);
     }
 
+    /// Issue #355: the sidebar is the only tab layout, so its key and Find a tab's ask nothing of the window, not even
+    /// in a context that says nothing at all.
     #[test]
-    fn sidebar_key_only_while_vertical_find_a_tab_in_both() {
-        let top = KeyContext {
-            vertical: false,
-            ..on()
+    fn the_sidebar_and_find_a_tab_keys_work_in_any_window() {
+        for c in [KeyContext::default(), on()] {
+            assert_eq!(
+                chord_of(&KeyEvent::new("B", "").ctrl().shift(), &c),
+                Some(ChordId::Sidebar)
+            );
+            assert_eq!(
+                chord_of(&KeyEvent::new("K", "").ctrl().shift(), &c),
+                Some(ChordId::FindTab)
+            );
+        }
+        let agent = KeyContext {
+            agent_keys: true,
+            ..KeyContext::default()
         };
-        assert_eq!(chord_of(&KeyEvent::new("B", "").ctrl().shift(), &top), None);
-        assert_eq!(
-            chord_of(&KeyEvent::new("K", "").ctrl().shift(), &top),
-            Some(ChordId::FindTab)
-        );
-        assert_eq!(
-            chord_of(&KeyEvent::new("b", "").ctrl().shift(), &on()),
-            Some(ChordId::Sidebar)
-        );
+        assert_eq!(chord_of(&ev("s").ctrl(), &agent), Some(ChordId::Sidebar));
     }
 
     #[test]
@@ -1372,6 +1377,11 @@ mod tests {
     fn copy_and_paste_labels_follow_the_system() {
         assert_eq!(copy_paste_labels(KeyOs::Windows), ("Ctrl+C", "Ctrl+V"));
         assert_eq!(copy_paste_labels(KeyOs::Mac), ("\u{2318}C", "\u{2318}V"));
+        assert_eq!(
+            copy_labels(KeyOs::Windows),
+            ["Ctrl+C", "Ctrl+Shift+C", "Ctrl+Insert"]
+        );
+        assert_eq!(copy_labels(KeyOs::Mac), ["\u{2318}C"]);
         assert_eq!(
             key_label_on(KeyOs::Mac, ChordId::NewTab, false),
             "\u{2318}T"

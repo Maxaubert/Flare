@@ -8,11 +8,13 @@ use slint::Model;
 use super::*;
 use crate::claude_sessions::{
     AFTER_TURN, CANCEL_COMPACT, COMPACT_ALL, COMPACT_TAB, END_ALL, END_TAB, ENTER_AFTER_MS,
-    INTERRUPT_SETTLE_MS, MANAGE, NO_SESSION, NONE_RUNNING, RC_ALL, RC_HEAD, SETTINGS, START_ALL,
-    START_TAB,
+    FORK_TAB, INTERRUPT_SETTLE_MS, MANAGE, NO_SESSION, NONE_RUNNING, RC_ALL, RC_HEAD, SETTINGS,
+    START_ALL, START_TAB,
 };
 
 pub(super) const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
+
+const COPY_SESSION: &str = "Copy session ID";
 
 pub(super) fn written(f: &Fx, cwd: &str) -> String {
     f.drain_writes();
@@ -110,11 +112,19 @@ fn shown_rows() -> impl Fn(&Fx) -> Vec<(String, String, bool)> {
 }
 
 /// `tab`'s menu rows (label, hint, greyed).
-fn tab_menu(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
+pub(super) fn tab_menu(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
     f.ctl.borrow_mut().open_tab_menu(tab, 10.0, 10.0);
     let rows = shown_rows()(f);
     f.ctl.borrow_mut().close_menu();
     rows
+}
+
+/// `tab`'s "Manage session" row and the rows after it, its flyout first. How many of the tab's own rows stand before
+/// them depends on what is known of the tab.
+fn manage_rows(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
+    let mut rows = tab_menu(f, tab);
+    let at = rows.iter().position(|r| r.0 == MANAGE).expect(MANAGE);
+    rows.split_off(at)
 }
 
 /// The Flare mark's menu rows (label, hint, greyed).
@@ -135,7 +145,7 @@ fn picks_row(f: &Fx, label: &str) {
 }
 
 /// Opens `tab`'s menu and picks the row that starts with `label` (a row of the "Manage session" flyout too).
-fn pick(f: &Fx, tab: &str, label: &str) {
+pub(super) fn pick(f: &Fx, tab: &str, label: &str) {
     f.ctl.borrow_mut().open_tab_menu(tab, 10.0, 10.0);
     picks_row(f, label);
 }
@@ -169,11 +179,12 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
     assert_eq!(rows[0].0, "Close tab", "the tab's own rows stay first");
     assert_eq!(rows[1].0, "Copy folder path");
     assert_eq!(
-        rows[2..5],
+        manage_rows(&f, &a)[..4],
         [
             r(MANAGE, "", false),
             r(COMPACT_TAB, "", false),
-            r(END_TAB, "", false)
+            r(END_TAB, "", false),
+            r(FORK_TAB, "", false)
         ]
     );
     assert!(
@@ -182,9 +193,8 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
             .any(|(l, _, _)| l.contains("Claude") || l.contains(" all ")),
         "{rows:?}"
     );
-    let rows = tab_menu(&f, &c);
     assert_eq!(
-        rows[2..6],
+        manage_rows(&f, &c)[..4],
         [
             r(MANAGE, "", false),
             r(COMPACT_TAB, NO_SESSION, true),
@@ -194,9 +204,8 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
     );
     // b has no prompt report yet and the poll never looked: Start is greyed.
     let b = id_of(&f, "C:\\b");
-    let rows = tab_menu(&f, &b);
     assert_eq!(
-        rows[5],
+        manage_rows(&f, &b)[3],
         r(START_TAB, crate::claude_sessions::NOT_READY, true)
     );
     assert_eq!(
@@ -211,6 +220,28 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
             r(SETTINGS, "Ctrl+,", false),
         ]
     );
+}
+
+/// A tab's menu copies the Claude session it is in, or was in before Claude left; a plain shell and a Codex tab have no
+/// such row.
+#[test]
+fn copy_session_id_copies_the_tabs_own_session() {
+    let f = fx();
+    f.open_tabs(&["C:\\a", "C:\\c", "C:\\x"]);
+    let c = plain_shell(&f, "C:\\c");
+    let x = polled_agent(&f, "C:\\x", DetectedAgent::Codex);
+    let a = idle_claude(&f, "C:\\a");
+    let has = |tab: &str| tab_menu(&f, tab).iter().any(|r| r.0 == COPY_SESSION);
+    assert!(!has(&c), "a plain shell");
+    assert!(!has(&x), "Codex");
+    pick(&f, &a, COPY_SESSION);
+    assert_eq!(f.log.borrow().clipboard, [SID]);
+    assert!(!f.h.comp.get_menu_open());
+    f.agent_exits(&a);
+    f.say("C:\\a", "\x1b]0;\x07");
+    prompt(&f, "C:\\a");
+    f.pump_until("a free", |f| !f.ctl.borrow().hub.agent_here(&a));
+    assert!(has(&a), "the last session stays known");
 }
 
 /// Rule 1721: with no session and no free shell, the mark's session rows are greyed with their reasons.
@@ -347,9 +378,8 @@ fn start_types_the_resume_line_of_the_last_session() {
     });
     // Typed once: the prompt is no longer fresh, so a second pick finds nothing to start.
     f.ctl.borrow_mut().host_wake();
-    let rows = tab_menu(&f, &b);
     assert_eq!(
-        rows[5],
+        manage_rows(&f, &b)[3],
         r(START_TAB, crate::claude_sessions::SHELL_BUSY, true)
     );
 }
@@ -460,6 +490,171 @@ fn compact_of(f: &Fx, tab: &str) -> Option<(String, bool)> {
     Some((rows[i].1.clone(), rows[i].2))
 }
 
+/// A window whose shells can fork (a pwsh with its startup command, and cmd) and start with Flare's hooks.
+fn fork_fx() -> Fx {
+    let cmd = ShellDef {
+        id: "cmd".into(),
+        name: "Command Prompt".into(),
+        exe: "cmd.exe".into(),
+        args: Vec::new(),
+    };
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh(), cmd]),
+        plugin_dir: Some("C:\\plugin".into()),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    f
+}
+
+fn has_fork(f: &Fx, tab: &str) -> bool {
+    tab_menu(f, tab).iter().any(|r| r.0 == FORK_TAB)
+}
+
+/// Picks "Fork session" in `tab`'s menu: the new tab, once its shell started in `cwd` as the `nth` there.
+fn fork(f: &Fx, tab: &str, cwd: &str, nth: usize) -> (String, Arc<flare_term::fake::FakeState>) {
+    let before = f.ids();
+    pick(f, tab, FORK_TAB);
+    f.pump_until("the fork's shell", |f| f.made_with(cwd).len() > nth);
+    let ids = f.ids();
+    assert_eq!(ids.len(), before.len() + 1);
+    assert_eq!(ids[..before.len()], before[..], "at the end of the strip");
+    (ids[before.len()].clone(), f.made_with(cwd)[nth].clone())
+}
+
+/// "Fork session" opens a new tab in front, in the same folder, whose Claude starts as a copy of the session. Nothing is
+/// typed in either tab, and the first keeps its session.
+#[test]
+fn fork_opens_a_copy_in_a_new_tab_and_leaves_the_first_alone() {
+    let f = fork_fx();
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    let a = idle_claude(&f, "C:\\a");
+    working(&f, "C:\\a");
+    let (new, shell) = fork(&f, &a, "C:\\a", 1);
+    assert_eq!(f.cwds().last().map(String::as_str), Some("C:\\a"));
+    assert_eq!(f.ctl.borrow().front_id().as_deref(), Some(new.as_str()));
+    assert_eq!(env_var(&shell, "FLARE_RESUME_ID").as_deref(), Some(SID));
+    let line = shell.spec().args.join(" ");
+    assert!(line.contains("claude --resume $r --fork-session"), "{line}");
+    assert!(!line.contains(SID), "{line}");
+    f.pump();
+    f.ctl.borrow_mut().sync_model_agents();
+    {
+        let c = f.ctl.borrow();
+        assert_eq!(c.model().agent_kind(&new), Some(AgentKind::Claude));
+        assert_eq!(c.model().session(&new), Some("new"), "never the first's id");
+        assert_eq!(c.hub.claude_session(&new), None);
+        assert_eq!(c.model().session(&a), Some(SID));
+        assert_eq!(c.hub.claude_session(&a), Some(SID));
+    }
+    f.drain_writes();
+    assert!(shell.written().is_empty(), "nothing typed in the new tab");
+    assert_eq!(written(&f, "C:\\a"), "", "nor in the first");
+    assert!(!f.made_with("C:\\a")[0].killed());
+    assert!(!has_fork(&f, &new), "not named yet");
+}
+
+/// A fork saves the session its own hooks name, so a restart never opens one session in two tabs.
+#[test]
+fn a_fork_is_saved_under_its_own_id_once_named() {
+    let f = fork_fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    let (new, shell) = fork(&f, &a, "C:\\a", 1);
+    shell.feed(TITLE_IDLE.as_bytes());
+    shell.feed(osc_session(SESSION_B).as_bytes());
+    f.tick_until("the fork's own session", |f| {
+        f.ctl.borrow().model().session(&new) == Some(SESSION_B)
+    });
+    let c = f.ctl.borrow();
+    assert_eq!(c.model().session(&a), Some(SID));
+    let saved = c.model().saved();
+    let first = |t: &&SavedTab| t.session.as_deref() == Some(SID);
+    assert_eq!(saved.tabs.iter().filter(first).count(), 1);
+}
+
+/// A fork starts where the session started (Claude keeps the conversation under that folder), in the first tab's kind of
+/// shell and under its accounts, not the default shell or the account in use now.
+#[test]
+fn a_fork_starts_in_the_sessions_start_folder_with_the_tabs_accounts_and_shell() {
+    let f = fork_fx();
+    with_accounts(&f);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.prefs.set("flare.term.shell", "cmd");
+    f.open_tabs(&["C:\\a"]);
+    f.prefs.set("flare.term.shell", "pwsh");
+    f.ctl
+        .borrow_mut()
+        .quick_account_picked(crate::accounts::DEFAULT_ID);
+    let a = idle_claude(&f, "C:\\a");
+    f.ctl
+        .borrow_mut()
+        .hub_mut()
+        .set_agent_folder(&a, "C:\\start");
+    let (new, shell) = fork(&f, &a, "C:\\start", 0);
+    assert_eq!(shell.spec().exe, "cmd.exe");
+    assert!(env_var(&shell, "CLAUDE_CONFIG_DIR").is_some_and(|v| v.ends_with("3fa9c2d1")));
+    assert_eq!(
+        f.ctl.borrow().model().accounts_of(&new),
+        [("claude".to_string(), "3fa9c2d1".to_string())]
+    );
+    let line = shell.spec().args.join(" ");
+    assert!(
+        line.contains("--fork-session --allow-account-switch"),
+        "{line}"
+    );
+    assert_eq!(written(&f, "C:\\a"), "");
+    crate::accounts::set_active_dir("claude", None);
+}
+
+/// No row until the session Claude is in now is known: not before its hooks name it, and never for the conversation an
+/// earlier Claude had in the tab.
+#[test]
+fn no_fork_row_until_the_session_is_named() {
+    let f = fork_fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = f.claude_in("C:\\a");
+    boxed(&f, "C:\\a", "");
+    assert!(!has_fork(&f, &a), "not named yet");
+    f.say(
+        "C:\\a",
+        &format!("\x1b]777;flare-agent;state=done;session={SID}\x07"),
+    );
+    f.pump_until("the session", |f| {
+        f.ctl.borrow().hub.claude_session(&a) == Some(SID)
+    });
+    assert!(has_fork(&f, &a));
+    claude_leaves(&f, &a, "C:\\a");
+    assert!(!has_fork(&f, &a), "no Claude");
+    f.claude_in("C:\\a");
+    boxed(&f, "C:\\a", "");
+    assert_eq!(f.ctl.borrow().hub.last_claude_session(&a), Some(SID));
+    assert!(!has_fork(&f, &a), "a new Claude, its session not named");
+}
+
+/// The Claude in `cwd` ends by itself: its title goes and the shell shows its prompt.
+fn claude_leaves(f: &Fx, tab: &str, cwd: &str) {
+    f.agent_exits(tab);
+    f.say(cwd, "\x1b]0;\x07");
+    prompt(f, cwd);
+    f.pump_until("claude gone", |f| !f.ctl.borrow().hub.agent_here(tab));
+}
+
+/// The row is looked at again when picked: a Claude that left while the menu was up is not forked.
+#[test]
+fn a_fork_row_picked_after_claude_left_opens_nothing() {
+    let f = fork_fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    f.ctl.borrow_mut().open_tab_menu(&a, 10.0, 10.0);
+    let before = f.ids();
+    claude_leaves(&f, &a, "C:\\a");
+    picks_row(&f, FORK_TAB);
+    f.pump();
+    assert_eq!(f.ids(), before);
+    assert_eq!(written(&f, "C:\\a"), "");
+}
+
 /// Rule 1531 on rule 1720's flyout: a Claude tab's "Compact session" shows its own context as the hint, none while not
 /// known, and a null report (just after a compact) forgets it; another tab's report never shows there; a plain shell and
 /// an agent Flare cannot read get the row greyed with their reason; the tab menu has no "Compact all" (it is the mark's).
@@ -559,7 +754,7 @@ fn compact_forgets_the_context_when_claude_leaves() {
 fn the_context_bar_follows_the_tabs_own_context_at_once() {
     use flare_settings::tab_line::{TabLine, set_tab_line};
     let f = fx_with_prefs(Opts::default(), |p| {
-        set_tab_layout(p, TabLayout::Vertical);
+        set_sidebar_mode_stored(p, SidebarMode::Open);
         set_tab_line(p, TabLine::Context);
     });
     f.open_tabs(&["C:\\a", "C:\\b"]);
@@ -612,7 +807,7 @@ fn the_context_bar_follows_the_tabs_own_context_at_once() {
 fn the_model_and_effort_follow_the_tabs_own_claude_at_once() {
     use flare_settings::tab_line::{TabLine, set_tab_line};
     let f = fx_with_prefs(Opts::default(), |p| {
-        set_tab_layout(p, TabLayout::Vertical);
+        set_sidebar_mode_stored(p, SidebarMode::Open);
         set_tab_line(p, TabLine::Model);
     });
     f.open_tabs(&["C:\\a", "C:\\b"]);
@@ -768,7 +963,7 @@ fn a_switch_moves_each_claude_tab_once_it_rests() {
     let at = |id: &String| ids.iter().position(|x| x == id);
     assert!(
         at(&a) < at(&b) && at(&b) < at(&c) && at(&a).is_some(),
-        "no tab closed or moved in the strip: {ids:?}"
+        "no tab closed or moved in the sidebar: {ids:?}"
     );
 }
 
@@ -1156,7 +1351,7 @@ fn removing_the_last_account_leaves_a_working_window() {
             shells: Some(vec![resume_pwsh()]),
             ..Opts::default()
         },
-        |p| set_tab_layout(p, TabLayout::Vertical),
+        |p| set_sidebar_mode_stored(p, SidebarMode::Open),
     );
     f.start_restore_and_wait();
     let io = with_accounts(&f);
@@ -1413,10 +1608,10 @@ fn a_busy_compact_waits_for_the_turn_and_fires_once() {
     f.open_tabs(&["C:\\a"]);
     let a = idle_claude(&f, "C:\\a");
     working(&f, "C:\\a");
-    assert_eq!(tab_menu(&f, &a)[3], r(COMPACT_TAB, AFTER_TURN, false));
+    assert_eq!(manage_rows(&f, &a)[1], r(COMPACT_TAB, AFTER_TURN, false));
     pick(&f, &a, COMPACT_TAB);
     assert!(!f.h.comp.get_dialog_open(), "no question: it waits");
-    assert_eq!(tab_menu(&f, &a)[3], r(CANCEL_COMPACT, AFTER_TURN, false));
+    assert_eq!(manage_rows(&f, &a)[1], r(CANCEL_COMPACT, AFTER_TURN, false));
     assert_eq!(mark_menu(&f)[0], r(COMPACT_ALL, "1 later", false));
     later(&f, 600_000);
     assert_eq!(written(&f, "C:\\a"), "", "nothing while it works");
@@ -1432,7 +1627,7 @@ fn a_busy_compact_waits_for_the_turn_and_fires_once() {
     boxed(&f, "C:\\a", "");
     later(&f, 1000);
     assert_eq!(written(&f, "C:\\a"), "/compact\r");
-    assert_eq!(tab_menu(&f, &a)[3], r(COMPACT_TAB, "", false));
+    assert_eq!(manage_rows(&f, &a)[1], r(COMPACT_TAB, "", false));
 }
 
 /// Rule 1722: a draft holds the compact; once the person clears the box it waits for the box to settle, then the
@@ -1560,11 +1755,11 @@ fn compact_all_and_end_all_reach_codex_and_agy() {
         [r(COMPACT_ALL, "3", false), r(END_ALL, "3", false)]
     );
     assert_eq!(
-        tab_menu(&f, &ids[0])[3..5],
+        manage_rows(&f, &ids[0])[1..3],
         [r(COMPACT_TAB, "", false), r(END_TAB, "", false)]
     );
     assert_eq!(
-        tab_menu(&f, &o)[3..5],
+        manage_rows(&f, &o)[1..3],
         [
             r(COMPACT_TAB, "Not for this agent", true),
             r(END_TAB, "Not for this agent", true)
@@ -1616,7 +1811,7 @@ fn a_working_codex_or_agy_waits_or_is_stopped_first() {
         let x = polled_agent(&f, cwd, kind);
         agent_draws(&f, cwd, name, "session-working");
         assert_eq!(
-            tab_menu(&f, &x)[3],
+            manage_rows(&f, &x)[1],
             r(COMPACT_TAB, AFTER_TURN, false),
             "{name}"
         );
@@ -1682,6 +1877,100 @@ fn dictation_waits_while_flare_types_into_codex() {
     assert!(!asks(&f), "at rest");
     pick(&f, &x, END_TAB);
     assert!(asks(&f), "the word is typed");
+}
+
+/// The process poll answers about `tab`: Claude runs there, or nothing does.
+pub(super) fn poll_says(f: &Fx, tab: &str, claude: bool) {
+    let kind = claude.then_some(DetectedAgent::Claude);
+    f.ctl.borrow().hub.queue_poll_answer(tab, claude, kind);
+    f.ctl.borrow_mut().host_wake();
+}
+
+/// The ends of the lines of Flare's own since the last ask, as the window took them.
+pub(super) fn lines_done(f: &Fx) -> Vec<crate::claude_sessions::Outcome> {
+    std::mem::take(&mut f.ctl.borrow_mut().auto_msg.ended)
+}
+
+/// Rule 1800 with a line of Flare's own: nothing is typed before a new answer of the process poll; from the words to the
+/// Enter dictation and a plugin see a tab that is taken; the Enter waits for the box and for a second answer.
+#[test]
+fn a_line_of_flares_own_is_typed_between_two_looks_and_holds_the_others_off() {
+    use crate::claude_sessions::Outcome;
+    let line = flare_term::handle::FixedLine::Continue;
+    let words = line.text();
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    assert!(
+        !f.ctl.borrow_mut().claude_say(&a, line),
+        "the title alone is no proof that Claude runs there"
+    );
+    poll_says(&f, &a, true);
+    boxed(&f, "C:\\a", "half a thought");
+    assert!(!f.ctl.borrow_mut().claude_say(&a, line), "a draft");
+    boxed(&f, "C:\\a", "");
+    assert!(f.ctl.borrow_mut().claude_say(&a, line));
+    later(&f, 100);
+    assert_eq!(written(&f, "C:\\a"), "", "no new answer yet");
+    let taken = |f: &Fx| {
+        let c = f.ctl.borrow();
+        let asks = c.dictation_tabs()[0].state.as_deref() == Some("question");
+        assert_eq!(asks, c.flare_types_in(&a));
+        assert_eq!(asks, c.claude_asks_on_screen(&a));
+        asks
+    };
+    assert!(!taken(&f));
+    poll_says(&f, &a, true);
+    f.pump_until("the words", |f| written(f, "C:\\a") == words);
+    assert!(taken(&f), "dictation and plugins wait");
+    boxed(&f, "C:\\a", &words);
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), words, "no second answer yet");
+    poll_says(&f, &a, true);
+    f.pump_until("the Enter", |f| written(f, "C:\\a") == format!("{words}\r"));
+    assert_eq!(lines_done(&f), [Outcome::Sent]);
+    assert!(!taken(&f));
+}
+
+/// The person's key is on its way to Claude but not drawn yet, so nothing woke the window for it: it still ends the line,
+/// and Flare never sends the box with it in there.
+#[test]
+fn a_key_that_is_not_drawn_yet_stops_the_enter_of_flares_own_line() {
+    use crate::claude_sessions::Outcome;
+    let line = flare_term::handle::FixedLine::Continue;
+    let words = line.text();
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    assert!(f.ctl.borrow_mut().claude_say(&a, line));
+    poll_says(&f, &a, true);
+    f.pump_until("the words", |f| written(f, "C:\\a") == words);
+    boxed(&f, "C:\\a", &words);
+    // All is there for the Enter but its time.
+    poll_says(&f, &a, true);
+    assert!(lines_done(&f).is_empty());
+    f.ctl.borrow().handle_of(&a).unwrap().send_text("x");
+    f.clock.set(f.clock.get() + ENTER_AFTER_MS);
+    f.ctl.borrow_mut().tick();
+    assert_eq!(lines_done(&f), [Outcome::GaveUp]);
+    assert_eq!(written(&f, "C:\\a"), format!("{words}x"));
+}
+
+/// The screen and the mark still say Claude, but it has left the shell: the look finds none and nothing is typed.
+#[test]
+fn a_line_of_flares_own_never_reaches_the_shell_claude_left() {
+    let f = fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    let line = flare_term::handle::FixedLine::Continue;
+    assert!(f.ctl.borrow_mut().claude_say(&a, line));
+    poll_says(&f, &a, false);
+    later(&f, crate::claude_sessions::LINE_LOOK_MS);
+    assert_eq!(written(&f, "C:\\a"), "");
+    assert_eq!(lines_done(&f), [crate::claude_sessions::Outcome::NotTyped]);
+    assert!(!f.ctl.borrow_mut().claude_say(&a, line), "nor again");
 }
 
 /// Rule 1813: a switch of the Claude account moves Claude tabs only (rule 1544): Codex and agy, now ones the rows can end,
@@ -1763,7 +2052,7 @@ fn a_click_on_the_mark_opens_its_menu_and_a_drag_does_not() {
     f.h.advance(0);
     assert!(!f.h.comp.get_menu_open());
     assert!(!f.h.comp.get_mark_menu_open());
-    // Tabs in the sidebar: the mark sits in the bar above it and does the same.
+    // The sidebar open: the mark sits in the bar above it and does the same.
     f.ctl.borrow_mut().toggle_sidebar();
     f.h.advance(0);
     f.h.drag((24.0, 18.0), (70.0, 30.0), 6);
@@ -1815,16 +2104,23 @@ fn both_menus_are_drawn_where_they_belong() {
     f.h.advance(0);
     let _ = f.h.render();
     let (mx, my) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
-    let hr = 1.0;
-    f.h.move_to(mx + 30.0, my + hr + 2.0 * (28.0 + hr) + 14.0);
+    let hr = 1.0_f32;
+    // The "Manage session" row's top in the open menu: rows of 28 px, a hairline between them.
+    let manage_top = || {
+        let rows = shown_rows()(&f);
+        let at = rows.iter().position(|r| r.0 == MANAGE).expect(MANAGE);
+        at as f32 * (28.0 + hr)
+    };
+    f.h.move_to(mx + 30.0, my + hr + manage_top() + 14.0);
     f.h.advance(0);
     let _ = f.h.render();
     f.h.advance(0);
     let shot = f.h.render();
     save(&shot, "tab-menu-manage-session.png");
     let mw = f.h.comp.get_menu_w();
-    let flyout = shot.px(f.h.phys(mx + mw + 60.0), f.h.phys(my + 2.0 * 29.0 + 14.0));
-    let beside = shot.px(f.h.phys(mx + mw + 60.0), f.h.phys(my + 8.0 * 29.0));
+    let row = manage_top();
+    let flyout = shot.px(f.h.phys(mx + mw + 60.0), f.h.phys(my + row + 14.0));
+    let beside = shot.px(f.h.phys(mx + mw + 60.0), f.h.phys(my + row + 6.0 * 29.0));
     assert_ne!(flyout, beside, "the flyout is drawn beside its row");
     f.ctl.borrow_mut().close_menu();
     // A busy tab's flyout, for the record.
@@ -1833,7 +2129,7 @@ fn both_menus_are_drawn_where_they_belong() {
     f.h.advance(0);
     let _ = f.h.render();
     let (mx, my) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
-    f.h.move_to(mx + 30.0, my + hr + 2.0 * (28.0 + hr) + 14.0);
+    f.h.move_to(mx + 30.0, my + hr + manage_top() + 14.0);
     f.h.advance(0);
     let _ = f.h.render();
     f.h.advance(0);
@@ -1845,7 +2141,7 @@ fn both_menus_are_drawn_where_they_belong() {
     f.h.advance(0);
     let _ = f.h.render();
     let (mx, my) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
-    f.h.move_to(mx + 30.0, my + hr + 2.0 * (28.0 + hr) + 14.0);
+    f.h.move_to(mx + 30.0, my + hr + manage_top() + 14.0);
     f.h.advance(0);
     let _ = f.h.render();
     f.h.advance(0);

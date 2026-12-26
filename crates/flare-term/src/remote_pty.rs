@@ -162,6 +162,9 @@ pub struct FolderFile {
 pub enum ErrandFail {
     /// The host has no file by any spelling the link was given, or none it may send (rule 303 says nothing more).
     NoSuchFile,
+    /// The files are on the host, but a question is up in the tab there, so their paths were not pasted: a digit in one
+    /// could answer it.
+    Asking,
     /// The link is down, the host refused, or the file is too big: a line for the person.
     Failed(String),
 }

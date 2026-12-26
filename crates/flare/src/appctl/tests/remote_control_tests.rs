@@ -6,7 +6,7 @@ use flare_agent::remote_control::RcState;
 use slint::Model;
 
 use super::*;
-use crate::claude_sessions::{COMPACT_TAB, END_ALL, RC_ALL, RC_HEAD, SETTINGS};
+use crate::claude_sessions::{COMPACT_TAB, END_ALL, MANAGE, RC_ALL, RC_HEAD, SETTINGS};
 use crate::remote_control::ENTER_AFTER_MS;
 
 const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
@@ -979,7 +979,7 @@ fn the_remote_control_rows_are_drawn_in_both_menus() {
     f.h.advance(0);
     let _ = f.h.render();
     let my = f.h.comp.get_menu_panel_y();
-    let shot = hovered(my + 1.0 + 2.0 * 29.0 + 14.0);
+    let shot = hovered(my + 1.0 + index_of(&f, MANAGE) as f32 * 29.0 + 14.0);
     save(&shot, "manage-session-remote-control.png");
     assert_eq!(row_of(&f, RC_HEAD).2, 2, "this tab's tick");
     assert!(f.h.comp.get_menu_open_sub() >= 0, "the flyout is up");

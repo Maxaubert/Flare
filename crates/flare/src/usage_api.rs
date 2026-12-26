@@ -7,8 +7,9 @@
 //! `expiresAt` in Unix ms); on macOS the login keychain item "Claude Code-credentials" first (the same JSON), then the
 //! file. The endpoint is undocumented; a real call answered 200 on 2026-11-30 (the fixture
 //! `tests/fixtures/usage_api_sample.json`). Only `five_hour` and `seven_day` are read, each null or
-//! `{utilization: 0 to 100, resets_at: ISO-8601}`, and the Fable entry of `limits` (rule 1419,
-//! `tests/fixtures/usage_api_fable.json`, 2026-12-01).
+//! `{utilization: 0 to 100, resets_at: ISO-8601}`, and the entries of `limits` for one model
+//! alone (rule 1419, `tests/fixtures/usage_api_fable.json`, 2026-12-01: Fable; no other model was seen yet, so the same
+//! shape is assumed for the others).
 //!
 //! The token is read-only and short-lived here (rule 1409): it is never refreshed, never written, never logged, never
 //! put in an error or a `Debug`, and is held only for the one request, in its header. An expired token is not sent:
@@ -25,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 
-use crate::usage_feed::{Limit, Report, in_window, pct, unix_now};
+use crate::usage_feed::{FABLE, Limit, ModelLimit, Report, in_window, pct, unix_now};
 
 /// The one address the token is ever sent to.
 pub const URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -47,6 +48,9 @@ pub const TIMEOUT: Duration = Duration::from_secs(10);
 const LOOK_EVERY_S: i64 = 15;
 /// The most of an answer that is read (the real one is under 1 KiB).
 const BODY_MAX: u64 = 256 * 1024;
+/// The most model limits kept besides Fable, and the most of a model's name (rule 1419).
+const MODELS_MAX: usize = 8;
+const MODEL_NAME_MAX: usize = 40;
 
 /// Why a try gave no reading. Unit variants only: nothing from the credentials or the answer is carried (rule 1409).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,31 +269,66 @@ pub fn parse_usage(body: &str, now_unix: i64) -> Result<Report, Failure> {
     Ok(Report {
         five_hour: o.get("five_hour").and_then(|l| account_limit(l, now_unix)),
         weekly: o.get("seven_day").and_then(|l| account_limit(l, now_unix)),
-        fable: o
+        models: o
             .get("limits")
             .and_then(Value::as_array)
-            .and_then(|all| all.iter().find_map(|l| fable_limit(l, now_unix))),
+            .map(|all| model_limits(all, now_unix)),
     })
 }
 
-/// The Fable limit in `limits` (rule 1419): the entry with `kind` "weekly_scoped" whose `scope.model.display_name` is
-/// "Fable" (any case), as `{percent, resets_at}`. Its `is_active` is not read: it was false on an account whose Fable
-/// use counted (2026-12-01), and its meaning is not known.
-fn fable_limit(v: &Value, now_unix: i64) -> Option<Limit> {
+/// The model limits in `limits` (rule 1419), in the answer's order: at most [`MODELS_MAX`] besides Fable, which always
+/// has a place. A model named twice (in any case) is one entry, with its first usable numbers.
+fn model_limits(all: &[Value], now_unix: i64) -> Vec<ModelLimit> {
+    let mut out: Vec<ModelLimit> = Vec::new();
+    for new in all.iter().filter_map(|v| model_limit(v, now_unix)) {
+        let id = new.id();
+        if let Some(had) = out.iter_mut().find(|m| m.id() == id) {
+            had.limit = had.limit.or(new.limit);
+        } else if id == FABLE || out.iter().filter(|m| m.id() != FABLE).count() < MODELS_MAX {
+            out.push(new);
+        }
+    }
+    out
+}
+
+/// One entry of `limits` with `kind` "weekly_scoped" and a `scope.model.display_name`, as `{percent, resets_at}`; with
+/// bad numbers it still names its model. Its `is_active` is not read: it was false on an account whose Fable use
+/// counted (2026-12-01), and its meaning is not known.
+fn model_limit(v: &Value, now_unix: i64) -> Option<ModelLimit> {
     if v.get("kind")?.as_str()? != "weekly_scoped" {
         return None;
     }
     let name = v.pointer("/scope/model/display_name")?.as_str()?;
-    if !name.eq_ignore_ascii_case("fable") {
+    let name = flare_ctl::text::clean_text(name, MODEL_NAME_MAX);
+    if name.is_empty() {
         return None;
     }
-    let used = pct(v.get("percent")?)?;
-    let resets_at = iso_unix(v.get("resets_at")?.as_str()?)?;
-    in_window(resets_at, now_unix).then_some(Limit { used, resets_at })
+    let limit = limit_at(v, "percent", now_unix);
+    Some(ModelLimit { name, limit })
+}
+
+/// Whether a 200 answer proves that the 5-hour and the weekly limit both have room: each is there, and null (not started
+/// again) or under 100%, whatever its reset time. [`parse_usage`] drops a limit it cannot read, so a limit missing from
+/// its report proves nothing.
+pub fn shows_room(body: &str) -> bool {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    ["five_hour", "seven_day"].iter().all(|key| {
+        v.get(key).is_some_and(|l| {
+            l.is_null()
+                || l.get("utilization")
+                    .and_then(pct)
+                    .is_some_and(|used| used.round() < f32::from(crate::auto_switch::LIMIT_PCT))
+        })
+    })
 }
 
 fn account_limit(v: &Value, now_unix: i64) -> Option<Limit> {
-    let used = pct(v.get("utilization")?)?;
+    limit_at(v, "utilization", now_unix)
+}
+
+/// The limit in `v`, its percent under `key`, checked.
+fn limit_at(v: &Value, key: &str, now_unix: i64) -> Option<Limit> {
+    let used = pct(v.get(key)?)?;
     let resets_at = iso_unix(v.get("resets_at")?.as_str()?)?;
     in_window(resets_at, now_unix).then_some(Limit { used, resets_at })
 }
@@ -400,6 +439,8 @@ pub fn fetch_live(now_unix: i64) -> Result<Report, Failure> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClaudeReading {
     pub report: Report,
+    /// The answer proves room in both limits ([`shows_room`]).
+    pub room: bool,
     pub plan: Option<String>,
     pub credits: Option<String>,
     pub failed: Option<Failure>,
@@ -422,16 +463,19 @@ pub fn fetch_full_with(
 ) -> Result<ClaudeReading, Failure> {
     let plan = creds.as_deref().and_then(plan_from);
     let mut credits = None;
+    let mut room = false;
     let got = fetch_with(creds, now_unix, |t| {
         let got = get(t)?;
         if got.0 == 200 {
             credits = parse_credits(&got.1);
+            room = shows_room(&got.1);
         }
         Ok(got)
     });
     match got {
         Ok(report) => Ok(ClaudeReading {
             report,
+            room,
             plan,
             credits,
             failed: None,
@@ -923,52 +967,101 @@ mod tests {
     fn the_fable_fixture_reads_the_fable_limit_from_limits() {
         let r = parse_usage(include_str!("../tests/fixtures/usage_api_fable.json"), NOW).unwrap();
         assert_eq!(
-            r.fable,
-            Some(Limit {
-                used: 16.0,
-                resets_at: WEEKLY_RESET
-            })
+            r.models,
+            Some(vec![ModelLimit {
+                name: "Fable".into(),
+                limit: Some(Limit {
+                    used: 16.0,
+                    resets_at: WEEKLY_RESET
+                })
+            }])
         );
         assert_eq!(r.weekly.map(|l| l.used), Some(24.0));
         assert_eq!(
-            parse_usage(SAMPLE, NOW).unwrap().fable,
-            None,
-            "no Fable entry reads as none"
+            parse_usage(SAMPLE, NOW).unwrap().models,
+            Some(Vec::new()),
+            "no model entry reads as none"
         );
     }
 
+    /// The models an answer with these `limits` names, each with its percent.
+    fn models_of(limits: Value) -> Option<Vec<(String, Option<f32>)>> {
+        let body = serde_json::json!({"seven_day": null, "limits": limits}).to_string();
+        let models = parse_usage(&body, NOW).unwrap().models?;
+        Some(
+            models
+                .into_iter()
+                .map(|m| (m.name, m.limit.map(|l| l.used)))
+                .collect(),
+        )
+    }
+
+    /// One `weekly_scoped` entry of `limits` for the model `name`.
+    fn scoped(name: &str, percent: Value) -> Value {
+        serde_json::json!({"kind": "weekly_scoped", "percent": percent, "resets_at": "2026-12-06T01:00:00Z",
+            "scope": {"model": {"display_name": name}}, "is_active": false})
+    }
+
     #[test]
-    fn only_a_weekly_scoped_fable_entry_is_the_fable_limit() {
-        let at = "2026-12-06T01:00:00Z";
-        let entry = |kind: &str, name: &str| {
-            format!(
-                r#"{{"seven_day":null,"limits":[{{"kind":"{kind}","percent":40,"resets_at":"{at}","scope":{{"model":{{"display_name":"{name}"}}}}}}]}}"#
-            )
-        };
+    fn only_weekly_scoped_entries_with_a_model_are_model_limits() {
+        use serde_json::json;
+        let one = |name: &str, used: Option<f32>| Some(vec![(name.to_string(), used)]);
         assert_eq!(
-            parse_usage(&entry("weekly_scoped", "fable"), NOW)
-                .unwrap()
-                .fable
-                .map(|l| l.used),
-            Some(40.0)
+            models_of(json!([scoped("Opus", json!(40))])),
+            one("Opus", Some(40.0))
         );
-        for (kind, name) in [
-            ("weekly_all", "Fable"),
-            ("weekly_scoped", "Opus"),
-            ("weekly_scoped", ""),
-        ] {
-            assert_eq!(
-                parse_usage(&entry(kind, name), NOW).unwrap().fable,
-                None,
-                "{kind} {name}"
-            );
-        }
+        let mut all = scoped("Opus", json!(40));
+        all["kind"] = json!("weekly_all");
+        let mut no_model = scoped("Opus", json!(40));
+        no_model["scope"]["model"] = Value::Null;
+        let nothing = json!([
+            all,
+            no_model,
+            scoped("", json!(40)),
+            scoped("\u{200b} ", json!(40)),
+            7
+        ]);
+        assert_eq!(models_of(nothing), Some(Vec::new()));
+        // Bad numbers still name the model; its last reading is kept by the window (rule 1411).
+        let mut far = scoped("Opus", json!(40));
+        far["resets_at"] = json!("2027-01-30T14:00:00Z");
         for bad in [
-            r#"{"seven_day":null,"limits":"no"}"#,
-            r#"{"seven_day":null,"limits":[{"kind":"weekly_scoped","percent":"40","scope":{"model":{"display_name":"Fable"}}}]}"#,
+            scoped("Opus", json!("40")),
+            scoped("Opus", Value::Null),
+            far,
         ] {
-            assert_eq!(parse_usage(bad, NOW).unwrap().fable, None, "{bad}");
+            assert_eq!(models_of(json!([bad])), one("Opus", None), "{bad}");
         }
+        assert_eq!(models_of(json!("no")), None, "not a list: not said");
+        assert_eq!(models_of(Value::Null), None);
+    }
+
+    /// Rule 1419: every model is read, in the answer's order, under a clean name; one named twice is one; a long list
+    /// is cut, but never Fable.
+    #[test]
+    fn every_model_in_the_answer_is_read_and_fable_survives_the_cap() {
+        use serde_json::json;
+        let t = |n: &str, used: Option<f32>| (n.to_string(), used);
+        assert_eq!(
+            models_of(json!([
+                scoped("Op\u{200b}us\n5", Value::Null),
+                scoped("Fable", json!(16)),
+                scoped("OPUS 5", json!(30)),
+                scoped("opus 5", json!(99)),
+            ])),
+            Some(vec![t("Opus 5", Some(30.0)), t("Fable", Some(16.0))])
+        );
+        let mut many: Vec<Value> = (0..20)
+            .map(|i| scoped(&format!("Model {i}"), json!(i)))
+            .collect();
+        many.push(scoped("Fable", json!(16)));
+        let got = models_of(Value::Array(many)).unwrap();
+        assert_eq!(got.len(), MODELS_MAX + 1);
+        assert_eq!(got[0], t("Model 0", Some(0.0)));
+        assert_eq!(got[MODELS_MAX - 1], t("Model 7", Some(7.0)));
+        assert_eq!(got[MODELS_MAX], t("Fable", Some(16.0)));
+        let long = models_of(json!([scoped(&"x".repeat(500), json!(1))])).unwrap();
+        assert_eq!(long[0].0, format!("{}...", "x".repeat(MODEL_NAME_MAX)));
     }
 
     #[test]
@@ -1439,6 +1532,7 @@ mod tests {
         .unwrap();
         assert_eq!(r.plan.as_deref(), Some("Max 20x"));
         assert_eq!(r.credits.as_deref(), Some("Off"));
+        assert!(r.room);
         assert_eq!(r.failed, None);
         assert!(!format!("{r:?}").contains("SECRET"));
     }
@@ -1547,6 +1641,41 @@ mod tests {
         }
     }
 
+    /// The continued limit: only an answer that shows both limits under 100% is room; one that cannot be read is not.
+    #[test]
+    fn only_two_readable_limits_under_100_are_room() {
+        let body = |five: &str| format!(r#"{{"five_hour":{five},"seven_day":null}}"#);
+        for five in [
+            "null",
+            r#"{"utilization":0,"resets_at":null}"#,
+            r#"{"utilization":99.4,"resets_at":"2026-12-06T01:00:00Z"}"#,
+        ] {
+            assert!(shows_room(&body(five)), "{five}");
+        }
+        for five in [
+            "{}",
+            "7",
+            r#"{"resets_at":"2026-12-06T01:00:00Z"}"#,
+            r#"{"utilization":null}"#,
+            r#"{"utilization":"5"}"#,
+            r#"{"utilization":99.5}"#,
+            r#"{"utilization":100,"resets_at":null}"#,
+            r#"{"utilization":100,"resets_at":"2020-01-01T00:00:00Z"}"#,
+            r#"{"utilization":100,"resets_at":"tomorrow"}"#,
+        ] {
+            assert!(!shows_room(&body(five)), "{five}");
+        }
+        for junk in [
+            "",
+            "[]",
+            "{}",
+            r#"{"five_hour":null}"#,
+            r#"{"seven_day":null}"#,
+        ] {
+            assert!(!shows_room(junk), "{junk}");
+        }
+    }
+
     /// The one manual check against the real endpoint (`cargo test -p flare --bin flare usage_api -- --ignored
     /// --nocapture`): prints only the parsed percentages and reset times, never the token.
     #[test]
@@ -1554,10 +1683,10 @@ mod tests {
     fn the_real_endpoint_answers() {
         match fetch_live(unix_now()) {
             Ok(r) => eprintln!(
-                "five_hour {:?} weekly {:?} fable {:?}",
+                "five_hour {:?} weekly {:?} models {:?}",
                 r.five_hour.map(|l| (l.used, l.resets_at)),
                 r.weekly.map(|l| (l.used, l.resets_at)),
-                r.fable.map(|l| (l.used, l.resets_at))
+                r.models
             ),
             Err(f) => panic!("no reading: {f:?}"),
         }

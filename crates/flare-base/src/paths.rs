@@ -246,14 +246,14 @@ mod tests {
 
     #[test]
     fn no_crate_reads_localappdata_directly() {
-        // The scan covers flare and flare-win source (not this file, which holds the pattern).
+        // The scan covers flare, flare-win and flare-base source (not this file, which holds the pattern).
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let needles = [
             concat!("env::var(\"", "LOCALAPPDATA", "\")"),
             concat!("env::var_os(\"", "LOCALAPPDATA", "\")"),
         ];
         let mut hits = Vec::new();
-        for krate in ["flare", "flare-win"] {
+        for krate in ["flare", "flare-win", "flare-base"] {
             let mut stack = vec![root.join(krate).join("src")];
             while let Some(dir) = stack.pop() {
                 let Ok(entries) = std::fs::read_dir(&dir) else {

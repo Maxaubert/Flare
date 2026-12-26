@@ -1,5 +1,5 @@
 //! The sidebar quick view in the real window controller (issue #354, rules 1402 to 1417): a status line reading drawn on
-//! the card, a passed reset shown as the dash, the switch and the layout hiding it, the popover's choices written to
+//! the card, a passed reset shown as the dash, the switch and the collapsed sidebar hiding it, the popover's choices written to
 //! the sections (the last item locked, each section's style), the drag through the real pointer and glue (no flicker,
 //! items held in their section, whole sections, a reading mid-drag, the commit of what was shown), the keys, the PC
 //! sampler reading only what shows, and the account source and the foot.
@@ -8,7 +8,6 @@ use flare_settings::quick_view::{
     PERF, SectionStyle, USAGE, default_sections, quickview_sections, set_quickview_on,
     set_quickview_sections,
 };
-use flare_settings::tab_layout::{TabLayout, set_tab_layout};
 use slint::Model;
 use slint::platform::{Key, PointerEventButton};
 
@@ -17,14 +16,14 @@ use crate::pc_stats::{Caps, PcReading, bit};
 use crate::quick_drag::GLIDE_MS;
 use crate::usage_feed::{Limit, Report, unix_now};
 
-/// A live tab with vertical tabs (the fixture's default is the strip).
+/// A live tab with the sidebar open (the fixture's is collapsed).
 fn live_side() -> Fx {
     let f = fx_with_prefs(
         Opts {
             saved: vec![("C:\\a", None)],
             ..Opts::default()
         },
-        |p| set_tab_layout(p, TabLayout::Vertical),
+        |p| set_sidebar_mode_stored(p, SidebarMode::Open),
     );
     f.start_restore_and_wait();
     f.wait_made("C:\\a");
@@ -118,10 +117,7 @@ fn drag_to(f: &Fx) -> Option<usize> {
 #[test]
 fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
     let f = live_side();
-    assert!(
-        f.h.comp.get_quick_shown(),
-        "on by default with vertical tabs"
-    );
+    assert!(f.h.comp.get_quick_shown(), "on by default");
     // Before the probe: GPU is ticked but not known to be readable, so it is left out.
     assert_eq!(
         card(&f).iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(),
@@ -140,7 +136,7 @@ fn the_defaults_show_usage_then_performance_and_a_reading_fills_them() {
         &f,
         &id,
         Report {
-            fable: None,
+            models: None,
             five_hour: Some(Limit {
                 used: 62.0,
                 resets_at: now + 7800,
@@ -209,7 +205,7 @@ fn a_limit_whose_reset_passed_shows_the_dash() {
         &f,
         &id,
         Report {
-            fable: None,
+            models: None,
             five_hour: Some(Limit {
                 used: 62.0,
                 resets_at: now - 10,
@@ -243,7 +239,7 @@ fn a_limit_whose_reset_passed_shows_the_dash() {
 fn the_tick_moves_an_open_popovers_countdown() {
     let f = live_side();
     let weekly = |left: i64| Report {
-        fable: None,
+        models: None,
         five_hour: None,
         weekly: Some(Limit {
             used: 50.0,
@@ -266,20 +262,19 @@ fn the_tick_moves_an_open_popovers_countdown() {
 }
 
 #[test]
-fn the_card_hides_with_the_switch_off_or_horizontal_tabs_and_the_popover_closes() {
+fn the_card_hides_with_the_switch_off_and_the_popover_closes() {
     let f = live_side();
     f.ctl.borrow_mut().quick_clicked();
     assert!(f.h.comp.get_quick_open());
-    set_tab_layout(&f.prefs, TabLayout::Horizontal);
-    f.ctl.borrow_mut().refresh();
+    f.ctl.borrow_mut().toggle_sidebar();
+    assert!(f.h.comp.get_sidebar_collapsed());
     assert!(!f.h.comp.get_quick_shown());
     assert!(
         !f.h.comp.get_quick_open(),
-        "the layout switch closes the popover"
+        "collapsing the sidebar closes the popover"
     );
     assert!(!f.ctl.borrow().quick.open);
-    set_tab_layout(&f.prefs, TabLayout::Vertical);
-    f.ctl.borrow_mut().refresh();
+    f.ctl.borrow_mut().toggle_sidebar();
     assert!(f.h.comp.get_quick_shown());
     set_quickview_on(&f.prefs, false);
     f.ctl.borrow_mut().refresh();
@@ -516,7 +511,7 @@ fn readings_mid_drag_keep_the_drag() {
         &f,
         &id,
         Report {
-            fable: None,
+            models: None,
             five_hour: None,
             weekly: Some(Limit {
                 used: 30.0,
@@ -812,7 +807,7 @@ fn an_answer_asked_before_an_account_switch_is_dropped() {
         }),
         ..Report::default()
     };
-    answer(&f, Ok(report), unix_now() + 600);
+    answer(&f, Ok(report.clone()), unix_now() + 600);
     assert!(f.ctl.borrow().quick.api_last.is_none());
     assert_eq!(f.ctl.borrow().usage.limits_at(), None);
     let account = f.ctl.borrow().quick.api.account();
@@ -856,11 +851,9 @@ fn the_account_is_asked_only_while_the_card_shows() {
     f.ctl.borrow_mut().refresh();
     assert!(!api_running(&f), "the card is gone");
     set_quickview_on(&f.prefs, true);
-    set_tab_layout(&f.prefs, TabLayout::Horizontal);
-    f.ctl.borrow_mut().refresh();
-    assert!(!api_running(&f), "no sidebar");
-    set_tab_layout(&f.prefs, TabLayout::Vertical);
-    f.ctl.borrow_mut().refresh();
+    f.ctl.borrow_mut().toggle_sidebar();
+    assert!(!api_running(&f), "the sidebar is collapsed");
+    f.ctl.borrow_mut().toggle_sidebar();
     assert!(api_running(&f));
 }
 
@@ -873,7 +866,7 @@ fn an_account_reading_shows_on_the_card_and_the_foot_goes() {
     answer(
         &f,
         Ok(Report {
-            fable: None,
+            models: None,
             five_hour: None,
             weekly: Some(Limit {
                 used: 5.0,
@@ -891,7 +884,7 @@ fn an_account_reading_shows_on_the_card_and_the_foot_goes() {
         &f,
         &id,
         Report {
-            fable: None,
+            models: None,
             five_hour: Some(Limit {
                 used: 62.0,
                 resets_at: now + 7800,
@@ -933,7 +926,7 @@ fn a_failed_try_says_why_and_a_late_answer_is_dropped() {
     answer(
         &f,
         Ok(Report {
-            fable: None,
+            models: None,
             five_hour: None,
             weekly: Some(Limit {
                 used: 5.0,
@@ -1028,7 +1021,7 @@ fn an_agy_line_fills_agys_tab_only() {
         &f,
         &id,
         Report {
-            fable: None,
+            models: None,
             five_hour: Some(Limit {
                 used: 10.0,
                 resets_at: now + 3600,
@@ -1342,7 +1335,7 @@ fn live_strip_of(scale: f32, found: &[AgentKind]) -> Fx {
             scale,
             ..Opts::default()
         },
-        |p| set_tab_layout(p, TabLayout::Vertical),
+        |p| set_sidebar_mode_stored(p, SidebarMode::Open),
     );
     f.start_restore_and_wait();
     f.wait_made("C:\\a");

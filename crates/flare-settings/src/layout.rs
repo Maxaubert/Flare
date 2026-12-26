@@ -803,14 +803,11 @@ mod tests {
             let l = laid_out("appearance", 1000.0, scale);
             let window = &l.sections[0];
             let ids: Vec<&str> = window.rows.iter().map(|r| r.id).collect();
-            assert_eq!(
-                ids,
-                ["tab-layout", "tab-switch", "window-edges", "app-icon"]
-            );
-            let icons = &window.rows[3];
+            assert_eq!(ids, ["tab-switch", "window-edges", "app-icon"]);
+            let icons = &window.rows[2];
             assert_eq!(icons.block, BlockKind::Row);
             assert!((icons.h - 112.0).abs() < 1.0, "{scale}: {}", icons.h);
-            assert!((window.rows[2].h - 58.0).abs() < 1.0, "{scale}");
+            assert!((window.rows[1].h - 58.0).abs() < 1.0, "{scale}");
             assert_eq!(icon_cols(row_w_of(l.content_w), 12), 12, "{scale}");
         }
         assert_eq!(ICON_TILES_Y + ICON_TILE + ICON_PAD_BOTTOM, 112.0);
@@ -840,10 +837,10 @@ mod tests {
             let rw = row_w_of(l.content_w);
             let lines = icon_lines(rw, 12);
             assert!(lines >= 2, "{scale}: {rw} css px holds {lines} lines");
-            let icons = &l.sections[0].rows[3];
+            let icons = &l.sections[0].rows[2];
             assert_eq!(icons.id, "app-icon");
             assert_eq!(icons.cols, icon_cols(rw, 12), "{scale}");
-            assert_eq!(l.sections[0].rows[2].cols, 0);
+            assert_eq!(l.sections[0].rows[1].cols, 0);
             assert!(
                 (icons.h - icon_row_h(rw, 12)).abs() < 1.0,
                 "{scale}: {} vs {}",

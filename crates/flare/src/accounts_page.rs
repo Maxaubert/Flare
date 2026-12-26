@@ -623,6 +623,17 @@ impl AccountsHub {
         self.auto.rejected = true;
     }
 
+    /// A live switch runs or waits, or the readings that decide about one are under way: the automatic messages wait.
+    pub fn switch_pending(&self) -> bool {
+        self.live_busy || self.live_next.is_some() || self.auto.reading
+    }
+
+    /// A reading after the reset showed room again: the refused call of before the reset switches nothing any more.
+    pub fn limit_over(&mut self) {
+        self.auto.rejected = false;
+        self.auto.live_reading = self.auto.live_reading.filter(|r| !r.spent());
+    }
+
     /// Right after a switch: a reading may still be the old login's.
     fn readings_stale(&self) -> bool {
         let now = (self.clock)();
@@ -1352,6 +1363,11 @@ impl AccountsHub {
             Some(Status::SignedOut | Status::Expired) => true,
             _ => self.logins.get(&key).is_some_and(|l| !l),
         }
+    }
+
+    /// This open tab is an account's sign-in tab: every link in it is part of the sign-in.
+    pub fn is_sign_in_tab(&self, tab: &str) -> bool {
+        self.sign_ins.contains_key(tab)
     }
 
     /// The open sign-in tabs of this account.
