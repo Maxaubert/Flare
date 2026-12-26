@@ -11631,3 +11631,10 @@ is the one on show. Labels are made of cleaned text (rule 1974). Held by
 (`ui_tests/convo.rs`, `mod spoken`, which reads the tree Slint gives the system),
 `a_line_is_said_once_and_whole_however_it_wraps` and `file_rows_say_how_many_edits_and_how_many_failed`
 (`convo_ctl.rs`). Not held by a test: a real screen reader. Source: Changes view, 2026-12-25.
+1985. **Words on a selected line can be read, and small rows are not cut at the foot.** In a diff of the Changes panel
+the line number and the plus or minus sign of a selected line take the text colour, because their own grey, red and
+green cannot be read on the selection's fill; the sign has its colour back once the line is not selected. The last line
+of a found session (agent and folder, or "The folder is gone") has a box tall enough for the feet of g and p, at every
+scale. Held by `a_selected_lines_sign_and_number_can_be_read` (`ui_tests/convo.rs`) and
+`the_last_line_of_a_row_is_not_cut_at_its_foot` (`ui_tests/session_search.rs`). Source: the pictures of the third wave
+of issue #485, 2026-12-26.
