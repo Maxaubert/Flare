@@ -10,9 +10,10 @@
 //! row right of the cell's left border, which that row must have at the same column. A trailing `:line` or `:line:col` is taken off and kept. A lone `⟦`
 //! never eats the screen: a span ends within `MARK_ROWS` rows and `MARK_CHARS` characters, or is no link.
 
-use crate::cells::{BufferLike, CellInfo, ScratchCell, buffer_row_cells};
+use crate::cells::{BufferLike, ScratchCell, SigMap, sig_hash};
 use crate::link_scan::Piece;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The start mark.
 pub const MARK_OPEN: char = '\u{27E6}';
@@ -40,21 +41,111 @@ pub struct FileMark {
     pub pieces: Vec<Piece>,
 }
 
+/// One cell as this reader needs it, with no String for the common one-character cell (perf 2026-12-23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MCell {
+    /// The first character, '\0' for an empty cell or a spacer.
+    first: char,
+    /// The whole text when it is more than `first` (a combining sequence).
+    more: Option<Box<str>>,
+    width: u8,
+}
+
+impl MCell {
+    fn of(s: &ScratchCell) -> Self {
+        let mut it = s.chars.chars();
+        let first = it.next().unwrap_or('\0');
+        let more = it.next().is_some().then(|| s.chars.as_str().into());
+        Self {
+            first,
+            more,
+            width: s.width,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.first == '\0' && self.more.is_none()
+    }
+
+    fn starts_with(&self, c: char) -> bool {
+        !self.is_empty() && self.first == c
+    }
+
+    /// Appends the cell's text (a space for an empty cell) and gives its length in chars.
+    fn push_to(&self, text: &mut String) -> usize {
+        match &self.more {
+            Some(m) => {
+                text.push_str(m);
+                m.chars().count()
+            }
+            None if self.first == '\0' => {
+                text.push(' ');
+                1
+            }
+            None => {
+                text.push(self.first);
+                1
+            }
+        }
+    }
+}
+
+/// Rows read on one scan, by their whole `content_sig`, so the next scan reads only the rows that changed
+/// (perf 2026-12-23). The map compares the signature itself on a hit (no bare hash: the output is untrusted).
+/// Keep one per buffer and pass it to every `find_marks_with`.
+#[derive(Default)]
+pub struct MarkRows {
+    last: SigMap<Arc<Vec<MCell>>>,
+    next: SigMap<Arc<Vec<MCell>>>,
+    sig: Vec<u64>,
+}
+
 /// The rows a scan reads, each read once.
 struct Rows<'a> {
     b: &'a dyn BufferLike,
     cols: usize,
-    got: HashMap<usize, Option<Vec<CellInfo>>>,
+    got: HashMap<usize, Option<Arc<Vec<MCell>>>>,
     scratch: ScratchCell,
+    keep: &'a mut MarkRows,
 }
 
 impl Rows<'_> {
-    fn cells(&mut self, y: usize) -> Option<&Vec<CellInfo>> {
+    fn cells(&mut self, y: usize) -> Option<Arc<Vec<MCell>>> {
         if !self.got.contains_key(&y) {
-            let row = buffer_row_cells(self.b.line(y), self.cols, &mut self.scratch);
+            let cols = self.cols;
+            let scratch = &mut self.scratch;
+            let keep = &mut *self.keep;
+            let row = self.b.line(y).map(|line| {
+                keep.sig.clear();
+                let keyed = line.content_sig(cols, &mut keep.sig);
+                let h = keyed.then(|| sig_hash(&keep.sig));
+                if let Some(h) = h {
+                    if let Some(row) = keep.next.get(h, &keep.sig) {
+                        return Arc::clone(row);
+                    }
+                    if let Some((k, row)) = keep.last.take(h, &keep.sig) {
+                        keep.next.insert(h, k, Arc::clone(&row));
+                        return row;
+                    }
+                }
+                let row = Arc::new(
+                    (0..cols)
+                        .map(|x| {
+                            scratch.reset();
+                            line.load_cell(x, scratch);
+                            MCell::of(scratch)
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                if let Some(h) = h {
+                    keep.next
+                        .insert(h, keep.sig.as_slice().into(), Arc::clone(&row));
+                }
+                row
+            });
             self.got.insert(y, row);
         }
-        self.got.get(&y).and_then(Option::as_ref)
+        self.got.get(&y).cloned().flatten()
     }
 
     fn wrapped(&self, y: usize) -> bool {
@@ -62,27 +153,30 @@ impl Rows<'_> {
     }
 }
 
-fn is_mark(cell: &CellInfo, mark: char) -> bool {
-    cell.width > 0 && cell.chars.starts_with(mark)
+fn is_mark(cell: &MCell, mark: char) -> bool {
+    cell.width > 0 && cell.starts_with(mark)
 }
 
-fn is_blank(cell: &CellInfo) -> bool {
-    cell.chars.is_empty() || cell.chars.chars().all(char::is_whitespace)
+fn is_blank(cell: &MCell) -> bool {
+    match &cell.more {
+        Some(m) => m.chars().all(char::is_whitespace),
+        None => cell.first == '\0' || cell.first.is_whitespace(),
+    }
 }
 
 /// The cell just past the last one that holds anything.
-fn text_end(row: &[CellInfo]) -> usize {
+fn text_end(row: &[MCell]) -> usize {
     row.iter().rposition(|c| !is_blank(c)).map_or(0, |i| i + 1)
 }
 
 /// A table's vertical border: `│`, `┃` or `║`.
-fn is_border(cell: &CellInfo) -> bool {
-    cell.width > 0 && cell.chars.starts_with(['\u{2502}', '\u{2503}', '\u{2551}'])
+fn is_border(cell: &MCell) -> bool {
+    cell.width > 0 && !cell.is_empty() && matches!(cell.first, '\u{2502}' | '\u{2503}' | '\u{2551}')
 }
 
 /// The column of the left border of the table cell a start mark at `c0` sits in: a vertical border left of the
 /// mark and another right of it on the same row. None when the mark is not in a table cell.
-fn table_cell(row: &[CellInfo], c0: usize) -> Option<usize> {
+fn table_cell(row: &[MCell], c0: usize) -> Option<usize> {
     let left = (0..c0.min(row.len())).rev().find(|&i| is_border(&row[i]))?;
     row.iter().skip(c0 + 1).any(is_border).then_some(left)
 }
@@ -99,6 +193,29 @@ enum Read {
 
 /// Every span that starts at most `MARK_ROWS - 1` rows above `first` and covers a row of `first..=last`, in order.
 pub fn find_marks(b: &dyn BufferLike, cols: usize, first: usize, last: usize) -> Vec<FileMark> {
+    find_marks_with(b, cols, first, last, &mut MarkRows::default())
+}
+
+/// `find_marks`, reusing the rows `keep` holds from the last scan where they are unchanged.
+pub fn find_marks_with(
+    b: &dyn BufferLike,
+    cols: usize,
+    first: usize,
+    last: usize,
+    keep: &mut MarkRows,
+) -> Vec<FileMark> {
+    let out = find_marks_in(b, cols, first, last, keep);
+    keep.last = std::mem::take(&mut keep.next);
+    out
+}
+
+fn find_marks_in(
+    b: &dyn BufferLike,
+    cols: usize,
+    first: usize,
+    last: usize,
+    keep: &mut MarkRows,
+) -> Vec<FileMark> {
     let mut out = Vec::new();
     if cols == 0 || b.is_empty() {
         return out;
@@ -108,12 +225,8 @@ pub fn find_marks(b: &dyn BufferLike, cols: usize, first: usize, last: usize) ->
     // Most screens hold no mark: one look through the reused scratch cell, with nothing copied, says so.
     let mut scratch = ScratchCell::default();
     let any = (lo..=last).any(|y| {
-        b.line(y).is_some_and(|line| {
-            (0..cols).any(|x| {
-                scratch.chars.clear();
-                line.load_cell(x, &mut scratch) && scratch.chars.starts_with(MARK_OPEN)
-            })
-        })
+        b.line(y)
+            .is_some_and(|line| line.starts_any_cell_with(cols, MARK_OPEN, &mut scratch))
     });
     if !any {
         return out;
@@ -123,9 +236,19 @@ pub fn find_marks(b: &dyn BufferLike, cols: usize, first: usize, last: usize) ->
         cols,
         got: HashMap::new(),
         scratch: ScratchCell::default(),
+        keep,
     };
     let (mut y, mut x) = (lo, 0);
     while y <= last {
+        // A row with no start mark is never read into cells (perf 2026-12-23).
+        if x == 0
+            && !b
+                .line(y)
+                .is_some_and(|line| line.starts_any_cell_with(cols, MARK_OPEN, &mut scratch))
+        {
+            y += 1;
+            continue;
+        }
         let open = rows
             .cells(y)
             .and_then(|r| (x..r.len()).find(|&i| is_mark(&r[i], MARK_OPEN)));
@@ -157,9 +280,9 @@ fn read_from(rows: &mut Rows, y0: usize, c0: usize) -> Read {
     let (mut y, mut from, mut start) = (y0, c0 + 1, c0);
     // Claude Code draws a markdown table with box borders and breaks a long cell inside its column: in a table
     // cell each row's text stops at the cell's right border, and the next row goes on right of the left border.
-    let table = rows.cells(y0).and_then(|r| table_cell(r, c0));
+    let table = rows.cells(y0).and_then(|r| table_cell(&r, c0));
     loop {
-        let Some(row) = rows.cells(y).cloned() else {
+        let Some(row) = rows.cells(y) else {
             return Read::Lost;
         };
         // A wide character that did not fit in the last column leaves it empty and starts the next row: that cell is
@@ -168,11 +291,10 @@ fn read_from(rows: &mut Rows, y0: usize, c0: usize) -> Read {
         let wide_next = rows.wrapped(y + 1)
             && row
                 .get(spacer)
-                .is_some_and(|c| c.width == 1 && c.chars.is_empty())
+                .is_some_and(|c| c.width == 1 && c.is_empty())
             && rows
                 .cells(y + 1)
-                .and_then(|r| r.first())
-                .is_some_and(|c| c.width == 2);
+                .is_some_and(|r| r.first().is_some_and(|c| c.width == 2));
         let mut blank_tail = 0usize;
         let mut border = None;
         for (x, cell) in row.iter().enumerate().skip(from) {
@@ -201,13 +323,7 @@ fn read_from(rows: &mut Rows, y0: usize, c0: usize) -> Read {
             if is_mark(cell, MARK_OPEN) {
                 return Read::Again(y, x);
             }
-            let s = if cell.chars.is_empty() {
-                " "
-            } else {
-                cell.chars.as_str()
-            };
-            text.push_str(s);
-            n += s.chars().count();
+            n += cell.push_to(&mut text);
             blank_tail = if is_blank(cell) { blank_tail + 1 } else { 0 };
             if n > MARK_CHARS {
                 return Read::Lost;

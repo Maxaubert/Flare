@@ -138,9 +138,52 @@ pub fn native(title: &str, key: &str, mods: Mods, selector: &'static str) -> Ent
     })
 }
 
+/// The tick of a live item: AppKit's off, on and mixed states.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tick {
+    #[default]
+    Off,
+    On,
+    Mixed,
+}
+
+/// An item of a menu the app fills each time it opens (the Sessions menu, rule 1972): plain data, so what it shows is
+/// tested on every system.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveItem {
+    pub title: String,
+    /// Its count, or why it is greyed: AppKit's subtitle (macOS 14.4 and later), else after the title.
+    pub hint: String,
+    pub enabled: bool,
+    pub tick: Tick,
+    /// What the handler gets when it is chosen; None for an item that only opens its submenu.
+    pub id: Option<usize>,
+    /// A rule above the item.
+    pub separator_before: bool,
+    pub children: Vec<LiveItem>,
+}
+
+/// The title a live item shows where AppKit has no subtitle: the hint in brackets after it.
+pub fn title_with_hint(title: &str, hint: &str) -> String {
+    if hint.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title} ({hint})")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hint_without_a_subtitle_follows_the_title() {
+        assert_eq!(
+            title_with_hint("End All Sessions", "None running"),
+            "End All Sessions (None running)"
+        );
+        assert_eq!(title_with_hint("Remote Control", ""), "Remote Control");
+    }
 
     #[test]
     fn the_glyphs_follow_apples_order() {
