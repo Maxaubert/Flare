@@ -9,6 +9,7 @@ build = "build.rs"
 [dependencies]
 flare-theme = { path = "../flare-theme" }
 flare-render = { path = "../flare-render" }
+flare-soft-frame = { path = "../flare-soft-frame" }
 flare-term = { path = "../flare-term" }
 flare-shells = { path = "../flare-shells" }
 flare-tabs = { path = "../flare-tabs" }

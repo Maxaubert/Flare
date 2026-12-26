@@ -352,6 +352,49 @@ fn published_events_reach_the_matching_client() {
     server.stop();
 }
 
+/// An event queued while the worker naps between messages wakes it: it goes out at once, not at the
+/// end of the nap (the socket worker naps up to 250 ms when idle).
+#[test]
+fn an_event_reaches_an_idle_client_without_waiting_out_the_nap() {
+    let (server, name) = start(ServerConfig::default());
+    let mut c = hello(&name, Some("tok1"), None);
+    let mut quick = 0;
+    for _ in 0..5 {
+        // Long enough for the worker's nap to have grown to its cap.
+        std::thread::sleep(Duration::from_millis(600));
+        let t = std::time::Instant::now();
+        assert_eq!(server.publish("panel.changed", json!({}), Some("t1")), 1);
+        c.wait_event(WAIT).unwrap().expect("an event");
+        quick += usize::from(t.elapsed() < Duration::from_millis(100));
+    }
+    // Allows one slow wake on a busy machine; without the wake most land late in the nap.
+    assert!(quick >= 4, "{quick} of 5 under 100 ms");
+    server.stop();
+}
+
+/// A client's stop flag ends a wait on an idle connection soon, even with the longer socket nap.
+#[test]
+fn a_raised_stop_flag_ends_an_idle_wait() {
+    let (server, name) = start(ServerConfig::default());
+    let stop = flare_ctl::CancelFlag::default();
+    let mut c = hello(&name, None, None).with_stop(stop.clone());
+    let raise = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            stop.set();
+        })
+    };
+    let t = std::time::Instant::now();
+    assert!(matches!(
+        c.wait_event(Duration::from_secs(20)),
+        Err(ClientError::Cancelled)
+    ));
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    raise.join().unwrap();
+    server.stop();
+}
+
 #[test]
 fn stopping_the_server_disconnects_clients_and_frees_the_name() {
     let (server, name) = start(ServerConfig::default());

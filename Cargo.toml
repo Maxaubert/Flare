@@ -28,6 +28,7 @@ members = [
     "crates/flare-convo",
     "crates/flare-mods",
     "crates/flare-proc",
+    "crates/flare-soft-frame",
     "crates/flare-e2e-proto",
     "tools/e2e",
 ]
@@ -161,3 +162,17 @@ mdns-sd = "=0.21.6"
 # and `femtovg_clawd_hop.rs` say when).
 [patch.crates-io]
 femtovg = { path = "third_party/femtovg" }
+
+# Test speed (docs/perf/2026-12-23-tests-build.md). The dev and test profile optimises the dependencies (font
+# parsing and shaping, png, resvg), flare-render (the CPU painter every headless scene draws its grid with) and
+# flare-soft-frame (the scene tests' software frames: Slint's renderer instantiated for them, the unpremultiply and
+# the pixel queries). Debug assertions and overflow checks stay on. The other workspace crates keep opt-level 0, so
+# an edit to them rebuilds as fast as before. Release builds are unchanged.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.flare-soft-frame]
+opt-level = 2
+
+[profile.dev.package.flare-render]
+opt-level = 2
