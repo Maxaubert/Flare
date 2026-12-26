@@ -396,6 +396,7 @@ fn at_rest(scale: f32) -> Harness<StartScreenPreview> {
 }
 
 /// Issue #59: the blocks fall in and pile up once, from the foot, and end in the word. Then no frame is asked for.
+/// `FLARE_SAVE_START_PNG=<dir>` saves some of its steps as `fall-<step>.png`.
 #[test]
 fn the_blocks_fall_in_once_and_then_nothing_is_drawn() {
     let h = Harness::new(1.0, W, H, preview);
@@ -406,11 +407,26 @@ fn the_blocks_fall_in_once_and_then_nothing_is_drawn() {
         "nothing has fallen yet"
     );
     // The list's own rise runs on the clock beside it.
-    steps(&h, 30);
+    let save = std::env::var("FLARE_SAVE_START_PNG").ok();
+    for step in 1..=30 {
+        steps(&h, 1);
+        if let Some(dir) = save.as_ref().filter(|_| step % 6 == 0) {
+            let name = format!("fall-{step:02}.png");
+            h.render()
+                .save_png(&std::path::Path::new(dir).join(name))
+                .unwrap();
+        }
+    }
     let mid = word_of(&h);
     let ink = |px: &[[u8; 4]]| px.iter().filter(|p| **p != GROUND).count();
     assert_eq!(h.comp.get_word_step(), 30);
-    steps(&h, LAST_STEP - 30);
+    steps(&h, 12);
+    if let Some(dir) = &save {
+        h.render()
+            .save_png(&std::path::Path::new(dir).join("fall-42.png"))
+            .unwrap();
+    }
+    steps(&h, LAST_STEP - 42);
     let done = word_of(&h);
     assert_eq!(ink(&done), 124 * 9 * 11, "124 whole blocks");
     assert!(
