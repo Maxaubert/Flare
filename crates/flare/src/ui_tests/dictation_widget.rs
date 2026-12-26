@@ -518,7 +518,7 @@ fn a_kept_note_shows_its_toast_8_px_above_the_chip() {
 fn a_failed_recordings_buttons_fit_the_window_and_answer_at_all_eight_scales() {
     let longest = "The speech engine is missing. Reinstall the app.";
     for s in SCALES {
-        for message in [STOPPED, longest, "Choose a speech model in Settings"] {
+        for message in [STOPPED, longest, "Choose a voice model in Settings"] {
             let (h, _m) = card(
                 s,
                 &OverlayState::Failed {

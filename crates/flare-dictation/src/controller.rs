@@ -62,7 +62,7 @@ pub const WARM_RESYNC_MS: u64 = 500;
 const CLIP_CAP: usize = ((MAX_SECONDS + 2.0) * TARGET_RATE as f64) as usize;
 
 const NO_MODEL: &str = "Choose a model in Settings";
-const NO_MODEL_OUTSIDE: &str = "Choose a speech model in Settings";
+const NO_MODEL_OUTSIDE: &str = "Choose a voice model in Settings";
 const OUTSIDE_OFF: &str = "Dictation is off";
 const OUTSIDE_BUSY: &str = "Already dictating";
 const NO_ENGINE: &str = "The speech engine is missing. Reinstall the app.";
@@ -2144,7 +2144,7 @@ mod tests {
         assert_eq!(
             routes(&h.ev(Event::Outside(OutsideAction::Retry))),
             vec![RouteResult::Failed(
-                "Choose a speech model in Settings".into()
+                "Choose a voice model in Settings".into()
             )]
         );
         h.set(|p| p.model = "tiny".into());
@@ -2495,7 +2495,7 @@ mod tests {
         assert_eq!(
             routes(&fx),
             vec![RouteResult::Message(
-                "Choose a speech model in Settings".into()
+                "Choose a voice model in Settings".into()
             )]
         );
         assert!(!h.c.recording());

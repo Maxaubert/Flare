@@ -263,10 +263,6 @@ fn typing_each_label_opens_its_page_flashes_and_focuses_its_first_control() {
         );
         f.b().invoke_find_key("Enter".into(), false);
         assert_eq!(f.ctl.borrow().current_page(), r.page, "{id}: the page");
-        // The models' wrapper is no Row (its model blocks are drawn), so there is no row to flash.
-        if id == "dictation-model" {
-            continue;
-        }
         f.wait_for_row(&id);
         let shown = f.row(&id).unwrap_or_else(|| panic!("{id} is drawn"));
         assert!(shown.flash > 0.0, "{id}: the flash is positive");
@@ -502,19 +498,15 @@ fn the_page_shows_the_tables_and_nothing_else() {
     }
     drawn.sort();
     drawn.dedup();
-    // The models are drawn as model blocks, so the index's `dictation-model` wrapper is no Row; the
-    // GPU row is drawn only with NVIDIA, which this PC is not.
+    // The GPU row is drawn only with NVIDIA, which this PC is not.
     let mut want: Vec<String> = ROW_ORDER
         .iter()
-        .filter(|id| !matches!(**id, "dictation-model" | "dictation-gpu"))
+        .filter(|id| **id != "dictation-gpu")
         .filter(|id| flare_settings::page::agents::row_drawn_on_this_os(id))
         .map(|id| id.to_string())
         .collect();
     want.sort();
-    assert_eq!(
-        drawn, want,
-        "the drawn rows are the tables less the models' wrapper"
-    );
+    assert_eq!(drawn, want, "the drawn rows are the tables");
     assert!(
         !drawn
             .iter()
@@ -550,12 +542,11 @@ fn each_core_section_is_drawn_once_in_one_panel_in_the_tables_order() {
             );
         }
         seen_sections.extend(sections.iter().cloned());
-        // Rows inside the page follow the tables' order. The index's `dictation-model` is PT's one
-        // wrapper round the model rows; Flare draws the models as their own blocks, not as a Row.
+        // Rows inside the page follow the tables' order.
         let rows = drawn_rows(&f);
         let table: Vec<String> = entries
             .iter()
-            .filter(|e| e.page == p.id && e.id != "dictation-model")
+            .filter(|e| e.page == p.id)
             .map(|e| e.id.clone())
             .collect();
         assert_eq!(rows, table, "{}: the rows are in the tables' order", p.id);

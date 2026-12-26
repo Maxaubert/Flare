@@ -165,7 +165,7 @@ pub fn row_w_of(content_w: f64) -> f64 {
     content_w - 2.0 * Metrics::reference().border
 }
 
-/// A speech model's or the GPU pack's row: PT's `min-h-16` (M8 Task 25).
+/// The GPU pack's row: PT's `min-h-16` (M8 Task 25).
 pub const MODEL_ROW_H: f64 = 64.0;
 /// The id the GPU pack's block carries (the store's id for the pack).
 pub const GPU_ROW_ID: &str = "gpu-pack";
@@ -206,7 +206,7 @@ pub enum BlockKind {
     About,
     Slint,
     Note,
-    /// A speech model or the GPU pack (M8 Task 25).
+    /// The GPU pack (M8 Task 25).
     Model,
     /// The Machines page's table heading and a machine (remote sessions PR 7).
     MachineHead,
@@ -329,8 +329,7 @@ fn child_of(
         BlockModel::AboutCard { .. } => (BlockKind::About, "", m.about_h),
         BlockModel::SlintBadge => (BlockKind::Slint, "", slint_badge_h),
         BlockModel::Note(_) => (BlockKind::Note, "", m.note_h),
-        // A speech model or the GPU pack: PT's `min-h-16` row (M8 Task 25), named by its catalogue id.
-        BlockModel::Model(r) => (BlockKind::Model, r.id, MODEL_ROW_H),
+        // The GPU pack: PT's `min-h-16` row (M8 Task 25), named by its catalogue id.
         BlockModel::Gpu(_) => (BlockKind::Model, GPU_ROW_ID, MODEL_ROW_H),
         BlockModel::MachineHead => (BlockKind::MachineHead, "", MACHINE_HEAD_H),
         BlockModel::Tick(t) => (
@@ -862,44 +861,29 @@ mod tests {
     }
 
     #[test]
-    fn a_model_row_is_64_high_at_every_scale_and_keeps_its_catalogue_id() {
-        use crate::page::dictation::{ModelRow, ModelState, Vendor};
-        let row = |id: &'static str| ModelRow {
-            id,
-            name: "Whisper Base",
-            size_text: "148 MB".to_string(),
-            vendor: Vendor::Openai,
-            recommended: false,
-            badge: None,
-            sub: String::new(),
-            warn: false,
-            state: ModelState::Absent,
-            failure: None,
-            buttons: Vec::new(),
-            uninstall_title: String::new(),
-        };
+    fn the_gpu_row_is_64_high_at_every_scale_and_keeps_its_catalogue_id() {
+        use crate::page::dictation::{GpuRow, PackState};
         let page = PageModel {
             id: "dictation",
             label: "Dictation",
             sections: vec![section(
-                "models",
-                vec![
-                    BlockModel::Model(row("base")),
-                    BlockModel::Model(row("small")),
-                ],
+                "gpu",
+                vec![BlockModel::Gpu(GpuRow {
+                    state: PackState::Absent,
+                    failure: None,
+                    badge: None,
+                    sub: String::new(),
+                    buttons: Vec::new(),
+                    title: String::new(),
+                })],
             )],
         };
         for scale in SCALES {
             let l = layout_page(&page, 1000.0, scale, 112.0);
-            let rows = &l.sections[0].rows;
-            assert_eq!(rows[0].block, BlockKind::Model);
-            assert_eq!(rows[0].id, "base");
-            assert_eq!(rows[1].id, "small");
-            for r in rows {
-                assert!(r.h >= MODEL_ROW_H - 1e-9, "scale {scale}: {}", r.h);
-                assert!(is_whole(r.y, scale) && is_whole(r.h, scale));
-            }
-            assert!((rows[0].y + rows[0].h - rows[1].y).abs() < 1e-9);
+            let r = &l.sections[0].rows[0];
+            assert_eq!((r.block, r.id), (BlockKind::Model, GPU_ROW_ID));
+            assert!(r.h >= MODEL_ROW_H - 1e-9, "scale {scale}: {}", r.h);
+            assert!(is_whole(r.y, scale) && is_whole(r.h, scale));
         }
     }
 

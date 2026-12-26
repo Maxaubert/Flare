@@ -197,17 +197,36 @@ pub fn ask_json(open: bool, text: &str, pending: Option<&str>) -> Value {
     json!({ "open": open, "text": text, "pending": pending })
 }
 
-/// The name a select shows for its stored value: the option whose id is the value, else the value itself.
-pub fn option_name(options: &[(String, String)], value: &str) -> String {
-    options
-        .iter()
-        .find(|(id, _)| id == value)
-        .map_or_else(|| value.to_string(), |(_, name)| name.clone())
+/// A card of the Voice models page: its model, state, whether it wears the ribbon, and its buttons.
+fn voice_card_json(c: &crate::VoiceCard) -> Value {
+    let buttons: Vec<&str> = [
+        (c.state == 1, "cancel"),
+        (c.can_use, "use"),
+        (c.can_retry, "download"),
+        (c.can_retry, "dismiss"),
+        (c.can_remove, "uninstall"),
+    ]
+    .into_iter()
+    .filter_map(|(on, id)| on.then_some(id))
+    .collect();
+    let state = ["absent", "downloading", "installed", "active", "removing"]
+        .get(usize::try_from(c.state).unwrap_or(0))
+        .unwrap_or(&"absent");
+    json!({
+        "id": c.id.as_str(),
+        "card": true,
+        "state": state,
+        "ribbon": c.ribbon,
+        "buttons": buttons,
+        "hi": c.hi,
+        "name": c.name.as_str(),
+        "sub": c.line.as_str(),
+    })
 }
 
-/// `dict.lang`: the language select's text, whether it is disabled, whether the model limits it, and its title.
-pub fn lang_json(text: &str, disabled: bool, limited: bool, title: &str) -> Value {
-    json!({ "text": text, "disabled": disabled, "limited": limited, "title": title })
+/// `dict.lang`: what the row that opens the Voice models page says, and whether it is a warning.
+pub fn lang_json(text: &str, warn: bool) -> Value {
+    json!({ "text": text, "warn": warn })
 }
 
 /// `dict.widget`: the widget window's state; its picker rows (headers apart) and the header labels.
@@ -334,6 +353,13 @@ fn dict_rows(ctx: &ProbeCtx, _: &Value) -> Result<Value, String> {
             out.push(row);
         }
     }
+    // The Voice models page's cards while it is in front, or its drawer's while that shows models.
+    let v = ctx.app.global::<crate::VoiceBridge>();
+    if v.get_drawer_open() && v.get_drawer_models() {
+        out.extend(v.get_drawer_cards().iter().map(|c| voice_card_json(&c)));
+    } else if v.get_shown() {
+        out.extend(v.get_cards().iter().map(|c| voice_card_json(&c)));
+    }
     Ok(Value::Array(out))
 }
 
@@ -347,19 +373,13 @@ fn dict_ask(ctx: &ProbeCtx, _: &Value) -> Result<Value, String> {
     ))
 }
 
-/// `dict.lang`: the language row of the Dictation page, or null when the page has none.
+/// `dict.lang`: the voice models row of the Dictation page, or null when the page has none.
 fn dict_lang(ctx: &ProbeCtx, _: &Value) -> Result<Value, String> {
     let b = ctx.app.global::<SettingsBridge>();
     for s in b.get_sections().iter() {
         for r in s.rows.iter() {
-            if r.id.as_str() == "dictation-language" {
-                let options: Vec<(String, String)> = r
-                    .options
-                    .iter()
-                    .map(|o| (o.id.to_string(), o.name.to_string()))
-                    .collect();
-                let text = option_name(&options, r.value.as_str());
-                return Ok(lang_json(&text, r.off, r.limited, r.row_tip.as_str()));
+            if r.id.as_str() == flare_settings::page::dictation::VOICE_ROW {
+                return Ok(lang_json(r.sub.as_str(), r.warn));
             }
         }
     }
@@ -500,17 +520,6 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_shows_the_name_of_its_stored_value() {
-        let opts = vec![
-            ("no".to_string(), "Norwegian".to_string()),
-            ("auto".to_string(), "Auto-detect".to_string()),
-        ];
-        assert_eq!(option_name(&opts, "no"), "Norwegian");
-        assert_eq!(option_name(&opts, "auto"), "Auto-detect");
-        assert_eq!(option_name(&opts, "xx"), "xx");
-    }
-
-    #[test]
     fn a_look_names_the_mark_the_name_and_each_button_present() {
         let mut l = RowLook {
             row_h: 64.0,
@@ -591,10 +600,12 @@ mod tests {
     }
 
     #[test]
-    fn the_language_row_says_limited_only_when_the_model_limits_it() {
-        assert_eq!(lang_json("Auto", false, true, "t")["limited"], true);
-        assert_eq!(lang_json("Auto", false, false, "t")["limited"], false);
-        assert_eq!(lang_json("Auto", true, false, "t")["disabled"], true);
+    fn the_voice_row_says_what_is_in_use_and_whether_it_warns() {
+        assert_eq!(
+            lang_json("Base listens for Norwegian.", false)["warn"],
+            false
+        );
+        assert_eq!(lang_json("Choose the model to use.", true)["warn"], true);
     }
 
     #[test]

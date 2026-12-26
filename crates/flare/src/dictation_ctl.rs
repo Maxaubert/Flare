@@ -70,8 +70,13 @@ use crate::config::Args;
 use crate::dictation_widget::texts;
 
 mod held_ctl;
+mod voice_page;
 mod words_page;
 
+pub use voice_page::{
+    voice_download, voice_drawer, voice_now, voice_now_from, voice_press, voice_remove_language,
+    voice_use,
+};
 pub use words_page::WordForm;
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2493,6 +2498,8 @@ thread_local! {
 struct Run {
     done: u64,
     active: bool,
+    /// The files are being removed.
+    removing: bool,
     /// Which download started this run (audit L47): the end of an older flight, one that was cancelled and then
     /// asked for again, must not mark the new one inactive.
     flight: u64,
@@ -2649,13 +2656,9 @@ pub(crate) fn scene_installed(id: &str) -> bool {
 }
 
 /// The Dictation page's fixed states for the headless scenes and the scaling images (M8 Task 35): no store, no worker,
-/// no microphone listing. `installed` entries wear their installed state, `downloading` is one entry at a percentage,
-/// `ask` is the model whose one-line question is open. Called before the page is built.
-pub(crate) fn scene_page(
-    installed: &[&'static str],
-    downloading: Option<(&'static str, u32)>,
-    ask: Option<&str>,
-) {
+/// no microphone listing. `installed` entries wear their installed state, `downloading` is one entry at a percentage.
+/// Called before the page is built.
+pub(crate) fn scene_page(installed: &[&'static str], downloading: Option<(&'static str, u32)>) {
     SCENE_INSTALLED.with(|s| *s.borrow_mut() = installed.to_vec());
     let mut r = runs();
     r.clear();
@@ -2669,9 +2672,7 @@ pub(crate) fn scene_page(
             Run {
                 done: bytes / 100 * u64::from(pct),
                 active: true,
-                flight: 0,
-                failure: None,
-                remove_failed: false,
+                ..Run::default()
             },
         );
     }
@@ -2683,7 +2684,7 @@ pub(crate) fn scene_page(
             "Headset Microphone".to_string(),
         )]);
         p.mics_pending = false;
-        p.ask = ask.map(str::to_string);
+        p.ask = None;
     });
 }
 
@@ -2730,8 +2731,12 @@ pub fn register_page(
     });
 }
 
-/// The Dictation page was shown: the microphones are listed again, nothing else.
+/// The Dictation page was shown: the microphones are listed again, and the store clears the half of a download that a
+/// closed Flare left behind (on its own thread).
 pub fn page_shown() {
+    if let Some(s) = store() {
+        drop(s.status());
+    }
     PAGE.with(|p| {
         let mut p = p.borrow_mut();
         if !p.mics_pending {
@@ -2990,22 +2995,11 @@ pub fn page_button(row: &str, button: &str) -> bool {
             true
         }
         (id, button) if id.starts_with("dictation-word") => words_page::button(id, button),
-        (id, "download") if catalog::model(id).is_some() => {
-            fetch_model(id);
-            true
-        }
-        (id, "cancel") if catalog::model(id).is_some() || id == catalog::GPU_PACK.id => {
+        (id, verb) if catalog::model(id).is_some() => voice_page::button(id, verb),
+        (id, "cancel") if id == catalog::GPU_PACK.id => {
             if let Some(s) = page_store() {
                 s.cancel(id);
             }
-            true
-        }
-        (id, "use") if catalog::model(id).is_some() => {
-            page_put(7, id);
-            true
-        }
-        (id, "uninstall") if catalog::model(id).is_some() => {
-            remove_item(id);
             true
         }
         (id, "enable") if id == catalog::GPU_PACK.id => {
@@ -3037,7 +3031,7 @@ pub fn page_ask_answer(download: bool) -> bool {
     let id = PAGE.with(|p| p.borrow_mut().ask.take());
     match id {
         Some(id) if download => {
-            download_item(&id);
+            voice_page::start_asked(&id);
             true
         }
         Some(_) => true,
@@ -3047,19 +3041,6 @@ pub fn page_ask_answer(download: bool) -> bool {
 
 fn page_store() -> Option<Store> {
     store()
-}
-
-/// A model that does not support every language says so once, before its download (#121). A Retry after a failed one
-/// has already been asked.
-fn fetch_model(id: &str) {
-    let failed = runs().get(id).is_some_and(
-        |r| matches!(r.failure, Some(f) if f != flare_dictation::store::Failure::Cancelled),
-    );
-    if flare_dictation::catalog::limited_languages(id) && !failed {
-        PAGE.with(|p| p.borrow_mut().ask = Some(id.to_string()));
-    } else {
-        download_item(id);
-    }
 }
 
 static NEXT_FLIGHT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -3076,11 +3057,9 @@ fn download_item(id: &str) {
     runs().insert(
         id.to_string(),
         Run {
-            done: 0,
             active: true,
             flight,
-            failure: None,
-            remove_failed: false,
+            ..Run::default()
         },
     );
     let for_progress = id.to_string();
@@ -3106,38 +3085,47 @@ fn download_item(id: &str) {
         .ok();
 }
 
-/// A download ended. The first model anyone downloads is the one they meant to use: read NOW, not when the press
-/// was made, so a second download finishing after the first had become the model never replaces it unasked.
+/// A download ended. It never puts a model in use: only Use does. A cancelled one leaves nothing behind it.
 fn finish_download(id: &str, flight: u64, end: Result<(), flare_dictation::store::Failure>) {
-    if let Some(r) = runs().get_mut(id).filter(|r| r.flight == flight) {
-        r.active = false;
-        r.failure = end.err();
-    }
+    let mine = runs()
+        .get_mut(id)
+        .filter(|r| r.flight == flight)
+        .map(|r| {
+            r.active = false;
+            r.failure = end.err();
+        })
+        .is_some();
     forget_absent(id);
-    if end.is_ok() && flare_dictation::catalog::model(id).is_some() {
-        let current = active_model();
-        let installed =
-            !current.is_empty() && page_store().is_some_and(|s| s.model_path(&current).is_some());
-        if !installed {
-            page_put(7, id);
-        }
+    if mine && end == Err(flare_dictation::store::Failure::Cancelled) {
+        voice_page::forget_voice(id);
     }
-    // A download that succeeded stops the engine, so the next pass starts from what is on disk now. A failure or a
-    // cancel leaves it running: a dictation pass in flight on it keeps its server or resident host (M8 review F5).
-    if end.is_ok() {
+    // The pack, or the model in use come back, stops the engine, so the next pass starts from what is on disk now. Any
+    // other model is not the engine's, and a failure or a cancel changed nothing: a dictation pass in flight keeps its
+    // server or resident host (M8 review F5).
+    if end.is_ok() && (id == flare_dictation::catalog::GPU_PACK.id || active_model() == id) {
         stop_engine_now();
     }
     page_changed();
 }
 
 /// Removes a model or the pack: a running download is cancelled and the engine stops first, so nothing holds the
-/// files; removing the active model clears the stored id.
+/// files. While somebody dictates, the engine is another model's (the one in use cannot be removed), so it is left
+/// alone and the store waits for the file.
 fn remove_item(id: &str) {
     let Some(store) = page_store() else {
         return;
     };
     store.cancel(id);
-    stop_engine_now();
+    if id == flare_dictation::catalog::GPU_PACK.id || !voice_page::dictating() {
+        stop_engine_now();
+    }
+    {
+        let mut runs = runs();
+        let r = runs.entry(id.to_string()).or_default();
+        r.removing = true;
+        r.failure = None;
+        r.remove_failed = false;
+    }
     let rx = store.remove(id);
     let id = id.to_string();
     std::thread::Builder::new()
@@ -3152,25 +3140,29 @@ fn remove_item(id: &str) {
         .ok();
 }
 
-/// A remove ended (on the UI thread). Gone: the row forgets its run and an active model is deselected. Audit #33: a
-/// file still held (`Err(Disk)`) keeps the model selected, and the row says the failure.
+/// A remove ended (on the UI thread). Gone: the row forgets its run and a model still named in the preferences is
+/// cleared. Audit #33: a file still held (`Err(Disk)`) keeps the model, and the card says the failure.
 fn finish_remove(id: &str, end: Result<(), flare_dictation::store::Failure>) {
+    forget_absent(id);
     match end {
         Ok(()) => {
             runs().remove(id);
             if active_model() == id {
                 page_put(7, "");
             }
+            if flare_dictation::catalog::model(id).is_some() {
+                voice_page::forget_voice(id);
+            }
         }
         Err(f) => {
             let mut runs = runs();
             let r = runs.entry(id.to_string()).or_default();
             r.active = false;
+            r.removing = false;
             r.failure = Some(f);
             r.remove_failed = true;
         }
     }
-    forget_absent(id);
     page_changed();
 }
 
@@ -3319,7 +3311,7 @@ pub fn install(app: &AppWindow, ctl: &Rc<RefCell<AppCtl>>, args: &Args) {
     let e2e = args.e2e;
     let exe = std::env::current_exe().unwrap_or_default(); // sync-ok: startup, before the window shows
     let cfg = RealCfg::new(e2e, &exe);
-    // The model store exists from startup, dictation on or off: the Speech models and GPU cards are live while it is
+    // The model store exists from startup, dictation on or off: the voice models page and the GPU card are live while it is
     // off (PT disables only Listening and While), so they read it and a download starts from it (F2). It opens no
     // file and starts nothing; the engine, hook and microphone still exist only while dictation is on.
     shared_store(&APP_STORE, || Store::open(cfg.root.clone(), store_fetch()));
@@ -5158,7 +5150,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_download_that_succeeds_stops_the_engine() {
+    fn only_a_good_download_of_the_picked_model_stops_the_engine() {
         // A failed or cancelled download leaves the engine (and any pass in flight on it) alone (F5); a good one
         // stops it, so the next pass starts from what is on disk now.
         use super::fixture::pump_until;
@@ -5194,7 +5186,14 @@ mod tests {
             0,
             "a cancelled download does not stop the engine"
         );
-        // A download that succeeds.
+        // A model that is not the one in use: a pass in flight keeps its engine.
+        download_item("nb-whisper-small");
+        pump_until("another model", || {
+            run_view("nb-whisper-small", 5).0.is_none()
+        });
+        assert_eq!(engine_stops(&s), 0, "another model is not the engine's");
+        // The model that is picked comes back.
+        page_put(7, "parakeet-v3");
         download_item("parakeet-v3");
         pump_until("the good download", || {
             run_view("parakeet-v3", 5).0.is_none()
@@ -5204,6 +5203,16 @@ mod tests {
             1,
             "a download that succeeds stops the engine once"
         );
+        // Another model's Uninstall: the engine keeps running while somebody dictates, and stops at rest.
+        let dictate = |active| VIEW.with(|v| v.borrow_mut().active = active);
+        for (active, stops) in [(true, 1), (false, 2)] {
+            download_item("nb-whisper-small");
+            pump_until("it is here", || run_view("nb-whisper-small", 5).0.is_none());
+            dictate(active);
+            assert!(page_button("nb-whisper-small", "uninstall"));
+            pump_until("the removal", || runs().get("nb-whisper-small").is_none());
+            assert_eq!(engine_stops(&s), stops, "dictating: {active}");
+        }
         let mut d = DICT.with(|c| c.borrow_mut().take()).unwrap();
         d.stop();
     }
@@ -7038,36 +7047,47 @@ mod page_tests {
     }
 
     #[test]
-    fn the_first_downloaded_model_becomes_active_unless_one_is_and_removing_it_clears_it() {
+    fn a_download_uses_nothing_and_only_use_changes_the_model() {
         let p = page(["a", "b", "c"]);
         assert!(page_button("base", "download"));
         // Under way until the UI thread takes the finish (not pumped yet). The percentage itself is
         // whatever the download worker has reached: a fast worker is already at 100 on a busy runner.
         assert!(
             run_view("base", 5).0.is_some(),
-            "the row shows a download under way"
+            "the card shows a download under way"
         );
-        pump_until("the first model", || active_model() == "base");
+        // Use while it is on its way does nothing.
+        assert!(page_button("base", "use"));
+        assert!(active_model().is_empty());
+        pump_until("the first model", || run_view("base", 5).0.is_none());
         assert_eq!(run_view("base", 5), (None, None));
         let s = page_store().unwrap();
         assert!(
             s.model_path("base").is_some(),
             "the file is in place and verified"
         );
+        assert!(active_model().is_empty(), "only Use puts it in use");
+        assert!(page_button("base", "use"));
+        assert_eq!(active_model(), "base");
         // A second one finishing never replaces the one in use.
         assert!(page_button("small", "download"));
         pump_until("the second model", || {
             page_store().unwrap().model_path("small").is_some() && run_view("small", 5).0.is_none()
         });
         assert_eq!(active_model(), "base");
-        // Use picks it.
         assert!(page_button("small", "use"));
         assert_eq!(active_model(), "small");
-        // Removing the active model clears the stored id.
+        // The model in use cannot be uninstalled, the other one can.
         assert!(page_button("small", "uninstall"));
-        pump_until("the removal", || active_model().is_empty());
-        assert!(page_store().unwrap().model_path("small").is_none());
-        assert_eq!(p.prefs.get(prefs::KEYS[7]).as_deref(), Some(""));
+        assert!(runs().get("small").is_none_or(|r| !r.removing));
+        assert!(page_button("base", "uninstall"));
+        assert!(voice_now().removing.contains("base"));
+        // Use of one that is going does nothing.
+        assert!(page_button("base", "use"));
+        pump_until("the removal", || runs().get("base").is_none());
+        assert!(page_store().unwrap().model_path("base").is_none());
+        assert!(page_store().unwrap().model_path("small").is_some());
+        assert_eq!(p.prefs.get(prefs::KEYS[7]).as_deref(), Some("small"));
         let _ = p.calls.load(Ordering::SeqCst);
     }
 
@@ -7112,7 +7132,7 @@ mod page_tests {
         // A Whisper model never asks.
         assert!(page_button("base", "download"));
         assert!(page_snap().ask.is_none());
-        pump_until("whisper", || active_model() == "base");
+        pump_until("whisper", || run_view("base", 5).0.is_none());
     }
 
     #[test]
@@ -7514,7 +7534,7 @@ pub(crate) mod fixture {
         }
     }
 
-    /// A store of three catalogue ids (`base`, `small`, `parakeet-v3`) that downloads "hello" for each, from the
+    /// A store of catalogue ids that downloads "hello" for each, `base`, `small` and `parakeet-v3` from the
     /// urls given (a url with "stall" in it never ends, one with "fail" fails). Also the temp folder it lives in
     /// and the count of fetches made.
     pub(crate) fn fake_store(urls: [&str; 3]) -> (Store, tempfile::TempDir, Arc<AtomicUsize>) {
@@ -7529,6 +7549,9 @@ pub(crate) mod fixture {
                 item("base", urls[0]),
                 item("small", urls[1]),
                 item("parakeet-v3", urls[2]),
+                item("nb-whisper-small", "nb-small"),
+                item("nb-whisper-base", "nb-base"),
+                item("kb-whisper-small", "kb-small"),
             ],
             now: None,
             unzip: None,
@@ -7582,11 +7605,6 @@ pub(crate) mod fixture {
             }
             assert!(Instant::now() < end, "timed out waiting for {what}");
         }
-    }
-
-    /// The active model as stored.
-    pub(crate) fn model_now() -> String {
-        active_model()
     }
 
     /// The microphones the page lists.

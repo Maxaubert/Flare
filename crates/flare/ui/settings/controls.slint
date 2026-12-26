@@ -346,13 +346,20 @@ export component SetRowButton inherits Rectangle {
     in property <bool> warn;
     // No words, only the icon: a square button with a 15 px glyph (a plugin's info and trash buttons).
     property <bool> bare: root.label == "" && root.icon != "";
-    out property <bool> keyboard-focus: fs.has-focus && root.by-key;
+    // The one main button of a card or a page: the accent fill. Ghost: no fill or edge until the pointer is on it.
+    in property <bool> primary;
+    in property <bool> ghost;
+    // The keys are on it, kept by the surface around it (the voice models drawer keeps its own Tab order).
+    in property <bool> ringed;
+    out property <bool> keyboard-focus: root.ringed || (fs.has-focus && root.by-key);
     // The keys are here, by whatever way they came.
     out property <bool> has-keys: fs.has-focus;
     // What the button draws, read by the Dictation rows' look report.
-    out property <color> fill: ta.has-hover && !root.off ? Theme.hover : Theme.control;
-    out property <color> edge: root.keyboard-focus ? (root.in-row ? SettingsInk.focus-edge : Theme.accent-hi) : (ta.has-hover ? Theme.line : Theme.divider);
-    out property <color> ink: Theme.text;
+    out property <color> fill: root.primary ? (ta.has-hover && !root.off ? Theme.accent.brighter(0.1) : Theme.accent)
+        : ta.has-hover && !root.off ? Theme.hover : root.ghost ? transparent : Theme.control;
+    out property <color> edge: root.keyboard-focus ? (root.primary ? Theme.text : root.in-row ? SettingsInk.focus-edge : Theme.accent-hi)
+        : root.primary ? root.fill : root.ghost ? transparent : (ta.has-hover ? Theme.line : Theme.divider);
+    out property <color> ink: root.primary ? Theme.on-accent : root.ghost && !(ta.has-hover && !root.off) ? Theme.text-soft : Theme.text;
     out property <length> radius: SettingsShape.radius-sm;
     callback clicked();
     callback tip(string, length, length, length, length, TipKind);
@@ -439,7 +446,7 @@ export component SetRowButton inherits Rectangle {
         viewbox-height: 24;
         commands: root.icon;
         fill: transparent;
-        stroke: Theme.text;
+        stroke: root.ink;
         stroke-width: 2.6 * 11px / 24;
         stroke-line-cap: round;
     }

@@ -286,7 +286,7 @@ mod tests {
         // and Add a word. The two automatic messages came the same day, and Tab position went with the tab bar (issue #355).
         assert_eq!(
             n,
-            77 + usize::from(crate::page::agents::device_section_drawn())
+            76 + usize::from(crate::page::agents::device_section_drawn())
                 + usize::from(cfg!(windows))
         );
         assert!(
@@ -306,6 +306,32 @@ mod tests {
             dictation_wired: true,
             mark_colours: true,
         })
+    }
+
+    /// The language and the models have one row now: the old words still find it, and it is the only one.
+    #[test]
+    fn the_language_and_the_models_are_found_by_their_old_words() {
+        let index = index_all();
+        let names = page_names();
+        for q in [
+            "spoken language",
+            "language",
+            "norwegian",
+            "swedish",
+            "auto detect",
+            "speech model",
+            "voice models",
+            "whisper",
+            "parakeet",
+        ] {
+            let ids: Vec<&str> = search_settings(&index, q, &names)
+                .iter()
+                .filter(|e| e.page == "dictation")
+                .map(|e| e.id.as_str())
+                .collect();
+            assert!(ids.contains(&"dictation-model"), "{q}: {ids:?}");
+        }
+        assert!(index.iter().all(|e| e.id != "dictation-language"));
     }
 
     /// Rule 1470: both recent folder rows are found by their words, on the Terminal page.
@@ -592,9 +618,9 @@ mod tests {
         };
         assert_eq!(count(true, false), 0);
         assert_eq!(count(false, false), 0);
-        // Ten dictation rows (the look since 2026-12-17, Add a word since 2026-12-25), From any app (N12, N31), and the GPU row with NVIDIA.
-        assert_eq!(count(false, true), 11);
-        assert_eq!(count(true, true), 12);
+        // Nine dictation rows (the look since 2026-12-17, Add a word since 2026-12-25), From any app (N12, N31), and the GPU row with NVIDIA.
+        assert_eq!(count(false, true), 10);
+        assert_eq!(count(true, true), 11);
     }
 
     #[test]

@@ -474,7 +474,7 @@ fn page_rows(app: &mut App) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// The model rows: the rows with a vendor mark (the five models and the GPU pack), in page order.
+/// The rows with a vendor's mark: the GPU pack. The models are cards of the Voice models page.
 fn model_rows(app: &mut App) -> Vec<Value> {
     page_rows(app)
         .into_iter()
@@ -569,11 +569,6 @@ fn press_button(ctx: &mut Ctx, app: &mut App, id: &str, label: &str) -> bool {
         .is_ok()
 }
 
-/// A button's look as one comparable value: fill, border, radius and ink.
-fn button_style(b: &Value) -> Value {
-    json!([b["fill"], b["border"], b["radius"], b["ink"]])
-}
-
 /// The Dictation page's one-line question (`dict.ask`): open, and its text.
 fn ask_state(app: &mut App) -> (bool, String) {
     let a = probe(app, dict_probes::ASK, Value::Null);
@@ -587,9 +582,60 @@ fn ask_open(app: &mut App) -> bool {
     ask_state(app).0
 }
 
-/// The language picker (`dict.lang`): its text, whether it is disabled, whether the model limits it, its title.
+/// The row that opens the Voice models page (`dict.lang`): what it says is in use, and whether that is a warning.
 fn lang(app: &mut App) -> Value {
     probe(app, dict_probes::LANG, Value::Null)
+}
+
+/// The voice models `dict.rows` lists while their page is in front: the drawer's while it shows models.
+fn voice_cards(app: &mut App) -> Vec<Value> {
+    page_rows(app)
+        .into_iter()
+        .filter(|r| r["card"] == json!(true))
+        .collect()
+}
+
+/// Opens the Voice models page with the button at the right end of its row, then the drawer with the plus after the
+/// `chips` chips, and chooses the language that `find` finds. The keys do the rest.
+fn open_voice_drawer(ctx: &mut Ctx, app: &mut App, chips: usize, find: &str) -> bool {
+    reveal_row(ctx, app, "dictation-model");
+    let Some((x, y, w, h)) = rect4(&driver::row(app, "dictation-model")["rect"]) else {
+        return false;
+    };
+    let _ = app
+        .session
+        .click((x + w - 40.0) as f32, (y + h / 2.0) as f32);
+    if !ctx.poll(4_000, &mut || !voice_cards(app).is_empty()) {
+        return false;
+    }
+    for _ in 0..=chips {
+        press(app, "Tab");
+    }
+    press(app, "Enter");
+    pause(ctx, 400);
+    let _ = app.session.type_text(find);
+    press(app, "Enter");
+    ctx.poll(4_000, &mut || {
+        voice_cards(app).iter().any(|c| c["hi"] == json!(true))
+    })
+}
+
+/// Moves the drawer's mark to a model.
+fn mark_model(app: &mut App, id: &str) -> bool {
+    let on = |app: &mut App| {
+        voice_cards(app)
+            .iter()
+            .any(|c| c["id"] == json!(id) && c["hi"] == json!(true))
+    };
+    for key in ["ArrowDown", "ArrowUp"] {
+        for _ in 0..15 {
+            if on(app) {
+                return true;
+            }
+            press(app, key);
+        }
+    }
+    on(app)
 }
 
 fn settings_page(app: &mut App) -> Option<String> {
@@ -653,11 +699,11 @@ fn start_page(ctx: &mut Ctx, dict_root: &Path, engine: &Path, alpha: &Path) -> R
     })
 }
 
-/// PT `dictationPage` (36 assertions): Task 30. The model manager with things in it: a model and the GPU
+/// PT `dictationPage`: Task 30. The model manager with things in it: a model and the GPU
 /// pack are staged as installed (a sparse file of the catalogued size, a pack folder with its marker), so the
 /// rows read in the states a user lives in. The GPU pack is disabled (removed from disk) and enabled again
 /// (the button, not a second control), the Parakeet download asks once (one line, and nothing downloads while
-/// it asks), a Whisper model downloads without a question, and the language picker follows the model in use.
+/// it asks), a Whisper model downloads without a question, and the voice models row says what is in use.
 pub fn dictation_page(ctx: &mut Ctx) -> Result<(), String> {
     let engine = engine_dir(ctx.packaged);
     let (profile, alpha) = world_paths(ctx);
@@ -706,28 +752,9 @@ pub fn dictation_page(ctx: &mut Ctx) -> Result<(), String> {
         .iter()
         .map(|r| r["name"].as_str().unwrap_or("").to_string())
         .collect();
-    let first_five: Vec<&str> = names.iter().take(5).map(String::as_str).collect();
     ctx.ok(
-        names.len() == 6
-            && first_five
-                == [
-                    "Whisper Base",
-                    "Whisper Small",
-                    "Parakeet v3",
-                    "Whisper Large v3 Turbo",
-                    "Whisper Large v3",
-                ],
-        format!("models carry their full names, smallest first ({names:?})"),
-    );
-    let vendors: Vec<&str> = rows.iter().filter_map(|r| r["vendor"].as_str()).collect();
-    let openai = vendors.iter().filter(|v| **v == "openai").count();
-    let nvidia = vendors.iter().filter(|v| **v == "nvidia").count();
-    ctx.ok(
-        openai == 4 && nvidia == 2,
-        format!(
-            "every row leads with its vendor's mark ({})",
-            vendors.join(",")
-        ),
+        names == ["NVIDIA GPU acceleration"],
+        format!("only the GPU pack is a card of the page ({names:?})"),
     );
     // The row reports where it drew its mark and name (`look` in `dict.rows`, from `DictModelRow`).
     let centred = !rows.is_empty()
@@ -752,30 +779,6 @@ pub fn dictation_page(ctx: &mut Ctx) -> Result<(), String> {
         "the mark sits left of the name, centred on the row",
     );
 
-    ctx.ok(
-        badge_of(&mut app, "base") == "Active",
-        "the model in use says Active",
-    );
-    ctx.ok(
-        count_button(&mut app, "base", "uninstall") == 1,
-        "an installed model offers Uninstall",
-    );
-    // Same fill, border, radius and ink as a Download button (the row reports each button's look).
-    let uninstall = look_buttons(&mut app, "base")
-        .into_iter()
-        .find(|b| b["id"] == json!("uninstall"));
-    let download = model_rows(&mut app)
-        .iter()
-        .flat_map(|r| r["look"]["buttons"].as_array().cloned().unwrap_or_default())
-        .find(|b| b["id"] == json!("download"));
-    ctx.ok(
-        matches!((&uninstall, &download), (Some(u), Some(d)) if button_style(u) == button_style(d)),
-        format!(
-            "and it is a button like Download: same fill, border, radius and ink ({:?} against {:?})",
-            uninstall.as_ref().map(button_style),
-            download.as_ref().map(button_style)
-        ),
-    );
     // The words on the page, not the tooltips (PT reads the text content): names, sub lines, badges, buttons.
     let page_text: String = page_rows(&mut app)
         .iter()
@@ -815,26 +818,6 @@ pub fn dictation_page(ctx: &mut Ctx) -> Result<(), String> {
         toggle.first().map(String::as_str) == Some("Disable"),
         "and offers Disable",
     );
-    let turbo = drow(&mut app, "large-v3-turbo");
-    ctx.ok(
-        turbo["recommended"] == json!(true),
-        "with the GPU on, Turbo is the recommended model",
-    );
-    // Every Download button wears one look (as the rows report each).
-    let fills: Vec<Value> = model_rows(&mut app)
-        .iter()
-        .flat_map(|r| r["look"]["buttons"].as_array().cloned().unwrap_or_default())
-        .filter(|b| b["id"] == json!("download"))
-        .map(|b| button_style(&b))
-        .collect();
-    ctx.ok(
-        !fills.is_empty() && fills.windows(2).all(|p| p[0] == p[1]),
-        format!(
-            "and its Download button is the same as every other ({} of them)",
-            fills.len()
-        ),
-    );
-
     // DISABLE UNINSTALLS IT, ENABLE DOWNLOADS IT: one control.
     ctx.ok(
         count_button(&mut app, GPU_ROW, "uninstall") == 0,
@@ -858,13 +841,19 @@ pub fn dictation_page(ctx: &mut Ctx) -> Result<(), String> {
         offer == ["Enable".to_string()],
         "and the button offers Enable again",
     );
-    ctx.ok(
-        drow(&mut app, "base")["recommended"] == json!(true),
-        "with the GPU off, Base is the recommended model again",
-    );
-
     // A MODEL THAT DOES NOT SUPPORT EVERY LANGUAGE SAYS SO, ONCE, BEFORE ITS DOWNLOAD (#121).
-    press_button(ctx, &mut app, "parakeet-v3", "Download");
+    let said = lang(&mut app);
+    ctx.ok(
+        said["text"] == json!("Whisper Base listens for Norwegian.")
+            && said["warn"] == json!(false),
+        "the voice models row keeps the model and the language chosen before",
+    );
+    // All and Norwegian are the two chips.
+    ctx.ok(
+        open_voice_drawer(ctx, &mut app, 2, "auto") && mark_model(&mut app, "parakeet-v3"),
+        "the drawer opens on Auto-detect's models",
+    );
+    press(&mut app, "Enter");
     let asked = ctx.until("Download on Parakeet v3 asks first", 4_000, &mut || {
         ask_open(&mut app)
     });
@@ -888,7 +877,7 @@ pub fn dictation_page(ctx: &mut Ctx) -> Result<(), String> {
         state_of(&mut app, "parakeet-v3") == "absent",
         "and downloads nothing",
     );
-    press_button(ctx, &mut app, "parakeet-v3", "Download");
+    press(&mut app, "Enter");
     let reopened = ctx.poll(4_000, &mut || ask_open(&mut app));
     press(&mut app, "Escape");
     let escaped = ctx.until("Escape goes", 2_000, &mut || !ask_open(&mut app));
@@ -896,7 +885,7 @@ pub fn dictation_page(ctx: &mut Ctx) -> Result<(), String> {
         reopened && escaped && state_of(&mut app, "parakeet-v3") == "absent",
         "Escape is Cancel",
     );
-    press_button(ctx, &mut app, "parakeet-v3", "Download");
+    press(&mut app, "Enter");
     ctx.poll(4_000, &mut || ask_open(&mut app));
     // The focus starts on Download (the ask's own rule), so Enter is Download.
     press(&mut app, "Enter");
@@ -904,7 +893,9 @@ pub fn dictation_page(ctx: &mut Ctx) -> Result<(), String> {
         state_of(&mut app, "parakeet-v3") == "downloading"
     });
     ctx.ok(started, "Download starts the download");
-    press_button(ctx, &mut app, "parakeet-v3", "Cancel");
+    // Tab goes from the list to the marked model's Cancel.
+    press(&mut app, "Tab");
+    press(&mut app, "Enter");
     let stopped = ctx.until("its own Cancel stops it", 15_000, &mut || {
         state_of(&mut app, "parakeet-v3") == "absent"
     });
@@ -914,84 +905,57 @@ pub fn dictation_page(ctx: &mut Ctx) -> Result<(), String> {
         "leaving no model behind",
     );
     // A Whisper model asks nothing.
-    press_button(ctx, &mut app, "small", "Download");
+    mark_model(&mut app, "small");
+    press(&mut app, "Enter");
     pause(ctx, 400);
     ctx.ok(
         !ask_open(&mut app),
         "a Whisper model downloads without a question",
     );
-    press_button(ctx, &mut app, "small", "Cancel");
+    press(&mut app, "Tab");
+    press(&mut app, "Enter");
     ctx.poll(15_000, &mut || state_of(&mut app, "small") == "absent");
 
-    // THE LANGUAGE PICKER WHILE IT IS IN USE: Auto-detect, disabled, an icon that says the same line, and the
-    // user's own language kept for later.
+    // PARAKEET IN USE: it hears the language itself, and the language chosen before is kept for later.
     stage_sparse(&root.join("models").join("parakeet-v3.bin"), parakeet.bytes)?;
-    let l = lang(&mut app);
-    ctx.ok(
-        l["text"] == json!("Norwegian") && l["disabled"] != json!(true),
-        "on Whisper Base the picker shows the chosen language",
-    );
-    ctx.ok(l["limited"] != json!(true), "with no icon beside it");
-    // PT leaves the page for the terminal and comes back, so the page reads the store again.
-    if let Some((x, y, w, h)) = rect4(&probe(
-        &mut app,
-        "settings.rail",
-        json!({ "id": "terminal" }),
-    )) {
-        let _ = app
-            .session
-            .click((x + w / 2.0) as f32, (y + h / 2.0) as f32);
-    }
-    ctx.poll(6_000, &mut || {
-        settings_page(&mut app).as_deref() == Some("terminal")
-    });
-    let _ = open_dictation_page(ctx, &mut app);
+    mark_model(&mut app, "parakeet-v3");
     ctx.poll(8_000, &mut || {
         state_of(&mut app, "parakeet-v3") == "installed"
     });
-    press_button(ctx, &mut app, "parakeet-v3", "Use");
-    let auto = ctx.until(
-        "on Parakeet v3 the picker shows Auto-detect",
-        4_000,
-        &mut || lang(&mut app)["text"] == json!("Auto-detect"),
-    );
-    ctx.ok(auto, "on Parakeet v3 the picker shows Auto-detect");
-    ctx.ok(
-        lang(&mut app)["disabled"] == json!(true),
-        "and cannot be changed",
-    );
-    let icon = lang(&mut app);
-    ctx.ok(
-        icon["limited"] == json!(true) && icon["title"] == json!(LIMITED_LINE),
-        "an icon beside it says the same line on hover",
-    );
+    press(&mut app, "Enter");
+    let used = ctx.until("Use puts Parakeet v3 in use", 4_000, &mut || {
+        stored(&profile, "flare.dictation.model").as_deref() == Some("parakeet-v3")
+    });
+    ctx.ok(used, "Use puts Parakeet v3 in use");
+    let _ = open_dictation_page(ctx, &mut app);
+    let auto = ctx.until("the row says any language", 4_000, &mut || {
+        lang(&mut app)["text"] == json!("Parakeet v3 listens for any language.")
+    });
+    ctx.ok(auto, "the row says it listens for any language");
     ctx.ok(
         stored(&profile, "flare.dictation.language").as_deref() == Some("no"),
         "the stored language is untouched",
     );
-    press_button(ctx, &mut app, "base", "Use");
-    let back = ctx.until(
-        "back on Whisper Base, Norwegian is back",
-        4_000,
-        &mut || {
-            let l = lang(&mut app);
-            l["text"] == json!("Norwegian") && l["disabled"] != json!(true)
-        },
-    );
+    // Base for Norwegian again. All, Norwegian and Auto-detect are the chips.
     ctx.ok(
-        back,
-        "back on Whisper Base, Norwegian is back and the picker works",
+        open_voice_drawer(ctx, &mut app, 3, "norwegian") && mark_model(&mut app, "base"),
+        "the drawer opens on Norwegian's models",
     );
-    ctx.ok(
-        lang(&mut app)["limited"] != json!(true),
-        "and the icon is gone",
-    );
+    press(&mut app, "Enter");
+    ctx.poll(4_000, &mut || {
+        stored(&profile, "flare.dictation.model").as_deref() == Some("base")
+    });
+    let _ = open_dictation_page(ctx, &mut app);
+    let back = ctx.until("Whisper Base listens for Norwegian", 4_000, &mut || {
+        lang(&mut app)["text"] == json!("Whisper Base listens for Norwegian.")
+    });
+    ctx.ok(back, "back on Whisper Base with Norwegian");
     let _ = app.close();
     Ok(())
 }
 
 /// PT `dictationParakeet` (11 assertions): Task 29. Parakeet is asked for auto, so the English sentence
-/// comes back in English though the stored language is Norwegian; its language picker is disabled; no
+/// comes back in English though the stored language is Norwegian; its row says so; no
 /// Parakeet pass outlives its pass and no Whisper server ever starts.
 pub fn dictation_parakeet(ctx: &mut Ctx) -> Result<(), String> {
     let engine = engine_dir(ctx.packaged);
@@ -1026,8 +990,8 @@ pub fn dictation_parakeet(ctx: &mut Ctx) -> Result<(), String> {
     let switched = set_switch(ctx, &mut app, "dictation-enabled", true);
     let lang = probe(&mut app, "dict.lang", Value::Null);
     ctx.ok(
-        switched && lang["disabled"] == json!(true) && lang["limited"] == json!(true),
-        "its language picker is disabled with the icon beside it",
+        switched && lang["text"] == json!("Parakeet v3 (4 bit) listens for any language."),
+        "the voice models row says that it listens for any language",
     );
     // The warm-up runs a silent pass a moment after switching on, then ends. That the pass RUNS is the
     // engine tests' to prove; here only that nothing is left behind once it could have.

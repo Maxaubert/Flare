@@ -278,7 +278,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 53] = [
+pub const SCENES: [&str; 57] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
@@ -324,9 +324,14 @@ pub const SCENES: [&str; 53] = [
     "dictation-pill-message",
     "dictation-mark-sidebar",
     "dictation-page-top",
-    "dictation-page-models",
-    "dictation-page-ask",
     "dictation-page-end",
+    // Settings > Dictation > Voice models: nothing yet, the cards, and the setup drawer's steps.
+    "dictation-voice-empty",
+    "dictation-voice-models",
+    "dictation-voice-langs",
+    "dictation-voice-choose",
+    "dictation-voice-download",
+    "dictation-voice-ask",
     "dictation-widget-listening",
     "dictation-widget-starting",
     "dictation-widget-pick",
@@ -521,7 +526,46 @@ pub(crate) fn scene_args(name: &str, args: &Args) -> Args {
 
 /// The scenes that draw the Dictation page through the real Settings frame.
 pub(crate) fn is_dictation_page_scene(name: &str) -> bool {
-    name.starts_with("dictation-page-")
+    name.starts_with("dictation-page-") || is_dictation_voice_scene(name)
+}
+
+/// Those of them that show the Voice models page.
+pub(crate) fn is_dictation_voice_scene(name: &str) -> bool {
+    name.starts_with("dictation-voice-")
+}
+
+/// What a Dictation page scene has on this PC and in its preferences.
+fn stage_dictation(scene: &str, prefs: &PrefStore) {
+    use flare_dictation::catalog::GPU_PACK;
+    let pack = GPU_PACK.id;
+    match scene {
+        "dictation-voice-empty"
+        | "dictation-voice-langs"
+        | "dictation-voice-choose"
+        | "dictation-voice-ask" => {
+            prefs.set("flare.dictation.model", "");
+            crate::dictation_ctl::scene_page(&[pack], None);
+        }
+        "dictation-voice-download" => {
+            prefs.set("flare.dictation.model", "");
+            crate::dictation_ctl::scene_page(&[pack], Some(("nb-whisper-large", 42)));
+        }
+        "dictation-voice-models" => {
+            // Made for Norwegian and in use, one that knows every language, and one on its way.
+            prefs.set("flare.dictation.model", "nb-whisper-large");
+            prefs.set("flare.dictation.language", "no");
+            prefs.set(
+                flare_dictation::voice::VOICES_KEY,
+                r#"{"added":["auto","no"],"from":{}}"#,
+            );
+            crate::dictation_ctl::scene_page(
+                &[pack, "nb-whisper-large", "nb-whisper-small", "parakeet-v3"],
+                Some(("large-v3-turbo", 50)),
+            );
+        }
+        // Base in use.
+        _ => crate::dictation_ctl::scene_page(&["base"], None),
+    }
 }
 
 /// The scenes that draw the pill over the front tab's terminal, in the real window.
@@ -529,8 +573,6 @@ pub(crate) fn is_dictation_pill_scene(name: &str) -> bool {
     name.starts_with("dictation-pill-")
 }
 
-/// How far the Dictation page is scrolled (css px) when the scene shows the models card.
-pub(crate) const DICTATION_MODELS_SCROLL: f32 = 633.5;
 /// More than the page is tall: the view clamps it to the foot.
 pub(crate) const DICTATION_END_SCROLL: f32 = 5000.0;
 
@@ -1215,12 +1257,7 @@ impl Scene {
             }
         }
         if is_dictation_page_scene(scene) {
-            // Base in use, Small at half its download, the rest not downloaded; the question open on the third scene.
-            crate::dictation_ctl::scene_page(
-                &["base"],
-                Some(("small", 50)),
-                (scene == "dictation-page-ask").then_some("parakeet-v3"),
-            );
+            stage_dictation(scene, &self.prefs);
         }
         let post: Post = {
             let queue = self.queue.clone();
@@ -1377,13 +1414,29 @@ impl Scene {
             }
             SettingsOpen::Help => self.term_key("F1", "F1", false),
         }
-        match scene {
-            "dictation-page-models" | "dictation-page-ask" => {
-                bridge.set_scroll_y(DICTATION_MODELS_SCROLL)
+        // Past the end: the view stops at its foot, with the GPU card and From any app.
+        if scene == "dictation-page-end" {
+            bridge.set_scroll_y(DICTATION_END_SCROLL);
+        }
+        if is_dictation_voice_scene(scene) {
+            let voice = self.app.global::<crate::VoiceBridge>();
+            let row = flare_settings::page::dictation::VOICE_ROW;
+            bridge.invoke_row_button(row.into(), "open".into());
+            match scene {
+                "dictation-voice-langs" => voice.invoke_open_drawer("setup".into()),
+                "dictation-voice-choose" | "dictation-voice-download" => {
+                    voice.invoke_open_drawer("setup".into());
+                    voice.invoke_drawer_pressed("no".into());
+                }
+                "dictation-voice-ask" => {
+                    voice.invoke_open_drawer("setup".into());
+                    voice.invoke_drawer_pressed("auto".into());
+                    voice.invoke_drawer_pressed("parakeet-v3".into());
+                }
+                _ => {}
             }
-            // Past the end: the view stops at its foot, with the GPU card and From any app.
-            "dictation-page-end" => bridge.set_scroll_y(DICTATION_END_SCROLL),
-            _ => {}
+            // Rust hears the page's own size a turn later.
+            self.settle(2);
         }
         // Long enough for the help panel's slide (460 ms) and the flashes to be over.
         self.settle(30);
