@@ -308,15 +308,33 @@ impl AppCtl {
             self.close_menu();
             return;
         }
+        let rows = self.mark_menu_rows();
+        self.show_menu(MenuKind::Sessions, rows, MARK_MENU_X, BAR_H);
+    }
+
+    /// The Flare mark's rows as they are now (rule 1721), which the Mac's Sessions menu shows too (rule 1972).
+    pub(crate) fn mark_menu_rows(&self) -> Vec<(MenuRowData, String)> {
         let all = self.claude_all_facts();
-        let rows = mark_rows(
+        mark_rows(
             &all,
             &self.claude_run.queued_compacts(),
             &self.rc_sessions(&all),
             self.key_label_of(ChordId::SearchSessions),
             self.key_label_of(ChordId::Settings),
-        );
-        self.show_menu(MenuKind::Sessions, rows, MARK_MENU_X, BAR_H);
+        )
+    }
+
+    /// A pick in the Mac's Sessions menu (rule 1972): a mark row's path, run as the mark's own pick. Its Remote Control
+    /// "All sessions" reaches every session listed now, as the menu closed when it was picked.
+    #[cfg(target_os = "macos")]
+    pub fn mac_session_picked(&mut self, path: &str) {
+        if let Some(pick) = Pick::of_path(path) {
+            self.session_pick("", pick);
+            return;
+        }
+        let all = self.claude_all_facts();
+        let ids = crate::claude_sessions::rc_listed(&all);
+        self.rc_picked(path, ids);
     }
 
     /// A pick in a tab's menu or the mark's menu that is a session row: handled (true). `tab` is "" for the mark's.

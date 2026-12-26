@@ -305,6 +305,92 @@ mod mac {
         );
     }
 
+    /// Rule 1972: a live menu is made again from its source each time it opens: a greyed item stays greyed with its
+    /// reason, a tick is AppKit's state, a submenu holds its children, and a pick reaches the handler with its id.
+    fn a_live_menu_is_filled_from_its_items_and_picks_reach_the_handler() {
+        use flare_win::menu_bar;
+        use flare_win::menu_spec::{LiveItem, Tick};
+        use objc2_app_kit::NSMenuDelegate;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let mtm = mtm();
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+        assert!(menu_bar::install(&spec(), Rc::new(|_| {})));
+        let item = |title: &str, hint: &str, enabled: bool, id: Option<usize>| LiveItem {
+            title: title.into(),
+            hint: hint.into(),
+            enabled,
+            id,
+            ..LiveItem::default()
+        };
+        let mut rc = item("Remote Control", "1 of 2", true, None);
+        rc.separator_before = true;
+        rc.children = vec![
+            LiveItem {
+                tick: Tick::Mixed,
+                ..item("All Sessions", "1 of 2 on", true, Some(2))
+            },
+            LiveItem {
+                tick: Tick::On,
+                ..item("proj", "On", true, Some(3))
+            },
+        ];
+        let items = vec![
+            item("Compact All Sessions", "2", true, Some(0)),
+            item("End All Sessions", "None running", false, Some(1)),
+            rc,
+        ];
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let sink = got.clone();
+        assert!(menu_bar::make_live(
+            "Help",
+            Rc::new(move || Some(items.clone())),
+            Rc::new(move |id| sink.borrow_mut().push(id))
+        ));
+        let help = app
+            .mainMenu()
+            .and_then(|m| m.itemAtIndex(4))
+            .and_then(|i| i.submenu())
+            .expect("help");
+        let delegate = help.delegate().expect("the live delegate");
+        delegate.menuNeedsUpdate(&help);
+        assert!(!help.autoenablesItems());
+        assert_eq!(
+            help.numberOfItems(),
+            4,
+            "three items and the rule above Remote Control"
+        );
+        let compact = help.itemAtIndex(0).expect("compact");
+        assert!(compact.isEnabled());
+        assert_eq!(compact.action(), Some(menu_bar::live_item_selector()));
+        let end = help.itemAtIndex(1).expect("end");
+        assert!(!end.isEnabled(), "greyed");
+        let shown = format!(
+            "{} {}",
+            end.title(),
+            end.subtitle().map(|s| s.to_string()).unwrap_or_default()
+        );
+        assert!(shown.contains("None running"), "{shown}");
+        assert!(help.itemAtIndex(2).expect("rule").isSeparatorItem());
+        let rcm = help
+            .itemAtIndex(3)
+            .and_then(|i| i.submenu())
+            .expect("the Remote Control submenu");
+        assert_eq!(rcm.numberOfItems(), 2);
+        assert_eq!(
+            rcm.itemAtIndex(0).expect("all").state(),
+            menu_bar::tick_state(Tick::Mixed)
+        );
+        assert_eq!(
+            rcm.itemAtIndex(1).expect("proj").state(),
+            menu_bar::tick_state(Tick::On)
+        );
+        help.performActionForItemAtIndex(0);
+        rcm.performActionForItemAtIndex(1);
+        assert_eq!(*got.borrow(), vec![0, 3]);
+    }
+
     fn a_menu_item_and_its_key_equivalent_reach_the_handler_with_the_tag() {
         use flare_win::menu_bar;
         use objc2_app_kit::{NSEvent, NSEventModifierFlags as F, NSEventType};
@@ -1097,6 +1183,10 @@ mod mac {
         (
             "menu_bar_is_built_from_the_spec_with_its_keys_and_actions",
             the_menu_bar_is_built_from_the_spec_with_its_keys_and_actions,
+        ),
+        (
+            "a_live_menu_is_filled_from_its_items_and_picks_reach_the_handler",
+            a_live_menu_is_filled_from_its_items_and_picks_reach_the_handler,
         ),
         (
             "a_menu_item_and_its_key_equivalent_reach_the_handler_with_the_tag",

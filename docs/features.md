@@ -3995,7 +3995,10 @@ the PC showed the tabs as working.
   30, 30, 129, 170, 219, 249, through the real link worker over ssh to a small stand-in for the Mac's Flare (not yet a live tab
   between two Flares), three runs each, with calls of a few ms and 12 ms longer. One notch: 3, 1, now 3. Far up a long transcript Claude itself sometimes jumps hundreds of rows more or less
   while it loads older messages, on both systems, which this does not change.
-- **Not yet.** A PC's session shown on a Mac, or on another PC (there the link's bunching slows a quick spin); Codex and
+- **The reverse (rule 1971, 2026-12-22).** A PC's Claude shown on a Mac scrolled 3 rows a wheel report, about 3 times
+  a tab beside it. The Mac's Flare now counts the rows the Mac's Claude would scroll and sends a PC notch only for 3 of
+  them, a burst of reports read together (3 rows, then 1 each), calls 100 ms apart. Not measured live yet.
+- **Not yet.** A PC's session on another PC (there the link's bunching slows a quick spin); Codex and
   Antigravity were not measured. The numbers are one version's and need a new measurement when Claude changes its curve.
 
 ## Live account switch for Claude tabs, after Hats, 2026-12-16
@@ -4141,9 +4144,11 @@ compact that waits for the turn).
   has a "Sessions" tooltip, Tab reaches it like the title buttons (Space or Enter opens the menu), and screen readers
   see a button named "Flare menu". A double-click on the mark opens and closes the menu; in the sidebar's bar the rest
   of the bar still maximises the window.
-- **macOS** (rule 1723): the mark is hidden behind the traffic lights, so the menu bar has a Sessions menu with "Search
-  Sessions..." (Cmd+Shift+H), "Compact All Sessions", "End All Sessions" and "Start Sessions in All Tabs", the same
-  picks as the mark's rows (Settings is in the Flare menu already).
+- **macOS** (rules 1723, 1972): the mark is hidden behind the traffic lights, so the menu bar has a Sessions menu with "Compact
+  All Sessions", "End All Sessions", "Start Sessions in All Tabs" and "Search Sessions..." (Cmd+Shift+H), the same picks
+  as the mark's rows (Settings is in the Flare menu already). It is made from the mark's rows each time it opens: their
+  counts, greyed rows with their reason (a subtitle on macOS 14.4 and later, else in brackets), and a "Remote Control"
+  submenu with "All Sessions" (mixed while some are on) and a ticked item per session.
 - **Tests.** `claude_sessions.rs` (rows by state, the compact queue), `appctl/tests/claude_sessions_tests.rs` (the
   picks in the window, the mark's click against a drag, Codex and agy on their recorded screens, the drawn menus), `ui_tests/menus.rs` (the keys),
   `mac_menu.rs` (the Sessions menu). Off-screen renders of both menus: set `FLARE_SAVE_SESSION_MENU_PNG` to a folder

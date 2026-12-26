@@ -2771,6 +2771,7 @@ fn install_mac_menu(app: &AppWindow, kp: Rc<KeyPath>) {
     let weak = app.as_weak();
     slint::Timer::single_shot(Duration::ZERO, move || {
         let kp = kp.clone();
+        let live_kp = kp.clone();
         let weak = weak.clone();
         let handler: flare_win::menu_bar::MenuHandler = Rc::new(move |tag, held| {
             let Some(cmd) = crate::mac_menu::from_tag(tag) else {
@@ -2782,8 +2783,37 @@ fn install_mac_menu(app: &AppWindow, kp: Rc<KeyPath>) {
         });
         if !flare_win::menu_bar::install(&crate::mac_menu::main_menu(), handler) {
             log::warn!("the menu bar could not be installed");
+            return;
         }
+        install_sessions_menu(live_kp);
     });
+}
+
+/// The Sessions menu is made again from the Flare mark's rows each time it opens (rule 1972): counts, greyed rows
+/// with their reasons and the Remote Control submenu. A pick runs on the next turn of the loop, as the mark's would.
+#[cfg(target_os = "macos")]
+fn install_sessions_menu(kp: Rc<KeyPath>) {
+    let paths: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+    let (kp2, paths2) = (kp.clone(), paths.clone());
+    let source: flare_win::menu_bar::LiveSource = Rc::new(move || {
+        let mut rows = None;
+        kp2.with_ctl(&mut |c| rows = Some(c.mark_menu_rows()));
+        let (items, p) = crate::mac_menu::sessions_items(&rows?);
+        *paths2.borrow_mut() = p;
+        Some(items)
+    });
+    let handler: flare_win::menu_bar::LiveHandler = Rc::new(move |id| {
+        let Some(path) = paths.borrow().get(id).cloned() else {
+            return;
+        };
+        let kp = kp.clone();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            kp.with_ctl(&mut |c| c.mac_session_picked(&path));
+        });
+    });
+    if !flare_win::menu_bar::make_live("Sessions", source, handler) {
+        log::warn!("the Sessions menu could not be made live");
+    }
 }
 
 /// A menu item: a key item is its key press, through the same path a typed key takes (a key a
