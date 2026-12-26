@@ -41,7 +41,8 @@ component PlaceRow inherits Rectangle {
     in property <bool> key-mark;
     callback clicked();
     callback folded();
-    property <length> pad: root.place.child ? 44px : root.place.fold != 0 ? 26px : 14px;
+    // The icons of the places and of the computer stand in one column, with room for the arrow before them.
+    property <length> pad: root.place.child ? 44px : 26px;
 
     pure function glyph(kind: int) -> string {
         return kind == 1 ? Glyphs.side-home : kind == 2 ? Glyphs.side-desktop : kind == 3 ? Glyphs.side-documents
@@ -311,6 +312,7 @@ export component FolderWindow inherits Rectangle {
     out property <length> places-x: place-list.absolute-position.x;
     out property <length> places-y: place-list.absolute-position.y;
     out property <length> places-w: place-list.width;
+    out property <length> places-scrolled: place-list.content-y;
     out property <length> cards-x: card-list.absolute-position.x;
     out property <length> cards-y: card-list.absolute-position.y;
     out property <length> cards-w: card-list.width;
@@ -353,6 +355,7 @@ export component FolderWindow inherits Rectangle {
     height: 100%;
     changed open => {
         if root.open {
+            place-list.content-y = 0px;
             fs.focus();
         }
     }
@@ -480,9 +483,10 @@ export component FolderWindow inherits Rectangle {
         // ---- the places
         place-list := Flickable {
             x: 10px;
-            y: 20px;
+            // The first place stands level with the path beside it.
+            y: 28px;
             width: root.side-w - 20px;
-            height: max(0px, parent.height - 2 * self.y);
+            height: max(0px, parent.height - self.y - 18px);
             content-width: self.width;
             content-height: places-col.preferred-height;
             places-col := VerticalLayout {
@@ -508,6 +512,14 @@ export component FolderWindow inherits Rectangle {
                     }
                 }
             }
+        }
+
+        ViewThumb {
+            x: root.side-w - self.width - 2px;
+            y: place-list.y;
+            view-h: place-list.height;
+            content-h: place-list.content-height;
+            scrolled: place-list.content-y;
         }
 
         // ---- the folder shown
@@ -919,6 +931,7 @@ export component FolderWindowPreview inherits Window {
     out property <length> places-x: win.places-x;
     out property <length> places-y: win.places-y;
     out property <length> places-w: win.places-w;
+    out property <length> places-scrolled: win.places-scrolled;
     out property <length> cards-x: win.cards-x;
     out property <length> cards-y: win.cards-y;
     out property <length> cards-w: win.cards-w;

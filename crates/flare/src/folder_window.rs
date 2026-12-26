@@ -11,7 +11,7 @@
 use flare_tabs::sidebar_rows::PathRules;
 use flare_tabs::tabs::Os;
 
-use crate::past_sessions::{PastSession, Want, Why, add_newest};
+use crate::past_sessions::{Added, PastSession, Want, Why, add_newest};
 use crate::places::{Place, PlaceKind};
 use crate::remote_folder::{Listing, below, child, crumbs, unreachable_line};
 use crate::session_search::{Key, key_of};
@@ -192,7 +192,12 @@ impl FolderWindow {
 
     fn mark_came(&mut self) {
         let Some(came) = self.came.take() else { return };
-        self.marked = self.folders.iter().position(|f| *f == came);
+        // Windows writes one folder in more than one way: a path that was typed or pinned can have other capitals.
+        let any_case = (self.path()).is_some_and(|p| self.rules_of(p) == PathRules::Windows);
+        let same = |f: &String| *f == came;
+        let alike = |f: &String| any_case && f.to_lowercase() == came.to_lowercase();
+        let folders = &self.folders;
+        self.marked = (folders.iter().position(same)).or_else(|| folders.iter().position(alike));
     }
 
     /// The folder does not list. `line` is why, in the computer's words.
@@ -558,6 +563,20 @@ impl FolderWindow {
             .unwrap_or_default()
     }
 
+    /// Puts a session at its place ([`Sessions::add`]). The mark stays on the session it is on: a row that comes in over
+    /// it never puts another one under Enter.
+    pub fn add_session(&mut self, s: PastSession) -> Option<Added> {
+        let marked = self.marked.filter(|_| self.area == Area::Sessions);
+        let on = marked.and_then(|i| self.sessions.get(i)).map(key_of);
+        let added = self.sessions.add(s)?;
+        if let Some(on) = on {
+            let at = self.sessions.iter().position(|s| key_of(s) == on);
+            // It fell off the end: the last row is the nearest.
+            self.marked = at.or(self.sessions.len().checked_sub(1));
+        }
+        Some(added)
+    }
+
     /// What stands in place of the sessions: a heading, a line, and whether "Try again" is under them.
     pub fn session_note(&self) -> (String, &'static str, bool) {
         if self.loading || self.sessions.loading() || self.sessions.len() > 0 {
@@ -683,7 +702,7 @@ impl Sessions {
 
     /// Puts a session at its place in the part that is looked for now: how the rows change (`past_sessions::Added`, with
     /// the places counted over both parts), and whether the last row of that part went.
-    pub fn add(&mut self, s: PastSession) -> Option<crate::past_sessions::Added> {
+    fn add(&mut self, s: PastSession) -> Option<Added> {
         let (list, from, max) = match self.look {
             Look::Idle => return None,
             Look::Own => (&mut self.own, 0, OWN_MAX),
@@ -1000,6 +1019,42 @@ mod tests {
         w.go(At::Drives);
         assert_eq!(w.sessions.len(), 0, "another place has its own");
         assert_eq!(w.session_note().0, "Open a drive to see its sessions");
+    }
+
+    #[test]
+    fn the_mark_stays_on_its_session_when_a_newer_one_comes_in() {
+        const HERE: &str = r"C:\a";
+        let mut w = pc();
+        at(&mut w, HERE, &["b"]);
+        w.sessions.begin(HERE);
+        w.add_session(session(1, 50, HERE));
+        w.add_session(session(2, 40, HERE));
+        w.next_area(true);
+        w.step(true);
+        assert_eq!((w.area(), w.marked()), (Area::Sessions, Some(1)));
+        w.add_session(session(3, 5, HERE));
+        assert_eq!(w.marked(), Some(2));
+        let on = w.sessions.get(2).map(|s| s.id.clone());
+        assert_eq!(on, Some(session(1, 50, HERE).id));
+        // A mark in another part has nothing to do with it.
+        w.next_area(true);
+        let was = w.marked();
+        w.add_session(session(4, 1, HERE));
+        assert_eq!(w.marked(), was);
+    }
+
+    #[test]
+    fn up_finds_the_folder_when_its_path_has_other_capitals() {
+        let mut w = pc();
+        at(&mut w, r"d:\WORK\atlas", &[]);
+        w.up();
+        w.listed(listing(r"d:\WORK", &["Aa", "Atlas"]));
+        assert_eq!(w.marked(), Some(1));
+        let mut mac = FolderWindow::far("mac", "Mac mini", Some(Os::Mac));
+        at(&mut mac, "/work/atlas", &[]);
+        mac.up();
+        mac.listed(listing("/work", &["Atlas", "atlas"]));
+        assert_eq!(mac.marked(), Some(1), "two folders there");
     }
 
     #[test]

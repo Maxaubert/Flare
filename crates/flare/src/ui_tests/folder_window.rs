@@ -472,6 +472,39 @@ fn the_marked_row_is_kept_in_sight_and_a_new_folder_starts_at_its_top() {
     }
 }
 
+/// The places have their own scroll, which starts at the top each time the window opens.
+#[test]
+fn many_places_scroll_and_a_new_window_starts_at_the_first() {
+    for s in SCALES2 {
+        let h = open(s);
+        let c = &h.comp;
+        c.set_places(model((0..60).map(|_| place("A place", 0)).collect()));
+        settle(&h);
+        c.set_part(0);
+        c.set_at(50);
+        settle(&h);
+        assert!(c.get_places_scrolled() < -20.0 * ROW, "{s}: down to it");
+        c.set_open(false);
+        c.set_at(-1);
+        h.advance(500);
+        c.set_open(true);
+        settle(&h);
+        assert_eq!(c.get_places_scrolled(), 0.0, "{s}");
+    }
+}
+
+/// Mockup W3: the first place is level with New tab here.
+#[test]
+fn the_first_place_is_level_with_the_path() {
+    for s in SCALES {
+        let h = open(s);
+        let c = &h.comp;
+        let place = c.get_places_y() + ROW / 2.0;
+        let head = c.get_open_y() + c.get_open_h() / 2.0;
+        assert!((place - head).abs() <= 1.0, "{s}: {place} and {head}");
+    }
+}
+
 #[test]
 fn long_names_stay_in_their_part() {
     let long = "a very long name that goes on and on ".repeat(6);

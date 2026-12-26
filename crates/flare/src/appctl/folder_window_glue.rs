@@ -322,7 +322,7 @@ impl AppCtl {
         let Some(ui) = &mut self.rfolder else { return };
         let place = ui.win.place_of(&s);
         let row = row_of(&s, &place, None, SystemTime::now());
-        let Some(added) = ui.win.sessions.add(s) else {
+        let Some(added) = ui.win.add_session(s) else {
             return;
         };
         if let Some(app) = self.weak.upgrade() {
@@ -336,6 +336,8 @@ impl AppCtl {
             use slint::Model;
             ui.rows.remove(ui.rows.row_count() - 1);
         }
+        // The mark goes with its session.
+        self.push_rfolder_mark();
     }
 
     /// The tabs changed: the cards say what runs now.

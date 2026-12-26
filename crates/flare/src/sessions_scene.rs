@@ -332,12 +332,20 @@ fn sessions_there(machine: &str) -> Vec<(&'static str, u64, &'static str, &'stat
     }
 }
 
-/// The two linked computers. In `history-silent` the office PC does not answer.
+/// The scene of the folder window while the computer is still asked.
+pub const LOADING: &str = "folder-window-loading";
+
+/// The two linked computers. In `history-silent` the office PC does not answer; in [`LOADING`] the Mac takes its time.
 pub fn computers(name: &str) -> Told {
     let silent = name == "history-silent";
+    let slow = name == LOADING;
     Told(Arc::new(move |machine, method, params| {
         if silent && machine == OFFICE {
             return Err(LinkError::Down("no route to host".into()));
+        }
+        if slow && method != Method::RemotePlaces {
+            // sync-ok: a worker of the scene, which ends with its picture
+            std::thread::sleep(Duration::from_secs(20));
         }
         Ok(match method {
             Method::RemoteSessions => far_sessions(machine, params),

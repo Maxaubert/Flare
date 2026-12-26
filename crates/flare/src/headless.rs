@@ -280,7 +280,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 63] = [
+pub const SCENES: [&str; 65] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
@@ -315,12 +315,14 @@ pub const SCENES: [&str; 63] = [
     "history-words",
     "history-none",
     "history-silent",
+    "history-long",
     "folder-window",
     "folder-window-far",
     "folder-window-long",
     "folder-window-many",
     "folder-window-none",
     "folder-window-fail",
+    "folder-window-loading",
     "settings",
     "update-chip",
     "update-chip-notice",
@@ -1882,7 +1884,7 @@ impl Scene {
             c.set_here_ports(sessions_scene::here_ports());
             c.set_far_links(Arc::new(sessions_scene::computers(name)));
             c.set_machines(sessions_scene::machines());
-            if name == "folder-window-far" {
+            if matches!(name, "folder-window-far" | sessions_scene::LOADING) {
                 c.open_remote_folder(sessions_scene::MAC);
             } else if name.starts_with("folder-window") {
                 c.choose_folder();
@@ -1892,16 +1894,36 @@ impl Scene {
         }
         self.win
             .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        if name == sessions_scene::LOADING {
+            return self.wait_places(name);
+        }
         self.wait_past(name)?;
         let words = match name {
             "history-words" => "test",
             "history-none" => "invoice",
+            "history-long" => "visits",
             _ => "",
         };
         if !words.is_empty() {
             self.type_text(words);
             self.wait_past(name)?;
         }
+        self.advance(400);
+        self.pump();
+        Ok(())
+    }
+
+    /// The folder window has its places and the computer is still asked for the rest.
+    fn wait_places(&self, name: &str) -> Result<(), String> {
+        let until = Instant::now() + Duration::from_secs(5);
+        while self.app.get_rfolder_places().row_count() < 5 {
+            if Instant::now() >= until {
+                return Err(format!("the scene {name} did not get its places"));
+            }
+            std::thread::sleep(Duration::from_millis(5)); // sync-ok: scene tooling, waits for the workers
+            self.pump();
+        }
+        self.advance(200);
         self.advance(400);
         self.pump();
         Ok(())
