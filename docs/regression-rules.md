@@ -9805,6 +9805,51 @@ by `a_mac_resume_lets_another_account_continue_only_when_asked` (`flare-shells` 
 `a_switched_resume_lets_another_account_continue` (`macos/integration.rs`, real zsh and bash, macOS only). Not
 checked: fish (not installed on the test Mac), and a real cross-account resume. Source: Mac gap audit, 2026-12-22.
 
+## Session bridge on macOS (2026-12-22)
+
+The Mac catch-up plan, batch 7 (`docs/superpowers/specs/2026-12-22-mac-catch-up.md`). The bridge's helper and MCP side
+run on a Mac over Unix sockets, with the protocol of rules 1444 to 1452 unchanged. `docs/session-bridge.md`.
+
+1951. **macOS: a program of Flare's own gets a local endpoint with the channel's guards.** `flare_ctl::pipe` (`uds.rs`)
+has the Windows API: `local_pipe_name(tag)` is `<per-user temp folder>/flare-ctl/local-<16 hex of the uid>-<8 hex of the
+tag>.sock` (short enough for `sun_path` whatever the tag); `LocalListener::bind` takes the first-instance lock, makes the
+socket 0600 in the 0700 folder, so a second bind fails; `accept` blocks and drops a client of another user
+(`getpeereid`) unread; `PipeEnd::client_process_id` is `LOCAL_PEERPID`; `open_local` checks the server's uid before a
+byte is sent; dropping the listener removes the socket only while it is still the one it bound. The bridge's MCP side
+says the bridge is off for no socket and for a dead one (connect refused while the lock is free: a helper that was
+killed; the next helper removes it). Held by `a_local_socket_path_fits_in_sun_path_and_differs_per_tag`,
+`a_local_listener_is_first_and_only_and_knows_its_client` (`flare-ctl` `uds.rs`) and, now on macOS too,
+`the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it` and `a_client_running_under_flare_is_refused`
+(`flare-session-bridge/tests/bridge.rs`).
+1952. **macOS: an orphan adopted by launchd is no way around the "not under Flare" check.** launchd (pid 1) adopts every
+orphan and its start cannot be read by this user, so `client_refusal` (rule 1451) would walk an orphan up to launchd
+and serve it. `flare_session_bridge::macos` counts a parent of launchd as an ended starter, so the chain ends at the
+orphan, which is served only when it started before Flare or is the shell: the main program of a known terminal app
+(`TERMINALS`: Terminal, iTerm2, Ghostty, Warp; not WezTerm, whose config runs Lua, nor Alacritty, which has no
+Developer ID signature) in `/Applications` or `/System/Applications` whose running program meets its maker's code
+requirement (`signed_as`: Apple's anchor for Terminal, the Developer ID team for the others), never
+any `.app/Contents/MacOS/` program (Xcode's nested `Python.app` is what `/usr/bin/python3` runs, an Electron editor
+runs as `node`), or as another user's process only `sshd` or `sshd-session` (`SYSTEM_STARTERS`). Another user alone
+is not enough: setuid programs such as `login -f $USER` (no password for oneself) or `crontab` run as root for anyone,
+so a program in a tab can leave one behind as an orphan whose parent is launchd.
+Every start is read with sysctl `KERN_PROC_PID` (`kp_proc.p_starttime`), readable for root's processes too, so the walk
+goes on through `login` or `sudo` instead of being served there, and the table is one snapshot: a process whose start
+cannot be read is left out, so the walk never meets an unreadable parent. Flare is the helper's parent
+(`getppid`); a helper whose parent is already launchd (Flare had gone) does not serve. Still defence in depth, not a
+boundary: `open -a`, `osascript` or a launchd job can start a program for an agent, and a real terminal can be
+started with a command. `/Applications` is writable by an administrator account, which is why the path alone is not
+trusted: an app a program in a tab placed there lacks the terminal maker's signature. A tunnel in a terminal window,
+over ssh or started before Flare is served; one in a tmux server or launchd agent started after Flare is refused. Held
+by `a_parent_of_launchd_is_an_ended_starter`, `only_an_installed_terminal_counts_as_the_shell`,
+`only_sshd_of_another_user_counts_as_the_shell`, `a_terminal_counts_only_with_its_makers_signature`, `every_processs_start_is_readable` (`flare-session-bridge` `macos.rs`) and
+`real_children_and_orphans_are_refused_on_a_mac` (`tests/bridge.rs`, which fails without the launchd rule).
+1953. **The Mac plugin is its own manifest and zip.** `plugin/plugin.macos.json` is `plugin.json` with
+`helpers.macos` (`flare-session-bridge`, `--helper`) in place of the Windows `helper`, and `pack.sh` ships it as
+`plugin.json` beside the Mac program (`ditto`, no quarantine or extended attributes). One manifest with both would
+need both programs in each zip (discovery checks every system's helper exists, rule 1057), and a released Windows build
+refuses the `helpers` key. Held by `the_plugin_manifest_is_valid_and_asks_for_exactly_its_four_permissions`
+(`tests/bridge.rs`: both manifests load, name their own program and say the same apart from the helper).
+
 1911. **On macOS a helper run's timeout ends everything it started.** agy, the accounts' checks (`agy_usage::run_with`)
 and the git marks' `git` and `gh` (`git_watch::ProcRunner`) start their program as the leader of a new process group
 (`flare_proc::own_group`, `process_group(0)`); at the timeout the whole group gets SIGKILL (`killpg`) before the program

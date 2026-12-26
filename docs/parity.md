@@ -1854,3 +1854,15 @@ Where it stands (2026-11-09, the spec's progress line has the runs): the `e2e-ma
 the full hand run 42655597593 (72 scenarios, 29 gated with a reason, the opt-in visualTour not run). Not green there:
 the `macos` job's `flare-web::cef_macos` tests (the network observers, the panel's picture, the engine's switches),
 which fail on the base branch `feat/macos-5-web-panel` too and belong to phase 5.
+
+## Mac catch-up, batch 7: the session bridge (2026-12-22)
+
+The session bridge (`docs/session-bridge.md`, regression rules 1951 to 1953) on a Mac. Stands in for the Windows
+helper, pipe and process facts; the protocol is the same.
+
+- [x] The helper serves an owner-only local socket (first instance only, another user dropped by `getpeereid`), the MCP side checks the server's uid, and with no helper (or a dead socket) every tool says the bridge is off. Stands in for the named pipe `LocalListener`. (macOS: a_local_listener_is_first_and_only_and_knows_its_client, crates/flare-ctl/src/uds.rs; the_mcp_side_reaches_the_helper_over_the_pipe_and_says_off_without_it, crates/flare-session-bridge/tests/bridge.rs)
+- [x] A client under Flare, or an orphan made after Flare (adopted by launchd), is refused; a terminal app, an ssh login or a program older than Flare is served. Stands in for the ToolHelp walk and `explorer.exe`. (macOS: a_client_running_under_flare_is_refused, real_children_and_orphans_are_refused_on_a_mac, crates/flare-session-bridge/tests/bridge.rs; a_parent_of_launchd_is_an_ended_starter, only_an_installed_app_counts_as_the_shell, every_processs_start_is_readable, crates/flare-session-bridge/src/macos.rs)
+- [x] `pack.sh` builds the Mac plugin with `helpers.macos` (`plugin.macos.json`). Stands in for `pack.ps1`. (the_plugin_manifest_is_valid_and_asks_for_exactly_its_four_permissions, crates/flare-session-bridge/tests/bridge.rs)
+
+Not checked on a Mac: the plugin installed and turned on in the running app with a real tunnel, and a `tunnel-client`
+started from Terminal, iTerm or ssh being served live.
