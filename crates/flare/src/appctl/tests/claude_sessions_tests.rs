@@ -14,7 +14,7 @@ use crate::claude_sessions::{
 
 pub(super) const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
 
-const COPY_SESSION: &str = "Copy session ID";
+const COPY_SESSION: &str = "Session ID";
 
 pub(super) fn written(f: &Fx, cwd: &str) -> String {
     f.drain_writes();
@@ -176,8 +176,8 @@ fn the_rows_follow_the_tabs_and_show_their_counts() {
     let c = plain_shell(&f, "C:\\c");
     let a = idle_claude(&f, "C:\\a");
     let rows = tab_menu(&f, &a);
-    assert_eq!(rows[0].0, "Close tab", "the tab's own rows stay first");
-    assert_eq!(rows[1].0, "Copy folder path");
+    assert_eq!(rows[0].0, "New tab here", "the tab's own rows stay first");
+    assert_eq!(rows.last().unwrap().0, "Close tab");
     assert_eq!(
         manage_rows(&f, &a)[..4],
         [
@@ -2104,24 +2104,18 @@ fn both_menus_are_drawn_where_they_belong() {
     f.ctl.borrow_mut().open_tab_menu(&a, 120.0, 30.0);
     f.h.advance(0);
     let _ = f.h.render();
-    let (mx, my) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
-    let hr = 1.0_f32;
-    // The "Manage session" row's top in the open menu: rows of 28 px, a hairline between them.
-    let manage_top = || {
-        let rows = shown_rows()(&f);
-        let at = rows.iter().position(|r| r.0 == MANAGE).expect(MANAGE);
-        at as f32 * (28.0 + hr)
-    };
-    f.h.move_to(mx + 30.0, my + hr + manage_top() + 14.0);
+    let mx = f.h.comp.get_menu_panel_x();
+    f.h.move_to(mx + 30.0, calm_row_top(&f, MANAGE) + 14.0);
     f.h.advance(0);
     let _ = f.h.render();
     f.h.advance(0);
     let shot = f.h.render();
     save(&shot, "tab-menu-manage-session.png");
     let mw = f.h.comp.get_menu_w();
-    let row = manage_top();
-    let flyout = shot.px(f.h.phys(mx + mw + 60.0), f.h.phys(my + row + 14.0));
-    let beside = shot.px(f.h.phys(mx + mw + 60.0), f.h.phys(my + row + 6.0 * 29.0));
+    let row = calm_row_top(&f, MANAGE);
+    // Over the flyout's first row is the page, beside the row the flyout.
+    let flyout = shot.px(f.h.phys(mx + mw + 100.0), f.h.phys(row + 4.0));
+    let beside = shot.px(f.h.phys(mx + mw + 100.0), f.h.phys(row - 20.0));
     assert_ne!(flyout, beside, "the flyout is drawn beside its row");
     f.ctl.borrow_mut().close_menu();
     // A busy tab's flyout, for the record.
@@ -2129,8 +2123,8 @@ fn both_menus_are_drawn_where_they_belong() {
     f.ctl.borrow_mut().open_tab_menu(&b, 300.0, 30.0);
     f.h.advance(0);
     let _ = f.h.render();
-    let (mx, my) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
-    f.h.move_to(mx + 30.0, my + hr + manage_top() + 14.0);
+    let mx = f.h.comp.get_menu_panel_x();
+    f.h.move_to(mx + 30.0, calm_row_top(&f, MANAGE) + 14.0);
     f.h.advance(0);
     let _ = f.h.render();
     f.h.advance(0);
@@ -2141,8 +2135,8 @@ fn both_menus_are_drawn_where_they_belong() {
     f.ctl.borrow_mut().open_tab_menu(&c, 480.0, 30.0);
     f.h.advance(0);
     let _ = f.h.render();
-    let (mx, my) = (f.h.comp.get_menu_panel_x(), f.h.comp.get_menu_panel_y());
-    f.h.move_to(mx + 30.0, my + hr + manage_top() + 14.0);
+    let mx = f.h.comp.get_menu_panel_x();
+    f.h.move_to(mx + 30.0, calm_row_top(&f, MANAGE) + 14.0);
     f.h.advance(0);
     let _ = f.h.render();
     f.h.advance(0);

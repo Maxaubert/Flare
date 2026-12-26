@@ -151,6 +151,32 @@ pub fn toggle_sidebar_mode(s: &PrefStore) {
     set_sidebar_mode_stored(s, next);
 }
 
+/// The computers whose tabs are folded in the sidebar (2026-12-26): a JSON array of machine ids, "" for this computer.
+const FOLDED_KEY: &str = "flare.sidebar.folded";
+
+pub fn folded_computers(s: &PrefStore) -> Vec<String> {
+    s.get(FOLDED_KEY)
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
+}
+
+/// Folds or opens a computer's tabs. A computer with no tabs now keeps its fold for the next time.
+pub fn set_computer_folded(s: &PrefStore, id: &str, folded: bool) {
+    let mut list = folded_computers(s);
+    if list.iter().any(|m| m == id) == folded {
+        return;
+    }
+    if folded {
+        list.push(id.to_string());
+    } else {
+        list.retain(|m| m != id);
+    }
+    s.set(
+        FOLDED_KEY,
+        &serde_json::to_string(&list).unwrap_or_default(),
+    );
+}
+
 /// Fires for both the mode and the width.
 pub fn on_sidebar_change(s: &PrefStore, cb: impl Fn() + Send + Sync + 'static) -> Subscription {
     on_any_change(s, &[MODE_KEY, WIDTH_KEY], cb)
@@ -167,6 +193,20 @@ mod tests {
         let s = PrefStore::memory();
         assert_eq!(sidebar_mode(&s), SidebarMode::Open);
         assert_eq!(sidebar_width(&s), 220);
+    }
+
+    #[test]
+    fn a_computers_fold_is_remembered() {
+        let s = PrefStore::memory();
+        assert!(folded_computers(&s).is_empty());
+        set_computer_folded(&s, "mini", true);
+        set_computer_folded(&s, "", true);
+        set_computer_folded(&s, "mini", true);
+        assert_eq!(folded_computers(&s), ["mini", ""]);
+        set_computer_folded(&s, "mini", false);
+        assert_eq!(folded_computers(&s), [""]);
+        s.set(FOLDED_KEY, "junk");
+        assert!(folded_computers(&s).is_empty());
     }
 
     #[test]

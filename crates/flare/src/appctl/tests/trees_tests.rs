@@ -200,7 +200,9 @@ fn the_folder_menus_flyout_lists_the_front_folder_first_and_no_starter() {
     assert_eq!(heads.len(), 1);
     assert_eq!(offered(f), ["C:\\b", "C:\\a", "C:\\c"]);
     let under = |(r, _): &(MenuRowData, String)| r.parent == i32::try_from(heads[0]).unwrap();
-    assert!(rows[heads[0] + 1..].iter().all(under));
+    assert!(rows[heads[0] + 1].0.parent >= 0);
+    let mut children = rows[heads[0] + 1..].iter().filter(|(r, _)| r.parent >= 0);
+    assert!(children.all(under));
     // A press on a pin that is not there changes nothing.
     f.h.comp.invoke_menu_trailing(0);
     assert_eq!(menu(f), rows);

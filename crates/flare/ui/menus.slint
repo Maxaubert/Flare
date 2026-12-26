@@ -10,6 +10,8 @@ import { PluginLogo } from "plugin_look.slint";
 component MenuItem inherits Rectangle {
     in property <MenuRow> item;
     in property <int> index;
+    // The widest the label asks for; a longer one elides.
+    in property <length> label-cap: 320px;
     in property <bool> expanded;
     // The keys are on this row (rule 1724): lit as under the pointer.
     in property <bool> keyed;
@@ -17,15 +19,15 @@ component MenuItem inherits Rectangle {
     in property <bool> nests: root.item.flyout && root.item.parent < 0;
     callback picked(int);
     callback trailing(int);
-    // The pointer came onto the row: its index and its top edge in window coordinates.
-    callback hovered(int, length);
+    // The pointer came onto the row: its index, its top edge and the pointer's x in window coordinates.
+    callback hovered(int, length, length);
     // The keys came onto the row: its index and its top edge in window coordinates (a flyout opens beside it).
     callback keyed-at(int, length);
     height: 28px;
     property <bool> lit: (ta.has-hover || root.expanded || root.keyed) && !root.item.disabled;
     property <bool> over: ta.has-hover;
     changed over => {
-        if root.over { root.hovered(root.index, root.absolute-position.y); }
+        if root.over { root.hovered(root.index, root.absolute-position.y, root.absolute-position.x + ta.mouse-x); }
     }
     changed keyed => {
         if root.keyed { root.keyed-at(root.index, root.absolute-position.y); }
@@ -161,8 +163,8 @@ component MenuItem inherits Rectangle {
             color: root.item.danger ? Theme.danger : root.lit ? Theme.text : Theme.text-soft;
             overflow: elide;
             // An eliding Text asks for no width, so the label claims what the unelided probe
-            // measures (up to 320 px, past which it elides) and the panel grows to it.
-            min-width: min(probe.preferred-width, 320px);
+            // measures (up to the cap, past which it elides) and the panel grows to it.
+            min-width: min(probe.preferred-width, root.label-cap);
         }
         Rectangle { min-width: 32px; horizontal-stretch: 1; }
         if root.item.hint != "": Text {
@@ -223,7 +225,24 @@ component MenuItem inherits Rectangle {
     }
 }
 
+// The line between two rows. Plain menus: one hairline between any two rows. A calm menu (the sidebar's three): none
+// between rows, and before a group's first row the hairline with 4 px of the menu's ground on each side.
+component MenuLine inherits Rectangle {
+    in property <bool> calm;
+    in property <bool> group;
+    height: !root.calm ? Px.hair() : root.group ? 8px + Px.hair() : 0px;
+    Rectangle {
+        y: root.calm ? 4px : 0px;
+        height: Px.hair();
+        visible: !root.calm || root.group;
+        background: Theme.divider;
+    }
+}
+
 export component ContextMenu inherits Rectangle {
+    // Lines only between groups, with 4 px over the first and under the last row (the sidebar's menus, 2026-12-26).
+    in property <bool> calm;
+    property <length> pad: root.calm ? 4px : 0px;
     in property <bool> open;
     in property <[MenuRow]> rows;
     in property <length> at-x;
@@ -259,6 +278,14 @@ export component ContextMenu inherits Rectangle {
     // Leaving a flyout row starts a grace period: the diagonal path into the flyout crosses the
     // rows below, so closing on the first touch would flicker the menu shut.
     property <bool> close-pending;
+    // The pointer crossed one more row toward the open flyout within the grace period: it gets another one.
+    property <bool> on-the-way;
+    // The flyout row the pointer crossed on its way into the open flyout: its flyout replaces the open one only when the
+    // pointer is not in that one by the end of the grace period. -1 for none.
+    property <int> next-sub: -1;
+    property <length> next-y;
+    // The pointer's x when it came onto the last row of the menu itself.
+    property <length> last-x;
     // The keys (rule 1724): the row they are on (-1 for none) and its top edge in window coordinates. `kb-shown`: a
     // key moved them, so that row is lit; the pointer takes the row over and the light with it.
     in-out property <int> kb: -1;
@@ -283,7 +310,19 @@ export component ContextMenu inherits Rectangle {
         if root.rows[i].parent < 0 { return 0; }
         return root.rows[root.rows[i].parent].parent < 0 ? 1 : 2;
     }
-    function row-hovered(i: int, y: length) {
+    // Whether the pointer moves toward the open flyout: at least 6 px nearer to it than on the row before.
+    pure function heads-in(x: length) -> bool {
+        return root.fly-open && !fly.stacked
+            && (fly.x > panel.x ? x - root.last-x >= 6px : root.last-x - x >= 6px);
+    }
+    function open-row(i: int, y: length) {
+        root.open-sub = i;
+        root.open-sub2 = -1;
+        root.close2-pending = false;
+        root.next-sub = -1;
+        root.sub-anchor = y;
+    }
+    function row-hovered(i: int, y: length, x: length) {
         root.kb = i;
         root.kb-y = y;
         root.kb-shown = false;
@@ -302,15 +341,24 @@ export component ContextMenu inherits Rectangle {
                 root.close2-pending = true;
             }
         } else if root.rows[i].flyout {
-            root.close-pending = false;
-            if root.open-sub != i {
-                root.open-sub = i;
-                root.open-sub2 = -1;
-                root.close2-pending = false;
-                root.sub-anchor = y - root.absolute-position.y;
+            root.on-the-way = root.close-pending && root.heads-in(x);
+            if root.open-sub == i {
+                root.close-pending = false;
+            } else if root.heads-in(x) {
+                root.next-sub = i;
+                root.next-y = y - root.absolute-position.y;
+                root.close-pending = true;
+            } else {
+                root.close-pending = false;
+                root.open-row(i, y - root.absolute-position.y);
             }
         } else if root.open-sub >= 0 {
+            root.on-the-way = root.close-pending && root.heads-in(x);
+            root.next-sub = -1;
             root.close-pending = true;
+        }
+        if root.level(i) == 0 {
+            root.last-x = x;
         }
     }
     function pick(n: int) {
@@ -376,10 +424,18 @@ export component ContextMenu inherits Rectangle {
         interval: 300ms;
         running: root.close-pending && root.open;
         triggered => {
+            if root.on-the-way {
+                root.on-the-way = false;
+                return;
+            }
             root.close-pending = false;
             root.close2-pending = false;
-            root.open-sub = -1;
-            root.open-sub2 = -1;
+            if root.next-sub >= 0 {
+                root.open-row(root.next-sub, root.next-y);
+            } else {
+                root.open-sub = -1;
+                root.open-sub2 = -1;
+            }
         }
     }
     Timer {
@@ -432,6 +488,9 @@ export component ContextMenu inherits Rectangle {
         root.open-sub = -1;
         root.open-sub2 = -1;
         root.close-pending = false;
+        root.next-sub = -1;
+        root.on-the-way = false;
+        root.last-x = root.at-x;
         root.kb = -1;
         root.kb-shown = false;
         root.close2-pending = false;
@@ -441,6 +500,9 @@ export component ContextMenu inherits Rectangle {
         root.open-sub = -1;
         root.open-sub2 = -1;
         root.close-pending = false;
+        root.next-sub = -1;
+        root.on-the-way = false;
+        root.last-x = root.at-x;
         root.kb = -1;
         root.kb-shown = false;
         root.close2-pending = false;
@@ -482,13 +544,13 @@ export component ContextMenu inherits Rectangle {
             col := VerticalLayout {
                 width: panel.width;
                 padding: Px.hair();
+                padding-top: Px.hair() + root.pad;
+                padding-bottom: Px.hair() + root.pad;
                 for r[i] in root.rows: VerticalLayout {
                     // Every row, a group's first too, is one hairline from the last, so a lit row fills the space
                     // between its two rules (Max, 2026-11-22: a 9 px group gap left an unlit band each side of it).
-                    if r.parent < 0 && i > 0: Rectangle {
-                        height: Px.hair();
-                        background: Theme.divider;
-                    }
+                    // The calm menus draw their lines between groups only.
+                    if r.parent < 0 && i > 0: MenuLine { calm: root.calm; group: r.group; }
                     if r.parent < 0: MenuItem {
                         item: r;
                         index: i;
@@ -496,7 +558,7 @@ export component ContextMenu inherits Rectangle {
                         keyed: root.kb-shown && root.kb == i;
                         picked(n) => { root.pick(n); }
                         trailing(n) => { root.trailing(n); }
-                        hovered(n, y) => { root.row-hovered(n, y); }
+                        hovered(n, y, x) => { root.row-hovered(n, y, x); }
                         keyed-at(n, y) => { root.kb-y = y; }
                     }
                 }
@@ -535,7 +597,7 @@ export component ContextMenu inherits Rectangle {
     // foot, so it never lies on the row under the pointer (audit 2026-11-18, rule 1331).
     fly := Rectangle {
         visible: root.fly-open;
-        width: Px.snap(min(max(176px, fcol.preferred-width + 2 * Px.hair()), 260px));
+        width: Px.snap(min(max(176px, fcol.preferred-width + 2 * Px.hair()), root.calm ? 320px : 260px));
         // Capped like the panel: a tall flyout scrolls (rule 1333).
         height: min(fcol.preferred-height, root.height - 16px);
         property <length> right-x: panel.x + panel.width - 6px;
@@ -548,10 +610,10 @@ export component ContextMenu inherits Rectangle {
             : !self.stacked ? self.left-x
             : max(8px, min(panel.x, root.width - self.width - 8px)));
         // Its first row meets the parent row's top, which is one hairline below the panel's.
-        y: Px.snap(!self.stacked ? max(8px, min(root.sub-anchor - Px.hair(), root.height - self.height - 8px))
+        y: Px.snap(!self.stacked ? max(8px, min(root.sub-anchor - Px.hair() - root.pad, root.height - self.height - 8px))
             : self.row-foot + self.height <= root.height - 8px ? self.row-foot
             : root.sub-anchor - self.height >= 8px ? root.sub-anchor - self.height
-            : max(8px, min(root.sub-anchor - Px.hair(), root.height - self.height - 8px)));
+            : max(8px, min(root.sub-anchor - Px.hair() - root.pad, root.height - self.height - 8px)));
         background: Theme.side-flat;
         border-radius: 2px;
         border-width: Px.hair();
@@ -574,26 +636,30 @@ export component ContextMenu inherits Rectangle {
             fcol := VerticalLayout {
                 width: fly.width;
                 padding: Px.hair();
+                padding-top: Px.hair() + root.pad;
+                padding-bottom: Px.hair() + root.pad;
                 for r[i] in root.rows: VerticalLayout {
                     if r.parent == root.open-sub && root.open-sub >= 0 && (i == 0 || root.rows[i - 1].parent != r.parent): MenuItem {
                         item: r;
                         index: i;
                         keyed: root.kb-shown && root.kb == i;
                         nests: r.flyout;
+                        label-cap: root.calm ? 190px : 320px;
                         expanded: root.open-sub2 == i;
                         picked(n) => { root.pick(n); }
-                        hovered(n, y) => { root.row-hovered(n, y); }
+                        hovered(n, y, x) => { root.row-hovered(n, y, x); }
                     }
                     if r.parent == root.open-sub && root.open-sub >= 0 && i > 0 && root.rows[i - 1].parent == r.parent: VerticalLayout {
-                        Rectangle { height: Px.hair(); background: Theme.divider; }
+                        MenuLine { calm: root.calm; group: r.group; }
                         MenuItem {
                             item: r;
                             index: i;
                             keyed: root.kb-shown && root.kb == i;
                             nests: r.flyout;
+                            label-cap: root.calm ? 190px : 320px;
                             expanded: root.open-sub2 == i;
                             picked(n) => { root.pick(n); }
-                            hovered(n, y) => { root.row-hovered(n, y); }
+                            hovered(n, y, x) => { root.row-hovered(n, y, x); }
                         }
                     }
                 }
@@ -615,10 +681,10 @@ export component ContextMenu inherits Rectangle {
         x: Px.snap(self.fits-right ? self.right-x
             : !self.stacked ? self.left-x
             : max(8px, min(fly.x, root.width - self.width - 8px)));
-        y: Px.snap(!self.stacked ? max(8px, min(root.sub2-anchor - Px.hair(), root.height - self.height - 8px))
+        y: Px.snap(!self.stacked ? max(8px, min(root.sub2-anchor - Px.hair() - root.pad, root.height - self.height - 8px))
             : self.row-foot + self.height <= root.height - 8px ? self.row-foot
             : root.sub2-anchor - self.height >= 8px ? root.sub2-anchor - self.height
-            : max(8px, min(root.sub2-anchor - Px.hair(), root.height - self.height - 8px)));
+            : max(8px, min(root.sub2-anchor - Px.hair() - root.pad, root.height - self.height - 8px)));
         background: Theme.side-flat;
         border-radius: 2px;
         border-width: Px.hair();
@@ -644,22 +710,24 @@ export component ContextMenu inherits Rectangle {
             f2col := VerticalLayout {
                 width: fly2.width;
                 padding: Px.hair();
+                padding-top: Px.hair() + root.pad;
+                padding-bottom: Px.hair() + root.pad;
                 for r[i] in root.rows: VerticalLayout {
                     if r.parent == root.open-sub2 && root.open-sub2 >= 0 && (i == 0 || root.rows[i - 1].parent != r.parent): MenuItem {
                         item: r;
                         index: i;
                         nests: false;
                         picked(n) => { root.pick(n); }
-                        hovered(n, y) => { root.row-hovered(n, y); }
+                        hovered(n, y, x) => { root.row-hovered(n, y, x); }
                     }
                     if r.parent == root.open-sub2 && root.open-sub2 >= 0 && i > 0 && root.rows[i - 1].parent == r.parent: VerticalLayout {
-                        Rectangle { height: Px.hair(); background: Theme.divider; }
+                        MenuLine { calm: root.calm; group: r.group; }
                         MenuItem {
                             item: r;
                             index: i;
                             nests: false;
                             picked(n) => { root.pick(n); }
-                            hovered(n, y) => { root.row-hovered(n, y); }
+                            hovered(n, y, x) => { root.row-hovered(n, y, x); }
                         }
                     }
                 }
@@ -674,6 +742,7 @@ export component MenusPreview inherits Window {
     background: Theme.ground;
 
     in-out property <bool> menu-open;
+    in-out property <bool> menu-calm;
     in-out property <[MenuRow]> menu-rows;
     in-out property <length> menu-x;
     in-out property <length> menu-y;
@@ -725,6 +794,7 @@ export component MenusPreview inherits Window {
         width: root.width;
         height: root.height;
         open: root.menu-open;
+        calm: root.menu-calm;
         rows: root.menu-rows;
         at-x: root.menu-x;
         at-y: root.menu-y;

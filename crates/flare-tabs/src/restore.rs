@@ -26,6 +26,8 @@ const REMOTE_ID_MAX: usize = 128;
 /// One saved tab: its folder and the resumable agent it hosted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedTab {
+    /// The name the user gave the tab (2026-12-26), as [`tab_name`] keeps it. None: its automatic name.
+    pub name: Option<String>,
     pub cwd: String,
     pub agent: Option<AgentKind>,
     /// Some for a remote tab (remote sessions PR 3): `cwd` is then the host's folder, and `agent` is the agent its host
@@ -39,6 +41,29 @@ pub struct SavedTab {
     /// A local tab only (rule 1542): the extra accounts its shell ran under, as (ai, id) pairs (`claude`, `codex`; an
     /// 8 hex character id). Empty: the default accounts, and the key is left out of the file.
     pub accounts: Vec<(String, String)>,
+}
+
+/// The longest name a tab keeps, in characters.
+pub const NAME_MAX: usize = 80;
+
+/// A tab's name as it is kept: one line, no control characters, no space around it, at most [`NAME_MAX`] characters.
+/// None for an empty one: the tab has its automatic name.
+pub fn tab_name(typed: &str) -> Option<String> {
+    let line: String = typed
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect();
+    let name: String = line.trim().chars().take(NAME_MAX).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// `,"name":".."` for a tab the user named; nothing for its automatic name.
+fn name_key(name: Option<&str>) -> String {
+    name.and_then(tab_name)
+        .map(|n| format!(r#","name":{}"#, Value::String(n)))
+        .unwrap_or_default()
 }
 
 /// The AIs whose account a tab can keep (rule 1542).
@@ -309,6 +334,7 @@ pub fn parse_tabs(raw: &str) -> SavedTabs {
                 Vec::new()
             };
             Some(SavedTab {
+                name: e.get("name").and_then(Value::as_str).and_then(tab_name),
                 accounts,
                 cwd: cwd.to_string(),
                 agent,
@@ -336,6 +362,7 @@ pub fn parse_tabs(raw: &str) -> SavedTabs {
 /// key for any tab but a local Claude tab whose session is known (rule 1286). A remote tab is
 /// `{"cwd":..,"agent":..,"remote":{"machine":..,"host_tab":..,"last_seq":n,"open_id":..}}` (`agent` for its icon only,
 /// rule 1390, left out with none; `host_tab` left out until the host answered, `open_id` for a tab that has none).
+/// `name` is last, for any tab the user named.
 pub fn tabs_json(s: &SavedTabs) -> String {
     // Written by hand: the key order (cwd, agent, session; tabs, then active) is part of the file shape.
     let quote = |t: &str| Value::String(t.to_string()).to_string();
@@ -358,12 +385,13 @@ pub fn tabs_json(s: &SavedTabs) -> String {
                     .map(|o| format!(r#","open_id":{}"#, quote(o)))
                     .unwrap_or_default();
                 format!(
-                    r#"{{"cwd":{}{agent},"remote":{{"machine":{}{},"last_seq":{}{}}}}}"#,
+                    r#"{{"cwd":{}{agent},"remote":{{"machine":{}{},"last_seq":{}{}}}{}}}"#,
                     quote(&t.cwd),
                     quote(&r.machine),
                     host,
                     r.last_seq,
-                    open_id
+                    open_id,
+                    name_key(t.name.as_deref())
                 )
             }
             (None, Some(a)) => {
@@ -375,17 +403,19 @@ pub fn tabs_json(s: &SavedTabs) -> String {
                     .map(|s| format!(r#","session":{}"#, quote(&s)))
                     .unwrap_or_default();
                 format!(
-                    r#"{{"cwd":{},"agent":{}{}{}}}"#,
+                    r#"{{"cwd":{},"agent":{}{}{}{}}}"#,
                     quote(&t.cwd),
                     quote(a.as_str()),
                     session,
-                    accounts_key(&t.accounts)
+                    accounts_key(&t.accounts),
+                    name_key(t.name.as_deref())
                 )
             }
             (None, None) => format!(
-                r#"{{"cwd":{}{}}}"#,
+                r#"{{"cwd":{}{}{}}}"#,
                 quote(&t.cwd),
-                accounts_key(&t.accounts)
+                accounts_key(&t.accounts),
+                name_key(t.name.as_deref())
             ),
         })
         .chain(s.hidden.iter().take(MAX_HIDDEN).map(|h| {
@@ -919,6 +949,7 @@ mod tests {
     }
     fn st(cwd: &str, agent: Option<AgentKind>) -> SavedTab {
         SavedTab {
+            name: None,
             accounts: Vec::new(),
             cwd: cwd.into(),
             agent,
@@ -936,6 +967,39 @@ mod tests {
             remote: None,
         }
     }
+    /// A name the user typed is saved with every kind of tab and read back; an automatic name writes no key.
+    #[test]
+    fn a_tabs_name_round_trips_and_no_name_writes_nothing() {
+        let named = |mut t: SavedTab, name: &str| {
+            t.name = Some(name.into());
+            t
+        };
+        let mut far = st("/home/me/api", None);
+        far.remote = Some(SavedRemote {
+            machine: "mini".into(),
+            host_tab: None,
+            last_seq: 4,
+            open_id: None,
+        });
+        let saved = SavedTabs {
+            tabs: vec![
+                named(st("C:\\a", None), "The \"api\""),
+                named(st("C:\\b", Some(AgentKind::Claude)), "Claude\u{1f980}"),
+                named(far, "Far away"),
+                st("C:\\c", None),
+            ],
+            active: 1,
+            hidden: Vec::new(),
+        };
+        let text = tabs_json(&saved);
+        assert_eq!(text.matches("\"name\"").count(), 3, "{text}");
+        assert_eq!(parse_tabs(&text), saved);
+        let odd = r#"{"tabs":[{"cwd":"C:\\a","name":"  a\tb\u0007  "},{"cwd":"C:\\b","name":"  "},{"cwd":"C:\\c","name":4}],"active":0}"#;
+        let names: Vec<Option<String>> = parse_tabs(odd).tabs.into_iter().map(|t| t.name).collect();
+        assert_eq!(names, [Some("a b".to_string()), None, None]);
+        assert_eq!(tab_name(&"x".repeat(200)).unwrap().len(), NAME_MAX);
+    }
+
     /// Rule 1542: a local tab under an extra account keeps it in `tabs.json` and comes back under it; the default
     /// accounts write no key at all (the file is as before), and a bad key reads as the default account.
     #[test]
@@ -1315,6 +1379,7 @@ mod tests {
 
     fn sst(cwd: &str, session: &str) -> SavedTab {
         SavedTab {
+            name: None,
             accounts: Vec::new(),
             session: Some(session.into()),
             ..st(cwd, Some(AgentKind::Claude))
@@ -1371,6 +1436,7 @@ mod tests {
         // A session on a tab that is not Claude is never written.
         let codex = SavedTabs {
             tabs: vec![SavedTab {
+                name: None,
                 accounts: Vec::new(),
                 session: Some(USED.into()),
                 ..st("C:\\d", Some(AgentKind::Codex))
@@ -1874,6 +1940,7 @@ mod tests {
     fn a_strip_of_more_than_fifty_tabs_is_saved_and_read_whole() {
         let tabs: Vec<SavedTab> = (0..120)
             .map(|i| SavedTab {
+                name: None,
                 accounts: Vec::new(),
                 cwd: format!(r"C:\w{i}"),
                 agent: None,
@@ -1970,6 +2037,7 @@ mod remote_tests {
 
     fn remote_tab(cwd: &str, host_tab: Option<&str>, seq: u64) -> SavedTab {
         SavedTab {
+            name: None,
             accounts: Vec::new(),
             cwd: cwd.into(),
             agent: None,
@@ -1985,6 +2053,7 @@ mod remote_tests {
 
     fn local(cwd: &str) -> SavedTab {
         SavedTab {
+            name: None,
             accounts: Vec::new(),
             cwd: cwd.into(),
             agent: Some(AgentKind::Claude),

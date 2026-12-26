@@ -552,7 +552,8 @@ fn actions_show_in_the_tab_menu_on_hover_and_in_the_top_bar_and_a_click_is_an_ev
     // The tab's menu: Flare's own rows, then the plugin's one tab-menu action, flat (no flyout for one item).
     f.ctl.borrow_mut().open_tab_menu(&b, 10.0, 10.0);
     let rows: Vec<(MenuRowData, String)> = f.ctl.borrow().menu.as_ref().unwrap().rows.clone();
-    assert_eq!(rows[0].0.label, "Close tab");
+    assert_eq!(rows[0].0.label, "New tab here");
+    assert_eq!(rows.last().unwrap().0.label, "Close tab");
     assert!(
         !rows.iter().any(|(r, _)| r.label == "Plugin caller"),
         "no flyout for one action"

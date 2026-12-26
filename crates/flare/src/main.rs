@@ -139,6 +139,7 @@ mod start_menu_icon;
 mod start_word;
 mod startup;
 mod startup_trace;
+mod tab_groups;
 mod tab_host;
 mod tabs_ui;
 mod temp_helper;

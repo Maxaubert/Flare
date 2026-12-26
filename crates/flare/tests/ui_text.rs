@@ -364,6 +364,6 @@ fn the_tab_row_text_is_in_the_ui_font_as_prism_terminals_is() {
         checked += 1;
     }
     // The name and the folder line of a tab row, the three git marks after the name and their four measures (rule 1532),
-    // and the context bar's percent (rule 1819).
-    assert_eq!(checked, 10, "the tab row's texts");
+    // the context bar's percent (rule 1819), and the name and the count of a group's header.
+    assert_eq!(checked, 12, "the tab row's texts");
 }

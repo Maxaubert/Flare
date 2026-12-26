@@ -41,6 +41,8 @@ pub(crate) struct ClosedTab {
     pub unused: bool,
     /// The machine's id, for a remote tab.
     pub machine: Option<String>,
+    /// The name the user gave it.
+    pub name: Option<String>,
 }
 
 /// A worker's answer for a closed Claude tab whose session was not known (rule 1236).
@@ -49,6 +51,7 @@ pub(crate) struct Reopen {
     pub cwd: String,
     pub at: usize,
     pub resume: Option<String>,
+    pub name: Option<String>,
 }
 
 /// Keeps `tab` as the newest closed tab; the oldest goes past [`CLOSED_KEPT`].
@@ -118,6 +121,7 @@ impl AppCtl {
                 session,
                 unused,
                 machine,
+                name: self.model.name_of(id).map(str::to_string),
             },
         );
     }
@@ -130,6 +134,7 @@ impl AppCtl {
         self.close_menu_quietly();
         if let Some(machine) = &t.machine {
             let id = self.open_remote(machine, &t.cwd, None, true);
+            self.named_again(&id, t.name.as_deref());
             self.put_back(&id, t.at);
             self.focus_terminal();
             return;
@@ -142,7 +147,8 @@ impl AppCtl {
                 self.find_session_then_reopen(t, held);
             }
             Ok(resume) => {
-                self.open_resuming(&t.cwd, resume.as_deref(), t.at, None);
+                let id = self.open_resuming(&t.cwd, resume.as_deref(), t.at, None);
+                self.named_again(&id, t.name.as_deref());
             }
             Err(()) => self.find_session_then_reopen(t, held),
         }
@@ -163,7 +169,7 @@ impl AppCtl {
     fn find_session_then_reopen(&mut self, t: ClosedTab, held: HashSet<String>) {
         let lookup = Arc::clone(&self.deps.lookup);
         let post = Arc::clone(&self.deps.post);
-        let (cwd, at) = (t.cwd.clone(), t.at);
+        let (cwd, at, name) = (t.cwd.clone(), t.at, t.name.clone());
         let spawned = std::thread::Builder::new()
             .name("flare-reopen".into())
             .spawn(move || {
@@ -172,17 +178,31 @@ impl AppCtl {
                     .into_iter()
                     .find(|s| !held.contains(s))
                     .or_else(|| Some(CLAUDE_NEW.to_string()));
-                post(UiMsg::Reopen(Reopen { cwd, at, resume }));
+                post(UiMsg::Reopen(Reopen {
+                    cwd,
+                    at,
+                    resume,
+                    name,
+                }));
             });
         if let Err(e) = spawned {
             log::warn!("could not start the reopen worker: {e}");
-            self.open_resuming(&t.cwd, Some(CLAUDE_NEW), t.at, None);
+            let id = self.open_resuming(&t.cwd, Some(CLAUDE_NEW), t.at, None);
+            self.named_again(&id, t.name.as_deref());
         }
     }
 
     /// The worker's answer: the tab opens, resuming what it found.
     pub(super) fn reopened(&mut self, r: Reopen) {
-        self.open_resuming(&r.cwd, r.resume.as_deref(), r.at, None);
+        let id = self.open_resuming(&r.cwd, r.resume.as_deref(), r.at, None);
+        self.named_again(&id, r.name.as_deref());
+    }
+
+    /// A reopened tab has the name the user gave it.
+    fn named_again(&mut self, id: &str, name: Option<&str>) {
+        if name.is_some_and(|n| self.model.set_name(id, n)) {
+            self.refresh();
+        }
     }
 
     /// A local tab in `dir` at strip place `at` (past the end: the end), its shell starting the agent `resume` names (as
@@ -310,6 +330,7 @@ mod tests {
             session: None,
             unused: false,
             machine: None,
+            name: None,
         }
     }
 

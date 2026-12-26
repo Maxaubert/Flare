@@ -518,6 +518,7 @@ pub fn run_live_tabs(user_data_dir: Option<&Path>, n: u32) -> i32 {
         host.spawn(&id, &cwd, None);
         ids.push(id);
         now.push(SavedTab {
+            name: None,
             accounts: Vec::new(),
             cwd,
             agent: None,
@@ -1132,6 +1133,7 @@ mod tests {
         let window = WindowStateStore::new(profile.window_file(), Duration::from_secs(60));
         tabs.save(&SavedTabs {
             tabs: vec![SavedTab {
+                name: None,
                 accounts: Vec::new(),
                 cwd: "C:\\a".into(),
                 agent: None,
@@ -1165,6 +1167,7 @@ mod tests {
         let tabs = TabsStore::new(profile.tabs_file(), Duration::from_millis(20));
         let saved = SavedTabs {
             tabs: vec![SavedTab {
+                name: None,
                 accounts: Vec::new(),
                 cwd: "C:\\a".into(),
                 agent: None,

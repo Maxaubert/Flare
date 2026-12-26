@@ -28,7 +28,7 @@ use slint::platform::{Key, PointerEventButton};
 use slint::{Image, Model, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::appctl::{AppCtl, Deps, KeyOutcome, Post, UiMsg};
-use crate::e2e_probes::vertical::{card_rect, new_tab_rect, row_tops};
+use crate::e2e_probes::vertical::{card_rect, card_tops, new_tab_rect};
 use crate::startup::{ask_view, tab_ask};
 use crate::tab_host::TabHost;
 use crate::ui_harness::{Frame, Harness, SCALES};
@@ -128,6 +128,7 @@ impl Fx {
                     .saved
                     .iter()
                     .map(|(cwd, agent)| SavedTab {
+                        name: None,
                         accounts: Vec::new(),
                         cwd: cwd.clone(),
                         agent: *agent,
@@ -392,8 +393,11 @@ impl Fx {
 
     /// The card of tab `i` in the sidebar, in css px (x, y, w, h).
     fn card(&self, i: usize) -> (f32, f32, f32, f32) {
-        let kept: Vec<bool> = self.all_rows().iter().map(|r| r.kept).collect();
-        card_rect(row_tops(&kept)[i], self.h.comp.get_sidebar_width())
+        let k = self.h.comp.get_scale();
+        card_rect(
+            card_tops(&self.all_rows(), k)[i],
+            self.h.comp.get_sidebar_width(),
+        )
     }
 
     /// The css centre of tab `i`: the middle of its card.
@@ -1219,9 +1223,10 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
         let rows = f.h.comp.get_menu_rows();
         (0..rows.row_count())
             .filter_map(|i| rows.row_data(i))
-            // The menu itself: "New worktree tab" and its flyout come after it.
+            // The folders: "New worktree tab" with its flyout and the two rows at the foot come after them.
             .filter(|r| !r.flyout && r.parent < 0)
             .map(|r| r.label.to_string())
+            .take_while(|l| l != crate::menus_ui::REOPEN_TAB)
             .collect()
     };
     let before = labels(&f);
@@ -1243,7 +1248,8 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
     // Clicking the second row (the first folder, after the group's 9 px gap) opens a tab there.
     let rows_before = f.rows();
     let c = &f.h.comp;
-    let row_y = c.get_menu_panel_y() + f.hair_phys() as f32 / f.scale + 28.0 + 9.0 + 28.0 / 2.0;
+    let row_y =
+        c.get_menu_panel_y() + f.hair_phys() as f32 / f.scale + 4.0 + 28.0 + 9.0 + 28.0 / 2.0;
     f.h.click(c.get_menu_panel_x() + 20.0, row_y);
     f.pump_until("the menu tab", |f| f.rows() == rows_before + 1);
     assert!(!f.h.comp.get_menu_open());
@@ -1288,9 +1294,10 @@ fn thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden() {
             let rows = f.h.comp.get_menu_rows();
             (0..rows.row_count())
                 .filter_map(|i| rows.row_data(i))
-                // The menu itself: "New worktree tab" and its flyout come after it.
+                // The folders: "New worktree tab" with its flyout and the two rows at the foot come after them.
                 .filter(|r| !r.flyout && r.parent < 0)
                 .map(|r| r.label.to_string())
+                .take_while(|l| l != crate::menus_ui::REOPEN_TAB)
                 .collect()
         };
         let (ax, ay) = f.arrow_center();
@@ -1361,11 +1368,7 @@ fn a_right_click_outside_an_open_menu_opens_the_menu_of_the_tab_under_it() {
         assert!((f.h.comp.get_menu_y() - by).abs() < 1.0, "scale {s}");
         // The menu belongs to tab B: its folder is what Copy folder path would copy.
         let rows = f.h.comp.get_menu_rows();
-        assert_eq!(
-            rows.row_data(1).unwrap().label,
-            "Copy folder path",
-            "scale {s}"
-        );
+        assert_eq!(rows.row_data(0).unwrap().label, "New tab here", "scale {s}");
         // The New tab button has no menu of its own: the one click only closes.
         let (px, py) = f.plus_center();
         f.h.right_click(px, py);
