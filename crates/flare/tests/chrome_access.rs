@@ -73,7 +73,7 @@ fn menu_rows_and_the_start_screen_are_named_buttons() {
 fn files_rows_and_the_filter_are_named() {
     let f = squash(&ui("files.slint"));
     assert!(f.contains(
-        r#"accessible-role: list; accessible-label: "Files"; accessible-item-count: root.item-count;"#
+        r#"accessible-role: AccessibleRole.list; accessible-label: "Files"; accessible-item-count: root.item-count;"#
     ));
     let (_, row) = f
         .split_once("accessible-role: list-item;")

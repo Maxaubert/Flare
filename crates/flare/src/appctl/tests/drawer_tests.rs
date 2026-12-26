@@ -875,6 +875,8 @@ fn with_no_second_shell_to_take_them_the_drawers_keys_go_nowhere() {
     // Between the shell's end and the next look at it.
     *w.view.front.borrow_mut() = None;
     type_text(&w.f, &kp, "rm");
+    // Each key's round looks at the shell again, and this one still lives.
+    *w.view.front.borrow_mut() = None;
     assert!(matches!(ime_text(&kp, "x"), EventResult::Propagate));
     w.f.drain_writes();
     assert_eq!(sent(&w.main), before);
