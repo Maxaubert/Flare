@@ -46,6 +46,12 @@ pub struct Workflow {
     pub time: String,
 }
 
+/// The name without the progress bar Claude draws after it ("bridge-test ▰▰▱▱"; blocks and geometric shapes).
+fn without_bar(name: &str) -> &str {
+    name.trim()
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '\u{2580}'..='\u{25ff}'))
+}
+
 /// The workflows running under this Claude screen, from the footer's progress rows (under the prompt box only, so a
 /// quoted row in the conversation is none).
 pub fn workflows(rows: &[String]) -> Vec<Workflow> {
@@ -57,7 +63,7 @@ pub fn workflows(rows: &[String]) -> Vec<Workflow> {
         .filter_map(|r| {
             let c = WORKFLOW_ROW.captures(r)?;
             Some(Workflow {
-                name: c["name"].trim().to_string(),
+                name: without_bar(&c["name"]).to_string(),
                 done: c["done"].parse().ok()?,
                 total: c["total"].parse().ok()?,
                 time: c["time"].to_string(),
@@ -162,6 +168,16 @@ mod tests {
                 time: "11m03s".into()
             }]
         );
+        // Claude Code 2.1.358 draws its bar with other marks: they are no part of the name (seen live, 2026-12-27).
+        for bar in ["▱▱▱▱", "▰▰▱▱", "▰▰▰▰", "▬▬──", "██░░"]
+        {
+            let mut rows = running.clone();
+            *rows.last_mut().expect("the row") = format!("  ◯ bridge-test {bar}  2/4 · 15s");
+            let got = workflows(&rows);
+            assert_eq!(got.len(), 1, "{bar}");
+            assert_eq!(got[0].name, "bridge-test", "{bar}");
+            assert_eq!((got[0].done, got[0].total), (2, 4), "{bar}");
+        }
         assert!(workflows(&screen("workflowDone")).is_empty());
         assert!(workflows(&screen("shellRunning")).is_empty());
         let row = running.last().expect("the row").clone();
