@@ -309,6 +309,7 @@ enum Call {
         id: u64,
     },
     Script {
+        slot: Slot,
         id: u64,
     },
     /// The host's own, for the page's size and colours: a refusal is only logged.
@@ -316,6 +317,22 @@ enum Call {
         slot: Slot,
         method: &'static str,
     },
+}
+
+/// Takes out every call that waits for `slot`'s page and gives the ids of the scripts among them: nothing will answer
+/// those any more, so the host does.
+fn take_calls_of(calls: &mut HashMap<u64, Call>, slot: &Slot) -> Vec<u64> {
+    let mut scripts = Vec::new();
+    calls.retain(|_, c| match c {
+        Call::Agent { slot: s, .. } | Call::Page { slot: s, .. } => s != slot,
+        Call::Script { slot: s, id } => {
+            if s == slot {
+                scripts.push(*id);
+            }
+            s != slot
+        }
+    });
+    scripts
 }
 
 struct Live {
@@ -1363,10 +1380,12 @@ impl WebHost {
             for id in held {
                 self.downloads.remove(&id);
             }
-            self.calls.retain(|_, c| match c {
-                Call::Agent { slot: s, .. } | Call::Page { slot: s, .. } => s != slot,
-                Call::Script { .. } => true,
-            });
+            for id in take_calls_of(&mut self.calls, slot) {
+                (self.sink)(WebEvent::Script {
+                    id,
+                    result: Err("no web view".to_string()),
+                });
+            }
             if let Some(l) = v.live {
                 l.view.close();
                 self.closing.push(l.view);
@@ -1786,7 +1805,7 @@ impl WebHost {
                         result,
                     });
                 }
-                Some(Call::Script { id }) => (self.sink)(WebEvent::Script {
+                Some(Call::Script { id, .. }) => (self.sink)(WebEvent::Script {
                     id,
                     result: script_result(result),
                 }),
@@ -2388,7 +2407,10 @@ impl WebBackend for WebHost {
             });
             return;
         }
-        let cef_id = self.next_call(Call::Script { id });
+        let cef_id = self.next_call(Call::Script {
+            slot: slot.clone(),
+            id,
+        });
         let params = serde_json::json!({"expression": js, "returnByValue": true});
         let sent = self
             .live(&slot)
@@ -2612,6 +2634,33 @@ impl Drop for WebHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 478: a script whose panel closes is answered, and no call of the closed view stays behind.
+    #[test]
+    fn a_closed_views_scripts_are_named_and_only_its_calls_go() {
+        let (a, b) = (Slot::panel("a"), Slot::panel("b"));
+        let script = |slot: &Slot, id| Call::Script {
+            slot: slot.clone(),
+            id,
+        };
+        let mut calls = HashMap::from([
+            (1, script(&a, 11)),
+            (2, script(&b, 12)),
+            (3, script(&a, 13)),
+            (
+                4,
+                Call::Agent {
+                    slot: a.clone(),
+                    id: 14,
+                },
+            ),
+        ]);
+        let mut gone = take_calls_of(&mut calls, &a);
+        gone.sort_unstable();
+        assert_eq!(gone, [11, 13]);
+        assert_eq!(calls.keys().copied().collect::<Vec<_>>(), [2]);
+        assert!(take_calls_of(&mut calls, &a).is_empty());
+    }
 
     #[test]
     fn a_script_answer_reads_as_execute_scripts_json() {
