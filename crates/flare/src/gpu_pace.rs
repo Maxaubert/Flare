@@ -390,8 +390,10 @@ mod tests {
         assert!(run(&mut p, ms(1_000)) > 3, "a card that works gets frames");
         // SAFETY: as above.
         unsafe { raw.Wait(&fence, 1) }.unwrap();
-        run(&mut p, ms(600));
-        assert_eq!(run(&mut p, ms(600)), 0, "the queue stands still");
+        // Frames from before the wait may still finish, slowly on a PC that draws on its processor.
+        let t = Instant::now();
+        while run(&mut p, ms(600)) > 0 && t.elapsed() < ms(30_000) {}
+        assert_eq!(run(&mut p, ms(1_000)), 0, "the queue stands still");
         // A new size would wait for this queue without end; the look at it has one.
         let t = Instant::now();
         assert!(!idle(&gpu.device, ms(100)));
