@@ -142,6 +142,10 @@ impl Screen for HandleScreen<'_> {
     fn host_holds(&self, tab: &str) -> bool {
         self.blind.contains(tab) && self.said.contains_key(tab)
     }
+
+    fn host_works(&self, tab: &str) -> bool {
+        self.blind.contains(tab) && self.said.get(tab).is_some_and(|s| s == "working")
+    }
 }
 
 /// The question watch's rows, read from one handle.
@@ -4027,6 +4031,28 @@ mod tests {
         assert!(!r.hub.remote_out_of_step("r"));
         r.hub.on_remote_status("r", &host_status("working", None));
         assert!(r.hub.question_tabs().is_empty() && r.hub.working("r"));
+    }
+
+    /// Rule 2043: after a restart the host's word and the restored title come 30 ms apart, and the title is no end of the
+    /// work: the tab stays at work, with no Finished mark, until the host says something else.
+    #[test]
+    fn a_restored_title_does_not_end_the_work_the_host_reports() {
+        let mut r = Rig::new();
+        r.open("b", None);
+        r.open_remote("r");
+        r.hub.set_looking(Some("b"), true);
+        r.hub.on_remote_status("r", &host_status("working", None));
+        r.push_remote(b"\x1b]0;claude\x07");
+        r.push_remote("\x1b]0;\u{2733} Claude Code\x07".as_bytes());
+        for _ in 0..4 {
+            r.advance(100);
+            r.pump();
+        }
+        assert!(r.hub.working("r"));
+        assert!(!r.hub.indicator().done_ids().contains("r"));
+        r.hub.on_remote_status("r", &host_status("done", None));
+        assert!(!r.hub.working("r"));
+        assert!(r.hub.indicator().done_ids().contains("r"));
     }
 
     /// Rule 1814: a question mark that differs from the host's last word is put right by that word said twice, never by
