@@ -59,6 +59,8 @@ mod git_marks;
 mod git_review;
 mod git_watch;
 #[cfg(windows)]
+mod gpu_pace;
+#[cfg(windows)]
 mod gpu_recovery;
 #[cfg(any(windows, target_os = "macos"))]
 mod gpu_resize;

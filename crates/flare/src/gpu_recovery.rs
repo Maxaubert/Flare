@@ -510,8 +510,24 @@ fn verdict_for(window: &slint::Window) -> Verdict {
 }
 
 /// A window's `RedrawRequested`, before Slint sees it: true when Slint must not draw now. A new frame is asked for once
-/// there is a device again.
+/// there is a device again. So it is while the card does not answer ([`crate::gpu_pace`]).
 pub fn hold_frame(window: &slint::Window) -> bool {
+    if no_device(window) {
+        return true;
+    }
+    let adapter = WindowInner::from_pub(window).window_adapter();
+    let gpu = STATE.with(|s| {
+        let s = s.borrow();
+        let s = s.as_ref()?;
+        s.generation_of(&adapter)?;
+        let gpu = &s.current.as_ref()?.gpu;
+        Some((s.generation, gpu.device.clone(), gpu.queue.clone()))
+    });
+    gpu.is_some_and(|(n, device, queue)| crate::gpu_pace::hold(window, n, &device, &queue))
+}
+
+/// True while the window has no device that works.
+fn no_device(window: &slint::Window) -> bool {
     resize_again();
     match verdict_for(window) {
         Verdict::Draw => false,
@@ -541,7 +557,7 @@ pub fn slint_gives_the_device_in_use() -> bool {
 /// Gives a followed window that was not shown yet the current device. False while it has no OS window yet or no device
 /// is there; [`crate::dictation_widget::gpu_is_back`] is called when one is.
 pub fn ready(window: &slint::Window) -> bool {
-    window.has_winit_window() && !hold_frame(window)
+    window.has_winit_window() && !no_device(window)
 }
 
 /// `ComponentHandle::run` for the main window, after its `show()`. The event loop makes the OS window hidden, the window
@@ -1036,8 +1052,9 @@ pub fn e2e_lose(in_frame: bool, fail: u32, refuse: u32, cpu: bool) -> Result<(),
     lose()
 }
 
-/// `BeforeRendering` of the main window: where `e2e_lose` with `in_frame` strikes.
+/// `BeforeRendering` of the main window: its frame has a buffer. Where `e2e_lose` with `in_frame` strikes.
 pub fn before_frame() {
+    crate::gpu_pace::before_frame();
     if LOSE_IN_FRAME.with(|l| l.replace(false))
         && let Err(e) = lose()
     {
@@ -1054,6 +1071,7 @@ pub fn e2e_state() -> Value {
         };
         let current = s.current.as_ref();
         let (refused, again) = gpu_resize::counts();
+        let (stalled, frames_out) = crate::gpu_pace::state();
         serde_json::json!({
             "generation": s.generation,
             "recovering": s.recovering.is_some(),
@@ -1067,6 +1085,8 @@ pub fn e2e_state() -> Value {
             "held": HELD.load(SeqCst),
             "resize_refused": refused,
             "resized_again": again,
+            "stalled": stalled,
+            "frames_out": frames_out,
             "windows": s.windows.iter().map(|f| f.generation).collect::<Vec<_>>(),
         })
     })
