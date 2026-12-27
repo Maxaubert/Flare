@@ -24,6 +24,10 @@ static ITEM: LazyLock<Regex> =
 static STEP_HEADING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:step\s+)?([0-9]{1,3})\s*[.):\-–]\s*(\S.*)$").expect("STEP_HEADING")
 });
+/// Any line that could be read as a numbered step, however it is written.
+static NUMBERED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[\s>#*+_-]*(?:step\s*)?[0-9]+\s*[.):\-–]").expect("NUMBERED")
+});
 static STEPS_WORD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(steps?|plan|changes|implementation|approach|tasks?)\b").expect("STEPS_WORD")
 });
@@ -116,6 +120,8 @@ pub fn read_plan(text: &str) -> Plan {
             if mark.is_some_and(|m| m.0 == c && m.1 >= n && m.2.is_empty()) {
                 fence = None;
             }
+            // Where a block ends depends on fine rules. A numbered line in it could be a step Flare would hide.
+            unsure |= NUMBERED.is_match(line);
             continue;
         }
         if let Some((c, n, info)) = mark
@@ -341,7 +347,7 @@ mod tests {
     #[test]
     fn the_list_under_steps_wins_and_details_are_left_out() {
         let p = read_plan(
-            "# P\n\n1. a finding\n2. another\n3. a third\n\n## Steps\n\n1. First\n   - a detail\n\n   more about it\n\n2. Second\n\n```\n1. code\n```\n\nThe end.\n\n## Notes\n1. not a step\n",
+            "# P\n\n1. a finding\n2. another\n3. a third\n\n## Steps\n\n1. First\n   - a detail\n\n   more about it\n\n2. Second\n\n```\nlet code = 1;\n```\n\nThe end.\n\n## Notes\n1. not a step\n",
         );
         assert_eq!(p.steps, ["First", "Second"]);
     }
@@ -391,6 +397,9 @@ mod tests {
             "1. a\n2. b\n```\n3. c\n",
             "1. a\n2. b\n````\n```\n3. c\n",
             "1. a\n2. b\n~~~\n```\n3. c\n",
+            "1. a\n2. b\n   ```\n3. c\n   ```\n",
+            "1. a\n2. b\n        ```\n3. c\n```\n",
+            "### 1. a\n### 2. b\n```\n### 3. c\n```\n",
             "1. a\n2. b\n<!--\n3. c\n-->\n",
             // Numbered headings with a numbered list among them.
             "### 1. a\n1. x\n2. y\n### 2. b\n",
@@ -401,7 +410,7 @@ mod tests {
 
     #[test]
     fn code_is_no_step_and_inline_code_opens_no_block() {
-        let p = read_plan("1. a\n   ````sh\n   ```\n   2. x\n   ````\n2. b\n");
+        let p = read_plan("1. a\n   ````sh\n   ```\n   x = 2\n   ````\n2. b\n");
         assert_eq!(p.steps, ["a", "b"]);
         let p = read_plan("1. a\n2. b\n```x``` is code\n3. c\n");
         assert_eq!(p.steps.len(), 3);
