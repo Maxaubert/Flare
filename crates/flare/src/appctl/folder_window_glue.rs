@@ -270,7 +270,7 @@ impl AppCtl {
         let name = ui.win.name.clone();
         match (kind, m.answer) {
             (_, FarAnswer::Folder(l)) => self.rfolder_listed(l),
-            (_, FarAnswer::Places(p)) => {
+            (_, FarAnswer::Places(p)) if !p.is_empty() => {
                 ui.win.set_places(p);
                 self.push_rfolder_side();
             }
@@ -304,7 +304,10 @@ impl AppCtl {
                     .over(if older { End::Older } else { End::Silent });
                 self.push_rfolder_sessions();
             }
-            // With no places the window has the home and the computer.
+            (1, _) => {
+                ui.win.no_places();
+                self.push_rfolder_side();
+            }
             _ => {}
         }
     }

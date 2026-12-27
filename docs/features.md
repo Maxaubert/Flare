@@ -4549,4 +4549,5 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
   one quiet line.
 - A past session on a linked computer can be resumed there from here, under its own account, and never twice.
 - The side places of a folder window: the pinned folders of Windows Quick access in their order and the drives. On a
-  Mac the usual folders and the volumes.
+  Mac the usual folders and the volumes. A linked computer with an older Flare gets its home, the usual folders in it
+  and its drive.
