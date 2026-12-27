@@ -117,12 +117,13 @@ struct Scheduler {
 }
 
 impl Scheduler {
-    fn start(sink: Sink) -> Scheduler {
+    /// The error is a message for the person: without the thread CEF would never get a turn.
+    fn start(sink: Sink) -> Result<Scheduler, String> {
         let due: Arc<(Mutex<Option<Instant>>, Condvar)> = Arc::default();
         let sink = Arc::new(Mutex::new(sink));
         let stop: Arc<AtomicBool> = Arc::default();
         let (d, to, end) = (Arc::clone(&due), Arc::clone(&sink), Arc::clone(&stop));
-        let _ = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("flare-cef-pump".into())
             .spawn(move || {
                 let (m, cv) = &*d;
@@ -153,8 +154,9 @@ impl Scheduler {
                         }
                     }
                 }
-            });
-        Scheduler { due, sink, stop }
+            })
+            .map_err(|e| format!("the web engine's pump thread did not start: {e}"))?;
+        Ok(Scheduler { due, sink, stop })
     }
 
     /// The turns go to this host from now on (a new host adopted the engine).
@@ -1128,7 +1130,7 @@ impl WebHost {
     /// The first host's start of the process's CEF ([`Cef`]): once per process.
     fn start_engine(&self, result: Result<String, String>) -> Result<Rc<Cef>, String> {
         let version = result?;
-        let scheduler = Scheduler::start(Arc::clone(&self.sink));
+        let scheduler = Scheduler::start(Arc::clone(&self.sink))?;
         // What a run that ended early left in the staging folder is no one's download any more.
         let staging = walls::download_staging(&self.data_dir);
         // sync-ok: the engine starts once; the staging folder holds only unanswered downloads' parts
