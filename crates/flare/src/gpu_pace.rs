@@ -244,6 +244,7 @@ fn ask_again(window: &slint::Window) {
 fn look(p: &mut Pace, now: Instant, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
     if let Some(n) = p.note(now) {
         let done = Arc::clone(&p.done);
+        // untimed: it only stores a number
         queue.on_submitted_work_done(move || {
             done.fetch_max(n, SeqCst);
         });

@@ -276,7 +276,26 @@ fn verdict(window: Option<u64>, current: u64, lost: bool, recovering: bool) -> V
 
 // ---- the device -------------------------------------------------------------------------------------------------
 
+/// Keeps Direct3D 12 loaded for as long as Flare runs. wgpu loads the library and lets it go with its last instance, but
+/// a raw device ([`raw_device`]) can outlive that: its release then called into a library that was gone, an access
+/// violation.
+fn keep_direct3d() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        use windows_sys::Win32::System::LibraryLoader::{
+            GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
+        };
+        let mut module = std::ptr::null_mut();
+        let name = windows_sys::w!("d3d12.dll");
+        // SAFETY: a static, NUL-ended name and a local out-pointer; the library is loaded, since a device is there.
+        if unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, name, &mut module) } == 0 {
+            log::warn!("Direct3D 12 could not be kept loaded");
+        }
+    });
+}
+
 fn raw_device(device: &wgpu::Device) -> Option<ID3D12Device> {
+    keep_direct3d();
     // SAFETY: only the raw device is copied (a COM reference) while the guard lives.
     let hal = unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }?;
     Some(hal.raw_device().clone())

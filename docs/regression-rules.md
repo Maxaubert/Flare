@@ -10574,6 +10574,8 @@ window, the shells and the web views stay. On the CPU adapter, or on another car
 better one after 5 s, then ever more seldom, down to once a minute (ten looks on a real GPU, without end on the CPU
 adapter). An error on a healthy device still panics, except while a window is fitted: a refused surface counts as a loss
 and is tried again. What must not be forgotten:
+    - wgpu unloads Direct3D 12 with its last instance. A raw device that is let go after that ends Flare with an access
+      violation, so the library is pinned at the first raw device (`keep_direct3d`).
     - Direct3D 12 has one device per adapter in a process, and Windows gives no new one (`0x887A0005`) while ANYTHING
       holds the removed one. A held device sends Flare to another card, then to the CPU adapter, then nowhere. A PC that
       lists one card more than once hides the fault, so the tests compare the adapter's LUID and not its name.
