@@ -322,11 +322,25 @@ impl Tz for Utc {
 #[cfg(windows)]
 const FILETIME_EPOCH_MS: i64 = 11_644_473_600_000;
 
-/// macOS: phase 3 of the port plan (the local zone through CoreFoundation). UTC until then.
-#[cfg(not(windows))]
+#[cfg(unix)]
 impl Tz for WinLocal {
     fn local(&self, ms: i64) -> [i32; 7] {
-        utc_fields(ms)
+        let secs: libc::time_t = ms.div_euclid(1000);
+        // SAFETY: `tm` is plain data (its zone name a pointer that may be null); all zeros is a valid value.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        // SAFETY: both pointers are to live locals; the time is only read and the `tm` written.
+        if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+            return utc_fields(ms);
+        }
+        [
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec,
+            ms.rem_euclid(1000) as i32,
+        ]
     }
 }
 
