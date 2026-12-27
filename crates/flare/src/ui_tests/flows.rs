@@ -1055,9 +1055,16 @@ fn up_from_the_first_wraps_to_the_last() {
     let f = finding();
     f.type_text("proj");
     f.type_text(&arrow(false));
+    assert!(
+        f.h.comp.get_side_old_marked(),
+        "the last row looks in the old sessions"
+    );
+    f.type_text(&arrow(false));
     assert_eq!(marked_row(&f), Some(3));
     f.type_text(&arrow(true));
+    f.type_text(&arrow(true));
     assert_eq!(marked_row(&f), Some(1), "past the hidden row");
+    f.type_text(&arrow(false));
     f.type_text(&arrow(false));
     f.type_text("\n");
     assert_eq!(f.front_cwd(), "C:\\w\\proj-c");

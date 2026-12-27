@@ -4536,6 +4536,9 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - History search: shows your latest sessions as soon as it opens and searches this computer and every linked one
   together. Each row shows the folder, the time or Working or Open now, and the computer when one is linked. A computer
   that does not answer is one line with Try again.
+- Find a tab: the last row looks for the same words in your old sessions, on this computer and every linked one. The
+  sessions stand under the tabs in the sidebar with the agent's icon. Nothing is sent to a computer before you choose
+  the row.
 - Folder window: "Choose a folder..." and a linked computer's row open the same window. Your places and drives are at
   the left, the folders in the middle and the sessions of that folder at the right. One click goes into a folder, a card
   opens its session and New tab here opens a tab.

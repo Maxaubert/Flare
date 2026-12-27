@@ -3,7 +3,8 @@
 // a grip on its right edge. Every edge between surfaces is a whole device pixel (Px).
 import { Theme, Px, Motion, GitInk, SurfaceInk } from "theme.slint";
 import { Glyphs } from "glyphs.slint";
-import { TabRow, PluginRow, QuickRow, QuickAi, QuickAccount } from "types.slint";
+import { TabRow, PluginRow, QuickRow, QuickAi, QuickAccount, SessionSearchRow } from "types.slint";
+import { SideOld } from "side_old.slint";
 import { MarkRing, MarkBar, AgentIcon, LoadingRing } from "tabmark.slint";
 import { DecorPill, PluginChip } from "decor.slint";
 import { PluginSections } from "plugin_sections.slint";
@@ -202,7 +203,7 @@ component SideRow inherits Rectangle {
     // Its header's part of the slot, and the card's.
     out property <length> head-h: root.tab.head == 1 ? (root.tab.head-first ? 32px : 40px + Px.hair())
         : root.tab.head == 2 ? 8px + Px.hair() : 0px;
-    property <length> card-h: root.tab.folded ? 0px : root.tab.kept ? 50px : 4px;
+    property <length> card-h: root.tab.folded ? 0px : root.tab.kept ? 50px : 0px;
     // A group folds or opens now: only then does the row's height glide.
     in property <bool> folding;
     // The card is drawn: a folded one goes with the end of the fold.
@@ -686,6 +687,22 @@ export component TabSidebar inherits Rectangle {
     callback find-edited(string);
     callback find-accepted();
     callback find-escape();
+    // Under the tabs while the find box holds words (`side_old.slint`).
+    in property <bool> old-none;
+    in property <bool> old-offered;
+    in property <bool> old-marked;
+    in property <bool> old-open;
+    in property <[SessionSearchRow]> old-rows;
+    in property <int> old-at: -1;
+    in property <string> old-empty;
+    in property <string> old-note;
+    in property <bool> old-waiting;
+    in property <bool> old-can-again;
+    callback old-search();
+    callback old-picked(int);
+    callback old-again();
+    out property <length> old-offer-y: old.offer-y;
+    out property <length> old-first-y: old.first-y;
     // Up (false) or Down (true) in the find box.
     callback find-step(bool);
     callback grip-moved(length);
@@ -910,6 +927,24 @@ export component TabSidebar inherits Rectangle {
                         tab-menu(x, y) => { root.tab-menu(row.id, x, y); }
                         tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
                         hover-action(n) => { root.hover-action(row.id, n); }
+                    }
+                    old := SideOld {
+                        words: find-input.text;
+                        none: root.old-none;
+                        offered: root.old-offered;
+                        offer-marked: root.old-marked;
+                        open: root.old-open;
+                        rows: root.old-rows;
+                        at: root.old-at;
+                        empty: root.old-empty;
+                        note: root.old-note;
+                        waiting: root.old-waiting;
+                        can-again: root.old-can-again;
+                        keys: find-input.has-focus;
+                        search => { root.old-search(); }
+                        picked(i) => { root.old-picked(i); }
+                        again => { root.old-again(); }
+                        reveal(top, h) => { root.reveal(rows-col.preferred-height - self.preferred-height + top, h); }
                     }
                 }
             }
@@ -1169,6 +1204,9 @@ export component TabSidebar inherits Rectangle {
 }
 
 export component TabSidebarPreview inherits Window {
+    // The row that looks in the old sessions, for its icon's size test.
+    in property <bool> old-offered;
+    out property <length> old-offer-y: sb.old-offer-y;
     title: "Flare sidebar";
     width: 700px;
     height: 500px;
@@ -1256,6 +1294,7 @@ export component TabSidebarPreview inherits Window {
     init => { Px.scale = root.win-scale; }
 
     sb := TabSidebar {
+        old-offered: root.old-offered;
         x: 0px;
         y: 0px;
         width: root.side-width;
