@@ -277,6 +277,10 @@ impl FolderWindow {
         }
     }
 
+    pub fn at_drives(&self) -> bool {
+        self.at == At::Drives
+    }
+
     pub fn folders(&self) -> &[String] {
         &self.folders
     }
@@ -360,12 +364,41 @@ impl FolderWindow {
         self.put_places(all);
     }
 
+    /// The places stand in for those the computer did not name.
+    pub fn places_are_a_guess(&self) -> bool {
+        self.unnamed
+    }
+
     fn put_places(&mut self, all: Vec<Place>) {
-        let marked = self.marked_side();
+        let marked = self.marked_side().map(|s| (self.side_path(&s), s));
+        let drive = (self.at == At::Drives && self.area == Area::Folders)
+            .then(|| Some(self.drives.get(self.marked?)?.path.clone()))
+            .flatten();
         (self.drives, self.places) = all.into_iter().partition(Place::is_drive);
         // The rows changed under the mark.
         if self.area == Area::Places {
-            self.marked = marked.and_then(|m| self.side().iter().position(|s| *s == m));
+            self.marked = marked.and_then(|(path, m)| {
+                (self.side().iter()).position(|s| match &path {
+                    Some(_) => self.side_path(s) == path,
+                    None => *s == m,
+                })
+            });
+        }
+        // The drives stand where the folders do: the list is made again.
+        if self.at == At::Drives {
+            self.folders = self.drives.iter().map(|d| d.name.clone()).collect();
+            if self.area == Area::Folders {
+                self.marked = drive.and_then(|p| self.drives.iter().position(|d| d.path == p));
+            }
+        }
+    }
+
+    /// The folder a row at the left names; none for the computer itself and for a home without a name.
+    fn side_path(&self, s: &Side) -> Option<String> {
+        match s {
+            Side::Place(i) => Some(self.places[*i].path.clone()),
+            Side::Drive(i) => Some(self.drives[*i].path.clone()),
+            Side::Home | Side::Computer => None,
         }
     }
 
@@ -896,12 +929,27 @@ mod tests {
             ];
             assert_eq!(side(&w), want);
             assert_eq!(w.side_on(), Some(Side::Place(0)));
-            // Its own places, when they come after all.
+            // Its own places, when they come after all: the mark stays on its folder, and the drives shown are the new ones.
+            assert!(w.places_are_a_guess());
+            w.next_area(false);
+            w.step(true);
+            assert_eq!(w.marked(), Some(1), "Documents");
             w.set_places(vec![
                 place("Work", r"D:\work", PlaceKind::Folder),
+                place("Papers", r"C:\Users\me\Documents", PlaceKind::Documents),
                 place("Data (D:)", r"D:\", PlaceKind::Drive),
             ]);
-            assert_eq!(w.side().len(), 3);
+            assert!(!w.places_are_a_guess());
+            assert_eq!((w.side().len(), w.marked()), (4, Some(1)));
+            w.no_places();
+            w.go(At::Drives);
+            assert_eq!(w.folders(), ["C:"]);
+            w.set_places(vec![
+                place("Data (D:)", r"D:\", PlaceKind::Drive),
+                place("Windows (C:)", r"C:\", PlaceKind::Drive),
+            ]);
+            assert_eq!(w.folders(), ["Data (D:)", "Windows (C:)"]);
+            assert_eq!(w.enter(1), Some(At::Folder(r"C:\".into())));
         }
         let mut mac = FolderWindow::far("mac", "Mac mini", Some(Os::Mac));
         mac.no_places();

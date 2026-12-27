@@ -223,7 +223,7 @@ impl AppCtl {
         match m {
             HereMsg::Places { seq, places } if seq == ui.asked.places => {
                 ui.win.set_places(places);
-                self.push_rfolder_side();
+                self.push_rfolder_places();
             }
             HereMsg::Listed { seq, answer } if seq == ui.asked.folder => match answer {
                 Ok(l) => self.rfolder_listed(l),
@@ -272,7 +272,7 @@ impl AppCtl {
             (_, FarAnswer::Folder(l)) => self.rfolder_listed(l),
             (_, FarAnswer::Places(p)) if !p.is_empty() => {
                 ui.win.set_places(p);
-                self.push_rfolder_side();
+                self.push_rfolder_places();
             }
             (_, FarAnswer::Sessions(list)) => {
                 // Later than the line that said there is no answer: it counts.
@@ -397,6 +397,15 @@ impl AppCtl {
         app.set_rfolder_can_open(w.target().is_some());
         self.push_rfolder_side();
         self.push_rfolder_sessions();
+    }
+
+    /// New places. Where the drives stand in the middle, their list is new too.
+    fn push_rfolder_places(&mut self) {
+        if self.rfolder.as_ref().is_some_and(|ui| ui.win.at_drives()) {
+            self.push_rfolder();
+        } else {
+            self.push_rfolder_side();
+        }
     }
 
     /// The places and the path: the places say from where the path is told.
@@ -570,7 +579,7 @@ impl AppCtl {
         if !ui.win.retry() {
             return;
         }
-        if !ui.win.has_drives() {
+        if !ui.win.has_drives() || ui.win.places_are_a_guess() {
             self.rfolder_ask_places();
         }
         self.rfolder_ask();
