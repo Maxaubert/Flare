@@ -192,7 +192,7 @@ fn selected_row(look: &AppliedLook, tint: Rgba) -> String {
     let token = |tok: &str| look.chrome.vars.get(tok).map(String::as_str).unwrap_or("");
     let over = |c: &str, alpha: u8, ground: &str| composite(&format!("{c}{alpha:02x}"), ground);
     let tint = format!("#{:02x}{:02x}{:02x}", tint.r, tint.g, tint.b);
-    let accent = normalize_color(token("--p-accent"), "#ffffff");
+    let accent = normalize_color(token("--p-accent"), token("--p-bg-solid"));
     over(&accent, 0x73, &over(&tint, 0x29, token("--p-bg-solid")))
 }
 
