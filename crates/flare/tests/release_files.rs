@@ -302,7 +302,7 @@ fn no_workflow_downloads_the_reference_app_or_needs_a_token_for_it() {
 fn actions_are_pinned_to_major_tags_that_exist() {
     let wf = read(WF);
     let allowed = [
-        "actions/checkout@v4",
+        "actions/checkout@v7",
         "actions/setup-dotnet@v6",
         "Swatinem/rust-cache@v2",
         "taiki-e/install-action@v2",
