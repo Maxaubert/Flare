@@ -9,9 +9,9 @@ A ChatGPT dot (or any MCP client) reaches Flare through OpenAI's Secure MCP Tunn
 
 | Tool | What it does | Writes? |
 |---|---|---|
-| `list_sessions` | Each Claude tab: id, title, folder, state, and its pending question (id, digest, kind, text, tool, options, allowed answers) | no |
-| `read_session` | The last 1 to 50 entries of a tab's conversation, each cut to 1000 characters | no |
-| `send_message` | One line (up to 2000 characters) into a Claude tab, also while it works (Claude queues it; the answer says `queued`) | yes |
+| `list_sessions` | Each Claude tab: id, title, folder, state, the workflows it runs (name, agents done and in all, time; rule 2042), and its pending question (id, digest, kind, text, tool, options, allowed answers) | no |
+| `read_session` | The last 1 to 50 entries of a tab's conversation, each cut to 1000 characters. For a tab on a linked machine: the last 120 rows of its screen (rule 2041) | no |
+| `send_message` | One line (up to 2000 characters) into a Claude tab, here or on a linked machine, also while it works (Claude queues it; the answer says `queued`) | yes |
 | `answer_question` | Answers one page of an AskUserQuestion form: one option, several options, a typed answer, or the review's Submit or Cancel | yes |
 | `answer_permission` | `allow_once` or `deny` on a permission prompt | yes |
 
@@ -45,8 +45,8 @@ Phase 0 showed that ChatGPT does **not** ask before it calls a write tool. So Fl
   expected screen stops the answer with nothing more pressed. While an answer runs, the tab takes no other answer,
   message or input from a plugin. Not supported: notes on an option, a typed answer on a question with several
   answers, "Chat about this".
-- **Only to a waiting Claude.** A message goes only into Claude's empty prompt box while it neither works nor asks. One
-  line, no control or invisible characters, and never starting with `/`, `!` or `#`. Its Enter follows only when the
+- **Only into an empty box.** A message goes only into Claude's empty prompt box, while it waits or works (rule 1802),
+  never while it asks. The grey suggestion Claude shows there is not a draft (rule 2040). One line, no control or invisible characters, and never starting with `/`, `!` or `#`. Its Enter follows only when the
   box holds that text.
 - **Everything is logged.** Each answer and message carried out is a line in
   `%APPDATA%\Flare\plugins-logs\session-bridge.actions.log` (time, tab, title, the whole message, or for an answer the

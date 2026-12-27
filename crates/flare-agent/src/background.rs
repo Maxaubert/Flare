@@ -27,6 +27,45 @@ static FOOTER_WORKFLOW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b[0-9]+/[0-9]+\s+·\s+(?:[0-9]+h)?(?:[0-9]+m)?[0-9]+s\b").expect("FOOTER_WORKFLOW")
 });
 
+/// The same row in parts: a workflow's name, its bar, and how far it is.
+static WORKFLOW_ROW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\s*\S\s+(?P<name>.*?)\s*[▬▭━─█░]*\s*\b(?P<done>[0-9]+)/(?P<total>[0-9]+)\s+·\s+(?P<time>(?:[0-9]+h)?\s*(?:[0-9]+m)?\s*[0-9]+s)\b",
+    )
+    .expect("WORKFLOW_ROW")
+});
+
+/// A workflow that runs now, as Claude's footer shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workflow {
+    pub name: String,
+    /// Agents that finished, of those started or planned so far.
+    pub done: u32,
+    pub total: u32,
+    /// How long it has run, in Claude's words ("11m03s").
+    pub time: String,
+}
+
+/// The workflows running under this Claude screen, from the footer's progress rows (under the prompt box only, so a
+/// quoted row in the conversation is none).
+pub fn workflows(rows: &[String]) -> Vec<Workflow> {
+    let Some(last) = rows.iter().rposition(|r| is_rule(r)) else {
+        return Vec::new();
+    };
+    rows[last + 1..]
+        .iter()
+        .filter_map(|r| {
+            let c = WORKFLOW_ROW.captures(r)?;
+            Some(Workflow {
+                name: c["name"].trim().to_string(),
+                done: c["done"].parse().ok()?,
+                total: c["total"].parse().ok()?,
+                time: c["time"].to_string(),
+            })
+        })
+        .collect()
+}
+
 /// True when a shell or workflow is still running under this Claude screen.
 pub fn looks_like_background_work(rows: &[String]) -> bool {
     // The footer: the rows under the prompt box's lower rule.
@@ -108,6 +147,27 @@ mod tests {
     #[test]
     fn the_same_session_once_the_shell_has_ended() {
         assert!(!looks_like_background_work(&screen("shellDone")));
+    }
+
+    /// Rule 2042: a running workflow's name and how far it is; none once it ended, and none from the conversation.
+    #[test]
+    fn a_running_workflow_says_its_name_and_progress() {
+        let running = screen("workflowRunning");
+        assert_eq!(
+            workflows(&running),
+            [Workflow {
+                name: "source-sweep".into(),
+                done: 7,
+                total: 8,
+                time: "11m03s".into()
+            }]
+        );
+        assert!(workflows(&screen("workflowDone")).is_empty());
+        assert!(workflows(&screen("shellRunning")).is_empty());
+        let row = running.last().expect("the row").clone();
+        let mut quoted = vec![row];
+        quoted.extend(screen("workflowDone"));
+        assert!(workflows(&quoted).is_empty());
     }
 
     #[test]
