@@ -12247,3 +12247,11 @@ dark to light. Background has Jet, Coal and Onyx beside Soft black, so there are
 own grey. An id never changes its colour: a saved pick keeps its name. Held by
 `every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
 `the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
+
+## The folder window lets go at once, 2026-12-27
+
+2039. **A folder window that closes takes no press.** It fades out for 160 ms and its box covers most of the window, so a
+click or a right-click just after "Open here" went to a window that was already closed and was lost. Every place, row,
+card, list and the area behind follow `open`, not what is still drawn. Held by
+`a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
+right-clicks the new tab at once.
