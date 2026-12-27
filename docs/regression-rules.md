@@ -12255,10 +12255,12 @@ and dim text and the caret) says so; a real draft is still `busy`. Held by `a_gr
 (`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-27.
 
 2041. **A plugin's message goes to a remote tab too, and its screen can be read.** `tabs.send` takes a tab on a linked
-machine under the same checks, read off this window's own copy of its screen, with the host's word for its state; its
-Enter waits 1200 ms, since the words show only after a trip there and back. A machine that does not answer is
-`unavailable` and nothing is typed. `session.read` gives such a tab's last 120 rows as `screen`, since its transcript is
-on the other machine. `tabs.answer` stays for tabs of this machine only: no hook reports the prompt here. Held by
+machine under the same checks, read off this window's own copy of its screen (a Remote Control panel and the account
+dialog included), with the host's word for its state. That word can be behind, so a text that could be a key is always
+`busy` there. The Enter waits 1200 ms, since the words show only after a trip there and back. A machine that does not
+answer is `unavailable`, checked again before the Enter. `session.read` gives such a tab's live screen rows as `screen`,
+only while Claude runs there (never a shell's rows or the history), since its transcript is on the other machine.
+`tabs.answer` stays for tabs of this machine only: no hook reports the prompt here. Held by
 `a_message_goes_to_a_remote_claude` (`mods_tests/plugin_answer.rs`) and `sessions_and_reads_are_shaped_and_capped`
 (`relay.rs`). Source: Max, 2026-12-27.
 

@@ -474,8 +474,12 @@ fn a_message_goes_to_a_remote_claude() {
         f.ctl.borrow_mut().host_wake();
         f.pump();
     };
-    says("idle");
+    // No Claude there yet: a shell's screen is nobody's to read.
     let h = f.ctl.borrow().handle_of(&a).unwrap();
+    feed(&h, "$ secret\r\n");
+    let v = bg_call(&f, &slot, "bridge", 20, "session.read", json!({"tab": a}));
+    assert!(v["result"].get("screen").is_none(), "{v}");
+    says("idle");
     let send = |n: u64, text: &str| {
         spaced_call(
             &f,
@@ -507,7 +511,26 @@ fn a_message_goes_to_a_remote_claude() {
     let v = bg_call(&f, &slot, "bridge", 4, "session.read", json!({"tab": a}));
     let rows = v["result"]["screen"].as_array().expect("the screen");
     assert!(rows.iter().any(|r| r == "❯ Run the tests"), "{v}");
-    // It asks: no message, and no answer from here either.
+    assert!(!rows.iter().any(|r| r == "$ secret"), "{v}");
+    // The machine goes silent before the Enter: it is not pressed.
+    feed(&h, &paint(&prompt_box("")));
+    let v = send(6, "Push it");
+    assert_eq!(v["result"]["typed"], true, "{v}");
+    feed(&h, &paint(&prompt_box("Push it")));
+    live.set_silent(true);
+    f.pump_until("the skipped Enter logged", |f| {
+        refused_lines(f, "bridge")
+            .iter()
+            .any(|l| l["action"] == "send-enter")
+    });
+    live.set_silent(false);
+    // The host's word is behind: a prompt on the screen, or a text that could be its key, still stops it.
+    feed(&h, &paint(&prompt_box("")));
+    assert_eq!(code_of_reply(&send(7, "1")), "busy");
+    feed(&h, &paint(&prompt("echo hi")));
+    assert_eq!(code_of_reply(&send(8, "hello")), "busy");
+    feed(&h, &paint(&prompt_box("")));
+    // It asks: no message.
     says("question");
     assert_eq!(code_of_reply(&send(5, "hello")), "busy");
 }

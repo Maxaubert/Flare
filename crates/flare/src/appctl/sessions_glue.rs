@@ -29,8 +29,7 @@ use crate::plugin_sessions::{ENTER_AFTER_MS, Want, entry_json};
 /// How long the note of the terminal menu's "Ask agent about this selection" and of "Draw arrow" stays up.
 const ASK_NOTE_MS: u64 = 4_000;
 
-/// The rows of a remote tab `session.read` gives, and the most characters of each (rule 2041).
-const REMOTE_SCREEN_ROWS: usize = 120;
+/// The most characters of each row of a remote tab `session.read` gives (rule 2041).
 const REMOTE_ROW_MAX: usize = 400;
 
 impl AppCtl {
@@ -309,11 +308,13 @@ impl AppCtl {
             "claude_dir": dir,
         });
         // Rule 2041: a remote tab's transcript is on its own machine; what this window shows of it is given instead.
+        // Only while Claude runs there, and only its live screen: what stood above it is a shell's.
         if self.hub.is_remote(tab)
+            && self.claude_here(tab).is_ok()
             && let Some(h) = self.handle_of(tab)
         {
             at["screen"] = h
-                .screen_tail(REMOTE_SCREEN_ROWS)
+                .screen_rows()
                 .iter()
                 .map(|r| flare_ctl::text::clean_text(r, REMOTE_ROW_MAX))
                 .collect();

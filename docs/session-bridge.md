@@ -10,7 +10,7 @@ A ChatGPT dot (or any MCP client) reaches Flare through OpenAI's Secure MCP Tunn
 | Tool | What it does | Writes? |
 |---|---|---|
 | `list_sessions` | Each Claude tab: id, title, folder, state, the workflows it runs (name, agents done and in all, time; rule 2042), and its pending question (id, digest, kind, text, tool, options, allowed answers) | no |
-| `read_session` | The last 1 to 50 entries of a tab's conversation, each cut to 1000 characters. For a tab on a linked machine: the last 120 rows of its screen (rule 2041) | no |
+| `read_session` | The last 1 to 50 entries of a tab's conversation, each cut to 1000 characters. For a tab on a linked machine: the rows its screen shows while Claude runs there (rule 2041) | no |
 | `send_message` | One line (up to 2000 characters) into a Claude tab, here or on a linked machine, also while it works (Claude queues it; the answer says `queued`) | yes |
 | `answer_question` | Answers one page of an AskUserQuestion form: one option, several options, a typed answer, or the review's Submit or Cancel | yes |
 | `answer_permission` | `allow_once` or `deny` on a permission prompt | yes |
