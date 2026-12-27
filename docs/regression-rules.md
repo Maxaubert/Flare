@@ -12174,6 +12174,9 @@ sessions that come in later never change what Enter opens.
 
 2014. **A linked computer with an older Flare still shows its folders.** Its sessions are one quiet line and never an
 error. Held by `an_older_flare_there_still_shows_its_folders`.
+Amended 2026-12-27: it names no places either, so the side is read from the list of its home (the home, the usual
+folders in it, its drive), and no two rows lead to one folder. The computer's own row waits until its drives are known.
+Held by `a_computer_that_names_no_places_gets_them_from_its_home`.
 
 2015. **Up marks the folder it came from.** Backspace and Left go up, Tab goes through the parts that have rows,
 letters jump, Ctrl+Enter opens a new tab here, and Enter with nothing marked takes the folder shown. On Windows
@@ -12269,4 +12272,5 @@ came with is kept (`own_name`): an emptied field gives it back, a machine that m
 pairing keeps what was typed. Never read the icon from `kind` where a computer is drawn: ask `Machine::look`. Held by
 `a_computer_is_renamed_in_its_header`, `this_computer_is_renamed_too`,
 `a_computers_icon_is_picked_in_its_headers_menu`, `a_new_name_and_icon_are_saved_and_shown_on_the_page` and
-`a_name_that_cannot_be_saved_goes_back_with_a_notice`.
+`a_name_that_cannot_be_saved_goes_back_with_a_notice`,
+`a_name_that_cannot_be_saved_sends_the_reason_and_no_list` (a failed save never empties the window's list).

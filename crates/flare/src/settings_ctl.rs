@@ -1396,8 +1396,8 @@ impl SettingsCtl {
         }
     }
 
-    /// Opens the settings notice with one plain line (rule 1263).
-    fn show_notice(&mut self, line: &str) {
+    /// Opens the settings notice with one plain line (rule 1263). It shows over any tab, Settings open or not.
+    pub(crate) fn show_notice(&mut self, line: &str) {
         self.notice = Some(line.to_string());
         if let Some(app) = self.weak.upgrade() {
             let b = app.global::<SettingsBridge>();
@@ -1408,9 +1408,13 @@ impl SettingsCtl {
 
     /// OK, Enter, Escape or a press outside closed the notice.
     fn close_notice(&mut self) {
-        self.notice = None;
+        let was = self.notice.take().is_some();
         if let Some(app) = self.weak.upgrade() {
             app.global::<SettingsBridge>().set_notice_open(false);
+            // The keys go back to the terminal when it closed over one.
+            if was && !self.visible {
+                app.invoke_focus_terminal();
+            }
         }
     }
 

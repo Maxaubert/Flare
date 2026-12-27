@@ -62,6 +62,8 @@ component MenuItem inherits Rectangle {
     in property <int> index;
     // The widest the label asks for; a longer one elides.
     in property <length> label-cap: 320px;
+    // The widest the whole row may be; past it the hint elides, so the pin stays in the row. 0: no limit.
+    in property <length> room;
     in property <bool> expanded;
     // The keys are on this row (rule 1724): lit as under the pointer.
     in property <bool> keyed;
@@ -105,6 +107,13 @@ component MenuItem inherits Rectangle {
         text: root.item.label;
         font-family: Theme.font-ui;
         font-size: 12px;
+    }
+    hint-probe := Text {
+        visible: false;
+        text: root.item.hint;
+        font-family: Theme.font-ui;
+        font-size: 10.5px;
+        letter-spacing: 0.4px;
     }
     lay := HorizontalLayout {
         padding-left: 11px;
@@ -173,6 +182,9 @@ component MenuItem inherits Rectangle {
         if root.item.hint != "": Text {
             text: root.item.hint;
             vertical-alignment: center;
+            overflow: elide;
+            // 122 px: the row's paddings, icon, gaps and pin.
+            min-width: root.room > 0px ? min(hint-probe.preferred-width, max(0px, root.room - 122px - min(probe.preferred-width, root.label-cap))) : hint-probe.preferred-width;
             font-family: Theme.font-ui;
             font-size: 10.5px;
             letter-spacing: 0.4px;
@@ -623,7 +635,10 @@ export component ContextMenu inherits Rectangle {
     // foot, so it never lies on the row under the pointer (audit 2026-11-18, rule 1331).
     fly := Rectangle {
         visible: root.fly-open;
-        width: Px.snap(min(max(176px, fcol.preferred-width + 2 * Px.hair()), root.calm ? 320px : 260px));
+        // The folders of "Recent folders" have a pin and long labels (two of one name end in their parent): more room.
+        property <bool> pins: root.open-sub >= 0 && root.open-sub + 1 < root.rows.length && root.rows[root.open-sub + 1].trailing-icon != "";
+        property <length> most: min(root.width - 16px, self.pins ? 450px : root.calm ? 320px : 260px);
+        width: Px.snap(min(max(176px, fcol.preferred-width + 2 * Px.hair()), self.most));
         // Capped like the panel: a tall flyout scrolls (rule 1333).
         height: min(fcol.preferred-height, root.height - 16px);
         property <length> right-x: panel.x + panel.width - 6px;
@@ -670,7 +685,8 @@ export component ContextMenu inherits Rectangle {
                         index: i;
                         keyed: root.kb-shown && root.kb == i;
                         nests: r.flyout;
-                        label-cap: root.calm ? 190px : 320px;
+                        label-cap: root.calm && (!fly.pins || r.hint != "") ? 190px : 320px;
+                        room: fly.pins ? fly.most - 2 * Px.hair() : 0px;
                         expanded: root.open-sub2 == i;
                         picked(n) => { root.pick(n); }
                         trailing(n) => { root.trail(n); }
@@ -683,7 +699,8 @@ export component ContextMenu inherits Rectangle {
                             index: i;
                             keyed: root.kb-shown && root.kb == i;
                             nests: r.flyout;
-                            label-cap: root.calm ? 190px : 320px;
+                            label-cap: root.calm && (!fly.pins || r.hint != "") ? 190px : 320px;
+                            room: fly.pins ? fly.most - 2 * Px.hair() : 0px;
                             expanded: root.open-sub2 == i;
                             picked(n) => { root.pick(n); }
                             trailing(n) => { root.trail(n); }

@@ -1,7 +1,7 @@
 //! The sidebar's groups by computer and the name typed in a tab's row, on the UI thread (2026-12-26): the headers the
 //! rows wear, a group carried or folded by its header, and a name's start, end and escape. The sums are `tab_groups`'s.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use flare_settings::sidebar::{
@@ -34,6 +34,8 @@ pub(super) struct Groups {
     pub seen: Option<HashSet<String>>,
     /// The tab whose name is typed now (or a computer: [`HEAD_FIELD`] and its key), and the name its field was opened with.
     renaming: Option<(String, String)>,
+    /// The linked computers with a change on its way to `machines.json`, as they were before it.
+    pub unsaved: HashMap<String, crate::machines::Machine>,
     /// The machines that did not answer at the last look.
     offline: Vec<String>,
     /// Where the pointer was last, in css pixels.
@@ -279,6 +281,9 @@ impl AppCtl {
         let Some(m) = list.iter_mut().find(|m| m.id == key) else {
             return;
         };
+        // Of two quick changes the first one's "before" counts: neither is saved yet.
+        let was = self.groups.unsaved.entry(key.to_string());
+        was.or_insert_with(|| m.clone());
         edit.apply(m);
         self.set_machines(list);
         let id = key.to_string();
@@ -286,6 +291,23 @@ impl AppCtl {
             id,
             edit,
         })));
+    }
+
+    /// The change could not be saved: the computer looks as before, the others stay as they are, and a notice says why
+    /// (Settings need not be open).
+    pub(super) fn machine_unsaved(&mut self, id: &str, line: &str) {
+        if let Some(was) = self.groups.unsaved.remove(id) {
+            let mut list = self.machines.clone();
+            if let Some(m) = list.iter_mut().find(|m| m.id == id) {
+                *m = was;
+            }
+            self.set_machines(list);
+        }
+        if let Some(s) = self.settings.clone()
+            && let Ok(mut s) = s.try_borrow_mut()
+        {
+            s.show_notice(line);
+        }
     }
 
     // ---- the name typed in the row ------------------------------------------------------------------------------

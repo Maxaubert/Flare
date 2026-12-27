@@ -200,6 +200,11 @@ pub enum UiMsg {
     /// The machines of `machines.json`, read at start or saved by Settings > Machines (remote sessions PR 7): the +
     /// menu's rows and the remote tabs' logos follow them.
     Machines(Vec<crate::machines::Machine>),
+    /// A linked computer's new name or icon could not be saved: why.
+    MachineUnsaved {
+        id: String,
+        line: String,
+    },
     /// A worker read the conversation of a tab a remote viewer sizes, for the host's own fitted view (rule 1211).
     HostConvo(remote_glue::HostConvoRead),
     /// Ctrl+Shift+T on a closed Claude tab whose session the hooks never named: a worker found the newest session of
@@ -7110,7 +7115,11 @@ impl AppCtl {
             UiMsg::GitHub(why) => self.git_trouble_msg(why),
             UiMsg::Trees(m) => self.trees_msg(m),
             UiMsg::StarterFolders(list) => self.starters = list,
-            UiMsg::Machines(list) => self.set_machines(list),
+            UiMsg::Machines(list) => {
+                self.groups.unsaved.clear();
+                self.set_machines(list);
+            }
+            UiMsg::MachineUnsaved { id, line } => self.machine_unsaved(&id, &line),
             UiMsg::HostConvo(read) => self.on_host_convo(read),
             UiMsg::FolderResolved(dir) => {
                 self.open_folder(&dir);
@@ -8442,6 +8451,48 @@ mod tests {
         f.h.comp.invoke_menu_picked(2);
         f.pump_until("the tab", |f| f.rows() == 1);
         assert_eq!(f.cwds(), ["C:\\home\\Documents"]);
+    }
+
+    /// Rule 2032: a folder with a long hint keeps its pin in the "Recent folders" flyout, and two folders of one long
+    /// name show their parents. `FLARE_SAVE_RECENT_PNG=<dir>` saves the menu.
+    #[test]
+    fn a_long_hint_or_name_leaves_the_pin_in_the_flyout() {
+        let long = "C:\\home\\OneDrive - Contoso Holding International AS\\Documents";
+        let f = fx();
+        for parent in ["globex", "acme"] {
+            let path = format!("C:\\{parent}\\customer-portal-frontend-app-2026");
+            flare_settings::recent_roots::remember_root(&f.prefs, &path);
+        }
+        f.ctl
+            .borrow_mut()
+            .on_msg(UiMsg::StarterFolders(vec![long.to_string()]));
+        f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
+        f.h.advance(0);
+        f.h.render();
+        let c = &f.h.comp;
+        let row = c.get_menu_rows().row_data(4).unwrap();
+        assert_eq!(row.label, "Documents");
+        assert!(row.hint.len() > 40, "{}", row.hint);
+        f.h.move_to(
+            c.get_menu_panel_x() + 20.0,
+            c.get_menu_panel_y() + 4.0 + 28.0 + 9.0 + 14.0,
+        );
+        f.h.advance(0);
+        assert_eq!(c.get_menu_open_sub(), 1);
+        if let Ok(dir) = std::env::var("FLARE_SAVE_RECENT_PNG") {
+            let path = std::path::Path::new(&dir).join("folder-menu-long.png");
+            f.h.render().save_png(&path).unwrap();
+        }
+        // The pin of the third row, at the flyout's right end.
+        let w = c.get_menu_fly_w();
+        assert!(w > 380.0 && w <= 450.5, "{w}");
+        f.h.click(
+            c.get_menu_fly_x() + w - 20.0,
+            c.get_menu_fly_y() + 5.0 + 2.0 * 28.0 + 14.0,
+        );
+        f.h.advance(0);
+        assert!(c.get_menu_open(), "a press on the pin opens no folder");
+        assert_eq!(flare_settings::recent_roots::pinned_roots(&f.prefs), [long]);
     }
 
     #[test]

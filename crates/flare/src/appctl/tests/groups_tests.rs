@@ -769,3 +769,50 @@ fn a_header_of_a_removed_machine_has_no_menu() {
     settle(&f);
     assert!(!f.h.comp.get_menu_open());
 }
+
+/// The Settings part, not in front, so a notice can show.
+fn with_settings(f: &Fx) {
+    let post: Post = {
+        let q = f.q.clone();
+        Arc::new(move |m| q.lock().unwrap().push_back(m))
+    };
+    let clock = f.clock.clone();
+    let deps = crate::settings_scene::deps(&f.prefs, post, Rc::new(move || clock.get()));
+    let settings = crate::settings_ctl::SettingsCtl::new(&f.h.comp, deps);
+    f.ctl.borrow_mut().set_settings(settings);
+    settle(f);
+}
+
+/// A rename that cannot be saved (rule 2033): the computer looks as before both quick changes, the other one stays, and
+/// the reason shows with Settings closed.
+#[test]
+fn a_name_that_cannot_be_saved_goes_back_with_a_notice() {
+    let (f, _) = grouped();
+    with_settings(&f);
+    let b = f.h.comp.global::<crate::SettingsBridge>();
+    head_pick(&f, "Mac Mini", COMPUTER_RENAME);
+    type_keys(&f, "Studio\n");
+    settle(&f);
+    head_pick(&f, "Studio", COMPUTER_RENAME);
+    type_keys(&f, "Attic\n");
+    settle(&f);
+    let names = |f: &Fx| -> Vec<String> { heads(f).into_iter().map(|h| h.0).collect() };
+    assert_eq!(names(&f), [here(), "Attic", "Office"]);
+    let failed = || UiMsg::MachineUnsaved {
+        id: "mac".into(),
+        line: "machines.json could not be read".into(),
+    };
+    for _ in 0..2 {
+        f.ctl.borrow_mut().on_msg(failed());
+        settle(&f);
+        assert_eq!(names(&f), [here(), "Mac Mini", "Office"]);
+    }
+    assert_eq!(f.ctl.borrow().machines().len(), 2);
+    assert!(b.get_notice_open(), "Settings is closed and it shows");
+    assert_eq!(b.get_notice_text(), "machines.json could not be read");
+    // Enter closes it, and the terminal has the keys again.
+    type_keys(&f, "\n");
+    settle(&f);
+    assert!(!b.get_notice_open());
+    assert!(!f.h.comp.get_chrome_has_focus());
+}

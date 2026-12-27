@@ -282,7 +282,7 @@ pub enum MachinesMsg {
     /// The menu of a computer's header changed a machine's name or icon: to be saved here.
     Edit { id: String, edit: MachineEdit },
     /// It was saved: the new list, or the line that says why not.
-    Edited(Result<Vec<Machine>, String>),
+    Edited(Vec<Machine>),
     /// The Computer sharing switch's worker (machine pairing PR 2).
     Sharing(crate::sharing::SharingMsg),
 }
@@ -840,8 +840,8 @@ impl MachinesPage {
         });
     }
 
-    /// Saves a machine's new name or icon. The window shows it already; when it cannot be saved the window gets the list
-    /// as the file has it, and a notice says why.
+    /// Saves a machine's new name or icon. The window shows it already; when it cannot be saved the window takes the
+    /// change back itself and says why. It gets no list then: a file that cannot be read would give an empty one.
     fn edit(&self, id: String, edit: MachineEdit) {
         let (io, post) = (Arc::clone(&self.io), Arc::clone(&self.post));
         worker("flare-machines-save", move || {
@@ -854,14 +854,16 @@ impl MachinesPage {
                 }
                 Ok(list)
             });
-            post(UiMsg::Machines(match &answer {
-                Ok(list) => list.clone(),
-                Err(e) => {
-                    log::warn!("{e}");
-                    io.list()
+            match answer {
+                Ok(list) => {
+                    post(UiMsg::Machines(list.clone()));
+                    Self::say(&post, MachinesMsg::Edited(list));
                 }
-            }));
-            Self::say(&post, MachinesMsg::Edited(answer));
+                Err(line) => {
+                    log::warn!("{line}");
+                    post(UiMsg::MachineUnsaved { id, line });
+                }
+            }
         });
     }
 
@@ -1126,8 +1128,7 @@ impl MachinesPage {
                 self.edit(id, edit);
                 return false;
             }
-            MachinesMsg::Edited(Ok(list)) => self.machines = list,
-            MachinesMsg::Edited(Err(line)) => self.sharing.notice(line),
+            MachinesMsg::Edited(list) => self.machines = list,
             MachinesMsg::RemovedIn(Ok(list)) => self.incoming = list,
             MachinesMsg::RemovedIn(Err(line)) => {
                 self.sharing.notice(line);
@@ -2047,22 +2048,33 @@ mod tests {
         );
     }
 
-    /// One that cannot be saved is told in a notice, and the window gets the list as the file has it.
+    /// One that cannot be saved is told to the window, with no list: a file that cannot be read would empty it.
     #[test]
-    fn a_name_that_cannot_be_saved_goes_back_with_a_notice() {
+    fn a_name_that_cannot_be_saved_sends_the_reason_and_no_list() {
         let io = FakeIo::default();
         *io.list.lock().unwrap() = vec![mac()];
         *io.save_fails.lock().unwrap() = Some("machines.json could not be saved: locked".into());
         let mut r = Rig::new(io);
         r.page.page_shown();
         r.settle();
-        assert_eq!(
-            edit_and_wait(&mut r, MachineEdit::Name("Attic".into())),
-            [mac()]
-        );
-        assert_eq!(
-            notice(&r).as_deref(),
-            Some("machines.json could not be saved: locked")
+        r.page.on_msg(MachinesMsg::Edit {
+            id: "mac-mini".into(),
+            edit: MachineEdit::Name("Attic".into()),
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let got = loop {
+            let mut got = r.got.lock().unwrap();
+            if !got.is_empty() {
+                break got.drain(..).collect::<Vec<UiMsg>>();
+            }
+            drop(got);
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // sync-ok: a test waits for its worker
+        };
+        assert!(
+            matches!(&got[..], [UiMsg::MachineUnsaved { id, line }]
+                if id == "mac-mini" && line == "machines.json could not be saved: locked"),
+            "one answer, and no list"
         );
         assert_eq!(r.page.machines(), [mac()]);
     }
