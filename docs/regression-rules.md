@@ -12247,3 +12247,23 @@ dark to light. Background has Jet, Coal and Onyx beside Soft black, so there are
 own grey. An id never changes its colour: a saved pick keeps its name. Held by
 `every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
 `the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
+
+## Logs that name a cause, 2026-12-27
+
+2045. **A stutter's line says where the time went.** Of 1,243 `main-lag` lines of one week, 1,229 named no work of 50 ms
+or more, so nobody could tell a slow driver from a slow Flare. The watchdog now takes the UI thread's stack as soon as
+the beat is late enough for a lag (before, only after 2 s), at most once for a lag and never in a minute that already has
+its 20 lines. The line carries `in` (the library the thread was in, without Windows' own plumbing), `stack` (12 frames),
+`cpu` (the processor time the thread used, Windows only) and `late` (the watchdog was late too, so the whole PC was).
+Held by `a_lag_names_the_library_the_thread_waited_in_and_the_time_it_worked`,
+`a_lag_of_the_whole_pc_says_how_late_the_watchdog_was` and `a_lag_line_never_blames_the_plumbing` (`stall_flow.rs`).
+
+2046. **A click that did nothing leaves a line, and never what was on the screen.** A left click after which no handler of
+the window ran within 250 ms writes a `click-dead` crumb: a fixed word for the area, the place in the window, the number
+of the try on that spot, and in `lost` the handler that was dropped because the app was busy. That drop was silent. A
+plain click in a terminal is never one. Held by the tests of `click_watch.rs` and
+`only_a_handler_of_a_click_counts_as_an_answer` (`diag_ctl.rs`).
+
+2047. **A failed resume says why.** `resume-failed` carries `why` (`not-found`: the agent said so itself, `no-screen`: it
+never showed, `ended-early`: it ended before anything was typed) and `ms` since the tab's shell started. Held by
+`a_failed_resume_has_a_fixed_reason` (`accounts_glue.rs`).

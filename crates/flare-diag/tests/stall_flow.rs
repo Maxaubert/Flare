@@ -171,6 +171,78 @@ fn writes_ui_stack_once_after_a_2_s_gap() {
     assert_eq!(s[0]["stack"], json!("flare+0x10\nslint+0x20"));
 }
 
+/// A sampler whose thread waits in the graphics driver; it reports the processor time set in it.
+struct Driver(Arc<Mutex<u64>>);
+impl StackSampler for Driver {
+    fn sample(&self) -> Option<Vec<String>> {
+        let mut f = vec!["ntdll.dll+0x1".to_owned(), "win32u.dll+0x2".to_owned()];
+        f.push("d3d12.dll+0x3".to_owned());
+        f.extend((0..20).map(|i| format!("flare.exe+0x{i}")));
+        Some(f)
+    }
+    fn cpu_ms(&self) -> Option<u64> {
+        Some(*self.0.lock().unwrap())
+    }
+}
+
+/// Steps the watchdog every 50 ms from `from` to `to`.
+fn steps(r: &Rig, w: &StallWatch, from: u64, to: u64) {
+    for t in (from..=to).step_by(50) {
+        r.clock.set(t);
+        w.step();
+    }
+}
+
+#[test]
+fn a_lag_names_the_library_the_thread_waited_in_and_the_time_it_worked() {
+    let r = rig();
+    let cpu = Arc::new(Mutex::new(1000));
+    let w = watch_with(&r, Arc::new(|| {}), Some(Arc::new(Driver(cpu.clone()))));
+    w.beat();
+    steps(&r, &w, 0, 300);
+    *cpu.lock().unwrap() = 1015;
+    r.clock.set(350);
+    w.beat();
+    w.step();
+    let lags = r.sink.of("main-lag");
+    assert_eq!(lags.len(), 1);
+    assert_eq!(lags[0]["in"], json!("d3d12.dll"));
+    assert_eq!(lags[0]["cpu"], json!(15));
+    assert!(lags[0].get("late").is_none(), "the watchdog was on time");
+    let stack = lags[0]["stack"].as_str().unwrap();
+    assert_eq!(stack.lines().count(), 12);
+    // The next lag has its own facts: one that no step saw has no stack.
+    r.clock.set(560);
+    w.beat();
+    w.step();
+    let lags = r.sink.of("main-lag");
+    assert_eq!(lags.len(), 2);
+    assert!(lags[1].get("stack").is_none());
+}
+
+#[test]
+fn a_lag_of_the_whole_pc_says_how_late_the_watchdog_was() {
+    let r = rig();
+    let w = watch(&r);
+    w.beat();
+    w.step();
+    r.clock.set(400);
+    w.beat();
+    w.step();
+    let lags = r.sink.of("main-lag");
+    assert_eq!(lags[0]["late"], json!(350));
+    assert!(lags[0].get("cpu").is_none(), "no sampler, no time");
+}
+
+#[test]
+fn a_lag_line_never_blames_the_plumbing() {
+    use flare_diag::stall::library_of;
+    let v = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(library_of(&v(&["ntdll.dll+0x1", "USER32.dll+0x2"])), None);
+    let own = v(&["win32u.dll+0x1", "0x7f", "Flare.exe+0x2"]);
+    assert_eq!(library_of(&own), Some("Flare.exe"));
+}
+
 #[test]
 fn ui_stack_without_a_sampler_names_the_work() {
     let r = rig();
