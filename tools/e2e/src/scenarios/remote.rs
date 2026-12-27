@@ -912,14 +912,14 @@ pub fn remote_ui(ctx: &mut Ctx) -> Result<(), String> {
     r
 }
 
-/// The open menu's row labels, once a menu is open (4 s at most).
+/// The rows of the open menu, once one is open (4 s at most). A closed menu keeps the rows it had, so rows alone say nothing.
 fn open_menu_labels(ctx: &mut Ctx, app: &mut App) -> Vec<Value> {
     let mut rows = Vec::new();
-    ctx.until("the folder menu", 4_000, &mut || {
-        rows = probe(app, "app.state", Value::Null)["menu"]["rows"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+    ctx.until("an open menu", 4_000, &mut || {
+        let menu = probe(app, "app.state", Value::Null)["menu"].clone();
+        if menu["open"] == json!(true) {
+            rows = menu["rows"].as_array().cloned().unwrap_or_default();
+        }
         !rows.is_empty()
     });
     rows
@@ -1054,19 +1054,7 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
             "its tooltip names the machine",
         );
         // No "Hide here only" (Max 2026-11-19); Close ends the session on the host with no ask there (rule 1305).
-        // The tab gets a group of its own computer, so its row may still move: the place that stays is the one to click.
-        let mut place = front["rect"].clone();
-        ctx.until("the remote tab's row stands still", 4_000, &mut || {
-            let now = probe(&mut a, "app.state", Value::Null)["tabs"].clone();
-            let now = now
-                .as_array()
-                .and_then(|t| t.iter().find(|t| t["front"] == json!(true)))
-                .map_or(Value::Null, |t| t["rect"].clone());
-            let still = !now.is_null() && now == place;
-            place = now;
-            still
-        });
-        let rect = super::input_b::css(&place).ok_or("no tab rectangle")?;
+        let rect = super::input_b::css(&front["rect"]).ok_or("no tab rectangle")?;
         a.session.right_click(
             (rect.0 + rect.2 / 2.0) as f32,
             (rect.1 + rect.3 / 2.0) as f32,
@@ -1081,7 +1069,7 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
             .position(|r| r["label"] == json!("Close tab"))
             .ok_or_else(|| {
                 let labels: Vec<&Value> = rows.iter().map(|r| &r["label"]).collect();
-                format!("no Close tab on the remote tab's menu, clicked at {place}: {labels:?}")
+                format!("no Close tab on the remote tab's menu: {labels:?}")
             })?;
         ctx.ok(close + 1 == rows.len(), "Close tab is the menu's last row");
         menu_keys(&mut a, &["ArrowUp", "Enter"])?;
