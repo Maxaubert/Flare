@@ -19,7 +19,7 @@ pub const STEP_MAX: usize = 2000;
 static HEADING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(#{1,6})\s+(.+?)\s*#*\s*$").expect("HEADING"));
 static ITEM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(\s*)([0-9]{1,3})[.)]\s+(\S.*)$").expect("ITEM"));
+    LazyLock::new(|| Regex::new(r"^(\s*)([0-9]{1,3})([.)]\s+)(\S.*)$").expect("ITEM"));
 /// A heading that is a step itself: `### 1. Read the rows`, `### Step 2: Draw`.
 static STEP_HEADING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:step\s+)?([0-9]{1,3})\s*[.):\-–]\s*(\S.*)$").expect("STEP_HEADING")
@@ -75,7 +75,17 @@ fn plain(s: &str) -> String {
 struct Run {
     under_steps: bool,
     indent: usize,
+    /// Where the last step's words begin: a list that far in is that step's own.
+    words_at: usize,
     steps: Vec<(usize, String)>,
+}
+
+/// A code fence as Markdown reads one: its character and how many, at the start of a line.
+fn fence_mark(line: &str) -> Option<(char, usize, &str)> {
+    let s = line.trim_start();
+    let c = s.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let n = s.chars().take_while(|x| *x == c).count();
+    (n >= 3).then(|| (c, n, s[n..].trim()))
 }
 
 /// Reads a plan's text. The steps are the one numbered list under a heading that says so ("Steps"), else the only
@@ -90,16 +100,28 @@ pub fn read_plan(text: &str) -> Plan {
     let mut under_steps = false;
     // A list goes on over blank lines and its own indented lines, and ends at the next text at the margin.
     let mut open = false;
-    let mut fence = false;
+    let mut fence: Option<(char, usize)> = None;
+    // Something here may read otherwise in Claude's eyes: no steps then.
+    let mut unsure = text.contains("<!--");
     let mut blank = false;
     // The lines now belong to a point or a list under the step, not to its own words.
     let mut detail = false;
+    // A numbered list under the step has begun.
+    let mut nested = false;
     for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            fence = !fence;
+        let line = &line.replace('\t', "    ");
+        let mark = fence_mark(line);
+        if let Some((c, n)) = fence {
+            // Only the same mark, as long or longer and alone on its line, ends it.
+            if mark.is_some_and(|m| m.0 == c && m.1 >= n && m.2.is_empty()) {
+                fence = None;
+            }
             continue;
         }
-        if fence {
+        if let Some((c, n, info)) = mark
+            && !(c == '`' && info.contains('`'))
+        {
+            fence = Some((c, n));
             continue;
         }
         if line.trim().is_empty() {
@@ -120,21 +142,29 @@ pub fn read_plan(text: &str) -> Plan {
             open = false;
         } else if let Some(c) = ITEM.captures(line) {
             let indent = c[1].chars().count();
-            if open && runs.last().is_some_and(|r| indent > r.indent) {
+            let n: usize = c[2].parse().unwrap_or(0);
+            if open && runs.last().is_some_and(|r| indent >= r.words_at) {
+                // A list in a step starts at 1. Another number may be the next step, only written further in.
+                unsure |= !nested && n != 1;
+                nested = true;
                 detail = true;
             } else if open || indent <= 3 {
                 if !open {
                     runs.push(Run {
                         under_steps,
                         indent,
+                        words_at: 0,
                         steps: Vec::new(),
                     });
                     open = true;
                 }
                 if let Some(run) = runs.last_mut() {
-                    run.steps.push((c[2].parse().unwrap_or(0), plain(&c[3])));
+                    unsure |= indent < run.indent;
+                    run.words_at = indent + c[2].len() + c[3].len();
+                    run.steps.push((n, plain(&c[4])));
                 }
                 detail = false;
+                nested = false;
             }
         } else if open {
             let own = line.starts_with(char::is_whitespace);
@@ -152,6 +182,7 @@ pub fn read_plan(text: &str) -> Plan {
         }
         blank = false;
     }
+    unsure |= fence.is_some();
     let named = runs.iter().filter(|r| r.under_steps).count();
     let steps = match (named, headings.len(), runs.len()) {
         (1, 0 | 1, _) => runs.into_iter().find(|r| r.under_steps).map(|r| r.steps),
@@ -161,7 +192,10 @@ pub fn read_plan(text: &str) -> Plan {
     };
     Plan {
         title,
-        steps: steps.and_then(certain).unwrap_or_default(),
+        steps: steps
+            .filter(|_| !unsure)
+            .and_then(certain)
+            .unwrap_or_default(),
     }
 }
 
@@ -349,6 +383,15 @@ mod tests {
             // Two lists, and nothing says which one the steps are.
             "1. a\n2. b\n\nText.\n\n1. c\n2. d\n",
             "## Steps\n1. a\n2. b\n\n## Other steps\n1. c\n2. d\n",
+            // Not far enough in to belong to the step above.
+            "1. a\n  1. b\n2. c\n",
+            // Further in, but it counts on.
+            "1. a\n    2. b\n",
+            // A code block that does not end, ends with another mark, or is only half shown.
+            "1. a\n2. b\n```\n3. c\n",
+            "1. a\n2. b\n````\n```\n3. c\n",
+            "1. a\n2. b\n~~~\n```\n3. c\n",
+            "1. a\n2. b\n<!--\n3. c\n-->\n",
             // Numbered headings with a numbered list among them.
             "### 1. a\n1. x\n2. y\n### 2. b\n",
         ] {
@@ -357,9 +400,19 @@ mod tests {
     }
 
     #[test]
+    fn code_is_no_step_and_inline_code_opens_no_block() {
+        let p = read_plan("1. a\n   ````sh\n   ```\n   2. x\n   ````\n2. b\n");
+        assert_eq!(p.steps, ["a", "b"]);
+        let p = read_plan("1. a\n2. b\n```x``` is code\n3. c\n");
+        assert_eq!(p.steps.len(), 3);
+        // A step written a little further in is still a step.
+        assert_eq!(read_plan("1. a\n 2. b\n  3. c\n").steps, ["a", "b", "c"]);
+    }
+
+    #[test]
     fn a_list_in_a_step_is_its_detail_and_never_a_step() {
         let p = read_plan(
-            "## Steps\n1. First\n   1. inner\n      goes on\n   2. inner two\n2. Second\n  1. inner\n3. Third\n",
+            "## Steps\n1. First\n   1. inner\n      goes on\n   2. inner two\n2. Second\n\n   1. inner\n3. Third\n",
         );
         assert_eq!(p.steps, ["First", "Second", "Third"]);
     }

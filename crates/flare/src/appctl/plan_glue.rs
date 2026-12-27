@@ -123,12 +123,13 @@ impl PlanUi {
 }
 
 impl AppCtl {
-    /// The hook of a tab here said which plan Claude is about to ask about.
+    /// The hook of a tab here said which plan Claude is about to ask about. An earlier plan of the tab ends first, also
+    /// when this one cannot be shown: the question that comes is not about the old one.
     pub(crate) fn plan_came(&mut self, tab: &str, plan: Plan) {
+        self.plan_end(tab);
         if plan.steps.is_empty() || !self.is_shell_tab(tab) {
             return;
         }
-        self.plan_end(tab);
         let kept = vec![true; plan.steps.len()];
         self.plans.insert(
             tab.to_string(),

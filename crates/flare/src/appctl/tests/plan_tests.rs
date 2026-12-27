@@ -195,6 +195,20 @@ fn a_plan_without_a_question_or_without_steps_opens_nothing() {
 }
 
 #[test]
+fn a_new_plan_that_cannot_be_shown_ends_the_old_one() {
+    let (f, tab) = asked();
+    came(&f, &tab, "");
+    assert!(!open(&f, &tab));
+    draw(&f, 1, CHANGE);
+    assert!(
+        !open(&f, &tab),
+        "the new question is not about the old plan"
+    );
+    f.h.comp.invoke_panel_plan_start();
+    assert_eq!(written(&f), "");
+}
+
+#[test]
 fn the_panel_shows_again_what_it_showed_before() {
     let (f, tab) = started();
     assert!(

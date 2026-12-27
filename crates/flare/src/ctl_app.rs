@@ -4235,9 +4235,9 @@ impl AppDispatcher {
                     ));
                 }
                 let tab = Self::tab_of_call(ctx)?;
-                let plan = params["plan"]
-                    .as_str()
-                    .filter(|_| params["tool"] == "ExitPlanMode")
+                // A plan the hook left out (too long) is one without steps: it still ends the tab's earlier plan.
+                let plan = (params["tool"] == "ExitPlanMode")
+                    .then(|| params["plan"].as_str().unwrap_or_default())
                     .map(flare_agent::plan::read_plan)
                     .map(|p| {
                         p.map(|s| flare_ctl::text::clean_text(s, flare_agent::plan::STEP_MAX))
