@@ -59,7 +59,7 @@ fn show(f: &Fx, text: &str) {
     f.say(CWD, &format!("\x1b[2J\x1b[3J\x1b[H{mark}\r\n{text}"));
     f.pump_until("the screen", |f| {
         let h = f.ctl.borrow().handle_of(&f.ids()[0]).expect("a shell");
-        h.question_rows().iter().any(|r| *r == mark)
+        h.question_rows().contains(&mark)
     });
     step(f);
 }
