@@ -27,6 +27,7 @@ members = [
     "crates/flare-ctl",
     "crates/flare-mcp",
     "crates/flare-session-bridge",
+    "crates/flare-chat",
     "crates/flare-convo",
     "crates/flare-mods",
     "crates/flare-proc",

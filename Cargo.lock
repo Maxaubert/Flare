@@ -2002,6 +2002,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "flare-chat"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "flare-proc",
+ "flare-shells",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "flare-convo"
 version = "0.1.0"
 dependencies = [
