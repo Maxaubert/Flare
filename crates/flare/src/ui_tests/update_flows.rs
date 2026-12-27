@@ -661,7 +661,6 @@ fn the_button_is_in_the_sidebar_or_in_the_title_bar() {
         (true, true, (false, true)),
         (false, false, (false, true)),
     ] {
-        app.set_has_tabs(side);
         if app.get_sidebar_collapsed() != collapsed {
             f.ctl.borrow_mut().toggle_sidebar();
         }
@@ -669,6 +668,8 @@ fn the_button_is_in_the_sidebar_or_in_the_title_bar() {
         f.h.leave();
         f.h.advance(400);
         f.pump();
+        // Last: the sidebar's change tells the window again that there is a tab.
+        app.set_has_tabs(side);
         let _ = f.h.render();
         let (in_side, in_bar) = fills(&f);
         assert_eq!(in_bar, want.1, "side {side} collapsed {collapsed}");
