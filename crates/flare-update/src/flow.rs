@@ -1,7 +1,7 @@
 //! The update flow: what the button and the window show, as one pure reducer.
 //!
-//! `reduce` takes the state and one action and returns the next state; nothing else. It began as the port of Prism
-//! Terminal's `updateFlow.ts` (M9 Task 7). Since issue #502 it follows Wind's panel: the download ends in "ready", and
+//! `reduce` takes the state and one action and returns the next state; nothing else. It began as the port of the
+//! earlier app's `updateFlow.ts` (M9 Task 7). Since issue #502 it follows Wind's panel: the download ends in "ready", and
 //! the restart is a press of its own (rule 2029).
 
 use crate::types::{Fail, Offer, Outcome, Phase};

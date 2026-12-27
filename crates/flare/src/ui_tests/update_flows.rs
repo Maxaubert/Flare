@@ -665,6 +665,8 @@ fn the_button_is_in_the_sidebar_or_in_the_title_bar() {
         if app.get_sidebar_collapsed() != collapsed {
             f.ctl.borrow_mut().toggle_sidebar();
         }
+        // The pointer still rests on the button pressed last: under it the fill is lighter.
+        f.h.leave();
         f.h.advance(400);
         f.pump();
         let _ = f.h.render();
