@@ -668,6 +668,7 @@ fn the_wide_list_carries_the_pending_question_only_for_a_caller_that_may_read_it
         CtlOp::HookQuestion {
             tab: tab["id"].as_str().unwrap().to_string(),
             question: report,
+            plan: None,
         },
     )
     .unwrap();

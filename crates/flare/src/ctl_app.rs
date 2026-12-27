@@ -92,6 +92,8 @@ pub enum CtlOp {
     HookQuestion {
         tab: String,
         question: crate::pending_question::HookQuestion,
+        /// Claude's plan, when the question is about one (issue #498). Only Flare's own panel shows it.
+        plan: Option<flare_agent::plan::Plan>,
     },
     /// The tab's folder, so a relative path can be resolved the way the tab sees it.
     TabCwd {
@@ -4233,6 +4235,13 @@ impl AppDispatcher {
                     ));
                 }
                 let tab = Self::tab_of_call(ctx)?;
+                let plan = params["plan"]
+                    .as_str()
+                    .filter(|_| params["tool"] == "ExitPlanMode")
+                    .map(|text| flare_agent::plan::read_plan(text))
+                    .map(|p| {
+                        p.map(|s| flare_ctl::text::clean_text(s, flare_agent::plan::STEP_MAX))
+                    });
                 let question = crate::pending_question::HookQuestion::from_params(&params)
                     .ok_or_else(|| {
                         CtlError::new(
@@ -4240,7 +4249,11 @@ impl AppDispatcher {
                             "convo.question needs a kind and its fields",
                         )
                     })?;
-                self.ask(CtlOp::HookQuestion { tab, question })
+                self.ask(CtlOp::HookQuestion {
+                    tab,
+                    question,
+                    plan,
+                })
             }
             Method::TabsBadgeSet
             | Method::TabsBadgeClear
@@ -5457,7 +5470,7 @@ mod tests {
         let seen = got.clone();
         let r = rig(
             move |op| {
-                if let CtlOp::HookQuestion { tab, question } = op {
+                if let CtlOp::HookQuestion { tab, question, .. } = op {
                     seen.lock().unwrap().push((tab.clone(), question.clone()));
                 }
                 Ok(json!({}))

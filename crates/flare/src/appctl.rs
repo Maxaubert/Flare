@@ -263,6 +263,7 @@ mod launcher_glue;
 mod mods_glue;
 mod notice_glue;
 mod past_glue;
+mod plan_glue;
 mod plugins_glue;
 pub(crate) mod quickview_glue;
 mod quiet_glue;
@@ -792,6 +793,8 @@ pub struct AppCtl {
     convo: ConvoCtl,
     /// The Files view of the side panel (its worker runs only while it is on show).
     files: crate::files_ctl::FilesCtl,
+    /// The plans that wait for an answer, by tab (issue #498).
+    plans: HashMap<String, plan_glue::PlanUi>,
     /// The Changes panel's git reads: what is on show, what runs, what waits.
     review: review_glue::Review,
     /// The web panel's browser (made by the first web panel; nothing exists while none is open).
@@ -1508,6 +1511,7 @@ impl AppCtl {
             ctl_info: None,
             remote_host: None,
             keep_awake: None,
+            plans: HashMap::new(),
             remote_copies: Arc::new(crate::remote_files::Copies::in_temp()),
             awake_hold: None,
             awake: crate::awake_grace::AwakeGrace::default(),
@@ -2016,6 +2020,12 @@ impl AppCtl {
         bind!(app, rc, on_panel_files_key, |c, k: SharedString| c
             .files_key(&k));
         bind!(app, rc, on_panel_files_back_clicked, |c| c.files_back());
+        bind!(app, rc, on_panel_plan_toggled, |c, i: i32| c
+            .plan_toggled(i));
+        bind!(app, rc, on_panel_plan_key, |c, k: SharedString| c
+            .plan_key(&k));
+        bind!(app, rc, on_panel_plan_start, |c| c.plan_start());
+        bind!(app, rc, on_panel_plan_change, |c| c.plan_change());
         bind!(app, rc, on_panel_convo_source_picked, |c, i: i32| c
             .review_source_picked(i));
         bind!(app, rc, on_panel_convo_wrap_cols_changed, |c| c
@@ -3794,6 +3804,7 @@ impl AppCtl {
         self.agent_panel_seen.remove(id);
         self.convo.forget(id);
         self.files.forget(id);
+        self.plans.remove(id);
         self.usage
             .context(id, crate::usage_feed::ContextNews::Forget);
         self.usage.about_gone(id);
@@ -4907,6 +4918,7 @@ impl AppCtl {
             .set_wrap(flare_settings::term_prefs::wrap_previews(&self.prefs));
         self.convo.push(app, kind.as_ref().map(|(t, k)| (*t, k)));
         self.sync_files(app, front.as_deref());
+        self.sync_plan(app);
         self.diff_wrap_follow(app);
         self.sync_chip();
         self.sync_mods();
@@ -5441,8 +5453,15 @@ impl AppCtl {
                     .collect();
                 Ok(json!({"tabs": tabs}))
             }
-            CtlOp::HookQuestion { tab, question } => {
+            CtlOp::HookQuestion {
+                tab,
+                question,
+                plan,
+            } => {
                 self.hub.on_hook_question(&tab, question);
+                if let Some(plan) = plan {
+                    self.plan_came(&tab, plan);
+                }
                 Ok(json!({}))
             }
             CtlOp::TabCwd { tab } => {
@@ -6143,6 +6162,7 @@ impl AppCtl {
             self.host_convo_due(),
             self.claude_next_due(),
             self.rc_next_due(),
+            self.plan_due(),
             // The minute the keep-awake outlives the last work (rule 296).
             self.awake.next_due(),
         ]
@@ -6212,6 +6232,7 @@ impl AppCtl {
         }
         // Remote Control first: a compact or a move that waited for its job goes in the same step (rule 1799).
         self.rc_step();
+        self.plan_step();
         self.claude_step();
         let resuming: Vec<_> = self
             .deps
@@ -7464,6 +7485,7 @@ impl AppCtl {
         // The Claude sessions rows' ends follow the tabs' new state (rule 1381), and the Remote Control jobs and rows
         // (rules 1522 to 1527), which go first (rule 1799).
         self.rc_step();
+        self.plan_step();
         self.claude_step();
         // A question watch the output armed (a background tab's too, which wakes no terminal above) runs on the timer.
         self.kick();
@@ -7674,6 +7696,7 @@ mod tests {
     mod page_dialog_tests;
     mod page_keys_tests;
     mod page_size_tests;
+    mod plan_tests;
     mod popup_keys_tests;
     mod quickview_tests;
     mod source_tests;

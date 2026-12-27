@@ -12247,3 +12247,14 @@ dark to light. Background has Jet, Coal and Onyx beside Soft black, so there are
 own grey. An id never changes its colour: a saved pick keeps its name. Held by
 `every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
 `the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
+
+## Claude's plan in the side panel, 2026-12-27 (issue #498)
+
+2038. **The Plan panel presses a key only for the question that is on the screen, and never types over the person.** The
+hook's report of `ExitPlanMode` brings the plan; the panel opens only once the live rows show "Would you like to
+proceed?", and only for a plan with a list of steps. An answer is one key at a time, each after the rows show what the
+one before it did: every step is Claude's first "Yes"; fewer steps are "Tell Claude what to change", the words that name
+the steps, and Shift+Tab once these words are on the row. On that row a digit would be typed as a word, so the cursor
+leaves it first. Typing in the tab, or 4 seconds without the next screen, stops it with a note. The panel goes with the
+question and what it showed before is back; a web page, an app or a device keeps its panel; a plan is never stored.
+Held by `appctl/tests/plan_tests.rs` and the tests in `flare-agent/src/plan.rs`.

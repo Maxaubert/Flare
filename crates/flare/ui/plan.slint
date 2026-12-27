@@ -1,0 +1,191 @@
+// Claude's plan in the side panel (kind 8, issue #498, mockup version 5): its steps with a tick each, so steps can be
+// taken away before the start, and Change and Start at the bottom. Rust holds the state (`appctl/plan_glue.rs`).
+import { Theme, Px, SettingsInk } from "theme.slint";
+import { Glyphs } from "glyphs.slint";
+import { DialogButton } from "dialog.slint";
+import { ViewThumb } from "scrollbar.slint";
+
+export struct PlanRow {
+    text: string,
+    kept: bool,
+}
+
+component StepRow inherits Rectangle {
+    in property <PlanRow> step;
+    in property <bool> marked;
+    in property <bool> live;
+    callback clicked();
+    border-radius: 8px;
+    background: root.live && (root.marked || ta.has-hover) ? Theme.hover : transparent;
+    accessible-role: checkbox;
+    accessible-label: root.step.text;
+    accessible-checkable: true;
+    accessible-checked: root.step.kept;
+    accessible-enabled: root.live;
+    accessible-action-default => {
+        if root.live { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: start;
+            box := Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 5px;
+                background: root.step.kept ? Theme.accent : transparent;
+                border-width: root.step.kept ? 0px : 1.5px;
+                border-color: Theme.icon;
+                if root.step.kept: Path {
+                    x: (parent.width - 12px) / 2 - self.stroke-width / 2;
+                    y: (parent.height - 12px) / 2 - self.stroke-width / 2;
+                    width: 12px + self.stroke-width;
+                    height: 12px + self.stroke-width;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: Glyphs.check;
+                    fill: transparent;
+                    stroke: Theme.on-accent;
+                    stroke-width: 2.4 * 12px / 16;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.step.text;
+            wrap: word-wrap;
+            font-family: Theme.font-ui;
+            font-size: 13px;
+            color: root.step.kept ? Theme.text : Theme.dim;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.live;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component PlanView inherits Rectangle {
+    // The plan's own title, or "".
+    in property <string> name;
+    in property <[PlanRow]> rows;
+    // The row the keys are on, -1 for none, and whether the panel has the keys.
+    in property <int> at: -1;
+    in property <bool> keys;
+    in property <string> start-label;
+    // The plan can be answered now: not while an answer is being typed.
+    in property <bool> live;
+    in property <bool> can-start;
+    // How Claude starts, or why an answer did not work.
+    in property <string> hint;
+    in property <bool> hint-warns;
+    callback toggled(int);
+    callback go();
+    callback change();
+    callback pressed();
+    out property <length> list-x: flick.absolute-position.x;
+    out property <length> list-y: flick.absolute-position.y;
+    out property <length> start-x: start-btn.absolute-position.x;
+    out property <length> start-y: start-btn.absolute-position.y;
+    out property <length> start-w: start-btn.width;
+    out property <length> change-x: change-btn.absolute-position.x;
+    out property <length> change-y: change-btn.absolute-position.y;
+    out property <length> change-w: change-btn.width;
+    clip: true;
+
+    function reveal(top: length, h: length) {
+        if top + flick.content-y < 0px {
+            flick.content-y = -top;
+        } else if top + h + flick.content-y > flick.height {
+            flick.content-y = min(0px, flick.height - top - h);
+        }
+    }
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { root.pressed(); }
+        }
+    }
+    VerticalLayout {
+        if root.name != "": Text {
+            height: 40px;
+            horizontal-stretch: 1;
+            x: 0px;
+            text: "  " + root.name;
+            vertical-alignment: center;
+            font-family: Theme.font-ui;
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.text;
+            overflow: elide;
+            accessible-role: AccessibleRole.text;
+        }
+        flick := Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: col.preferred-height;
+            col := VerticalLayout {
+                width: flick.width;
+                padding: 8px;
+                spacing: 2px;
+                alignment: start;
+                accessible-role: AccessibleRole.list;
+                accessible-label: "Steps";
+                for r[i] in root.rows: StepRow {
+                    step: r;
+                    live: root.live;
+                    marked: root.keys && i == root.at;
+                    clicked => { root.toggled(i); }
+                    changed marked => {
+                        if self.marked { root.reveal(self.y, self.height); }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: Px.hair();
+            background: Theme.divider;
+        }
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.hint;
+                vertical-alignment: center;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                color: root.hint-warns ? SettingsInk.warn : Theme.dim;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+            }
+            VerticalLayout {
+                alignment: center;
+                change-btn := DialogButton {
+                    label: "Change";
+                    enabled: root.live;
+                    clicked => { if root.live { root.change(); } }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                start-btn := DialogButton {
+                    label: root.start-label;
+                    is-primary: true;
+                    enabled: root.live && root.can-start;
+                    clicked => { if root.live && root.can-start { root.go(); } }
+                }
+            }
+        }
+    }
+    ViewThumb {
+        x: parent.width - self.width - 2px;
+        y: flick.y;
+        view-h: flick.height;
+        content-h: flick.content-height;
+        scrolled: flick.content-y;
+    }
+}
