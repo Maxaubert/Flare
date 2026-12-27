@@ -12247,3 +12247,12 @@ dark to light. Background has Jet, Coal and Onyx beside Soft black, so there are
 own grey. An id never changes its colour: a saved pick keeps its name. Held by
 `every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
 `the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
+
+2036. **The panel button never lies on a program's close mark.** A program that uses the mouse can draw its own X in the
+terminal's top right corner, where the round panel button (rule 1384) sits. While a lone cross stands in the cells under
+the button, with only blanks or a border to its right, the button and its menu are gone, and the X takes the press. It is
+looked at after every output (`launcher_corner_changed`, `Emulator::close_mark_in`). Words, a cross inside a line and a
+program without the mouse change nothing. Held by
+`a_close_mark_is_a_lone_cross_at_the_rows_end_of_a_mouse_program` (`emulator.rs`),
+`the_button_shows_only_where_a_panel_could_open_and_none_is_open` (`launcher.rs`) and
+`the_button_gives_way_to_a_programs_close_mark` (`launcher_tests.rs`). Source: issue #498, 2026-12-26.

@@ -4596,7 +4596,7 @@ impl AppCtl {
         app.set_find_in_drawer(in_drawer);
         app.set_find_open(fs.open);
         // The panel launcher shares the find bar's corner and goes while it is open (rule 1384).
-        self.launcher_find_changed(&app, fs.open);
+        self.launcher_corner_changed(&app, fs.open);
         if app.get_find_query().as_str() != fs.query {
             app.set_find_query(fs.query.as_str().into());
         }
