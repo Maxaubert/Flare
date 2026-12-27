@@ -12,23 +12,28 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// The most steps kept, and the longest one (characters).
+/// The most steps, and the longest one (characters). A plan with more is not shown: a cut one must not be approved.
 pub const STEPS_MAX: usize = 60;
 pub const STEP_MAX: usize = 2000;
 
 static HEADING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(#{1,6})\s+(.+?)\s*#*\s*$").expect("HEADING"));
 static ITEM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^( {0,3})[0-9]{1,3}[.)]\s+(\S.*)$").expect("ITEM"));
+    LazyLock::new(|| Regex::new(r"^(\s*)([0-9]{1,3})[.)]\s+(\S.*)$").expect("ITEM"));
 /// A heading that is a step itself: `### 1. Read the rows`, `### Step 2: Draw`.
 static STEP_HEADING: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:step\s+)?[0-9]{1,3}\s*[.):\-–]\s*(\S.*)$").expect("STEP_HEADING")
+    Regex::new(r"(?i)^(?:step\s+)?([0-9]{1,3})\s*[.):\-–]\s*(\S.*)$").expect("STEP_HEADING")
 });
 static STEPS_WORD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(steps?|plan|changes|implementation|approach|tasks?)\b").expect("STEPS_WORD")
 });
 static ASKS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*Would you like to proceed\?\s*$").expect("ASKS"));
+/// The row under the question, its wrapped parts joined.
+static FOOTER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ctrl\+g to edit in [^❯?]* esc to cancel$").expect("FOOTER"));
+/// The rows a narrow window may break it into.
+const FOOTER_ROWS: usize = 6;
 static CHOICE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(❯\s*)?([0-9])\.\s+(\S.*?)\s*$").expect("CHOICE"));
 
@@ -37,21 +42,22 @@ static CHOICE: LazyLock<Regex> =
 pub struct Plan {
     /// The first heading, without its mark; empty when it has none.
     pub title: String,
-    /// The steps in order, each on one line with the Markdown marks taken off. Empty when the plan has no list of steps.
+    /// The steps in order, each on one line with the Markdown marks taken off. Empty when the plan has no list
+    /// of steps, or one that cannot be named by number or shown whole.
     pub steps: Vec<String>,
 }
 
 impl Plan {
-    /// The same plan with each text as `clean` gives it. Texts with nothing left go.
+    /// The same plan with each text as `clean` gives it. A step with nothing left would shift the numbers after it, so
+    /// then there are no steps.
     pub fn map(self, clean: impl Fn(&str) -> String) -> Plan {
+        let mut steps: Vec<String> = self.steps.iter().map(|s| clean(s)).collect();
+        if steps.iter().any(String::is_empty) {
+            steps.clear();
+        }
         Plan {
             title: clean(&self.title),
-            steps: self
-                .steps
-                .iter()
-                .map(|s| clean(s))
-                .filter(|s| !s.is_empty())
-                .collect(),
+            steps,
         }
     }
 }
@@ -65,30 +71,29 @@ fn plain(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn capped(s: &str) -> String {
-    match s.char_indices().nth(STEP_MAX) {
-        Some((i, _)) => format!("{}...", &s[..i]),
-        None => s.to_string(),
-    }
-}
-
-/// One run of steps found in the text: under which heading, and the steps.
+/// One numbered list found in the text: under which heading, how far in, and its steps with their own numbers.
 struct Run {
     under_steps: bool,
-    steps: Vec<String>,
+    indent: usize,
+    steps: Vec<(usize, String)>,
 }
 
-/// Reads a plan's text. The steps are the numbered list under a heading that says so ("Steps"), else the longest
+/// Reads a plan's text. The steps are the one numbered list under a heading that says so ("Steps"), else the only
 /// numbered list, else the numbered headings.
+///
+/// Flare names a step to Claude by its number, so there are no steps at all (the plan stays in the terminal) unless
+/// that number is certain: one list that can be meant, numbered 1, 2, 3 by Claude itself, and shown whole.
 pub fn read_plan(text: &str) -> Plan {
     let mut title = String::new();
     let mut runs: Vec<Run> = Vec::new();
-    let mut headings: Vec<String> = Vec::new();
+    let mut headings: Vec<(usize, String)> = Vec::new();
     let mut under_steps = false;
     // A list goes on over blank lines and its own indented lines, and ends at the next text at the margin.
     let mut open = false;
     let mut fence = false;
     let mut blank = false;
+    // The lines now belong to a point or a list under the step, not to its own words.
+    let mut detail = false;
     for line in text.lines() {
         if line.trim_start().starts_with("```") {
             fence = !fence;
@@ -106,56 +111,70 @@ pub fn read_plan(text: &str) -> Plan {
             if title.is_empty() && headings.is_empty() && runs.is_empty() {
                 title.clone_from(&words);
             }
-            if let Some(s) = STEP_HEADING.captures(&words) {
-                headings.push(capped(&s[1]));
-            }
             under_steps = STEPS_WORD.is_match(&words);
+            if let Some(s) = STEP_HEADING.captures(&words) {
+                headings.push((s[1].parse().unwrap_or(0), s[2].to_string()));
+                // A list under it is that step's detail.
+                under_steps = false;
+            }
             open = false;
         } else if let Some(c) = ITEM.captures(line) {
-            if !open {
-                runs.push(Run {
-                    under_steps,
-                    steps: Vec::new(),
-                });
-                open = true;
-            }
-            if let Some(run) = runs.last_mut() {
-                run.steps.push(plain(&c[2]));
+            let indent = c[1].chars().count();
+            if open && runs.last().is_some_and(|r| indent > r.indent) {
+                detail = true;
+            } else if open || indent <= 3 {
+                if !open {
+                    runs.push(Run {
+                        under_steps,
+                        indent,
+                        steps: Vec::new(),
+                    });
+                    open = true;
+                }
+                if let Some(run) = runs.last_mut() {
+                    run.steps.push((c[2].parse().unwrap_or(0), plain(&c[3])));
+                }
+                detail = false;
             }
         } else if open {
             let own = line.starts_with(char::is_whitespace);
-            let bullet = line.trim_start().starts_with(['-', '*', '+']);
             if !own && blank {
                 open = false;
-            } else if !bullet
-                && !blank
-                && let Some(step) = runs.last_mut().and_then(|r| r.steps.last_mut())
+            } else if blank || line.trim_start().starts_with(['-', '*', '+']) {
+                detail = true;
+            } else if !detail
+                && let Some((_, step)) = runs.last_mut().and_then(|r| r.steps.last_mut())
             {
-                // A step's words go on on the next line. What stands under it (points, a paragraph) is its detail.
+                // A step's words go on on the next line.
                 step.push(' ');
                 step.push_str(&plain(line));
             }
         }
         blank = false;
     }
-    let mut best: Option<Run> = None;
-    for r in runs {
-        let better = best
-            .as_ref()
-            .is_none_or(|b| (r.under_steps, r.steps.len()) > (b.under_steps, b.steps.len()));
-        if better {
-            best = Some(r);
-        }
-    }
-    let mut steps = match best {
-        Some(b) if b.under_steps || headings.len() < 2 => b.steps,
-        _ => headings,
+    let named = runs.iter().filter(|r| r.under_steps).count();
+    let steps = match (named, headings.len(), runs.len()) {
+        (1, 0 | 1, _) => runs.into_iter().find(|r| r.under_steps).map(|r| r.steps),
+        (0, 0 | 1, 1) => runs.pop().map(|r| r.steps),
+        (0, 2.., 0) => Some(headings),
+        _ => None,
     };
-    steps.truncate(STEPS_MAX);
     Plan {
         title,
-        steps: steps.iter().map(|s| capped(s)).collect(),
+        steps: steps.and_then(certain).unwrap_or_default(),
     }
+}
+
+/// The steps when they can be named by number and shown whole, else None.
+fn certain(steps: Vec<(usize, String)>) -> Option<Vec<String>> {
+    if steps.len() > STEPS_MAX {
+        return None;
+    }
+    steps
+        .into_iter()
+        .enumerate()
+        .map(|(i, (n, s))| (n == i + 1 && s.chars().count() <= STEP_MAX).then_some(s))
+        .collect()
 }
 
 /// The question over a plan on screen, with the numbers of the answers Flare uses.
@@ -182,13 +201,18 @@ pub fn plan_ask(rows: &[String]) -> Option<PlanAsk> {
     let ask = rows.iter().rposition(|r| ASKS.is_match(r))?;
     let mut answers: Vec<(u8, bool, String)> = Vec::new();
     let mut hint = false;
+    let mut footer: Vec<String> = Vec::new();
     for r in &rows[ask + 1..] {
         let words = r.split_whitespace().collect::<Vec<_>>().join(" ");
         if words.is_empty() {
             continue;
         }
         if hint {
-            // Only the footer: "ctrl+g to edit in ... · file · esc to cancel", which a narrow window wraps.
+            // A list of answers down here is a later question's: this one is over.
+            if CHOICE.is_match(r) {
+                return None;
+            }
+            footer.push(words);
             continue;
         }
         if words.eq_ignore_ascii_case(WITH_WORDS) {
@@ -200,6 +224,10 @@ pub fn plan_ask(rows: &[String]) -> Option<PlanAsk> {
             let last = answers.last_mut()?;
             last.2 = format!("{} {words}", last.2);
         }
+    }
+    // Only the footer stands below it: "ctrl+g to edit in ... · file · esc to cancel".
+    if footer.len() > FOOTER_ROWS || !FOOTER.is_match(&footer.join(" ")) {
+        return None;
     }
     // The hint belongs to the last answer: without it Shift+Tab may mean something else.
     if !hint
@@ -279,7 +307,7 @@ mod tests {
     #[test]
     fn the_list_under_steps_wins_and_details_are_left_out() {
         let p = read_plan(
-            "# P\n\n1. a finding\n2. another\n3. a third\n\n## Steps\n\n1. First\n   - a detail\n\n   more about it\n\n2. Second\n\n```\n1. code\n```\n\nThe end.\n\n1. not a step\n",
+            "# P\n\n1. a finding\n2. another\n3. a third\n\n## Steps\n\n1. First\n   - a detail\n\n   more about it\n\n2. Second\n\n```\n1. code\n```\n\nThe end.\n\n## Notes\n1. not a step\n",
         );
         assert_eq!(p.steps, ["First", "Second"]);
     }
@@ -296,13 +324,66 @@ mod tests {
     }
 
     #[test]
-    fn a_huge_plan_is_cut() {
-        let many: String = (1..=500)
-            .map(|i| format!("{i}. {}\n", "x".repeat(5000)))
-            .collect();
-        let p = read_plan(&many);
-        assert_eq!(p.steps.len(), STEPS_MAX);
-        assert!(p.steps[0].chars().count() <= STEP_MAX + 3);
+    fn a_plan_that_cannot_be_shown_whole_has_no_steps() {
+        let list = |n: usize, words: &str| -> String {
+            (1..=n).map(|i| format!("{i}. {words}\n")).collect()
+        };
+        assert_eq!(read_plan(&list(STEPS_MAX, "x")).steps.len(), STEPS_MAX);
+        assert!(read_plan(&list(STEPS_MAX + 1, "x")).steps.is_empty());
+        assert!(
+            read_plan(&list(2, &"x".repeat(STEP_MAX + 1)))
+                .steps
+                .is_empty()
+        );
+        // Cleaning that empties a step would shift the numbers after it.
+        let p = read_plan("1. a\n2. b\n3. c\n").map(|s| s.replace('b', ""));
+        assert!(p.steps.is_empty());
+    }
+
+    #[test]
+    fn steps_whose_number_is_not_certain_are_none() {
+        for text in [
+            "3. a\n4. b\n",
+            "1. a\n1. b\n",
+            "1. a\n3. b\n",
+            // Two lists, and nothing says which one the steps are.
+            "1. a\n2. b\n\nText.\n\n1. c\n2. d\n",
+            "## Steps\n1. a\n2. b\n\n## Other steps\n1. c\n2. d\n",
+            // Numbered headings with a numbered list among them.
+            "### 1. a\n1. x\n2. y\n### 2. b\n",
+        ] {
+            assert!(read_plan(text).steps.is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_list_in_a_step_is_its_detail_and_never_a_step() {
+        let p = read_plan(
+            "## Steps\n1. First\n   1. inner\n      goes on\n   2. inner two\n2. Second\n  1. inner\n3. Third\n",
+        );
+        assert_eq!(p.steps, ["First", "Second", "Third"]);
+    }
+
+    #[test]
+    fn a_question_that_something_newer_stands_under_is_over() {
+        let mut r = asked("  3. Tell Claude what to change", true);
+        assert!(plan_ask(&r).is_some());
+        let shown = r.clone();
+        r.extend(rows(
+            " Bash command\n   rm -rf build\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel\n",
+        ));
+        assert_eq!(plan_ask(&r), None);
+        let mut r = shown.clone();
+        r.push("● Working on it".into());
+        assert_eq!(plan_ask(&r), None);
+        // Half drawn: no footer yet.
+        assert_eq!(plan_ask(&shown[..shown.len() - 1]), None);
+        // A narrow window wraps the footer.
+        let mut r = shown[..shown.len() - 1].to_vec();
+        r.extend(rows(
+            "   ctrl+g to edit in Notepad ·\n   …make.md · esc to\n   cancel\n",
+        ));
+        assert!(plan_ask(&r).is_some());
     }
 
     fn rows(s: &str) -> Vec<String> {

@@ -2125,7 +2125,7 @@ impl Scene {
             &github("Atlas"),
             "\x1b[2J\x1b[H Would you like to proceed?\r\n\r\n \u{276f} 1. Yes, and use auto mode\r\n   \
              2. Yes, manually approve edits\r\n   3. Tell Claude what to change\r\n      \
-             shift+tab to approve with this feedback\r\n\r\n esc to cancel",
+             shift+tab to approve with this feedback\r\n\r\n ctrl+g to edit in Notepad · plan.md · esc to cancel",
         )?;
         // The shell is there now: a plan without one is dropped.
         self.ctl.borrow_mut().plan_came(&tab, plan);

@@ -4238,7 +4238,7 @@ impl AppDispatcher {
                 let plan = params["plan"]
                     .as_str()
                     .filter(|_| params["tool"] == "ExitPlanMode")
-                    .map(|text| flare_agent::plan::read_plan(text))
+                    .map(flare_agent::plan::read_plan)
                     .map(|p| {
                         p.map(|s| flare_ctl::text::clean_text(s, flare_agent::plan::STEP_MAX))
                     });

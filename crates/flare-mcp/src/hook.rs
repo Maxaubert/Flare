@@ -455,7 +455,7 @@ pub fn tool_preview(tool: &str, input: &Value) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// The longest plan handed on (characters).
+/// The longest plan handed on (characters). A longer one is not: a cut plan must not be approved.
 const PLAN_MAX: usize = 100_000;
 
 /// The `convo.question` report of a hook's input (question bridge, phase 2), or None when it names no question: an
@@ -507,8 +507,12 @@ pub fn question_report(input: &str) -> Option<Value> {
     let mut report = json!({"kind": "permission", "tool": tool});
     if tool == "ExitPlanMode" {
         // The whole plan, for Flare's own panel (issue #498). No preview: a plugin has no use for a cut piece of it.
-        if let Some(plan) = tool_input.get("plan").and_then(Value::as_str) {
-            report["plan"] = json!(plan.chars().take(PLAN_MAX).collect::<String>());
+        if let Some(plan) = tool_input
+            .get("plan")
+            .and_then(Value::as_str)
+            .filter(|p| p.chars().count() <= PLAN_MAX)
+        {
+            report["plan"] = json!(plan);
         }
         return Some(report);
     }

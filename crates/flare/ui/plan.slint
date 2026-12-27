@@ -109,18 +109,22 @@ export component PlanView inherits Rectangle {
         }
     }
     VerticalLayout {
-        if root.name != "": Text {
+        if root.name != "": HorizontalLayout {
             height: 40px;
-            horizontal-stretch: 1;
-            x: 0px;
-            text: "  " + root.name;
-            vertical-alignment: center;
-            font-family: Theme.font-ui;
-            font-size: 14px;
-            font-weight: 600;
-            color: Theme.text;
-            overflow: elide;
-            accessible-role: AccessibleRole.text;
+            // In line with the ticks: the list's padding and the row's.
+            padding-left: 18px;
+            padding-right: 18px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.name;
+                vertical-alignment: center;
+                font-family: Theme.font-ui;
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+                accessible-role: AccessibleRole.text;
+            }
         }
         flick := Flickable {
             vertical-stretch: 1;
