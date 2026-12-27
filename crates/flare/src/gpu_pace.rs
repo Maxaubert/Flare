@@ -9,6 +9,10 @@
 //! frame waits, off Slint's hands, until the card answers. The UI thread stays free meanwhile: shells are read, keys and
 //! saves work, only the picture stands still. A card that works but whose screen does not take frames (the wait itself
 //! ran into wgpu's second) gets them with a growing pause.
+//!
+//! A new size waits too ([`hold_resize`]): wgpu sizes a surface only once the card is done with everything, and it has no
+//! time limit there, so one pull at the edge of a still window would hold the UI thread for good. Windows tells the size
+//! again when the card answers.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -33,6 +37,8 @@ const ASK_AGAIN: Duration = Duration::from_millis(50);
 
 thread_local! {
     static PACE: RefCell<Pace> = RefCell::new(Pace::default());
+    /// The OS windows (HWND) whose new size was held back.
+    static UNSIZED: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     /// The held windows, while a timer runs that lets them ask again.
     static WAITING: RefCell<Vec<Weak<dyn WindowAdapter>>> = const { RefCell::new(Vec::new()) };
 }
@@ -91,6 +97,12 @@ impl Pace {
         true
     }
 
+    /// The frame that may be drawn is not: a new size comes first.
+    fn not_drawn(&mut self) {
+        self.drawn = false;
+        self.went = None;
+    }
+
     /// Slint has the frame's buffer.
     fn got_buffer(&mut self, now: Instant) {
         let Some(went) = self.went.take() else { return };
@@ -138,10 +150,60 @@ pub fn hold(
         }
         None => {}
     }
-    if !draw {
+    // The size first: Slint would draw at the old one. The frame comes after it.
+    let waits = UNSIZED.with(|u| !u.borrow().is_empty());
+    let sized = draw && (!waits || (idle(device, Duration::ZERO) && !tell_size(window)));
+    if !sized {
+        PACE.with(|p| p.borrow_mut().not_drawn());
         ask_again(window);
     }
-    !draw
+    !sized
+}
+
+/// A new size of `window`, before Slint sees it: true when the card still has work it does not finish, so that Slint must
+/// not size the surface now. Windows tells the size again before the window's next frame.
+pub fn hold_resize(window: &slint::Window, device: &wgpu::Device) -> bool {
+    let held = PACE.with(|p| p.borrow().held_since.is_some());
+    // wgpu waits for the same thing a moment later, so on a card that works this costs nothing.
+    if idle(device, if held { Duration::ZERO } else { PATIENCE }) {
+        return false;
+    }
+    let Some(hwnd) = crate::gpu_recovery::handle_of(window) else {
+        return false;
+    };
+    log::info!("the graphics card does not answer: a window's new size waits");
+    UNSIZED.with(|u| {
+        let mut u = u.borrow_mut();
+        if !u.contains(&hwnd) {
+            u.push(hwnd);
+        }
+    });
+    ask_again(window);
+    true
+}
+
+/// Whether the card is done with everything it was given, within `limit`.
+fn idle(device: &wgpu::Device, limit: Duration) -> bool {
+    let all = wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(limit),
+    };
+    // Any other error is a device that is gone: `gpu_recovery` has that.
+    !matches!(device.poll(all), Err(wgpu::PollError::Timeout))
+}
+
+/// Has Windows tell a window the size that was held back. False when there was none.
+fn tell_size(window: &slint::Window) -> bool {
+    let Some(hwnd) = crate::gpu_recovery::handle_of(window) else {
+        return false;
+    };
+    let mine = UNSIZED.with(|u| {
+        let mut u = u.borrow_mut();
+        let n = u.len();
+        u.retain(|h| *h != hwnd);
+        u.len() < n
+    });
+    mine && flare_win::size_again::post(hwnd)
 }
 
 /// [`BeforeRendering`](slint::RenderingState::BeforeRendering) of a window [`hold`] let through.
@@ -313,7 +375,7 @@ mod tests {
             gpu.queue.submit([]);
         };
         let mut p = Pace::on(1);
-        let mut run = |p: &mut Pace, length: Duration| {
+        let run = |p: &mut Pace, length: Duration| {
             let (t, mut went) = (Instant::now(), 0);
             while t.elapsed() < length {
                 if look(p, Instant::now(), &gpu.device, &gpu.queue) {
@@ -329,8 +391,13 @@ mod tests {
         unsafe { raw.Wait(&fence, 1) }.unwrap();
         run(&mut p, ms(600));
         assert_eq!(run(&mut p, ms(600)), 0, "the queue stands still");
+        // A new size would wait for this queue without end; the look at it has one.
+        let t = Instant::now();
+        assert!(!idle(&gpu.device, ms(100)));
+        assert!(t.elapsed() < ms(2_000));
         // SAFETY: as above.
         unsafe { fence.Signal(1) }.unwrap();
         assert!(run(&mut p, ms(1_000)) > 10, "and it goes on by itself");
+        assert!(idle(&gpu.device, ms(5_000)));
     }
 }

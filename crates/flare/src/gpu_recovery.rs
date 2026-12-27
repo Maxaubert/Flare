@@ -526,6 +526,19 @@ pub fn hold_frame(window: &slint::Window) -> bool {
     gpu.is_some_and(|(n, device, queue)| crate::gpu_pace::hold(window, n, &device, &queue))
 }
 
+/// A window's new size, before Slint sees it: true when the surface cannot be sized now, since the card does not answer.
+/// The size comes again by itself. With no device there is no surface to size.
+pub fn hold_resize(window: &slint::Window) -> bool {
+    let adapter = WindowInner::from_pub(window).window_adapter();
+    let device = STATE.with(|s| {
+        let s = s.borrow();
+        let s = s.as_ref().filter(|s| s.recovering.is_none() && !s.lost())?;
+        let own = s.generation_of(&adapter)? == s.generation;
+        own.then_some(s.current.as_ref()?.gpu.device.clone())
+    });
+    device.is_some_and(|d| crate::gpu_pace::hold_resize(window, &d))
+}
+
 /// True while the window has no device that works.
 fn no_device(window: &slint::Window) -> bool {
     resize_again();
@@ -692,7 +705,7 @@ fn release() -> Option<ID3D12Device> {
     raw
 }
 
-fn handle_of(window: &slint::Window) -> Option<isize> {
+pub fn handle_of(window: &slint::Window) -> Option<isize> {
     window
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),

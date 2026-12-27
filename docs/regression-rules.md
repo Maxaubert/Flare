@@ -12256,6 +12256,8 @@ done with it. Native (`gpu_pace.rs`, Windows, GPU renderer): `hold_frame` counts
 (`on_submitted_work_done`). With two of them out and the oldest over 250 ms old, no frame reaches Slint until the card
 answers; the window asks again every 50 ms and the UI thread stays free. A wait for the buffer that ran into wgpu's second
 is followed by a pause of 0.5 s, doubled up to 2 s. The crumbs `gpu-stall` and `gpu-stall-end` are in the diagnostics log.
+A new size of a window waits as well (`hold_resize`): wgpu sizes a surface only when the card is done with everything and
+has no time limit there. Windows tells the size again (`flare_win::size_again`) before the next frame.
 `ready` does not ask this: a window that is to be shown for the first time is only held back when there is no device. At
 every wgpu update read `acquire_texture` again. macOS gets a real "timed out" from wgpu, so it piles up nothing. Held by
 `frames_go_on_while_the_card_keeps_up`, `a_card_that_falls_behind_gets_nothing_until_it_answers`,
