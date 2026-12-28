@@ -162,6 +162,7 @@ impl AppCtl {
             question,
             held: false,
             rc_job: self.rc_run.has_job(id),
+            own_line: self.claude_run.line_typed(id),
             prompt_box,
             account_dialog,
             at_prompt: self.hub.at_prompt(id),

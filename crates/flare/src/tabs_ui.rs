@@ -148,10 +148,16 @@ fn question_tip(tip: &str, asked: Option<&str>) -> String {
     let words = asked.map_or(String::new(), |q| {
         flare_surfaces::notify::one_line(q, ASKED_MAX)
     });
-    if words.is_empty() {
-        format!("{tip}\nQuestion")
+    let line = if words.is_empty() {
+        "Question".to_string()
     } else {
-        format!("{tip}\nQuestion: {words}")
+        format!("Question: {words}")
+    };
+    // A tab whose folder is not known starts with the question, not with an empty line.
+    if tip.is_empty() {
+        line
+    } else {
+        format!("{tip}\n{line}")
     }
 }
 
@@ -1495,6 +1501,7 @@ mod tests {
         // Work under the question outranks it: no question mark, no question line.
         w.working.extend(ids.iter().cloned());
         assert_eq!(tips(&w, on), plain);
+        assert_eq!(question_tip("", None), "Question", "no folder known");
     }
 
     #[test]

@@ -121,7 +121,7 @@ pub(super) fn tab_menu(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
 
 /// `tab`'s "Manage session" row and the rows after it, its flyout first. How many of the tab's own rows stand before
 /// them depends on what is known of the tab.
-fn manage_rows(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
+pub(super) fn manage_rows(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
     let mut rows = tab_menu(f, tab);
     let at = rows.iter().position(|r| r.0 == MANAGE).expect(MANAGE);
     rows.split_off(at)

@@ -53,6 +53,9 @@ pub struct TabFacts {
     pub held: bool,
     /// A Remote Control job waits or types here: an End, a Compact and an account move wait for it (rule 1799).
     pub rc_job: bool,
+    /// The words of a line of Flare's own ([`Runner::say`]) are in the box, or on their way there: an End and a Compact
+    /// wait until it is done.
+    pub own_line: bool,
     /// The text in the agent's prompt box (Claude's `flare_agent::question::prompt_text`, Codex's and agy's [`box_text`]):
     /// None when no box is on the screen (a picker, a menu, the transcript view, an editor: "/exit" is typed only into an
     /// empty box) or the agent is not one Flare reads.
@@ -156,9 +159,10 @@ impl TabFacts {
             && self.prompt_box.as_deref().is_none_or(|t| !t.is_empty())
     }
 
-    /// Why an End picked now would do nothing: None when it would act, ask or wait.
+    /// Why an End picked now would do nothing: None when it would act, ask or wait (for Flare's own typing too: what is
+    /// in the box is then not the person's).
     fn end_blocked(&self) -> Option<&'static str> {
-        if !self.box_in_the_way() || self.account_dialog {
+        if !self.box_in_the_way() || self.account_dialog || self.rc_job || self.own_line {
             None
         } else if self.prompt_box.is_some() {
             Some(BOX_IN_USE)
@@ -1113,7 +1117,7 @@ impl Runner {
     }
 
     /// The words of a line of Flare's own are in this tab's box, or on their way there.
-    fn line_typed(&self, id: &str) -> bool {
+    pub fn line_typed(&self, id: &str) -> bool {
         self.lines.get(id).is_some_and(LineJob::typed_in)
     }
 
@@ -1854,6 +1858,22 @@ mod tests {
             hints(&tab_rows(Some(&dialog), false, None, 0))[2],
             h(END_TAB, "", false)
         );
+        // Flare's own words are in the box (a Remote Control job, a line of its own): an End picked now waits for them.
+        for own in [
+            |t: &mut TabFacts| t.rc_job = true,
+            |t: &mut TabFacts| t.own_line = true,
+        ] {
+            let mut t = with(claude("e"), Some("/remote-control"));
+            own(&mut t);
+            assert_eq!(
+                hints(&tab_rows(Some(&t), false, None, 0))[2],
+                h(END_TAB, "", false)
+            );
+            assert_eq!(
+                hints(&mark_rows(&[t], &[], &[], "", ""))[1],
+                h(END_ALL, "1", false)
+            );
+        }
     }
 
     /// Rule 1581: a remote Claude tab whose host answers `remote.compact` gets an enabled "Compact session" with the

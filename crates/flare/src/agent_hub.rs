@@ -249,6 +249,8 @@ struct QuestionRec {
     seq: u64,
     /// The last words seen on screen (the widget's question or the permission line), and when they first showed.
     words: Option<(String, u64)>,
+    /// What the tab's tooltip was last told ([`AgentHub::asked_words`]): any other words, or none, are a change to draw.
+    asked: Option<String>,
     /// The words a read of the screen gave a plugin before the watch looked (`AgentHub::read_now`), and when: the next
     /// sync takes them as the words seen, so another question after them gets its own id.
     given: std::cell::RefCell<Option<(String, u64)>>,
@@ -601,6 +603,7 @@ impl AgentHub {
                         since: now,
                         seq: self.question_count,
                         words: None,
+                        asked: None,
                         given: std::cell::RefCell::default(),
                         unread_logged: std::cell::RefCell::default(),
                     },
@@ -622,6 +625,18 @@ impl AgentHub {
                         .on_output(now);
                 }
             }
+            // The tooltip shows the words: other ones, or none, are a change to draw; the same ones wrapped elsewhere are not.
+            let asked = self.asked_words(t);
+            if let Some(rec) = self.question_recs.get_mut(t) {
+                let same = match (&rec.asked, &asked) {
+                    (Some(a), Some(b)) => same_but_blanks(a, b),
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                if !same {
+                    rec.asked = asked;
+                    self.changed = true;
+                }
+            }
             let Some(words) = self.shown_words(t) else {
                 continue;
             };
@@ -633,11 +648,6 @@ impl AgentHub {
             {
                 rec.words = Some(given);
             }
-            // The tab's tooltip shows the words: new ones are worth a look, the same ones wrapped elsewhere are not.
-            self.changed |= !rec
-                .words
-                .as_ref()
-                .is_some_and(|(held, _)| same_but_blanks(held, &words));
             match &rec.words {
                 Some((held, _)) if same_but_blanks(held, &words) => {}
                 Some((_, seen_at)) => {
@@ -4306,6 +4316,35 @@ mod tests {
             Some("Do you want to proceed?")
         );
         assert_eq!(r.hub.question_text("a"), None, "no question tool's words");
+        // The next prompt asks in words the reader does not know: the old line does not stay in the tooltip.
+        r.print(
+            "a",
+            &paint(&permission_rows("ls", "Would you like to proceed?")),
+        );
+        r.hub.take_changed();
+        r.advance(150);
+        assert_eq!(r.hub.asked_words("a"), None);
+        assert!(r.hub.take_changed(), "the line went");
+
+        // A plugin's read of the screen came before the look: the look is still news for the tooltip.
+        let mut p = claude_rig();
+        p.print(
+            "a",
+            &paint(&permission_rows("ls", "Do you want to proceed?")),
+        );
+        p.hub.on_host_events(&[signal("a", "question")]);
+        p.clock.set(p.clock.get() + QUESTION_SETTLE_MS);
+        assert_eq!(
+            p.hub.pending_question("a").expect("asking")["text"],
+            "Do you want to proceed?"
+        );
+        p.hub.take_changed();
+        p.advance(150);
+        assert_eq!(
+            p.hub.asked_words("a").as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert!(p.hub.take_changed(), "the look is news");
 
         r.open_remote("r");
         let st = |line: Option<&str>| flare_term::remote_pty::HostStatus {
