@@ -29,9 +29,10 @@ pub enum ChatSend<'a> {
         now: bool,
     },
     Start,
-    /// A plugin's answer to the question `id`.
+    /// A plugin's answer to the question `id`, whose words had this `digest` when the plugin read them.
     Answer {
         id: &'a str,
+        digest: &'a str,
         answer: &'a AnswerReq,
     },
 }
@@ -40,6 +41,11 @@ pub enum ChatSend<'a> {
 /// returns, and never calls the controller back from inside.
 pub trait ChatPort {
     /// Hands `what` to the chat of `tab`. An error is the plain reason the person reads; nothing was taken then.
+    ///
+    /// The terminal's checks of its screen do not run for a chat, so these are the port's:
+    /// - an `Answer` counts only for the question that is open now, with this id, digest and kind, and only once. It can
+    ///   allow a command, so anything else is refused;
+    /// - a `Message` never answers an open question.
     fn send(&self, tab: &str, what: ChatSend<'_>) -> Result<(), &'static str>;
 }
 
@@ -65,7 +71,7 @@ mod tests {
     use std::path::Path;
 
     /// The methods that put bytes into a shell: `TermHandle`'s, and the one of `TermUi` that ends in one.
-    const WRITES: [&str; 12] = [
+    const WRITES: [&str; 13] = [
         "send_key(",
         "send_text(",
         "paste(",
@@ -74,6 +80,7 @@ mod tests {
         "session_key(",
         "remote_input(",
         "write_report(",
+        "write_reply(",
         "cd(",
         "wheel(",
         "wheel_lines(",
@@ -158,9 +165,12 @@ mod tests {
     }
 
     fn writes(text: &str) -> Vec<String> {
+        // Where the session manager is at hand, under whatever name, each `write` counts; `write(true)` opens a file.
+        let manager = text.contains("SessionManager") || text.contains("manager()");
+        let raw = |l: &str| manager && l.contains(".write(") && !l.contains(".write(true)");
         code(text)
             .into_iter()
-            .filter(|l| is_write(l))
+            .filter(|l| is_write(l) || raw(l))
             .map(|l| l.trim().to_string())
             .collect()
     }
@@ -191,6 +201,8 @@ mod tests {
         assert_eq!(writes("    if h.session_key(SessionKey::Enter) {").len(), 1);
         assert_eq!(writes("    TermHandle::paste(&h, text);").len(), 1);
         assert_eq!(writes("    mgr.write(&id, b\"x\");").len(), 1);
+        let named = "let shells = self.deps.host.manager();\nshells.write(&id, b\"x\");";
+        assert_eq!(writes(named).len(), 1, "under another name");
         assert!(writes("    let k = key.session_key();").is_empty());
     }
 }

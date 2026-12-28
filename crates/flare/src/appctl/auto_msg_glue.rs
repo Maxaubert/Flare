@@ -124,11 +124,18 @@ impl AppCtl {
     }
 
     /// The line a chat just took, as the runner tells of one that a terminal got; None for a terminal.
-    fn chat_line(&self, tab: &str, line: FixedLine) -> Option<LineDone> {
-        self.is_chat(tab).then(|| LineDone {
+    fn chat_line(&mut self, tab: &str, line: FixedLine) -> Option<LineDone> {
+        if !self.is_chat(tab) {
+            return None;
+        }
+        let typed = self.hub.typed_count(tab);
+        // Counted as the words and the Enter of a terminal are, which the tally expects: else the person's next message
+        // would not end the pause after three in a row.
+        self.hub.chat_line_sent(tab);
+        Some(LineDone {
             tab: tab.to_string(),
             line,
-            typed: self.hub.typed_count(tab),
+            typed,
             why: Outcome::Sent,
         })
     }

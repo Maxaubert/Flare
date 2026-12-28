@@ -38,7 +38,7 @@ pub struct TabFacts {
     pub claude: bool,
     /// Another agent (Codex, agy, one not known), or an agent armed by its title before the poll said which.
     pub other_agent: bool,
-    /// The other agent's kind, when the poll named it.
+    /// The other agent's kind, when the poll named it. Of a chat: its agent, Claude too.
     pub agent: Option<DetectedAgent>,
     /// A shell tab at all, local or remote (not Settings): it gets the "Manage session" row (rule 1720).
     pub shell_tab: bool,
@@ -103,6 +103,11 @@ pub struct TabFacts {
 }
 
 impl TabFacts {
+    /// A chat with Claude that takes Flare's own messages.
+    pub fn claude_chat_takes(&self) -> bool {
+        self.chat_takes && self.agent == Some(DetectedAgent::Claude)
+    }
+
     /// "End session" and "Compact session" have an agent to go to here: in the terminal, or in the chat.
     fn takes_end(&self) -> bool {
         self.can_end() || self.chat_takes
@@ -332,6 +337,8 @@ pub const NO_SESSION: &str = "No session";
 pub const REMOTE_TAB: &str = "Remote tab";
 /// A chat that Flare cannot hand this to.
 pub const NOT_IN_CHAT: &str = "Not in a chat";
+/// What only Claude's own screen has: a chat's tab goes to Terminal for it.
+pub const USE_TERMINAL: &str = "Use Terminal";
 pub const SHELL_BUSY: &str = "Shell is busy";
 pub const NOT_READY: &str = "Not ready yet";
 pub const NO_START_LINE: &str = "Not for this shell";
@@ -444,6 +451,13 @@ pub fn tab_rows(
     } else {
         children.push(row(COMPACT_TAB, reason, true, Pick::CompactTab));
         children.push(row(END_TAB, reason, true, Pick::EndTab));
+    }
+    if t.chat && t.agent == Some(DetectedAgent::Claude) {
+        let mut r = MenuRowData::labelled(RC_HEAD);
+        r.hint = USE_TERMINAL.to_string();
+        r.disabled = true;
+        // No path: it is no Remote Control row, so the open menu never writes over its hint.
+        children.push((r, String::new()));
     }
     if t.local && !t.claude && !t.other_agent {
         let why = if !t.polled {
@@ -1508,6 +1522,12 @@ mod tests {
             ]
         );
         assert_eq!(end_targets(std::slice::from_ref(&t)), ["c"]);
+        // Remote Control is Claude's own screen.
+        assert!(!t.claude_chat_takes());
+        t.agent = Some(DetectedAgent::Claude);
+        assert!(t.claude_chat_takes() && !t.can_end());
+        let last = rows(&t).pop();
+        assert_eq!(last, Some(h(RC_HEAD, USE_TERMINAL, true)));
         assert!(start_targets(&[t]).is_empty());
     }
 

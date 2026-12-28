@@ -338,14 +338,11 @@ impl AppCtl {
                 "typing into a terminal needs the input permission",
             ));
         }
-        let what = if enter {
-            ChatSend::Message(&text)
-        } else {
-            ChatSend::Draft(&text)
-        };
-        if let Some(r) = self.to_chat(&tab, what) {
+        // Into the chat's message box, never sent (the plan, 2.9): the answer says that no Enter follows. `tabs.send` is
+        // the call that sends, with its own permissions and log.
+        if let Some(r) = self.to_chat(&tab, ChatSend::Draft(&text)) {
             return r
-                .map(|()| json!({"typed": true, "enter": enter}))
+                .map(|()| json!({"typed": true, "enter": false}))
                 .map_err(|why| CtlError::new(code::UNAVAILABLE, why));
         }
         self.form_not_running(&tab)?;

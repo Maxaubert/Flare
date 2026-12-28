@@ -78,7 +78,7 @@ impl ChatPort for FakeChat {
             ChatSend::Compact => "compact".to_string(),
             ChatSend::End { now } => format!("end {now}"),
             ChatSend::Start => "start".to_string(),
-            ChatSend::Answer { id, answer } => format!("answer {id} {}", answer.describe()),
+            ChatSend::Answer { id, answer, .. } => format!("answer {id} {}", answer.describe()),
         };
         self.got.borrow_mut().push(format!("{tab}: {what}"));
         Ok(())
@@ -338,4 +338,47 @@ fn a_look_under_the_shell_and_a_question_hook_leave_a_chat_alone() {
     assert!(f.agent_here(&id));
     assert!(!f.ctl.borrow().hub().question_up(&id));
     assert_eq!(f.ctl.borrow().hub().claude_session(&id), Some(SID));
+}
+
+/// Ctrl+Shift+T: a closed chat is a chat again with its own session, over a plain shell. One whose session another tab
+/// has since starts with nothing, and with Chat off it is a terminal that resumes.
+#[test]
+fn a_closed_chat_comes_back_as_a_chat_with_one_writer() {
+    use flare_settings::chat_prefs::set_chat_on;
+    const THREAD: &str = "1f8fad5b-d9cb-469f-a165-70867728950e";
+    let f = fx();
+    set_chat_on(&f.prefs, true);
+    f.open_tabs(&["C:\\a", "C:\\b"]);
+    let id = f.ids()[0].clone();
+    f.wait_made("C:\\a");
+    let chat = ChatTab {
+        agent: AgentKind::Codex,
+        session: Some(THREAD.to_string()),
+    };
+    assert!(f.ctl.borrow_mut().set_tab_chat(&id, Some(chat.clone())));
+    f.ctl.borrow_mut().close_now(&id);
+    assert_eq!(f.ctl.borrow().closed_tabs()[0].chat.as_ref(), Some(&chat));
+    let again = |f: &Fx, n: usize| {
+        f.ctl.borrow_mut().reopen_closed_tab();
+        f.pump_until("the shell", |f| f.made_with("C:\\a").len() == n);
+        let line = f.made_with("C:\\a")[n - 1].spec().args.join(" ");
+        assert!(!line.contains("codex"), "a second writer: {line}");
+        f.ids()[0].clone()
+    };
+    let back = again(&f, 2);
+    assert_eq!(f.ctl.borrow().model().chat_of(&back), Some(&chat));
+    assert!(f.ctl.borrow().handle_of(&back).unwrap().typing_held());
+    // Another tab has the thread now.
+    f.ctl.borrow_mut().close_now(&back);
+    let other = f.ids()[0].clone();
+    assert!(f.ctl.borrow_mut().set_tab_chat(&other, Some(chat)));
+    let back = again(&f, 3);
+    let blank = f.ctl.borrow().model().chat_of(&back).cloned().unwrap();
+    assert_eq!(blank.session, None);
+    // Chat is off: a terminal.
+    f.ctl.borrow_mut().close_now(&back);
+    set_chat_on(&f.prefs, false);
+    f.ctl.borrow_mut().reopen_closed_tab();
+    let back = f.ids()[0].clone();
+    assert!(f.ctl.borrow().model().chat_of(&back).is_none());
 }

@@ -209,6 +209,7 @@ impl AppCtl {
             shell_tab: true,
             chat: true,
             chat_takes: self.chat_port.is_some(),
+            agent: self.hub.agent_kind(id),
             busy: question || self.hub.working(id),
             question,
             session_now: self.hub.claude_session(id).map(str::to_string),
@@ -319,7 +320,7 @@ impl AppCtl {
         let head = rows.len();
         rows.extend(tab_rows(Some(&this), queued, rc.first(), head));
         // Not in WSL: a Claude there is never told.
-        if this.claude_here()
+        if (this.claude_here() || this.claude_chat_takes())
             && self.tab_runs_here(tab)
             && flare_settings::agent_prefs::pr_tell_on(&self.prefs)
         {

@@ -107,6 +107,7 @@ impl AppCtl {
         if self.is_chat(&tab) && self.action_scope(&plugin, &tab, generation).is_ok() {
             let send = ChatSend::Answer {
                 id: &id,
+                digest: &digest,
                 answer: &answer,
             };
             return self.chat_action(

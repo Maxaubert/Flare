@@ -902,3 +902,51 @@ fn the_marks_do_not_show_for_this_switch_alone() {
     let r = f.row(0);
     assert_eq!((r.git_push.as_str(), r.git_pr.as_str()), ("\u{2191}2", ""));
 }
+
+/// A chat takes the lines whole, three in a row at most, and the person's next message ends the pause. Its menu has the
+/// tick that stops them.
+#[test]
+fn a_chat_has_the_same_cap_and_the_same_tick() {
+    use crate::agent_send::{ChatPort, ChatSend};
+    #[derive(Default)]
+    struct Port(RefCell<Vec<String>>);
+    impl ChatPort for Port {
+        fn send(&self, _: &str, what: ChatSend<'_>) -> Result<(), &'static str> {
+            let ChatSend::Message(t) = what else {
+                return Err("only messages");
+            };
+            self.0.borrow_mut().push(t.to_string());
+            Ok(())
+        }
+    }
+    let (f, a, at) = on_a_branch();
+    let chat = flare_tabs::restore::ChatTab {
+        agent: AgentKind::Claude,
+        session: Some(SID.to_string()),
+    };
+    assert!(f.ctl.borrow_mut().set_tab_chat(&a, Some(chat)));
+    let port = Rc::new(Port::default());
+    f.ctl.borrow_mut().chat_port = Some(port.clone());
+    let before = written(&f, "C:\\a");
+    let news = |head: char| {
+        github(&f, &["C:\\a"], &failed(head));
+        go_to(&f, &at, at.get() + RETRY_S + REST_S);
+        go_to(&f, &at, at.get() + RETRY_S + REST_S);
+    };
+    for (n, head) in ['2', '3', '4'].into_iter().enumerate() {
+        news(head);
+        assert_eq!(port.0.borrow().len(), n + 1);
+        f.ctl.borrow_mut().hub_mut().on_chat_message(&a, false);
+    }
+    assert!(port.0.borrow().iter().all(|w| w == FAILED));
+    news('5');
+    assert_eq!(port.0.borrow().len(), 3, "three in a row");
+    f.ctl.borrow_mut().hub_mut().on_chat_message(&a, true);
+    news('6');
+    assert_eq!(port.0.borrow().len(), 4, "the person wrote");
+    assert_eq!(written(&f, "C:\\a"), before);
+    assert!(tab_menu(&f, &a).iter().any(|(l, _, _)| l == PR_MESSAGES));
+    pick(&f, &a, PR_MESSAGES);
+    news('7');
+    assert_eq!(port.0.borrow().len(), 4, "not ticked");
+}

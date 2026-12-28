@@ -1857,6 +1857,23 @@ impl AgentHub {
         self.counts.get(tab).copied().unwrap_or_default()
     }
 
+    /// A line of Flare's own went to the chat `tab`: it counts as its words and its Enter do in a terminal.
+    pub fn chat_line_sent(&mut self, tab: &str) {
+        self.counts.entry(tab.to_string()).or_default().typed += 2;
+    }
+
+    /// A message began a turn in the chat `tab`, as the prompt hook says in a terminal. `person`: the person sent it, so
+    /// it also counts as typed.
+    // The chat's own code calls it for each message.
+    #[cfg(any(test, feature = "chat"))]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn on_chat_message(&mut self, tab: &str, person: bool) {
+        let c = self.counts.entry(tab.to_string()).or_default();
+        c.prompt_hooks += 1;
+        c.typed += u64::from(person);
+        self.changed = true;
+    }
+
     /// How many times something was typed in the tab, Flare's own typing included.
     pub fn typed_count(&self, tab: &str) -> u64 {
         self.counts_of(tab).typed

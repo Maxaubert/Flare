@@ -1762,7 +1762,10 @@ fn a_plugin_never_types_behind_a_chat() {
             self.0.borrow_mut().push(match what {
                 ChatSend::Draft(_) => "draft",
                 ChatSend::Message(_) => "message",
-                ChatSend::Answer { .. } => "answer",
+                ChatSend::Answer { digest, .. } => {
+                    assert_eq!(digest, "0123456789abcdef", "what the plugin read");
+                    "answer"
+                }
                 _ => "other",
             });
             Ok(())
@@ -1810,8 +1813,11 @@ fn a_plugin_never_types_behind_a_chat() {
         n += 1;
         let v = spaced_call(&f, &slot, "bridge", n, method, p.clone());
         assert!(v["result"].is_object(), "{method}: {v}");
+        if *method == "tabs.input" {
+            assert_eq!(v["result"]["enter"], false, "it is not sent: {v}");
+        }
     }
-    assert_eq!(*port.0.borrow(), ["draft", "message", "message", "answer"]);
+    assert_eq!(*port.0.borrow(), ["draft", "draft", "message", "answer"]);
     assert_eq!(log_lines(&f).len(), 2);
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(10)); // sync-ok: test code only, an Enter would wait 300 ms
