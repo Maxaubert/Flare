@@ -30,6 +30,8 @@ impl Tree {
         let _ = child.wait(); // sync-ok: the run's own thread, or a caller that killed it
         self.kill();
         while !self.0.empty() {
+            // Again each time: one that was just being started may have missed the first.
+            self.kill();
             std::thread::sleep(LOOK); // sync-ok: as above, and what is waited for was ended
         }
     }

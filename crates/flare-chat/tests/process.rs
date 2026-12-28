@@ -36,8 +36,10 @@ fn stand_in() {
         "claude" => as_claude(),
         "codex" => as_codex(),
         "sleep" => std::thread::sleep(LONG),
-        "leaves" => leaves(false),
-        "holds" => leaves(true),
+        "leaves" => leaves(false, 0),
+        "holds" => leaves(true, 0),
+        #[cfg(windows)]
+        "escapes" => leaves(false, flare_proc::job::BREAKAWAY),
         "quiet" => quiet(),
         other => panic!("{other}"),
     }
@@ -103,14 +105,18 @@ fn as_codex() {
     }
 }
 
-/// Starts another one, writes its process id down and ends, or stays when `holds`.
+/// Starts another one (Windows: with these flags), writes its process id down and ends, or stays when `holds`.
 // It is left running on purpose: that the run ends it is what the tests look at.
 #[allow(clippy::zombie_processes)]
-fn leaves(holds: bool) {
+fn leaves(holds: bool, flags: u32) {
     let mut c = Command::new(std::env::current_exe().expect("this program"));
     c.args(["stand_in", "--exact", "--nocapture"])
         .env(HOW, "sleep")
         .stdin(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, flags);
+    #[cfg(not(windows))]
+    let _ = flags;
     let child = c.spawn().expect("it starts");
     std::fs::write("pid.new", child.id().to_string()).expect("a file");
     std::fs::rename("pid.new", "pid").expect("a file");
@@ -270,6 +276,25 @@ fn closed_waits_for_what_the_program_left_running() {
     let error = closed(&rx);
     assert!(error.is_some_and(|e| e.contains("last words")));
     assert!(!alive(left(dir.path())));
+}
+
+/// One that got out of the job is not Flare's to end, but it holds the output open: the chat ends all the same.
+#[cfg(windows)]
+#[test]
+fn closed_does_not_wait_for_one_that_got_out() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let (run, rx) = start(dir.path(), "escapes", Vec::new(), plain());
+    let error = closed(&rx);
+    let out = left(dir.path());
+    let lives = alive(out);
+    // Only the one that this test started.
+    let end = Command::new("taskkill")
+        .args(["/f", "/pid", &out.to_string()])
+        .output();
+    assert!(end.is_ok_and(|o| o.status.success()));
+    assert!(lives, "it was to get out");
+    assert!(error.is_some_and(|e| e.contains("last words")));
+    assert!(!alive(run.pid()));
 }
 
 #[test]

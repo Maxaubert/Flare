@@ -5,8 +5,10 @@
 //! there, one process has one chat, and Codex's own settings decide what it may do.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{Value, json};
+use flare_shells::env::TAB_TOKEN_VAR;
+use serde_json::{Map, Value, json};
 
 use crate::attach::Attachments;
 use crate::claude::{cut, detail, other, shown, text, title};
@@ -46,9 +48,22 @@ pub struct Start {
     pub client: String,
     /// More arguments of the program (`-c key=value`). Never a secret: other programs can read an argument.
     pub extra: Vec<String>,
+    /// Names of variables that Codex itself needs and the commands it runs must not see. The tab's token is always one.
+    pub secrets: Vec<String>,
 }
 
 impl Start {
+    /// The thread's settings. Codex hands its own environment to every command it runs, so each secret is set to an empty
+    /// text there; the rest of the person's own policy stays.
+    fn settings(&self) -> Value {
+        let mut all = self.config.as_object().cloned().unwrap_or_else(Map::new);
+        let names = self.secrets.iter().map(String::as_str);
+        for n in names.chain([TAB_TOKEN_VAR]) {
+            all.insert(format!("shell_environment_policy.set.{n}"), json!(""));
+        }
+        all.into()
+    }
+
     /// The program's arguments. The person's text is never one of them.
     pub fn args(&self) -> Vec<String> {
         let all = ARGS.iter().map(|a| (*a).to_string());
@@ -91,8 +106,13 @@ enum How {
     Answers(Vec<String>),
 }
 
+/// The talks of this app so far ([`Codex::ask_id`]).
+static TALKS: AtomicU64 = AtomicU64::new(0);
+
 pub struct Codex {
     start: Start,
+    /// Which talk of this app it is.
+    talk: u64,
     model: Option<String>,
     requests: u64,
     asked: HashMap<u64, Asked>,
@@ -129,6 +149,7 @@ impl Codex {
         Self {
             model: start.model.clone(),
             start,
+            talk: TALKS.fetch_add(1, Ordering::Relaxed),
             requests: 0,
             asked: HashMap::new(),
             thread: None,
@@ -276,7 +297,7 @@ impl Codex {
         let mut p = json!({
             "cwd": self.start.folder,
             "developerInstructions": self.start.instructions,
-            "config": self.start.config,
+            "config": self.start.settings(),
         });
         if let Some(m) = &self.model {
             p["model"] = json!(m);
@@ -367,7 +388,7 @@ impl Codex {
                 self.changes.insert(text(&item["id"]), of);
             }
             "serverRequest/resolved" => {
-                let id = ask_id(&p["requestId"]);
+                let id = self.ask_id(&p["requestId"]);
                 let gone = self.waiting.remove(&id).map(|_| Event::AskGone(id));
                 return gone.into_iter().collect();
             }
@@ -534,7 +555,7 @@ impl Codex {
                 return other(method, "", p.clone());
             }
         };
-        let key = ask_id(id);
+        let key = self.ask_id(id);
         let waiting = Waiting {
             id: id.clone(),
             thread: text(&p["threadId"]),
@@ -542,6 +563,12 @@ impl Codex {
         };
         self.waiting.insert(key.clone(), waiting);
         vec![Event::Ask(Ask { id: key, kind })]
+    }
+
+    /// Our name for a request of Codex's (a number or a text). Each process counts from 0 again: with the talk in it, a late
+    /// yes to a question of the one before is no answer to a question of this one.
+    fn ask_id(&self, id: &Value) -> String {
+        format!("codex-{}-{id}", self.talk)
     }
 
     fn reply_raw(&mut self, id: &Value, result: &Value) {
@@ -765,11 +792,6 @@ fn unread(how: &str, i: &Value) -> Vec<Event> {
 /// It cannot go on.
 fn closed(error: String) -> Vec<Event> {
     vec![Event::Closed { error: Some(error) }]
-}
-
-/// Our name for a request of Codex's (a number or a text).
-fn ask_id(id: &Value) -> String {
-    format!("codex-{id}")
 }
 
 /// Its own words about why it asks: never in the title.

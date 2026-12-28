@@ -155,7 +155,7 @@ pub struct Claude {
     /// The session and the mode as they were last said.
     session: String,
     mode: String,
-    /// Our answers to requests that nobody here can answer.
+    /// Our answers to requests that nobody here can answer, or nobody can any more.
     refused: Vec<String>,
     /// The model and the tokens of the newest answer, and the window of each model that it told of.
     model: String,
@@ -170,6 +170,8 @@ struct Waiting {
     wants: Wants,
     /// What it offers for a yes that lasts.
     offers: Vec<Value>,
+    /// An agent of its own asks: that one may go on after the turn.
+    agent: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -226,6 +228,7 @@ impl Claude {
             input,
             wants,
             offers,
+            ..
         } = self.waiting.get(id)?;
         let q = input["questions"].as_array().map_or(&[][..], Vec::as_slice);
         let answer = match (reply, wants) {
@@ -464,15 +467,27 @@ impl Claude {
             }
             None => {
                 let tool = text(&r["tool_name"]);
-                let (kept, says) = for_this_chat(&tool, &r["permission_suggestions"]);
-                offers = kept;
+                let mut says = Vec::new();
+                // Some questions are to be answered one by one, whatever else it sends.
+                if r["suppress_always_allow_rule"] != true {
+                    (offers, says) = for_this_chat(&tool, &r["permission_suggestions"]);
+                }
+                let mut detail = detail(&input);
+                for (name, k) in [
+                    ("blocked path", "blocked_path"),
+                    ("Claude says", "decision_reason"),
+                ] {
+                    if let Some(v) = r[k].as_str().filter(|v| !v.trim().is_empty()) {
+                        detail.push((name.to_string(), shown(v)));
+                    }
+                }
                 let kind = AskKind::Permission {
                     title: match tool.as_str() {
                         // Its description is the tool's own words: the command is what counts.
                         "Bash" | "PowerShell" => "Run a command".to_string(),
                         _ => title(&tool, &input),
                     },
-                    detail: detail(&input),
+                    detail,
                     for_chat: says,
                     tool,
                 };
@@ -483,6 +498,7 @@ impl Claude {
             input,
             wants,
             offers,
+            agent: r["agent_id"].is_string(),
         };
         self.waiting.insert(id.clone(), waiting);
         vec![Event::Ask(Ask { id, kind })]
@@ -493,11 +509,17 @@ impl Claude {
         let stopped = std::mem::take(&mut self.stopping);
         self.gap = false;
         self.streamed.clear();
-        let mut out: Vec<Event> = self
-            .waiting
-            .drain()
-            .map(|(id, _)| Event::AskGone(id))
-            .collect();
+        let mut out = Vec::new();
+        for (id, w) in std::mem::take(&mut self.waiting) {
+            // The card goes with the turn. An agent that works on would wait for its answer for ever.
+            if w.agent {
+                let no = json!({"behavior": "deny", "message": "Nobody answered before the turn ended."});
+                let r = json!({"subtype": "success", "request_id": id, "response": no});
+                let r = json!({"type": "control_response", "response": r});
+                self.refused.push(r.to_string());
+            }
+            out.push(Event::AskGone(id));
+        }
         let last = text(&m["result"]);
         let end = if stopped && m["subtype"] != "success" {
             End::Stopped

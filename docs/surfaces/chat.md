@@ -16,7 +16,7 @@ needs. Names and shapes are the same on purpose: carry later changes over by han
 | `writer` | Who writes to a session now: the terminal, the chat, or nobody |
 
 `fb-agents` has no `attach`, `input` and `writer`. There, `Run::start` takes an `adopt` that puts the process in the app's
-job; here `flare_proc` holds it.
+job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings itself, and its question ids have no talk in them.
 
 ## A start
 
@@ -34,6 +34,8 @@ job; here `flare_proc` holds it.
 - `Event::Closed` is the last event. It is said only when the process **and all that it started** are gone.
 - `Run::finish` closes its input: it ends the turn and then itself. A background task can hold it for long. Give it a time,
   then call `Run::kill`. A process that closes its output and stays is ended after 5 s.
+- One program can get out: on Windows with `CREATE_BREAKAWAY_FROM_JOB`, on macOS as a daemon that left the session at once.
+  `Closed` does not wait for it, also when it holds the tool's output open.
 - Two processes on one Claude session lose messages with no word about it. `Writers` has one writer per session:
   1. The chat calls `take` and gets `Wait`, because the terminal has the session. The app ends the terminal's process.
   2. When that process is gone, `gone` gives the chat's ticket back. Only now the chat starts. The way back is the same.
@@ -48,6 +50,8 @@ job; here `flare_proc` holds it.
 - `stdio` is not in the documentation. Without that flag a permission question is refused with no word to us.
 - `can_use_tool` asks: a permission, `AskUserQuestion` or `ExitPlanMode`. `set_model`, `set_permission_mode` and
   `interrupt` are requests of ours. A `set_model` leaves the person's saved default alone, a typed `/model` does not.
+- `suppress_always_allow_rule`: no yes for the chat is offered. `decision_reason` and `blocked_path` are shown.
+- An agent can work on after the turn. Its open question gets a no at the turn's end, as its card goes then.
 - Several picks of one question go back as one text, joined with ", " (`Reply::picks`).
 - A plan: `Allow` leaves the mode to Claude, `AllowAs` names the mode to go on in, `DenyWith` carries the person's words.
 - Hook output comes as `Event::Other` with the kind `system/hook_response`. Flare's state marks have to be read from
@@ -58,6 +62,10 @@ job; here `flare_proc` holds it.
 
 - `initialize`, `account/read`, then `thread/start` or `thread/resume`, then a `turn/start` per message.
 - A message during a turn is a `turn/steer`. Only its own `userMessage` item says that it was taken.
+- Codex hands its environment to every command it runs. `Start::secrets` names what they must not see, and the tab's token
+  is always one: `shell_environment_policy.set.<NAME> = ""` in the thread's settings.
+- Codex counts its questions from 0 in each process. Our id for one also has the talk in it (`codex-<talk>-<id>`), so a late
+  yes never answers a question of the next process.
 - The person's own Codex settings decide what it may do. It has no mode here, and it takes no words with a no.
 - `forget_codex` deletes **every** session of a folder. It is for a folder that belongs to one chat. Flare's chats work in
   the person's own folders, so Flare must not call it.
@@ -90,6 +98,7 @@ switch, a picture in a message, hook output, the token numbers of Claude.
 
 Only read in the published types (Agent SDK 0.3.326, Codex's own schema), and not tried with the real tools:
 
+- `agent_id`, `suppress_always_allow_rule`, `decision_reason` and `blocked_path` of a question
 - the plan question and its answers, `set_permission_mode` in a running session, `commands_changed`
 - whether a no to `elicitation` as a plain error is what Claude expects
 - Codex's token numbers, its secret questions, and whether its `cacheWriteInputTokens` is a part of `inputTokens`

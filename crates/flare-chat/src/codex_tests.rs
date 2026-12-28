@@ -13,6 +13,7 @@ fn codex(session: Option<&str>) -> Codex {
         config: json!({"mcp_servers.x": {"command": "x"}}),
         client: "test".into(),
         extra: Vec::new(),
+        secrets: vec!["ANOTHER_KEY".into()],
     })
 }
 
@@ -352,9 +353,9 @@ fn a_command_waits_for_a_yes_and_the_reason_is_not_the_title() {
         detail[2],
         ("Codex says".into(), "Allow a harmless look?".into())
     );
-    assert!(!c.reply("codex-1", &Reply::Allow));
-    assert!(!c.reply("codex-0", &Reply::Answers(vec![])));
-    assert!(c.reply("codex-0", &Reply::Allow));
+    assert!(!c.reply(&c.ask_id(&json!(1)), &Reply::Allow));
+    assert!(!c.reply(&c.ask_id(&json!(0)), &Reply::Answers(vec![])));
+    assert!(c.reply(&c.ask_id(&json!(0)), &Reply::Allow));
     // Its id comes back as it was: a number.
     assert_eq!(
         sent(&mut c),
@@ -376,14 +377,14 @@ fn a_command_waits_for_a_yes_and_the_reason_is_not_the_title() {
         "{detail:?}"
     );
     assert!(!detail.iter().any(|(k, _)| k == "threadId") && chat[0].contains("rights"));
-    c.reply("codex-7", &Reply::Deny);
+    c.reply(&c.ask_id(&json!(7)), &Reply::Deny);
     c.lines();
     // Our own answer, told back.
     assert_eq!(
         hear(&mut c, "serverRequest/resolved", json!({"requestId": 0})),
         []
     );
-    assert!(!c.reply("codex-0", &Reply::Allow));
+    assert!(!c.reply(&c.ask_id(&json!(0)), &Reply::Allow));
 
     let p = json!({"command": "dir"});
     ask(
@@ -393,7 +394,7 @@ fn a_command_waits_for_a_yes_and_the_reason_is_not_the_title() {
         p,
     );
     let gone = hear(&mut c, "serverRequest/resolved", json!({"requestId": "s"}));
-    assert_eq!(gone, [Event::AskGone("codex-\"s\"".into())]);
+    assert_eq!(gone, [Event::AskGone(c.ask_id(&json!("s")))]);
     // The turn's end takes the rest.
     ask(
         &mut c,
@@ -402,7 +403,7 @@ fn a_command_waits_for_a_yes_and_the_reason_is_not_the_title() {
         json!({}),
     );
     let gone = end(&mut c, "completed", &Value::Null);
-    assert_eq!(gone[0], Event::AskGone("codex-5".into()));
+    assert_eq!(gone[0], Event::AskGone(c.ask_id(&json!(5))));
 }
 
 #[test]
@@ -431,7 +432,7 @@ fn a_file_change_shows_what_it_changes() {
     assert_eq!(title, "Write b.txt");
     assert_eq!(detail[0], ("add".into(), "C:\\chat\\b.txt".into()));
     assert_eq!(detail[1], ("content".into(), "hi\n".into()));
-    assert!(c.reply("codex-1", &Reply::Deny));
+    assert!(c.reply(&c.ask_id(&json!(1)), &Reply::Deny));
     assert_eq!(sent(&mut c)[0]["result"]["decision"], "decline");
     // One it did not tell of says so.
     let e = ask(
@@ -442,7 +443,7 @@ fn a_file_change_shows_what_it_changes() {
     );
     assert_eq!(permission(&e).2[0].1, "Codex did not say which");
     assert!(
-        !c.reply("codex-2", &Reply::AllowForChat),
+        !c.reply(&c.ask_id(&json!(2)), &Reply::AllowForChat),
         "nobody read what"
     );
 }
@@ -469,7 +470,7 @@ fn a_server_s_tool_asks_and_a_form_is_not_answered() {
     assert_eq!((tool, title), ("mcp__flare-browser__click", "Click"));
     assert_eq!(detail, [("ref".to_string(), "e1".to_string())]);
     assert_eq!(chat, ["Every use of mcp__flare-browser__click"]);
-    assert!(c.reply("codex-1", &Reply::AllowForChat));
+    assert!(c.reply(&c.ask_id(&json!(1)), &Reply::AllowForChat));
     let r = &sent(&mut c)[0]["result"];
     // Never "always": that would change the person's own settings.
     assert_eq!(
@@ -479,7 +480,7 @@ fn a_server_s_tool_asks_and_a_form_is_not_answered() {
 
     let e = ask(&mut c, &json!(2), how, p(meta(Value::Null), json!({})));
     assert!(permission(&e).3.is_empty());
-    assert!(!c.reply("codex-2", &Reply::AllowForChat));
+    assert!(!c.reply(&c.ask_id(&json!(2)), &Reply::AllowForChat));
 
     assert_eq!(
         ask(&mut c, &json!(3), how, p(Value::Null, json!({"name": {}}))),
@@ -505,7 +506,7 @@ fn questions_and_more_access() {
         panic!("{e:?}");
     };
     assert!(matches!(&a.kind, AskKind::Questions(q) if q[0].options[0].0 == "Red"));
-    assert!(c.reply("codex-1", &Reply::Answers(vec!["Red".into()])));
+    assert!(c.reply(&c.ask_id(&json!(1)), &Reply::Answers(vec!["Red".into()])));
     assert_eq!(
         sent(&mut c)[0]["result"],
         json!({"answers": {"q": {"answers": ["Red"]}}})
@@ -515,11 +516,11 @@ fn questions_and_more_access() {
     let p = json!({"permissions": want, "cwd": "C:\\chat"});
     let how = "item/permissions/requestApproval";
     ask(&mut c, &json!(2), how, p.clone());
-    c.reply("codex-2", &Reply::Allow);
+    c.reply(&c.ask_id(&json!(2)), &Reply::Allow);
     let turn = json!({"permissions": want, "scope": "turn"});
     assert_eq!(sent(&mut c)[0]["result"], turn);
     ask(&mut c, &json!(3), how, p);
-    c.reply("codex-3", &Reply::Deny);
+    c.reply(&c.ask_id(&json!(3)), &Reply::Deny);
     assert_eq!(sent(&mut c)[0]["result"]["permissions"], json!({}));
 }
 
@@ -611,16 +612,16 @@ fn an_agent_of_codex_s_own_shows_its_files_and_is_not_left_waiting() {
     // Another thread's question about the same id, and changes that say nothing, are not known.
     let e = ask(&mut c, &json!(9), how, json!({"itemId": "f"}));
     assert_eq!(permission(&e).2[0].1, "Codex did not say which");
-    assert!(!c.reply("codex-9", &Reply::AllowForChat));
+    assert!(!c.reply(&c.ask_id(&json!(9)), &Reply::AllowForChat));
     for (n, none) in [(10, json!([])), (11, Value::Null)] {
         let item = json!({"type": "fileChange", "id": "g", "changes": none});
         from(&mut c, None, "item/started", json!({"item": item}));
         let e = from(&mut c, Some(n), how, json!({"itemId": "g"}));
         assert_eq!(permission(&e).2[0].1, "Codex did not say which");
-        assert!(!c.reply(&format!("codex-{n}"), &Reply::AllowForChat));
-        assert!(c.reply(&format!("codex-{n}"), &Reply::Deny));
+        assert!(!c.reply(&c.ask_id(&json!(n)), &Reply::AllowForChat));
+        assert!(c.reply(&c.ask_id(&json!(n)), &Reply::Deny));
     }
-    assert!(c.reply("codex-9", &Reply::Deny));
+    assert!(c.reply(&c.ask_id(&json!(9)), &Reply::Deny));
     sent(&mut c);
     // Codex takes one back.
     let e = from(
@@ -629,11 +630,11 @@ fn an_agent_of_codex_s_own_shows_its_files_and_is_not_left_waiting() {
         "serverRequest/resolved",
         json!({"requestId": 7}),
     );
-    assert_eq!(e, [Event::AskGone("codex-7".into())]);
+    assert_eq!(e, [Event::AskGone(c.ask_id(&json!(7)))]);
     // The chat's turn ends with one open: its card goes, so it hears a no.
     from(&mut c, Some(8), how, json!({"itemId": "f"}));
     let e = end(&mut c, "completed", &Value::Null);
-    assert!(e.contains(&Event::AskGone("codex-8".into())), "{e:?}");
+    assert!(e.contains(&Event::AskGone(c.ask_id(&json!(8)))), "{e:?}");
     let all = sent(&mut c);
     assert_eq!(
         (&all[0]["id"], &all[0]["result"]["decision"]),
@@ -737,8 +738,8 @@ fn a_secret_question_says_so_and_takes_one_s_own_words_only_when_asked() {
     let say: Vec<(bool, bool)> = q.iter().map(|q| (q.secret, q.free)).collect();
     assert_eq!(say, [(true, true), (false, false), (false, true)]);
     // It takes no words with a no: the app must say them another way.
-    assert!(!c.reply("codex-1", &Reply::DenyWith("why".into())));
-    assert!(c.reply("codex-1", &Reply::Deny));
+    assert!(!c.reply(&c.ask_id(&json!(1)), &Reply::DenyWith("why".into())));
+    assert!(c.reply(&c.ask_id(&json!(1)), &Reply::Deny));
 }
 
 #[test]
@@ -747,4 +748,43 @@ fn more_arguments_stand_behind_its_own() {
     assert_eq!(s.args(), ["app-server"]);
     s.extra = vec!["-c".into(), "x=1".into()];
     assert_eq!(s.args(), ["app-server", "-c", "x=1"]);
+}
+
+#[test]
+fn no_command_of_codex_s_gets_a_secret() {
+    for session in [None, Some(T)] {
+        let mut c = codex(session);
+        c.open();
+        let (_, p) = one(&mut c);
+        for n in ["FLARE_TAB_TOKEN", "ANOTHER_KEY"] {
+            assert_eq!(
+                p["config"][format!("shell_environment_policy.set.{n}")],
+                "",
+                "{n}"
+            );
+        }
+        // What the app set beside it stays.
+        assert_eq!(p["config"]["mcp_servers.x"]["command"], "x");
+    }
+    // Also when nothing was said about settings.
+    let c = Start::default().settings();
+    assert_eq!(c["shell_environment_policy.set.FLARE_TAB_TOKEN"], "");
+}
+
+#[test]
+fn a_late_yes_is_no_answer_to_the_next_process_s_question() {
+    let asked = |c: &mut Codex| {
+        let p = json!({"command": "dir"});
+        let how = "item/commandExecution/requestApproval";
+        match &ask(c, &json!(0), how, p)[..] {
+            [Event::Ask(a)] => a.id.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let old = asked(&mut in_turn());
+    let mut c = in_turn();
+    let new = asked(&mut c);
+    assert!(!c.reply(&old, &Reply::Allow));
+    assert_eq!(sent(&mut c), Vec::<Value>::new());
+    assert!(c.reply(&new, &Reply::Allow));
 }

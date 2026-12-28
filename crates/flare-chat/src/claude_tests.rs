@@ -548,3 +548,52 @@ fn the_tokens_come_with_the_context_and_the_turn() {
         ]
     );
 }
+
+#[test]
+fn an_agent_that_outlives_the_turn_is_not_left_waiting() {
+    let mut c = ClaudeTalk::default();
+    let mut agents = ask("Write", json!({"file_path": "a"}), json!([]));
+    c.line(&agents.to_string());
+    // The turn's own question ends with it, on the tool's side too.
+    c.line(&done("").to_string());
+    assert!(c.lines().is_empty());
+    agents["request"]["agent_id"] = json!("x");
+    c.line(&agents.to_string());
+    let e = c.line(&done("").to_string());
+    assert!(e.contains(&Event::AskGone("q1".into())));
+    let mut all = c.lines();
+    assert_eq!(all.len(), 1);
+    assert_eq!(back(all.pop())["behavior"], "deny");
+}
+
+#[test]
+fn a_question_for_one_yes_offers_no_more_and_says_why_it_came() {
+    let mut c = Claude::default();
+    let rule = json!([{"type": "addRules", "behavior": "allow", "destination": "localSettings",
+        "rules": [{"toolName": "Bash", "ruleContent": "ls:*"}]}]);
+    let mut m = ask("Bash", json!({"command": "ls"}), rule);
+    m["request"]["decision_reason"] = json!("\u{1b}[1mOutside");
+    m["request"]["blocked_path"] = json!("/etc");
+    for once in [false, true] {
+        m["request"]["suppress_always_allow_rule"] = json!(once);
+        let e = c.line(&m.to_string());
+        let [Event::Ask(a)] = &e[..] else {
+            panic!("{e:?}");
+        };
+        let AskKind::Permission {
+            detail, for_chat, ..
+        } = &a.kind
+        else {
+            panic!("{a:?}");
+        };
+        assert_eq!(for_chat.is_empty(), once);
+        assert_eq!(
+            detail[1..],
+            [
+                ("blocked path".to_string(), "/etc".to_string()),
+                ("Claude says".to_string(), "\\u{1b}[1mOutside".to_string())
+            ]
+        );
+    }
+    assert_eq!(c.reply("q1", &Reply::AllowForChat), None);
+}
