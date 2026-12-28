@@ -702,14 +702,10 @@ mod tests {
         );
         m.name = "Sam's PC".into();
         m.hostname = None;
-<<<<<<< HEAD
         assert_eq!(lookup_names(&m), ["Sam-s-PC-flare.local."]);
-=======
-        assert_eq!(lookup_names(&m), ["Max-s-PC-flare.local."]);
         // A name typed for it in Flare is not one the network knows.
         crate::computer_look::MachineEdit::Name("Attic".into()).apply(&mut m);
-        assert_eq!(lookup_names(&m), ["Max-s-PC-flare.local."]);
->>>>>>> origin/main
+        assert_eq!(lookup_names(&m), ["Sam-s-PC-flare.local."]);
         assert_eq!(
             usable(
                 vec![
