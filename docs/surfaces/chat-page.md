@@ -1,0 +1,79 @@
+# The chat's page and the app: what they say to each other
+
+The chat of an agent's tab is one page in the web engine. Flare holds every chat; the page only draws one and asks for
+things. This file is the contract. Change it first, then both sides. The engine behind it: [chat.md](chat.md).
+
+**Build switch.** All chat code of the app is behind `cfg(any(test, feature = "chat"))`. The release build leaves it
+out. A build with it also needs the setting "Chat" to be on.
+
+## Rules
+
+- Every message is one JSON object with `t` (what it is) and `chat` (the tab's id). The app drops a message for a tab
+  that is not the one in front. The page drops one for a chat that it does not show.
+- An answer names its question (`id`). The app takes it only while that question is open, and not in the first 500 ms.
+- Text is data. The page makes text nodes, never HTML from it. No network, no frames, one script with a nonce.
+- The app checks each message against the closed list below, with its size limits. Anything else is dropped.
+- Nothing of a message goes to a log: only `t`, sizes and times.
+
+## App to page
+
+| `t` | Fields | What it does |
+|---|---|---|
+| `theme` | `dark` (bool), `tokens` (name to colour), `font_px` | Colours and text size |
+| `chat` | `all`, `len`, `set`, and the head fields below | The chat's state. `all`: forget what you had. `set`: `[index, item]` for each item that is new or changed. `len`: how many there are |
+| `append` | `item`, `part`, `text` | More text at the end of a text part, so a long answer is not sent again |
+| `draft` | `text`, `files` | The draft of this chat, sent when the page changes to it |
+| `insert` | `text` | Put text in the field at the caret (dictation, notes). Never sends |
+| `files` | `files` | The attached files now: `{id, name, kind: "image" or "file", bytes, thumb}`; `thumb` is a small `data:image/png` |
+| `focus` | | The field takes the keys |
+| `hold` | `ms` | Answer buttons wait this long before they take a click |
+| `copied` | `ok` | The answer to `copy` |
+
+Head fields of `chat`: `agent` (`claude`, `codex`), `title`, `folder` (its last part), `state` (`idle`, `working`,
+`needs`, `starting`, `failed`), `since` (ms the turn has run, while it works), `error` (a line, for `failed`), `model`,
+`models` (`[{id, name, about}]`), `mode`, `modes` (`[{id, name}]`), `context` (`{used, max}` or null), `commands`
+(`[{name, about, args}]`), `asks`, `switch` (`none`, `ready`, `waits`), `older` (more items can be loaded), `plan`
+(`{steps: [{text, state: "todo" | "doing" | "done"}]}` or null). **A field that is null or empty means the page shows
+no control for it.** There are no dead buttons.
+
+### Items
+
+- `{k: "me", id, text, files: [name], waits}`: the person's message. `waits`: the agent has not taken it yet.
+- `{k: "ai", parts, end, error, took}`: an answer. `parts` keeps the order in which things happened:
+  - `{p: "text", text}`: Markdown.
+  - `{p: "steps", steps: [{id, kind, title, input, ok, diff}]}`: steps with no text between them. `kind`: `read`,
+    `search`, `run`, `edit`, `web`, `agent`, `other`. `ok`: null while it runs. `input`: `[[name, value]]`. `diff`:
+    `{path, add, del, lines: [[sign, old, new, text]]}` or null.
+  - `end`: null while it is written, then `done`, `stopped` or `failed` (with `error`). `took`: ms of the turn.
+- `{k: "note", text}`: a line of Flare's own.
+
+### Questions (`asks`)
+
+- `{id, kind: "permission", tool, title, detail: [[name, value]], for_chat: [line], words}`. `for_chat` empty: no
+  "Always allow this session". `words`: a no can carry words. The command is shown whole.
+- `{id, kind: "questions", questions: [{header, text, options: [[label, about]], many, free, secret}]}`
+- `{id, kind: "plan", plan, detail, modes: [{id, name}]}`: Markdown, and the modes a yes can start.
+
+## Page to app
+
+| `t` | Fields | Limit |
+|---|---|---|
+| `ready` | | The page is loaded: the app sends `theme`, then `chat` with `all` |
+| `say` | `text`, `files` (ids) | 200,000 characters. While a turn runs it goes into that turn |
+| `stop` | | |
+| `reply` | `id`, `how`: `allow`, `chat`, `deny`; `words` with `deny`; `mode` with `allow` of a plan | `words` 20,000 characters |
+| `answers` | `id`, `answers`: a list of picks for each question | 20 questions |
+| `model`, `mode` | `id` | One of the ids in the head |
+| `draft` | `text` | What is typed and not sent, at most every 300 ms |
+| `paste` | | The clipboard holds no text: the app looks for a picture and answers with `files` |
+| `drop_file` | `id` | Take an attached file away |
+| `pick_files` | | The app opens its file window |
+| `link` | `url` | `http` and `https` only |
+| `open` | `path`, `line` | A file link. The app checks the path |
+| `copy` | `text` | |
+| `older` | | The items before the first one |
+| `side` | `to`: `terminal` | The switch. `stop: true`: stop the turn and switch. `cancel: true`: stay |
+| `changes` | | Open the Changes panel |
+| `key` | `code`, `mods` | A key the page does not use, for the app's shortcuts |
+
+One message from the page is 1 MB at most.
