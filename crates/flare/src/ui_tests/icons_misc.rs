@@ -750,6 +750,38 @@ fn draw_search_glass(s: f32) -> Drawn {
     )
 }
 
+/// Every icon a computer can have, at the sizes it is drawn: a sidebar row, a header, Settings > Machines.
+#[test]
+fn a_computers_icons_draw_at_full_size_at_every_scale() {
+    use crate::computer_look::ComputerIcon;
+    for s in SCALES {
+        for size in [11.0_f32, 12.0, 15.0] {
+            for icon in ComputerIcon::ALL {
+                let h = Harness::new(s, 64, 64, || crate::MachineLogoPreview::new().unwrap());
+                h.comp.set_os(icon.word().into());
+                h.comp.set_size(size);
+                h.advance(0);
+                let f = h.render();
+                let c = (8.0 + size / 2.0) * s;
+                let r = region_around(&f, c, c, (size / 2.0 + 3.0) * s);
+                let ink = rgb_of(h.comp.global::<crate::Theme>().get_text());
+                let line = if icon.is_logo() {
+                    0.0
+                } else {
+                    1.9 * size / 24.0
+                };
+                let path = crate::menus_ui::glyph_path(icon.glyph());
+                let want = expected_extent_px(path, size, 24.0, line, s);
+                assert_size(
+                    &format!("{icon:?} at {size} px"),
+                    s,
+                    (drawn(&f, r, ink), want),
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn the_history_searchs_glass_draws_at_full_size_at_every_scale() {
     for s in SCALES {
@@ -884,11 +916,13 @@ fn the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale() {
 /// Stroked paths per top-level `ui/*.slint` file that are glyphs with a size test (the test files named in each
 /// file's comment). `tabmark.slint`, `sidebar.slint` and `menus.slint` are covered by `icons_tabs.rs`
 /// and `icons_side.rs`; the rest by this file.
-const SIZED: [(&str, usize); 20] = [
+const SIZED: [(&str, usize); 21] = [
     // `the_old_sessions_clock_draws_at_full_size_at_every_scale` (icons_side.rs).
     ("side_old.slint", 1),
     // `the_history_searchs_glass_draws_at_full_size_at_every_scale`.
     ("session_search.slint", 1),
+    // A computer's icon in lines: `a_computers_icons_draw_at_full_size_at_every_scale`.
+    ("machine_logo.slint", 1),
     // `the_folder_windows_glyphs_draw_at_full_size_at_every_scale`: every icon of the window is one `LineIcon`.
     ("folder_window.slint", 1),
     // `the_secret_fields_eye_and_the_chip_logo_draw_at_full_size_at_every_scale`, and the check and the spinner:

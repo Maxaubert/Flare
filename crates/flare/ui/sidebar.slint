@@ -10,6 +10,7 @@ import { DecorPill, PluginChip } from "decor.slint";
 import { PluginSections } from "plugin_sections.slint";
 import { QuickViewCard } from "quick_view.slint";
 import { TipKind } from "tip.slint";
+import { MachineLogo, MachineLogos } from "machine_logo.slint";
 
 // The bar of a row's second line (rule 1819): 4 px in the line's middle, in its dim ink. A layout puts its box between
 // device pixels, so the bar's edges are snapped in the window.
@@ -35,16 +36,74 @@ component LineBar inherits Rectangle {
     }
 }
 
-// A computer's header over its tabs (2026-12-26): its system's logo and its name, "Offline" while it does not answer, and
+// The name typed in place of a tab's or a computer's own (2026-12-26). It takes the keys when it is made, all of it
+// selected; what is typed is kept by the sidebar, so a row made anew under it (a tab above closed) goes on where it was.
+component NameField inherits Rectangle {
+    in-out property <string> text;
+    // Enter (true), or the field lost the keys (false).
+    callback done(bool);
+    callback cancel();
+    in property <string> called: "Tab name";
+    in property <length> size: 13px;
+    in property <int> weight: 400;
+    border-radius: 4px;
+    background: Theme.hover;
+    border-width: Px.hair();
+    border-color: Theme.accent-hi;
+    clip: true;
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        input := TextInput {
+            x: 6px;
+            width: parent.width - 12px;
+            height: parent.height;
+            text <=> root.text;
+            font-size: root.size;
+            font-weight: root.weight;
+            font-family: Theme.font-ui;
+            color: Theme.side-text;
+            vertical-alignment: center;
+            single-line: true;
+            accessible-role: text-input;
+            accessible-label: root.called;
+            accepted => { root.done(true); }
+            key-pressed(e) => {
+                if e.text == Key.Escape {
+                    root.cancel();
+                    return accept;
+                }
+                return reject;
+            }
+            changed has-focus => {
+                // A click elsewhere, or anything else that takes the keys, keeps the name.
+                if !self.has-focus { root.done(false); }
+            }
+            init => {
+                self.focus();
+                self.select-all();
+            }
+        }
+    }
+}
+
+// A computer's header over its tabs (2026-12-26): its icon and its name, "Offline" while it does not answer, and
 // an arrow at the right. Folded, it also shows what its tabs say (needs you, working, finished, failed) and how many they
-// are, in the front card's tint when the tab in front is among them. A click folds or opens; a carry moves the group.
+// are, in the front card's tint when the tab in front is among them. A click folds or opens; a carry moves the group;
+// a right-click opens its menu, whose Rename turns the name into a field.
 component GroupHeader inherits Rectangle {
     in property <TabRow> tab;
     in property <bool> carrying;
+    // Its name is typed now, in place.
+    in property <bool> renaming;
+    in-out property <string> rename-text;
+    callback rename-done(bool);
+    callback rename-cancel();
     callback press(length /*pointer y, window*/);
     callback drag-moved(length);
     callback drag-released();
     callback fold();
+    callback menu(length, length);
+    property <string> logo: MachineLogos.word(root.tab.head-logo);
     property <bool> left-held: false;
     property <bool> lit: ta.has-hover || (root.tab.head-folded && root.tab.head-front);
     pure function marked(bit: int) -> bool { return Math.mod(floor(root.tab.head-marks / bit), 2) == 1; }
@@ -68,6 +127,8 @@ component GroupHeader inherits Rectangle {
             } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
                 root.left-held = false;
                 root.drag-released();
+            } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                root.menu(self.mouse-x + self.absolute-position.x, self.mouse-y + self.absolute-position.y);
             }
         }
         moved => {
@@ -78,20 +139,18 @@ component GroupHeader inherits Rectangle {
         padding-left: 8px;
         padding-right: 4px;
         spacing: 7px;
-        if root.tab.head-logo == 1 || root.tab.head-logo == 2: Rectangle {
+        if root.logo != "": Rectangle {
             width: 12px;
-            Path {
+            MachineLogo {
+                x: 0px;
                 y: (parent.height - 12px) / 2;
-                width: 12px;
-                height: 12px;
-                viewbox-width: 24;
-                viewbox-height: 24;
-                commands: root.tab.head-logo == 1 ? Glyphs.logo-mac : Glyphs.logo-pc;
-                fill: root.lit ? Theme.side-text : Theme.text-soft;
-                fill-rule: evenodd;
+                os: root.logo;
+                size: 12px;
+                ink: root.lit ? Theme.side-text : Theme.text-soft;
             }
         }
         Text {
+            opacity: root.renaming ? 0 : 1;
             text: root.tab.head-name;
             color: root.lit ? Theme.side-text : Theme.text-soft;
             font-size: 12px;
@@ -100,7 +159,7 @@ component GroupHeader inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.tab.head-offline: Text {
+        if root.tab.head-offline && !root.renaming: Text {
             text: "Offline";
             color: Theme.side-dim;
             font-size: 11.5px;
@@ -108,7 +167,7 @@ component GroupHeader inherits Rectangle {
             vertical-alignment: center;
         }
         Rectangle { min-width: 0px; horizontal-stretch: 1; }
-        if root.tab.head-folded: HorizontalLayout {
+        if root.tab.head-folded && !root.renaming: HorizontalLayout {
             alignment: end;
             horizontal-stretch: 0;
             // Each mark 16 px wide, 7 px from the next one or the number.
@@ -148,51 +207,17 @@ component GroupHeader inherits Rectangle {
             }
         }
     }
-}
-
-// The name typed in place of a tab's own (2026-12-26). It takes the keys when it is made, all of it selected; what is
-// typed is kept by the sidebar, so a row made anew under it (a tab above closed) goes on where it was.
-component NameField inherits Rectangle {
-    in-out property <string> text;
-    // Enter (true), or the field lost the keys (false).
-    callback done(bool);
-    callback cancel();
-    border-radius: 4px;
-    background: Theme.hover;
-    border-width: Px.hair();
-    border-color: Theme.accent-hi;
-    clip: true;
-    TouchArea {
-        mouse-cursor: MouseCursor.text;
-        input := TextInput {
-            x: 6px;
-            width: parent.width - 12px;
-            height: parent.height;
-            text <=> root.text;
-            font-size: 13px;
-            font-family: Theme.font-ui;
-            color: Theme.side-text;
-            vertical-alignment: center;
-            single-line: true;
-            accessible-role: text-input;
-            accessible-label: "Tab name";
-            accepted => { root.done(true); }
-            key-pressed(e) => {
-                if e.text == Key.Escape {
-                    root.cancel();
-                    return accept;
-                }
-                return reject;
-            }
-            changed has-focus => {
-                // A click elsewhere, or anything else that takes the keys, keeps the name.
-                if !self.has-focus { root.done(false); }
-            }
-            init => {
-                self.focus();
-                self.select-all();
-            }
-        }
+    if root.renaming: NameField {
+        x: (root.logo != "" ? 27px : 8px) - 6px;
+        y: 3px;
+        width: root.width - self.x - 22px;
+        height: 24px;
+        called: "Computer name";
+        size: 12px;
+        weight: 600;
+        text <=> root.rename-text;
+        done(e) => { root.rename-done(e); }
+        cancel => { root.rename-cancel(); }
     }
 }
 
@@ -211,8 +236,9 @@ component SideRow inherits Rectangle {
     // How much of the card and of the header shows (the list's foot fades them).
     in property <float> card-fade: 1;
     in property <float> head-fade: 1;
-    // The name is being typed here.
+    // The name is being typed here: the tab's, or that of the header's computer.
     in property <bool> renaming;
+    in property <bool> head-renaming;
     in-out property <string> rename-text;
     callback rename-done(bool);
     callback rename-cancel();
@@ -220,9 +246,10 @@ component SideRow inherits Rectangle {
     callback head-moved(length);
     callback head-released();
     callback head-fold();
+    callback head-menu(length, length);
     // A remote tab's system has a logo: it stays when the second line is hidden (rule 1819).
     // Not under a header, which says the computer.
-    property <bool> machine-logo: !root.tab.grouped && (root.tab.machine == 1 || root.tab.machine == 2);
+    property <bool> machine-logo: !root.tab.grouped && MachineLogos.word(root.tab.machine) != "";
     in property <int> index;
     in property <bool> carrying;
     // The sidebar is collapsed (it slides over the terminal): no git marks (rule 1532).
@@ -303,6 +330,11 @@ component SideRow inherits Rectangle {
         drag-moved(y) => { root.head-moved(y); }
         drag-released => { root.head-released(); }
         fold => { root.head-fold(); }
+        menu(x, y) => { root.head-menu(x, y); }
+        renaming: root.head-renaming;
+        rename-text <=> root.rename-text;
+        rename-done(e) => { root.rename-done(e); }
+        rename-cancel => { root.rename-cancel(); }
     }
 
     card := Rectangle {
@@ -460,13 +492,10 @@ component SideRow inherits Rectangle {
                 spacing: 4px;
                 if root.machine-logo: VerticalLayout {
                     alignment: center;
-                    Path {
-                        width: 11px;
-                        height: 11px;
-                        viewbox-width: 24;
-                        viewbox-height: 24;
-                        commands: root.tab.machine == 1 ? Glyphs.logo-mac : Glyphs.logo-pc;
-                        fill: Theme.side-dim;
+                    MachineLogo {
+                        os: MachineLogos.word(root.tab.machine);
+                        size: 11px;
+                        ink: Theme.side-dim;
                     }
                 }
                 if root.tab.line-kind < 2: Text {
@@ -718,6 +747,7 @@ export component TabSidebar inherits Rectangle {
     callback head-moved(length);
     callback head-released();
     callback head-fold(string);
+    callback head-menu(string, length, length);
     // A right-click on the empty part of the list.
     callback empty-menu(length, length);
     // A group folds or opens now, so its rows glide.
@@ -901,6 +931,8 @@ export component TabSidebar inherits Rectangle {
                         card-fade: clamp(1 + (flick.height - (self.y + self.head-h + flick.content-y + 46px)) / 46px, 0, 1);
                         head-fade: clamp(1 + (flick.height - (self.y + flick.content-y + self.head-h)) / 30px, 0, 1);
                         renaming: root.rename-id != "" && row.id == root.rename-id;
+                        // A computer's name field is called by its key (groups_glue.rs, HEAD_FIELD).
+                        head-renaming: row.head == 1 && root.rename-id == "computer:" + row.head-key;
                         rename-text <=> root.rename-text;
                         rename-done(e) => { root.rename-done(e); }
                         rename-cancel => { root.rename-cancel(); }
@@ -911,6 +943,7 @@ export component TabSidebar inherits Rectangle {
                         head-moved(y) => { root.head-moved(y); }
                         head-released => { root.head-released(); }
                         head-fold => { root.head-fold(row.head-key); }
+                        head-menu(x, y) => { root.head-menu(row.head-key, x, y); }
                         carrying: root.carrying;
                         collapsed: root.collapsed;
                         marked: find-input.has-focus && row.id == root.find-mark;
@@ -1282,6 +1315,7 @@ export component TabSidebarPreview inherits Window {
     callback head-moved(length);
     callback head-released();
     callback head-fold(string);
+    callback head-menu(string, length, length);
     callback empty-menu(length, length);
     public function fold-soon() { sb.fold-soon(); }
     callback tip(string, length, length, length, length, TipKind);
@@ -1352,6 +1386,7 @@ export component TabSidebarPreview inherits Window {
         head-moved(y) => { root.head-moved(y); }
         head-released => { root.head-released(); }
         head-fold(k) => { root.head-fold(k); }
+        head-menu(k, x, y) => { root.head-menu(k, x, y); }
         empty-menu(x, y) => { root.empty-menu(x, y); }
         tip(t, x, y, w, h, tk) => { root.tip(t, x, y, w, h, tk); }
     }
