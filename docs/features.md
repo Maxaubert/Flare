@@ -4552,3 +4552,7 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
   Mac the usual folders and the volumes. A linked computer with an older Flare gets its home, the usual folders in it
   and its drive.
 - The chat's engine (`crates/flare-chat`, not used by the app yet). See `docs/surfaces/chat.md`.
+
+- The tooltip of a tab that waits for an answer names the question, for local tabs and for tabs on another machine.
+- End session and Compact session say why they wait or cannot act: text in the box, no prompt box, or a turn that
+  still runs.
