@@ -4,7 +4,7 @@
 import { Theme, Px, Motion, SettingsInk } from "theme.slint";
 import { SessionPart } from "types.slint";
 import { LoadingRing, MarkMotion } from "tabmark.slint";
-import { MachineLogo } from "settings/machines.slint";
+import { MachineLogo } from "machine_logo.slint";
 
 // One line in pieces, the marked ones in bold. The last piece ends in "..." when the line is too long; a line with so many
 // marks that an earlier piece reaches the edge is cut there.
@@ -48,7 +48,7 @@ export component ComputerLabel inherits Rectangle {
             MachineLogo {
                 os: root.os;
                 size: 11px;
-                fill: Theme.text-soft;
+                ink: Theme.text-soft;
             }
         }
         Text {
