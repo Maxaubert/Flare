@@ -15,7 +15,7 @@ use flare_tabs::tabs::Os;
 use serde_json::json;
 use slint::{ModelRc, SharedString, VecModel};
 
-use super::session_rows::{HERE, row_of, show_now};
+use super::session_rows::{row_of, show_now};
 use super::{AppCtl, UiMsg};
 use crate::folder_here::{self, HereMsg, HerePorts};
 use crate::folder_window::{Area, At, End, FolderWindow, Side};
@@ -89,7 +89,7 @@ impl AppCtl {
 
     /// "Choose a folder...": the window on this computer, at the folder of a new tab.
     pub(crate) fn choose_folder(&mut self) {
-        let win = FolderWindow::here(HERE.0, &self.new_tab_dir(), &self.deps.home);
+        let win = FolderWindow::here(&self.here_label().0, &self.new_tab_dir(), &self.deps.home);
         self.open_folder_window(win, None);
     }
 
@@ -97,7 +97,7 @@ impl AppCtl {
     fn open_folder_window(&mut self, win: FolderWindow, desk: Option<FarDesk>) {
         let Some(app) = self.app() else { return };
         let taken = app.get_dialog_open() || app.get_pask_open() || app.get_wtree_open();
-        if taken || self.ssearch.is_some() || self.ask.is_some() || self.update_up() {
+        if taken || self.search_sheet_up() || self.ask.is_some() || self.update_up() {
             return;
         }
         self.close_menu_quietly();
@@ -223,7 +223,7 @@ impl AppCtl {
         match m {
             HereMsg::Places { seq, places } if seq == ui.asked.places => {
                 ui.win.set_places(places);
-                self.push_rfolder_side();
+                self.push_rfolder_places();
             }
             HereMsg::Listed { seq, answer } if seq == ui.asked.folder => match answer {
                 Ok(l) => self.rfolder_listed(l),
@@ -270,9 +270,9 @@ impl AppCtl {
         let name = ui.win.name.clone();
         match (kind, m.answer) {
             (_, FarAnswer::Folder(l)) => self.rfolder_listed(l),
-            (_, FarAnswer::Places(p)) => {
+            (_, FarAnswer::Places(p)) if !p.is_empty() => {
                 ui.win.set_places(p);
-                self.push_rfolder_side();
+                self.push_rfolder_places();
             }
             (_, FarAnswer::Sessions(list)) => {
                 // Later than the line that said there is no answer: it counts.
@@ -304,7 +304,10 @@ impl AppCtl {
                     .over(if older { End::Older } else { End::Silent });
                 self.push_rfolder_sessions();
             }
-            // With no places the window has the home and the computer.
+            (1, _) => {
+                ui.win.no_places();
+                self.push_rfolder_side();
+            }
             _ => {}
         }
     }
@@ -394,6 +397,15 @@ impl AppCtl {
         app.set_rfolder_can_open(w.target().is_some());
         self.push_rfolder_side();
         self.push_rfolder_sessions();
+    }
+
+    /// New places. Where the drives stand in the middle, their list is new too.
+    fn push_rfolder_places(&mut self) {
+        if self.rfolder.as_ref().is_some_and(|ui| ui.win.at_drives()) {
+            self.push_rfolder();
+        } else {
+            self.push_rfolder_side();
+        }
     }
 
     /// The places and the path: the places say from where the path is told.
@@ -567,7 +579,7 @@ impl AppCtl {
         if !ui.win.retry() {
             return;
         }
-        if !ui.win.has_drives() {
+        if !ui.win.has_drives() || ui.win.places_are_a_guess() {
             self.rfolder_ask_places();
         }
         self.rfolder_ask();

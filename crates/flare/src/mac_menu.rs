@@ -163,7 +163,7 @@ fn mac_title(label: &str) -> String {
         cs::END_ALL => "End All Sessions",
         cs::START_ALL => "Start Sessions in All Tabs",
         cs::RC_ALL => "All Sessions",
-        cs::SEARCH => "Search Sessions\u{2026}",
+        cs::SEARCH => "Find a Session\u{2026}",
         other => other,
     }
     .to_string()
@@ -354,7 +354,7 @@ pub fn main_menu() -> Vec<MenuSpec> {
             "Sessions",
             MenuRole::Plain,
             vec![
-                app("Search Sessions\u{2026}", MenuCmd::SearchSessions),
+                app("Find a Session\u{2026}", MenuCmd::SearchSessions),
                 Entry::Separator,
                 app("Compact All Sessions", MenuCmd::CompactAllSessions),
                 app("End All Sessions", MenuCmd::EndAllSessions),
@@ -433,7 +433,7 @@ mod tests {
         assert_eq!(
             titles,
             [
-                "Search Sessions\u{2026}",
+                "Find a Session\u{2026}",
                 "Compact All Sessions",
                 "End All Sessions",
                 "Start Sessions in All Tabs"
@@ -497,7 +497,7 @@ mod tests {
                 ("End All Sessions", "2", true),
                 ("Start Sessions in All Tabs", cs::NO_IDLE_SHELL, false),
                 ("Remote Control", cs::NONE_RUNNING, false),
-                ("Search Sessions\u{2026}", "", true),
+                ("Find a Session\u{2026}", "", true),
             ]
         );
         assert!(items[3].children.is_empty(), "no session, no submenu");
@@ -619,7 +619,7 @@ mod tests {
             ("Cloud Computer\u{2026}", "r", Mods::CMD_SHIFT),
             ("Browser Panel", "l", Mods::CMD_SHIFT),
             ("Show Folder in Finder", "e", Mods::CMD_SHIFT),
-            ("Search Sessions\u{2026}", "h", Mods::CMD_SHIFT),
+            ("Find a Session\u{2026}", "h", Mods::CMD_SHIFT),
             ("Second Shell", "j", Mods::CMD_SHIFT),
         ];
         for (title, key, mods) in cases {
@@ -712,7 +712,7 @@ mod tests {
         assert_eq!(shown("Browser Panel"), label(ChordId::Browser));
         assert_eq!(shown("Show Folder in Finder"), label(ChordId::OpenFolder));
         assert_eq!(
-            shown("Search Sessions\u{2026}"),
+            shown("Find a Session\u{2026}"),
             label(ChordId::SearchSessions)
         );
         assert_eq!(shown("Second Shell"), label(ChordId::Drawer));

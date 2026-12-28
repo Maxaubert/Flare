@@ -1,0 +1,73 @@
+// A computer's icon (2026-12-26): its system's logo, or the icon picked for it from its header's menu. One part for the
+// sidebar, Settings > Machines and the session windows, so a pick shows the same everywhere. The words and numbers are
+// those of computer_look.rs.
+import { Theme } from "theme.slint";
+import { Glyphs } from "glyphs.slint";
+
+export global MachineLogos {
+    // The word of a sidebar row's number: 0 is this computer, 3 one whose system is not known.
+    pure public function word(code: int) -> string {
+        return code == 1 ? "mac" : code == 2 ? "pc" : code == 4 ? "linux" : code == 5 ? "desktop" : code == 6 ? "laptop"
+            : code == 7 ? "mini" : code == 8 ? "server" : code == 9 ? "cloud" : code == 10 ? "home" : "";
+    }
+    // The systems' logos, filled.
+    pure public function logo(word: string) -> string {
+        return word == "mac" ? Glyphs.logo-mac : word == "pc" ? Glyphs.logo-pc : word == "linux" ? Glyphs.logo-linux : "";
+    }
+    // The devices, in lines.
+    pure public function device(word: string) -> string {
+        return word == "desktop" ? Glyphs.menu-desktop : word == "laptop" ? Glyphs.menu-laptop
+            : word == "mini" ? Glyphs.menu-mini-pc : word == "server" ? Glyphs.menu-server
+            : word == "cloud" ? Glyphs.menu-cloud : word == "home" ? Glyphs.menu-home : "";
+    }
+}
+
+// `os`: a word of the above, "" for nothing.
+export component MachineLogo inherits Rectangle {
+    in property <string> os;
+    in property <length> size: 15px;
+    in property <brush> ink: Theme.text;
+    property <length> line: 1.9 * root.size / 24;
+    width: root.size;
+    height: root.size;
+    visible: root.os != "";
+    if MachineLogos.logo(root.os) != "": Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: MachineLogos.logo(root.os);
+        fill-rule: evenodd;
+        fill: root.ink;
+    }
+    // Slint fits a stroked path into its box less one stroke: the box is grown by one stroke and moved back by half.
+    if MachineLogos.device(root.os) != "": Path {
+        x: -root.line / 2;
+        y: -root.line / 2;
+        width: root.size + root.line;
+        height: root.size + root.line;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: MachineLogos.device(root.os);
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: root.line;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+// The icon alone at (8, 8), for its size test.
+export component MachineLogoPreview inherits Window {
+    preferred-width: 64px;
+    preferred-height: 64px;
+    background: Theme.ground;
+    in property <string> os;
+    in property <length> size: 15px;
+    MachineLogo {
+        x: 8px;
+        y: 8px;
+        os: root.os;
+        size: root.size;
+    }
+}
