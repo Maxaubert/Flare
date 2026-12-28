@@ -701,7 +701,11 @@ impl WebCtl {
                 out.push(WebOut::PageFocus(has));
             }
             WebEvent::Still { token, png, .. } => {
-                if self.chat_captured(app, token)
+                let first = self.chat_captured(app, token);
+                // A busy PC takes longer than the page may stay over a menu: the page went without its picture, and the
+                // picture takes the empty place when it comes.
+                let late = self.chat.phase == Phase::Still && self.chat.still_token == token;
+                if (first || late)
                     && let Some(bytes) = png
                 {
                     let post = Arc::clone(&self.post);

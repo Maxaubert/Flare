@@ -101,6 +101,9 @@ mod native_ui;
 use crate::seal::{DownloadWall, Seal, chat_seal, plugin_seal};
 use crate::sized::scaled_mouse;
 
+/// The Alt key (`VK_MENU`).
+const VK_ALT: u32 = 0x12;
+
 /// The longest still kept (a PNG of a very large panel).
 const STILL_MAX: usize = 48 * 1024 * 1024;
 
@@ -1846,6 +1849,7 @@ impl WebHost {
                 Rc::clone(&self.filter)
             };
             let sink = self.view_sink(slot);
+            let chat = *slot == Slot::chat();
             let h = AcceleratorKeyPressedEventHandler::create(Box::new(move |_c, args| {
                 let Some(args) = args else {
                     return Err(E_POINTER.into());
@@ -1860,6 +1864,12 @@ impl WebHost {
                 let down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
                     || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
                 if !down {
+                    // Alt let go alone opens the window's menu, which Flare has none of: the next letter would go to
+                    // it and be lost. The chat's page is typed in all day, so its Alt ends here.
+                    if chat && vk == VK_ALT {
+                        // SAFETY: as above.
+                        let _ = unsafe { args.SetHandled(true) };
+                    }
                     return Ok(());
                 }
                 let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();

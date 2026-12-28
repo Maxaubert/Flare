@@ -466,6 +466,19 @@ fn a_page_that_hangs_is_hidden_when_its_picture_is_late() {
         )));
     w.turn();
     assert!(!w.visible());
+    // The picture comes after all (a busy PC): it takes the empty place, and goes with the dialog.
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 9, 9, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = Some(png.into_inner());
+    w.fake()
+        .chat_event(move |tab| WebEvent::Still { tab, token, png });
+    w.turn();
+    w.f.pump_until("the late picture", |f| f.h.comp.get_chat_has_still());
+    w.f.h.comp.set_dialog_open(false);
+    w.turn();
+    assert!(w.visible() && !w.f.h.comp.get_chat_has_still());
 }
 
 // ---- tabs -----------------------------------------------------------------------------------------------------------
