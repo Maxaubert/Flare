@@ -22,6 +22,7 @@ import { FindBar } from "find.slint";
 import { CopiedBadge } from "badge.slint";
 import { TermScrollbar } from "scrollbar.slint";
 import { ShellDrawer } from "shell_drawer.slint";
+import { ChatCover } from "chat_cover.slint";
 import { TapeChip, DictToast, ChipBlob, ChipGeo } from "tape_chip.slint";
 import { MarkMotion } from "tabmark.slint";
 import { ResumeSkeleton } from "skeleton.slint";
@@ -941,6 +942,49 @@ export component AppWindow inherits Window {
     property <bool> sidebar-over-slot: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding) && root.panel-slot-w > 0px && root.sidebar-width > page.width - root.panel-slot-w;
     out property <bool> overlay-open: root.menu-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.ssearch-open || root.wtree-open || root.update-open || root.update-notice != "" || root.staged-toast != "" || root.account-toast != "" || root.plugin-notices.length > 0 || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.word-edit-open || VoiceBridge.drawer-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.sidebar-over-slot || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open;
     changed overlay-open => { root.overlay-changed(); }
+
+    // ---- the chat in the place of the main grid ----
+    // The tab in front shows its chat: a page of the browser over the grid, whose terminal goes on behind it.
+    in property <bool> chat-on: false;
+    in property <image> chat-still;
+    in property <bool> chat-has-still: false;
+    in property <string> chat-line;
+    in property <bool> chat-again: false;
+    callback chat-again-clicked();
+    // The page's rectangle, or what covers it, changed.
+    callback chat-moved();
+    // The collapsed sidebar, out on a hover, is drawn over the grid.
+    property <bool> sidebar-over-chat: root.side-mode && root.sidebar-collapsed && (root.sidebar-revealed || root.sidebar-sliding);
+    // `overlay-open` without the small notices: they do not hide the chat's page, they push its top edge down
+    // (`chat-top`), so it keeps the keyboard. `ui_tests/chat_view.rs` says which overlay is which.
+    out property <bool> chat-covered: root.menu-open || root.plugins-open || root.dialog-open || root.pask-open || root.rfolder-open || root.ssearch-open || root.wtree-open || root.update-open || root.front-kind == 1 || SettingsBridge.select-open || SettingsBridge.row-menu-open || SettingsBridge.dict-ask-open || SettingsBridge.machine-add-open || SettingsBridge.word-edit-open || VoiceBridge.drawer-open || SettingsBridge.sharing-ask-open || SettingsBridge.pair-code-open || SettingsBridge.notice-open || SettingsBridge.sheet-open || SettingsBridge.keys-open || SettingsBridge.picker-open || HelpBridge.open || root.find-open || root.overlay-visible || root.carrying || root.quick-pop-open || root.temp-sheet-open || root.quick-account-open || root.sidebar-over-chat;
+    changed chat-covered => { if root.chat-on { root.chat-moved(); } }
+    // The bottom of the lowest small notice (window coordinates), 0 with none.
+    property <length> chat-notes: max(
+        max(root.update-notice != "" ? unote.y + unote.height : 0px, root.staged-toast != "" ? stoast.y + stoast.height : 0px),
+        max(root.account-toast != "" ? atoast.y + atoast.height : 0px, max(
+            root.plugin-notices.length > 0 ? pnotes.top + root.plugin-notices.length * pnotes.pitch : 0px,
+            root.ask-note != "" ? ask-note-box.y + ask-note-box.height : 0px)));
+    // The page's edges in the grid's box. Top: the page's hairline, or under the notices. Left: the hairline, or the strip
+    // at the window's edge that brings the collapsed sidebar out (`REVEAL_ZONE`): a page there would keep the
+    // pointer. Right and bottom: half of the panel's and of the drawer's drag edge. Dictation's chip and words stand
+    // under the page.
+    property <length> chat-left: root.side-mode && root.sidebar-collapsed ? Px.snap(8px) : Px.hair();
+    property <length> chat-top: root.chat-notes > 0px ? max(Px.hair(), Px.snap(root.chat-notes + 8px - root.grid-top)) : Px.hair();
+    property <length> chat-right: min(root.grid-w, root.panel-slot-x) - (root.panel-shown ? Px.snap(4px) : 0px);
+    property <length> chat-foot: root.dict-face == 0 && root.dict-note == "" ? 0px
+        : root.dict-lift + root.dict-reach + 8px + (root.dict-note != "" ? dict-note-box.height + 8px : 0px);
+    property <length> chat-bottom: root.drawer-page-h - root.drawer-visible-h - (root.drawer-shown ? Px.snap(4px) : 0px) - Px.snap(root.chat-foot);
+    out property <length> chat-x: root.grid-left + root.chat-left;
+    out property <length> chat-y: root.grid-top + root.chat-top;
+    out property <length> chat-w: max(0px, root.chat-right - root.chat-left);
+    out property <length> chat-h: max(0px, root.chat-bottom - root.chat-top);
+    out property <length> chat-again-mx: chat-cover.again-mx;
+    out property <length> chat-again-my: chat-cover.again-my;
+    changed chat-x => { if root.chat-on { root.chat-moved(); } }
+    changed chat-y => { if root.chat-on { root.chat-moved(); } }
+    changed chat-w => { if root.chat-on { root.chat-moved(); } }
+    changed chat-h => { if root.chat-on { root.chat-moved(); } }
 
     // ---- tabs ----
     in property <[TabRow]> tab-rows;
@@ -2028,6 +2072,24 @@ export component AppWindow inherits Window {
                             len: root.scroll-len;
                             back: root.scroll-back;
                         }
+                        // The chat's place, over the terminal. The panel's button and the preview chip sit in the page's
+                        // corner and are left out here (`visible` below).
+                        chat-cover := ChatCover {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            visible: root.chat-on;
+                            still: root.chat-still;
+                            has-still: root.chat-has-still;
+                            page-x: root.chat-left;
+                            page-y: root.chat-top;
+                            page-w: root.chat-w;
+                            page-h: root.chat-h;
+                            line: root.chat-line;
+                            again: root.chat-again;
+                            again-clicked => { root.chat-again-clicked(); }
+                        }
                         dict-chip := TapeChip {
                             x: 0px;
                             y: 0px;
@@ -2068,7 +2130,7 @@ export component AppWindow inherits Window {
                         preview-chip := PreviewChip {
                             x: parent.width - self.width - (root.launcher-shown ? Px.snap(10px + 26px + 8px) : Px.snap(20px));
                             y: Px.snap(8px);
-                            visible: root.preview-chip-label != "";
+                            visible: root.preview-chip-label != "" && !root.chat-on;
                             label: root.preview-chip-label;
                             tip-text: root.preview-chip-tip;
                             tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
@@ -2081,7 +2143,7 @@ export component AppWindow inherits Window {
                             y: 0px;
                             width: parent.width;
                             height: parent.height;
-                            shown: root.launcher-shown;
+                            shown: root.launcher-shown && !root.chat-on;
                             open: root.launcher-open;
                             rows: root.launcher-rows;
                             hot: root.launcher-hot;

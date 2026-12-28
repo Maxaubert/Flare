@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-t'; style-src 'nonce-t'">
+<title>Chat test</title>
+<style nonce="t">
+html,body{margin:0;height:100%;background:#17171a;color:#e8e8ea;font:14px "Segoe UI",system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:32px 20px;box-sizing:border-box}
+h1{font-size:18px;margin:0 0 4px}
+p{margin:0 0 16px;color:#a4a4ac}
+textarea{width:100%;height:160px;box-sizing:border-box;padding:12px;border:1px solid #3a3a42;border-radius:10px;background:#202024;color:inherit;font:inherit;resize:none;outline:none}
+textarea:focus{border-color:#f28c45}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:16px 0 0}
+dt{color:#a4a4ac}dd{margin:0;font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<main>
+<h1>Chat test page</h1>
+<p>Type here. Each tab keeps its own text and its own numbers.</p>
+<textarea id="field" aria-label="Test field" spellcheck="false"></textarea>
+<dl>
+<dt>Keys the page got</dt><dd id="keys">0</dd>
+<dt>Letters Flare put in</dt><dd id="put">0</dd>
+<dt>Letters in the field</dt><dd id="len">0</dd>
+<dt>Escape</dt><dd id="esc">0</dd>
+<dt>Keyboard</dt><dd id="has">no</dd>
+</dl>
+</main>
+<script nonce="t">
+"use strict";
+const el = (id) => document.getElementById(id);
+const field = el("field");
+const chats = new Map();
+let now = null;
+const post = (m) => window.chrome.webview.postMessage(JSON.stringify(m));
+const show = () => {
+  el("keys").textContent = now ? now.keys : 0;
+  el("put").textContent = now ? now.put : 0;
+  el("esc").textContent = now ? now.esc : 0;
+  el("len").textContent = [...field.value].length;
+  el("has").textContent = document.hasFocus() && document.activeElement === field ? "in the field" : "no";
+};
+window.chrome.webview.addEventListener("message", (e) => {
+  const m = e.data;
+  if (!m || typeof m !== "object") return;
+  if (m.t === "chat") {
+    if (now) now.text = field.value;
+    if (!chats.has(m.chat)) chats.set(m.chat, { id: m.chat, text: "", keys: 0, put: 0, esc: 0 });
+    now = chats.get(m.chat);
+    field.value = now.text;
+  } else if (now && m.chat === now.id && m.t === "insert") {
+    field.setRangeText(m.text, field.selectionStart, field.selectionEnd, "end");
+    now.put += [...m.text].length;
+  } else if (now && m.chat === now.id && m.t === "focus") {
+    field.focus();
+  }
+  show();
+});
+field.addEventListener("keydown", (e) => {
+  if (!now) return;
+  if (e.key === "Escape") now.esc += 1;
+  if (!["Shift", "Control", "Alt", "Meta"].includes(e.key)) now.keys += 1;
+  show();
+});
+field.addEventListener("input", show);
+for (const n of ["focus", "blur"]) window.addEventListener(n, show, true);
+post({ t: "ready" });
+</script>
+</body>
+</html>

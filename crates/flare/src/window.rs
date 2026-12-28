@@ -2603,6 +2603,10 @@ impl KeyPath {
     /// wheel share. Over the strip, the sidebar's tab list, the help sheet, a menu or any popup the
     /// wheel stays with Slint (audit 2026-10-20: M5).
     pub(crate) fn wheel_is_terminals_at(&self, app: &AppWindow, p_css: (f32, f32)) -> bool {
+        // The chat stands over it.
+        if app.get_chat_on() {
+            return false;
+        }
         let k = app.get_scale().max(0.01);
         let grid = (
             app.get_grid_left(),
@@ -2965,7 +2969,16 @@ pub(crate) fn ime_text(kp: &KeyPath, text: &str) -> EventResult {
             handle.send_text(text);
             EventResult::PreventDefault
         }
-        None => EventResult::Propagate,
+        None => {
+            // The tab in front may show its chat: the text is its field's.
+            let mut taken = false;
+            kp.with_ctl(&mut |c| taken = c.chat_text(text));
+            if taken {
+                EventResult::PreventDefault
+            } else {
+                EventResult::Propagate
+            }
+        }
     }
 }
 
@@ -3093,7 +3106,11 @@ pub(crate) fn second_shell_seen(app: &AppWindow) -> bool {
 
 /// Which of the tab's two terminals is typed in now ([`typing_in`]).
 pub(crate) fn typing_now(app: &AppWindow) -> Typing {
-    typing_in(app.get_drawer_keys(), second_shell_seen(app))
+    match typing_in(app.get_drawer_keys(), second_shell_seen(app)) {
+        // The tab shows its chat: nobody types in the terminal behind it.
+        Typing::Main if app.get_chat_on() => Typing::Nobody,
+        t => t,
+    }
 }
 
 /// Whether a terminal's caret is an outline: something else holds the keyboard, the other of the two terminals

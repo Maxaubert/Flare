@@ -2,6 +2,7 @@
 
 mod agent_flows;
 mod app;
+mod chat_view;
 mod chip;
 mod convo;
 mod decor;

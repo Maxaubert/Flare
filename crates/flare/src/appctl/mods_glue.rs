@@ -468,6 +468,8 @@ impl AppCtl {
             ViewKind::Panel => self.web.post_message(&slot.owner, json),
             ViewKind::Background => self.web.post_to_background(&slot.owner, json),
             ViewKind::Bar => self.web.post_to_bar(&slot.owner, json),
+            // The chat has a channel of its own (`WebCtl::chat_post`); no plugin speaks to it.
+            ViewKind::Chat => {}
         }
     }
 

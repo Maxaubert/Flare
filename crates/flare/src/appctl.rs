@@ -256,6 +256,7 @@ mod ask_glue;
 mod attach_glue;
 mod auto_msg_glue;
 mod bar_glue;
+mod chat_view_glue;
 mod claude_glue;
 mod device_glue;
 mod drawer_glue;
@@ -734,6 +735,9 @@ pub struct AppCtl {
     agent_view: Rc<dyn AgentView>,
     /// The window has the keyboard focus (a look needs it).
     focused: bool,
+    /// The tabs that show their chat in the place of their terminal.
+    #[cfg(any(test, feature = "chat"))]
+    chat_tabs: chat_view_glue::ChatTabs,
     /// Asks the taskbar to flash its button (a bell rang). The window decides whether anyone is
     /// looking: the real one flashes only while the window is not in front.
     flash: Rc<dyn Fn()>,
@@ -1446,6 +1450,8 @@ impl AppCtl {
             skel_resumed: false,
             agent_view,
             focused: true,
+            #[cfg(any(test, feature = "chat"))]
+            chat_tabs: chat_view_glue::ChatTabs::from_env(),
             dictation: crate::dictation_ctl::DictationKeys,
             flash: Rc::new(|| {}),
             looked: None,
@@ -2145,6 +2151,10 @@ impl AppCtl {
             .page_find_step(false));
         bind!(app, rc, on_panel_web_find_close, |c| c.page_find_close());
         bind!(app, rc, on_overlay_changed, |c| c.web_moved());
+        #[cfg(any(test, feature = "chat"))]
+        bind!(app, rc, on_chat_moved, |c| c.web_moved());
+        #[cfg(any(test, feature = "chat"))]
+        bind!(app, rc, on_chat_again_clicked, |c| c.chat_again());
         // The device panel (issue #248): the pointer, the wheel and the keys over the picture, the header and the
         // setup state's button.
         bind!(
@@ -2280,6 +2290,10 @@ impl AppCtl {
     fn focus_terminal(&mut self) {
         // A worktree that failed behind a question says so now; the sheet then takes the keys.
         self.show_waiting_wtree();
+        // On a tab that shows its chat they are the chat's, never the hidden terminal's.
+        if self.chat_takes_focus() {
+            return;
+        }
         if let Some(app) = self.app() {
             // The page may hold the Windows keyboard focus: take it back, or the terminal types nothing.
             let hwnd = crate::window::hwnd_of(&app);
@@ -2827,6 +2841,9 @@ impl AppCtl {
     /// The window gained or lost the keyboard focus. Coming back is not a look for a mark held while
     /// away (2026-10-21); it still takes down a background tab's mark when that tab is in front.
     pub fn on_focus(&mut self, focused: bool) {
+        if focused {
+            self.chat_window_back();
+        }
         if focused == self.focused {
             return;
         }
@@ -3764,7 +3781,8 @@ impl AppCtl {
     pub fn new_tab(&mut self) {
         self.close_menu_quietly();
         let dir = self.new_tab_dir();
-        self.open_folder(&dir);
+        let id = self.open_folder(&dir);
+        self.chat_new_tab(&id);
         self.deps.host.prewarm(&dir);
         self.focus_terminal();
     }
@@ -3820,6 +3838,7 @@ impl AppCtl {
         self.withdraw_toasts();
         self.s7.ends.forget(id);
         self.web.close_tab(id);
+        self.chat_tab_gone(id);
         self.drawer.drop_tab(id);
         // Its fitted conversation view, if any (remote sessions PR 7), and the host's own (rule 1211).
         self.rconvo.forget(id);
@@ -4717,6 +4736,10 @@ impl AppCtl {
             self.drawer_toggle_find();
             return;
         }
+        // The terminal behind a chat is not on screen to search.
+        if self.app().is_some_and(|a| a.get_chat_on()) {
+            return;
+        }
         let Some(front) = self.front_tab() else {
             return;
         };
@@ -4917,6 +4940,7 @@ impl AppCtl {
         self.md_page_fallback(app);
         self.sync_bar_views(app);
         self.sync_web_full();
+        self.chat_sync();
         self.sync_convo();
         let kind = front
             .as_deref()
@@ -6296,7 +6320,7 @@ impl AppCtl {
         if self.drawer_has_keys() {
             self.drawer_key_context(ctx)
         } else {
-            ctx
+            self.chat_key_context(ctx)
         }
     }
 
@@ -6424,6 +6448,8 @@ impl AppCtl {
                     KeyOutcome::Slint
                 } else if second {
                     self.drawer_key(ev, &ctx)
+                } else if self.chat_key(ev) {
+                    KeyOutcome::Consumed
                 } else if shell_in_front {
                     self.term_key(ev, &ctx)
                 } else {
@@ -6441,6 +6467,8 @@ impl AppCtl {
             return;
         }
         chords::on_key_up(ev, &mut Target(self));
+        // A held Ctrl+Tab is over: the chat it ended on takes the keys.
+        self.chat_settle();
     }
 
     /// The window lost the keyboard: a Most recent walk ends, tips go, a right-click menu shuts
@@ -6451,7 +6479,7 @@ impl AppCtl {
         // same until Windows has finished it, so that case asks again one turn later.
         match crate::web_ctl::focus_loss(
             self.web.has_backend(),
-            self.web.has_focus(),
+            self.web.any_focus(),
             self.window_is_foreground(),
         ) {
             crate::web_ctl::FocusLoss::Skip => return,
@@ -6524,7 +6552,7 @@ impl AppCtl {
         crate::dictation_ctl::on_press();
         // A press on Flare's own window (the page's window takes its own) is a press away from the page. On a Mac
         // the page is drawn in the window: a press on it keeps the keys there (no blur and focus again).
-        if self.web.has_focus()
+        if self.web.any_focus()
             && let Some(app) = self.app()
             && !app.get_panel_web_hovered()
         {
@@ -6552,7 +6580,10 @@ impl AppCtl {
             });
             if !over_panel && self.drawer_is_at(cursor_css.1) {
                 self.drawer_dropped(&path);
-            } else if cursor_css.1 >= BAR_H && !over_panel {
+            } else if cursor_css.1 >= BAR_H
+                && !over_panel
+                && !self.app().is_some_and(|a| a.get_chat_on())
+            {
                 let front = self.front_tab();
                 {
                     let info = front.as_ref().map(FrontTab::info);
@@ -7176,7 +7207,7 @@ impl AppCtl {
                 }
             }
             UiMsg::FocusLostCheck => {
-                if !self.window_is_foreground() && !self.web.has_focus() {
+                if !self.window_is_foreground() && !self.web.any_focus() {
                     self.blur();
                 }
             }
@@ -7682,6 +7713,7 @@ mod tests {
         assert!(!timer_steps_slide(true, false, false));
     }
 
+    mod chat_view_tests;
     #[cfg(target_os = "macos")]
     mod ctl_socket_tests;
     mod device_input_tests;

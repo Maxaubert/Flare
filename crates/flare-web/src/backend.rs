@@ -210,6 +210,11 @@ pub enum WebEvent {
         host: String,
         json: String,
     },
+    /// The chat's page sent a message: the text it posted, from its own address only and at most
+    /// [`flare_surfaces::chatview::MESSAGE_MAX`] bytes. Untrusted until the chat has read it.
+    ChatMessage {
+        json: String,
+    },
     /// The pop-ups over the tab's page changed (rule 249): the site of each, the one on top last (empty: none is
     /// open). Sites only ([`site_of`]), never an address or a title: the panel's strip names the top one.
     Popups {
@@ -580,6 +585,7 @@ impl WebEvent {
             WebEvent::Script { .. } => "Script",
             WebEvent::Cdp { .. } => "Cdp",
             WebEvent::ModMessage { .. } => "ModMessage",
+            WebEvent::ChatMessage { .. } => "ChatMessage",
             WebEvent::Popups { .. } => "Popups",
             WebEvent::Note { .. } => "Note",
             WebEvent::View { .. } => "View",
@@ -725,6 +731,29 @@ pub trait WebBackend {
     /// and no view is made. Every mod's and plugin's view is sealed as its kind says
     /// ([`crate::seal::plugin_seal`]). A view the slot already has (of anything else) is closed first.
     fn open_view(&mut self, slot: &Slot, app: AppSpec, bounds: PhysRect, visible: bool);
+    /// Makes the window's chat view ([`Slot::chat`]) with `doc` as its document, or gives the view it has a new place.
+    /// The page is on a browser and a private profile of its own, with no network and the walls of
+    /// [`crate::seal::chat_seal`]. False: this backend cannot show one (nothing is made and nothing is said).
+    fn open_chat(&mut self, _doc: Arc<str>, _bounds: PhysRect, _visible: bool) -> bool {
+        false
+    }
+    /// Gives the page in `slot` the keyboard: the chat, or a tab's panel as `focus` does. A bar or a background page
+    /// never takes it.
+    fn focus_view(&mut self, slot: &Slot) {
+        if slot.is_panel() {
+            self.focus(&slot.owner);
+        }
+    }
+    /// Takes a still of the page in `slot`, as `capture_still` of a tab's panel: the chat's answer is a
+    /// `WebEvent::Still` of its slot. Nothing is said for a kind this backend takes none of.
+    fn capture_view(&mut self, slot: &Slot, token: u64) {
+        if slot.is_panel() {
+            self.capture_still(&slot.owner, token);
+        }
+    }
+    /// Where the hook asks whether the app takes a key from the chat's page: not the panel's filter, which gives the
+    /// keys back at the second Escape.
+    fn set_chat_key_filter(&mut self, _filter: KeyFilter) {}
     fn navigate(&mut self, tab: &str, url: &str);
     fn go(&mut self, tab: &str, nav: Nav);
     fn set_bounds(&mut self, tab: &str, bounds: PhysRect) {
@@ -794,7 +823,7 @@ pub trait WebBackend {
     fn post_message(&mut self, tab: &str, json: &str) {
         self.post_to_view(&Slot::panel(tab), json);
     }
-    /// Posts a message to the mod's or plugin's page in `slot`, as `post_message` does to a tab's.
+    /// Posts a message to the mod's or plugin's page in `slot`, as `post_message` does to a tab's, or to the chat's.
     fn post_to_view(&mut self, slot: &Slot, json: &str);
     /// The e2e only: sets the browser's own zoom of the tab's page (what Ctrl+wheel in the panel does).
     fn set_zoom(&mut self, tab: &str, factor: f64);

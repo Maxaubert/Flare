@@ -43,6 +43,12 @@ pub struct Seal {
     pub downloads: DownloadWall,
 }
 
+/// The walls of the chat's view: a plugin's with no menu, no browser keys (so no find bar, no reload, no print and no
+/// zoom; copy and paste in a field are the page's own and still work) and no download.
+pub fn chat_seal() -> Seal {
+    plugin_seal(ViewKind::Chat)
+}
+
 /// The walls of a mod's or plugin's view of `kind`.
 pub fn plugin_seal(kind: ViewKind) -> Seal {
     // A tab's panel is the person's to use: its menu and keys stay as they were for a mod's panel. A bar or a
@@ -92,6 +98,14 @@ mod tests {
     #[test]
     fn a_bar_is_sealed_with_no_menu_no_browser_keys_and_no_download() {
         let s = plugin_seal(ViewKind::Bar);
+        walled_everywhere(&s);
+        assert!(!s.context_menu && !s.browser_keys);
+        assert_eq!(s.downloads, DownloadWall::Cancel);
+    }
+
+    #[test]
+    fn the_chat_is_sealed_with_no_menu_no_browser_keys_and_no_download() {
+        let s = chat_seal();
         walled_everywhere(&s);
         assert!(!s.context_menu && !s.browser_keys);
         assert_eq!(s.downloads, DownloadWall::Cancel);

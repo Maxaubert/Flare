@@ -15,6 +15,23 @@ out. A build with it also needs the setting "Chat" to be on.
 - The app checks each message against the closed list below, with its size limits. Anything else is dropped.
 - Nothing of a message goes to a log: only `t`, sizes and times.
 
+## How the page is shown
+
+The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/chat.rs`).
+
+- **The document** is one text: `WebCtl::set_chat_doc`. The host serves it at `https://flare-chat.local/index.html` and
+  refuses every other request, so nothing else can load, not even from that address. Its own `<meta>` policy with
+  the nonce stays; the host adds one that lets only inline code and `data:` and `blob:` pictures in.
+- **Both ways.** The page sends `chrome.webview.postMessage(JSON.stringify(message))`, a string, never an object. It
+  hears `chrome.webview` `message` events whose `data` is the object. The app sends with `WebCtl::chat_post` and hears
+  the raw text through `WebCtl::set_chat_hear`.
+- **`ready` comes again** after a crash and Try again. The page is then new and empty.
+- **The app tells the view when the page draws another tab's chat:** it sends `chat` with `all` and then calls
+  `WebCtl::chat_drawn(tab)`. Until then the page gets no keyboard, and what the person types is held. `WebCtl::chat_wants`
+  says which chat the page should draw and does not.
+- **Held keys** arrive as `insert`, in order, before or after `focus`. Enter among them is a new line and never sends.
+  The page has to take an `insert` while it is hidden.
+
 ## App to page
 
 | `t` | Fields | What it does |

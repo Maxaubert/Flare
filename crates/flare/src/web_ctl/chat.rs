@@ -1,0 +1,622 @@
+//! The chat's view in the window (the chat in a tab, plan 2.1 and 2.2): one page for the window, in the place of the
+//! main grid of the tab in front when that tab shows its chat. The page is told what to draw and says what the person
+//! did, as text both ways ([`WebCtl::chat_post`], [`WebCtl::set_chat_hear`]; the words are `docs/surfaces/chat-page.md`).
+//!
+//! - **Life.** The browser starts when a chat is shown first, and the view is closed when no chat tab is left. A page
+//!   whose process ended is closed at once and its place says so, with Try again.
+//! - **On screen.** The page is a window of its own over everything Slint draws, so a menu or a dialog hides it and a
+//!   picture of it stands in its place (the web panel's machine, `flare_surfaces::web::step`). The small notices do not:
+//!   the page's top edge goes under them instead (`chat-y` in `ui/app.slint`).
+//! - **Keys.** What is typed while the page cannot take it (it starts, it crashed, it still draws another tab's chat, the
+//!   keyboard is with the window for a moment) is held for its own tab and goes into the field in order. It never
+//!   goes to the shell behind the chat.
+
+use std::sync::Arc;
+
+use flare_web::Slot;
+
+use super::*;
+
+/// The timer that ends a capture the chat never answers (`timer_registry` name).
+const CHAT_CAPTURE_TIMER: &str = "web.chat-capture";
+/// The timer that ends a start the page never answers (`timer_registry` name).
+const CHAT_START_TIMER: &str = "web.chat-start";
+/// How long the page has from its start to its first `ready`.
+pub const CHAT_START_MS: u64 = 30_000;
+/// The most characters held for one tab: what one message may carry (`docs/surfaces/chat-page.md`).
+pub const HOLD_MAX: usize = 200_000;
+
+/// The page until the chat gives its own ([`WebCtl::set_chat_doc`]): a field and a count of the keys it got.
+const TEST_PAGE: &str = include_str!("chat_test.html");
+
+/// Says it in the page's place while the page is on its way.
+pub const STARTING_LINE: &str = "Starting the chat";
+/// Says it when the page's process ended.
+pub const ENDED_LINE: &str = "The chat stopped working.";
+/// Says it when the page could not be started.
+pub const FAILED_LINE: &str = "The chat could not start.";
+/// Says it where there is no chat view (the Mac, for now).
+pub const NONE_LINE: &str = "This build cannot show the chat yet.";
+/// Says it when the WebView2 Runtime is missing.
+pub const RUNTIME_LINE: &str = "The chat needs the Microsoft Edge WebView2 Runtime.";
+
+/// Hears every message of the page as it came. It is called while the window's controller is in use: queue it.
+pub type ChatHear = Rc<dyn Fn(&str)>;
+
+/// A part of what was typed while the page could not take it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Held {
+    Text(String),
+    /// A paste whose clipboard is still being read. What was typed after it waits behind it.
+    Paste(u64),
+}
+
+/// Where the page is in its life.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Life {
+    #[default]
+    None,
+    /// Asked for; the page has not said `ready`.
+    Starting,
+    /// The page said `ready`.
+    Up,
+    /// It ended or could not start: the line in its place, and whether Try again is offered.
+    Down(&'static str, bool),
+}
+
+pub struct ChatView {
+    /// The page's document.
+    doc: Arc<str>,
+    life: Life,
+    /// The chat the page draws now (the tab's id), told by [`WebCtl::chat_drawn`].
+    drawn: Option<String>,
+    /// The chat tab in front.
+    front: Option<String>,
+    phase: Phase,
+    token: u64,
+    still_token: u64,
+    bounds: Option<PhysRect>,
+    /// The page has the keyboard.
+    focus: bool,
+    /// The page was asked to take it and has not said that it did.
+    asked: bool,
+    /// How many times it was asked since it last lost the keyboard: a focus past these is the person's click.
+    asks: u32,
+    /// The chord table's context for the page's keys.
+    keys: Rc<Cell<KeyContext>>,
+    held: HashMap<String, Vec<Held>>,
+    paste_seq: u64,
+    hear: Option<ChatHear>,
+}
+
+impl Default for ChatView {
+    fn default() -> Self {
+        Self {
+            doc: Arc::from(TEST_PAGE),
+            life: Life::None,
+            drawn: None,
+            front: None,
+            phase: Phase::Hidden,
+            token: 0,
+            still_token: 0,
+            bounds: None,
+            focus: false,
+            asked: false,
+            asks: 0,
+            keys: Rc::default(),
+            held: HashMap::new(),
+            paste_seq: 0,
+            hear: None,
+        }
+    }
+}
+
+/// The chord table's context on a chat tab: what the hidden shell runs (an agent, a full-screen program, a selection)
+/// decides nothing about the chat's keys.
+pub fn chat_context(ctx: KeyContext) -> KeyContext {
+    KeyContext {
+        full_screen: false,
+        agent_guard: false,
+        agent_here: false,
+        agent_working: false,
+        agent_selecting: false,
+        ..ctx
+    }
+}
+
+/// Does the app take this key from the chat's page? Flare's own chords, from the one chord table. Escape is always the
+/// page's (it closes a menu of its own or stops the answer), also the second time. Plain Ctrl+F and Ctrl+C are too.
+pub fn chat_takes(k: &KeyPress, ctx: &KeyContext) -> bool {
+    k.down && k.vk != 0x1B && app_takes(k, &chat_context(*ctx))
+}
+
+/// The text a key types, when it types any: a letter, also one made with AltGr, and never a shortcut.
+pub fn typed_text(ev: &KeyEvent) -> Option<String> {
+    // AltGr reads as Ctrl and Alt together.
+    if ev.meta || ev.ctrl != ev.alt {
+        return None;
+    }
+    let text = match &ev.text {
+        Some(t) => t.clone(),
+        None if ev.key.chars().count() == 1 && !ev.ctrl => ev.key.clone(),
+        None => return None,
+    };
+    (!text.is_empty() && !text.chars().any(char::is_control)).then_some(text)
+}
+
+impl WebCtl {
+    // ---- the channel ----------------------------------------------------------------------------------------------
+
+    /// The page's document, before the first chat is shown. A page that is up keeps the one it has.
+    #[cfg_attr(not(test), allow(dead_code))] // the chat itself calls it (the plan's next parts)
+    pub fn set_chat_doc(&mut self, doc: &str) {
+        self.chat.doc = Arc::from(doc);
+    }
+
+    /// Who hears the page's messages: the raw text of each one, from the page's own address and at most 1 MB.
+    #[cfg_attr(not(test), allow(dead_code))] // the chat itself calls it (the plan's next parts)
+    pub fn set_chat_hear(&mut self, hear: ChatHear) {
+        self.chat.hear = Some(hear);
+    }
+
+    /// Someone hears the page and fills it. Without one it is the test page.
+    pub fn chat_is_heard(&self) -> bool {
+        self.chat.hear.is_some()
+    }
+
+    /// Sends the page a message (one JSON object). False when no page is there to hear it: it says `ready` when it
+    /// is, also after a crash, and then wants everything again.
+    pub fn chat_post(&mut self, json: &str) -> bool {
+        if self.chat.life != Life::Up {
+            return false;
+        }
+        match self.backend.as_mut() {
+            Some(b) => {
+                b.post_to_view(&Slot::chat(), json);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The page was just sent the chat of `tab` (`chat` with `all`): from now on it draws that one. What was typed for
+    /// it meanwhile goes in, and it may take the keyboard. Until this is called for the tab in front, the keys are held.
+    pub fn chat_drawn(&mut self, tab: &str) {
+        if self.chat.life == Life::Up {
+            self.chat.drawn = Some(tab.to_string());
+            self.chat_flush();
+        }
+    }
+
+    /// The page is up and still draws another chat than the front tab's (or none): it wants the front tab's.
+    pub fn chat_wants(&self) -> Option<&str> {
+        let front = self.chat.front.as_deref()?;
+        (self.chat.life == Life::Up && self.chat.drawn.as_deref() != Some(front)).then_some(front)
+    }
+
+    // ---- what is typed while the page cannot take it --------------------------------------------------------------
+
+    /// Puts text in the chat of `tab` at the caret: at once when the page draws that chat, else when it does.
+    pub fn chat_insert(&mut self, tab: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let held = self.chat.held.entry(tab.to_string()).or_default();
+        let had: usize = held
+            .iter()
+            .map(|h| match h {
+                Held::Text(t) => t.chars().count(),
+                Held::Paste(_) => 0,
+            })
+            .sum();
+        let room = HOLD_MAX.saturating_sub(had);
+        let text: String = text.chars().take(room).collect();
+        match held.last_mut() {
+            Some(Held::Text(t)) => t.push_str(&text),
+            _ => held.push(Held::Text(text)),
+        }
+        self.chat_flush();
+    }
+
+    /// Backspace takes the last held character back. False when none is held.
+    pub fn chat_erase(&mut self, tab: &str) -> bool {
+        let Some(held) = self.chat.held.get_mut(tab) else {
+            return false;
+        };
+        let Some(Held::Text(t)) = held.last_mut() else {
+            return false;
+        };
+        let had = t.pop().is_some();
+        if t.is_empty() {
+            held.pop();
+        }
+        had
+    }
+
+    /// A paste whose text is still being read: its place in what was typed is kept.
+    pub fn chat_paste_begins(&mut self, tab: &str) -> u64 {
+        self.chat.paste_seq += 1;
+        let id = self.chat.paste_seq;
+        self.chat
+            .held
+            .entry(tab.to_string())
+            .or_default()
+            .push(Held::Paste(id));
+        id
+    }
+
+    /// The clipboard of a paste was read (empty: it held no text).
+    pub(super) fn chat_paste_read(&mut self, id: u64, text: &str) {
+        for held in self.chat.held.values_mut() {
+            if let Some(i) = held.iter().position(|h| *h == Held::Paste(id)) {
+                if text.is_empty() {
+                    held.remove(i);
+                } else {
+                    held[i] = Held::Text(text.chars().take(HOLD_MAX).collect());
+                }
+            }
+        }
+        self.chat_flush();
+    }
+
+    /// Hands the page what is held for the chat it draws, in the order it was typed, up to a paste not read yet.
+    fn chat_flush(&mut self) {
+        let Some(tab) = self.chat.drawn.clone() else {
+            return;
+        };
+        if self.chat.life != Life::Up || self.chat.front.as_deref() != Some(tab.as_str()) {
+            return;
+        }
+        let Some(held) = self.chat.held.get_mut(&tab) else {
+            return;
+        };
+        let ready = held
+            .iter()
+            .position(|h| matches!(h, Held::Paste(_)))
+            .unwrap_or(held.len());
+        let mut text = String::new();
+        for h in held.drain(..ready) {
+            if let Held::Text(t) = h {
+                text.push_str(&t);
+            }
+        }
+        if held.is_empty() {
+            self.chat.held.remove(&tab);
+        }
+        if !text.is_empty() {
+            let msg = json!({ "t": "insert", "chat": tab, "text": text }).to_string();
+            self.chat_post(&msg);
+        }
+    }
+
+    // ---- the keyboard ---------------------------------------------------------------------------------------------
+
+    /// The page has the keyboard, or was asked to take it.
+    pub fn chat_has_keys(&self) -> bool {
+        self.chat.focus || self.chat.asked
+    }
+
+    /// The page can take the keyboard: it is up, on screen and draws the chat of the tab in front.
+    pub fn chat_can_have_keys(&self) -> bool {
+        self.chat.life == Life::Up
+            && self.chat.phase == Phase::Live
+            && self.chat.front.is_some()
+            && self.chat.drawn == self.chat.front
+    }
+
+    /// Gives the page the keyboard, and its field the caret.
+    pub fn chat_focus(&mut self) {
+        if !self.chat_can_have_keys() {
+            return;
+        }
+        self.chat.asked = true;
+        self.chat.asks += 1;
+        if let Some(b) = self.backend.as_mut() {
+            b.focus_view(&Slot::chat());
+        }
+        if let Some(tab) = self.chat.front.clone() {
+            self.chat_post(&json!({ "t": "focus", "chat": tab }).to_string());
+        }
+    }
+
+    /// The window takes the keyboard back from the chat's page, also when the page has only been asked to take it.
+    pub(super) fn chat_unfocus(&mut self, hwnd: Option<isize>) {
+        #[cfg(not(windows))]
+        let _ = hwnd;
+        if !self.chat_has_keys() {
+            return;
+        }
+        self.chat.focus = false;
+        self.chat.asked = false;
+        #[cfg(windows)]
+        if let Some(h) = hwnd {
+            // SAFETY: SetFocus on Flare's own live window, from its own thread.
+            unsafe {
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(h as *mut _);
+            }
+        }
+    }
+
+    /// A key of the chat's reached the window: whatever was said before, the page does not have the keyboard.
+    pub fn chat_missed(&mut self) {
+        self.chat.focus = false;
+        self.chat.asked = false;
+    }
+
+    /// The chat's key question for the browser's hook. It has no second Escape: that is the web panel's.
+    pub(super) fn chat_key_filter(&self) -> KeyFilter {
+        let keys = Rc::clone(&self.chat.keys);
+        Rc::new(move |k: &KeyPress| chat_takes(k, &keys.get()))
+    }
+
+    // ---- the page in the window -------------------------------------------------------------------------------------
+
+    /// Follows the window: opens the page the first time a chat is in front, moves, shows and hides it, and closes it
+    /// when `any` says that no chat tab is left. `front` is the chat tab in front. After [`WebCtl::sync`].
+    pub fn sync_chat(&mut self, app: &AppWindow, front: Option<&str>, any: bool, ctx: KeyContext) {
+        self.chat.keys.set(ctx);
+        self.chat.front = front.map(str::to_string);
+        app.set_chat_on(front.is_some());
+        if !any {
+            self.close_chat(app);
+            return;
+        }
+        let rect = phys_rect(
+            app.get_chat_x(),
+            app.get_chat_y(),
+            app.get_chat_w(),
+            app.get_chat_h(),
+            app.get_scale(),
+        );
+        let on_screen =
+            front.is_some() && app.get_front_kind() == 0 && !rect.is_empty() && !self.occluded;
+        if on_screen && self.chat.life == Life::None && !self.closed {
+            self.open_chat(rect);
+        }
+        // Nothing to show before the page has drawn itself: its place says that it starts.
+        let up = on_screen && self.chat.life == Life::Up;
+        let want = web::web_show(up, true, app.get_chat_covered());
+        self.chat.token += 1;
+        let (phase, acts) = web::step(self.chat.phase, want, self.chat.token);
+        self.chat.phase = phase;
+        // Moved before it shows, so it never flashes at its old place.
+        if up && self.chat.bounds != Some(rect) {
+            self.chat.bounds = Some(rect);
+            if let Some(b) = self.backend.as_mut() {
+                b.set_view_bounds(&Slot::chat(), rect);
+            }
+        }
+        for a in acts {
+            self.chat_act(app, a);
+        }
+        let (line, again) = match self.chat.life {
+            Life::Down(line, again) => (line, again),
+            Life::Starting => (STARTING_LINE, false),
+            Life::None | Life::Up => ("", false),
+        };
+        app.set_chat_line(line.into());
+        app.set_chat_again(again);
+        self.chat_flush();
+    }
+
+    fn open_chat(&mut self, rect: PhysRect) {
+        let doc = Arc::clone(&self.chat.doc);
+        self.chat.life = Life::Starting;
+        self.chat.phase = Phase::Hidden;
+        self.chat.bounds = Some(rect);
+        self.chat.drawn = None;
+        let post = Arc::clone(&self.post);
+        crate::timer_registry::set(CHAT_START_TIMER, CHAT_START_MS, false, move || {
+            post(UiMsg::Web(WebMsgBox(WebMsg::ChatStartOver)));
+        });
+        let made = self
+            .backend()
+            .is_some_and(|b| b.open_chat(doc, rect, false));
+        if !made {
+            self.chat_down(NONE_LINE, false);
+        }
+    }
+
+    fn chat_act(&mut self, app: &AppWindow, a: Act) {
+        match a {
+            Act::Show | Act::Hide => {
+                if let Some(b) = self.backend.as_mut() {
+                    b.set_view_visible(&Slot::chat(), a == Act::Show);
+                }
+            }
+            Act::Capture(token) => {
+                // A page that hangs never answers: the timeout stands in for it (a still of nothing).
+                let post = Arc::clone(&self.post);
+                crate::timer_registry::set(
+                    CHAT_CAPTURE_TIMER,
+                    CAPTURE_TIMEOUT_MS,
+                    false,
+                    move || {
+                        post(UiMsg::Web(WebMsgBox(WebMsg::ChatStill {
+                            token,
+                            image: None,
+                        })));
+                    },
+                );
+                if let Some(b) = self.backend.as_mut() {
+                    b.capture_view(&Slot::chat(), token);
+                }
+            }
+            Act::DropStill => {
+                app.set_chat_has_still(false);
+                app.set_chat_still(Image::default());
+            }
+        }
+    }
+
+    /// The picture's answer: the page is hidden now, and the picture (once decoded) stands in its place.
+    fn chat_captured(&mut self, app: &AppWindow, token: u64) -> bool {
+        let Some((phase, acts)) = web::captured(self.chat.phase, token) else {
+            return false;
+        };
+        crate::timer_registry::clear(CHAT_CAPTURE_TIMER);
+        self.chat.phase = phase;
+        self.chat.still_token = token;
+        for a in acts {
+            self.chat_act(app, a);
+        }
+        true
+    }
+
+    pub(super) fn on_chat_still(
+        &mut self,
+        app: &AppWindow,
+        token: u64,
+        image: Option<SharedPixelBuffer<Rgba8Pixel>>,
+    ) {
+        let Some(buf) = image else {
+            self.chat_captured(app, token);
+            return;
+        };
+        if self.chat.phase == Phase::Still && token == self.chat.still_token {
+            app.set_chat_still(Image::from_rgba8(buf));
+            app.set_chat_has_still(true);
+        }
+    }
+
+    /// The page never said `ready`.
+    pub(super) fn on_chat_start_over(&mut self) {
+        if self.chat.life == Life::Starting {
+            self.chat_down(FAILED_LINE, true);
+        }
+    }
+
+    /// The page is gone: its view is closed, the keyboard is the window's, and the line stands in its place. What is
+    /// held stays held for the next page.
+    fn chat_down(&mut self, line: &'static str, again: bool) {
+        let hwnd = self.hwnd;
+        self.chat_unfocus(hwnd);
+        self.chat_view_closed();
+        self.chat.life = Life::Down(line, again);
+    }
+
+    fn chat_view_closed(&mut self) {
+        crate::timer_registry::clear(CHAT_START_TIMER);
+        crate::timer_registry::clear(CHAT_CAPTURE_TIMER);
+        if self.chat.life != Life::None
+            && let Some(b) = self.backend.as_mut()
+        {
+            b.close_view(&Slot::chat());
+        }
+        self.chat.life = Life::None;
+        self.chat.phase = Phase::Hidden;
+        self.chat.drawn = None;
+        self.chat.bounds = None;
+    }
+
+    /// Try again: the next sync opens the page anew.
+    pub fn chat_again(&mut self) {
+        if matches!(self.chat.life, Life::Down(_, true)) {
+            self.chat.life = Life::None;
+        }
+    }
+
+    /// No chat tab is left: the page and what it holds go, and the browser with them when nothing else uses it.
+    fn close_chat(&mut self, app: &AppWindow) {
+        self.chat.held.clear();
+        if self.chat.life == Life::None {
+            return;
+        }
+        let hwnd = self.hwnd;
+        self.chat_unfocus(hwnd);
+        self.chat_view_closed();
+        self.chat_act(app, Act::DropStill);
+        app.set_chat_line("".into());
+        app.set_chat_again(false);
+        self.drop_idle_backend();
+    }
+
+    /// The tab is gone or shows its terminal: what was held for its chat goes.
+    pub fn chat_forget(&mut self, tab: &str) {
+        self.chat.held.remove(tab);
+        if self.chat.drawn.as_deref() == Some(tab) {
+            self.chat.drawn = None;
+        }
+    }
+
+    /// The window is ending.
+    pub(super) fn chat_ends(&mut self) {
+        crate::timer_registry::clear(CHAT_START_TIMER);
+        crate::timer_registry::clear(CHAT_CAPTURE_TIMER);
+        let (doc, hear) = (Arc::clone(&self.chat.doc), self.chat.hear.take());
+        self.chat = ChatView {
+            doc,
+            hear,
+            ..ChatView::default()
+        };
+    }
+
+    /// No chat is made or being made.
+    pub(super) fn chat_idle(&self) -> bool {
+        matches!(self.chat.life, Life::None | Life::Down(..))
+    }
+
+    /// What the chat's view said.
+    pub(super) fn on_chat_event(&mut self, app: &AppWindow, out: &mut Vec<WebOut>, e: WebEvent) {
+        match e {
+            WebEvent::ChatMessage { json } => {
+                // `ready` is the one word the view itself listens for: the page is there, new and empty.
+                let ready = serde_json::from_str::<Value>(&json)
+                    .is_ok_and(|v| v.get("t").and_then(Value::as_str) == Some("ready"));
+                if ready && matches!(self.chat.life, Life::Starting | Life::Up) {
+                    crate::timer_registry::clear(CHAT_START_TIMER);
+                    self.chat.life = Life::Up;
+                    self.chat.drawn = None;
+                }
+                if let Some(hear) = &self.chat.hear {
+                    hear(&json);
+                }
+            }
+            WebEvent::Key { key, .. } => out.push(WebOut::ChatKey(key)),
+            WebEvent::Focus { has, .. } => {
+                // Its own doing (a click in the page) when nobody asked it to.
+                let clicked = has && self.chat.asks == 0;
+                self.chat.asks = if has {
+                    self.chat.asks.saturating_sub(1)
+                } else {
+                    0
+                };
+                self.chat.focus = has;
+                self.chat.asked = false;
+                if has {
+                    // Only one page has the keyboard.
+                    self.has_focus = false;
+                }
+                if clicked {
+                    out.push(WebOut::ChatClicked);
+                }
+                out.push(WebOut::PageFocus(has));
+            }
+            WebEvent::Still { token, png, .. } => {
+                if self.chat_captured(app, token)
+                    && let Some(bytes) = png
+                {
+                    let post = Arc::clone(&self.post);
+                    decode_png("flare-chat-still", bytes, move |image| {
+                        if image.is_some() {
+                            post(UiMsg::Web(WebMsgBox(WebMsg::ChatStill { token, image })));
+                        }
+                    });
+                }
+            }
+            WebEvent::Loaded { ok: false, .. } => self.chat_down(FAILED_LINE, true),
+            WebEvent::Failed {
+                missing_runtime, ..
+            } => {
+                let line = if missing_runtime {
+                    RUNTIME_LINE
+                } else {
+                    FAILED_LINE
+                };
+                self.chat_down(line, true);
+            }
+            WebEvent::Gone { .. } => self.chat_down(ENDED_LINE, true),
+            _ => {}
+        }
+    }
+}

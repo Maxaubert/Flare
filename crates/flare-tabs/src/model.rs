@@ -435,6 +435,11 @@ impl TabModel {
         self.after_change();
     }
 
+    /// A Most recent walk goes on (Ctrl is still held after Ctrl+Tab).
+    pub fn walking(&self) -> bool {
+        self.walk.is_some()
+    }
+
     /// The hold ended: the tab the walk landed on moves to the front of the used list.
     pub fn commit_walk(&mut self) {
         if let Some(w) = self.walk.take() {

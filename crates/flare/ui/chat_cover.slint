@@ -1,0 +1,57 @@
+import { Theme, Px } from "theme.slint";
+import { DialogButton } from "dialog.slint";
+
+// What stands in the chat's place behind its page (a browser window over it): the terminal's ground, so nothing of the
+// hidden terminal shows, the page's picture while a menu hides the page, and one line while the page starts or after it
+// stopped. It takes the pointer, so no press reaches the terminal under it.
+export component ChatCover inherits Rectangle {
+    in property <image> still;
+    in property <bool> has-still;
+    // Where the page is in this box.
+    in property <length> page-x;
+    in property <length> page-y;
+    in property <length> page-w;
+    in property <length> page-h;
+    in property <string> line;                // "" shows none
+    in property <bool> again;                 // Try again under the line
+    callback again-clicked();
+    // The button's middle, for the tests (window coordinates).
+    out property <length> again-mx: btn.absolute-position.x + btn.width / 2;
+    out property <length> again-my: btn.absolute-position.y + btn.height / 2;
+    background: Theme.ground;
+
+    TouchArea { }
+
+    if root.has-still: Image {
+        x: root.page-x;
+        y: root.page-y;
+        width: root.page-w;
+        height: root.page-h;
+        source: root.still;
+        image-fit: fill;
+        accessible-role: none;
+    }
+
+    words := Text {
+        visible: root.line != "" && !root.has-still;
+        x: Px.snap((parent.width - self.width) / 2);
+        y: Px.snap((parent.height - self.height) / 2 - (root.again ? 22px : 0px));
+        width: min(self.preferred-width, max(0px, parent.width - 40px));
+        text: root.line;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+        font-family: Theme.font-ui;
+        font-size: 13px;
+        color: Theme.dim;
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.line;
+    }
+
+    btn := DialogButton {
+        x: Px.snap((parent.width - self.width) / 2);
+        y: Px.snap(words.y + words.height + 12px);
+        shown: root.again && root.line != "";
+        label: "Try again";
+        clicked => { root.again-clicked(); }
+    }
+}

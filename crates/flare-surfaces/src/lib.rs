@@ -17,6 +17,7 @@ pub mod agent_label;
 pub mod agent_web;
 pub mod app;
 pub mod audio;
+pub mod chatview;
 pub mod code;
 pub mod devpreview;
 pub mod ended;
