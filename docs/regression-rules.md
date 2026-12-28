@@ -5133,7 +5133,7 @@ line is "Flare's key file is not private" (`SshProblem::KeyNotPrivate`), not "No
 `a_key_file_others_may_read_is_its_own_line` (`ssh_problem.rs`). Source: Max, 2026-11-17; ssh's own words on his PC.
 
 1278. **An SSH host in the Machine drop-down shows the logo of the system it runs, found by itself.** Max, 2026-11-17,
-on the same screenshot as rule 1285 (only the nearby Mac had a logo; "mac" and "home-pc" had none): "id like it to
+on the same screenshot as rule 1285 (only the nearby Mac had a logo; "mac" and "hall-pc" had none): "id like it to
 show either the windows, linux or mac icon automatically depending on the device". Approved mockup: every row of the
 drop-down lines up after the logo's space; a host whose system is not known yet shows no logo. While the Add a machine
 dialog is open, each SSH host (not one that is a computer listed nearby) is looked up once a visit of the page, at
@@ -5157,7 +5157,7 @@ joins the Apple and Windows logos. Held by `a_greeting_names_windows_or_a_linux_
 `glyph_paths_match_the_slint_file` (`menus_ui.rs`). Source: Max, 2026-11-17.
 
 1279. **A remote tab takes the folder the host's status names, and reads it by the host's path rules.** Max, 2026-11-17,
-from the Mac viewer: a tab opened on home-pc from the + menu showed `~` as its title and its folder line. The tab opens
+from the Mac viewer: a tab opened on hall-pc from the + menu showed `~` as its title and its folder line. The tab opens
 in the word `~` (`HOST_HOME`), and the first prompt's folder report (OSC 9;9) is stripped from the snapshot a new tab
 starts from (rule 289, which stays). The host's `remote.status` already named each tab's `folder`; the viewer now reads
 it (`HostStatus::folder`, `remote_status::status_of`) and `sync_remote_status` makes it the tab's folder and names the
@@ -5174,7 +5174,7 @@ host's rules on any viewer, with no `~` for this machine's home (`tabs_ui::tab_f
 `research/flare/2026-11-17-remote-ui-issues-from-mac.md`.
 
 1280. **The Windows logo keeps its cross open at the sizes Flare draws it.** Max, 2026-11-17, from the Mac viewer to
-home-pc: the PC logo read as a solid square (a lime block in the + menu). The simple-icons path filled the whole
+hall-pc: the PC logo read as a solid square (a lime block in the + menu). The simple-icons path filled the whole
 24-unit box with a 1.25-unit gap, which blurred shut at 11 to 15 px. Approved mockup, option B: `Glyphs.logo-pc` (and
 its copy `GLYPH_LOGO_PC` in `menus_ui.rs`, kept equal by `glyph_paths_match_the_slint_file`) is four 7.5-unit panes
 inset 3 to 21 with a 3-unit cross between them. In the + menu a machine's logo row (`MenuRowData::logo_icon`, the
@@ -5205,7 +5205,7 @@ serves only the Add a machine dialog's drop-down. Held by
 Source: Max, 2026-11-17; `research/flare/2026-11-17-remote-ui-issues-from-mac.md`.
 
 1282. **A machine's row opens a Flare-drawn folder browser; `remote.ls` is the viewer's own.** Max, 2026-11-17, from the
-Mac viewer: "home-pc" in the + menu only ever opened a shell in the host's home, and looked like a folder. He picked
+Mac viewer: "hall-pc" in the + menu only ever opened a shell in the host's home, and looked like a folder. He picked
 mockup B (`docs/superpowers/specs/remote-sessions-mockups/folder-browser.html`), which reverses the 2026-11-12 "no
 folder browser" pick and brings back R-new-26. A machine's row (the + menu's and Ctrl+Shift+R's) says "choose folder"
 and opens the browser at the host's home: the Dialog look, Back and Home with tips, crumbs with the machine's name
@@ -5304,7 +5304,7 @@ Amended 2026-12-26: replaced by rule 2012. One click goes in.
 "only the mac has an icon in the machine picker, the evo x2 doesnt have one, it should have a windows icon and that
 stuff should be automatic if possible otherwise dont show any icon there, but only after its connected". The picker
 is Settings > Machines > Add a machine's Machine drop-down. The Mac there is the nearby computer, with the logo its
-announcement carries (its `mac` SSH host is left out by rule 1285). home-pc (`HostName 198.51.100.52`, a Windows PC
+announcement carries (its `mac` SSH host is left out by rule 1285). hall-pc (`HostName 198.51.100.52`, a Windows PC
 over a VPN) is an SSH host whose logo comes only from rule 1278's look (its SSH greeting, then `uname -s`); it was not
 reachable when the dialog looked, so nothing was found, and the dialog looked only once a visit. Now: (1) an SSH host
 takes the system a link said for the same computer: a linked machine's `kind` (its own `remote.hello` at Add, or the

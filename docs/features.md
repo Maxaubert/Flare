@@ -3647,7 +3647,7 @@ Spec `docs/superpowers/specs/2026-11-24-panel-launcher-design.md`, rules 1384 to
 ## Remote machines: found again after an address change, and no endless Loading, 2026-11-25
 
 Max, 2026-11-25: the router gave the paired Mac Mini a new address, Flare kept the old one, and "Choose a folder on
-Maxs-Mac-Mini" stayed on "Loading..." with nothing to say. Rules 1373 and 1374.
+Sams-Mac-Mini" stayed on "Loading..." with nothing to say. Rules 1373 and 1374.
 
 - **A linked machine is found again.** When a paired machine's saved address does not answer (one 3 s check), and your
   ssh config has no other way to it (`ssh -G`, rule 1373), Flare asks the network (mDNS) for its `.local` names: the one
