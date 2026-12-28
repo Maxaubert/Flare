@@ -3,6 +3,9 @@
 //!
 //! The document is one text made from the program's own files, so nothing of it is on the disk where a tool could change
 //! it. It has no network, no frames, and no script but ours.
+//!
+//! Its look is a copy of T3 Code's (MIT, THIRD-PARTY-NOTICES.md), with Flare's accent: sizes, colours and layout come from
+//! there. Its name and logo do not stand in the page.
 
 use std::fmt::Write as _;
 use std::ops::Range;

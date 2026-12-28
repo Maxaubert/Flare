@@ -68,6 +68,8 @@ fn the_page_reaches_no_network_and_makes_no_html_of_text() {
         assert!(!d.contains(bad), "{bad}");
     }
     assert!(d.contains("default-src 'none'"));
+    // The look is a copy, the name is not ours to show.
+    assert!(!d.contains("T3 "));
 }
 
 fn got(v: &Value) -> Option<Req> {

@@ -76,7 +76,7 @@ const Md = (() => {
 
   const STOP = /[`*_~[!\\h\u27e6]/g, PLAIN = /https?:\/\/[^\s<>"'`\u27e6\u27e7]+/y;
   function inline(src, depth = 0) {
-    const s = depth ? src : clean(src), out = [], find = finder(s);
+    const s = depth ? src : short(src), out = [], find = finder(s);
     const text = (v) => {
       const l = out[out.length - 1];
       if (l && l.t === 'text') l.v += v; else if (v) out.push({ t: 'text', v });
@@ -172,7 +172,7 @@ const Md = (() => {
 
   // `at` of each block is the line it starts on.
   function parse(src, depth = 0) {
-    const lines = (depth ? src : short(src)).split('\n'), out = [];
+    const lines = (depth ? src : clean(src)).split('\n'), out = [];
     const special = (i) => {
       const l = lines[i];
       return FENCE.test(l) || HEAD.test(l) || rule(l) || ITEM.test(l) || quote(l) || marks(l, lines[i + 1]);
@@ -281,7 +281,9 @@ const Md = (() => {
         bar.append(Md.button('wrap', 'wrap-text', 'Wrap lines'), Md.button('copy-code', 'copy', 'Copy code'));
         const pre = el('pre', box);
         pre.tabIndex = 0;
-        el('code', pre).textContent = b.v;
+        const c = el('code', pre), v = short(b.v);
+        c.textContent = v;
+        if (v !== b.v) c.dataset.all = b.v;
       } else if (b.t === 'table') {
         const box = el('div', parent, 'table'), t = el('table', el('div', box, 'wide')), h = el('tr', el('thead', t)), body = el('tbody', t);
         const cell = (tag, row, c, k) => { const e = el(tag, row, b.side[k]); e.dir = 'auto'; put(c, e); };

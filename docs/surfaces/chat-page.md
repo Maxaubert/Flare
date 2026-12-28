@@ -73,7 +73,7 @@ there (the names are in `tools/chat-page/chats.js`). Its tests, in a headless Ed
 | `t` | Fields | Limit |
 |---|---|---|
 | `ready` | | The page is loaded: the app sends `theme`, then `chat` with `all` |
-| `say` | `text`, `files` (ids) | 200,000 characters. While a turn runs it goes into that turn |
+| `say` | `text`, `files` (ids) | 200,000 characters. While a turn runs it goes into that turn. The app forgets the chat's draft and its attached files: no empty `draft` follows |
 | `stop` | | |
 | `reply` | `id`, `how`: `allow`, `chat`, `deny`; `words` with `deny`; `mode` with `allow` of a plan | `words` 20,000 characters |
 | `answers` | `id`, `answers`: a list of picks for each question | 20 questions |

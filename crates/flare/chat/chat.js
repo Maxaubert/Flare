@@ -71,7 +71,8 @@
 
   // Makes `a` the same as `b` and keeps the nodes that stay: a selection, the focus and a scroll in them live on.
   function grow(a, b) {
-    if (a.nodeName !== b.nodeName) return a.replaceWith(b);
+    // One question never turns into another: a button that has the focus would answer the wrong one.
+    if (a.nodeName !== b.nodeName || (a.dataset && a.dataset.ask) !== (b.dataset && b.dataset.ask)) return a.replaceWith(b);
     if (a.nodeType === 3) {
       if (a.data === b.data) return;
       if (b.data.startsWith(a.data)) a.appendData(b.data.slice(a.data.length)); else a.data = b.data;
@@ -359,7 +360,7 @@
   }
   function go(a, by) {
     const q = quiz(a), last = a.questions.length - 1;
-    if (by > 0 && (held() || !answered(a, q))) return;
+    if (by > 0 && (held() || !answered(a, q) || q.text[q.at].length > WORDS)) return;
     if (by > 0 && q.at === last) {
       const all = a.questions.map((one, i) => {
         const text = one.free ? q.text[i].trim() : '', picks = [...q.picks[i]].sort((x, y) => x - y).map((n) => one.options[n][0]);
@@ -391,7 +392,8 @@
   function drawDock() {
     const { head, target } = S, ask = head.asks[0], q = ask && ask.kind === 'questions' ? ask : null, up = [];
     if (head.state === 'failed' && head.error) up.push(h('div.note.bad', { role: 'alert' }, icon('circle-alert'), h('p', null, head.error)));
-    if (field.value.length > MESSAGE) up.push(h('div.note.bad', { role: 'alert' }, icon('circle-alert'), h('p', null, `This is too long to send: ${MESSAGE.toLocaleString('en')} characters at most.`)));
+    const most = target ? WORDS : MESSAGE, long = field.value.length > most;
+    if (long) up.push(h('div.note.bad', { role: 'alert' }, icon('circle-alert'), h('p', null, `This is too long to send: ${most.toLocaleString('en')} characters at most.`)));
     if (head.switch === 'waits') up.push(h('div.note', null, icon('terminal'), h('p', null, 'Switches when this turn ends'), small('stay', 'Stay here'), small('stop-go', 'Stop and switch', null, 'button.ghost.main')));
     const steps = head.plan ? head.plan.steps : [];
     let todo = null;
@@ -424,9 +426,9 @@
     if (q) {
       const z = quiz(q);
       if (z.at) end.push(pic('tool', 'back', 'Previous question', 'chevron-left'));
-      end.push(h('button.pill', answer({ 'data-do': 'next', 'aria-disabled': answered(q, z) ? null : 'true' }), z.at === q.questions.length - 1 ? 'Submit' : 'Next'));
+      end.push(h('button.pill', answer({ 'data-do': 'next', 'aria-disabled': answered(q, z) && !long ? null : 'true' }), z.at === q.questions.length - 1 ? 'Submit' : 'Next'));
     }
-    const ready = (text || S.files.length) && field.value.length <= MESSAGE && !(one && one.free === false);
+    const ready = (text || S.files.length) && !long && !(one && one.free === false);
     if (busy() && (q || !ready)) end.push(pic('round.stop', 'stop', 'Stop', 'stop'));
     else if (!q) end.push(pic('round.send', 'send', to ? 'Send feedback' : busy() ? 'Steer message' : 'Send message', busy() ? 'corner-up-right' : 'send', { 'aria-disabled': ready ? null : 'true' }));
     $('foot').className = q ? 'asks' : '';
@@ -517,7 +519,7 @@
     menu.at = Math.min(menu.at, Math.max(0, rows.length - 1));
     const find = menu.models && menu.rows.length > 1 ? menuBox.querySelector('.find') || h('div.find', null, icon('search'), h('input', { placeholder: 'Search models...', 'aria-label': 'Search models', spellcheck: 'false' })) : null;
     const list = h('div.rows', menu.models ? { role: 'menu', 'aria-label': menu.name } : null, rows.map((r, i) => h(i === menu.at ? 'button.at' : 'button', answerIf(menu.answers, { role: r.on === undefined ? 'menuitem' : 'menuitemradio', 'aria-checked': r.on === undefined ? null : String(r.on), tabindex: -1, 'data-do': 'choose', 'data-n': i }),
-      menu.models ? icon(S.head.agent === 'codex' ? 'codex' : 'claude') : null, h('div', null, r.name, r.about ? h('small', null, r.about) : null), r.on ? icon('check', 'check') : null)));
+      menu.models ? icon(S.head.agent === 'codex' ? 'codex' : 'claude') : null, h('div', null, r.name, r.on && menu.models ? icon('check', 'check') : null, r.about ? h('small', null, r.about) : null), r.on && !menu.models ? icon('check', 'check') : null)));
     const none = menu.rows.length && !rows.length ? h('p.none', null, 'No model with that name') : null;
     const part = c ? c.used / c.max : 0, context = c ? h('div.context', null, h('span', null, 'Context'), h(part >= .9 ? 'div.track.full' : part >= .8 ? 'div.track.high' : 'div.track', null, h('i', { style: `width:${Math.min(100, part * 100).toFixed(1)}%` })), h('span', null, `${short(c.used)} / ${short(c.max)}`)) : null;
     if (find && find.parentNode !== menuBox) menuBox.prepend(find);
@@ -551,7 +553,7 @@
   log.addEventListener('scroll', () => {
     const top = log.scrollTop;
     // Going up lets go at once, also by a little; only the way down to the end takes hold again.
-    if (room() < 2 || (top > seen && room() < 24)) S.stick = true; else if (top < seen - 1) S.stick = false;
+    if (room() < 2 || (top > seen && room() < 24)) S.stick = true; else if (top < seen - 1) { S.stick = false; S.back = false; }
     seen = top;
     if (top < 400 && !S.stick) older();
     follow();
@@ -632,9 +634,11 @@
     if (ids(was) !== ids(head)) {
       hold(HOLD);
       if (menu && menu.answers) closeMenu(false);
+      // One is answered: who was at the end follows it again.
+      if (S.back && head.asks.length < was.asks.length) { S.stick = true; S.back = false; }
       for (const id of S.quiz.keys()) if (!head.asks.some((a) => a.id === id)) S.quiz.delete(id);
       // What stands there keeps its place when one more question comes under it.
-      if (was.asks.length && head.asks.length > was.asks.length && was.asks.every((a, i) => a.id === head.asks[i].id)) S.stick = false;
+      if (was.asks.length && head.asks.length > was.asks.length && was.asks.every((a, i) => a.id === head.asks[i].id)) { S.back = S.back || S.stick; S.stick = false; }
       else if (head.asks.length && !was.asks.length) say(`${agentName()} needs you: ${head.asks[0].title || (head.asks[0].kind === 'plan' ? 'a plan' : 'a question')}`);
     } else if (was.state !== head.state && !m.all) {
       if (head.state === 'idle') say(`${agentName()} is done`);
@@ -708,6 +712,13 @@
     S.drafted = field.value;
     post('draft', { text: field.value.slice(0, MESSAGE) });
   }
+  // What was just typed must be with the app before it shows something else.
+  function draftNow() {
+    if (!drafting) return;
+    clearTimeout(drafting);
+    draft();
+  }
+  window.addEventListener('blur', draftNow);
   function typed() {
     lastKey = now();
     if (S.target && S.target.kind === 'questions') { const q = quiz(S.target); q.text[q.at] = field.value; } else if (!S.target && !drafting) drafting = setTimeout(draft, Math.max(0, 300 - (now() - drafted)));
@@ -772,7 +783,7 @@
     link: (b) => post('link', { url: b.dataset.url }),
     open: (b) => post('open', { path: b.dataset.path, line: b.dataset.line ? Number(b.dataset.line) : null }),
     wrap(b) { const on = b.closest('.code').classList.toggle('wrap'); if (on) b.setAttribute('aria-pressed', 'true'); else b.removeAttribute('aria-pressed'); },
-    'copy-code': (b) => copy(b.closest('.code').querySelector('pre').textContent, b),
+    'copy-code': (b) => { const c = b.closest('.code').querySelector('pre code'); copy(c.dataset.all || c.textContent, b); },
     'copy-table'(b) { const [head, ...rows] = b.closest('.table').querySelectorAll('tr'); copy([row(head), `|${' --- |'.repeat(head.children.length)}`, ...rows.map(row)].join('\n'), b); },
     'copy-item'(b) { const { item } = S.items.get(Number(b.dataset.n)); copy(item.k === 'me' ? item.text : said(item), b); },
     'copy-plan': (b) => copy((askOf(b.dataset.id) || {}).plan, b),
@@ -797,8 +808,8 @@
     'modes-menu': (b) => openMenu({ key: 'mode', name: 'Mode', left: true, rows: S.head.modes.map((m) => ({ ...m, on: m.id === S.head.mode })), pick: (id) => { if (id !== S.head.mode) post('mode', { id }); } }, b),
     models: (b) => openMenu({ key: 'model', name: 'Model', models: true, rows: S.head.models.length > 1 ? S.head.models.map((m) => ({ ...m, on: m.id === S.head.model })) : [], pick: (id) => { if (id !== S.head.model) post('model', { id }); } }, b),
     choose: (b) => choose(Number(b.dataset.n)),
-    terminal: () => { if (S.head.switch === 'ready') post('side', { to: 'terminal' }); },
-    'stop-go': () => post('side', { to: 'terminal', stop: true }),
+    terminal: () => { draftNow(); if (S.head.switch === 'ready') post('side', { to: 'terminal' }); },
+    'stop-go': () => { draftNow(); post('side', { to: 'terminal', stop: true }); },
     stay: () => post('side', { to: 'terminal', cancel: true }),
   };
   document.addEventListener('click', (e) => {
@@ -809,7 +820,7 @@
       return;
     }
     // The end of a selection over a link or a row is no click on it.
-    if (e.detail && marking() && log.contains(b)) return;
+    if (e.detail && marking() && getSelection().containsNode(b, true)) return;
     DO[b.dataset.do](b);
   });
   // A press on a button takes no focus from the field.
@@ -861,13 +872,16 @@
     if (link && key === 'Enter') { e.preventDefault(); return DO[link.dataset.do](link); }
     if (typing) { if (key !== ' ' || !e.target.closest('button, a, [tabindex="0"]')) if (!e.target.closest('textarea, input')) field.focus(); return; }
     if (/^F\d+$/.test(key) || ((e.ctrlKey || e.metaKey || (alt && !mac)) && key.length > 0 && !['Control', 'Alt', 'Shift', 'Meta', 'AltGraph'].includes(key))) {
-      if ((e.ctrlKey !== e.metaKey) && !e.altKey && EDIT.has(e.code)) {
+      if ((e.ctrlKey !== e.metaKey) && !e.altKey && EDIT.has(e.code) && !(e.shiftKey && /^Key[AXY]$/.test(e.code))) {
+        // As in a terminal. The engine has another use for these keys.
+        if (e.shiftKey && e.code === 'KeyC') { e.preventDefault(); document.execCommand('copy'); return; }
         // Text that is marked in the log can be copied; for the rest the field is the place.
         if (e.code === 'KeyV' && !e.target.closest('textarea, input')) field.focus();
         return;
       }
       if (alt && ['ArrowLeft', 'ArrowRight', 'Backspace'].includes(e.code) && mac) return;
       e.preventDefault();
+      draftNow();
       post('key', { code: e.code, mods: [e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', e.metaKey && 'meta'].filter(Boolean) });
     }
   });

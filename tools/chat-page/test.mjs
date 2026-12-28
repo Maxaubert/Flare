@@ -27,7 +27,7 @@ test('says that it is ready', 'done', async (p) => {
 });
 
 test('hostile text stays text', 'empty', async (p) => {
-  const bad = '<script>window.hit = 1</script><img src=x onerror="window.hit = 1">\n\n[a](javascript:window.hit=1) [b](data:text/html,x) [c](file:///c:/x) ![d](javascript:1)\n\n`<b>x</b>` \u202egnp.exe\u202c\n\n[good.com](https://evil.example/x) ![map](https://pics.example.org/a.png)\n\n```html\n</pre><script>window.hit = 1</script>\n```';
+  const bad = '<script>window.hit = 1</script><img src=x onerror="window.hit = 1">\n\n[a](javascript:window.hit=1) [b](data:text/html,x) [c](file:///c:/x) ![d](javascript:1)\n\n`<b>x</b>` \u202egnp.exe\u202c\n\n[good.com](https://evil.example/x) ![map](https://pics.example.org/a.png)\n\n```html\n</pre><script>window.hit = 1</script>\u202e\n```';
   await p.run((bad) => {
     const c = CHATS;
     app.chat = c.make([{ k: 'me', id: '1', text: bad, files: [bad], waits: false }, { k: 'note', text: bad },
@@ -226,6 +226,39 @@ test('a permission waits, and no key says yes', 'asks', async (p) => {
   await p.key('Enter');
   assert.deepEqual((await sent(p, 'reply')).slice(1).map(without), [{ t: 'reply', id: 'p1', how: 'deny' }, { t: 'reply', id: 'p1', how: 'chat' }, { t: 'reply', id: 'p1', how: 'deny', words: 'Use the cache' }]);
   assert.deepEqual(await sent(p, 'say'), []);
+});
+
+test('an answer never lands on the next question', 'asks', async (p) => {
+  const [a] = await p.run('app.chat.asks'), b = { ...a, id: 'p2', title: 'Another' };
+  await head(p, { asks: [a, b] });
+  await sleep(HOLD);
+  await clear(p);
+  await press(p, '.ask .main');
+  await head(p, { asks: [b] });
+  await sleep(HOLD);
+  await p.key('Enter');
+  await p.key(' ', 'Space');
+  assert.deepEqual((await sent(p, 'reply')).map(without), [{ t: 'reply', id: 'p1', how: 'allow' }]);
+  // Marked text elsewhere in the log does not take the click away.
+  await p.run(() => getSelection().selectAllChildren(document.querySelector('.md p')));
+  await press(p, '.ask .main');
+  assert.equal((await sent(p, 'reply')).at(-1).id, 'p2');
+});
+
+test('what was typed is with the app before it shows another chat', 'done', async (p) => {
+  await p.type('Half');
+  await sleep(400);
+  await clear(p);
+  await p.type(' a');
+  await p.type('b');
+  await p.key('Tab', 'Tab', 2);
+  assert.deepEqual((await sent(p)).slice(-2).map(without), [{ t: 'draft', text: 'Half ab' }, { t: 'key', code: 'Tab', mods: ['ctrl'] }]);
+});
+
+test('a long line is copied whole', 'empty', async (p) => {
+  await p.run(() => app.tell({ t: 'chat', all: true, ...CHATS.make([{ k: 'ai', parts: [CHATS.text('```\n' + 'x'.repeat(30000) + '\n```')], end: 'done', error: '', took: null }]) }));
+  await press(p, '[aria-label="Copy code"]');
+  assert.deepEqual([(await sent(p, 'copy'))[0].text.length, await p.run('document.querySelector("pre").textContent.length')], [30000, 20001]);
 });
 
 test('a message that is being typed does not become an answer', 'writing', async (p) => {
