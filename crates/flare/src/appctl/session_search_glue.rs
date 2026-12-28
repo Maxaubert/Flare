@@ -18,10 +18,11 @@ use flare_tabs::sidebar_rows::PathRules;
 use flare_tabs::tabs::Os;
 use slint::{Model, ModelRc, VecModel};
 
-use super::session_rows::{HERE, folder_name, os_word, row_of, show_now};
+use super::session_rows::{folder_name, row_of, show_now};
 use super::{AppCtl, UiMsg};
 use crate::SessionSearchRow;
 use crate::accounts::{CLAUDE_VAR, DEFAULT_ID, account_dir, picks_of_env};
+use crate::computer_look::word_of;
 use crate::past_far::{FarAnswer, FarAsk, FarDesk, FarMsg};
 use crate::past_sessions::{Listed, PastSession, Sources, Why};
 use crate::session_search::{
@@ -135,7 +136,7 @@ impl AppCtl {
                 Some(Asked {
                     machine: m.id.clone(),
                     name: m.name.clone(),
-                    os: os_word(m.kind),
+                    os: word_of(m.look()),
                     kind: m.kind,
                     desk,
                     seq: 0,
@@ -381,6 +382,7 @@ impl AppCtl {
             return;
         }
         self.past_now(&mut hit);
+        let (here, here_os) = self.here_label();
         let Some(ui) = self.ssearch.as_mut() else {
             return;
         };
@@ -390,7 +392,8 @@ impl AppCtl {
             None => PathRules::HERE,
         };
         // With no linked computer there is nothing to tell apart.
-        let label = (!ui.far.is_empty()).then(|| far.map_or(HERE, |f| (&*f.name, f.os)));
+        let label =
+            (!ui.far.is_empty()).then(|| far.map_or((&*here, here_os), |f| (&*f.name, f.os)));
         let place = folder_name(&hit.folder_shown, rules);
         let mut row = row_of(&hit, place, label, SystemTime::now());
         if !ui.sheet.with_words() {
