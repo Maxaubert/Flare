@@ -167,12 +167,13 @@ fn way_of_ip(ip: IpAddr, port: u16, system: &dyn Lookup) -> Way {
 }
 
 /// An address of a private network, the shared range VPNs use included. Not public either, but never a way for the
-/// host: multicast, documentation, reserved and the forms that carry another address inside.
+/// host: multicast, documentation, reserved and the forms that carry another address inside. 169.254.0.0/16 is not one
+/// either: a cloud computer answers there with its own keys, and no dev server lives there.
 fn private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
-            v4.is_private() || v4.is_link_local() || (a == 100 && (64..128).contains(&b))
+            v4.is_private() || (a == 100 && (64..128).contains(&b))
         }
         IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
     }
@@ -462,7 +463,6 @@ mod tests {
             "10.1.2.3",
             "172.16.0.1",
             "192.168.1.10",
-            "169.254.1.1",
             "100.64.0.1",
             "fd00::1",
             "fe80::1",
@@ -533,6 +533,9 @@ mod tests {
             name("b\u{f8}x.local"),
             name("a\nb"),
             name(&"a".repeat(254)),
+            ip("169.254.169.254"),
+            name("169.254.169.254"),
+            ip("::ffff:169.254.169.254"),
             ip("224.0.0.1"),
             ip("255.255.255.255"),
             ip("192.0.2.1"),

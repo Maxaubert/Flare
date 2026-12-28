@@ -13,25 +13,55 @@ mod browser;
 mod servers;
 
 use std::collections::BTreeSet;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use browser::{Browser, turn};
-use servers::{Site, socks};
+use flare_surfaces::hostproxy::{self, Lookup};
+use flare_surfaces::netproxy::Limits;
+use servers::{Asked, Site, socks};
 
 /// The certificate of the TLS servers here is nobody's: only these tests take it.
 const TEST_CERT: &str = "--ignore-certificate-errors";
 
-/// The flags of a remote tab's browser whose proxy is on `port`.
-fn walls(port: u16) -> String {
-    format!(
-        "{} --proxy-server=socks5://127.0.0.1:{port} --proxy-bypass-list=<-loopback> \
-         --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1\" {NO_SIGN_IN}",
-        flare_surfaces::app::WEBRTC_POLICY_FLAG
-    )
+/// The public names the proxy was asked for. It finds none of them, so the browser's own calls go nowhere.
+#[derive(Default)]
+struct Names(Mutex<BTreeSet<String>>);
+
+impl Lookup for Names {
+    fn resolve(&self, name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        self.0.lock().unwrap().insert(format!("{name}:{port}"));
+        Err(io::ErrorKind::NotFound.into())
+    }
+
+    fn too_near(&self, _: IpAddr) -> bool {
+        false
+    }
 }
-const NO_SIGN_IN: &str = "--auth-server-allowlist=flare.invalid";
+
+/// Flare's own proxy with a stand-in for `ssh -D` behind it, which leads each port to another one.
+struct Walls {
+    /// The browser's arguments.
+    args: String,
+    names: Arc<Names>,
+    ssh: Arc<Asked>,
+}
+
+fn walls(ports: Vec<(u16, u16)>) -> Walls {
+    let (door, ssh) = socks(ports);
+    let names = Arc::new(Names::default());
+    let lookup: Arc<dyn Lookup + Send + Sync> = Arc::clone(&names) as _;
+    let port = hostproxy::start(lookup, Arc::new(move || Ok(door)), Limits::default()).unwrap();
+    Walls {
+        args: hostproxy::browser_arguments(port),
+        names,
+        ssh,
+    }
+}
 
 /// Every probe of `page.html` that a server hears over TCP.
 fn labels() -> BTreeSet<String> {
@@ -72,8 +102,8 @@ fn labels() -> BTreeSet<String> {
 fn everything_a_page_asks_of_localhost_goes_through_the_socks_proxy() {
     for walled in [false, true] {
         let (viewer, host) = (Site::start("secret"), Site::start("host"));
-        let (port, asked) = socks(vec![(viewer.plain, host.plain), (viewer.tls, host.tls)]);
-        let args = if walled { walls(port) } else { String::new() };
+        let walls = walls(vec![(viewer.plain, host.plain), (viewer.tls, host.tls)]);
+        let args = if walled { walls.args.as_str() } else { "" };
         let b = Browser::start(&format!("{args} {TEST_CERT}"), false);
         let at = format!("walled: {walled}, runtime {}", b.version());
         let page = format!("http://localhost:{}/page?s={}", viewer.plain, viewer.tls);
@@ -122,10 +152,10 @@ fn everything_a_page_asks_of_localhost_goes_through_the_socks_proxy() {
                 (0, 0),
                 "{at}: no UDP at all"
             );
-            let asked = asked.seen.lock().unwrap();
+            let asked = walls.ssh.seen.lock().unwrap();
             assert!(
-                asked.keys().all(|k| k.starts_with("1 ")),
-                "{at}: only connections are asked for: {asked:?}"
+                asked.keys().all(|k| k.starts_with("1 name localhost:")),
+                "{at}: ssh is asked for connections to the host's localhost alone: {asked:?}"
             );
         } else {
             let (_, peer, quic) = count(&viewer);
@@ -134,10 +164,56 @@ fn everything_a_page_asks_of_localhost_goes_through_the_socks_proxy() {
                 "{at}: WebRTC {peer} and WebTransport {quic} are heard"
             );
             assert!(
-                asked.seen.lock().unwrap().is_empty(),
+                walls.ssh.seen.lock().unwrap().is_empty(),
                 "{at}: no proxy is used"
             );
         }
+        b.close(|_| ());
+    }
+}
+
+/// Told, not a wall: whether a page of a public site reaches the host's `localhost` through the proxy. The browser's
+/// own guard against that looks at the address it connects to, and behind a proxy it sees none. Whatever this prints, the
+/// proxy cannot tell who asks, so the browser of a remote tab needs a wall of its own before an agent may use it.
+#[test]
+fn what_a_public_page_reaches_on_the_host_is_told() {
+    let ways = [
+        "fetch-http",
+        "fetch-https",
+        "ws",
+        "wss",
+        "frame-http",
+        "image",
+    ];
+    for scheme in ["http", "https"] {
+        let host = Site::start("host");
+        // The stand-in itself is the proxy: it leads any name to the host's server, a public one too.
+        let (port, _) = socks(vec![(host.plain, host.plain), (host.tls, host.tls)]);
+        let args = hostproxy::browser_arguments(port);
+        let b = Browser::start(&format!("{args} {TEST_CERT}"), false);
+        let at = if scheme == "http" {
+            host.plain
+        } else {
+            host.tls
+        };
+        let page = format!(
+            "{scheme}://public.example.com:{at}/page?s={}&p={}",
+            host.tls, host.plain
+        );
+        assert!(b.go(&page), "the public page loads");
+        assert_eq!(b.say("window.go()"), "\"started\"");
+        turn(Duration::from_secs(10), || {
+            ways.iter().all(|w| host.seen.hit(&format!("{w}-name")))
+        });
+        let reached: Vec<_> = ways
+            .iter()
+            .filter(|w| host.seen.hit(&format!("{w}-name")))
+            .collect();
+        println!(
+            "a public {scheme} page, runtime {}: reached localhost by {reached:?}, permissions asked: {}",
+            b.version(),
+            b.permissions.get()
+        );
         b.close(|_| ());
     }
 }
@@ -170,8 +246,8 @@ fn looked_up(folder: &Path, word: &str) -> (usize, BTreeSet<String>) {
 fn no_name_is_looked_up_beside_the_proxy() {
     for walled in [false, true] {
         let host = Site::start("host");
-        let (port, asked) = socks(vec![(host.plain, host.plain)]);
-        let args = if walled { walls(port) } else { String::new() };
+        let walls = walls(vec![(host.plain, host.plain)]);
+        let args = if walled { walls.args.as_str() } else { "" };
         let log = "--log-net-log=\"{folder}\\net.json\"";
         let b = Browser::start(&format!("{args} {log}"), false);
         let at = format!("walled: {walled}, runtime {}", b.version());
@@ -194,9 +270,9 @@ fn no_name_is_looked_up_beside_the_proxy() {
         if walled {
             assert!(found.is_empty(), "{at}: looked up: {found:?}");
             for n in ["preconnect", "prefetch", "fetch", "socket", "page"] {
-                let line = format!("1 name {n}.{word}:80");
+                let line = format!("{n}.{word}:80");
                 assert!(
-                    asked.seen.lock().unwrap().contains_key(&line),
+                    walls.names.0.lock().unwrap().contains(&line),
                     "{at}: {n} asked the proxy"
                 );
             }
@@ -213,8 +289,8 @@ fn no_name_is_looked_up_beside_the_proxy() {
 /// a page that acts like the proxy (`407`). Answers the requests that carried a sign-in, by label, header and scheme.
 fn signed(arguments: &str, private: bool, names: &[&str]) -> (Vec<String>, usize) {
     let host = Site::start("host");
-    let (port, _) = socks(vec![(host.plain, host.plain), (host.tls, host.tls)]);
-    let args = arguments.replace("{walls}", &walls(port));
+    let walls = walls(vec![(host.plain, host.plain), (host.tls, host.tls)]);
+    let args = arguments.replace("{walls}", &walls.args);
     let b = Browser::start(&format!("{args} {TEST_CERT}"), private);
     let at = format!("{arguments:?}, private: {private}, runtime {}", b.version());
     // A server that was not asked cannot have been signed in to: each label must have come at least once.

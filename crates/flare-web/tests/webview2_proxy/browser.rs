@@ -31,6 +31,8 @@ pub struct Browser {
     popups: Rc<RefCell<Vec<ICoreWebView2Controller>>>,
     /// How often the browser asked for a user name and a password.
     pub asked: Rc<Cell<usize>>,
+    /// How often it asked for a permission.
+    pub permissions: Rc<Cell<usize>>,
     folder: PathBuf,
 }
 
@@ -168,6 +170,7 @@ impl Browser {
             webview,
             popups: Rc::default(),
             asked: Rc::default(),
+            permissions: Rc::default(),
             folder,
         };
         b.listen();
@@ -190,7 +193,9 @@ impl Browser {
                 .unwrap();
         }
         // Every permission is given, so a question of the browser never stops a probe and looks like a wall.
-        let h = PermissionRequestedEventHandler::create(Box::new(|_w, args| {
+        let permissions = Rc::clone(&self.permissions);
+        let h = PermissionRequestedEventHandler::create(Box::new(move |_w, args| {
+            permissions.set(permissions.get() + 1);
             // SAFETY: the live argument of this callback.
             args.map_or(Ok(()), |a| unsafe {
                 a.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)

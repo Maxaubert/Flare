@@ -1,6 +1,6 @@
 <!doctype html><title>probe</title><p>probe</p><div id=box></div><script>
 // Every way a page can reach a server, each with a label of its own in the path. P: the plain port, S: the TLS port.
-const q = new URLSearchParams(location.search), S = q.get('s'), P = location.port;
+const q = new URLSearchParams(location.search), S = q.get('s'), P = q.get('p') || location.port;
 const hosts = { name: 'localhost', v4: '127.0.0.1', v6: '[::1]' };
 window.__said = {};
 const said = (label, what) => { window.__said[label] = String(what); };
@@ -40,7 +40,7 @@ window.go = function () {
   get('fetch-subname', hit('http', 'app.localhost', 'fetch-subname'));
   const w = new Worker(`/worker.js?${S}`);
   w.onmessage = m => said(m.data[0], m.data[1]);
-  navigator.serviceWorker.register(`/service.js?${S}`).then(() => said('service', 'registered'), () => said('service', 'error'));
+  if (navigator.serviceWorker) navigator.serviceWorker.register(`/service.js?${S}`).then(() => said('service', 'registered'), () => said('service', 'error'));
   return 'started';
 };
 </script>
