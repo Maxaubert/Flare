@@ -220,6 +220,26 @@ fn a_quiet_connection_to_the_host_is_not_closed() {
     assert_eq!(word(&mut c), "ping");
 }
 
+/// The browser left and the server does not notice: the limit counts now, so its two threads and its place go.
+#[test]
+fn a_silent_server_does_not_keep_the_tunnel_of_a_browser_that_left() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (door, _) = ssh_door(l.local_addr().unwrap().port());
+    let port = proxy(Arc::new(move || Ok(door)));
+    let mut c = client(port);
+    assert_eq!(ask(&mut c, &name("localhost"), 5173), 0);
+    let (_held, _) = l.accept().unwrap();
+    c.shutdown(std::net::Shutdown::Write).unwrap();
+    // `_held` never answers and never closes; the proxy does, well inside the client's own ten seconds.
+    let from = std::time::Instant::now();
+    assert!(matches!(c.read(&mut [0u8; 1]), Ok(0) | Err(_)));
+    assert!(
+        from.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        from.elapsed()
+    );
+}
+
 #[test]
 fn a_port_where_nothing_listens_on_the_host_closes_at_once() {
     let nobody = TcpListener::bind("127.0.0.1:0")

@@ -87,7 +87,28 @@ pub type TunnelOpener = Arc<dyn Fn(&TunnelAsk) -> Result<Tunnel, String> + Send 
 /// before the host), no command, no prompt, the forward on this machine's loopback only, and ssh ends when the
 /// forward cannot be made. None for a machine or a port that cannot be one.
 pub fn tunnel_argv(ssh: &str, m: &Machine, local_port: u16, host_port: u16) -> Option<Vec<String>> {
-    if !argv_word(&m.ssh) || local_port == 0 || host_port == 0 {
+    if host_port == 0 {
+        return None;
+    }
+    let forward = format!("127.0.0.1:{local_port}:localhost:{host_port}");
+    forward_argv(ssh, m, local_port, "-L", forward)
+}
+
+/// Pure: ssh's argv for a SOCKS door to the machine (`host_tunnels`): the tunnel's own words with `-D` for `-L`, so ssh
+/// answers on this machine's loopback only and connects from the host to whatever it is asked for.
+#[cfg_attr(not(test), allow(dead_code))] // its user is `host_tunnels`, which nothing in the app uses yet
+pub fn door_argv(ssh: &str, m: &Machine, local_port: u16) -> Option<Vec<String>> {
+    forward_argv(ssh, m, local_port, "-D", format!("127.0.0.1:{local_port}"))
+}
+
+fn forward_argv(
+    ssh: &str,
+    m: &Machine,
+    local_port: u16,
+    kind: &str,
+    forward: String,
+) -> Option<Vec<String>> {
+    if !argv_word(&m.ssh) || local_port == 0 {
         return None;
     }
     // The machine's own options (rule 1249): the connect timeout, the keepalive (a tunnel whose network changed ends,
@@ -106,8 +127,8 @@ pub fn tunnel_argv(ssh: &str, m: &Machine, local_port: u16, host_port: u16) -> O
         "ControlMaster=no".into(),
         "-o".into(),
         "ControlPath=none".into(),
-        "-L".into(),
-        format!("127.0.0.1:{local_port}:localhost:{host_port}"),
+        kind.into(),
+        forward,
     ];
     argv.extend(opts);
     argv.extend(crate::remote_link::machine_dest(m));
@@ -163,17 +184,32 @@ fn forward_ready(port: u16, pid: u32) -> bool {
 
 /// BLOCKING (it starts ssh and waits for the forward): the real tunnel. A worker's call.
 pub fn open_ssh(ask: &TunnelAsk, wait: Duration) -> Result<Tunnel, String> {
-    let name = &ask.machine.name;
-    let local = free_port().map_err(|e| format!("no free port here for the tunnel: {e}"))?;
     // Flare's key made private again before ssh reads it (rule 1277).
     crate::remote_link::keep_key_private(&ask.machine);
-    let argv = tunnel_argv(
-        &crate::remote_link::ssh_exe(),
-        &ask.machine,
-        local,
-        ask.host_port,
-    )
-    .ok_or_else(|| format!("cannot build the ssh command for {name}"))?;
+    start_ssh(&ask.machine.name, wait, |ssh, local| {
+        tunnel_argv(ssh, &ask.machine, local, ask.host_port)
+    })
+}
+
+/// BLOCKING, as [`open_ssh`]: ssh as a SOCKS door to `machine` ([`door_argv`]). A worker's call.
+#[allow(dead_code)] // as `door_argv`; no test may run a real ssh
+pub fn open_door(machine: &Machine, wait: Duration) -> Result<Tunnel, String> {
+    crate::remote_link::keep_key_private(machine);
+    start_ssh(&machine.name, wait, |ssh, local| {
+        door_argv(ssh, machine, local)
+    })
+}
+
+/// BLOCKING: starts the ssh whose argv `argv_of` builds (from ssh's path and the loopback port it must listen on) and
+/// waits until it listens there.
+fn start_ssh(
+    name: &str,
+    wait: Duration,
+    argv_of: impl FnOnce(&str, u16) -> Option<Vec<String>>,
+) -> Result<Tunnel, String> {
+    let local = free_port().map_err(|e| format!("no free port here for the tunnel: {e}"))?;
+    let argv = argv_of(&crate::remote_link::ssh_exe(), local)
+        .ok_or_else(|| format!("cannot build the ssh command for {name}"))?;
     let (exe, args) = argv.split_first().expect("an argv has its program");
     let mut cmd = std::process::Command::new(exe); // sync-ok: a worker starts the tunnel, never the UI thread
     // ssh's stderr is kept (rule 1250): a tunnel that did not open says why in plain words.
@@ -400,6 +436,27 @@ mod tests {
         assert_eq!(argv[l + 1], "Max Aubert");
         assert_eq!(tunnel_argv("ssh", &mac(None), 0, 2), None);
         assert_eq!(tunnel_argv("ssh", &mac(None), 1, 0), None);
+    }
+
+    /// The SOCKS door is the tunnel with one word changed: every option that keeps ssh from asking, from a shared
+    /// master and from any address but the loopback is the same.
+    #[test]
+    fn the_socks_doors_argv_is_the_tunnels_with_another_forward() {
+        let m = mac(Some("max"));
+        let mut want = tunnel_argv("ssh.exe", &m, 50123, 5173).unwrap();
+        let at = want.iter().position(|a| a == "-L").unwrap();
+        want[at] = "-D".into();
+        want[at + 1] = "127.0.0.1:50123".into();
+        assert_eq!(door_argv("ssh.exe", &m, 50123).unwrap(), want);
+        let mut bad = mac(None);
+        bad.ssh = "-oProxyCommand=calc".into();
+        assert_eq!(door_argv("ssh", &bad, 1), None);
+        assert_eq!(door_argv("ssh", &mac(Some("-oX")), 1), None);
+        assert_eq!(door_argv("ssh", &mac(None), 0), None);
+        // Flare's key is made private before this ssh too (rule 1277).
+        let text = include_str!("remote_tunnel.rs");
+        let open = &text[text.find("pub fn open_door(").unwrap()..];
+        assert!(open.find("keep_key_private(machine)").unwrap() < open.find("door_argv(").unwrap());
     }
 
     /// Rule 1213: the panel opens the chip's address on this machine's loopback at the tunnel's port, path and query

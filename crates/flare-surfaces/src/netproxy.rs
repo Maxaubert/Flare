@@ -18,7 +18,7 @@ use std::io::{self, Read, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
 };
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -184,7 +184,7 @@ fn serve(mut client: TcpStream, rule: &Rule, limits: Limits) {
     {
         return;
     }
-    relay(client, upstream, Some(limits.idle));
+    relay(client, upstream, limits.idle, true);
 }
 
 /// Answers `answer` and closes.
@@ -250,6 +250,8 @@ fn connect_target(head: &[u8]) -> Result<(String, u16), &'static [u8]> {
 struct Clock {
     start: Instant,
     last_ms: AtomicU64,
+    /// Whether a quiet tunnel is closed now: from the start, or once one side has ended.
+    limited: AtomicBool,
 }
 
 impl Clock {
@@ -264,21 +266,25 @@ impl Clock {
     }
 }
 
-/// Copies both ways until both sides have closed, one fails, or nothing moved for `idle` (None: no such limit).
-pub(crate) fn relay(client: TcpStream, upstream: TcpStream, idle: Option<Duration>) {
+/// Copies both ways until both sides have closed, one fails, or nothing moved for `idle`. With `limited` false a quiet
+/// tunnel stays while both sides are open, and the limit counts from the end of the first of them: a server that never
+/// notices that the browser left does not keep its tunnel.
+pub(crate) fn relay(client: TcpStream, upstream: TcpStream, idle: Duration, limited: bool) {
     let (Ok(client2), Ok(upstream2)) = (client.try_clone(), upstream.try_clone()) else {
         return;
     };
     // Reads wake up this often to look at the shared clock (well inside `idle`, so a read that timed out and was tried
     // again is the usual path, and the tests take it too); a write that cannot finish in `idle` fails.
-    let tick = idle.map(|i| (i / 4).clamp(Duration::from_millis(10), Duration::from_secs(5)));
-    for s in [&client, &upstream] {
-        let _ = s.set_read_timeout(tick);
-        let _ = s.set_write_timeout(idle);
+    let tick = (idle / 4).clamp(Duration::from_millis(10), Duration::from_secs(5));
+    // Each handle of its own: on Windows a copy does not get the times that are set after it was made.
+    for s in [&client, &upstream, &client2, &upstream2] {
+        let _ = s.set_read_timeout(Some(tick));
+        let _ = s.set_write_timeout(limited.then_some(idle));
     }
     let clock = Arc::new(Clock {
         start: Instant::now(),
         last_ms: AtomicU64::new(0),
+        limited: AtomicBool::new(limited),
     });
     let back = Arc::clone(&clock);
     let down = std::thread::Builder::new()
@@ -298,12 +304,14 @@ pub(crate) fn relay(client: TcpStream, upstream: TcpStream, idle: Option<Duratio
 
 /// One direction of a tunnel. Its end of file closes the other side's writing half; an error or the idle timeout
 /// closes both sockets, which ends the other direction too.
-fn pipe(mut from: TcpStream, mut to: TcpStream, clock: &Clock, idle: Option<Duration>) {
+fn pipe(mut from: TcpStream, mut to: TcpStream, clock: &Clock, idle: Duration) {
     let mut buf = [0u8; 16 * 1024];
     loop {
         match from.read(&mut buf) {
             Ok(0) => {
                 let _ = to.shutdown(Shutdown::Write);
+                clock.touch();
+                clock.limited.store(true, Ordering::Relaxed);
                 return;
             }
             Ok(n) => {
@@ -318,7 +326,7 @@ fn pipe(mut from: TcpStream, mut to: TcpStream, clock: &Clock, idle: Option<Dura
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
-                if idle.is_some_and(|i| clock.idle() >= i) {
+                if clock.limited.load(Ordering::Relaxed) && clock.idle() >= idle {
                     break;
                 }
             }

@@ -14,7 +14,7 @@
 //!
 //! SOCKS5 and not HTTP: the browser then sends the name and leaves the lookup to the proxy, for `http:` and `ws:` too,
 //! and there is no HTTP to parse. The host rows go to the SOCKS door that `ssh -D` opens ([`Door`]). They have no idle
-//! limit: a quiet dev server's web socket would drop, and its page would load again by itself. ssh says yes before the
+//! limit while both sides are open: a quiet dev server's web socket would drop, and its page would load again by itself. ssh says yes before the
 //! far port has answered, so a port where nothing listens is a connection that closes at once.
 //!
 //! Any program on this PC can use the port while ssh is up, and it leads to the host.
@@ -126,6 +126,9 @@ pub fn way(target: &Target, port: u16, system: &dyn Lookup) -> Way {
         Ok(url::Host::Domain(d)) if d == name && plain_name(&name) => {}
         _ => return Way::Refused("that is not a plain host name"),
     }
+    if name == "metadata.google.internal" {
+        return Way::Refused(KEYS);
+    }
     if name == "localhost" || name.ends_with(".localhost") {
         return Way::Host(Target::Name("localhost".into()));
     }
@@ -146,6 +149,11 @@ pub fn way(target: &Target, port: u16, system: &dyn Lookup) -> Way {
     }
 }
 
+/// Where a cloud computer gives out its own keys, beside 169.254.0.0/16 ([`private`]). A local name that the host's own
+/// lookup leads there is not seen here.
+const KEYS: &str = "a cloud computer's own keys are there";
+const KEYS_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254);
+
 fn way_of_ip(ip: IpAddr, port: u16, system: &dyn Lookup) -> Way {
     // `::ffff:127.0.0.1` is `127.0.0.1`.
     let ip = ip.to_canonical();
@@ -158,6 +166,9 @@ fn way_of_ip(ip: IpAddr, port: u16, system: &dyn Lookup) -> Way {
         } else {
             Way::Direct(vec![SocketAddr::new(ip, port)])
         };
+    }
+    if ip == IpAddr::V6(KEYS_V6) {
+        return Way::Refused(KEYS);
     }
     if private(ip) {
         Way::Host(Target::Ip(ip))
@@ -217,7 +228,7 @@ fn serve(mut client: TcpStream, system: &dyn Lookup, door: &Door, limits: Limits
             return;
         }
     };
-    let (upstream, idle) = match way(&target, port, system) {
+    let (upstream, limited) = match way(&target, port, system) {
         Way::Refused(why) => {
             log::info!("a linked computer's browser: a connection refused ({why})");
             return say(&mut client, NOT_ALLOWED);
@@ -225,13 +236,13 @@ fn serve(mut client: TcpStream, system: &dyn Lookup, door: &Door, limits: Limits
         Way::Direct(at) => (
             at.iter()
                 .find_map(|a| TcpStream::connect_timeout(a, limits.connect_time).ok()),
-            Some(limits.idle),
+            true,
         ),
         Way::Host(to) => (
             door()
                 .ok()
                 .and_then(|at| through(at, &to, port, limits).ok()),
-            None,
+            false,
         ),
     };
     let Some(upstream) = upstream else {
@@ -239,7 +250,7 @@ fn serve(mut client: TcpStream, system: &dyn Lookup, door: &Door, limits: Limits
     };
     let _ = upstream.set_nodelay(true);
     if client.write_all(&answer(OK)).is_ok() {
-        relay(client, upstream, idle);
+        relay(client, upstream, limits.idle, limited);
     }
 }
 
@@ -536,6 +547,8 @@ mod tests {
             ip("169.254.169.254"),
             name("169.254.169.254"),
             ip("::ffff:169.254.169.254"),
+            ip("fd00:ec2::254"),
+            name("Metadata.Google.Internal."),
             ip("224.0.0.1"),
             ip("255.255.255.255"),
             ip("192.0.2.1"),
