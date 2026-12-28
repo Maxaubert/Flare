@@ -1660,6 +1660,17 @@ impl RealIo {
         }
     }
 
+    /// The folder an account's status command is pointed at. None leaves its own way of finding the login: the default
+    /// account's, except Claude's while another account is live, whose login is then in its parked folder (rule 1660).
+    /// `live`: [`crate::live_switch::read_live_id`].
+    fn status_dir(&self, ai: &str, id: &str, live: Option<&str>) -> Option<PathBuf> {
+        match (ai, id) {
+            ("claude", DEFAULT_ID) => claude_read_dir(&self.profile, id, live),
+            (_, DEFAULT_ID) => None,
+            _ => self.login_dir(ai, id),
+        }
+    }
+
     /// The words of the AI's own status command for an account: None when its program is not on this PC.
     fn status_words(
         &self,
@@ -1677,8 +1688,7 @@ impl RealIo {
         if ai == "claude" && claude_status_unset(id, live.as_deref(), crate::claude_keychain::USED)
         {
             opts.remove.push(CLAUDE_VAR);
-        } else if id != DEFAULT_ID
-            && let (Some(var), Some(d)) = (var_of(ai), self.login_dir(ai, id))
+        } else if let (Some(var), Some(d)) = (var_of(ai), self.status_dir(ai, id, live.as_deref()))
         {
             opts.set.push((var.to_string(), d.into_os_string()));
         }
@@ -4080,6 +4090,34 @@ mod keychain_tests {
         let kc = FakeKeychain::with(&[(parked_x.as_str(), 2, "{}")]);
         let svc = claude_service_now(p, x, Some(x), None);
         assert_eq!(claude_login(&creds, &kc, Some(&svc), false), (false, None));
+    }
+
+    /// Issue 478: while another account is live, the default's status is read from its parked folder, not from the home,
+    /// which holds the live one's login then.
+    #[test]
+    fn a_parked_default_accounts_status_reads_its_parked_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let io = RealIo {
+            profile: t.path().join("profile"),
+            home: Some(t.path().join("home")),
+        };
+        let x = "3fa9c2d1";
+        let of = |ai: &str, id: &str| {
+            let live = crate::live_switch::read_live_id(&io.profile);
+            io.status_dir(ai, id, live.as_deref())
+        };
+        assert_eq!(of("claude", DEFAULT_ID), None, "no switch yet");
+        assert_eq!(of("claude", x), account_dir(&io.profile, "claude", x));
+        std::fs::create_dir_all(io.profile.join("accounts").join("claude")).unwrap();
+        crate::live_switch::write_live_id(&io.profile, x).unwrap();
+        assert_eq!(
+            of("claude", DEFAULT_ID),
+            Some(crate::live_switch::parked_dir(&io.profile, DEFAULT_ID))
+        );
+        assert_eq!(of("claude", x), io.login_dir("claude", x), "as before");
+        assert_eq!(of("codex", DEFAULT_ID), None);
+        crate::live_switch::write_live_id(&io.profile, DEFAULT_ID).unwrap();
+        assert_eq!(of("claude", DEFAULT_ID), None, "it is the live one");
     }
 
     /// Rule 1937: on a Mac the live account's status runs with no `CLAUDE_CONFIG_DIR`, so Claude Code reads the live
