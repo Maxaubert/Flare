@@ -727,7 +727,8 @@ impl Worker {
 
         let mut pushed = false;
         for st in self.repos.values_mut() {
-            let sig = signature(&stat_paths(&st.dirs, st.local.as_ref()));
+            let paths = stat_paths(&st.dirs, st.local.as_ref());
+            let sig = signature(&paths);
             if !force && st.sig.as_ref() == Some(&sig) {
                 continue;
             }
@@ -764,8 +765,16 @@ impl Worker {
             }
             st.head = head;
             st.local = local;
-            // Taken after the read, so the upstream's ref is in it.
-            st.sig = Some(signature(&stat_paths(&st.dirs, st.local.as_ref())));
+            // The files after the read (the upstream's ref may be new), each as it was before it: what changed while
+            // git ran may not be in its answer, so the next pass reads again.
+            let after = stat_paths(&st.dirs, st.local.as_ref());
+            st.sig = Some(
+                signature(&after)
+                    .into_iter()
+                    .zip(&after)
+                    .map(|(new, p)| paths.iter().position(|o| o == p).map_or(new, |i| sig[i]))
+                    .collect(),
+            );
         }
         if pushed && self.want.github {
             let soon = now + AFTER_PUSH;
@@ -947,6 +956,8 @@ mod tests {
         calls: Mutex<Vec<String>>,
         /// What `gh` was last asked, in one line.
         asked: Mutex<String>,
+        /// A file something else writes while the next `git` runs.
+        meanwhile: Mutex<Option<PathBuf>>,
     }
 
     impl Runner for Fake {
@@ -955,7 +966,12 @@ mod tests {
             // One line each: nothing reaches a program that could be read as a second argument.
             assert!(!args.iter().any(|a| a.contains('\n')), "{args:?}");
             match prog {
-                "git" => RunOut::Ok(self.git.lock().unwrap().clone()),
+                "git" => {
+                    if let Some(p) = self.meanwhile.lock().unwrap().take() {
+                        std::fs::write(p, "a fetch\n").unwrap();
+                    }
+                    RunOut::Ok(self.git.lock().unwrap().clone())
+                }
                 _ => {
                     *self.asked.lock().unwrap() = args.join(" ");
                     self.gh.lock().unwrap().clone().unwrap_or(RunOut::Missing)
@@ -1330,6 +1346,25 @@ mod tests {
             .parse()
             .unwrap();
         assert!(flare_proc::wait_for_exit(pid, Duration::from_secs(5)));
+    }
+
+    /// Issue 478: a change while git ran may not be in its answer, so the next pass reads again, once.
+    #[test]
+    fn a_change_while_git_runs_is_read_at_the_next_pass() {
+        let t = tempfile::tempdir().unwrap();
+        let main = repo(t.path(), false);
+        let fake = Arc::new(Fake::default());
+        fake.set_git(STATUS);
+        *fake.meanwhile.lock().unwrap() = Some(main.join(".git/FETCH_HEAD"));
+        let (mut w, _got) = worker(&fake);
+        w.set_want(Want {
+            folders: [main.display().to_string()].into(),
+            ..Default::default()
+        });
+        for runs in [1, 2, 2] {
+            w.pass(Instant::now());
+            assert_eq!(fake.calls.lock().unwrap().len(), runs);
+        }
     }
 
     #[test]
