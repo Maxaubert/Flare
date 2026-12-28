@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flare_surfaces::hostproxy::{self, Door, Lookup};
 use flare_surfaces::netproxy::Limits;
@@ -87,6 +87,19 @@ impl Lookup for Lies {
     }
 }
 
+/// Every public address is beside this PC, so a test that asks for any address sends nothing out.
+struct Shut;
+
+impl Lookup for Shut {
+    fn resolve(&self, _: &str, _: u16) -> io::Result<Vec<SocketAddr>> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+
+    fn too_near(&self, _: IpAddr) -> bool {
+        true
+    }
+}
+
 fn limits() -> Limits {
     Limits {
         head_time: Duration::from_millis(500),
@@ -96,7 +109,11 @@ fn limits() -> Limits {
 }
 
 fn proxy(door: Door) -> u16 {
-    hostproxy::start(Arc::new(Lies), door, limits()).unwrap()
+    proxy_with(door, limits())
+}
+
+fn proxy_with(door: Door, limits: Limits) -> u16 {
+    hostproxy::start(Arc::new(Lies), door, limits).unwrap()
 }
 
 fn client(port: u16) -> TcpStream {
@@ -128,6 +145,44 @@ fn ask(c: &mut TcpStream, address: &[u8], to: u16) -> u8 {
     answer[1]
 }
 
+const LOOP4: [u8; 5] = [1, 127, 0, 0, 1];
+
+fn loop6() -> Vec<u8> {
+    let mut v = vec![0u8; 17];
+    (v[0], v[16]) = (4, 1);
+    v
+}
+
+/// As [`ask`], for a proxy that may close instead: None then.
+fn try_ask(c: &mut TcpStream, address: &[u8], to: u16) -> Option<u8> {
+    let mut v = vec![5, 1, 0, 5, 1, 0];
+    v.extend(address);
+    v.extend(to.to_be_bytes());
+    c.write_all(&v).ok()?;
+    let mut answer = [0u8; 12];
+    c.read_exact(&mut answer).ok()?;
+    Some(answer[3])
+}
+
+/// The proxy closed `c` (or reset it) before `limit`.
+fn closed_within(c: &mut TcpStream, limit: Duration) -> bool {
+    let from = Instant::now();
+    c.set_read_timeout(Some(limit)).unwrap();
+    let ended = loop {
+        match c.read(&mut [0u8; 64]) {
+            Ok(0) => break true,
+            Ok(_) => {}
+            Err(e) => {
+                break !matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                );
+            }
+        }
+    };
+    ended && from.elapsed() < limit
+}
+
 fn word(c: &mut TcpStream) -> String {
     let mut b = [0u8; 4];
     c.read_exact(&mut b).unwrap();
@@ -140,33 +195,27 @@ fn localhost_in_every_form_is_the_hosts_and_this_pcs_server_is_never_reached() {
     let (hosts, _) = server("host");
     let (door, asked) = ssh_door(hosts);
     let port = proxy(Arc::new(move || Ok(door)));
-    let v6 = |last: u8| {
-        let mut v = vec![4u8; 17];
-        v[1..].fill(0);
-        v[16] = last;
-        v
-    };
-    for address in [
-        name("localhost"),
-        name("app.localhost"),
-        vec![1, 127, 0, 0, 1],
-        vec![1, 0, 0, 0, 0],
-        v6(1),
+    // The host's own loopback, in the family the page named, `::1` for a name.
+    for (address, first) in [
+        (name("localhost"), loop6()),
+        (name("app.localhost"), loop6()),
+        (loop6(), loop6()),
+        (LOOP4.to_vec(), LOOP4.to_vec()),
+        (vec![1, 0, 0, 0, 0], LOOP4.to_vec()),
+        (vec![1, 127, 9, 9, 9], LOOP4.to_vec()),
     ] {
+        asked.lock().unwrap().clear();
         let mut c = client(port);
         assert_eq!(ask(&mut c, &address, mine), 0, "{address:?}");
         assert_eq!(word(&mut c), "host", "{address:?}");
         c.write_all(b"ping").unwrap();
         assert_eq!(word(&mut c), "ping");
+        let mut want = vec![5, 1, 0];
+        want.extend(first);
+        want.extend(mine.to_be_bytes());
+        assert_eq!(asked.lock().unwrap()[0], want, "{address:?}");
     }
     assert_eq!(reached.load(Ordering::SeqCst), 0);
-    // Whatever the page wrote, the host is asked for `localhost`, so it picks the address family that answers there.
-    let mut want = vec![5, 1, 0];
-    want.extend(name("localhost"));
-    want.extend(mine.to_be_bytes());
-    let asked = asked.lock().unwrap();
-    assert_eq!(asked.len(), 5);
-    assert!(asked.iter().all(|a| *a == want), "{asked:?}");
 }
 
 #[test]
@@ -313,4 +362,288 @@ fn only_a_connect_with_no_sign_in_is_answered() {
         );
     }
     assert_eq!(code(&[5, 1, 0, 5, 1, 0, 9], 3), Some(8));
+}
+
+/// What a stand-in for `ssh -D` does with a request, given the address it asks for (its kind first).
+type Act = dyn Fn(&[u8], &mut TcpStream) + Send + Sync;
+
+/// A stand-in for `ssh -D` that reads a whole request and leaves the rest to `act`; the stream closes after it.
+fn door_that(act: Box<Act>) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let act: Arc<Act> = act.into();
+    std::thread::spawn(move || {
+        for mut c in l.incoming().flatten() {
+            let act = Arc::clone(&act);
+            std::thread::spawn(move || -> io::Result<()> {
+                c.read_exact(&mut [0u8; 3])?;
+                c.write_all(&[5, 0])?;
+                let mut head = [0u8; 4];
+                c.read_exact(&mut head)?;
+                let mut a = vec![0u8; if head[3] == 1 { 4 } else { 16 }];
+                c.read_exact(&mut a)?;
+                a.insert(0, head[3]);
+                c.read_exact(&mut [0u8; 2])?;
+                act(&a, &mut c);
+                Ok(())
+            });
+        }
+    });
+    port
+}
+
+const YES: [u8; 10] = [5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+
+/// A server on one loopback address of the host answers for `localhost` and for the other address too. A host with
+/// Windows says yes for the dead one 2 s later and then closes; another host closes with no answer at once.
+#[test]
+fn a_server_on_one_loopback_address_of_the_host_is_found() {
+    for lives_on in [LOOP4.to_vec(), loop6()] {
+        for windows in [true, false] {
+            let lives = lives_on.clone();
+            let door = door_that(Box::new(move |a, c| {
+                if a == lives {
+                    let _ = c.write_all(&YES);
+                    let _ = c.write_all(b"host");
+                    let _ = c.read(&mut [0u8; 1]);
+                } else if windows {
+                    std::thread::sleep(Duration::from_secs(2));
+                    let _ = c.write_all(&YES);
+                }
+            }));
+            let port = proxy(Arc::new(move || Ok(door)));
+            for address in [name("localhost"), LOOP4.to_vec(), loop6()] {
+                let from = Instant::now();
+                let mut c = client(port);
+                assert_eq!(ask(&mut c, &address, 5173), 0, "{address:?}");
+                assert_eq!(word(&mut c), "host", "{address:?}, windows: {windows}");
+                assert!(from.elapsed() < Duration::from_millis(1500));
+            }
+        }
+    }
+}
+
+/// Two servers of the host share a port number, one on each loopback address: the page gets the one it named, each
+/// time, also over a slow ssh.
+#[test]
+fn two_servers_on_one_port_of_the_host_are_told_apart() {
+    let door = door_that(Box::new(|a, c| {
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = c.write_all(&YES);
+        let _ = c.write_all(if a[0] == 1 { b"four" } else { b"six6" });
+        let _ = c.read(&mut [0u8; 1]);
+    }));
+    let port = proxy(Arc::new(move || Ok(door)));
+    for _ in 0..5 {
+        for (address, want) in [
+            (name("localhost"), "six6"),
+            (loop6(), "six6"),
+            (LOOP4.to_vec(), "four"),
+        ] {
+            let mut c = client(port);
+            assert_eq!(ask(&mut c, &address, 5173), 0);
+            assert_eq!(word(&mut c), want, "{address:?}");
+        }
+    }
+}
+
+/// An ssh door that answers wrong, late or not at all ends in a refusal in its time, and this PC's server on the same
+/// port is not tried instead.
+#[test]
+fn a_door_that_misbehaves_is_a_refusal_and_never_a_way_to_this_pc() {
+    let (mine, reached) = server("mine");
+    let acts: Vec<(&str, Box<Act>)> = vec![
+        ("closes", Box::new(|_, _| ())),
+        (
+            "never answers",
+            Box::new(|_, c| {
+                let _ = c.read(&mut [0u8; 1]);
+            }),
+        ),
+        (
+            "refuses",
+            Box::new(|_, c| {
+                let _ = c.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]);
+            }),
+        ),
+        (
+            "is no SOCKS",
+            Box::new(|_, c| {
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            }),
+        ),
+        (
+            "has no such address kind",
+            Box::new(|_, c| {
+                let _ = c.write_all(&[5, 0, 0, 9, 0, 0, 0, 0, 0, 0]);
+            }),
+        ),
+        (
+            "stops half way",
+            Box::new(|_, c| {
+                let _ = c.write_all(&YES[..6]);
+                let _ = c.read(&mut [0u8; 1]);
+            }),
+        ),
+    ];
+    let quick = Limits {
+        connect_time: Duration::from_millis(400),
+        ..limits()
+    };
+    for (what, act) in acts {
+        let door = door_that(act);
+        let port = proxy_with(Arc::new(move || Ok(door)), quick);
+        for address in [name("localhost"), name("box.local")] {
+            // `box.local` goes out as a name, which this stand-in does not read: closed or stuck, both are fine here.
+            let mut c = client(port);
+            let from = Instant::now();
+            assert_eq!(ask(&mut c, &address, mine), 4, "{what}: {address:?}");
+            assert!(from.elapsed() < Duration::from_secs(5), "{what}");
+        }
+    }
+    // An ssh that has just died: nobody listens on its port.
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone = nobody.local_addr().unwrap().port();
+    drop(nobody);
+    let port = proxy_with(Arc::new(move || Ok(gone)), quick);
+    assert_eq!(ask(&mut client(port), &name("localhost"), mine), 4);
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
+}
+
+/// ssh dies while a page's connection is open: the page is told by the close.
+#[test]
+fn an_ssh_that_dies_closes_the_pages_connection() {
+    let door = door_that(Box::new(|_, c| {
+        let _ = c.write_all(&YES);
+        let _ = c.write_all(b"host");
+        std::thread::sleep(Duration::from_millis(200));
+    }));
+    let port = proxy(Arc::new(move || Ok(door)));
+    let mut c = client(port);
+    assert_eq!(ask(&mut c, &name("localhost"), 5173), 0);
+    assert_eq!(word(&mut c), "host");
+    assert!(closed_within(&mut c, Duration::from_secs(5)));
+}
+
+/// The server takes no more of an upload and the browser leaves: its end is behind bytes nobody reads. The tunnel and
+/// its place go all the same.
+#[test]
+fn a_stuck_upload_does_not_keep_the_tunnel_of_a_browser_that_left() {
+    let deaf = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (door, _) = ssh_door(deaf.local_addr().unwrap().port());
+    let one = Limits {
+        connections: 1,
+        ..limits()
+    };
+    let port = proxy_with(Arc::new(move || Ok(door)), one);
+    let mut c = client(port);
+    assert_eq!(ask(&mut c, &name("localhost"), 5173), 0);
+    let (_held, _) = deaf.accept().unwrap();
+    c.set_write_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let mut sent = 0;
+    while sent < 256 * 1024 * 1024 {
+        match c.write(&[0u8; 64 * 1024]) {
+            Ok(n) => sent += n,
+            Err(_) => break,
+        }
+    }
+    assert!(sent < 256 * 1024 * 1024, "the upload never got stuck");
+    drop(c);
+    let end = Instant::now() + Duration::from_secs(8);
+    while try_ask(&mut client(port), &name("localhost"), 5173) != Some(0) {
+        assert!(Instant::now() < end, "its place is never free again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A client that stops at any point of the request is closed when the request's time is over, and its place is free.
+#[test]
+fn a_client_that_stops_half_way_is_closed_in_time() {
+    let (hosts, _) = server("host");
+    let (door, _) = ssh_door(hosts);
+    let few = Limits {
+        connections: 4,
+        ..limits()
+    };
+    let port = proxy_with(Arc::new(move || Ok(door)), few);
+    let mut all = vec![5, 1, 0, 5, 1, 0];
+    all.extend(name("localhost"));
+    all.extend(5173u16.to_be_bytes());
+    for stops_at in 0..all.len() {
+        let mut c = client(port);
+        c.write_all(&all[..stops_at]).unwrap();
+        assert!(
+            closed_within(&mut c, Duration::from_secs(5)),
+            "still open after {stops_at} bytes"
+        );
+    }
+    // A byte now and then does not buy more time.
+    let mut c = client(port);
+    let from = Instant::now();
+    while c.write_all(&[5]).is_ok() {
+        assert!(from.elapsed() < Duration::from_secs(5), "still open");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(ask(&mut client(port), &name("localhost"), 5173), 0);
+}
+
+#[test]
+fn past_the_most_connections_one_more_is_closed_and_places_come_back() {
+    let (hosts, _) = server("host");
+    let (door, _) = ssh_door(hosts);
+    let few = Limits {
+        connections: 8,
+        ..limits()
+    };
+    let port = proxy_with(Arc::new(move || Ok(door)), few);
+    let open: Vec<_> = (0..8)
+        .map(|_| {
+            let mut c = client(port);
+            assert_eq!(ask(&mut c, &name("localhost"), 5173), 0);
+            c
+        })
+        .collect();
+    for _ in 0..20 {
+        assert_eq!(try_ask(&mut client(port), &name("localhost"), 5173), None);
+    }
+    drop(open);
+    let end = Instant::now() + Duration::from_secs(8);
+    while try_ask(&mut client(port), &name("localhost"), 5173) != Some(0) {
+        assert!(Instant::now() < end, "no place came back");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Bytes with no meaning, some of them after a good start: the proxy ends each of them, reaches nothing on this PC and
+/// still serves.
+#[test]
+fn bytes_with_no_meaning_reach_nothing_and_stop_nothing() {
+    let (mine, reached) = server("mine");
+    let (hosts, _) = server("host");
+    let (door, _) = ssh_door(hosts);
+    let port = hostproxy::start(Arc::new(Shut), Arc::new(move || Ok(door)), limits()).unwrap();
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let starts: [&[u8]; 4] = [&[], &[5, 1, 0], &[5, 1, 0, 5, 1, 0], &[5, 1, 0, 5, 1, 0, 3]];
+    std::thread::scope(|s| {
+        for i in 0..200 {
+            let mut bytes = starts[i % starts.len()].to_vec();
+            bytes.extend((0..next() % 80).map(|_| next() as u8));
+            bytes.extend(mine.to_be_bytes());
+            s.spawn(move || {
+                let mut c = client(port);
+                let _ = c.write_all(&bytes);
+                let _ = c.shutdown(std::net::Shutdown::Write);
+                assert!(closed_within(&mut c, Duration::from_secs(9)), "{bytes:?}");
+            });
+        }
+    });
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
+    assert_eq!(ask(&mut client(port), &name("localhost"), mine), 0);
 }

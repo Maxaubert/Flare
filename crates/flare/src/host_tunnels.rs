@@ -76,10 +76,15 @@ enum Ssh {
 }
 
 /// Which computer this is, also after its address or its name changed: its id with its pinned host key, or with what
-/// ssh is pointed at when it has none. An id can be used again for another computer.
+/// ssh is pointed at when it has none, the port too (one address can lead to several computers). An id can be used again
+/// for another computer.
 pub fn computer(m: &Machine) -> (String, String) {
-    let who = m.host_key.as_deref().unwrap_or_else(|| m.target());
-    (m.id.clone(), who.to_string())
+    let who = match (&m.host_key, m.port) {
+        (Some(key), _) => key.clone(),
+        (None, Some(port)) => format!("{}:{port}", m.target()),
+        (None, None) => m.target().to_string(),
+    };
+    (m.id.clone(), who)
 }
 
 impl HostTunnels {
@@ -140,9 +145,10 @@ impl Drop for HostPage {
         let _ = std::thread::Builder::new()
             .name("flare-host-tunnel-idle".into())
             .spawn(move || {
-                std::thread::sleep(keep); // sync-ok: a thread of its own
-                if let Some(h) = host.upgrade() {
-                    h.close_idle();
+                let mut wait = Some(keep);
+                while let Some(left) = wait {
+                    std::thread::sleep(left); // sync-ok: a thread of its own
+                    wait = host.upgrade().and_then(|h| h.close_idle());
                 }
             });
     }
@@ -237,14 +243,21 @@ impl Host {
         answer
     }
 
-    /// Closes the ssh when no page has been open for [`Times::keep`]. A page that came and went since then has a check
-    /// of its own to come.
-    fn close_idle(&self) {
+    /// Closes the ssh when no page has been open for [`Times::keep`]; answers what is left of that time (a page came and
+    /// went since, or the sleep was a hair short).
+    fn close_idle(&self) -> Option<Duration> {
         let mut s = self.lock();
-        if s.pages == 0 && s.empty_since.elapsed() >= self.times.keep && matches!(s.ssh, Ssh::Up(_))
-        {
+        if s.pages > 0 {
+            return None;
+        }
+        let left = self.times.keep.saturating_sub(s.empty_since.elapsed());
+        if !left.is_zero() {
+            return Some(left);
+        }
+        if matches!(s.ssh, Ssh::Up(_)) {
             s.ssh = Ssh::Down;
         }
+        None
     }
 }
 
@@ -358,6 +371,48 @@ mod tests {
         assert_ne!(a.proxy_port(), c.proxy_port());
         c.open().unwrap();
         assert_eq!(ssh.count(), (2, 0));
+        // The same address at another port can be another computer.
+        let port = |p| Machine {
+            port: Some(p),
+            ..other.clone()
+        };
+        let (d, e) = (t.page(&port(2222)).unwrap(), t.page(&port(2223)).unwrap());
+        assert_ne!(d.proxy_port(), c.proxy_port());
+        assert_ne!(d.proxy_port(), e.proxy_port());
+    }
+
+    /// Many connections wait for a slow ssh that fails: one start, and all of them hear why.
+    #[test]
+    fn everyone_who_waits_for_a_slow_start_that_fails_hears_why() {
+        let (mut t, ssh) = tunnels();
+        let a = t.page(&studio()).unwrap();
+        ssh.slow.store(true, Ordering::SeqCst);
+        ssh.fails.store(true, Ordering::SeqCst);
+        std::thread::scope(|s| {
+            for _ in 0..16 {
+                s.spawn(|| assert!(a.open().unwrap_err().contains("no route")));
+            }
+        });
+        assert_eq!(ssh.count(), (1, 0));
+    }
+
+    /// The last page closes and a new one opens while ssh starts: the new page has that ssh.
+    #[test]
+    fn a_page_that_opens_while_ssh_starts_keeps_it() {
+        let (mut t, ssh) = tunnels();
+        let a = t.page(&studio()).unwrap();
+        ssh.slow.store(true, Ordering::SeqCst);
+        let host = Arc::clone(&a.host);
+        let asking = std::thread::spawn(move || host.door());
+        while ssh.count().0 == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(a);
+        let b = t.page(&studio()).unwrap();
+        assert!(asking.join().unwrap().is_ok());
+        std::thread::sleep(times().keep * 2);
+        b.open().unwrap();
+        assert_eq!(ssh.count(), (1, 0));
     }
 
     #[test]
@@ -463,7 +518,12 @@ mod tests {
         let a = t.page(&studio()).unwrap();
         a.open().unwrap();
         ssh.dead.store(true, Ordering::SeqCst);
-        a.open().unwrap();
+        // Many connections find it dead at once: one new start.
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| a.open().unwrap());
+            }
+        });
         assert_eq!(ssh.count(), (2, 1), "the old one is let go");
     }
 
@@ -522,7 +582,11 @@ mod tests {
             for mut c in door.incoming().flatten() {
                 take(&mut c, 3);
                 c.write_all(&[5, 0]).unwrap();
-                assert_eq!(take(&mut c, 16)[5..14], *b"localhost");
+                // `localhost` is the host's `::1` first.
+                assert_eq!(
+                    take(&mut c, 22)[3..20],
+                    *b"\x04\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01"
+                );
                 c.write_all(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00host")
                     .unwrap();
             }

@@ -3,7 +3,7 @@
 //!
 //! | The page asks for | Where it goes ([`way`]) |
 //! |---|---|
-//! | `localhost`, `*.localhost`, `127.*`, `0.0.0.0`, `::1` | through ssh to `localhost` on the host |
+//! | `localhost`, `*.localhost`, `127.*`, `0.0.0.0`, `::1` | through ssh to the host's own loopback ([`Local`]) |
 //! | a private address, a name that stays on a local network | through ssh to it, as the host sees it |
 //! | a public name or address | direct: looked up here, checked, and connected to what was checked |
 //! | a public name that points at a private address, this PC or a device beside it | refused |
@@ -14,15 +14,19 @@
 //!
 //! SOCKS5 and not HTTP: the browser then sends the name and leaves the lookup to the proxy, for `http:` and `ws:` too,
 //! and there is no HTTP to parse. The host rows go to the SOCKS door that `ssh -D` opens ([`Door`]). They have no idle
-//! limit while both sides are open: a quiet dev server's web socket would drop, and its page would load again by itself. ssh says yes before the
-//! far port has answered, so a port where nothing listens is a connection that closes at once.
+//! limit while both sides are open: a quiet dev server's web socket would drop, and its page would load again by
+//! itself.
+//!
+//! Measured with Windows' own OpenSSH 9.5 on both sides (2026-12-28): the door answers once the host has tried. A name
+//! the host does not know is a close with no answer. A port where nothing listens is a yes after 2 s and then a close,
+//! and `localhost` never gets past `::1` there, so this proxy asks for each loopback address itself ([`Local`]).
 //!
 //! Any program on this PC can use the port while ssh is up, and it leads to the host.
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::netproxy::{Limits, listen, on_this_pc, relay};
 
@@ -59,12 +63,38 @@ pub enum Target {
 /// Where a connection goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Way {
+    /// Through ssh to the host's own loopback, this address of it first.
+    Local(Local),
     /// Through ssh to this name or address, as the host sees it.
     Host(Target),
     /// From this PC to one of these checked public addresses.
     Direct(Vec<SocketAddr>),
     Refused(&'static str),
 }
+
+/// The loopback address of the host that is asked for first. The other one is asked when it does not answer: a dev
+/// server often listens on one of the two only, and a page's `localhost` says neither. The host's ssh is not left to
+/// pick: on Windows it stops at the first address, and a server on `127.0.0.1` alone was never reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Local {
+    /// `127.*` and `0.0.0.0`.
+    V4,
+    /// `[::1]`, and `localhost`, as a browser on the host tries it.
+    V6,
+}
+
+impl Local {
+    fn addresses(self) -> [IpAddr; 2] {
+        let (v4, v6) = (Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into());
+        match self {
+            Local::V4 => [v4, v6],
+            Local::V6 => [v6, v4],
+        }
+    }
+}
+
+/// How long the first loopback address may take before the second one is asked beside it.
+const SECOND: Duration = Duration::from_millis(50);
 
 /// What [`way`] asks the system.
 pub trait Lookup {
@@ -121,16 +151,20 @@ pub fn way(target: &Target, port: u16, system: &dyn Lookup) -> Way {
     if let Ok(ip) = name.trim_matches(['[', ']']).parse::<Ipv6Addr>() {
         return way_of_ip(ip.into(), port, system);
     }
+    // Before the parser, which would read `%31` as `1`.
+    if !plain_name(&name) {
+        return Way::Refused("that is not a plain host name");
+    }
     match url::Host::parse(&name) {
         Ok(url::Host::Ipv4(ip)) => return way_of_ip(ip.into(), port, system),
-        Ok(url::Host::Domain(d)) if d == name && plain_name(&name) => {}
+        Ok(url::Host::Domain(d)) if d == name => {}
         _ => return Way::Refused("that is not a plain host name"),
     }
-    if name == "metadata.google.internal" {
+    if KEY_NAMES.contains(&name.as_str()) {
         return Way::Refused(KEYS);
     }
     if name == "localhost" || name.ends_with(".localhost") {
-        return Way::Host(Target::Name("localhost".into()));
+        return Way::Local(Local::V6);
     }
     if crate::net::local_name(&name) {
         return Way::Host(Target::Name(name));
@@ -140,6 +174,8 @@ pub fn way(target: &Target, port: u16, system: &dyn Lookup) -> Way {
     };
     let kept: Vec<SocketAddr> = found
         .into_iter()
+        // `::ffff:8.8.8.8` is `8.8.8.8`, so both checks see the address that is connected to.
+        .map(|a| SocketAddr::new(a.ip().to_canonical(), a.port()))
         .filter(|a| crate::net::ip_refusal(a.ip()).is_none() && !system.too_near(a.ip()))
         .collect();
     if kept.is_empty() {
@@ -152,13 +188,33 @@ pub fn way(target: &Target, port: u16, system: &dyn Lookup) -> Way {
 /// Where a cloud computer gives out its own keys, beside 169.254.0.0/16 ([`private`]). A local name that the host's own
 /// lookup leads there is not seen here.
 const KEYS: &str = "a cloud computer's own keys are there";
-const KEYS_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254);
+/// Their names; the short ones are what a cloud computer's own lookup completes.
+const KEY_NAMES: [&str; 4] = [
+    "metadata",
+    "metadata.google.internal",
+    "instance-data",
+    "instance-data.ec2.internal",
+];
+
+/// The key addresses inside the private ranges: AWS `fd00:ec2::/32`, Google `fd20:ce::254`, OpenStack
+/// `fe80::a9fe:a9fe`, Alibaba `100.100.100.200`.
+fn gives_keys(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.octets() == [100, 100, 100, 200],
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            s[..2] == [0xfd00, 0xec2]
+                || s == [0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254]
+                || s == [0xfe80, 0, 0, 0, 0, 0, 0xa9fe, 0xa9fe]
+        }
+    }
+}
 
 fn way_of_ip(ip: IpAddr, port: u16, system: &dyn Lookup) -> Way {
     // `::ffff:127.0.0.1` is `127.0.0.1`.
     let ip = ip.to_canonical();
     if ip.is_loopback() || ip.is_unspecified() {
-        return Way::Host(Target::Name("localhost".into()));
+        return Way::Local(if ip.is_ipv4() { Local::V4 } else { Local::V6 });
     }
     if crate::net::ip_refusal(ip).is_none() {
         return if system.too_near(ip) {
@@ -167,7 +223,7 @@ fn way_of_ip(ip: IpAddr, port: u16, system: &dyn Lookup) -> Way {
             Way::Direct(vec![SocketAddr::new(ip, port)])
         };
     }
-    if ip == IpAddr::V6(KEYS_V6) {
+    if gives_keys(ip) {
         return Way::Refused(KEYS);
     }
     if private(ip) {
@@ -234,9 +290,14 @@ fn serve(mut client: TcpStream, system: &dyn Lookup, door: &Door, limits: Limits
             return say(&mut client, NOT_ALLOWED);
         }
         Way::Direct(at) => (
-            at.iter()
-                .find_map(|a| TcpStream::connect_timeout(a, limits.connect_time).ok()),
+            first_that_answers(&at, limits.connect_time, limits.connect_time * 3),
             true,
+        ),
+        Way::Local(first) => (
+            door()
+                .ok()
+                .and_then(|at| to_loopback(at, first, port, limits)),
+            false,
         ),
         Way::Host(to) => (
             door()
@@ -252,6 +313,46 @@ fn serve(mut client: TcpStream, system: &dyn Lookup, door: &Door, limits: Limits
     if client.write_all(&answer(OK)).is_ok() {
         relay(client, upstream, limits.idle, limited);
     }
+}
+
+/// A connection to the first of `at` that answers in `each`; no other one is tried after `whole`, so a name with
+/// hundreds of silent addresses does not hold its thread for an hour.
+fn first_that_answers(at: &[SocketAddr], each: Duration, whole: Duration) -> Option<TcpStream> {
+    let end = Instant::now() + whole;
+    at.iter().find_map(|a| {
+        let left = end.checked_duration_since(Instant::now())?.min(each);
+        (!left.is_zero())
+            .then(|| TcpStream::connect_timeout(a, left).ok())
+            .flatten()
+    })
+}
+
+/// A connection to the host's loopback at `port`: `first`'s address, and the other one as soon as that one is refused,
+/// or beside it when it has not answered in [`SECOND`]. The first yes is taken and the other one is closed.
+fn to_loopback(door_port: u16, first: Local, port: u16, limits: Limits) -> Option<TcpStream> {
+    let (tell, told) = std::sync::mpsc::channel();
+    let mut open = 0;
+    for ip in first.addresses() {
+        let tell = tell.clone();
+        let asking = std::thread::Builder::new()
+            .name("flare-hostproxy-ask".into())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let _ = tell.send(through(door_port, &Target::Ip(ip), port, limits).ok());
+            });
+        if asking.is_err() {
+            continue;
+        }
+        open += 1;
+        match told.recv_timeout(SECOND) {
+            Ok(Some(s)) => return Some(s),
+            Ok(None) => open -= 1,
+            Err(_) => {}
+        }
+    }
+    // Each asker ends in its own time and tells; one that could not has let go of its end.
+    drop(tell);
+    (0..open).find_map(|_| told.recv().ok().flatten())
 }
 
 /// An answer with no address in it: a browser reads only its code.
@@ -416,6 +517,9 @@ mod tests {
                 "to-private.example" => &["192.168.1.1", "10.0.0.1", "fd00::1"],
                 "to-loopback.example" => &["127.0.0.1", "::1"],
                 "to-own.example" => &["8.8.4.4"],
+                "mapped-near.example" => &["::ffff:8.8.4.4"],
+                "mapped-private.example" => &["::ffff:10.0.0.1", "::ffff:127.0.0.1"],
+                "mapped-public.example" => &["::ffff:8.8.8.8"],
                 "to-neighbour.example" => &["2606:4700:1::9"],
                 "mixed.example" => &["127.0.0.1", "2606:4700:1::9", "8.8.8.8"],
                 _ => return Err(io::ErrorKind::NotFound.into()),
@@ -445,27 +549,102 @@ mod tests {
 
     #[test]
     fn every_spelling_of_this_computer_means_the_host() {
-        for t in [
-            name("localhost"),
-            name("LocalHost."),
-            name("app.localhost"),
-            name("a.b.localhost."),
-            name("127.0.0.1"),
-            name("127.1"),
-            name("0x7f000001"),
-            name("2130706433"),
-            name("0"),
-            name("::1"),
-            name("[::1]"),
-            ip("127.0.0.1"),
-            ip("127.8.9.10"),
-            ip("0.0.0.0"),
-            ip("::1"),
-            ip("::"),
-            ip("::ffff:127.0.0.1"),
+        for (first, spelled) in [
+            (
+                Local::V6,
+                vec![
+                    name("localhost"),
+                    name("LocalHost."),
+                    name("localhost.."),
+                    name("app.localhost"),
+                    name("a.b.localhost."),
+                    name("::1"),
+                    name("[::1]"),
+                    name("0:0:0:0:0:0:0:1"),
+                    ip("::1"),
+                    ip("::"),
+                ],
+            ),
+            (
+                Local::V4,
+                vec![
+                    name("127.0.0.1"),
+                    name("127.0.0.1."),
+                    name("127.1"),
+                    name("127.0.1"),
+                    name("0177.0.0.1"),
+                    name("0x7f.1"),
+                    name("0X7F000001"),
+                    name("2130706433"),
+                    name("017700000001"),
+                    name("0"),
+                    name("0x"),
+                    name("::ffff:7f00:1"),
+                    name("[::ffff:127.0.0.1]"),
+                    ip("127.0.0.1"),
+                    ip("127.8.9.10"),
+                    ip("0.0.0.0"),
+                    ip("::ffff:127.0.0.1"),
+                    ip("::ffff:0.0.0.0"),
+                ],
+            ),
         ] {
-            assert_eq!(way(&t, 5173, &Fake), Way::Host(name("localhost")), "{t:?}");
+            for t in spelled {
+                assert_eq!(way(&t, 5173, &Fake), Way::Local(first), "{t:?}");
+            }
         }
+    }
+
+    /// The name is looked up once, and what is connected to is what that one lookup gave: a name that points somewhere
+    /// else the next time has nobody to tell.
+    #[test]
+    fn a_name_that_changes_after_the_check_is_never_asked_again() {
+        struct Changes(std::cell::Cell<usize>);
+        impl Lookup for Changes {
+            fn resolve(&self, _: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+                self.0.set(self.0.get() + 1);
+                let ip = if self.0.get() == 1 {
+                    "8.8.8.8"
+                } else {
+                    "127.0.0.1"
+                };
+                Ok(vec![SocketAddr::new(ip.parse().unwrap(), port)])
+            }
+            fn too_near(&self, _: IpAddr) -> bool {
+                false
+            }
+        }
+        let names = Changes(Default::default());
+        let got = way(&name("rebind.example"), 80, &names);
+        assert_eq!(got, Way::Direct(vec!["8.8.8.8:80".parse().unwrap()]));
+        assert_eq!(names.0.get(), 1);
+        // Asked anew, the new answer is checked anew.
+        assert!(matches!(
+            way(&name("rebind.example"), 80, &names),
+            Way::Refused(_)
+        ));
+    }
+
+    /// An IPv4 address in its IPv6 clothes is checked as the IPv4 one: this PC and its neighbours are known in it.
+    #[test]
+    fn an_ipv4_address_inside_an_ipv6_one_is_checked_as_ipv4() {
+        for t in [name("mapped-near.example"), name("mapped-private.example")] {
+            assert!(matches!(way(&t, 80, &Fake), Way::Refused(_)), "{t:?}");
+        }
+        assert_eq!(
+            way(&name("mapped-public.example"), 80, &Fake),
+            Way::Direct(vec!["8.8.8.8:80".parse().unwrap()])
+        );
+    }
+
+    /// No address here answers (nothing is sent past this PC: port 1 of its own loopback).
+    #[test]
+    fn a_name_with_many_silent_addresses_ends_in_time() {
+        let at = vec![SocketAddr::from(([127, 0, 0, 1], 1)); 2000];
+        let from = Instant::now();
+        let whole = Duration::from_millis(400);
+        assert!(first_that_answers(&at, Duration::from_millis(100), whole).is_none());
+        assert!(from.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
@@ -543,11 +722,27 @@ mod tests {
             name("box:80"),
             name("b\u{f8}x.local"),
             name("a\nb"),
+            name("localhost\0.example"),
+            name("fe80::1%eth0"),
+            name("[::1%1]"),
+            name("[127.0.0.1]"),
+            name("::127.0.0.1"),
+            name("1.2.3.4.5"),
+            name("%31%32%37.0.0.1"),
+            name("127.0.0.1%00"),
+            name(".localhost"),
             name(&"a".repeat(254)),
             ip("169.254.169.254"),
             name("169.254.169.254"),
             ip("::ffff:169.254.169.254"),
             ip("fd00:ec2::254"),
+            ip("fd00:ec2::23"),
+            ip("fd20:ce::254"),
+            ip("fe80::a9fe:a9fe"),
+            ip("100.100.100.200"),
+            name("0xa9fea9fe"),
+            name("metadata"),
+            name("instance-data"),
             name("Metadata.Google.Internal."),
             ip("224.0.0.1"),
             ip("255.255.255.255"),

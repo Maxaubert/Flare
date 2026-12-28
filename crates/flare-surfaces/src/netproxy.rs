@@ -279,8 +279,11 @@ pub(crate) fn relay(client: TcpStream, upstream: TcpStream, idle: Duration, limi
     // Each handle of its own: on Windows a copy does not get the times that are set after it was made.
     for s in [&client, &upstream, &client2, &upstream2] {
         let _ = s.set_read_timeout(Some(tick));
-        let _ = s.set_write_timeout(limited.then_some(idle));
     }
+    // A server that takes no more of what the browser sent hides the browser's end behind it, so that write always has
+    // its limit. The other way needs none: a write to a browser that left fails.
+    let _ = upstream.set_write_timeout(Some(idle));
+    let _ = client2.set_write_timeout(limited.then_some(idle));
     let clock = Arc::new(Clock {
         start: Instant::now(),
         last_ms: AtomicU64::new(0),
@@ -311,7 +314,8 @@ fn pipe(mut from: TcpStream, mut to: TcpStream, clock: &Clock, idle: Duration) {
             Ok(0) => {
                 let _ = to.shutdown(Shutdown::Write);
                 clock.touch();
-                clock.limited.store(true, Ordering::Relaxed);
+                // Its reader must see the touch above too, or a long quiet tunnel would end at once.
+                clock.limited.store(true, Ordering::Release);
                 return;
             }
             Ok(n) => {
@@ -326,7 +330,7 @@ fn pipe(mut from: TcpStream, mut to: TcpStream, clock: &Clock, idle: Duration) {
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
-                if clock.limited.load(Ordering::Relaxed) && clock.idle() >= idle {
+                if clock.limited.load(Ordering::Acquire) && clock.idle() >= idle {
                     break;
                 }
             }
