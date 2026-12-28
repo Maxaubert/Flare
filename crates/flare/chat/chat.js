@@ -641,6 +641,8 @@
         list.insertBefore(it.el, S.items.has(next) ? S.items.get(next).el : null);
         if (item.k === 'me' && !mine.has(item.id) && !m.all && head.from >= was.from) sent = true;
       }
+      // The work does not fold away under somebody who reads or marks it.
+      if (it.item && it.item.k === 'ai' && it.item.end === null && item.end !== null && (!S.stick || marking())) S.ui.open.add('f' + n);
       it.item = item;
       S.items.set(n, it);
       dirty.add(n);

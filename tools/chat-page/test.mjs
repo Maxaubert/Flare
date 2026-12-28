@@ -662,6 +662,30 @@ test('with marked text the end is a button away', 'writing', async (p) => {
   assert.deepEqual(r, [false, true, true]);
 });
 
+test('the end of a turn moves nothing under a reader, and folds for the others', 'writing', async (p) => {
+  await p.cmd('Emulation.setDeviceMetricsOverride', { width: 1280, height: 420, deviceScaleFactor: 1, mobile: false });
+  await sleep(200);
+  const r = await p.run(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms)), log = document.getElementById('log'), out = [], live = app.chat.set[1][1];
+    const end = () => app.tell({ t: 'chat', all: false, ...app.chat, state: 'idle', since: null, set: [[1, { ...live, end: 'done', took: 9000 }]] });
+    log.scrollTop -= 60;
+    await wait(200);
+    const at = document.querySelectorAll('.live .md p')[1], y = at.getBoundingClientRect().y;
+    getSelection().setBaseAndExtent(at.firstChild, 0, at.firstChild, 5);
+    end();
+    await wait(200);
+    out.push(at.isConnected && Math.abs(at.getBoundingClientRect().y - y) < 2, String(getSelection()));
+    getSelection().removeAllRanges();
+    app.id = 'tab-2';
+    app.show('writing');
+    await wait(100);
+    end();
+    await wait(100);
+    return [...out, document.querySelector('.took-open').getAttribute('aria-expanded')];
+  });
+  assert.deepEqual(r, [true, 'Found', 'false']);
+});
+
 test('Shift+Tab is the next mode, never the one that asks nothing', 'done', async (p) => {
   await p.run(`${FIELD}.focus()`);
   await clear(p);
