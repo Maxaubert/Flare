@@ -97,7 +97,7 @@ impl AppCtl {
     fn open_folder_window(&mut self, win: FolderWindow, desk: Option<FarDesk>) {
         let Some(app) = self.app() else { return };
         let taken = app.get_dialog_open() || app.get_pask_open() || app.get_wtree_open();
-        if taken || self.ssearch.is_some() || self.ask.is_some() || self.update_up() {
+        if taken || self.search_sheet_up() || self.ask.is_some() || self.update_up() {
             return;
         }
         self.close_menu_quietly();

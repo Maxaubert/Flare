@@ -12251,6 +12251,21 @@ own grey. An id never changes its colour: a saved pick keeps its name. Held by
 `every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
 `the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
 
+2037. **Find a tab ends with a row that looks in the old sessions, and typing alone never does.** From two characters on
+the last row of the sidebar's list is "Search old sessions for ...", under the tabs that match or under 'No open tab has
+"..."'. The arrows reach it, and Enter or a click starts it with the words already typed. Only then do they go to the
+linked computers. The sessions stand under the tabs with the agent's icon, and the first one is marked, so a second Enter
+opens it. Another letter ends the search and the row is back. Escape, a pick and Enter on a tab clear it, and nothing said
+in a session stays on the window. It is the history search (`SearchUi`, `Sheet`) with its rows in the sidebar, never a
+second search: there is one at a time, and the sheet takes over from it. A row the find box hides takes no room now (it
+kept a gap of 4 px, which left a hole above this row). Native: `appctl/side_find_glue.rs`, `ui/side_old.slint`. Held by
+`the_last_row_of_find_a_tab_offers_the_old_sessions_and_typing_starts_nothing`,
+`enter_searches_the_old_sessions_in_the_sidebar_and_enter_opens_one`,
+`the_mark_goes_from_the_tabs_to_the_old_sessions_and_round`,
+`another_letter_ends_the_old_search_and_asks_no_computer`, `the_sheet_takes_over_from_the_sidebars_search`
+(`appctl/tests/session_search_tests.rs`) and `a_row_the_find_box_hides_takes_no_room`. Source: issue #501, the owner's pick
+of mockup version 2, 2026-12-27.
+
 2032. **The folder menu has one row for the recent folders, "Recent folders", with all of them in its flyout.** Max,
 2026-12-26: "I want to collapse all those into one". Up to 30 recents made the menu longer than the window. The flyout
 holds the recents and the starters. The pins stay in the menu, above that row, because they are one press away on
