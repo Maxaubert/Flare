@@ -83,9 +83,7 @@ impl AppCtl {
 
     /// Tab `id` becomes this chat, or a terminal again (None): in the tabs, for its marks, and for its shell, which
     /// takes no typing while it is one. Whatever Flare was about to type there is let go. False when nothing changed.
-    // The switch between the two calls it.
     #[cfg(any(test, feature = "chat"))]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_tab_chat(&mut self, id: &str, chat: Option<ChatTab>) -> bool {
         if !self.model.set_chat(id, chat) {
             return false;
@@ -106,6 +104,7 @@ impl AppCtl {
             self.rc_tab_gone(id);
             // A plugin's form answer under way ends at its next step, which logs it (`answer_scope`).
         }
+        self.chat_shown(id, chat.is_some());
         let of = chat.map(|c: ChatTab| (DetectedAgent::from(c.agent), c.session));
         self.hub.set_chat(id, of);
         // A Compact, an End or a line that waits there finds no terminal of its own at its next step, and goes.

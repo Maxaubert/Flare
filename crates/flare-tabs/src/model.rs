@@ -277,6 +277,11 @@ impl TabModel {
         self.chats.get(id)
     }
 
+    /// Any tab shows a chat.
+    pub fn has_chats(&self) -> bool {
+        !self.chats.is_empty()
+    }
+
     /// Tab `id` shows this chat, or its terminal again (None). Only a local shell tab with an agent that can chat; false
     /// for any other, and when nothing changed.
     pub fn set_chat(&mut self, id: &str, chat: Option<ChatTab>) -> bool {

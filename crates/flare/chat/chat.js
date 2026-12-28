@@ -735,6 +735,32 @@
       field.setSelectionRange(a + m.text.length, a + m.text.length);
       typed();
     },
+    // An editing key the window got in the page's place, done as the browser does it in the field.
+    edit(m) {
+      if (field.readOnly) return;
+      field.focus();
+      const sel = getSelection(), word = m.word === true;
+      const go = (dir, by, n = 1) => { for (let i = 0; i < n; i++) sel.modify(m.shift === true ? 'extend' : 'move', dir, by); };
+      const cut = (dir) => {
+        if (field.selectionStart === field.selectionEnd) sel.modify('extend', dir, word ? 'word' : 'character');
+        field.setRangeText('', field.selectionStart, field.selectionEnd, 'end');
+      };
+      switch (m.key) {
+        case 'Backspace': cut('backward'); break;
+        case 'Delete': cut('forward'); break;
+        case 'ArrowLeft': go('backward', word ? 'word' : 'character'); break;
+        case 'ArrowRight': go('forward', word ? 'word' : 'character'); break;
+        case 'Home': go('backward', word ? 'documentboundary' : 'lineboundary'); break;
+        case 'End': go('forward', word ? 'documentboundary' : 'lineboundary'); break;
+        case 'ArrowUp': go('backward', 'line'); break;
+        case 'ArrowDown': go('forward', 'line'); break;
+        case 'PageUp': go('backward', 'line', 8); break;
+        case 'PageDown': go('forward', 'line', 8); break;
+        case 'SelectAll': field.select(); break;
+        default: return;
+      }
+      typed();
+    },
     files(m) { S.files = m.files || []; drawDock(); },
     focus() { if (!menu) field.focus(); },
     hold(m) { hold(Math.min(5000, Math.max(0, m.ms || 0))); drawAnswers(); },

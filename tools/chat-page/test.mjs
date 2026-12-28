@@ -457,6 +457,29 @@ test('insert, hold, copied, focus and theme', 'asks', async (p) => {
   assert.deepEqual(await p.run(() => { const s = document.documentElement.style, c = getComputedStyle(document.body); return [document.documentElement.className, s.getPropertyValue('--accent'), s.getPropertyValue('--onAccent') === 'x;}', s.getPropertyValue('--bg'), c.fontSize]; }), ['light', '#123456', false, '', '21px']);
 });
 
+test('editing keys the window got act in the field', 'empty', async (p) => {
+  const at = () => p.run(`[${FIELD}.value, ${FIELD}.selectionStart, ${FIELD}.selectionEnd]`);
+  const key = (key, more = {}) => tell(p, { t: 'edit', key, ...more });
+  await tell(p, { t: 'insert', text: 'one two three' });
+  await key('Backspace');
+  assert.deepEqual(await at(), ['one two thre', 12, 12]);
+  await key('Backspace', { word: true });
+  assert.deepEqual(await at(), ['one two ', 8, 8]);
+  await key('Home');
+  await key('Delete');
+  await tell(p, { t: 'insert', text: 'O' });
+  assert.deepEqual(await at(), ['One two ', 1, 1]);
+  await key('End', { shift: true });
+  assert.deepEqual(await at(), ['One two ', 1, 8]);
+  await key('SelectAll');
+  await tell(p, { t: 'insert', text: 'a\nb' });
+  await key('ArrowUp');
+  await key('ArrowLeft', { shift: true });
+  assert.deepEqual(await at(), ['a\nb', 0, 1]);
+  await key('Escape');
+  assert.deepEqual(await at(), ['a\nb', 0, 1]);
+});
+
 test('marked words live on in the paragraph that is written', 'empty', async (p) => {
   const r = await p.run(async () => {
     const c = CHATS, out = [];

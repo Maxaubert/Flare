@@ -6596,10 +6596,7 @@ impl AppCtl {
             });
             if !over_panel && self.drawer_is_at(cursor_css.1) {
                 self.drawer_dropped(&path);
-            } else if cursor_css.1 >= BAR_H
-                && !over_panel
-                && !self.app().is_some_and(|a| a.get_chat_on())
-            {
+            } else if cursor_css.1 >= BAR_H && !over_panel {
                 let front = self.front_tab();
                 if let Some(id) = self.front_id().filter(|id| self.is_chat(id)) {
                     let paths: Vec<String> =

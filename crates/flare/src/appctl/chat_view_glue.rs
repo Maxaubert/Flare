@@ -39,16 +39,18 @@ mod off {
         pub(in crate::appctl) fn chat_window_back(&self) {}
         pub(in crate::appctl) fn chat_new_tab(&mut self, _id: &str) {}
         pub(in crate::appctl) fn chat_tab_gone(&mut self, _id: &str) {}
+        pub(in crate::appctl) fn chat_shown(&mut self, _id: &str, _on: bool) {}
     }
 }
 
 #[cfg(any(test, feature = "chat"))]
 mod on {
-    use std::collections::HashSet;
     use std::rc::Rc;
     use std::sync::Arc;
 
+    use flare_agent::kinds::AgentKind;
     use flare_tabs::keymap::KeyContext;
+    use flare_tabs::restore::ChatTab;
     use flare_term::keys::KeyEvent;
     use flare_web::KeyPress;
     use serde_json::json;
@@ -65,9 +67,8 @@ mod on {
     /// A question to the system about the window with this handle (None: a window that is not the system's).
     pub type AskSystem = Rc<dyn Fn(Option<isize>) -> bool>;
 
-    /// Which tabs show their chat.
+    /// What the view asks from outside. Which tabs show their chat is in the tabs themselves (`TabModel::chat_of`).
     pub struct ChatTabs {
-        tabs: HashSet<String>,
         /// New tabs show the test page ([`TEST_VAR`]).
         pub test: bool,
         /// The system's keyboard focus is on the window itself, not on a page in it and not with another app.
@@ -100,7 +101,6 @@ mod on {
     impl ChatTabs {
         pub fn from_env() -> Self {
             Self {
-                tabs: HashSet::new(),
                 test: std::env::var_os(TEST_VAR).is_some_and(|v| v == "1"),
                 window_has_keyboard: Rc::new(window_has_keyboard),
                 ctrl_down: Rc::new(ctrl_down),
@@ -111,26 +111,32 @@ mod on {
     impl AppCtl {
         // ---- which tabs ---------------------------------------------------------------------------------------------
 
-        /// The tab shows its chat (true) or its terminal. The terminal goes on behind the chat, untouched.
+        /// The tab shows its chat (true: one of Claude's with no session yet) or its terminal, which goes on behind it.
+        // The test page's switch and the tests; the switch between the two brings a session along.
         pub(crate) fn set_chat_tab(&mut self, id: &str, on: bool) {
-            if on {
-                self.chat_tabs.tabs.insert(id.to_string());
-                // A find bar over the terminal would hide the chat and keep its keys.
-                if self.term.find_is_open() {
-                    self.term.find_close();
-                    self.push_term();
-                }
-            } else if self.chat_tabs.tabs.remove(id) {
-                self.web.chat_forget(id);
-            }
-            self.refresh();
+            let chat = on.then_some(ChatTab {
+                agent: AgentKind::Claude,
+                session: None,
+            });
+            self.set_tab_chat(id, chat);
             self.focus_terminal();
+        }
+
+        /// Tab `id` became a chat (`on`) or a terminal: the page side of `AppCtl::chat_applied`.
+        pub(in crate::appctl) fn chat_shown(&mut self, id: &str, on: bool) {
+            if !on {
+                self.web.chat_forget(id);
+            } else if self.term.find_is_open() {
+                // A find bar over the terminal would hide the chat and keep its keys.
+                self.term.find_close();
+                self.push_term();
+            }
         }
 
         /// The tab in front, when it shows its chat.
         pub(crate) fn chat_front(&self) -> Option<String> {
             let t = self.model.active_shell()?;
-            self.chat_tabs.tabs.contains(&t.id).then(|| t.id.clone())
+            self.is_chat(&t.id).then(|| t.id.clone())
         }
 
         pub(in crate::appctl) fn chat_new_tab(&mut self, id: &str) {
@@ -140,9 +146,7 @@ mod on {
         }
 
         pub(in crate::appctl) fn chat_tab_gone(&mut self, id: &str) {
-            if self.chat_tabs.tabs.remove(id) {
-                self.web.chat_forget(id);
-            }
+            self.web.chat_forget(id);
         }
 
         // ---- the page -----------------------------------------------------------------------------------------------
@@ -151,7 +155,7 @@ mod on {
         pub(in crate::appctl) fn chat_sync(&mut self) {
             let Some(app) = self.app() else { return };
             let front = self.chat_front();
-            let any = !self.chat_tabs.tabs.is_empty();
+            let any = self.model.has_chats();
             let ctx = self.key_context();
             self.web.sync_chat(&app, front.as_deref(), any, ctx);
             // The test page is Flare's own to fill: it only hears which tab it draws.
