@@ -35,7 +35,10 @@ fn stand_in() {
     match how.as_str() {
         "claude" => as_claude(),
         "codex" => as_codex(),
-        "sleep" => std::thread::sleep(LONG),
+        "sleep" => {
+            std::fs::write("up", "").expect("a file");
+            std::thread::sleep(LONG);
+        }
         "leaves" => leaves(false, 0),
         "holds" => leaves(true, 0),
         #[cfg(windows)]
@@ -118,6 +121,11 @@ fn leaves(holds: bool, flags: u32) {
     #[cfg(not(windows))]
     let _ = flags;
     let child = c.spawn().expect("it starts");
+    // It says its first lines before the run is gone: a write to a closed pipe would end it.
+    let from = Instant::now();
+    while !Path::new("up").exists() && from.elapsed() < LONG {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     std::fs::write("pid.new", child.id().to_string()).expect("a file");
     std::fs::rename("pid.new", "pid").expect("a file");
     eprintln!("last words");
