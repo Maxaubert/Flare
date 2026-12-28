@@ -241,7 +241,7 @@ button.took-open:hover { color: var(--fg); }
 #foot { display: flex; align-items: center; gap: .25rem; height: 2.5rem; padding: 0 .4375rem .5rem .5rem; }
 #foot.asks { height: 2.75rem; padding-block: .5rem; }
 #foot .gap { flex: 1; min-width: 0; }
-.tool { height: 1.75rem; min-width: 1.75rem; border-radius: .5rem; color: var(--muted); }
+.tool { display: inline-flex; align-items: center; justify-content: center; flex: none; white-space: nowrap; height: 1.75rem; min-width: 1.75rem; border-radius: .5rem; color: var(--muted); }
 .tool:hover, .tool[aria-expanded=true] { background: var(--hover); color: var(--fg); }
 .tool.mode { padding: 0 .5rem; gap: .25rem; font-size: .75rem; line-height: 1rem; } .tool.mode svg { width: .75rem; height: .75rem; }
 .tool.model { min-width: 0; padding: 0 .5rem; gap: .375rem; margin-right: .25rem; color: color-mix(in srgb, var(--fg) 80%, transparent); font-weight: 500; flex-shrink: 1; }

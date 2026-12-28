@@ -13,6 +13,7 @@
 //! Flare's own, not in `fb-agents` (2026-12-28):
 //! - [`attach`]: pictures and files that go with a message.
 //! - [`step`]: what a step is, and what an edit changes. Pure.
+//! - [`page`]: the page that draws a chat, and what it and the app say to each other. Pure.
 //! - [`input`]: what a step was given, bounded. Pure.
 //! - [`writer`]: who writes to a session now, the terminal or the chat. Pure.
 //! - `tree`: a process with all that it starts, through `flare_proc`.
@@ -27,6 +28,7 @@ pub mod codex;
 pub mod event;
 pub mod handoff;
 pub mod input;
+pub mod page;
 pub mod run;
 pub mod step;
 mod tree;
