@@ -300,14 +300,17 @@ fn only_what_changed_is_sent() {
     // A new part, and what comes after it, in their order. What stands before them is not sent again.
     play(&mut c, vec![step("s"), text("\n\nEnd")]);
     let m = s.news(&c, &head);
-    assert_eq!((m.len(), &m[0]["t"], &m[0]["part"]), (2, &json!("steps"), &json!(1)));
-    let one = &m[0]["set"][0];
-    assert_eq!((&one[0], &one[1]["kind"], &one[1]["ok"]), (&json!(0), &json!("edit"), &Value::Null));
-    // The diff says what changes: the raw texts do not come beside it.
     assert_eq!(
-        one[1]["input"],
-        json!([["file_path", "a.rs"]])
+        (m.len(), &m[0]["t"], &m[0]["part"]),
+        (2, &json!("steps"), &json!(1))
     );
+    let one = &m[0]["set"][0];
+    assert_eq!(
+        (&one[0], &one[1]["kind"], &one[1]["ok"]),
+        (&json!(0), &json!("edit"), &Value::Null)
+    );
+    // The diff says what changes: the raw texts do not come beside it.
+    assert_eq!(one[1]["input"], json!([["file_path", "a.rs"]]));
     assert_eq!(
         one[1]["diffs"],
         json!([{"path": "a.rs", "add": 1, "del": 1, "more": false,
@@ -525,10 +528,7 @@ fn page(has: &mut Vec<Value>, all: &[Value]) {
             }
             continue;
         }
-        let (part, parts) = (
-            at("part"),
-            has[at("item")]["parts"].as_array_mut().unwrap(),
-        );
+        let (part, parts) = (at("part"), has[at("item")]["parts"].as_array_mut().unwrap());
         assert!(part <= parts.len(), "a part comes after the one before it");
         if m["t"] == "append" {
             if part == parts.len() {
@@ -621,5 +621,8 @@ fn a_step_does_not_send_the_others_again() {
     let m = s.news(&c, &head);
     assert_eq!(m.len(), 1);
     assert_eq!(m[0]["set"].as_array().unwrap().len(), 1);
-    assert_eq!((&m[0]["set"][0][0], &m[0]["set"][0][1]["ok"]), (&json!(7), &json!(false)));
+    assert_eq!(
+        (&m[0]["set"][0][0], &m[0]["set"][0][1]["ok"]),
+        (&json!(7), &json!(false))
+    );
 }

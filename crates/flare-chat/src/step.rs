@@ -283,7 +283,10 @@ mod tests {
             {"path": "empty.txt", "kind": {"type": "add"}, "diff": ""}
         ]));
         assert_eq!(d.len(), 5);
-        assert_eq!((d[3].path.as_str(), d[3].lines.len()), ("a.txt \u{2192} b.txt", 0));
+        assert_eq!(
+            (d[3].path.as_str(), d[3].lines.len()),
+            ("a.txt \u{2192} b.txt", 0)
+        );
         assert_eq!(d[4].path, "empty.txt");
         assert_eq!(rows(&d[0]), [('+', None, Some(1), "hi")]);
         assert_eq!((d[1].add, d[1].del), (0, 2));
