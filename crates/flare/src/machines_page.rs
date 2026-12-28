@@ -2079,10 +2079,10 @@ mod tests {
     #[test]
     fn the_dialog_finds_each_ssh_hosts_system_and_keeps_it() {
         let mut io = FakeIo {
-            hosts: vec!["home-pc".into(), "pi".into(), "nas".into(), "old".into()],
+            hosts: vec!["hall-pc".into(), "pi".into(), "nas".into(), "old".into()],
             ..FakeIo::default()
         };
-        io.os_answers.insert("home-pc".into(), MachineOs::Pc);
+        io.os_answers.insert("hall-pc".into(), MachineOs::Pc);
         io.os_answers.insert("pi".into(), MachineOs::Linux);
         // Found on an earlier visit; nothing answers now (a VPN in the way).
         io.known
@@ -2115,7 +2115,7 @@ mod tests {
         assert_eq!(
             systems(&r),
             [
-                ("home-pc".to_string(), None),
+                ("hall-pc".to_string(), None),
                 ("pi".into(), None),
                 ("nas".into(), None),
                 ("old".into(), Some(MachineOs::Mac)),
@@ -2126,7 +2126,7 @@ mod tests {
         assert_eq!(
             systems(&r),
             [
-                ("home-pc".to_string(), Some(MachineOs::Pc)),
+                ("hall-pc".to_string(), Some(MachineOs::Pc)),
                 ("pi".into(), Some(MachineOs::Linux)),
                 ("nas".into(), None),
                 ("old".into(), Some(MachineOs::Mac)),
@@ -2134,7 +2134,7 @@ mod tests {
         );
         let mut asked = r.io.os_asked.lock().unwrap().clone();
         asked.sort();
-        assert_eq!(asked, ["home-pc", "nas", "old", "pi"]);
+        assert_eq!(asked, ["hall-pc", "nas", "old", "pi"]);
         // The saved machine draws its host's logo; its kind is left as it was.
         let info = r.page.info();
         assert_eq!(info.machines[0].os, Some(MachineOs::Linux));
@@ -2163,9 +2163,9 @@ mod tests {
         assert_eq!(r.io.os_asked.lock().unwrap().len(), 9);
     }
 
-    /// Rule 1300 (Max, 2026-11-18: "only the Mac has an icon in the machine picker, home-pc doesn't have one. It should
+    /// Rule 1300 (Max, 2026-11-18: "only the Mac has an icon in the machine picker, hall-pc doesn't have one. It should
     /// have a Windows icon, and that should be automatic if possible; otherwise don't show any icon, but only after
-    /// it's connected"). home-pc is off when the dialog first looks, so it has no logo; a host that answered nothing is
+    /// it's connected"). hall-pc is off when the dialog first looks, so it has no logo; a host that answered nothing is
     /// asked again when the dialog opens again. Once a link said a computer's system (a machine added or paired, by
     /// the host it names or the same address; a computer that reaches this one), its SSH host wears that logo, and it
     /// is kept in the cache. What a greeting said never becomes a machine's `kind`.
@@ -2179,7 +2179,7 @@ mod tests {
                 ..SshHost::default()
             },
             SshHost {
-                alias: "home-pc".into(),
+                alias: "hall-pc".into(),
                 host_name: "198.51.100.52".into(),
                 ..SshHost::default()
             },
@@ -2199,9 +2199,9 @@ mod tests {
             flare: "flare".into(),
             ..Default::default()
         }];
-        // home-pc's Stable install answers through cmd once it is up (rule 1207).
+        // hall-pc's Stable install answers through cmd once it is up (rule 1207).
         io.answers.insert(
-            ("home-pc".into(), FLARE_CANDIDATES[1].into()),
+            ("hall-pc".into(), FLARE_CANDIDATES[1].into()),
             facts("0.3.0", Some(Os::Pc)),
         );
         let mut r = Rig::new(io);
@@ -2221,10 +2221,10 @@ mod tests {
             systems(&r),
             [
                 ("mac".to_string(), Some(MachineOs::Mac)),
-                ("home-pc".into(), None),
+                ("hall-pc".into(), None),
                 ("desk".into(), None),
             ],
-            "the paired Mac's word shows on its host; home-pc, off, has no logo"
+            "the paired Mac's word shows on its host; hall-pc, off, has no logo"
         );
         // A computer that paired to reach this one, from Desk's address, said it is a PC.
         r.io.incoming.lock().unwrap().push(Incoming {
@@ -2235,8 +2235,8 @@ mod tests {
             key: "AAAA".into(),
             ..Default::default()
         });
-        // home-pc is connected: Add finds Flare there and its hello says it is a PC.
-        r.page.set_pick("home-pc");
+        // hall-pc is connected: Add finds Flare there and its hello says it is a PC.
+        r.page.set_pick("hall-pc");
         r.page.submit();
         r.settle();
         r.page.page_shown();
@@ -2245,7 +2245,7 @@ mod tests {
             systems(&r),
             [
                 ("mac".to_string(), Some(MachineOs::Mac)),
-                ("home-pc".into(), Some(MachineOs::Pc)),
+                ("hall-pc".into(), Some(MachineOs::Pc)),
                 ("desk".into(), Some(MachineOs::Pc)),
             ]
         );
@@ -2253,9 +2253,9 @@ mod tests {
             .page
             .machines()
             .iter()
-            .find(|m| m.ssh == "home-pc")
+            .find(|m| m.ssh == "hall-pc")
             .cloned()
-            .expect("home-pc is linked");
+            .expect("hall-pc is linked");
         assert_eq!(evo.kind, Some(Os::Pc), "its kind is what its hello said");
         // Kept for the next time.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -2264,7 +2264,7 @@ mod tests {
         }
         let known = r.io.known.lock().unwrap().clone();
         assert_eq!(
-            known.get(&("home-pc".to_string(), "198.51.100.52".to_string())),
+            known.get(&("hall-pc".to_string(), "198.51.100.52".to_string())),
             Some(&MachineOs::Pc)
         );
         assert_eq!(
