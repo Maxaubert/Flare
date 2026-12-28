@@ -291,7 +291,9 @@ impl ProcRunner {
         // when it is dropped, once the program ended or timed out and before the pipes are read, so a hung program never
         // outlives its timeout and nothing a program left behind keeps the reads waiting.
         #[cfg(windows)]
-        let mut tree = flare_proc::job::guard_child(&child).ok();
+        let mut tree = flare_proc::job::guard_child(&child)
+            .map_err(|e| log::warn!("a program runs without its kill-on-close job: {e}"))
+            .ok();
         // Both pipes drain on threads of their own, so a chatty program never blocks on a full pipe. Past `max` the
         // pipe is dropped, or read on and thrown away (`rest`). Each reader hands what it read over a channel, so a
         // read that never ends can be given up on (macOS below).
