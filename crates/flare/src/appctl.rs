@@ -58,7 +58,6 @@ use flare_tabs::restore::{
     with_launch_folders,
 };
 use flare_tabs::reveal::Point;
-use flare_tabs::sidebar_rows::{find_mark, find_step};
 use flare_tabs::tab_drag::{DRAG_SLOP, Release};
 use flare_tabs::tabs::{Pending, TabKind};
 use flare_tabs::tabs_store::TabsStore;
@@ -279,6 +278,7 @@ mod session_list_glue;
 mod session_rows;
 mod session_search_glue;
 mod sessions_glue;
+mod side_find_glue;
 pub mod staged_glue;
 mod surfaces7;
 mod text_sel_glue;
@@ -645,6 +645,8 @@ pub struct AppCtl {
     far_limit: Option<Duration>,
     /// The session search while its sheet is open. Dropping it stops the search.
     ssearch: Option<session_search_glue::SearchUi>,
+    /// Enough is typed in the find box to look for it in the old sessions.
+    find_old: bool,
     /// A remote tab's fitted conversation view (remote sessions PR 7).
     rconvo: remote_glue::RemoteConvoView,
     /// The host's own fitted view of a tab a remote viewer sizes (rule 1211).
@@ -1403,6 +1405,7 @@ impl AppCtl {
             far_sessions: std::collections::HashMap::new(),
             far_limit: None,
             ssearch: None,
+            find_old: false,
             rconvo: remote_glue::RemoteConvoView::default(),
             hconvo: remote_glue::HostConvoView::default(),
             source_id: None,
@@ -1903,6 +1906,7 @@ impl AppCtl {
             .session_search_pick(i));
         bind!(app, rc, on_ssearch_again, |c| c.session_search_again());
         bind!(app, rc, on_ssearch_close, |c| c.session_search_close());
+        bind!(app, rc, on_side_old_search, |c| c.side_search_start());
         bind!(app, rc, on_wtree_branch, |c, t: SharedString| c
             .wtree_branch(&t));
         bind!(app, rc, on_wtree_base, |c, id: SharedString| c
@@ -3880,11 +3884,7 @@ impl AppCtl {
                 if let Some(id) = pressed.filter(|_| refused) {
                     self.model.pick(&id);
                     self.tab_picked();
-                    self.query.clear();
-                    self.find_at = None;
-                    if let Some(app) = self.app() {
-                        app.set_sidebar_find("".into());
-                    }
+                    self.find_cleared();
                 }
             }
         }
@@ -3923,61 +3923,10 @@ impl AppCtl {
         self.refresh();
     }
 
-    fn find_edited(&mut self, q: &str) {
-        self.query = q.to_string();
-        self.find_at = None;
-        self.refresh();
-    }
-
     /// The sidebar rows the query keeps, as they are drawn. Only the refreshed view knows (the git marks keep rows too).
     fn kept_rows(&self) -> Vec<&str> {
         let kept = self.view.rows.iter().filter(|r| r.kept);
         kept.map(|r| r.id.as_str()).collect()
-    }
-
-    /// The row the find box marks: the one Enter opens.
-    fn side_find_mark(&self) -> Option<&str> {
-        let typed = !self.query.trim().is_empty();
-        find_mark(&self.kept_rows(), self.find_at.as_deref(), typed)
-    }
-
-    fn push_find_mark(&self) {
-        if let Some(app) = self.app() {
-            app.set_side_find_mark(self.side_find_mark().unwrap_or_default().into());
-        }
-    }
-
-    /// Up or Down in the find box: the mark goes on through the kept rows.
-    fn find_step(&mut self, down: bool) {
-        let to = find_step(&self.kept_rows(), self.side_find_mark(), down).map(str::to_string);
-        self.find_at = to;
-        self.push_find_mark();
-    }
-
-    /// Enter in the find box fronts the marked tab, else the first that matches.
-    fn find_accepted(&mut self) {
-        let marked = self.side_find_mark();
-        let to = marked.or_else(|| self.kept_rows().first().copied());
-        if let Some(id) = to.map(str::to_string) {
-            self.model.pick(&id);
-            // PT TabSidebar.tsx clears the query on Enter, like Escape does.
-            self.query.clear();
-            self.find_at = None;
-            if let Some(app) = self.app() {
-                app.set_sidebar_find("".into());
-            }
-            self.refresh_and_leave();
-        }
-    }
-
-    /// Escape in the find box clears it and gives the keys back to the terminal.
-    fn find_escape(&mut self) {
-        self.query.clear();
-        self.find_at = None;
-        if let Some(app) = self.app() {
-            app.set_sidebar_find("".into());
-        }
-        self.refresh_and_leave();
     }
 
     /// A double click on the window's move area: maximise or restore. macOS: what the user chose in
@@ -7493,7 +7442,7 @@ impl ChordTarget for Target<'_> {
     fn blocked(&self) -> bool {
         self.0.ask.is_some()
             || self.0.update_up()
-            || self.0.ssearch.is_some()
+            || self.0.search_sheet_up()
             || self.0.rfolder.is_some()
     }
 

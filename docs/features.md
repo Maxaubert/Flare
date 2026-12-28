@@ -3648,7 +3648,7 @@ Spec `docs/superpowers/specs/2026-11-24-panel-launcher-design.md`, rules 1384 to
 ## Remote machines: found again after an address change, and no endless Loading, 2026-11-25
 
 Max, 2026-11-25: the router gave the paired Mac Mini a new address, Flare kept the old one, and "Choose a folder on
-Maxs-Mac-Mini" stayed on "Loading..." with nothing to say. Rules 1373 and 1374.
+Sams-Mac-Mini" stayed on "Loading..." with nothing to say. Rules 1373 and 1374.
 
 - **A linked machine is found again.** When a paired machine's saved address does not answer (one 3 s check), and your
   ssh config has no other way to it (`ssh -G`, rule 1373), Flare asks the network (mDNS) for its `.local` names: the one
@@ -4540,6 +4540,9 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - History search: shows your latest sessions as soon as it opens and searches this computer and every linked one
   together. Each row shows the folder, the time or Working or Open now, and the computer when one is linked. A computer
   that does not answer is one line with Try again.
+- Find a tab: the last row looks for the same words in your old sessions, on this computer and every linked one. The
+  sessions stand under the tabs in the sidebar with the agent's icon. Nothing is sent to a computer before you choose
+  the row.
 - Folder window: "Choose a folder..." and a linked computer's row open the same window. Your places and drives are at
   the left, the folders in the middle and the sessions of that folder at the right. One click goes into a folder, a card
   opens its session and New tab here opens a tab.
@@ -4553,3 +4556,6 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
   and its drive.
 - Dictate from any app (Windows): Flare notices when Windows does not pass the dictation key on and tries again by
   itself. If it still fails, the key keeps working inside Flare and Settings says so.
+
+- Type or paste text into a new or restored terminal tab at once: what you type before the shell is ready goes to it,
+  in order. A tab that starts an agent does not keep it.
