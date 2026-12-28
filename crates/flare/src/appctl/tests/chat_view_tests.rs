@@ -537,6 +537,9 @@ fn a_press_on_the_window_lets_go_and_a_field_of_the_window_keeps_the_keys() {
     assert!(!w.has_keys());
     w.f.h.comp.set_rename_id(w.id.as_str().into());
     w.focus(false);
+    // The window is still the one in use (with no window of the system's the test has to say so).
+    w.f.ctl.borrow_mut().on_focus(true);
+    w.turn();
     assert!(!w.has_keys(), "the name field has them");
     assert_eq!(w.f.key(key("a")), KeyOutcome::Slint);
     w.f.h.comp.set_rename_id("".into());
