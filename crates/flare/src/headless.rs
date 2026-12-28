@@ -280,7 +280,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 87] = [
+pub const SCENES: [&str; 90] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
@@ -330,6 +330,9 @@ pub const SCENES: [&str; 87] = [
     "history-none",
     "history-silent",
     "history-long",
+    "history-find",
+    "history-find-old",
+    "history-find-none",
     "folder-window",
     "folder-window-far",
     "folder-window-long",
@@ -2079,7 +2082,7 @@ impl Scene {
                 c.open_remote_folder(sessions_scene::MAC);
             } else if name.starts_with("folder-window") {
                 c.choose_folder();
-            } else {
+            } else if !name.starts_with("history-find") {
                 c.open_session_search();
             }
         }
@@ -2088,8 +2091,16 @@ impl Scene {
         if name == sessions_scene::LOADING {
             return self.wait_places(name);
         }
+        if name.starts_with("history-find") {
+            // Under Find a tab in the sidebar.
+            self.app.invoke_focus_sidebar_find();
+            self.advance(16);
+        }
         self.wait_past(name)?;
         let words = match name {
+            "history-find" => "flare",
+            "history-find-old" => "test",
+            "history-find-none" => "invoice",
             "history-words" => "test",
             "history-none" => "invoice",
             "history-long" => "visits",
@@ -2097,6 +2108,10 @@ impl Scene {
         };
         if !words.is_empty() {
             self.type_text(words);
+            if matches!(name, "history-find-old" | "history-find-none") {
+                self.advance(16);
+                self.ctl.borrow_mut().side_search_start();
+            }
             self.wait_past(name)?;
         }
         self.advance(400);

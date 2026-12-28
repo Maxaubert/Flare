@@ -1055,9 +1055,16 @@ fn up_from_the_first_wraps_to_the_last() {
     let f = finding();
     f.type_text("proj");
     f.type_text(&arrow(false));
+    assert!(
+        f.h.comp.get_side_old_marked(),
+        "the last row looks in the old sessions"
+    );
+    f.type_text(&arrow(false));
     assert_eq!(marked_row(&f), Some(3));
     f.type_text(&arrow(true));
+    f.type_text(&arrow(true));
     assert_eq!(marked_row(&f), Some(1), "past the hidden row");
+    f.type_text(&arrow(false));
     f.type_text(&arrow(false));
     f.type_text("\n");
     assert_eq!(f.front_cwd(), "C:\\w\\proj-c");
@@ -1210,10 +1217,12 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
         let rows = f.h.comp.get_menu_rows();
         (0..rows.row_count())
             .filter_map(|i| rows.row_data(i))
-            // The folders: "New worktree tab" with its flyout and the two rows at the foot come after them.
-            .filter(|r| !r.flyout && r.parent < 0)
+            // The folders, those of "Recent folders" too: "New worktree tab" or the two rows at the foot come after them.
+            .take_while(|r| {
+                r.label != crate::menus_ui::NEW_WORKTREE && r.label != crate::menus_ui::REOPEN_TAB
+            })
+            .filter(|r| !r.flyout)
             .map(|r| r.label.to_string())
-            .take_while(|l| l != crate::menus_ui::REOPEN_TAB)
             .collect()
     };
     let before = labels(&f);
@@ -1227,11 +1236,14 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
     let last = before.len() - 1;
     // Pinning the last row keeps the menu open and moves that row to the top.
     let last_name = before[last].clone();
-    f.h.comp.invoke_menu_trailing(last as i32);
+    // One further on than in the list above: the row "Recent folders" itself.
+    f.h.comp.invoke_menu_trailing(last as i32 + 1);
     f.h.advance(0);
     assert!(f.h.comp.get_menu_open(), "the menu stays open");
     assert_eq!(labels(&f)[1], last_name, "the pinned row climbs");
     assert_eq!(pinned_roots(&f.prefs).len(), 1);
+    // The menu grew by the pin's row: it is drawn before it is measured.
+    f.h.render();
     // Clicking the second row (the first folder, after the group's 9 px gap) opens a tab there.
     let rows_before = f.rows();
     let c = &f.h.comp;
@@ -1260,8 +1272,9 @@ fn plus_opens_at_once_in_the_chosen_folder_and_does_not_ask_again() {
 }
 
 /// Rule 1470 (Max, 2026-12-05): with "Recent folders shown" at 30 the folder menu lists 30 recents, the ones with an
-/// open tab among them while "Hide folders open in a tab" is off (the default); the menu is taller than the window, so
-/// it is capped and the wheel reaches its last row. At 100% and 150%. `FLARE_SAVE_RECENT_PNG=<dir>` saves the menu.
+/// open tab among them while "Hide folders open in a tab" is off (the default). They stand in the flyout of "Recent
+/// folders" (rule 2032), which is taller than the window, so it is capped. At 100% and 150%.
+/// `FLARE_SAVE_RECENT_PNG=<dir>` saves the menu.
 #[test]
 fn thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden() {
     for s in [1.0_f32, 1.5] {
@@ -1281,10 +1294,10 @@ fn thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden() {
             let rows = f.h.comp.get_menu_rows();
             (0..rows.row_count())
                 .filter_map(|i| rows.row_data(i))
-                // The folders: "New worktree tab" with its flyout and the two rows at the foot come after them.
-                .filter(|r| !r.flyout && r.parent < 0)
+                // The folders of the flyout too: "New worktree tab" comes after them.
+                .take_while(|r| r.label != crate::menus_ui::NEW_WORKTREE)
+                .filter(|r| !r.flyout)
                 .map(|r| r.label.to_string())
-                .take_while(|l| l != crate::menus_ui::REOPEN_TAB)
                 .collect()
         };
         let (ax, ay) = f.arrow_center();
@@ -1302,18 +1315,45 @@ fn thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden() {
             "scale {s}: the open folders are listed"
         );
         assert_eq!(shown[30], "proj30");
-        if let Ok(dir) = std::env::var("FLARE_SAVE_RECENT_PNG") {
-            let name = format!("folder-menu-30-{}.png", (s * 100.0) as u32);
-            f.h.render()
-                .save_png(&std::path::Path::new(&dir).join(name))
-                .unwrap();
-        }
-        // The panel is capped inside the window: its foot never passes the window's.
-        let foot = f.h.comp.get_menu_panel_y() + f.h.comp.get_menu_h();
+        let save = |what: &str| {
+            if let Ok(dir) = std::env::var("FLARE_SAVE_RECENT_PNG") {
+                let name = format!("folder-menu-30-{what}-{}.png", (s * 100.0) as u32);
+                f.h.render()
+                    .save_png(&std::path::Path::new(&dir).join(name))
+                    .unwrap();
+            }
+        };
+        save("closed");
+        // The menu itself is short (rule 2032): five rows. The pointer on "Recent folders" opens the 30 beside it, capped
+        // inside the window.
+        let c = &f.h.comp;
+        assert!(c.get_menu_h() < 200.0, "scale {s}: {}", c.get_menu_h());
+        assert_eq!(c.get_menu_open_sub(), -1);
+        let x = c.get_menu_panel_x() + 20.0;
+        let y = c.get_menu_panel_y() + 4.0 + 28.0 + 9.0 + 14.0;
+        f.h.move_to(x, y);
+        f.h.advance(0);
+        assert_eq!(c.get_menu_open_sub(), 1, "scale {s}");
+        let (top, foot) = (c.get_menu_fly_y(), c.get_menu_fly_y() + c.get_menu_fly_h());
         assert!(
-            foot <= f.css.1 as f32 + 0.5,
-            "scale {s}: the menu ends at {foot}, past the window"
+            top >= 7.5 && foot <= f.css.1 as f32 - 7.5,
+            "scale {s}: {top} to {foot}"
         );
+        save("open");
+        // A pin pressed in the flyout: the folder goes up into the menu, and the flyout stays open beside its row.
+        let (fx, fw, before) = (c.get_menu_fly_x(), c.get_menu_fly_w(), c.get_menu_h());
+        f.h.click(fx + fw - 20.0, top + 5.0 + 14.0);
+        f.h.advance(0);
+        assert_eq!(pinned_roots(&f.prefs).len(), 1, "scale {s}");
+        assert!(c.get_menu_open());
+        assert!(c.get_menu_h() > before, "scale {s}: the pin has a row");
+        assert_eq!(
+            c.get_menu_open_sub(),
+            2,
+            "scale {s}: the flyout moved along"
+        );
+        save("pinned");
+        flare_settings::recent_roots::toggle_pin(&f.prefs, &pinned_roots(&f.prefs)[0]);
         f.h.leave();
         f.h.comp.invoke_menu_dismissed();
         f.h.advance(0);
