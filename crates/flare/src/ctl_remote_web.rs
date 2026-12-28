@@ -22,10 +22,17 @@ use super::{
     point_req, remote_tab, str_param,
 };
 
+/// What a method's params must pass.
+type Check = fn(Method, &Value) -> Result<(), CtlError>;
+
+fn agent_check(m: Method, p: &Value) -> Result<(), CtlError> {
+    agent_op(m, p).map(drop)
+}
+
 /// The params of a call as the viewer gets them, once they pass the checks a call on this screen gets: the fields the
 /// method takes and no other, so nothing else of this computer leaves it. None for a method that stays here.
 fn web_params(method: Method, params: &Value) -> Option<Result<Value, CtlError>> {
-    let (fields, check): (&[&str], fn(Method, &Value) -> Result<(), CtlError>) = match method {
+    let (fields, check): (&[&str], Check) = match method {
         Method::BrowserOpen => (&["url"], |_, p| open_param(p).map(drop)),
         Method::BrowserNavigate => (&["url", "action", "size", "rotated"], |_, p| {
             nav_param(p).map(drop)
@@ -33,17 +40,13 @@ fn web_params(method: Method, params: &Value) -> Option<Result<Value, CtlError>>
         Method::BrowserPoint => (&["ref", "x", "y", "label", "clear"], |_, p| {
             point_req(p).map(drop)
         }),
-        Method::BrowserLook => (&[], |m, p| agent_op(m, p).map(drop)),
-        Method::BrowserClick => (&["ref", "x", "y", "button", "double"], |m, p| {
-            agent_op(m, p).map(drop)
-        }),
-        Method::BrowserType => (&["text", "ref"], |m, p| agent_op(m, p).map(drop)),
-        Method::BrowserPress => (&["key", "modifiers"], |m, p| agent_op(m, p).map(drop)),
-        Method::BrowserScroll => (&["dx", "dy", "ref"], |m, p| agent_op(m, p).map(drop)),
-        Method::BrowserWait => (&["text", "selector", "ms", "timeout_ms"], |m, p| {
-            agent_op(m, p).map(drop)
-        }),
-        Method::BrowserEval => (&["expression"], |m, p| agent_op(m, p).map(drop)),
+        Method::BrowserLook => (&[], agent_check),
+        Method::BrowserClick => (&["ref", "x", "y", "button", "double"], agent_check),
+        Method::BrowserType => (&["text", "ref"], agent_check),
+        Method::BrowserPress => (&["key", "modifiers"], agent_check),
+        Method::BrowserScroll => (&["dx", "dy", "ref"], agent_check),
+        Method::BrowserWait => (&["text", "selector", "ms", "timeout_ms"], agent_check),
+        Method::BrowserEval => (&["expression"], agent_check),
         Method::PanelClose => (&[], |_, _| Ok(())),
         // `browser_state` only. The hooks' own `panel.state` and their question for what the person marked stay here.
         Method::PanelState

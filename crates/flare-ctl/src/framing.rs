@@ -252,6 +252,13 @@ pub mod testwire {
         }
     }
 
+    /// A dropped end is a closed one, as a pipe's is: the other end reads its end.
+    impl Drop for MemWire {
+        fn drop(&mut self) {
+            self.tx.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        }
+    }
+
     impl Wire for MemWire {
         fn poll_read(&self, buf: &mut [u8]) -> io::Result<Option<usize>> {
             let mut h = self.rx.lock().unwrap();
