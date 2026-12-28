@@ -76,7 +76,7 @@ I also switched between all 14 harbours by hand. Want me to open a pull request?
   return {
     head, step, text, steps, make, diff,
     plays: {
-      empty: () => make([], { title: 'New thread' }),
+      empty: () => make([], { title: '' }),
       writing: () => make([me, live(text('The old scale now stays until the new data is ready. I added a test for the harbour switch and one for a harbour with no data. While they run, this is what was wrong: the chart drew once with no data, so the scale fell back to zero and'), steps(step('6', 'run', 'Run pnpm test', [['command', 'pnpm test']], { ok: null })))], { state: 'working', since: 82000 }),
       done: () => make([me, done]),
       asks: () => make([me, live(text('The fix is in. The last check gets live tide data for all 14 harbours from the network, so I need your OK.'))], { state: 'needs', since: 96000, asks: [permission] }),

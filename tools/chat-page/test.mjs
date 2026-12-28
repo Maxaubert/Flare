@@ -257,6 +257,7 @@ test('what was typed is with the app before it shows another chat', 'done', asyn
 
 test('a long line is copied whole', 'empty', async (p) => {
   await p.run(() => app.tell({ t: 'chat', all: true, ...CHATS.make([{ k: 'ai', parts: [CHATS.text('```\n' + 'x'.repeat(30000) + '\n```')], end: 'done', error: '', took: null }]) }));
+  await sleep(100);
   await press(p, '[aria-label="Copy code"]');
   assert.deepEqual([(await sent(p, 'copy'))[0].text.length, await p.run('document.querySelector("pre").textContent.length')], [30000, 20001]);
 });

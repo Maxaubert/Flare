@@ -306,7 +306,9 @@ const Md = (() => {
       else if (b.t === 'code') {
         const box = el('div', parent, 'code'), bar = el('div', box, 'bar');
         el('span', bar, 'lang').textContent = b.lang;
-        bar.append(Md.button('wrap', 'wrap-text', 'Wrap lines'), Md.button('copy-code', 'copy', 'Copy code'));
+        const wrap = Md.button('wrap', 'wrap-text', 'Wrap lines');
+        wrap.setAttribute('aria-pressed', 'true');
+        bar.append(wrap, Md.button('copy-code', 'copy', 'Copy code'));
         const pre = el('pre', box);
         pre.tabIndex = 0;
         const c = el('code', pre), v = short(b.v);

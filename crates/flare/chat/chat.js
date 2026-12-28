@@ -163,9 +163,9 @@
     // Where line `n` begins.
     line(s, n) { let i = 0; while (n--) i = s.indexOf('\n', i) + 1; return i; }
   }
-  // As `grow`, and a code block stays wrapped.
+  // As `grow`, and a code block whose lines are not wrapped stays so.
   function keep(a, b) {
-    if (a.classList && a.classList.contains('wrap') && b.classList.contains('code')) { b.classList.add('wrap'); b.querySelector('[data-do=wrap]').setAttribute('aria-pressed', 'true'); }
+    if (a.classList && a.classList.contains('long') && b.classList.contains('code')) { b.classList.add('long'); b.querySelector('[data-do=wrap]').setAttribute('aria-pressed', 'false'); }
     grow(a, b);
   }
 
@@ -193,13 +193,14 @@
   const shine = (text) => h('span.name.shine', { 'data-text': text }, text);
   const slot = (i) => h('span.slot', null, icon(i));
 
-  function drawDiff(d) {
+  // `alone`: the step's name says which file it is.
+  function drawDiff(d, alone) {
     const rows = d.lines.map(([sign, old, neu, text]) => h(sign === '+' ? 'tr.p' : sign === '-' ? 'tr.m' : 'tr', null,
       h('td', null, String((sign === '-' ? old : neu) ?? sign)), h('td', null, text)));
     if (d.more) rows.push(h('tr.rest', null, h('td'), h('td', null, 'There are more lines')));
     return [
       h('div.count', null, h('span', null, d.add ? h('span.plus', null, `+${d.add}`) : null, d.add && d.del ? ' ' : null, d.del ? h('span.minus', null, `-${d.del}`) : null),
-        h('span.path', null, d.path), h('button.btn.small', { 'data-do': 'changes' }, 'Open diff')),
+        alone ? null : h('span.path', null, d.path), h('button.btn.small', { 'data-do': 'changes' }, 'Open diff')),
       h('div.diff', { tabindex: 0, 'aria-label': `What changed in ${d.path}` }, h('table', null, h('tbody', null, rows))),
     ];
   }
@@ -210,7 +211,7 @@
     return [
       h(bad ? 'button.step.bad' : 'button.step', { 'data-do': more ? 'fold' : null, 'data-key': 's' + s.id, 'aria-expanded': more ? String(open) : null, 'aria-label': bad ? `${s.title}, failed` : null },
         slot(bad ? 'circle-alert' : kind(s)[0]), live && s.ok === null ? shine(s.title) : h('span.name', null, s.title), more ? icon('chevron-right', 'turn') : null),
-      open ? h('div.about', null, s.diffs.flatMap(drawDiff), s.input.length ? h('div.sheet', null, named(s.input), s.cut ? h('b', null, 'There is more') : null) : null) : null,
+      open ? h('div.about', null, s.diffs.flatMap((d) => drawDiff(d, s.diffs.length === 1 && s.title.endsWith(d.path))), s.input.length ? h('div.sheet', null, named(s.input), s.cut ? h('b', null, 'There is more') : null) : null) : null,
     ].filter(Boolean);
   }
   function drawSteps(steps, live) {
@@ -486,7 +487,7 @@
     const empty = S.id !== '' && !len && !S.head.asks.length && state !== 'starting';
     document.body.classList.toggle('empty', empty);
     $('hello').hidden = !empty;
-    if (empty) fill($('hello'), document.createTextNode(folder ? 'What should we build in ' : 'What should we build?'), folder ? h('b', null, folder) : null, folder ? document.createTextNode('?') : null);
+    if (empty) fill($('hello'), folder ? [h('span.wide', null, 'What should we build in '), h('span.slim', null, 'What should we build?'), h('b', null, folder), h('span.wide', null, '?')] : h('span', null, 'What should we build?'));
     fill($('earlier'), S.head.older ? h('button.ghost', { 'data-do': 'older' }, 'Load earlier messages') : null);
   }
 
@@ -831,7 +832,7 @@
     changes: () => post('changes'),
     link: (b) => post('link', { url: b.dataset.url }),
     open: (b) => post('open', { path: b.dataset.path, line: b.dataset.line ? Number(b.dataset.line) : null }),
-    wrap(b) { const on = b.closest('.code').classList.toggle('wrap'); if (on) b.setAttribute('aria-pressed', 'true'); else b.removeAttribute('aria-pressed'); },
+    wrap(b) { const on = b.closest('.code').classList.toggle('long'); b.setAttribute('aria-pressed', String(!on)); },
     'copy-code': (b) => { const c = b.closest('.code').querySelector('pre code'); copy(c.dataset.all || c.textContent, b); },
     'copy-table'(b) { const [head, ...rows] = b.closest('.table').querySelectorAll('tr'); copy([row(head), `|${' --- |'.repeat(head.children.length)}`, ...rows.map(row)].join('\n'), b); },
     'copy-item'(b) { const { item } = S.items.get(Number(b.dataset.n)); copy(item.k === 'me' ? item.text : said(item), b); },

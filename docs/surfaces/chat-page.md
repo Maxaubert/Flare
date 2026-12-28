@@ -21,8 +21,9 @@ out. A build with it also needs the setting "Chat" to be on.
 | `t` | Fields | What it does |
 |---|---|---|
 | `theme` | `dark` (bool), `tokens` (`accent`, `onAccent`), `font_px` | The page has its own dark and light colours. The app gives the accent, the colour on it and the text size (14 is the size the page is drawn for) |
-| `chat` | `all`, `from`, `len`, `set`, and the head fields below | The chat's state. `all`: forget what you had. `from`: the first item the page has (200 at once, 200 more for each `older`). `set`: `[index, item]` for each item that is new or changed. An index counts from the chat's start and stays the same. `len`: how many there are |
-| `append` | `item`, `part`, `text` | More text at the end of a text part, so a long answer is not sent again |
+| `chat` | `all`, `from`, `len`, `set`, and the head fields below | The chat's state. `all`: forget what you had. `from`: the first item the page has (200 at once, 200 more for each `older`). `set`: `[index, item]` for each item that is new or changed. An index counts from the chat's start, also with `older`. An answer can come in above a message that waits: both are in `set` then, each with its new index, and the message keeps its `id`. `len`: how many there are |
+| `append` | `item`, `part`, `text` | More text at the end of a text part, so a long answer is not sent again. A `part` one past the last is a new text |
+| `steps` | `item`, `part`, `set`: `[index, step]` | Steps of an answer that is being written, new or changed. A `part` one past the last is a new group. So a turn with hundreds of steps does not send them all again for each one. Both come after the `chat` of the same news, in the order of the parts |
 | `draft` | `text`, `files` | The draft of this chat, sent when the page changes to it |
 | `insert` | `text` | Put text in the field at the caret (dictation, notes). Never sends |
 | `files` | `files` | The attached files now: `{id, name, kind: "image" or "file", bytes, thumb}`; `thumb` is a small `data:image/png` |
@@ -77,7 +78,7 @@ there (the names are in `tools/chat-page/chats.js`). Its tests, in a headless Ed
 | `stop` | | |
 | `reply` | `id`, `how`: `allow`, `chat`, `deny`; `words` with `deny`; `mode` with `allow` of a plan | `words` 20,000 characters |
 | `answers` | `id`, `answers`: a list of picks for each question | 20 questions |
-| `model`, `mode` | `id` | One of the ids in the head |
+| `model`, `mode` | `id` | One of the ids in the head. Shift+Tab in the field asks for the next mode, but never for `bypassPermissions` |
 | `draft` | `text` | What is typed and not sent, at most every 300 ms |
 | `paste` | | The clipboard holds no text: the app looks for a picture and answers with `files` |
 | `drop_file` | `id` | Take an attached file away |
