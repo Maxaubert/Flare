@@ -1,0 +1,318 @@
+//! What the browser of a remote tab rests on, measured in a real WebView2 (Windows only; empty elsewhere): a SOCKS5
+//! proxy takes everything a page sends, `localhost` included; no name is looked up beside it; and no server gets a
+//! Windows sign-in from it. Microsoft can change what a browser flag does, so this stays with the tests: a runtime
+//! that no longer obeys one turns it red.
+//!
+//! Every test first shows, with a browser that has no such flags, that its own instrument works: a silence alone would
+//! also come from a probe that never ran. Nothing is on screen, each browser has a throwaway folder, and every server
+//! is on this PC's loopback.
+
+#![cfg(windows)]
+
+mod browser;
+mod servers;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use browser::{Browser, turn};
+use servers::{Site, socks};
+
+/// The certificate of the TLS servers here is nobody's: only these tests take it.
+const TEST_CERT: &str = "--ignore-certificate-errors";
+
+/// The flags of a remote tab's browser whose proxy is on `port`.
+fn walls(port: u16) -> String {
+    format!(
+        "{} --proxy-server=socks5://127.0.0.1:{port} --proxy-bypass-list=<-loopback> \
+         --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1\" {NO_SIGN_IN}",
+        flare_surfaces::app::WEBRTC_POLICY_FLAG
+    )
+}
+const NO_SIGN_IN: &str = "--auth-server-allowlist=flare.invalid";
+
+/// Every probe of `page.html` that a server hears over TCP.
+fn labels() -> BTreeSet<String> {
+    let mut l = BTreeSet::from(["fetch-subname".to_string()]);
+    for h in ["name", "v4", "v6"] {
+        for p in [
+            "fetch-http",
+            "fetch-https",
+            "ws",
+            "wss",
+            "redirect",
+            "redirect-tls",
+            "frame-http",
+            "frame-https",
+            "image",
+            "beacon",
+            "events",
+            "popup",
+            "worker-http",
+            "worker-https",
+            "worker-ws",
+            "worker-wss",
+            "service-http",
+            "service-https",
+            "service-ws",
+            "service-wss",
+        ] {
+            l.insert(format!("{p}-{h}"));
+        }
+    }
+    l
+}
+
+/// Two servers have the same port numbers: this PC's ("secret") and, behind the proxy, the host's. The page asks for
+/// `localhost`, `127.0.0.1` and `[::1]` in every way a page has. With the walls each of them reaches the host's server
+/// and not one connection or datagram reaches this PC's. With none, each of them reaches this PC's.
+#[test]
+fn everything_a_page_asks_of_localhost_goes_through_the_socks_proxy() {
+    for walled in [false, true] {
+        let (viewer, host) = (Site::start("secret"), Site::start("host"));
+        let (port, asked) = socks(vec![(viewer.plain, host.plain), (viewer.tls, host.tls)]);
+        let args = if walled { walls(port) } else { String::new() };
+        let b = Browser::start(&format!("{args} {TEST_CERT}"), false);
+        let at = format!("walled: {walled}, runtime {}", b.version());
+        let page = format!("http://localhost:{}/page?s={}", viewer.plain, viewer.tls);
+        assert!(b.go(&page), "{at}: the page loads");
+        assert_eq!(b.say("window.go()"), "\"started\"", "{at}");
+        let (heard, word) = if walled {
+            (&host, "host")
+        } else {
+            (&viewer, "secret")
+        };
+        turn(Duration::from_secs(30), || {
+            labels().iter().all(|l| heard.seen.hit(l))
+        });
+        // What goes over UDP takes a moment more, and a server that must hear nothing is given one.
+        turn(Duration::from_secs(5), || false);
+        let missing: Vec<_> = labels()
+            .into_iter()
+            .filter(|l| !heard.seen.hit(l))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{at}: never reached {word}: {missing:?}"
+        );
+        // The pages got an answer too, and no other one: a web socket opens and works through the proxy.
+        let said: serde_json::Value = serde_json::from_str(&b.say("window.__said")).unwrap();
+        for l in labels() {
+            let read_back = ["fetch", "ws", "redirect", "worker"]
+                .iter()
+                .any(|p| l.starts_with(p));
+            if read_back {
+                assert_eq!(said[&l], word, "{at}: {l}");
+            }
+        }
+        let count = |s: &Site| {
+            let of = |n: &std::sync::atomic::AtomicUsize| n.load(Ordering::SeqCst);
+            (of(&s.seen.accepts), of(&s.seen.peer), of(&s.seen.quic))
+        };
+        if walled {
+            assert_eq!(
+                count(&viewer),
+                (0, 0, 0),
+                "{at}: this PC's own server heard something"
+            );
+            assert_eq!(
+                (count(&host).1, count(&host).2),
+                (0, 0),
+                "{at}: no UDP at all"
+            );
+            let asked = asked.seen.lock().unwrap();
+            assert!(
+                asked.keys().all(|k| k.starts_with("1 ")),
+                "{at}: only connections are asked for: {asked:?}"
+            );
+        } else {
+            let (_, peer, quic) = count(&viewer);
+            assert!(
+                peer > 0 && quic > 0,
+                "{at}: WebRTC {peer} and WebTransport {quic} are heard"
+            );
+            assert!(
+                asked.seen.lock().unwrap().is_empty(),
+                "{at}: no proxy is used"
+            );
+        }
+        b.close(|_| ());
+    }
+}
+
+/// The lookups of `word`'s names in the browser's own network log: started ones, by the system or by the browser's own
+/// resolver. A name it only thought about (`MANAGER_REQUEST`) is none.
+fn looked_up(folder: &Path, word: &str) -> (usize, BTreeSet<String>) {
+    let text = std::fs::read_to_string(folder.join("net.json")).expect("the network log is there");
+    let v: serde_json::Value = serde_json::from_str(&text).expect("the network log is whole");
+    let kinds = v["constants"]["logEventTypes"].as_object().unwrap();
+    let mut found = BTreeSet::new();
+    let events = v["events"].as_array().unwrap();
+    for e in events {
+        let kind = kinds.iter().find(|(_, n)| **n == e["type"]);
+        let kind = kind.map_or("", |(k, _)| k.as_str());
+        let started = kind.starts_with("DNS_TRANSACTION")
+            || kind.starts_with("HOST_RESOLVER_SYSTEM_TASK")
+            || kind.starts_with("HOST_RESOLVER_DNS_TASK")
+            || kind == "HOST_RESOLVER_MANAGER_JOB";
+        if started && e["params"].to_string().contains(word) {
+            found.insert(kind.to_string());
+        }
+    }
+    (events.len(), found)
+}
+
+/// The proxy gets the names; no lookup of the browser's own starts, not for a hint (`dns-prefetch`) either. With no
+/// walls the same log shows the lookups.
+#[test]
+fn no_name_is_looked_up_beside_the_proxy() {
+    for walled in [false, true] {
+        let host = Site::start("host");
+        let (port, asked) = socks(vec![(host.plain, host.plain)]);
+        let args = if walled { walls(port) } else { String::new() };
+        let log = "--log-net-log=\"{folder}\\net.json\"";
+        let b = Browser::start(&format!("{args} {log}"), false);
+        let at = format!("walled: {walled}, runtime {}", b.version());
+        assert!(
+            b.go(&format!("http://localhost:{}/blank", host.plain)),
+            "{at}"
+        );
+        // A name of this run only, so no cache answers for it.
+        let word = format!("flare-trial-{}.test", std::process::id());
+        b.say(&format!(
+            "for (const rel of ['dns-prefetch', 'preconnect', 'prefetch']) {{ \
+               const l = document.createElement('link'); l.rel = rel; \
+               l.href = `http://${{rel}}.{word}/`; document.head.append(l); }} \
+             fetch('http://fetch.{word}/').catch(() => 0); new WebSocket('ws://socket.{word}/'); 1"
+        ));
+        turn(Duration::from_secs(5), || false);
+        b.go(&format!("http://page.{word}/"));
+        let (events, found) = b.close(|folder| looked_up(folder, &word));
+        assert!(events > 0, "{at}: the log has events");
+        if walled {
+            assert!(found.is_empty(), "{at}: looked up: {found:?}");
+            for n in ["preconnect", "prefetch", "fetch", "socket", "page"] {
+                let line = format!("1 name {n}.{word}:80");
+                assert!(
+                    asked.seen.lock().unwrap().contains_key(&line),
+                    "{at}: {n} asked the proxy"
+                );
+            }
+        } else {
+            assert!(
+                !found.is_empty(),
+                "{at}: the log shows no lookup, so it proves nothing"
+            );
+        }
+    }
+}
+
+/// Asks the browser for a Windows sign-in on every one of `names`, as a page, a page's request and a web socket, and as
+/// a page that acts like the proxy (`407`). Answers the requests that carried a sign-in, by label, header and scheme.
+fn signed(arguments: &str, private: bool, names: &[&str]) -> (Vec<String>, usize) {
+    let host = Site::start("host");
+    let (port, _) = socks(vec![(host.plain, host.plain), (host.tls, host.tls)]);
+    let args = arguments.replace("{walls}", &walls(port));
+    let b = Browser::start(&format!("{args} {TEST_CERT}"), private);
+    let at = format!("{arguments:?}, private: {private}, runtime {}", b.version());
+    // A server that was not asked cannot have been signed in to: each label must have come at least once.
+    let came = |label: &str| {
+        let came = turn(Duration::from_secs(15), || {
+            host.seen.challenged.lock().unwrap().contains_key(label)
+        });
+        assert!(came, "{at}: {label} was never asked for");
+    };
+    for scheme in ["NTLM", "Negotiate"] {
+        for name in names {
+            for (s, ws, p) in [("http", "ws", host.plain), ("https", "wss", host.tls)] {
+                let label = |way: &str| format!("{scheme}/401/{s}-{name}-{way}");
+                b.go(&format!("{s}://{name}:{p}/auth/{}", label("page")));
+                came(&label("page"));
+                // The answer's own page is there (a refused sign-in shows the server's text), not the one before it.
+                let there = format!(
+                    "document.readyState === 'complete' && location.pathname.endsWith('{}')",
+                    label("page")
+                );
+                let shown = turn(Duration::from_secs(15), || b.say(&there) == "true");
+                assert!(shown, "{at}: the page of {} is not there", label("page"));
+                b.say(&format!(
+                    "window.__left = 2; const done = () => window.__left--; \
+                     fetch('/auth/{}').then(done, done); \
+                     const w = new WebSocket('{ws}://{name}:{p}/auth/{}'); w.onclose = done; 1",
+                    label("fetch"),
+                    label("socket")
+                ));
+                came(&label("fetch"));
+                came(&label("socket"));
+                // Both are over, so an answer to the challenge has been sent if there is one.
+                turn(Duration::from_secs(10), || b.say("window.__left") == "0");
+                let proxy = format!("{scheme}/407/{s}-{name}-page");
+                b.go(&format!("{s}://{name}:{p}/auth/{proxy}"));
+                came(&proxy);
+            }
+        }
+    }
+    let asked = b.asked.get();
+    b.close(|_| ());
+    let got = host.seen.signed.lock().unwrap().clone();
+    (got, asked)
+}
+
+/// A server on the host asks for NTLM or Negotiate. Windows would answer for the person with no word to them, and the
+/// host would hold what a password can be guessed from. With the walls no request carries a sign-in, on a name of this
+/// computer, a name with no dot, a local name or a private address.
+#[test]
+fn no_server_gets_a_windows_sign_in() {
+    // The instrument: a list that allows every server makes this PC sign in, so the flag is read and a sign-in is seen.
+    let (all, _) = signed(
+        &format!("{{walls}} {ALLOW_ALL}"),
+        false,
+        &["localhost", "127.0.0.1", "box"],
+    );
+    for scheme in ["NTLM", "Negotiate"] {
+        for name in ["localhost", "127.0.0.1", "box"] {
+            for way in ["page", "fetch"] {
+                let line = format!("{scheme}/401/http-{name}-{way} authorization {scheme}");
+                assert!(
+                    all.contains(&line),
+                    "allowed, and still no sign-in: {line}: {all:?}"
+                );
+            }
+        }
+    }
+    // As the browser comes: told, not checked. What Windows allows on its own differs from PC to PC.
+    let (plain, _) = signed("", false, &["localhost"]);
+    println!(
+        "with no flags {} requests carried a Windows sign-in",
+        plain.len()
+    );
+
+    // The other way out, should the list stop working: told too, nothing uses it. It was 0 on runtime 159.
+    let (hidden, _) = signed(
+        &format!("{{walls}} {ALLOW_ALL}"),
+        true,
+        &["localhost", "box"],
+    );
+    println!(
+        "in private mode with every server allowed: {}",
+        hidden.len()
+    );
+
+    let everywhere = [
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+        "app.localhost",
+        "box",
+        "box.local",
+        "10.9.8.7",
+    ];
+    let (got, asked) = signed("{walls}", false, &everywhere);
+    assert_eq!(got, Vec::<String>::new(), "signed in with the walls on");
+    assert!(asked > 0, "the browser asks the person instead");
+}
+
+/// Given after the walls' own list: the last one counts.
+const ALLOW_ALL: &str = "--auth-server-allowlist=*";
