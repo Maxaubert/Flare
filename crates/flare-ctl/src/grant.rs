@@ -1199,6 +1199,27 @@ mod tests {
         assert!(!Grant::Remote.may_call(Method::Hello));
     }
 
+    /// The browser calls a host hands to its viewer: only the link and its bridge take and answer them. An agent or a
+    /// plugin that could would read another tab's typed text, or answer in the person's name.
+    #[test]
+    fn only_a_link_and_its_bridge_take_and_answer_a_hidden_tabs_browser_calls() {
+        for m in [
+            Method::RemoteWebReady,
+            Method::RemoteWebTake,
+            Method::RemoteWebAnswer,
+        ] {
+            assert!(Grant::Remote.may_call(m) && Grant::Bridge.may_call(m));
+            for g in [
+                Grant::agent(),
+                Grant::Agent { eval: true },
+                Grant::Lister,
+                mod_with(&Permission::ALL),
+            ] {
+                assert!(!g.may_call(m), "{} {}", g.kind(), m.name());
+            }
+        }
+    }
+
     /// Issue #61: the list key's grant reads the list of the tabs and does nothing else, and nobody else on the pipe reads
     /// it: not the agent (S3), no plugin with every permission, no remote link and no bridge.
     #[test]

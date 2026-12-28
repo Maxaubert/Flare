@@ -172,6 +172,13 @@ pub enum Method {
     /// Compacts a hidden session's Claude the way its own tab menu does (rule 1581): the host's runner types `/compact`
     /// only into an idle Claude's empty prompt box. Answers `ok`, `busy` or `not_claude`; it never waits for a turn.
     RemoteCompact,
+    /// The viewer says it takes the browser calls of a hidden session's agent (or no longer does). It holds for this
+    /// connection only, which must follow the tab.
+    RemoteWebReady,
+    /// Hands the viewer the browser calls that wait on a tab, in order, each once.
+    RemoteWebTake,
+    /// One part of the viewer's answer to a browser call: the answer first, then its picture in pieces.
+    RemoteWebAnswer,
     /// Opens a tab in this Flare that shows a session on another machine (remote sessions PR 5): a machine named in
     /// `machines.json`, a folder there and an optional Claude session to resume. The agent's (owner decision: no
     /// prompt) and the `flare open --on` command's. The opened tab takes no typing from either (rule 299).
@@ -361,7 +368,7 @@ impl Namespace {
 
 impl Method {
     /// Every method, in documentation order.
-    pub const ALL: [Method; 91] = [
+    pub const ALL: [Method; 94] = [
         Method::Hello,
         Method::TabsList,
         Method::TabsBadgeSet,
@@ -435,6 +442,9 @@ impl Method {
         Method::RemotePut,
         Method::RemoteFind,
         Method::RemoteCompact,
+        Method::RemoteWebReady,
+        Method::RemoteWebTake,
+        Method::RemoteWebAnswer,
         Method::OpenRemoteSession,
         Method::OpenClaudeHere,
         Method::DeviceList,
@@ -531,6 +541,9 @@ impl Method {
             Method::RemotePut => "remote.put",
             Method::RemoteFind => "remote.find",
             Method::RemoteCompact => "remote.compact",
+            Method::RemoteWebReady => "remote.web.ready",
+            Method::RemoteWebTake => "remote.web.take",
+            Method::RemoteWebAnswer => "remote.web.answer",
             Method::OpenRemoteSession => "open.remote",
             Method::OpenClaudeHere => "open.claude",
             Method::DeviceList => "device.list",
@@ -619,7 +632,10 @@ impl Method {
             | Method::RemoteFetch
             | Method::RemotePut
             | Method::RemoteFind
-            | Method::RemoteCompact => Namespace::Remote,
+            | Method::RemoteCompact
+            | Method::RemoteWebReady
+            | Method::RemoteWebTake
+            | Method::RemoteWebAnswer => Namespace::Remote,
             Method::OpenRemoteSession | Method::OpenClaudeHere => Namespace::Open,
             Method::DeviceList
             | Method::DeviceBoot
@@ -816,6 +832,9 @@ mod tests {
             Method::RemoteConvo,
             Method::RemoteFind,
             Method::RemoteCompact,
+            Method::RemoteWebReady,
+            Method::RemoteWebTake,
+            Method::RemoteWebAnswer,
         ] {
             assert_eq!(m.timeout(), DEFAULT_TIMEOUT, "{}", m.name());
             assert_eq!(m.namespace(), Namespace::Remote, "{}", m.name());
