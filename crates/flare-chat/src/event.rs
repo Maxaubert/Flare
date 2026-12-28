@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use crate::input::Input;
+use crate::step::{Diff, Kind};
 
 /// Something the tool said.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,7 +25,10 @@ pub enum Event {
     Step {
         id: String,
         title: String,
+        kind: Kind,
         input: Input,
+        /// What it changes, file by file. Read from the whole input, not from the bounded one.
+        diffs: Vec<Diff>,
     },
     /// That step ended.
     StepDone { id: String, ok: bool },

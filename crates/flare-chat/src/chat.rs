@@ -2,14 +2,27 @@
 
 use crate::event::{Ask, Command, End, Event, Mode, Usage};
 use crate::input::Input;
+use crate::step::{Diff, Kind};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Step {
     pub id: String,
     pub title: String,
+    pub kind: Kind,
     pub input: Input,
+    /// What it changes, file by file.
+    pub diffs: Vec<Diff>,
     /// `None` while it runs.
     pub ok: Option<bool>,
+}
+
+/// A piece of an answer. They stand in the order in which things happened.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Part {
+    /// Markdown.
+    Text(String),
+    /// Steps with no text between them.
+    Steps(Vec<Step>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -21,10 +34,12 @@ pub enum Item {
         with: Vec<String>,
     },
     Answer {
-        text: String,
-        steps: Vec<Step>,
+        parts: Vec<Part>,
         /// `None` while it is written.
         end: Option<End>,
+        /// How long its turn took, in ms. `None` while it is written, and for an answer that a message cut in two: the
+        /// time stands at the turn's last one.
+        took: Option<u64>,
     },
     /// The app's own line between them ("Codex goes on from here").
     Note(String),
@@ -52,9 +67,57 @@ pub struct Chat {
     /// Those it had not taken when it was stopped: it drops them (seen with 2.1.358), but may still take one.
     stopped: Vec<String>,
     running: bool,
+    /// The app's clock in ms ([`Chat::tick`]), and when the work that runs began.
+    now: Option<u64>,
+    began: Option<u64>,
+    /// When each open question came.
+    came: Vec<(String, Option<u64>)>,
+}
+
+/// The text of an answer, without its steps.
+pub fn text(parts: &[Part]) -> String {
+    let all = parts.iter().filter_map(|p| match p {
+        Part::Text(t) => Some(t.as_str()),
+        Part::Steps(_) => None,
+    });
+    all.collect::<Vec<_>>().join("\n\n")
+}
+
+/// The steps of an answer, in their order.
+pub fn steps(parts: &[Part]) -> impl Iterator<Item = &Step> {
+    parts.iter().flat_map(|p| match p {
+        Part::Text(_) => &[][..],
+        Part::Steps(s) => s,
+    })
 }
 
 impl Chat {
+    /// What time it is, in ms of any clock that only goes forward. Say it before [`Chat::sent`] and [`Chat::apply`]:
+    /// without it no time is known.
+    pub fn tick(&mut self, now: u64) {
+        self.now = Some(now);
+    }
+
+    /// How long the work that runs has taken, in ms.
+    pub fn since(&self) -> Option<u64> {
+        Some(self.now?.saturating_sub(self.began?))
+    }
+
+    /// How long the question `id` has been open, in ms.
+    pub fn asked(&self, id: &str) -> Option<u64> {
+        let (_, came) = self.came.iter().find(|(c, _)| c == id)?;
+        Some(self.now?.saturating_sub((*came)?))
+    }
+
+    /// The tool has not taken the message `id` yet.
+    pub fn waits(&self, id: &str) -> bool {
+        self.sent.iter().any(|s| s == id)
+    }
+
+    fn begin(&mut self) {
+        self.began = self.began.or(self.now);
+    }
+
     /// The person's message went to the tool.
     pub fn sent(&mut self, id: &str, text: &str) {
         self.sent_with(id, text, Vec::new());
@@ -62,6 +125,7 @@ impl Chat {
 
     /// The same, with files ([`crate::Attachments::names`]).
     pub fn sent_with(&mut self, id: &str, text: &str, with: Vec<String>) {
+        self.begin();
         self.sent.push(id.to_string());
         self.items.push(Item::Mine {
             id: id.to_string(),
@@ -77,6 +141,7 @@ impl Chat {
     /// The person answered the question `id`.
     pub fn answered(&mut self, id: &str) {
         self.asks.retain(|a| a.id != id);
+        self.came.retain(|(c, _)| c != id);
     }
 
     pub fn state(&self) -> State {
@@ -111,30 +176,65 @@ impl Chat {
                     return;
                 }
                 self.running = true;
+                self.begin();
                 // Taken into the turn that runs: what comes now answers this message, and stands under it.
                 let mine = |i: &Item| matches!(i, Item::Mine { id: m, .. } if *m == id);
                 let at = self.items.iter().position(mine);
                 if at > self.writing() && self.writing().is_some() {
-                    self.close(End::Done);
+                    self.close(End::Done, None);
                 }
             }
-            Event::Text(t) => self.answer().0.push_str(&t),
-            Event::Step { id, title, input } => self.answer().1.push(Step {
+            Event::Text(t) => {
+                let parts = self.answer();
+                if let Some(Part::Text(had)) = parts.last_mut() {
+                    had.push_str(&t);
+                    return;
+                }
+                // A tool puts line ends between two texts, also with steps between them.
+                let t = t.trim_start();
+                if !t.is_empty() {
+                    parts.push(Part::Text(t.to_string()));
+                }
+            }
+            Event::Step {
                 id,
                 title,
+                kind,
                 input,
-                ok: None,
-            }),
+                diffs,
+            } => {
+                let step = Step {
+                    id,
+                    title,
+                    kind,
+                    input,
+                    diffs,
+                    ok: None,
+                };
+                let parts = self.answer();
+                if let Some(Part::Steps(had)) = parts.last_mut() {
+                    had.push(step);
+                } else {
+                    parts.push(Part::Steps(vec![step]));
+                }
+            }
             Event::StepDone { id, ok } => {
-                let steps = self.items.iter_mut().rev().filter_map(|i| match i {
-                    Item::Answer { steps, .. } => Some(steps),
+                let answers = self.items.iter_mut().rev().filter_map(|i| match i {
+                    Item::Answer { parts, .. } => Some(parts),
                     Item::Mine { .. } | Item::Note(_) => None,
+                });
+                let steps = answers.flatten().filter_map(|p| match p {
+                    Part::Steps(s) => Some(s),
+                    Part::Text(_) => None,
                 });
                 if let Some(s) = steps.flatten().find(|s| s.id == id) {
                     s.ok = Some(ok);
                 }
             }
-            Event::Ask(a) => self.asks.push(a),
+            Event::Ask(a) => {
+                self.came.push((a.id.clone(), self.now));
+                self.asks.push(a);
+            }
             Event::AskGone(id) => self.answered(&id),
             Event::TurnEnd(end) => {
                 // A turn of its own (after a resume, say) that said nothing is not the answer to a message.
@@ -142,10 +242,17 @@ impl Chat {
                     self.stopped.append(&mut self.sent);
                 }
                 if self.running || end != End::Done || self.open() {
-                    self.close(end);
+                    self.close(end, self.since());
+                    self.began = None;
                 }
                 self.running = false;
-                self.asks.clear();
+                // A message that waits gets a turn of its own.
+                if self.sent.is_empty() {
+                    self.began = None;
+                } else {
+                    self.begin();
+                }
+                self.no_asks();
             }
             Event::Closed { error } => {
                 let owed = self.state() != State::Idle;
@@ -153,24 +260,29 @@ impl Chat {
                 let open = self.open();
                 self.running = false;
                 if let Some(Item::Answer {
-                    text,
-                    steps,
+                    parts,
                     end: Some(end @ End::Failed(_)),
+                    ..
                 }) = self.items.last_mut()
                     && owed
-                    && text.is_empty()
-                    && steps.is_empty()
+                    && parts.is_empty()
                 {
                     // It said that it failed, and then ended: that is one answer.
                     *end = how;
                 } else if owed || open {
-                    self.close(how);
+                    self.close(how, self.since());
                 }
+                self.began = None;
                 self.sent.clear();
                 self.stopped.clear();
-                self.asks.clear();
+                self.no_asks();
             }
         }
+    }
+
+    fn no_asks(&mut self) {
+        self.asks.clear();
+        self.came.clear();
     }
 
     /// An answer is being written.
@@ -184,7 +296,8 @@ impl Chat {
         self.items.iter().rposition(open)
     }
 
-    fn answer(&mut self) -> (&mut String, &mut Vec<Step>) {
+    fn answer(&mut self) -> &mut Vec<Part> {
+        self.begin();
         // A message the tool has not taken yet stands under the answer: that answer goes on, or begins, above it.
         let at = self.writing().unwrap_or_else(|| {
             let waits = |i: &Item| matches!(i, Item::Mine { id, .. } if self.sent.contains(id));
@@ -194,29 +307,33 @@ impl Chat {
             self.items.insert(
                 at,
                 Item::Answer {
-                    text: String::new(),
-                    steps: Vec::new(),
+                    parts: Vec::new(),
                     end: None,
+                    took: None,
                 },
             );
             at
         });
         match &mut self.items[at] {
-            Item::Answer { text, steps, .. } => (text, steps),
+            Item::Answer { parts, .. } => parts,
             Item::Mine { .. } | Item::Note(_) => unreachable!("`at` is an answer"),
         }
     }
 
-    fn close(&mut self, how: End) {
+    fn close(&mut self, how: End, time: Option<u64>) {
         self.answer();
         for i in self.items.iter_mut().rev() {
-            if let Item::Answer { steps, end, .. } = i
+            if let Item::Answer { parts, end, took } = i
                 && end.is_none()
             {
-                for s in steps.iter_mut().filter(|s| s.ok.is_none()) {
-                    s.ok = Some(how == End::Done);
+                for p in parts {
+                    if let Part::Steps(steps) = p {
+                        for s in steps.iter_mut().filter(|s| s.ok.is_none()) {
+                            s.ok = Some(how == End::Done);
+                        }
+                    }
                 }
-                *end = Some(how);
+                (*end, *took) = (Some(how), time);
                 return;
             }
         }
@@ -233,11 +350,123 @@ mod tests {
     }
 
     fn answer(text: &str, end: Option<End>) -> Item {
+        let text = Some(text).filter(|t| !t.is_empty());
         Item::Answer {
-            text: text.into(),
-            steps: Vec::new(),
+            parts: text.map(|t| Part::Text(t.into())).into_iter().collect(),
             end,
+            took: None,
         }
+    }
+
+    fn step(id: &str) -> Event {
+        Event::Step {
+            id: id.into(),
+            title: format!("Read {id}"),
+            kind: Kind::Read,
+            input: Input::default(),
+            diffs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn text_and_steps_stand_in_the_order_they_came() {
+        let mut c = Chat::default();
+        c.sent("a", "Hi");
+        let t = |t: &str| Event::Text(t.into());
+        let done = |id: &str, ok| Event::StepDone { id: id.into(), ok };
+        play(
+            &mut c,
+            &[
+                Event::Took("a".into()),
+                t("\n\n"),
+                t("I look."),
+                step("1"),
+                // Only line ends: no text between the two steps.
+                t("\n\n"),
+                step("2"),
+                done("1", true),
+                t("\n\nFo"),
+                t("und."),
+                t("\n\nMore."),
+                step("3"),
+                done("2", false),
+                Event::TurnEnd(End::Stopped),
+            ],
+        );
+        let Item::Answer { parts, .. } = &c.items[1] else {
+            panic!("no answer");
+        };
+        let short: Vec<String> = parts
+            .iter()
+            .map(|p| match p {
+                Part::Text(t) => t.clone(),
+                Part::Steps(s) => s.iter().map(|s| format!("{}{:?} ", s.id, s.ok)).collect(),
+            })
+            .collect();
+        assert_eq!(
+            short,
+            [
+                "I look.",
+                "1Some(true) 2Some(false) ",
+                "Found.\n\nMore.",
+                "3Some(false) "
+            ]
+        );
+        assert_eq!(text(parts), "I look.\n\nFound.\n\nMore.");
+        assert_eq!(steps(parts).count(), 3);
+    }
+
+    #[test]
+    fn a_turn_has_its_time_also_when_a_message_came_into_it() {
+        let mut c = Chat::default();
+        let took = |c: &Chat, n: usize| match &c.items[n] {
+            Item::Answer { took, .. } => *took,
+            _ => panic!("no answer"),
+        };
+        c.tick(1000);
+        assert_eq!(c.since(), None);
+        c.sent("a", "One");
+        c.tick(1500);
+        play(&mut c, &[Event::Took("a".into()), Event::Text("x".into())]);
+        c.sent("b", "Two");
+        c.tick(3000);
+        play(&mut c, &[Event::Took("b".into()), Event::Text("y".into())]);
+        assert_eq!(c.since(), Some(2000), "one turn");
+        c.sent("d", "Three");
+        assert!(c.waits("d") && !c.waits("b"));
+        c.tick(4000);
+        play(&mut c, &[Event::TurnEnd(End::Done)]);
+        assert_eq!((took(&c, 1), took(&c, 3)), (None, Some(3000)));
+        c.tick(4250);
+        assert_eq!(c.since(), Some(250), "the one that waited has its own");
+        play(
+            &mut c,
+            &[Event::Took("d".into()), Event::TurnEnd(End::Done)],
+        );
+        assert_eq!((took(&c, 5), c.since()), (Some(250), None));
+        // No clock, no time.
+        let mut c = Chat::default();
+        c.sent("a", "Hi");
+        play(
+            &mut c,
+            &[Event::Took("a".into()), Event::TurnEnd(End::Done)],
+        );
+        assert_eq!(took(&c, 1), None);
+    }
+
+    #[test]
+    fn a_question_knows_how_long_it_is_open() {
+        let mut c = Chat::default();
+        c.tick(100);
+        let ask = Event::Ask(Ask {
+            id: "q".into(),
+            kind: AskKind::Questions(Vec::new()),
+        });
+        play(&mut c, &[ask]);
+        c.tick(700);
+        assert_eq!((c.asked("q"), c.asked("r")), (Some(600), None));
+        c.answered("q");
+        assert_eq!(c.asked("q"), None);
     }
 
     #[test]
@@ -364,27 +593,22 @@ mod tests {
     fn a_tool_that_ends_leaves_nothing_waiting() {
         let mut c = Chat::default();
         c.sent("a", "Hi");
-        let step = Event::Step {
-            id: "s".into(),
-            title: "Read x".into(),
-            input: Input::default(),
-        };
         play(
             &mut c,
             &[
                 Event::Took("a".into()),
-                step,
+                step("s"),
                 Event::Closed {
                     error: Some("gone".into()),
                 },
             ],
         );
         assert_eq!(c.state(), State::Idle);
-        let Item::Answer { steps, end, .. } = &c.items[1] else {
+        let Item::Answer { parts, end, .. } = &c.items[1] else {
             panic!("no answer");
         };
         assert_eq!(
-            (steps[0].ok, end),
+            (steps(parts).next().and_then(|s| s.ok), end),
             (Some(false), &Some(End::Failed("gone".into())))
         );
         // With nothing owed, the end of the process is no news.

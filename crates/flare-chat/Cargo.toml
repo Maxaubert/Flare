@@ -9,6 +9,8 @@ description = "A chat with an AI tool that runs in the background: the chat itse
 [dependencies]
 # A held start in a kill-on-close job (Windows) or behind a guard (macOS), rule 1053.
 flare-proc = { path = "../flare-proc" }
+# The line diff of an edit, as in the Changes panel.
+flare-convo = { path = "../flare-convo" }
 # The environment of a tab: the plugin, the control channel, no other session's marks.
 flare-shells = { path = "../flare-shells" }
 # A picture goes to Claude Code as base64 in its message.

@@ -15,6 +15,7 @@ use crate::claude::{cut, detail, other, shown, text, title};
 use crate::event::{Ask, AskKind, End, Event, Question, Reply, Tokens, Usage};
 use crate::input::Input;
 use crate::run::Talk;
+use crate::step::{Kind, of_codex};
 
 /// The program's arguments.
 pub const ARGS: [&str; 1] = ["app-server"];
@@ -473,7 +474,9 @@ impl Codex {
             Some(title) => vec![Event::Step {
                 id: text(&i["id"]),
                 title,
+                kind: kind(i),
                 input: Input::of(&given(i)),
+                diffs: of_codex(&i["changes"]),
             }],
             None => unread("item/started", i),
         }
@@ -1000,6 +1003,28 @@ fn given(i: &Value) -> Value {
         "webSearch" => json!({"query": i["query"]}),
         "imageView" => json!({"path": i["path"]}),
         _ => Value::Null,
+    }
+}
+
+/// What that step is.
+fn kind(i: &Value) -> Kind {
+    // Codex reads and looks for things with commands, and says so when it could read them.
+    let does = |what: &[&str]| {
+        let all = i["commandActions"].as_array();
+        all.is_some_and(|a| {
+            let is = |a: &Value| a["type"].as_str().is_some_and(|t| what.contains(&t));
+            !a.is_empty() && a.iter().all(is)
+        })
+    };
+    match i["type"].as_str().unwrap_or_default() {
+        "commandExecution" if does(&["read"]) => Kind::Read,
+        "commandExecution" if does(&["search", "listFiles"]) => Kind::Search,
+        "commandExecution" => Kind::Run,
+        "fileChange" => Kind::Edit,
+        "webSearch" => Kind::Web,
+        "imageView" => Kind::Read,
+        "collabAgentToolCall" => Kind::Agent,
+        _ => Kind::Other,
     }
 }
 

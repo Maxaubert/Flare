@@ -130,7 +130,9 @@ fn an_answer_in_pieces_with_a_step_between() {
         [Event::Step {
             id: "e".into(),
             title,
+            kind: Kind::Run,
             input: Input::of(&json!({"command": "dir", "cwd": null})),
+            diffs: Vec::new(),
         }]
     );
     let done = hear(&mut c, "item/completed", step("failed"));
@@ -410,7 +412,7 @@ fn a_command_waits_for_a_yes_and_the_reason_is_not_the_title() {
 fn a_file_change_shows_what_it_changes() {
     let mut c = in_turn();
     let change = json!([{"path": "C:\\chat\\b.txt", "kind": {"type": "add"}, "diff": "hi\n"}]);
-    let item = json!({"item": {"type": "fileChange", "id": "f", "changes": change, "status": "inProgress"}});
+    let item = json!({"item": {"type": "fileChange", "id": "f", "changes": change.clone(), "status": "inProgress"}});
     let e = hear(&mut c, "item/started", item);
     let title = "Write b.txt".to_string();
     assert_eq!(
@@ -418,6 +420,8 @@ fn a_file_change_shows_what_it_changes() {
         [Event::Step {
             id: "f".into(),
             title,
+            kind: Kind::Edit,
+            diffs: of_codex(&change),
             input: Input::of(&json!({"changes": [
                 {"path": "C:\\chat\\b.txt", "kind": {"type": "add"}, "diff": "hi\n"}]})),
         }]
