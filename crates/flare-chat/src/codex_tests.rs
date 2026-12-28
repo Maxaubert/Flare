@@ -12,6 +12,7 @@ fn codex(session: Option<&str>) -> Codex {
         instructions: "Be short.".into(),
         config: json!({"mcp_servers.x": {"command": "x"}}),
         client: "test".into(),
+        extra: Vec::new(),
     })
 }
 
@@ -127,7 +128,8 @@ fn an_answer_in_pieces_with_a_step_between() {
         began,
         [Event::Step {
             id: "e".into(),
-            title
+            title,
+            input: Input::of(&json!({"command": "dir", "cwd": null})),
         }]
     );
     let done = hear(&mut c, "item/completed", step("failed"));
@@ -234,7 +236,8 @@ fn a_turn_that_fails_before_it_took_the_message_is_its_answer() {
     // A try of its own again is no end.
     let mut c = in_turn();
     let again = json!({"error": why, "willRetry": true, "turnId": "t1"});
-    assert_eq!(hear(&mut c, "error", again), []);
+    let got = hear(&mut c, "error", again);
+    assert!(matches!(&got[..], [Event::Other { kind, .. }] if kind == "error"));
 }
 
 #[test]
@@ -413,7 +416,9 @@ fn a_file_change_shows_what_it_changes() {
         e,
         [Event::Step {
             id: "f".into(),
-            title
+            title,
+            input: Input::of(&json!({"changes": [
+                {"path": "C:\\chat\\b.txt", "kind": {"type": "add"}, "diff": "hi\n"}]})),
         }]
     );
     let e = ask(
@@ -481,7 +486,8 @@ fn a_server_s_tool_asks_and_a_form_is_not_answered() {
         []
     );
     assert_eq!(sent(&mut c)[0]["result"]["action"], "cancel");
-    assert_eq!(ask(&mut c, &json!(4), "item/tool/call", json!({})), []);
+    let got = ask(&mut c, &json!(4), "item/tool/call", json!({}));
+    assert!(matches!(&got[..], [Event::Other { kind, .. }] if kind == "item/tool/call"));
     assert_eq!(sent(&mut c)[0]["error"]["code"], -32601);
 }
 
@@ -642,4 +648,103 @@ fn another_thread_s_words_are_not_the_answer() {
     let l = json!({"method": "item/agentMessage/delta", "params": other}).to_string();
     assert_eq!(c.line(&l), []);
     assert_eq!(c.line("not json"), []);
+}
+
+#[test]
+fn what_it_does_not_know_comes_out_whole_and_ends_nothing() {
+    let mut c = in_turn();
+    let plan = json!({"plan": [{"step": "x", "status": "pending"}]});
+    let got = hear(&mut c, "turn/plan/updated", plan.clone());
+    let mut raw = plan;
+    raw["threadId"] = json!(T);
+    let kind = "turn/plan/updated".to_string();
+    assert_eq!(got, [Event::Other { kind, raw }]);
+    let item = json!({"type": "sleep", "id": "z", "durationMs": 5});
+    let got = hear(&mut c, "item/started", json!({"item": item}));
+    let kind = "item/started/sleep".to_string();
+    assert_eq!(got, [Event::Other { kind, raw: item }]);
+    // One that we know and that says nothing.
+    let item = json!({"item": {"type": "reasoning", "id": "r"}});
+    assert_eq!(hear(&mut c, "item/completed", item), []);
+    assert_eq!(
+        end(&mut c, "completed", &Value::Null),
+        [Event::TurnEnd(End::Done)]
+    );
+}
+
+#[test]
+fn a_turn_s_tokens_are_what_came_on_top_of_the_session() {
+    let mut c = in_turn();
+    let n = |input: u64, cached: u64, out: u64| {
+        json!({"inputTokens": input, "cachedInputTokens": cached, "outputTokens": out,
+            "reasoningOutputTokens": 0, "totalTokens": input + out})
+    };
+    let says = |c: &mut Codex, total: Value, last: Value| {
+        let u = json!({"total": total, "last": last, "modelContextWindow": 1000});
+        let got = hear(c, "thread/tokenUsage/updated", json!({"tokenUsage": u}));
+        let [Event::Usage(u)] = &got[..] else {
+            panic!("{got:?}");
+        };
+        assert_eq!(u.window, Some(1000));
+        let t = u.turn.expect("a turn's tokens");
+        ((t.input, t.cache_read, t.output), u.context)
+    };
+    // A session that goes on: 100 of these are from before.
+    let got = says(&mut c, n(150, 80, 7), n(50, 30, 5));
+    assert_eq!(got, ((20, 30, 5), Some(55)));
+    let got = says(&mut c, n(210, 130, 10), n(60, 50, 3));
+    assert_eq!(got, ((30, 80, 8), Some(63)));
+    end(&mut c, "completed", &Value::Null);
+    let got = says(&mut c, n(220, 130, 11), n(10, 0, 1));
+    assert_eq!(got, ((10, 0, 1), Some(11)));
+}
+
+#[test]
+fn pictures_and_files_go_with_a_message_also_into_a_turn() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let png = dir.path().join("a.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\n").expect("a file");
+    let mut with = Attachments::default();
+    with.add(&png).expect("it goes along");
+    let mut c = in_turn();
+    c.say_with("b", "Look", &with);
+    let (how, p) = one(&mut c);
+    assert_eq!(how, "turn/steer");
+    assert_eq!(p["input"][0]["text"], "Look");
+    let path = json!(png.to_string_lossy());
+    assert_eq!(p["input"][1], json!({"type": "localImage", "path": path}));
+}
+
+#[test]
+fn a_secret_question_says_so_and_takes_one_s_own_words_only_when_asked() {
+    let mut c = in_turn();
+    let q = json!([
+        {"id": "a", "header": "Key", "question": "Key?", "isSecret": true, "options": null},
+        {"id": "b", "header": "H", "question": "Which?", "options": [{"label": "Red", "description": ""}]},
+        {"id": "c", "header": "H", "question": "Or?", "isOther": true, "options": [{"label": "Red", "description": ""}]},
+    ]);
+    let how = "item/tool/requestUserInput";
+    let e = ask(&mut c, &json!(1), how, json!({"questions": q}));
+    let [
+        Event::Ask(Ask {
+            kind: AskKind::Questions(q),
+            ..
+        }),
+    ] = &e[..]
+    else {
+        panic!("{e:?}");
+    };
+    let say: Vec<(bool, bool)> = q.iter().map(|q| (q.secret, q.free)).collect();
+    assert_eq!(say, [(true, true), (false, false), (false, true)]);
+    // It takes no words with a no: the app must say them another way.
+    assert!(!c.reply("codex-1", &Reply::DenyWith("why".into())));
+    assert!(c.reply("codex-1", &Reply::Deny));
+}
+
+#[test]
+fn more_arguments_stand_behind_its_own() {
+    let mut s = Start::default();
+    assert_eq!(s.args(), ["app-server"]);
+    s.extra = vec!["-c".into(), "x=1".into()];
+    assert_eq!(s.args(), ["app-server", "-c", "x=1"]);
 }

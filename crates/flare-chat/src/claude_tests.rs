@@ -65,7 +65,8 @@ fn an_answer_comes_once_with_its_steps() {
             t("I look."),
             Event::Step {
                 id: "t1".into(),
-                title: "Read notes.txt".into()
+                title: "Read notes.txt".into(),
+                input: Input::of(&json!({"file_path": "C:\\x\\notes.txt"})),
             },
             Event::StepDone {
                 id: "t1".into(),
@@ -181,7 +182,8 @@ fn a_question_gets_an_answer_and_never_a_bare_yes() {
             ("Tea".into(), "Hot".into()),
             ("Coffee".into(), "Strong".into()),
         ],
-        many: false,
+        free: true,
+        ..Question::default()
     };
     assert_eq!(
         got,
@@ -246,13 +248,12 @@ fn a_question_goes_with_its_turn_or_when_it_is_taken_back() {
 }
 
 #[test]
-fn unknown_and_broken_lines_are_passed_over() {
+fn broken_lines_and_empty_ones_are_passed_over() {
     let mut c = Claude::default();
     for l in [
         "",
         "not json",
         "[]",
-        "{\"type\":\"new_thing\"}",
         "{\"type\":\"assistant\"}",
         "{\"type\":\"stream_event\"}",
     ] {
@@ -275,6 +276,19 @@ fn the_start_says_new_or_resume() {
         "opus".into()
     ]));
     assert!(!s.args().contains(&"--strict-mcp-config".into()));
+    // More from the app stands last, and hook output is always asked for.
+    s.extra = vec!["--plugin-dir".into(), "p".into()];
+    assert!(s.args().ends_with(&["--plugin-dir".into(), "p".into()]));
+    assert!(s.args().contains(&"--include-hook-events".into()));
+    s.extra.clear();
+    // A mode would end the plan mode that a session comes back in.
+    s.mode = Some(Mode::Plan);
+    assert!(!s.args().contains(&"--permission-mode".into()));
+    s.resume = false;
+    assert!(
+        s.args()
+            .ends_with(&["--permission-mode".into(), "plan".into()])
+    );
     s.only_these_servers = true;
     assert!(s.args().contains(&"--strict-mcp-config".into()));
 }
@@ -307,4 +321,230 @@ fn a_session_that_is_not_there_is_told_from_one_that_is_taken() {
         Some(Lost::Taken)
     );
     assert_eq!(lost("Not logged in"), None);
+}
+
+#[test]
+fn what_it_does_not_know_comes_out_whole_and_ends_nothing() {
+    let mut c = Claude::default();
+    let hook = json!({"type": "system", "subtype": "hook_response", "hook_event": "Stop", "output": "x", "session_id": "s"});
+    let new = json!({"type": "new_thing", "parent_tool_use_id": "t1", "n": 1});
+    let got = feed(&mut c, &[hook.clone(), new.clone(), delta("Hi")]);
+    let other = |kind: &str, raw: Value| Event::Other {
+        kind: kind.into(),
+        raw,
+    };
+    assert_eq!(
+        got,
+        [
+            // A hook names the session before anything else does.
+            Event::Session("s".into()),
+            other("system/hook_response", hook),
+            other("new_thing", new),
+            Event::Text("Hi".into()),
+        ]
+    );
+    // A no to a request of ours.
+    let no = json!({"type": "control_response", "response": {"subtype": "error", "request_id": "app-1", "error": "no"}});
+    assert_eq!(
+        feed(&mut c, std::slice::from_ref(&no)),
+        [other("control_response/error", no)]
+    );
+}
+
+#[test]
+fn a_request_that_nobody_here_can_answer_gets_a_no() {
+    let mut c = ClaudeTalk::default();
+    let l = json!({"type": "control_request", "request_id": "r", "request": {"subtype": "elicitation"}});
+    let got = c.line(&l.to_string());
+    assert!(
+        matches!(&got[..], [Event::Other { kind, .. }] if kind == "control_request/elicitation")
+    );
+    let sent: Value = serde_json::from_str(&c.lines()[0]).expect("json");
+    assert_eq!(sent["type"], "control_response");
+    assert_eq!(
+        (
+            &sent["response"]["subtype"],
+            &sent["response"]["request_id"]
+        ),
+        (&json!("error"), &json!("r"))
+    );
+    assert!(c.lines().is_empty());
+}
+
+#[test]
+fn the_session_is_said_once_and_again_when_it_is_another() {
+    let mut c = Claude::default();
+    let init =
+        |s: &str| json!({"type": "system", "subtype": "init", "session_id": s, "model": "m"});
+    let late = |s: &str| json!({"type": "assistant", "session_id": s, "message": {"content": []}});
+    let ready = Event::Ready {
+        session: "a".into(),
+        model: "m".into(),
+    };
+    assert_eq!(feed(&mut c, &[init("a"), late("a"), init("a")]), [ready]);
+    // After a `/clear`. A word of the old one that was on its way changes nothing.
+    assert_eq!(
+        feed(&mut c, &[init("b"), late("a"), init("b")]),
+        [Event::Session("b".into())]
+    );
+}
+
+#[test]
+fn the_mode_is_said_when_it_changes() {
+    let mut c = Claude::default();
+    let status = |m: &str| json!({"type": "system", "subtype": "status", "status": null, "permissionMode": m});
+    let modes = |e: Vec<Event>| -> Vec<Mode> {
+        let all = e.into_iter().filter_map(|e| match e {
+            Event::Mode(m) => Some(m),
+            _ => None,
+        });
+        all.collect()
+    };
+    let got = feed(
+        &mut c,
+        &[
+            status("plan"),
+            status("plan"),
+            status("default"),
+            status("new"),
+        ],
+    );
+    assert_eq!(
+        modes(got),
+        [Mode::Plan, Mode::Ask, Mode::Other("new".into())]
+    );
+    let set: Value = serde_json::from_str(&c.mode(&Mode::AcceptEdits)).expect("json");
+    assert_eq!(
+        set["request"],
+        json!({"subtype": "set_permission_mode", "mode": "acceptEdits"})
+    );
+}
+
+#[test]
+fn a_plan_is_asked_about_and_the_yes_may_name_the_mode() {
+    let input =
+        json!({"plan": "# Do it", "allowedPrompts": [{"tool": "Bash", "prompt": "run tests"}]});
+    let begin = || {
+        let mut c = Claude::default();
+        let got = feed(&mut c, &[ask("ExitPlanMode", input.clone(), json!([]))]);
+        let [
+            Event::Ask(Ask {
+                kind: AskKind::Plan { plan, detail },
+                ..
+            }),
+        ] = &got[..]
+        else {
+            panic!("{got:?}");
+        };
+        assert_eq!(plan, "# Do it");
+        // What a yes would cover besides is not hidden.
+        assert!(
+            detail.len() == 1 && detail[0].1.contains("run tests"),
+            "{detail:?}"
+        );
+        c
+    };
+    let r = back(begin().reply("q1", &Reply::Allow));
+    assert_eq!(
+        (&r["behavior"], &r["updatedInput"]),
+        (&json!("allow"), &input)
+    );
+    assert!(r.get("updatedPermissions").is_none());
+    let r = back(begin().reply("q1", &Reply::AllowAs(Mode::AcceptEdits)));
+    assert_eq!(
+        r["updatedPermissions"],
+        json!([{"type": "setMode", "mode": "acceptEdits", "destination": "session"}])
+    );
+    let r = back(begin().reply("q1", &Reply::DenyWith("Use tabs".into())));
+    assert_eq!(r["behavior"], "deny");
+    assert!(
+        r["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("Use tabs"))
+    );
+    let mut c = begin();
+    for no in [
+        Reply::AllowAs(Mode::Bypass),
+        Reply::AllowForChat,
+        Reply::Answers(vec![]),
+    ] {
+        assert_eq!(c.reply("q1", &no), None, "{no:?}");
+    }
+    assert!(c.reply("q1", &Reply::Deny).is_some(), "it still waited");
+    // A mode is an answer to a plan only.
+    let mut c = Claude::default();
+    feed(
+        &mut c,
+        &[ask("Write", json!({"file_path": "a"}), json!([]))],
+    );
+    assert_eq!(c.reply("q1", &Reply::AllowAs(Mode::Ask)), None);
+}
+
+#[test]
+fn several_questions_with_several_picks_go_back_together() {
+    let mut c = Claude::default();
+    let q = json!({"questions": [
+        {"question": "Which?", "header": "Pick", "multiSelect": true, "options": [{"label": "A"}, {"label": "B"}]},
+        {"question": "And?", "header": "More", "multiSelect": false, "options": [{"label": "C"}]}]});
+    let got = feed(&mut c, &[ask("AskUserQuestion", q, json!([]))]);
+    let [
+        Event::Ask(Ask {
+            kind: AskKind::Questions(all),
+            ..
+        }),
+    ] = &got[..]
+    else {
+        panic!("{got:?}");
+    };
+    assert_eq!(
+        (all[0].header.as_str(), all[0].many, all[1].many),
+        ("Pick", true, false)
+    );
+    let one = Reply::picks(&[vec!["A".into()]]);
+    assert_eq!(c.reply("q1", &one), None, "one answer is missing");
+    let both = Reply::picks(&[vec!["A".into(), "B".into()], vec!["my own words".into()]]);
+    let r = back(c.reply("q1", &both));
+    assert_eq!(
+        r["updatedInput"]["answers"],
+        json!({"Which?": "A, B", "And?": "my own words"})
+    );
+}
+
+#[test]
+fn the_tokens_come_with_the_context_and_the_turn() {
+    let mut c = Claude::default();
+    let usage = json!({"input_tokens": 2, "cache_creation_input_tokens": 8, "cache_read_input_tokens": 90, "output_tokens": 1});
+    let start = json!({"type": "stream_event", "event": {"type": "message_start",
+        "message": {"id": "a", "model": "claude-x", "usage": usage}}});
+    let end = json!({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 10}}});
+    let mut agents = end.clone();
+    agents["parent_tool_use_id"] = json!("t1");
+    agents["event"]["usage"]["output_tokens"] = json!(5000);
+    let mut over = done("");
+    over["usage"] = json!({"input_tokens": 4, "cache_read_input_tokens": 180, "output_tokens": 20});
+    over["modelUsage"] =
+        json!({"claude-x[1m]": {"contextWindow": 1_000_000}, "small": {"contextWindow": 200_000}});
+    let got = feed(&mut c, &[start, end.clone(), agents, over, end]);
+    let used = |turn, window| {
+        Event::Usage(Usage {
+            turn,
+            context: Some(110),
+            window,
+        })
+    };
+    let turn = Tokens {
+        input: 4,
+        cache_read: 180,
+        cache_write: 0,
+        output: 20,
+    };
+    assert_eq!(
+        got,
+        [
+            used(None, None),
+            used(Some(turn), Some(1_000_000)),
+            Event::TurnEnd(End::Done),
+            used(None, Some(1_000_000)),
+        ]
+    );
 }

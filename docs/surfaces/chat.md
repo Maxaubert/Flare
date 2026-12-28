@@ -1,0 +1,101 @@
+# The chat's engine: `crates/flare-chat` (2026-12-28)
+
+A chat with Claude Code or Codex with no terminal between them. The crate has no window and no web engine, and nothing in
+the app uses it yet. It is the crate `fb-agents` of Flare Browser at its commit 63088c6, under a new name, plus what Flare
+needs. Names and shapes are the same on purpose: carry later changes over by hand, in both directions.
+
+| Part | What it does |
+|---|---|
+| `event` | What a tool says (`Event`) and what the person answers (`Reply`), the same for both tools |
+| `chat` | The chat as a page draws it, built from the events |
+| `claude`, `codex` | Each tool's own lines to events, and answers to lines. No process in them |
+| `run` | The process: its start, its pipes, its end |
+| `handoff` | A shortened copy of a chat for a tool that was not in it (16,000 tokens) |
+| `attach` | Pictures and files of a message, with limits |
+| `input` | What a step was given, at most 32 KiB of it |
+| `writer` | Who writes to a session now: the terminal, the chat, or nobody |
+
+`fb-agents` has no `attach`, `input` and `writer`. There, `Run::start` takes an `adopt` that puts the process in the app's
+job; here `flare_proc` holds it.
+
+## A start
+
+- `claude::Start::args` or `codex::Start::args` gives the arguments. The app's own go in `extra`, and stand last.
+- `run::environment` gives the variables. It is `pty_env`, so the plugin, `FLARE_MCP_EXE` and the tab's token come as in a
+  shell. **A secret goes in a variable, never in an argument**: other programs can read an argument.
+- `Place::program` is a whole path. Finding it is the app's job (`accounts.rs`, `program_here`). An npm `.cmd` works: the
+  whole tree is held, not only the script.
+- The process has no window. All that it starts ends with it, and with Flare (rule 1053): a kill-on-close job on Windows,
+  a session with a guard on macOS. The app's `main` sets the guard's entry already.
+- `Run::start`, `Run::end` and `Attachments::add` wait for the system or the disk: call them on a worker.
+
+## The end, and who may write
+
+- `Event::Closed` is the last event. It is said only when the process **and all that it started** are gone.
+- `Run::finish` closes its input: it ends the turn and then itself. A background task can hold it for long. Give it a time,
+  then call `Run::kill`. A process that closes its output and stays is ended after 5 s.
+- Two processes on one Claude session lose messages with no word about it. `Writers` has one writer per session:
+  1. The chat calls `take` and gets `Wait`, because the terminal has the session. The app ends the terminal's process.
+  2. When that process is gone, `gone` gives the chat's ticket back. Only now the chat starts. The way back is the same.
+- `Event::Session` can name another session later (`/clear`). Call `Writers::moved` then.
+- `Writers` does not know a tool that runs outside this Flare. Codex refuses a second process by itself, Claude does not.
+
+## Claude Code: JSON lines over pipes
+
+`claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages
+--include-hook-events --replay-user-messages --permission-prompt-tool stdio`, with `--resume <id>` or `--session-id <id>`.
+
+- `stdio` is not in the documentation. Without that flag a permission question is refused with no word to us.
+- `can_use_tool` asks: a permission, `AskUserQuestion` or `ExitPlanMode`. `set_model`, `set_permission_mode` and
+  `interrupt` are requests of ours. A `set_model` leaves the person's saved default alone, a typed `/model` does not.
+- Several picks of one question go back as one text, joined with ", " (`Reply::picks`).
+- A plan: `Allow` leaves the mode to Claude, `AllowAs` names the mode to go on in, `DenyWith` carries the person's words.
+- Hook output comes as `Event::Other` with the kind `system/hook_response`. Flare's state marks have to be read from
+  there: Claude ignores `terminalSequence` in `-p`.
+- `init` comes with the first message only, but a start hook names the session before that (`Event::Session`).
+
+## Codex: `codex app-server`, JSON-RPC lines
+
+- `initialize`, `account/read`, then `thread/start` or `thread/resume`, then a `turn/start` per message.
+- A message during a turn is a `turn/steer`. Only its own `userMessage` item says that it was taken.
+- The person's own Codex settings decide what it may do. It has no mode here, and it takes no words with a no.
+- `forget_codex` deletes **every** session of a folder. It is for a folder that belongs to one chat. Flare's chats work in
+  the person's own folders, so Flare must not call it.
+
+## What comes out
+
+- A word that the crate does not know is `Event::Other`, with the tool's name for it and its raw JSON. It never ends the
+  run. It can hold what the person or a page wrote: never log it.
+- A request that nobody here can answer (a form of an MCP server, say) gets a no, or the turn would wait for ever.
+- `Usage::context` is what the newest answer had in its context. `turn` leaves out the tool's own agents. Claude says the
+  window and the turn's tokens at a turn's end only, Codex with each answer.
+- Pictures: PNG, JPEG, GIF, WebP, known by their first bytes. For Claude 3.75 MB each and 15 MB together go in the message,
+  a bigger one goes by its path. Codex reads pictures from their paths. Other files are named under the person's words, and
+  the tool opens them under its own permissions. 20 files at most.
+
+## Traps
+
+- One result per message is not certain: after a resume an empty turn can come first. `Chat` counts on `Took`.
+- Do not give a mode with a resume: it ends the plan mode that the session comes back in. `Start::args` leaves it out.
+- `-p` asks nothing about the folder's trust, and runs its hooks and MCP servers. The chat needs its own trust question.
+- `--bare` is to become the default of `-p` one day. It ignores the plan's sign-in and the hooks. Test each new version.
+- A session born in the chat is left out of Claude's own resume list, and `is_interactive_head` of `flare-agent` skips it.
+- A background shell of Claude is killed at a switch. The next resume says so in a turn of its own.
+- A yes or a no within 500 ms of its question should be refused by the page: the key may have been meant for the text field.
+
+## Where it comes from, and what is not known
+
+Recorded with claude 2.1.358 and codex-cli 0.180.0 (2026-12-27): the talk, permissions, questions, stop, resume, the model
+switch, a picture in a message, hook output, the token numbers of Claude.
+
+Only read in the published types (Agent SDK 0.3.326, Codex's own schema), and not tried with the real tools:
+
+- the plan question and its answers, `set_permission_mode` in a running session, `commands_changed`
+- whether a no to `elicitation` as a plain error is what Claude expects
+- Codex's token numbers, its secret questions, and whether its `cacheWriteInputTokens` is a part of `inputTokens`
+- more than one picture in a message, and the size limits
+- Antigravity (`agy acp`): no driver yet
+- anything of this on a Mac: the code for macOS passes the compiler and clippy from Windows, but no test ran there
+
+`cargo run -p flare-chat --example real -- <program> <empty folder>` tries it with a real tool, by hand only. It uses a
+little of the plan's limit. The tests use a stand-in: the test program itself, started again (`tests/process.rs`).

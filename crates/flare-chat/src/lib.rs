@@ -10,15 +10,29 @@
 //! - [`handoff`]: a shortened copy of a chat, for the tool that goes on with it. Pure.
 //! - [`run`]: the tool's process: threads of its own, so the caller never waits for it.
 //!
+//! Flare's own, not in `fb-agents` (2026-12-28):
+//! - [`attach`]: pictures and files that go with a message.
+//! - [`input`]: what a step was given, bounded. Pure.
+//! - [`writer`]: who writes to a session now, the terminal or the chat. Pure.
+//! - `tree`: a process with all that it starts, through `flare_proc`.
+//!
 //! No window and no engine in here. The person's own program runs, with its own sign-in: nothing here reads or keeps a
 //! token of a tool.
 
+pub mod attach;
 pub mod chat;
 pub mod claude;
 pub mod codex;
 pub mod event;
 pub mod handoff;
+pub mod input;
 pub mod run;
+mod tree;
+pub mod writer;
 
+pub use attach::Attachments;
 pub use chat::Chat;
-pub use event::{Ask, AskKind, Command, End, Event, Lost, Question, Reply, lost};
+pub use event::{
+    Ask, AskKind, Command, End, Event, Lost, Mode, Question, Reply, Tokens, Usage, lost,
+};
+pub use input::Input;

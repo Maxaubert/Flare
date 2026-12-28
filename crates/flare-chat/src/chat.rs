@@ -1,11 +1,13 @@
 //! The chat as the page draws it, built from a tool's [`Event`]s. Pure.
 
-use crate::event::{Ask, Command, End, Event};
+use crate::event::{Ask, Command, End, Event, Mode, Usage};
+use crate::input::Input;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Step {
     pub id: String,
     pub title: String,
+    pub input: Input,
     /// `None` while it runs.
     pub ok: Option<bool>,
 }
@@ -15,6 +17,8 @@ pub enum Item {
     Mine {
         id: String,
         text: String,
+        /// The names of the files that went with it.
+        with: Vec<String>,
     },
     Answer {
         text: String,
@@ -41,6 +45,8 @@ pub struct Chat {
     pub commands: Vec<Command>,
     pub session: String,
     pub model: String,
+    pub mode: Option<Mode>,
+    pub usage: Usage,
     /// The messages the tool has not taken yet, and whether a turn for one it took runs.
     sent: Vec<String>,
     /// Those it had not taken when it was stopped: it drops them (seen with 2.1.358), but may still take one.
@@ -51,10 +57,16 @@ pub struct Chat {
 impl Chat {
     /// The person's message went to the tool.
     pub fn sent(&mut self, id: &str, text: &str) {
+        self.sent_with(id, text, Vec::new());
+    }
+
+    /// The same, with files ([`crate::Attachments::names`]).
+    pub fn sent_with(&mut self, id: &str, text: &str, with: Vec<String>) {
         self.sent.push(id.to_string());
         self.items.push(Item::Mine {
             id: id.to_string(),
             text: text.to_string(),
+            with,
         });
     }
 
@@ -80,6 +92,16 @@ impl Chat {
     pub fn apply(&mut self, e: Event) {
         match e {
             Event::Ready { session, model } => (self.session, self.model) = (session, model),
+            Event::Session(id) => self.session = id,
+            Event::Mode(m) => self.mode = Some(m),
+            Event::Usage(u) => {
+                self.usage = Usage {
+                    turn: u.turn.or(self.usage.turn),
+                    ..u
+                }
+            }
+            // The app reads what it knows of these.
+            Event::Other { .. } => {}
             Event::Commands(c) => self.commands = c,
             Event::Took(id) => {
                 let before = self.sent.len() + self.stopped.len();
@@ -97,9 +119,10 @@ impl Chat {
                 }
             }
             Event::Text(t) => self.answer().0.push_str(&t),
-            Event::Step { id, title } => self.answer().1.push(Step {
+            Event::Step { id, title, input } => self.answer().1.push(Step {
                 id,
                 title,
+                input,
                 ok: None,
             }),
             Event::StepDone { id, ok } => {
@@ -344,6 +367,7 @@ mod tests {
         let step = Event::Step {
             id: "s".into(),
             title: "Read x".into(),
+            input: Input::default(),
         };
         play(
             &mut c,
@@ -367,5 +391,41 @@ mod tests {
         let mut c = Chat::default();
         play(&mut c, &[Event::Closed { error: None }]);
         assert!(c.items.is_empty());
+    }
+
+    #[test]
+    fn what_is_no_word_of_the_answer_changes_no_item() {
+        use crate::event::Tokens;
+        let mut c = Chat::default();
+        let turn = Some(Tokens::default());
+        let used = |turn, context| {
+            Event::Usage(Usage {
+                turn,
+                context,
+                window: Some(9),
+            })
+        };
+        let other = Event::Other {
+            kind: "system/new".into(),
+            raw: serde_json::Value::Null,
+        };
+        play(
+            &mut c,
+            &[
+                Event::Session("s".into()),
+                Event::Mode(Mode::Plan),
+                used(turn, Some(3)),
+                used(None, Some(4)),
+                other,
+            ],
+        );
+        assert!(c.items.is_empty());
+        assert_eq!(c.state(), State::Idle);
+        assert_eq!((c.session.as_str(), &c.mode), ("s", &Some(Mode::Plan)));
+        assert_eq!(
+            (c.usage.turn, c.usage.context, c.usage.window),
+            (turn, Some(4), Some(9)),
+            "the last turn's numbers stay until the next one has some"
+        );
     }
 }

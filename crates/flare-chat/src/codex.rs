@@ -8,13 +8,28 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::{Value, json};
 
-use crate::claude::{cut, detail, shown, text, title};
-use crate::event::{Ask, AskKind, End, Event, Question, Reply};
+use crate::attach::Attachments;
+use crate::claude::{cut, detail, other, shown, text, title};
+use crate::event::{Ask, AskKind, End, Event, Question, Reply, Tokens, Usage};
+use crate::input::Input;
 use crate::run::Talk;
 
 /// The program's arguments.
 pub const ARGS: [&str; 1] = ["app-server"];
 const TITLE_MAX: usize = 90;
+
+/// The words that [`Codex::heard`] reads. Any other one is an [`Event::Other`].
+const READ: [&str; 7] = [
+    "item/started",
+    "item/completed",
+    "item/agentMessage/delta",
+    "serverRequest/resolved",
+    "thread/tokenUsage/updated",
+    "turn/started",
+    "turn/completed",
+];
+/// Items that are no step, and say nothing here.
+const QUIET: [&str; 3] = ["userMessage", "agentMessage", "reasoning"];
 
 /// How to start a chat.
 #[derive(Debug, Clone, Default)]
@@ -29,6 +44,16 @@ pub struct Start {
     pub config: Value,
     /// The app's name, as Codex's service hears it.
     pub client: String,
+    /// More arguments of the program (`-c key=value`). Never a secret: other programs can read an argument.
+    pub extra: Vec<String>,
+}
+
+impl Start {
+    /// The program's arguments. The person's text is never one of them.
+    pub fn args(&self) -> Vec<String> {
+        let all = ARGS.iter().map(|a| (*a).to_string());
+        all.chain(self.extra.iter().cloned()).collect()
+    }
 }
 
 /// What one of our requests was for.
@@ -46,7 +71,8 @@ struct Message {
     /// Its place in the order they were said.
     n: u64,
     id: String,
-    text: String,
+    /// Its words, pictures and files, as a turn takes them.
+    input: Value,
 }
 
 /// A question that waits for the person.
@@ -92,6 +118,9 @@ pub struct Codex {
     streamed: HashSet<String>,
     said: bool,
     gap: bool,
+    /// All that the session used before this turn, and with its newest answer.
+    before: Option<Tokens>,
+    total: Option<Tokens>,
     out: Vec<String>,
 }
 
@@ -117,6 +146,8 @@ impl Codex {
             streamed: HashSet::new(),
             said: false,
             gap: false,
+            before: None,
+            total: None,
             out: Vec::new(),
         }
     }
@@ -137,8 +168,7 @@ impl Codex {
             return;
         }
         while let Some(m) = self.queue.pop_front() {
-            let input = json!([{"type": "text", "text": m.text, "text_elements": []}]);
-            let mut p = json!({"threadId": thread, "clientUserMessageId": m.id, "input": input});
+            let mut p = json!({"threadId": thread, "clientUserMessageId": m.id, "input": m.input});
             self.given.push(m.clone());
             if let Some(turn) = &self.turn {
                 p["expectedTurnId"] = json!(turn);
@@ -283,6 +313,7 @@ impl Codex {
     /// The turn ended.
     fn over(&mut self, end: End) -> Vec<Event> {
         self.turn = None;
+        self.before = self.total;
         self.full = false;
         (self.said, self.gap) = (false, false);
         self.streamed.clear();
@@ -365,6 +396,7 @@ impl Codex {
             }
             "item/started" => return self.began(&p["item"]),
             "item/completed" => return self.done(&p["item"]),
+            "thread/tokenUsage/updated" => return self.usage(&p["tokenUsage"]),
             "item/agentMessage/delta" => {
                 self.streamed.insert(text(&p["itemId"]));
                 return self.text(&p["delta"]);
@@ -372,6 +404,21 @@ impl Codex {
             _ => {}
         }
         Vec::new()
+    }
+
+    /// Codex counts the whole session: a turn is what came on top.
+    fn usage(&mut self, u: &Value) -> Vec<Event> {
+        let (Some(total), Some(last)) = (tokens(&u["total"]), tokens(&u["last"])) else {
+            return Vec::new();
+        };
+        // Of a session that goes on, what was before is known with its first answer only.
+        let before = *self.before.get_or_insert_with(|| less(total, last));
+        self.total = Some(total);
+        vec![Event::Usage(Usage {
+            turn: Some(less(total, before)),
+            context: u["last"]["totalTokens"].as_u64(),
+            window: u["modelContextWindow"].as_u64(),
+        })]
     }
 
     fn text(&mut self, t: &Value) -> Vec<Event> {
@@ -401,11 +448,14 @@ impl Codex {
             Some("agentMessage") => self.gap = self.said,
             _ => {}
         }
-        let id = text(&i["id"]);
-        step(i)
-            .map(|title| Event::Step { id, title })
-            .into_iter()
-            .collect()
+        match step(i) {
+            Some(title) => vec![Event::Step {
+                id: text(&i["id"]),
+                title,
+                input: Input::of(&given(i)),
+            }],
+            None => unread("item/started", i),
+        }
     }
 
     fn done(&mut self, i: &Value) -> Vec<Event> {
@@ -418,7 +468,7 @@ impl Codex {
             };
         }
         if step(i).is_none() {
-            return Vec::new();
+            return unread("item/completed", i);
         }
         let ok = i["status"].as_str().is_none_or(|s| s == "completed");
         vec![Event::StepDone { id, ok }]
@@ -481,7 +531,7 @@ impl Codex {
                 // With no answer the turn would wait for ever.
                 let e = json!({"code": -32601, "message": "not supported here"});
                 self.out.push(json!({"id": id, "error": e}).to_string());
-                return Vec::new();
+                return other(method, "", p.clone());
             }
         };
         let key = ask_id(id);
@@ -513,12 +563,12 @@ impl Talk for Codex {
         self.request("initialize", &p, Asked::Hello);
     }
 
-    fn say(&mut self, id: &str, text: &str) {
+    fn say_with(&mut self, id: &str, text: &str, with: &Attachments) {
         self.said_so_far += 1;
         self.queue.push_back(Message {
             n: self.said_so_far,
             id: id.to_string(),
-            text: text.to_string(),
+            input: with.for_codex(text),
         });
         self.flush();
     }
@@ -568,7 +618,8 @@ impl Talk for Codex {
         };
         match (m["method"].as_str(), m.get("id")) {
             (Some(method), Some(id)) => self.asks(id, method, &m["params"]),
-            (Some(method), None) => self.heard(method, &m["params"]),
+            (Some(method), None) if READ.contains(&method) => self.heard(method, &m["params"]),
+            (Some(method), None) => other(method, "", m["params"].clone()),
             (None, Some(id)) => id
                 .as_u64()
                 .map_or_else(Vec::new, |id| self.answered(id, &m)),
@@ -679,6 +730,35 @@ impl Forget {
             0 => Ok(vec![self.list()]),
             _ => Ok(Vec::new()),
         }
+    }
+}
+
+fn tokens(u: &Value) -> Option<Tokens> {
+    let n = |k: &str| u[k].as_u64();
+    let cache_read = n("cachedInputTokens").unwrap_or_default();
+    Some(Tokens {
+        // Codex counts what came from the cache in it.
+        input: n("inputTokens")?.saturating_sub(cache_read),
+        cache_read,
+        cache_write: n("cacheWriteInputTokens").unwrap_or_default(),
+        output: n("outputTokens")?,
+    })
+}
+
+fn less(a: Tokens, b: Tokens) -> Tokens {
+    Tokens {
+        input: a.input.saturating_sub(b.input),
+        cache_read: a.cache_read.saturating_sub(b.cache_read),
+        cache_write: a.cache_write.saturating_sub(b.cache_write),
+        output: a.output.saturating_sub(b.output),
+    }
+}
+
+/// An item that is no step: one that we do not know is said as it came.
+fn unread(how: &str, i: &Value) -> Vec<Event> {
+    match i["type"].as_str() {
+        Some(t) if !QUIET.contains(&t) => other(how, t, i.clone()),
+        _ => Vec::new(),
     }
 }
 
@@ -867,27 +947,44 @@ fn elicitation(p: &Value) -> Option<(AskKind, How)> {
 
 fn question(q: &Value) -> Question {
     let options = q["options"].as_array().into_iter().flatten();
+    let none = q["options"].as_array().is_none_or(Vec::is_empty);
     Question {
+        header: text(&q["header"]),
         text: text(&q["question"]),
         options: options
             .map(|o| (text(&o["label"]), text(&o["description"])))
             .collect(),
         many: false,
+        free: none || q["isOther"] == true,
+        secret: q["isSecret"] == true,
+    }
+}
+
+/// The command of an item, without the shell round it when Codex could read it.
+fn own_command(i: &Value) -> String {
+    let own = match i["commandActions"].as_array().map(Vec::as_slice) {
+        Some([one]) => one["command"].as_str(),
+        _ => None,
+    };
+    own.map_or_else(|| text(&i["command"]), String::from)
+}
+
+/// What a step was given.
+fn given(i: &Value) -> Value {
+    match i["type"].as_str().unwrap_or_default() {
+        "commandExecution" => json!({"command": own_command(i), "cwd": i["cwd"]}),
+        "fileChange" => json!({"changes": i["changes"]}),
+        "mcpToolCall" | "dynamicToolCall" => i["arguments"].clone(),
+        "webSearch" => json!({"query": i["query"]}),
+        "imageView" => json!({"path": i["path"]}),
+        _ => Value::Null,
     }
 }
 
 /// An item that is a step, in a few words.
 fn step(i: &Value) -> Option<String> {
     Some(match i["type"].as_str()? {
-        "commandExecution" => {
-            // Without the shell round it, when Codex could read it.
-            let own = match i["commandActions"].as_array().map(Vec::as_slice) {
-                Some([one]) => one["command"].as_str(),
-                _ => None,
-            };
-            let c = own.map_or_else(|| text(&i["command"]), String::from);
-            title("Bash", &json!({"command": c}))
-        }
+        "commandExecution" => title("Bash", &json!({"command": own_command(i)})),
         "fileChange" => change(&i["changes"]),
         "mcpToolCall" => {
             let tool = format!("mcp__{}__{}", text(&i["server"]), text(&i["tool"]));

@@ -7,36 +7,8 @@ use std::time::{Duration, Instant};
 use flare_chat::chat::{Item, State};
 use flare_chat::claude::{ClaudeTalk, Start};
 use flare_chat::codex::{self, Codex};
-use flare_chat::run::{Place, Run, Talk, forget_codex};
+use flare_chat::run::{Place, Run, Talk, environment, forget_codex};
 use flare_chat::{Ask, AskKind, Chat, Event, Reply};
-
-/// Lets the held process go (the app does it with its job; an example has none).
-#[cfg(windows)]
-fn go(pid: u32) -> std::io::Result<()> {
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn NtResumeProcess(h: isize) -> i32;
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
-        fn CloseHandle(h: isize) -> i32;
-    }
-    // SAFETY: plain calls with a handle that is opened, checked and closed here.
-    unsafe {
-        let h = OpenProcess(0x0800, 0, pid);
-        if h == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        NtResumeProcess(h);
-        CloseHandle(h);
-    }
-    Ok(())
-}
-#[cfg(not(windows))]
-fn go(_: u32) -> std::io::Result<()> {
-    Ok(())
-}
 
 fn turn(
     c: &mut Chat,
@@ -72,13 +44,17 @@ fn turn(
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    {
+        flare_proc::guard::run_if_guard();
+        flare_proc::guard::use_this_program().expect("a guard");
+    }
     let a: Vec<String> = std::env::args().collect();
+    let all: Vec<(String, String)> = std::env::vars().collect();
     let place = Place {
         program: a[1].clone().into(),
         folder: a[2].clone().into(),
-        env: std::env::vars()
-            .filter(|(k, _)| !k.starts_with("CLAUDE"))
-            .collect(),
+        env: environment(&all, None, None, None, None, &[]),
     };
     let id = |n: u32| {
         let t = std::time::SystemTime::now()
@@ -107,14 +83,11 @@ fn main() {
                 config: serde_json::json!({}),
                 ..codex::Start::default()
             };
-            (
-                codex::ARGS.map(String::from).to_vec(),
-                Box::new(Codex::new(s)),
-            )
+            (s.args(), Box::new(Codex::new(s)))
         } else {
             (start.args(), Box::new(ClaudeTalk::default()))
         };
-        Run::start(&place, &args, talk, go, move |e| drop(tx.send(e))).expect("starts")
+        Run::start(&place, &args, talk, move |e| drop(tx.send(e))).expect("starts")
     };
     let (tx, rx) = channel();
     let mut r = begin(&start, None, tx.clone());
@@ -127,7 +100,7 @@ fn main() {
     };
     let yes = |a: &Ask| match &a.kind {
         AskKind::Questions(q) => Reply::Answers(q.iter().map(|q| q.options[0].0.clone()).collect()),
-        AskKind::Permission { .. } => Reply::Allow,
+        AskKind::Permission { .. } | AskKind::Plan { .. } => Reply::Allow,
     };
     say(
         &mut c,

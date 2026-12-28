@@ -1,15 +1,19 @@
 //! Claude Code without its terminal: `claude -p` with JSON lines in and out.
 //!
 //! Recorded from claude 2.1.358 on 2026-12-27. `--permission-prompt-tool stdio` is not in its documentation; without it a
-//! permission question is refused with no word to us. A message of a kind we do not know is passed over: a newer Claude
-//! Code may say more.
+//! permission question is refused with no word to us. A newer Claude
+//! Code may say more, so it comes out as [`Event::Other`]. What this file knows beyond that recording (the plan question,
+//! the modes, the tokens, a refusal of ours) is from the Agent SDK's published types, 0.3.326: docs/surfaces/chat.md says
+//! which.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use crate::event::{Ask, AskKind, Command, End, Event, Question, Reply};
+use crate::attach::Attachments;
+use crate::event::{Ask, AskKind, Command, End, Event, Mode, Question, Reply, Tokens, Usage};
+use crate::input::Input;
 use crate::run::Talk;
 
 /// How to start it.
@@ -17,7 +21,7 @@ use crate::run::Talk;
 pub struct Start {
     /// `sonnet`, `opus` or a whole model id; `None` for the person's own default.
     pub model: Option<String>,
-    /// A new session with this id (a UUID), or with `resume` the one that has it.
+    /// A new session with this id (a lower-case UUID), or with `resume` the one that has it.
     pub session: String,
     pub resume: bool,
     /// A file with MCP servers for this run only.
@@ -28,6 +32,11 @@ pub struct Start {
     pub prompt_file: Option<PathBuf>,
     /// A settings file on top of the person's own.
     pub settings: Option<PathBuf>,
+    /// `None` for the person's own default. Not used with `resume`: it would end the plan mode that the session comes
+    /// back in (measured with 2.1.358). [`Claude::mode`] changes it later.
+    pub mode: Option<Mode>,
+    /// More arguments, after all of these. Never a secret: other programs can read an argument.
+    pub extra: Vec<String>,
 }
 
 impl Start {
@@ -41,6 +50,7 @@ impl Start {
             "stream-json",
             "--verbose",
             "--include-partial-messages",
+            "--include-hook-events",
             "--replay-user-messages",
             "--permission-prompt-tool",
             "stdio",
@@ -72,6 +82,10 @@ impl Start {
         if self.only_these_servers {
             a.push("--strict-mcp-config".to_string());
         }
+        if let Some(m) = self.mode.as_ref().filter(|_| !self.resume) {
+            a.extend(["--permission-mode".to_string(), m.name().to_string()]);
+        }
+        a.extend(self.extra.iter().cloned());
         a
     }
 }
@@ -88,8 +102,8 @@ impl Talk for ClaudeTalk {
         self.out.push(self.talk.hello());
     }
 
-    fn say(&mut self, id: &str, text: &str) {
-        self.out.push(self.talk.say(id, text));
+    fn say_with(&mut self, id: &str, text: &str, with: &Attachments) {
+        self.out.push(self.talk.say_with(id, text, with));
     }
 
     fn model(&mut self, model: &str) {
@@ -100,6 +114,11 @@ impl Talk for ClaudeTalk {
         self.out.push(self.talk.stop());
     }
 
+    fn mode(&mut self, mode: &Mode) -> bool {
+        self.out.push(self.talk.mode(mode));
+        true
+    }
+
     fn reply(&mut self, id: &str, reply: &Reply) -> bool {
         let line = self.talk.reply(id, reply);
         let ok = line.is_some();
@@ -108,7 +127,9 @@ impl Talk for ClaudeTalk {
     }
 
     fn line(&mut self, line: &str) -> Vec<Event> {
-        self.talk.line(line)
+        let events = self.talk.line(line);
+        self.out.append(&mut self.talk.refused);
+        events
     }
 
     fn lines(&mut self) -> Vec<String> {
@@ -131,15 +152,34 @@ pub struct Claude {
     gap: bool,
     stopping: bool,
     ready: bool,
+    /// The session and the mode as they were last said.
+    session: String,
+    mode: String,
+    /// Our answers to requests that nobody here can answer.
+    refused: Vec<String>,
+    /// The model and the tokens of the newest answer, and the window of each model that it told of.
+    model: String,
+    used: Tokens,
+    context: Option<u64>,
+    windows: HashMap<String, u64>,
 }
 
 /// A question that waits for the person.
 struct Waiting {
     input: Value,
-    /// It is `AskUserQuestion`, which wants answers; anything else wants a yes or a no.
-    questions: bool,
+    wants: Wants,
     /// What it offers for a yes that lasts.
     offers: Vec<Value>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Wants {
+    /// A yes or a no.
+    Yes,
+    /// `AskUserQuestion`: answers.
+    Answers,
+    /// `ExitPlanMode`: a yes, maybe with the mode to go on in, or a no.
+    Plan,
 }
 
 /// Most text of a step's title.
@@ -153,8 +193,20 @@ impl Claude {
 
     /// The person's message; `id` (a UUID) comes back in [`Event::Took`].
     pub fn say(&mut self, id: &str, text: &str) -> String {
-        json!({"type": "user", "uuid": id, "message": {"role": "user", "content": text}})
+        self.say_with(id, text, &Attachments::default())
+    }
+
+    /// The same, with pictures and files.
+    pub fn say_with(&mut self, id: &str, text: &str, with: &Attachments) -> String {
+        let content = with.for_claude(text);
+        json!({"type": "user", "uuid": id, "message": {"role": "user", "content": content}})
             .to_string()
+    }
+
+    /// How it asks for permission from now on, in this session only. [`Event::Mode`] says when it is so; a refusal comes
+    /// as an [`Event::Other`] `control_response/error`.
+    pub fn mode(&mut self, mode: &Mode) -> String {
+        self.control(json!({"subtype": "set_permission_mode", "mode": mode.name()}))
     }
 
     /// Another model from the next message on. Unlike a typed `/model`, the person's saved default stays.
@@ -172,13 +224,18 @@ impl Claude {
     pub fn reply(&mut self, id: &str, reply: &Reply) -> Option<String> {
         let Waiting {
             input,
-            questions,
+            wants,
             offers,
         } = self.waiting.get(id)?;
-        let questions = input["questions"].as_array().filter(|_| *questions);
-        let answer = match (reply, questions) {
-            (Reply::Deny, _) => json!({"behavior": "deny", "message": "The person said no."}),
-            (Reply::Answers(a), Some(q)) if a.len() == q.len() => {
+        let q = input["questions"].as_array().map_or(&[][..], Vec::as_slice);
+        let answer = match (reply, wants) {
+            (Reply::DenyWith(why), _) if !why.trim().is_empty() => {
+                json!({"behavior": "deny", "message": format!("The person said no, and wrote: {why}")})
+            }
+            (Reply::Deny | Reply::DenyWith(_), _) => {
+                json!({"behavior": "deny", "message": "The person said no."})
+            }
+            (Reply::Answers(a), Wants::Answers) if a.len() == q.len() => {
                 let mut input = input.clone();
                 input["answers"] = q
                     .iter()
@@ -188,8 +245,15 @@ impl Claude {
                     .into();
                 json!({"behavior": "allow", "updatedInput": input})
             }
-            (Reply::Allow, None) => json!({"behavior": "allow", "updatedInput": input}),
-            (Reply::AllowForChat, None) if !offers.is_empty() => {
+            (Reply::Allow, Wants::Yes | Wants::Plan) => {
+                json!({"behavior": "allow", "updatedInput": input})
+            }
+            // Never wider than that: a yes to a plan is not a yes to everything.
+            (Reply::AllowAs(m @ (Mode::Ask | Mode::AcceptEdits | Mode::Auto)), Wants::Plan) => {
+                let mode = json!([{"type": "setMode", "mode": m.name(), "destination": "session"}]);
+                json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": mode})
+            }
+            (Reply::AllowForChat, Wants::Yes) if !offers.is_empty() => {
                 json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": offers})
             }
             _ => return None,
@@ -210,25 +274,65 @@ impl Claude {
         let Ok(m) = serde_json::from_str::<Value>(line) else {
             return Vec::new();
         };
+        let (kind, sub) = (text(&m["type"]), text(&m["subtype"]));
         // What an agent of its own says is that step's business, not the answer. Its questions come as control requests.
-        if m["parent_tool_use_id"].is_string() {
+        let agent = m["parent_tool_use_id"].is_string();
+        if agent && matches!(kind.as_str(), "assistant" | "user" | "stream_event") {
             return Vec::new();
         }
-        match m["type"].as_str().unwrap_or_default() {
-            "system" if m["subtype"] == "init" => self.init(&m),
+        let mut out = self.names(&m, &kind, &sub);
+        out.extend(match kind.as_str() {
+            "system" if sub == "init" => self.init(&m),
+            "system" if sub == "commands_changed" => commands(&m["commands"]),
             "stream_event" => self.stream(&m["event"]),
             "assistant" => self.whole(&m["message"]),
             "user" => self.user(&m),
-            "control_request" => self.asks(&m),
+            "control_request" if m["request"]["subtype"] == "can_use_tool" => self.asks(&m),
+            "control_request" => {
+                // Nobody here can answer it, and with no answer it would wait for ever.
+                let e = json!({"subtype": "error", "request_id": m["request_id"], "error": "not supported here"});
+                let e = json!({"type": "control_response", "response": e});
+                self.refused.push(e.to_string());
+                other(&kind, &text(&m["request"]["subtype"]), m)
+            }
             "control_cancel_request" => {
                 let id = text(&m["request_id"]);
                 self.waiting.remove(&id);
                 vec![Event::AskGone(id)]
             }
+            "control_response" if m["response"]["subtype"] == "error" => other(&kind, "error", m),
             "control_response" => commands(&m["response"]["response"]["commands"]),
             "result" => self.result(&m),
-            _ => Vec::new(),
+            "" => Vec::new(),
+            _ => other(&kind, &sub, m),
+        });
+        out
+    }
+
+    /// The session and the mode, when this message is the first to name them or names others.
+    fn names(&mut self, m: &Value, kind: &str, sub: &str) -> Vec<Event> {
+        let mut out = Vec::new();
+        let init = kind == "system" && sub == "init";
+        // A session's start hooks name it well before `init`, which comes with the first message only. Later on only
+        // `init` counts: a word that was on its way would lead back to the old one after a `/clear`.
+        if let Some(id) = m["session_id"].as_str()
+            && !id.is_empty()
+            && id != self.session
+            && (init || self.session.is_empty())
+        {
+            self.session = id.to_string();
+            // The first `init` says it itself.
+            if self.ready || !init {
+                out.push(Event::Session(id.to_string()));
+            }
         }
+        if let Some(mode) = m["permissionMode"].as_str().filter(|_| kind == "system")
+            && mode != self.mode
+        {
+            self.mode = mode.to_string();
+            out.push(Event::Mode(Mode::from_name(mode)));
+        }
+        out
     }
 
     /// It comes again at each turn; the first one says that the tool is up.
@@ -244,7 +348,18 @@ impl Claude {
 
     fn stream(&mut self, e: &Value) -> Vec<Event> {
         match e["type"].as_str().unwrap_or_default() {
-            "message_start" => self.message = text(&e["message"]["id"]),
+            "message_start" => {
+                self.message = text(&e["message"]["id"]);
+                self.model = text(&e["message"]["model"]);
+                self.used = tokens(&e["message"]["usage"]);
+            }
+            // The answer's end: what was read came with its start.
+            "message_delta" => {
+                if let Some(out) = e["usage"]["output_tokens"].as_u64() {
+                    self.used.output = out;
+                }
+                return self.usage(None).into_iter().collect();
+            }
             "content_block_start" if e["content_block"]["type"] == "text" => self.gap = self.said,
             "content_block_delta" if e["delta"]["type"] == "text_delta" => {
                 self.streamed.insert(self.message.clone());
@@ -268,6 +383,23 @@ impl Claude {
         vec![Event::Text(format!("{gap}{t}"))]
     }
 
+    /// What was used, once there is a number to say.
+    fn usage(&mut self, turn: Option<Tokens>) -> Option<Event> {
+        let u = self.used;
+        let all = u.input + u.cache_read + u.cache_write + u.output;
+        if all > 0 {
+            self.context = Some(all);
+        }
+        if turn.is_none() && self.context.is_none() {
+            return None;
+        }
+        Some(Event::Usage(Usage {
+            turn,
+            context: self.context,
+            window: self.windows.get(bare(&self.model)).copied(),
+        }))
+    }
+
     /// A whole message: its steps, and its text when that did not come in pieces (an error of the service).
     fn whole(&mut self, m: &Value) -> Vec<Event> {
         let streamed = self.streamed.contains(m["id"].as_str().unwrap_or_default());
@@ -277,6 +409,7 @@ impl Claude {
                 "tool_use" => out.push(Event::Step {
                     id: text(&b["id"]),
                     title: title(b["name"].as_str().unwrap_or_default(), &b["input"]),
+                    input: Input::of(&b["input"]),
                 }),
                 "text" if !streamed => {
                     self.gap = self.said;
@@ -306,22 +439,34 @@ impl Claude {
 
     fn asks(&mut self, m: &Value) -> Vec<Event> {
         let (id, r) = (text(&m["request_id"]), &m["request"]);
-        if r["subtype"] != "can_use_tool" {
-            return Vec::new();
-        }
         let input = r["input"].clone();
         let list = input["questions"]
             .as_array()
             .filter(|_| r["tool_name"] == "AskUserQuestion");
-        let questions = list.is_some();
         let mut offers = Vec::new();
-        let kind = match list {
-            Some(q) => AskKind::Questions(q.iter().map(question).collect()),
+        let (kind, wants) = match list {
+            Some(q) => {
+                let all = q.iter().map(question).collect();
+                (AskKind::Questions(all), Wants::Answers)
+            }
+            None if r["tool_name"] == "ExitPlanMode" => {
+                let mut rest = input.clone();
+                let words = input["plan"].is_string();
+                let plan = rest
+                    .as_object_mut()
+                    .filter(|_| words)
+                    .and_then(|r| r.shift_remove("plan"));
+                let kind = AskKind::Plan {
+                    plan: shown(plan.as_ref().and_then(Value::as_str).unwrap_or_default()),
+                    detail: detail(&rest),
+                };
+                (kind, Wants::Plan)
+            }
             None => {
                 let tool = text(&r["tool_name"]);
                 let (kept, says) = for_this_chat(&tool, &r["permission_suggestions"]);
                 offers = kept;
-                AskKind::Permission {
+                let kind = AskKind::Permission {
                     title: match tool.as_str() {
                         // Its description is the tool's own words: the command is what counts.
                         "Bash" | "PowerShell" => "Run a command".to_string(),
@@ -330,12 +475,13 @@ impl Claude {
                     detail: detail(&input),
                     for_chat: says,
                     tool,
-                }
+                };
+                (kind, Wants::Yes)
             }
         };
         let waiting = Waiting {
             input,
-            questions,
+            wants,
             offers,
         };
         self.waiting.insert(id.clone(), waiting);
@@ -366,6 +512,14 @@ impl Claude {
             }
             End::Done
         };
+        for (model, u) in m["modelUsage"].as_object().into_iter().flatten() {
+            if let Some(w) = u["contextWindow"].as_u64().filter(|w| *w > 0) {
+                self.windows.insert(bare(model).to_string(), w);
+            }
+        }
+        if m["usage"].is_object() {
+            out.extend(self.usage(Some(tokens(&m["usage"]))));
+        }
         out.push(Event::TurnEnd(end));
         out
     }
@@ -373,6 +527,28 @@ impl Claude {
 
 pub(crate) fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
+}
+
+/// Something that nothing here reads.
+pub(crate) fn other(kind: &str, sub: &str, raw: Value) -> Vec<Event> {
+    let gap = if sub.is_empty() { "" } else { "/" };
+    let kind = format!("{kind}{gap}{sub}");
+    vec![Event::Other { kind, raw }]
+}
+
+/// A model's id without the mark for its long context: the messages and the counts do not agree on it.
+fn bare(model: &str) -> &str {
+    model.strip_suffix("[1m]").unwrap_or(model)
+}
+
+fn tokens(u: &Value) -> Tokens {
+    let n = |k: &str| u[k].as_u64().unwrap_or_default();
+    Tokens {
+        input: n("input_tokens"),
+        cache_read: n("cache_read_input_tokens"),
+        cache_write: n("cache_creation_input_tokens"),
+        output: n("output_tokens"),
+    }
 }
 
 fn commands(list: &Value) -> Vec<Event> {
@@ -390,11 +566,14 @@ fn commands(list: &Value) -> Vec<Event> {
 fn question(q: &Value) -> Question {
     let options = q["options"].as_array().into_iter().flatten();
     Question {
+        header: text(&q["header"]),
         text: text(&q["question"]),
         options: options
             .map(|o| (text(&o["label"]), text(&o["description"])))
             .collect(),
         many: q["multiSelect"] == true,
+        free: true,
+        secret: false,
     }
 }
 
@@ -462,6 +641,7 @@ pub(crate) fn title(tool: &str, input: &Value) -> String {
         "Task" | "Agent" => ("Agent:".to_string(), get("description").to_string()),
         "Skill" => ("Skill:".to_string(), get("skill").to_string()),
         "AskUserQuestion" => ("Ask you something".to_string(), String::new()),
+        "ExitPlanMode" => ("Show you the plan".to_string(), String::new()),
         "ToolSearch" => ("Look for a tool".to_string(), String::new()),
         // The browser's own server, whose tools the person sees at work beside the chat.
         "mcp__flare-browser__current_page" => ("Read the page".to_string(), String::new()),
