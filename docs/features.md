@@ -4551,3 +4551,4 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - The side places of a folder window: the pinned folders of Windows Quick access in their order and the drives. On a
   Mac the usual folders and the volumes. A linked computer with an older Flare gets its home, the usual folders in it
   and its drive.
+- The chat's engine (`crates/flare-chat`, not used by the app yet). See `docs/surfaces/chat.md`.
