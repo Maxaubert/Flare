@@ -71,7 +71,6 @@ impl Panels {
                     None => break,
                     Some(WebEvent::Pump) => self.host.pump(),
                     Some(WebEvent::Runtime(r)) => self.host.runtime_checked(r),
-                    Some(WebEvent::Failed { why, .. }) => panic!("no page: {why}"),
                     Some(e) => self.heard.push(e),
                 }
             }
@@ -229,6 +228,17 @@ fn a_public_page_never_runs_in_the_browser_of_the_computers_own_pages() {
     p.wait();
     assert_eq!(hits(&site), ["api", "picture"], "a public frame was loaded");
 
+    let ask = |who: &str| {
+        format!(
+            "window.said = []; fetch('{own}/hit/fetch-{who}').catch(() => said.push('fetch')); \
+             new WebSocket('{}/hit/ws-{who}').onerror = () => said.push('ws'); 1",
+            own.replace("http", "ws")
+        )
+    };
+    p.say("t", &ask("own"));
+    assert!(p.turn(SOON, |_| host.seen.hit("fetch-own")
+        && host.seen.hit("ws-own")));
+
     // A pop-up of the computer's is in its opener's browser: the opener can read it.
     p.click(
         "t",
@@ -247,6 +257,11 @@ fn a_public_page_never_runs_in_the_browser_of_the_computers_own_pages() {
     assert!(p.probe("t").popups.is_empty());
     assert_ne!(p.probe("t").browser_pid, own_browser);
     assert!(computer.folder(&data, Side::Public).exists());
+    // Its own requests, which the computer's page can make, get to nothing of the computer.
+    p.say("t", &ask("public"));
+    p.wait();
+    assert_eq!(p.say("t", "said.sort().join()"), "\"fetch,ws\"");
+    assert!(!hits(&host).iter().any(|h| h.contains("public")));
     // A pop-up of a public page is in the public browser and never gets to the computer.
     p.click(
         "t",
@@ -417,5 +432,20 @@ fn a_page_of_the_computer_has_fewer_rights_than_one_of_the_person() {
             assert_eq!(p.say(tab, native), "false");
         }
     }
+    p.end();
+}
+
+/// The proxy with the way to the computer, given for the public side by mistake: there is no page at all.
+#[test]
+fn a_browser_with_the_proxy_of_the_other_side_shows_no_page() {
+    let (host, site) = (Site::start("host"), Site::start("public"));
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let r = RemoteBrowser::new(Computer::new("a", "key"), w.public.clone(), w.own.clone());
+    let url = format!("http://public.example.com:{}/hit/mixed", site.plain);
+    p.host.open_remote("t", &r, &url, AT, true);
+    let failed = |e: &WebEvent| matches!(e, WebEvent::Failed { why, .. } if why.contains("side"));
+    assert!(p.hears(failed));
+    assert!(!site.seen.hit("mixed"));
     p.end();
 }

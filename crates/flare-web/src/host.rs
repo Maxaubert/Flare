@@ -1874,7 +1874,7 @@ impl WebHost {
                 let links = app_links
                     .clone()
                     .unwrap_or_else(|| AppLinks::new(self.view_sink(slot), false));
-                take_new_windows(&webview, self.popup_ctx(slot), links.clone());
+                take_new_windows(&webview, self.popup_ctx(slot), links.clone())?;
                 ask_external_uris(&webview, links, true);
             } else {
                 // A mini-app's links open nowhere: it is one page, and the browser panel is the person's to
@@ -2110,6 +2110,10 @@ impl WebHost {
             .and_then(|v| v.remote)
             .and_then(|(c, side)| self.remotes.get(&c).map(|r| r.proxy(side)))
             .ok_or("the linked computer is not known")?;
+        // The two mixed up would give public pages the way to the computer.
+        if proxy.side != remote.side {
+            return Err("the linked computer's proxy is of the other side".into());
+        }
         let mut pid = 0;
         // SAFETY: a live COM object and a valid out value.
         unsafe { webview.BrowserProcessId(&mut pid) }
@@ -2307,7 +2311,7 @@ impl WebHost {
             // SAFETY: as above.
             let _ = unsafe { webview.add_ProcessFailed(&h, &mut token) };
         }
-        take_new_windows(&webview, self.popup_ctx(slot), links.clone());
+        take_new_windows(&webview, self.popup_ctx(slot), links.clone())?;
         ask_external_uris(&webview, links, false);
         deny_permissions(&webview, self.view_sink(slot));
         log_cert_errors(&webview, self.view_sink(slot));
@@ -2915,7 +2919,9 @@ struct PopupCtx {
 /// held with the browser's deferral and made in `pump`; a plain new-tab link opens in the view that asked; anything
 /// else opens nothing. Every request is noted for the log by site (`web-popup`, `web-refused`). The name of the window
 /// is a newer interface's: an older Runtime decides by the size, the position and the address alone.
-fn take_new_windows(webview: &ICoreWebView2, cx: PopupCtx, links: AppLinks) {
+fn take_new_windows(webview: &ICoreWebView2, cx: PopupCtx, links: AppLinks) -> Result<(), String> {
+    // A window of the browser's own would be a linked computer's page with none of its walls.
+    let needed = cx.remote.is_some();
     let h = NewWindowRequestedEventHandler::create(Box::new(move |w, args| {
         let (Some(w), Some(args)) = (w, args) else {
             return Ok(());
@@ -3039,7 +3045,10 @@ fn take_new_windows(webview: &ICoreWebView2, cx: PopupCtx, links: AppLinks) {
     }));
     let mut token = 0i64;
     // SAFETY: `webview` and the handler are live COM objects; `token` is a valid out value.
-    let _ = unsafe { webview.add_NewWindowRequested(&h, &mut token) };
+    match unsafe { webview.add_NewWindowRequested(&h, &mut token) } {
+        Err(e) if needed => Err(format!("the page's new windows: {}", e.message())),
+        _ => Ok(()),
+    }
 }
 
 /// Every permission is denied (camera, microphone, location, notifications, clipboard ...), and the denial is

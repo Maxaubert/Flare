@@ -344,6 +344,7 @@ pub fn start(
         }),
     )?;
     Ok(Proxy {
+        side,
         port,
         callers: mine,
     })
@@ -352,6 +353,8 @@ pub fn start(
 /// One running proxy, as the browser that must use it needs it.
 #[derive(Clone, Debug)]
 pub struct Proxy {
+    /// Whose pages it is for. A browser of the other side refuses it.
+    pub side: Side,
     /// Its port on this PC's loopback.
     pub port: u16,
     /// Who may use it: the browser says who it is.
