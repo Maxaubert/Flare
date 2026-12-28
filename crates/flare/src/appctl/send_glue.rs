@@ -104,9 +104,7 @@ impl AppCtl {
         if chat.is_some() {
             self.account_moves.cancel(&[id.to_string()]);
             self.rc_tab_gone(id);
-            if let Some(m) = self.mods.as_mut() {
-                m.form_runs.remove(id);
-            }
+            // A plugin's form answer under way ends at its next step, which logs it (`answer_scope`).
         }
         let of = chat.map(|c: ChatTab| (DetectedAgent::from(c.agent), c.session));
         self.hub.set_chat(id, of);

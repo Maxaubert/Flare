@@ -64,31 +64,30 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    /// The calls that put bytes into a shell: `TermHandle`'s, the one of `TermUi` that ends in one, and the session
-    /// manager's own.
-    const WRITES: [&str; 14] = [
-        ".send_key(",
-        ".send_text(",
-        ".paste(",
-        ".paste_unsent(",
-        ".plugin_input(",
-        ".session_key(",
-        ".remote_input(",
-        ".write_report(",
-        ".cd(",
-        ".wheel(",
-        ".wheel_lines(",
-        ".send_files(",
-        "type_dropped(",
-        "manager().write",
+    /// The methods that put bytes into a shell: `TermHandle`'s, and the one of `TermUi` that ends in one.
+    const WRITES: [&str; 12] = [
+        "send_key(",
+        "send_text(",
+        "paste(",
+        "paste_unsent(",
+        "plugin_input(",
+        "session_key(",
+        "remote_input(",
+        "write_report(",
+        "cd(",
+        "wheel(",
+        "wheel_lines(",
+        "send_files(",
     ];
+    /// The other ways: a drop's own function, and the session manager itself.
+    const OTHER_WRITES: [&str; 3] = ["type_dropped(", "manager().write", "mgr.write"];
 
     /// Every line outside the tests that has such a call, by file, and why it may: a feature that types goes through
     /// `AppCtl::send_to_agent` instead. The keys, the mouse and the paste of the terminal in front stay direct, and a
     /// chat tab's handle takes none of them.
-    const ALLOWED: [(&str, usize); 10] = [
+    const ALLOWED: [(&str, usize); 9] = [
         // The shared function.
-        ("appctl/send_glue.rs", 7),
+        ("appctl/send_glue.rs", 6),
         // A viewer's typing on a session this machine hosts for it: a hidden session is never a chat.
         ("appctl/remote_glue.rs", 1),
         // Not a shell: the dictation host's own `paste` (two calls of it, one of a link), which ends in the function.
@@ -101,8 +100,6 @@ mod tests {
         ("headless.rs", 1),
         // The theme report a program asked for.
         ("look_ctl.rs", 2),
-        // A name only: which bytes a Remote Control key is.
-        ("remote_control.rs", 0),
         // The terminal in front: click arrows, prompt keys, the clipboard, mouse reports, a drop's batch.
         ("term_ui.rs", 11),
         // The window's keys, input method and wheel.
@@ -151,10 +148,19 @@ mod tests {
         }
     }
 
+    fn is_write(line: &str) -> bool {
+        // `RcKey::session_key()` only names a key.
+        let line = line.replace(".session_key()", "");
+        OTHER_WRITES.iter().any(|w| line.contains(w))
+            || WRITES
+                .iter()
+                .any(|w| line.contains(&format!(".{w}")) || line.contains(&format!("::{w}")))
+    }
+
     fn writes(text: &str) -> Vec<String> {
         code(text)
             .into_iter()
-            .filter(|l| WRITES.iter().any(|w| l.contains(w)))
+            .filter(|l| is_write(l))
             .map(|l| l.trim().to_string())
             .collect()
     }
@@ -183,5 +189,8 @@ mod tests {
         let new = "fn f(h: &TermHandle) {\n    h.send_text(\"x\");\n}\n// h.send_text(\n#[cfg(test)]\nmod tests {\n    h.paste(\"x\");\n}\n";
         assert_eq!(writes(new), ["h.send_text(\"x\");"]);
         assert_eq!(writes("    if h.session_key(SessionKey::Enter) {").len(), 1);
+        assert_eq!(writes("    TermHandle::paste(&h, text);").len(), 1);
+        assert_eq!(writes("    mgr.write(&id, b\"x\");").len(), 1);
+        assert!(writes("    let k = key.session_key();").is_empty());
     }
 }

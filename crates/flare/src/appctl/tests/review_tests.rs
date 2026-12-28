@@ -401,4 +401,27 @@ fn notes_for_a_chat_go_to_it_or_stay() {
     assert_eq!(said(&f), crate::agent_send::CHAT_CANNOT);
     assert_eq!(kept(&f, &tab), ["why?"]);
     assert_eq!(settled(&f, &shell), before);
+    let port = Rc::new(Drafts::default());
+    f.ctl.borrow_mut().chat_port = Some(port.clone());
+    send(&f);
+    let sent = port.0.borrow().clone();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("why?"));
+    assert!(kept(&f, &tab).is_empty(), "sent, so they go");
+    assert_eq!(said(&f), "");
+    assert_eq!(settled(&f, &shell), before);
+}
+
+/// A chat that takes words for its message box and nothing else.
+#[derive(Default)]
+struct Drafts(RefCell<Vec<String>>);
+
+impl crate::agent_send::ChatPort for Drafts {
+    fn send(&self, _: &str, what: crate::agent_send::ChatSend<'_>) -> Result<(), &'static str> {
+        let crate::agent_send::ChatSend::Draft(t) = what else {
+            return Err("not words for the box");
+        };
+        self.0.borrow_mut().push(t.to_string());
+        Ok(())
+    }
 }

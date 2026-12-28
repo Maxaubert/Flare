@@ -5125,6 +5125,25 @@ mod tests {
         assert_eq!(r.host.copies.borrow().len(), 1, "the words are kept");
     }
 
+    /// A chat that does not take the words: they are kept on the clipboard, the toast says so, and nothing tries again.
+    #[test]
+    fn words_a_chat_refuses_are_copied_and_said() {
+        let mut r = Rig::on_with_model(false);
+        r.host
+            .paste_outcome
+            .set(Some(PasteOutcome::Refused("Not now")));
+        r.d.paste("t1", "fix it ");
+        r.pump();
+        assert_eq!(*r.host.copies.borrow(), ["fix it "]);
+        assert_eq!(
+            r.d.held_flash,
+            Some(("Not now. Words copied.".to_string(), true))
+        );
+        assert_eq!(r.d.paste_end, Some(EndKind::Kept));
+        r.pump();
+        assert_eq!(r.host.copies.borrow().len(), 1, "no second try");
+    }
+
     #[test]
     fn the_paste_goes_through_the_sanitiser_with_one_space() {
         let mut r = Rig::on_with_model(false);
