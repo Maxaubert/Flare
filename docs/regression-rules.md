@@ -12258,3 +12258,11 @@ once. Held by `work_the_host_still_reports_ends_only_with_the_hosts_word` (`indi
 2044. **A workflow that runs for more than an hour is still work.** Claude writes `7/8 · 11m03s` and, after the first
 hour, `101/105 · 23h08m`. The reader wanted seconds, so such a workflow counted as over once the title went idle. Held by
 `a_workflow_is_seen_however_long_it_runs` (`background.rs`). Source: Max's screenshot, 2026-12-27.
+
+## The folder window lets go at once, 2026-12-27
+
+2039. **A folder window that closes takes no press.** It fades out for 160 ms and its box covers most of the window, so a
+click or a right-click just after "Open here" went to a window that was already closed and was lost. Every place, row,
+card, list and the area behind follow `open`, not what is still drawn. Held by
+`a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
+right-clicks the new tab at once.
