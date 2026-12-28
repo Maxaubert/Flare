@@ -50,15 +50,15 @@ fn rect_json(x: f32, y: f32, w: f32, h: f32, k: f32) -> Value {
     })
 }
 
-/// The top of each row's slot in css px from the window's top. A row the find box hides keeps its
-/// 4 px of spacing and loses its height, as the layout leaves it. Without groups.
+/// The top of each row's slot in css px from the window's top. A row the find box hides takes no
+/// room. Without groups.
 #[cfg(test)]
 pub fn row_tops(kept: &[bool]) -> Vec<f32> {
     let mut y = BAR_H + FIND_H;
     let mut out = Vec::with_capacity(kept.len());
     for &k in kept {
         out.push(y);
-        y += if k { ROW_H } else { 0.0 } + ROW_GAP;
+        y += if k { ROW_H + ROW_GAP } else { 0.0 };
     }
     out
 }
@@ -264,9 +264,9 @@ mod tests {
     }
 
     #[test]
-    fn a_row_the_find_box_hides_keeps_its_gap_and_loses_its_height() {
+    fn a_row_the_find_box_hides_takes_no_room() {
         let tops = row_tops(&[true, false, true]);
-        assert_eq!(tops, vec![86.0, 136.0, 140.0]);
+        assert_eq!(tops, vec![86.0, 136.0, 136.0]);
     }
 
     #[test]

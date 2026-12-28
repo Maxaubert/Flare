@@ -1432,7 +1432,7 @@ fn the_ssh_command_is_argv_items_quoted_for_the_hosts_shell() {
 fn a_paired_machines_ssh_uses_its_address_port_key_and_known_hosts_as_argv_items() {
     let paired = Machine {
         id: "pc".into(),
-        name: "Max's PC".into(),
+        name: "Sam's PC".into(),
         kind: Some(Os::Pc),
         ssh: "192.0.2.139".into(),
         user: Some("max".into()),
@@ -1443,6 +1443,8 @@ fn a_paired_machines_ssh_uses_its_address_port_key_and_known_hosts_as_argv_items
         known_hosts: Some(r"C:\Users\John Doe\AppData\Flare\known_hosts".into()),
         host_key: None,
         hostname: None,
+        own_name: None,
+        icon: None,
     };
     assert_eq!(
         ssh_argv("ssh", &paired).unwrap(),
@@ -1655,7 +1657,7 @@ fn flares_key_is_made_private_before_ssh_runs_with_it() {
 #[test]
 fn machines_json_reads_and_writes_the_address_port_key_and_known_hosts() {
     let raw = r#"{"machines":[
-        {"id":"pc","name":"Max's PC","kind":"pc","host":"192.0.2.139","port":2222,"user":"max",
+        {"id":"pc","name":"Sam's PC","kind":"pc","host":"192.0.2.139","port":2222,"user":"max",
          "key":"C:/Flare/id_flare_ed25519","known_hosts":"C:/Flare/known_hosts"},
         {"id":"bad-port","ssh":"x","port":70000},
         {"id":"zero-port","ssh":"x","port":0},

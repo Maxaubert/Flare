@@ -3857,11 +3857,12 @@ mod flow {
         w.h.comp.invoke_menu_picked(i as i32);
         listed(&w);
         assert_eq!(folder_names(&w), ["Desktop", "proj"], "a file is no row");
-        assert_eq!(crumb_labels(&w), ["Mac Mini", "/", "Users", "max"]);
+        // The host names no places, so they come from the list of its home: the path starts there.
+        w.pump_until("the places", |w| crumb_labels(w) == ["Home"]);
         w.h.comp.invoke_rfolder_enter(1);
         assert!(w.h.comp.get_rfolder_loading());
         listed(&w);
-        assert_eq!(crumb_labels(&w), ["Mac Mini", "/", "Users", "max", "proj"]);
+        assert_eq!(crumb_labels(&w), ["Home", "proj"]);
         assert_eq!(w.h.comp.get_rfolder_path().as_str(), "/Users/max/proj");
         assert!(w.h.comp.get_rfolder_can_up());
         assert_eq!(w.h.comp.get_rfolder_at(), -1);
@@ -3959,7 +3960,7 @@ mod flow {
         w.h.click(x, y);
         w.run(100);
         assert_eq!(host.asked(), once, "a double-click goes in once");
-        assert_eq!(crumb_labels(&w), ["Mac Mini", "/", "Users", "max", "a3"]);
+        assert_eq!(crumb_labels(&w), ["Home", "a3"]);
         assert_eq!(w.h.comp.get_rfolder_scrolled(), 0.0, "the new folder's top");
         // Later a click goes on.
         w.run(600);
@@ -4587,9 +4588,9 @@ mod flow {
         let w = Wx::new(1.0);
         let pc = crate::machines::Machine {
             id: "pc".into(),
-            name: "home-pc".into(),
+            name: "hall-pc".into(),
             kind: Some(flare_tabs::tabs::Os::Pc),
-            ssh: "home-pc".into(),
+            ssh: "hall-pc".into(),
             user: None,
             flare: "flare".into(),
             ..Default::default()

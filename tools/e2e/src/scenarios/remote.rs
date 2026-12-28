@@ -912,14 +912,14 @@ pub fn remote_ui(ctx: &mut Ctx) -> Result<(), String> {
     r
 }
 
-/// The open menu's row labels, once a menu is open (4 s at most).
+/// The rows of the open menu, once one is open (4 s at most). A closed menu keeps the rows it had, so rows alone say nothing.
 fn open_menu_labels(ctx: &mut Ctx, app: &mut App) -> Vec<Value> {
     let mut rows = Vec::new();
-    ctx.until("the folder menu", 4_000, &mut || {
-        rows = probe(app, "app.state", Value::Null)["menu"]["rows"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+    ctx.until("an open menu", 4_000, &mut || {
+        let menu = probe(app, "app.state", Value::Null)["menu"].clone();
+        if menu["open"] == json!(true) {
+            rows = menu["rows"].as_array().cloned().unwrap_or_default();
+        }
         !rows.is_empty()
     });
     rows
@@ -1067,7 +1067,10 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
         let close = rows
             .iter()
             .position(|r| r["label"] == json!("Close tab"))
-            .ok_or("no Close tab on the remote tab's menu")?;
+            .ok_or_else(|| {
+                let labels: Vec<&Value> = rows.iter().map(|r| &r["label"]).collect();
+                format!("no Close tab on the remote tab's menu: {labels:?}")
+            })?;
         ctx.ok(close + 1 == rows.len(), "Close tab is the menu's last row");
         menu_keys(&mut a, &["ArrowUp", "Enter"])?;
         let mut left = 0;

@@ -125,6 +125,8 @@ pub struct MachineRow {
     pub id: String,
     pub name: String,
     pub os: Option<MachineOs>,
+    /// The word of the icon picked for it in the sidebar, drawn in place of the system's logo; "" for none.
+    pub icon: &'static str,
     /// Where ssh connects: the machine's address, or its SSH host when it has none.
     pub address: String,
     /// The Flare version the host said at its last check ("" until one answered).
@@ -380,6 +382,7 @@ mod tests {
             id: "mac".into(),
             name: "Mac Mini".into(),
             os: Some(MachineOs::Mac),
+            icon: "",
             address: "mac-mini".into(),
             version: "0.1.0".into(),
             status: LinkStatus::Linked,
@@ -423,6 +426,7 @@ mod tests {
             id: "pc".into(),
             name: "Desk".into(),
             os: Some(MachineOs::Pc),
+            icon: "",
             address: "desk".into(),
             version: String::new(),
             status: LinkStatus::Failed("Not answering".into()),
@@ -525,13 +529,13 @@ mod tests {
         let near = machine_choices(
             &[NearbyChoice {
                 id: "a1".into(),
-                name: "Max's PC".into(),
+                name: "Sam's PC".into(),
                 os: Some(MachineOs::Pc),
                 addrs: vec!["192.0.2.10".into()],
             }],
             &hosts,
         );
-        assert_eq!(near[0].label, "Max's PC");
+        assert_eq!(near[0].label, "Sam's PC");
         assert_eq!(near[0].id, format!("{NEARBY_PREFIX}a1"));
         assert_eq!(
             near[0].os,
@@ -573,7 +577,7 @@ mod tests {
         let hosts = vec![
             SshHost {
                 os: Some(MachineOs::Pc),
-                ..host("home-pc", "192.0.2.139")
+                ..host("hall-pc", "192.0.2.139")
             },
             SshHost {
                 os: Some(MachineOs::Linux),
@@ -588,7 +592,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("home-pc".to_string(), true, Some(MachineOs::Pc)),
+                ("hall-pc".to_string(), true, Some(MachineOs::Pc)),
                 ("pi".into(), true, Some(MachineOs::Linux)),
                 ("nas".into(), true, None),
                 ("Type an address".into(), false, None),
@@ -688,7 +692,7 @@ mod tests {
         let form = |ready: bool, code: &str, busy: bool| AddForm {
             open: true,
             pick: format!("{NEARBY_PREFIX}pc"),
-            code_for: "Max's PC".into(),
+            code_for: "Sam's PC".into(),
             code: code.into(),
             ready,
             busy,

@@ -11,7 +11,7 @@ use flare_settings::page::machines::{INCOMING_PREFIX, LinkStatus, NEARBY_PREFIX}
 
 fn mac() -> Me {
     Me {
-        name: "Max's Mac mini".into(),
+        name: "Sam's Mac mini".into(),
         os: Some(Os::Mac),
         version: "0.4.2".into(),
     }
@@ -19,7 +19,7 @@ fn mac() -> Me {
 
 fn pc() -> Me {
     Me {
-        name: "Max's PC".into(),
+        name: "Sam's PC".into(),
         os: Some(Os::Pc),
         version: "0.4.2".into(),
     }
@@ -27,8 +27,8 @@ fn pc() -> Me {
 
 fn pc_nearby(port: u16) -> Nearby {
     Nearby {
-        id: format!("Max's PC.{SERVICE}"),
-        name: "Max's PC".into(),
+        id: format!("Sam's PC.{SERVICE}"),
+        name: "Sam's PC".into(),
         os: Some(Os::Pc),
         version: "0.4.2".into(),
         addrs: vec!["192.0.2.139".parse().unwrap()],
@@ -151,7 +151,7 @@ fn the_right_code_pairs_and_both_sides_keep_the_other() {
     let HostEvent::Ask { viewer, code, .. } = next(&host_events) else {
         panic!("the host shows a code first");
     };
-    assert_eq!(viewer, "Max's Mac mini");
+    assert_eq!(viewer, "Sam's Mac mini");
     assert_eq!(code.len(), 6);
     assert_eq!(next(&view_events), ViewerEvent::Shown);
     codes.send(code).unwrap();
@@ -164,7 +164,7 @@ fn the_right_code_pairs_and_both_sides_keep_the_other() {
     let lines = os.user_keys.lock().unwrap().clone();
     assert_eq!(lines.len(), 1);
     assert!(lines[0].starts_with("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5"));
-    assert!(lines[0].ends_with(" flare-pair:Max's-Mac-mini"));
+    assert!(lines[0].ends_with(" flare-pair:Sam's-Mac-mini"));
     assert!(os.scripts.lock().unwrap().is_empty(), "no UAC prompt");
     let HostEvent::Done {
         linked: Some(incoming),
@@ -176,7 +176,7 @@ fn the_right_code_pairs_and_both_sides_keep_the_other() {
     };
     assert_eq!(incoming[0].admin, Some(false), "the user's own file");
     assert_eq!(incoming.len(), 1);
-    assert_eq!(incoming[0].name, "Max's Mac mini");
+    assert_eq!(incoming[0].name, "Sam's Mac mini");
     assert_eq!(incoming[0].address, "192.0.2.120");
     assert_eq!(incoming[0].kind, Some(Os::Mac));
     assert_eq!(incoming[0].version, "0.4.2");
@@ -186,12 +186,12 @@ fn the_right_code_pairs_and_both_sides_keep_the_other() {
     assert_eq!(view_io.list(), list);
     let m = &list[0];
     assert_eq!(m.id, id);
-    assert_eq!(m.name, "Max's PC");
+    assert_eq!(m.name, "Sam's PC");
     assert_eq!(m.kind, Some(Os::Pc));
     assert_eq!(m.host.as_deref(), Some("192.0.2.139"));
     assert_eq!(m.user.as_deref(), Some("max"));
     assert_eq!(m.port, None);
-    // Rule 1373: "Max's PC" is no host name, so no `.local` name is saved (a one-label name is: `machine_follow`).
+    // Rule 1373: "Sam's PC" is no host name, so no `.local` name is saved (a one-label name is: `machine_follow`).
     assert_eq!(m.hostname, None);
     assert_eq!(
         m.flare,
@@ -251,7 +251,7 @@ fn an_admin_account_adds_the_key_with_one_elevated_script() {
     assert!(at("Assert-AdminOnly $dir") < at("$step = 'addkey'"));
     assert!(at("Assert-AdminOnly $f") < at("Write-KeyLines $f"));
     assert!(
-        s.contains("flare-pair:Max''s-Mac-mini"),
+        s.contains("flare-pair:Sam''s-Mac-mini"),
         "the name's quote is doubled"
     );
     let Some(HostEvent::Done {
@@ -328,7 +328,7 @@ fn wrong_codes_say_so_and_the_third_closes_the_window() {
     codes.send(wrong.into()).unwrap();
     assert_eq!(
         next(&view_events),
-        ViewerEvent::Failed("Wrong code three times. Pick Max's PC again for a new code.".into())
+        ViewerEvent::Failed("Wrong code three times. Pick Sam's PC again for a new code.".into())
     );
     vt.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
     ht.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
@@ -388,12 +388,12 @@ fn an_announcement_is_a_nearby_computer_with_its_name_system_and_addresses() {
         "127.0.0.1".parse().unwrap(),
         "192.0.2.139".parse().unwrap(),
     ];
-    let full = format!("Max's PC.{SERVICE}");
+    let full = format!("Sam's PC.{SERVICE}");
     let n = nearby_of(
         &full,
         &txt(&[
             ("proto", "1"),
-            ("name", "Max's PC"),
+            ("name", "Sam's PC"),
             ("os", "pc"),
             ("version", "0.4.2"),
         ]),
@@ -401,14 +401,14 @@ fn an_announcement_is_a_nearby_computer_with_its_name_system_and_addresses() {
         41234,
     )
     .unwrap();
-    assert_eq!(n.name, "Max's PC");
+    assert_eq!(n.name, "Sam's PC");
     assert_eq!(n.os, Some(Os::Pc));
     assert_eq!(n.version, "0.4.2");
     assert_eq!(n.port, 41234);
     let shown: Vec<String> = n.addrs.iter().map(ToString::to_string).collect();
     assert_eq!(shown, ["192.0.2.139", "fe80::1"]);
     let bare = nearby_of(&full, &txt(&[("proto", "1")]), addrs.clone(), 1).unwrap();
-    assert_eq!(bare.name, "Max's PC", "the instance name");
+    assert_eq!(bare.name, "Sam's PC", "the instance name");
     assert!(nearby_of(&full, &txt(&[("proto", "2")]), addrs.clone(), 1).is_none());
     assert!(nearby_of(&full, &txt(&[("proto", "1")]), addrs, 0).is_none());
 }
@@ -434,7 +434,7 @@ fn a_computer_found_twice_after_a_name_conflict_shows_once() {
             47790,
             &["192.0.2.242"],
         ),
-        nb("home-pc", "home-pc", Some(Os::Pc), 47790, &["192.0.2.20"]),
+        nb("hall-pc", "hall-pc", Some(Os::Pc), 47790, &["192.0.2.20"]),
         nb(
             "Office-Mac-Mini",
             "Office-Mac-Mini",
@@ -448,7 +448,7 @@ fn a_computer_found_twice_after_a_name_conflict_shows_once() {
         ids,
         [
             format!("Office-Mac-Mini.{SERVICE}").as_str(),
-            format!("home-pc.{SERVICE}").as_str()
+            format!("hall-pc.{SERVICE}").as_str()
         ]
     );
     let shown: Vec<String> = list[0].addrs.iter().map(ToString::to_string).collect();
@@ -482,19 +482,19 @@ fn the_announcement_never_takes_the_computers_own_local_name() {
     for (name, own) in [
         ("Office-Mac-mini", "Office-Mac-mini.local."),
         ("DESKTOP-PC01", "DESKTOP-PC01.local."),
-        ("Max's PC", "Max-s-PC.local."),
+        ("Sam's PC", "Sam-s-PC.local."),
     ] {
         let host = mdns_host(name);
         assert_ne!(host.to_ascii_lowercase(), own.to_ascii_lowercase());
         assert!(host.ends_with("-flare.local."), "{host}");
     }
     assert_eq!(mdns_host("Office-Mac-mini"), "Office-Mac-mini-flare.local.");
-    assert_eq!(mdns_host("Max's PC"), "Max-s-PC-flare.local.");
+    assert_eq!(mdns_host("Sam's PC"), "Sam-s-PC-flare.local.");
     assert_eq!(mdns_host("..."), "computer-flare.local.");
     // One DNS label stays under 63 letters.
     assert!(mdns_host(&"x".repeat(200)).len() <= 40 + "-flare.local.".len());
     let txt = txt_of(&mac());
-    assert_eq!(txt[0], ("name".to_string(), "Max's Mac mini".to_string()));
+    assert_eq!(txt[0], ("name".to_string(), "Sam's Mac mini".to_string()));
 }
 
 /// Rule 1256: the listener takes the first free port of the fixed range Flare's firewall rule names, in order; when
@@ -728,7 +728,7 @@ fn an_ssh_host_that_reaches_a_nearby_computer_is_left_out_of_the_drop_down() {
         .into_iter()
         .map(|c| c.label)
         .collect();
-    assert_eq!(labels, ["Max's PC", "studio", "Type an address"]);
+    assert_eq!(labels, ["Sam's PC", "studio", "Type an address"]);
 }
 
 /// Rules 1256 to 1260, on two pages: the PC with Computer sharing on listens and is announced; the Mac's dialog finds
@@ -741,7 +741,7 @@ fn two_computers_pair_from_the_dialog_and_list_each_other() {
     let port = host.net.port().expect("announced with its port");
     assert_eq!(
         *host.net.announced.lock().unwrap(),
-        [Some(("Max's PC".into(), port))]
+        [Some(("Sam's PC".into(), port))]
     );
     let mut view = page(&hub, "192.0.2.120", mac(), false);
     assert!(!view.page.pairing().hosting(), "sharing off: no port");
@@ -752,17 +752,17 @@ fn two_computers_pair_from_the_dialog_and_list_each_other() {
         !p[0].page.info().nearby.is_empty()
     });
     let near = view.page.info().nearby[0].clone();
-    assert_eq!(near.name, "Max's PC");
+    assert_eq!(near.name, "Sam's PC");
     view.page.set_pick(&format!("{NEARBY_PREFIX}{}", near.id));
-    assert_eq!(view.page.info().add.code_for, "Max's PC");
+    assert_eq!(view.page.info().add.code_for, "Sam's PC");
     assert!(!view.page.info().add.can_add(), "no code shown yet");
     until(&mut [&mut host, &mut view], "the code shows", |p| {
         p[0].page.pairing().prompt().is_some() && p[1].page.info().add.ready
     });
     let prompt = host.page.pairing().prompt().cloned().unwrap();
     let words = prompt_words(&prompt);
-    assert_eq!(words.title, "Max's Mac mini wants to connect");
-    assert_eq!(words.line, "Enter this code on Max's Mac mini");
+    assert_eq!(words.title, "Sam's Mac mini wants to connect");
+    assert_eq!(words.line, "Enter this code on Sam's Mac mini");
     assert_eq!(words.code.len(), 7, "482 913");
     // A wrong code: the red line, the request stays.
     let wrong = if prompt.code == "111111" {
@@ -791,13 +791,13 @@ fn two_computers_pair_from_the_dialog_and_list_each_other() {
     );
     let on_host = host.page.info().machines;
     assert_eq!(on_host.len(), 1);
-    assert_eq!(on_host[0].id, format!("{INCOMING_PREFIX}max-s-mac-mini"));
-    assert_eq!(on_host[0].name, "Max's Mac mini");
+    assert_eq!(on_host[0].id, format!("{INCOMING_PREFIX}sam-s-mac-mini"));
+    assert_eq!(on_host[0].name, "Sam's Mac mini");
     assert_eq!(on_host[0].address, "192.0.2.120");
     assert_eq!(on_host[0].status, LinkStatus::Linked);
     let saved = view.io.list();
     assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].name, "Max's PC");
+    assert_eq!(saved[0].name, "Sam's PC");
     assert_eq!(saved[0].host.as_deref(), Some("192.0.2.139"));
     assert_eq!(view.page.info().machines[0].address, "192.0.2.139");
     assert_eq!(host.os.user_keys.lock().unwrap().len(), 1);
@@ -829,7 +829,7 @@ fn decline_on_the_host_ends_the_request() {
     });
     assert_eq!(
         view.page.info().add.error.as_deref(),
-        Some("Max's PC declined.")
+        Some("Sam's PC declined.")
     );
     assert!(!view.page.info().add.can_add());
     assert!(view.io.list().is_empty());
@@ -861,7 +861,7 @@ fn a_second_request_while_one_shows_its_code_is_told_busy() {
     });
     assert_eq!(
         second.page.info().add.error.as_deref(),
-        Some("Max's PC is busy with another request. Try again in a minute.")
+        Some("Sam's PC is busy with another request. Try again in a minute.")
     );
     // Cancel on the first viewer ends its request: the host's code dialog closes.
     first.page.cancel_form();
@@ -971,7 +971,7 @@ fn hanging_up_after_a_wrong_code_does_not_give_a_fresh_code_at_once() {
     assert!(host.page.pairing().prompt().is_none(), "no fresh code");
     assert_eq!(
         view.page.info().add.error.as_deref(),
-        Some("Max's PC is busy with another request. Try again in a minute.")
+        Some("Sam's PC is busy with another request. Try again in a minute.")
     );
 }
 
@@ -1573,7 +1573,7 @@ fn a_quiet_connection_holds_no_request_slot() {
     });
     assert_eq!(
         host.page.pairing().prompt().unwrap().viewer,
-        "Max's Mac mini"
+        "Sam's Mac mini"
     );
     view.page.cancel_form();
 }
@@ -1583,7 +1583,7 @@ fn a_quiet_connection_holds_no_request_slot() {
 fn a_windows_user_with_a_space_pairs_and_is_one_ssh_argument() {
     let dir = tempfile::tempdir().unwrap();
     let os = Arc::new(FakeOs::new(Platform::Windows));
-    *os.user.lock().unwrap() = "Max Aubert".into();
+    *os.user.lock().unwrap() = "Ada Smith".into();
     let view_io = Arc::new(FakeIo::default());
     let (v, host_events, ht) = host_thread(Arc::clone(&os), Arc::new(FakeIo::default()));
     let (codes, view_events, vt) =
@@ -1598,10 +1598,10 @@ fn a_windows_user_with_a_space_pairs_and_is_one_ssh_argument() {
     };
     vt.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
     ht.join().unwrap(); // sync-ok: a test waits for its threads and reads its own files
-    assert_eq!(list[0].user.as_deref(), Some("Max Aubert"));
+    assert_eq!(list[0].user.as_deref(), Some("Ada Smith"));
     let argv = crate::remote_link::ssh_argv("ssh", &list[0]).unwrap();
     let l = argv.iter().position(|a| a == "-l").unwrap();
-    assert_eq!(argv[l + 1], "Max Aubert");
+    assert_eq!(argv[l + 1], "Ada Smith");
     // Read back from the file, it is the same one user.
     let text = crate::machines::machines_json(&list);
     assert_eq!(crate::machines::parse_machines(&text), list);
@@ -1615,8 +1615,8 @@ fn pairing_never_replaces_a_machine_by_its_name() {
     let dir = tempfile::tempdir().unwrap();
     let view_io = Arc::new(FakeIo::default());
     let mine = Machine {
-        id: "max-s-pc".into(),
-        name: "Max's PC".into(),
+        id: "sam-s-pc".into(),
+        name: "Sam's PC".into(),
         ssh: "studio".into(),
         flare: "flare".into(),
         host: Some("192.0.2.139".into()),
@@ -1650,4 +1650,15 @@ fn pairing_never_replaces_a_machine_by_its_name() {
     assert_eq!(again.len(), 2, "the same host key: the same entry");
     assert_eq!(id2, id);
     assert_eq!(again[0], mine);
+    // A name and an icon given to it in Flare stay through the next pairing (rule 2033).
+    let own = again[1].name.clone();
+    let icon = Some(crate::computer_look::ComputerIcon::Server);
+    {
+        let mut saved = view_io.list.lock().unwrap();
+        crate::computer_look::MachineEdit::Name("Attic".into()).apply(&mut saved[1]);
+        saved[1].icon = icon;
+    }
+    let (third, _) = pair_once();
+    assert_eq!((third[1].name.as_str(), third[1].icon), ("Attic", icon));
+    assert_eq!(third[1].own_name, Some(own));
 }

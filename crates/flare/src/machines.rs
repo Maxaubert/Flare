@@ -10,6 +10,7 @@
 //! rule 36). Every read and write is a disk call:
 //! a worker's, never the UI thread's (rule 34).
 
+use crate::computer_look::ComputerIcon;
 use flare_tabs::tabs::Os;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -37,12 +38,22 @@ pub struct Machine {
     /// The SSH host key pinned when this machine was paired (its base64 field): pairing again finds the machine by it,
     /// never by a name the other computer says (rule 1259).
     pub host_key: Option<String>,
-    /// The machine's own `.local` name, saved when it was paired (`Maxs-Mac-Mini.local`): where it is looked for when
+    /// The machine's own `.local` name, saved when it was paired (`Sams-Mac-Mini.local`): where it is looked for when
     /// its saved address no longer answers (rule 1373, `machine_follow`). None for a machine paired before this.
     pub hostname: Option<String>,
+    /// The name it came with, kept while it has a name typed in Flare (2026-12-26): it is still looked for by it, and an
+    /// emptied name goes back to it. None: `name` is that name.
+    pub own_name: Option<String>,
+    /// The icon picked for it; None is automatic, its system's logo.
+    pub icon: Option<ComputerIcon>,
 }
 
 impl Machine {
+    /// The icon it is drawn with; none when nothing was picked and its system is not known.
+    pub fn look(&self) -> Option<ComputerIcon> {
+        self.icon.or_else(|| ComputerIcon::of_system(self.kind))
+    }
+
     /// What ssh is pointed at: the address when there is one, else the alias.
     pub fn target(&self) -> &str {
         self.host.as_deref().unwrap_or(&self.ssh)
@@ -79,7 +90,7 @@ pub fn argv_word(s: &str) -> bool {
 }
 
 /// A user name that goes to ssh as one argv item (`-l <user>`): a Windows account may have a space in its name
-/// ("Max Aubert"), so a space inside is fine; never empty, never read as an option, no space at either end, no
+/// ("Ada Smith"), so a space inside is fine; never empty, never read as an option, no space at either end, no
 /// control character, no quote of either kind, and no `%` or `${` (ssh may expand them) (rule 1258).
 pub fn user_word(s: &str) -> bool {
     !s.is_empty()
@@ -154,6 +165,9 @@ pub fn parse_machines(raw: &str) -> Vec<Machine> {
                 known_hosts,
                 host_key,
                 hostname,
+                // Neither goes to ssh: one that is not well formed is left out, not the machine.
+                own_name: s(m, "own_name").filter(|n| !n.trim().is_empty()),
+                icon: s(m, "icon").as_deref().and_then(ComputerIcon::parse),
             })
         })
         .collect()
@@ -179,10 +193,14 @@ pub fn machines_json(machines: &[Machine]) -> String {
                 ("known_hosts", &m.known_hosts),
                 ("host_key", &m.host_key),
                 ("hostname", &m.hostname),
+                ("own_name", &m.own_name),
             ] {
                 if let Some(val) = val {
                     v[k] = json!(val);
                 }
+            }
+            if let Some(i) = m.icon {
+                v["icon"] = json!(i.word());
             }
             if let Some(p) = m.port {
                 v["port"] = json!(p);
@@ -588,6 +606,26 @@ mod tests {
         assert_eq!(names, ["machines.json"]);
     }
 
+    /// The name and icon given in Flare are kept; a word that is no icon is automatic, and the machine stays.
+    #[test]
+    fn a_machines_own_name_and_icon_read_back() {
+        let mut m = mac();
+        crate::computer_look::MachineEdit::Name("Studio".into()).apply(&mut m);
+        m.icon = Some(ComputerIcon::Server);
+        let raw = machines_json(std::slice::from_ref(&m));
+        assert_eq!(parse_machines(&raw), [m.clone()]);
+        assert_eq!(m.look(), Some(ComputerIcon::Server));
+        let odd = parse_machines(&raw.replace("\"server\"", "\"toaster\""));
+        assert_eq!(
+            (odd[0].icon, odd[0].look()),
+            (None, Some(ComputerIcon::Apple))
+        );
+        assert!(
+            !machines_json(&[mac()]).contains("icon"),
+            "nothing picked, nothing written"
+        );
+    }
+
     /// Audit #3: a read that is saved back. No file and a blank file are an empty list (a first run); a file that is
     /// not JSON, has no list, or has an entry Flare leaves out is an error, never an empty or shorter list.
     #[test]
@@ -639,8 +677,8 @@ mod tests {
     #[test]
     fn the_computers_that_reach_this_one_read_back_and_a_strange_key_is_left_out() {
         let mac = Incoming {
-            id: "max-s-mac-mini".into(),
-            name: "Max's Mac mini".into(),
+            id: "sam-s-mac-mini".into(),
+            name: "Sam's Mac mini".into(),
             kind: Some(Os::Mac),
             address: "192.0.2.120".into(),
             version: "0.4.2".into(),
@@ -674,7 +712,7 @@ mod tests {
     /// left out. The pinned host key is kept with the machine (rule 1259), and one that is no plain base64 is refused.
     #[test]
     fn a_user_with_a_space_is_one_user_and_a_strange_one_is_left_out() {
-        for ok in ["max", "Max Aubert", "J. O Neil", "user@corp", "DOMAIN\\max"] {
+        for ok in ["max", "Ada Smith", "J. O Neil", "user@corp", "DOMAIN\\max"] {
             assert!(user_word(ok), "{ok:?}");
         }
         for bad in [
@@ -695,14 +733,14 @@ mod tests {
             id: "pc".into(),
             name: "PC".into(),
             ssh: "192.0.2.139".into(),
-            user: Some("Max Aubert".into()),
+            user: Some("Ada Smith".into()),
             flare: "flare".into(),
             host_key: Some("AAAAC3NzaC1lZDI1NTE5AAAAIA+/=".into()),
             ..Default::default()
         };
         let text = machines_json(std::slice::from_ref(&pc));
         assert_eq!(parse_machines(&text), vec![pc]);
-        assert!(parse_machines(&text.replace("Max Aubert", "-oX")).is_empty());
+        assert!(parse_machines(&text.replace("Ada Smith", "-oX")).is_empty());
         assert!(parse_machines(&text.replace("AAAAC3NzaC1lZDI1NTE5AAAAIA+/=", "AA AA")).is_empty());
     }
 
@@ -729,7 +767,7 @@ mod tests {
     #[test]
     fn a_new_machines_id_is_a_plain_word_from_its_name_and_never_one_taken() {
         assert_eq!(machine_id("Mac Mini", &[]), "mac-mini");
-        assert_eq!(machine_id("  Max's PC!! ", &[]), "max-s-pc");
+        assert_eq!(machine_id("  Sam's PC!! ", &[]), "sam-s-pc");
         assert_eq!(machine_id("---", &[]), "machine");
         assert_eq!(machine_id("Ærlig", &[]), "rlig");
         let taken = vec!["mac-mini".to_string(), "mac-mini-2".to_string()];

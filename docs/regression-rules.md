@@ -4170,7 +4170,7 @@ Ctrl+Shift+J opens or hides the tab's second shell (rules 1891 to 1899; `ChordId
 `the_second_shells_key_is_named_and_plain_j_is_no_chord` and
 `the_drawers_key_never_reaches_the_tabs_shell_and_plain_ctrl_j_does`). The Mac menu bar lists them: File > New Tab in
 Folder..., New Tab on Machine..., Reopen Closed Tab, Show Folder in Finder; View > Browser Panel, Second Shell;
-Sessions > Search Sessions... Native: `flare_tabs::keymap::{ChordId::ReopenTab, NewTabIn, RemoteTab, Browser,
+Sessions > Find a Session... Native: `flare_tabs::keymap::{ChordId::ReopenTab, NewTabIn, RemoteTab, Browser,
 OpenFolder}`,
 `chords::ChordTarget::{reopen_tab, new_tab_in_folder, remote_tab, open_browser, open_tab_folder}`,
 `appctl::app_keys_glue`, `menus_ui::{MenuKind::Machines, machine_menu_rows}`. Held by
@@ -4762,7 +4762,7 @@ with an agent key shows both, the agent key first), the prompt keys (`prompt_key
 (⌘, ⌥, ⇧). Every chord of the table is on the sheet except the agent guard, which is no action (its own switch row);
 a key the system lacks has no row (the Window menu on a Mac, the zoom keys on Windows). Beyond the mockup the sheet
 also lists "Go to start or end" (Home, End) and the rest of the chord table (New tab, Close tab, Go to tab 1 to 9,
-Find a tab, Search sessions, Second shell, Show or hide the panel, Keys to the panel and back, Find, Settings, Command
+Find a tab, Find a session, Second shell, Show or hide the panel, Keys to the panel and back, Find, Settings, Command
 help, Full screen, Window menu, and on the Mac Zoom in, Zoom out and Actual size). The App group ends with "Copy the
 selection", with every copy key of the system (`flare_tabs::keymap::copy_labels`: Ctrl+C, Ctrl+Shift+C, Ctrl+Insert; ⌘C
 on a Mac), and "Scroll the history" (`flare_term::keys::history_labels`: Shift+PgUp, Shift+PgDn; ⇧PgUp, ⇧PgDn on a Mac).
@@ -5133,7 +5133,7 @@ line is "Flare's key file is not private" (`SshProblem::KeyNotPrivate`), not "No
 `a_key_file_others_may_read_is_its_own_line` (`ssh_problem.rs`). Source: Max, 2026-11-17; ssh's own words on his PC.
 
 1278. **An SSH host in the Machine drop-down shows the logo of the system it runs, found by itself.** Max, 2026-11-17,
-on the same screenshot as rule 1285 (only the nearby Mac had a logo; "mac" and "home-pc" had none): "id like it to
+on the same screenshot as rule 1285 (only the nearby Mac had a logo; "mac" and "hall-pc" had none): "id like it to
 show either the windows, linux or mac icon automatically depending on the device". Approved mockup: every row of the
 drop-down lines up after the logo's space; a host whose system is not known yet shows no logo. While the Add a machine
 dialog is open, each SSH host (not one that is a computer listed nearby) is looked up once a visit of the page, at
@@ -5157,7 +5157,7 @@ joins the Apple and Windows logos. Held by `a_greeting_names_windows_or_a_linux_
 `glyph_paths_match_the_slint_file` (`menus_ui.rs`). Source: Max, 2026-11-17.
 
 1279. **A remote tab takes the folder the host's status names, and reads it by the host's path rules.** Max, 2026-11-17,
-from the Mac viewer: a tab opened on home-pc from the + menu showed `~` as its title and its folder line. The tab opens
+from the Mac viewer: a tab opened on hall-pc from the + menu showed `~` as its title and its folder line. The tab opens
 in the word `~` (`HOST_HOME`), and the first prompt's folder report (OSC 9;9) is stripped from the snapshot a new tab
 starts from (rule 289, which stays). The host's `remote.status` already named each tab's `folder`; the viewer now reads
 it (`HostStatus::folder`, `remote_status::status_of`) and `sync_remote_status` makes it the tab's folder and names the
@@ -5174,7 +5174,7 @@ host's rules on any viewer, with no `~` for this machine's home (`tabs_ui::tab_f
 `research/flare/2026-11-17-remote-ui-issues-from-mac.md`.
 
 1280. **The Windows logo keeps its cross open at the sizes Flare draws it.** Max, 2026-11-17, from the Mac viewer to
-home-pc: the PC logo read as a solid square (a lime block in the + menu). The simple-icons path filled the whole
+hall-pc: the PC logo read as a solid square (a lime block in the + menu). The simple-icons path filled the whole
 24-unit box with a 1.25-unit gap, which blurred shut at 11 to 15 px. Approved mockup, option B: `Glyphs.logo-pc` (and
 its copy `GLYPH_LOGO_PC` in `menus_ui.rs`, kept equal by `glyph_paths_match_the_slint_file`) is four 7.5-unit panes
 inset 3 to 21 with a 3-unit cross between them. In the + menu a machine's logo row (`MenuRowData::logo_icon`, the
@@ -5205,7 +5205,7 @@ serves only the Add a machine dialog's drop-down. Held by
 Source: Max, 2026-11-17; `research/flare/2026-11-17-remote-ui-issues-from-mac.md`.
 
 1282. **A machine's row opens a Flare-drawn folder browser; `remote.ls` is the viewer's own.** Max, 2026-11-17, from the
-Mac viewer: "home-pc" in the + menu only ever opened a shell in the host's home, and looked like a folder. He picked
+Mac viewer: "hall-pc" in the + menu only ever opened a shell in the host's home, and looked like a folder. He picked
 mockup B (`docs/superpowers/specs/remote-sessions-mockups/folder-browser.html`), which reverses the 2026-11-12 "no
 folder browser" pick and brings back R-new-26. A machine's row (the + menu's and Ctrl+Shift+R's) says "choose folder"
 and opens the browser at the host's home: the Dialog look, Back and Home with tips, crumbs with the machine's name
@@ -5304,7 +5304,7 @@ Amended 2026-12-26: replaced by rule 2012. One click goes in.
 "only the mac has an icon in the machine picker, the evo x2 doesnt have one, it should have a windows icon and that
 stuff should be automatic if possible otherwise dont show any icon there, but only after its connected". The picker
 is Settings > Machines > Add a machine's Machine drop-down. The Mac there is the nearby computer, with the logo its
-announcement carries (its `mac` SSH host is left out by rule 1285). home-pc (`HostName 198.51.100.52`, a Windows PC
+announcement carries (its `mac` SSH host is left out by rule 1285). hall-pc (`HostName 198.51.100.52`, a Windows PC
 over a VPN) is an SSH host whose logo comes only from rule 1278's look (its SSH greeting, then `uname -s`); it was not
 reachable when the dialog looked, so nothing was found, and the dialog looked only once a visit. Now: (1) an SSH host
 takes the system a link said for the same computer: a linked machine's `kind` (its own `remote.hello` at Add, or the
@@ -7649,7 +7649,8 @@ set_hide_open_folders}`, `Control::Stepper` and `SetKind.stepper` with `SetStepp
 `the_recent_folder_rows_apply_while_settings_is_open` and `the_recent_count_stepper_takes_clicks_and_keys_across_rebuilds`
 (`ui_tests/settings_live.rs`), `the_start_screen_lists_the_recent_folders_shown_count`,
 `thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden` (`ui_tests/flows.rs`) and
-`thirty_places_scroll_under_the_mark_to_the_last_one` (`ui_tests/start.rs`). Source: Max, 2026-12-05.
+`thirty_places_scroll_under_the_mark_to_the_last_one` (`ui_tests/start.rs`). Source: Max, 2026-12-05. (Amended by rule
+2032 on 2026-12-26: in the folder menu the recents stand in a flyout.)
 ## Terminal colours stay what the program asked (2026-12-06)
 
 1490. **A colour a program asks for is drawn as that colour, under every accent, and on every preset each hue slot
@@ -9296,7 +9297,7 @@ bar still maximises). Its rows, each with its count as the hint, greyed with a r
 sessions" ("N", "N now, M later", "M later"; "None running"), "End all sessions" ("None running"), "Start sessions in
 all tabs" ("No idle shell"),
 "Remote Control" with its flyout (rule 1520; "None running"),
-then, in a group of their own, "Search sessions" with its shortcut (opens the session search, never greyed; rules 1867
+then, in a group of their own, "Find a session…" with its shortcut (opens the session search, never greyed; rules 1867
 to 1869) and "Settings" with its shortcut (opens Settings or brings it to the front, never closes it).
 There is no row that closes tabs: "Close all sessions" was removed on 2026-12-22 (Max, 2026-12-21, issue #440). Held by `the_mark_rows_show_counts_and_grey_with_a_reason`,
 `a_click_on_the_mark_opens_its_menu_and_a_drag_does_not`,
@@ -9327,7 +9328,7 @@ it: one that would wait is taken back and answered `busy`. Compact outcomes stay
 (`Runner::take_compacts_done`), apart from the ends the account moves read.
 
 1723. **macOS has a Sessions menu in the menu bar.** The mark is hidden behind the traffic lights there, so the bar has
-"Sessions" between View and Window: "Search Sessions..." (Cmd+Shift+H, that key press itself, `mac_menu::key_event`), a
+"Sessions" between View and Window: "Find a Session..." (Cmd+Shift+H, that key press itself, `mac_menu::key_event`), a
 separator, then "Compact All Sessions", "End All Sessions" and "Start Sessions in All Tabs" ("Close All Sessions" went
 with the mark's row, issue #440), each the mark's own pick (`mac_menu::session_pick`), no key. Their tags come after
 every older item's and the search's comes last, so no tag moves. Settings stays in the Flare menu. The bar has no Remote
@@ -11240,7 +11241,7 @@ tests in `appctl/tests/session_search_tests.rs` and `session_search.rs` (`a_netw
 2026-12-25.
 Amended 2026-12-26: it also holds between computers (rule 2017 and rule 2019).
 1869. **The search sheet's field has the keys from the moment it opens until it closes.** Ctrl+Shift+H (Cmd+Shift+H on a
-Mac), "Search sessions" in the Flare mark's menu and "Search Sessions..." in the Mac's Sessions menu open it, also over
+Mac), "Find a session…" in the Flare mark's menu and "Find a Session..." in the Mac's Sessions menu open it, also over
 Settings and from a web page that holds the keys. While the sheet, the update window, the remote folder browser, the
 worktree sheet or any question is up, a plugin's too, the key does nothing, and the shell never hears it. The field
 reads Up, Down, Enter and Escape; Tab stays inside; a click on a row takes no focus. The pick is the top row until the
@@ -12173,6 +12174,9 @@ sessions that come in later never change what Enter opens.
 
 2014. **A linked computer with an older Flare still shows its folders.** Its sessions are one quiet line and never an
 error. Held by `an_older_flare_there_still_shows_its_folders`.
+Amended 2026-12-27: it names no places either, so the side is read from the list of its home (the home, the usual
+folders in it, its drive), and no two rows lead to one folder. The computer's own row waits until its drives are known.
+Held by `a_computer_that_names_no_places_gets_them_from_its_home`.
 
 2015. **Up marks the folder it came from.** Backspace and Left go up, Tab goes through the parts that have rows,
 letters jump, Ctrl+Enter opens a new tab here, and Enter with nothing marked takes the folder shown. On Windows
@@ -12223,7 +12227,6 @@ end the viewer's tab.
 and path are read. A drive that does not answer keeps its letter and holds one thread at most, and an ask that comes
 during a look waits for that look.
 
-
 ## Settings > Appearance, 2026-12-26 (issue #499)
 
 2026. **While something of Settings lies over the page, the wheel never turns the page.** The area behind a drop-down took
@@ -12268,3 +12271,82 @@ only while Claude runs there (never a shell's rows or the history), since its tr
 `workflows` (`name`, `done`, `total`, `time`), read from the progress rows under the prompt box only; the bridge passes
 it on in `list_sessions`. Held by `a_running_workflow_says_its_name_and_progress` (`background.rs`) and
 `a_grey_suggestion_takes_a_message`. Source: Max, 2026-12-27.
+
+2035. **A selected line of the Changes view keeps a green plus and a red minus.** Their own colours cannot be read on the
+selection, so each is moved toward white or black, the least it takes to have a contrast of 3 there (`sign_inks` in
+`chrome_apply.rs`). Held by `the_signs_of_a_selected_line_read_in_every_theme_and_keep_their_colour`.
+
+2037. **Find a tab ends with a row that looks in the old sessions, and typing alone never does.** From two characters on
+the last row of the sidebar's list is "Search old sessions for ...", under the tabs that match or under 'No open tab has
+"..."'. The arrows reach it, and Enter or a click starts it with the words already typed. Only then do they go to the
+linked computers. The sessions stand under the tabs with the agent's icon, and the first one is marked, so a second Enter
+opens it. Another letter ends the search and the row is back. Escape, a pick and Enter on a tab clear it, and nothing said
+in a session stays on the window. It is the history search (`SearchUi`, `Sheet`) with its rows in the sidebar, never a
+second search: there is one at a time, and the sheet takes over from it. A row the find box hides takes no room now (it
+kept a gap of 4 px, which left a hole above this row). Native: `appctl/side_find_glue.rs`, `ui/side_old.slint`. Held by
+`the_last_row_of_find_a_tab_offers_the_old_sessions_and_typing_starts_nothing`,
+`enter_searches_the_old_sessions_in_the_sidebar_and_enter_opens_one`,
+`the_mark_goes_from_the_tabs_to_the_old_sessions_and_round`,
+`another_letter_ends_the_old_search_and_asks_no_computer`, `the_sheet_takes_over_from_the_sidebars_search`
+(`appctl/tests/session_search_tests.rs`) and `a_row_the_find_box_hides_takes_no_room`. Source: issue #501, the owner's pick
+of mockup version 2, 2026-12-27.
+
+2032. **The folder menu has one row for the recent folders, "Recent folders", with all of them in its flyout.** Max,
+2026-12-26: "I want to collapse all those into one". Up to 30 recents made the menu longer than the window. The flyout
+holds the recents and the starters. The pins stay in the menu, above that row, because they are one press away on
+purpose. No recent and no starter to offer: no row. A pin pressed in the flyout moves the folder up into the menu, and
+the flyout stays open beside its own row, which moved by one (`trail` in `menus.slint`). The session search is called
+"Find a session…" in every menu and in the shortcut list. It was "History" and "Search sessions": two names for one
+thing, and "History" beside "Recent folders" says the same. Held by
+`the_recent_folders_stand_in_one_flyout_and_the_pins_in_the_menu`,
+`the_folder_menus_foot_reopens_a_tab_and_ends_in_the_session_search` and
+`thirty_recents_fill_the_folder_menu_and_open_ones_stay_until_hidden`.
+
+2033. **A computer's name and icon are the person's to choose, in its header's menu, and they show wherever that computer
+is shown.** Max, 2026-12-26: "I want to be able to rename the device and it should rename it in settings as well." A
+right-click on a computer's header in the sidebar has "Rename", which makes the name a field in place, and "Change icon",
+a side list: Automatic (the system's logo), the three logos and six devices. A linked machine's name and icon are in
+`machines.json`; only Settings > Machines writes them, under the list's lock, so a change is not lost to an add, a
+remove or a pairing. This computer's are preferences: the system's own computer name never changes. The name a machine
+came with is kept (`own_name`): an emptied field gives it back, a machine that moved is still looked for by it, and a new
+pairing keeps what was typed. Never read the icon from `kind` where a computer is drawn: ask `Machine::look`. Held by
+`a_computer_is_renamed_in_its_header`, `this_computer_is_renamed_too`,
+`a_computers_icon_is_picked_in_its_headers_menu`, `a_new_name_and_icon_are_saved_and_shown_on_the_page` and
+`a_name_that_cannot_be_saved_goes_back_with_a_notice`,
+`a_name_that_cannot_be_saved_sends_the_reason_and_no_list` (a failed save never empties the window's list).
+
+## The folder window lets go at once, 2026-12-27
+
+2039. **A folder window that closes takes no press.** It fades out for 160 ms and its box covers most of the window, so a
+click or a right-click just after "Open here" went to a window that was already closed and was lost. Every place, row,
+card, list and the area behind follow `open`, not what is still drawn. Held by
+`a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
+right-clicks the new tab at once.
+
+## Typing before the shell is there, 2026-12-28
+
+2053. **What the person types while a tab's shell starts waits for that shell.** The tab takes keys before its session
+exists, and `SessionManager::write` does nothing without one. Keys, committed text and text pastes made here go
+through `write_typed`: kept in order, one entry per write, at most 256 KB (`EARLY_TYPING_MAX`; once over it the rest
+is dropped too, so there is no hole), and handed over by `State::register` under the same lock that makes the session
+the tab's. The store belongs to one start: a failed start, a close, a release and the quit drop it, and a later
+session never gets it. cd lines, emulator replies, plugin input, session keys, mouse reports and a remote viewer's
+typing never wait. A paste kept for a remote tab is framed (rule 292). In a tab here nobody knows yet whether the
+shell brackets a paste, so a kept paste goes as one line and no part of it runs by itself
+(`a_paste_with_lines_never_runs_in_a_starting_shell`). Copied files, an image and a drop need the running shell (rule
+155). Native: `SessionManager::{keep_typing, write_typed, takes_typing}`, `TermHandle::start`, `TermUi::on_msg`. Held
+by `typing_before_the_shell_exists_is_handed_over_in_order`, `a_spare_gets_what_was_typed_before_the_tab_took_it`,
+`typing_for_a_start_that_ended_never_reaches_a_later_shell`, `typing_kept_for_a_starting_shell_is_bounded`,
+`only_the_persons_typing_waits_for_a_starting_shell`,
+`a_paste_before_the_remote_session_is_there_crosses_as_one_paste`, `text_pasted_while_the_shell_starts_reaches_it`
+and, with real shells, `typing_before_the_shell_is_there_reaches_a_real_shell_whole`.
+
+2054. **The first prompt after early typing is not an empty prompt.** What was typed before the session was there
+lands at the shell's first prompt, so `Shared::handle` queues `Typed` once more right after that prompt's `Cwd`.
+Without it `AgentHub::at_prompt` (rule 1381) would call the prompt fresh, and a line of Flare's own could be typed
+behind the person's words. Held by `the_first_prompt_after_early_typing_is_not_an_empty_one`.
+
+2055. **A tab that starts an agent keeps no early typing.** A resume, a fork, a new Claude with a first message and a
+remote tab that resumes on its host or is brought back drop what is typed before their session exists: the agent can
+open with a question, and a key from before it was on the screen must not answer it. Held by
+`typing_never_waits_for_a_tab_that_starts_an_agent`.
