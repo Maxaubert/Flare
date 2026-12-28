@@ -107,6 +107,8 @@ pub struct AgentRows<'a> {
     pub marks: &'a UiMarks,
     pub kinds: HashMap<String, DetectedAgent>,
     pub failed_kinds: HashMap<String, String>,
+    /// The words of what the tabs that ask are asking, where they are known (`AgentHub::asked_words`).
+    pub asked: HashMap<String, String>,
     /// Tabs coming back to an agent that the model does not know about yet.
     pub loading: HashSet<String>,
 }
@@ -134,6 +136,22 @@ pub fn tab_folder_line(tab: &flare_tabs::tabs::Tab, home: &str) -> String {
     match &tab.remote {
         Some(m) => folder_line_by(&tab.cwd, "", PathRules::of_host(m.kind, &tab.cwd)),
         None => folder_line(&tab.cwd, home),
+    }
+}
+
+/// The most characters of a question a tooltip shows.
+const ASKED_MAX: usize = 160;
+
+/// Pure: a tab's tooltip with the line of its question: "Question: Do you want to proceed?", or "Question" while the
+/// words are not known. The words are a screen's, so they are one clean, short line.
+fn question_tip(tip: &str, asked: Option<&str>) -> String {
+    let words = asked.map_or(String::new(), |q| {
+        flare_surfaces::notify::one_line(q, ASKED_MAX)
+    });
+    if words.is_empty() {
+        format!("{tip}\nQuestion")
+    } else {
+        format!("{tip}\nQuestion: {words}")
     }
 }
 
@@ -166,6 +184,12 @@ pub fn build_view(inp: &ViewInput) -> View {
         let tip = match &tab.remote {
             Some(m) if !tip.is_empty() => format!("{}: {tip}", m.name),
             _ => tip,
+        };
+        // While the question mark shows, what is asked goes under it, for a local and a remote tab alike.
+        let tip = if look.state == Some(MarkState::Question) {
+            question_tip(&tip, inp.agent.asked.get(&tab.id).map(String::as_str))
+        } else {
+            tip
         };
         rows.push(RowData {
             id: tab.id.clone(),
@@ -651,6 +675,7 @@ mod tests {
         done: HashSet<String>,
         kinds: HashMap<String, DetectedAgent>,
         failed_kinds: HashMap<String, String>,
+        asked: HashMap<String, String>,
     }
 
     impl World {
@@ -667,6 +692,7 @@ mod tests {
                 marks: m,
                 kinds: self.kinds.clone(),
                 failed_kinds: self.failed_kinds.clone(),
+                asked: self.asked.clone(),
                 loading: HashSet::new(),
             }
         }
@@ -978,6 +1004,7 @@ mod tests {
             marks: &marks,
             kinds: HashMap::new(),
             failed_kinds: HashMap::new(),
+            asked: HashMap::new(),
             loading: HashSet::new(),
         };
         let view = build_view(&ViewInput {
@@ -1421,6 +1448,53 @@ mod tests {
         m.open_settings();
         let v = view_in(&m, &World::default(), switches(Indicator::Ring));
         assert_eq!(v.rows.iter().find(|r| r.settings).unwrap().tip, "");
+    }
+
+    /// Issue #393: the tooltip of a tab that asks names the question, for a local and a remote tab alike, as one clean
+    /// line; it says only "Question" while the words are not known, and nothing with the question mark turned off.
+    #[test]
+    fn an_asking_tabs_tooltip_names_the_question_local_or_remote() {
+        let mut m = model_of(&[r"C:\a"]);
+        m.open_remote_tab(
+            flare_tabs::tabs::MachineTag {
+                id: "m".into(),
+                name: "Mac Mini".into(),
+                kind: None,
+            },
+            "/srv/p",
+            flare_term::remote_pty::RemoteLive::default(),
+        );
+        let ids = ids_of(&m);
+        let mut w = World::default();
+        for id in &ids {
+            w.agents.insert(id.clone());
+            w.question.insert(id.clone());
+        }
+        let tips = |w: &World, sw: Switches| -> Vec<String> {
+            view_in(&m, w, sw).rows.into_iter().map(|r| r.tip).collect()
+        };
+        let on = switches(Indicator::Ring);
+        let plain = ["C:\\a", "Mac Mini: /srv/p"];
+        assert_eq!(tips(&w, on), plain.map(|p| format!("{p}\nQuestion")));
+        for id in &ids {
+            w.asked
+                .insert(id.clone(), "Do you want\nto proceed?\u{202e}".into());
+        }
+        assert_eq!(
+            tips(&w, on),
+            plain.map(|p| format!("{p}\nQuestion: Do you want to proceed?"))
+        );
+        let off = Switches {
+            question_on: false,
+            ..on
+        };
+        assert_eq!(tips(&w, off), plain);
+        w.asked.insert(ids[1].clone(), "long ".repeat(100));
+        let long = tips(&w, on).remove(1);
+        assert!(long.chars().count() < 200 && long.ends_with('\u{2026}'));
+        // Work under the question outranks it: no question mark, no question line.
+        w.working.extend(ids.iter().cloned());
+        assert_eq!(tips(&w, on), plain);
     }
 
     #[test]

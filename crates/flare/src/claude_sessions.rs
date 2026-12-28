@@ -147,6 +147,26 @@ impl TabFacts {
             && self.typed_ago.is_none_or(|ago| ago >= QUIET_MS)
     }
 
+    /// The agent rests, but its prompt box is not there or not empty, so nothing is typed (rules 1381 and 1722): a
+    /// compact waits for the box, an End leaves the tab alone.
+    fn box_in_the_way(&self) -> bool {
+        self.can_end()
+            && !self.busy
+            && !self.at_prompt
+            && self.prompt_box.as_deref().is_none_or(|t| !t.is_empty())
+    }
+
+    /// Why an End picked now would do nothing: None when it would act, ask or wait.
+    fn end_blocked(&self) -> Option<&'static str> {
+        if !self.box_in_the_way() || self.account_dialog {
+            None
+        } else if self.prompt_box.is_some() {
+            Some(BOX_IN_USE)
+        } else {
+            Some(NO_BOX)
+        }
+    }
+
     /// "End now" may press Escape here (rule 1382). In Codex and agy it is measured to stop a turn at work, not what it
     /// does to a question of theirs: that one gets no key.
     fn interruptible(&self) -> bool {
@@ -287,6 +307,12 @@ pub const START_TAB: &str = "Start session";
 pub const FORK_TAB: &str = "Fork session";
 /// The hints: why a row waits, asks or does nothing.
 pub const AFTER_TURN: &str = "After this turn";
+/// A compact waits for the box, not for a turn: text is in it, or something else shows in its place.
+pub const BOX_EMPTY: &str = "When the box is empty";
+/// Why "End session" cannot act: its Enter would send that text too (`!` and a shell's command as well).
+pub const BOX_IN_USE: &str = "Box is not empty";
+/// Why "End session" cannot act: the agent shows a menu or a picker, no prompt box.
+pub const NO_BOX: &str = "No prompt box";
 pub const ASKS_FIRST: &str = "Asks first";
 pub const NO_SESSION: &str = "No session";
 pub const REMOTE_TAB: &str = "Remote tab";
@@ -363,14 +389,17 @@ pub fn tab_rows(
         } else {
             (COMPACT_TAB, Pick::CompactTab)
         };
-        let hint = if queued || t.busy {
+        let hint = if t.busy {
             AFTER_TURN
+        } else if queued || t.box_in_the_way() {
+            BOX_EMPTY
         } else {
             &context
         };
         children.push(row(label, hint, false, pick));
-        let hint = if t.busy { ASKS_FIRST } else { "" };
-        children.push(row(END_TAB, hint, false, Pick::EndTab));
+        let blocked = t.end_blocked();
+        let hint = blocked.unwrap_or(if t.busy { ASKS_FIRST } else { "" });
+        children.push(row(END_TAB, hint, blocked.is_some(), Pick::EndTab));
         if t.can_fork() {
             children.push(row(FORK_TAB, "", false, Pick::ForkTab));
         }
@@ -445,7 +474,7 @@ pub fn mark_rows(
     let compact: Vec<&TabFacts> = all.iter().filter(|t| t.can_end()).collect();
     let later = compact
         .iter()
-        .filter(|t| t.busy || queued.contains(&t.id))
+        .filter(|t| t.busy || t.box_in_the_way() || queued.contains(&t.id))
         .count();
     let now = compact.len() - later;
     let count = |n: usize, none: &str| {
@@ -462,7 +491,13 @@ pub fn mark_rows(
         (now_later(now, later), false)
     };
     rows.push(row(COMPACT_ALL, &hint, off, Pick::CompactAll));
-    let (hint, off) = count(end_targets(all).len(), NONE_RUNNING);
+    // The tabs whose box is in the way are left alone: "2 of 3", greyed when that is all of them.
+    let blocked: Vec<&str> = compact.iter().filter_map(|t| t.end_blocked()).collect();
+    let (hint, off) = match (compact.len(), blocked.first()) {
+        (n, Some(why)) if n == blocked.len() => ((*why).to_string(), true),
+        (n, Some(_)) => (format!("{} of {n}", n - blocked.len()), false),
+        (n, None) => count(n, NONE_RUNNING),
+    };
     rows.push(row(END_ALL, &hint, off, Pick::EndAll));
     let (hint, off) = count(start_targets(all).len(), NO_IDLE_SHELL);
     rows.push(row(START_ALL, &hint, off, Pick::StartAll));
@@ -1741,7 +1776,7 @@ mod tests {
     }
 
     /// Rule 1531 on rule 1720's flyout: a local Claude tab's "Compact session" shows its context as the hint ("62%"),
-    /// none while not known, and "After this turn" while it works, asks or a compact waits.
+    /// none while not known, and "After this turn" while it works or asks.
     #[test]
     fn the_compact_row_shows_the_tabs_own_context() {
         let mut a = claude("a");
@@ -1752,8 +1787,13 @@ mod tests {
             (String::new(), false),
             "not known: no %"
         );
-        assert_eq!(compact_child(&a, true), (AFTER_TURN.to_string(), false));
+        assert_eq!(
+            compact_child(&a, true),
+            (BOX_EMPTY.to_string(), false),
+            "no turn runs: it waits for the box"
+        );
         a.busy = true;
+        assert_eq!(compact_child(&a, true), (AFTER_TURN.to_string(), false));
         assert_eq!(compact_child(&a, false), (AFTER_TURN.to_string(), false));
         let mut gemini = other("g", DetectedAgent::Other);
         gemini.context = Some(10);
@@ -1762,6 +1802,58 @@ mod tests {
             "greyed for an agent not read"
         );
         assert!(!AFTER_TURN.contains('\u{2014}'));
+    }
+
+    /// Issue #440: with text in the box of an agent at rest (a `!` too) or no box at all, the rows say so: End is greyed
+    /// with the reason, and a compact, queued or not, waits for the box and names no turn.
+    #[test]
+    fn a_box_in_the_way_is_named_and_no_turn_is() {
+        let with = |t: TabFacts, text: Option<&str>| TabFacts {
+            prompt_box: text.map(str::to_string),
+            ..t
+        };
+        for t in [
+            claude("a"),
+            other("x", DetectedAgent::Codex),
+            other("y", DetectedAgent::Agy),
+        ] {
+            for (text, why) in [
+                (Some("!"), BOX_IN_USE),
+                (Some("half a thought"), BOX_IN_USE),
+                (None, NO_BOX),
+            ] {
+                let t = with(t.clone(), text);
+                for (queued, label) in [(false, COMPACT_TAB), (true, CANCEL_COMPACT)] {
+                    assert_eq!(
+                        hints(&tab_rows(Some(&t), queued, None, 0))[1..],
+                        [h(label, BOX_EMPTY, false), h(END_TAB, why, true)]
+                    );
+                }
+                assert_eq!(
+                    hints(&mark_rows(&[t], &[], &[], "", ""))[..2],
+                    [h(COMPACT_ALL, "1 later", false), h(END_ALL, why, true)]
+                );
+            }
+        }
+        let busy = TabFacts {
+            busy: true,
+            ..claude("b")
+        };
+        let tabs = [with(claude("a"), Some("!")), busy, claude("c")];
+        assert_eq!(
+            hints(&mark_rows(&tabs, &[], &[], "", ""))[..2],
+            [
+                h(COMPACT_ALL, "1 now, 2 later", false),
+                h(END_ALL, "2 of 3", false)
+            ]
+        );
+        // Claude's account dialog has no box, but End leaves it by its own key.
+        let mut dialog = with(claude("d"), None);
+        dialog.account_dialog = true;
+        assert_eq!(
+            hints(&tab_rows(Some(&dialog), false, None, 0))[2],
+            h(END_TAB, "", false)
+        );
     }
 
     /// Rule 1581: a remote Claude tab whose host answers `remote.compact` gets an enabled "Compact session" with the
