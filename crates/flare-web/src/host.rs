@@ -41,6 +41,12 @@
 //! Flare's that disables it, rule 1781): the web panel's, a pop-up's and a mini-app's are held (`HeldDialog`) and told
 //! to the window (`WebEvent::Dialog`) until `answer_dialog`; a plugin's are dismissed by its seal.
 //!
+//! A remote tab's web panel runs in the browsers of its linked computer (`EnvKind::Remote`, `crate::remote`), never in
+//! the web panel's: one for the computer's own pages, one for public sites, each with its own folder, sign-ins and
+//! proxy, and with fewer rights than the person's browser (`guard_remote`). A page that goes to the other side is opened in
+//! the other browser (`cross`); the computer's page waits behind the public one and has its history and its storage
+//! when it is shown again.
+//!
 //! For the diagnostics log, each of these (a refusal, a pop-up, a denied permission, a process failure, an ignored
 //! `window.close()`, and on the web panel the chain of sites, a failed load and a certificate error) is also told as
 //! a [`WebEvent::Note`], made here with the sites alone (rules 247, 248). Noting never changes what the browser does.
@@ -55,6 +61,7 @@ use std::time::{Duration, Instant};
 
 use flare_mods::serve as modserve;
 use flare_surfaces::app::{self, AppSpec};
+use flare_surfaces::hostproxy::Side;
 use flare_surfaces::modview::{self, Route};
 use flare_surfaces::netproxy;
 use flare_surfaces::page_look::{PageAsk, emulation_calls};
@@ -94,7 +101,9 @@ use crate::backend::{
     PopupProbe, Sink, Slot, ViewLife, ViewSink, WebBackend, WebEvent, WebNote,
 };
 use crate::engines::{Engines, START_LIMIT, start_overdue};
+use crate::page_guard::CLIPBOARD_SCRIPT;
 use crate::popups::PopupBook;
+use crate::remote::{Computer, Crossing, RemoteBrowser, crossing, origin, side_for};
 
 mod native_ui;
 use crate::seal::{DownloadWall, Seal, plugin_seal};
@@ -162,6 +171,8 @@ enum EnvKind {
     /// The views of a plugin that holds `network` (plugins phase 6): the WebRTC policy, Flare's filtering proxy and a
     /// resolver that knows no local name, in a folder of its own (`modview::net_env_folder`).
     PluginNet,
+    /// The web panel of a remote tab: one of the two browsers of its linked computer.
+    Remote(Computer, Side),
 }
 
 impl EnvKind {
@@ -173,6 +184,8 @@ impl EnvKind {
             Self::AppNet => "app-net",
             Self::Plugin => "plugin",
             Self::PluginNet => "plugin-net",
+            Self::Remote(_, Side::Host) => "remote",
+            Self::Remote(_, Side::Public) => "remote-public",
         }
     }
 
@@ -219,6 +232,14 @@ enum Inbound {
     PopupClosed(u64),
     /// A pop-up's page moved: the strip names its new site.
     PopupMoved { id: u64, url: String },
+    /// A page of a linked computer's view (or its pop-up) goes to the computer's other browser. `from`: where a public
+    /// page may go back to with no click.
+    Cross {
+        slot: Slot,
+        generation: u64,
+        url: String,
+        from: Option<String>,
+    },
 }
 
 enum Env {
@@ -358,14 +379,22 @@ struct Live {
     webview: ICoreWebView2,
     /// The page handlers `configure` added, taken off when the view closes (a pop-up's are none).
     hooks: Rc<Vec<(Hook, i64)>>,
+    /// Makes no sound while it is hidden (a linked computer's page).
+    quiet: bool,
 }
 
 impl Live {
-    fn new(controller: ICoreWebView2Controller, webview: ICoreWebView2) -> Self {
+    fn new(
+        controller: ICoreWebView2Controller,
+        webview: ICoreWebView2,
+        hooks: Vec<(Hook, i64)>,
+        quiet: bool,
+    ) -> Self {
         Self {
             controller,
             webview,
-            hooks: Rc::default(),
+            hooks: Rc::new(hooks),
+            quiet,
         }
     }
 
@@ -384,7 +413,20 @@ impl Live {
         // SAFETY: `controller` is a live COM object.
         unsafe {
             let _ = self.controller.SetBounds(to_rect(bounds));
+        }
+        self.show(visible);
+    }
+
+    /// Shows or hides the view.
+    fn show(&self, visible: bool) {
+        // SAFETY: both are live COM objects.
+        unsafe {
             let _ = self.controller.SetIsVisible(visible);
+            if self.quiet
+                && let Ok(w8) = self.webview.cast::<ICoreWebView2_8>()
+            {
+                let _ = w8.SetIsMuted(!visible);
+            }
         }
     }
 }
@@ -426,6 +468,13 @@ struct View {
     pending: Option<Live>,
     /// A mini-app's view (its own private profile, its folder on its own host, a wall round it).
     app: Option<AppSpec>,
+    /// A linked computer's view: the computer, and which of its two browsers it runs in.
+    remote: Option<(Computer, Side)>,
+    /// On a public view: the origin of the computer's page that sent the person there.
+    came_from: Option<String>,
+    crossed: Crossed,
+    /// On a public view: the computer's page it was opened from, hidden and silent (`ViewLife::rest`).
+    behind: Option<Behind>,
     creating: bool,
     live: Option<Live>,
     url: String,
@@ -436,14 +485,77 @@ struct View {
     page: Rc<Cell<PageAsk>>,
 }
 
+/// The view that waits behind another one, with what the host keeps for it by its slot.
+struct Behind {
+    view: Box<View>,
+    frames: Option<native_ui::FrameSessions>,
+}
+
+/// How often a view changed browsers lately: two pages that send each other the person do not go on for ever.
+#[derive(Clone, Copy, Default)]
+struct Crossed {
+    since: Option<Instant>,
+    times: u32,
+}
+
+impl Crossed {
+    const MOST: u32 = 10;
+    const WITHIN: Duration = Duration::from_secs(20);
+
+    /// One more at `now`; false when it is one too many.
+    fn again(&mut self, now: Instant) -> bool {
+        if self
+            .since
+            .is_none_or(|s| now.saturating_duration_since(s) > Self::WITHIN)
+        {
+            *self = Self {
+                since: Some(now),
+                times: 0,
+            };
+        }
+        self.times += 1;
+        self.times <= Self::MOST
+    }
+}
+
+/// What a web page's handlers need to know of a linked computer's view.
+#[derive(Clone)]
+struct RemoteNav {
+    slot: Slot,
+    generation: u64,
+    side: Side,
+    came_from: Option<String>,
+    inbox: Rc<RefCell<VecDeque<Inbound>>>,
+    sink: Sink,
+}
+
+impl RemoteNav {
+    /// Has `url` opened in the computer's other browser, by `pump`; `page` is the page that goes there.
+    fn cross(&self, url: String, page: &str) {
+        self.inbox.borrow_mut().push_back(Inbound::Cross {
+            slot: self.slot.clone(),
+            generation: self.generation,
+            url,
+            from: origin(page),
+        });
+        (self.sink)(WebEvent::Pump);
+    }
+}
+
 impl View {
     fn kind(&self) -> EnvKind {
-        EnvKind::of(self.app.as_ref())
+        match self.remote {
+            Some((computer, side)) => EnvKind::Remote(computer, side),
+            None => EnvKind::of(self.app.as_ref()),
+        }
     }
 
     /// Closes every controller of the view (live or waiting for its script wall).
     fn shut(mut self) {
         self.life.end();
+        if let Some(b) = self.behind.take() {
+            b.view.shut();
+        }
         for l in [self.live.take(), self.pending.take()]
             .into_iter()
             .flatten()
@@ -560,6 +672,8 @@ pub struct WebHost {
     dialog_seq: Rc<Cell<u64>>,
     /// The tabs whose panel may show the browser's own file picker now (the person's page on screen, rule 1781).
     native_on: Rc<RefCell<HashSet<String>>>,
+    /// The linked computers whose browsers were asked for: their proxies.
+    remotes: HashMap<Computer, RemoteBrowser>,
     /// The frames with a process of their own, per view (a panel's page or its pop-up), for the file picker.
     frame_sessions: RefCell<HashMap<(Slot, Option<u64>), native_ui::FrameSessions>>,
 }
@@ -688,6 +802,7 @@ impl WebHost {
             dialogs: Rc::default(),
             dialog_seq: Rc::new(Cell::new(0)),
             native_on: Rc::default(),
+            remotes: HashMap::new(),
             frame_sessions: RefCell::default(),
         }
     }
@@ -937,6 +1052,7 @@ impl WebHost {
             EnvKind::AppNet => app::env_folder(&self.data_dir, true),
             EnvKind::Plugin => modview::env_folder(&self.data_dir),
             EnvKind::PluginNet => modview::net_env_folder(&self.data_dir),
+            EnvKind::Remote(computer, side) => computer.folder(&self.data_dir, side),
         }
     }
 
@@ -954,12 +1070,12 @@ impl WebHost {
         wake_after(&self.sink, wait);
     }
 
-    /// A browser no view uses any more is let go: the web panel's is kept for a moment, to be used again by a page
-    /// opened at once (the window is not ending); any other starts closing, and its folder waits for its end.
+    /// A browser no view uses any more is let go: the web panel's and a linked computer's are kept for a moment, to be
+    /// used again by a page opened at once (the window is not ending); any other starts closing, and its folder waits for its end.
     fn let_go(&self, kind: EnvKind, engine: Engine, keep: bool) {
         let dir = self.dir_of(kind);
         let now = Instant::now();
-        if keep && kind == EnvKind::Web {
+        if keep && matches!(kind, EnvKind::Web | EnvKind::Remote(..)) {
             self.note(WebNote::engine("keep", kind.word(), None));
             let old = with_engines(|e| e.keep(engine.id, &dir, engine.env, now));
             drop(old);
@@ -1066,6 +1182,17 @@ impl WebHost {
                 Inbound::PopupController { id, result } => self.adopt_popup(id, result),
                 Inbound::PopupClosed(id) => self.remove_popup(id),
                 Inbound::PopupMoved { id, url } => self.popup_moved(id, &url),
+                Inbound::Cross {
+                    slot,
+                    generation,
+                    url,
+                    from,
+                } => {
+                    let current = self.state.views.get(&slot);
+                    if current.is_some_and(|v| v.generation == generation) {
+                        self.cross(&slot, &url, from);
+                    }
+                }
                 Inbound::Controller {
                     slot,
                     generation,
@@ -1173,6 +1300,14 @@ impl WebHost {
         for s in &slots {
             self.drop_view(s);
         }
+        // A page of it that waited behind another one is gone too; the one in front goes on.
+        for v in self.state.views.values_mut() {
+            if v.behind.as_ref().is_some_and(|b| b.view.kind() == kind)
+                && let Some(b) = v.behind.take()
+            {
+                b.view.shut();
+            }
+        }
         if let Some(Env::Ready(engine)) = self.state.envs.remove(&kind) {
             self.note(WebNote::engine("ended", kind.word(), None));
             self.let_go(kind, engine, false);
@@ -1196,7 +1331,16 @@ impl WebHost {
     /// Makes a browser of `kind` with [`env_arguments`], in a user data folder of its own. A networked kind whose proxy
     /// could not start is refused here, never made without it.
     fn start_env(&self, kind: EnvKind, attempt: u64) -> Result<(), String> {
-        let arguments = env_arguments(kind)?;
+        let arguments = match kind {
+            EnvKind::Remote(computer, side) => {
+                let remote = self
+                    .remotes
+                    .get(&computer)
+                    .ok_or("the linked computer is not known")?;
+                Some(remote.arguments(side))
+            }
+            _ => env_arguments(kind)?,
+        };
         if kind != EnvKind::Web {
             seal_against_overrides()?;
         }
@@ -1257,7 +1401,15 @@ impl WebHost {
     /// Lets go of the browsers no view uses any more: the web panel's is kept a moment, the others start closing
     /// (rule 1788). One still being made is answered later and let go then.
     fn drop_idle_envs(&mut self) {
-        let used: HashSet<EnvKind> = self.state.views.values().map(View::kind).collect();
+        let used: HashSet<EnvKind> = self
+            .state
+            .views
+            .values()
+            .flat_map(|v| {
+                let behind = v.behind.as_ref().map(|b| b.view.kind());
+                std::iter::once(v.kind()).chain(behind)
+            })
+            .collect();
         let idle: Vec<EnvKind> = self
             .state
             .envs
@@ -1349,11 +1501,7 @@ impl WebHost {
                 let Some(view) = self.state.views.get_mut(slot) else {
                     return;
                 };
-                let live = Live {
-                    controller,
-                    webview,
-                    hooks: Rc::new(hooks),
-                };
+                let live = Live::new(controller, webview, hooks, view.remote.is_some());
                 if app.is_some() {
                     // A mini-app does not navigate until its script wall is confirmed
                     // (`Inbound::Script`): the page is never loaded without it.
@@ -1376,16 +1524,12 @@ impl WebHost {
     /// Puts the view where it was asked to be and sends it to its address.
     fn go_live(view: &mut View, live: Live) {
         let url = wide(&pdf_view(&view.url));
-        // SAFETY: `live` holds live COM objects owned here; `url` is NUL-terminated and outlives the call.
-        unsafe {
-            let _ = live.controller.SetBounds(to_rect(view.bounds));
-            let _ = live.controller.SetIsVisible(view.visible);
-        }
+        live.place(view.bounds, view.visible);
         // The page's size and colours are in before its first document.
         for (method, params) in emulation_calls(PageAsk::default(), view.page.get(), false) {
             native_ui::cdp_quiet(&live.webview, None, method, &params.to_string());
         }
-        // SAFETY: as above.
+        // SAFETY: `live` holds live COM objects owned here; `url` is NUL-terminated and outlives the call.
         unsafe {
             let _ = live.webview.Navigate(PCWSTR(url.as_ptr()));
         }
@@ -1439,6 +1583,7 @@ impl WebHost {
         let webview = unsafe { controller.CoreWebView2() }
             .map_err(|x| format!("the page: {}", x.message()))?;
         let plugin = app.is_some_and(|a| a.module.is_some());
+        let remote = self.remote_nav(slot);
         // SAFETY: `webview` is live; settings are plain flags.
         unsafe {
             if let Ok(s) = webview.Settings() {
@@ -1452,12 +1597,17 @@ impl WebHost {
                     let _ = s.SetIsStatusBarEnabled(false);
                 }
                 // The web panel is the person's browser: it offers to save a password and fills in saved ones and
-                // forms, in its own folder (2026-10-28). A mini-app's or a plugin's page gets neither.
+                // forms, in its own folder (2026-10-28). A mini-app's or a plugin's page gets neither, and so does a
+                // linked computer's: its agent sees and uses that page.
                 if let Ok(s4) = s.cast::<ICoreWebView2Settings4>() {
-                    let _ = s4.SetIsPasswordAutosaveEnabled(app.is_none());
-                    let _ = s4.SetIsGeneralAutofillEnabled(app.is_none());
+                    let fills = app.is_none() && remote.is_none();
+                    let _ = s4.SetIsPasswordAutosaveEnabled(fills);
+                    let _ = s4.SetIsGeneralAutofillEnabled(fills);
                 }
             }
+        }
+        if let Some(r) = &remote {
+            self.guard_remote(&webview, r)?;
         }
         if let Some(a) = app {
             self.configure_app(&webview, a, slot, generation)?;
@@ -1496,7 +1646,11 @@ impl WebHost {
         let started: Rc<RefCell<Option<(u64, String, String)>>> = Rc::default();
         // The web panel's app links (rule 252): its navigations, its new-window requests and the browser's launch share
         // one memory, so a link the browser tells twice is asked about once. A mini-app's and a plugin's open nothing.
-        let app_links = app.is_none().then(|| AppLinks::new(self.view_sink(slot)));
+        let app_links = app
+            .is_none()
+            .then(|| AppLinks::new(self.view_sink(slot), remote.is_none()));
+        // The navigation that was stopped to go on in the linked computer's other browser: its end is no failed load.
+        let left: Rc<Cell<Option<u64>>> = Rc::default();
 
         // ---- navigation ----
         {
@@ -1507,6 +1661,8 @@ impl WebHost {
             let mod_host = app.filter(|a| a.module.is_some()).map(|a| a.host.clone());
             let started = Rc::clone(&started);
             let links = app_links.clone();
+            let remote_view = remote.is_some();
+            let (remote, left) = (remote.clone(), Rc::clone(&left));
             let h = NavigationStartingEventHandler::create(Box::new(move |w, args| {
                 let Some(args) = args else { return Ok(()) };
                 // SAFETY: `args` is the live event argument of this callback.
@@ -1516,7 +1672,7 @@ impl WebHost {
                 let from = w
                     .map(|w| get_string(|p| unsafe { w.Source(p) }))
                     .unwrap_or_default();
-                let (allowed, why) = match (&mod_host, &app_url) {
+                let (mut allowed, mut why) = match (&mod_host, &app_url) {
                     (Some(h), _) => (modview::nav_allowed(&uri, h), "not-its-host"),
                     (None, Some(u)) => (app::nav_allowed(&uri, u), "not-its-page"),
                     // The web panel: a web address, or a blob the page made itself (rule 253).
@@ -1529,10 +1685,35 @@ impl WebHost {
                     let _ = unsafe { args.SetCancel(true) };
                     return Ok(());
                 }
-                if allowed {
-                    let mut nav = 0u64;
+                let mut nav = 0u64;
+                // SAFETY: as above.
+                let _ = unsafe { args.NavigationId(&mut nav) };
+                if allowed && let Some(r) = &remote {
                     // SAFETY: as above.
-                    let _ = unsafe { args.NavigationId(&mut nav) };
+                    let (user, redirected) = unsafe {
+                        (
+                            get_bool(|b| args.IsUserInitiated(b)),
+                            get_bool(|b| args.IsRedirected(b)),
+                        )
+                    };
+                    match crossing(r.side, &uri, user, r.came_from.as_deref()) {
+                        Crossing::Stay => {}
+                        Crossing::Cross => {
+                            // SAFETY: as above.
+                            let _ = unsafe { args.SetCancel(true) };
+                            left.set(Some(nav));
+                            // A server that sends the person on is where they come from, not the page before it.
+                            let page = match started.borrow().as_ref() {
+                                Some((n, to, _)) if redirected && *n == nav => to.clone(),
+                                _ => from,
+                            };
+                            r.cross(uri, &page);
+                            return Ok(());
+                        }
+                        Crossing::Refuse => (allowed, why) = (false, "public-to-host"),
+                    }
+                }
+                if allowed {
                     if page_log {
                         sink.send(|tab| WebEvent::Note {
                             tab,
@@ -1553,13 +1734,17 @@ impl WebHost {
                 Ok(())
             }));
             // SAFETY: `webview` and the handler are live COM objects; `token` is a valid out value.
-            if unsafe { webview.add_NavigationStarting(&h, &mut token) }.is_ok() {
-                hooks.push((Hook::NavStarting, token));
+            match unsafe { webview.add_NavigationStarting(&h, &mut token) } {
+                Ok(()) => hooks.push((Hook::NavStarting, token)),
+                Err(e) if remote_view => {
+                    return Err(format!("the page's addresses: {}", e.message()));
+                }
+                Err(_) => {}
             }
         }
         {
             let sink = self.view_sink(slot);
-            let started = Rc::clone(&started);
+            let (started, left) = (Rc::clone(&started), Rc::clone(&left));
             let h = NavigationCompletedEventHandler::create(Box::new(move |w, args| {
                 let (Some(w), Some(args)) = (w, args) else {
                     return Ok(());
@@ -1572,6 +1757,10 @@ impl WebHost {
                     let _ = args.NavigationId(&mut nav);
                     (get_string(|p| w.Source(p)), get_bool(|b| args.IsSuccess(b)))
                 };
+                if left.get() == Some(nav) {
+                    left.set(None);
+                    return Ok(());
+                }
                 if page_log && load_failure_logged(ok, st.0) {
                     let (to, from) = match started.borrow().as_ref() {
                         Some((n, to, from)) if *n == nav => (to.clone(), from.clone()),
@@ -1636,12 +1825,18 @@ impl WebHost {
         }
         {
             let sink = self.view_sink(slot);
+            // The linked computer's page behind this one is one step back from its first.
+            let waits = self
+                .state
+                .views
+                .get(slot)
+                .is_some_and(|v| v.behind.is_some());
             let h = HistoryChangedEventHandler::create(Box::new(move |w, _args| {
                 let Some(w) = w else { return Ok(()) };
                 // SAFETY: `w` is the live sender of this callback.
                 let (can_back, can_forward) = unsafe {
                     (
-                        get_bool(|b| w.CanGoBack(b)),
+                        waits || get_bool(|b| w.CanGoBack(b)),
                         get_bool(|b| w.CanGoForward(b)),
                     )
                 };
@@ -1678,7 +1873,7 @@ impl WebHost {
                 // asks too and never opens anything itself (rule 252).
                 let links = app_links
                     .clone()
-                    .unwrap_or_else(|| AppLinks::new(self.view_sink(slot)));
+                    .unwrap_or_else(|| AppLinks::new(self.view_sink(slot), false));
                 take_new_windows(&webview, self.popup_ctx(slot), links.clone());
                 ask_external_uris(&webview, links, true);
             } else {
@@ -1694,15 +1889,29 @@ impl WebHost {
         {
             let (sink, inbox) = (Arc::clone(&self.sink), Rc::clone(&self.inbox));
             let events = self.view_sink(slot);
-            let env_kind = EnvKind::of(app);
+            let env_kind = self.kind_of(slot);
             // The browser this view runs in: its end is told by its number, so a late one never ends the next.
             let env_id = self.engine_id(env_kind);
             let h = ProcessFailedEventHandler::create(Box::new(move |w, args| {
-                // A view that was closed or replaced says nothing more (rule 1787).
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(-1);
+                // A view that was closed or replaced says nothing more (rule 1787). One that waits behind another says
+                // only that its browser is gone.
                 if !events.alive() {
+                    if events.resting() {
+                        if let Some(args) = &args {
+                            // SAFETY: `args` is the live argument of this callback.
+                            let _ = unsafe { args.ProcessFailedKind(&mut kind) };
+                        }
+                        if matches!(failure_of_kind(kind.0), Failure::Browser) {
+                            inbox.borrow_mut().push_back(Inbound::BrowserExited {
+                                kind: env_kind,
+                                env: env_id,
+                            });
+                            sink(WebEvent::Pump);
+                        }
+                    }
                     return Ok(());
                 }
-                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(-1);
                 let mut failure = None;
                 let mut what = String::new();
                 if let Some(args) = &args {
@@ -1769,7 +1978,8 @@ impl WebHost {
             }
         }
         // `window.close()` does nothing here. A page that puts an element in full screen (a video's button) is
-        // told to the app, which makes the page cover the window until the page leaves it.
+        // told to the app, which makes the page cover the window until the page leaves it. A linked computer's page is
+        // not told of: its agent can click, and a page over the whole screen could look like Windows' own sign-in.
         {
             let sink = self.view_sink(slot);
             let h = WindowCloseRequestedEventHandler::create(Box::new(move |w, _a| {
@@ -1787,6 +1997,8 @@ impl WebHost {
             if unsafe { webview.add_WindowCloseRequested(&h, &mut token) }.is_ok() {
                 hooks.push((Hook::CloseRequested, token));
             }
+        }
+        if remote.is_none() {
             let sink = self.view_sink(slot);
             let h = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |w, _a| {
                 let Some(w) = w else { return Ok(()) };
@@ -1800,7 +2012,9 @@ impl WebHost {
                 hooks.push((Hook::FullScreen, token));
             }
         }
-        if !plugin {
+        if remote.is_some() {
+            refuse_downloads(&webview, self.view_sink(slot))?;
+        } else if !plugin {
             self.hold_downloads(&webview, slot)?;
         }
         self.hear_keys(controller, slot);
@@ -1868,6 +2082,51 @@ impl WebHost {
         }
     }
 
+    /// The browser the slot's view runs in (the web panel's when it has none).
+    fn kind_of(&self, slot: &Slot) -> EnvKind {
+        self.state.views.get(slot).map_or(EnvKind::Web, View::kind)
+    }
+
+    /// What the handlers of the slot's pages need when it is a linked computer's view.
+    fn remote_nav(&self, slot: &Slot) -> Option<RemoteNav> {
+        let v = self.state.views.get(slot)?;
+        let (_, side) = v.remote?;
+        Some(RemoteNav {
+            slot: slot.clone(),
+            generation: v.generation,
+            side,
+            came_from: v.came_from.clone(),
+            inbox: Rc::clone(&self.inbox),
+            sink: Arc::clone(&self.sink),
+        })
+    }
+
+    /// The walls of a linked computer's page and of its pop-ups, before it goes anywhere. The browser's proxy is told
+    /// which processes are the browser's: until then it takes nobody. No public frame is shown in the computer's own
+    /// browser, whose proxy leads to the computer. A wall that cannot be put up means no page.
+    fn guard_remote(&self, webview: &ICoreWebView2, remote: &RemoteNav) -> Result<(), String> {
+        let view = self.state.views.get(&remote.slot);
+        let proxy = view
+            .and_then(|v| v.remote)
+            .and_then(|(c, side)| self.remotes.get(&c).map(|r| r.proxy(side)))
+            .ok_or("the linked computer is not known")?;
+        let mut pid = 0;
+        // SAFETY: a live COM object and a valid out value.
+        unsafe { webview.BrowserProcessId(&mut pid) }
+            .map_err(|e| format!("the browser's process: {}", e.message()))?;
+        proxy.callers.browser_is(pid);
+        let script = wide(CLIPBOARD_SCRIPT);
+        let done =
+            AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
+        // SAFETY: live COM objects; `script` is NUL-terminated and outlives the call.
+        unsafe { webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(script.as_ptr()), &done) }
+            .map_err(|e| format!("the page's clipboard wall: {}", e.message()))?;
+        if remote.side == Side::Host {
+            no_public_frames(webview, self.view_sink(&remote.slot))?;
+        }
+        Ok(())
+    }
+
     /// What a web panel's request for a new window needs: where to note it, where to hold a pop-up's request and
     /// how to have its view made.
     fn popup_ctx(&self, slot: &Slot) -> PopupCtx {
@@ -1877,11 +2136,12 @@ impl WebHost {
             book: Rc::clone(&self.popups),
             inbox: Rc::clone(&self.inbox),
             sink: Arc::clone(&self.sink),
+            remote: self.remote_nav(slot),
         }
     }
 
     /// Settings and every handler of a pop-up's view, before the browser is handed it (`SetNewWindow`; it never
-    /// navigates on its own). It is the web panel's kind of view: the same profile, saved passwords and autofill, the
+    /// navigates on its own). It is its opener's kind of view, in the same browser: the same profile, saved passwords and autofill, the
     /// permission denial and the address rule. Its downloads are cancelled at once, its own requests for a window
     /// stack on the same tab, and `window.close()` or a lost process closes it. Its page events are not the panel's:
     /// the agent's calls and the bar never hear of them (rule 250).
@@ -1894,16 +2154,20 @@ impl WebHost {
         // SAFETY: `controller` is a live COM object.
         let webview = unsafe { controller.CoreWebView2() }
             .map_err(|x| format!("the pop-up: {}", x.message()))?;
+        let remote = self.remote_nav(slot);
         // SAFETY: `webview` is live; settings are plain flags.
         unsafe {
             if let Ok(s) = webview.Settings() {
                 let _ = s.SetIsWebMessageEnabled(false);
                 let _ = s.SetAreHostObjectsAllowed(false);
                 if let Ok(s4) = s.cast::<ICoreWebView2Settings4>() {
-                    let _ = s4.SetIsPasswordAutosaveEnabled(true);
-                    let _ = s4.SetIsGeneralAutofillEnabled(true);
+                    let _ = s4.SetIsPasswordAutosaveEnabled(remote.is_none());
+                    let _ = s4.SetIsGeneralAutofillEnabled(remote.is_none());
                 }
             }
+        }
+        if let Some(r) = &remote {
+            self.guard_remote(&webview, r)?;
         }
         for (host, folder) in &self.virtual_hosts {
             if let Ok(w3) = webview.cast::<ICoreWebView2_3>() {
@@ -1925,7 +2189,7 @@ impl WebHost {
         let mut token = 0i64;
         // A pop-up's app links are asked about as the panel's are (a bank's page opens its app from the pop-up), with a
         // memory of its own (rule 252).
-        let links = AppLinks::new(self.view_sink(slot));
+        let links = AppLinks::new(self.view_sink(slot), remote.is_none());
         {
             let sink = self.view_sink(slot);
             let links = links.clone();
@@ -1948,11 +2212,30 @@ impl WebHost {
                         tab,
                         note: WebNote::new(NoteKind::NavRefused, &uri, &from).detail("scheme"),
                     });
+                    return Ok(());
+                }
+                let Some(r) = &remote else { return Ok(()) };
+                // A computer's pop-up that goes to a public site takes the person there in the panel (its opener cannot
+                // be reached from another browser). A public pop-up never goes to the computer.
+                match crossing(r.side, &uri, false, None) {
+                    Crossing::Stay => {}
+                    to => {
+                        // SAFETY: as above.
+                        let _ = unsafe { args.SetCancel(true) };
+                        if to == Crossing::Cross {
+                            r.cross(uri, &from);
+                        } else {
+                            let note = WebNote::new(NoteKind::NavRefused, &uri, &from)
+                                .detail("public-to-host");
+                            sink.send(|tab| WebEvent::Note { tab, note });
+                        }
+                    }
                 }
                 Ok(())
             }));
             // SAFETY: `webview` and the handler are live COM objects; `token` is a valid out value.
-            let _ = unsafe { webview.add_NavigationStarting(&h, &mut token) };
+            unsafe { webview.add_NavigationStarting(&h, &mut token) }
+                .map_err(|e| format!("the pop-up's addresses: {}", e.message()))?;
         }
         {
             let (inbox, sink) = (Rc::clone(&self.inbox), Arc::clone(&self.sink));
@@ -1982,7 +2265,8 @@ impl WebHost {
         {
             let (inbox, sink) = (Rc::clone(&self.inbox), Arc::clone(&self.sink));
             let events = self.view_sink(slot);
-            let env_id = self.engine_id(EnvKind::Web);
+            let env_kind = self.kind_of(slot);
+            let env_id = self.engine_id(env_kind);
             let h = ProcessFailedEventHandler::create(Box::new(move |w, args| {
                 // The panel the pop-up was over is gone: nothing of it is told (rule 1787).
                 if !events.alive() {
@@ -2011,7 +2295,7 @@ impl WebHost {
                         let mut inbox = inbox.borrow_mut();
                         inbox.push_back(Inbound::PopupClosed(id));
                         inbox.push_back(Inbound::BrowserExited {
-                            kind: EnvKind::Web,
+                            kind: env_kind,
                             env: env_id,
                         });
                         drop(inbox);
@@ -2624,6 +2908,7 @@ struct PopupCtx {
     book: Popups,
     inbox: Rc<RefCell<VecDeque<Inbound>>>,
     sink: Sink,
+    remote: Option<RemoteNav>,
 }
 
 /// The web panel's (and its pop-ups') answer to a page that asks for a window (rule 249, `popup_plan`): a pop-up is
@@ -2677,6 +2962,18 @@ fn take_new_windows(webview: &ICoreWebView2, cx: PopupCtx, links: AppLinks) {
                 PopupPlan::Refuse(PopupRefusal::Blocked)
             };
         }
+        // A window for the linked computer's other side is no window of this browser: the panel goes there.
+        let mut crosses = false;
+        if let (Some(r), PopupPlan::Popup | PopupPlan::InPlace) = (&cx.remote, plan) {
+            match crossing(r.side, &uri, user, None) {
+                Crossing::Stay => {}
+                Crossing::Cross => {
+                    (plan, crosses) = (PopupPlan::InPlace, true);
+                    r.cross(uri.clone(), &from);
+                }
+                Crossing::Refuse => plan = PopupPlan::Refuse(PopupRefusal::Blocked),
+            }
+        }
         if plan == PopupPlan::Popup {
             // SAFETY: `args` is live for the whole callback.
             let held = unsafe { args.GetDeferral() }.ok().map(|deferral| PopupAsk {
@@ -2715,6 +3012,10 @@ fn take_new_windows(webview: &ICoreWebView2, cx: PopupCtx, links: AppLinks) {
         cx.events.send(|tab| WebEvent::Note { tab, note });
         match plan {
             PopupPlan::Popup => {}
+            PopupPlan::InPlace if crosses => {
+                // SAFETY: `args` is live.
+                let _ = unsafe { args.SetHandled(true) };
+            }
             PopupPlan::InPlace => {
                 let u = wide(&pdf_view(&uri));
                 // SAFETY: both are live; `u` is NUL-terminated and outlives the call.
@@ -2795,13 +3096,27 @@ fn log_cert_errors(webview: &ICoreWebView2, sink: ViewSink) {
 
 /// A download is cancelled as it starts (a view with nobody to ask): nothing is saved, nothing is asked.
 fn cancel_downloads_at_once(webview: &ICoreWebView2) -> Result<(), String> {
+    cancel_downloads_with(webview, |_| {})
+}
+
+/// [`cancel_downloads_at_once`], and `told` hears the address of each.
+fn cancel_downloads_with(
+    webview: &ICoreWebView2,
+    told: impl Fn(String) + 'static,
+) -> Result<(), String> {
     let w4 = webview
         .cast::<ICoreWebView2_4>()
         .map_err(|_| "this WebView2 Runtime cannot refuse a download".to_string())?;
     let h = DownloadStartingEventHandler::create(Box::new(move |_w, args| {
         if let Some(args) = args {
             // SAFETY: `args` is the live argument of this callback.
-            let _ = unsafe { args.SetCancel(true) };
+            let uri = unsafe {
+                let _ = args.SetCancel(true);
+                args.DownloadOperation()
+                    .map(|op| get_string(|p| op.Uri(p)))
+                    .unwrap_or_default()
+            };
+            told(uri);
         }
         Ok(())
     }));
@@ -2809,6 +3124,72 @@ fn cancel_downloads_at_once(webview: &ICoreWebView2) -> Result<(), String> {
     // SAFETY: `w4` and the handler are live COM objects; `token` is a valid out value.
     unsafe { w4.add_DownloadStarting(&h, &mut token) }
         .map_err(|_| "the download wall could not be registered".to_string())
+}
+
+/// A linked computer's page saves nothing here: the download is cancelled as it starts, and the panel's line says so.
+/// No question is asked, since a page of a tab behind could ask one after the other.
+fn refuse_downloads(webview: &ICoreWebView2, sink: ViewSink) -> Result<(), String> {
+    cancel_downloads_with(webview, move |url| {
+        sink.send(|tab| WebEvent::Refused { tab, url });
+    })
+}
+
+/// No page of a public site is ever in a frame of the linked computer's own browser (its proxy leads to the computer,
+/// and cannot tell which page asks). Two events see a frame's address: the navigation, and the request for its
+/// document, which is told of a redirect as well.
+fn no_public_frames(webview: &ICoreWebView2, sink: ViewSink) -> Result<(), String> {
+    let failed = |e: windows::core::Error| format!("the page's frame wall: {}", e.message());
+    let public = |uri: &str| Side::of(uri) == Some(Side::Public);
+    let h = NavigationStartingEventHandler::create(Box::new(move |w, args| {
+        let Some(args) = args else { return Ok(()) };
+        // SAFETY: `args` and `w` are the live arguments of this callback.
+        unsafe {
+            let uri = get_string(|p| args.Uri(p));
+            if public(&uri) {
+                args.SetCancel(true)?;
+                let from = w.map(|w| get_string(|p| w.Source(p))).unwrap_or_default();
+                let note = WebNote::new(NoteKind::NavRefused, &uri, &from).detail("frame");
+                sink.send(|tab| WebEvent::Note { tab, note });
+            }
+        }
+        Ok(())
+    }));
+    let mut t = 0i64;
+    // SAFETY: the view and the handler are live COM objects; `t` is a valid out value.
+    unsafe { webview.add_FrameNavigationStarting(&h, &mut t) }.map_err(failed)?;
+    let h = WebResourceRequestedEventHandler::create(Box::new(move |w, args| {
+        let (Some(w), Some(args)) = (w, args) else {
+            return Ok(());
+        };
+        // SAFETY: both are the live arguments of this callback.
+        let uri = unsafe {
+            args.Request()
+                .map(|r| get_string(|p| r.Uri(p)))
+                .unwrap_or_default()
+        };
+        if public(&uri) {
+            refuse_request(&w, &args, 403);
+        }
+        Ok(())
+    }));
+    let star = wide("*");
+    // SAFETY: as above; `star` is NUL-terminated and outlives the call.
+    unsafe {
+        webview
+            .cast::<ICoreWebView2_22>()
+            .and_then(|w| {
+                w.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    PCWSTR(star.as_ptr()),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )
+            })
+            .map_err(failed)?;
+        webview
+            .add_WebResourceRequested(&h, &mut t)
+            .map_err(failed)?;
+    }
+    Ok(())
 }
 
 /// The note of an app link (a mailto: or custom scheme) the launch wall refused: `why: app-link`, sites only.
@@ -2861,12 +3242,15 @@ struct AppLinks {
     sink: ViewSink,
     seen: Rc<RefCell<AppLinkDedupe>>,
     start: std::time::Instant,
+    /// A linked computer's page opens no app here, also not after a question.
+    ask: bool,
 }
 
 impl AppLinks {
-    fn new(sink: ViewSink) -> Self {
+    fn new(sink: ViewSink, ask: bool) -> Self {
         Self {
             sink,
+            ask,
             seen: Rc::default(),
             start: std::time::Instant::now(),
         }
@@ -2876,6 +3260,9 @@ impl AppLinks {
     /// (`external_scheme` offers it): the window is told once (`WebEvent::AppLink`) and the log notes `why: app-link`;
     /// the caller says nothing more. False for anything else, which the caller refuses as before.
     fn offer(&self, uri: &str, from: &str) -> bool {
+        if !self.ask {
+            return false;
+        }
         let ExternalScheme::Offer(scheme) = external_scheme(uri) else {
             return false;
         };
@@ -3081,12 +3468,12 @@ impl WebHost {
         drop(ask);
     }
 
-    /// A page's request for a pop-up is held: its view is made on the web panel's browser, in Flare's window.
+    /// A page's request for a pop-up is held: its view is made on its opener's browser, in Flare's window.
     fn start_popup(&mut self, id: u64) {
         let Some(slot) = self.popups.borrow().waiting_slot(id).cloned() else {
             return;
         };
-        let env = match self.state.envs.get(&EnvKind::Web) {
+        let env = match self.state.envs.get(&self.kind_of(&slot)) {
             Some(Env::Ready(e)) => Some(e.env.clone()),
             _ => None,
         };
@@ -3160,11 +3547,11 @@ impl WebHost {
         let site = ask.site.clone();
         // Completed: the pop-up's page opens in its view.
         drop(ask);
-        let live = Live::new(controller, webview);
+        let quiet = matches!(self.kind_of(&slot), EnvKind::Remote(..));
+        let live = Live::new(controller, webview, Vec::new(), quiet);
         // What showed until now (the page, or the pop-up below) waits hidden behind the new one.
         if let Some(below) = self.front(&slot) {
-            // SAFETY: `controller` is a live COM object.
-            let _ = unsafe { below.controller.SetIsVisible(false) };
+            below.show(false);
         }
         self.popups.borrow_mut().push(&slot, id, site, live);
         self.show_front(&slot);
@@ -3208,12 +3595,16 @@ impl WebHost {
         slot: &Slot,
         url: &str,
         app: Option<AppSpec>,
+        remote: Option<(Computer, Side)>,
         bounds: PhysRect,
         visible: bool,
     ) {
+        let kind = match remote {
+            Some((computer, side)) => EnvKind::Remote(computer, side),
+            None => EnvKind::of(app.as_ref()),
+        };
         if self.state.views.get(slot).is_some_and(|v| {
-            v.kind() != EnvKind::of(app.as_ref())
-                || v.app.as_ref().map(|a| &a.host) != app.as_ref().map(|a| &a.host)
+            v.kind() != kind || v.app.as_ref().map(|a| &a.host) != app.as_ref().map(|a| &a.host)
         }) {
             // Swapped in the same browser: the environment stays, so a mini-app updated again and
             // again does not restart it.
@@ -3230,6 +3621,22 @@ impl WebHost {
             }
             return;
         }
+        self.new_view(slot, url, app, remote, bounds, visible);
+        // A browser the swapped-out view alone used goes now (a different kind of view was put in).
+        self.drop_idle_envs();
+        self.ensure(slot);
+    }
+
+    /// Puts a view with no controller yet in the slot, which has none.
+    fn new_view(
+        &mut self,
+        slot: &Slot,
+        url: &str,
+        app: Option<AppSpec>,
+        remote: Option<(Computer, Side)>,
+        bounds: PhysRect,
+        visible: bool,
+    ) {
         let generation = self.next_generation(slot);
         self.state.views.insert(
             slot.clone(),
@@ -3239,6 +3646,10 @@ impl WebHost {
                 asked: None,
                 pending: None,
                 app,
+                remote,
+                came_from: None,
+                crossed: Crossed::default(),
+                behind: None,
                 creating: false,
                 live: None,
                 url: url.to_string(),
@@ -3247,13 +3658,137 @@ impl WebHost {
                 page: Rc::default(),
             },
         );
-        // A browser the swapped-out view alone used goes now (a different kind of view was put in).
+    }
+
+    /// The view of a linked computer goes on at `url` in the computer's other browser. A page of the computer waits
+    /// behind the public one, hidden, with its history and its storage: a sign-in that comes back finds what the page
+    /// kept there. A public page is closed when the person goes back.
+    fn cross(&mut self, slot: &Slot, url: &str, from: Option<String>) {
+        let Some(v) = self.state.views.get_mut(slot) else {
+            return;
+        };
+        let Some((computer, side)) = v.remote else {
+            return;
+        };
+        if !v.crossed.again(Instant::now()) {
+            log::warn!("a linked computer's page went to and fro too often and was stopped");
+            let url = url.to_string();
+            self.view_sink(slot)
+                .send(|tab| WebEvent::Refused { tab, url });
+            return;
+        }
+        if v.behind.is_some() {
+            self.uncover(slot);
+            self.go_to(slot, url);
+            return;
+        }
+        let (bounds, visible, page, crossed) = (v.bounds, v.visible, v.page.get(), v.crossed);
+        // The panel is the same one: what the window allowed it stays.
+        let native = self.native_on.borrow().contains(&slot.owner);
+        let started = |l: &Live| {
+            // SAFETY: `webview` is a live COM object.
+            let at = get_string(|p| unsafe { l.webview.Source(p) });
+            !matches!(at.as_str(), "" | "about:blank")
+        };
+        let behind = if side == Side::Host && v.live.as_ref().is_some_and(started) {
+            self.drop_dialogs(|h| h.slot == *slot);
+            if self.close_popups(Some(slot)) {
+                self.tell_popups(slot);
+            }
+            self.state.views.remove(slot).map(|v| {
+                v.life.rest();
+                if let Some(l) = &v.live {
+                    l.show(false);
+                }
+                Behind {
+                    view: Box::new(v),
+                    frames: self
+                        .frame_sessions
+                        .borrow_mut()
+                        .remove(&(slot.clone(), None)),
+                }
+            })
+        } else {
+            self.drop_view(slot);
+            None
+        };
+        let to = match side {
+            Side::Host => Side::Public,
+            Side::Public => Side::Host,
+        };
+        self.new_view(slot, url, None, Some((computer, to)), bounds, visible);
+        if let Some(v) = self.state.views.get_mut(slot) {
+            v.page.set(page);
+            v.came_from = from;
+            v.crossed = crossed;
+            v.behind = behind;
+        }
+        if native {
+            self.native_on.borrow_mut().insert(slot.owner.clone());
+        }
         self.drop_idle_envs();
         self.ensure(slot);
     }
 
+    /// Closes the public page in front and shows the computer's page behind it again, as it was.
+    fn uncover(&mut self, slot: &Slot) {
+        let Some(v) = self.state.views.get_mut(slot) else {
+            return;
+        };
+        let Some(Behind { view, frames }) = v.behind.take() else {
+            return;
+        };
+        let (bounds, visible, page, crossed) = (v.bounds, v.visible, v.page.get(), v.crossed);
+        let native = self.native_on.borrow().contains(&slot.owner);
+        self.drop_view(slot);
+        let mut view = *view;
+        view.life.wake();
+        (view.bounds, view.visible, view.crossed) = (bounds, visible, crossed);
+        self.state.views.insert(slot.clone(), view);
+        if let Some(f) = frames {
+            self.frame_sessions
+                .borrow_mut()
+                .insert((slot.clone(), None), f);
+        }
+        if native {
+            self.native_on(&slot.owner, true);
+        }
+        self.set_page(&slot.owner, page);
+        self.show_front(slot);
+        self.tell_page(slot);
+        self.drop_idle_envs();
+    }
+
+    /// Tells the window what the slot's page is now, as its own events would.
+    fn tell_page(&self, slot: &Slot) {
+        let Some(l) = self.live(slot) else { return };
+        // SAFETY: `webview` is a live COM object.
+        let (url, title, can_back, can_forward) = unsafe {
+            (
+                get_string(|p| l.webview.Source(p)),
+                get_string(|p| l.webview.DocumentTitle(p)),
+                get_bool(|b| l.webview.CanGoBack(b)),
+                get_bool(|b| l.webview.CanGoForward(b)),
+            )
+        };
+        let sink = self.view_sink(slot);
+        sink.send(|tab| WebEvent::Url { tab, url });
+        sink.send(|tab| WebEvent::Title { tab, title });
+        sink.send(|tab| WebEvent::History {
+            tab,
+            can_back,
+            can_forward,
+        });
+    }
+
     /// Sends the slot's view to `url`.
     fn go_to(&mut self, slot: &Slot, url: &str) {
+        // Flare's own word for where to go: the browser is the address's, before anything is asked for.
+        let side = self.state.views.get(slot).and_then(|v| v.remote);
+        if side.is_some_and(|(_, side)| side != side_for(url)) {
+            self.cross(slot, url, None);
+            return;
+        }
         if let Some(v) = self.state.views.get_mut(slot) {
             v.url = url.to_string();
         }
@@ -3267,7 +3802,34 @@ impl WebHost {
 
 impl WebBackend for WebHost {
     fn open(&mut self, tab: &str, url: &str, bounds: PhysRect, visible: bool) {
-        self.put_view(&Slot::panel(tab), url, None, bounds, visible);
+        self.put_view(&Slot::panel(tab), url, None, None, bounds, visible);
+    }
+
+    fn open_remote(
+        &mut self,
+        tab: &str,
+        remote: &RemoteBrowser,
+        url: &str,
+        bounds: PhysRect,
+        visible: bool,
+    ) {
+        let (slot, computer) = (Slot::panel(tab), remote.computer);
+        self.remotes.insert(computer, remote.clone());
+        if self.computer_of(tab) == Some(computer) {
+            if let Some(v) = self.state.views.get_mut(&slot) {
+                (v.bounds, v.visible) = (bounds, visible);
+            }
+            self.show_front(&slot);
+            self.go_to(&slot, url);
+            return;
+        }
+        let at = Some((computer, side_for(url)));
+        self.put_view(&slot, url, None, at, bounds, visible);
+    }
+
+    fn computer_of(&self, tab: &str) -> Option<Computer> {
+        let v = self.state.views.get(&Slot::panel(tab))?;
+        v.remote.map(|(computer, _)| computer)
     }
 
     fn open_view(&mut self, slot: &Slot, app: AppSpec, bounds: PhysRect, visible: bool) {
@@ -3279,7 +3841,7 @@ impl WebBackend for WebHost {
             return;
         }
         let url = app.url.clone();
-        self.put_view(slot, &url, Some(app), bounds, visible);
+        self.put_view(slot, &url, Some(app), None, bounds, visible);
     }
 
     fn navigate(&mut self, tab: &str, url: &str) {
@@ -3287,6 +3849,22 @@ impl WebBackend for WebHost {
     }
 
     fn go(&mut self, tab: &str, nav: Nav) {
+        let slot = Slot::panel(tab);
+        // One step back from the first public page is the linked computer's page behind it.
+        if nav == Nav::Back
+            && self
+                .state
+                .views
+                .get(&slot)
+                .is_some_and(|v| v.behind.is_some())
+            && self
+                .live(&slot)
+                // SAFETY: `webview` is a live COM object.
+                .is_none_or(|l| !get_bool(|b| unsafe { l.webview.CanGoBack(b) }))
+        {
+            self.uncover(&slot);
+            return;
+        }
         if let Some(l) = self.panel(tab) {
             // SAFETY: `webview` is a live COM object.
             let _ = unsafe {
@@ -3343,8 +3921,7 @@ impl WebBackend for WebHost {
             v.visible = visible;
         }
         if let Some(l) = self.front(slot) {
-            // SAFETY: `controller` is a live COM object.
-            let _ = unsafe { l.controller.SetIsVisible(visible) };
+            l.show(visible);
         }
     }
 
@@ -3697,6 +4274,11 @@ impl WebBackend for WebHost {
             profile,
             private,
             autofill,
+            muted: l
+                .webview
+                .cast::<ICoreWebView2_8>()
+                // SAFETY: a live COM object and a valid out value.
+                .is_ok_and(|w| get_bool(|b| unsafe { w.IsMuted(b) })),
             popups,
         })
     }
@@ -3720,13 +4302,15 @@ fn autofill_on(webview: &ICoreWebView2) -> bool {
 /// either a proxy that is not there (no network) or Flare's filtering proxy (`https:` granted); the plugins' sealed
 /// one has the sealed mini-apps' arguments, the networked one the filtering proxy and its resolver rules. The proxy's
 /// port is fixed for the process, so a browser that was dropped while idle and made again gets the same arguments for
-/// its folder. An error when the proxy could not start: a networked browser is then not made at all.
+/// its folder. An error when the proxy could not start: a networked browser is then not made at all. A linked computer's
+/// come with it (`RemoteBrowser::arguments`).
 fn env_arguments(kind: EnvKind) -> Result<Option<String>, String> {
     Ok(match kind {
         EnvKind::Web => None,
         EnvKind::AppSealed | EnvKind::Plugin => Some(app::browser_arguments(None)),
         EnvKind::AppNet => Some(app::browser_arguments(Some(netproxy::port()?))),
         EnvKind::PluginNet => Some(modview::net_browser_arguments(netproxy::port()?)),
+        EnvKind::Remote(..) => return Err("a linked computer brings its own arguments".into()),
     })
 }
 

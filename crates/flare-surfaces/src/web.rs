@@ -376,7 +376,7 @@ pub fn external_scheme(uri: &str) -> ExternalScheme {
 }
 
 /// The origin (scheme, host, port) of an http or https address, None for anything else.
-fn web_origin(url: &str) -> Option<url::Origin> {
+pub fn web_origin(url: &str) -> Option<url::Origin> {
     let u = url::Url::parse(url.trim()).ok()?;
     matches!(u.scheme(), "http" | "https").then(|| u.origin())
 }

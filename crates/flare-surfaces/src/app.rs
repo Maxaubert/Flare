@@ -197,7 +197,7 @@ pub fn env_folder(data_dir: &Path, allow_network: bool) -> PathBuf {
 }
 
 /// `<data_dir>-<tail>`, beside the web panel's folder.
-pub(crate) fn sibling_folder(data_dir: &Path, tail: &str) -> PathBuf {
+pub fn sibling_folder(data_dir: &Path, tail: &str) -> PathBuf {
     let name = data_dir
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

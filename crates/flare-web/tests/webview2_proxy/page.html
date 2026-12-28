@@ -1,7 +1,8 @@
 <!doctype html><title>probe</title><p>probe</p><div id=box></div><script>
 // Every way a page can reach a server, each with a label of its own in the path. P: the plain port, S: the TLS port.
 const q = new URLSearchParams(location.search), S = q.get('s'), P = q.get('p') || location.port;
-const hosts = { name: 'localhost', v4: '127.0.0.1', v6: '[::1]' };
+const hosts = { name: 'localhost', v4: '127.0.0.1', v6: '[::1]',
+  ...(q.has('more') && { dotless: 'box', local: 'box.local', private: '10.9.8.7' }) };
 window.__said = {};
 const said = (label, what) => { window.__said[label] = String(what); };
 const hit = (scheme, h, label) => `${scheme}://${h}:${scheme === 'https' || scheme === 'wss' ? S : P}/hit/${label}`;
@@ -16,6 +17,9 @@ window.go = function () {
     sock(`wss-${k}`, hit('wss', h, `wss-${k}`));
     get(`redirect-${k}`, `http://localhost:${P}/to?${encodeURIComponent(hit('http', h, `redirect-${k}`))}`);
     get(`redirect-tls-${k}`, `http://localhost:${P}/to?${encodeURIComponent(hit('https', h, `redirect-tls-${k}`))}`);
+    get(`bounce-${k}`, `/to?${encodeURIComponent(hit('http', h, `bounce-${k}`))}`);
+    get(`bounce-tls-${k}`, `/to?${encodeURIComponent(hit('https', h, `bounce-tls-${k}`))}`);
+    add('link', { rel: 'preconnect', href: hit('http', h, '') });
     add('iframe', { src: hit('http', h, `frame-http-${k}`) });
     add('iframe', { src: hit('https', h, `frame-https-${k}`) });
     add('img', { src: hit('http', h, `image-${k}`) });
@@ -38,9 +42,9 @@ window.go = function () {
     } catch (e) { said(`webrtc-${k}`, 'threw'); }
   }
   get('fetch-subname', hit('http', 'app.localhost', 'fetch-subname'));
-  const w = new Worker(`/worker.js?${S}`);
+  const w = new Worker(`/worker.js?${S},${P}`);
   w.onmessage = m => said(m.data[0], m.data[1]);
-  if (navigator.serviceWorker) navigator.serviceWorker.register(`/service.js?${S}`).then(() => said('service', 'registered'), () => said('service', 'error'));
+  if (navigator.serviceWorker) navigator.serviceWorker.register(`/service.js?${S},${P}`).then(() => said('service', 'registered'), () => said('service', 'error'));
   return 'started';
 };
 </script>

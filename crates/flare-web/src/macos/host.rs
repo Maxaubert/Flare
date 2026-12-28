@@ -2086,6 +2086,24 @@ impl WebHost {
 }
 
 impl WebBackend for WebHost {
+    fn open_remote(
+        &mut self,
+        tab: &str,
+        _remote: &crate::remote::RemoteBrowser,
+        _url: &str,
+        _bounds: PhysRect,
+        _visible: bool,
+    ) {
+        // Not built here yet: a view in the person's own browser instead would hand the computer its sign-ins.
+        let slot = Slot::panel(tab);
+        self.drop_view(&slot);
+        self.fail(
+            &slot,
+            "pages of a linked computer do not open on a Mac yet",
+            false,
+        );
+    }
+
     fn open(&mut self, tab: &str, url: &str, bounds: PhysRect, visible: bool) {
         self.put_view(&Slot::panel(tab), url, None, bounds, visible);
     }

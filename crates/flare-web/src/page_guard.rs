@@ -34,6 +34,18 @@ var o=Reflect.apply(f,t,a);try{if(o)guard(o);}catch(e){}return o;}});}catch(e){}
 try{guard(window);}catch(e){}
 })();"#;
 
+/// Run beside it in the pages of a linked computer's browser: a page there writes nothing to this PC's clipboard, also
+/// not after a click, since an agent on that computer can click. The person's own Ctrl+C is the browser's and works.
+pub const CLIPBOARD_SCRIPT: &str = r#"(function(){
+try{var C=window.Clipboard&&window.Clipboard.prototype;
+if(C)['write','writeText'].forEach(function(n){Object.defineProperty(C,n,{value:function(){
+return Promise.reject(new DOMException('Flare keeps the clipboard from this page','NotAllowedError'));},writable:false,configurable:false});});}catch(e){}
+try{var P=Document.prototype,x=P.execCommand;Object.defineProperty(P,'execCommand',{value:function execCommand(){
+var a=Array.prototype.slice.call(arguments);
+if(a.length){a[0]=String(a[0]);var n=a[0].toLowerCase();if(n==='copy'||n==='cut')return false;}
+return Reflect.apply(x,this,a);},writable:false,configurable:false});}catch(e){}
+})();"#;
+
 /// What the page script asked Flare for with an `alert` (the host answers it at once): print or a file
 /// picker. Any other dialog is the page's.
 pub fn ask_of(alert: bool, message: &str) -> Option<DialogKind> {

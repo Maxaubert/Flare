@@ -31,6 +31,7 @@ mod popups;
 // The page script that keeps print and the file system pickers from the web panel's page (both hosts).
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod page_guard;
+pub mod remote;
 pub mod seal;
 pub mod sized;
 pub mod walls;

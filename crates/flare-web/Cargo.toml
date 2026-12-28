@@ -10,6 +10,8 @@ flare-surfaces = { path = "../flare-surfaces" }
 flare-mods = { path = "../flare-mods" }
 log.workspace = true
 serde_json.workspace = true
+# The folder name of a linked computer's browser (`remote`); already in the lockfile.
+sha2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 webview2-com.workspace = true

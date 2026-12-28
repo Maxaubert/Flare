@@ -1,7 +1,8 @@
-//! One ssh and one proxy for each linked computer, for the browser its remote tabs use (`flare_surfaces::hostproxy`):
-//! `localhost` in that browser is the computer's own.
+//! One ssh and two proxies for each linked computer, for the browsers its remote tabs use (`flare_surfaces::hostproxy`):
+//! one for the computer's own pages, where `localhost` is the computer's, and one for public sites, which has no way to
+//! the computer and never asks for ssh.
 //!
-//! The proxy starts with the computer's first page and keeps its port while Flare runs. The ssh is `ssh -D`
+//! The proxies start with the computer's first page and keep their ports while Flare runs. The ssh is `ssh -D`
 //! (`remote_tunnel::open_door`), one for every port of that computer: one tunnel for each port would start a login for
 //! each port that a page tries. It opens with the first connection that needs it, or with [`HostPage::open`], where a
 //! failure is said in ssh's words; it is opened again when it ended on its own, and closed [`Times::keep`] after the
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use flare_surfaces::hostproxy;
+use flare_surfaces::hostproxy::{self, Callers, Door, Proxy, Side};
 use flare_surfaces::netproxy::Limits;
 
 use crate::machines::Machine;
@@ -50,8 +51,9 @@ pub struct HostTunnels {
 
 /// One computer.
 struct Host {
-    /// The proxy's port on this PC's loopback.
-    proxy: u16,
+    /// The proxy of the browser of its own pages, and the one of the browser of public sites.
+    own: Proxy,
+    public: Proxy,
     opener: DoorOpener,
     times: Times,
     state: Mutex<State>,
@@ -121,9 +123,12 @@ pub struct HostPage {
 }
 
 impl HostPage {
-    /// The proxy its browser must use.
-    pub fn proxy_port(&self) -> u16 {
-        self.host.proxy
+    /// The proxy that the browser of `side` must use.
+    pub fn proxy(&self, side: Side) -> &Proxy {
+        match side {
+            Side::Host => &self.host.own,
+            Side::Public => &self.host.public,
+        }
     }
 
     /// BLOCKING (an ssh login): opens the ssh when it is not up. A worker's call.
@@ -159,19 +164,28 @@ impl Host {
         // The proxy's threads live as long as the process: they hold no computer, or its ssh would live as long too.
         let mine: Arc<Mutex<Weak<Self>>> = Arc::default();
         let asked = Arc::clone(&mine);
-        let proxy = hostproxy::start(
-            Arc::new(hostproxy::System),
-            Arc::new(move || {
-                let host = asked
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .upgrade();
-                host.ok_or("Flare is closing")?.door()
-            }),
-            Limits::default(),
-        )?;
+        let door: Door = Arc::new(move || {
+            let host = asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .upgrade();
+            host.ok_or("Flare is closing")?.door()
+        });
+        let proxy = |side, door| {
+            hostproxy::start(
+                side,
+                Arc::new(Callers::default()),
+                Arc::new(hostproxy::System),
+                door,
+                Limits::default(),
+            )
+        };
         let host = Arc::new(Self {
-            proxy,
+            own: proxy(Side::Host, door)?,
+            public: proxy(
+                Side::Public,
+                Arc::new(|| Err("a public page has no way there".into())),
+            )?,
             opener: Arc::clone(opener),
             times,
             state: Mutex::new(State {
@@ -351,7 +365,7 @@ mod tests {
         let (mut t, ssh) = tunnels();
         let a = t.page(&studio()).unwrap();
         let b = t.page(&studio()).unwrap();
-        assert_eq!(a.proxy_port(), b.proxy_port());
+        assert_eq!(a.proxy(Side::Host).port, b.proxy(Side::Host).port);
         assert_eq!(ssh.count(), (0, 0), "a page alone starts no ssh");
         // Many ask at once while it starts: one start, and all of them get it.
         ssh.slow.store(true, Ordering::SeqCst);
@@ -368,7 +382,7 @@ mod tests {
             ..studio()
         };
         let c = t.page(&other).unwrap();
-        assert_ne!(a.proxy_port(), c.proxy_port());
+        assert_ne!(a.proxy(Side::Host).port, c.proxy(Side::Host).port);
         c.open().unwrap();
         assert_eq!(ssh.count(), (2, 0));
         // The same address at another port can be another computer.
@@ -377,8 +391,8 @@ mod tests {
             ..other.clone()
         };
         let (d, e) = (t.page(&port(2222)).unwrap(), t.page(&port(2223)).unwrap());
-        assert_ne!(d.proxy_port(), c.proxy_port());
-        assert_ne!(d.proxy_port(), e.proxy_port());
+        assert_ne!(d.proxy(Side::Host).port, c.proxy(Side::Host).port);
+        assert_ne!(d.proxy(Side::Host).port, e.proxy(Side::Host).port);
     }
 
     /// Many connections wait for a slow ssh that fails: one start, and all of them hear why.
@@ -425,7 +439,7 @@ mod tests {
         };
         let a = t.page(&paired("192.0.2.1", "AAAA")).unwrap();
         let b = t.page(&paired("192.0.2.9", "AAAA")).unwrap();
-        assert_eq!(a.proxy_port(), b.proxy_port());
+        assert_eq!(a.proxy(Side::Host).port, b.proxy(Side::Host).port);
         a.open().unwrap();
         assert_eq!(
             *ssh.to.lock().unwrap(),
@@ -434,8 +448,8 @@ mod tests {
         );
         let c = t.page(&paired("192.0.2.9", "BBBB")).unwrap();
         assert_ne!(
-            a.proxy_port(),
-            c.proxy_port(),
+            a.proxy(Side::Host).port,
+            c.proxy(Side::Host).port,
             "another key is another computer"
         );
     }
@@ -444,7 +458,7 @@ mod tests {
     fn ssh_closes_a_while_after_the_last_page_and_a_new_page_keeps_it() {
         let (mut t, ssh) = tunnels();
         let a = t.page(&studio()).unwrap();
-        let proxy = a.proxy_port();
+        let proxy = a.proxy(Side::Host).port;
         a.open().unwrap();
         let b = t.page(&studio()).unwrap();
         drop(a);
@@ -464,7 +478,7 @@ mod tests {
         );
         // The next page has the same proxy and a new ssh.
         let d = t.page(&studio()).unwrap();
-        assert_eq!(d.proxy_port(), proxy);
+        assert_eq!(d.proxy(Side::Host).port, proxy);
         d.open().unwrap();
         assert_eq!(ssh.count(), (2, 1));
     }
@@ -570,8 +584,9 @@ mod tests {
     }
 
     /// The whole way: the browser's request, the proxy, ssh opened by it, the host. Once no page is open the proxy
-    /// starts no ssh, and once Flare let go of it it leads nowhere.
+    /// starts no ssh, and once Flare let go of it it leads nowhere. The public side never starts one.
     #[test]
+    #[cfg_attr(not(windows), ignore = "a Mac does not say who connects yet")]
     fn the_first_connection_opens_ssh_and_none_does_with_no_page() {
         // The stand-in's SOCKS door: one word from "the host" for each request.
         let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -592,7 +607,12 @@ mod tests {
             }
         });
         let a = t.page(&studio()).unwrap();
-        let proxy = a.proxy_port();
+        for side in [Side::Host, Side::Public] {
+            a.proxy(side).callers.browser_is(std::process::id());
+        }
+        assert_eq!(ask(a.proxy(Side::Public).port).0, 2);
+        assert_eq!(ssh.count(), (0, 0));
+        let proxy = a.proxy(Side::Host).port;
         let (code, mut c) = ask(proxy);
         assert_eq!(code, 0);
         assert_eq!(take(&mut c, 4), b"host");

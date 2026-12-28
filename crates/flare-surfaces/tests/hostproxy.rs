@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use flare_surfaces::hostproxy::{self, Door, Lookup};
+use flare_surfaces::hostproxy::{self, Callers, Door, Lookup, Side};
 use flare_surfaces::netproxy::Limits;
 
 /// A server that says `word` and then echoes; counts its connections.
@@ -108,12 +108,24 @@ fn limits() -> Limits {
     }
 }
 
+/// A proxy that takes this test's own connections.
+fn open_to_all(
+    side: Side,
+    names: Arc<dyn Lookup + Send + Sync>,
+    door: Door,
+    limits: Limits,
+) -> u16 {
+    hostproxy::start(side, Arc::new(Callers::any_program()), names, door, limits)
+        .unwrap()
+        .port
+}
+
 fn proxy(door: Door) -> u16 {
     proxy_with(door, limits())
 }
 
 fn proxy_with(door: Door, limits: Limits) -> u16 {
-    hostproxy::start(Arc::new(Lies), door, limits).unwrap()
+    open_to_all(Side::Host, Arc::new(Lies), door, limits)
 }
 
 fn client(port: u16) -> TcpStream {
@@ -233,6 +245,91 @@ fn a_private_address_reaches_the_host_in_its_own_form() {
         let got = asked.lock().unwrap().pop().unwrap();
         assert_eq!(got[3..got.len() - 2], address[..]);
     }
+}
+
+/// The proxy of the browser of public sites has no way to the host, in any spelling, and never asks for ssh.
+#[test]
+fn the_public_sides_proxy_leads_to_nothing_of_the_host() {
+    let (hosts, reached) = server("host");
+    let (door, asked) = ssh_door(hosts);
+    let opened = Arc::new(AtomicUsize::new(0));
+    let n = Arc::clone(&opened);
+    let door: Door = Arc::new(move || {
+        n.fetch_add(1, Ordering::SeqCst);
+        Ok(door)
+    });
+    let sides = [Side::Public, Side::Host]
+        .map(|side| open_to_all(side, Arc::new(Lies), Arc::clone(&door), limits()));
+    let mut ula = vec![4, 0xfd];
+    ula.extend([0; 15]);
+    for address in [
+        name("localhost"),
+        name("LOCALHOST."),
+        name("app.localhost"),
+        name("127.0.0.1"),
+        name("0x7f.1"),
+        name("[::1]"),
+        name("box"),
+        name("box.local"),
+        name("192.168.1.9"),
+        vec![1, 127, 0, 0, 1],
+        vec![1, 0, 0, 0, 0],
+        vec![1, 10, 9, 8, 7],
+        vec![1, 100, 64, 0, 1],
+        loop6(),
+        ula,
+    ] {
+        let at = |port| ask(&mut client(port), &address, 5173);
+        let before = opened.load(Ordering::SeqCst);
+        assert_eq!(at(sides[0]), 2, "{address:?}");
+        assert_eq!(opened.load(Ordering::SeqCst), before, "{address:?}");
+        // The same address on the computer's own side does go there.
+        assert_eq!(at(sides[1]), 0, "{address:?}");
+    }
+    assert!(reached.load(Ordering::SeqCst) > 0 && !asked.lock().unwrap().is_empty());
+}
+
+/// A program that is none of the browser's gets nothing, not one byte, also while the browser is known.
+#[cfg(windows)]
+#[test]
+fn only_the_browsers_own_processes_may_use_the_port() {
+    let (hosts, _) = server("host");
+    let (door, asked) = ssh_door(hosts);
+    let callers = Arc::new(Callers::default());
+    let port = hostproxy::start(
+        Side::Host,
+        Arc::clone(&callers),
+        Arc::new(Lies),
+        Arc::new(move || Ok(door)),
+        limits(),
+    )
+    .unwrap()
+    .port;
+    let refused = || {
+        let mut c = client(port);
+        let _ = c.write_all(&[5, 1, 0]);
+        !matches!(c.read(&mut [0u8; 2]), Ok(n) if n > 0)
+    };
+    assert!(refused(), "no browser is known yet");
+    // Another process is the browser: this one is above it, not below.
+    let mut other = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", "[Console]::In.ReadLine()"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    callers.browser_is(other.id());
+    assert!(refused(), "this program did not start the browser's");
+    assert!(asked.lock().unwrap().is_empty());
+    // This program is the browser: the same request goes through.
+    callers.browser_is(std::process::id());
+    let mut c = client(port);
+    assert_eq!(ask(&mut c, &name("localhost"), 5173), 0);
+    assert_eq!(word(&mut c), "host");
+    callers.browser_is(other.id());
+    assert!(refused(), "the last browser's processes are taken no more");
+    drop(other.stdin.take());
+    let _ = other.wait();
 }
 
 #[test]
@@ -622,7 +719,12 @@ fn bytes_with_no_meaning_reach_nothing_and_stop_nothing() {
     let (mine, reached) = server("mine");
     let (hosts, _) = server("host");
     let (door, _) = ssh_door(hosts);
-    let port = hostproxy::start(Arc::new(Shut), Arc::new(move || Ok(door)), limits()).unwrap();
+    let port = open_to_all(
+        Side::Host,
+        Arc::new(Shut),
+        Arc::new(move || Ok(door)),
+        limits(),
+    );
     let mut x = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = || {
         x ^= x << 13;

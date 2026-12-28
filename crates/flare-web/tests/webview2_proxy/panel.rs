@@ -1,0 +1,427 @@
+//! The web panel of a remote tab in Flare's own web host (`WebHost::open_remote`), with real browsers and a message-only
+//! window as its parent: nothing is on screen. The computer's own pages and public sites are two browsers, and what a
+//! page may do here is less than in the person's own browser, which each test asks the same of.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use flare_surfaces::hostproxy::Side;
+use flare_surfaces::web::PhysRect;
+use flare_web::backend::{ControllerProbe, NoteKind, Parent, WebBackend, WebEvent};
+use flare_web::host::{HostConfig, WebHost, installed_runtime};
+use flare_web::remote::{Computer, RemoteBrowser};
+
+use crate::browser;
+use crate::servers::Site;
+use crate::{TEST_CERT, Walls, walls};
+
+const AT: PhysRect = PhysRect {
+    x: 0,
+    y: 0,
+    w: 800,
+    h: 600,
+};
+const SOON: Duration = Duration::from_secs(30);
+
+/// Flare's web host and the window's part of it: its queue is taken here, as the window does.
+struct Panels {
+    host: WebHost,
+    queue: Arc<Mutex<VecDeque<WebEvent>>>,
+    /// What the window was told since the last [`Panels::told`].
+    heard: Vec<WebEvent>,
+    asked: u64,
+    dir: PathBuf,
+}
+
+impl Panels {
+    fn new() -> Self {
+        browser::no_overrides();
+        let dir = browser::folder();
+        std::fs::create_dir_all(&dir).unwrap();
+        let queue: Arc<Mutex<VecDeque<WebEvent>>> = Arc::default();
+        let put = Arc::clone(&queue);
+        Self {
+            host: WebHost::new(HostConfig {
+                // HWND_MESSAGE.
+                parent: Parent::new(|| Some(-3)),
+                data_dir: dir.join("WebView2"),
+                sink: Arc::new(move |e| put.lock().unwrap().push_back(e)),
+                runtime: Arc::new(installed_runtime),
+                virtual_hosts: Vec::new(),
+                without_webrtc_script: false,
+                limits: None,
+            }),
+            queue,
+            heard: Vec::new(),
+            asked: 0,
+            dir,
+        }
+    }
+
+    fn turn(&mut self, limit: Duration, mut done: impl FnMut(&mut Self) -> bool) -> bool {
+        let end = Instant::now() + limit;
+        loop {
+            browser::turn(Duration::ZERO, || true);
+            loop {
+                let next = self.queue.lock().unwrap().pop_front();
+                match next {
+                    None => break,
+                    Some(WebEvent::Pump) => self.host.pump(),
+                    Some(WebEvent::Runtime(r)) => self.host.runtime_checked(r),
+                    Some(WebEvent::Failed { why, .. }) => panic!("no page: {why}"),
+                    Some(e) => self.heard.push(e),
+                }
+            }
+            if done(self) {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Lets a moment pass, for what must not happen.
+    fn wait(&mut self) {
+        self.turn(Duration::from_secs(3), |_| false);
+    }
+
+    /// The tab's page answers `js`, as JSON. An error while the page changes is an empty text.
+    fn say(&mut self, tab: &str, js: &str) -> String {
+        self.asked += 1;
+        let id = self.asked;
+        self.host.run_script(tab, id, js);
+        let mut answer = None;
+        self.turn(SOON, |p| {
+            p.heard.retain(|e| match e {
+                WebEvent::Script { id: i, result } if *i == id => {
+                    answer = Some(result.clone().unwrap_or_default());
+                    false
+                }
+                _ => true,
+            });
+            answer.is_some()
+        });
+        answer.unwrap_or_default()
+    }
+
+    /// Runs `js` in the tab's page as if the person had clicked.
+    fn click(&mut self, tab: &str, js: &str) {
+        self.asked += 1;
+        let id = self.asked;
+        let ask = serde_json::json!({ "expression": js, "userGesture": true });
+        self.host.cdp(tab, id, "Runtime.evaluate", &ask.to_string());
+        self.turn(SOON, |p| {
+            p.heard
+                .iter()
+                .any(|e| matches!(e, WebEvent::Cdp { id: i, .. } if *i == id))
+        });
+    }
+
+    /// Waits until the tab's page is the one at `url`, whole.
+    fn is_at(&mut self, tab: &str, url: &str) {
+        let js = "document.readyState === 'complete' ? location.href : ''";
+        let want = format!("\"{url}\"");
+        let mut last = String::new();
+        let there = self.turn(SOON, |p| {
+            last = p.say(tab, js);
+            last == want
+        });
+        assert!(there, "the page is {last}, not {want}");
+    }
+
+    fn probe(&self, tab: &str) -> ControllerProbe {
+        self.host.probe(tab).expect("a page")
+    }
+
+    fn told(&mut self) -> Vec<WebEvent> {
+        std::mem::take(&mut self.heard)
+    }
+
+    /// Waits until the window is told something `what` is true of.
+    fn hears(&mut self, what: impl Fn(&WebEvent) -> bool) -> bool {
+        self.turn(SOON, |p| p.heard.iter().any(&what))
+    }
+
+    /// Ends every browser and removes the folders: a browser that still runs holds its own.
+    fn end(mut self) {
+        self.host.close_all();
+        let dir = self.dir.clone();
+        let gone = self.turn(Duration::from_secs(60), |_| {
+            std::fs::remove_dir_all(&dir).is_ok() || !dir.exists()
+        });
+        assert!(gone, "a browser is still there");
+    }
+}
+
+fn remote(computer: Computer, w: &Walls) -> RemoteBrowser {
+    let mut r = RemoteBrowser::new(computer, w.own.clone(), w.public.clone());
+    r.test_arguments = TEST_CERT;
+    r
+}
+
+fn hits(s: &Site) -> Vec<String> {
+    s.seen.hits.lock().unwrap().keys().cloned().collect()
+}
+
+/// No page of a public site is ever in the browser whose proxy leads to the computer: not as a frame of any kind, not
+/// after a redirect, not as a pop-up. It is opened in the other browser instead, which has no way to the computer.
+#[test]
+fn a_public_page_never_runs_in_the_browser_of_the_computers_own_pages() {
+    let (host, site) = (Site::start("host"), Site::start("public"));
+    let w = walls(vec![(host.plain, host.plain), (host.tls, host.tls)]);
+    let computer = Computer::new("studio", "key");
+    let mut p = Panels::new();
+    let own = format!("http://localhost:{}", host.plain);
+    let public = format!("http://public.example.com:{}", site.plain);
+    let blank = format!("{own}/blank");
+    p.host
+        .open_remote("t", &remote(computer, &w), &blank, AT, true);
+    p.is_at("t", &blank);
+    assert_eq!(p.host.computer_of("t"), Some(computer));
+    let data = p.dir.join("WebView2");
+    assert!(computer.folder(&data, Side::Host).exists());
+    assert!(!computer.folder(&data, Side::Public).exists());
+    assert!(!data.exists(), "the person's own browser was never started");
+    let own_browser = p.probe("t").browser_pid;
+
+    // Every kind of frame, asked for from the computer's server and from the public one.
+    let frames = |base: &str| {
+        format!(
+            r#"(() => {{
+              const hit = n => '{base}/hit/' + n, put = (t, a, more) => {{
+                const e = document.createElement(t); Object.assign(e, a); more?.(e); document.body.append(e); return e; }};
+              const to = u => '{own}/to?' + encodeURIComponent(u);
+              put('iframe', {{ src: hit('iframe') }});
+              put('iframe', {{ src: hit('sandbox') }}, e => e.setAttribute('sandbox', 'allow-scripts'));
+              put('iframe', {{ srcdoc: `<iframe src="${{hit('nested')}}"></iframe>` }});
+              put('iframe', {{ srcdoc: `<meta http-equiv=refresh content="0;url=${{hit('refresh')}}">` }});
+              put('iframe', {{ src: to(hit('redirect')) }});
+              put('iframe', {{ src: 'about:blank', name: 'late' }});
+              window.open(hit('named'), 'late');
+              put('iframe', {{}}).contentWindow.location = hit('moved');
+              put('object', {{ data: hit('object'), type: 'text/html' }});
+              put('embed', {{ src: hit('embed'), type: 'text/html' }});
+              put('iframe', {{ name: 'posted' }});
+              put('form', {{ action: hit('form'), target: 'posted', method: 'post' }}).submit();
+              return 1; }})()"#
+        )
+    };
+    let kinds = [
+        "embed", "form", "iframe", "moved", "named", "nested", "object", "redirect", "refresh",
+        "sandbox",
+    ];
+    assert_eq!(p.say("t", &frames(&own)), "1");
+    let all = p.turn(SOON, |_| kinds.iter().all(|k| host.seen.hit(k)));
+    assert!(all, "the instrument: {:?}", hits(&host));
+    assert_eq!(p.say("t", &frames(&public)), "1");
+    // What the computer's own page takes from a public site is no page of that site: it works.
+    p.say(
+        "t",
+        &format!("fetch('{public}/hit/api'); new Image().src = '{public}/hit/picture'; 1"),
+    );
+    assert!(p.turn(SOON, |_| site.seen.hit("api") && site.seen.hit("picture")));
+    p.wait();
+    assert_eq!(hits(&site), ["api", "picture"], "a public frame was loaded");
+
+    // A pop-up of the computer's is in its opener's browser: the opener can read it.
+    p.click(
+        "t",
+        &format!("window.w = window.open('{blank}?up', 'up', 'width=300,height=200')"),
+    );
+    assert!(p.turn(SOON, |p| p.probe("t").popups.len() == 1));
+    assert!(
+        p.turn(SOON, |p| p.say("t", "window.w.location.search")
+            == "\"?up\""),
+        "the opener reads its pop-up"
+    );
+    assert!(!p.probe("t").popups[0].autofill);
+    // It goes to a public site: that opens in the panel, in the other browser.
+    p.say("t", &format!("w.location = '{public}/blank?from-up'; 1"));
+    p.is_at("t", &format!("{public}/blank?from-up"));
+    assert!(p.probe("t").popups.is_empty());
+    assert_ne!(p.probe("t").browser_pid, own_browser);
+    assert!(computer.folder(&data, Side::Public).exists());
+    // A pop-up of a public page is in the public browser and never gets to the computer.
+    p.click(
+        "t",
+        &format!("window.w = window.open('{public}/blank?up', 'up', 'width=300,height=200')"),
+    );
+    assert!(p.turn(SOON, |p| p.say("t", "window.w.location.search")
+        == "\"?up\""));
+    p.say("t", &format!("w.location = '{own}/hit/from-public-up'; 1"));
+    p.click(
+        "t",
+        &format!("window.open('{own}/hit/blank-up', '_blank', 'width=300,height=200') ? 1 : 0"),
+    );
+    p.is_at("t", &format!("{own}/hit/blank-up"));
+    p.wait();
+    assert!(!host.seen.hit("from-public-up"));
+    // The person's click took the panel back to the computer's browser, and its pop-up with the public page.
+    assert_eq!(p.probe("t").browser_pid, own_browser);
+
+    // A page of the computer that redirects to a public site is there, and that site's server sends the browser on to
+    // the computer with no click: refused.
+    let to = |base: &str, url: &str| format!("{base}/to?{}", url.replace("://", "%3A%2F%2F"));
+    p.host
+        .navigate("t", &to(&own, &format!("{public}/blank?sent")));
+    p.is_at("t", &format!("{public}/blank?sent"));
+    let other = format!("http://127.0.0.1:{}/hit/bounced", host.plain);
+    p.told();
+    p.say("t", &format!("location = '{}'; 1", to(&public, &other)));
+    assert!(p.hears(|e| matches!(e, WebEvent::Refused { url, .. } if *url == other)));
+    p.wait();
+    assert!(!host.seen.hit("bounced"));
+    p.end();
+}
+
+/// A sign-in goes from the computer's page to a public site and back with no click, and the page finds what it kept.
+/// Any other way from a public page to the computer needs a click.
+#[test]
+fn a_page_of_the_computer_is_found_again_after_a_visit_to_a_public_site() {
+    let (host, site) = (Site::start("host"), Site::start("public"));
+    let w = walls(vec![(host.plain, host.plain), (host.tls, host.tls)]);
+    let mut p = Panels::new();
+    let own = format!("http://localhost:{}", host.plain);
+    let other = format!("http://127.0.0.1:{}", host.plain);
+    let public = format!("http://public.example.com:{}", site.plain);
+    let r = remote(Computer::new("studio", "key"), &w);
+    p.host
+        .open_remote("t", &r, &format!("{own}/blank"), AT, true);
+    p.is_at("t", &format!("{own}/blank"));
+    p.say("t", "sessionStorage.kept = 'yes'; 1");
+    p.told();
+    p.say("t", &format!("location = '{public}/blank'; 1"));
+    p.is_at("t", &format!("{public}/blank"));
+    let told = p.told();
+    assert!(
+        !told
+            .iter()
+            .any(|e| matches!(e, WebEvent::Loaded { ok: false, .. })),
+        "the way over is no failed page"
+    );
+    // Not to another origin of the computer.
+    let before = host.seen.accepts.load(Ordering::SeqCst);
+    p.say("t", &format!("location = '{other}/hit/by-itself'; 1"));
+    assert!(p.hears(|e| matches!(e, WebEvent::Refused { .. })));
+    p.wait();
+    assert_eq!(host.seen.accepts.load(Ordering::SeqCst), before);
+    p.say("t", &format!("location = '{own}/blank?code=1'; 1"));
+    p.is_at("t", &format!("{own}/blank?code=1"));
+    assert_eq!(p.say("t", "sessionStorage.kept"), "\"yes\"");
+
+    // Flare itself goes to a public site: the way back is one step in the history, to the page as it was.
+    p.say("t", "window.still = 1");
+    p.host.navigate("t", &format!("{public}/blank"));
+    p.is_at("t", &format!("{public}/blank"));
+    p.told();
+    p.host.go("t", flare_web::Nav::Back);
+    p.is_at("t", &format!("{own}/blank?code=1"));
+    assert_eq!(p.say("t", "window.still"), "1");
+    assert!(p.hears(|e| matches!(e, WebEvent::Url { url, .. } if url.ends_with("code=1"))));
+    // That public site was not sent there by the computer's page, so it needs a click for any page of the computer.
+    p.host.navigate("t", &format!("{public}/blank"));
+    p.is_at("t", &format!("{public}/blank"));
+    p.told();
+    p.say("t", &format!("location = '{own}/hit/uninvited'; 1"));
+    assert!(p.hears(|e| matches!(e, WebEvent::Refused { .. })));
+    p.wait();
+    assert!(!host.seen.hit("uninvited"));
+    p.click("t", &format!("location = '{own}/hit/clicked'"));
+    p.is_at("t", &format!("{own}/hit/clicked"));
+
+    // The panel closes and opens again at once: the same browsers, with new processes that the proxy takes.
+    p.host.close("t");
+    p.wait();
+    p.told();
+    p.host
+        .open_remote("t", &r, &format!("{own}/blank?again"), AT, true);
+    p.is_at("t", &format!("{own}/blank?again"));
+    let reused = |e: &WebEvent| {
+        matches!(e, WebEvent::Note { note, .. }
+            if note.kind() == NoteKind::Engine && (note.word(), note.site()) == ("reuse", "remote"))
+    };
+    assert!(p.told().iter().any(reused), "its browser was kept");
+    p.end();
+}
+
+/// What the computer's page may not do here, with the person's own browser as the counterpart of each.
+#[test]
+fn a_page_of_the_computer_has_fewer_rights_than_one_of_the_person() {
+    let host = Site::start("host");
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let page = format!("http://localhost:{}/blank", host.plain);
+    let (a, b) = (Computer::new("a", "key"), Computer::new("b", "key"));
+    // Two computers have proxies of their own in the app; one browser at a time knows these.
+    let w2 = walls(vec![(host.plain, host.plain)]);
+    p.host.open_remote("a", &remote(a, &w), &page, AT, true);
+    p.host.open_remote("b", &remote(b, &w2), &page, AT, true);
+    p.host.open("mine", &page, AT, true);
+    for tab in ["a", "b", "mine"] {
+        p.is_at(tab, &page);
+    }
+    assert_eq!(p.host.computer_of("b"), Some(b));
+    assert_eq!(p.host.computer_of("mine"), None);
+
+    // Three browsers, no shared sign-in.
+    for tab in ["a", "b", "mine"] {
+        assert_eq!(p.say(tab, "document.cookie"), "\"\"", "{tab}");
+        p.say(tab, &format!("document.cookie = 'who={tab}; max-age=999'"));
+    }
+    for tab in ["a", "b", "mine"] {
+        assert_eq!(p.say(tab, "document.cookie"), format!("\"who={tab}\""));
+    }
+
+    // Saved passwords and forms, and the sound of a page behind.
+    for (tab, own) in [("a", false), ("mine", true)] {
+        assert_eq!(p.probe(tab).autofill, own);
+        assert!(!p.probe(tab).muted);
+        p.host.set_visible(tab, false);
+        assert_eq!(p.probe(tab).muted, !own, "{tab}");
+        p.host.set_visible(tab, true);
+        assert!(!p.probe(tab).muted);
+    }
+
+    // Full screen, a download, a link to an app, and the clipboard.
+    for (tab, own) in [("a", false), ("mine", true)] {
+        let of = |e: &WebEvent, kind: &str| e.kind() == kind;
+        p.told();
+        p.click(tab, "document.documentElement.requestFullscreen()");
+        assert!(p.turn(SOON, |p| p.say(tab, "!!document.fullscreenElement")
+            == "true"));
+        p.wait();
+        assert_eq!(p.told().iter().any(|e| of(e, "FullScreen")), own, "{tab}");
+        p.say(tab, "document.exitFullscreen(); 1");
+        p.wait();
+        p.told();
+        p.click(
+            tab,
+            "const l = document.createElement('a'); l.href = '/hit/file'; l.download = 'a.txt'; document.body.append(l); l.click()",
+        );
+        let answer = if own { "Download" } else { "Refused" };
+        assert!(p.hears(|e| of(e, answer)), "{tab}: {answer}");
+        assert_eq!(p.told().iter().any(|e| of(e, "Download")), own, "{tab}");
+        p.click(tab, "location.href = 'mailto:a@b.example'");
+        let answer = if own { "AppLink" } else { "Refused" };
+        assert!(p.hears(|e| of(e, answer)), "{tab}: {answer}");
+        assert_eq!(p.told().iter().any(|e| of(e, "AppLink")), own, "{tab}");
+        // Only who refuses is asked: nothing is ever copied (the page has no focus, and one function is replaced).
+        p.say(
+            tab,
+            "window.said = ''; navigator.clipboard.writeText('x').catch(e => { said = e.message; }); 1",
+        );
+        assert!(p.turn(SOON, |p| p.say(tab, "said") != "\"\""));
+        assert_eq!(p.say(tab, "said").contains("Flare"), !own, "{tab}");
+        let native = "String(document.execCommand).includes('native code')";
+        assert_eq!(p.say(tab, "document.execCommand('copy')"), "false");
+        if !own {
+            assert_eq!(p.say(tab, native), "false");
+        }
+    }
+    p.end();
+}
