@@ -86,8 +86,9 @@ const Md = (() => {
   function says(name) {
     if (name.length > 4000) return '';
     const s = name.replace(/[\p{C}\p{M}\u115f\u1160\u3164\uffa0]/gu, '').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}/]{1,50}$/gu, '');
-    // What stands before an @ is a user's name only while no / \ ? or # came: a reader sees "good.com?@bad.com" as good.com.
-    const m = /^(?:[a-z]+:\/\/)?(?:[^\s/\\?#@]*@)?([\p{L}\p{N}_-]+(?:[.\u3002\uff0e][\p{L}\p{N}_-]+)+)(?:[/\\:?#]\S*)?$/iu.exec(s) || /https?:\/\/(?:[^\s/\\?#@]*@)?([^\s/\\:?#]+)/i.exec(s);
+    // An @ can put another site's name in front of the real one: '' is no site, so the real one always shows.
+    if (/[@\uff20\ufe6b]/.test(s)) return '';
+    const m = /^(?:[a-z]+:\/\/)?([\p{L}\p{N}_-]+(?:[.\u3002\uff0e][\p{L}\p{N}_-]+)+)(?:[/\\:?#]\S*)?$/iu.exec(s) || /https?:\/\/([^\s/\\:?#]+)/i.exec(s);
     // "3.5" and "v2.0.1" are versions.
     if (!m || /^v?\d+(?:\.\d+){1,2}$/i.test(m[1])) return null;
     const u = web(`https://${m[1]}`);
