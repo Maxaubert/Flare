@@ -301,11 +301,8 @@ fn the_browsers_own_steps_have_plain_names() {
         t("mcp__flare-browser__current_page", json!({})),
         "Read the page"
     );
-    let to = json!({"url": "https://a.test/"});
-    assert_eq!(
-        t("mcp__flare-browser__navigate", to),
-        "Go to https://a.test/"
-    );
+    let to = json!({"url": "a.test/start"});
+    assert_eq!(t("mcp__flare-browser__navigate", to), "Go to a.test/start");
     assert_eq!(t("mcp__other__close_all", json!({})), "Close all");
 }
 
