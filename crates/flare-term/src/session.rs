@@ -267,16 +267,18 @@ struct EarlyTyping {
 }
 
 impl EarlyTyping {
-    fn keep(&mut self, data: &[u8]) {
+    /// Whether `data` was kept.
+    fn keep(&mut self, data: &[u8]) -> bool {
         if self.full || self.bytes + data.len() > EARLY_TYPING_MAX {
             if !self.full {
                 log::warn!("typing dropped: over the cap for a tab that is still starting");
             }
             self.full = true;
-            return;
+            return false;
         }
         self.bytes += data.len();
         self.writes.push(data.to_vec());
+        true
     }
 }
 
@@ -1365,12 +1367,13 @@ impl SessionManager {
 
     /// `write` for what the person typed or pasted: while the tab's session is still starting it is kept and handed over
     /// in order (`keep_typing`). Flare's own writes and the emulator's answers use `write`, which never waits.
-    pub fn write_typed(&self, id: &str, data: &[u8]) {
+    /// True when it was kept.
+    pub fn write_typed(&self, id: &str, data: &[u8]) -> bool {
         if let Some(early) = lk(&self.sh.st).early.get_mut(id) {
-            early.keep(data);
-            return;
+            return early.keep(data);
         }
         self.write(id, data);
+        false
     }
 
     /// Whether typing into `id` reaches a session: one that is there, or one that is starting and will get it.

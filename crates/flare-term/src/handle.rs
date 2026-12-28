@@ -261,6 +261,8 @@ struct Shared {
     typist: AtomicU8,
     /// The tab was started as a remote one: known before its session is there, for a paste made in that time.
     starts_remote: AtomicBool,
+    /// Something typed before the session was there waits for the shell's first prompt, where it lands.
+    typed_early: AtomicBool,
 }
 
 impl Shared {
@@ -320,6 +322,11 @@ impl Shared {
                         drop(last);
                         lk(&self.events).push(TermEvent::Bell);
                     }
+                }
+                // The first prompt after early typing holds that typing: it is told again after the prompt, so nobody
+                // takes the prompt for an empty one and types a line of Flare's own behind it (rule 1381).
+                TermEvent::Cwd(_) if self.typed_early.swap(false, Ordering::SeqCst) => {
+                    lk(&self.events).extend([ev, TermEvent::Typed]);
                 }
                 other => lk(&self.events).push(other),
             }
@@ -501,6 +508,7 @@ impl TermHandle {
             cursor_log: Mutex::new(Vec::new()),
             typist: AtomicU8::new(TYPIST_NONE),
             starts_remote: AtomicBool::new(false),
+            typed_early: AtomicBool::new(false),
         });
         Arc::new(Self { sh, emu })
     }
@@ -723,7 +731,11 @@ impl TermHandle {
     /// The person's own typing waits for a session that is still starting; a remote viewer's never does.
     fn write_by(&self, bytes: &[u8], by: Typist) {
         match by {
-            Typist::Local => self.sh.mgr.write_typed(&self.sh.id, bytes),
+            Typist::Local => {
+                if self.sh.mgr.write_typed(&self.sh.id, bytes) {
+                    self.sh.typed_early.store(true, Ordering::SeqCst);
+                }
+            }
             Typist::Remote => self.sh.mgr.write(&self.sh.id, bytes),
         }
     }
@@ -1666,6 +1678,34 @@ mod tests {
         let f = sp.made()[0].clone();
         wait_until("the typing", || f.written().ends_with(b"e"));
         assert_eq!(f.written(), b"abc de");
+    }
+
+    /// Early typing lands at the first prompt, so that prompt is not told as an empty one (rule 1381); the next one is.
+    #[test]
+    fn the_first_prompt_after_early_typing_is_not_an_empty_one() {
+        let (h, sp, opener) = gated();
+        h.start(start_opts());
+        h.send_text("abc");
+        assert!(h.drain_events().contains(&TermEvent::Typed));
+        opener.open();
+        wait_until("the shell", || h.shell_id().is_some());
+        let told = |feed: &[u8]| {
+            sp.made()[0].feed(feed);
+            let mut got = Vec::new();
+            let end = Instant::now() + Duration::from_secs(3);
+            while !got.iter().any(|e| matches!(e, TermEvent::Cwd(_))) && Instant::now() < end {
+                got.extend(h.drain_events());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            got.retain(|e| matches!(e, TermEvent::Cwd(_) | TermEvent::Typed));
+            got
+        };
+        let cwd = |p: &str| TermEvent::Cwd(p.into());
+        assert_eq!(
+            told(b"\x1b]9;9;C:\\one\x07> "),
+            [cwd("C:\\one"), TermEvent::Typed]
+        );
+        assert_eq!(told(b"\x1b]9;9;C:\\two\x07> "), [cwd("C:\\two")]);
     }
 
     /// A key typed before an agent's tab has its session is dropped: it could answer a question nobody has seen.
