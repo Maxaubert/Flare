@@ -1382,6 +1382,11 @@ impl SessionManager {
         st.sessions.contains_key(id) || st.early.contains_key(id)
     }
 
+    /// Whether what is typed into `id` is being kept for a session that is still starting.
+    pub fn keeps_typing(&self, id: &str) -> bool {
+        lk(&self.sh.st).early.contains_key(id)
+    }
+
     /// The bytes written to the tab that its pty has not taken yet; 0 when all are through or there is no session.
     pub fn queued_bytes(&self, id: &str) -> usize {
         lk(&self.sh.st)

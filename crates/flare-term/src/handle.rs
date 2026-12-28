@@ -564,10 +564,14 @@ impl TermHandle {
             .store(opts.remote.is_some(), Ordering::SeqCst);
         // What the person types before the session is there waits for it, in a tab that shows a plain prompt. A tab
         // that starts an agent keeps nothing: the agent can open with a question (trust this folder, another
-        // account), and a key from before it was on the screen must not answer it.
+        // account), and a key from before it was on the screen must not answer it. The same for a remote tab that is
+        // brought back: what runs on its host now is not known here.
         let starts_agent = agent.is_some()
             || opts.fork
-            || opts.remote.as_ref().is_some_and(|r| r.resume.is_some());
+            || opts
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.resume.is_some() || r.live.host_tab().is_some());
         if reserved && !starts_agent {
             sh.mgr.keep_typing(&sh.id);
         }
@@ -779,7 +783,14 @@ impl TermHandle {
     /// A paste the caller already sanitised; bracketed only when the program asked. On a remote tab it is always
     /// framed: the link sends it as one paste and the host brackets it with its own mode (rule 279). This emulator's
     /// mode is no guide there, since a snapshot carries none of the host's modes (rule 292).
+    ///
+    /// While the shell is still starting nobody knows whether it brackets, so a line end in the text could run a
+    /// command that the person never saw at a prompt: it goes as one line that waits for Enter.
     pub fn paste(&self, text: &str) {
+        if !self.pastes_framed() && self.sh.mgr.keeps_typing(&self.sh.id) {
+            self.write_paste(&flare_shells::paste::one_line(text), false);
+            return;
+        }
         self.write_paste(text, self.mode().bracketed_paste || self.pastes_framed());
     }
 
@@ -1680,6 +1691,22 @@ mod tests {
         assert_eq!(f.written(), b"abc de");
     }
 
+    /// Nobody knows yet whether a starting shell brackets a paste, so no line of an early one may run by itself.
+    #[test]
+    fn a_paste_with_lines_never_runs_in_a_starting_shell() {
+        let (h, sp, opener) = gated();
+        h.start(start_opts());
+        h.paste("rm -rf build\r\nmake\n");
+        opener.open();
+        wait_until("the shell", || h.shell_id().is_some());
+        h.send_text("|");
+        let f = sp.made()[0].clone();
+        wait_until("the typing", || f.written().ends_with(b"|"));
+        let got = String::from_utf8(f.written()).unwrap();
+        assert!(!got.contains(['\r', '\n']), "{got:?}");
+        assert!(got.starts_with("rm -rf build make"), "{got:?}");
+    }
+
     /// Early typing lands at the first prompt, so that prompt is not told as an empty one (rule 1381); the next one is.
     #[test]
     fn the_first_prompt_after_early_typing_is_not_an_empty_one() {
@@ -1752,6 +1779,27 @@ mod tests {
         let mgr = SessionManager::new(sp, FakeShells::new(), SessionOptions::default());
         let h = TermHandle::new("r", mgr, 80, 24);
         h.start(on_host);
+        assert!(!h.takes_typing());
+        remote.release();
+        // A remote tab that is brought back shows whatever runs on its host now, an agent's question too.
+        let remote = crate::fake::FakeRemote::new();
+        remote.hold();
+        let sp = Arc::new(crate::pty::RoutingSpawner {
+            local: FakeSpawner::new(),
+            remote: remote.clone(),
+        });
+        let mgr = SessionManager::new(sp, FakeShells::new(), SessionOptions::default());
+        let h = TermHandle::new("b", mgr, 80, 24);
+        h.start(StartOptions {
+            remote: Some(crate::remote_pty::RemoteSpec {
+                machine: "studio".into(),
+                folder: "/srv/proj".into(),
+                resume: None,
+                past: None,
+                live: crate::remote_pty::RemoteLive::new(Some("t1".into()), 0, None),
+            }),
+            ..start_opts()
+        });
         assert!(!h.takes_typing());
         remote.release();
     }
