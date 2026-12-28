@@ -64,6 +64,7 @@ export { TabSidebarPreview } from "sidebar.slint";
 export { QuickViewPopoverPreview, TempHelperSheetPreview } from "quick_view.slint";
 export { StartScreenPreview } from "start.slint";
 export { MenusPreview, LogoPreview } from "menus.slint";
+export { MachineLogoPreview } from "machine_logo.slint";
 export { DialogPreview } from "dialog.slint";
 export { FolderWindowPreview } from "folder_window.slint";
 export { WorktreeSheetPreview } from "worktree_sheet.slint";
@@ -1127,6 +1128,14 @@ export component AppWindow inherits Window {
     in-out property <string> sidebar-find <=> sb.find-text;
     // The id of the row Enter opens in the sidebar's find box, "" for none.
     in property <string> side-find-mark;
+    // Under the tabs while the find box holds words: that no tab has them, the row that looks in the old sessions, and
+    // those sessions (`ssearch-rows` and what goes with them).
+    in property <bool> side-old-none;
+    in property <bool> side-old-offered;
+    in property <bool> side-old-marked;
+    in property <bool> side-old-open;
+    out property <length> side-old-offer-y: sb.old-offer-y;
+    out property <length> side-old-first-y: sb.old-first-y;
     // ---- start screen ----
     in property <[Place]> places;
     in property <string> version-text;
@@ -1437,6 +1446,8 @@ export component AppWindow inherits Window {
     in-out property <int> menu-open-sub <=> menu.open-sub;
     out property <length> menu-fly-x: menu.fly-x;
     out property <length> menu-fly-y: menu.fly-y;
+    out property <length> menu-fly-w: menu.fly-w;
+    out property <length> menu-fly-h: menu.fly-h;
     out property <int> menu-kb: menu.kb;
     // A Settings row's action menu's panel (rule 1281), for the tests.
     out property <length> row-menu-panel-x: row-menu.panel-x;
@@ -1614,6 +1625,7 @@ export component AppWindow inherits Window {
     callback ssearch-picked(int);
     callback ssearch-again();
     callback ssearch-close();
+    callback side-old-search();
     // The worktree sheet: the name was typed in, a base was picked, Create or Remove, Cancel.
     callback wtree-branch(string);
     callback wtree-base(string);
@@ -1634,6 +1646,7 @@ export component AppWindow inherits Window {
     callback side-head-moved(length);
     callback side-head-released();
     callback side-head-fold(string);
+    callback side-head-menu(string, length, length);
     // A right-click on the sidebar's empty space.
     callback side-empty-menu(length, length);
     // The rows of the group that folds next glide.
@@ -2489,6 +2502,19 @@ export component AppWindow inherits Window {
                     carrying: root.carrying;
                     find-key: root.find-tab-key;
                     find-mark: root.side-find-mark;
+                    old-none: root.side-old-none;
+                    old-offered: root.side-old-offered;
+                    old-marked: root.side-old-marked;
+                    old-open: root.side-old-open;
+                    old-rows: root.ssearch-rows;
+                    old-at: root.ssearch-at;
+                    old-empty: root.ssearch-empty;
+                    old-note: root.ssearch-note;
+                    old-waiting: root.ssearch-waiting;
+                    old-can-again: root.ssearch-can-again;
+                    old-search => { root.side-old-search(); }
+                    old-picked(i) => { root.ssearch-picked(i); }
+                    old-again => { root.ssearch-again(); }
                     new-tab-title: root.new-tab-side-title;
                     plugin-rows: root.plugin-rows;
                     quick-rows: root.quick-rows;
@@ -2541,6 +2567,7 @@ export component AppWindow inherits Window {
                     head-moved(a) => { root.side-head-moved(a); }
                     head-released => { root.side-head-released(); }
                     head-fold(k) => { root.side-head-fold(k); }
+                    head-menu(k, x, y) => { root.side-head-menu(k, x, y); }
                     empty-menu(x, y) => { root.side-empty-menu(x, y); }
                     tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                     quick-ai-tip(a, b, c, d, e, tk) => { root.quick-ai-tip(a, b, c, d, e, tk); }

@@ -7,11 +7,63 @@ import { Tip } from "tip.slint";
 import { LoadingRing } from "tabmark.slint";
 import { PluginLogo } from "plugin_look.slint";
 
+// A tick box in the 13 px icon slot (rule 1520), so its label lines up with the plain rows': empty (track
+// border), ticked (accent fill, on-accent tick), half (a bar), working (the loading ring), failed (error edge).
+// A row that is not the picked one of several (6) keeps the slot and draws nothing in it.
+component CheckSlot inherits Rectangle {
+    in property <MenuRow> item;
+    width: 13px;
+    accessible-role: checkbox;
+    accessible-label: root.item.label;
+    accessible-checkable: true;
+    accessible-checked: root.item.check == 2;
+    if root.item.check == 4: LoadingRing {
+        width: 13px;
+        height: 13px;
+        y: (parent.height - 13px) / 2;
+    }
+    if root.item.check != 4 && root.item.check != 6: Rectangle {
+        width: 13px;
+        height: 13px;
+        y: Px.snap((parent.height - 13px) / 2);
+        border-radius: 3px;
+        border-width: (root.item.check == 2 || root.item.check == 3) ? 0px : 1.25px;
+        border-color: root.item.check == 5 ? SettingsFixed.error-edge : Theme.track;
+        background: (root.item.check == 2 || root.item.check == 3) ? Theme.accent : transparent;
+        // Slint fits a stroked path into its box less one stroke: the box is grown by one stroke and moved back
+        // by half (the icon pattern).
+        if root.item.check == 2: Path {
+            x: -0.8px;
+            y: -0.8px;
+            width: 13px + 1.6px;
+            height: 13px + 1.6px;
+            viewbox-width: 13;
+            viewbox-height: 13;
+            commands: "M3.2 6.8 L5.6 9.1 L9.9 4.2";
+            fill: transparent;
+            stroke: Theme.on-accent;
+            stroke-width: 1.6px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+        if root.item.check == 3: Rectangle {
+            x: 3px;
+            y: Px.snap((parent.height - 1.6px) / 2);
+            width: 7px;
+            height: 1.6px;
+            border-radius: 0.8px;
+            background: Theme.on-accent;
+        }
+    }
+}
+
 component MenuItem inherits Rectangle {
     in property <MenuRow> item;
     in property <int> index;
     // The widest the label asks for; a longer one elides.
     in property <length> label-cap: 320px;
+    // The widest the whole row may be; past it the hint elides, so the pin stays in the row. 0: no limit.
+    in property <length> room;
     in property <bool> expanded;
     // The keys are on this row (rule 1724): lit as under the pointer.
     in property <bool> keyed;
@@ -55,6 +107,13 @@ component MenuItem inherits Rectangle {
         text: root.item.label;
         font-family: Theme.font-ui;
         font-size: 12px;
+    }
+    hint-probe := Text {
+        visible: false;
+        text: root.item.hint;
+        font-family: Theme.font-ui;
+        font-size: 10.5px;
+        letter-spacing: 0.4px;
     }
     lay := HorizontalLayout {
         padding-left: 11px;
@@ -107,54 +166,7 @@ component MenuItem inherits Rectangle {
                 opacity: 0.8;
             }
         }
-        // A tick box in the 13 px icon slot (rule 1520), so its label lines up with the plain rows': empty (track
-        // border), ticked (accent fill, on-accent tick), half (a bar), working (the loading ring), failed (error edge).
-        // A row that is not the picked one of several (6) keeps the slot and draws nothing in it.
-        if root.item.check != 0: Rectangle {
-            width: 13px;
-            accessible-role: checkbox;
-            accessible-label: root.item.label;
-            accessible-checkable: true;
-            accessible-checked: root.item.check == 2;
-            if root.item.check == 4: LoadingRing {
-                width: 13px;
-                height: 13px;
-                y: (parent.height - 13px) / 2;
-            }
-            if root.item.check != 4 && root.item.check != 6: Rectangle {
-                width: 13px;
-                height: 13px;
-                y: Px.snap((parent.height - 13px) / 2);
-                border-radius: 3px;
-                border-width: (root.item.check == 2 || root.item.check == 3) ? 0px : 1.25px;
-                border-color: root.item.check == 5 ? SettingsFixed.error-edge : Theme.track;
-                background: (root.item.check == 2 || root.item.check == 3) ? Theme.accent : transparent;
-                // Slint fits a stroked path into its box less one stroke: the box is grown by one stroke and moved back
-                // by half (the icon pattern).
-                if root.item.check == 2: Path {
-                    x: -0.8px;
-                    y: -0.8px;
-                    width: 13px + 1.6px;
-                    height: 13px + 1.6px;
-                    viewbox-width: 13;
-                    viewbox-height: 13;
-                    commands: "M3.2 6.8 L5.6 9.1 L9.9 4.2";
-                    fill: transparent;
-                    stroke: Theme.on-accent;
-                    stroke-width: 1.6px;
-                    stroke-line-cap: round;
-                    stroke-line-join: round;
-                }
-                if root.item.check == 3: Rectangle {
-                    x: 3px;
-                    y: Px.snap((parent.height - 1.6px) / 2);
-                    width: 7px;
-                    height: 1.6px;
-                    border-radius: 0.8px;
-                    background: Theme.on-accent;
-                }
-            }
-        }
+        if root.item.check != 0 && root.item.icon == "": CheckSlot { item: root.item; }
         Text {
             text: root.item.label;
             vertical-alignment: center;
@@ -170,6 +182,9 @@ component MenuItem inherits Rectangle {
         if root.item.hint != "": Text {
             text: root.item.hint;
             vertical-alignment: center;
+            overflow: elide;
+            // 122 px: the row's paddings, icon, gaps and pin.
+            min-width: root.room > 0px ? min(hint-probe.preferred-width, max(0px, root.room - 122px - min(probe.preferred-width, root.label-cap))) : hint-probe.preferred-width;
             font-family: Theme.font-ui;
             font-size: 10.5px;
             letter-spacing: 0.4px;
@@ -203,6 +218,8 @@ component MenuItem inherits Rectangle {
                 }
             }
         }
+        // A row with an icon of its own has its tick at the end.
+        if root.item.check != 0 && root.item.icon != "": CheckSlot { item: root.item; }
         // A row with a flyout says so (PT's chevron, 11 px, 2.2 stroke, 70 percent), after its hint.
         if root.nests: Rectangle {
             width: 11px;
@@ -368,6 +385,25 @@ export component ContextMenu inherits Rectangle {
         }
         root.picked(n);
         if !root.rows[n].keep-open { root.dismissed(); }
+    }
+
+    // The pin of a row in a flyout or beside it: the rows are built again under the open menu, so the flyout's own row can
+    // move by one (a folder pinned from "Recent folders" stands above it, rule 2032). The flyout goes with its row, and
+    // closes when that row is gone. The menu hangs over its button, so a row under the change stays where it is.
+    function trail(n: int) {
+        let was = root.open-sub;
+        let name = was >= 0 && was < root.rows.length ? root.rows[was].label : "";
+        root.trailing(n);
+        root.kb = -1;
+        root.kb-shown = false;
+        if was >= 0 && root.open {
+            root.next-sub = -1;
+            root.open-sub2 = -1;
+            root.open-sub = root.heads(was, name) ? was : root.heads(was + 1, name) ? was + 1 : root.heads(was - 1, name) ? was - 1 : -1;
+        }
+    }
+    pure function heads(i: int, name: string) -> bool {
+        return i >= 0 && i < root.rows.length && root.rows[i].flyout && root.rows[i].parent < 0 && root.rows[i].label == name;
     }
 
     // A flyout row's flyout opens from the keys, beside the row, its first row keyed.
@@ -559,7 +595,7 @@ export component ContextMenu inherits Rectangle {
                         expanded: root.open-sub == i;
                         keyed: root.kb-shown && root.kb == i;
                         picked(n) => { root.pick(n); }
-                        trailing(n) => { root.trailing(n); }
+                        trailing(n) => { root.trail(n); }
                         hovered(n, y, x) => { root.row-hovered(n, y, x); }
                         keyed-at(n, y) => { root.kb-y = y; }
                     }
@@ -599,7 +635,10 @@ export component ContextMenu inherits Rectangle {
     // foot, so it never lies on the row under the pointer (audit 2026-11-18, rule 1331).
     fly := Rectangle {
         visible: root.fly-open;
-        width: Px.snap(min(max(176px, fcol.preferred-width + 2 * Px.hair()), root.calm ? 320px : 260px));
+        // The folders of "Recent folders" have a pin and long labels (two of one name end in their parent): more room.
+        property <bool> pins: root.open-sub >= 0 && root.open-sub + 1 < root.rows.length && root.rows[root.open-sub + 1].trailing-icon != "";
+        property <length> most: min(root.width - 16px, self.pins ? 450px : root.calm ? 320px : 260px);
+        width: Px.snap(min(max(176px, fcol.preferred-width + 2 * Px.hair()), self.most));
         // Capped like the panel: a tall flyout scrolls (rule 1333).
         height: min(fcol.preferred-height, root.height - 16px);
         property <length> right-x: panel.x + panel.width - 6px;
@@ -646,9 +685,11 @@ export component ContextMenu inherits Rectangle {
                         index: i;
                         keyed: root.kb-shown && root.kb == i;
                         nests: r.flyout;
-                        label-cap: root.calm ? 190px : 320px;
+                        label-cap: root.calm && (!fly.pins || r.hint != "") ? 190px : 320px;
+                        room: fly.pins ? fly.most - 2 * Px.hair() : 0px;
                         expanded: root.open-sub2 == i;
                         picked(n) => { root.pick(n); }
+                        trailing(n) => { root.trail(n); }
                         hovered(n, y, x) => { root.row-hovered(n, y, x); }
                     }
                     if r.parent == root.open-sub && root.open-sub >= 0 && i > 0 && root.rows[i - 1].parent == r.parent: VerticalLayout {
@@ -658,9 +699,11 @@ export component ContextMenu inherits Rectangle {
                             index: i;
                             keyed: root.kb-shown && root.kb == i;
                             nests: r.flyout;
-                            label-cap: root.calm ? 190px : 320px;
+                            label-cap: root.calm && (!fly.pins || r.hint != "") ? 190px : 320px;
+                            room: fly.pins ? fly.most - 2 * Px.hair() : 0px;
                             expanded: root.open-sub2 == i;
                             picked(n) => { root.pick(n); }
+                            trailing(n) => { root.trail(n); }
                             hovered(n, y, x) => { root.row-hovered(n, y, x); }
                         }
                     }
