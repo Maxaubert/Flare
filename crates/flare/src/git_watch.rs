@@ -493,6 +493,9 @@ fn stat_paths(r: &RepoDirs, local: Option<&LocalGit>) -> Vec<PathBuf> {
     // sync-ok: the git marks worker
     if let Ok(head) = std::fs::read_to_string(r.git_dir.join("HEAD"))
         && let Some(rf) = head.trim().strip_prefix("ref: ")
+        // `HEAD` is data too: a name git would refuse could be a whole path, on the network too, and is never looked at.
+        && rf.starts_with("refs/")
+        && !rf.contains("..")
     {
         v.push(r.common.join(rf));
     }
@@ -1423,6 +1426,20 @@ mod tests {
         assert_eq!(git_calls(|p| !p.ends_with("worktrees/wt")), 0, "its own");
         // The common folder is `<own>/../..`, as `commondir` names it.
         assert_eq!(git_calls(|p| !p.ends_with("..")), 0, "the common one");
+    }
+
+    /// Issue 478: a `HEAD` that names a path instead of a ref never sends the stats out of the git folder.
+    #[test]
+    fn a_head_that_names_a_path_is_not_followed() {
+        let t = tempfile::tempdir().unwrap();
+        let main = repo(t.path(), false);
+        let dirs = find_repo(&main, |_| true).unwrap();
+        let refs = stat_paths(&dirs, None);
+        assert_eq!(refs.last(), Some(&dirs.common.join("refs/heads/feat/x")));
+        for head in ["//server/share/x", "/Volumes/share/x", "refs/../../../x"] {
+            std::fs::write(main.join(".git/HEAD"), format!("ref: {head}\n")).unwrap();
+            assert_eq!(stat_paths(&dirs, None), refs[..refs.len() - 1], "{head}");
+        }
     }
 
     #[test]
