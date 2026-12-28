@@ -498,6 +498,19 @@ mod tests {
     const KEY: &str = "the-bridge-key-of-this-run";
     const WAIT: Duration = Duration::from_secs(10);
 
+    /// The token of the agent in tab `t1`.
+    const AGENT: &str = "the-agents-tab-token";
+
+    fn follow(host: &RemoteHost, tab: &str, conn: u64) {
+        let mgr = flare_term::session::SessionManager::new(
+            flare_term::fake::FakeSpawner::new(),
+            flare_term::fake::FakeShells::new(),
+            flare_term::session::SessionOptions::default(),
+        );
+        let term = flare_term::handle::TermHandle::new(tab, mgr, 80, 24);
+        host.follow(tab, conn, term, flare_term::tail::TailHandle::new(16));
+    }
+
     /// A running Flare's dispatcher whose window answers `remote.tabs` and `remote.attach` at once, served on in-memory
     /// pipe connections (each `connect` is a new one, as the real pipe's accept gives).
     struct Host {
@@ -507,6 +520,8 @@ mod tests {
         up: Arc<AtomicBool>,
         /// While above 0, the window answers `remote.open` and `remote.attach` this many ms late (on its own thread).
         slow_ms: Arc<AtomicU64>,
+        /// The tabs the viewers follow: an attach follows, as the real window does.
+        remote: Arc<RemoteHost>,
     }
 
     impl Host {
@@ -515,6 +530,8 @@ mod tests {
             let seen = ops.clone();
             let slow_ms = Arc::new(AtomicU64::new(0));
             let slow = slow_ms.clone();
+            let remote = RemoteHost::with_key(KEY.into());
+            let follows = remote.clone();
             let post: Post = Arc::new(move |m: UiMsg| {
                 let UiMsg::Ctl(boxed) = m else {
                     return;
@@ -524,7 +541,8 @@ mod tests {
                 let answer = match &req.op {
                     CtlOp::RemoteOpen { .. } => Ok(json!({"tab": "t2"})),
                     CtlOp::RemoteTabs => Ok(json!({"tabs": [{"tab": "t1", "cwd": "C:\\w"}]})),
-                    CtlOp::RemoteAttach { tab, .. } => {
+                    CtlOp::RemoteAttach { tab, conn, .. } => {
+                        follow(&follows, tab, *conn);
                         Ok(json!({"tab": tab, "cols": 80, "rows": 24, "seq": 0}))
                     }
                     CtlOp::RemoteResize { tab, viewer, .. } => {
@@ -549,18 +567,19 @@ mod tests {
             });
             let d = AppDispatcher::new(
                 post,
-                Arc::new(|_: &str| None),
+                Arc::new(|t: &str| (t == AGENT).then(|| "t1".to_string())),
                 crate::ctl_app::real_resolve(),
                 "C:\\".into(),
                 Arc::new(AtomicBool::new(false)),
             )
-            .with_remote(RemoteHost::with_key(KEY.into()));
+            .with_remote(remote.clone());
             Arc::new(Host {
                 shared: Shared::new(Arc::new(d), ServerConfig::default()),
                 ops,
                 next: AtomicU64::new(1),
                 up: Arc::new(AtomicBool::new(true)),
                 slow_ms,
+                remote,
             })
         }
 
@@ -838,6 +857,98 @@ mod tests {
         }
         // A Flare that is older than the serve program says it does not know them: the follow and the typing go on.
         assert!(!code::closes_client(code::UNKNOWN_METHOD));
+    }
+
+    /// The whole way of a hidden tab's browser call over the bridge: the viewer attaches, says ready, hears in its poll
+    /// that a call waits, takes it and answers with a picture in parts. A part that does not fit costs neither the
+    /// connection nor the follow. When the link goes in the middle of a call, the agent hears that at once.
+    #[test]
+    fn an_agents_browser_call_crosses_the_bridge_and_its_picture_comes_back_in_parts() {
+        let host = Host::new();
+        let (mut c, t) = link(&host, Some(KEY));
+        hello(&mut c);
+        let t1 = |more: Value| {
+            let mut v = json!({"tab": "t1"});
+            v.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            v
+        };
+        let on = t1(json!({"on": true}));
+        assert_eq!(
+            code_of(c.call(Method::RemoteWebReady, on.clone(), WAIT)),
+            code::NO_TAB,
+            "it must attach first"
+        );
+        c.call(Method::RemoteAttach, t1(json!({})), WAIT).unwrap();
+        c.call(Method::RemoteWebReady, on, WAIT).unwrap();
+
+        let mut agent = host.connect().unwrap();
+        agent
+            .hello(
+                &HelloParams {
+                    client: "agent".into(),
+                    version: "9".into(),
+                    token: None,
+                    tab_token: Some(AGENT.into()),
+                    no_events: true,
+                },
+                WAIT,
+            )
+            .unwrap();
+        let look = std::thread::spawn(move || {
+            let r = agent.call(Method::BrowserLook, json!({}), WAIT);
+            (r, agent)
+        });
+        let wait_call = |c: &mut Client<MemWire>| {
+            let end = Instant::now() + WAIT;
+            loop {
+                let v = c
+                    .call(Method::RemoteOutput, t1(json!({"since": 0})), WAIT)
+                    .unwrap();
+                if v["web"]["waiting"] == 1 {
+                    break;
+                }
+                assert!(Instant::now() < end, "no call came");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let v = c.call(Method::RemoteWebTake, t1(json!({})), WAIT).unwrap();
+            v["calls"][0]["id"].clone()
+        };
+        let id = wait_call(&mut c);
+        let first = json!({"result": {"elements": [], "image": {"mime": "image/png"}}});
+        let texts = [first.to_string(), "A".repeat(64 * 1024), "Zm9v".into()];
+        for (n, text) in texts.iter().enumerate() {
+            let p = t1(json!({"id": id, "part": n, "parts": 3, "text": text}));
+            let v = c.call(Method::RemoteWebAnswer, p, WAIT).unwrap();
+            assert_eq!(v["wanted"], n < 2);
+        }
+        let (r, mut agent) = look.join().unwrap();
+        let data = r.unwrap()["image"]["data"].as_str().map(str::len);
+        assert_eq!(data, Some(64 * 1024 + 4));
+
+        let look = std::thread::spawn(move || {
+            let first = agent.call(Method::BrowserLook, json!({}), WAIT);
+            (first, agent.call(Method::BrowserLook, json!({}), WAIT))
+        });
+        let id = wait_call(&mut c);
+        let p = t1(json!({"id": id, "part": 7, "parts": 3, "text": "?"}));
+        assert_eq!(
+            c.call(Method::RemoteWebAnswer, p, WAIT).unwrap()["wanted"],
+            false
+        );
+        wait_call(&mut c);
+        assert!(host.remote.is_followed("t1"), "the follow is still there");
+        c.wire().close();
+        t.join().unwrap();
+        let (broken, lost) = look.join().unwrap();
+        let words = |r: Result<Value, ClientError>| match r {
+            Err(ClientError::Remote(e)) => e.message,
+            other => panic!("{other:?}"),
+        };
+        assert!(words(broken).contains("could not be read"));
+        assert!(words(lost).contains("broke; the action may have happened"));
+        assert!(!host.remote.web().is_ready("t1"));
     }
 
     /// Rule 277 over real OS pipes: the serve side's stdout is protocol lines and nothing else, a banner before the
