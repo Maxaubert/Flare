@@ -143,6 +143,8 @@ pub struct RemoteHost {
     temp: PathBuf,
     /// The `remote.open` ids answered lately (rule 1210).
     opens: Mutex<OpenIds>,
+    /// The followed tabs' browser calls, for the viewer that says it takes them.
+    web: crate::remote_web::WebCalls,
     /// This computer's past sessions and places for its viewers.
     past: crate::past_host::PastHost,
 }
@@ -173,12 +175,30 @@ impl RemoteHost {
             convo: crate::remote_convo::ConvoFeeds::new(),
             status: Mutex::new((0, Value::Null)),
             opens: Mutex::new(OpenIds::default()),
+            web: crate::remote_web::WebCalls::default(),
             past: crate::past_host::PastHost::default(),
         })
     }
 
     pub fn past(&self) -> &crate::past_host::PastHost {
         &self.past
+    }
+
+    /// The browser calls of the followed tabs' agents.
+    pub fn web(&self) -> &crate::remote_web::WebCalls {
+        &self.web
+    }
+
+    /// Connection `conn` takes the browser calls of `tab` from now. False when it does not follow the tab: a viewer
+    /// attaches first. Asked and done under the follows' lock, so a connection that goes at the same moment never keeps
+    /// the calls.
+    pub fn web_ready(&self, tab: &str, conn: u64) -> bool {
+        let map = self.lk();
+        let follows = map.get(tab).is_some_and(|f| f.conns.contains(&conn));
+        if follows {
+            self.web.bind(tab, conn);
+        }
+        follows
     }
 
     fn opens(&self) -> MutexGuard<'_, OpenIds> {
@@ -235,6 +255,8 @@ impl RemoteHost {
         if !f.conns.remove(&conn) {
             return false;
         }
+        // Also while another viewer still follows the tab: its calls were this one's.
+        self.web.unbind(tab, conn);
         if f.conns.is_empty() {
             map.remove(tab);
             drop(map);
@@ -255,6 +277,7 @@ impl RemoteHost {
             }
             true
         });
+        self.web.gone(conn);
         drop(map);
         for tab in &last {
             self.convo.forget(tab);
@@ -266,7 +289,11 @@ impl RemoteHost {
     /// The tab is closed, or its shell ended: nobody follows it any more, and the files viewers copied to it go (on a
     /// thread of their own, rule 304).
     pub fn forget_tab(&self, tab: &str) {
-        self.lk().remove(tab);
+        {
+            let mut map = self.lk();
+            map.remove(tab);
+            self.web.forget_tab(tab);
+        }
         self.convo.forget(tab);
         if let Some(dir) = self.uploads.forget(tab) {
             crate::remote_files::remove_later(dir);
@@ -365,6 +392,32 @@ mod tests {
         host.follow("t3", 5, handle(), TailHandle::new(8));
         host.forget_tab("t3");
         assert!(host.gone(5).is_empty());
+    }
+
+    /// The browser calls belong to the connection that follows the tab and said ready, and go with it, also while another
+    /// connection still follows the tab.
+    #[test]
+    fn a_tabs_browser_calls_go_with_the_connection_that_takes_them() {
+        let host = RemoteHost::with_key("k".into());
+        let both = || {
+            host.follow("t1", 1, handle(), TailHandle::new(8));
+            host.follow("t1", 2, handle(), TailHandle::new(8));
+            assert!(host.web_ready("t1", 1));
+        };
+        host.follow("t1", 2, handle(), TailHandle::new(8));
+        assert!(!host.web_ready("t1", 1), "it does not follow the tab");
+        assert!(!host.web_ready("t9", 1) && !host.web().is_ready("t1"));
+        both();
+        assert!(!host.unfollow("t1", 1));
+        assert!(!host.web().is_ready("t1"), "it detached");
+        both();
+        assert!(host.gone(1).is_empty());
+        assert!(!host.web().is_ready("t1"), "it went");
+        both();
+        host.gone(2);
+        assert!(host.web().is_ready("t1"), "the other one went");
+        host.forget_tab("t1");
+        assert!(!host.web().is_ready("t1"), "the tab closed");
     }
 
     /// Rule 294: the status's number stays while nothing changed and grows when something did.

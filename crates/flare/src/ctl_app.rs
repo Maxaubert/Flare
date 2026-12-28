@@ -41,6 +41,8 @@ use crate::appctl::{Post, UiMsg};
 
 #[path = "ctl_device.rs"]
 mod device;
+#[path = "ctl_remote_web.rs"]
+mod remote_web;
 
 /// The most text `view.text` takes, and so the most a panel shows of it (the same 4 MB a file gets).
 pub const TEXT_MAX: usize = preview::TEXT_CAP;
@@ -2915,6 +2917,38 @@ fn size_param(params: &Value) -> Result<Option<NavTo>, CtlError> {
     Ok(Some(NavTo::Size { size, rotated }))
 }
 
+/// Where `browser.navigate` goes: exactly one of `url`, `action` and `size`.
+fn nav_param(params: &Value) -> Result<NavTo, CtlError> {
+    let url = str_param(params, "url")?;
+    let action = str_param(params, "action")?;
+    Ok(match (url, action, size_param(params)?) {
+        (Some(u), None, None) => NavTo::Url(web_url(u)?),
+        (None, Some("back"), None) => NavTo::Back,
+        (None, Some("forward"), None) => NavTo::Forward,
+        (None, Some("reload"), None) => NavTo::Reload,
+        (None, None, Some(size)) => size,
+        (None, Some(_), None) => {
+            return Err(CtlError::new(
+                code::BAD_PARAMS,
+                "action is back, forward or reload",
+            ));
+        }
+        _ => {
+            return Err(CtlError::new(
+                code::BAD_PARAMS,
+                "give exactly one of url, action or size",
+            ));
+        }
+    })
+}
+
+/// The address of a `browser.open`, vetted.
+fn open_param(params: &Value) -> Result<String, CtlError> {
+    let url = str_param(params, "url")?
+        .ok_or_else(|| CtlError::new(code::BAD_PARAMS, "url is required"))?;
+    web_url(url)
+}
+
 /// The `ref` param: the short name a look gave an element (`e12`).
 fn ref_param(params: &Value) -> Result<Option<String>, CtlError> {
     match str_param(params, "ref")? {
@@ -3442,13 +3476,18 @@ impl AppDispatcher {
                 let max = remote::output_max(count_param(params, "max", false)?);
                 let (_, tail) = host.followed(&tab).ok_or_else(no_tab)?;
                 let r = tail.read(since, max);
-                Ok(json!({
+                let mut v = json!({
                     "tab": tab,
                     "from": r.from,
                     "to": r.to,
                     "data": b64.encode(&r.data),
                     "gap": r.gap,
-                }))
+                });
+                // The viewer hears here that its browser is asked for; it is there only while there is something to say.
+                if let Some(web) = host.web().news(&tab, Instant::now()) {
+                    v["web"] = web;
+                }
+                Ok(v)
             }
             Method::RemoteSnapshot => {
                 only_fields(params, &["tab", "styled"], "remote.snapshot")?;
@@ -3517,6 +3556,9 @@ impl AppDispatcher {
             Method::RemoteConvo => self.remote_convo(host, params),
             Method::RemoteFetch => self.remote_fetch(host, params),
             Method::RemotePut => remote_put(host, params),
+            Method::RemoteWebReady | Method::RemoteWebTake | Method::RemoteWebAnswer => {
+                self.remote_web_call(host, ctx, method, params)
+            }
             _ => Err(CtlError::new(code::INTERNAL, "not a remote method")),
         }
     }
@@ -3970,6 +4012,10 @@ impl AppDispatcher {
         {
             return Err(CtlError::new(code::RATE_LIMITED, over.why()));
         }
+        // The browser of a hidden session is on the computer that shows it, when its viewer takes such calls.
+        if let Some(answer) = self.forward_web(ctx, method, &params) {
+            return answer;
+        }
         match method {
             // A plugin that holds `tabs` sees every tab, with what its agent is doing (plugins phase 3).
             Method::TabsList
@@ -4148,9 +4194,7 @@ impl AppDispatcher {
             }
             Method::BrowserOpen => {
                 let tab = Self::tab_of_call(ctx)?;
-                let url = str_param(&params, "url")?
-                    .ok_or_else(|| CtlError::new(code::BAD_PARAMS, "url is required"))?;
-                let url = web_url(url)?;
+                let url = open_param(&params)?;
                 self.ask_until(
                     CtlOp::BrowserOpen {
                         tab,
@@ -4163,27 +4207,7 @@ impl AppDispatcher {
             }
             Method::BrowserNavigate => {
                 let tab = Self::tab_of_call(ctx)?;
-                let url = str_param(&params, "url")?;
-                let action = str_param(&params, "action")?;
-                let to = match (url, action, size_param(&params)?) {
-                    (Some(u), None, None) => NavTo::Url(web_url(u)?),
-                    (None, Some("back"), None) => NavTo::Back,
-                    (None, Some("forward"), None) => NavTo::Forward,
-                    (None, Some("reload"), None) => NavTo::Reload,
-                    (None, None, Some(size)) => size,
-                    (None, Some(_), None) => {
-                        return Err(CtlError::new(
-                            code::BAD_PARAMS,
-                            "action is back, forward or reload",
-                        ));
-                    }
-                    _ => {
-                        return Err(CtlError::new(
-                            code::BAD_PARAMS,
-                            "give exactly one of url, action or size",
-                        ));
-                    }
-                };
+                let to = nav_param(&params)?;
                 self.ask_until(
                     CtlOp::BrowserNavigate {
                         tab,
@@ -4290,7 +4314,10 @@ impl AppDispatcher {
             | Method::RemoteFetch
             | Method::RemotePut
             | Method::RemoteFind
-            | Method::RemoteCompact => self.remote_call(ctx, method, &params),
+            | Method::RemoteCompact
+            | Method::RemoteWebReady
+            | Method::RemoteWebTake
+            | Method::RemoteWebAnswer => self.remote_call(ctx, method, &params),
             Method::OpenRemoteSession => self.open_remote(ctx, &params),
             Method::OpenClaudeHere => self.open_claude(ctx, &params),
             Method::SessionsList => self.sessions_list(ctx, &params),

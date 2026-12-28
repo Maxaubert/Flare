@@ -105,11 +105,15 @@ fn on_anchor(m: Method) -> bool {
             | Method::RemoteResize
             | Method::RemoteClose
             | Method::RemoteCompact
+            | Method::RemoteWebReady
+            | Method::RemoteWebTake
+            | Method::RemoteWebAnswer
     )
 }
 
 /// Whether a relayed call may be sent again on a fresh connection when the first one broke: the calls that change
-/// nothing twice. Typing, opening and closing are never sent twice.
+/// nothing twice. Typing, opening and closing are never sent twice, and neither is a take of browser calls: a take whose
+/// answer was lost loses them, so a click never runs twice.
 fn may_retry(m: Method) -> bool {
     matches!(
         m,
@@ -126,6 +130,7 @@ fn may_retry(m: Method) -> bool {
             | Method::RemoteConvo
             | Method::RemoteFetch
             | Method::RemoteFind
+            | Method::RemoteWebReady
     )
 }
 
@@ -822,6 +827,17 @@ mod tests {
         assert!(may_retry(Method::RemoteFind) && !on_anchor(Method::RemoteFind));
         // Rule 1581: a compact types into the host's tab, so it rides the anchor and is never sent twice.
         assert!(on_anchor(Method::RemoteCompact) && !may_retry(Method::RemoteCompact));
+        // The host knows a viewer's browser by the connection that follows the tab. A click never runs twice.
+        for m in [
+            Method::RemoteWebReady,
+            Method::RemoteWebTake,
+            Method::RemoteWebAnswer,
+        ] {
+            assert!(on_anchor(m), "{}", m.name());
+            assert_eq!(may_retry(m), m == Method::RemoteWebReady, "{}", m.name());
+        }
+        // A Flare that is older than the serve program says it does not know them: the follow and the typing go on.
+        assert!(!code::closes_client(code::UNKNOWN_METHOD));
     }
 
     /// Rule 277 over real OS pipes: the serve side's stdout is protocol lines and nothing else, a banner before the

@@ -125,6 +125,7 @@ mod remote_silence;
 mod remote_status;
 mod remote_timing;
 mod remote_tunnel;
+mod remote_web;
 mod remote_wheel;
 mod review_notes;
 mod scrollbar;
