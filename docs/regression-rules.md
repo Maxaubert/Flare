@@ -12256,3 +12256,11 @@ program without the mouse change nothing. Held by
 `a_close_mark_is_a_lone_cross_at_the_rows_end_of_a_mouse_program` (`emulator.rs`),
 `the_button_shows_only_where_a_panel_could_open_and_none_is_open` (`launcher.rs`) and
 `the_button_gives_way_to_a_programs_close_mark` (`launcher_tests.rs`). Source: issue #498, 2026-12-26.
+
+## The folder window lets go at once, 2026-12-27
+
+2039. **A folder window that closes takes no press.** It fades out for 160 ms and its box covers most of the window, so a
+click or a right-click just after "Open here" went to a window that was already closed and was lost. Every place, row,
+card, list and the area behind follow `open`, not what is still drawn. Held by
+`a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
+right-clicks the new tab at once.
