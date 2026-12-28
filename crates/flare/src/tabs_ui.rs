@@ -322,7 +322,8 @@ pub fn decorate_with(
     }
 }
 
-/// The row's machine: 0 this one, 1 a Mac, 2 a PC, 3 a remote machine of a system not known.
+/// The row's machine: 0 this one, 1 a Mac, 2 a PC, 3 a remote machine of a system not known. An icon picked for the
+/// machine takes its place (`AppCtl::wear_groups`).
 pub fn machine_int(remote: Option<&flare_tabs::tabs::MachineTag>) -> i32 {
     match remote.map(|m| m.kind) {
         None => 0,

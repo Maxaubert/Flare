@@ -804,9 +804,20 @@ pub fn viewer_session(
     let id = old
         .map(|i| list[i].id.clone())
         .unwrap_or_else(|| machine_id(&machine_name, &taken));
+    // A name and an icon given in Flare stay through a new pairing.
+    let (typed, icon) = old.map_or((None, None), |i| {
+        let m = &list[i];
+        (m.own_name.is_some().then(|| m.name.clone()), m.icon)
+    });
+    let (name, own_name) = match typed {
+        Some(t) => (t, Some(machine_name)),
+        None => (machine_name, None),
+    };
     let machine = Machine {
         id: id.clone(),
-        name: machine_name,
+        name,
+        own_name,
+        icon,
         kind: Os::parse(field("os")).or(to.os),
         ssh: address.to_string(),
         user: Some(user.to_string()),
