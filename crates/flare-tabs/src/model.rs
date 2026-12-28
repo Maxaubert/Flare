@@ -290,9 +290,17 @@ impl TabModel {
             return false;
         }
         match chat {
-            Some(c) => self.chats.insert(id.to_string(), c),
-            None => self.chats.remove(id),
-        };
+            Some(c) => {
+                // What the terminal's agent left on the tab goes: a terminal again, it must not save an old session.
+                self.agents.remove(id);
+                self.sessions.remove(id);
+                self.kept.remove(id);
+                self.chats.insert(id.to_string(), c);
+            }
+            None => {
+                self.chats.remove(id);
+            }
+        }
         true
     }
 
@@ -792,11 +800,13 @@ mod tests {
         };
         assert!(!m.set_chat(&far, Some(chat(AgentKind::Claude, None))));
         assert!(!m.set_chat(&a, Some(chat(AgentKind::Agy, None))));
+        // The terminal had a Claude whose resume failed: none of it comes back after the chat.
+        const OLD: &str = "1f8fad5b-d9cb-469f-a165-70867728950e";
+        m.set_agent(&a, Some(AgentKind::Claude));
+        m.set_session(&a, Some(OLD));
+        m.keep_session(&a, Some(OLD));
         assert!(m.set_chat(&a, Some(chat(AgentKind::Codex, Some(SID)))));
         assert!(m.set_chat(&b, Some(chat(AgentKind::Claude, None))));
-        // The shell behind it has no agent, and the hub says so.
-        m.set_agent(&a, None);
-        m.set_session(&a, None);
         assert_eq!(m.agent_kind(&a), Some(AgentKind::Codex));
         let saved = m.saved();
         let at = |cwd: &str| saved.tabs.iter().find(|t| t.cwd == cwd).unwrap();
@@ -807,6 +817,9 @@ mod tests {
         // A terminal again: nothing of the chat is left.
         assert!(m.set_chat(&a, None));
         assert_eq!(m.agent_kind(&a), None);
+        assert_eq!((m.session(&a), m.kept_session(&a)), (None, None));
+        let back = m.saved().tabs.into_iter().find(|t| t.cwd == r"C:\a");
+        assert_eq!(back.map(|t| (t.agent, t.session)), Some((None, None)));
         m.close(&b);
         assert_eq!(m.chat_of(&b), None);
     }
