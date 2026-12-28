@@ -392,8 +392,12 @@ mod tests {
         unsafe { raw.Wait(&fence, 1) }.unwrap();
         // Frames from before the wait may still finish, slowly on a PC that draws on its processor.
         let t = Instant::now();
-        while run(&mut p, ms(600)) > 0 && t.elapsed() < ms(30_000) {}
-        assert_eq!(run(&mut p, ms(1_000)), 0, "the queue stands still");
+        // They can also pause for most of a second there, so it stands still only after two seconds with no frame.
+        let mut last = run(&mut p, ms(2_000));
+        while last > 0 && t.elapsed() < ms(30_000) {
+            last = run(&mut p, ms(2_000));
+        }
+        assert_eq!(last, 0, "the queue stands still");
         // A new size would wait for this queue without end; the look at it has one.
         let t = Instant::now();
         assert!(!idle(&gpu.device, ms(100)));
