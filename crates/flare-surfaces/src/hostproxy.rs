@@ -1,0 +1,582 @@
+//! The proxy of one linked computer's browser: a SOCKS5 door on this PC's loopback that every page of a remote tab goes
+//! through, so an address means what it means on that computer (the host).
+//!
+//! | The page asks for | Where it goes ([`way`]) |
+//! |---|---|
+//! | `localhost`, `*.localhost`, `127.*`, `0.0.0.0`, `::1` | through ssh to `localhost` on the host |
+//! | a private address, a name that stays on a local network | through ssh to it, as the host sees it |
+//! | a public name or address | direct: looked up here, checked, and connected to what was checked |
+//! | a public name that points at a private address, this PC or a device beside it | refused |
+//!
+//! Nothing that is not public is ever connected to from here. The filtering proxy (`crate::netproxy`) has the same
+//! wall for the public rows; this one also refuses a neighbour ([`beside_this_pc`]): with IPv6 a printer at home often
+//! has a public address, the router keeps strangers from it, and this PC is inside.
+//!
+//! SOCKS5 and not HTTP: the browser then sends the name and leaves the lookup to the proxy, for `http:` and `ws:` too,
+//! and there is no HTTP to parse. The host rows go to the SOCKS door that `ssh -D` opens ([`Door`]). They have no idle
+//! limit: a quiet dev server's web socket would drop, and its page would load again by itself. ssh says yes before the
+//! far port has answered, so a port where nothing listens is a connection that closes at once.
+//!
+//! Any program on this PC can use the port while ssh is up, and it leads to the host.
+
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::Arc;
+use std::time::Instant;
+
+use crate::netproxy::{Limits, listen, on_this_pc, relay};
+
+/// The arguments of a browser whose every connection goes to this proxy on `port`. Measured on WebView2 159 by
+/// `flare-web/tests/webview2_proxy`, which stays with the tests, since Microsoft can change what a flag does:
+///
+/// * the proxy takes `http:`, `https:`, `ws:` and `wss:`, `localhost` too (`<-loopback>`), and no UDP goes past it;
+/// * the browser looks no name up itself (the resolver knows only the proxy's own address);
+/// * Windows signs in to nobody. As the browser comes, a server on `localhost` that asks for NTLM or Negotiate gets an
+///   answer with no question to the person, and here that server is another computer. The list must name one: an empty
+///   one counts as no list.
+///
+/// They stay the same for the life of the proxy, as a browser made again in its folder needs.
+pub fn browser_arguments(port: u16) -> String {
+    format!(
+        "{} --proxy-server=socks5://127.0.0.1:{port} --proxy-bypass-list=<-loopback> \
+         --host-resolver-rules=\"MAP * ~NOTFOUND, {}\" --auth-server-allowlist=flare.invalid",
+        crate::app::WEBRTC_POLICY_FLAG,
+        crate::modview::PROXY_EXCLUSION,
+    )
+}
+
+/// The loopback port of the ssh SOCKS door to the host, opened first when it is not up. BLOCKING: a connection's own
+/// thread asks. An error refuses that connection.
+pub type Door = Arc<dyn Fn() -> Result<u16, String> + Send + Sync>;
+
+/// Where the page asked to go, as the SOCKS5 request named it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Name(String),
+    Ip(IpAddr),
+}
+
+/// Where a connection goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// Through ssh to this name or address, as the host sees it.
+    Host(Target),
+    /// From this PC to one of these checked public addresses.
+    Direct(Vec<SocketAddr>),
+    Refused(&'static str),
+}
+
+/// What [`way`] asks the system.
+pub trait Lookup {
+    fn resolve(&self, name: &str, port: u16) -> io::Result<Vec<SocketAddr>>;
+    /// Whether a public address is this PC's own or a device's beside it.
+    fn too_near(&self, ip: IpAddr) -> bool;
+}
+
+/// The real one.
+pub struct System;
+
+impl Lookup for System {
+    fn resolve(&self, name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        (name, port).to_socket_addrs().map(Iterator::collect)
+    }
+
+    fn too_near(&self, ip: IpAddr) -> bool {
+        on_this_pc(ip) || beside_this_pc(ip)
+    }
+}
+
+/// Whether `ip` is in the network of the address this PC would send from to reach it. No way to it counts as beside:
+/// nothing is lost. Nothing is sent (a UDP "connect" only picks the way).
+pub fn beside_this_pc(ip: IpAddr) -> bool {
+    let any: SocketAddr = match ip {
+        IpAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        IpAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+    };
+    UdpSocket::bind(any)
+        .and_then(|s| s.connect((ip, 443)).map(|()| s))
+        .and_then(|s| s.local_addr())
+        .map_or(true, |own| same_network(own.ip(), ip))
+}
+
+/// Pure: the same /64 for IPv6, the same /24 for IPv4.
+fn same_network(a: IpAddr, b: IpAddr) -> bool {
+    match (a, b) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => a.octets()[..3] == b.octets()[..3],
+        (IpAddr::V6(a), IpAddr::V6(b)) => a.octets()[..8] == b.octets()[..8],
+        _ => false,
+    }
+}
+
+/// Where a connection to `target` goes. The one rule of this proxy: it connects to nothing this did not give it.
+pub fn way(target: &Target, port: u16, system: &dyn Lookup) -> Way {
+    if port == 0 {
+        return Way::Refused("there is no port 0");
+    }
+    let name = match target {
+        Target::Ip(ip) => return way_of_ip(*ip, port, system),
+        Target::Name(n) => n.trim_end_matches('.').to_ascii_lowercase(),
+    };
+    // An address in the name field, in any spelling a browser reads as one (`127.1`, `0x7f000001`).
+    if let Ok(ip) = name.trim_matches(['[', ']']).parse::<Ipv6Addr>() {
+        return way_of_ip(ip.into(), port, system);
+    }
+    match url::Host::parse(&name) {
+        Ok(url::Host::Ipv4(ip)) => return way_of_ip(ip.into(), port, system),
+        Ok(url::Host::Domain(d)) if d == name && plain_name(&name) => {}
+        _ => return Way::Refused("that is not a plain host name"),
+    }
+    if name == "localhost" || name.ends_with(".localhost") {
+        return Way::Host(Target::Name("localhost".into()));
+    }
+    if crate::net::local_name(&name) {
+        return Way::Host(Target::Name(name));
+    }
+    let Ok(found) = system.resolve(&name, port) else {
+        return Way::Refused("the name was not found");
+    };
+    let kept: Vec<SocketAddr> = found
+        .into_iter()
+        .filter(|a| crate::net::ip_refusal(a.ip()).is_none() && !system.too_near(a.ip()))
+        .collect();
+    if kept.is_empty() {
+        Way::Refused("the name points at no public address away from this PC")
+    } else {
+        Way::Direct(kept)
+    }
+}
+
+fn way_of_ip(ip: IpAddr, port: u16, system: &dyn Lookup) -> Way {
+    // `::ffff:127.0.0.1` is `127.0.0.1`.
+    let ip = ip.to_canonical();
+    if ip.is_loopback() || ip.is_unspecified() {
+        return Way::Host(Target::Name("localhost".into()));
+    }
+    if crate::net::ip_refusal(ip).is_none() {
+        return if system.too_near(ip) {
+            Way::Refused("the address is this PC's own or beside it")
+        } else {
+            Way::Direct(vec![SocketAddr::new(ip, port)])
+        };
+    }
+    if private(ip) {
+        Way::Host(Target::Ip(ip))
+    } else {
+        Way::Refused("that address is on no network")
+    }
+}
+
+/// An address of a private network, the shared range VPNs use included. Not public either, but never a way for the
+/// host: multicast, documentation, reserved and the forms that carry another address inside.
+fn private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_private() || v4.is_link_local() || (a == 100 && (64..128).contains(&b))
+        }
+        IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
+/// A name that goes to ssh: letters, digits, `-`, `_` and `.`, at most 253 characters.
+fn plain_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 253
+        && !s.starts_with(['-', '.'])
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Starts the proxy of one computer on `127.0.0.1` with a port the system picks and answers that port. It runs until
+/// the process ends, so its browser gets the same arguments each time it is made.
+pub fn start(system: Arc<dyn Lookup + Send + Sync>, door: Door, limits: Limits) -> io::Result<u16> {
+    listen(
+        "flare-hostproxy",
+        limits.connections,
+        Arc::new(move |client| serve(client, &*system, &door, limits)),
+    )
+}
+
+/// SOCKS5's answers (RFC 1928).
+const OK: u8 = 0;
+const FAILED: u8 = 1;
+const NOT_ALLOWED: u8 = 2;
+const UNREACHABLE: u8 = 4;
+const NO_SUCH_COMMAND: u8 = 7;
+const NO_SUCH_ADDRESS: u8 = 8;
+
+fn serve(mut client: TcpStream, system: &dyn Lookup, door: &Door, limits: Limits) {
+    let _ = client.set_nodelay(true);
+    let (target, port) = match read_ask(&mut client, limits) {
+        Ok(ask) => ask,
+        Err(answer) => {
+            if let Some(code) = answer {
+                say(&mut client, code);
+            }
+            return;
+        }
+    };
+    let (upstream, idle) = match way(&target, port, system) {
+        Way::Refused(why) => {
+            log::info!("a linked computer's browser: a connection refused ({why})");
+            return say(&mut client, NOT_ALLOWED);
+        }
+        Way::Direct(at) => (
+            at.iter()
+                .find_map(|a| TcpStream::connect_timeout(a, limits.connect_time).ok()),
+            Some(limits.idle),
+        ),
+        Way::Host(to) => (
+            door()
+                .ok()
+                .and_then(|at| through(at, &to, port, limits).ok()),
+            None,
+        ),
+    };
+    let Some(upstream) = upstream else {
+        return say(&mut client, UNREACHABLE);
+    };
+    let _ = upstream.set_nodelay(true);
+    if client.write_all(&answer(OK)).is_ok() {
+        relay(client, upstream, idle);
+    }
+}
+
+/// An answer with no address in it: a browser reads only its code.
+fn answer(code: u8) -> [u8; 10] {
+    [5, code, 0, 1, 0, 0, 0, 0, 0, 0]
+}
+
+fn say(client: &mut TcpStream, code: u8) {
+    let _ = client.write_all(&answer(code));
+    let _ = client.shutdown(std::net::Shutdown::Write);
+}
+
+/// Fills `buf` before `end`, however few bytes come at a time.
+fn fill(s: &mut TcpStream, buf: &mut [u8], end: Instant) -> io::Result<()> {
+    let mut at = 0;
+    while at < buf.len() {
+        let left = end
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        s.set_read_timeout(Some(left))?;
+        match s.read(&mut buf[at..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => at += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Reads the greeting and the request: where to, or the answer to refuse with (None: just close). Exactly the bytes of
+/// the request are read, so what the browser sent after them is still there for the tunnel.
+fn read_ask(c: &mut TcpStream, limits: Limits) -> Result<(Target, u16), Option<u8>> {
+    let end = Instant::now() + limits.head_time;
+    let get = |c: &mut TcpStream, buf: &mut [u8]| fill(c, buf, end).map_err(|_| None);
+    let mut two = [0u8; 2];
+    get(c, &mut two)?;
+    let [version, count] = two;
+    if version != 5 {
+        return Err(None);
+    }
+    let mut ways = vec![0u8; usize::from(count)];
+    get(c, &mut ways)?;
+    // Only "no sign-in" is known here; a client without it is told so and closed.
+    let known = ways.contains(&0);
+    c.write_all(&[5, if known { 0 } else { 0xff }])
+        .map_err(|_| None)?;
+    if !known {
+        return Err(None);
+    }
+    let mut head = [0u8; 4];
+    get(c, &mut head)?;
+    if head[0] != 5 {
+        return Err(Some(FAILED));
+    }
+    let target = match head[3] {
+        1 => {
+            let mut a = [0u8; 4];
+            get(c, &mut a)?;
+            Target::Ip(Ipv4Addr::from(a).into())
+        }
+        4 => {
+            let mut a = [0u8; 16];
+            get(c, &mut a)?;
+            Target::Ip(Ipv6Addr::from(a).into())
+        }
+        3 => {
+            let mut n = [0u8; 1];
+            get(c, &mut n)?;
+            let mut a = vec![0u8; usize::from(n[0])];
+            get(c, &mut a)?;
+            Target::Name(String::from_utf8(a).map_err(|_| Some(NOT_ALLOWED))?)
+        }
+        _ => return Err(Some(NO_SUCH_ADDRESS)),
+    };
+    get(c, &mut two)?;
+    // Only CONNECT: no listening for a page, and no UDP, which would go past every check here.
+    if head[1] != 1 {
+        return Err(Some(NO_SUCH_COMMAND));
+    }
+    Ok((target, u16::from_be_bytes(two)))
+}
+
+/// A connection to `to` through the SOCKS door on `door_port` of this PC's loopback.
+fn through(door_port: u16, to: &Target, port: u16, limits: Limits) -> io::Result<TcpStream> {
+    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, door_port));
+    let mut s = TcpStream::connect_timeout(&at, limits.connect_time)?;
+    let end = Instant::now() + limits.connect_time;
+    let refused = || io::Error::from(io::ErrorKind::ConnectionRefused);
+    s.write_all(&[5, 1, 0])?;
+    let mut two = [0u8; 2];
+    fill(&mut s, &mut two, end)?;
+    if two != [5, 0] {
+        return Err(refused());
+    }
+    let mut ask = vec![5, 1, 0];
+    match to {
+        Target::Ip(IpAddr::V4(a)) => {
+            ask.push(1);
+            ask.extend(a.octets());
+        }
+        Target::Ip(IpAddr::V6(a)) => {
+            ask.push(4);
+            ask.extend(a.octets());
+        }
+        Target::Name(n) => {
+            ask.push(3);
+            ask.push(u8::try_from(n.len()).map_err(|_| refused())?);
+            ask.extend(n.as_bytes());
+        }
+    }
+    ask.extend(port.to_be_bytes());
+    s.write_all(&ask)?;
+    let mut head = [0u8; 4];
+    fill(&mut s, &mut head, end)?;
+    if head[..2] != [5, 0] {
+        return Err(refused());
+    }
+    // The address it says it sends from: read past, so the next byte is the server's.
+    let rest = match head[3] {
+        1 => 4,
+        4 => 16,
+        3 => {
+            let mut n = [0u8; 1];
+            fill(&mut s, &mut n, end)?;
+            usize::from(n[0])
+        }
+        _ => return Err(refused()),
+    };
+    fill(&mut s, &mut vec![0u8; rest + 2], end)?;
+    Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_browsers_arguments_hold_every_wall_and_are_the_same_each_time() {
+        let a = browser_arguments(50123);
+        for part in [
+            crate::app::WEBRTC_POLICY_FLAG,
+            "--proxy-server=socks5://127.0.0.1:50123 ",
+            "--proxy-bypass-list=<-loopback> ",
+            "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\" ",
+        ] {
+            assert!(a.contains(part), "{part}: {a}");
+        }
+        // Never an empty list, which lets Windows sign in on its own.
+        assert!(a.ends_with("--auth-server-allowlist=flare.invalid"), "{a}");
+        assert_eq!(a, browser_arguments(50123));
+    }
+
+    /// Names with the addresses they point at; every address of `2606:4700:1::/64` and `8.8.4.4` is too near.
+    struct Fake;
+
+    impl Lookup for Fake {
+        fn resolve(&self, name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+            let ips: &[&str] = match name {
+                "example.com" => &["2606:4700::1111", "8.8.8.8"],
+                "to-private.example" => &["192.168.1.1", "10.0.0.1", "fd00::1"],
+                "to-loopback.example" => &["127.0.0.1", "::1"],
+                "to-own.example" => &["8.8.4.4"],
+                "to-neighbour.example" => &["2606:4700:1::9"],
+                "mixed.example" => &["127.0.0.1", "2606:4700:1::9", "8.8.8.8"],
+                _ => return Err(io::ErrorKind::NotFound.into()),
+            };
+            Ok(ips
+                .iter()
+                .map(|ip| SocketAddr::new(ip.parse().unwrap(), port))
+                .collect())
+        }
+
+        fn too_near(&self, ip: IpAddr) -> bool {
+            ip == ip4("8.8.4.4") || same_network(ip, "2606:4700:1::1".parse().unwrap())
+        }
+    }
+
+    fn ip4(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    fn name(s: &str) -> Target {
+        Target::Name(s.into())
+    }
+
+    fn ip(s: &str) -> Target {
+        Target::Ip(s.parse().unwrap())
+    }
+
+    #[test]
+    fn every_spelling_of_this_computer_means_the_host() {
+        for t in [
+            name("localhost"),
+            name("LocalHost."),
+            name("app.localhost"),
+            name("a.b.localhost."),
+            name("127.0.0.1"),
+            name("127.1"),
+            name("0x7f000001"),
+            name("2130706433"),
+            name("0"),
+            name("::1"),
+            name("[::1]"),
+            ip("127.0.0.1"),
+            ip("127.8.9.10"),
+            ip("0.0.0.0"),
+            ip("::1"),
+            ip("::"),
+            ip("::ffff:127.0.0.1"),
+        ] {
+            assert_eq!(way(&t, 5173, &Fake), Way::Host(name("localhost")), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn a_private_address_or_a_local_name_goes_to_the_host_as_it_is() {
+        for a in [
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.10",
+            "169.254.1.1",
+            "100.64.0.1",
+            "fd00::1",
+            "fe80::1",
+        ] {
+            assert_eq!(way(&ip(a), 80, &Fake), Way::Host(ip(a)), "{a}");
+            assert_eq!(way(&name(a), 80, &Fake), Way::Host(ip(a)), "{a} as a name");
+        }
+        assert_eq!(
+            way(&ip("::ffff:10.0.0.1"), 80, &Fake),
+            Way::Host(ip("10.0.0.1"))
+        );
+        for n in ["box", "box.local", "nas.lan", "db.internal", "x.home.arpa"] {
+            assert_eq!(way(&name(n), 80, &Fake), Way::Host(name(n)), "{n}");
+        }
+        assert_eq!(
+            way(&name("Box.LOCAL."), 80, &Fake),
+            Way::Host(name("box.local"))
+        );
+    }
+
+    #[test]
+    fn a_public_name_or_address_goes_direct_to_what_was_checked() {
+        let at = |s: &str| SocketAddr::new(s.parse().unwrap(), 443);
+        assert_eq!(
+            way(&name("example.com"), 443, &Fake),
+            Way::Direct(vec![at("2606:4700::1111"), at("8.8.8.8")])
+        );
+        assert_eq!(
+            way(&ip("8.8.8.8"), 443, &Fake),
+            Way::Direct(vec![at("8.8.8.8")])
+        );
+        assert_eq!(
+            way(&ip("2606:4700::1111"), 443, &Fake),
+            Way::Direct(vec![at("2606:4700::1111")])
+        );
+        // Only the checked one of three is left.
+        assert_eq!(
+            way(&name("mixed.example"), 443, &Fake),
+            Way::Direct(vec![at("8.8.8.8")])
+        );
+    }
+
+    #[test]
+    fn a_public_name_that_leads_inside_is_refused_and_never_sent_to_the_host() {
+        for t in [
+            name("to-private.example"),
+            name("to-loopback.example"),
+            name("to-own.example"),
+            name("to-neighbour.example"),
+            name("not-there.example"),
+            ip("8.8.4.4"),
+            ip("2606:4700:1::9"),
+        ] {
+            assert!(matches!(way(&t, 443, &Fake), Way::Refused(_)), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_plain_host_or_on_no_network_is_refused() {
+        for t in [
+            name(""),
+            name("."),
+            name("-oProxyCommand=x"),
+            name("a b"),
+            name("a/b"),
+            name("user@box"),
+            name("box:80"),
+            name("b\u{f8}x.local"),
+            name("a\nb"),
+            name(&"a".repeat(254)),
+            ip("224.0.0.1"),
+            ip("255.255.255.255"),
+            ip("192.0.2.1"),
+            ip("ff02::1"),
+            ip("64:ff9b::a00:1"),
+            ip("2002:a00:1::1"),
+        ] {
+            assert!(matches!(way(&t, 80, &Fake), Way::Refused(_)), "{t:?}");
+        }
+        assert!(matches!(way(&name("localhost"), 0, &Fake), Way::Refused(_)));
+    }
+
+    #[test]
+    fn a_neighbour_is_in_the_same_network() {
+        for (a, b, same) in [
+            ("2606:4700:1:2::1", "2606:4700:1:2:ffff::9", true),
+            ("2606:4700:1:2::1", "2606:4700:1:3::1", false),
+            ("8.8.8.1", "8.8.8.254", true),
+            ("8.8.8.1", "8.8.9.1", false),
+            ("8.8.8.1", "2606:4700::1", false),
+        ] {
+            assert_eq!(
+                same_network(a.parse().unwrap(), b.parse().unwrap()),
+                same,
+                "{a} {b}"
+            );
+        }
+    }
+
+    /// The real one, with no packet sent: this PC's own address toward the internet is near, also as a neighbour.
+    #[test]
+    fn this_pcs_own_address_is_near() {
+        for (any, far) in [
+            ("0.0.0.0:0", "8.8.8.8:53"),
+            ("[::]:0", "[2606:4700::1111]:53"),
+        ] {
+            let Ok(own) = UdpSocket::bind(any)
+                .and_then(|s| s.connect(far).map(|()| s))
+                .and_then(|s| s.local_addr())
+            else {
+                continue;
+            };
+            assert!(beside_this_pc(own.ip()));
+            assert!(System.too_near(own.ip()));
+        }
+    }
+}

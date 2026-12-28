@@ -93,11 +93,25 @@ pub fn port() -> Result<u16, String> {
 
 /// Starts a proxy on `127.0.0.1` with a port the system picks and answers that port. It runs until the process ends.
 pub fn start(rule: Rule, limits: Limits) -> io::Result<u16> {
+    listen(
+        "flare-netwall",
+        limits.connections,
+        Arc::new(move |client| serve(client, &rule, limits)),
+    )
+}
+
+/// Listens on `127.0.0.1` with a port the system picks and gives each connection to `serve` on a thread of its own, at
+/// most `connections` at once; answers the port. It runs until the process ends. `name` names its threads.
+pub(crate) fn listen(
+    name: &'static str,
+    connections: usize,
+    serve: Arc<dyn Fn(TcpStream) + Send + Sync>,
+) -> io::Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
     let live = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
-        .name("flare-netwall".into())
+        .name(name.into())
         .spawn(move || {
             for conn in listener.incoming() {
                 let Ok(stream) = conn else {
@@ -105,19 +119,19 @@ pub fn start(rule: Rule, limits: Limits) -> io::Result<u16> {
                     std::thread::sleep(Duration::from_millis(20)); // sync-ok: the proxy's own accept thread
                     continue;
                 };
-                if live.fetch_add(1, Ordering::SeqCst) >= limits.connections {
+                if live.fetch_add(1, Ordering::SeqCst) >= connections {
                     live.fetch_sub(1, Ordering::SeqCst);
                     continue;
                 }
                 let slot = Slot(Arc::clone(&live));
-                let rule = Arc::clone(&rule);
+                let serve = Arc::clone(&serve);
                 // A thread that could not start drops its slot and its stream with the closure.
                 let _ = std::thread::Builder::new()
-                    .name("flare-netwall-conn".into())
+                    .name(format!("{name}-conn"))
                     .stack_size(128 * 1024)
                     .spawn(move || {
                         let _slot = slot;
-                        serve(stream, &rule, limits);
+                        serve(stream);
                     });
             }
         })?;
@@ -170,7 +184,7 @@ fn serve(mut client: TcpStream, rule: &Rule, limits: Limits) {
     {
         return;
     }
-    relay(client, upstream, limits.idle);
+    relay(client, upstream, Some(limits.idle));
 }
 
 /// Answers `answer` and closes.
@@ -250,17 +264,17 @@ impl Clock {
     }
 }
 
-/// Copies both ways until both sides have closed, one fails, or nothing moved for `idle`.
-fn relay(client: TcpStream, upstream: TcpStream, idle: Duration) {
+/// Copies both ways until both sides have closed, one fails, or nothing moved for `idle` (None: no such limit).
+pub(crate) fn relay(client: TcpStream, upstream: TcpStream, idle: Option<Duration>) {
     let (Ok(client2), Ok(upstream2)) = (client.try_clone(), upstream.try_clone()) else {
         return;
     };
     // Reads wake up this often to look at the shared clock (well inside `idle`, so a read that timed out and was tried
     // again is the usual path, and the tests take it too); a write that cannot finish in `idle` fails.
-    let tick = (idle / 4).clamp(Duration::from_millis(10), Duration::from_secs(5));
+    let tick = idle.map(|i| (i / 4).clamp(Duration::from_millis(10), Duration::from_secs(5)));
     for s in [&client, &upstream] {
-        let _ = s.set_read_timeout(Some(tick));
-        let _ = s.set_write_timeout(Some(idle));
+        let _ = s.set_read_timeout(tick);
+        let _ = s.set_write_timeout(idle);
     }
     let clock = Arc::new(Clock {
         start: Instant::now(),
@@ -284,7 +298,7 @@ fn relay(client: TcpStream, upstream: TcpStream, idle: Duration) {
 
 /// One direction of a tunnel. Its end of file closes the other side's writing half; an error or the idle timeout
 /// closes both sockets, which ends the other direction too.
-fn pipe(mut from: TcpStream, mut to: TcpStream, clock: &Clock, idle: Duration) {
+fn pipe(mut from: TcpStream, mut to: TcpStream, clock: &Clock, idle: Option<Duration>) {
     let mut buf = [0u8; 16 * 1024];
     loop {
         match from.read(&mut buf) {
@@ -304,7 +318,7 @@ fn pipe(mut from: TcpStream, mut to: TcpStream, clock: &Clock, idle: Duration) {
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
-                if clock.idle() >= idle {
+                if idle.is_some_and(|i| clock.idle() >= i) {
                     break;
                 }
             }
